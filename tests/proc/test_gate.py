@@ -5,6 +5,7 @@ gives on dascore's own, for each gate function in its common forms.
 
 import re
 
+import dascore
 import numpy as np
 import pytest
 from dascore.units import Hz, percent
@@ -182,6 +183,12 @@ class TestGate:
     def test_example(self, name, form, call):
         """One form of one gate function on the example patch."""
         both(lambda dc: call(dc.get_example_patch()))
+
+    def test_seeds_cover(self):
+        """The generated patches include a time of two runs and three dims."""
+        patches = [build_signal(dascore, signal_case(s)) for s in SEEDS]
+        assert any(p.get_coord("time").runs_count == 2 for p in patches)
+        assert any(p.ndim == 3 for p in patches)
 
     def test_all_listed(self):
         """Every gate function in the MVP list has forms here."""

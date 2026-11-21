@@ -78,8 +78,15 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
                 .cast(NumTy::Time(TimeTy::ns(true)))
                 .cast(NumTy::I64)
                 .as_f64();
-            let raw = ns / (n - 1) as f64;
-            Num::ns(raw.round_ties_even() as i64, true)
+            let raw = (ns / (n as f64 - 1.0)).round_ties_even();
+            // int(np.round(raw)) then np.timedelta64(.., "ns"), as Python refuses
+            if raw.is_nan() {
+                return Err(crate::err!(Value, "cannot convert float NaN to integer"));
+            }
+            if !(-9.223_372_036_854_775e18..9.223_372_036_854_775e18).contains(&raw) {
+                return Err(crate::err!(Overflow, "int too big to convert"));
+            }
+            Num::ns(raw as i64, true)
         } else {
             (duration / Num::PyInt(n as i128 - 1))?
         };

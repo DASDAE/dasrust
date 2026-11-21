@@ -98,4 +98,3 @@ def from_dascore(patch):
 
 for _cls, _source in ((PatchMeta, dascore.PatchMeta), (Patch, dascore.Patch)):
     _edge.adopt_docs(_cls, _source)
-PatchMeta.update.__doc__ = dascore.proc.update.__doc__

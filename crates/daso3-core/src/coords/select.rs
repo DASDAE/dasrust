@@ -627,7 +627,8 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
             } else {
                 raw.clamp(-9.2e18, 9.2e18)
             };
-            (raw as i64).clamp(0, grid.count - 1)
+            // an empty grid has no last label to clamp to
+            (raw as i64).min(grid.count - 1).max(0)
         })
         .collect();
     let labels = grid.labels(&indices, dtype)?;

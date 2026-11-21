@@ -10,8 +10,9 @@ Differences come in two tiers. The contract blocks: results, ids, dtypes,
 the warnings dascore issues on purpose, and the class and message of
 dascore's own exceptions. The incidental tier is counted in `LEDGER` and
 passes: the message of an exception Python or numpy raises (an
-AssertionError, TypeError, OverflowError or ZeroDivisionError, numpy's
-ufunc refusals among them), which still matches by that builtin class;
+AssertionError, TypeError, OverflowError, ZeroDivisionError or
+MemoryError, numpy's ufunc refusals and allocation failures among them),
+which still matches by that builtin class;
 numpy's RuntimeWarnings; and the input a pydantic ValidationError shows.
 
 On the daso3 side every coordinate, manager and summary must be daso3's own
@@ -57,7 +58,7 @@ COORD_FIELDS = (
 # Methods whose results are compared too, called with no arguments.
 COORD_CALLS = ("min", "max", "__str__")
 # The builtin classes an exception Python or numpy raises matches by.
-FAILURES = (AssertionError, TypeError, OverflowError, ZeroDivisionError)
+FAILURES = (AssertionError, TypeError, OverflowError, ZeroDivisionError, MemoryError)
 # Incidental differences seen by passing comparisons, by kind.
 LEDGER: Counter[str] = Counter()
 _short = reprlib.Repr(maxstring=60, maxother=60).repr

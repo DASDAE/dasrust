@@ -627,6 +627,15 @@ MANAGER_OPS = (
 MANAGER_BY_NAME = {op[0]: op for op in MANAGER_OPS}
 
 
+# The most samples a manager chain carries on with.
+MOST_SAMPLES = 10**6
+
+
+def _held(cm):
+    """How many samples a manager's coordinates hold."""
+    return sum(int(np.prod(c.shape)) for c in cm.coord_map.values())
+
+
 def _state_of(result, array):
     """The manager (and data) an operation's result goes on with."""
     if isinstance(result, tuple) and len(result) == 2:
@@ -656,14 +665,17 @@ def manager_chain(seed: int):
             break
         op = MANAGER_OPS[int(rng.choice(len(MANAGER_OPS), p=weights / weights.sum()))]
         params = op[2](rng, cm)
-        steps.append((op[0], params))
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 result = op[3](cm, array, **copy.deepcopy(params))
         except Exception:
+            steps.append((op[0], params))
             break
         cm, array = _state_of(result, array)
+        if cm is not None and _held(cm) > MOST_SAMPLES:
+            break
+        steps.append((op[0], params))
     return case, steps
 
 

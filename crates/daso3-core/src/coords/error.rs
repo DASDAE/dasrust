@@ -24,6 +24,8 @@ pub enum Kind {
     Assertion,
     /// A missing key; the message is the key, which Python shows quoted.
     Key,
+    /// An allocation the system refused, as numpy reports one.
+    Memory,
 }
 
 /// One argument a message is formatted with.

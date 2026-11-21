@@ -359,9 +359,13 @@ impl NumericCoord {
         }
     }
 
-    /// Every label, joined (`_labels`); a blank's are nulls.
+    /// Every label, joined (`_labels`); a blank's are nulls. Labels the
+    /// system has no room for are refused, as numpy refuses the array.
     pub fn labels(&self) -> Result<&Column> {
         let computed = self.cache.labels.get_or_init(|| {
+            if self.lone_window().is_none() {
+                room_for(self.size(), self.num_dtype())?;
+            }
             if let Some(b) = self.blank_run() {
                 let null = nullish(self.num_dtype());
                 let dtype = match self.num_dtype() {
@@ -606,6 +610,23 @@ fn promote_error(dtypes: &[DType]) -> Error {
         "The DType of these labels could not be promoted: {}",
         vec![crate::coords::error::Arg::DTypeSet(dtypes.to_vec())],
     )
+}
+
+/// Refuse `count` labels of `dtype` where the system cannot hold them with
+/// the positions computed beside them: a fallible reservation, released,
+/// standing for the allocations that follow, which would abort the process.
+pub fn room_for(count: usize, dtype: &DType) -> Result<()> {
+    let bytes = count.checked_mul(dtype.itemsize() + 8);
+    let mut probe: Vec<u8> = Vec::new();
+    if bytes.is_some_and(|b| probe.try_reserve_exact(b).is_ok()) {
+        return Ok(());
+    }
+    let template = "Unable to allocate {} labels of {}";
+    Err(Error::new(
+        Kind::Memory,
+        template,
+        vec![count.into(), dtype.clone().into()],
+    ))
 }
 
 /// Whether labels strictly rise or strictly fall (`is_strictly_monotonic`).

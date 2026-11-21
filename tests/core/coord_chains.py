@@ -439,8 +439,21 @@ def _coord_of(result):
     return out if isinstance(out, COORDS) else None
 
 
+# The most samples a chain carries on with; scale belongs in the benches.
+MOST_SAMPLES = 10**6
+
+
+def _too_big(value) -> bool:
+    """Whether a step's result holds a coordinate past MOST_SAMPLES."""
+    coord = _coord_of(value)
+    return coord is not None and int(np.prod(coord.shape)) > MOST_SAMPLES
+
+
 def chain(seed: int, ops=OPS):
-    """A construction case and the operations to run on it."""
+    """
+    A construction case and the operations to run on it. A step whose
+    coordinate passes MOST_SAMPLES is left out, and ends the chain.
+    """
     rng = np.random.default_rng(seed + 7_919)
     spec = construction(seed)
     made = run(build, dascore, spec)
@@ -454,8 +467,10 @@ def chain(seed: int, ops=OPS):
         if op.applies is not None and not op.applies(coord):
             continue
         params = op.params(rng, coord)
-        steps.append((op.name, params))
         done = run(op.call, coord, **params)
+        if done.error is None and _too_big(done.value):
+            break
+        steps.append((op.name, params))
         coord = None if done.error is not None else _coord_of(done.value)
     return spec, steps
 

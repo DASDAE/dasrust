@@ -3,8 +3,8 @@
 
 use daso3_core::coords::error::{Arg, Error, Kind, WarningKind, take_warnings};
 use pyo3::exceptions::{
-    PyAssertionError, PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError,
-    PyTypeError, PyValueError, PyZeroDivisionError,
+    PyAssertionError, PyIndexError, PyKeyError, PyMemoryError, PyNotImplementedError,
+    PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -147,6 +147,7 @@ pub fn to_py_with<'py>(
         Kind::NotImplemented => PyNotImplementedError::new_err(message),
         Kind::Assertion => PyAssertionError::new_err(message),
         Kind::Key => PyKeyError::new_err(message),
+        Kind::Memory => PyMemoryError::new_err(message),
     };
     if let Some(model) = error.validated {
         return validation_error(py, err, model).unwrap_or_else(|e| e);

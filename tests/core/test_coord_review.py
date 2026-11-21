@@ -2,6 +2,7 @@
 
 from fractions import Fraction
 
+import dascore
 import numpy as np
 import pytest
 from dascore.core.coords import Grid
@@ -99,3 +100,13 @@ class TestIdentity:
         assert daso3.core.get_coord(data=coord) is coord
         text = daso3.core.get_coord(data=np.array(["a", "b"]))
         assert daso3.core.get_coord(data=text) is text
+
+
+class TestMemory:
+    """Labels the system cannot hold raise MemoryError, as numpy does."""
+
+    def test_huge_grid(self):
+        """A grid of 10^12 samples refuses its labels in both libraries."""
+        with pytest.raises(MemoryError):
+            dascore.core.get_coord(start=0, stop=10**12, step=1).values
+        both(lambda dc: dc.core.get_coord(start=0, stop=10**12, step=1).values)

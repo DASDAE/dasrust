@@ -3,13 +3,15 @@
 //!
 //! Realization: candidates (SQL for a directory, else the whole base) the
 //! predicates keep on the stored envelopes, then order, then membership,
-//! then the log replayed onto each row.
+//! then the patterns' matches, then the log replayed onto each row. The
+//! presented frame's dtypes are decided on the candidates before the
+//! patterns, as dascore pivots its frame before applying a regex.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use crate::catalog::order::{Order, Variants, sorted};
-use crate::catalog::pred::{Pred, mask};
+use crate::catalog::pred::{Pred, mask, patterns};
 use crate::catalog::replay::{Sel, Selection, replay};
 use crate::index::error::Result;
 use crate::relation::Relation;
@@ -73,6 +75,15 @@ impl Spec {
         false
     }
 
+    /// Whether some predicate is a pattern, whose candidates are a
+    /// superset of its matches.
+    fn has_patterns(&self) -> bool {
+        use crate::catalog::pred::AttrTest;
+        self.preds
+            .iter()
+            .any(|p| matches!(p, Pred::Attr(a) if matches!(a.test, AttrTest::Pattern(_))))
+    }
+
     /// Whether a value range may land in a hole between runs.
     fn ranges(&self) -> bool {
         self.log.iter().any(|s| {
@@ -86,6 +97,7 @@ pub struct View {
     pub base: Arc<dyn Base>,
     pub spec: Spec,
     ordered: OnceLock<Arc<Relation>>,
+    matched: OnceLock<Arc<Relation>>,
     realized: OnceLock<Arc<Relation>>,
 }
 
@@ -95,6 +107,7 @@ impl View {
             base,
             spec,
             ordered: OnceLock::new(),
+            matched: OnceLock::new(),
             realized: OnceLock::new(),
         }
     }
@@ -129,12 +142,25 @@ impl View {
         Ok(self.ordered.get_or_init(|| rel).clone())
     }
 
-    /// The rows the view presents: the candidates with the log replayed.
+    /// The candidates the patterns' matches keep, in presentation order.
+    pub fn matched(&self) -> Result<Arc<Relation>> {
+        if let Some(out) = self.matched.get() {
+            return Ok(out.clone());
+        }
+        let ordered = self.ordered()?;
+        let rel = match patterns(&ordered, &self.spec.preds) {
+            Some(keep) => Arc::new(ordered.filter(&keep)),
+            None => ordered,
+        };
+        Ok(self.matched.get_or_init(|| rel).clone())
+    }
+
+    /// The rows the view presents: the matches with the log replayed.
     pub fn realized(&self) -> Result<Arc<Relation>> {
         if let Some(out) = self.realized.get() {
             return Ok(out.clone());
         }
-        let ordered = self.ordered()?;
+        let ordered = self.matched()?;
         let rel = if self.spec.log.is_empty() {
             ordered
         } else {
@@ -154,7 +180,7 @@ impl View {
         let rel = if self.spec.has_relative() {
             self.realized()?
         } else {
-            self.ordered()?
+            self.matched()?
         };
         Ok(rel.rows.patch_row.values().to_vec())
     }
@@ -167,6 +193,9 @@ impl View {
         }
         if self.spec.count_needs_rows() || (self.spec.ranges() && self.base.holds_runs()?) {
             return Ok(self.realized()?.len());
+        }
+        if self.spec.has_patterns() {
+            return Ok(self.matched()?.len());
         }
         if let Some(rel) = self.ordered.get() {
             return Ok(rel.len());

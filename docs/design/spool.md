@@ -91,7 +91,7 @@ A spool is a view over a base: `View { base, preds, log, order, ids, cache }`.
 - `order`: a user sort spec; otherwise the base's default (directory spools present by time).
 - `ids`: a fixed membership in presentation order (slices, arrays).
 
-Realization: candidates (SQL for a directory, else the whole base) → exact predicate evaluation in Rust → the log applied to each row → order → membership.
+Realization: candidates (SQL for a directory, else the whole base) → exact predicate evaluation in Rust → order → membership → the patterns' matches → the log applied to each row. The presented frame's dtypes are decided on the candidates before the patterns, as dascore pivots its frame before applying a regex.
 
 **Applying the log classifies first.** Each value selection is judged on the envelope columns, with bounds resolved for the row (`samples` selections keep their own rule, §3.1): a row wholly inside passes untouched (no trim, `_modified` unchanged), a row wholly outside drops, and only rows a bound cuts go further. A single exact grid is cut arithmetically on its `lo`, `num`, `den`, `phase` and `len` columns, with no coordinate built. Every other cut row (several runs, inexact) goes through the coordinate core, rebuilt from its envelope and definition. A day of one-minute files over 100 stations gives 144,000 candidates, of which at most 200 straddle a bound. A Rust property test checks on generated rows that this path agrees with replaying every row through the core.
 
@@ -171,7 +171,7 @@ Each operation keeps dascore's semantics, exception classes and messages. Messag
 | attr glob | a string with `*?[` matches as SQLite GLOB, str kind only | GLOB matcher in Rust (no regex crate needed) |
 | attr collection | `IN` per kind; values of no held kind are dropped | `Pred::In` |
 | attr range | inclusive; bounds of one kind; unit-bearing bounds converted to the column's canonical unit | `Pred::Range` |
-| attr regex (`re.Pattern`) | `pattern.search` on str values | the edge evaluates Python's `re` over the column's dictionary values only, returning a mask over codes; not lowered to SQL, so the plan is a superset (§1.5) |
+| attr regex (`re.Pattern`) | `pattern.search` on str values, applied after the frame is pivoted | candidates: the rows holding text under the name (`IS NOT NULL` in SQL); the edge evaluates Python's `re` over the distinct texts, and the matches are kept after the frame's dtypes are decided on the candidates (§1.5) |
 | `source_path` | selects like a str attr on the presented path | |
 | coord range | a `(start, stop)` 2-sequence or slice, None/`...` open, both ends inclusive; the bounds' kind picks the family (a time range never matches float time); quantities convert per stored unit, NULL-unit rows stay candidates | candidates by envelope overlap, then classified on the envelope columns (§1.5): wholly inside passes, wholly outside drops, a single exact grid a bound cuts is cut on its columns, and any other cut row goes to the coordinate core's `select` on its coordinate rebuilt from its envelope and definition (`CoordSummary.to_coord` rules, coordinates.md §2.8), or on its two-label extremes when inexact (`_extremes_coord`) |
 | result of a trim | trimmed envelopes, `_modified`, `_data_size` and `data_id` blanked (`origin_id` kept), rows a selection empties dropped; riders along the dim trimmed as `to_df` trims them | `catalog/replay.rs` |

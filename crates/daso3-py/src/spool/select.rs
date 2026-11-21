@@ -150,7 +150,7 @@ fn attr_pred(
                     matched.insert(Arc::from(t.as_str()));
                 }
             }
-            AttrTest::OneOf(Arc::new(matched))
+            AttrTest::Pattern(Arc::new(matched))
         }
     } else if python!(py, "dascore.utils.misc", "is_range")?
         .call1((value,))?

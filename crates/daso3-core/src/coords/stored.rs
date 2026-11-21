@@ -66,19 +66,6 @@ fn checked_at(count: usize, quartiles: bool) -> Vec<usize> {
     out
 }
 
-fn checked(count: usize) -> Vec<usize> {
-    checked_at(count, true)
-}
-
-/// The kind of labels, as the helper works them: nanosecond ticks for
-/// times, int64 for integers, float64 for floats.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Time(bool),
-    Int,
-    Float,
-}
-
 /// The float dtype float labels were stored in: float32 where float64 ones
 /// fit it exactly (`_stored_float_dtype`).
 fn stored_float(values: &[f64], width: FloatTy) -> FloatTy {
@@ -88,153 +75,6 @@ fn stored_float(values: &[f64], width: FloatTy) -> FloatTy {
     } else {
         width
     }
-}
-
-/// The spacing of stored float labels near the largest (`_resolution`).
-fn resolution(stored: &[f64], width: FloatTy) -> f64 {
-    let top = stored.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-    match stored_float(stored, width) {
-        FloatTy::F32 => {
-            let t = top as f32;
-            (f32::from_bits(t.to_bits() + 1) - t).abs() as f64
-        }
-        FloatTy::F64 => (f64::from_bits(top.to_bits() + 1) - top).abs(),
-    }
-}
-
-/// How the labels at `positions` sit from a spanning grid, or why they stay
-/// as stored.
-enum Span {
-    Grid(Num, Step),
-    Kept,
-    /// What dascore's helper raises on.
-    Refused,
-}
-
-/// The grid the checked labels span, where each sits on it.
-fn span(values: &Column, dtype: &DType, max_shift: f64) -> Span {
-    let count = values.len();
-    let positions = checked(count);
-    let kind = match dtype {
-        DType::Time(t) => Kind::Time(t.delta),
-        DType::Int(_) => Kind::Int,
-        DType::Float(_) => Kind::Float,
-        _ => return Span::Kept,
-    };
-    let picked: Vec<Num> = positions.iter().map(|&i| values.get(i)).collect();
-    if kind == Kind::Float {
-        let width = match dtype {
-            DType::Float(w) => *w,
-            _ => FloatTy::F64,
-        };
-        let stored: Vec<f64> = picked.iter().map(|x| x.as_f64()).collect();
-        return float_span(&stored, &positions, count, width, max_shift);
-    }
-    // integers and times, in int64 ticks
-    let mut ticks = vec![];
-    for x in &picked {
-        let t = match (kind, x) {
-            (Kind::Time(d), x) => match x.cast(NumTy::Time(TimeTy::ns(d))) {
-                Num::Time(v, _) => Some(v as i128),
-                _ => None,
-            },
-            (_, Num::Int(v, _)) if *v > i64::MAX as i128 => return Span::Kept,
-            (_, x) => x.int_value(),
-        };
-        let Some(t) = t else { return Span::Kept };
-        ticks.push(t);
-    }
-    let time = matches!(kind, Kind::Time(_));
-    if time
-        && (ticks[0] == crate::values::NAT as i128
-            || *ticks.last().unwrap() == crate::values::NAT as i128)
-    {
-        return Span::Kept;
-    }
-    let first = ticks[0];
-    let whole = ticks.last().unwrap() - first;
-    let Some(exact) = limit_denominator(
-        Frac::new(whole, count as i128 - 1),
-        (1i128 << 62) / whole.abs().max(1),
-    ) else {
-        return Span::Refused;
-    };
-    let rounded = round_even(exact);
-    // within half a tick at the last label: integers and times are exact
-    let off = (rounded * exact.den - exact.num).abs();
-    let close = 2 * off * (count as i128 - 1) <= exact.den;
-    // in ticks: a whole step, or the exact fraction
-    let (step, tick) = if rounded != 0 && close {
-        let step = if let Kind::Time(_) = kind {
-            Step::Num(Num::Time(rounded as i64, TimeTy::ns(true)))
-        } else {
-            Step::Num(Num::PyInt(rounded))
-        };
-        (step, Frac::int(rounded))
-    } else if exact.num == 0 {
-        return Span::Kept;
-    } else if time {
-        (
-            Step::Frac(Frac::new(exact.num, exact.den * 1_000_000_000)),
-            exact,
-        )
-    } else {
-        (Step::Frac(exact), exact)
-    };
-    let mut shift = 0.0f64;
-    for (k, t) in positions.iter().zip(&ticks) {
-        let grid = Frac::new(*k as i128 * tick.num, tick.den).floor();
-        let off = (t - first - grid) as f64 / tick.to_f64();
-        shift = shift.max(off.abs());
-    }
-    // NaN fails
-    let near = shift <= max_shift;
-    if !near {
-        return Span::Kept;
-    }
-    let start = match kind {
-        Kind::Time(d) => Num::Time(first as i64, TimeTy::ns(d)),
-        _ => Num::Int(first, IntTy::I64),
-    };
-    Span::Grid(start, step)
-}
-
-fn float_span(
-    stored: &[f64],
-    positions: &[usize],
-    count: usize,
-    width: FloatTy,
-    max_shift: f64,
-) -> Span {
-    let resolution = resolution(stored, width);
-    let (first, last) = (stored[0], *stored.last().unwrap());
-    if first.is_nan() || last.is_nan() {
-        return Span::Kept;
-    }
-    let step = (last - first) / (count as f64 - 1.0);
-    if step == 0.0 || step.is_nan() {
-        return Span::Kept;
-    }
-    let mut shift = 0.0f64;
-    for (k, x) in positions.iter().zip(stored) {
-        let off = ((x - first) - *k as f64 * step) / step;
-        shift = if off.is_nan() {
-            f64::NAN
-        } else {
-            shift.max(off.abs())
-        };
-        if shift.is_nan() {
-            return Span::Kept;
-        }
-    }
-    let near = shift <= max_shift + resolution / step.abs();
-    if !near {
-        return Span::Kept;
-    }
-    Span::Grid(
-        Num::Float(first, FloatTy::F64),
-        Step::Num(Num::PyFloat(step)),
-    )
 }
 
 /// `_read_coord` under the default snap: one list of 1-D numeric labels
@@ -247,24 +87,22 @@ pub fn snapped(
 ) -> Result<Option<(Arc<NumericCoord>, bool)>> {
     let values = coord.labels()?;
     let dtype = coord.num_dtype().clone();
-    let (start, step) = match span(values, &dtype, max_shift) {
-        Span::Grid(start, step) => (start, step),
-        Span::Kept => return Ok(None),
-        Span::Refused => {
-            return Err(crate::coords::error::Error::value(
-                "max_denominator should be at least 1",
-            ));
-        }
-    };
-    let req = Request {
-        start: Some(Some(start)),
-        step: Some(Some(step)),
-        shape: Some(Some(vec![values.len()])),
-        units: Some(coord.units.clone()),
+    let ask = Ask {
+        snap: true,
+        decode: Decode::Same,
+        stated: None,
+        count: None,
+        units: coord.units.clone(),
+        max_shift,
+        max_shift_text: String::new(),
         limit,
-        ..Request::default()
     };
-    let Made::Numeric(out) = request::get_coord(&req)? else {
+    let Some(found) = stored_coord(values, &ask) else {
+        return Err(crate::coords::error::Error::value(
+            "max_denominator should be at least 1",
+        ));
+    };
+    let Made::Numeric(out) = found.coord else {
         return Ok(None);
     };
     if !out.evenly_sampled() {
@@ -506,6 +344,13 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
         }
     }
     let int = matches!(values.dtype(), DType::Int(_));
+    // integers are worked in int64, as numpy's astype gives them
+    let values = if int {
+        let cast = |i| values.get(i).cast(NumTy::I64).int_value().unwrap_or(0) as i64;
+        Column::i64s((0..values.len()).map(cast).collect())
+    } else {
+        values
+    };
     let last = values.get(values.len() - 1);
     let (start, step) = match &ask.stated {
         Some(stated) => *stated,

@@ -8,6 +8,7 @@ are drawn from dascore's coordinate, then each library runs the same
 chain on its own.
 """
 
+import copy
 import re
 from dataclasses import dataclass
 
@@ -460,11 +461,15 @@ def chain(seed: int, ops=OPS):
 
 
 def run_chain(dc, spec, steps):
-    """Build the case with dc and run each step, keeping every result."""
+    """
+    Build the case with dc and run each step, keeping every result. Each
+    step gets its own copy of its parameters, since dascore writes into
+    some arrays it is given.
+    """
     coord = build(dc, spec)
     out = [coord]
     for name, params in steps:
-        result = BY_NAME[name].call(coord, **params)
+        result = BY_NAME[name].call(coord, **copy.deepcopy(params))
         out.append(result)
         coord = _coord_of(result)
         if coord is None:

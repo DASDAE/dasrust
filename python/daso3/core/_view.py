@@ -8,8 +8,10 @@ dump, so a daso3 coordinate states them in dascore's own classes.
 import dataclasses
 from collections.abc import Mapping
 
+import dascore.core.coordmanager as dcm
 import dascore.core.coords as dcc
 import numpy as np
+from dascore.utils.mapping import FrozenDict
 
 from daso3 import _engine
 from daso3.core import _edge
@@ -72,3 +74,18 @@ def state(coord) -> tuple:
 def rebuild(runs, sources, dtype, units, step):
     """A coordinate from its state, exactly as it was."""
     return _edge.wrap(_engine.coord_new(runs, sources, dtype, units, step))
+
+
+def twin(coord):
+    """The dascore coordinate holding what a daso3 one holds."""
+    if hasattr(coord, "runs"):
+        return to_dascore(coord)
+    return dcc.CoordString(values=coord.values)
+
+
+def manager_twin(cm):
+    """The dascore manager holding what a daso3 one holds, not validated again."""
+    coords = FrozenDict({name: twin(c) for name, c in cm.coord_map.items()})
+    return dcm.CoordManager.model_construct(
+        dims=cm.dims, scalar=cm.scalar, coord_map=coords, dim_map=cm.dim_map
+    )

@@ -10,6 +10,20 @@ dascore builds `get_coord(data=np.empty((), dtype))`, which keeps the 0-d array'
 
 Test: `tests/core/test_deviations.py::TestEmpty::test_scalar_coord_empties_to_a_blank`.
 
+## Coordinate managers
+
+### A blank's `Fraction` step survives the manager
+
+A manager reads each coordinate it is given again, and dascore does so for a blank through `model_dump`, which writes a `Fraction` step as text: `get_coord(step=Fraction(1, 1024), shape=(101,))` comes out of `get_coord_manager` with the step `'1/1024'`, a string, and an id hashed from it. daso3 keeps the `Fraction`.
+
+Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction_step`.
+
+### An unknown private name says so
+
+`cm._x` for a name the manager does not hold raises `AttributeError` with "dascore private `_x` is not provided by daso3" where dascore's names the coordinates it holds, so a dascore path reaching a private name daso3 lacks says which. A private coordinate the manager holds is returned, as in dascore.
+
+Test: `tests/core/test_deviations.py::TestManager::test_unknown_private_says_so`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure

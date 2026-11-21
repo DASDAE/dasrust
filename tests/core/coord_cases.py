@@ -6,6 +6,8 @@ axes of the D1 test plan: the construction path, the dtype family (and
 big-endian copies), the shape of the labels, units, length and step.
 """
 
+import copy
+import warnings
 from fractions import Fraction
 
 import dascore
@@ -258,3 +260,422 @@ def build(dc, spec: dict):
         dump = dascore.core.get_coord(**spec["dump"]).model_dump()
         return dc.core.get_coord(**dump)
     return dc.core.get_coord(**spec)
+
+
+# Managers: 0-3 dimensions of the coordinates above, with riders.
+
+DIMS = ("time", "distance", "x")
+
+
+def _dimension(seed):
+    """A construction case dascore builds into a 1-D coordinate of length <= 101."""
+    for k in range(50):
+        spec = construction(seed * 53 + k)
+        try:
+            coord = build(dascore, spec)
+        except Exception:
+            continue
+        # a blank's Fraction step reads back as text in dascore (a deviation)
+        fraction = coord._partial and isinstance(coord.step, Fraction)
+        if coord.ndim == 1 and len(coord) <= 101 and not fraction:
+            return spec, coord
+    return {"data": np.arange(5)}, dascore.core.get_coord(data=np.arange(5))
+
+
+def _rider_values(rng, shape):
+    """Labels for a coordinate riding dimensions of this shape."""
+    kind = _pick(rng, ["float", "int", "sorted", "time"])
+    if kind == "int":
+        return rng.integers(-50, 50, shape)
+    if kind == "sorted" and len(shape) == 1:
+        return np.sort(rng.random(shape)) * 10
+    if kind == "time":
+        start = np.datetime64("2020-01-01", "ns")
+        return start + rng.integers(0, 10**9, shape).astype("m8[ns]")
+    return rng.random(shape)
+
+
+def _edges(rng, coord):
+    """Cell edges for a dimension: start at each label, stop past it."""
+    values = np.asarray(coord.values)
+    if coord._partial or values.dtype.kind not in "iufmM" or not len(values):
+        return None
+    if values.dtype.kind in "fmM" and np.any(values != values):
+        return None
+    if not (coord.sorted or coord.reverse_sorted):
+        return None
+    if values.dtype.kind in "mM":
+        width = np.timedelta64(
+            int(rng.integers(1, 5)), np.datetime_data(values.dtype)[0]
+        )
+    else:
+        width = values.dtype.type(1)
+    stop = values + width
+    if values.dtype.kind in "iu" and np.any(stop < values):
+        return None
+    units = coord.unit_str
+    return {"data": values.copy(), "units": units}, {"data": stop, "units": units}
+
+
+def manager_case(seed: int) -> dict:
+    """The parts of one get_coord_manager call, as plain specs."""
+    rng = np.random.default_rng(seed + 31_337)
+    count = int(_pick(rng, [0, 1, 1, 2, 2, 2, 3]))
+    dims = tuple(DIMS[i] for i in sorted(rng.permutation(3)[:count]))
+    coords, lengths = {}, {}
+    for i, dim in enumerate(dims):
+        spec, coord = _dimension(seed * 7 + i)
+        coords[dim] = (None, spec)
+        lengths[dim] = len(coord)
+        if rng.random() < 0.25 and (edges := _edges(rng, coord)):
+            coords[f"{dim}_start"] = (dim, edges[0])
+            coords[f"{dim}_stop"] = (dim, edges[1])
+    for k in range(int(rng.integers(0, 4))):
+        if not dims:
+            break
+        on = tuple(sorted(set(_pick(rng, dims) for _ in range(2))))
+        shape = tuple(lengths[d] for d in on)
+        name = _pick(rng, ["lat", "quality", "_private", "depth"]) + str(k)
+        values = _rider_values(rng, shape)
+        if rng.random() < 0.3 and values.dtype.kind in "if":
+            values = {"data": values, "units": _pick(rng, ["m", "km", "s"])}
+        coords[name] = (on if len(on) > 1 else on[0], values)
+    if rng.random() < 0.2:
+        coords["loose"] = (None if rng.random() < 0.5 else (), np.arange(3.0))
+    out = {"coords": coords, "dims": dims}
+    if not dims and rng.random() < 0.5:
+        out["shape"] = ()
+    elif dims and rng.random() < 0.15:
+        out["dims"] = (*dims, "empty")
+        out["shape"] = (*(lengths[d] for d in dims), int(rng.integers(0, 4)))
+    return out
+
+
+def build_manager(dc, case: dict):
+    """A case's manager, built with dc as dascore or daso3."""
+    coords = {}
+    for name, (dims, value) in case["coords"].items():
+        if isinstance(value, dict):
+            value = build(dc, value)
+        coords[name] = value if dims is None and name in case["dims"] else (dims, value)
+    return dc.get_coord_manager(coords, dims=case["dims"], shape=case.get("shape"))
+
+
+def _data(cm):
+    """A data array the shape of a manager, each value its position."""
+    shape = cm.shape
+    return np.arange(int(np.prod(shape)), dtype=float).reshape(shape)
+
+
+def _named(rng, cm, dims_only=False):
+    names = list(cm.dims if dims_only else cm.coord_map)
+    return _pick(rng, names) if names else None
+
+
+def _one_d(cm):
+    return [n for n, c in cm.coord_map.items() if c.ndim == 1]
+
+
+def m_update(rng, cm):
+    """Arguments of update: dims moved, resized, limits, drops, riders."""
+    from core import coord_chains as cc  # noqa: PLC0415 (it imports this module)
+
+    dim = _named(rng, cm, dims_only=True)
+    choice = rng.random()
+    if dim is None or choice < 0.1:
+        name = _named(rng, cm)
+        return {} if name is None else {name: None}
+    coord = cm.coord_map[dim]
+    values = np.asarray(coord.values)
+    if choice < 0.3 and len(values) and values.dtype.kind in "iufmM":
+        shift = (
+            np.timedelta64(int(rng.integers(-5, 5)), "s")
+            if values.dtype.kind in "mM"
+            else values.dtype.type(_pick(rng, [1, 2, 3]))
+        )
+        return {dim: values + shift}
+    if choice < 0.45:
+        return {dim: values[: int(rng.integers(0, max(len(values), 1)))]}
+    if choice < 0.6:
+        return {f"{dim}_min": cc._real(rng, coord)}
+    if choice < 0.68:
+        return {f"{dim}_max": cc._real(rng, coord)}
+    if choice < 0.76:
+        return {f"{dim}_step": cc._step_like(rng, coord)}
+    if choice < 0.88:
+        shape = (len(values),)
+        return {"added": (dim, _rider_values(rng, shape))}
+    return {_named(rng, cm): None}
+
+
+def m_query(rng, cm, how):
+    """Arguments of select or order: one or two 1-D coordinates."""
+    from core import coord_chains as cc  # noqa: PLC0415 (it imports this module)
+
+    names = _one_d(cm)
+    if not names:
+        return {}
+    picked = list(
+        dict.fromkeys(_pick(rng, names) for _ in range(int(rng.integers(1, 3))))
+    )
+    out = {}
+    for name in picked:
+        params = (cc.select_params if how == "select" else cc.order_params)(
+            rng, cm.coord_map[name]
+        )
+        out[name] = params.pop("args" if how == "select" else "array")
+        out.update({k: v for k, v in params.items() if k in ("relative", "samples")})
+    return out
+
+
+def m_isel(rng, cm):
+    """Arguments of isel: an int, slice, positions or mask on dimensions."""
+    out = {}
+    for dim in cm.dims:
+        if rng.random() < 0.5:
+            continue
+        n = len(cm.coord_map[dim])
+        choice = rng.random()
+        if choice < 0.25:
+            out[dim] = int(rng.integers(-n - 1, n + 1)) if n else 0
+        elif choice < 0.55:
+            start, stop = (int(x) for x in rng.integers(-n - 1, n + 2, 2))
+            out[dim] = slice(start, stop, _pick(rng, [None, 1, 2, -1]))
+        elif choice < 0.8:
+            out[dim] = rng.integers(0, max(n, 1), int(rng.integers(0, 4)))
+        else:
+            out[dim] = rng.random(n) < 0.5
+    return out
+
+
+def m_sort(rng, cm):
+    """Arguments of sort or snap: some coordinates, a direction."""
+    names = [] if rng.random() < 0.5 else [_named(rng, cm)]
+    out = {
+        "names": [n for n in names if n is not None],
+        "reverse": bool(rng.random() < 0.3),
+    }
+    return out
+
+
+def m_snap(rng, cm):
+    """Arguments of snap."""
+    out = m_sort(rng, cm)
+    if rng.random() < 0.2:
+        out["max_shift"] = _pick(rng, [0.5, 2, 10])
+    return out
+
+
+def m_transpose(rng, cm):
+    """A transpose: a permutation, with ... or a mistake."""
+    dims = list(cm.dims)
+    order = [dims[i] for i in rng.permutation(len(dims))]
+    choice = rng.random()
+    if choice < 0.2 and order:
+        order[int(rng.integers(len(order)))] = ...
+    elif choice < 0.3:
+        order = order[:-1]
+    elif choice < 0.35:
+        order = [*order, "nope"]
+    return {"dims": order}
+
+
+def m_names(rng, cm):
+    """Some coordinate names, maybe one that is missing."""
+    names = [_named(rng, cm) for _ in range(int(rng.integers(1, 3)))]
+    if rng.random() < 0.1:
+        names.append("nope")
+    return {"names": [n for n in names if n is not None]}
+
+
+def m_rename(rng, cm):
+    """A renaming: a dimension or another coordinate, to a new name."""
+    name = _named(rng, cm)
+    return {} if name is None else {name: _pick(rng, ["renamed", "time", "y"])}
+
+
+def m_set_dims(rng, cm):
+    """A dimension swapped for a coordinate riding it."""
+    dim = _named(rng, cm, dims_only=True)
+    if dim is None:
+        return {}
+    riders = [n for n in _one_d(cm) if cm.dim_map[n] == (dim,) and n != dim]
+    return {dim: _pick(rng, riders) if riders else _named(rng, cm)}
+
+
+def m_units(rng, cm):
+    """Units for one coordinate (or a dimension and its edges)."""
+    from core import coord_chains as cc  # noqa: PLC0415 (it imports this module)
+
+    name = _named(rng, cm)
+    return {} if name is None else {name: cc._units(rng)}
+
+
+def m_decimate(rng, cm):
+    """A decimation of one dimension."""
+    dim = _named(rng, cm, dims_only=True)
+    return {} if dim is None else {dim: _pick(rng, [1, 2, 3, 2.0])}
+
+
+def m_broadcast(rng, cm):
+    """A shape to broadcast to: this one, grown on an axis, or another."""
+    shape = list(cm.shape)
+    if shape and rng.random() < 0.6:
+        shape[int(rng.integers(len(shape)))] = int(rng.integers(1, 8))
+    if rng.random() < 0.2:
+        shape = [2, *shape]
+    return {"shape": tuple(shape), "drop_coords": bool(rng.random() < 0.3)}
+
+
+def m_validate(rng, cm):
+    """Data to validate: its own shape or another."""
+    shape = tuple(cm.shape)
+    if rng.random() < 0.3:
+        shape = (*shape, 2)
+    return {"shape": shape, "none": bool(rng.random() < 0.1)}
+
+
+def m_associated(rng, cm):
+    """A dimension whose riders drop, with or without a warning."""
+    dim = _named(rng, cm, dims_only=True)
+    return (
+        {} if dim is None else {"dim": dim, "action": _pick(rng, [None, "Resampling"])}
+    )
+
+
+def _select(cm, array, **kw):
+    flags = {k: kw.pop(k) for k in ("relative", "samples") if k in kw}
+    return cm.select(array=array, **flags, **kw)
+
+
+def _order(cm, array, **kw):
+    flags = {k: kw.pop(k) for k in ("relative", "samples") if k in kw}
+    return cm.order(array=array, **flags, **kw)
+
+
+def _select_indexers(cm, array, **kw):
+    flags = {k: kw.pop(k) for k in ("relative", "samples") if k in kw}
+    return cm.select_indexers(**flags, **kw)
+
+
+def _validate(cm, array, shape, none):
+    return cm.validate_data(None if none else np.zeros(shape))
+
+
+MANAGER_OPS = (
+    ("update", 3, m_update, lambda cm, a, **kw: cm.update(**kw)),
+    ("select", 3, lambda r, cm: m_query(r, cm, "select"), _select),
+    ("order", 1, lambda r, cm: m_query(r, cm, "order"), _order),
+    ("select_indexers", 1, lambda r, cm: m_query(r, cm, "select"), _select_indexers),
+    ("isel", 2, m_isel, lambda cm, a, **kw: cm.isel(array=a, **kw)),
+    (
+        "sort",
+        1,
+        m_sort,
+        lambda cm, a, names, reverse: cm.sort(*names, array=a, reverse=reverse),
+    ),
+    ("snap", 1, m_snap, lambda cm, a, names, **kw: cm.snap(*names, array=a, **kw)),
+    ("transpose", 1, m_transpose, lambda cm, a, dims: cm.transpose(*dims)),
+    (
+        "squeeze",
+        0.5,
+        lambda r, cm: {"dim": _pick(r, [None, _named(r, cm, True)])},
+        lambda cm, a, dim: cm.squeeze(dim),
+    ),
+    ("drop_coords", 1, m_names, lambda cm, a, names: cm.drop_coords(*names, array=a)),
+    (
+        "drop_private",
+        0.5,
+        lambda r, cm: {},
+        lambda cm, a: cm.drop_private_coords(array=a),
+    ),
+    ("drop_loose", 0.3, lambda r, cm: {}, lambda cm, a: cm.drop_disassociated_coords()),
+    ("disassociate", 0.7, m_names, lambda cm, a, names: cm.disassociate_coord(*names)),
+    ("rename", 0.7, m_rename, lambda cm, a, **kw: cm.rename_coord(**kw)),
+    ("set_dims", 0.5, m_set_dims, lambda cm, a, **kw: cm.set_dims(**kw)),
+    ("set_units", 0.5, m_units, lambda cm, a, **kw: cm.set_units(**kw)),
+    ("convert_units", 0.7, m_units, lambda cm, a, **kw: cm.convert_units(**kw)),
+    ("simplify_units", 0.2, lambda r, cm: {}, lambda cm, a: cm.simplify_units()),
+    ("decimate", 0.7, m_decimate, lambda cm, a, **kw: cm.decimate(**kw)),
+    ("flip", 0.7, m_names, lambda cm, a, names: cm.flip(*names)),
+    ("broadcast", 0.5, m_broadcast, lambda cm, a, **kw: cm.make_broadcastable_to(**kw)),
+    ("validate", 0.3, m_validate, _validate),
+    ("summary", 0.5, lambda r, cm: {}, lambda cm, a: cm.to_summary_dict()),
+    ("dim_summary", 0.3, lambda r, cm: {}, lambda cm, a: cm._get_dim_summary()),
+    ("equals", 0.5, lambda r, cm: {}, lambda cm, a: (cm == cm.transpose(), cm == cm)),
+    ("tuple_map", 0.3, lambda r, cm: {}, lambda cm, a: cm.get_coord_tuple_map()),
+    ("new", 0.3, lambda r, cm: {}, lambda cm, a: cm.new(dims=cm.dims)),
+    (
+        "update_grid",
+        0.5,
+        m_update,
+        lambda cm, a, **kw: cm._update_grid(*cm.dims[:1], **kw),
+    ),
+    (
+        "drop_associated",
+        0.5,
+        m_associated,
+        lambda cm, a, **kw: cm.drop_associated(**kw),
+    ),
+    (
+        "getattr",
+        0.2,
+        lambda r, cm: {"name": _named(r, cm) or "nope"},
+        lambda cm, a, name: getattr(cm, name),
+    ),
+)
+MANAGER_BY_NAME = {op[0]: op for op in MANAGER_OPS}
+
+
+def _state_of(result, array):
+    """The manager (and data) an operation's result goes on with."""
+    if isinstance(result, tuple) and len(result) == 2:
+        first, second = result
+        if _is_manager(first):
+            return first, second if isinstance(second, np.ndarray) else array
+    return (result, array) if _is_manager(result) else (None, array)
+
+
+def _is_manager(value):
+    return type(value).__name__ == "CoordManager"
+
+
+def manager_chain(seed: int):
+    """A manager case and the operations to run on it, drawn from dascore's."""
+    rng = np.random.default_rng(seed + 104_729)
+    case = manager_case(seed)
+    try:
+        cm = build_manager(dascore, case)
+    except Exception:
+        return case, []
+    array = _data(cm) if cm.dims or cm.scalar else None
+    weights = np.array([op[1] for op in MANAGER_OPS], dtype=float)
+    steps = []
+    for _ in range(int(rng.integers(1, 6))):
+        if cm is None:
+            break
+        op = MANAGER_OPS[int(rng.choice(len(MANAGER_OPS), p=weights / weights.sum()))]
+        params = op[2](rng, cm)
+        steps.append((op[0], params))
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = op[3](cm, array, **copy.deepcopy(params))
+        except Exception:
+            break
+        cm, array = _state_of(result, array)
+    return case, steps
+
+
+def run_manager_chain(dc, case, steps):
+    """Build the case with dc and run each step, keeping every result."""
+    cm = build_manager(dc, case)
+    array = _data(cm) if cm.dims or cm.scalar else None
+    out = [cm]
+    for name, params in steps:
+        result = MANAGER_BY_NAME[name][3](cm, array, **copy.deepcopy(params))
+        out.append(result)
+        cm, array = _state_of(result, array)
+        if cm is None:
+            break
+    return out

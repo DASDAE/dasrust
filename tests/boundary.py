@@ -14,7 +14,8 @@ AssertionError, TypeError, OverflowError or ZeroDivisionError, numpy's
 ufunc refusals among them), which still matches by that builtin class;
 numpy's RuntimeWarnings; and the input a pydantic ValidationError shows.
 
-On the daso3 side every coordinate and summary must be daso3's own class.
+On the daso3 side every coordinate, manager and summary must be daso3's own
+class.
 
 Ids compare exactly, except those from a random root (a patch made in
 memory, an object array's labels): an id dascore gives differently when the
@@ -137,7 +138,11 @@ _COORD = (
     daso3.core.CoordString,
 )
 # What daso3 must make itself rather than forward.
-_PRODUCED = (dascore.core.coords.BaseCoord, dascore.core.coords.CoordSummary)
+_PRODUCED = (
+    dascore.core.coords.BaseCoord,
+    dascore.core.coords.CoordSummary,
+    dascore.core.coordmanager.CoordManager,
+)
 _ROOTS = (
     (_PATCH, "patch"),
     (_SPOOL, "spool"),
@@ -325,6 +330,8 @@ class _Comparer:
 
     def _coords(self, a, b, path):
         self.compare(a.dims, b.dims, f"{path}.dims")
+        self.compare(a.scalar, b.scalar, f"{path}.scalar")
+        self.compare(a.shape, b.shape, f"{path}.shape")
         self.compare(tuple(a.keys()), tuple(b.keys()), f"{path}.keys()")
         self.compare(a.dim_map, b.dim_map, f"{path}.dim_map")
         for name in a.keys():

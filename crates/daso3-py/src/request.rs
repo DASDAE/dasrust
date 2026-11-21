@@ -132,11 +132,24 @@ pub fn summary_in(spec: &Bound<'_, PyDict>) -> PyResult<Summary> {
             .ok_or_else(|| PyTypeError::new_err(format!("a summary states {key}")))
     };
     let dtype = opt(&get("dtype")?, dtype_in)?.map(|d| d.dtype);
+    let range_like = get("range_like")?.is_truthy()?;
+    // the engine refuses a summary that is no range before reading its ends
+    let end = |key: &str| -> PyResult<Num> {
+        if !range_like {
+            return Ok(Num::PyInt(0));
+        }
+        crate::convert::num_in(&get(key)?)
+    };
+    let step = if range_like {
+        opt_num(Some(&get("step")?))?
+    } else {
+        None
+    };
     Ok(Summary {
-        range_like: get("range_like")?.is_truthy()?,
-        min: crate::convert::num_in(&get("min")?)?,
-        max: crate::convert::num_in(&get("max")?)?,
-        step: opt_num(Some(&get("step")?))?,
+        range_like,
+        min: end("min")?,
+        max: end("max")?,
+        step,
         dtype,
         len: get("len")?.extract()?,
         terms: get("terms")?.extract()?,

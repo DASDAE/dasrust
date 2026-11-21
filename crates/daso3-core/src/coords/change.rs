@@ -108,6 +108,15 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
 
 /// The furthest a coordinate's label sits from these labels, in steps
 /// (`_shift`).
+/// `np.max`'s step: a NaN on either side wins.
+fn nan_max(most: f64, x: f64) -> f64 {
+    if most.is_nan() || x.is_nan() {
+        f64::NAN
+    } else {
+        most.max(x)
+    }
+}
+
 pub fn shift(
     coord: &NumericCoord,
     data: &Column,
@@ -138,12 +147,12 @@ pub fn shift(
         let ns = |x: Num| x.ns_ticks().unwrap_or(i64::MIN);
         let most = pairs
             .map(|(a, b)| ns(a).wrapping_sub(ns(b)).wrapping_abs() as f64)
-            .fold(f64::NEG_INFINITY, f64::max);
+            .fold(f64::NEG_INFINITY, nan_max);
         most / (ns(step) as f64).abs()
     } else {
         let most = pairs
             .map(|(a, b)| (a.as_f64() - b.as_f64()).abs())
-            .fold(f64::NEG_INFINITY, f64::max);
+            .fold(f64::NEG_INFINITY, nan_max);
         most / step.as_f64().abs()
     };
     Ok(moved)

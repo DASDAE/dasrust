@@ -286,7 +286,8 @@ class NumericCoord(RichRepr):
         raise TypeError(msg)
 
     def _get_index_values(self, indices):
-        return self._e.index_values(np.atleast_1d(indices).tolist())
+        values = self._e.index_values(np.ravel(indices).tolist())
+        return values.reshape(np.shape(indices))
 
     def __len__(self):
         return len(self._e)
@@ -370,13 +371,17 @@ class CoordString(RichRepr):
     get_discontinuities = dcc.BaseCoord.get_discontinuities
     _gap_tolerance = dcc.BaseCoord._gap_tolerance
     approx_equal = dcc.BaseCoord.approx_equal
-    to_summary = dcc.BaseCoord.to_summary
     _summary_fields = dcc.BaseCoord._summary_fields
     _summary_update = dcc.BaseCoord._summary_update
     _get_compatible_value = dcc.CoordString._get_compatible_value
     index = NumericCoord.index
     reduce_coord = NumericCoord.reduce_coord
     align_to = dcc.BaseCoord.align_to
+
+    def to_summary(self, dims=()):
+        """Get the summary info about the coord."""
+        summary = dcc.BaseCoord.to_summary(self, dims)
+        return CoordSummary.model_construct(**dict(summary))
 
     def min(self):
         """Return lexicographic minimum."""

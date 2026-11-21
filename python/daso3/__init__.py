@@ -11,6 +11,9 @@ from daso3._engine import __version__ as __version__
 from daso3._engine import get_num_threads as get_num_threads
 from daso3._engine import set_num_threads as set_num_threads
 from daso3.core import (
+    CoordManager as CoordManager,
+)
+from daso3.core import (
     CoordString as CoordString,
 )
 from daso3.core import (
@@ -24,6 +27,9 @@ from daso3.core import (
 )
 from daso3.core import (
     get_coord as get_coord,
+)
+from daso3.core import (
+    get_coord_manager as get_coord_manager,
 )
 
 _engine.set_worker(multiprocessing.parent_process() is not None)

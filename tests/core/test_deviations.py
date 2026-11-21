@@ -1,5 +1,8 @@
 """The deliberate differences from dascore listed in docs/deviations.md."""
 
+from fractions import Fraction
+
+import dascore
 import numpy as np
 import pytest
 from pydantic_core import ValidationError
@@ -16,6 +19,28 @@ class TestEmpty:
         coord = daso3.core.get_coord(data=np.array(5.0))
         out = coord.empty()
         assert out._partial and out.shape == () and out.dtype == np.float64
+
+
+class TestManager:
+    """Coordinate managers."""
+
+    def test_blank_keeps_its_fraction_step(self):
+        """Where dascore's step reads back as text, daso3's stays a Fraction."""
+
+        def step(dc):
+            blank = dc.core.get_coord(step=Fraction(1, 1024), shape=(101,))
+            return dc.get_coord_manager({"time": blank}, dims=("time",))["time"].step
+
+        assert step(dascore) == "1/1024"
+        assert step(daso3) == Fraction(1, 1024)
+
+    def test_unknown_private_says_so(self):
+        """A private name the manager lacks is named a dascore private."""
+        cm = daso3.get_coord_manager({"x": np.arange(3)}, dims=("x",))
+        with pytest.raises(AttributeError, match="dascore private `_nope` is not"):
+            cm._nope
+        held = cm.update(_extra=("x", np.ones(3)))
+        assert held._extra is held.coord_map["_extra"]
 
 
 def _snap_by_time(dc):

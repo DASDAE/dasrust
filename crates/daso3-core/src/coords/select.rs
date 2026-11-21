@@ -754,12 +754,19 @@ pub fn maybe_slice(inds: Vec<i64>, length: i64) -> Indexer {
 }
 
 /// Refuse sample positions the coordinate does not hold (`order` by samples).
-pub fn order_samples(coord: &NumericCoord, positions: &[i64]) -> Result<()> {
-    let n = coord.len()? as i64;
+pub fn order_samples(coord: &NumericCoord, positions: &[Num]) -> Result<()> {
+    let n = coord.len()? as i128;
     let missing: Vec<Num> = positions
         .iter()
-        .filter(|p| **p < -n || **p >= n)
-        .map(|p| Num::i64(*p))
+        .filter(|p| {
+            // a timedelta compares with the length in its own ticks
+            let at = match p {
+                Num::Time(t, _) => *t as i128,
+                other => other.int_value().unwrap_or(0),
+            };
+            at < -n || at >= n
+        })
+        .copied()
         .collect();
     refuse_missing(&missing)
 }

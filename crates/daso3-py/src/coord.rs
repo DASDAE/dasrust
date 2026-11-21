@@ -614,13 +614,24 @@ impl Coord {
         let np = crate::convert::numpy(py)?;
         let (taken, inds) = if samples {
             let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
-            if kind != "i" && kind != "u" {
+            // numpy counts timedeltas as integers, but refuses them as indices
+            if kind != "i" && kind != "u" && kind != "m" {
                 let msg = "Using an array input for select with samples requires integer dtype.";
                 return Err(crate::errors::to_py(py, Error::coord(msg), None));
             }
-            let positions = positions_in(array)?;
-            Coord::call(slf, |c| select::order_samples(c, &positions))?;
-            (array.clone(), positions)
+            let given: Vec<Num> = column_in(array)?.nums().collect();
+            if kind == "m" {
+                // the comparisons numpy warns about, as dascore makes them
+                let n = Coord::__len__(slf)? as i64;
+                array.call_method1("__ge__", (-n,))?;
+                array.call_method1("__lt__", (n,))?;
+            }
+            Coord::call(slf, |c| select::order_samples(c, &given))?;
+            if kind == "m" {
+                let msg = "arrays used as indices must be of integer (or boolean) type";
+                return Err(pyo3::exceptions::PyIndexError::new_err(msg));
+            }
+            (array.clone(), positions_in(array)?)
         } else {
             let values = column_in(array)?;
             let argsort: Option<Vec<i64>> = if Coord::call(slf, |c| c.direction())? == 0 {

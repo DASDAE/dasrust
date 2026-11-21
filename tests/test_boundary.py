@@ -389,8 +389,8 @@ class TestProvenance:
             assert_same(Outcome(coord), Outcome(coord))
 
     def test_forwarded_patch(self):
-        """A forwarded patch fails at its first coordinate."""
-        match = r"^patch.coords\['distance'\]: daso3 gave dascore"
+        """A forwarded patch fails at its coordinate manager."""
+        match = r"^patch.coords: daso3 gave dascore"
         with pytest.raises(AssertionError, match=match):
             both(lambda dc: dc.get_example_patch())
 

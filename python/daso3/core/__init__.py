@@ -2,6 +2,7 @@
 
 import dascore.core
 
+from daso3.core.coordmanager import CoordManager, get_coord_manager
 from daso3.core.coords import (
     CoordString,
     CoordSummary,
@@ -10,7 +11,15 @@ from daso3.core.coords import (
     get_coord,
 )
 
-__all__ = ["CoordString", "CoordSummary", "NumericCoord", "concat_coords", "get_coord"]
+__all__ = [
+    "CoordManager",
+    "CoordString",
+    "CoordSummary",
+    "NumericCoord",
+    "concat_coords",
+    "get_coord",
+    "get_coord_manager",
+]
 
 
 def __getattr__(name: str):

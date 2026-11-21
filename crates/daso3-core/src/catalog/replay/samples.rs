@@ -6,8 +6,6 @@
 use super::ends::{Ends, get};
 use super::track::Tracker;
 use super::{Sel, State};
-use crate::index::error::{Error, Result};
-use crate::relation::Family;
 use crate::relation::defs::Bound;
 
 /// Python's slice clamping of one end against a count, as dascore counts
@@ -64,7 +62,7 @@ fn counted_ticks(
     }
 }
 
-pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) -> Result<()> {
+pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
     let columns = state.columns(name);
     let n = state.len();
     let stepped = |state: &State, c: usize| {
@@ -72,23 +70,14 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) -
     };
     let Sel::Samples(start, stop) = sel else {
         tracker.lose(state, name);
-        return Ok(());
+        return;
     };
     if !columns.iter().any(|&c| stepped(state, c)) {
         tracker.lose(state, name);
-        return Ok(());
+        return;
     }
     let lost = tracker.lost(state, name);
     tracker.by_samples(state, name, (*start, *stop));
-    // dascore reads a column of mixed families' steps as floats, which a
-    // duration refuses
-    let ticked = columns
-        .iter()
-        .any(|&c| state.rel.coords[c].family != Family::Num && stepped(state, c));
-    if state.mixed(name) && ticked {
-        let msg = "float() argument must be a string or a real number, not 'Timedelta'";
-        return Err(Error::Type(msg.into()));
-    }
     let followed = tracker.sample_ends(state, name);
     for c in columns {
         let col = &state.rel.coords[c];
@@ -137,7 +126,6 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) -
         col.hi = his.finish();
         col.step = steps.finish();
     }
-    Ok(())
 }
 
 fn le(a: &Bound, b: &Bound) -> bool {

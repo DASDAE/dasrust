@@ -113,8 +113,8 @@ trait Scalar: Copy + PartialOrd {
     fn plus(self, other: Self) -> Self;
     fn percent(min: Self, max: Self, p: f64) -> Self;
     /// What an offset adds to a row of these units, None where it cannot
-    /// be added (the arithmetic would fail).
-    fn offset(amount: &Amount, units: Option<&str>, mixed: bool) -> Option<Self>;
+    /// be added.
+    fn offset(amount: &Amount, units: Option<&str>) -> Option<Self>;
     /// Whether an infinite offset leaves the end open.
     const TIME: bool;
 }
@@ -127,7 +127,7 @@ impl Scalar for f64 {
     fn percent(min: f64, max: f64, p: f64) -> f64 {
         (if p >= 0.0 { min } else { max }) + p / 100.0 * (max - min)
     }
-    fn offset(amount: &Amount, units: Option<&str>, _: bool) -> Option<f64> {
+    fn offset(amount: &Amount, units: Option<&str>) -> Option<f64> {
         match amount {
             Amount::Number { num, .. } => Some(*num),
             Amount::Duration(_) => None,
@@ -149,8 +149,8 @@ impl Scalar for f32 {
     fn percent(min: f32, max: f32, p: f64) -> f32 {
         (if p >= 0.0 { min } else { max }) + (p / 100.0) as f32 * (max - min)
     }
-    fn offset(amount: &Amount, units: Option<&str>, mixed: bool) -> Option<f32> {
-        f64::offset(amount, units, mixed).map(|x| x as f32)
+    fn offset(amount: &Amount, units: Option<&str>) -> Option<f32> {
+        f64::offset(amount, units).map(|x| x as f32)
     }
 }
 
@@ -162,25 +162,17 @@ impl Scalar for i128 {
     fn percent(min: i128, max: i128, p: f64) -> i128 {
         (if p >= 0.0 { min } else { max }) + ((max - min) as f64 * (p / 100.0)) as i128
     }
-    fn offset(amount: &Amount, _: Option<&str>, mixed: bool) -> Option<i128> {
-        // a frame of mixed families adds the value itself, which only a
-        // duration does to a time
+    fn offset(amount: &Amount, _: Option<&str>) -> Option<i128> {
         match amount {
             Amount::Duration(t) => Some(*t as i128),
-            Amount::Number { ticks, .. } | Amount::Quantity { ticks, .. } if !mixed => {
+            Amount::Number { ticks, .. } | Amount::Quantity { ticks, .. } => {
                 ticks.map(|t| t as i128)
             }
-            _ => None,
         }
     }
 }
 
-fn resolve<T: Scalar>(
-    end: &Rel,
-    (min, max, open): (T, T, T),
-    units: Option<&str>,
-    mixed: bool,
-) -> Resolved<T> {
+fn resolve<T: Scalar>(end: &Rel, (min, max, open): (T, T, T), units: Option<&str>) -> Resolved<T> {
     let open_end = |unresolved| Resolved {
         value: open,
         unresolved,
@@ -194,8 +186,8 @@ fn resolve<T: Scalar>(
             unresolved: false,
             from_start: None,
         },
-        Rel::Offset(o) if T::TIME && !mixed && !o.finite => open_end(false),
-        Rel::Offset(o) => match T::offset(&o.amount, units, mixed) {
+        Rel::Offset(o) if T::TIME && !o.finite => open_end(false),
+        Rel::Offset(o) => match T::offset(&o.amount, units) {
             Some(offset) => Resolved {
                 value: if o.from_start { min } else { max }.plus(offset),
                 unresolved: false,
@@ -211,11 +203,11 @@ fn resolve<T: Scalar>(
 fn window<T: Scalar>(
     (lo, hi): (&Rel, &Rel),
     (min, max): (T, T),
-    (units, mixed, uncertain): (Option<&str>, bool, bool),
+    (units, uncertain): (Option<&str>, bool),
     tiny: impl Fn(T, T) -> bool,
 ) -> (T, T, bool, bool) {
-    let left = resolve(lo, (min, max, min), units, mixed);
-    let right = resolve(hi, (min, max, max), units, mixed);
+    let left = resolve(lo, (min, max, min), units);
+    let right = resolve(hi, (min, max, max), units);
     let unresolved = left.unresolved || right.unresolved || uncertain;
     let same = left.from_start.is_some() && left.from_start == right.from_start;
     let min_to_max = left.from_start == Some(true) && right.from_start == Some(false);
@@ -259,7 +251,6 @@ pub fn replay(state: &mut State, selection: &Selection, uncertain: &Uncertain) {
             state.set_modified(modified);
             continue;
         }
-        let mixed = state.mixed(name);
         let blind = uncertain
             .iter()
             .find(|(x, _)| x == name)
@@ -286,7 +277,7 @@ pub fn replay(state: &mut State, selection: &Selection, uncertain: &Uncertain) {
             modified[i] |= narrow;
             let units = col.units.is_valid(i).then(|| col.units.value(i));
             let doubt = blind.is_some_and(|b| b.contains(&state.at[i]));
-            let how = (units, mixed, doubt);
+            let how = (units, doubt);
             match (get(&col.lo, i), get(&col.hi, i)) {
                 (Some(Bound::Num(min)), Some(Bound::Num(max))) if narrow => {
                     let (min, max) = (min as f32, max as f32);

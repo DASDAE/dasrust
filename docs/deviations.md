@@ -32,6 +32,40 @@ Where dascore fails through Python or numpy rather than on purpose, daso3 fails 
 
 Test: `tests/core/test_deviations.py::TestIncidental`.
 
+## Spool selection
+
+Where dascore's frame holds a coordinate's envelopes as one column of objects (the patches state it in several kinds), its selection replay reads the column as a whole; daso3 replays each row in its own kind, as dascore does for a spool of one kind. The spool chains leave these inputs out.
+
+### A sample range counts each row in its own kind
+
+A sample range over a coordinate that durations and numbers share raises `TypeError` in dascore when the rows are presented or iterated (`patch_local_adjusted_envelopes` casts the column of steps to floats). daso3 counts each row's samples in its own kind: each row is the one its patch gives in a spool of its own.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_samples_count_each_family`.
+
+### A relative offset resolves in each row's kind
+
+On such a coordinate dascore adds a relative selection's number to each duration as it is, which fails, and leaves the row unresolved: its contents keep the whole envelope, wider than what loads, and an infinite offset blanks its size where a spool of one kind leaves it whole. daso3 resolves each row in its kind, a number as seconds on a time row and an infinite offset as no bound.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_relative_offsets_resolve_per_family`.
+
+### A rider's ends are rounded only where its labels are floats
+
+dascore moves the ends of every coordinate riding a selected dimension outward for float rounding when any row in the spool holds float labels for it, so an integer rider beside a float one presents `9.99997` for `10`. daso3 decides per row: integer and time labels are their own ends.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_rider_rounding_per_row`.
+
+### Envelopes present as float64 after a relative selection
+
+Where every row holds a coordinate as float32, dascore's frame presents its `_min` and `_max` columns as float32 after a relative selection, its per-group float32 arithmetic concatenated back. daso3 resolves the window in float32 as dascore does and presents the values as float64, as after every other selection.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_float32_envelopes_present_as_float64`.
+
+### A non-integer sample range raises when a patch loads
+
+`select(x=(0.5, 2), samples=True)` raises `ParameterError` when a patch loads, in both. Followed by a relative selection of the same coordinate, dascore raises it already at `len` and `get_contents`, where its replay reselects the coordinate; daso3 raises it at load.
+
+Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_error_at_load`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

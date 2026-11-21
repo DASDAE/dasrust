@@ -470,8 +470,7 @@ impl Tracker {
     }
 
     /// The ends of what source rows keep of a name: each one's least and
-    /// greatest label kept. Where any of the rows holds float labels, as
-    /// one array of their ends does, a label is moved outward for rounding,
+    /// greatest label kept, a float label moved outward for rounding,
     /// except at an end of what its row first held, which its envelope
     /// states.
     fn ends(
@@ -481,24 +480,15 @@ impl Tracker {
         key: &str,
         rows: &[usize],
     ) -> Vec<Option<(Bound, Bound)>> {
-        let mut found = vec![];
-        for &r in rows {
-            let coord = self.held(state, name).coords[r].clone();
-            let kept = self.kept(key);
-            let (lo, hi, size) = (kept.lo[r], kept.hi[r], kept.size[r]);
-            let part = coord.and_then(|c| sliced(&c, Slice::new(Some(lo), Some(hi + 1))).ok());
-            let ends = part.as_ref().and_then(|p| extremes(p));
-            let float = part.is_some_and(|p| p.num_dtype().is_float());
-            found.push((ends, float, lo == 0, hi == size - 1));
-        }
-        let float = found.iter().any(|x| x.1);
         rows.iter()
-            .zip(found)
-            .map(|(&r, (ends, _, first, last))| {
-                let (min, max) = ends?;
-                match (min, max) {
-                    (Bound::Num(min), Bound::Num(max)) if float => {
-                        self.outward(state, name, r, (min, max), (first, last))
+            .map(|&r| {
+                let coord = self.held(state, name).coords[r].clone()?;
+                let kept = self.kept(key);
+                let (lo, hi, size) = (kept.lo[r], kept.hi[r], kept.size[r]);
+                let part = sliced(&coord, Slice::new(Some(lo), Some(hi + 1))).ok()?;
+                match extremes(&part)? {
+                    (Bound::Num(min), Bound::Num(max)) if part.num_dtype().is_float() => {
+                        self.outward(state, name, r, (min, max), (lo == 0, hi == size - 1))
                     }
                     other => Some(other),
                 }

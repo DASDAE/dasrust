@@ -120,7 +120,7 @@ pub fn replay(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result
     for (p, selection) in log.iter().enumerate() {
         if selection.samples {
             for (name, sel) in &selection.coords {
-                samples::replay(&mut state, &mut tracker, name, sel)?;
+                samples::replay(&mut state, &mut tracker, name, sel);
             }
             tracker.trim(&mut state, selection, true);
             continue;
@@ -209,14 +209,6 @@ impl State {
         self.shown
             .iter()
             .any(|s| s.name == col.name && s.families.contains(&col.family))
-    }
-
-    /// Whether the frame presents a name's envelopes as objects, its
-    /// families mixed in one column.
-    pub fn mixed(&self, name: &str) -> bool {
-        self.shown
-            .iter()
-            .any(|s| &*s.name == name && s.families.len() > 1)
     }
 
     /// The positions of the presented columns of a name.

@@ -99,7 +99,7 @@ class TestCounterpart:
             x = np.arange(5, dtype=np.float32) * np.float32(0.1)
             spool = dc.spool([p.set_units(x="m") for p in _spool(dc, {"x": x})])
             out = spool.select(x=(-0.3 * m, 0.1 * m), relative=True)
-            # dascore presents these columns as float32 (a proposed deviation)
+            # dascore presents these columns as float32 (a deviation)
             ends = out.get_contents()[["x_min", "x_max"]].astype("float64")
             return len(out), ends, list(out)
 

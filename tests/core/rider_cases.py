@@ -26,15 +26,21 @@ def _pick(rng, options):
 
 
 def rider_case(seed: int) -> list[dict]:
-    """The specs of a seeded spool's patches."""
+    """
+    The specs of a seeded spool's patches. Each coordinate holds one kind
+    in every patch: dascore rounds an integer rider's ends as floats
+    beside a float one's (a deviation).
+    """
     rng = np.random.default_rng([seed, 7])
+    x = _pick(rng, ["int", "float", "down"])
+    y = _pick(rng, ["linear", "int", "irregular"])
     patches = []
     for k in range(int(rng.integers(1, 4))):
         patches.append(
             {
                 "n": int(rng.integers(2, 7)),
-                "x": (_pick(rng, ["int", "float", "down"]), _pick(rng, [0, 2, 10]) + k),
-                "y": _pick(rng, ["linear", "int", "irregular", None]),
+                "x": (x, _pick(rng, [0, 2, 10]) + k),
+                "y": y if rng.random() < 0.75 else None,
                 "z": bool(rng.random() < 0.3),
                 "time": _pick(rng, [None, "fraction", "ns"]),
                 "m": int(rng.integers(2, 5)),

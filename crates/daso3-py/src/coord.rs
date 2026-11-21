@@ -1302,6 +1302,104 @@ impl Coord {
         out.call_method1("reshape", (np.getattr("shape")?.call1((indices,))?,))
     }
 
+    /// The index a value (or each of an array of them) would occupy; None
+    /// for a scalar past the coordinate in the direction asked.
+    #[pyo3(signature = (value, forward=true))]
+    fn _get_index<'py>(
+        slf: &Bound<'py, Self>,
+        value: &Bound<'py, PyAny>,
+        forward: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let args = PyTuple::new(py, [value])?;
+        let mut value = Coord::_get_compatible_value(slf, &args, None)?;
+        if value.is_none() {
+            return Ok(value);
+        }
+        let np = numpy(py)?;
+        let array = value.is_instance(np.getattr("ndarray")?.as_any())?;
+        if array && value.getattr("ndim")?.extract::<usize>()? == 0 {
+            value = value.get_item(PyTuple::empty(py))?;
+        }
+        if value.is_instance(python!(py, "collections.abc", "Sized")?)? {
+            let values: Vec<Num> = column_in(&value)?.nums().collect();
+            let out = Coord::call(slf, |c| match c.grid() {
+                None => select::searched_index(c, &values, forward),
+                Some(_) => values
+                    .iter()
+                    .map(|v| select::index_many(c, *v, forward))
+                    .collect(),
+            })?;
+            let n = out.len();
+            return column_out(
+                py,
+                &Column::i64s(out),
+                &CoordDType::native(DType::I64),
+                &[n],
+            );
+        }
+        let value = num_in(&value)?;
+        // stored labels answer by search, with no end checks, as dascore's do
+        let out = Coord::call(slf, |c| match c.grid() {
+            None => select::searched_index(c, &[value], forward).map(|v| Some(v[0] as i128)),
+            Some(_) => select::get_index(c, Some(value), forward),
+        })?;
+        obj(py, out.map(|i| i as i64))
+    }
+
+    /// The first sample of each run.
+    fn _run_offsets<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let offsets: Vec<i64> = slf
+            .get()
+            .inner
+            .offsets()
+            .iter()
+            .map(|&x| x as i64)
+            .collect();
+        let n = offsets.len();
+        let column = Column::i64s(offsets);
+        column_out(slf.py(), &column, &CoordDType::native(DType::I64), &[n])
+    }
+
+    /// The labels of one run (one of `runs`, or a grid like them), at these
+    /// indices or all of them.
+    #[pyo3(signature = (run, indices=None))]
+    fn _run_labels<'py>(
+        slf: &Bound<'py, Self>,
+        run: &Bound<'py, PyAny>,
+        indices: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let dtype = slf.get().dtype(py)?;
+        if run.is_instance(python!(py, "dascore.core.coords", "Labels")?)? {
+            let sources = slf.get().sources(py)?;
+            let values =
+                python!(py, "dascore.core.coords", "_source")?.call1((sources, run, dtype))?;
+            return match indices.filter(|i| !i.is_none()) {
+                Some(i) => values.get_item(i),
+                None => Ok(values),
+            };
+        }
+        let indices = match indices.filter(|i| !i.is_none()) {
+            Some(i) => i.clone(),
+            None => numpy(py)?
+                .getattr("arange")?
+                .call1((run.getattr("count")?,))?,
+        };
+        run.call_method1("labels", (indices, dtype))
+    }
+
+    /// The coordinate holding the samples a range of positions names.
+    fn _slice_runs(slf: &Bound<'_, Self>, indices: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let span = index::Span {
+            start: indices.getattr("start")?.extract()?,
+            stop: indices.getattr("stop")?.extract()?,
+            step: indices.getattr("step")?.extract()?,
+        };
+        let out = Coord::call(slf, |c| index::slice_runs(c, span))?;
+        Coord::public(slf, out)
+    }
+
     fn __len__(slf: &Bound<'_, Self>) -> PyResult<usize> {
         Coord::call(slf, |c| c.len())
     }

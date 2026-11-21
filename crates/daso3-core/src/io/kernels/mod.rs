@@ -16,6 +16,8 @@ use crate::lazy::source::Stored;
 
 /// A format the engine reads natively.
 pub trait Kernel: Sync {
+    /// The kernel's name.
+    fn name(&self) -> &'static str;
     /// The dascore (format, version) pairs the kernel stands for.
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];
     /// The dascore definitions it replaces, beyond detection's.

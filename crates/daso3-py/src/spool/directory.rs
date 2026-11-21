@@ -147,7 +147,7 @@ pub fn file_spool<'py>(
             path.str()?
         )));
     }
-    let found = python!(py, "dascore", "get_format")?.call1((path,))?;
+    let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
     let (format, version): (String, String) = found.extract()?;
     let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
         .call1((path,))?
@@ -156,30 +156,47 @@ pub fn file_spool<'py>(
     // unmeasured rather than promised
     let stats = python!(py, "dascore.io.index.indexer", "scan_unit_stats")?;
     let before: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("file_format", &format)?;
-    kwargs.set_item("file_version", &version)?;
-    kwargs.set_item("progress", py.None())?;
-    kwargs.set_item("snap", py.None())?;
-    let summaries = python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))?;
+    let native = crate::io::ingest::file_record(py, path, &local, &format, &version)?;
+    let summaries = match &native {
+        Some(_) => None,
+        None => {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("file_format", &format)?;
+            kwargs.set_item("file_version", &version)?;
+            kwargs.set_item("progress", py.None())?;
+            kwargs.set_item("snap", py.None())?;
+            Some(python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))?)
+        }
+    };
     let after: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
-    let mtimes = PyDict::new(py);
-    let sizes = PyDict::new(py);
-    if let (Some(m), Some(s)) = before
-        && before == after
-    {
-        let key = python!(py, "builtins", "str")?.call1((&local,))?;
-        mtimes.set_item(&key, m)?;
-        sizes.set_item(&key, s)?;
-    }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("mtimes_ns", mtimes)?;
-    kwargs.set_item("sizes_bytes", sizes)?;
-    let records: Vec<Record> = python!(py, "dascore.io.index.ingest", "summaries_to_records")?
-        .call((&summaries,), Some(&kwargs))?
-        .try_iter()?
-        .map(|r| record(&r?))
-        .collect::<PyResult<_>>()?;
+    let measured = match before {
+        (Some(m), Some(s)) if before == after => Some((m, s)),
+        _ => None,
+    };
+    let records: Vec<Record> = match (native, &summaries) {
+        (Some(mut made), _) => {
+            (made.mtime_ns, made.size_bytes) = (measured.map(|x| x.0), measured.map(|x| x.1));
+            vec![made]
+        }
+        (None, Some(summaries)) => {
+            let mtimes = PyDict::new(py);
+            let sizes = PyDict::new(py);
+            if let Some((m, s)) = measured {
+                let key = python!(py, "builtins", "str")?.call1((&local,))?;
+                mtimes.set_item(&key, m)?;
+                sizes.set_item(&key, s)?;
+            }
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("mtimes_ns", mtimes)?;
+            kwargs.set_item("sizes_bytes", sizes)?;
+            python!(py, "dascore.io.index.ingest", "summaries_to_records")?
+                .call((summaries,), Some(&kwargs))?
+                .try_iter()?
+                .map(|r| record(&r?))
+                .collect::<PyResult<_>>()?
+        }
+        (None, None) => unreachable!("scanned where not made natively"),
+    };
     let shift = max_shift(py)?;
     let version_text: String = python!(py, "dascore", "__version__")?.extract()?;
     let fresh = Fresh {
@@ -214,18 +231,13 @@ pub fn file_spool<'py>(
     // each source read under the decode its format gives by default
     let snaps = PyDict::new(py);
     let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
-    for summary in summaries.try_iter()? {
-        let summary = summary?;
+    for record in &records {
         let kwargs = PyDict::new(py);
-        kwargs.set_item("format", summary.getattr("source_format")?)?;
-        kwargs.set_item("version", summary.getattr("source_version")?)?;
+        kwargs.set_item("format", &record.format)?;
+        kwargs.set_item("version", &record.version)?;
         let io = manager.call_method("get_fiberio", (), Some(&kwargs))?;
-        let posix: String = python!(py, "builtins", "str")?
-            .call1((summary.getattr("source_path")?,))?
-            .extract::<String>()?
-            .replace(std::path::MAIN_SEPARATOR, "/");
         let snap = python!(py, "dascore.io.core", "_resolve_snap")?.call1((io, py.None()))?;
-        snaps.set_item(posix, snap)?;
+        snaps.set_item(&record.path, snap)?;
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("snaps", snaps)?;

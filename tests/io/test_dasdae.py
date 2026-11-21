@@ -222,13 +222,28 @@ class TestWritten:
         both(lambda dc: dc.scan(tmp_path, ext=".h5"))
 
     def test_spool_rows(self, tmp_path):
-        """A spool's rows of a written file fill natively."""
+        """A file's spool is indexed natively, and its rows are read
+        natively, lazily, and filled natively.
+        """
         path = _write(tmp_path, "example", "2")
+        assert _native(lambda: daso3.spool(path)) == (1, 0)
+        spool = daso3.spool(path)
+        assert _native(lambda: spool[0]) == (1, 0)
+        assert _native(lambda: daso3.spool(tmp_path).update(progress=None)[0]) == (2, 0)
+        both(lambda dc: dc.spool(path).get_contents())
         _, read = _native(lambda: both(lambda dc: dc.spool(path)[0]))
         assert read
         selected = lambda dc: dc.spool(path).select(time=(None, T0))[0]  # noqa: E731
         _, read = _native(lambda: both(selected))
         assert read
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_big_endian_rows(self, tmp_path, native):
+        """Spools of big-endian data read as dascore's, either reader."""
+        path = _write(tmp_path, "big_endian", "2")
+        with daso3.native_readers(native):
+            both(lambda dc: dc.spool(path)[0])
+            both(lambda dc: dc.spool(tmp_path).update(progress=None)[0])
 
 
 class TestIngest:
@@ -348,6 +363,8 @@ class TestEligible:
     def test_replaced(self, tmp_path, monkeypatch, method):
         """A replaced metadata or array method is dascore's to run."""
         path = _write(tmp_path, "example", "2")
+        # dascore caches each reader's default snap from its method's signature
+        daso3.read(path)
         cls = type(FiberIO.manager.get_fiberio(format="DASDAE", version="2"))
         original = getattr(cls, method)
 

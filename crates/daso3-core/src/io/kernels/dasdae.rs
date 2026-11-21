@@ -605,6 +605,10 @@ pub struct Dasdae;
 pub static DASDAE: Dasdae = Dasdae;
 
 impl Kernel for Dasdae {
+    fn name(&self) -> &'static str {
+        "dasdae"
+    }
+
     fn stands_for(&self) -> &'static [(&'static str, &'static str)] {
         &[("DASDAE", "1"), ("DASDAE", "2")]
     }

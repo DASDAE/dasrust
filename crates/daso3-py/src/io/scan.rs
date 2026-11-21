@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::format::{Detected, detect, local_file, open};
-use super::{dasdae, kernel_io, switch};
+use super::{kernel_io, meta, switch};
 use crate::py::Maybe;
 
 /// Whether an error is an instance of a dascore exception class.
@@ -280,7 +280,7 @@ impl<'py> Scan<'py> {
             .core
             .getattr("_resolve_snap")?
             .call1((io, &self.snap))?;
-        let Some(patches) = dasdae::metadata(py, &file, None, &snap)? else {
+        let Some(patches) = meta::metadata(py, io, &file, None, &snap)? else {
             return Ok(None);
         };
         self.core

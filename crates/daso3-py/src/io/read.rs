@@ -1,14 +1,13 @@
 //! `read`: a native kernel's file read as dascore's `FiberIO.read` reads
 //! it (selection, attr filters, ids, the reader's array windows), its data
-//! filled by the engine at once; every other file read by dascore, its
-//! patches converted.
+//! filled by the engine at once, or left to fill when asked for (a spool
+//! row's read); every other file read by dascore, its patches converted.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::io::h5::File;
-use daso3_core::io::kernels::Natives;
 use daso3_core::lazy::block::Block;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{OnChange, Source, Stored};
@@ -16,8 +15,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::format::{Detected, detect, local_file, open, unknown};
-use super::{dasdae, kernel_io, natives, switch};
+use super::{kernel_io, meta, natives, switch};
 use crate::convert::dtype_in;
+use crate::lazy::LazyArray;
 
 /// dascore's read, its patches as daso3's.
 fn dascore_read<'py>(
@@ -63,32 +63,54 @@ pub fn read<'py>(
     all.set_item("time", time.unwrap_or_else(none))?;
     all.set_item("distance", distance.unwrap_or_else(none))?;
     all.set_item("snap", snap.unwrap_or_else(none))?;
-    let delegate = |format: &Bound<'py, PyAny>, version: &Bound<'py, PyAny>| {
-        dascore_read(py, (&path, format, version), &all)
-    };
-    if !switch::enabled(py)? {
-        return delegate(&file_format, &file_version);
+    match attempt(py, &path, &file_format, &file_version, &all, false)? {
+        Attempt::Read(out) => Ok(out),
+        Attempt::Dascore(format, version) => dascore_read(py, (&path, &format, &version), &all),
     }
-    let source = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((&path,))?;
+}
+
+/// What a read of a path came to: natively read, or dascore's to read
+/// with this format and version.
+pub enum Attempt<'py> {
+    Read(Bound<'py, PyAny>),
+    Dascore(Bound<'py, PyAny>, Bound<'py, PyAny>),
+}
+
+/// `dascore.read(path, file_format, file_version, **all)` natively, where a
+/// kernel reads the file; `later` leaves each patch's data to fill when
+/// asked for, as a read under `reading_lazily` does.
+pub fn attempt<'py>(
+    py: Python<'py>,
+    path: &Bound<'py, PyAny>,
+    file_format: &Bound<'py, PyAny>,
+    file_version: &Bound<'py, PyAny>,
+    all: &Bound<'py, PyDict>,
+    later: bool,
+) -> PyResult<Attempt<'py>> {
+    let given = || Attempt::Dascore(file_format.clone(), file_version.clone());
+    if !switch::enabled(py)? {
+        return Ok(given());
+    }
+    let source = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((path,))?;
     let lazy = python!(py, "dascore.utils.array_api", "lazy_read_backend")?.call0()?;
     let Some(local) = local_file(&source)?.filter(|_| lazy.is_none()) else {
-        return delegate(&file_format, &file_version);
+        return Ok(given());
     };
     let Some(file) = open(py, &local) else {
-        return delegate(&file_format, &file_version);
+        return Ok(given());
     };
     // the reader: the format and version given, else detected
     let (format, version) = if file_format.is_truthy()? && file_version.is_truthy()? {
         (file_format.clone(), file_version.clone())
     } else {
         let none = py.None().into_bound(py);
-        match detect(py, &file, &local, &file_format, &file_version, &none)? {
+        match detect(py, &file, &local, file_format, file_version, &none)? {
             Detected::Format(f, v) => (
                 f.into_pyobject(py)?.into_any(),
                 v.into_pyobject(py)?.into_any(),
             ),
             Detected::Unknown => return Err(unknown(&source)?),
-            Detected::Dascore => return delegate(&file_format, &file_version),
+            Detected::Dascore => return Ok(given()),
         }
     };
     let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
@@ -97,16 +119,18 @@ pub fn read<'py>(
     kw.set_item("version", &version)?;
     let io = manager.call_method("get_fiberio", (), Some(&kw))?;
     if !kernel_io(&io)? {
-        return delegate(&format, &version);
+        return Ok(Attempt::Dascore(format, version));
     }
-    let file = Arc::new(file);
-    match native_read(py, &io, &file, &source, &version, &all)? {
-        Some(out) => Ok(out),
-        None => delegate(&format, &version),
-    }
+    Ok(
+        match native_read(py, &io, &file, &source, &version, all, later)? {
+            Some(out) => Attempt::Read(out),
+            None => Attempt::Dascore(format, version),
+        },
+    )
 }
 
-/// `FiberIO.read` of a file a kernel reads, or None where it declines.
+/// `FiberIO.read` of a file a kernel reads, its data filled now or left to
+/// fill `later`, or None where the kernel declines.
 fn native_read<'py>(
     py: Python<'py>,
     io: &Bound<'py, PyAny>,
@@ -114,6 +138,7 @@ fn native_read<'py>(
     source: &Bound<'py, PyAny>,
     version: &Bound<'py, PyAny>,
     given: &Bound<'py, PyDict>,
+    later: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let core = py.import("dascore.io.core")?;
     // what FiberIO.read is handed, as dascore's read hands it
@@ -152,7 +177,7 @@ fn native_read<'py>(
     } else {
         None
     };
-    let Some(patches) = dasdae::metadata(py, file, keys.as_ref(), &snap)? else {
+    let Some(patches) = meta::metadata(py, io, file, keys.as_ref(), &snap)? else {
         return Ok(None);
     };
     let count = patches.len();
@@ -286,26 +311,37 @@ fn native_read<'py>(
             .call_method1("narrow", (PyTuple::new(py, narrowing)?,))?;
         selected.push((patch, coords, narrowed, windows, residual, queries, key));
     }
-    // every window of the read, filled at once
+    // every window of the read, filled at once, or each left to fill later
+    // where it is one window of the stored array
     let natives = natives(py)?;
     natives.hold(file.clone());
-    let mut arrays = vec![];
-    for (patch, _, _, windows, _, _, key) in &selected {
+    let np = crate::convert::numpy(py)?;
+    let mut recipes = vec![];
+    for (patch, _, narrowed, windows, _, _, key) in &selected {
         let windows: Vec<(i64, i64)> = windows.extract()?;
-        let dtype = dtype_in(
-            &crate::convert::numpy(py)?
-                .getattr("dtype")?
-                .call1((patch.getattr("dtype")?,))?,
-        )?;
-        arrays.push(fill(
-            py,
-            file,
-            (&name, &version),
-            key,
-            &windows,
-            dtype,
-            &natives,
-        )?);
+        let dtype = dtype_in(&np.getattr("dtype")?.call1((patch.getattr("dtype")?,))?)?;
+        let recipe = stored(file, (&name, &version), key, narrowed, &windows, dtype)?;
+        let loadable = narrowed.getattr("loadable")?.is_truthy()?;
+        if later && !loadable {
+            python!(py, "dascore.utils.array_api", "decide_fallback")?.call1((
+                format!(
+                    "A {} patch cannot be read lazily here: it selects samples which are \
+                     not next to each other, or the format names no stored array to read \
+                     later",
+                    name.str()?
+                ),
+                "it was read into memory",
+            ))?;
+        }
+        recipes.push((recipe, later && loadable));
+    }
+    let mut arrays = vec![];
+    for (recipe, lazy) in recipes {
+        arrays.push(if lazy {
+            LazyArray::lazy(py, recipe)?.into_bound(py)
+        } else {
+            crate::lazy::filled_with(py, &recipe, &natives)?
+        });
     }
     let apply = python!(py, "dascore.utils.misc", "_apply_union_indexers")?;
     let attrs_of = core.getattr("_selected_read_attrs")?;
@@ -314,7 +350,12 @@ fn native_read<'py>(
     for ((patch, coords, narrowed, _, residual, queries, _), data) in
         selected.into_iter().zip(arrays)
     {
-        let data = apply.call1((&residual, data))?;
+        let lazy = data.is_instance_of::<LazyArray>();
+        let data = if lazy {
+            data
+        } else {
+            apply.call1((&residual, data))?
+        };
         let kw = PyDict::new(py);
         kw.set_item("coords", patch.getattr("coords")?)?;
         kw.set_item("new_coords", &coords)?;
@@ -345,32 +386,33 @@ fn native_read<'py>(
     Ok(Some(python!(py, "daso3", "spool")?.call1((out,))?))
 }
 
-/// One window of a patch's data, filled by the engine.
-fn fill<'py>(
-    py: Python<'py>,
+/// The recipe of one window of a patch's stored array: the file as its
+/// metadata were read from it, a patch's own source.
+fn stored<'py>(
     file: &File,
     reader: (&Bound<'py, PyAny>, &Bound<'py, PyAny>),
     key: &str,
+    narrowed: &Bound<'py, PyAny>,
     windows: &[(i64, i64)],
     dtype: CoordDType,
-    natives: &Natives,
-) -> PyResult<Bound<'py, PyAny>> {
+) -> PyResult<Recipe> {
     let shape: Vec<i64> = windows.iter().map(|(a, z)| z - a).collect();
-    let extent: Vec<i64> = file
-        .obj(&format!("/waveforms/{key}/data"))
-        .ok()
-        .flatten()
-        .and_then(|o| {
-            o.info()
-                .map(|i| i.shape.iter().map(|x| *x as i64).collect())
-        })
-        .unwrap_or_else(|| windows.iter().map(|w| w.1).collect());
+    let extent: Vec<i64> = narrowed.getattr("extent")?.extract()?;
+    let extent = if extent.len() == windows.len() {
+        extent
+    } else {
+        windows.iter().map(|w| w.1).collect()
+    };
     let stored = Stored {
         path: file.path.to_string_lossy().as_ref().into(),
         format: reader.0.extract::<String>()?.as_str().into(),
         version: reader.1.extract::<String>()?.as_str().into(),
         key: key.into(),
-        origin_id: "".into(),
+        origin_id: narrowed
+            .getattr("origin_id")?
+            .extract::<String>()?
+            .as_str()
+            .into(),
         dtype: dtype.clone(),
         layout: None,
         stat: Some(file.stat),
@@ -390,5 +432,5 @@ fn fill<'py>(
     block.src_axis = (0..ndim as i64).collect();
     block.src_start = windows.iter().map(|w| w.0).collect();
     block.src_extent = extent;
-    crate::lazy::filled_with(py, &Recipe::new(block), natives)
+    Ok(Recipe::new(block))
 }

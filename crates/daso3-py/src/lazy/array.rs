@@ -43,7 +43,7 @@ impl LazyArray {
     }
 
     /// A new lazy array of `recipe`, as a Python object.
-    fn lazy(py: Python<'_>, recipe: Recipe) -> PyResult<Py<PyAny>> {
+    pub(crate) fn lazy(py: Python<'_>, recipe: Recipe) -> PyResult<Py<PyAny>> {
         Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
     }
 

@@ -572,7 +572,8 @@ class TestReviewD3a2:
             "real = dascore.scan\n"
             "dascore.scan = lambda *a, **k: list(reversed(real(*a, **k)))\n"
             f"theirs = dascore.spool({str(two)!r}).get_contents()\n"
-            f"ours = daso3.spool({str(two)!r}).get_contents()\n"
+            "with daso3.native_readers(False):\n"
+            f"    ours = daso3.spool({str(two)!r}).get_contents()\n"
             "assert list(theirs['time_min']) == list(ours['time_min'])\n"
             "assert theirs['time_min'].iloc[0] > theirs['time_min'].iloc[1]\n"
         )

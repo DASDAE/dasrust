@@ -19,7 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
 use super::format::{Detected, detect, local_file, open};
-use super::{dasdae, kernel_io};
+use super::{kernel_io, meta};
 use crate::manager::Manager;
 use crate::spool::host::record;
 
@@ -115,12 +115,83 @@ fn native_unit(
     if !kernel_io(&io)? {
         return Ok(None);
     }
-    let core = py.import("dascore.io.core")?;
-    let identity = core.getattr("source_identity")?.call1((&path,))?;
-    let snap = core.getattr("_resolve_snap")?.call1((&io, &none))?;
-    let Some(members) = dasdae::metadata(py, &file, None, &snap)? else {
+    let shown = posix(&unit.abs);
+    let Some(patches) = patches(py, path.as_any(), &file, &io, limit, &shown)? else {
         return Ok(None);
     };
+    Ok(Some(Record {
+        path: shown,
+        format: io.getattr("name")?.extract()?,
+        version: io.getattr("version")?.extract()?,
+        mtime_ns: Some(unit.mtime_ns),
+        size_bytes: Some(unit.size_bytes),
+        path_attrs: None,
+        patches,
+    }))
+}
+
+/// The record of one file a kernel reads, as `dc.scan` with its format and
+/// version given and `summaries_to_records` make it, or None where it is
+/// dascore's to scan; its stat is the caller's to set.
+pub fn file_record(
+    py: Python<'_>,
+    path: &Bound<'_, PyAny>,
+    local: &Path,
+    format: &str,
+    version: &str,
+) -> PyResult<Option<Record>> {
+    if !super::switch::enabled(py)? {
+        return Ok(None);
+    }
+    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let kw = PyDict::new(py);
+    kw.set_item("format", format)?;
+    kw.set_item("version", version)?;
+    let io = manager.call_method("get_fiberio", (), Some(&kw))?;
+    if !kernel_io(&io)? {
+        return Ok(None);
+    }
+    let Some(file) = open(py, local) else {
+        return Ok(None);
+    };
+    let reload = python!(py, "dascore.io.core", "_get_reloadable_source_path")?.call1((path,))?;
+    let shown: String = python!(py, "builtins", "str")?
+        .call1((reload,))?
+        .extract()?;
+    let limit = crate::py::max_index_runs(py)?;
+    let Some(patches) = patches(py, path, &file, &io, limit, &shown)? else {
+        return Ok(None);
+    };
+    Ok(Some(Record {
+        path: shown.replace(std::path::MAIN_SEPARATOR, "/"),
+        format: io.getattr("name")?.extract()?,
+        version: io.getattr("version")?.extract()?,
+        mtime_ns: None,
+        size_bytes: None,
+        path_attrs: None,
+        patches,
+    }))
+}
+
+/// The patch records of a file a kernel reads, its patches stamped as a
+/// scan stamps them; None where the kernel declines it or it holds none.
+fn patches(
+    py: Python<'_>,
+    path: &Bound<'_, PyAny>,
+    file: &std::sync::Arc<daso3_core::io::h5::File>,
+    io: &Bound<'_, PyAny>,
+    limit: usize,
+    shown: &str,
+) -> PyResult<Option<Vec<Patch>>> {
+    let none = py.None().into_bound(py);
+    let core = py.import("dascore.io.core")?;
+    let identity = core.getattr("source_identity")?.call1((path,))?;
+    let snap = core.getattr("_resolve_snap")?.call1((io, &none))?;
+    let Some(members) = meta::metadata(py, io, file, None, &snap)? else {
+        return Ok(None);
+    };
+    core.getattr("_check_snap_names")?
+        .call1((PyList::new(py, &members)?, &snap, io))?;
     let kw = PyDict::new(py);
     kw.set_item("describe", true)?;
     kw.set_item("snap", &none)?;
@@ -134,16 +205,15 @@ fn native_unit(
             PyList::new(py, members)?,
             io.getattr("name")?,
             io.getattr("version")?,
-            &path,
+            path,
         ),
         Some(&kw),
     )?;
     let stamped: Vec<Bound<'_, PyAny>> = stamped.try_iter()?.collect::<PyResult<_>>()?;
-    let shown = posix(&unit.abs);
     let count = stamped.len();
     let mut patches = vec![];
     for (num, patch) in stamped.iter().enumerate() {
-        let mut made = patch_record(py, patch, limit, &shown)?;
+        let mut made = patch_record(py, patch, limit, shown)?;
         if count == 1 && !made.key.is_empty() && !made.key.starts_with('/') {
             made.key = String::new();
         } else if made.key.is_empty() && count > 1 {
@@ -151,18 +221,7 @@ fn native_unit(
         }
         patches.push(made);
     }
-    if patches.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(Record {
-        path: shown,
-        format: io.getattr("name")?.extract()?,
-        version: io.getattr("version")?.extract()?,
-        mtime_ns: Some(unit.mtime_ns),
-        size_bytes: Some(unit.size_bytes),
-        path_attrs: None,
-        patches,
-    }))
+    Ok((!patches.is_empty()).then_some(patches))
 }
 
 /// One patch's record (`patch_record`), from its metadata.

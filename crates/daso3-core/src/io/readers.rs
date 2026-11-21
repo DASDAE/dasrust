@@ -783,32 +783,120 @@ pub const HASHES: &[(&str, &str)] = &[
         "792b0ac222d3cd18dbf5428bea6ac233",
     ),
     (
+        "dascore.io.febus.a1utils._flatten_febus_info",
+        "57d6d65f301cee2dcafde27f8818cda6",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_block_time",
+        "9a9c3922bb531993ab4d61dbb6ac1d37",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_distance_coord",
+        "521ed9b43cad28a0ec2104426a20e8f3",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_febus_attrs",
+        "5e818391a0e26e38ef169ae4c5a93dbb",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_febus_coord_manager",
+        "2c6284f2bc2ef67705d4f4b5fd436046",
+    ),
+    (
         "dascore.io.febus.a1utils._get_febus_version_str",
         "563c21d34ff0a2c6c2ca1409cd4ebd37",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_source_patch_key",
+        "76a9a0d8a07c2215df3300eb7b807bba",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_time_coord",
+        "3af5af198dd100146b895426113a650c",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_zone_time",
+        "a9381c5baeb2f6361df362d787d24f35",
+    ),
+    (
+        "dascore.io.febus.a1utils._read_febus_array",
+        "7d6e2f79b7dd7ccc877cb0f7e69276a5",
+    ),
+    (
+        "dascore.io.febus.a1utils._step_from_ms",
+        "7bafee886059c8fd5ed60ba9ed374adc",
+    ),
+    (
+        "dascore.io.febus.a1utils._yield_attrs_coords",
+        "a7dec12179d852b51670f3370e8ee79f",
+    ),
+    (
+        "dascore.io.febus.core.Febus2.get_metadata",
+        "745d7b99c0631ad8cf11d859c52483e2",
     ),
     (
         "dascore.io.febus.core.Febus2.get_version",
         "4e391cdce0771eb0ccfe5b0684e86e0c",
     ),
     (
+        "dascore.io.febus.core.Febus2.read_array",
+        "54c2aeaa51c091d4d486e4f7cf03a849",
+    ),
+    (
+        "dascore.io.febus.core.FebusBSLH5V1.get_metadata",
+        "b4da20cdc3bab212a6b2aeb518229ae8",
+    ),
+    (
         "dascore.io.febus.core.FebusBSLH5V1.get_version",
         "a311653a35ee85bd486ca3040e6834fe",
+    ),
+    (
+        "dascore.io.febus.core.FebusBSLH5V1.read_array",
+        "50771aa4598e5ab87c40c18811087330",
     ),
     (
         "dascore.io.febus.core.FebusG1CSV1.get_version",
         "a1c7b7e594c0cc66fb0020318f32000a",
     ),
     (
+        "dascore.io.febus.core.FebusMTXH5V1.get_metadata",
+        "57b29c8da820dd9b62a4a84d98a57e7b",
+    ),
+    (
         "dascore.io.febus.core.FebusMTXH5V1.get_version",
         "3b570740b3c70e9121f6b21a8b2c124a",
+    ),
+    (
+        "dascore.io.febus.core.FebusMTXH5V1.read_array",
+        "af47a388022ec5a90bf59fc0fb82b3fc",
+    ),
+    (
+        "dascore.io.febus.core.FebusT1V1.get_metadata",
+        "876572ba489ea087f95b7e57f8991969",
     ),
     (
         "dascore.io.febus.core.FebusT1V1.get_version",
         "4a281be514a142db777affaa42a38dee",
     ),
     (
+        "dascore.io.febus.core.FebusT1V1.read_array",
+        "c3282376392d0db75953af69a68ecb35",
+    ),
+    (
         "dascore.io.febus.g1utils._bsl_version",
         "dbc4d7ec588a1459bbb2726af650fe90",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_bsl_attrs",
+        "c3aab523c8c27b34614e488c4689ad9e",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_bsl_coords",
+        "ecc3a6f10fa3c1a6bf033c3236600201",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_g1_h5_base_coords",
+        "367dd8be3b57d38a54b33ead89577f99",
     ),
     (
         "dascore.io.febus.g1utils._get_g1_h5_mapped_attrs",
@@ -819,12 +907,48 @@ pub const HASHES: &[(&str, &str)] = &[
         "e2ee022e90623711fa9fc92ccf5c50fe",
     ),
     (
+        "dascore.io.febus.g1utils._get_mtx_attrs",
+        "c4bfdf9f3861ec409f270f3f2793af41",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_mtx_coords",
+        "debcffe627164e85cc2ad52f6882deae",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_mtx_frequency",
+        "f208abe238208428e1e6a3c555ab983c",
+    ),
+    (
         "dascore.io.febus.g1utils._mtx_version",
         "e5ae2023ebc188fbf7dced31a105c326",
     ),
     (
+        "dascore.io.febus.t1utils._get_coords",
+        "222533f855851779dd6e3c6838dcfa52",
+    ),
+    (
+        "dascore.io.febus.t1utils._get_distance_coord",
+        "98fc71bdf68badb3190d588a130b0076",
+    ),
+    (
+        "dascore.io.febus.t1utils._get_t1_attrs",
+        "79e6df9a1c7c08f0ee02a7ce93fa8dc6",
+    ),
+    (
+        "dascore.io.febus.t1utils._get_time_coord",
+        "dc6fa9ebca2991e92f4d44bfdc263ded",
+    ),
+    (
         "dascore.io.febus.t1utils._is_t1_file",
         "cba4ccca59ffbe662660f7d635ca45f7",
+    ),
+    (
+        "dascore.io.febus.t1utils._scan_t1",
+        "b069ae34047393909c162807b483d8a0",
+    ),
+    (
+        "dascore.io.febus.t1utils._seconds",
+        "da16df46982670bd33e511c5020c28d0",
     ),
     (
         "dascore.io.gdr.core.GDR_V1.get_version",
@@ -1099,6 +1223,10 @@ pub const HASHES: &[(&str, &str)] = &[
         "646fee5d4d5f328d2a41a3b8db2f58bf",
     ),
     (
+        "dascore.io.utils.drop_blank_attrs",
+        "2c548cb06e76e18934e25df0280899e6",
+    ),
+    (
         "dascore.io.utils.resolve_keyed_source",
         "da9d3c42d003950117a774399e1fb1f9",
     ),
@@ -1151,12 +1279,32 @@ pub const HASHES: &[(&str, &str)] = &[
         "d69c2465280474ccad73a445df6de236",
     ),
     (
+        "dascore.utils.misc.tukey_fence",
+        "6b713a1e89f8c914741ddb769a9b06c6",
+    ),
+    (
+        "dascore.utils.time._array_to_datetime64",
+        "0fbca30b3153491e113a1336385f2084",
+    ),
+    (
+        "dascore.utils.time._array_to_timedelta64",
+        "54272424e87ac17d0744fa4c59b34b39",
+    ),
+    (
+        "dascore.utils.time._float_array_to_ns",
+        "e12b9d531d6d077605838724532a1b26",
+    ),
+    (
         "dascore.utils.time._float_to_timedelta64",
         "7d3869ef8e8363131d2288df40906b93",
     ),
     (
         "dascore.utils.time._pandas_timestamp",
         "acfb773362259213391ab1ec327e468d",
+    ),
+    (
+        "dascore.utils.time._seconds_to_ns",
+        "f55abb5135fd3aea02e85750e14780f0",
     ),
     (
         "dascore.utils.time.to_exact_fraction",

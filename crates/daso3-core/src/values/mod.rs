@@ -5,6 +5,7 @@ pub mod column;
 pub mod dtype;
 pub mod exact;
 pub mod num;
+pub mod reduce;
 pub mod store;
 
 pub use column::Column;

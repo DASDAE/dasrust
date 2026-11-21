@@ -2,6 +2,7 @@
 //! itself, and the reader the lazy fill asks for stored members of them.
 
 pub mod dasdae;
+pub mod febus;
 pub mod found;
 pub mod header;
 pub mod prodml;
@@ -72,7 +73,7 @@ pub fn layout_of(obj: &Obj) -> Option<(Layout, Vec<u64>)> {
 
 /// Every dascore constant the kernels hold copies of.
 pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Constant)> {
-    prodml::CONSTANTS.iter()
+    prodml::CONSTANTS.iter().chain(febus::CONSTANTS)
 }
 
 /// Every value of a dataset of numbers, in C order.
@@ -90,7 +91,15 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
 }
 
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 3] = [&dasdae::DASDAE, &prodml::PRODML, &prodml::PRODML_FLAT];
+pub const KERNELS: [&dyn Kernel; 7] = [
+    &dasdae::DASDAE,
+    &prodml::PRODML,
+    &prodml::PRODML_FLAT,
+    &febus::FEBUS,
+    &febus::FEBUS_BSL,
+    &febus::FEBUS_MTX,
+    &febus::FEBUS_T1,
+];
 
 /// The kernel standing for a dascore format and version.
 pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {

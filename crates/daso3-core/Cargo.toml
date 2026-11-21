@@ -1,0 +1,9 @@
+[package]
+name = "daso3-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

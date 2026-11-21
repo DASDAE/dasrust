@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run every check: Rust format, lints and tests, the engine build, then Python
+# lint and tests. Expects the venv from .agents/agents.md "Checks".
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+export VIRTUAL_ENV="$PWD/.venv"
+export PATH="$VIRTUAL_ENV/bin:$PATH"
+export PYO3_PYTHON="$VIRTUAL_ENV/bin/python"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+unset CONDA_PREFIX
+
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+maturin develop --release --skip-install
+ruff check python tests bench
+ruff format --check python tests bench
+pytest tests -n 3

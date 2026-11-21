@@ -1,0 +1,20 @@
+[package]
+name = "daso3-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "_engine"
+crate-type = ["cdylib"]
+# The bindings only translate types; their behaviour is tested from Python.
+test = false
+doctest = false
+
+[dependencies]
+daso3-core = { path = "../daso3-core" }
+pyo3 = { version = "0.30", features = ["abi3-py312"] }
+
+[lints]
+workspace = true

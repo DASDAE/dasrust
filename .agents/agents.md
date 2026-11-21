@@ -31,12 +31,27 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 
 ## Checks
 
+`scripts/check.sh` runs every check, in this order, inside `.venv`:
+
 ```bash
-cargo fmt --all --check && cargo clippy --all-targets -- -D warnings && cargo test
-maturin develop --release        # into the repo's uv venv
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+maturin develop --release --skip-install   # rebuilds daso3/_engine in place
+ruff check python tests bench
+ruff format --check python tests bench
 pytest tests -n 3
-ruff check python tests && ruff format --check python tests
 ```
+
+It points `PYO3_PYTHON` at the venv's Python, so cargo and maturin share one build cache. Set the venv up once, and rerun the last line after changing `pyproject.toml`:
+
+```bash
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python maturin
+VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release --uv -E test,dev
+```
+
+Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger.
 
 ## Tests
 

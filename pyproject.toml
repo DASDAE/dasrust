@@ -1,0 +1,51 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "daso3"
+dynamic = ["version"]
+description = "Rust implementations of dascore's spool, catalog, coordinates and lazy arrays"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "dascore @ git+https://github.com/DASDAE/dascore@aa861252397c476ebda899cceda7e9748e1b2351",
+]
+
+[project.optional-dependencies]
+test = [
+    # dascore's optional readers, so the tests can read every test file.
+    "dascore[extras] @ git+https://github.com/DASDAE/dascore@aa861252397c476ebda899cceda7e9748e1b2351",
+    "pytest",
+    "pytest-xdist",
+]
+dev = ["maturin>=1.9.4,<2", "ruff"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "daso3._engine"
+manifest-path = "crates/daso3-py/Cargo.toml"
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+pythonpath = ["tests"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "UP", "RUF", "I", "D", "N", "NPY", "PLC0415", "T20"]
+ignore = ["D105", "D107", "D200", "D205", "D400", "D401"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.lint.per-file-ignores]
+"bench/*" = ["T20"]
+
+[tool.ruff.format]
+line-ending = "lf"

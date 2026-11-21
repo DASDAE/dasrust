@@ -16,7 +16,7 @@ class TestManagerChains:
 
 
 # manager chain seeds past the default run that once failed, kept as regressions
-REGRESSIONS = [4863, 6021, 6227, 6306, 7347, 7692, 8994, 10528, 10951]
+REGRESSIONS = [3443, 4863, 6021, 6227, 6306, 7347, 7692, 8994, 10528, 10951]
 
 
 class TestManagerRegressions:

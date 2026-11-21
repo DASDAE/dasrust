@@ -7,13 +7,14 @@ path where they differ, such as `patch.coords['time'].step`. `both` runs one
 callable against each library and compares the two.
 
 Differences come in two tiers. The contract blocks: results, ids, dtypes,
-the warnings dascore issues on purpose, and the class and message of
-dascore's own exceptions. The incidental tier is counted in `LEDGER` and
-passes: the message of an exception Python or numpy raises (an
-AssertionError, TypeError, OverflowError, ZeroDivisionError or
-MemoryError, numpy's ufunc refusals and allocation failures among them),
-which still matches by that builtin class;
-numpy's RuntimeWarnings; and the input a pydantic ValidationError shows.
+the warnings dascore issues on purpose (in any order, as dascore issues
+some in set order), and the class and message of dascore's own
+exceptions. The incidental tier is counted in `LEDGER` and passes: the
+message of an exception Python or numpy raises (an AssertionError,
+TypeError, OverflowError, ZeroDivisionError or MemoryError, numpy's ufunc
+refusals and allocation failures among them), which still matches by that
+builtin class; numpy's RuntimeWarnings; and the input a pydantic
+ValidationError shows.
 
 On the daso3 side every patch, patch metadata, coordinate, manager and
 summary must be daso3's own class.
@@ -320,8 +321,9 @@ class _Comparer:
             _fail(path, f"{_short(str(a))} != {_short(str(b))}")
 
     def _warnings(self, a, b):
+        # in any order: dascore issues some in the order a set iterates
         said = [
-            [f"{c.__name__}: {m}" for c, m in x if c is not RuntimeWarning]
+            sorted(f"{c.__name__}: {m}" for c, m in x if c is not RuntimeWarning)
             for x in (a, b)
         ]
         self.compare(said[0], said[1], "warnings")

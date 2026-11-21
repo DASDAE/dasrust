@@ -102,6 +102,10 @@ class TestSame:
 
         assert_same(run(call), run(call), provenance=False)
 
+    def test_warnings_in_any_order(self):
+        """The same warnings in another order are the same."""
+        assert_same(run(warn, "a", "b"), run(warn, "b", "a"), provenance=False)
+
     def test_lazy_data_by_value(self, file_spool):
         """Lazy data compare by value with the same data in memory."""
         lazy = file_spool.set_backend("lazy")[0]
@@ -258,9 +262,9 @@ class TestOutcomeDiffers:
         """One side raises and the other returns."""
         assert_differs(run(fail, ValueError("a")), run(lambda: 1), "raised")
 
-    def test_warning_order(self):
-        """The same warnings in another order."""
-        assert_differs(run(warn, "a", "b"), run(warn, "b", "a"), "warnings[0]")
+    def test_warning_missing(self):
+        """One warning fewer."""
+        assert_differs(run(warn, "a", "b"), run(warn, "b"), "warnings")
 
     def test_warning_category(self):
         """The same message in another warning category."""

@@ -1,0 +1,191 @@
+"""
+One index file, two libraries: daso3 writes the index dascore writes and
+reads the one dascore writes, update after update.
+
+dascore runs in a process of its own, so each process opens an index
+through one SQLite, and the files are read by a third.
+"""
+
+import hashlib
+import json
+import pickle
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import dascore
+import numpy as np
+import pandas as pd
+import pytest
+
+import daso3
+from core.spool_cases import EDITS, build_patch, edit, spool_case
+
+DUMP = Path(__file__).parent / "index_dump.py"
+INDEX = ".dascore_index.sqlite3"
+
+
+def _dump(path: Path, master=True) -> dict:
+    """An index's contents, read in a process of its own."""
+    args = [sys.executable, str(DUMP), str(path / INDEX)]
+    out = subprocess.run(
+        [*args, *([] if master else ["content"])], check=True, capture_output=True
+    )
+    return json.loads(out.stdout)
+
+
+def _dascore(path: Path, then: str = "") -> pd.DataFrame:
+    """The contents of dascore's spool of a directory, read in its own process."""
+    frame = path.parent / f"{path.name}.contents.pkl"
+    code = (
+        "import pickle, dascore\n"
+        f"spool = dascore.spool({str(path)!r})\n"
+        f"{then}\n"
+        f"pickle.dump(spool.get_contents(), open({str(frame)!r}, 'wb'))\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True)
+    with open(frame, "rb") as file:
+        return pickle.load(file)
+
+
+def _digest(path: Path):
+    index = path / INDEX
+    return hashlib.sha256(index.read_bytes()).hexdigest(), index.stat().st_mtime_ns
+
+
+def _case(seed: int) -> dict:
+    """A case of a few stations and several patches each."""
+    case = spool_case(seed)
+    while len(case["patches"]) < 4:
+        seed += 1000
+        case = spool_case(seed)
+    return case
+
+
+def _write(case, root: Path) -> Path:
+    """The case's DASDAE files, in hive folders, unindexed."""
+    root.mkdir(parents=True)
+    for i, spec in enumerate(case["patches"]):
+        folder = root / f"station={spec['attrs']['station']}"
+        folder.mkdir(exist_ok=True)
+        dascore.write(build_patch(dascore, spec), folder / f"p{i}.h5", "DASDAE")
+    return root
+
+
+@pytest.fixture(params=[3, 11, 42])
+def written(request, tmp_path):
+    """A case's files and copies of them, none indexed yet."""
+    case = _case(request.param)
+    source = _write(case, tmp_path / "source")
+    copies = {}
+    for name in ("dascore", "daso3"):
+        copies[name] = Path(shutil.copytree(source, tmp_path / name))
+    return case, copies
+
+
+class TestFreshIndex:
+    """A directory indexed by each library."""
+
+    def test_same_tables(self, written):
+        """The two indexes hold equal tables, schema statements included."""
+        _, copies = written
+        _dascore(copies["dascore"])
+        len(daso3.spool(copies["daso3"]))
+        assert _dump(copies["daso3"]) == _dump(copies["dascore"])
+
+    def test_same_contents(self, written):
+        """Each spool of its own index shows the same contents."""
+        _, copies = written
+        theirs = _dascore(copies["dascore"])
+        ours = daso3.spool(copies["daso3"]).get_contents()
+        pd.testing.assert_frame_equal(ours, theirs)
+
+
+class TestOpenTheOther:
+    """Each library opens the other's index as it is."""
+
+    def test_daso3_opens_dascore_index(self, written):
+        """No rescan: the file is unchanged, and the contents are dascore's."""
+        _, copies = written
+        path = copies["dascore"]
+        theirs = _dascore(path)
+        before = _digest(path)
+        spool = daso3.spool(path)
+        ours = spool.get_contents()
+        list(spool)
+        assert _digest(path) == before
+        pd.testing.assert_frame_equal(ours, theirs)
+
+    def test_dascore_opens_daso3_index(self, written):
+        """No rescan by dascore, and its contents are daso3's."""
+        _, copies = written
+        path = copies["daso3"]
+        ours = daso3.spool(path).get_contents()
+        before = _digest(path)
+        theirs = _dascore(path, then="list(spool)")
+        assert _digest(path) == before
+        pd.testing.assert_frame_equal(ours, theirs)
+
+
+class TestAlternatingUpdates:
+    """
+    Updates by either library, in turn, end where dascore's alone do, and
+    where a fresh scan does, but for the ids a move forgets.
+    """
+
+    @pytest.mark.parametrize("number", [1, 2, 3, 4, 5, 6])
+    def test_chain(self, number, tmp_path):
+        """Edits and updates alternating libraries, against dascore's alone."""
+        case = _case(number)
+        source = _write(case, tmp_path / "source")
+        _dascore(source)
+        paths = {}
+        for name in ("shared", "dascore"):
+            paths[name] = Path(shutil.copytree(source, tmp_path / name))
+        rng = np.random.default_rng(number)
+        for step in range(8):
+            how, seed = EDITS[int(rng.integers(len(EDITS)))], int(rng.integers(1 << 30))
+            edit(paths["shared"], how, seed, case)
+            _mirror(paths["shared"], paths["dascore"])
+            _dascore(paths["dascore"], then="spool = spool.update(progress=None)")
+            if step % 2:
+                _dascore(paths["shared"], then="spool = spool.update(progress=None)")
+            else:
+                daso3.spool(paths["shared"]).update(progress=None).get_contents()
+        shared = _dump(paths["shared"], master=False)
+        assert shared == _dump(paths["dascore"], master=False)
+        for name in ("dascore", "daso3"):
+            fresh = Path(
+                shutil.copytree(
+                    paths["shared"], tmp_path / f"fresh-{name}", ignore=_no_index
+                )
+            )
+            if name == "dascore":
+                _dascore(fresh)
+            else:
+                len(daso3.spool(fresh))
+            assert _without_ids(_dump(fresh, master=False)) == _without_ids(shared), (
+                name
+            )
+
+
+def _mirror(source: Path, target: Path):
+    """Make target's files source's, the same bytes and stats; its index stays."""
+    for item in target.iterdir():
+        if not item.name.startswith(INDEX):
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+    shutil.copytree(source, target, ignore=_no_index, dirs_exist_ok=True)
+
+
+def _no_index(folder, names):
+    return [x for x in names if x.startswith(INDEX)]
+
+
+def _without_ids(dump: dict) -> dict:
+    """A dump without the ids a moved source forgets."""
+    attrs = [
+        [key, [cell for cell in cells if cell[0][0] not in ("origin_id", "data_id")]]
+        for key, cells in dump["attrs"]
+    ]
+    return {**dump, "attrs": attrs}

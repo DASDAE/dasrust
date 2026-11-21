@@ -209,11 +209,19 @@ impl State {
 
     /// The live patches whose arrays are not in memory yet, by path.
     pub fn lazy_live(&self, py: Python<'_>) -> PyResult<std::collections::HashSet<String>> {
-        let Source::Live(live) = &self.source else {
-            return Ok(Default::default());
+        let mut out = std::collections::HashSet::new();
+        let live = match &self.source {
+            Source::Live(live) => live,
+            // a union holds its operands' live patches
+            Source::Union(u) => {
+                for (part, _) in &u.parts {
+                    out.extend(part.get().lazy_live(py)?);
+                }
+                return Ok(out);
+            }
+            _ => return Ok(out),
         };
         let is_lazy = python!(py, "dascore.core.patch", "_is_lazy")?;
-        let mut out = std::collections::HashSet::new();
         for (path, patch) in &live.patches {
             if is_lazy
                 .call1((patch.bind(py).getattr("_data")?,))?

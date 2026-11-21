@@ -64,13 +64,76 @@ pub struct Plan {
     pub warnings: Vec<Warning>,
 }
 
+/// Refuse a new dimension whose envelope columns attrs already name on a
+/// row holding no coordinate of it, which they would then describe.
+fn collision(rel: &Relation, name: &str, rows: &[usize]) -> Result<()> {
+    if rel
+        .coords_named(name)
+        .any(|c| rows.iter().any(|&i| c.held(i)))
+    {
+        // the coordinate's own columns stand in the frame, the attrs left out
+        return Ok(());
+    }
+    let named: Vec<String> = ["_min", "_max", "_step", "_units"]
+        .iter()
+        .map(|e| format!("{name}{e}"))
+        .filter(|x| rel.attrs_named(x).next().is_some())
+        .collect();
+    let states = |column: &str, i: usize| {
+        let cols: Vec<_> = rel.attrs_named(column).collect();
+        // a text attr shows its missing values as ""
+        cols.iter().all(|a| a.kind == crate::relation::Kind::Str)
+            || cols.iter().any(|a| match &a.values {
+                crate::relation::AttrValues::Num(v) => v.is_valid(i) && !v.value(i).is_nan(),
+                other => other.is_valid(i),
+            })
+    };
+    if rows.iter().any(|&i| named.iter().any(|c| states(c, i))) {
+        let listed: Vec<String> = named.iter().map(|x| along::py_repr(x)).collect();
+        return Err(Error::parameter(format!(
+            "Cannot concatenate along the new dimension {}: the attributes [{}] would \
+             describe it. Rename them first.",
+            along::py_repr(name),
+            listed.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// A row's text labels' first and last along the dimension, where it
+/// holds the dimension as text.
+fn text_ends(rel: &Relation, read: &along::Read, i: usize) -> Option<(Arc<str>, Arc<str>)> {
+    use crate::relation::Bounds;
+    let col = rel.coords_named(&read.name).find(|c| {
+        c.held(i) && c.family == Family::Str && read.row_family[i] == Some(Family::Str)
+    })?;
+    match (&col.lo, &col.hi) {
+        (Bounds::Str(lo), Bounds::Str(hi)) if lo.is_valid(i) => Some((
+            Arc::from(lo.value(i)),
+            Arc::from(if hi.is_valid(i) {
+                hi.value(i)
+            } else {
+                lo.value(i)
+            }),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a row states values along the dimension.
+fn states(rel: &Relation, read: &along::Read, i: usize) -> bool {
+    read.env[i].is_some() || text_ends(rel, read, i).is_some()
+}
+
 /// A row's value family along the dimension: "" where it states none.
-fn family_text(read: &along::Read, i: usize) -> &'static str {
-    match (read.env[i], read.row_family[i]) {
-        (None, _) => "",
-        (_, Some(Family::Time)) => "datetime",
-        (_, Some(Family::Dur)) => "timedelta",
-        (_, Some(Family::Str)) => "text",
+fn family_text(rel: &Relation, read: &along::Read, i: usize) -> &'static str {
+    if !states(rel, read, i) {
+        return "";
+    }
+    match read.row_family[i] {
+        Some(Family::Time) => "datetime",
+        Some(Family::Dur) => "timedelta",
+        Some(Family::Str) => "text",
         _ => "number",
     }
 }
@@ -99,9 +162,10 @@ pub fn plan(
     if present.is_empty() {
         return Ok(out);
     }
+    collision(rel, name, &present)?;
     let has_envelope = columns.contains(&format!("{name}_min"));
     let along: Vec<bool> = present.iter().map(|&i| read.is_dim[i]).collect();
-    if has_envelope && along.iter().all(|&x| x) && present.iter().all(|&i| read.env[i].is_none()) {
+    if has_envelope && along.iter().all(|&x| x) && present.iter().all(|&i| !states(rel, &read, i)) {
         out.warnings.push(Warning {
             category: Category::DasCore,
             message: format!(
@@ -124,12 +188,12 @@ pub fn plan(
             if !on {
                 return "|".to_string();
             }
-            let unit = match (&read.units[i], read.env[i]) {
-                (_, None) if has_envelope => String::new(),
+            let unit = match (&read.units[i], states(rel, &read, i)) {
+                (_, false) if has_envelope => String::new(),
                 (Some(u), _) if !u.is_empty() => u.to_string(),
                 _ => "unitless".to_string(),
             };
-            format!("{unit}|{}", family_text(&read, i))
+            format!("{unit}|{}", family_text(rel, &read, i))
         })
         .collect();
     let kinds: Vec<Vec<Key>> = {
@@ -287,6 +351,7 @@ pub fn plan(
             ),
         ));
     }
+    let data_units = values(rel, "data_units");
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];
         let dims = rel
@@ -299,10 +364,17 @@ pub fn plan(
             .is_some_and(|d| !d.split(',').any(|x| x == name));
         let held: Vec<along::Env> = rows.iter().filter_map(|&i| read.env[i]).collect();
         let (mut lo, mut hi) = (None, None);
-        let text = rows
-            .iter()
-            .any(|&i| read.row_family[i] == Some(Family::Str));
-        if has_envelope && !held.is_empty() && !text {
+        let text: Vec<Option<(Arc<str>, Arc<str>)>> =
+            rows.iter().map(|&i| text_ends(rel, &read, i)).collect();
+        if text.iter().any(Option::is_some) {
+            // labels have no missing value, so a member stating none
+            // leaves the output's envelope undecided
+            if has_envelope && text.iter().all(Option::is_some) {
+                let ends = text.iter().flatten();
+                lo = ends.clone().map(|e| e.0.clone()).min().map(Bound::Str);
+                hi = ends.map(|e| e.1.clone()).max().map(Bound::Str);
+            }
+        } else if has_envelope && !held.is_empty() {
             lo = Some(extreme(&held, true));
             hi = Some(extreme(&held, false));
         }
@@ -334,11 +406,24 @@ pub fn plan(
             })
             .collect();
         let uniform = names.iter().all(|x| *x == names[0]);
-        let dtype = if uniform {
+        let mut dtype = if uniform {
             names[0].clone()
         } else {
             super::chunk::combined(&names)
         };
+        // members converted to one spelling of their data units float
+        if args.conflict != Conflict::Raise && !dtype.is_empty() {
+            let mut stated: Vec<&Key> = vec![];
+            for &i in rows {
+                let k = &data_units[i];
+                if *k != Key::Missing && !stated.contains(&k) {
+                    stated.push(k);
+                }
+            }
+            if stated.len() > 1 {
+                dtype = super::chunk::combined(&[dtype, Arc::from("float64")]);
+            }
+        }
         let runs = if has_envelope && !new_dim {
             segments(rel, &read, rows)
         } else {

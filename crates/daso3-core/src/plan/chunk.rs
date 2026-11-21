@@ -43,6 +43,9 @@ pub struct Args<'a> {
     /// label: the frame's untrimmed envelopes, or a plan member's source
     /// range (`_with_source_range`).
     pub sourced: &'a [bool],
+    /// Runs read from the sources of rows whose definitions the index
+    /// stores without them, by row.
+    pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
     /// The length or overlap is a quantity, resolved per partition.
     pub per_partition: bool,
     /// The length is a data size.
@@ -280,7 +283,7 @@ pub fn plan(
         "chunk dimension",
         "chunking",
     )?;
-    let items = along::items(rel, &read, &rows, args.sourced, true);
+    let items = along::items(rel, &read, &rows, args.sourced, true, args.runs);
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);

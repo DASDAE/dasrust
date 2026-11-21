@@ -52,20 +52,31 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
             ("live", held).into_pyobject(py)?.into_any()
         }
         Source::Plan(plan) => {
-            let parent = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
-            let copy = plan
-                .parent
-                .get()
-                .derive(py, plan.parent.get().view.spec.clone(), None);
-            parent.setattr(pyo3::intern!(py, "_state"), Bound::new(py, copy)?)?;
-            let rows = PyBytes::new(py, &codec::encode(&plan.rows));
+            // only the outputs presented, and the parent rows they draw on
+            let wanted: std::collections::HashSet<usize> = (0..rel.len())
+                .map(|i| (rel.rows.patch_row.value(i) - 1) as usize)
+                .collect();
+            let mut kept: Vec<usize> = plan
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(o, _)| wanted.contains(o))
+                .flat_map(|(_, held)| held.iter().map(|m| m.row))
+                .collect();
+            kept.sort_unstable();
+            kept.dedup();
+            let at: std::collections::HashMap<usize, usize> =
+                kept.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+            let plan_rows = plan.rows.take(&kept);
+            let parent = spool_of_rows(py, cls, plan.parent.get(), &plan_rows)?;
+            let rows = PyBytes::new(py, &codec::encode(&plan_rows));
             let members = PyList::empty(py);
-            for held in &plan.members {
+            for (o, held) in plan.members.iter().enumerate() {
                 let out = PyList::empty(py);
-                for m in held {
+                for m in held.iter().filter(|_| wanted.contains(&o)) {
                     out.append((
                         m.output,
-                        m.row,
+                        at[&m.row],
                         end_out(py, &m.lo)?,
                         end_out(py, &m.hi)?,
                         m.step.as_ref().map(|x| end_out(py, x)).transpose()?,
@@ -94,9 +105,11 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                     plan.outer.bind(py),
                     (
                         plan.raw,
-                        plan.ranged.clone(),
-                        plan.enveloped.clone(),
-                        plan.restated.clone(),
+                        plan.ranged
+                            .as_ref()
+                            .map(|r| kept.iter().map(|&i| r[i]).collect::<Vec<_>>()),
+                        kept.iter().map(|&i| plan.enveloped[i]).collect::<Vec<_>>(),
+                        kept.iter().map(|&i| plan.restated[i]).collect::<Vec<_>>(),
                     ),
                 ),
             )
@@ -104,18 +117,62 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                 .into_any()
         }
         Source::Union(u) => {
+            // only the parts' rows the presented rows name
+            let mut origins: Vec<(usize, usize)> =
+                u.origins.iter().map(|o| (o.part, o.row)).collect();
+            let named: Vec<usize> = (0..rel.len())
+                .map(|i| (rel.rows.patch_row.value(i) - 1) as usize)
+                .collect();
             let parts = PyList::empty(py);
-            for (part, part_rows) in &u.parts {
-                let spool = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
-                let copy = part.get().derive(py, part.get().view.spec.clone(), None);
-                spool.setattr(pyo3::intern!(py, "_state"), Bound::new(py, copy)?)?;
-                let bytes = PyBytes::new(py, &codec::encode(part_rows));
-                parts.append((spool, bytes))?;
+            for (p, (part, part_rows)) in u.parts.iter().enumerate() {
+                let mut kept: Vec<usize> = named
+                    .iter()
+                    .map(|&k| u.origins[k])
+                    .filter(|o| o.part == p)
+                    .map(|o| o.row)
+                    .collect();
+                kept.sort_unstable();
+                kept.dedup();
+                for &k in &named {
+                    if origins[k].0 == p {
+                        origins[k].1 = kept.binary_search(&origins[k].1).expect("kept");
+                    }
+                }
+                let held = part_rows.take(&kept);
+                let spool = spool_of_rows(py, cls, part.get(), &held)?;
+                parts.append((spool, PyBytes::new(py, &codec::encode(&held))))?;
             }
-            let origins: Vec<(usize, usize)> = u.origins.iter().map(|o| (o.part, o.row)).collect();
             ("union", parts, origins).into_pyobject(py)?.into_any()
         }
     })
+}
+
+/// A spool of a state holding just these of its rows, to pickle.
+fn spool_of_rows<'py>(
+    py: Python<'py>,
+    cls: &Bound<'py, PyAny>,
+    s: &State,
+    rows: &daso3_core::relation::Relation,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<i64> = rows
+        .rows
+        .patch_row
+        .values()
+        .iter()
+        .copied()
+        .filter(|x| seen.insert(*x))
+        .collect();
+    let spec = Spec {
+        ids: Some(Arc::new(ids)),
+        ..s.view.spec.clone()
+    };
+    let spool = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
+    spool.setattr(
+        pyo3::intern!(py, "_state"),
+        Bound::new(py, s.derive(py, spec, None))?,
+    )?;
+    Ok(spool)
 }
 
 /// Pickle the spool.

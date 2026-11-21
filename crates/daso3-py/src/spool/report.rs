@@ -222,6 +222,39 @@ pub fn enveloped(py: Python<'_>, s: &State, name: &str) -> PyResult<bool> {
     Ok(named && s.engine(py, |v| v.tells_envelopes())?)
 }
 
+/// The runs of the rows whose definitions the index stores without them,
+/// read from each row's source as it loads (`Spool._with_runs`); a row
+/// whose source is gone keeps its envelope.
+pub fn source_runs(
+    py: Python<'_>,
+    s: &State,
+    rel: &daso3_core::relation::Relation,
+    name: &str,
+) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
+    use daso3_core::manager::Coord;
+    let mut local = false;
+    for r in s.residuals.bind(py).iter() {
+        local |= r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()?;
+    }
+    let mut out = std::collections::HashMap::new();
+    for i in daso3_core::plan::along::unread_runs(rel, name, local) {
+        let patch = match super::load::patch(py, s, rel, i) {
+            Ok(p) => p,
+            Err(e) if super::load::missing(py, &e)? => continue,
+            Err(e) => return Err(e),
+        };
+        let manager = patch.getattr("coords")?;
+        let manager = manager.cast::<crate::manager::Manager>()?;
+        let found = manager.get().inner.entries.iter().find(|e| e.name == name);
+        if let Some(Coord::Numeric(c)) = found.map(|e| &e.coord) {
+            let def = daso3_core::relation::Def::of_numeric(c, usize::MAX)
+                .map_err(|e| crate::errors::to_py(py, e, None))?;
+            out.insert(i, def.runs);
+        }
+    }
+    Ok(out)
+}
+
 /// The report the engine makes over a spool's rows.
 #[allow(clippy::too_many_arguments)]
 fn run<'py>(
@@ -251,6 +284,7 @@ fn run<'py>(
             _ => None,
         },
         enveloped: enveloped(py, s.get(), dim)?,
+        runs: &source_runs(py, s.get(), &rel, dim)?,
     };
     let mut units = PyUnits { py, failed: None };
     let mut tolerances = PyTolerances::new(py, dim, tolerance, max_shift);

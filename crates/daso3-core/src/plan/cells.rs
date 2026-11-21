@@ -297,6 +297,11 @@ pub fn values(rel: &Relation, name: &str) -> Vec<Key> {
         "dims" => return text(&r.dims),
         _ => {}
     }
+    if rel.attrs_named(name).next().is_none()
+        && let Some(out) = envelope_values(rel, name, None)
+    {
+        return out;
+    }
     let mut out = vec![Key::Missing; n];
     for a in rel.attrs_named(name) {
         for (i, slot) in out.iter_mut().enumerate() {

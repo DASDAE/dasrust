@@ -32,6 +32,9 @@ pub struct Args<'a> {
     pub raise_missing: Option<bool>,
     /// The frame keeps the dimension's untrimmed envelopes.
     pub enveloped: bool,
+    /// Runs read from the sources of rows whose definitions the index
+    /// stores without them, by row.
+    pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
 }
 
 /// A report's numbers in a cell: whole ticks, or floats.
@@ -273,7 +276,14 @@ pub fn report(
         }
     }
     let max_shift = tolerances.begin()?;
-    let items = along::items(rel, &read, &rows, &vec![args.enveloped; rel.len()], false);
+    let items = along::items(
+        rel,
+        &read,
+        &rows,
+        &vec![args.enveloped; rel.len()],
+        false,
+        args.runs,
+    );
     let mut out = Report {
         family: read.family,
         carried,

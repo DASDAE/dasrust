@@ -19,7 +19,9 @@ use daso3_core::relation::{Relation, Resolver};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
-use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, plan_error};
+use super::report::{
+    PyTolerances, PyUnits, config_kinds, enveloped, group_of, plan_error, source_runs,
+};
 use super::union::{token, trimmed};
 use super::{Source, State, dascore_error, spool_of, state};
 use crate::convert::numpy;
@@ -362,6 +364,12 @@ pub fn spool_chunk<'py>(
     let rel = over.rel.clone();
     let cands = over.cands.clone();
     let stale: Vec<String> = trimmed(&s.get().view, &rel).into_iter().collect();
+    // a collapse plans its members as their output rows state them
+    let runs = if collapsing {
+        Default::default()
+    } else {
+        source_runs(py, s.get(), &rel, &name)?
+    };
     let args = Args {
         name: &name,
         merge,
@@ -372,6 +380,7 @@ pub fn spool_chunk<'py>(
         sampling_tolerance: sampling,
         raise_missing: on_missing_dim.extract::<String>()? == "raise",
         sourced: &over.sourced,
+        runs: &runs,
         per_partition,
         data_size: value.is_instance(quantity)?
             && python!(py, "dascore.units", "is_data_size")?

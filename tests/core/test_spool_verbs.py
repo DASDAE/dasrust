@@ -518,6 +518,106 @@ class TestReviewD3b:
 
         both(run_it)
 
+    def test_group_by_envelope_column(self):
+        """A group may name a coordinate's envelope column (9)."""
+        both(lambda dc: _shown(_units_pair(dc).chunk(x=None, group="x_min")))
+
+    def test_concatenated_text_dimension(self):
+        """A text dimension's output states its first and last labels (10)."""
+
+        def run_it(dc):
+            patches = [
+                dc.Patch(data=np.arange(2), coords={"x": np.array(x)}, dims=("x",))
+                for x in (["a", "b"], ["c", "d"])
+            ]
+            return _shown(dc.spool(patches).concatenate(x=None))
+
+        both(run_it)
+
+    def test_split_union_member_pickles_its_rows(self):
+        """A split union member pickles only its own rows' patches (11)."""
+        spool = daso3.spool(
+            [
+                daso3.Patch(
+                    data=np.arange(1000.0),
+                    coords={"x": np.arange(1000) + k},
+                    dims=("x",),
+                )
+                for k in range(20)
+            ]
+        )
+        member = next((spool + spool).split(size=1))
+        back = pickle.loads(pickle.dumps(member))
+        assert len(pickle.dumps(member)) * 5 < len(pickle.dumps(spool))
+        assert_same(run(_shown, member), run(_shown, back))
+
+    def test_load_counts_a_union_of_lazy_patches(self, monkeypatch, tmp_path):
+        """A union's lazy live patches count toward a load's memory (12)."""
+        path = tmp_path / "one.h5"
+        dascore.write(_units_pair(dascore)[0], path, "DASDAE")
+        monkeypatch.setattr(dascore.core.spool, "available_memory", lambda: 1)
+
+        def run_it(dc):
+            with reading_lazily("numpy"):
+                patch = dc.read(path)[0]
+            return (dc.spool([patch]) + _units_pair(dc)[1:]).load()
+
+        both(run_it)
+
+    def test_new_dimension_named_by_attrs(self):
+        """Attrs that would describe a new dimension refuse it (15)."""
+
+        def run_it(dc):
+            patch = dc.Patch(
+                data=np.arange(5), coords={"x": np.arange(5)}, dims=("x",)
+            ).update_attrs(rank_min=2)
+            return _shown(dc.spool([patch]).concatenate(rank=None))
+
+        both(run_it)
+
+    def test_rechunk_over_unit_spellings(self):
+        """A re-chunk over members of two unit spellings plans in one (2)."""
+
+        def run_it(dc):
+            patches = [
+                dc.Patch(data=np.arange(5.0), coords={"x": x}, dims=("x",)).set_units(
+                    x=u
+                )
+                for x, u in ((np.arange(5.0), "m"), (np.arange(5, 10) / 1000, "km"))
+            ]
+            spool = dc.spool(patches).chunk(x=None)
+            return _shown(spool.chunk(x=3, keep_partial=True))
+
+        both(run_it)
+
+    def test_concatenated_dtype_under_unit_conversion(self):
+        """Members converted to one data unit float the output (3)."""
+
+        def run_it(dc):
+            spool = _units_pair(dc, dtype="int32").concatenate(x=None, conflict="drop")
+            return _shown(spool), _shown(spool.chunk(x=get_quantity("24 B")))
+
+        both(run_it)
+
+    def test_runs_past_the_index_cap(self, tmp_path):
+        """Runs the index does not store are read from the source (4)."""
+
+        def run_it(dc):
+            joined = dc.core.coords.concat_coords if dc is dascore else dc.concat_coords
+            coord = joined(
+                *[dc.get_coord(start=s, stop=s + 3, step=1) for s in (0, 10, 20)]
+            )
+            patch = dc.Patch(data=np.arange(9.0), coords={"x": coord}, dims=("x",))
+            with dascore.config.config_context(max_index_runs=1):
+                spool = dc.spool([patch])
+                return (
+                    spool.get_gaps("x"),
+                    spool.get_coverage("x"),
+                    _shown(spool.chunk(x=None)),
+                )
+
+        both(run_it)
+
 
 def _riders(dc):
     """Two patches end to end along x, each with a coordinate riding x."""

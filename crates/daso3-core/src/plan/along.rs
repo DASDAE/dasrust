@@ -3,6 +3,7 @@
 //! units, stored dtype and exact grid, and its untrimmed first label
 //! (`chunk_plan._prepare_relation`, `_integer_ticks`, `_sample_lattices`).
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::Array;
@@ -10,6 +11,7 @@ use arrow_array::Array;
 use super::error::{Class, Error, Result};
 use super::lattice::{Label, Lattice};
 use super::numbers::Num;
+use crate::relation::defs::RunRow;
 use crate::relation::{Bounds, Family, Relation};
 
 /// What converts units, which only pint knows.
@@ -499,13 +501,15 @@ pub struct Item {
 /// lies in a hole and goes. Whole rows come first, in order, then the
 /// segments; `cut_modified` marks segments to load as selections.
 /// `sourced` says, per relation row, the frame keeps its source's
-/// untrimmed first label.
+/// untrimmed first label; `read_runs` gives the runs read from the
+/// sources of rows whose definitions the index stores without them.
 pub fn items(
     rel: &Relation,
     read: &Read,
     rows: &[usize],
     sourced: &[bool],
     cut_modified: bool,
+    read_runs: &HashMap<usize, Vec<RunRow>>,
 ) -> Vec<Item> {
     use crate::relation::defs::Bound;
     let mut whole = vec![];
@@ -518,7 +522,9 @@ pub fn items(
         let col = rel
             .coords_named(&read.name)
             .find(|c| c.held(i) && Some(c.family) == family);
-        let runs = col.map(|c| &rel.defs.get(c.def.value(i)).runs);
+        let runs = read_runs
+            .get(&i)
+            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
         let Some(runs) = runs.filter(|r| r.len() >= 2) else {
             whole.push(Item {
                 pos: i,
@@ -601,6 +607,21 @@ pub fn items(
     }
     whole.extend(segments);
     whole
+}
+
+/// The rows whose coordinate `name` holds runs the planner must read from
+/// the source: more than the index stores, or, under a sample or
+/// relative selection, any several (`Spool._with_runs`).
+pub fn unread_runs(rel: &Relation, name: &str, local: bool) -> Vec<usize> {
+    (0..rel.len())
+        .filter(|&i| {
+            rel.coords_named(name).find(|c| c.held(i)).is_some_and(|c| {
+                let def = rel.defs.get(c.def.value(i));
+                let unstored = def.run_count.unwrap_or(1) > 1 && def.runs.is_empty();
+                unstored || (local && def.runs.len() > 1)
+            })
+        })
+        .collect()
 }
 
 /// Python's `min` of two floats: the first unless the second is smaller.

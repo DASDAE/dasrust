@@ -471,6 +471,7 @@ pub fn chunked(
         fed,
         concat: false,
         conflict,
+        data_units: None,
     };
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
 }
@@ -570,10 +571,23 @@ pub fn concatenated(
                 .collect()
         })
         .collect();
+    // the first data units any member states (`build_concat_plan`)
+    let units = crate::plan::cells::values(rel, "data_units");
+    let data_units: Vec<Option<Arc<str>>> = plan
+        .outputs
+        .iter()
+        .map(|o| {
+            o.rows.iter().find_map(|&i| match &units[i] {
+                crate::plan::cells::Key::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+        })
+        .collect();
     let joined = Joined {
         fed,
         concat: true,
         conflict,
+        data_units: data_units.iter().any(Option::is_some).then_some(data_units),
     };
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
 }
@@ -585,6 +599,8 @@ struct Joined {
     fed: Vec<Vec<crate::plan::aux::Fed>>,
     concat: bool,
     conflict: crate::plan::chunk::Conflict,
+    /// Each output's data units, where the plan restates them.
+    data_units: Option<Vec<Option<Arc<str>>>>,
 }
 
 /// Output rows as a relation: the planned dimension's definitions given,
@@ -759,6 +775,17 @@ fn restate(
             }
         };
         attrs.push(AttrCol { values, ..picked });
+    }
+    if let Some(units) = joined.data_units {
+        // a concatenation converts its members to the first data units
+        // any states, which its row states too
+        attrs.retain(|a| &*a.name != "data_units");
+        attrs.push(AttrCol {
+            name: Arc::from("data_units"),
+            kind: crate::relation::Kind::Str,
+            units: None,
+            values: AttrValues::Str(units.iter().map(|x| x.as_deref()).collect()),
+        });
     }
     let attrs = first_seen(attrs, &rel.attrs);
     let paths: Vec<String> = rows

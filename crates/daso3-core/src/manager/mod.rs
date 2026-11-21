@@ -147,7 +147,7 @@ impl CoordManager {
             return Err(Error::new(
                 Kind::Coord,
                 template,
-                vec![Arg::StrSet(missing.into_iter().cloned().collect())],
+                vec![Arg::Difference(self.dims.clone(), self.names())],
             ));
         }
         for dim in &self.dims {

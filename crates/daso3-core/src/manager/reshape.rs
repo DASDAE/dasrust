@@ -238,7 +238,7 @@ pub fn squeeze(cm: &Arc<CoordManager>, given: Option<Vec<String>>) -> Result<Arc
         return Err(Error::new(
             Kind::Coord,
             template,
-            vec![Arg::StrSet(bad.into_iter().cloned().collect())],
+            vec![Arg::Difference(names.clone(), cm.dims.clone())],
         ));
     }
     for name in &names {

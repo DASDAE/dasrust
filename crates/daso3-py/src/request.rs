@@ -1,30 +1,17 @@
-//! What the edge made of a `get_coord`, `new` or `update` call, read into
-//! the engine's request, and the coordinates the engine gives back.
-
-use std::sync::Arc;
+//! A `get_coord`, `new`, `update` or `update_limits` call read into the
+//! engine's request, and the coordinates the engine gives back.
 
 use daso3_core::coords::error::{Arg, Error, Kind, escape};
 use daso3_core::coords::request::{Data, Held, Item, Made, Request, Summary};
 use daso3_core::values::Num;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PyString};
+use pyo3::types::{PyDict, PyInt, PyMapping, PyTuple};
 
-use crate::convert::{dtype_in, opt_num, step_in, store_copy};
-use crate::coord::{Coord, runs_in, shape_in};
+use crate::convert::{dtype_in, numpy, opt_num, step_in, store_copy};
+use crate::coord::{Coord, shape_in};
+use crate::edge;
 use crate::string::StringCoord;
-
-/// An optional argument: None stays None.
-fn opt<'py, T>(
-    value: &Bound<'py, PyAny>,
-    read: impl FnOnce(&Bound<'py, PyAny>) -> PyResult<T>,
-) -> PyResult<Option<T>> {
-    if value.is_none() {
-        Ok(None)
-    } else {
-        read(value).map(Some)
-    }
-}
 
 /// An engine coordinate of either class.
 pub fn made_in(value: &Bound<'_, PyAny>) -> Option<Made> {
@@ -35,27 +22,40 @@ pub fn made_in(value: &Bound<'_, PyAny>) -> Option<Made> {
     Some(Made::Text(text.get().inner.clone()))
 }
 
-/// `data=` as the edge gives it: `(held, units)`, held an int, an engine
-/// coordinate or an array.
-fn data_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Data>> {
-    let (held, units): (Bound<'_, PyAny>, Option<String>) = value.extract()?;
-    let units = units.map(Arc::from);
-    if held.is_none() {
-        return Ok(None);
-    }
-    let held = if let Some(made) = made_in(&held) {
-        Held::Coord(made)
-    } else if held.is_instance_of::<PyInt>() {
-        let tuple = pyo3::types::PyTuple::new(held.py(), [&held])?;
-        Held::Length(shape_in(tuple.as_any())?[0])
-    } else {
-        Held::Labels(store_copy(&held)?)
-    };
-    Ok(Some(Data { held, units }))
+/// Whether a value is an int, Python's or numpy's.
+pub fn is_int(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(value.is_instance_of::<PyInt>()
+        || value.is_instance(numpy(value.py())?.getattr("integer")?.as_any())?)
 }
 
-/// The engine's error for a conversion the edge or the bindings could not
-/// make, raised where dispatch reads the argument.
+/// What `data=` holds: an int, a coordinate or labels.
+fn held(data: &Bound<'_, PyAny>, snap: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Held>> {
+    if data.is_none() {
+        return Ok(None);
+    }
+    if is_int(data)? {
+        let tuple = PyTuple::new(data.py(), [data.call_method0("__int__")?])?;
+        return Ok(Some(Held::Length(shape_in(tuple.as_any())?[0])));
+    }
+    if let Some(made) = edge::coordinate(data)? {
+        return Ok(Some(Held::Coord(made)));
+    }
+    Ok(Some(Held::Labels(store_copy(&edge::labels(data, snap)?)?)))
+}
+
+/// `data=` as get_coord reads it: what it holds, and a quantity's units.
+fn data_in(data: &Bound<'_, PyAny>, snap: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Data>> {
+    let py = data.py();
+    if data.is_instance(python!(py, "dascore.units", "Quantity")?)? {
+        let units = edge::units(&data.getattr("units")?)?;
+        let held = held(&data.getattr("magnitude")?, snap)?;
+        return Ok(held.map(|held| Data { held, units }));
+    }
+    Ok(held(data, snap)?.map(|held| Data { held, units: None }))
+}
+
+/// The engine's error for an argument the bindings could not convert,
+/// raised where dispatch reads the argument.
 fn unread_of(py: Python<'_>, error: &PyErr) -> Error {
     let message = escape(&error.value(py).to_string());
     let is = |name: &str| {
@@ -77,26 +77,18 @@ fn unread_of(py: Python<'_>, error: &PyErr) -> Error {
     Error::new(kind, message, vec![])
 }
 
-/// An argument read with `read`, or noted in `unread` (with the edge's own
-/// failures, given as `_edge.Unread`) and given as None.
+/// An argument read with `read`, or noted in `unread` and given as None: a
+/// conversion's failure is raised only where dispatch reads the argument.
 fn deferred<'py, T>(
     value: &Bound<'py, PyAny>,
     name: &'static str,
     unread: &mut Vec<(&'static str, Error)>,
     read: impl FnOnce(&Bound<'py, PyAny>) -> PyResult<Option<T>>,
 ) -> Option<Option<T>> {
-    let py = value.py();
-    let failed = value.get_type().name().is_ok_and(|n| n == "Unread");
-    let out = if failed {
-        Err(value.getattr("error").map_or_else(|e| e, PyErr::from_value))
-    } else {
-        read(value)
-    };
-    match out {
+    match read(value) {
         Ok(v) => Some(v),
         Err(e) => {
-            // the exception itself is raised where dispatch reads the argument
-            let mut error = unread_of(py, &e);
+            let mut error = unread_of(value.py(), &e);
             error.args.push(Arg::Given(crate::errors::defer(e)));
             unread.push((name, error));
             Some(None)
@@ -104,80 +96,142 @@ fn deferred<'py, T>(
     }
 }
 
-/// One `concat_coords` input: an engine coordinate, or the repr of a type.
-fn item_in(value: &Bound<'_, PyAny>) -> PyResult<Item> {
-    if let Some(made) = made_in(value) {
-        return Ok(Item::Coord(made));
+/// An optional argument: None stays None.
+fn opt<'py, T>(
+    value: &Bound<'py, PyAny>,
+    read: impl FnOnce(&Bound<'py, PyAny>) -> PyResult<T>,
+) -> PyResult<Option<T>> {
+    if value.is_none() {
+        Ok(None)
+    } else {
+        read(value).map(Some)
     }
-    Ok(Item::Other(value.cast::<PyString>()?.to_string()))
 }
 
-pub fn items_in(values: &Bound<'_, PyAny>) -> PyResult<Vec<Item>> {
-    values.try_iter()?.map(|x| item_in(&x?)).collect()
+/// One `concat_coords` input as the engine reads it: an engine coordinate,
+/// numeric ones in the units given, or the repr of a type that is none.
+pub fn segment(item: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<Item> {
+    let py = item.py();
+    let item = match item.cast::<PyMapping>() {
+        Ok(mapping) => {
+            let kwargs = PyDict::new(py);
+            kwargs.update(mapping)?;
+            crate::coord::get_coord_with(&kwargs)?
+        }
+        Err(_) => item.clone(),
+    };
+    let Some(public) = edge::public(&item)? else {
+        return Ok(Item::Other(item.get_type().str()?.to_string()));
+    };
+    let numeric = public.cast::<Coord>().is_ok();
+    if unit.is_none() || !numeric || public.getattr("degenerate")?.is_truthy()? {
+        return Ok(Item::Coord(made_in(&public).expect("a coordinate")));
+    }
+    let set = public.call_method1("set_units", (unit,))?;
+    Ok(Item::Coord(made_in(&set).expect("a coordinate")))
+}
+
+/// The inputs of `concat_coords`.
+pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<Vec<Item>> {
+    values.try_iter()?.map(|x| segment(&x?, unit)).collect()
 }
 
 /// A shape: a sequence of lengths, or one length.
 fn shape_of(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
-    if value.is_instance_of::<PyInt>() {
-        let tuple = pyo3::types::PyTuple::new(value.py(), [value])?;
+    if is_int(value)? {
+        let tuple = PyTuple::new(value.py(), [value.call_method0("__int__")?])?;
         return shape_in(tuple.as_any());
     }
     shape_in(value)
 }
 
-/// The engine's request from the edge's (`_edge.request`).
-pub fn request_in(spec: &Bound<'_, PyDict>) -> PyResult<Request> {
-    let mut out = Request::default();
-    // sources are read only with the runs that use them
-    let sources = || -> PyResult<Bound<'_, PyDict>> {
-        match spec.get_item("sources")? {
-            Some(s) if !s.is_none() => Ok(s.cast_into::<PyDict>()?),
-            _ => Ok(PyDict::new(spec.py())),
-        }
+/// The engine's request of a call's keyword arguments, `coord` the one
+/// `new` or `update` is called on. With `limits`, min, max and step are in
+/// the coordinate's kind, as `update_limits` reads them.
+pub fn request_in(
+    kwargs: &Bound<'_, PyDict>,
+    coord: Option<&Bound<'_, PyAny>>,
+    limits: bool,
+) -> PyResult<Request> {
+    let py = kwargs.py();
+    let mut out = Request {
+        limit: crate::py::max_index_runs(py)?,
+        ..Request::default()
+    };
+    let snap = kwargs.get_item("snap")?;
+    let sources = match kwargs.get_item("sources")? {
+        Some(s) if !s.is_none() => s,
+        _ => PyDict::new(py).into_any(),
+    };
+    let bounds = match coord {
+        Some(c) if limits && !c.getattr("_partial")?.is_truthy()? => Some(c),
+        _ => None,
     };
     let u = &mut out.unread;
-    for (key, value) in spec.iter() {
+    for (key, value) in kwargs.iter() {
         let key: String = key.extract()?;
         let v = &value;
+        let num = |x: &Bound<'_, PyAny>| match bounds {
+            Some(c) => opt_num(Some(&edge::compatible(c, x)?)),
+            None => opt_num(Some(x)),
+        };
         match key.as_str() {
-            "data" => out.data = deferred(v, "data", u, data_in),
-            "values" => out.values = deferred(v, "values", u, data_in),
+            "data" => out.data = deferred(v, "data", u, |x| data_in(x, snap.as_ref())),
+            "values" => out.values = deferred(v, "values", u, |x| data_in(x, snap.as_ref())),
             "start" => out.start = deferred(v, "start", u, |x| opt_num(Some(x))),
-            "min" => out.min = deferred(v, "min", u, |x| opt_num(Some(x))),
+            "min" => out.min = deferred(v, "min", u, num),
             "stop" => out.stop = deferred(v, "stop", u, |x| opt_num(Some(x))),
-            "max" => out.max = deferred(v, "max", u, |x| opt_num(Some(x))),
-            "step" => out.step = deferred(v, "step", u, |x| step_in(Some(x))),
-            "units" => {
-                let read = |x: &Bound<'_, PyAny>| Ok(x.extract::<Option<String>>()?.map(Arc::from));
-                out.units = deferred(v, "units", u, read);
+            "max" => out.max = deferred(v, "max", u, num),
+            "step" => {
+                let read = |x: &Bound<'_, PyAny>| match bounds {
+                    Some(c) => step_in(Some(&edge::time_step(c, x)?)),
+                    None => step_in(Some(x)),
+                };
+                out.step = deferred(v, "step", u, read);
             }
+            "units" => out.units = deferred(v, "units", u, edge::units),
             "shape" => out.shape = deferred(v, "shape", u, |x| opt(x, shape_of)),
-            "dtype" => out.dtype = deferred(v, "dtype", u, |x| opt(x, dtype_in)),
-            "segments" => out.segments = deferred(v, "segments", u, |x| opt(x, items_in)),
+            "dtype" => {
+                let read = |x: &Bound<'_, PyAny>| edge::dtype(x)?.map(|d| dtype_in(&d)).transpose();
+                out.dtype = deferred(v, "dtype", u, read);
+            }
+            "segments" => {
+                let unit = match (kwargs.get_item("units")?, coord) {
+                    (Some(given), _) => given,
+                    (None, Some(c)) => c.getattr("units")?,
+                    (None, None) => py.None().into_bound(py),
+                };
+                out.segments = deferred(v, "segments", u, |x| opt(x, |s| items_in(s, &unit)));
+            }
             "runs" => {
-                out.runs = deferred(v, "runs", u, |x| opt(x, |r| runs_in(r, &sources()?)));
+                let read = |x: &Bound<'_, PyAny>| opt(x, |r| crate::view::runs_in(r, &sources));
+                out.runs = deferred(v, "runs", u, read);
             }
             "sources" => {}
             "snap" => out.snap = deferred(v, "snap", u, |x| opt(x, |b| b.is_truthy())),
-            "limit" => out.limit = value.extract()?,
-            "same_units" => out.same_units = value.extract()?,
             other => {
                 let msg = format!("get_coord() got an unexpected keyword argument '{other}'");
                 return Err(PyTypeError::new_err(msg));
             }
         }
     }
+    if let (Some(c), Some(given)) = (coord, kwargs.get_item("units")?) {
+        let same = python!(py, "dascore.units", "units_match")?.call1((c.getattr("units")?, given));
+        let np_true = numpy(py)?.getattr("True_")?;
+        out.same_units =
+            same.is_ok_and(|s| s.is(pyo3::types::PyBool::new(py, true)) || s.is(&np_true));
+    }
     Ok(out)
 }
 
-/// A summary's fields, as `_edge.summary_fields` gives them.
-pub fn summary_in(spec: &Bound<'_, PyDict>) -> PyResult<Summary> {
-    let get = |key: &str| -> PyResult<Bound<'_, PyAny>> {
-        spec.get_item(key)?
-            .ok_or_else(|| PyTypeError::new_err(format!("a summary states {key}")))
-    };
-    let dtype = opt(&get("dtype")?, dtype_in)?.map(|d| d.dtype);
-    let range_like = get("range_like")?.is_truthy()?;
+/// A summary's fields, as `CoordSummary.to_coord` reads them.
+pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
+    let get = |key: &str| summary.getattr(key);
+    let dtype = edge::dtype(&get("dtype")?)?
+        .map(|d| dtype_in(&d))
+        .transpose()?
+        .map(|d| d.dtype);
+    let range_like = get("is_range_like")?.is_truthy()?;
     // the engine refuses a summary that is no range before reading its ends
     let end = |key: &str| -> PyResult<Num> {
         if !range_like {
@@ -190,6 +244,15 @@ pub fn summary_in(spec: &Bound<'_, PyDict>) -> PyResult<Summary> {
     } else {
         None
     };
+    let numerator: Option<i128> = get("step_numerator")?.extract()?;
+    let terms = match numerator {
+        Some(num) => Some((
+            num,
+            get("step_denominator")?.extract()?,
+            get("origin_offset")?.extract()?,
+        )),
+        None => None,
+    };
     Ok(Summary {
         range_like,
         min: end("min")?,
@@ -197,8 +260,8 @@ pub fn summary_in(spec: &Bound<'_, PyDict>) -> PyResult<Summary> {
         step,
         dtype,
         len: get("len")?.extract()?,
-        terms: get("terms")?.extract()?,
-        units: get("units")?.extract::<Option<String>>()?.map(Arc::from),
+        terms,
+        units: edge::units(&get("units")?)?,
     })
 }
 

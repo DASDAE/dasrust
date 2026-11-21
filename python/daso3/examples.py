@@ -9,7 +9,11 @@ from daso3.core.patch import from_dascore
 
 
 def get_example_patch(example_name="random_das", **kwargs):
-    """Load an example Patch."""
+    """
+    Load one of dascore's example patches, as a daso3 patch.
+
+    See <https://dascore.org/api/dascore/examples/get_example_patch.html>.
+    """
     return from_dascore(dascore.examples.get_example_patch(example_name, **kwargs))
 
 
@@ -26,6 +30,3 @@ def __getattr__(name):
     if not callable(found) or isinstance(found, type):
         return found
     return functools.wraps(found)(lambda *a, **kw: _converted(found(*a, **kw)))
-
-
-get_example_patch.__doc__ = dascore.examples.get_example_patch.__doc__

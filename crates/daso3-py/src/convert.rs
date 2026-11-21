@@ -346,11 +346,6 @@ fn int_name(t: IntTy) -> String {
     format!("{}int{}", if t.signed { "" } else { "u" }, t.bits)
 }
 
-/// A unit string from Python: None or the canonical text.
-pub fn units_in(value: Option<String>) -> Option<Arc<str>> {
-    value.map(Arc::from)
-}
-
 /// A step back to Python: a number, a Fraction or the tuple given.
 pub fn step_out(py: Python<'_>, step: Step) -> PyResult<Py<PyAny>> {
     match step {

@@ -60,7 +60,9 @@ fn args<'py>(
                     .collect::<PyResult<Vec<_>>>()?;
                 PySet::new(py, items)?.into_any()
             }
-            Arg::StrSet(names) => PySet::new(py, names)?.into_any(),
+            Arg::Difference(first, second) => {
+                PySet::new(py, first)?.call_method1("__sub__", (PySet::new(py, second)?,))?
+            }
             Arg::CoordDTypes(ds) => {
                 let items = ds
                     .iter()
@@ -68,15 +70,14 @@ fn args<'py>(
                     .collect::<PyResult<Vec<_>>>()?;
                 PySet::new(py, items)?.into_any()
             }
-            // the engine object, shown as the public coordinate it stands for
             Arg::This => match this {
-                Some(obj) => py
-                    .import("daso3.core._edge")?
-                    .getattr("wrap")?
-                    .call1((obj,))?,
+                Some(obj) => obj.clone(),
                 None => PyString::new(py, "<coordinate>").into_any(),
             },
-            Arg::Coord(c) => crate::manager::public(py, &crate::manager::engine_object(py, c)?)?,
+            Arg::Coord(c) => {
+                let coord = crate::managed::coord_of(c.clone());
+                crate::managed::engine_object(py, &coord)?.into_bound(py)
+            }
             Arg::Given(_) => PyString::new(py, "").into_any(),
             Arg::Input(i) => inputs
                 .get(*i)

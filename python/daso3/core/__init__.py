@@ -1,15 +1,16 @@
-"""daso3's coordinates and coordinate manager, with dascore's API."""
+"""daso3's coordinates, coordinate manager and patches, with dascore's API."""
 
 import dascore.core
 
-from daso3.core.coordmanager import CoordManager, get_coord_manager
-from daso3.core.coords import (
+from daso3._engine import (
+    CoordManager,
     CoordString,
-    CoordSummary,
     NumericCoord,
     concat_coords,
     get_coord,
+    get_coord_manager,
 )
+from daso3.core._summary import CoordSummary
 from daso3.core.patch import Patch, PatchMeta
 
 __all__ = [

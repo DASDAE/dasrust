@@ -1,4 +1,4 @@
-# What daso3 mirrors of dascore: each Rust module and Python edge
+# What daso3 mirrors of dascore: each Rust module and binding
 # function, the dascore qualified names it mirrors, and each one's
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
@@ -172,37 +172,37 @@ dascore = "ac3c49f435bb7c4bb5b604dd537259734ad3603c"
 "dascore.core.coordmanager.CoordManager._with_cell_edge_units" = "a3223ae031b8e40dd36b71438b8fe504"
 "dascore.core.coordmanager.CoordManager.equals" = "ce165162f34e3227535a63d509bbc388"
 
-["python/daso3/core/_edge.py::bound"]
+["crates/daso3-py/src/edge.rs::bound"]
 "dascore.core.coords.BaseCoord._get_compatible_value" = "48c034905eb2368e571849b780377b51"
 "dascore.core.coords.get_compatible_values" = "4dd99b604f1c2b6f986a8a5367ac1ab3"
 
-["python/daso3/core/_edge.py::labels"]
+["crates/daso3-py/src/edge.rs::labels"]
 "dascore.core.coords.get_coord" = "8dca5bbb6eb5e03764d88b42a5cb880f"
 
-["python/daso3/core/_edge.py::reduced"]
+["crates/daso3-py/src/edge.rs::reduced"]
 "dascore.core.coords.BaseCoord.reduce_coord" = "8a844e2d2d8949c34d22dfd19c9cbc84"
 "dascore.core.coords._reduce_time_like" = "23160b7ee0ec8afac39b0df1c4405865"
 
-["python/daso3/core/_edge.py::summary"]
+["crates/daso3-py/src/coord.rs::to_summary"]
 "dascore.core.coords.BaseCoord.to_summary" = "ffb63881285c198ea57d60282d6b868e"
 "dascore.core.coords._cast_summary_values" = "3674d9cfeb36072698739322e9c43587"
 
-["python/daso3/core/_edge.py::converted"]
+["crates/daso3-py/src/edge.rs::converted"]
 "dascore.core.coords.NumericCoord._converted_run" = "d285a600c7ca35afbdd66f00c7001a6b"
 
-["python/daso3/core/_managed.py::selected"]
+["crates/daso3-py/src/manager.rs::selected"]
 "dascore.core.coordmanager.CoordManager._select" = "cb4b29ec2b5d90e266d4c7b62cc377e0"
 "dascore.utils.indexing.positional_indexer" = "7ef3fccd7de0873424e0f9eff5b51eb1"
 "dascore.utils.indexing.compose_indexers" = "bcca444789171d6b77d599f45a305541"
 
-["python/daso3/core/_managed.py::updated"]
+["crates/daso3-py/src/managed.rs::update"]
 "dascore.core.coordmanager.CoordManager.update" = "99a02bcb6da136bfb8affc49d6245909"
 
-["python/daso3/core/_managed.py::coordinate"]
+["crates/daso3-py/src/managed.rs::coordinate"]
 "dascore.core.coordmanager._get_coord_dim_map" = "3ebc8012f58ab609baa017e5ce793ca2"
 
-["python/daso3/core/_managed.py::built"]
+["crates/daso3-py/src/manager.rs::get_coord_manager"]
 "dascore.core.coordmanager.get_coord_manager" = "4c45b13c7f3b2c23f8111caabdcb11ab"
 
-["python/daso3/core/_managed.py::typed_step"]
+["crates/daso3-py/src/manager.rs::typed_step"]
 "dascore.core.coordmanager.CoordManager._get_dim_summary" = "d58833550f56385412822d8a44815cac"

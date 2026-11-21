@@ -1,9 +1,9 @@
-//! The dascore twin an engine object keeps once it is asked for one.
+//! The dascore twin an object keeps once it is asked for one.
 
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 
-/// A once-cell holding the dascore object built to match an engine one.
+/// A once-cell holding the dascore object built to match a daso3 one.
 pub struct Twin(PyOnceLock<Py<PyAny>>);
 
 impl Default for Twin {
@@ -13,16 +13,14 @@ impl Default for Twin {
 }
 
 impl Twin {
-    /// The twin, built by `build(owner)` the first time.
-    pub fn get(&self, owner: &Bound<'_, PyAny>, build: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let py = owner.py();
+    /// The twin, built by `build` the first time.
+    pub fn get<'py>(
+        &self,
+        py: Python<'py>,
+        build: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         self.0
-            .get_or_try_init(py, || Ok::<_, PyErr>(build.call1((owner,))?.unbind()))
-            .map(|x| x.clone_ref(py))
-    }
-
-    /// The twin, if one has been built.
-    pub fn built(&self, py: Python<'_>) -> Option<Py<PyAny>> {
-        self.0.get(py).map(|x| x.clone_ref(py))
+            .get_or_try_init(py, || build().map(Bound::unbind))
+            .map(|x| x.bind(py).clone())
     }
 }

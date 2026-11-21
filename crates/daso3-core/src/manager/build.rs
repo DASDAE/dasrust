@@ -117,8 +117,8 @@ pub fn coord_dim_map(
                 if !bad.is_empty() && !own {
                     let template =
                         "Coordinate specified invalid dimension(s) {}. Valid dimensions are {}";
-                    let bad = bad.into_iter().cloned().collect();
-                    let args = vec![Arg::StrSet(bad), py_tuple(dims).into()];
+                    let bad = Arg::Difference(on.clone(), dims.to_vec());
+                    let args = vec![bad, py_tuple(dims).into()];
                     return Err(Error::new(Kind::Coord, template, args));
                 }
                 let coord = canonical(input.value()?, limit)?;

@@ -1,7 +1,7 @@
 """
 List the dascore functions daso3 mirrors that changed between two pins.
 
-`docs/mirror.toml` maps each Rust module and Python edge function of daso3
+`docs/mirror.toml` maps each Rust module and binding function of daso3
 to the dascore qualified names it mirrors, each with the hash of its source
 at the pin. Run as
 
@@ -148,7 +148,7 @@ def write(tree: Tree, manifest: dict, pin: str | None) -> int:
     """Set every hash from a tree; refuse names it lacks."""
     missing = []
     out = [
-        "# What daso3 mirrors of dascore: each Rust module and Python edge",
+        "# What daso3 mirrors of dascore: each Rust module and binding",
         "# function, the dascore qualified names it mirrors, and each one's",
         "# source hash at the pin. scripts/pin_diff.py writes the hashes.",
         "",

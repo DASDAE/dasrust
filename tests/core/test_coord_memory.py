@@ -32,7 +32,7 @@ class TestSharedLabels:
     def test_two_wrappers_share_memory(self, coord):
         """A one-run coordinate's segment is another wrapper over it."""
         (segment,) = coord.segments
-        assert segment._e is not coord._e
+        assert segment is not coord
         assert np.shares_memory(segment.values, coord.values)
 
     def test_engine_labels_are_read_only(self):

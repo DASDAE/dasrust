@@ -67,13 +67,13 @@ class TestRunFields:
 
     def test_fields_match(self):
         """The run fields of dascore are those the engine states."""
-        daso3.core._view.check_fields()
+        daso3._engine.check_fields()
 
     def test_other_fields_refused(self):
         """A run dascore gave other fields to is refused, not mislabelled."""
-        fields = {**daso3.core._view._FIELDS, "blank": ("start", "shape", "stop")}
+        fields = {**daso3._engine.run_fields(), "blank": ("start", "shape", "stop")}
         with pytest.raises(ImportError, match="Blank has fields"):
-            daso3.core._view.check_fields(fields)
+            daso3._engine.check_fields(fields)
 
 
 class TestConversion:

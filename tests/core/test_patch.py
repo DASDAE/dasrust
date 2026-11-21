@@ -1,6 +1,5 @@
-"""daso3's Patch and PatchMeta: their classes, construction and twins."""
+"""daso3's Patch and PatchMeta: their classes and construction."""
 
-import gc
 import pickle
 
 import dascore
@@ -9,7 +8,6 @@ import pytest
 
 import daso3
 from boundary import both
-from daso3.core import _view
 
 
 def _arrays(dc):
@@ -138,36 +136,3 @@ class TestConstruction:
     def test_refusals(self, make):
         """What dascore refuses, daso3 refuses alike."""
         both(make)
-
-
-class TestTwins:
-    """A daso3 object's dascore twin is built once and leads back to it."""
-
-    def test_built_once(self):
-        """The twin of a coordinate and of a manager is the same object each time."""
-        cm = daso3.get_example_patch().coords
-        coord = cm.coord_map["time"]
-        assert _view.twin(coord) is _view.twin(coord)
-        assert _view.manager_twin(cm) is _view.manager_twin(cm)
-
-    def test_origin(self):
-        """A twin leads back to the engine object it was built for."""
-        cm = daso3.get_example_patch().coords
-        assert _view.origin(_view.manager_twin(cm)) is cm._e
-        assert _view.origin(_view.twin(cm.coord_map["time"])) is cm.coord_map["time"]._e
-
-    def test_copy_is_no_twin(self):
-        """A copy dascore makes of a twin is converted, not taken for the twin."""
-        coord = daso3.get_example_patch().get_coord("time")
-        copied = _view.twin(coord).model_copy()
-        assert _view.origin(copied) is None
-        assert _view.from_dascore(copied) == coord
-
-    def test_released(self):
-        """A twin's trace goes when its engine object does."""
-        coord = daso3.core.get_coord(start=0, stop=10, step=1)
-        key = id(_view.twin(coord))
-        assert key in _view._ORIGINS
-        del coord
-        gc.collect()
-        assert key not in _view._ORIGINS

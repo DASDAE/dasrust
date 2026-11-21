@@ -62,6 +62,20 @@ class TestView:
         assert_same(Outcome(actual), Outcome(back))
 
 
+class TestRunFields:
+    """Runs are built by keyword, against field names checked at import."""
+
+    def test_fields_match(self):
+        """The run fields of dascore are those the engine states."""
+        daso3.core._view.check_fields()
+
+    def test_other_fields_refused(self):
+        """A run dascore gave other fields to is refused, not mislabelled."""
+        fields = {**daso3.core._view._FIELDS, "blank": ("start", "shape", "stop")}
+        with pytest.raises(ImportError, match="Blank has fields"):
+            daso3.core._view.check_fields(fields)
+
+
 class TestConversion:
     """Coordinates cross between the libraries without changing."""
 

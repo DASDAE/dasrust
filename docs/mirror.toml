@@ -1,0 +1,208 @@
+# What daso3 mirrors of dascore: each Rust module and Python edge
+# function, the dascore qualified names it mirrors, and each one's
+# source hash at the pin. scripts/pin_diff.py writes the hashes.
+
+[pin]
+dascore = "aa861252397c476ebda899cceda7e9748e1b2351"
+
+["crates/daso3-core/src/coords/exact_grid.rs"]
+"dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
+"dascore.core.coords.Grid.labels" = "506b34c331d4dfcf3b495d13b1cab88e"
+"dascore.core.coords.Grid.sliced" = "26486e1bfcc45256c448f7efc8ed994a"
+"dascore.core.coords.Grid.index_of" = "66c63b7adba91c89affb988f6bdb4d3d"
+"dascore.core.coords.Grid.resized" = "10c2bcdb5a8a99dea4b43cc9dfbffba4"
+"dascore.core.coords.Grid.canonical" = "18780bd35e478584f4be7bfdc6d7c9cd"
+"dascore.core.coords.Grid.ideal_origin" = "84417fb43e84641f005af81eae76d713"
+"dascore.core.coords.Grid.end_ticks" = "5a90b4bb5b666fb5b974d7d9887b8274"
+"dascore.core.coords._check_grid" = "4fdd2fad67f1f6a0016220490c9089b2"
+"dascore.core.coords._ticks_as" = "1954026818f882269e2dec8f1833d2e7"
+"dascore.core.coords._to_tick" = "7e28f7b6a205eb5d99ebfe0c555d7717"
+
+["crates/daso3-core/src/coords/float_grid.rs"]
+"dascore.core.coords.Grid._float_arithmetic_exact" = "f81e57f54d84f97b32c6a3d1854adda8"
+
+["crates/daso3-core/src/coords/window.rs"]
+"dascore.core.coords._check_window" = "03aa4d1e331d5fb8c6ca12fa6e0f7986"
+"dascore.core.coords.Labels.window" = "c65f068f50dda8a817e39d21c5ddb63b"
+
+["crates/daso3-core/src/coords/run.rs"]
+"dascore.core.coords._fuse_runs" = "92c88358151f134d5800cd6e9a5a95e4"
+
+["crates/daso3-core/src/coords/numeric.rs"]
+"dascore.core.coords.NumericCoord._validate_runs" = "104f45294760526a9c527322000cf93e"
+"dascore.core.coords.NumericCoord._direction" = "cd79053dc72dd9b8efb2c6044fc60264"
+"dascore.core.coords.NumericCoord._bounds" = "06e51ef4f28a1a457c70d60a9be031a1"
+"dascore.core.coords.NumericCoord._get_index_values" = "c93e6d383d4aa4e5c3d84e3dca2e9c3f"
+"dascore.core.coords.NumericCoord.segments" = "6dd7daabe75564f3ec07cdc44e5d611c"
+
+["crates/daso3-core/src/coords/build.rs"]
+"dascore.core.coords._exact_dtype" = "778975fd7053994060367a62e0893c76"
+"dascore.core.coords._exact_run" = "09ea84a2fa81cdb56423a5c520436165"
+"dascore.core.coords._float_run" = "096f1d12e289082569d4c1cdf8ea722f"
+"dascore.core.coords._range_run" = "5b7dd8a7354787cf7e2086025a812598"
+"dascore.core.coords._fractional_grid" = "100519d2d2ba862947fed26fabfa08fb"
+"dascore.core.coords._grid_holds" = "d1a88cb9605bd678aa11d801fbf9edf4"
+"dascore.core.coords._restated" = "68c885e3abd5d9e33fbef2341a63ce3d"
+"dascore.core.coords._float_allowance" = "77ed2d59f04c48c5fe5bffb61722a1b6"
+"dascore.core.coords._declared_step" = "83df73b8e92bc2c2f3169e4c53e75ba1"
+"dascore.core.coords._on_grid" = "ed57022095c3511cb4b0e4ca58c88e5a"
+"dascore.core.coords._step_runs" = "4045c1f7ec0315a567256880fbeed3f4"
+"dascore.core.coords._too_many_segments" = "b053e4216ca12847be4ed09547be21f1"
+"dascore.core.coords._released_or_exact" = "efe94f5135ec9efc738eda7f975cbb8e"
+"dascore.core.coords._labels_to_runs" = "d636f1eb7ab7a94527f7105390f0d849"
+"dascore.core.coords._exact_coord" = "059f59acca8907b9260c1e60591e64c0"
+"dascore.core.coords._grid_coord" = "ec645bdbe0208b1235d1e3bdec5ac64f"
+"dascore.core.coords.get_coord._maybe_get_start_stop_step" = "be5687b82702e52c27ffd0f1e1404d79"
+
+["crates/daso3-core/src/coords/index.rs"]
+"dascore.core.coords.NumericCoord.__getitem__" = "a37674bf4bc2c0bb7e007799b8512ae3"
+"dascore.core.coords.NumericCoord._take" = "eaf83c922d0c9c3f17ce62faadc3c75a"
+"dascore.core.coords.NumericCoord._window_runs" = "cef34b4b13ba429a3114ad23690ffe59"
+"dascore.core.coords._run_span" = "c8a70f4f596b37fea1e1edb1f73b1149"
+"dascore.core.coords._promoted" = "1d0af29c2bcc2c3da9f21e8a7c97ec28"
+"dascore.core.coords.BaseCoord.empty" = "f725ad4920bf4e0123e284ee7b3a9607"
+"dascore.core.coords.BaseCoord.index" = "927b9c6eff8d82ba76df1ce3c0fd60df"
+
+["crates/daso3-core/src/coords/select.rs"]
+"dascore.core.coords.NumericCoord.select" = "03c2d07758e2ca9ed0f7ef3ff4dfcaa9"
+"dascore.core.coords.BaseCoord._get_compatible_value" = "48c034905eb2368e571849b780377b51"
+"dascore.core.coords.BaseCoord._get_slice_tuple" = "8934b2722be6d213380ff31618a055cd"
+"dascore.core.coords.NumericCoord._get_index" = "d5dd5ef74977c6523337f7bbb5df2898"
+"dascore.core.coords.NumericCoord._get_float_index" = "2cc4a6331e1f6e2a648295446425569a"
+"dascore.core.coords._onto_grid" = "9ceb5066321ca2d10a741c4ba229f758"
+"dascore.core.coords.BaseCoord.order" = "88e1c9fafcd5eebb515ad679888ce879"
+"dascore.core.coords._refuse_order_missing" = "38662b5c67093648e62e89f9b24f7e5f"
+"dascore.core.coords.NumericCoord._select_by_mask" = "50355a6b6a636de71835ed5c619f728c"
+"dascore.core.coords.NumericCoord._run_window" = "41712e9e02c19f118775cb69034b890d"
+"dascore.core.coords.NumericCoord._window" = "0b0d80bde1a3107b4e438785bfc5f41b"
+
+["crates/daso3-core/src/coords/change.rs"]
+"dascore.core.coords.NumericCoord.update_limits" = "62cba0eeb334037042a17a67e2525917"
+"dascore.core.coords.NumericCoord._range_limits" = "66f370152adf66a60827b778c1d2995d"
+"dascore.core.coords.NumericCoord._shifted" = "0549855b98a77d63a8ac51823fdb60cb"
+"dascore.core.coords.NumericCoord.change_length" = "345795227d7fc0ad658b517e9be1d2a6"
+"dascore.core.coords.NumericCoord.snap" = "f732e078a5bd159c381ad5dd501b7450"
+"dascore.core.coords.NumericCoord._spread" = "90a4895c943a9bb51603dd29578233f7"
+"dascore.core.coords.NumericCoord._on_step" = "277c9791ccfb3dc59ae719596cb841ce"
+"dascore.core.coords._shift" = "d7ea43136fcf8af2a7ade4dad2ef9050"
+"dascore.core.coords.BaseCoord.set_units" = "7cec26c2d7dbd81f2e533de9a7d7085b"
+
+["crates/daso3-core/src/coords/query.rs"]
+"dascore.core.coords.BaseCoord.coord_range" = "e972f3a9f1aa06f9f1518d2fe6918726"
+"dascore.core.coords.NumericCoord.coord_range" = "994670a293289927175e7313c3ac739c"
+"dascore.core.coords.BaseCoord.get_sample_count" = "dda0c8af234c970cb0fbd7ec4d25bbbb"
+"dascore.core.coords.NumericCoord._samples_in" = "1eee6225eb20282ff77c0b4325bb22c3"
+"dascore.core.coords.BaseCoord.get_next_index" = "2c063f101c88dfbb6cb053b7f99502eb"
+"dascore.core.coords.NumericCoord.__eq__" = "ae61b6f843ae742fcaf0c9a55f278f85"
+"dascore.core.coords.BaseCoord.approx_equal" = "d619264d4f9d8b89d15fe8208a096bda"
+"dascore.core.coords.BaseCoord.align_to" = "5cc47d965c822de1b8658b98262ac5fd"
+
+["crates/daso3-core/src/coords/seams.rs"]
+"dascore.core.coords.NumericCoord._seams" = "e297213351ad45fddcc85970d7468f9b"
+"dascore.core.coords.NumericCoord._run_records" = "5c4d22418076bb8e73846d60bad6f732"
+
+["crates/daso3-core/src/coords/concat.rs"]
+"dascore.core.coords.concat_coords" = "09a0481175e54a6c441393b1909628b9"
+"dascore.core.coords._check_concat" = "558eea1b4dfd55ed8ef12f3c29749b40"
+"dascore.core.coords._check_chain" = "988927fe91d1ba334f5410c0d43c2f7e"
+
+["crates/daso3-core/src/coords/units.rs"]
+"dascore.core.coords.NumericCoord._convert_units" = "14b43ac9c5778d5d4c7faab7cede1fc0"
+"dascore.core.coords.NumericCoord._converted_run" = "d285a600c7ca35afbdd66f00c7001a6b"
+
+["crates/daso3-core/src/coords/summary.rs"]
+"dascore.core.coords.BaseCoord.to_summary" = "ffb63881285c198ea57d60282d6b868e"
+"dascore.core.coords.BaseCoord._summary_fields" = "83fca03d48711d4fab2452bcf641a564"
+"dascore.core.coords.CoordSummary.to_coord" = "0f43c56a9c3383e4b343bca279afceb2"
+
+["crates/daso3-core/src/coords/string.rs"]
+"dascore.core.coords.CoordString" = "a9b2b4f3dd1c0ea26abe79f8c9b49af3"
+
+["crates/daso3-core/src/coords/request.rs"]
+"dascore.core.coords.get_coord" = "2bde3c02fc49c611ae5ab386ce81e4b5"
+"dascore.core.coords.NumericCoord.new" = "38c74ceee6c760bea06779b69ae8f865"
+"dascore.core.coords.BaseCoord.update" = "a592679fc59c7aacd347e787f3a85d6f"
+"dascore.core.coords.NumericCoord.sort" = "4d2e2794c50588126571a6f0af9ced22"
+"dascore.core.coords.BaseCoord.reduce_coord" = "8a844e2d2d8949c34d22dfd19c9cbc84"
+
+["crates/daso3-core/src/manager/mod.rs"]
+"dascore.core.coordmanager.CoordManager._validate_coords" = "66e2ccd50f831fb8482a31462bf7b4af"
+"dascore.core.coordmanager.CoordManager.get_coord" = "49534ee3bd6a3059d3535e1c2af74af7"
+"dascore.core.coordmanager.CoordManager.shape" = "1f6281d5bc99250abed6b375dce48ccd"
+"dascore.core.coordmanager.CoordManager.get_axis" = "786c027f837c95261589c25b7d05d289"
+"dascore.core.coordmanager.CoordManager.dim_to_coord_map" = "29542c8a45b5a88c3ba8b2f1b6df908c"
+"dascore.core.coordmanager._validate_cell_edges" = "f8438dc32974c79bc7da146d8570f070"
+"dascore.core.coordmanager._cell_edge_names" = "b578b858081889d4eca0e895852ed8e3"
+
+["crates/daso3-core/src/manager/build.rs"]
+"dascore.core.coordmanager.get_coord_manager" = "6d03b2f462833b9c1da2c4f2f2779fcc"
+"dascore.core.coordmanager._get_coord_dim_map" = "3ebc8012f58ab609baa017e5ce793ca2"
+
+["crates/daso3-core/src/manager/select.rs"]
+"dascore.core.coordmanager.CoordManager._get_single_dim_kwarg_list" = "d5f31bd2bcccb443491009d1b162d6cd"
+"dascore.core.coordmanager.CoordManager._check_multiple_relative" = "ad07db9ec86fa64557f1ce9aa5f1b88a"
+"dascore.core.coordmanager._resolve_selection" = "5b4e461baef7259c520df7d57e01c7fd"
+
+["crates/daso3-core/src/manager/index.rs"]
+"dascore.core.coordmanager.CoordManager._apply_indexers" = "2d81b9296f1cb6d4b43ec6530a31d7db"
+"dascore.core.coordmanager._canonicalization_moved_values" = "d0f7304ced3df1f51ff8698d728484ff"
+"dascore.utils.misc._apply_union_indexers" = "8b68e7eb9650a0f2666ff79e41b978ac"
+
+["crates/daso3-core/src/manager/update.rs"]
+"dascore.core.coordmanager.CoordManager.update" = "99a02bcb6da136bfb8affc49d6245909"
+"dascore.core.coordmanager.CoordManager._update_grid" = "bd93a7fa54bd35c6e22c6b6ad87681d2"
+"dascore.core.coordmanager.CoordManager.drop_associated" = "9b54f5412df788b46a0528a423e50867"
+"dascore.core.coordmanager._translation_delta" = "0272e7f098bf34451ecd1a5e93b22834"
+"dascore.core.coordmanager._shift_cell_edge" = "9401709504d80288c0ade16d1d8e7469"
+"dascore.core.coordmanager._warn_dropped" = "d180cb2c0020c3aab643d83ba300bdb4"
+
+["crates/daso3-core/src/manager/reshape.rs"]
+"dascore.core.coordmanager.CoordManager.rename_coord" = "a390e63872c31a345b16eeec6b6d8d57"
+"dascore.core.coordmanager.CoordManager.transpose" = "04c78b329852dcf49a4acec7fe98a513"
+"dascore.core.coordmanager.CoordManager.set_dims" = "3f97c81e86d538579445a1de10a005c4"
+"dascore.core.coordmanager.CoordManager.drop_coords" = "deba61677088a17606a4fe353564f003"
+"dascore.core.coordmanager.CoordManager.squeeze" = "67cece3152302a58f28427de14564d69"
+"dascore.core.coordmanager.CoordManager.disassociate_coord" = "e36b70db06809f1e495b1177460e5d27"
+"dascore.core.coordmanager.CoordManager.decimate" = "80552589054255b4afb9534e0c880080"
+"dascore.core.coordmanager.CoordManager.flip" = "c43349658d86fec4376842fdbd41882f"
+"dascore.core.coordmanager.CoordManager.make_broadcastable_to" = "764325ec7ddb5fddf90ee21a4d51bf9e"
+"dascore.core.coordmanager.CoordManager.sort" = "574e9d8e42420fdea53c50cd44743377"
+"dascore.core.coordmanager.CoordManager.snap" = "a39bac8d4728a17a1d9d6ef5ad051f01"
+"dascore.core.coordmanager.CoordManager._replace_coords" = "5b03a02a0408ae05467612ea3830666b"
+"dascore.core.coordmanager.CoordManager._with_cell_edge_units" = "a3223ae031b8e40dd36b71438b8fe504"
+"dascore.core.coordmanager.CoordManager.equals" = "ce165162f34e3227535a63d509bbc388"
+
+["python/daso3/core/_edge.py::bound"]
+"dascore.core.coords.BaseCoord._get_compatible_value" = "48c034905eb2368e571849b780377b51"
+"dascore.core.coords.get_compatible_values" = "4dd99b604f1c2b6f986a8a5367ac1ab3"
+
+["python/daso3/core/_edge.py::labels"]
+"dascore.core.coords.get_coord" = "2bde3c02fc49c611ae5ab386ce81e4b5"
+
+["python/daso3/core/_edge.py::reduced"]
+"dascore.core.coords.BaseCoord.reduce_coord" = "8a844e2d2d8949c34d22dfd19c9cbc84"
+"dascore.core.coords._reduce_time_like" = "23160b7ee0ec8afac39b0df1c4405865"
+
+["python/daso3/core/_edge.py::summary"]
+"dascore.core.coords.BaseCoord.to_summary" = "ffb63881285c198ea57d60282d6b868e"
+"dascore.core.coords._cast_summary_values" = "3674d9cfeb36072698739322e9c43587"
+
+["python/daso3/core/_edge.py::converted"]
+"dascore.core.coords.NumericCoord._converted_run" = "d285a600c7ca35afbdd66f00c7001a6b"
+
+["python/daso3/core/_managed.py::selected"]
+"dascore.core.coordmanager.CoordManager._select" = "cb4b29ec2b5d90e266d4c7b62cc377e0"
+"dascore.utils.indexing.positional_indexer" = "7ef3fccd7de0873424e0f9eff5b51eb1"
+"dascore.utils.indexing.compose_indexers" = "bcca444789171d6b77d599f45a305541"
+
+["python/daso3/core/_managed.py::updated"]
+"dascore.core.coordmanager.CoordManager.update" = "99a02bcb6da136bfb8affc49d6245909"
+
+["python/daso3/core/_managed.py::coordinate"]
+"dascore.core.coordmanager._get_coord_dim_map" = "3ebc8012f58ab609baa017e5ce793ca2"
+
+["python/daso3/core/_managed.py::built"]
+"dascore.core.coordmanager.get_coord_manager" = "6d03b2f462833b9c1da2c4f2f2779fcc"
+
+["python/daso3/core/_managed.py::typed_step"]
+"dascore.core.coordmanager.CoordManager._get_dim_summary" = "d58833550f56385412822d8a44815cac"

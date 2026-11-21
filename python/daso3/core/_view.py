@@ -18,11 +18,41 @@ from daso3.core import _edge
 
 _TAGS = {dcc.Grid: "grid", dcc.Labels: "labels", dcc.Blank: "blank"}
 _CLASSES = {tag: cls for cls, tag in _TAGS.items()}
+# The fields the engine states each run with, in its order.
+_FIELDS = {
+    "grid": (
+        "origin",
+        "step_num",
+        "step_den",
+        "count",
+        "k0",
+        "phase",
+        "parent_count",
+        "stride",
+    ),
+    "labels": ("id", "count", "offset", "stride"),
+    "blank": ("shape", "start", "stop"),
+}
+
+
+def check_fields(fields=_FIELDS):
+    """Refuse a dascore whose runs have other fields than the engine states."""
+    for tag, cls in _CLASSES.items():
+        names = tuple(f.name for f in dataclasses.fields(cls))
+        if names != fields[tag]:
+            msg = f"dascore's {cls.__name__} has fields {names}, not {fields[tag]}"
+            raise ImportError(msg)
+
+
+check_fields()
 
 
 def runs(coord) -> tuple:
-    """The runs as dascore's Grid, Labels and Blank."""
-    return tuple(_CLASSES[tag](*fields) for tag, *fields in coord._e.runs())
+    """The runs as dascore's Grid, Labels and Blank, built by keyword."""
+    return tuple(
+        _CLASSES[tag](**dict(zip(_FIELDS[tag], fields, strict=True)))
+        for tag, *fields in coord._e.runs()
+    )
 
 
 def run_tuples(given) -> list:

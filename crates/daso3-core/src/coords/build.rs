@@ -582,7 +582,11 @@ pub fn pd_isnull(store: &Store, values: &Column) -> Vec<bool> {
             .map(|c| i64::from_le_bytes(c.try_into().expect("8 bytes")) == crate::values::NAT)
             .collect();
     }
-    values.nums().map(Num::is_null).collect()
+    match values {
+        Column::Float(v, _) => v.iter().map(|x| x.is_nan()).collect(),
+        Column::Time(v, _) => v.iter().map(|x| *x == crate::values::NAT).collect(),
+        other => vec![false; other.len()],
+    }
 }
 
 /// The coordinate holding these labels, on a declared step's grids if any

@@ -108,12 +108,19 @@ impl FloatGrid {
             let (first, last) = (start.cast(wide).as_f64(), last.cast(wide).as_f64());
             let (spacing, delta) = (spacing.as_f64(), delta.as_f64());
             let denom = (total - 1) as f64;
-            for pos in positions {
-                let value = if pos == total - 1 {
-                    last
-                } else {
-                    linspace_label(w, pos, first, spacing, delta, denom, flat)
-                };
+            let values: Vec<f64> = positions
+                .map(|pos| {
+                    if pos == total - 1 {
+                        last
+                    } else {
+                        linspace_label(w, pos, first, spacing, delta, denom, flat)
+                    }
+                })
+                .collect();
+            if *dtype == DType::Float(w) {
+                return Ok(Column::Float(values, w));
+            }
+            for value in values {
                 out.push(Num::Float(value, w));
             }
             return Ok(out);

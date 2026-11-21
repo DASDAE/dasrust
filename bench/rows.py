@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import numpy as np
+
 
 def _nothing(dc):
     """No setup."""
@@ -18,4 +20,41 @@ class Row:
     setup: Callable[[Any], Any] = _nothing
 
 
-ROWS = (Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),)
+def _grid(dc):
+    """One million float64 labels on a grid."""
+    return np.arange(1_000_000) * 0.25
+
+
+def _labels(dc):
+    """One million sorted labels on no grid."""
+    rng = np.random.default_rng(0)
+    return np.cumsum(rng.random(1_000_000) + 0.5)
+
+
+def _grid_coord(dc):
+    return dc.core.get_coord(start=0.0, stop=250_000.0, step=0.25)
+
+
+ROWS = (
+    Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),
+    Row(
+        "get_coord(data=1e6 float64 grid)",
+        call=lambda dc, data: dc.core.get_coord(data=data),
+        setup=_grid,
+    ),
+    Row(
+        "get_coord(data=1e6 labels)",
+        call=lambda dc, data: dc.core.get_coord(data=data),
+        setup=_labels,
+    ),
+    Row(
+        "select on a 1e6 grid",
+        call=lambda dc, coord: coord.select((1000.0, 200_000.0)),
+        setup=_grid_coord,
+    ),
+    Row(
+        "1e6 grid values",
+        call=lambda dc, coord: coord.update(min=1.0).values,
+        setup=_grid_coord,
+    ),
+)

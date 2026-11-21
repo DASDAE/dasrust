@@ -176,10 +176,9 @@ pub fn column_out<'py>(
         dtype: column.dtype(),
         big_endian: big,
     };
-    let bytes = column.to_bytes();
     let width = own.dtype.itemsize();
-    let data = PyBytes::new_with(py, bytes.len(), |buf| {
-        buf.copy_from_slice(&bytes);
+    let data = PyBytes::new_with(py, column.len() * width, |buf| {
+        column.write_bytes(buf);
         if big && width > 1 {
             buf.chunks_exact_mut(width).for_each(<[u8]>::reverse);
         }

@@ -6,6 +6,21 @@ import dascore
 
 from daso3 import core as core
 from daso3._engine import __version__ as __version__
+from daso3.core import (
+    CoordString as CoordString,
+)
+from daso3.core import (
+    CoordSummary as CoordSummary,
+)
+from daso3.core import (
+    NumericCoord as NumericCoord,
+)
+from daso3.core import (
+    concat_coords as concat_coords,
+)
+from daso3.core import (
+    get_coord as get_coord,
+)
 
 
 def __getattr__(name: str):

@@ -92,6 +92,27 @@ impl Column {
         }
     }
 
+    /// Write the values as native little-endian numpy bytes into `out`,
+    /// which holds exactly `len * itemsize` bytes.
+    pub fn write_bytes(&self, out: &mut [u8]) {
+        fn fill<const N: usize, T: Copy>(
+            out: &mut [u8],
+            values: &[T],
+            bytes: impl Fn(T) -> [u8; N],
+        ) {
+            for (chunk, v) in out.chunks_exact_mut(N).zip(values) {
+                chunk.copy_from_slice(&bytes(*v));
+            }
+        }
+        match self {
+            Column::Float(v, FloatTy::F64) => fill(out, v, f64::to_le_bytes),
+            Column::Float(v, FloatTy::F32) => fill(out, v, |x: f64| (x as f32).to_le_bytes()),
+            Column::Time(v, _) => fill(out, v, i64::to_le_bytes),
+            Column::Int(v, t) if t.bits == 64 => fill(out, v, i64::to_le_bytes),
+            other => out.copy_from_slice(&other.to_bytes()),
+        }
+    }
+
     pub fn dtype(&self) -> DType {
         match self {
             Column::Bool(_) => DType::Bool,

@@ -284,6 +284,8 @@ Each row gives the semantics to reproduce. The exact wording of errors is in sec
 
 ### 2.9 `CoordString`
 
+*As built:* the engine holds the labels and answers order, extremes, membership, globs and the id; the class's generic `BaseCoord` paths (order, array and sample selection, sample counts, next index, discontinuities, `approx_equal`, summaries, `align_to`) are dascore's own functions bound to the daso3 class, since they read only the public surface. `CoordSummary` is a subclass of dascore's model whose `to_coord` builds daso3 coordinates.
+
 - **Construction.** Values normalize to U; units and step are forced to None.
 - **`select`:**
   - `relative` raises;

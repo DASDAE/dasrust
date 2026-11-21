@@ -88,3 +88,26 @@ class TestConversion:
         out = daso3.core.get_coord(data=coord)
         (array,) = coord.sources.values()
         assert np.shares_memory(out.values, array)
+
+
+class TestDascorePatch:
+    """dascore's own Patch takes daso3 coordinates through its conversion."""
+
+    def test_patch_of_daso3_coords(self):
+        """Dascore builds the same Patch from daso3 coordinates as from its own."""
+        time = np.datetime64("2020-01-01") + np.arange(10) * np.timedelta64(1, "ms")
+        distance = np.arange(5) * 1.5
+        made = {
+            lib.__name__: dascore.Patch(
+                data=np.zeros((5, 10)),
+                coords={
+                    "distance": lib.core.get_coord(data=distance, units="m"),
+                    "time": lib.core.get_coord(data=time),
+                },
+                dims=("distance", "time"),
+            )
+            for lib in (dascore, daso3)
+        }
+        assert_same(Outcome(made["dascore"]), Outcome(made["daso3"]))
+        coords = made["daso3"].coords
+        assert isinstance(coords.coord_map["time"], dascore.core.coords.NumericCoord)

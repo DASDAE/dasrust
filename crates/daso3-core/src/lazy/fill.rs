@@ -6,6 +6,7 @@
 //! serves the host, which reads every member the engine cannot (stored
 //! arrays without a native kernel, conversions numpy must make).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
@@ -110,35 +111,56 @@ impl Layout {
     }
 }
 
-/// Fill `dest` with the array `recipe` describes.
-pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+/// A recipe checked and ready to fill: its rules kept, abutting windows
+/// merged, and its files what their metadata were read from.
+pub struct Prepared<'a> {
+    block: Cow<'a, Block>,
+}
+
+/// Check a recipe before any output is made for it.
+pub fn prepare(recipe: &Recipe) -> Result<Prepared<'_>, Error> {
     let shown = recipe.block();
     validate(&shown)?;
-    let merged = coalesce(&shown);
-    let block = merged.as_ref().unwrap_or(&shown);
-    let expected = block.size() as usize * block.dtype.dtype.itemsize();
-    assert_eq!(dest.len, expected, "the output holds the recipe's array");
-    check_stats(block)?;
-    let work = jobs::plan(block);
-    let layout = Layout::of(block);
-    let natives = |band: usize| {
-        for piece in &work.bands[band] {
-            let how = work.natives[piece.member].as_ref().expect("a native piece");
-            // SAFETY: the piece is inside its member's box, inside the output.
-            unsafe { fill_piece(block, piece, how, dest, &layout) }
-        }
+    let block = match coalesce(&shown) {
+        Some(merged) => Cow::Owned(merged),
+        None => shown,
     };
-    let serve = |host: &mut H| -> Result<(), Fail<H::Error>> {
-        for task in &work.tasks {
-            serve(block, task, dest, &layout, host)?;
+    check_stats(&block)?;
+    Ok(Prepared { block })
+}
+
+/// Fill `dest` with the array `recipe` describes.
+pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+    prepare(recipe)?.run(dest, host)
+}
+
+impl Prepared<'_> {
+    /// Fill `dest`, which holds the recipe's array, C-ordered.
+    pub fn run<H: Host>(&self, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+        let block: &Block = &self.block;
+        let expected = block.size() as usize * block.dtype.dtype.itemsize();
+        assert_eq!(dest.len, expected, "the output holds the recipe's array");
+        let work = jobs::plan(block);
+        let layout = Layout::of(block);
+        let natives = |band: usize| {
+            for piece in &work.bands[band] {
+                let how = work.natives[piece.member].as_ref().expect("a native piece");
+                // SAFETY: the piece is inside its member's box, inside the output.
+                unsafe { fill_piece(block, piece, how, dest, &layout) }
+            }
+        };
+        let serve = |host: &mut H| -> Result<(), Fail<H::Error>> {
+            for task in &work.tasks {
+                serve(block, task, dest, &layout, host)?;
+            }
+            Ok(())
+        };
+        if work.native_bytes < INLINE_BYTES {
+            (0..work.bands.len()).for_each(natives);
+            return serve(host);
         }
-        Ok(())
-    };
-    if work.native_bytes < INLINE_BYTES {
-        (0..work.bands.len()).for_each(natives);
-        return serve(host);
+        pool::alongside(work.bands.len(), natives, || serve(host))
     }
-    pool::alongside(work.bands.len(), natives, || serve(host))
 }
 
 /// Stat each distinct stored file once; one that is not what its metadata

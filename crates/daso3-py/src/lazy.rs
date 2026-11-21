@@ -431,6 +431,9 @@ fn read_resource(
 
 /// Fill a new array with what a recipe describes, read-only once full.
 fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'py, PyAny>> {
+    let prepared = py
+        .detach(|| fill::prepare(recipe))
+        .map_err(|e| to_py(py, e))?;
     let shape = PyTuple::new(py, recipe.shape())?;
     let out = numpy(py)?
         .getattr("empty")?
@@ -440,7 +443,7 @@ fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'py, PyAny>> 
     // SAFETY: the new array is C-contiguous, aligned for its dtype, and no
     // one else holds it until the fill returns.
     let dest = unsafe { Dest::new(ptr as *mut u8, len) };
-    let result = py.detach(|| fill::fill(recipe, &dest, &mut PyHost));
+    let result = py.detach(|| prepared.run(&dest, &mut PyHost));
     match result {
         Ok(()) => {}
         Err(Fail::Engine(e)) => return Err(to_py(py, e)),

@@ -245,6 +245,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "blake2",
+ "libc",
  "rayon",
  "rusqlite",
  "serde_json",

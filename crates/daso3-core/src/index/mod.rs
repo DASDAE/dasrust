@@ -1,10 +1,17 @@
 //! The index on disk: dascore's SQLite file, opened through the engine's
-//! own SQLite, its schema held here.
+//! own SQLite, its schema held here, read into relations and kept current
+//! with the directory it indexes.
 
 pub mod base;
 pub mod conn;
 pub mod error;
 pub mod fetch;
+pub mod hive;
+pub mod host;
+pub mod ingest;
 pub mod meta;
+pub mod names;
 pub mod query;
+pub mod records;
 pub mod schema;
+pub mod walk;

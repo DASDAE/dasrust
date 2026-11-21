@@ -109,6 +109,10 @@ mod threaded {
         pool().install(|| (0..n).into_par_iter().with_min_len(min).map(f).collect())
     }
 
+    pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+        pool().install(|| (0..n).into_par_iter().map(f).collect())
+    }
+
     pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
         let min = super::PARALLEL;
         pool().install(|| (0..n).into_par_iter().with_min_len(min).all(f))
@@ -131,6 +135,16 @@ pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_family = "wasm"))]
     if n >= PARALLEL && threads() > 1 {
         return threaded::map(n, f);
+    }
+    (0..n).map(f).collect()
+}
+
+/// `f` of `0..n`, in order, one item a task: for few items that each wait
+/// on the system, such as listing directories.
+pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+    #[cfg(not(target_family = "wasm"))]
+    if n > 1 && threads() > 1 {
+        return threaded::each(n, f);
     }
     (0..n).map(f).collect()
 }

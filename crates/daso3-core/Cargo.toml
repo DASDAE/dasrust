@@ -18,6 +18,9 @@ blake2 = "0.10.6"
 # other SQLite library and its locks.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 

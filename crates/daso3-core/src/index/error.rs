@@ -13,6 +13,10 @@ pub enum Error {
     Decode(String),
     /// A selection the rows cannot be judged by, as Python's TypeError.
     Type(String),
+    /// An argument refused, as Python's ValueError.
+    Value(String),
+    /// The caller's side of an update failed; it holds the error.
+    Host,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -30,7 +34,9 @@ impl std::fmt::Display for Error {
             | Error::Version(m)
             | Error::Sqlite(m)
             | Error::Decode(m)
-            | Error::Type(m) => f.write_str(m),
+            | Error::Type(m)
+            | Error::Value(m) => f.write_str(m),
+            Error::Host => f.write_str("the caller failed"),
         }
     }
 }

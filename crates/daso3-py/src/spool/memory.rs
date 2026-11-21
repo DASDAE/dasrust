@@ -10,7 +10,10 @@ use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
 use daso3_core::catalog::order::Variants;
 use daso3_core::catalog::view::{Memory, Meta};
+use daso3_core::index::ingest;
 use daso3_core::index::meta::{AttrMeta, CoordMeta};
+use daso3_core::index::names::{RESERVED, SKIPPED, sanitize};
+use daso3_core::index::records::{Attr, Value};
 use daso3_core::manager::Coord;
 use daso3_core::relation::defs::{Def, Defs};
 use daso3_core::relation::side::Side;
@@ -43,72 +46,6 @@ impl Typed {
             Typed::Bool(_) => Kind::Bool,
             Typed::Ticks(_, k) => *k,
         }
-    }
-}
-
-/// Names the index never holds: lineage carried apart, and structure.
-const SKIPPED: &[&str] = &["history", "segy_text_header", "dims", "coords"];
-
-/// Names a structural index column owns.
-const RESERVED: &[&str] = &[
-    "source_row",
-    "patch_row",
-    "source_patch_key",
-    "source_path",
-    "source_format",
-    "format_version",
-    "base_uri",
-    "mtime_ns",
-    "size_bytes",
-    "path_attrs",
-    "dims",
-    "dtype",
-    "data_size",
-    "attrs_complete",
-    "attr_dtypes",
-    "attr_defaults",
-    "data_offsets",
-    "data_chunk_rows",
-    "n_dims",
-    "shape",
-    "sample_count_total",
-    "coord_row",
-    "def_key",
-    "time_min",
-    "time_max",
-    "time_step",
-    "distance_min",
-    "distance_max",
-    "distance_step",
-    "source_version",
-    "path",
-    "file_format",
-    "file_version",
-    "current_index",
-    "source_index",
-    "output_id",
-    "patch",
-];
-
-/// An attr name as an index column: lowercase `[a-z0-9_]`.
-fn sanitize(name: &str) -> String {
-    let lower = name.to_lowercase();
-    let mut out = String::new();
-    let mut run = false;
-    for c in lower.chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' {
-            out.push(c);
-            run = false;
-        } else if !run {
-            out.push('_');
-            run = true;
-        }
-    }
-    let out = out.trim_matches('_').to_string();
-    if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("a_{out}")
-    } else {
-        out
     }
 }
 
@@ -214,7 +151,7 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
     let mut coords: HashMap<(Arc<str>, Family), Fill> = HashMap::new();
     let mut attr_order: Vec<(String, Kind)> = vec![];
     let mut attr_values: HashMap<(String, Kind), Vec<Option<Typed>>> = HashMap::new();
-    let mut units: HashMap<(String, Kind), Option<String>> = HashMap::new();
+    let mut planned: Vec<Attr> = vec![];
     let mut fill = (vec![], vec![], vec![], vec![], vec![]);
     for (row, (path, p)) in order.iter().enumerate() {
         let source = p.getattr("_source")?;
@@ -270,12 +207,31 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
                 attr_order.push(k.clone());
                 attr_values.insert(k.clone(), (0..n).map(|_| None).collect());
             }
-            if let Typed::Num(_, Some(u)) = &t {
-                units.entry(k.clone()).or_insert_with(|| Some(u.clone()));
+            if let Typed::Num(x, u) = &t {
+                planned.push(Attr {
+                    name: k.0.clone(),
+                    kind: Kind::Num,
+                    value: Value::Num(*x),
+                    units: u.clone(),
+                });
             }
             attr_values.get_mut(&k).expect("made above")[row] = Some(t);
         }
     }
+    // values whose units do not convert to their column's stay out of it
+    let mut host = super::host::PyHost::new(py, 0.0);
+    let plan =
+        ingest::plan_units(&planned, &HashMap::new(), &mut host).map_err(|e| host.error(e))?;
+    for (k, values) in attr_values.iter_mut() {
+        for v in values.iter_mut() {
+            if let Some(Typed::Num(_, Some(u))) = v
+                && plan.skip.contains(&(k.0.clone(), k.1, u.clone()))
+            {
+                *v = None;
+            }
+        }
+    }
+    let units = |k: &(String, Kind)| plan.canonical.get(k).cloned().flatten();
     let mut keys: Vec<(Arc<str>, Family)> = coords.keys().cloned().collect();
     keys.sort();
     let coord_cols: Vec<CoordCol> = keys
@@ -314,7 +270,7 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
                 }
             };
             AttrCol {
-                units: units.get(&k).cloned().flatten().map(Arc::from),
+                units: units(&k).map(Arc::from),
                 name: Arc::from(k.0.as_str()),
                 kind: k.1,
                 values,

@@ -176,6 +176,24 @@ class TestMemory:
         both(lambda dc: dc.spool([1, 2]))
 
 
+class TestMemoryUnits:
+    """Memory attrs whose units do not convert stay out of their column."""
+
+    def test_memory_attr_units(self):
+        """As an index of the patches holds them, with dascore's warning."""
+
+        def run(dc):
+            q = dascore.get_quantity
+            patches = [
+                dc.get_example_patch().update_attrs(resolution=q(f"2 {u}"))
+                for u in ["m", "s", "km"]
+            ]
+            spool = dc.spool(patches)
+            return spool.get_contents(), spool.select(resolution=(0, 3)).get_contents()
+
+        both(run)
+
+
 def _one(dc, coords, dims, **attrs):
     shape = tuple(len(coords[d]) for d in dims)
     patch = dc.Patch(data=np.zeros(shape), coords=coords, dims=dims)

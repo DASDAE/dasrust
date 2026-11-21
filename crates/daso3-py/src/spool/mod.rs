@@ -4,6 +4,7 @@
 //! arrives closed rather than running dascore's catalog code.
 
 mod frame;
+mod host;
 mod load;
 mod memory;
 mod select;
@@ -41,6 +42,8 @@ pub fn index_error(py: Python<'_>, e: IndexError) -> PyErr {
         IndexError::Version(m) => dascore_error(py, "InvalidIndexVersionError", m),
         IndexError::Sqlite(m) | IndexError::Decode(m) => dascore_error(py, "InvalidIndexError", m),
         IndexError::Type(m) => PyTypeError::new_err(m),
+        IndexError::Value(m) => PyValueError::new_err(m),
+        IndexError::Host => PyValueError::new_err("the index update stopped"),
     }
 }
 

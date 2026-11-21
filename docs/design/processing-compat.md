@@ -187,6 +187,8 @@ So daso3 needs no change in dascore for this route.
 - The gate subset first passes on bridge kernels. Rust kernels then replace bridges one at a time, each kept only when its ledger row beats dascore's numpy kernel on the same patch.
 - Metadata stays single-sourced in dascore's `get_metadata`. daso3 reimplements compute only, never the metadata rules.
 
+**Staging (decided at D2's start, 2026-11-21).** D2 keeps the numpy backend: `patch.data` fills and returns a read-only ndarray, as `lazy-and-readers.md` §3.2 says, so the gate subset runs on dascore's numpy kernels unchanged. Phase K then switches patch data to the daso3 array. That switch needs more than kernels: dascore's processing calls `array_namespace(data)` at 61 sites, so `__array_namespace__` has to return a namespace that serves those calls. It forwards each function to numpy over a zero-copy view. K lands that namespace and the bridge kernels together, passes the gate subset on them, and only then adds Rust kernels.
+
 **Open.**
 - **The data type (settled).** `patch.data` is array-like. From dascore 1.0 on, its docs say it is not guaranteed to be a numpy array (Derrick, 2026-11-21). A daso3 array there is therefore within dascore's contract, not a deviation. Code that needs numpy calls `np.asarray(patch.data)`, which costs no copy here.
 - **The backend's name.** It is `daso3`, from the namespace package. Calling it `arrow` would need a one-line dascore change letting an array name its own backend.

@@ -680,12 +680,20 @@ def manager_chain(seed: int):
 
 
 def run_manager_chain(dc, case, steps):
-    """Build the case with dc and run each step, keeping every result."""
+    """
+    Build the case with dc and run each step, keeping every result; a step
+    that raises ends the chain with its exception, so the results before it
+    are compared too.
+    """
     cm = build_manager(dc, case)
     array = _data(cm) if cm.dims or cm.scalar else None
     out = [cm]
     for name, params in steps:
-        result = MANAGER_BY_NAME[name][3](cm, array, **copy.deepcopy(params))
+        try:
+            result = MANAGER_BY_NAME[name][3](cm, array, **copy.deepcopy(params))
+        except Exception as exc:
+            out.append(exc)
+            break
         out.append(result)
         cm, array = _state_of(result, array)
         if cm is None:

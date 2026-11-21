@@ -149,10 +149,15 @@ fn blank_shape(c: &NumericCoord, item: &Item) -> Result<(Vec<usize>, bool)> {
     };
     let mut out = vec![];
     for (axis, length) in c.shape.iter().enumerate() {
-        let key = keys.get(axis).unwrap_or(&Key::ALL);
-        let (positions, kept) = axis_positions(key, *length, axis)?;
-        if kept {
-            out.push(positions.len());
+        match keys.get(axis).unwrap_or(&Key::ALL) {
+            // a slice's length, counted without listing its positions
+            Key::Slice(s) => out.push(Span::of_slice(*length, s.start, s.stop, s.step)?.len()),
+            key => {
+                let (positions, kept) = axis_positions(key, *length, axis)?;
+                if kept {
+                    out.push(positions.len());
+                }
+            }
         }
     }
     Ok((out, whole))

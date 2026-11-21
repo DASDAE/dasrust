@@ -51,6 +51,9 @@ pub enum Arg {
     Column(crate::values::Column),
     /// A value the bindings hold, by position among the call's inputs.
     Input(usize),
+    /// An exception the bindings met converting an argument and hold, by
+    /// number, to raise as it was in place of this error.
+    Given(usize),
 }
 
 impl From<Num> for Arg {

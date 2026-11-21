@@ -65,12 +65,16 @@ def item(name, value):
     return name, "nested", named, coordinate(given), tuple(shape)
 
 
-def limit(cm, key, value):
+def limit(cm, key, value, kwargs):
     """A `{dim}_{attr}` key: `coord.update(attr=value)` as the engine reads it."""
     from daso3.core.coords import NumericCoord  # noqa: PLC0415 (coords imports this)
 
     target, attr = key.rsplit("_", 1)
     coord, given = cm.coord_map.get(target), {attr: value}
+    beside = kwargs.get(target)
+    if isinstance(beside, tuple) and len(beside) == 2:
+        # the coordinate given in the same call is the one the limit moves
+        coord = _edge.public(held(beside[1])) or coord
     if not isinstance(coord, NumericCoord):
         return target, attr, {}, {} if value is None else _edge.request(given)
     changed = _edge.limits(coord, _edge.changed(coord, given))
@@ -80,7 +84,7 @@ def limit(cm, key, value):
 def updated(cm, kwargs, grid=()):
     """`update` (or `_update_grid` of `grid`) of a manager."""
     keys = [k for k in set(kwargs) if _matches_prefix_suffix(k, LIMITS, cm.dims)]
-    limits = [limit(cm, k, kwargs[k]) for k in keys]
+    limits = [limit(cm, k, kwargs[k], kwargs) for k in keys]
     rest = {k: v for k, v in kwargs.items() if k not in keys}
     adds = [item(k, v) for k, v in rest.items() if v is not None]
     drops = [k for k, v in rest.items() if v is None]

@@ -661,7 +661,7 @@ impl Manager {
     fn renamed(
         slf: &Bound<'_, Self>,
         dims: Option<Vec<String>>,
-        shape: Option<Vec<usize>>,
+        shape: Option<Vec<i64>>,
     ) -> PyResult<Py<Manager>> {
         let out = Manager::call(slf, &[], |cm| build::renamed(cm, dims, shape))?;
         Manager::result(slf, out, Known::default())
@@ -758,7 +758,7 @@ pub fn get_coord_manager(
     py: Python<'_>,
     inputs: &Bound<'_, PyAny>,
     dims: Option<Vec<String>>,
-    shape: Option<Vec<usize>>,
+    shape: Option<Vec<i64>>,
     fill: Vec<String>,
     limit: usize,
 ) -> PyResult<Manager> {

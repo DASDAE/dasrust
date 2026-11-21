@@ -76,6 +76,7 @@ fn args<'py>(
                 None => PyString::new(py, "<coordinate>").into_any(),
             },
             Arg::Coord(c) => crate::manager::public(py, &crate::manager::engine_object(py, c)?)?,
+            Arg::Given(_) => PyString::new(py, "").into_any(),
             Arg::Input(i) => inputs
                 .get(*i)
                 .cloned()
@@ -108,6 +109,28 @@ pub fn to_py(py: Python<'_>, error: Error, this: Option<&Bound<'_, PyAny>>) -> P
     to_py_with(py, error, this, &[])
 }
 
+thread_local! {
+    static DEFERRED: std::cell::RefCell<Vec<PyErr>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hold an exception a conversion raised, to raise where it is read.
+pub fn defer(error: PyErr) -> usize {
+    DEFERRED.with(|d| {
+        let mut held = d.borrow_mut();
+        held.push(error);
+        held.len() - 1
+    })
+}
+
+/// The held exception an error stands for, if it is still held.
+fn deferred(py: Python<'_>, error: &Error) -> Option<PyErr> {
+    let at = error.args.iter().find_map(|a| match a {
+        Arg::Given(i) => Some(*i),
+        _ => None,
+    })?;
+    DEFERRED.with(|d| d.borrow().get(at).map(|e| e.clone_ref(py)))
+}
+
 /// The exception an engine error is raised as, its message formatted with
 /// the call's own arguments.
 pub fn to_py_with<'py>(
@@ -116,6 +139,9 @@ pub fn to_py_with<'py>(
     this: Option<&Bound<'py, PyAny>>,
     inputs: &[Bound<'py, PyAny>],
 ) -> PyErr {
+    if let Some(given) = deferred(py, &error) {
+        return given;
+    }
     let message = match format(py, &error.template, &error.args, this, inputs) {
         Ok(m) => m,
         Err(e) => return e,
@@ -224,5 +250,7 @@ pub fn engine_with<'py, T: Send>(
         call()
     };
     issue_warnings(py, this)?;
-    out.map_err(|e| to_py_with(py, e, this, inputs))
+    let out = out.map_err(|e| to_py_with(py, e, this, inputs));
+    DEFERRED.with(|d| d.borrow_mut().clear());
+    out
 }

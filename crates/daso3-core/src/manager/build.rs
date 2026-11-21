@@ -157,7 +157,7 @@ fn unique(names: &[String]) -> Vec<&String> {
 pub fn get_coord_manager(
     inputs: &[Input],
     dims: Option<Vec<String>>,
-    shape: Option<Vec<usize>>,
+    shape: Option<Vec<i64>>,
     fill: &[String],
     limit: usize,
 ) -> Result<CoordManager> {
@@ -178,7 +178,11 @@ pub fn get_coord_manager(
             let length = *shape
                 .get(axis)
                 .ok_or_else(|| Error::new(Kind::Index, "tuple index out of range", vec![]))?;
-            let blank = NumericCoord::blank(vec![length], None, None, None, None, None)?;
+            if length < 0 {
+                let template = "A shape holds non-negative integers, not ({},).";
+                return Err(Error::new(Kind::Coord, template, vec![length.into()]));
+            }
+            let blank = NumericCoord::blank(vec![length as usize], None, None, None, None, None)?;
             entries.push(Entry {
                 name: name.clone(),
                 dims: vec![name.clone()],
@@ -195,7 +199,7 @@ pub fn get_coord_manager(
 pub fn renamed(
     cm: &Arc<CoordManager>,
     dims: Option<Vec<String>>,
-    shape: Option<Vec<usize>>,
+    shape: Option<Vec<i64>>,
 ) -> Result<Arc<CoordManager>> {
     let mut out = cm.clone();
     if let Some(dims) = dims.filter(|d| *d != cm.dims) {

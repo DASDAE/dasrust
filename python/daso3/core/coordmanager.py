@@ -9,6 +9,7 @@ from dascore.utils.display import RichRepr
 from dascore.utils.indexing import get_indexers
 from dascore.utils.misc import iterate
 
+from daso3 import _engine
 from daso3.core import _edge, _managed, _view
 
 
@@ -29,6 +30,10 @@ class CoordManager(RichRepr):
         lambda self: self._e.dim_to_coord_map(), doc="{dimension: coordinates}."
     )
 
+    def __init__(self, *, dims, coord_map, dim_map, scalar=False):
+        entries = [(n, dim_map[n], _managed.held(c)) for n, c in coord_map.items()]
+        self._e = _engine.manager_new(list(dims), entries, scalar)
+
     def __getitem__(self, item):
         return self._e.coord(item)
 
@@ -39,7 +44,8 @@ class CoordManager(RichRepr):
             return self._e.coord(item)
         except CoordError as exc:
             private = f"dascore private `{item}` is not provided by daso3"
-            raise AttributeError(private if item[0] == "_" else exc.args[0]) from None
+            message = private if item.startswith("_") else exc.args[0]
+            raise AttributeError(message) from None
 
     def __iter__(self):
         yield from self.coord_map.items()

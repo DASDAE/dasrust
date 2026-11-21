@@ -271,8 +271,13 @@ pub fn get_coord(req: &Request) -> Result<Made> {
             } else {
                 Snap::Exact
             };
-            let (step, dtype) = (req.step()?, req.dtype()?);
-            build::from_data(store, step, snap, units, dtype, req.limit).map(Made::from)
+            // only empty data, which is a blank, takes the dtype
+            let dtype = if store.size() == 0 {
+                req.dtype()?
+            } else {
+                None
+            };
+            build::from_data(store, req.step()?, snap, units, dtype, req.limit).map(Made::from)
         }
     }
 }

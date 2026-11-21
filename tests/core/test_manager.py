@@ -1,6 +1,8 @@
 """daso3's coordinate manager: its mappings, its dascore view and conversion."""
 
 import pickle
+import subprocess
+import sys
 
 import dascore
 import numpy as np
@@ -9,7 +11,12 @@ from dascore.utils.display import render_text
 
 import daso3
 from boundary import Outcome, assert_same, both, run
-from core.coord_cases import build_manager, manager_case
+from core.coord_cases import (
+    build_manager,
+    manager_case,
+    manager_chain,
+    run_manager_chain,
+)
 
 
 def _example(dc):
@@ -98,3 +105,53 @@ class TestDascorePatch:
         out = made(daso3)
         assert_same(made(dascore), out, lambda: made(dascore), provenance=False)
         assert isinstance(out.value.coords, dascore.core.CoordManager)
+
+
+class TestReviewD1c:
+    """Manager behaviour the D1c review found differing from dascore."""
+
+    def test_huge_blank_indexes_by_length(self):
+        """A 10^12-sample blank is indexed by counting its slice, not listing it."""
+        code = (
+            "import daso3; cm = daso3.get_coord_manager(dims=('x',), shape=(10**12,));"
+            "print(cm.isel(x=slice(None))[0].shape)"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True
+        )
+        assert out.returncode == 0 and out.stdout.strip() == "(1000000000000,)"
+
+    def test_limit_moves_the_replacement(self):
+        """A limit given beside a replacement moves the replacement."""
+
+        def update(dc):
+            cm = dc.get_coord_manager({"x": [0, 1, 2]})
+            replacement = dc.core.get_coord(data=[0, 2, 4])
+            return cm.update(x=("x", replacement), x_step=1)
+
+        both(update)
+
+    def test_constructor(self):
+        """CoordManager(dims=, coord_map=, dim_map=) builds a manager."""
+
+        def make(dc):
+            coord_map = {"x": dc.core.get_coord(data=[0, 1])}
+            return dc.core.CoordManager(
+                dims=("x",), coord_map=coord_map, dim_map={"x": ("x",)}
+            )
+
+        both(make)
+
+    def test_negative_shape(self):
+        """A negative length for a dimension's blank is refused as dascore does."""
+        both(lambda dc: dc.get_coord_manager(dims=("x",), shape=(-1,)))
+
+    def test_empty_attribute(self):
+        """An empty attribute name is no private name."""
+        both(lambda dc: getattr(dc.get_coord_manager({}), ""))
+
+    def test_steps_before_a_failure_compare(self):
+        """A chain that ends in an exception keeps the results before it."""
+        case, steps = manager_chain(0)
+        out = run_manager_chain(daso3, case, [*steps, ("decimate", {"nope": 2})])
+        assert isinstance(out[-1], AssertionError) and len(out) == len(steps) + 2

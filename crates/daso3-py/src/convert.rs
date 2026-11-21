@@ -151,11 +151,15 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
     }))
 }
 
-/// The array a store holds, as numpy has it: the array it borrows, or a
-/// read-only view of the engine's bytes.
+/// The array a store holds, as numpy has it: a read-only view of the
+/// store's bytes through the engine's exporter, so no Python object can
+/// make them writable or move them; an object array, which the engine
+/// never reads, is the array it holds.
 pub fn store_array<'py>(py: Python<'py>, store: &Store) -> PyResult<Bound<'py, PyAny>> {
     if let Some(holder) = store.buffer().as_any().downcast_ref::<Holder>() {
-        return Ok(holder.array.bind(py).clone());
+        if store.dtype.kind() == 'O' {
+            return Ok(holder.array.bind(py).clone());
+        }
     }
     let dtype = CoordDType {
         dtype: store.dtype.clone(),

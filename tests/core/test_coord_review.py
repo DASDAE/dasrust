@@ -125,3 +125,29 @@ class TestNextIndex:
     def test_time_on_numbers(self, make):
         """get_next_index(np.datetime64) on floats raises TypeError in both."""
         both(lambda dc: make(dc).get_next_index(np.datetime64("2020-01-01")))
+
+
+class TestReviewD1c:
+    """Coordinate behaviour the D1c review found differing from dascore."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda dc: dc.core.get_coord(data=[1, 2], units="not_a_unit"),
+            lambda dc: _grid(dc).new(units="not_a_unit"),
+            lambda dc: dc.core.get_coord(data=[1, 2], dtype="bad"),
+            lambda dc: dc.core.get_coord(data=[1, 2], sources=5),
+        ],
+    )
+    def test_unread_arguments(self, call):
+        """A failed conversion raises its own class where read, or not at all."""
+        both(call)
+
+    def test_held_arrays_stay_read_only(self):
+        """The arrays a coordinate shows cannot be made writable or moved."""
+        coord = daso3.core.NumericCoord.from_labels(np.array([3.0, 1.0, 2.0]))
+        for array in (next(iter(coord.sources.values())), coord.values):
+            with pytest.raises(ValueError):
+                array.flags.writeable = True
+            with pytest.raises(ValueError):
+                array.resize((100,), refcheck=False)

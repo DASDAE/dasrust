@@ -487,7 +487,12 @@ def run_chain(dc, spec, steps):
     coord = build(dc, spec)
     out = [coord]
     for name, params in steps:
-        result = BY_NAME[name].call(coord, **copy.deepcopy(params))
+        try:
+            result = BY_NAME[name].call(coord, **copy.deepcopy(params))
+        except Exception as exc:
+            # the results before a step that raises are compared too
+            out.append(exc)
+            break
         out.append(result)
         coord = _coord_of(result)
         if coord is None:

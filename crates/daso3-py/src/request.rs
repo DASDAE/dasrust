@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use daso3_core::coords::error::{Error, Kind, escape};
+use daso3_core::coords::error::{Arg, Error, Kind, escape};
 use daso3_core::coords::request::{Data, Held, Item, Made, Request, Summary};
 use daso3_core::values::Num;
 use pyo3::exceptions::PyTypeError;
@@ -95,7 +95,10 @@ fn deferred<'py, T>(
     match out {
         Ok(v) => Some(v),
         Err(e) => {
-            unread.push((name, unread_of(py, &e)));
+            // the exception itself is raised where dispatch reads the argument
+            let mut error = unread_of(py, &e);
+            error.args.push(Arg::Given(crate::errors::defer(e)));
+            unread.push((name, error));
             Some(None)
         }
     }
@@ -125,9 +128,12 @@ fn shape_of(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
 /// The engine's request from the edge's (`_edge.request`).
 pub fn request_in(spec: &Bound<'_, PyDict>) -> PyResult<Request> {
     let mut out = Request::default();
-    let sources = match spec.get_item("sources")? {
-        Some(s) if !s.is_none() => s.cast_into::<PyDict>()?,
-        _ => PyDict::new(spec.py()),
+    // sources are read only with the runs that use them
+    let sources = || -> PyResult<Bound<'_, PyDict>> {
+        match spec.get_item("sources")? {
+            Some(s) if !s.is_none() => Ok(s.cast_into::<PyDict>()?),
+            _ => Ok(PyDict::new(spec.py())),
+        }
     };
     let u = &mut out.unread;
     for (key, value) in spec.iter() {
@@ -149,7 +155,7 @@ pub fn request_in(spec: &Bound<'_, PyDict>) -> PyResult<Request> {
             "dtype" => out.dtype = deferred(v, "dtype", u, |x| opt(x, dtype_in)),
             "segments" => out.segments = deferred(v, "segments", u, |x| opt(x, items_in)),
             "runs" => {
-                out.runs = deferred(v, "runs", u, |x| opt(x, |r| runs_in(r, &sources)));
+                out.runs = deferred(v, "runs", u, |x| opt(x, |r| runs_in(r, &sources()?)));
             }
             "sources" => {}
             "snap" => out.snap = deferred(v, "snap", u, |x| opt(x, |b| b.is_truthy())),

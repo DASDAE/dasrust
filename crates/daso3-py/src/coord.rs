@@ -554,7 +554,8 @@ impl Coord {
         let chosen = if is_array {
             let kind: String = query.getattr("dtype")?.getattr("kind")?.extract()?;
             if samples {
-                if kind != "i" && kind != "u" {
+                // numpy counts timedeltas as integers, and isin compares them so
+                if kind != "i" && kind != "u" && kind != "m" {
                     let msg =
                         "Using an array input for select with samples requires integer dtype.";
                     return Err(crate::errors::to_py(py, Error::coord(msg), None));
@@ -581,9 +582,18 @@ impl Coord {
             );
             Coord::call(slf, |c| select::select_range(c, bounds, relative, None))?
         };
-        let indexer = match &chosen.1 {
-            Indexer::Mask(m) if m.is_empty() && is_array => query.clone(),
-            other => indexer_out(py, other, &coord.shape)?,
+        // a bool array selects as it is given; only it leaves the mask empty
+        let as_given = is_array
+            && !samples
+            && query
+                .getattr("dtype")?
+                .getattr("kind")?
+                .extract::<String>()?
+                == "b";
+        let indexer = if as_given {
+            query.clone()
+        } else {
+            indexer_out(py, &chosen.1, &coord.shape)?
         };
         let out = match chosen.0 {
             Chosen::Same => Some(slf.clone().unbind().into_any()),

@@ -176,6 +176,10 @@ pub fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> 
         return shift_ints(e, *ty, delta, limit);
     }
     let mut low = (e.min()? + delta)?;
+    if low.is_null() {
+        // a null limit is `all_close` to the absent one: unchanged
+        return Ok(edge.clone());
+    }
     if let Num::Time(_, ty) = low {
         // a time bound is read in nanoseconds (`get_compatible_values`)
         low = low.cast(NumTy::Time(TimeTy::ns(ty.delta)));
@@ -223,7 +227,14 @@ fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Res
         .nums()
         .map(add)
         .collect::<std::result::Result<Vec<Num>, _>>()?;
-    let dtype = if values
+    // np.asarray of the sums: numpy scalars keep their dtype, Python ints
+    // are int64 (uint64 past it), Python floats float64
+    let typed = values
+        .iter()
+        .find(|v| !matches!(v, Num::PyInt(_) | Num::PyFloat(_)));
+    let dtype = if let Some(v) = typed {
+        v.dtype()
+    } else if values
         .iter()
         .all(|v| v.int_value().is_some_and(|i| IntTy::I64.holds(i)))
     {

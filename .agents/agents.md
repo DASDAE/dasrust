@@ -5,12 +5,8 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 ## Rules
 
 - **Copy nothing from dascore, code or tests.** Read dascore to learn its behaviour, build that behaviour here, and check it with boundary tests. Leave its internal structure behind.
-- **Python is wrappers only.** It holds:
-  - signatures and docstrings;
-  - conversion of Python values (quantities, datetime-likes, dtypes) into engine values;
-  - conversion to and from dascore objects at the edge.
-
-  The rule a tool checks: a wrapper body is argument conversion plus one engine call. Dispatch lives in the engine, which takes keywords as a typed spec. Where numpy or pint must run, the call takes the plan-and-rebuild shape `convert_units` has (`unit_plan`, the edge's conversions, `unit_rebuild`). ruff's C901 is capped at max-complexity 5 on `python/daso3`, and every exception is a waiver listed in `pyproject.toml`. Logic belongs in Rust. Python line count is tracked, and a change that grows it says why.
+- **Python only where Python is required.** A piece of daso3 is Python only when it must subclass a class dascore defines in Python (`Patch`, `PatchMeta`, the pydantic `CoordSummary`) or when the API is Python by nature (the top-level namespace that forwards dascore's names). Everything else is a pyclass in `crates/daso3-py`, including the public coordinate and manager classes, the conversion of Python values (quantities, datetime-likes, dtypes, dascore objects) and the dascore view. Their docstrings are daso3's own, written in Rust, and link to dascore's API page for the full text. The Python that remains overrides and forwards only: no dispatch, no conversion logic. ruff's C901 is capped at max-complexity 5 on `python/daso3`, and Python line count is tracked: a change that grows it says why.
+- **dascore hooks.** Where daso3 needs dascore to call it instead of building its own objects (a construction seam, a coordinate factory, type checks), the hook is added in dascore on the local `daso3-hooks` branch (a dascore worktree based on dev), as a small commit with dascore's tests green, and daso3 pins that branch's commit. Hooks reach dascore's dev as PRs when Derrick decides.
 - **Core and bindings stay apart.** `crates/daso3-core` holds the logic, has no pyo3, and is tested with `cargo test`. `crates/daso3-py` only translates types.
 - **Data crosses the boundary as Arrow or numpy buffers.** Arrow goes through the PyCapsule interface. Copy only where a caller needs to own the data.
 - **Behaviour matches dascore dev at the pinned commit** (`pyproject.toml`). Each deliberate difference goes in `docs/deviations.md` with the test that pins it.

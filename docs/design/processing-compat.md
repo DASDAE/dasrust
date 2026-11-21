@@ -188,7 +188,7 @@ So daso3 needs no change in dascore for this route.
 - Metadata stays single-sourced in dascore's `get_metadata`. daso3 reimplements compute only, never the metadata rules.
 
 **Open.**
-- **The data type.** `type(patch.data)` is daso3's array, not `np.ndarray`, so an `isinstance(x, np.ndarray)` check in user code fails. Logged as a deviation, or `.data` hands out a numpy view while `_data` keeps the array; but dascore's processor reads `patch.data` and dispatches on `_data`, so the second needs care.
+- **The data type (settled).** `patch.data` is array-like. From dascore 1.0 on, its docs say it is not guaranteed to be a numpy array (Derrick, 2026-11-21). A daso3 array there is therefore within dascore's contract, not a deviation. Code that needs numpy calls `np.asarray(patch.data)`, which costs no copy here.
 - **The backend's name.** It is `daso3`, from the namespace package. Calling it `arrow` would need a one-line dascore change letting an array name its own backend.
 - **Subclasses.** `kernel_for` reads each class's own registrations, so a Rust kernel registered on a parent processor does not answer for a subclass. Bridges are registered per class for the same reason.
 

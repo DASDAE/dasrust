@@ -100,7 +100,7 @@ impl Window {
 
     /// Whether a window reads on from where its predecessor stopped (`_abuts`).
     pub fn abuts(&self, prev: &Window) -> bool {
-        self.store.id == prev.store.id
+        self.store.id() == prev.store.id()
             && self.stride == prev.stride
             && self.offset == prev.offset + prev.count * prev.stride
     }

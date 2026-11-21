@@ -38,8 +38,12 @@ COORD_FIELDS = (
     "shape",
     "step",
     "step_exact",
+    "degenerate",
     "values",
+    "data_id",
 )
+# Methods whose results are compared too, called with no arguments.
+COORD_CALLS = ("min", "max", "__str__")
 _short = reprlib.Repr(maxstring=60, maxother=60).repr
 
 
@@ -92,7 +96,7 @@ def _types(name: str) -> tuple[type, ...]:
 _PATCH = _types("Patch")
 _SPOOL = _types("BaseSpool")
 _COORDS = _types("CoordManager")
-_COORD = _types("core.coords.BaseCoord")
+_COORD = (dascore.core.coords.BaseCoord, daso3.core.NumericCoord)
 _ROOTS = (
     (_PATCH, "patch"),
     (_SPOOL, "spool"),
@@ -117,6 +121,22 @@ def _get(obj, name: str):
         return getattr(obj, name)
     except Exception as exc:
         return exc
+
+
+def _call(obj, name: str):
+    """A method's result, or the exception calling it raised."""
+    try:
+        return getattr(obj, name)()
+    except Exception as exc:
+        return exc
+
+
+def _run_kind(coord):
+    """What kind each run is, from the dascore view; None for no runs."""
+    runs = getattr(coord, "runs", None)
+    if runs is None:
+        return None
+    return [(type(x).__name__, getattr(x, "exact", None)) for x in runs]
 
 
 def _is_id(name, value) -> bool:
@@ -175,8 +195,7 @@ class _Comparer:
         elif isinstance(a, _COORDS):
             self._coords(a, b, path)
         elif isinstance(a, _COORD):
-            for name in COORD_FIELDS:
-                self.compare(_get(a, name), _get(b, name), f"{path}.{name}")
+            self._coord(a, b, path)
         elif isinstance(a, pd.DataFrame):
             self._frame(a, b, path)
         elif isinstance(a, np.ndarray):
@@ -212,6 +231,17 @@ class _Comparer:
         self.compare(a.dim_map, b.dim_map, f"{path}.dim_map")
         for name in a.keys():
             self.compare(a.get_coord(name), b.get_coord(name), f"{path}[{name!r}]")
+
+    def _coord(self, a, b, path):
+        for name in COORD_FIELDS:
+            self.compare(_get(a, name), _get(b, name), f"{path}.{name}")
+        for name in COORD_CALLS:
+            self.compare(_call(a, name), _call(b, name), f"{path}.{name}()")
+        runs = [_run_kind(x) for x in (a, b)]
+        self.compare(runs[0], runs[1], f"{path}.runs")
+        if runs[0] and len(runs[0]) > 1:
+            parts = [[(len(s), s.step) for s in x.segments] for x in (a, b)]
+            self.compare(parts[0], parts[1], f"{path}.segments")
 
     def _frame(self, a, b, path):
         self.compare(list(a.columns), list(b.columns), f"{path}.columns")

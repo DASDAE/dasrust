@@ -2,8 +2,12 @@
 //! and their operations.
 
 pub mod blank;
+pub mod build;
+pub mod change;
 pub mod error;
 pub mod exact_grid;
 pub mod float_grid;
+pub mod identity;
+pub mod numeric;
 pub mod run;
 pub mod window;

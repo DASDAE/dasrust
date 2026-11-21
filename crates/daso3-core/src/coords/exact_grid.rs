@@ -201,11 +201,25 @@ pub fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Colu
     Ok(column)
 }
 
+/// A time in nanoseconds, refusing one a nanosecond time cannot represent
+/// (`to_int`'s check).
+fn ns_of(ticks: i64, ty: TimeTy, value: Num) -> Result<i128> {
+    let wide = ty.attos().map(|a| ticks as i128 * a / 1_000_000_000);
+    match wide {
+        Some(ns) if ticks != crate::values::NAT && !IntTy::I64.holds(ns) => Err(Error::new(
+            crate::coords::error::Kind::TimeOverflow,
+            "{} is outside the range a nanosecond time can represent (about 1677-09-21 to 2262-04-11, or 292 years as a duration).",
+            vec![value.into()],
+        )),
+        _ => Ok(value.ns_ticks().map(i128::from).unwrap_or(i64::MIN as i128)),
+    }
+}
+
 /// A tick from a label: nanoseconds for time, the integer itself, or a
 /// whole float (`_to_tick`).
 pub fn to_tick(value: Num) -> Result<i128> {
     match value {
-        Num::Time(..) => Ok(value.ns_ticks().map(i128::from).unwrap_or(i64::MIN as i128)),
+        Num::Time(ticks, ty) => ns_of(ticks, ty, value),
         Num::Float(x, _) | Num::PyFloat(x) => {
             if x.fract() != 0.0 || !x.is_finite() {
                 return Err(err!(

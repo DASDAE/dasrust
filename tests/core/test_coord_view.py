@@ -1,0 +1,88 @@
+"""The dascore view of daso3 coordinates, and conversion between the two."""
+
+import pickle
+
+import dascore
+import numpy as np
+import pytest
+
+import daso3
+from boundary import Outcome, assert_same, both, run
+from core.coord_cases import build, construction
+
+
+def _built(case):
+    """A seed's coordinate from both libraries, or None if dascore refuses it."""
+    spec = construction(case)
+    made = run(build, dascore, spec)
+    if made.error is not None:
+        pytest.skip("dascore refuses this case")
+    return made.value, build(daso3, spec)
+
+
+class TestView:
+    """daso3 coordinates state dascore's model."""
+
+    @pytest.mark.parametrize("case", range(300))
+    def test_dump(self, case):
+        """model_dump matches dascore's, field for field."""
+        expected, actual = _built(case)
+        assert_same(run(expected.model_dump), run(actual.model_dump))
+        kwargs = {"exclude_defaults": True}
+        assert_same(
+            run(expected.model_dump, **kwargs), run(actual.model_dump, **kwargs)
+        )
+
+    @pytest.mark.parametrize("case", range(300))
+    def test_runs_and_identity(self, case):
+        """Runs, grid, partial flag and identity are dascore's."""
+        expected, actual = _built(case)
+        assert expected.runs == actual.runs
+        assert expected._grid == actual._grid
+        assert expected._partial == actual._partial
+        assert expected._identity() == actual._identity()
+        assert_same(Outcome(dict(expected.sources)), Outcome(dict(actual.sources)))
+
+    @pytest.mark.parametrize("case", range(300))
+    def test_with_runs(self, case):
+        """_with_runs of a coordinate's own runs rebuilds it."""
+        expected, actual = _built(case)
+        assert_same(
+            run(expected._with_runs, expected.runs), run(actual._with_runs, actual.runs)
+        )
+
+    @pytest.mark.parametrize("case", range(300))
+    def test_pickle(self, case):
+        """A pickled coordinate comes back the same."""
+        _, actual = _built(case)
+        back = pickle.loads(pickle.dumps(actual))
+        assert type(back) is type(actual)
+        assert_same(Outcome(actual), Outcome(back))
+
+
+class TestConversion:
+    """Coordinates cross between the libraries without changing."""
+
+    @pytest.mark.parametrize("case", range(300))
+    def test_from_dascore(self, case):
+        """get_coord(data=dascore_coord) is that coordinate in daso3."""
+        expected, _ = _built(case)
+        both(lambda dc: dc.core.get_coord(data=expected))
+
+    @pytest.mark.parametrize("case", range(300))
+    def test_to_dascore(self, case):
+        """Dascore's get_coord_manager reads a daso3 coordinate through its dump."""
+        expected, actual = _built(case)
+        if len(expected.shape) != 1:
+            pytest.skip("a dimension is 1-D")
+        dump = expected.model_dump(exclude_defaults=True)
+        want = run(dascore.get_coord_manager, {"x": dump}, dims=("x",))
+        made = run(dascore.get_coord_manager, {"x": actual}, dims=("x",))
+        assert_same(want, made)
+
+    def test_borrows_labels(self):
+        """A converted coordinate reads dascore's stored array, not a copy."""
+        coord = dascore.core.get_coord(data=np.array([3.0, 1.0, 2.0]))
+        out = daso3.core.get_coord(data=coord)
+        (array,) = coord.sources.values()
+        assert np.shares_memory(out.values, array)

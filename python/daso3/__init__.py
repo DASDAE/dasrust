@@ -4,6 +4,7 @@ import importlib
 
 import dascore
 
+from daso3 import core as core
 from daso3._engine import __version__ as __version__
 
 

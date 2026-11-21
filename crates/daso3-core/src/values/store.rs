@@ -8,29 +8,43 @@ use super::column::Column;
 use super::dtype::DType;
 use crate::ids::{Json, hash_array};
 
-/// Immutable bytes a store reads: its own copy, or a buffer it borrows
-/// (a read-only numpy array the bindings keep alive), so converting a
-/// coordinate that already names its labels copies nothing.
-pub type Buffer = Arc<dyn AsRef<[u8]> + Send + Sync>;
+/// Immutable bytes a store reads: its own copy, or a buffer it borrows (a
+/// read-only numpy array the bindings keep alive, which they can ask back
+/// for through `as_any`), so converting labels that already have an id
+/// copies nothing.
+pub trait Held: Send + Sync + 'static {
+    fn bytes(&self) -> &[u8];
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl Held for Vec<u8> {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+pub type Buffer = Arc<dyn Held>;
 
 /// An array of labels as it came in: its dtype and byte order, its shape,
 /// and its C-order bytes, which never change, so its id always names them.
-/// An object array has no bytes the engine can read; the bindings hold it
-/// as a foreign payload.
+/// An object array has no bytes the engine reads; its holder keeps it.
 pub struct Store {
-    pub id: Arc<str>,
+    id: OnceLock<Arc<str>>,
     pub dtype: DType,
     pub big_endian: bool,
     pub shape: Vec<usize>,
-    bytes: Buffer,
-    pub foreign: Option<Arc<dyn Any + Send + Sync>>,
+    buffer: Buffer,
     column: OnceLock<Option<Column>>,
 }
 
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Store")
-            .field("id", &self.id)
+            .field("id", &self.id.get())
             .field("dtype", &self.dtype)
             .field("shape", &self.shape)
             .finish()
@@ -43,14 +57,18 @@ impl Store {
         Store::hashed(dtype, big_endian, shape, Arc::new(bytes))
     }
 
-    /// A store of these bytes, owned or borrowed, named by their hash.
-    pub fn hashed(dtype: DType, big_endian: bool, shape: Vec<usize>, bytes: Buffer) -> Store {
-        let id = hash_array(
-            Self::descr_json(&dtype, big_endian),
-            &shape,
-            (*bytes).as_ref(),
-        );
-        Store::with_id(id.into(), dtype, big_endian, shape, bytes)
+    /// A store of these bytes, owned or borrowed, named by their hash,
+    /// which is computed when first asked for.
+    pub fn hashed(dtype: DType, big_endian: bool, shape: Vec<usize>, buffer: Buffer) -> Store {
+        let (id, column) = (OnceLock::new(), OnceLock::new());
+        Store {
+            id,
+            dtype,
+            big_endian,
+            shape,
+            buffer,
+            column,
+        }
     }
 
     /// A store under an id taken on trust, as a dump states it.
@@ -59,36 +77,26 @@ impl Store {
         dtype: DType,
         big_endian: bool,
         shape: Vec<usize>,
-        bytes: Buffer,
+        buffer: Buffer,
     ) -> Store {
+        let (column, cell) = (OnceLock::new(), OnceLock::new());
+        let _ = cell.set(id);
         Store {
-            id,
+            id: cell,
             dtype,
             big_endian,
             shape,
-            bytes,
-            foreign: None,
-            column: OnceLock::new(),
+            buffer,
+            column,
         }
     }
 
-    /// A store of labels only the bindings can read.
-    pub fn foreign(
-        id: Arc<str>,
-        dtype: DType,
-        shape: Vec<usize>,
-        payload: Arc<dyn Any + Send + Sync>,
-    ) -> Store {
-        let bytes: Buffer = Arc::new(Vec::new());
-        Store {
-            id,
-            dtype,
-            big_endian: false,
-            shape,
-            bytes,
-            foreign: Some(payload),
-            column: OnceLock::new(),
-        }
+    /// The id: `hash_array` of the array as given.
+    pub fn id(&self) -> &Arc<str> {
+        self.id.get_or_init(|| {
+            let descr = Self::descr_json(&self.dtype, self.big_endian);
+            hash_array(descr, &self.shape, self.bytes()).into()
+        })
     }
 
     /// A store of a computed column, named by its hash.
@@ -129,27 +137,29 @@ impl Store {
     }
 
     pub fn bytes(&self) -> &[u8] {
-        (*self.bytes).as_ref()
+        self.buffer.bytes()
+    }
+
+    /// What holds the bytes.
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
     }
 
     /// The labels as native numbers, for dtypes the engine computes with.
     pub fn column(&self) -> Option<&Column> {
-        self.column
-            .get_or_init(|| Column::from_bytes(&self.dtype, self.big_endian, self.bytes()))
-            .as_ref()
+        let read = || Column::from_bytes(&self.dtype, self.big_endian, self.bytes());
+        self.column.get_or_init(read).as_ref()
     }
 
     /// Whether two stores hold the same array, as `_union_sources` asks.
     pub fn same_array(&self, other: &Store) -> bool {
-        if self.dtype != other.dtype
-            || self.big_endian != other.big_endian
-            || self.shape != other.shape
-        {
+        let alike = self.dtype == other.dtype && self.big_endian == other.big_endian;
+        if !alike || self.shape != other.shape {
             return false;
         }
         match (self.column(), other.column()) {
             (Some(a), Some(b)) => a.array_equal(b, true),
-            _ => self.bytes() == other.bytes() && self.foreign.is_none() && other.foreign.is_none(),
+            _ => self.bytes() == other.bytes() && self.dtype.kind() != 'O',
         }
     }
 }
@@ -159,21 +169,15 @@ mod tests {
     use super::*;
     use crate::values::dtype::{FloatTy, IntTy};
 
+    fn f64_store(bytes: Vec<u8>, big: bool) -> Store {
+        Store::new(DType::Float(FloatTy::F64), big, vec![1], bytes)
+    }
+
     #[test]
     fn ids_name_bytes_and_order() {
-        let little = Store::new(
-            DType::Float(FloatTy::F64),
-            false,
-            vec![1],
-            1.5f64.to_le_bytes().to_vec(),
-        );
-        let big = Store::new(
-            DType::Float(FloatTy::F64),
-            true,
-            vec![1],
-            1.5f64.to_be_bytes().to_vec(),
-        );
-        assert_ne!(little.id, big.id);
+        let little = f64_store(1.5f64.to_le_bytes().to_vec(), false);
+        let big = f64_store(1.5f64.to_be_bytes().to_vec(), true);
+        assert_ne!(little.id(), big.id());
         assert_eq!(little.column(), big.column());
         assert!(!little.same_array(&big));
     }
@@ -181,9 +185,9 @@ mod tests {
     #[test]
     fn borrowed_bytes_hash_alike() {
         let bytes = 2.5f64.to_le_bytes().to_vec();
-        let owned = Store::new(DType::Float(FloatTy::F64), false, vec![1], bytes.clone());
+        let owned = f64_store(bytes.clone(), false);
         let borrowed = Store::hashed(DType::Float(FloatTy::F64), false, vec![1], Arc::new(bytes));
-        assert_eq!(owned.id, borrowed.id);
+        assert_eq!(owned.id(), borrowed.id());
     }
 
     #[test]
@@ -191,6 +195,6 @@ mod tests {
         let column = Column::Int(vec![1, 2, 3], IntTy::I32);
         let store = Store::from_column(&column, vec![3]);
         let again = Store::new(DType::Int(IntTy::I32), false, vec![3], column.to_bytes());
-        assert_eq!(store.id, again.id);
+        assert_eq!(store.id(), again.id());
     }
 }

@@ -11,6 +11,7 @@ use crate::values::{DType, Num, NumError};
 pub enum Kind {
     Coord,
     Parameter,
+    TimeOverflow,
     CoordSort,
     CoordData,
     PatchBroadcast,
@@ -168,7 +169,7 @@ impl From<NumError> for Error {
                 "Python integer {} out of bounds for {}",
                 vec![Arg::Int(value), Arg::DType(DType::Int(ty))],
             ),
-            NumError::ZeroDivision => Error::new(Kind::ZeroDivision, "division by zero", vec![]),
+            NumError::ZeroDivision(message) => Error::new(Kind::ZeroDivision, message, vec![]),
         }
     }
 }
@@ -178,6 +179,7 @@ impl From<NumError> for Error {
 pub enum WarningKind {
     DasCore,
     User,
+    Runtime,
 }
 
 /// A warning to issue once the call returns.
@@ -189,3 +191,27 @@ pub struct Warning {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+thread_local! {
+    static WARNINGS: std::cell::RefCell<Vec<Warning>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Hold a warning for the bindings to issue once the call returns.
+pub fn warn(warning: Warning) {
+    WARNINGS.with(|w| w.borrow_mut().push(warning));
+}
+
+/// The warnings issued on this thread since the last call, in order,
+/// numpy's own among them.
+pub fn take_warnings() -> Vec<Warning> {
+    let numpy = crate::values::num::take_numpy_warnings()
+        .into_iter()
+        .map(|message| Warning {
+            kind: WarningKind::Runtime,
+            template: message.to_string(),
+            args: vec![],
+        });
+    let mut out: Vec<Warning> = numpy.collect();
+    WARNINGS.with(|w| out.extend(w.borrow_mut().drain(..)));
+    out
+}

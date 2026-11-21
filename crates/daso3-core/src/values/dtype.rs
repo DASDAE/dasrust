@@ -518,7 +518,7 @@ impl DType {
             } else {
                 FloatTy::F32
             }),
-            (Time(x), Time(y)) if x.delta == y.delta => Time(TimeTy::common(*x, *y, x.delta)),
+            (Time(x), Time(y)) => Time(TimeTy::common(*x, *y, x.delta && y.delta)),
             (Time(x), Int(_)) | (Int(_), Time(x)) if x.delta => Time(*x),
             (Str(x), Str(y)) => Str(*x.max(y)),
             _ => return None,
@@ -622,6 +622,7 @@ mod tests {
             ("<m8[10ms]", "<m8[s]", "<m8[10ms]"),
             ("<m8[3s]", "<m8[2s]", "<m8[s]"),
             ("<M8[s]", "<M8[D]", "<M8[s]"),
+            ("<M8[ms]", "<m8[ms]", "<M8[ms]"),
         ];
         for (a, b, out) in cases {
             assert_eq!(DType::promote(&d(a), &d(b)), Some(d(out)), "{a} {b}");

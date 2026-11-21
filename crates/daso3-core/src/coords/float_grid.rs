@@ -76,8 +76,13 @@ impl FloatGrid {
         Ok((self.step * Num::PyInt(self.stride as i128))?)
     }
 
-    /// The labels at these indices, which may lie outside the run, as `dtype`.
+    /// The labels at these indices, which may lie outside the run, as
+    /// `dtype`; array arithmetic, so no scalar warnings.
     pub fn labels(&self, indices: &[i64], dtype: &DType) -> Result<Column> {
+        crate::values::num::quietly(|| self.array_labels(indices, dtype))
+    }
+
+    fn array_labels(&self, indices: &[i64], dtype: &DType) -> Result<Column> {
         let total = self.total();
         let positions = indices
             .iter()

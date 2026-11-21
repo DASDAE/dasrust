@@ -14,6 +14,6 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 maturin develop --release --skip-install
-ruff check python tests bench
-ruff format --check python tests bench
+ruff check python tests bench scripts
+ruff format --check python tests bench scripts
 pytest tests -n 3

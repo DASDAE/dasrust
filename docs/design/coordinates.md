@@ -352,6 +352,10 @@ daso3 raises dascore's own exception classes (`dascore.exceptions`). Rust return
 | `AssertionError` | 3230 (spread of constant labels) | 294 (dim association), 1646 (input shape) |
 | warnings | 2341 `DASCoreWarning` (too many segments), 3198 `UserWarning` (snap moved > 1 step) | 127 `DASCoreWarning` (dropped riders), via `_warn_dropped` from 375 and 470 |
 
+Rust errors are a class, a Python `str.format` template and its arguments (numbers, dtypes, the coordinate itself), so `daso3-py` formats each value as numpy prints it and the coordinate as its repr. numpy's own scalar RuntimeWarnings (overflow, invalid value, divide by zero) are reproduced where dascore does scalar arithmetic, and not where it does array arithmetic.
+
+**Validation errors.** dascore raises most construction errors inside a pydantic `model_validator`, so they reach the caller as `pydantic.ValidationError`, whose text embeds the constructor's input dict. daso3 raises the inner `CoordError` for now; matching the wrapper needs the edge to rebuild that input dict per call site (open, see STATUS).
+
 Warnings cross from Rust as values and are emitted in Python with `skip_file_prefixes` covering daso3 and dascore. The comparator checks category, message and order, not location.
 
 ## 5. Module layout
@@ -378,7 +382,7 @@ Each module tests its invariants in place:
 - the JSON writer against Python's escaping rules;
 - the `hash_array` header.
 
-**`crates/daso3-py/src/`.** The pyclasses are `_engine.Coord` (numeric), `_engine.StringCoord`, `_engine.CoordManager` and `_engine.CoordSummary`, all `frozen`. Plus `convert/` (numpy in and out, scalars, dtype descriptors) and `errors.rs` (kind → `dascore.exceptions` class, warnings out).
+**`crates/daso3-py/src/`.** The pyclasses are `_engine.Coord` (numeric), `_engine.StringCoord`, `_engine.CoordManager` and `_engine.CoordSummary`, all `frozen`. Plus `convert/` (numpy in and out, scalars, dtype descriptors) and `errors.rs` (kind → `dascore.exceptions` class, warnings out). Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy, and converting a dascore coordinate borrows its sources. Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
 
 **How values cross:**
 - **Arrays in.** numpy arrays come in through `PyReadonlyArray`/the buffer protocol and are copied once into a `Store`, as dascore copies. Hashing and inference on large arrays run with the GIL released.
@@ -485,6 +489,8 @@ Manager cases are built from 1–3 dims of the coordinates above. They add non-d
 16. **Reserved names.** A non-dim coordinate named `{dim}_min`, `{dim}_max` or `{dim}_step` cannot be added through `update`; it is read as a limit update (381).
 17. **`CoordSummary.to_coord` without exact terms** rebuilds from min, max and step with no shape, so float rounding can change the length from `len`.
 18. **`select` on an unordered coord** returns int positions, but a value-array `select` returns a bool mask (2966 vs 592).
+19. **Big-endian times read as null.** `pd.isnull` reads a datetime or timedelta array's bytes as native int64, so in a big-endian array every label whose byte-swapped value is NaT's (128 µs is one) counts as null, and `get_coord(data=...)` stores such labels rather than inferring their grid (found by the D1 chains).
+20. **`degenerate` is a numpy bool** for any non-empty shape (`np.prod(shape) == 0`), a Python bool only for a 0-d one.
 
 ## 8. Decisions for Derrick
 

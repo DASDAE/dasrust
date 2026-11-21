@@ -23,7 +23,8 @@ impl StringCoord {
     #[new]
     fn new(py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<StringCoord> {
         let store = store_copy(values)?;
-        let inner = engine(py, None, || Engine::new(store))?;
+        let samples = store.size();
+        let inner = engine(py, None, samples, || Engine::new(store))?;
         Ok(StringCoord {
             inner: Arc::new(inner),
         })
@@ -52,41 +53,51 @@ impl StringCoord {
     }
 
     #[getter]
-    fn data_id(&self) -> String {
-        self.inner.data_id()
+    fn data_id(&self, py: Python<'_>) -> PyResult<String> {
+        self.run(py, |c| c.data_id())
     }
 
     #[getter]
-    fn sorted(&self) -> bool {
-        self.inner.sorted()
+    fn sorted(&self, py: Python<'_>) -> PyResult<bool> {
+        self.run(py, |c| c.sorted())
     }
 
     #[getter]
-    fn reverse_sorted(&self) -> bool {
-        self.inner.reverse_sorted()
+    fn reverse_sorted(&self, py: Python<'_>) -> PyResult<bool> {
+        self.run(py, |c| c.reverse_sorted())
     }
 
     /// The least label as numpy's str scalar, or None.
     fn min(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.extreme(py, self.inner.min())
+        let value = self.run(py, |c| c.min().map(str::to_string))?;
+        self.extreme(py, value.as_deref())
     }
 
     fn max(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.extreme(py, self.inner.max())
+        let value = self.run(py, |c| c.max().map(str::to_string))?;
+        self.extreme(py, value.as_deref())
     }
 
     /// Which labels equal one of these (`np.isin`), as a mask of their shape.
     fn isin<'py>(&self, py: Python<'py>, probes: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
-        self.mask(py, self.inner.isin(&probes))
+        let mask = self.run(py, |c| c.isin(&probes))?;
+        self.mask(py, mask)
     }
 
     /// Which labels a glob matches, as SQLite's GLOB does.
     fn glob<'py>(&self, py: Python<'py>, pattern: &str) -> PyResult<Bound<'py, PyAny>> {
-        self.mask(py, self.inner.glob(pattern))
+        let mask = self.run(py, |c| c.glob(pattern))?;
+        self.mask(py, mask)
     }
 }
 
 impl StringCoord {
+    /// A call on the labels, detached past `DETACHED` of them (see `engine`).
+    fn run<T: Send>(&self, py: Python<'_>, f: impl FnOnce(&Engine) -> T + Send) -> PyResult<T> {
+        let inner = &self.inner;
+        engine(py, None, inner.store.size(), || Ok(f(inner)))
+    }
+
     fn extreme(&self, py: Python<'_>, value: Option<&str>) -> PyResult<Py<PyAny>> {
         match value {
             Some(v) => Ok(numpy(py)?.getattr("str_")?.call1((v,))?.unbind()),

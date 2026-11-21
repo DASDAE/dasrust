@@ -185,25 +185,34 @@ pub fn issue_warnings(py: Python<'_>, this: Option<&Bound<'_, PyAny>>) -> PyResu
     Ok(())
 }
 
-/// Run an engine call: issue its warnings, then raise its error as dascore would.
-pub fn engine<T>(
+/// Labels past which an engine call runs detached from the interpreter.
+pub const DETACHED: usize = 1 << 16;
+
+/// Run an engine call over `samples` labels: detached from the interpreter
+/// past `DETACHED` of them, then its warnings issued and its error raised as
+/// dascore would.
+pub fn engine<T: Send>(
     py: Python<'_>,
     this: Option<&Bound<'_, PyAny>>,
-    call: impl FnOnce() -> daso3_core::coords::error::Result<T>,
+    samples: usize,
+    call: impl FnOnce() -> daso3_core::coords::error::Result<T> + Send,
 ) -> PyResult<T> {
-    let out = call();
-    issue_warnings(py, this)?;
-    out.map_err(|e| to_py(py, e, this))
+    engine_with(py, this, &[], samples, call)
 }
 
 /// `engine`, with the call's arguments for its messages.
-pub fn engine_with<'py, T>(
+pub fn engine_with<'py, T: Send>(
     py: Python<'py>,
     this: Option<&Bound<'py, PyAny>>,
     inputs: &[Bound<'py, PyAny>],
-    call: impl FnOnce() -> daso3_core::coords::error::Result<T>,
+    samples: usize,
+    call: impl FnOnce() -> daso3_core::coords::error::Result<T> + Send,
 ) -> PyResult<T> {
-    let out = call();
+    let out = if samples >= DETACHED {
+        py.detach(call)
+    } else {
+        call()
+    };
     issue_warnings(py, this)?;
     out.map_err(|e| to_py_with(py, e, this, inputs))
 }

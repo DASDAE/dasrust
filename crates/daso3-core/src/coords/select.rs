@@ -638,6 +638,20 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
     Ok(out.finish())
 }
 
+/// Values relative to the coordinate's ends (`relative=True`), in a dtype
+/// holding them all.
+pub fn relative_values(coord: &NumericCoord, values: &Column) -> Result<Column> {
+    let mut dtype = values.dtype();
+    let mut out = Vec::with_capacity(values.len());
+    for v in values.nums() {
+        let value = compatible(coord, Bound::Value(v), true)?.unwrap_or(v);
+        // widened to hold every value, as numpy's where would
+        dtype = DType::promote(&dtype, &value.dtype()).unwrap_or(dtype);
+        out.push(value);
+    }
+    Column::from_nums(&dtype, out).ok_or_else(|| Error::coord("relative values are numbers"))
+}
+
 /// `select` by an array of values: a mask of the labels it holds.
 pub fn select_values(coord: &NumericCoord, values: &Column) -> Result<Selected> {
     let probes = onto_grid(coord, values)?;
@@ -660,14 +674,12 @@ pub fn select_samples(coord: &NumericCoord, positions: &[i64]) -> Result<Selecte
 pub fn isin(labels: &Column, probes: &Column) -> Vec<bool> {
     let mut sorted: Vec<Num> = probes.nums().filter(|x| !x.is_null()).collect();
     sorted.sort_by(|a, b| a.compare(*b).unwrap_or(Ordering::Equal));
-    labels
-        .nums()
-        .map(|v| {
-            sorted
-                .binary_search_by(|p| p.compare(v).unwrap_or(Ordering::Less))
-                .is_ok()
-        })
-        .collect()
+    crate::pool::map(labels.len(), |i| {
+        let v = labels.get(i);
+        sorted
+            .binary_search_by(|p| p.compare(v).unwrap_or(Ordering::Less))
+            .is_ok()
+    })
 }
 
 /// `order` by an array of values: the positions of the labels in that order,

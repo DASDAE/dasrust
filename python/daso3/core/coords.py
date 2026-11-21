@@ -127,7 +127,7 @@ class NumericCoord(RichRepr):
         return _edge.public(self._e.change_length(length), self)
 
     def __getitem__(self, item):
-        return _edge.public(self._e.getitem(item), self)
+        return _edge.taken(self, self._e.getitem(item, _edge.max_index_runs()), item)
 
     def index(self, indexer, axis=None):
         """Index the coordinate; a slice keeps the runs, as ``coord[slice]`` does."""
@@ -146,13 +146,17 @@ class NumericCoord(RichRepr):
 
     def select(self, args, relative=False, samples=False):
         """Apply select, return selected coords and index for selecting data."""
-        out, indexer = self._e.select(args, relative, samples)
-        return _edge.public(out, self), indexer
+        query = _edge.selection(self, args, relative, samples)
+        limit = _edge.max_index_runs()
+        out, indexer = self._e.select(query, relative, samples, limit)
+        return _edge.taken(self, out, indexer), indexer
 
     def order(self, array, relative=False, samples=False):
         """Order coordinate according to array values or samples."""
-        out, indexer = self._e.order(array, relative, samples)
-        return _edge.public(out, self), indexer
+        array = _edge.order_values(self, array, relative, samples)
+        limit = _edge.max_index_runs()
+        out, indexer = self._e.order(array, relative, samples, limit)
+        return _edge.taken(self, out, indexer), indexer
 
     def empty(self, axes=None):
         """Empty out the coordinate."""
@@ -315,15 +319,15 @@ class NumericCoord(RichRepr):
 
     def get_sample_count(self, value, samples=False, enforce_lt_coord=False):
         """Return the number of samples represented by a value."""
-        return self._e.sample_count(value, value, samples, enforce_lt_coord)
+        given = value if samples else _edge.bound(self, value, True)
+        return self._e.sample_count(given, value, samples, enforce_lt_coord)
 
     def get_next_index(
         self, value, samples=False, allow_out_of_bounds=False, relative=False
     ):
         """Get the index a value would have in a coordinate."""
-        out = self._e.next_index(
-            np.atleast_1d(value), samples, allow_out_of_bounds, relative
-        )
+        query = _edge.next_values(self, value, samples, relative)
+        out = self._e.next_index(query, samples, allow_out_of_bounds, relative)
         return out if isinstance(value, Sized) else out[0]
 
     def approx_equal(self, other):

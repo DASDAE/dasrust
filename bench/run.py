@@ -58,6 +58,7 @@ def main():
             rows[row.name] = {
                 lib.__name__: measure(row, lib, args.budget) for lib in (dascore, daso3)
             }
+            rows[row.name]["daso3"]["threads"] = daso3.get_num_threads()
             print(row.name, rows[row.name])
     result = {
         "label": args.label,

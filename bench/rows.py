@@ -31,6 +31,12 @@ def _labels(dc):
     return np.cumsum(rng.random(1_000_000) + 0.5)
 
 
+def _float32_labels(dc):
+    """One million sorted float32 labels on no grid."""
+    rng = np.random.default_rng(0)
+    return np.cumsum(rng.random(1_000_000) + 0.5).astype(np.float32)
+
+
 def _grid_coord(dc):
     return dc.core.get_coord(start=0.0, stop=250_000.0, step=0.25)
 
@@ -46,6 +52,11 @@ ROWS = (
         "get_coord(data=1e6 labels)",
         call=lambda dc, data: dc.core.get_coord(data=data),
         setup=_labels,
+    ),
+    Row(
+        "get_coord(data=1e6 float32 labels)",
+        call=lambda dc, data: dc.core.get_coord(data=data),
+        setup=_float32_labels,
     ),
     Row(
         "select on a 1e6 grid",

@@ -104,15 +104,15 @@ impl FloatGrid {
             let (first, last) = (start.cast(wide).as_f64(), last.cast(wide).as_f64());
             let (spacing, delta) = (spacing.as_f64(), delta.as_f64());
             let denom = (total - 1) as f64;
-            let values: Vec<f64> = positions
-                .map(|pos| {
-                    if pos == total - 1 {
-                        last
-                    } else {
-                        linspace_label(w, pos, first, spacing, delta, denom, flat)
-                    }
-                })
-                .collect();
+            let (k0, stride) = (self.k0, self.stride);
+            let values = crate::pool::map(indices.len(), |k| {
+                let pos = k0.wrapping_add(indices[k].wrapping_mul(stride));
+                if pos == total - 1 {
+                    last
+                } else {
+                    linspace_label(w, pos, first, spacing, delta, denom, flat)
+                }
+            });
             if *dtype == DType::Float(w) {
                 return Ok(Column::floats(values, w));
             }

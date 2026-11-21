@@ -13,3 +13,7 @@ blake2 = "0.10.6"
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+# Pyodide (wasm) runs without threads; the pool is the calling thread there.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = "1.12.0"

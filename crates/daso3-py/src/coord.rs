@@ -40,6 +40,15 @@ impl Coord {
             values: PyOnceLock::new(),
         }
     }
+
+    /// An engine call on this coordinate (see `engine`).
+    fn call<T: Send>(
+        slf: &Bound<'_, Self>,
+        f: impl FnOnce(&Arc<NumericCoord>) -> daso3_core::coords::error::Result<T> + Send,
+    ) -> PyResult<T> {
+        let coord = &slf.get().inner;
+        engine(slf.py(), Some(slf.as_any()), coord.size(), || f(coord))
+    }
 }
 
 /// The engine object for a result: the same Python object where the
@@ -254,19 +263,17 @@ impl Coord {
 
     #[getter]
     fn sorted(slf: &Bound<'_, Self>) -> PyResult<bool> {
-        engine(slf.py(), Some(slf.as_any()), || slf.get().inner.sorted())
+        Coord::call(slf, |c| c.sorted())
     }
 
     #[getter]
     fn reverse_sorted(slf: &Bound<'_, Self>) -> PyResult<bool> {
-        engine(slf.py(), Some(slf.as_any()), || {
-            slf.get().inner.reverse_sorted()
-        })
+        Coord::call(slf, |c| c.reverse_sorted())
     }
 
     #[getter]
     fn direction(slf: &Bound<'_, Self>) -> PyResult<i8> {
-        engine(slf.py(), Some(slf.as_any()), || slf.get().inner.direction())
+        Coord::call(slf, |c| c.direction())
     }
 
     /// As dascore computes it: a Python bool for a 0-d shape, else the
@@ -292,20 +299,20 @@ impl Coord {
 
     #[getter]
     fn data_id(slf: &Bound<'_, Self>) -> PyResult<String> {
-        engine(slf.py(), Some(slf.as_any()), || slf.get().inner.data_id())
+        Coord::call(slf, |c| c.data_id())
     }
 
     fn __len__(slf: &Bound<'_, Self>) -> PyResult<usize> {
-        engine(slf.py(), Some(slf.as_any()), || slf.get().inner.len())
+        Coord::call(slf, |c| c.len())
     }
 
     fn min(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let value = engine(slf.py(), Some(slf.as_any()), || slf.get().inner.min())?;
+        let value = Coord::call(slf, |c| c.min())?;
         num_out(slf.py(), value)
     }
 
     fn max(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let value = engine(slf.py(), Some(slf.as_any()), || slf.get().inner.max())?;
+        let value = Coord::call(slf, |c| c.max())?;
         num_out(slf.py(), value)
     }
 
@@ -332,7 +339,9 @@ impl Coord {
                     return Ok::<_, PyErr>(view.unbind());
                 }
             }
-            let labels = engine(py, Some(slf.as_any()), || coord.labels().cloned())?;
+            let labels = engine(py, Some(slf.as_any()), slf.get().inner.size(), || {
+                coord.labels().cloned()
+            })?;
             // a blank's nulls are numpy's own scalars; only floats take the order
             let mut dtype = coord.dtype.clone();
             dtype.big_endian &= !coord.is_blank() || dtype.dtype.is_float();
@@ -369,7 +378,9 @@ impl Coord {
         if coord.runs_count() == 1 {
             return Ok(vec![Coord::new(coord.clone())]);
         }
-        let parts = engine(slf.py(), Some(slf.as_any()), || coord.segments())?;
+        let parts = engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
+            coord.segments()
+        })?;
         Ok(parts.into_iter().map(|c| Coord::new(Arc::new(c))).collect())
     }
 
@@ -383,27 +394,28 @@ impl Coord {
     ) -> PyResult<Coord> {
         let runs = runs_in(runs, sources)?;
         let dtype = opt_dtype(dtype)?;
-        let out = engine(slf.py(), Some(slf.as_any()), || {
-            slf.get().inner.with_runs(runs, dtype)
-        })?;
+        let out = Coord::call(slf, |c| c.with_runs(runs, dtype))?;
         Ok(Coord::new(Arc::new(out)))
     }
 
     fn change_length(slf: &Bound<'_, Self>, length: i128) -> PyResult<Py<Coord>> {
-        let out = engine(slf.py(), Some(slf.as_any()), || {
-            change::change_length(&slf.get().inner, length)
-        })?;
+        let out = Coord::call(slf, |c| change::change_length(c, length))?;
         result(slf.py(), slf, out)
     }
 
-    /// `coord[item]`: a label, a coordinate, or what numpy indexing gives.
-    fn getitem(slf: &Bound<'_, Self>, item: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    /// `coord[item]`: a label or a coordinate; None where numpy indexes the
+    /// labels (N-d and tuple items), which the edge does. `limit` is
+    /// `max_index_runs`.
+    fn getitem(
+        slf: &Bound<'_, Self>,
+        item: &Bound<'_, PyAny>,
+        limit: usize,
+    ) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
-        let this = slf.get();
-        let coord = &this.inner;
+        let coord = &slf.get().inner;
         let np = crate::convert::numpy(py)?;
-        let wrapped = |out: Arc<NumericCoord>| -> PyResult<Py<PyAny>> {
-            Ok(result(py, slf, out)?.into_any())
+        let wrapped = |out: Arc<NumericCoord>| -> PyResult<Option<Py<PyAny>>> {
+            Ok(Some(result(py, slf, out)?.into_any()))
         };
         if coord.is_blank() {
             let probe = np
@@ -414,17 +426,15 @@ impl Coord {
                 let step = item.getattr("step")?;
                 step.is_none() || step.extract::<i64>().is_ok_and(|s| s == 1)
             };
-            return wrapped(engine(py, Some(slf.as_any()), || {
-                index::blank_index(coord, shape, whole)
-            })?);
+            return wrapped(Coord::call(slf, |c| index::blank_index(c, shape, whole))?);
         }
         let one_d = coord.ndim() == 1;
         let integer =
             item.is_instance_of::<PyInt>() || item.is_instance(&np.getattr("integer")?)?;
         if one_d && integer {
             let at: i128 = item.call_method0("__index__")?.extract()?;
-            let label = engine(py, Some(slf.as_any()), || index::label_at(coord, at))?;
-            return num_out(py, label);
+            let label = Coord::call(slf, |c| index::label_at(c, at))?;
+            return num_out(py, label).map(Some);
         }
         if one_d && item.is_instance_of::<PySlice>() {
             let s = Slice {
@@ -432,7 +442,7 @@ impl Coord {
                 stop: index_in(&item.getattr("stop")?)?,
                 step: index_in(&item.getattr("step")?)?,
             };
-            return wrapped(engine(py, Some(slf.as_any()), || index::sliced(coord, s))?);
+            return wrapped(Coord::call(slf, |c| index::sliced(c, s))?);
         }
         if one_d {
             let mut indices = np.getattr("asarray")?.call1((item,))?;
@@ -444,115 +454,90 @@ impl Coord {
             let kind: String = indices.getattr("dtype")?.getattr("kind")?.extract()?;
             let shape: Vec<usize> = indices.getattr("shape")?.extract()?;
             if shape.len() == 1 && shape[0] > 0 && (kind == "i" || kind == "u") {
-                let positions: Vec<i64> = indices
-                    .call_method1("astype", ("int64",))?
-                    .call_method0("tolist")?
-                    .extract()?;
-                let limit = max_index_runs(py)?;
-                if let Some(out) = engine(py, Some(slf.as_any()), || {
-                    index::take(coord, &positions, limit)
-                })? {
+                let positions = positions_in(&indices)?;
+                if let Some(out) = Coord::call(slf, |c| index::take(c, &positions, limit))? {
                     return wrapped(out);
                 }
             }
         }
-        // anything else is numpy indexing of the labels, read back
-        let out = Coord::values(slf)?.into_bound(py).get_item(item)?;
-        if np.getattr("ndim")?.call1((&out,))?.extract::<usize>()? == 0 {
-            return Ok(out.unbind());
-        }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("data", out)?;
-        kwargs.set_item("units", this.inner.units.as_deref())?;
-        if !coord.evenly_sampled() {
-            kwargs.set_item("snap", false)?;
-        }
-        let get_coord = py.import("daso3.core.coords")?.getattr("get_coord")?;
-        Ok(get_coord.call((), Some(&kwargs))?.unbind())
+        Ok(None)
     }
 
-    /// `select(args, relative, samples)`.
+    /// `select` of what the edge made of its argument (`_edge.selection`):
+    /// an array, a slice of samples, or a pair of bounds. The coordinate is
+    /// None where numpy indexes the labels (see `getitem`).
     fn select<'py>(
         slf: &Bound<'py, Self>,
-        args: &Bound<'py, PyAny>,
+        query: &Bound<'py, PyAny>,
         relative: bool,
         samples: bool,
-    ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        limit: usize,
+    ) -> PyResult<(Option<Py<PyAny>>, Bound<'py, PyAny>)> {
         let py = slf.py();
         let coord = &slf.get().inner;
         let np = crate::convert::numpy(py)?;
-        let is_array = args.is_instance(&np.getattr("ndarray")?)?;
-        let blank_query = coord.is_blank() && (relative || !samples);
-        if blank_query && is_array {
+        let is_array = query.is_instance(&np.getattr("ndarray")?)?;
+        if coord.is_blank() && (relative || !samples) && is_array {
             return Err(crate::errors::to_py(
                 py,
                 Error::coord(select::BLANK_QUERY),
                 None,
             ));
         }
+        if query.is_instance_of::<PySlice>() {
+            return Ok((Coord::getitem(slf, query, limit)?, query.clone()));
+        }
         let chosen = if is_array {
-            let kind: String = args.getattr("dtype")?.getattr("kind")?.extract()?;
+            let kind: String = query.getattr("dtype")?.getattr("kind")?.extract()?;
             if samples {
                 if kind != "i" && kind != "u" {
                     let msg =
                         "Using an array input for select with samples requires integer dtype.";
                     return Err(crate::errors::to_py(py, Error::coord(msg), None));
                 }
-                let positions: Vec<i64> = args
-                    .call_method1("astype", ("int64",))?
-                    .call_method0("ravel")?
-                    .call_method0("tolist")?
-                    .extract()?;
-                engine(py, Some(slf.as_any()), || {
-                    select::select_samples(coord, &positions)
-                })?
+                let positions = positions_in(query)?;
+                Coord::call(slf, |c| select::select_samples(c, &positions))?
             } else if kind == "b" {
                 (Chosen::Index, Indexer::Mask(vec![]))
             } else {
-                let values = values_in(slf, args, relative)?;
-                engine(py, Some(slf.as_any()), || {
-                    select::select_values(coord, &values)
+                let values = column_in(query)?;
+                Coord::call(slf, |c| {
+                    let values = if relative {
+                        select::relative_values(c, &values)?
+                    } else {
+                        values
+                    };
+                    select::select_values(c, &values)
                 })?
             }
-        } else if samples && !blank_query {
-            let misc = py.import("dascore.utils.misc")?;
-            misc.getattr("_validate_sample_values")?.call1((args,))?;
-            let given = misc.getattr("_to_slice")?.call1((args,))?;
-            let out = Coord::getitem(slf, &given)?;
-            return Ok((out, given));
         } else {
-            let pair = py
-                .import("dascore.utils.misc")?
-                .getattr("sanitize_range_param")?
-                .call1((args,))?;
-            let read = if blank_query { false } else { relative };
             let bounds = (
-                bound_in(slf, &pair.get_item(0)?, read)?,
-                bound_in(slf, &pair.get_item(1)?, read)?,
+                bound_of(&query.get_item(0)?)?,
+                bound_of(&query.get_item(1)?)?,
             );
-            engine(py, Some(slf.as_any()), || {
-                select::select_range(coord, bounds, relative, None)
-            })?
+            Coord::call(slf, |c| select::select_range(c, bounds, relative, None))?
         };
         let indexer = match &chosen.1 {
-            Indexer::Mask(m) if m.is_empty() && is_array => args.clone(),
+            Indexer::Mask(m) if m.is_empty() && is_array => query.clone(),
             other => indexer_out(py, other, &coord.shape)?,
         };
         let out = match chosen.0 {
-            Chosen::Same => slf.clone().unbind().into_any(),
-            Chosen::Empty => Py::new(py, Coord::empty(slf, None)?)?.into_any(),
-            Chosen::Index => Coord::getitem(slf, &indexer)?,
+            Chosen::Same => Some(slf.clone().unbind().into_any()),
+            Chosen::Empty => Some(Py::new(py, Coord::empty(slf, None)?)?.into_any()),
+            Chosen::Index => Coord::getitem(slf, &indexer, limit)?,
         };
         Ok((out, indexer))
     }
 
-    /// `order(array, relative, samples)`.
+    /// `order` by an array the edge made labels of (`_edge.order_values`),
+    /// or by samples. The coordinate is None where numpy indexes the labels.
     fn order<'py>(
         slf: &Bound<'py, Self>,
         array: &Bound<'py, PyAny>,
         relative: bool,
         samples: bool,
-    ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        limit: usize,
+    ) -> PyResult<(Option<Py<PyAny>>, Bound<'py, PyAny>)> {
         let py = slf.py();
         let coord = &slf.get().inner;
         if coord.is_blank() && (relative || !samples) {
@@ -563,7 +548,6 @@ impl Coord {
             ));
         }
         let np = crate::convert::numpy(py)?;
-        let array = np.getattr("atleast_1d")?.call1((array,))?;
         let n = Coord::__len__(slf)? as i64;
         let (taken, inds) = if samples {
             let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
@@ -571,41 +555,34 @@ impl Coord {
                 let msg = "Using an array input for select with samples requires integer dtype.";
                 return Err(crate::errors::to_py(py, Error::coord(msg), None));
             }
-            let positions: Vec<i64> = array
-                .call_method1("astype", ("int64",))?
-                .call_method0("tolist")?
-                .extract()?;
-            engine(py, Some(slf.as_any()), || {
-                select::order_samples(coord, &positions)
-            })?;
+            let positions = positions_in(array)?;
+            Coord::call(slf, |c| select::order_samples(c, &positions))?;
             (array.clone(), positions)
         } else {
-            let values = values_in(slf, &array, relative)?;
-            let argsort: Option<Vec<i64>> =
-                if engine(py, Some(slf.as_any()), || coord.direction())? == 0 {
-                    let labels = Coord::values(slf)?.into_bound(py);
-                    let argsort = np.getattr("argsort")?.call1((&labels,))?;
-                    if coord.ndim() != 1 {
-                        // numpy's sort and search of N-d labels refuse as they do in dascore
-                        let probes = values_in(slf, &array, relative).map(|_| array.clone())?;
-                        let held = np.getattr("isin")?.call1((&probes, &labels))?;
-                        let missing = probes.get_item(held.call_method0("__invert__")?)?;
-                        if missing.len()? > 0 {
-                            let values = values_in(slf, &missing, false)?;
-                            let refusal = select::order_values(coord, &values, None).err();
-                            if let Some(e) = refusal {
-                                return Err(crate::errors::to_py(py, e, Some(slf.as_any())));
-                            }
+            let values = column_in(array)?;
+            let argsort: Option<Vec<i64>> = if Coord::call(slf, |c| c.direction())? == 0 {
+                let labels = Coord::values(slf)?.into_bound(py);
+                let argsort = np.getattr("argsort")?.call1((&labels,))?;
+                if coord.ndim() != 1 {
+                    // numpy's sort and search of N-d labels refuse as they do in dascore
+                    let held = np.getattr("isin")?.call1((array, &labels))?;
+                    let missing = array.get_item(held.call_method0("__invert__")?)?;
+                    if missing.len()? > 0 {
+                        let values = column_in(&missing)?;
+                        let refusal = select::order_values(coord, &values, None).err();
+                        if let Some(e) = refusal {
+                            return Err(crate::errors::to_py(py, e, Some(slf.as_any())));
                         }
-                        let sorted = labels.get_item(&argsort)?;
-                        np.getattr("searchsorted")?.call1((sorted, probes))?;
                     }
-                    Some(argsort.call_method0("tolist")?.extract()?)
-                } else {
-                    None
-                };
-            let inds = engine(py, Some(slf.as_any()), || {
-                select::order_values(coord, &values, argsort.as_deref())
+                    let sorted = labels.get_item(&argsort)?;
+                    np.getattr("searchsorted")?.call1((sorted, array))?;
+                }
+                Some(positions_in(&argsort)?)
+            } else {
+                None
+            };
+            let inds = Coord::call(slf, |c| {
+                select::order_values(c, &values, argsort.as_deref())
             })?;
             let column = Column::i64s(inds.clone());
             (
@@ -613,7 +590,7 @@ impl Coord {
                 inds,
             )
         };
-        let out = Coord::getitem(slf, &taken)?;
+        let out = Coord::getitem(slf, &taken, limit)?;
         // `_maybe_array_to_slice`, in the positions' own type
         let indexer = match select::maybe_slice(inds, n) {
             Indexer::Slice(s) if s == Slice::ALL => slice_out(py, s)?,
@@ -638,7 +615,7 @@ impl Coord {
     ) -> PyResult<Py<Coord>> {
         let (min, max, step) = (opt_num(min)?, opt_num(max)?, step_in(step)?);
         let coord = &slf.get().inner;
-        let out = engine(slf.py(), Some(slf.as_any()), || {
+        let out = engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
             change::update_limits(coord, min, max, step)
         })?;
         result(slf.py(), slf, out)
@@ -647,9 +624,7 @@ impl Coord {
     /// Every label moved by `delta` (`_shifted`).
     fn shifted(slf: &Bound<'_, Self>, delta: &Bound<'_, PyAny>) -> PyResult<Py<Coord>> {
         let delta = num_in(delta)?;
-        let out = engine(slf.py(), Some(slf.as_any()), || {
-            change::shifted(&slf.get().inner, delta)
-        })?;
+        let out = Coord::call(slf, |c| change::shifted(c, delta))?;
         result(slf.py(), slf, out)
     }
 
@@ -663,7 +638,7 @@ impl Coord {
     ) -> PyResult<Py<Coord>> {
         let (step, max_shift) = (opt_num(step)?, opt_num(max_shift)?);
         let coord = &slf.get().inner;
-        let out = engine(slf.py(), Some(slf.as_any()), || {
+        let out = engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
             change::snap(coord, step, max_shift, warn)
         })?;
         result(slf.py(), slf, out)
@@ -672,9 +647,7 @@ impl Coord {
     /// The coordinate with other units set, not converted.
     #[pyo3(signature = (units=None))]
     fn with_units(slf: &Bound<'_, Self>, units: Option<String>) -> PyResult<Coord> {
-        let out = engine(slf.py(), Some(slf.as_any()), || {
-            change::with_units(&slf.get().inner, units_in(units))
-        })?;
+        let out = Coord::call(slf, |c| change::with_units(c, units_in(units)))?;
         Ok(Coord::new(out))
     }
 
@@ -683,7 +656,9 @@ impl Coord {
     fn unit_plan<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyList>> {
         let py = slf.py();
         let coord = &slf.get().inner;
-        let pieces = engine(py, Some(slf.as_any()), || units::plan(coord))?;
+        let pieces = engine(py, Some(slf.as_any()), slf.get().inner.size(), || {
+            units::plan(coord)
+        })?;
         let none = || py.None().into_bound(py);
         let opt = |x: Option<Num>| -> PyResult<Bound<'py, PyAny>> {
             Ok(x.map(|v| num_out(py, v))
@@ -752,7 +727,7 @@ impl Coord {
         }
         let step = opt_num(step)?;
         let coord = &slf.get().inner;
-        let out = engine(slf.py(), Some(slf.as_any()), || {
+        let out = engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
             units::rebuild(coord, converted, units_in(units), step)
         })?;
         Ok(Coord::new(out))
@@ -760,9 +735,7 @@ impl Coord {
 
     #[pyo3(signature = (extend=true))]
     fn coord_range(slf: &Bound<'_, Self>, extend: bool) -> PyResult<Py<PyAny>> {
-        let out = engine(slf.py(), Some(slf.as_any()), || {
-            query::coord_range(&slf.get().inner, extend)
-        })?;
+        let out = Coord::call(slf, |c| query::coord_range(c, extend))?;
         num_out(slf.py(), out)
     }
 
@@ -792,27 +765,31 @@ impl Coord {
             } else {
                 0
             };
-            return crate::errors::engine_with(py, Some(slf.as_any()), &inputs, || {
-                query::sample_count_of_samples(coord, n, enforce)
-            });
+            return crate::errors::engine_with(
+                py,
+                Some(slf.as_any()),
+                &inputs,
+                coord.size(),
+                || query::sample_count_of_samples(coord, n, enforce),
+            );
         }
-        let bound = bound_in(slf, value, true)?;
-        crate::errors::engine_with(py, Some(slf.as_any()), &inputs, || {
+        let bound = bound_of(value)?;
+        crate::errors::engine_with(py, Some(slf.as_any()), &inputs, coord.size(), || {
             query::sample_count(coord, bound, enforce)
         })
     }
 
-    /// `get_next_index` over an array of samples or values.
+    /// `get_next_index` over samples, or what the edge made of values: an
+    /// array in the coordinate's kind, or `("%", magnitudes)` of its range.
     fn next_index<'py>(
         slf: &Bound<'py, Self>,
-        array: &Bound<'py, PyAny>,
+        query: &Bound<'py, PyAny>,
         samples: bool,
         allow_out: bool,
         relative: bool,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let coord = &slf.get().inner;
-        if !engine(py, Some(slf.as_any()), || coord.sorted())? {
+        if !Coord::call(slf, |c| c.sorted())? {
             let msg = "Coords must be sorted to use get_next_index, {} is not.";
             let error = Error::new(
                 daso3_core::coords::error::Kind::Coord,
@@ -821,53 +798,25 @@ impl Coord {
             );
             return Err(crate::errors::to_py(py, error, Some(slf.as_any())));
         }
-        let query = if samples {
-            query::Next::Samples(
-                array
-                    .call_method1("astype", ("int64",))?
-                    .call_method0("tolist")?
-                    .extract()?,
-            )
-        } else {
-            let read =
-                edge(py, "bound")?.call1((edge(py, "wrap")?.call1((slf,))?, array, relative))?;
-            if read.is_instance_of::<PyTuple>() {
-                // a percent of the range: relative, resolved by the engine
-                let magnitudes = crate::convert::numpy(py)?
-                    .getattr("atleast_1d")?
-                    .call1((read.get_item(1)?,))?;
+        let out = if samples {
+            let positions = query::Next::Samples(positions_in(query)?);
+            Coord::call(slf, |c| {
+                query::next_index(c, positions, allow_out, relative)
+            })?
+        } else if query.is_instance_of::<PyTuple>() {
+            // a percent of the range: relative, resolved by the engine
+            let magnitudes = column_in(&query.get_item(1)?)?.f64_values();
+            Coord::call(slf, |c| {
                 let mut values = vec![];
-                for m in magnitudes.try_iter()? {
-                    let bound = Bound_::Percent(m?.extract()?);
-                    let value = engine(py, Some(slf.as_any()), || {
-                        select::compatible(coord, bound, true)
-                    })?;
-                    values.extend(value);
+                for m in magnitudes {
+                    values.extend(select::compatible(c, Bound_::Percent(m), true)?);
                 }
-                let out = engine(py, Some(slf.as_any()), || {
-                    query::next_index(coord, query::Next::Values(values), allow_out, false)
-                })?;
-                let n = out.len();
-                return column_out(
-                    py,
-                    &Column::i64s(out),
-                    &CoordDType::native(DType::I64),
-                    &[n],
-                );
-            }
-            let read = crate::convert::numpy(py)?
-                .getattr("atleast_1d")?
-                .call1((read,))?;
-            let store = store_copy(&read)?;
-            let column = store
-                .column()
-                .cloned()
-                .ok_or_else(|| PyTypeError::new_err("values are numbers"))?;
-            query::Next::Values(column.nums().collect())
+                query::next_index(c, query::Next::Values(values), allow_out, false)
+            })?
+        } else {
+            let values = query::Next::Values(column_in(query)?.nums().collect());
+            Coord::call(slf, |c| query::next_index(c, values, allow_out, relative))?
         };
-        let out = engine(py, Some(slf.as_any()), || {
-            query::next_index(coord, query, allow_out, relative)
-        })?;
         let n = out.len();
         column_out(
             py,
@@ -879,17 +828,15 @@ impl Coord {
 
     /// `==` with another engine coordinate.
     fn equals(slf: &Bound<'_, Self>, other: &Bound<'_, Coord>) -> PyResult<bool> {
-        engine(slf.py(), Some(slf.as_any()), || {
-            query::equal(&slf.get().inner, &other.get().inner)
-        })
+        let other = &other.get().inner;
+        Coord::call(slf, |c| query::equal(c, other))
     }
 
     /// `approx_equal`, a numpy bool where `all_close` answers.
     fn approx_equal(slf: &Bound<'_, Self>, other: &Bound<'_, Coord>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let (out, numpy) = engine(py, Some(slf.as_any()), || {
-            query::approx_equal(&slf.get().inner, &other.get().inner)
-        })?;
+        let other = &other.get().inner;
+        let (out, numpy) = Coord::call(slf, |c| query::approx_equal(c, other))?;
         if numpy {
             return num_out(py, Num::Bool(out));
         }
@@ -903,7 +850,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
         let (a, b) = (&slf.get().inner, &other.get().inner);
-        let out = engine(py, Some(slf.as_any()), || {
+        let out = engine(py, Some(slf.as_any()), a.size() + b.size(), || {
             Ok(query::intersect(a.labels()?, b.labels()?))
         })?;
         let n = out.len();
@@ -913,7 +860,7 @@ impl Coord {
     /// The `(index, before, after, expected)` rows of every discontinuity.
     fn seams<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyList>> {
         let py = slf.py();
-        let rows = engine(py, Some(slf.as_any()), || seams::seams(&slf.get().inner))?;
+        let rows = Coord::call(slf, |c| seams::seams(c))?;
         let mut out = vec![];
         for (index, before, after, expected) in rows {
             let expected = match expected {
@@ -931,13 +878,10 @@ impl Coord {
         PyList::new(py, out)
     }
 
-    /// The fields a summary is built from.
-    fn summary<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
+    /// The fields a summary is built from; `limit` is `max_index_runs`.
+    fn summary<'py>(slf: &Bound<'py, Self>, limit: usize) -> PyResult<Bound<'py, PyDict>> {
         let py = slf.py();
-        let limit = max_index_runs(py)?;
-        let s = engine(py, Some(slf.as_any()), || {
-            daso3_core::coords::summary::summary(&slf.get().inner, limit)
-        })?;
+        let s = Coord::call(slf, |c| daso3_core::coords::summary::summary(c, limit))?;
         let out = PyDict::new(py);
         let opt = |x: Option<Num>| -> PyResult<Py<PyAny>> {
             x.map(|v| num_out(py, v))
@@ -971,7 +915,10 @@ impl Coord {
         let coord = &slf.get().inner;
         match coord.grid() {
             Some(Run::Exact(g)) => {
-                engine(slf.py(), Some(slf.as_any()), || g.terms(coord.num_dtype())).map(Some)
+                engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
+                    g.terms(coord.num_dtype())
+                })
+                .map(Some)
             }
             _ => Ok(None),
         }
@@ -985,7 +932,7 @@ impl Coord {
             .grid()
             .ok_or_else(|| PyTypeError::new_err("a grid states its ends"))?;
         let n = Coord::__len__(slf)? as i64;
-        let ends = engine(py, Some(slf.as_any()), || {
+        let ends = engine(py, Some(slf.as_any()), slf.get().inner.size(), || {
             grid.grid_labels(&[0, n], coord.num_dtype())
         })?;
         Ok((num_out(py, ends.get(0))?, num_out(py, ends.get(1))?))
@@ -994,16 +941,14 @@ impl Coord {
     /// `empty(axes)`: a blank of the dtype with those axes zeroed.
     #[pyo3(signature = (axes=None))]
     fn empty(slf: &Bound<'_, Self>, axes: Option<Vec<usize>>) -> PyResult<Coord> {
-        let out = engine(slf.py(), Some(slf.as_any()), || {
-            index::empty(&slf.get().inner, axes.as_deref())
-        })?;
+        let out = Coord::call(slf, |c| index::empty(c, axes.as_deref()))?;
         Ok(Coord::new(out))
     }
 
     /// The labels at these sample indices (`_get_index_values`).
     fn index_values<'py>(slf: &Bound<'py, Self>, indices: Vec<i64>) -> PyResult<Bound<'py, PyAny>> {
         let coord = &slf.get().inner;
-        let values = engine(slf.py(), Some(slf.as_any()), || {
+        let values = engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
             coord.index_values(&indices)
         })?;
         column_out(slf.py(), &values, &coord.dtype, &[indices.len()])
@@ -1030,7 +975,7 @@ pub fn coord_from_range(
         step_in(Some(step))?,
         None,
     );
-    let out = engine(py, None, || {
+    let out = engine(py, None, 0, || {
         build::range_coord(&range, units_in(units), None)
     })?;
     Ok(wrap(out))
@@ -1051,7 +996,7 @@ pub fn coord_from_shape(
     let shape = shape_in(shape)?;
     let range = Range::new(opt_num(start)?, opt_num(stop)?, step_in(step)?, None);
     let dtype = opt_dtype(dtype)?;
-    let out = engine(py, None, || {
+    let out = engine(py, None, 0, || {
         build::from_shape(shape, range, units_in(units), dtype)
     })?;
     Ok(wrap(out))
@@ -1074,7 +1019,7 @@ pub fn coord_from_data(
     let step = step_in(step)?;
     let dtype = opt_dtype(dtype)?;
     let snap = if snap { Snap::Released } else { Snap::Exact };
-    let out = engine(py, None, || {
+    let out = engine(py, None, store.size(), || {
         build::from_data(store, step, snap, units_in(units), dtype, limit)
     })?;
     Ok(Coord::new(out))
@@ -1094,7 +1039,7 @@ pub fn coord_from_runs(
     let runs = runs_in(runs, sources)?;
     let dtype = opt_dtype(dtype)?;
     let step = step_in(step)?;
-    let out = engine(py, None, || {
+    let out = engine(py, None, 0, || {
         build::from_runs(runs, dtype, units_in(units), step)
     })?;
     Ok(wrap(out))
@@ -1109,7 +1054,7 @@ pub fn coord_from_labels(
     units: Option<String>,
 ) -> PyResult<Coord> {
     let store = store_copy(data)?;
-    let out = engine(py, None, || {
+    let out = engine(py, None, store.size(), || {
         NumericCoord::from_labels(store, units_in(units))
     })?;
     Ok(wrap(out))
@@ -1130,7 +1075,7 @@ pub fn coord_blank(
     let shape = shape_in(shape)?;
     let (start, stop, step) = (opt_num(start)?, opt_num(stop)?, step_in(step)?);
     let dtype = opt_dtype(dtype)?;
-    let out = engine(py, None, || {
+    let out = engine(py, None, 0, || {
         NumericCoord::blank(shape, start, stop, step, units_in(units), dtype)
     })?;
     Ok(wrap(out))
@@ -1150,7 +1095,7 @@ pub fn coord_new(
     let runs = runs_in(runs, sources)?;
     let dtype = opt_dtype(dtype)?;
     let step = step_in(step)?;
-    let out = engine(py, None, || {
+    let out = engine(py, None, 0, || {
         NumericCoord::new(runs, dtype, units_in(units), step.and_then(|s| s.num()))?.stating(step)
     })?;
     Ok(wrap(out))
@@ -1205,70 +1150,48 @@ fn index_in(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
     ))
 }
 
-fn edge<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    py.import("daso3.core._edge")?.getattr(name)
-}
-
-/// One bound as the edge reads it.
-fn bound_in(this: &Bound<'_, Coord>, value: &Bound<'_, PyAny>, relative: bool) -> PyResult<Bound_> {
-    let py = this.py();
-    let read = edge(py, "bound")?.call1((edge(py, "wrap")?.call1((this,))?, value, relative))?;
-    if read.is_none() {
+/// A bound the edge converted (`_edge.bound`): None for open, `("%", m)`
+/// for a percent of the range, else a value in the coordinate's kind.
+fn bound_of(value: &Bound<'_, PyAny>) -> PyResult<Bound_> {
+    if value.is_none() {
         return Ok(Bound_::Open);
     }
-    if read.is_instance_of::<PyTuple>() {
-        return Ok(Bound_::Percent(read.get_item(1)?.extract()?));
+    if value.is_instance_of::<PyTuple>() {
+        return Ok(Bound_::Percent(value.get_item(1)?.extract()?));
     }
-    Ok(Bound_::Value(num_in(&read)?))
+    Ok(Bound_::Value(num_in(value)?))
 }
 
-/// An array argument read as labels, through the edge's conversions.
-fn values_in(
-    this: &Bound<'_, Coord>,
-    value: &Bound<'_, PyAny>,
-    relative: bool,
-) -> PyResult<Column> {
-    let py = this.py();
-    let read = edge(py, "bound")?.call1((edge(py, "wrap")?.call1((this,))?, value, relative))?;
-    let read = crate::convert::numpy(py)?
+/// Numbers the edge converted, as a column of their own dtype.
+fn column_in(values: &Bound<'_, PyAny>) -> PyResult<Column> {
+    let values = crate::convert::numpy(values.py())?
         .getattr("atleast_1d")?
-        .call1((read,))?;
-    let store = store_copy(&read)?;
-    let column = store
+        .call1((values,))?;
+    store_copy(&values)?
         .column()
-        .ok_or_else(|| PyTypeError::new_err("values to select by are numbers"))?;
-    let column = column.clone();
-    if !relative {
-        return Ok(column);
-    }
-    let coord = &this.get().inner;
-    let (mut dtype, mut values) = (column.dtype(), vec![]);
-    for v in column.nums() {
-        let value = engine(py, Some(this.as_any()), || {
-            select::compatible(coord, Bound_::Value(v), true)
-        })?
-        .unwrap_or(v);
-        // widened to hold every value, as numpy's where would
-        dtype = DType::promote(&dtype, &value.dtype()).unwrap_or(dtype);
-        values.push(value);
-    }
-    Ok(Column::from_nums(&dtype, values).expect("numeric"))
+        .cloned()
+        .ok_or_else(|| PyTypeError::new_err("the values to query by are numbers"))
 }
 
-/// `dascore.get_config().max_index_runs`.
-pub fn max_index_runs(py: Python<'_>) -> PyResult<usize> {
-    py.import("dascore")?
-        .getattr("get_config")?
-        .call0()?
-        .getattr("max_index_runs")?
-        .extract()
+/// Integer positions, flattened, as int64.
+fn positions_in(positions: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
+    let ints = positions
+        .call_method1("astype", ("int64",))?
+        .call_method0("ravel")?;
+    match column_in(&ints)? {
+        Column::I64(v) => Ok(v.to_vec()),
+        _ => unreachable!("an int64 array reads as int64"),
+    }
 }
 
 /// `concat_coords` of numeric engine coordinates, units already set.
 #[pyfunction]
 pub fn concat_coords(py: Python<'_>, coords: Vec<Bound<'_, Coord>>) -> PyResult<Coord> {
     let parts: Vec<Arc<NumericCoord>> = coords.iter().map(|c| c.get().inner.clone()).collect();
-    let out = engine(py, None, || daso3_core::coords::concat::concat(&parts))?;
+    let samples = parts.iter().map(|c| c.size()).sum();
+    let out = engine(py, None, samples, || {
+        daso3_core::coords::concat::concat(&parts)
+    })?;
     Ok(Coord::new(out))
 }
 
@@ -1296,7 +1219,7 @@ pub fn grid_coord(
         terms: Some(terms),
     };
     let dtype = opt_dtype(dtype)?;
-    let out = engine(py, None, || {
+    let out = engine(py, None, 0, || {
         build::grid_coord(range, units_in(units), dtype)
     })?;
     Ok(Coord::new(Arc::new(out)))

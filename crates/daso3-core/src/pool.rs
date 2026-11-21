@@ -1,0 +1,123 @@
+//! The engine's one thread pool, which every parallel kernel runs on.
+//!
+//! Its size is `DASO3_NUM_THREADS` where that is set, else the size set
+//! through `set_threads` before first use, else one thread inside a worker
+//! process and every core elsewhere. Kernels split work only past
+//! `PARALLEL` items, and run on the calling thread where there are no
+//! threads (wasm).
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// The fewest items a kernel splits across threads.
+pub const PARALLEL: usize = 1 << 16;
+
+static CHOSEN: AtomicUsize = AtomicUsize::new(0);
+static WORKER: AtomicBool = AtomicBool::new(false);
+static SIZE: OnceLock<usize> = OnceLock::new();
+
+/// Ask for `threads` threads, or the default for `None`; true where the
+/// pool has not started or already has that many.
+pub fn set_threads(threads: Option<usize>) -> bool {
+    CHOSEN.store(threads.unwrap_or(0), Ordering::Relaxed);
+    SIZE.get().is_none_or(|n| *n == size_for(threads))
+}
+
+/// Say that this process is a worker, which starts one thread by default.
+pub fn set_worker(worker: bool) {
+    WORKER.store(worker, Ordering::Relaxed);
+}
+
+/// How many threads the pool runs, starting it if it has not started.
+pub fn threads() -> usize {
+    *SIZE.get_or_init(|| {
+        let chosen = CHOSEN.load(Ordering::Relaxed);
+        size_for((chosen > 0).then_some(chosen))
+    })
+}
+
+fn size_for(chosen: Option<usize>) -> usize {
+    let from_env = std::env::var("DASO3_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0);
+    let default = || {
+        if WORKER.load(Ordering::Relaxed) {
+            1
+        } else {
+            std::thread::available_parallelism().map_or(1, usize::from)
+        }
+    };
+    from_env.or(chosen).unwrap_or_else(default)
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod threaded {
+    use std::sync::OnceLock;
+
+    use rayon::prelude::*;
+
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+
+    fn pool() -> &'static rayon::ThreadPool {
+        POOL.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(super::threads())
+                .thread_name(|i| format!("daso3-{i}"))
+                .build()
+                .expect("the engine pool starts")
+        })
+    }
+
+    pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+        let min = super::PARALLEL;
+        pool().install(|| (0..n).into_par_iter().with_min_len(min).map(f).collect())
+    }
+
+    pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
+        let min = super::PARALLEL;
+        pool().install(|| (0..n).into_par_iter().with_min_len(min).all(f))
+    }
+}
+
+/// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
+pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+    #[cfg(not(target_family = "wasm"))]
+    if n >= PARALLEL && threads() > 1 {
+        return threaded::map(n, f);
+    }
+    (0..n).map(f).collect()
+}
+
+/// Whether `f` holds for all of `0..n`, split across the pool past
+/// `PARALLEL` items.
+pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    if n >= PARALLEL && threads() > 1 {
+        return threaded::all(n, f);
+    }
+    (0..n).all(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernels_match_their_sequential_forms() {
+        let n = 3 * PARALLEL + 7;
+        let squares = map(n, |i| i * i);
+        assert!(squares.iter().enumerate().all(|(i, x)| *x == i * i));
+        assert!(all(n, |i| i < n));
+        assert!(!all(n, |i| i != n - 1));
+    }
+
+    #[test]
+    fn the_size_is_fixed_once_started() {
+        let started = threads();
+        assert!(started >= 1);
+        assert!(set_threads(Some(started)));
+        assert!(!set_threads(Some(started + 1)) || std::env::var("DASO3_NUM_THREADS").is_ok());
+        set_threads(None);
+    }
+}

@@ -4,6 +4,7 @@ mod buffer;
 mod convert;
 pub mod coord;
 mod errors;
+mod pool;
 mod string;
 
 use pyo3::prelude::*;
@@ -24,5 +25,8 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
     m.add_function(wrap_pyfunction!(coord::grid_coord, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(pool::get_num_threads, m)?)?;
+    m.add_function(wrap_pyfunction!(pool::set_worker, m)?)?;
     Ok(())
 }

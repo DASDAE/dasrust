@@ -1,0 +1,76 @@
+"""The engine's thread pool, and the calls it runs with the interpreter free."""
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
+
+import numpy as np
+import pytest
+
+import daso3
+
+
+def _threads_in_child(env=None):
+    """The pool size a fresh interpreter reports."""
+    code = "import daso3; print(daso3.get_num_threads())"
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, **(env or {})},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return int(out.stdout)
+
+
+class TestPool:
+    """One pool, sized by a setting, the environment, or the process."""
+
+    def test_size_is_fixed_once_running(self):
+        """The running size can be set again; another size is refused."""
+        size = daso3.get_num_threads()
+        assert size >= 1
+        daso3.set_num_threads(size)
+        with pytest.raises(ValueError, match="already runs"):
+            daso3.set_num_threads(size + 1)
+
+    def test_environment_sets_the_size(self):
+        """DASO3_NUM_THREADS sizes the pool."""
+        assert _threads_in_child({"DASO3_NUM_THREADS": "3"}) == 3
+
+    def test_worker_default_is_one(self, monkeypatch):
+        """A worker process starts one thread unless told otherwise."""
+        monkeypatch.delenv("DASO3_NUM_THREADS", raising=False)
+        with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
+            assert pool.submit(daso3.get_num_threads).result() == 1
+
+
+class TestDetached:
+    """Calls linear in samples let other Python threads run."""
+
+    def test_inference_frees_the_interpreter(self):
+        """Python runs in another thread while 10^7 labels are inferred."""
+        labels = np.cumsum(np.random.default_rng(0).uniform(1, 2, 10**7))
+        ticks, done = [], threading.Event()
+
+        def tick():
+            while not done.is_set():
+                ticks.append(time.perf_counter())
+                time.sleep(0.001)
+
+        ticker = threading.Thread(target=tick)
+        ticker.start()
+        time.sleep(0.01)
+        start = time.perf_counter()
+        daso3.core.get_coord(data=labels)
+        end = time.perf_counter()
+        done.set()
+        ticker.join()
+        middle = [
+            t for t in ticks if start + (end - start) / 3 < t < end - (end - start) / 3
+        ]
+        assert middle, f"no other thread ran in {end - start:.3f} s"

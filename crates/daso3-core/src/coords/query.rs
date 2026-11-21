@@ -355,23 +355,22 @@ pub fn values_equal(a: &Column, b: &Column) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let nulls = a
-        .nums()
-        .zip(b.nums())
-        .all(|(x, y)| x.is_null() == y.is_null());
+    let nulls = crate::pool::all(a.len(), |i| a.get(i).is_null() == b.get(i).is_null());
     nulls && all_close(a, b)
 }
 
 /// `all_close`: `np.isclose`, a null on either side matching; times compare
 /// exactly.
 pub fn all_close(a: &Column, b: &Column) -> bool {
+    let n = a.len().min(b.len());
     // np.isclose refuses times, so they compare with ==, where NaT is unequal
     if a.dtype().is_time() || b.dtype().is_time() {
-        return a.nums().zip(b.nums()).all(|(x, y)| x.num_eq(y));
+        return crate::pool::all(n, |i| a.get(i).num_eq(b.get(i)));
     }
-    a.nums()
-        .zip(b.nums())
-        .all(|(x, y)| x.is_null() || y.is_null() || is_close(x, y))
+    crate::pool::all(n, |i| {
+        let (x, y) = (a.get(i), b.get(i));
+        x.is_null() || y.is_null() || is_close(x, y)
+    })
 }
 
 /// `np.isclose(x, y)` with rtol 1e-5 and atol 1e-8, in the float type

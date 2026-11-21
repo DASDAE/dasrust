@@ -1,11 +1,15 @@
 """dascore's namespace, with daso3's implementations in place."""
 
 import importlib
+import multiprocessing
 
 import dascore
 
+from daso3 import _engine
 from daso3 import core as core
 from daso3._engine import __version__ as __version__
+from daso3._engine import get_num_threads as get_num_threads
+from daso3._engine import set_num_threads as set_num_threads
 from daso3.core import (
     CoordString as CoordString,
 )
@@ -21,6 +25,8 @@ from daso3.core import (
 from daso3.core import (
     get_coord as get_coord,
 )
+
+_engine.set_worker(multiprocessing.parent_process() is not None)
 
 
 def __getattr__(name: str):

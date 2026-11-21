@@ -19,6 +19,7 @@ from dascore.units import (
 )
 from dascore.utils.array import _coerce_text_array, _is_text_coercible_array
 from dascore.utils.gaps import RunRecord
+from dascore.utils.misc import _to_slice, _validate_sample_values, sanitize_range_param
 from dascore.utils.time import dtype_time_like, to_datetime64, to_timedelta64
 
 from daso3 import _engine
@@ -137,6 +138,53 @@ def bound(coord, value, relative):
     return get_compatible_values(value, coord.dtype)
 
 
+def selection(coord, args, relative, samples):
+    """
+    A select argument as the engine reads it: an array (values in the
+    coordinate's kind), a slice of samples, or two bounds. A blank queried
+    by value is left for the engine to refuse.
+    """
+    blank = coord._partial and (relative or not samples)
+    if isinstance(args, np.ndarray):
+        plain = blank or samples or args.dtype == np.bool_
+        return args if plain else bound(coord, args, relative)
+    if samples and not blank:
+        _validate_sample_values(args)
+        return _to_slice(args)
+    low, high = sanitize_range_param(args)
+    read = relative and not blank
+    return bound(coord, low, read), bound(coord, high, read)
+
+
+def order_values(coord, array, relative, samples):
+    """An order argument as the engine reads it: values in the coordinate's kind."""
+    array = np.atleast_1d(array)
+    if samples or coord._partial:
+        return array
+    return np.atleast_1d(bound(coord, array, relative))
+
+
+def next_values(coord, value, samples, relative):
+    """A get_next_index argument as the engine reads it (see `bound`)."""
+    array = np.atleast_1d(value)
+    if samples or not coord.sorted:
+        return array
+    return bound(coord, array, relative)
+
+
+def taken(coord, out, item):
+    """The result of `coord[item]`: numpy's indexing where the engine leaves it."""
+    if out is not None:
+        return public(out, coord)
+    from daso3.core.coords import get_coord  # noqa: PLC0415 (coords imports this)
+
+    labels = coord.values[item]
+    if np.ndim(labels) == 0:
+        return labels
+    snap = None if coord.evenly_sampled else False
+    return get_coord(data=labels, units=coord.unit_str, snap=snap)
+
+
 def compatible(coord, value):
     """A value in the coordinate's kind (`get_compatible_values`), or None."""
     return None if value is None else get_compatible_values(value, coord.dtype)
@@ -185,7 +233,8 @@ def summary(coord, dims):
     """A coordinate's CoordSummary, cast as dascore casts one."""
     from daso3.core.coords import CoordSummary  # noqa: PLC0415 (coords imports this)
 
-    fields = dict(coord._e.summary(), dtype=coord.dtype, units=coord.units, dims=dims)
+    found = coord._e.summary(max_index_runs())
+    fields = dict(found, dtype=coord.dtype, units=coord.units, dims=dims)
     runs = fields.pop("runs", None)
     dascore.core.coords._cast_summary_values(fields)
     fields["dims"] = tuple(fields["dims"])

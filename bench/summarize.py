@@ -23,11 +23,14 @@ def seconds(value: float) -> str:
 
 
 def cell(run: dict | None) -> str:
-    """daso3's time in one run, with its ratio to dascore's."""
+    """daso3's time in one run, its ratio to dascore's, and its threads."""
     if run is None:
         return ""
     ours, theirs = run["daso3"]["median_s"], run["dascore"]["median_s"]
-    return f"{seconds(ours)} ({ours / theirs:.2f}x)"
+    threads = run["daso3"].get("threads")
+    return f"{seconds(ours)} ({ours / theirs:.2f}x" + (
+        f", {threads}t)" if threads else ")"
+    )
 
 
 def table(results: list[dict]) -> str:

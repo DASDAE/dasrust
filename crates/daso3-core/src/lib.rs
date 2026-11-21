@@ -2,5 +2,6 @@
 
 pub mod coords;
 pub mod ids;
+pub mod pool;
 pub mod values;
 pub mod version;

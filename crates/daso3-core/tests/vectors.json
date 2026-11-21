@@ -221,6 +221,1364 @@
    "hash": "97816fa2aab8833e3a1ca6660350622f"
   }
  ],
+ "grids": [
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyfloat",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.1"
+    },
+    "step_den": 0,
+    "count": 11,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f8",
+    "bytes": "9a9999999999c9bf9a9999999999b9bf00000000000000009a9999999999b93f343333333333d33f000000000000e03fcdccccccccccec3f000000000000f03f9a9999999999f13f"
+   },
+   "step": {
+    "kind": "pyfloat",
+    "value": "0.1"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f8",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.1"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      3,
+      2,
+      4
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "0.0"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.1"
+      },
+      "step_den": 0,
+      "count": 4,
+      "k0": 3,
+      "phase": 0,
+      "parent_count": 11,
+      "stride": 2
+     }
+    },
+    {
+     "args": [
+      1,
+      1,
+      2
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "0.0"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.1"
+      },
+      "step_den": 0,
+      "count": 2,
+      "k0": 5,
+      "phase": 0,
+      "parent_count": 11,
+      "stride": 2
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.10000000149011612"
+    },
+    "step_den": 0,
+    "count": 7,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f4",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f4",
+    "bytes": "cccc4cbeccccccbd00000000cccccc3d9999993effffff3e6666663fffff7f3fcccc8c3f"
+   },
+   "step": {
+    "kind": "float",
+    "dtype": "<f4",
+    "value": "0.10000000149011612"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.10000000149011612"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      1,
+      3,
+      2
+     ],
+     "grid": {
+      "origin": {
+       "kind": "float",
+       "dtype": "<f4",
+       "value": "0.0"
+      },
+      "step_num": {
+       "kind": "float",
+       "dtype": "<f4",
+       "value": "0.10000000149011612"
+      },
+      "step_den": 0,
+      "count": 2,
+      "k0": 1,
+      "phase": 0,
+      "parent_count": 7,
+      "stride": 3
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "1.5"
+    },
+    "step_num": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.30000001192092896"
+    },
+    "step_den": 0,
+    "count": 9,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f4",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f4",
+    "bytes": "6766663f9a99993f0000c03f6666e63f9a99194000004040666686400000904099999940"
+   },
+   "step": {
+    "kind": "float",
+    "dtype": "<f4",
+    "value": "0.30000001192092896"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "1.5"
+    },
+    "step_num": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.30000001192092896"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      2,
+      1,
+      5
+     ],
+     "grid": {
+      "origin": {
+       "kind": "float",
+       "dtype": "<f4",
+       "value": "1.5"
+      },
+      "step_num": {
+       "kind": "float",
+       "dtype": "<f4",
+       "value": "0.30000001192092896"
+      },
+      "step_den": 0,
+      "count": 5,
+      "k0": 2,
+      "phase": 0,
+      "parent_count": 9,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyint",
+     "value": "0"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1"
+    },
+    "step_den": 0,
+    "count": 10,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<i8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<i8",
+    "bytes": "feffffffffffffffffffffffffffffff000000000000000001000000000000000300000000000000050000000000000009000000000000000a000000000000000b00000000000000"
+   },
+   "step": {
+    "kind": "pyint",
+    "value": "1"
+   },
+   "resized": {
+    "origin": {
+     "kind": "int",
+     "dtype": "<i8",
+     "value": "0"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      1,
+      2,
+      4
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyint",
+       "value": "1"
+      },
+      "step_num": {
+       "kind": "pyint",
+       "value": "2"
+      },
+      "step_den": 0,
+      "count": 4,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "3.0"
+    },
+    "step_num": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.5"
+    },
+    "step_den": 0,
+    "count": 5,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f4",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f4",
+    "bytes": "00000040000020400000404000006040000090400000b0400000f0400000004100000841"
+   },
+   "step": {
+    "kind": "float",
+    "dtype": "<f4",
+    "value": "0.5"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "3.0"
+    },
+    "step_num": {
+     "kind": "float",
+     "dtype": "<f4",
+     "value": "0.5"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      0,
+      2,
+      3
+     ],
+     "grid": {
+      "origin": {
+       "kind": "float",
+       "dtype": "<f4",
+       "value": "3.0"
+      },
+      "step_num": {
+       "kind": "float",
+       "dtype": "<f4",
+       "value": "1.0"
+      },
+      "step_den": 0,
+      "count": 3,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "time",
+     "value": "0",
+     "unit": "ms",
+     "delta": false
+    },
+    "step_num": {
+     "kind": "time",
+     "value": "5",
+     "unit": "ms",
+     "delta": true
+    },
+    "step_den": 0,
+    "count": 3,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<M8[ms]",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<M8[ms]",
+    "bytes": "f6fffffffffffffffbffffffffffffff000000000000000005000000000000000f0000000000000019000000000000002d0000000000000032000000000000003700000000000000"
+   },
+   "step": {
+    "kind": "time",
+    "value": "5",
+    "unit": "ms",
+    "delta": true
+   },
+   "resized": {
+    "origin": {
+     "kind": "time",
+     "value": "0",
+     "unit": "ms",
+     "delta": false
+    },
+    "step_num": {
+     "kind": "time",
+     "value": "5",
+     "unit": "ms",
+     "delta": true
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      1,
+      1,
+      2
+     ],
+     "grid": {
+      "origin": {
+       "kind": "time",
+       "value": "5",
+       "unit": "ms",
+       "delta": false
+      },
+      "step_num": {
+       "kind": "time",
+       "value": "5",
+       "unit": "ms",
+       "delta": true
+      },
+      "step_den": 0,
+      "count": 2,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyfloat",
+     "value": "1000000000.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.001"
+    },
+    "step_den": 0,
+    "count": 1001,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f8",
+    "bytes": "77beffff64cdcd413bdfffff64cdcd410000000065cdcd41c520000065cdcd414e62000065cdcd41d7a3000065cdcd41e926010065cdcd41ae47010065cdcd417368010065cdcd41"
+   },
+   "step": {
+    "kind": "pyfloat",
+    "value": "0.001"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f8",
+     "value": "1000000000.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.001"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      500,
+      3,
+      100
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "1000000000.0"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.001"
+      },
+      "step_den": 0,
+      "count": 100,
+      "k0": 500,
+      "phase": 0,
+      "parent_count": 1001,
+      "stride": 3
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyfloat",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.0"
+    },
+    "step_den": 0,
+    "count": 5,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f8",
+    "bytes": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+   },
+   "step": {
+    "kind": "pyfloat",
+    "value": "0.0"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f8",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.0"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      1,
+      1,
+      3
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "0.0"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.0"
+      },
+      "step_den": 0,
+      "count": 3,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyfloat",
+     "value": "0.1"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.1"
+    },
+    "step_den": 0,
+    "count": 100,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f8",
+    "bytes": "9a9999999999b9bf00000000000000009a9999999999b93f9a9999999999c93f9a9999999999d93f333333333333e33f000000000000f03f9a9999999999f13f343333333333f33f"
+   },
+   "step": {
+    "kind": "pyfloat",
+    "value": "0.1"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f8",
+     "value": "0.1"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.1"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      3,
+      7,
+      10
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "0.1"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.1"
+      },
+      "step_den": 0,
+      "count": 10,
+      "k0": 3,
+      "phase": 0,
+      "parent_count": 100,
+      "stride": 7
+     }
+    },
+    {
+     "args": [
+      2,
+      2,
+      3
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "0.1"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.1"
+      },
+      "step_den": 0,
+      "count": 3,
+      "k0": 17,
+      "phase": 0,
+      "parent_count": 100,
+      "stride": 14
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyfloat",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.5"
+    },
+    "step_den": 0,
+    "count": 100,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f8",
+    "bytes": "000000000000f0bf000000000000e0bf0000000000000000000000000000e03f000000000000f83f0000000000000440000000000000124000000000000014400000000000001640"
+   },
+   "step": {
+    "kind": "pyfloat",
+    "value": "0.5"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f8",
+     "value": "0.0"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "0.5"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      10,
+      2,
+      5
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "5.0"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "1.0"
+      },
+      "step_den": 0,
+      "count": 5,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyfloat",
+     "value": "-3.25"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "-0.75"
+    },
+    "step_den": 0,
+    "count": 12,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<f8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<f8",
+    "bytes": "000000000000fcbf00000000000004c00000000000000ac000000000000010c000000000000016c00000000000001cc000000000000024c000000000008025c000000000000027c0"
+   },
+   "step": {
+    "kind": "pyfloat",
+    "value": "-0.75"
+   },
+   "resized": {
+    "origin": {
+     "kind": "float",
+     "dtype": "<f8",
+     "value": "-3.25"
+    },
+    "step_num": {
+     "kind": "pyfloat",
+     "value": "-0.75"
+    },
+    "step_den": 0,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      11,
+      -1,
+      12
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyfloat",
+       "value": "-11.5"
+      },
+      "step_num": {
+       "kind": "pyfloat",
+       "value": "0.75"
+      },
+      "step_den": 0,
+      "count": 12,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyint",
+     "value": "0"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1953125"
+    },
+    "step_den": 2,
+    "count": 11,
+    "k0": 0,
+    "phase": 1,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<i8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<i8",
+    "bytes": "9b32e2ffffffffff4e19f1ffffffffff0000000000000000b3e60e000000000018b42c00000000007d814a0000000000471c860000000000f902950000000000ace9a30000000000"
+   },
+   "step": {
+    "kind": "pyint",
+    "value": "976562"
+   },
+   "resized": {
+    "origin": {
+     "kind": "pyint",
+     "value": "0"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1953125"
+    },
+    "step_den": 2,
+    "count": 4,
+    "k0": 0,
+    "phase": 1,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      1,
+      3,
+      3
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyint",
+       "value": "976563"
+      },
+      "step_num": {
+       "kind": "pyint",
+       "value": "5859375"
+      },
+      "step_den": 2,
+      "count": 3,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyint",
+     "value": "1600000000000000000"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1953125"
+    },
+    "step_den": 2,
+    "count": 11,
+    "k0": 0,
+    "phase": 1,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<M8[ns]",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<M8[ns]",
+    "bytes": "9b3282d8855734164e1991d8855734160000a0d885573416b3e6aed88557341618b4ccd8855734167d81ead885573416471c26d985573416f90235d985573416ace943d985573416"
+   },
+   "step": {
+    "kind": "time",
+    "value": "976562",
+    "unit": "ns",
+    "delta": true
+   },
+   "resized": {
+    "origin": {
+     "kind": "pyint",
+     "value": "1600000000000000000"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1953125"
+    },
+    "step_den": 2,
+    "count": 4,
+    "k0": 0,
+    "phase": 1,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      4,
+      2,
+      3
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyint",
+       "value": "1600000000003906250"
+      },
+      "step_num": {
+       "kind": "pyint",
+       "value": "3906250"
+      },
+      "step_den": 2,
+      "count": 3,
+      "k0": 0,
+      "phase": 1,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyint",
+     "value": "0"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1500"
+    },
+    "step_den": 1,
+    "count": 12,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<M8[us]",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<M8[us]",
+    "bytes": "fdfffffffffffffffeffffffffffffff00000000000000000100000000000000040000000000000007000000000000000d000000000000000f000000000000001000000000000000"
+   },
+   "step": {
+    "kind": "time",
+    "value": "1500",
+    "unit": "ns",
+    "delta": true
+   },
+   "resized": {
+    "origin": {
+     "kind": "pyint",
+     "value": "0"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "1500"
+    },
+    "step_den": 1,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      1,
+      1,
+      5
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyint",
+       "value": "1500"
+      },
+      "step_num": {
+       "kind": "pyint",
+       "value": "1500"
+      },
+      "step_den": 1,
+      "count": 5,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyint",
+     "value": "100"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "-7"
+    },
+    "step_den": 3,
+    "count": 8,
+    "k0": 0,
+    "phase": 2,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<i8",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<i8",
+    "bytes": "69000000000000006700000000000000640000000000000062000000000000005d0000000000000059000000000000004f000000000000004d000000000000004b00000000000000"
+   },
+   "step": {
+    "kind": "pyint",
+    "value": "-2"
+   },
+   "resized": {
+    "origin": {
+     "kind": "pyint",
+     "value": "100"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "-7"
+    },
+    "step_den": 3,
+    "count": 4,
+    "k0": 0,
+    "phase": 2,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      7,
+      -1,
+      8
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyint",
+       "value": "84"
+      },
+      "step_num": {
+       "kind": "pyint",
+       "value": "7"
+      },
+      "step_den": 3,
+      "count": 8,
+      "k0": 0,
+      "phase": 1,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  },
+  {
+   "grid": {
+    "origin": {
+     "kind": "pyint",
+     "value": "5"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "3"
+    },
+    "step_den": 1,
+    "count": 6,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "dtype": "<i4",
+   "indices": [
+    -2,
+    -1,
+    0,
+    1,
+    3,
+    5,
+    9,
+    10,
+    11
+   ],
+   "labels": {
+    "descr": "<i4",
+    "bytes": "ffffffff0200000005000000080000000e00000014000000200000002300000026000000"
+   },
+   "step": {
+    "kind": "pyint",
+    "value": "3"
+   },
+   "resized": {
+    "origin": {
+     "kind": "pyint",
+     "value": "5"
+    },
+    "step_num": {
+     "kind": "pyint",
+     "value": "3"
+    },
+    "step_den": 1,
+    "count": 4,
+    "k0": 0,
+    "phase": 0,
+    "parent_count": null,
+    "stride": 1
+   },
+   "slices": [
+    {
+     "args": [
+      2,
+      1,
+      2
+     ],
+     "grid": {
+      "origin": {
+       "kind": "pyint",
+       "value": "11"
+      },
+      "step_num": {
+       "kind": "pyint",
+       "value": "3"
+      },
+      "step_den": 1,
+      "count": 2,
+      "k0": 0,
+      "phase": 0,
+      "parent_count": null,
+      "stride": 1
+     }
+    }
+   ]
+  }
+ ],
  "payloads": [
   {
    "domain": "coord",

@@ -9,5 +9,6 @@ pub mod store;
 
 pub use column::Column;
 pub use dtype::{DType, FloatTy, IntTy, NumTy, Opaque, TimeTy, TimeUnit};
+pub use exact::Frac;
 pub use num::{NAT, Num, NumError};
 pub use store::Store;

@@ -1,0 +1,191 @@
+//! Errors and warnings as dascore raises and issues them. A message is a
+//! Python format template and its arguments, so the bindings format each
+//! number as numpy prints it and each coordinate as its repr.
+
+use std::fmt;
+
+use crate::values::{DType, Num, NumError};
+
+/// The class an error is raised as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Coord,
+    Parameter,
+    CoordSort,
+    CoordData,
+    PatchBroadcast,
+    Value,
+    Index,
+    Type,
+    Overflow,
+    ZeroDivision,
+    NotImplemented,
+    Assertion,
+}
+
+/// One argument a message is formatted with.
+#[derive(Clone, Debug)]
+pub enum Arg {
+    Num(Num),
+    Int(i128),
+    Float(f64),
+    Str(String),
+    /// The dtype, printed as `str(dtype)` (`repr` with `{!r}`).
+    DType(DType),
+    /// Several dtypes, printed as the Python set of them.
+    DTypeSet(Vec<DType>),
+    /// The coordinate the failing call was made on, printed as its repr.
+    This,
+    /// A value the bindings hold, by position among the call's inputs.
+    Input(usize),
+}
+
+impl From<Num> for Arg {
+    fn from(value: Num) -> Arg {
+        Arg::Num(value)
+    }
+}
+
+impl From<i128> for Arg {
+    fn from(value: i128) -> Arg {
+        Arg::Int(value)
+    }
+}
+
+impl From<i64> for Arg {
+    fn from(value: i64) -> Arg {
+        Arg::Int(value as i128)
+    }
+}
+
+impl From<usize> for Arg {
+    fn from(value: usize) -> Arg {
+        Arg::Int(value as i128)
+    }
+}
+
+impl From<f64> for Arg {
+    fn from(value: f64) -> Arg {
+        Arg::Float(value)
+    }
+}
+
+impl From<&str> for Arg {
+    fn from(value: &str) -> Arg {
+        Arg::Str(value.to_string())
+    }
+}
+
+impl From<String> for Arg {
+    fn from(value: String) -> Arg {
+        Arg::Str(value)
+    }
+}
+
+impl From<DType> for Arg {
+    fn from(value: DType) -> Arg {
+        Arg::DType(value)
+    }
+}
+
+/// An error, as a class and a message to format.
+#[derive(Clone, Debug)]
+pub struct Error {
+    pub kind: Kind,
+    /// A Python `str.format` template; `{}` fields take `args` in order.
+    pub template: String,
+    pub args: Vec<Arg>,
+}
+
+impl Error {
+    pub fn new(kind: Kind, template: impl Into<String>, args: Vec<Arg>) -> Error {
+        Error {
+            kind,
+            template: template.into(),
+            args,
+        }
+    }
+
+    /// A `CoordError` with a fixed message.
+    pub fn coord(message: impl Into<String>) -> Error {
+        Error::new(Kind::Coord, escape(&message.into()), vec![])
+    }
+
+    pub fn parameter(message: impl Into<String>) -> Error {
+        Error::new(Kind::Parameter, escape(&message.into()), vec![])
+    }
+
+    pub fn value(message: impl Into<String>) -> Error {
+        Error::new(Kind::Value, escape(&message.into()), vec![])
+    }
+
+    pub fn assertion(message: impl Into<String>) -> Error {
+        Error::new(Kind::Assertion, escape(&message.into()), vec![])
+    }
+}
+
+/// Literal text as a template: braces doubled.
+pub fn escape(text: &str) -> String {
+    text.replace('{', "{{").replace('}', "}}")
+}
+
+/// A template and its arguments: `err!(Coord, "{} of {}", a, b)`.
+#[macro_export]
+macro_rules! err {
+    ($kind:ident, $template:expr $(, $arg:expr)* $(,)?) => {
+        $crate::coords::error::Error::new(
+            $crate::coords::error::Kind::$kind,
+            $template,
+            vec![$($crate::coords::error::Arg::from($arg)),*],
+        )
+    };
+}
+
+impl fmt::Display for Error {
+    /// The message with each argument in its Rust form; the bindings
+    /// format it as Python does.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {} {:?}", self.kind, self.template, self.args)
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<NumError> for Error {
+    fn from(error: NumError) -> Error {
+        match error {
+            NumError::Types { op, a, b } => Error::new(
+                Kind::Type,
+                "ufunc '{}' cannot use operands with types {!r} and {!r}",
+                vec![
+                    Arg::Str(op.to_string()),
+                    Arg::DType(a.dtype()),
+                    Arg::DType(b.dtype()),
+                ],
+            ),
+            NumError::Overflow { value, ty } => Error::new(
+                Kind::Overflow,
+                "Python integer {} out of bounds for {}",
+                vec![Arg::Int(value), Arg::DType(DType::Int(ty))],
+            ),
+            NumError::ZeroDivision => Error::new(Kind::ZeroDivision, "division by zero", vec![]),
+        }
+    }
+}
+
+/// A warning's category.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WarningKind {
+    DasCore,
+    User,
+}
+
+/// A warning to issue once the call returns.
+#[derive(Clone, Debug)]
+pub struct Warning {
+    pub kind: WarningKind,
+    pub template: String,
+    pub args: Vec<Arg>,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

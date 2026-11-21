@@ -8,16 +8,21 @@ use super::column::Column;
 use super::dtype::DType;
 use crate::ids::{Json, hash_array};
 
+/// Immutable bytes a store reads: its own copy, or a buffer it borrows
+/// (a read-only numpy array the bindings keep alive), so converting a
+/// coordinate that already names its labels copies nothing.
+pub type Buffer = Arc<dyn AsRef<[u8]> + Send + Sync>;
+
 /// An array of labels as it came in: its dtype and byte order, its shape,
-/// and its C-order bytes. Copied once on the way in and never changed, so
-/// its id always names its bytes. An object array has no bytes the engine
-/// can read; the bindings hold it as a foreign payload.
+/// and its C-order bytes, which never change, so its id always names them.
+/// An object array has no bytes the engine can read; the bindings hold it
+/// as a foreign payload.
 pub struct Store {
     pub id: Arc<str>,
     pub dtype: DType,
     pub big_endian: bool,
     pub shape: Vec<usize>,
-    bytes: Arc<[u8]>,
+    bytes: Buffer,
     pub foreign: Option<Arc<dyn Any + Send + Sync>>,
     column: OnceLock<Option<Column>>,
 }
@@ -33,10 +38,19 @@ impl fmt::Debug for Store {
 }
 
 impl Store {
-    /// A store of these bytes, named by their hash.
+    /// A store of its own copy of these bytes, named by their hash.
     pub fn new(dtype: DType, big_endian: bool, shape: Vec<usize>, bytes: Vec<u8>) -> Store {
-        let id = hash_array(Self::descr_json(&dtype, big_endian), &shape, &bytes);
-        Store::with_id(id.into(), dtype, big_endian, shape, bytes.into())
+        Store::hashed(dtype, big_endian, shape, Arc::new(bytes))
+    }
+
+    /// A store of these bytes, owned or borrowed, named by their hash.
+    pub fn hashed(dtype: DType, big_endian: bool, shape: Vec<usize>, bytes: Buffer) -> Store {
+        let id = hash_array(
+            Self::descr_json(&dtype, big_endian),
+            &shape,
+            (*bytes).as_ref(),
+        );
+        Store::with_id(id.into(), dtype, big_endian, shape, bytes)
     }
 
     /// A store under an id taken on trust, as a dump states it.
@@ -45,7 +59,7 @@ impl Store {
         dtype: DType,
         big_endian: bool,
         shape: Vec<usize>,
-        bytes: Arc<[u8]>,
+        bytes: Buffer,
     ) -> Store {
         Store {
             id,
@@ -65,7 +79,7 @@ impl Store {
         shape: Vec<usize>,
         payload: Arc<dyn Any + Send + Sync>,
     ) -> Store {
-        let bytes: Arc<[u8]> = Arc::from(Vec::new());
+        let bytes: Buffer = Arc::new(Vec::new());
         Store {
             id,
             dtype,
@@ -114,14 +128,14 @@ impl Store {
         self.shape.iter().product()
     }
 
-    pub fn bytes(&self) -> &Arc<[u8]> {
-        &self.bytes
+    pub fn bytes(&self) -> &[u8] {
+        (*self.bytes).as_ref()
     }
 
     /// The labels as native numbers, for dtypes the engine computes with.
     pub fn column(&self) -> Option<&Column> {
         self.column
-            .get_or_init(|| Column::from_bytes(&self.dtype, self.big_endian, &self.bytes))
+            .get_or_init(|| Column::from_bytes(&self.dtype, self.big_endian, self.bytes()))
             .as_ref()
     }
 
@@ -135,7 +149,7 @@ impl Store {
         }
         match (self.column(), other.column()) {
             (Some(a), Some(b)) => a.array_equal(b, true),
-            _ => self.bytes == other.bytes && self.foreign.is_none() && other.foreign.is_none(),
+            _ => self.bytes() == other.bytes() && self.foreign.is_none() && other.foreign.is_none(),
         }
     }
 }
@@ -162,6 +176,14 @@ mod tests {
         assert_ne!(little.id, big.id);
         assert_eq!(little.column(), big.column());
         assert!(!little.same_array(&big));
+    }
+
+    #[test]
+    fn borrowed_bytes_hash_alike() {
+        let bytes = 2.5f64.to_le_bytes().to_vec();
+        let owned = Store::new(DType::Float(FloatTy::F64), false, vec![1], bytes.clone());
+        let borrowed = Store::hashed(DType::Float(FloatTy::F64), false, vec![1], Arc::new(bytes));
+        assert_eq!(owned.id, borrowed.id);
     }
 
     #[test]

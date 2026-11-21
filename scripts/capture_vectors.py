@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from dascore.core.coords import Grid
 from dascore.utils.array import hash_array
 from dascore.utils.identity import H
 
@@ -68,6 +69,60 @@ PAYLOADS = [
 ]
 
 
+def number(value):
+    """Any number as the Rust test reads it."""
+    if isinstance(value, bool | np.bool_):
+        raise TypeError("no boolean vectors")
+    # numpy first: np.float64 is a Python float too
+    if isinstance(value, np.datetime64 | np.timedelta64):
+        return scalar("time", value)
+    if isinstance(value, np.generic):
+        return scalar("int" if isinstance(value, np.integer) else "float", value)
+    return scalar("pyint" if isinstance(value, int) else "pyfloat", value)
+
+
+def array(values):
+    """An array as the Rust test reads it."""
+    values = np.ascontiguousarray(values)
+    return {"descr": values.dtype.str, "bytes": values.view(np.uint8).tobytes().hex()}
+
+
+def grid(run):
+    """A Grid's fields."""
+    return {
+        "origin": number(run.origin),
+        "step_num": number(run.step_num),
+        "step_den": run.step_den,
+        "count": run.count,
+        "k0": run.k0,
+        "phase": run.phase,
+        "parent_count": run.parent_count,
+        "stride": run.stride,
+    }
+
+
+INDICES = np.array([-2, -1, 0, 1, 3, 5, 9, 10, 11], dtype=np.int64)
+# (grid, labels dtype, slices to take as (first, stride, count) chains)
+GRIDS = [
+    (Grid(0.0, 0.1, 0, 11), "f8", [(3, 2, 4), (1, 1, 2)]),
+    (Grid(0, np.float32(0.1), 0, 7), "f4", [(1, 3, 2)]),
+    (Grid(np.float32(1.5), np.float32(0.3), 0, 9), "f4", [(2, 1, 5)]),
+    (Grid(0, 1, 0, 10), "i8", [(1, 2, 4)]),
+    (Grid(np.int8(3), np.float32(0.5), 0, 5), "f4", [(0, 2, 3)]),
+    (Grid(np.datetime64(0, "s"), np.timedelta64(5, "ms"), 0, 3), "M8[ms]", [(1, 1, 2)]),
+    (Grid(1e9, 1e-3, 0, 1001), "f8", [(500, 3, 100)]),
+    (Grid(0.0, 0.0, 0, 5), "f8", [(1, 1, 3)]),
+    (Grid(0.1, 0.1, 0, 100), "f8", [(3, 7, 10), (2, 2, 3)]),
+    (Grid(0.0, 0.5, 0, 100), "f8", [(10, 2, 5)]),
+    (Grid(-3.25, -0.75, 0, 12), "f8", [(11, -1, 12)]),
+    (Grid(0, 1953125, 2, 11, phase=1), "i8", [(1, 3, 3)]),
+    (Grid(1_600_000_000_000_000_000, 1953125, 2, 11, phase=1), "M8[ns]", [(4, 2, 3)]),
+    (Grid(0, 1500, 1, 12), "M8[us]", [(1, 1, 5)]),
+    (Grid(100, -7, 3, 8, phase=2), "i8", [(7, -1, 8)]),
+    (Grid(5, 3, 1, 6), "i4", [(2, 1, 2)]),
+]
+
+
 def scalar(kind, value):
     """A number as the Rust test reads it."""
     if kind in ("pyint", "pyfloat"):
@@ -82,6 +137,15 @@ def scalar(kind, value):
             "delta": delta,
         }
     return {"kind": kind, "dtype": value.dtype.str, "value": repr(value.item())}
+
+
+def slices(run, chain):
+    """Each slice of a chain of slices, applied in turn."""
+    out = []
+    for first, stride, count in chain:
+        run = run.sliced(first, stride, count)
+        out.append({"args": [first, stride, count], "grid": grid(run)})
+    return out
 
 
 def main():
@@ -102,6 +166,18 @@ def main():
         "scalars": [
             {**scalar(kind, x), "hash": hash_array(np.asarray([x]))}
             for kind, x in SCALARS
+        ],
+        "grids": [
+            {
+                "grid": grid(run),
+                "dtype": np.dtype(dtype).str,
+                "indices": INDICES.tolist(),
+                "labels": array(run.labels(INDICES, np.dtype(dtype))),
+                "step": number(run.step(np.dtype(dtype))),
+                "resized": grid(run.resized(4, np.dtype(dtype))),
+                "slices": slices(run, chain),
+            }
+            for run, dtype, chain in GRIDS
         ],
         "payloads": [
             {"domain": d, "payload": p, "id": H(d, p, encoded=True)}

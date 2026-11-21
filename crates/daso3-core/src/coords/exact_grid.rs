@@ -1,0 +1,349 @@
+//! Exact grids: evenly sampled labels counted in whole ticks (nanoseconds
+//! for time, the integers themselves otherwise), with a step that may be
+//! any fraction of a tick. Label `k` is `origin + floor((phase + k*num) / den)`,
+//! the floor of its ideal position, so a 1024 Hz grid never drifts.
+
+use crate::coords::error::{Error, Result};
+use crate::err;
+use crate::values::exact::{divmod, floor_div, gcd};
+use crate::values::{Column, DType, Frac, IntTy, Num, TimeTy};
+
+/// One exact grid, normalized as `Grid.__post_init__` normalizes it:
+/// `0 <= phase < den`, and origin, step and phase share no common factor
+/// with the denominator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExactGrid {
+    pub origin: i128,
+    pub num: i128,
+    pub den: i128,
+    pub phase: i128,
+    pub count: i64,
+}
+
+impl ExactGrid {
+    /// The grid these terms describe, normalized; `k0` folds into the
+    /// origin and phase.
+    pub fn new(
+        origin: i128,
+        num: i128,
+        den: i128,
+        count: i64,
+        k0: i128,
+        phase: i128,
+    ) -> Result<ExactGrid> {
+        if count < 0 {
+            return Err(err!(Coord, "A run cannot hold {} samples.", count));
+        }
+        let (whole, phase) = divmod(phase + k0 * num, den);
+        // Reduced by the common divisor of all three terms, never of the
+        // step alone, which would move the origin by a fraction of a tick.
+        let common = gcd(gcd(num, den), phase).max(1);
+        Ok(ExactGrid {
+            origin: origin + whole,
+            num: num / common,
+            den: den / common,
+            phase: phase / common,
+            count,
+        })
+    }
+
+    /// The step as a fraction of a tick.
+    pub fn step_ticks(&self) -> Frac {
+        Frac::new(self.num, self.den)
+    }
+
+    /// The ideal position of the first sample, in ticks.
+    pub fn ideal_origin(&self) -> Frac {
+        Frac::new(self.origin * self.den + self.phase, self.den)
+    }
+
+    /// The first and last label, in ticks.
+    pub fn end_ticks(&self) -> (i128, i128) {
+        let last = self.phase + (self.count - 1).max(0) as i128 * self.num;
+        (
+            self.origin + floor_div(self.phase, self.den),
+            self.origin + floor_div(last, self.den),
+        )
+    }
+
+    /// The label of sample `k`, in ticks; `k` may lie outside the run.
+    pub fn tick(&self, k: i128) -> i128 {
+        let (whole, part) = divmod(self.num, self.den);
+        self.origin + k * whole + floor_div(self.phase + k * part, self.den)
+    }
+
+    /// The labels at these indices, as `dtype`.
+    pub fn labels(&self, indices: &[i64], dtype: &DType) -> Result<Column> {
+        let ticks = indices.iter().map(|k| self.tick(*k as i128));
+        ticks_as(ticks, dtype)
+    }
+
+    /// The run of the samples `first, first + stride, ...` (count of them).
+    pub fn sliced(&self, first: i128, stride: i128, count: i64) -> Result<ExactGrid> {
+        let (whole, phase) = divmod(self.phase + first * self.num, self.den);
+        ExactGrid::new(
+            self.origin + whole,
+            self.num * stride,
+            self.den,
+            count,
+            0,
+            phase,
+        )
+    }
+
+    /// The same grid at another length.
+    pub fn resized(&self, count: i64) -> Result<ExactGrid> {
+        self.sliced(0, 1, count)
+    }
+
+    /// The sample each label tick maps to. Forward: the first index whose
+    /// label is at or past the tick in the run's direction; otherwise the
+    /// last index whose label is at or before it.
+    pub fn index_of(&self, tick: i128, forward: bool) -> i128 {
+        let (num, den) = (self.num, self.den);
+        let rel = (tick - self.origin) * den - self.phase;
+        if forward == (num > 0) {
+            // label >= tick  <=>  ideal >= tick
+            if num > 0 {
+                -floor_div(-rel, num)
+            } else {
+                floor_div(rel, num)
+            }
+        } else if num > 0 {
+            // label <= tick  <=>  ideal < tick + 1
+            -floor_div(-(rel + den), num) - 1
+        } else {
+            floor_div(rel + den, num) + 1
+        }
+    }
+
+    /// The whole-tick spacing between labels: a Python int, or nanoseconds
+    /// for time even where the labels are coarser.
+    pub fn step(&self, dtype: &DType) -> Num {
+        let tick = self.step_ticks().round();
+        match dtype {
+            DType::Time(_) => Num::ns(tick as i64, true),
+            _ => Num::PyInt(tick),
+        }
+    }
+
+    /// The exact spacing in coordinate units, seconds for time.
+    pub fn step_exact(&self, dtype: &DType) -> Frac {
+        let scale = if dtype.is_time() { 1_000_000_000 } else { 1 };
+        Frac::new(self.num, self.den * scale)
+    }
+
+    /// Refuse a grid whose labels, or the arithmetic reaching them, do not
+    /// fit its dtype (`_check_grid`).
+    pub fn check(&self, dtype: &DType) -> Result<()> {
+        let ty = match dtype {
+            DType::Int(t) => *t,
+            _ => IntTy::I64,
+        };
+        let (first, last) = self.end_ticks();
+        let wraps = first.min(last) < ty.min() || first.max(last) > ty.max();
+        let too_long = (self.count as i128)
+            .checked_mul(self.den)
+            .is_none_or(|x| x >= 1i128 << 63);
+        if too_long || wraps {
+            return Err(err!(
+                Coord,
+                "A grid of {} samples with step {}/{} ticks from {} exceeds the {} range.",
+                self.count,
+                self.num,
+                self.den,
+                self.origin,
+                dtype.clone()
+            ));
+        }
+        Ok(())
+    }
+
+    /// The offset of the grid's origin past its first label as `dtype`
+    /// floors it, in `1/den` ticks (`_grid_terms`).
+    pub fn terms(&self, dtype: &DType) -> Result<(i128, i128, i128)> {
+        let first = self.labels(&[0], dtype)?.get(0);
+        let first = first
+            .ns_ticks()
+            .ok_or_else(|| Error::coord("An exact grid's label is a tick."))?
+            as i128;
+        Ok((
+            self.num,
+            self.den,
+            (self.origin - first) * self.den + self.phase,
+        ))
+    }
+}
+
+/// Labels of `dtype` from ticks (`_ticks_as`). Time grids count
+/// nanoseconds, so a coarser unit floors each label from its nanosecond
+/// one; the floor of a floor is the floor, so a grid found in microseconds
+/// keeps every microsecond label.
+pub fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Column> {
+    let column = match dtype {
+        DType::Time(t) if t.unit != crate::values::TimeUnit::Ns => {
+            let ns = TimeTy::ns(t.delta);
+            let mut out = Column::empty(dtype, 0).expect("time is numeric");
+            for tick in ticks {
+                out.push(Num::Time(IntTy::I64.wrap(tick) as i64, ns));
+            }
+            out
+        }
+        other => {
+            let mut out = Column::empty(other, 0)
+                .ok_or_else(|| Error::coord("An exact grid needs a numeric dtype."))?;
+            for tick in ticks {
+                out.push(Num::Int(IntTy::I64.wrap(tick), IntTy::I64));
+            }
+            out
+        }
+    };
+    Ok(column)
+}
+
+/// A tick from a label: nanoseconds for time, the integer itself, or a
+/// whole float (`_to_tick`).
+pub fn to_tick(value: Num) -> Result<i128> {
+    match value {
+        Num::Time(..) => Ok(value.ns_ticks().map(i128::from).unwrap_or(i64::MIN as i128)),
+        Num::Float(x, _) | Num::PyFloat(x) => {
+            if x.fract() != 0.0 || !x.is_finite() {
+                return Err(err!(
+                    Coord,
+                    "An integer coordinate cannot hold the non-integer value {}.",
+                    value
+                ));
+            }
+            Ok(x as i128)
+        }
+        Num::Bool(b) => Ok(b as i128),
+        Num::Int(v, _) | Num::PyInt(v) => Ok(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(origin: i128, num: i128, den: i128, count: i64, phase: i128) -> ExactGrid {
+        ExactGrid::new(origin, num, den, count, 0, phase).unwrap()
+    }
+
+    fn labels(g: &ExactGrid) -> Vec<i128> {
+        (0..g.count as i128).map(|k| g.tick(k)).collect()
+    }
+
+    const GRIDS: [(i128, i128, i128, i64, i128); 6] = [
+        (0, 1, 1, 10, 0),
+        (5, 3, 2, 9, 1),
+        (-7, 976_563, 1, 4, 0),
+        (0, 1_953_125, 2, 11, 1),
+        (100, -7, 3, 8, 2),
+        (3, 0, 1, 4, 0),
+    ];
+
+    /// Each label is the floor of its ideal position.
+    #[test]
+    fn labels_are_floors() {
+        for (origin, num, den, count, phase) in GRIDS {
+            let g = grid(origin, num, den, count, phase);
+            for k in 0..count as i128 {
+                let ideal = Frac::new(origin * den + phase + k * num, den);
+                assert_eq!(g.tick(k), ideal.floor(), "{g:?} {k}");
+            }
+        }
+    }
+
+    /// Normalizing never moves a label.
+    #[test]
+    fn normalizing_keeps_labels() {
+        let raw = |origin: i128, num: i128, den: i128, k: i128, phase: i128| {
+            origin + floor_div(phase + k * num, den)
+        };
+        for (origin, num, den, count, phase) in
+            [(0, 6, 4, 7, 2), (1, 9, 3, 5, 7), (-4, 10, 6, 6, 13)]
+        {
+            let g = grid(origin, num, den, count, phase);
+            assert!(0 <= g.phase && g.phase < g.den);
+            for k in 0..count as i128 {
+                assert_eq!(g.tick(k), raw(origin, num, den, k, phase));
+            }
+        }
+    }
+
+    /// `index_of` inverts the labels in both directions.
+    #[test]
+    fn index_of_inverts_labels() {
+        for (origin, num, den, count, phase) in GRIDS {
+            let g = grid(origin, num, den, count, phase);
+            if g.num == 0 {
+                continue;
+            }
+            for k in 0..count as i128 {
+                let tick = g.tick(k);
+                // with a step of a tick or more, every label is distinct
+                assert_eq!(g.index_of(tick, true), k, "{g:?} {k}");
+                assert_eq!(g.index_of(tick, false), k, "{g:?} {k}");
+            }
+        }
+    }
+
+    /// Between labels, forward finds the next sample and backward the last.
+    #[test]
+    fn index_of_between_labels() {
+        let g = grid(0, 3, 1, 5, 0);
+        assert_eq!(g.index_of(4, true), 2);
+        assert_eq!(g.index_of(4, false), 1);
+        let down = grid(10, -3, 1, 5, 0);
+        assert_eq!(down.index_of(6, true), 2);
+        assert_eq!(down.index_of(6, false), 1);
+    }
+
+    /// Slicing a slice is one slice.
+    #[test]
+    fn sliced_composes() {
+        for (origin, num, den, count, phase) in GRIDS {
+            let g = grid(origin, num, den, count, phase);
+            let once = g.sliced(1, 2, 3).unwrap().sliced(1, 1, 2).unwrap();
+            let direct = g.sliced(3, 2, 2).unwrap();
+            assert_eq!(labels(&once), labels(&direct));
+            assert_eq!(
+                labels(&g.sliced(1, 2, 3).unwrap()),
+                vec![g.tick(1), g.tick(3), g.tick(5)]
+            );
+        }
+    }
+
+    #[test]
+    fn steps() {
+        let g = grid(0, 1_953_125, 2, 3, 0);
+        assert!(matches!(g.step(&DType::I64), Num::PyInt(976_562)));
+        assert_eq!(g.step_exact(&DType::ns(false)), Frac::new(1, 1024));
+    }
+
+    #[test]
+    fn check_refuses_overflow() {
+        let g = grid(i64::MAX as i128 - 5, 1, 1, 10, 0);
+        assert!(g.check(&DType::I64).is_err());
+        let g = grid(0, 1, 1, 200, 0);
+        assert!(g.check(&DType::Int(IntTy::I8)).is_err());
+        assert!(grid(0, 1, 1, 100, 0).check(&DType::Int(IntTy::I8)).is_ok());
+    }
+
+    #[test]
+    fn coarse_time_floors() {
+        let us = DType::parse("<M8[us]").unwrap().0;
+        let g = grid(0, 1500, 1, 3, 0);
+        let column = g.labels(&[-1, 0, 1, 2], &us).unwrap();
+        assert_eq!(
+            column,
+            Column::Time(
+                vec![-2, 0, 1, 3],
+                match us {
+                    DType::Time(t) => t,
+                    _ => unreachable!(),
+                }
+            )
+        );
+    }
+}

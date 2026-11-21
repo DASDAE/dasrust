@@ -299,3 +299,6 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-py/src/spool/load.rs::row_dict"]
 "dascore.io.index.catalog._source_envelopes" = "94cf88d9f7fd758b91e9cc7fdef374a9"
+
+["crates/daso3-core/src/io/h5/layout.rs"]
+"dascore.utils.hdf5.stored_byte_layout" = "c4e29a871c74a6f350fff5a78a4161f1"

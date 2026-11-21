@@ -1,7 +1,9 @@
 //! Where a member's samples come from: an array stored in a resource, a
 //! constant, or memory a live array holds.
 
+use std::path::Path;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use super::error::{Error, Result};
 use crate::coords::numeric::CoordDType;
@@ -13,6 +15,16 @@ use crate::values::store::Buffer;
 pub struct Stat {
     pub mtime_ns: i64,
     pub size: u64,
+}
+
+/// A file's stat now, as `os.stat` gives it, or None where it cannot be.
+pub fn stat_of(path: &Path) -> Option<Stat> {
+    let meta = std::fs::metadata(path).ok()?;
+    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(Stat {
+        mtime_ns: i64::try_from(since.as_nanos()).ok()?,
+        size: meta.len(),
+    })
 }
 
 /// What a fill does when a stored source's file is not what its metadata

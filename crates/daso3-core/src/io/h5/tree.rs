@@ -1,0 +1,271 @@
+//! A file's objects as h5py shows them: each group's members in h5py's
+//! order, each object's attributes, each dataset's shape, element type,
+//! chunks and stored layout. Objects are parsed when first asked for, and
+//! kept.
+
+use std::sync::Arc;
+
+use hdf5_reader::group::Group;
+use hdf5_reader::messages::HdfMessage;
+use hdf5_reader::messages::link::LinkTarget;
+use hdf5_reader::{Dataset, Datatype};
+
+use super::layout::{self, Stored};
+use super::open::File;
+use super::values::{self, Attrs, Elem};
+use super::{Decline, Result};
+use crate::lazy::source::Layout;
+
+/// A dataset's shape, element type, chunks, filters and where plain reads
+/// find its rows.
+#[derive(Clone, Debug)]
+pub struct DsInfo {
+    pub shape: Vec<u64>,
+    pub elem: Elem,
+    /// A compound type's member names.
+    pub fields: Option<Vec<String>>,
+    /// h5py's `chunks`: one per axis, or None where not chunked.
+    pub chunks: Option<Vec<u64>>,
+    pub stored: Option<Stored>,
+    /// As `dascore.utils.hdf5.stored_byte_layout` gives it.
+    pub layout: Option<Layout>,
+}
+
+pub enum Kind {
+    Group {
+        group: Group,
+        /// (name, is a group), in h5py's order (by name).
+        members: Vec<(String, bool)>,
+        /// Why looking members up here is not as h5py would.
+        links: Option<&'static str>,
+        /// The members track creation order, which h5py lists them in.
+        ordered: bool,
+    },
+    Dataset {
+        ds: Box<Dataset>,
+        info: DsInfo,
+    },
+}
+
+/// One object of a file.
+pub struct Obj {
+    pub path: String,
+    pub address: u64,
+    pub kind: Kind,
+    /// By name, as h5py lists them unless `attrs_ordered`.
+    pub attrs: Attrs,
+    /// The attributes track creation order, which h5py lists them in.
+    pub attrs_ordered: bool,
+}
+
+impl Obj {
+    pub fn is_group(&self) -> bool {
+        matches!(self.kind, Kind::Group { .. })
+    }
+
+    pub fn info(&self) -> Option<&DsInfo> {
+        match &self.kind {
+            Kind::Dataset { info, .. } => Some(info),
+            Kind::Group { .. } => None,
+        }
+    }
+
+    pub fn dataset(&self) -> Option<(&Dataset, &DsInfo)> {
+        match &self.kind {
+            Kind::Dataset { ds, info } => Some((ds, info)),
+            Kind::Group { .. } => None,
+        }
+    }
+
+    /// A group's members in h5py's order, None for a dataset; declined where
+    /// looking them up is not as h5py would.
+    pub fn members(&self) -> Result<Option<&[(String, bool)]>> {
+        match &self.kind {
+            Kind::Group { members, links, .. } => match links {
+                Some(why) => Err(Decline::new(*why)),
+                None => Ok(Some(members)),
+            },
+            Kind::Dataset { .. } => Ok(None),
+        }
+    }
+
+    /// A group's members as h5py iterates them: declined where it lists
+    /// them in creation order.
+    pub fn listed(&self) -> Result<Option<&[(String, bool)]>> {
+        if let Kind::Group { ordered: true, .. } = self.kind {
+            return Err(Decline::new("members listed in creation order"));
+        }
+        self.members()
+    }
+
+    /// The attributes as h5py iterates them: declined where it lists them
+    /// in creation order.
+    pub fn listed_attrs(&self) -> Result<&Attrs> {
+        if self.attrs_ordered {
+            return Err(Decline::new("attributes listed in creation order"));
+        }
+        Ok(&self.attrs)
+    }
+}
+
+/// How an object's links and attributes differ from what h5py lists.
+struct Flags {
+    links: Option<&'static str>,
+    ordered: bool,
+    attrs_ordered: bool,
+}
+
+fn flags(file: &File, address: u64) -> Result<Flags> {
+    let header = file.h5.get_or_parse_header(address)?;
+    let undefined = file.undefined();
+    let mut out = Flags {
+        links: None,
+        ordered: false,
+        attrs_ordered: false,
+    };
+    for message in &header.messages {
+        match message {
+            HdfMessage::LinkInfo(x) => {
+                out.ordered |= x.creation_order_tracked;
+                // the kinds of links in dense storage are not inspected
+                if x.fractal_heap_address != undefined {
+                    out.links = Some("links in dense storage");
+                }
+            }
+            HdfMessage::AttributeInfo(x) => out.attrs_ordered |= x.creation_order_tracked,
+            // the crate drops an external link and a dangling soft one
+            HdfMessage::Link(x) if !matches!(x.target, LinkTarget::Hard { .. }) => {
+                out.links = Some("a soft or external link");
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// A path in `/a/b` form; declined for one this does not resolve.
+fn normalize(path: &str) -> Result<String> {
+    let mut out = String::new();
+    for part in path.split('/') {
+        match part {
+            "" => continue,
+            "." | ".." => return Err(Decline::new("a relative path component")),
+            x => {
+                out.push('/');
+                out.push_str(x);
+            }
+        }
+    }
+    Ok(if out.is_empty() { "/".into() } else { out })
+}
+
+impl File {
+    /// The object at a path, None where there is none; declined where this
+    /// does not resolve it as h5py would.
+    pub fn obj(&self, path: &str) -> Result<Option<Arc<Obj>>> {
+        let path = normalize(path)?;
+        if let Some(found) = self
+            .objs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&path)
+        {
+            return Ok(Some(found.clone()));
+        }
+        let made = if path == "/" {
+            self.make_group(self.h5.root_group()?, path.clone())?
+        } else {
+            let cut = path.rfind('/').unwrap_or(0);
+            let (parent, name) = (&path[..cut.max(1)], &path[cut + 1..]);
+            let Some(parent) = self.obj(parent)? else {
+                return Ok(None);
+            };
+            let Kind::Group { group, .. } = &parent.kind else {
+                return Ok(None);
+            };
+            let Some(&(_, is_group)) = parent
+                .members()?
+                .and_then(|m| m.iter().find(|x| x.0 == name))
+            else {
+                return Ok(None);
+            };
+            if is_group {
+                self.make_group(group.group(name)?, path.clone())?
+            } else {
+                self.make_dataset(group.dataset(name)?, path.clone())?
+            }
+        };
+        let made = Arc::new(made);
+        let mut objs = self.objs.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Some(objs.entry(path).or_insert(made).clone()))
+    }
+
+    /// The root group.
+    pub fn root(&self) -> Result<Arc<Obj>> {
+        self.obj("/")?
+            .ok_or_else(|| Decline::new("a file without a root"))
+    }
+
+    fn make_group(&self, group: Group, path: String) -> Result<Obj> {
+        let address = group.address();
+        let flags = flags(self, address)?;
+        let (groups, datasets) = group.member_names()?;
+        let mut members: Vec<(String, bool)> = groups
+            .into_iter()
+            .map(|x| (x, true))
+            .chain(datasets.into_iter().map(|x| (x, false)))
+            .collect();
+        members.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let attrs = values::attrs(group.attributes()?);
+        Ok(Obj {
+            path,
+            address,
+            kind: Kind::Group {
+                group,
+                members,
+                links: flags.links,
+                ordered: flags.ordered,
+            },
+            attrs,
+            attrs_ordered: flags.attrs_ordered,
+        })
+    }
+
+    fn make_dataset(&self, ds: Dataset, path: String) -> Result<Obj> {
+        let address = ds.address();
+        let flags = flags(self, address)?;
+        let attrs = values::attrs(ds.attributes());
+        let elem = Elem::of(ds.dtype());
+        let fields = match ds.dtype() {
+            Datatype::Compound { fields, .. } => {
+                Some(fields.iter().map(|x| x.name.clone()).collect())
+            }
+            _ => None,
+        };
+        let shape = ds.shape().to_vec();
+        // a version 4 layout states the element size as a last dim
+        let chunks = ds
+            .chunks()
+            .map(|c| c.iter().take(shape.len()).map(|x| *x as u64).collect());
+        let stored = layout::stored(self, address);
+        let mut info = DsInfo {
+            shape,
+            elem,
+            fields,
+            chunks,
+            stored,
+            layout: None,
+        };
+        info.layout = layout::plain(self, &ds, &info);
+        Ok(Obj {
+            path,
+            address,
+            kind: Kind::Dataset {
+                ds: Box::new(ds),
+                info,
+            },
+            attrs,
+            attrs_ordered: flags.attrs_ordered,
+        })
+    }
+}

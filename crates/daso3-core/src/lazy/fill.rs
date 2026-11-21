@@ -9,7 +9,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::UNIX_EPOCH;
 
 use super::block::Block;
 use super::cast::Plan;
@@ -17,7 +16,7 @@ use super::coalesce::coalesce;
 use super::error::{Error, Kind};
 use super::jobs::{self, Native, Piece, Task, volume};
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat};
+use super::source::{OnChange, Source, stat_of};
 use super::validate::validate;
 use crate::pool;
 
@@ -174,7 +173,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Some(stat) = stored.stat else { continue };
         let changed = *seen
             .entry(&stored.path)
-            .or_insert_with(|| stat_of(&stored.path) != Some(stat));
+            .or_insert_with(|| stat_of(std::path::Path::new(&*stored.path)) != Some(stat));
         if changed && stored.on_change == OnChange::Refuse {
             let msg = format!(
                 "{} changed after the patch was read from it; read the patch again.",
@@ -184,16 +183,6 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-/// A file's stat now, as `os.stat` gives it, or None where it cannot be.
-fn stat_of(path: &str) -> Option<Stat> {
-    let meta = std::fs::metadata(path).ok()?;
-    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(Stat {
-        mtime_ns: i64::try_from(since.as_nanos()).ok()?,
-        size: meta.len(),
-    })
 }
 
 /// Hand a task to the host and place what it reads.

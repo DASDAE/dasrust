@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod coords;
 pub mod ids;
 pub mod index;
+pub mod io;
 pub mod lazy;
 pub mod manager;
 pub mod pool;

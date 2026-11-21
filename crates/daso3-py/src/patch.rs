@@ -103,3 +103,11 @@ impl Lazily {
         Ok(self.method.bind(py).call(args, kwargs)?.unbind())
     }
 }
+
+/// The daso3 patch of a dascore one: its data, attrs and source as they are.
+#[pyfunction]
+pub fn from_dascore<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let out = python!(patch.py(), "daso3.core.patch", "Patch")?.call1((patch,))?;
+    out.setattr("_source", patch.getattr("_source")?)?;
+    Ok(out)
+}

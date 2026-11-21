@@ -405,7 +405,7 @@ Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy arra
 - **Scalars** cross as the numpy scalar types dascore returns. Which type is returned is part of the contract: exact int steps are Python ints, exact time steps are `timedelta64[ns]`, and float steps take the type of `step_num`.
 - **`max_index_runs`** (from `dascore.config`) is passed per call wherever segments can be made.
 
-**Python surface.** `python/daso3` holds only what must be Python: `Patch` and `PatchMeta` (subclasses of dascore's, `processing-compat.md` §4), `CoordSummary` (a subclass of dascore's pydantic model whose `to_coord` calls the engine), the top-level namespace forwarding dascore's names, and the examples shim. ruff's C901 runs on it at max-complexity 5, with no waivers.
+**Python surface.** `python/daso3` holds only what must be Python: `Patch` and `PatchMeta` (subclasses of dascore's, `processing-compat.md` §4), `CoordSummary` (a subclass of dascore's pydantic model whose `to_coord` calls the engine), and the namespaces forwarding dascore's names (`daso3`, `daso3.core`, `daso3.lazy`, `daso3.examples`, whose conversion is the engine's). ruff's C901 runs on it at max-complexity 5, with no waivers.
 
 - **Dispatch lives in the engine.** `get_coord`, `new`, `update`, `sort`, `align_to` and `reduce_coord` branch in Rust.
 - **numpy and pint work** takes the plan-and-rebuild shape `convert_units` has (§1.5): the core gives a plan, the bindings apply pint to each item, and the core rebuilds.

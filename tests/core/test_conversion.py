@@ -6,7 +6,6 @@ import pytest
 
 import daso3
 from boundary import both
-from daso3.core.patch import from_dascore
 
 
 def _patch():
@@ -35,7 +34,7 @@ class TestNothingCopied:
     def test_patch(self):
         """A patch keeps its data, attrs and source by reference."""
         patch = _patch()
-        out = from_dascore(patch)
+        out = daso3._engine.from_dascore(patch)
         assert type(out) is daso3.Patch
         assert out.data is patch.data and out.attrs is patch.attrs
         assert out._source is patch._source
@@ -44,7 +43,10 @@ class TestNothingCopied:
     def test_coordinates(self, name):
         """Stored labels are dascore's arrays; a grid's ids and labels match."""
         patch = _patch()
-        theirs, ours = patch.get_coord(name), from_dascore(patch).get_coord(name)
+        theirs, ours = (
+            patch.get_coord(name),
+            daso3._engine.from_dascore(patch).get_coord(name),
+        )
         assert ours.data_id == theirs.data_id
         if name == "lat":
             assert np.shares_memory(ours.values, theirs.values)

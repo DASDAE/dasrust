@@ -59,10 +59,3 @@ class Patch(dascore.Patch, PatchMeta):
 
 
 PatchMeta._patch_type = Patch
-
-
-def from_dascore(patch):
-    """The daso3 patch of a dascore one: its data, attrs and source as they are."""
-    out = Patch(patch)
-    out._source = patch._source
-    return out

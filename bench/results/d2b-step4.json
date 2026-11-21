@@ -1,0 +1,77 @@
+{
+  "label": "d2b-step4",
+  "created": "2026-11-21T15:07:19+00:00",
+  "commit": "d4da0e7",
+  "dirty": true,
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev715+gaa8612523",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "lazy patch select(time=...), dascore's read patch": {
+      "dascore": {
+        "median_s": 0.00038383249193429947,
+        "min_s": 0.0003576439921744168,
+        "n": 2586
+      },
+      "daso3": {
+        "median_s": 0.000643131003016606,
+        "min_s": 0.0006086569919716567,
+        "n": 1545,
+        "threads": 16
+      }
+    },
+    "lazy patch select(time=...), dascore's lazy patch": {
+      "dascore": {
+        "median_s": 0.0004050180141348392,
+        "min_s": 0.00037990897544659674,
+        "n": 2454
+      },
+      "daso3": {
+        "median_s": 0.0006430120265576988,
+        "min_s": 0.000610515009611845,
+        "n": 1545,
+        "threads": 16
+      }
+    },
+    "lazy patch transpose(), dascore's read patch": {
+      "dascore": {
+        "median_s": 0.00012481602607294917,
+        "min_s": 0.00012133998097851872,
+        "n": 7917
+      },
+      "daso3": {
+        "median_s": 0.00024144700728356838,
+        "min_s": 0.0002271289995405823,
+        "n": 4105,
+        "threads": 16
+      }
+    },
+    "lazy patch .data then 100 selects, dascore's lazy patch loaded": {
+      "dascore": {
+        "median_s": 0.03224682100699283,
+        "min_s": 0.031891183025436476,
+        "n": 31
+      },
+      "daso3": {
+        "median_s": 0.039854042493971065,
+        "min_s": 0.03941890297573991,
+        "n": 26,
+        "threads": 16
+      }
+    },
+    "lazy patch pass_filter read, dascore's lazy patch loaded": {
+      "dascore": {
+        "median_s": 0.011580475984374061,
+        "min_s": 0.01145983999595046,
+        "n": 87
+      },
+      "daso3": {
+        "median_s": 0.012991205003345385,
+        "min_s": 0.01283558999421075,
+        "n": 77,
+        "threads": 16
+      }
+    }
+  }
+}

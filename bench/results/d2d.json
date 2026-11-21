@@ -1,0 +1,727 @@
+{
+  "label": "d2d",
+  "created": "2026-11-21T15:10:21+00:00",
+  "commit": "1643d05",
+  "dirty": false,
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev721+gcba18fbc1",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "get_example_patch": {
+      "dascore": {
+        "median_s": 0.0026327459781896323,
+        "min_s": 0.002604631008580327,
+        "n": 379
+      },
+      "daso3": {
+        "median_s": 0.0027292140148347244,
+        "min_s": 0.0026929149753414094,
+        "n": 366,
+        "threads": 16
+      }
+    },
+    "get_coord(data=1e6 float64 grid)": {
+      "dascore": {
+        "median_s": 0.008728113025426865,
+        "min_s": 0.008632006007246673,
+        "n": 115
+      },
+      "daso3": {
+        "median_s": 0.005803672000183724,
+        "min_s": 0.005511678988113999,
+        "n": 172,
+        "threads": 16
+      }
+    },
+    "get_coord(data=1e6 labels)": {
+      "dascore": {
+        "median_s": 0.03880427448893897,
+        "min_s": 0.03849339499720372,
+        "n": 26
+      },
+      "daso3": {
+        "median_s": 0.017390218999935314,
+        "min_s": 0.017056378012057394,
+        "n": 58,
+        "threads": 16
+      }
+    },
+    "get_coord(data=1e6 float32 labels)": {
+      "dascore": {
+        "median_s": 0.018725361995166168,
+        "min_s": 0.018531111010815948,
+        "n": 54
+      },
+      "daso3": {
+        "median_s": 0.01748445999692194,
+        "min_s": 0.01718895000522025,
+        "n": 57,
+        "threads": 16
+      }
+    },
+    "select on a 1e6 grid": {
+      "dascore": {
+        "median_s": 6.125500658527017e-05,
+        "min_s": 5.962100112810731e-05,
+        "n": 16155
+      },
+      "daso3": {
+        "median_s": 7.386988727375865e-06,
+        "min_s": 7.117982022464275e-06,
+        "n": 134553,
+        "threads": 16
+      }
+    },
+    "align_to of two 1e7 exact grids": {
+      "dascore": {
+        "median_s": 11.836190702015301,
+        "min_s": 11.421670452982653,
+        "n": 3
+      },
+      "daso3": {
+        "median_s": 5.217996658757329e-06,
+        "min_s": 5.0209928303956985e-06,
+        "n": 190804,
+        "threads": 16
+      }
+    },
+    "1e6 grid values": {
+      "dascore": {
+        "median_s": 0.005482962500536814,
+        "min_s": 0.005380023008910939,
+        "n": 182
+      },
+      "daso3": {
+        "median_s": 0.0010493469890207052,
+        "min_s": 0.0006819849950261414,
+        "n": 928,
+        "threads": 16
+      }
+    },
+    "CoordManager.update(time=...) on the example coords": {
+      "dascore": {
+        "median_s": 0.00032562800333835185,
+        "min_s": 0.00031466298969462514,
+        "n": 3053
+      },
+      "daso3": {
+        "median_s": 6.806300370953977e-05,
+        "min_s": 6.710199522785842e-05,
+        "n": 14634,
+        "threads": 16
+      }
+    },
+    "CoordManager.to_summary_dict() on the example coords": {
+      "dascore": {
+        "median_s": 4.442599311005324e-05,
+        "min_s": 4.226699820719659e-05,
+        "n": 22428
+      },
+      "daso3": {
+        "median_s": 3.5756995202973485e-05,
+        "min_s": 3.374001244083047e-05,
+        "n": 27841,
+        "threads": 16
+      }
+    },
+    "1000 coord_map['time'] accesses": {
+      "dascore": {
+        "median_s": 5.3135998314246535e-05,
+        "min_s": 5.010899621993303e-05,
+        "n": 18657
+      },
+      "daso3": {
+        "median_s": 7.338999421335757e-05,
+        "min_s": 7.137699867598712e-05,
+        "n": 13577,
+        "threads": 16
+      }
+    },
+    "1000 get_array('time') calls": {
+      "dascore": {
+        "median_s": 0.004321167492889799,
+        "min_s": 0.004269958997610956,
+        "n": 230
+      },
+      "daso3": {
+        "median_s": 0.00041854001756291837,
+        "min_s": 0.0004115129995625466,
+        "n": 2350,
+        "threads": 16
+      }
+    },
+    "Patch(data, coords={3 arrays}, dims)": {
+      "dascore": {
+        "median_s": 0.0004219539987388998,
+        "min_s": 0.00040206502308137715,
+        "n": 2359
+      },
+      "daso3": {
+        "median_s": 0.00014754399308003485,
+        "min_s": 0.00014463797560893,
+        "n": 6736,
+        "threads": 16
+      }
+    },
+    "Patch(data, coords=manager)": {
+      "dascore": {
+        "median_s": 2.886800211854279e-05,
+        "min_s": 2.720800694078207e-05,
+        "n": 34543
+      },
+      "daso3": {
+        "median_s": 2.7712987503036857e-05,
+        "min_s": 2.6107009034603834e-05,
+        "n": 35903,
+        "threads": 16
+      }
+    },
+    "select(time=...) on the example patch": {
+      "dascore": {
+        "median_s": 0.00036672299029305577,
+        "min_s": 0.00034598601632751524,
+        "n": 2705
+      },
+      "daso3": {
+        "median_s": 0.00021552201360464096,
+        "min_s": 0.00020561201381497085,
+        "n": 4592,
+        "threads": 16
+      }
+    },
+    "transpose() on the example patch": {
+      "dascore": {
+        "median_s": 0.0001251399953616783,
+        "min_s": 0.00012076098937541246,
+        "n": 7878
+      },
+      "daso3": {
+        "median_s": 0.0001172840129584074,
+        "min_s": 0.00011370697757229209,
+        "n": 8407,
+        "threads": 16
+      }
+    },
+    "pass_filter on the example patch": {
+      "dascore": {
+        "median_s": 0.006884097994770855,
+        "min_s": 0.006800043018301949,
+        "n": 145
+      },
+      "daso3": {
+        "median_s": 0.006897031998960301,
+        "min_s": 0.0067979889863636345,
+        "n": 145,
+        "threads": 16
+      }
+    },
+    "decimate on the example patch": {
+      "dascore": {
+        "median_s": 0.008689934998983517,
+        "min_s": 0.008569516998250037,
+        "n": 115
+      },
+      "daso3": {
+        "median_s": 0.008454268507193774,
+        "min_s": 0.008344212983502075,
+        "n": 118,
+        "threads": 16
+      }
+    },
+    "resample on the example patch": {
+      "dascore": {
+        "median_s": 0.003283204001490958,
+        "min_s": 0.003224695974495262,
+        "n": 304
+      },
+      "daso3": {
+        "median_s": 0.0028564245003508404,
+        "min_s": 0.0028206449933350086,
+        "n": 350,
+        "threads": 16
+      }
+    },
+    "interpolate on the example patch": {
+      "dascore": {
+        "median_s": 0.002154072019038722,
+        "min_s": 0.002100865007378161,
+        "n": 463
+      },
+      "daso3": {
+        "median_s": 0.0019426920043770224,
+        "min_s": 0.001884481986053288,
+        "n": 512,
+        "threads": 16
+      }
+    },
+    "detrend on the example patch": {
+      "dascore": {
+        "median_s": 0.005666558499797247,
+        "min_s": 0.005536331998882815,
+        "n": 176
+      },
+      "daso3": {
+        "median_s": 0.005684084026142955,
+        "min_s": 0.005562870006542653,
+        "n": 175,
+        "threads": 16
+      }
+    },
+    "demean on the example patch": {
+      "dascore": {
+        "median_s": 0.0011990359926130623,
+        "min_s": 0.0011519709951244295,
+        "n": 835
+      },
+      "daso3": {
+        "median_s": 0.0012024870084133,
+        "min_s": 0.0011566589819267392,
+        "n": 835,
+        "threads": 16
+      }
+    },
+    "taper on the example patch": {
+      "dascore": {
+        "median_s": 0.0007980370137374848,
+        "min_s": 0.0007662999851163477,
+        "n": 1251
+      },
+      "daso3": {
+        "median_s": 0.0005557090189540759,
+        "min_s": 0.0005335329915396869,
+        "n": 1790,
+        "threads": 16
+      }
+    },
+    "normalize on the example patch": {
+      "dascore": {
+        "median_s": 0.0014229959924705327,
+        "min_s": 0.001404264010488987,
+        "n": 697
+      },
+      "daso3": {
+        "median_s": 0.0014257194998208433,
+        "min_s": 0.0014074729988351464,
+        "n": 696,
+        "threads": 16
+      }
+    },
+    "standardize on the example patch": {
+      "dascore": {
+        "median_s": 0.003023728000698611,
+        "min_s": 0.0029712970135733485,
+        "n": 329
+      },
+      "daso3": {
+        "median_s": 0.0030264129891293123,
+        "min_s": 0.0029815140005666763,
+        "n": 330,
+        "threads": 16
+      }
+    },
+    "dft on the example patch": {
+      "dascore": {
+        "median_s": 0.0028072420100215822,
+        "min_s": 0.0027592269761953503,
+        "n": 355
+      },
+      "daso3": {
+        "median_s": 0.0026530500035732985,
+        "min_s": 0.0026038979995064437,
+        "n": 376,
+        "threads": 16
+      }
+    },
+    "idft on the example patch": {
+      "dascore": {
+        "median_s": 0.00911503798852209,
+        "min_s": 0.00902105899876915,
+        "n": 110
+      },
+      "daso3": {
+        "median_s": 0.008797118498478085,
+        "min_s": 0.008706860011443496,
+        "n": 114,
+        "threads": 16
+      }
+    },
+    "hilbert on the example patch": {
+      "dascore": {
+        "median_s": 0.0052739339880645275,
+        "min_s": 0.0052002170123159885,
+        "n": 189
+      },
+      "daso3": {
+        "median_s": 0.0052674699982162565,
+        "min_s": 0.0052029349899385124,
+        "n": 190,
+        "threads": 16
+      }
+    },
+    "envelope on the example patch": {
+      "dascore": {
+        "median_s": 0.006131326983449981,
+        "min_s": 0.006025851995218545,
+        "n": 163
+      },
+      "daso3": {
+        "median_s": 0.006129889021394774,
+        "min_s": 0.006004964001476765,
+        "n": 163,
+        "threads": 16
+      }
+    },
+    "differentiate on the example patch": {
+      "dascore": {
+        "median_s": 0.0010024889779742807,
+        "min_s": 0.0009904220059979707,
+        "n": 995
+      },
+      "daso3": {
+        "median_s": 0.0010095969919348136,
+        "min_s": 0.0009980680188164115,
+        "n": 988,
+        "threads": 16
+      }
+    },
+    "integrate on the example patch": {
+      "dascore": {
+        "median_s": 0.0023262025060830638,
+        "min_s": 0.0022768060152884573,
+        "n": 426
+      },
+      "daso3": {
+        "median_s": 0.0023394614981953055,
+        "min_s": 0.0022923579963389784,
+        "n": 426,
+        "threads": 16
+      }
+    },
+    "mean on the example patch": {
+      "dascore": {
+        "median_s": 0.0011616885021794587,
+        "min_s": 0.0011100770207121968,
+        "n": 858
+      },
+      "daso3": {
+        "median_s": 0.0008526830060873181,
+        "min_s": 0.000820694986032322,
+        "n": 1162,
+        "threads": 16
+      }
+    },
+    "sum on the example patch": {
+      "dascore": {
+        "median_s": 0.0009308400040026754,
+        "min_s": 0.0009011910005938262,
+        "n": 1067
+      },
+      "daso3": {
+        "median_s": 0.0006474770052591339,
+        "min_s": 0.0006341359985526651,
+        "n": 1536,
+        "threads": 16
+      }
+    },
+    "max on the example patch": {
+      "dascore": {
+        "median_s": 0.0005952595092821866,
+        "min_s": 0.0005690190009772778,
+        "n": 1668
+      },
+      "daso3": {
+        "median_s": 0.00031296900124289095,
+        "min_s": 0.0003023759927600622,
+        "n": 3173,
+        "threads": 16
+      }
+    },
+    "min on the example patch": {
+      "dascore": {
+        "median_s": 0.0005930790212005377,
+        "min_s": 0.0005667100194841623,
+        "n": 1675
+      },
+      "daso3": {
+        "median_s": 0.0003124805080005899,
+        "min_s": 0.0003025780024472624,
+        "n": 3182,
+        "threads": 16
+      }
+    },
+    "std on the example patch": {
+      "dascore": {
+        "median_s": 0.001998116000322625,
+        "min_s": 0.0019438469898886979,
+        "n": 471
+      },
+      "daso3": {
+        "median_s": 0.0017128839972428977,
+        "min_s": 0.0016622190014459193,
+        "n": 582,
+        "threads": 16
+      }
+    },
+    "rolling on the example patch": {
+      "dascore": {
+        "median_s": 0.0093922020168975,
+        "min_s": 0.009302192978793755,
+        "n": 107
+      },
+      "daso3": {
+        "median_s": 0.009334604983450845,
+        "min_s": 0.009270151000237092,
+        "n": 107,
+        "threads": 16
+      }
+    },
+    "roll on the example patch": {
+      "dascore": {
+        "median_s": 0.00033429000177420676,
+        "min_s": 0.0003273279871791601,
+        "n": 2976
+      },
+      "daso3": {
+        "median_s": 0.00033990948577411473,
+        "min_s": 0.0003323059936519712,
+        "n": 2926,
+        "threads": 16
+      }
+    },
+    "pad on the example patch": {
+      "dascore": {
+        "median_s": 0.0005458304804051295,
+        "min_s": 0.000524234987096861,
+        "n": 1824
+      },
+      "daso3": {
+        "median_s": 0.0004234395019011572,
+        "min_s": 0.00040778701077215374,
+        "n": 2352,
+        "threads": 16
+      }
+    },
+    "fillna on the example patch": {
+      "dascore": {
+        "median_s": 0.00014430649753194302,
+        "min_s": 0.00014183600433170795,
+        "n": 6902
+      },
+      "daso3": {
+        "median_s": 0.00014720149920322,
+        "min_s": 0.000144452991662547,
+        "n": 6742,
+        "threads": 16
+      }
+    },
+    "dropna on the example patch": {
+      "dascore": {
+        "median_s": 0.00015910300135146827,
+        "min_s": 0.00015655200695618987,
+        "n": 6258
+      },
+      "daso3": {
+        "median_s": 0.00016205849533434957,
+        "min_s": 0.00015987901133485138,
+        "n": 6142,
+        "threads": 16
+      }
+    },
+    "where on the example patch": {
+      "dascore": {
+        "median_s": 0.0008506055019097403,
+        "min_s": 0.0007978729845490307,
+        "n": 1166
+      },
+      "daso3": {
+        "median_s": 0.0008619384898338467,
+        "min_s": 0.0008019140223041177,
+        "n": 1152,
+        "threads": 16
+      }
+    },
+    "dft then idft on the example patch": {
+      "dascore": {
+        "median_s": 0.009123135503614321,
+        "min_s": 0.008952409989433363,
+        "n": 110
+      },
+      "daso3": {
+        "median_s": 0.00871717298286967,
+        "min_s": 0.008604661998106167,
+        "n": 115,
+        "threads": 16
+      }
+    },
+    "dft then idft with six coordinates": {
+      "dascore": {
+        "median_s": 0.014594770997064188,
+        "min_s": 0.014462608000030741,
+        "n": 69
+      },
+      "daso3": {
+        "median_s": 0.009390438004629686,
+        "min_s": 0.009301854996010661,
+        "n": 107,
+        "threads": 16
+      }
+    },
+    "lazy fill of 1 memory members": {
+      "dascore": {
+        "median_s": 0.0022435280261561275,
+        "min_s": 0.002124941995134577,
+        "n": 445
+      },
+      "daso3": {
+        "median_s": 0.0026510139869060367,
+        "min_s": 0.002414150018012151,
+        "n": 377,
+        "threads": 16
+      }
+    },
+    "lazy fill of 10 memory members": {
+      "dascore": {
+        "median_s": 0.002732448498136364,
+        "min_s": 0.002659379009855911,
+        "n": 366
+      },
+      "daso3": {
+        "median_s": 0.002715189999435097,
+        "min_s": 0.0024793929769657552,
+        "n": 369,
+        "threads": 16
+      }
+    },
+    "lazy fill of 100 memory members": {
+      "dascore": {
+        "median_s": 0.003069177008001134,
+        "min_s": 0.0029955969948787242,
+        "n": 324
+      },
+      "daso3": {
+        "median_s": 0.0029364085057750344,
+        "min_s": 0.002632393006933853,
+        "n": 340,
+        "threads": 16
+      }
+    },
+    "lazy fill of 1 file members": {
+      "dascore": {
+        "median_s": 0.00816646199382376,
+        "min_s": 0.008084795001195744,
+        "n": 122
+      },
+      "daso3": {
+        "median_s": 0.008333439007401466,
+        "min_s": 0.00826463001430966,
+        "n": 120,
+        "threads": 16
+      }
+    },
+    "lazy fill of 10 file members": {
+      "dascore": {
+        "median_s": 0.01146756499656476,
+        "min_s": 0.011328836000757292,
+        "n": 88
+      },
+      "daso3": {
+        "median_s": 0.011022031496395357,
+        "min_s": 0.010912609024671838,
+        "n": 90,
+        "threads": 16
+      }
+    },
+    "lazy fill of 100 file members": {
+      "dascore": {
+        "median_s": 0.046350184493348934,
+        "min_s": 0.045815980003681034,
+        "n": 22
+      },
+      "daso3": {
+        "median_s": 0.047127959987847134,
+        "min_s": 0.04674268499366008,
+        "n": 22,
+        "threads": 16
+      }
+    },
+    "lazy .data then 100 selects of one file": {
+      "dascore": {
+        "median_s": 0.15060481301043183,
+        "min_s": 0.14964790298836306,
+        "n": 7
+      },
+      "daso3": {
+        "median_s": 0.009679359005531296,
+        "min_s": 0.009592618007445708,
+        "n": 103,
+        "threads": 16
+      }
+    },
+    "lazy patch select(time=...), dascore's read patch": {
+      "dascore": {
+        "median_s": 0.0004131385067012161,
+        "min_s": 0.00039271198329515755,
+        "n": 2406
+      },
+      "daso3": {
+        "median_s": 0.0002649469970492646,
+        "min_s": 0.00024853000650182366,
+        "n": 3752,
+        "threads": 16
+      }
+    },
+    "lazy patch select(time=...), dascore's lazy patch": {
+      "dascore": {
+        "median_s": 0.0004303805035306141,
+        "min_s": 0.00040579898632131517,
+        "n": 2308
+      },
+      "daso3": {
+        "median_s": 0.00026568700559437275,
+        "min_s": 0.0002503319992683828,
+        "n": 3741,
+        "threads": 16
+      }
+    },
+    "lazy patch transpose(), dascore's read patch": {
+      "dascore": {
+        "median_s": 0.0001458369952160865,
+        "min_s": 0.00014184799510985613,
+        "n": 6785
+      },
+      "daso3": {
+        "median_s": 0.0001374380080960691,
+        "min_s": 0.00013396801659837365,
+        "n": 7199,
+        "threads": 16
+      }
+    },
+    "lazy patch .data then 100 selects, dascore's lazy patch loaded": {
+      "dascore": {
+        "median_s": 0.03331541498482693,
+        "min_s": 0.032968838000670075,
+        "n": 30
+      },
+      "daso3": {
+        "median_s": 0.02161171700572595,
+        "min_s": 0.021320638014003634,
+        "n": 47,
+        "threads": 16
+      }
+    },
+    "lazy patch pass_filter read, dascore's lazy patch loaded": {
+      "dascore": {
+        "median_s": 0.009845505497651175,
+        "min_s": 0.00974113799748011,
+        "n": 102
+      },
+      "daso3": {
+        "median_s": 0.011182520000147633,
+        "min_s": 0.011092261993326247,
+        "n": 90,
+        "threads": 16
+      }
+    }
+  }
+}

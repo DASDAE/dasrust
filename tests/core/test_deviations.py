@@ -99,15 +99,23 @@ def _each_alone(patches, **select):
 class TestSpoolSelection:
     """Selections replayed per row where dascore's frame mixes them."""
 
-    def test_samples_count_each_family(self):
+    @pytest.mark.parametrize(
+        "times",
+        [
+            (DURATIONS, SECONDS),
+            # durations running down state an exact grid, which floats do not
+            (np.arange(4, -1, -1) * np.timedelta64(1, "ns"), SECONDS[::-1]),
+        ],
+    )
+    def test_samples_count_each_family(self, times):
         """A sample range over durations and numbers counts each in its own."""
         select = {"time": (1, None), "samples": True}
-        mixed = dascore.spool(_times(dascore, DURATIONS, SECONDS)).select(**select)
+        mixed = dascore.spool(_times(dascore, *times)).select(**select)
         with pytest.raises(TypeError, match="not 'Timedelta'"):
             mixed.get_contents()
-        out = daso3.spool(_times(daso3, DURATIONS, SECONDS)).select(**select)
+        out = daso3.spool(_times(daso3, *times)).select(**select)
         rows = out.get_contents()[ENDS].to_dict("records")
-        assert rows == _each_alone(_times(dascore, DURATIONS, SECONDS), **select)
+        assert rows == _each_alone(_times(dascore, *times), **select)
 
     @pytest.mark.parametrize("offset", [1, np.inf])
     def test_relative_offsets_resolve_per_family(self, offset):

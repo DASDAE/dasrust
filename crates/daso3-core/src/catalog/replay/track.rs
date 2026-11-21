@@ -24,7 +24,7 @@ use crate::coords::index::{Slice, Span, sliced};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::relation::defs::Bound;
-use crate::relation::{CoordCol, Relation};
+use crate::relation::{CoordCol, Family, Relation};
 use crate::values::{DType, FloatTy, Num};
 
 const READ_PAD: f64 = 0.1;
@@ -103,7 +103,8 @@ pub struct Tracker {
     /// Per name, each source row's dims, where it holds the name; made
     /// once something is followed.
     dims: HashMap<Arc<str>, Vec<Option<Arc<str>>>>,
-    watched: HashMap<Arc<str>, bool>,
+    /// Per name, whether each source row is followed.
+    followable: HashMap<Arc<str>, Vec<bool>>,
     held: HashMap<Arc<str>, Held>,
     kept: Vec<(Arc<str>, Kept)>,
 }
@@ -140,7 +141,7 @@ impl Tracker {
             active: riders || grids,
             source,
             dims,
-            watched: HashMap::new(),
+            followable: HashMap::new(),
             held: HashMap::new(),
             kept: vec![],
         }
@@ -159,29 +160,53 @@ impl Tracker {
         })
     }
 
-    /// Whether selecting a name moves anything but its own envelope.
+    /// Whether selecting a name moves anything but its own envelope, for
+    /// some row. A row is followed where, among the rows holding the name
+    /// in its kind, another coordinate shares its dimension, it lies
+    /// across several, or it states an exact grid: as a spool of that
+    /// kind alone would follow it.
     fn watched(&mut self, state: &State, name: &str) -> bool {
         if !self.active {
             return false;
         }
-        if let Some(w) = self.watched.get(name) {
-            return *w;
+        if let Some(rows) = self.followable.get(name) {
+            return rows.iter().any(|x| *x);
         }
         let Some(mine) = self.dims.get(name) else {
             return false;
         };
-        let shared = self.dims.iter().any(|(other, theirs)| {
-            &**other != name && mine.iter().zip(theirs).any(|(a, b)| a.is_some() && a == b)
-        });
-        let several = mine.iter().flatten().any(|d| d.contains(','));
-        let exact = (0..self.source.len()).any(|r| {
-            self.column(state, name, r).is_some_and(|c| {
-                let col = &self.source.coords[c];
-                super::rebuild::grid(self.source.defs.get(col.def.value(r))).is_some()
+        let n = self.source.len();
+        let kinds: Vec<Option<Family>> = (0..n)
+            .map(|r| {
+                self.column(state, name, r)
+                    .map(|c| self.source.coords[c].family)
             })
-        });
-        let out = shared || several || exact;
-        self.watched.insert(Arc::from(name), out);
+            .collect();
+        let mut watched: Vec<Family> = vec![];
+        for r in 0..n {
+            let Some(kind) = kinds[r] else { continue };
+            if watched.contains(&kind) {
+                continue;
+            }
+            let cell = &mine[r];
+            let shared = self
+                .dims
+                .iter()
+                .any(|(other, theirs)| &**other != name && cell.is_some() && theirs[r] == *cell);
+            let several = cell.as_deref().is_some_and(|d| d.contains(','));
+            let c = self.column(state, name, r).expect("a kind is a column's");
+            let col = &self.source.coords[c];
+            let exact = super::rebuild::grid(self.source.defs.get(col.def.value(r))).is_some();
+            if shared || several || exact {
+                watched.push(kind);
+            }
+        }
+        let rows: Vec<bool> = kinds
+            .iter()
+            .map(|k| k.is_some_and(|k| watched.contains(&k)))
+            .collect();
+        let out = rows.iter().any(|x| *x);
+        self.followable.insert(Arc::from(name), rows);
         out
     }
 
@@ -213,13 +238,15 @@ impl Tracker {
         &mut self.kept.last_mut().expect("pushed").1
     }
 
-    /// The current rows' source positions, by dims cell of a name.
+    /// The followed rows among these source positions, by dims cell of a
+    /// name.
     fn parts(&self, name: &str, rows: &[usize]) -> Vec<(Arc<str>, Vec<usize>)> {
         let mut out: Vec<(Arc<str>, Vec<usize>)> = vec![];
-        let Some(dims) = self.dims.get(name) else {
+        let (Some(dims), Some(followable)) = (self.dims.get(name), self.followable.get(name))
+        else {
             return out;
         };
-        for &r in rows {
+        for &r in rows.iter().filter(|&&r| followable[r]) {
             let Some(cell) = &dims[r] else { continue };
             match out.iter_mut().find(|(c, _)| c == cell) {
                 Some((_, part)) => part.push(r),

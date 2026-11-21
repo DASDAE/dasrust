@@ -5,6 +5,7 @@ pub mod dasdae;
 pub mod febus;
 pub mod found;
 pub mod header;
+pub mod optodas;
 pub mod prodml;
 pub mod terra15;
 
@@ -92,7 +93,7 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
 }
 
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 8] = [
+pub const KERNELS: [&dyn Kernel; 9] = [
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,
@@ -101,6 +102,7 @@ pub const KERNELS: [&dyn Kernel; 8] = [
     &febus::FEBUS_MTX,
     &febus::FEBUS_T1,
     &terra15::TERRA15,
+    &optodas::OPTODAS,
 ];
 
 /// The kernel standing for a dascore format and version.

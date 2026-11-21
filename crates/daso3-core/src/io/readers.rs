@@ -1031,12 +1031,56 @@ pub const HASHES: &[(&str, &str)] = &[
         "4e188e83db095f740a68df254ed3b2cd",
     ),
     (
+        "dascore.io.optodas.core.OptoDASV8.get_metadata",
+        "a241995ff5be17683f545caf8820f1b8",
+    ),
+    (
         "dascore.io.optodas.core.OptoDASV8.get_version",
         "807a43a0598b8e9f0dc59b5c035dd20d",
     ),
     (
+        "dascore.io.optodas.core.OptoDASV8.read_array",
+        "d91c0f38a2aaa68f58772e93f5ec6fbf",
+    ),
+    (
+        "dascore.io.optodas.utils._apply_data_scale",
+        "d0400918c468be7606adb71c011de9ec",
+    ),
+    (
+        "dascore.io.optodas.utils._get_attr_dict",
+        "f9206f971ddd86d148dba98923102ab6",
+    ),
+    (
+        "dascore.io.optodas.utils._get_coord_manager",
+        "3d77b5571343d45437274b90632aa037",
+    ),
+    (
+        "dascore.io.optodas.utils._get_data_dtype",
+        "40457b455c1f242d1dcacf4c27e98def",
+    ),
+    (
+        "dascore.io.optodas.utils._get_data_scale",
+        "b8bbff01ad663b601b6ea9065c14dba7",
+    ),
+    (
+        "dascore.io.optodas.utils._get_dimensions",
+        "dcd1708c5e1a4ecf8e5221d1a0bebf01",
+    ),
+    (
+        "dascore.io.optodas.utils._get_opto_das_attrs",
+        "52d42f6a4b52b358f69ff8ba90b3df8f",
+    ),
+    (
         "dascore.io.optodas.utils._get_opto_das_version_str",
         "81c3ff26fa58420aba701e57c8ebe111",
+    ),
+    (
+        "dascore.io.optodas.utils._scalar",
+        "8483a5dbbbfd26c6f57592bcba2fb0dd",
+    ),
+    (
+        "dascore.io.optodas.utils._time_offset",
+        "97f87153d7ae38da2da90a6498a25402",
     ),
     (
         "dascore.io.pickle.core.PickleIO.get_version",
@@ -1273,6 +1317,10 @@ pub const HASHES: &[(&str, &str)] = &[
     (
         "dascore.io.utils.slice_dataset",
         "481887eb15000a1908b4986e89f2e250",
+    ),
+    (
+        "dascore.io.utils.step_from_interval",
+        "d3b61910f754ea6a97d76b970d45cba0",
     ),
     (
         "dascore.io.utils.step_from_rate",

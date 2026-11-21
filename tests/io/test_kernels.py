@@ -31,6 +31,8 @@ READERS = {
     ("TERRA15", "4"): "terra15_das_1_trimmed.hdf5",
     ("TERRA15", "5"): "terra15_v5_test_file.hdf5",
     ("TERRA15", "6"): "terra15_v6_test_file.hdf5",
+    ("OptoDAS", "7"): "opto_das_v7_1.hdf5",
+    ("OptoDAS", "8"): "opto_das_1.hdf5",
 }
 
 

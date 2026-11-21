@@ -54,6 +54,18 @@ impl Recipe {
         }
     }
 
+    /// The array a block describes whose first `shown` axes are the
+    /// output's; the rest, each of length 1, are squeezed.
+    pub fn shown(block: Block, shown: usize) -> Recipe {
+        assert!(
+            block.shape[shown..].iter().all(|&n| n == 1),
+            "squeezed axes of length 1"
+        );
+        let mut recipe = Recipe::new(block);
+        recipe.axes.truncate(shown);
+        recipe
+    }
+
     fn viewed(&self, window: Vec<(i64, i64)>, axes: Vec<Axis>, rows: (usize, usize)) -> Recipe {
         Recipe {
             base: self.base.clone(),

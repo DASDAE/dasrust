@@ -176,6 +176,33 @@ fn generated_tilings_refuse_a_moved_box() {
 }
 
 #[test]
+fn joins_refuse_what_does_not_line_up() {
+    let Case { recipe, .. } = case(11);
+    let other = recipe.expand(0);
+    let error = super::join::concat(&[&recipe, &other], 0).unwrap_err();
+    assert!(
+        error.message.ends_with("dimensions cannot be combined."),
+        "{}",
+        error.message
+    );
+    let error = super::join::concat(&[&recipe], 9).unwrap_err();
+    assert!(
+        error.message.starts_with("Axis 9 is outside"),
+        "{}",
+        error.message
+    );
+    let longer = super::join::concat(&[&recipe, &recipe], 0).unwrap();
+    if recipe.ndim() > 1 {
+        let error = super::join::concat(&[&recipe, &longer], 1).unwrap_err();
+        assert!(
+            error.message.contains("cannot be joined on axis 1"),
+            "{}",
+            error.message
+        );
+    }
+}
+
+#[test]
 fn numpy_refusals_of_transpose_and_squeeze() {
     let Case { recipe, .. } = case(7);
     let ndim = recipe.ndim() as i64;

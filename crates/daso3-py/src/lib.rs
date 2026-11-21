@@ -28,6 +28,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(manager::manager_new, m)?)?;
     m.add_function(wrap_pyfunction!(manager::get_coord_manager, m)?)?;
     m.add_function(wrap_pyfunction!(lazy::lazy_filled, m)?)?;
+    m.add_function(wrap_pyfunction!(lazy::lazy_concat, m)?)?;
     m.add_function(wrap_pyfunction!(lazy::lazy_reads, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;

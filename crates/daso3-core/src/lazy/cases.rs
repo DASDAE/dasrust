@@ -111,6 +111,20 @@ impl Dense {
         }
     }
 
+    pub fn concat(&self, other: &Dense, axis: usize) -> Dense {
+        let mut shape = self.shape.clone();
+        shape[axis] += other.shape[axis];
+        let split = self.shape[axis];
+        Dense::build(shape, |i| {
+            let mut at = i.to_vec();
+            if at[axis] < split {
+                return self.get(&at);
+            }
+            at[axis] -= split;
+            other.get(&at)
+        })
+    }
+
     pub fn expand(&self, axis: usize) -> Dense {
         let mut shape = self.shape.clone();
         shape.insert(axis, 1);
@@ -297,7 +311,12 @@ pub fn case(seed: u64) -> Case {
 pub fn step(rng: &mut Rng, recipe: &Recipe, dense: &Dense) -> (Recipe, Dense) {
     let shape = recipe.shape();
     let ndim = shape.len();
-    match rng.below(4) {
+    match rng.below(5) {
+        4 if ndim > 0 => {
+            let axis = rng.below(ndim);
+            let joined = super::join::concat(&[recipe, recipe], axis as i64).unwrap();
+            (joined, dense.concat(dense, axis))
+        }
         0 if ndim > 0 => {
             let count = 1 + rng.below(ndim);
             let spans: Vec<(i64, i64)> = shape[..count]

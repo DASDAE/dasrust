@@ -668,6 +668,20 @@ pub fn lazy_filled(py: Python<'_>, array: &Bound<'_, PyAny>) -> PyResult<LazyArr
     Ok(out)
 }
 
+/// Lazy arrays laid end to end along `axis`, reading nothing.
+#[pyfunction]
+#[pyo3(signature = (arrays, axis=0))]
+pub fn lazy_concat(
+    py: Python<'_>,
+    arrays: Vec<Bound<'_, LazyArray>>,
+    axis: i64,
+) -> PyResult<LazyArray> {
+    let recipes: Vec<&Recipe> = arrays.iter().map(|a| &a.get().recipe).collect();
+    daso3_core::lazy::join::concat(&recipes, axis)
+        .map(LazyArray::of)
+        .map_err(|e| to_py(py, e))
+}
+
 /// How many stored members fills have read so far.
 #[pyfunction]
 pub fn lazy_reads() -> usize {

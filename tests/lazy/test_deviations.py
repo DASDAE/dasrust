@@ -1,6 +1,7 @@
 """The deliberate differences of lazy arrays from dascore, in docs/deviations.md."""
 
 import os
+import pickle
 
 import dascore
 import numpy as np
@@ -51,3 +52,15 @@ class TestCache:
         first = np.asarray(lazy)
         assert first is np.asarray(lazy)
         assert not first.flags.writeable
+
+
+class TestPickling:
+    """A lazy array pickles as the array it holds."""
+
+    def test_pickles_where_dascore_refuses(self):
+        """A TypeError from dascore's; daso3's carries its array across."""
+        recipe = Recipe.from_source(ArraySource.full((4, 3), 2.0))
+        with pytest.raises(TypeError):
+            pickle.dumps(DascoreLazyArray(recipe))
+        back = pickle.loads(pickle.dumps(LazyArray(recipe)))
+        assert np.array_equal(np.asarray(back), np.full((4, 3), 2.0))

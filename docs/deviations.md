@@ -45,3 +45,9 @@ Test: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascor
 `np.asarray` of daso3's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.
 
 Test: `tests/lazy/test_deviations.py::TestCache::test_filled_array_is_held_read_only`.
+
+### A lazy array pickles as its array
+
+dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). daso3's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
+
+Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.

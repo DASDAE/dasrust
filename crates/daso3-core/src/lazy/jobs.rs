@@ -1,14 +1,16 @@
 //! A checked block turned into work: what the engine fills itself, cut into
-//! pieces the pool runs, and what the host reads, one resource at a time.
+//! bands of the output the pool runs, and what the host reads, one
+//! resource at a time.
 
 use super::block::Block;
 use super::cast::{Plan, constant_bytes};
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
 
-/// Native pieces are cut to about this many bytes, so one large member
-/// fills on several threads.
-pub const PIECE_BYTES: i64 = 1 << 22;
+/// The output is cut into bands of about this many bytes of native work,
+/// so a large fill runs on several threads, each writing one stretch of
+/// the output (threads first touching pages they share slow each other).
+pub const BAND_BYTES: i64 = 1 << 22;
 
 /// How the engine fills one member itself.
 #[derive(Clone, Debug)]
@@ -49,19 +51,11 @@ pub struct Task<'a> {
 
 pub struct Work<'a> {
     pub natives: Vec<Option<Native>>,
-    pub pieces: Vec<Piece>,
+    /// The native pieces of each band of the output.
+    pub bands: Vec<Vec<Piece>>,
     pub tasks: Vec<Task<'a>>,
-}
-
-impl Work<'_> {
     /// The bytes the engine writes itself.
-    pub fn native_bytes(&self, block: &Block) -> i64 {
-        let item = block.dtype.dtype.itemsize() as i64;
-        self.pieces
-            .iter()
-            .map(|p| volume(&p.start, &p.stop) * item)
-            .sum()
-    }
+    pub native_bytes: i64,
 }
 
 pub fn volume(start: &[i64], stop: &[i64]) -> i64 {
@@ -98,14 +92,19 @@ pub fn source_windows(block: &Block, m: usize) -> (Vec<(i64, i64)>, Vec<i64>) {
 pub fn plan(block: &Block) -> Work<'_> {
     let natives: Vec<Option<Native>> = (0..block.len()).map(|m| native(block, m)).collect();
     let item = block.dtype.dtype.itemsize() as i64;
-    let mut pieces = vec![];
+    let native_bytes: i64 = (0..block.len())
+        .filter(|&m| natives[m].is_some())
+        .map(|m| volume(block.out_start(m), block.out_stop(m)) * item)
+        .sum();
+    let (axis, bounds) = bands(block, native_bytes);
+    let mut bands = vec![vec![]; bounds.len().saturating_sub(1).max(1)];
     let mut tasks: Vec<Task<'_>> = vec![];
     // The task each resource's members join, by (path, format, version).
     let mut resources: Vec<(&str, &str, &str)> = vec![];
     let mut at: Vec<usize> = vec![];
     for (m, how) in natives.iter().enumerate() {
         if how.is_some() {
-            pieces.extend(split(block, m, item));
+            cut(block, m, axis, &bounds, &mut bands);
             continue;
         }
         let (windows, extent) = source_windows(block, m);
@@ -134,40 +133,56 @@ pub fn plan(block: &Block) -> Work<'_> {
     }
     Work {
         natives,
-        pieces,
+        bands,
         tasks,
+        native_bytes,
     }
 }
 
-/// A member's box cut into pieces of about `PIECE_BYTES`, along its first
-/// axis long enough to give that many, else its longest.
-fn split(block: &Block, m: usize, item: i64) -> Vec<Piece> {
-    let (start, stop) = (block.out_start(m), block.out_stop(m));
-    let whole = Piece {
-        member: m,
-        start: start.to_vec(),
-        stop: stop.to_vec(),
-    };
-    let bytes = volume(start, stop) * item;
-    if bytes <= PIECE_BYTES || start.is_empty() {
-        return vec![whole];
-    }
-    let wanted = (bytes + PIECE_BYTES - 1) / PIECE_BYTES;
-    let length = |a: usize| stop[a] - start[a];
-    let longest = (0..start.len()).max_by_key(|&a| length(a)).unwrap_or(0);
-    let axis = (0..start.len())
-        .find(|&a| length(a) >= wanted)
+/// The axis the output is cut along and the bounds of bands holding about
+/// `BAND_BYTES` of native work each: the first axis long enough for that
+/// many bands, so each band is one stretch of the output, else the longest.
+fn bands(block: &Block, native_bytes: i64) -> (usize, Vec<i64>) {
+    let wanted = ((native_bytes + BAND_BYTES - 1) / BAND_BYTES).max(1);
+    let shape = &block.shape;
+    let longest = (0..shape.len()).max_by_key(|&a| shape[a]).unwrap_or(0);
+    let axis = (0..shape.len())
+        .find(|&a| shape[a] >= wanted)
         .unwrap_or(longest);
-    let count = wanted.min(length(axis));
-    let step = (length(axis) + count - 1) / count;
-    (0..count)
-        .map(|k| start[axis] + k * step)
-        .filter(|&low| low < stop[axis])
-        .map(|low| {
-            let mut piece = whole.clone();
-            piece.start[axis] = low;
-            piece.stop[axis] = (low + step).min(stop[axis]);
-            piece
-        })
-        .collect()
+    let length = shape.get(axis).copied().unwrap_or(1).max(1);
+    let count = wanted.min(length);
+    let step = (length + count - 1) / count;
+    let mut bounds: Vec<i64> = (0..count)
+        .map(|k| k * step)
+        .filter(|&b| b < length)
+        .collect();
+    bounds.push(length);
+    (axis, bounds)
+}
+
+/// A member's box cut at the bands' bounds along `axis`, each part added
+/// to its band.
+fn cut(block: &Block, m: usize, axis: usize, bounds: &[i64], bands: &mut [Vec<Piece>]) {
+    let (start, stop) = (block.out_start(m), block.out_stop(m));
+    if start.is_empty() {
+        bands[0].push(Piece {
+            member: m,
+            start: vec![],
+            stop: vec![],
+        });
+        return;
+    }
+    for (band, edge) in bounds.windows(2).enumerate() {
+        let (low, high) = (start[axis].max(edge[0]), stop[axis].min(edge[1]));
+        if low >= high {
+            continue;
+        }
+        let mut piece = Piece {
+            member: m,
+            start: start.to_vec(),
+            stop: stop.to_vec(),
+        };
+        (piece.start[axis], piece.stop[axis]) = (low, high);
+        bands[band].push(piece);
+    }
 }

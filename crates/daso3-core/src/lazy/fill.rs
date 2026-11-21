@@ -121,11 +121,12 @@ pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), F
     check_stats(block)?;
     let work = jobs::plan(block);
     let layout = Layout::of(block);
-    let natives = |i: usize| {
-        let piece = &work.pieces[i];
-        let how = work.natives[piece.member].as_ref().expect("a native piece");
-        // SAFETY: the piece is inside its member's box, inside the output.
-        unsafe { fill_piece(block, piece, how, dest, &layout) }
+    let natives = |band: usize| {
+        for piece in &work.bands[band] {
+            let how = work.natives[piece.member].as_ref().expect("a native piece");
+            // SAFETY: the piece is inside its member's box, inside the output.
+            unsafe { fill_piece(block, piece, how, dest, &layout) }
+        }
     };
     let serve = |host: &mut H| -> Result<(), Fail<H::Error>> {
         for task in &work.tasks {
@@ -133,11 +134,11 @@ pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), F
         }
         Ok(())
     };
-    if work.native_bytes(block) < INLINE_BYTES {
-        (0..work.pieces.len()).for_each(natives);
+    if work.native_bytes < INLINE_BYTES {
+        (0..work.bands.len()).for_each(natives);
         return serve(host);
     }
-    pool::alongside(work.pieces.len(), natives, || serve(host))
+    pool::alongside(work.bands.len(), natives, || serve(host))
 }
 
 /// Stat each distinct stored file once; one that is not what its metadata

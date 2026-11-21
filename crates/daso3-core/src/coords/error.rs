@@ -22,6 +22,8 @@ pub enum Kind {
     ZeroDivision,
     NotImplemented,
     Assertion,
+    /// A missing key; the message is the key, which Python shows quoted.
+    Key,
 }
 
 /// One argument a message is formatted with.
@@ -41,6 +43,8 @@ pub enum Arg {
     CoordDTypes(Vec<crate::coords::numeric::CoordDType>),
     /// The coordinate the failing call was made on, printed as its repr.
     This,
+    /// Another coordinate, printed as its repr.
+    Coord(crate::coords::request::Made),
     /// An array, printed as numpy prints it.
     Column(crate::values::Column),
     /// A value the bindings hold, by position among the call's inputs.
@@ -102,9 +106,9 @@ pub struct Error {
     /// A Python `str.format` template; `{}` fields take `args` in order.
     pub template: String,
     pub args: Vec<Arg>,
-    /// Whether dascore raises it inside a pydantic validator, which wraps
-    /// it in a `ValidationError`.
-    pub validated: bool,
+    /// The pydantic model whose validator dascore raises it in, which wraps
+    /// it in a `ValidationError` titled with the model's name.
+    pub validated: Option<&'static str>,
 }
 
 impl Error {
@@ -113,17 +117,25 @@ impl Error {
             kind,
             template: template.into(),
             args,
-            validated: false,
+            validated: None,
         }
     }
 
-    /// This error as raised inside dascore's constructor: the value and
+    /// This error as raised inside `NumericCoord`'s validator.
+    pub fn validated(self) -> Error {
+        self.validated_by("NumericCoord")
+    }
+
+    /// This error as raised inside a model's validator: the value and
     /// assertion errors pydantic wraps.
-    pub fn validated(mut self) -> Error {
-        self.validated |= matches!(
+    pub fn validated_by(mut self, model: &'static str) -> Error {
+        let wrapped = matches!(
             self.kind,
             Kind::Coord | Kind::Parameter | Kind::Value | Kind::Assertion | Kind::TimeOverflow
         );
+        if wrapped && self.validated.is_none() {
+            self.validated = Some(model);
+        }
         self
     }
 

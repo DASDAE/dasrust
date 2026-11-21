@@ -3,8 +3,8 @@
 
 use daso3_core::coords::error::{Arg, Error, Kind, WarningKind, take_warnings};
 use pyo3::exceptions::{
-    PyAssertionError, PyIndexError, PyNotImplementedError, PyOverflowError, PyTypeError,
-    PyValueError, PyZeroDivisionError,
+    PyAssertionError, PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError,
+    PyTypeError, PyValueError, PyZeroDivisionError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -75,6 +75,7 @@ fn args<'py>(
                     .call1((obj,))?,
                 None => PyString::new(py, "<coordinate>").into_any(),
             },
+            Arg::Coord(c) => crate::manager::public(py, &crate::manager::engine_object(py, c)?)?,
             Arg::Input(i) => inputs
                 .get(*i)
                 .cloned()
@@ -145,16 +146,17 @@ pub fn to_py_with<'py>(
         Kind::ZeroDivision => PyZeroDivisionError::new_err(message),
         Kind::NotImplemented => PyNotImplementedError::new_err(message),
         Kind::Assertion => PyAssertionError::new_err(message),
+        Kind::Key => PyKeyError::new_err(message),
     };
-    if error.validated {
-        return validation_error(py, err).unwrap_or_else(|e| e);
+    if let Some(model) = error.validated {
+        return validation_error(py, err, model).unwrap_or_else(|e| e);
     }
     err
 }
 
 /// The pydantic `ValidationError` dascore's constructor raises around an
 /// error; the input it shows is not reproduced.
-fn validation_error(py: Python<'_>, inner: PyErr) -> PyResult<PyErr> {
+fn validation_error(py: Python<'_>, inner: PyErr, model: &str) -> PyResult<PyErr> {
     let kind = if inner.is_instance_of::<PyAssertionError>(py) {
         "assertion_error"
     } else {
@@ -168,7 +170,7 @@ fn validation_error(py: Python<'_>, inner: PyErr) -> PyResult<PyErr> {
     context.set_item("error", inner.value(py))?;
     line.set_item("ctx", context)?;
     let class = py.import("pydantic_core")?.getattr("ValidationError")?;
-    let out = class.call_method1("from_exception_data", ("NumericCoord", [line]))?;
+    let out = class.call_method1("from_exception_data", (model, [line]))?;
     Ok(PyErr::from_value(out))
 }
 

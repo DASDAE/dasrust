@@ -21,6 +21,15 @@ pub enum Made {
     Text(Arc<StringCoord>),
 }
 
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Made::Numeric(c) => c.fmt(f),
+            Made::Text(t) => write!(f, "StringCoord{:?}", t.shape()),
+        }
+    }
+}
+
 impl From<NumericCoord> for Made {
     fn from(coord: NumericCoord) -> Made {
         Made::Numeric(Arc::new(coord))

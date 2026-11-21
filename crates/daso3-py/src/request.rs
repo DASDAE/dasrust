@@ -27,7 +27,7 @@ fn opt<'py, T>(
 }
 
 /// An engine coordinate of either class.
-fn made_in(value: &Bound<'_, PyAny>) -> Option<Made> {
+pub fn made_in(value: &Bound<'_, PyAny>) -> Option<Made> {
     if let Ok(c) = value.cast::<Coord>() {
         return Some(Made::Numeric(c.get().inner.clone()));
     }

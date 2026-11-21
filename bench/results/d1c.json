@@ -1,0 +1,155 @@
+{
+  "label": "d1c",
+  "created": "2026-11-21T10:45:54+00:00",
+  "commit": "4b22bca",
+  "dirty": false,
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev715+gaa8612523",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "get_example_patch": {
+      "dascore": {
+        "median_s": 0.002651388509548269,
+        "min_s": 0.002608192997286096,
+        "n": 376
+      },
+      "daso3": {
+        "median_s": 0.0026312539994250983,
+        "min_s": 0.002603588014608249,
+        "n": 380,
+        "threads": 16
+      }
+    },
+    "get_coord(data=1e6 float64 grid)": {
+      "dascore": {
+        "median_s": 0.009141679998720065,
+        "min_s": 0.009035887982463464,
+        "n": 109
+      },
+      "daso3": {
+        "median_s": 0.006176060007419437,
+        "min_s": 0.005886900005862117,
+        "n": 161,
+        "threads": 16
+      }
+    },
+    "get_coord(data=1e6 labels)": {
+      "dascore": {
+        "median_s": 0.03951256950676907,
+        "min_s": 0.03897137800231576,
+        "n": 26
+      },
+      "daso3": {
+        "median_s": 0.01794878699001856,
+        "min_s": 0.01749729600851424,
+        "n": 56,
+        "threads": 16
+      }
+    },
+    "get_coord(data=1e6 float32 labels)": {
+      "dascore": {
+        "median_s": 0.019537833984941244,
+        "min_s": 0.019323104992508888,
+        "n": 51
+      },
+      "daso3": {
+        "median_s": 0.01853609600220807,
+        "min_s": 0.017906781984493136,
+        "n": 54,
+        "threads": 16
+      }
+    },
+    "select on a 1e6 grid": {
+      "dascore": {
+        "median_s": 6.0042497352696955e-05,
+        "min_s": 5.8560981415212154e-05,
+        "n": 16518
+      },
+      "daso3": {
+        "median_s": 7.163995178416371e-06,
+        "min_s": 6.885005859658122e-06,
+        "n": 138654,
+        "threads": 16
+      }
+    },
+    "align_to of two 1e7 exact grids": {
+      "dascore": {
+        "median_s": 12.507524663989898,
+        "min_s": 12.297916051000357,
+        "n": 3
+      },
+      "daso3": {
+        "median_s": 8.800008799880743e-06,
+        "min_s": 8.420000085607171e-06,
+        "n": 113183,
+        "threads": 16
+      }
+    },
+    "1e6 grid values": {
+      "dascore": {
+        "median_s": 0.005787068017525598,
+        "min_s": 0.005648958991514519,
+        "n": 173
+      },
+      "daso3": {
+        "median_s": 0.0011173329839948565,
+        "min_s": 0.0006977399752940983,
+        "n": 875,
+        "threads": 16
+      }
+    },
+    "CoordManager.update(time=...) on the example coords": {
+      "dascore": {
+        "median_s": 0.0003175360179739073,
+        "min_s": 0.00031046298681758344,
+        "n": 3138
+      },
+      "daso3": {
+        "median_s": 7.82939896453172e-05,
+        "min_s": 7.634700159542263e-05,
+        "n": 12671,
+        "threads": 16
+      }
+    },
+    "CoordManager.to_summary_dict() on the example coords": {
+      "dascore": {
+        "median_s": 4.5375985791906714e-05,
+        "min_s": 4.296298720873892e-05,
+        "n": 21973
+      },
+      "daso3": {
+        "median_s": 4.116000491194427e-05,
+        "min_s": 3.934299456886947e-05,
+        "n": 24222,
+        "threads": 16
+      }
+    },
+    "1000 coord_map['time'] accesses": {
+      "dascore": {
+        "median_s": 5.6334014516323805e-05,
+        "min_s": 5.286600207909942e-05,
+        "n": 17726
+      },
+      "daso3": {
+        "median_s": 0.00011768998228944838,
+        "min_s": 0.00011487098527140915,
+        "n": 8485,
+        "threads": 16
+      }
+    },
+    "1000 get_array('time') calls": {
+      "dascore": {
+        "median_s": 0.0043325169826857746,
+        "min_s": 0.004276220017345622,
+        "n": 231
+      },
+      "daso3": {
+        "median_s": 0.00043502950575202703,
+        "min_s": 0.0004214600194245577,
+        "n": 2288,
+        "threads": 16
+      }
+    }
+  }
+}

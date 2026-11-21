@@ -93,11 +93,16 @@ def emptied(coord, axes):
     return tuple(shape)
 
 
-def public(out, coord):
-    """An engine result as the public object: the coordinate itself where it is."""
-    if out is coord._e:
+def public(out, coord=None):
+    """
+    An engine result as the public object: coord itself where it is, engine
+    coordinates wrapped, anything else (labels, None) as it is.
+    """
+    if coord is not None and out is coord._e:
         return coord
-    return wrap(out) if isinstance(out, _engine.Coord) else out
+    if isinstance(out, _engine.Coord):
+        return wrap(out)
+    return wrap_string(out) if isinstance(out, _engine.StringCoord) else out
 
 
 def request(kwargs, coord=None):
@@ -280,15 +285,6 @@ def summary_fields(summary):
         "terms": None if num is None else terms,
         "units": units(summary.units),
     }
-
-
-def made(out, coord=None):
-    """The public coordinate of an engine result; coord itself where it is."""
-    if coord is not None and out is coord._e:
-        return coord
-    if isinstance(out, _engine.StringCoord):
-        return wrap_string(out)
-    return None if out is None else wrap(out)
 
 
 def bound(coord, value, relative):

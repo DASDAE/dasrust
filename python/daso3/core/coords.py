@@ -166,18 +166,18 @@ class NumericCoord(RichRepr):
         changed = _edge.changed(self, kwargs)
         limits = _edge.limits(self, changed)
         out, convert = self._e.update(_edge.request(kwargs, self), limits)
-        out = _edge.made(out, self)
+        out = _edge.public(out, self)
         return out.convert_units(changed["units"]) if convert else out
 
     def update_limits(self, min=None, max=None, step=None, **kwargs):
         """Update the limits or sampling of the coordinates."""
         limits = _edge.limits(self, {"min": min, "max": max, "step": step})
         out = self._e.update_limits(limits, _edge.request(kwargs, self))
-        return _edge.made(out, self)
+        return _edge.public(out, self)
 
     def new(self, **kwargs):
         """Update coordinate; the runs are kept unless the labels change."""
-        return _edge.made(self._e.new(_edge.request(kwargs, self)), self)
+        return _edge.public(self._e.new(_edge.request(kwargs, self)), self)
 
     def _shifted(self, delta):
         return _edge.public(self._e.shifted(delta), self)
@@ -212,7 +212,7 @@ class NumericCoord(RichRepr):
         """Get a reduced coordinate."""
         values = _edge.reduced(self, dim_reduce)
         out = self._e.reduce(dim_reduce, values, _edge.max_index_runs())
-        return _edge.made(out, self)
+        return _edge.public(out, self)
 
     def set_units(self, units):
         """Set new units on coordinates."""
@@ -540,7 +540,7 @@ def get_coord(
 ):
     """Return a coordinate from provided inputs."""
     given = {k: v for k, v in dict(locals()).items() if v is not None}
-    return _edge.made(_engine.get_coord(_edge.request(given)))
+    return _edge.public(_engine.get_coord(_edge.request(given)))
 
 
 def concat_coords(*coords, units=None):

@@ -159,7 +159,7 @@ pub fn shifted(coord: &NumericCoord, delta: Num) -> Result<Arc<NumericCoord>> {
             Run::Blank(_) => return Err(Error::assertion("")),
             Run::Labels(w) => {
                 let labels = coord.run_labels(run, None)?;
-                let moved = crate::values::num::quietly(|| add_scalar(&labels, delta))?;
+                let moved = add_scalar(&labels, delta)?;
                 let dtype = crate::coords::numeric::CoordDType::native(moved.dtype());
                 let store = crate::coords::index::stored_shaped(&moved, &dtype, w.shape());
                 Run::Labels(crate::coords::window::Window::whole(Arc::new(store)))
@@ -361,19 +361,10 @@ fn on_step(coord: &NumericCoord, step: Num) -> Result<Arc<NumericCoord>> {
     }
     let first = values.get(0);
     let mut positions = vec![];
-    let mut invalid = false;
     for v in values.nums() {
-        let ratio = crate::values::num::quietly(|| (v - first).and_then(|d| d / step))?;
+        let ratio = ((v - first)? / step)?;
         let ratio = ratio.cast(NumTy::PyFloat).as_f64().round_ties_even();
-        invalid |= !ratio.is_finite();
         positions.push(Num::f64(ratio).cast(NumTy::I64));
-    }
-    if invalid {
-        crate::coords::error::warn(crate::coords::error::Warning {
-            kind: crate::coords::error::WarningKind::Runtime,
-            template: "invalid value encountered in cast".into(),
-            args: vec![],
-        });
     }
     if positions.windows(2).any(|w| w[0].num_eq(w[1])) {
         return Err(crate::err!(
@@ -384,9 +375,7 @@ fn on_step(coord: &NumericCoord, step: Num) -> Result<Arc<NumericCoord>> {
     }
     let mut placed = vec![];
     for p in positions {
-        placed.push(crate::values::num::quietly(|| {
-            (p * step).and_then(|x| first + x)
-        })?);
+        placed.push(((p * step)? + first)?);
     }
     let dtype = placed[0].dtype();
     let column = Column::from_nums(&dtype, placed)

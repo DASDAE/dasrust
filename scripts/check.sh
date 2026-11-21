@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run every check: Rust format, lints and tests, the engine build, then Python
-# lint and tests. Expects the venv from .agents/agents.md "Checks".
+# lint and tests. Expects the venv from .agents/agents.md "Checks"; arguments
+# go to pytest.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -16,4 +17,4 @@ cargo test
 maturin develop --release --skip-install
 ruff check python tests bench scripts
 ruff format --check python tests bench scripts
-pytest tests -n 3
+pytest tests -n 3 "$@"

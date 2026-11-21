@@ -363,8 +363,7 @@ pub fn range_coord(
     dtype: Option<CoordDType>,
 ) -> Result<NumericCoord> {
     let (run, inferred) = range_run(range)?;
-    NumericCoord::at(
-        crate::coords::error::Site::Range,
+    NumericCoord::validated(
         vec![run],
         Some(dtype.unwrap_or(CoordDType::native(inferred))),
         units,
@@ -461,9 +460,8 @@ pub fn from_runs(
     units: Option<Arc<str>>,
     step: Option<Step>,
 ) -> Result<NumericCoord> {
-    let site = crate::coords::error::Site::Runs;
     let out =
-        NumericCoord::at(site, runs, dtype, units, step.and_then(Step::num))?.stating(step)?;
+        NumericCoord::validated(runs, dtype, units, step.and_then(Step::num))?.stating(step)?;
     let Some(blank) = out.blank_run() else {
         return Ok(out);
     };
@@ -614,15 +612,7 @@ pub fn exact_coord(
         }
         None => (labels_to_runs(store, values)?, dtype),
     };
-    let arrays = runs.iter().any(|r| matches!(r, Run::Labels(_)));
-    NumericCoord::shown(
-        crate::coords::error::Site::Labels,
-        arrays,
-        runs,
-        Some(dtype),
-        units,
-        None,
-    )
+    NumericCoord::validated(runs, Some(dtype), units, None)
 }
 
 /// A step declared on stored labels, as the scalar they are measured in
@@ -748,10 +738,7 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
             Some(Step::Num(spacing)),
             Some(vec![n]),
         );
-        let quiet = crate::values::num::take_numpy_warnings();
-        let found = range_run(&range);
-        restore_numpy_warnings(quiet);
-        if let Ok((grid, _)) = found {
+        if let Ok((grid, _)) = range_run(&range) {
             grids.push(grid);
         }
     }
@@ -768,12 +755,6 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
         }
     }
     Ok(stored())
-}
-
-/// Put back the numpy warnings issued before a quiet stretch (np.errstate).
-fn restore_numpy_warnings(before: Vec<&'static str>) {
-    let _ = crate::values::num::take_numpy_warnings();
-    crate::values::num::push_numpy_warnings(before);
 }
 
 /// Labels placed on a declared step's grid (`_step_runs`): a grid per

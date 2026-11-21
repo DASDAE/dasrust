@@ -8,7 +8,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
+use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use crate::convert::{dtype_out, num_out};
 use daso3_core::coords::numeric::CoordDType;
@@ -124,9 +124,7 @@ pub fn to_py_with<'py>(
             Err(e) => e,
         }
     };
-    let validator = error.validator.clone();
     let err = match error.kind {
-        Kind::UFunc => numpy_refusal(py, &error).unwrap_or_else(|e| e),
         Kind::Coord => dascore("CoordError"),
         Kind::Parameter => dascore("ParameterError"),
         Kind::CoordSort => dascore("CoordSortError"),
@@ -141,85 +139,29 @@ pub fn to_py_with<'py>(
         Kind::NotImplemented => PyNotImplementedError::new_err(message),
         Kind::Assertion => PyAssertionError::new_err(message),
     };
-    match validator {
-        Some(v) => validation_error(py, err, &v).unwrap_or_else(|e| e),
-        None => err,
+    if error.validated {
+        return validation_error(py, err).unwrap_or_else(|e| e);
     }
-}
-
-/// numpy's own exception for a ufunc it has no loop for, raised by asking
-/// numpy to run it on zeros of the operand dtypes.
-fn numpy_refusal(py: Python<'_>, error: &Error) -> PyResult<PyErr> {
-    let (Some(Arg::Str(op)), Some(Arg::DType(a)), Some(Arg::DType(b))) =
-        (error.args.first(), error.args.get(1), error.args.get(2))
-    else {
-        return Ok(PyTypeError::new_err(error.template.clone()));
-    };
-    let np = crate::convert::numpy(py)?;
-    let zero = |d: &daso3_core::values::DType| {
-        np.getattr("zeros")?
-            .call1(((), dtype_out(py, &CoordDType::native(d.clone()))?))
-    };
-    match np.getattr(op.as_str())?.call1((zero(a)?, zero(b)?)) {
-        Err(e) => Ok(e),
-        Ok(_) => Ok(PyTypeError::new_err(format!(
-            "ufunc '{op}' cannot use operands with types {a} and {b}"
-        ))),
-    }
+    err
 }
 
 /// The pydantic `ValidationError` dascore's constructor raises around an
-/// error, its input rebuilt as the call site passed it.
-fn validation_error(
-    py: Python<'_>,
-    inner: PyErr,
-    v: &daso3_core::coords::error::Validator,
-) -> PyResult<PyErr> {
-    use daso3_core::coords::error::Site;
-    use daso3_core::coords::run::Run;
-    let site = match v.site {
-        Site::Range => "range",
-        Site::Blank => "blank",
-        Site::Labels => "labels",
-        Site::WithRuns => "with_runs",
-        Site::Concat => "concat",
-        Site::Units => "units",
-        Site::Runs => "runs",
+/// error; the input it shows is not reproduced.
+fn validation_error(py: Python<'_>, inner: PyErr) -> PyResult<PyErr> {
+    let kind = if inner.is_instance_of::<PyAssertionError>(py) {
+        "assertion_error"
+    } else {
+        "value_error"
     };
-    let sources = PyDict::new(py);
-    let mut runs = vec![];
-    for run in &v.runs {
-        if let Run::Labels(w) = run {
-            let array = crate::convert::store_array(py, &w.store)?;
-            sources.set_item(w.store.id().to_string(), &array)?;
-            if v.arrays {
-                runs.push(crate::convert::window_view(
-                    py, &array, w.offset, w.count, w.stride,
-                )?);
-                continue;
-            }
-        }
-        runs.push(crate::coord::run_out(py, run)?.into_any());
-    }
-    let dtype = match &v.dtype {
-        Some(d) => dtype_out(py, d)?,
-        None => py.None().into_bound(py),
-    };
-    let step = match v.step {
-        Some(s) => num_out(py, s)?.into_bound(py),
-        None => py.None().into_bound(py),
-    };
-    let build = py.import("daso3.core._view")?.getattr("validation_error")?;
-    let error = inner.value(py).clone();
-    let out = build.call1((
-        site,
-        PyList::new(py, runs)?,
-        sources,
-        v.units.as_deref(),
-        dtype,
-        step,
-        error,
-    ))?;
+    let line = PyDict::new(py);
+    line.set_item("type", kind)?;
+    line.set_item("loc", PyTuple::empty(py))?;
+    line.set_item("input", py.None())?;
+    let context = PyDict::new(py);
+    context.set_item("error", inner.value(py))?;
+    line.set_item("ctx", context)?;
+    let class = py.import("pydantic_core")?.getattr("ValidationError")?;
+    let out = class.call_method1("from_exception_data", ("NumericCoord", [line]))?;
     Ok(PyErr::from_value(out))
 }
 
@@ -234,9 +176,6 @@ pub fn issue_warnings(py: Python<'_>, this: Option<&Bound<'_, PyAny>>) -> PyResu
         let category = match w.kind {
             WarningKind::DasCore => py.import("dascore.warnings")?.getattr("DASCoreWarning")?,
             WarningKind::User => py.get_type::<pyo3::exceptions::PyUserWarning>().into_any(),
-            WarningKind::Runtime => py
-                .get_type::<pyo3::exceptions::PyRuntimeWarning>()
-                .into_any(),
         };
         let message = format(py, &w.template, &w.args, this, &[])?;
         let kwargs = PyDict::new(py);

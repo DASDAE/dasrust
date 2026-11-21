@@ -10,8 +10,6 @@ from collections.abc import Mapping
 
 import dascore.core.coords as dcc
 import numpy as np
-from dascore.units import get_quantity
-from pydantic_core import ValidationError
 
 from daso3 import _engine
 from daso3.core import _edge
@@ -74,26 +72,3 @@ def state(coord) -> tuple:
 def rebuild(runs, sources, dtype, units, step):
     """A coordinate from its state, exactly as it was."""
     return _edge.wrap(_engine.coord_new(runs, sources, dtype, units, step))
-
-
-# the keys each constructor call site passes, in order
-_KEYS = {
-    "range": ("runs", "units", "dtype"),
-    "blank": ("runs", "step", "units", "dtype"),
-    "labels": ("runs", "units", "dtype"),
-    "with_runs": ("runs", "units", "dtype", "step", "sources"),
-    "concat": ("runs", "sources", "dtype", "units"),
-    "units": ("runs", "units", "dtype", "step"),
-    "runs": ("runs", "sources", "units", "dtype", "step"),
-}
-
-
-def validation_error(site, runs, sources, units, dtype, step, error):
-    """The ValidationError dascore's constructor raises around an error."""
-    shown = tuple(_CLASSES[x[0]](*x[1:]) if isinstance(x, tuple) else x for x in runs)
-    given = {"runs": shown, "sources": sources, "units": get_quantity(units)}
-    given.update(dtype=dtype, step=step)
-    data = {key: given[key] for key in _KEYS[site]}
-    kind = "assertion_error" if isinstance(error, AssertionError) else "value_error"
-    line = {"type": kind, "loc": (), "input": data, "ctx": {"error": error}}
-    return ValidationError.from_exception_data("NumericCoord", [line])

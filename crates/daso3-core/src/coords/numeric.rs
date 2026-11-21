@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::coords::blank::Blank;
 use crate::coords::build::Step;
-use crate::coords::error::{Error, Kind, Result, Warning, WarningKind, warn};
+use crate::coords::error::{Error, Kind, Result};
 use crate::coords::run::{Run, fuse};
 use crate::coords::window::Window;
 use crate::err;
@@ -189,35 +189,15 @@ impl NumericCoord {
         })
     }
 
-    /// `new` as called from `site`, so a validation error shows its input.
-    pub fn at(
-        site: crate::coords::error::Site,
+    /// `new` where dascore calls its constructor, whose validator wraps
+    /// what it refuses in a `ValidationError`.
+    pub fn validated(
         runs: Vec<Run>,
         dtype: Option<CoordDType>,
         units: Option<Arc<str>>,
         step: Option<Num>,
     ) -> Result<NumericCoord> {
-        NumericCoord::shown(site, false, runs, dtype, units, step)
-    }
-
-    /// `at`, stating whether stored runs were given as arrays.
-    pub fn shown(
-        site: crate::coords::error::Site,
-        arrays: bool,
-        runs: Vec<Run>,
-        dtype: Option<CoordDType>,
-        units: Option<Arc<str>>,
-        step: Option<Num>,
-    ) -> Result<NumericCoord> {
-        let validator = crate::coords::error::Validator {
-            site,
-            runs: runs.clone(),
-            arrays,
-            dtype: dtype.clone(),
-            units: units.clone(),
-            step,
-        };
-        NumericCoord::new(runs, dtype, units, step).map_err(|e| e.in_validator(validator))
+        NumericCoord::new(runs, dtype, units, step).map_err(Error::validated)
     }
 
     /// One stored run holding these labels exactly (`from_labels`).
@@ -244,8 +224,7 @@ impl NumericCoord {
         dtype: Option<CoordDType>,
     ) -> Result<NumericCoord> {
         let run = Run::Blank(Blank::new(shape, start, stop));
-        let site = crate::coords::error::Site::Blank;
-        NumericCoord::at(site, vec![run], dtype, units, step.and_then(Step::num))?.stating(step)
+        NumericCoord::validated(vec![run], dtype, units, step.and_then(Step::num))?.stating(step)
     }
 
     /// This blank stating a fraction or tuple step as it was given.
@@ -260,8 +239,7 @@ impl NumericCoord {
     /// (`_with_runs`).
     pub fn with_runs(&self, runs: Vec<Run>, dtype: Option<CoordDType>) -> Result<NumericCoord> {
         let dtype = dtype.unwrap_or_else(|| self.dtype.clone());
-        let site = crate::coords::error::Site::WithRuns;
-        NumericCoord::at(site, runs, Some(dtype), self.units.clone(), self.step)?
+        NumericCoord::validated(runs, Some(dtype), self.units.clone(), self.step)?
             .stating(self.fraction_step)
     }
 
@@ -654,8 +632,7 @@ pub fn strictly_monotonic(values: &Column) -> bool {
     }
 }
 
-/// `np.nanmin`/`np.nanmax` of a non-empty column, warning for one of only
-/// nulls as numpy does.
+/// `np.nanmin`/`np.nanmax` of a non-empty column; a null where all are.
 pub fn nan_extreme(values: &Column, upper: bool) -> Num {
     let mut best: Option<Num> = None;
     for v in values.nums() {
@@ -668,12 +645,5 @@ pub fn nan_extreme(values: &Column, upper: bool) -> Num {
             Some(b) => b,
         });
     }
-    best.unwrap_or_else(|| {
-        warn(Warning {
-            kind: WarningKind::Runtime,
-            template: "All-NaN slice encountered".into(),
-            args: vec![],
-        });
-        values.get(0)
-    })
+    best.unwrap_or_else(|| values.get(0))
 }

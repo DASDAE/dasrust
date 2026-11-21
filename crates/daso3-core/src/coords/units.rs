@@ -98,14 +98,6 @@ pub fn rebuild(
         }
     }
     let dtype = DType::promote_all(&dtypes).unwrap_or(DType::F64);
-    let site = crate::coords::error::Site::Units;
-    let out = NumericCoord::shown(
-        site,
-        true,
-        runs,
-        Some(CoordDType::native(dtype)),
-        units,
-        step,
-    )?;
+    let out = NumericCoord::validated(runs, Some(CoordDType::native(dtype)), units, step)?;
     Ok(Arc::new(out))
 }

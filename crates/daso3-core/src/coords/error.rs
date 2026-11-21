@@ -18,9 +18,6 @@ pub enum Kind {
     Value,
     Index,
     Type,
-    /// numpy refusing a ufunc for these operand types; the template's
-    /// first argument names the ufunc and the next two the dtypes.
-    UFunc,
     Overflow,
     ZeroDivision,
     NotImplemented,
@@ -96,38 +93,6 @@ impl From<DType> for Arg {
     }
 }
 
-/// Where dascore calls its coordinate constructor, which decides the input
-/// a pydantic `ValidationError` shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Site {
-    /// `_range_coord`: runs, units, dtype.
-    Range,
-    /// `_blank_coord`: runs, step, units, dtype.
-    Blank,
-    /// `from_labels` and `_exact_coord`: runs, units, dtype.
-    Labels,
-    /// `_with_runs`: runs, units, dtype, step, sources.
-    WithRuns,
-    /// `concat_coords`: runs, sources, dtype, units.
-    Concat,
-    /// `_convert_units`: runs, units, dtype, step.
-    Units,
-    /// `get_coord(runs=...)`: runs, sources, units, dtype, step.
-    Runs,
-}
-
-/// The constructor input a validation error shows.
-#[derive(Clone, Debug)]
-pub struct Validator {
-    pub site: Site,
-    pub runs: Vec<crate::coords::run::Run>,
-    /// Whether stored runs were given as the arrays they hold.
-    pub arrays: bool,
-    pub dtype: Option<crate::coords::numeric::CoordDType>,
-    pub units: Option<std::sync::Arc<str>>,
-    pub step: Option<Num>,
-}
-
 /// An error, as a class and a message to format.
 #[derive(Clone, Debug)]
 pub struct Error {
@@ -135,9 +100,9 @@ pub struct Error {
     /// A Python `str.format` template; `{}` fields take `args` in order.
     pub template: String,
     pub args: Vec<Arg>,
-    /// Set where dascore raises the error inside a pydantic validator,
-    /// which wraps it in a `ValidationError`.
-    pub validator: Option<Box<Validator>>,
+    /// Whether dascore raises it inside a pydantic validator, which wraps
+    /// it in a `ValidationError`.
+    pub validated: bool,
 }
 
 impl Error {
@@ -146,20 +111,17 @@ impl Error {
             kind,
             template: template.into(),
             args,
-            validator: None,
+            validated: false,
         }
     }
 
-    /// This error as raised inside dascore's constructor: the value errors
-    /// pydantic wraps.
-    pub fn in_validator(mut self, validator: Validator) -> Error {
-        let wrapped = matches!(
+    /// This error as raised inside dascore's constructor: the value and
+    /// assertion errors pydantic wraps.
+    pub fn validated(mut self) -> Error {
+        self.validated |= matches!(
             self.kind,
             Kind::Coord | Kind::Parameter | Kind::Value | Kind::Assertion | Kind::TimeOverflow
         );
-        if wrapped && self.validator.is_none() {
-            self.validator = Some(Box::new(validator));
-        }
         self
     }
 
@@ -212,7 +174,7 @@ impl From<NumError> for Error {
     fn from(error: NumError) -> Error {
         match error {
             NumError::Types { op, a, b } => Error::new(
-                Kind::UFunc,
+                Kind::Type,
                 "ufunc '{}' cannot use operands with types {!r} and {!r}",
                 vec![
                     Arg::Str(op.to_string()),
@@ -235,7 +197,6 @@ impl From<NumError> for Error {
 pub enum WarningKind {
     DasCore,
     User,
-    Runtime,
 }
 
 /// A warning to issue once the call returns.
@@ -257,17 +218,7 @@ pub fn warn(warning: Warning) {
     WARNINGS.with(|w| w.borrow_mut().push(warning));
 }
 
-/// The warnings issued on this thread since the last call, in order,
-/// numpy's own among them.
+/// The warnings issued on this thread since the last call, in order.
 pub fn take_warnings() -> Vec<Warning> {
-    let numpy = crate::values::num::take_numpy_warnings()
-        .into_iter()
-        .map(|message| Warning {
-            kind: WarningKind::Runtime,
-            template: message.to_string(),
-            args: vec![],
-        });
-    let mut out: Vec<Warning> = numpy.collect();
-    WARNINGS.with(|w| out.extend(w.borrow_mut().drain(..)));
-    out
+    WARNINGS.with(|w| w.borrow_mut().drain(..).collect())
 }

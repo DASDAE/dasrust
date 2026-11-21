@@ -48,9 +48,7 @@ pub fn concat(coords: &[Arc<NumericCoord>]) -> Result<Arc<NumericCoord>> {
     let parts: Vec<NumericCoord> = keyed.into_iter().map(|(_, p)| p).collect();
     check_chain(&parts, ascending)?;
     let runs: Vec<Run> = parts.iter().flat_map(|p| p.runs().to_vec()).collect();
-    let site = crate::coords::error::Site::Concat;
-    let out = NumericCoord::at(
-        site,
+    let out = NumericCoord::validated(
         runs,
         Some(CoordDType::native(dtype)),
         coords[0].units.clone(),

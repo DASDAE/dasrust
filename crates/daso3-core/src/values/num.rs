@@ -10,39 +10,6 @@ use super::exact::{floor_div, int_ratio_to_f64};
 /// The integer numpy stores NaT as.
 pub const NAT: i64 = i64::MIN;
 
-thread_local! {
-    static NUMPY_WARNINGS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The RuntimeWarnings numpy's scalar arithmetic would have issued.
-pub fn take_numpy_warnings() -> Vec<&'static str> {
-    NUMPY_WARNINGS.with(|w| std::mem::take(&mut *w.borrow_mut()))
-}
-
-thread_local! {
-    static QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-/// Run `f` as numpy runs array arithmetic under `np.errstate(all="ignore")`,
-/// or as array (not scalar) arithmetic: no scalar warnings.
-pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
-    QUIET.with(|q| q.set(q.get() + 1));
-    let out = f();
-    QUIET.with(|q| q.set(q.get() - 1));
-    out
-}
-
-/// Put back warnings taken while a computation ran quietly.
-pub fn push_numpy_warnings(messages: Vec<&'static str>) {
-    NUMPY_WARNINGS.with(|w| w.borrow_mut().extend(messages));
-}
-
-fn numpy_warns(message: &'static str) {
-    if QUIET.with(|q| q.get()) == 0 {
-        NUMPY_WARNINGS.with(|w| w.borrow_mut().push(message));
-    }
-}
-
 /// One number, typed as numpy or Python types it.
 #[derive(Clone, Copy, Debug)]
 pub enum Num {
@@ -342,33 +309,16 @@ impl Num {
                     Op::Add => x + y,
                     Op::Sub => x - y,
                     Op::Mul => x.wrapping_mul(y),
-                    Op::FloorDiv if y == 0 => {
-                        numpy_warns("divide by zero encountered in scalar floor_divide");
-                        0
-                    }
+                    Op::FloorDiv if y == 0 => 0,
                     Op::FloorDiv => floor_div(x, y),
                     Op::Div => unreachable!("integer division is computed in floats"),
                 };
-                if !t.holds(exact) {
-                    numpy_warns(match op {
-                        Op::Add => "overflow encountered in scalar add",
-                        Op::Sub => "overflow encountered in scalar subtract",
-                        Op::Mul => "overflow encountered in scalar multiply",
-                        _ => "overflow encountered in scalar floor_divide",
-                    });
-                }
                 Num::Int(t.wrap(exact), t)
             }
             (Num::Float(x, FloatTy::F32), Num::Float(y, _)) => {
-                let out = f64::from(float_op(x as f32, y as f32, op));
-                float_warning(x, y, out, op);
-                Num::Float(out, FloatTy::F32)
+                Num::Float(f64::from(float_op(x as f32, y as f32, op)), FloatTy::F32)
             }
-            (Num::Float(x, t), Num::Float(y, _)) => {
-                let out = float_op(x, y, op);
-                float_warning(x, y, out, op);
-                Num::Float(out, t)
-            }
+            (Num::Float(x, t), Num::Float(y, _)) => Num::Float(float_op(x, y, op), t),
             (Num::PyFloat(x), Num::PyFloat(y)) => {
                 if matches!(op, Op::Div | Op::FloorDiv) && y == 0.0 {
                     return Err(NumError::ZeroDivision("float division by zero"));
@@ -618,36 +568,6 @@ impl FloorFloat for f32 {
     fn floor_f(self) -> f32 {
         self.floor()
     }
-}
-
-/// The RuntimeWarning numpy's scalar float arithmetic issues, if any:
-/// a NaN from numbers, an infinity from finite numbers.
-fn float_warning(x: f64, y: f64, out: f64, op: Op) {
-    let divide = matches!(op, Op::Div | Op::FloorDiv);
-    let message = if out.is_nan() && !x.is_nan() && !y.is_nan() {
-        match op {
-            Op::Add => "invalid value encountered in scalar add",
-            Op::Sub => "invalid value encountered in scalar subtract",
-            Op::Mul => "invalid value encountered in scalar multiply",
-            Op::Div => "invalid value encountered in scalar divide",
-            Op::FloorDiv => "invalid value encountered in scalar floor_divide",
-        }
-    } else if out.is_infinite() && x.is_finite() && y.is_finite() {
-        match op {
-            _ if divide && y == 0.0 && op == Op::Div => {
-                "divide by zero encountered in scalar divide"
-            }
-            _ if divide && y == 0.0 => "divide by zero encountered in scalar floor_divide",
-            Op::Add => "overflow encountered in scalar add",
-            Op::Sub => "overflow encountered in scalar subtract",
-            Op::Mul => "overflow encountered in scalar multiply",
-            Op::Div => "overflow encountered in scalar divide",
-            Op::FloorDiv => "overflow encountered in scalar floor_divide",
-        }
-    } else {
-        return;
-    };
-    numpy_warns(message);
 }
 
 fn python_int(a: i128, b: i128, op: Op) -> Result<Num, NumError> {

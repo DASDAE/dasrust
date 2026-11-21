@@ -520,9 +520,7 @@ fn float_index(
     let (start, step) = (grid.origin, grid.step);
     if array {
         // np.round(x, 10) of the array path, then the reached-label check
-        let ratio = crate::values::num::quietly(|| (value - start).and_then(|d| d / step))?
-            .cast(NumTy::PyFloat)
-            .as_f64();
+        let ratio = ((value - start)? / step)?.cast(NumTy::PyFloat).as_f64();
         let fraction = crate::values::exact::np_round(ratio, 10);
         let out = if forward {
             fraction.ceil()

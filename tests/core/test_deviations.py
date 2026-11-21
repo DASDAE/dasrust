@@ -1,8 +1,11 @@
 """The deliberate differences from dascore listed in docs/deviations.md."""
 
 import numpy as np
+import pytest
+from pydantic_core import ValidationError
 
 import daso3
+from boundary import both, run, take_ledger
 
 
 class TestEmpty:
@@ -13,3 +16,34 @@ class TestEmpty:
         coord = daso3.core.get_coord(data=np.array(5.0))
         out = coord.empty()
         assert out._partial and out.shape == () and out.dtype == np.float64
+
+
+def _snap_by_time(dc):
+    """An int coordinate snapped by a time step, which numpy refuses."""
+    coord = dc.core.get_coord(data=np.array([0, 1, 3]))
+    return coord.snap(step=np.timedelta64(1, "s"))
+
+
+def _int8_overflow(dc):
+    """An int8 grid running past int8, which dascore's validator refuses."""
+    return dc.core.get_coord(start=np.int8(100), step=np.int8(100), shape=(3,))
+
+
+class TestIncidental:
+    """Incidental exceptions match by class of failure."""
+
+    def test_numpy_refusal_is_a_builtin_type_error(self):
+        """Where dascore raises numpy's TypeError subclass, daso3 raises TypeError."""
+        with pytest.raises(TypeError) as info:
+            _snap_by_time(daso3)
+        assert type(info.value) is TypeError
+        both(_snap_by_time)
+
+    def test_no_numpy_warnings_or_validator_input(self):
+        """Where dascore warns of overflow and shows its input, daso3 does neither."""
+        made = run(_int8_overflow, daso3)
+        assert isinstance(made.error, ValidationError) and not made.warnings
+        assert "exceeds the int8 range" in str(made.error)
+        take_ledger()
+        both(_int8_overflow)
+        assert take_ledger() == {"RuntimeWarning": 1, "ValidationError input": 1}

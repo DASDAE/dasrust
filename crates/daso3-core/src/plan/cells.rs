@@ -239,6 +239,47 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
     out
 }
 
+/// A coordinate envelope column's values as group keys, as the frame
+/// shows them; None for a column of no coordinate. A coordinate riding
+/// `riding` is joined along it member by member, so there its keys only
+/// say it is held and on which dimensions (`_mark_riders`).
+pub fn envelope_values(rel: &Relation, column: &str, riding: Option<&str>) -> Option<Vec<Key>> {
+    let (name, end) = ["_min", "_max", "_step"]
+        .iter()
+        .find_map(|e| column.strip_suffix(e).map(|n| (n, *e)))?;
+    rel.coords_named(name).next()?;
+    let n = rel.len();
+    let mut out = vec![Key::Missing; n];
+    let shown = super::along::shown(rel, name);
+    for col in rel.coords_named(name).filter(|c| shown.contains(&c.family)) {
+        let b = match end {
+            "_min" => &col.lo,
+            "_max" => &col.hi,
+            _ => &col.step,
+        };
+        for (i, slot) in out.iter_mut().enumerate() {
+            if !col.held(i) || b.is_null(i) {
+                continue;
+            }
+            let dims = if col.dims.is_valid(i) {
+                col.dims.value(i)
+            } else {
+                name
+            };
+            if riding.is_some_and(|d| name != d && dims.split(',').any(|x| x == d)) {
+                *slot = Key::Str(Arc::from(format!("<rides the merged dimension> {dims}")));
+                continue;
+            }
+            *slot = match b {
+                crate::relation::Bounds::Num(a) => Key::num(a.value(i)),
+                crate::relation::Bounds::Ticks(a) => Key::Ticks(a.value(i), true),
+                crate::relation::Bounds::Str(a) => Key::Str(Arc::from(a.value(i))),
+            };
+        }
+    }
+    Some(out)
+}
+
 /// Each relation row's value of a frame column, as a group key.
 pub fn values(rel: &Relation, name: &str) -> Vec<Key> {
     let n = rel.len();

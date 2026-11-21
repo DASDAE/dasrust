@@ -267,6 +267,28 @@ pub fn identity(
 }
 
 impl Stated {
+    /// The definition of a coordinate the members hold without values
+    /// that can be stated: its identity where it has one, its units.
+    pub fn held(key: Option<Arc<str>>, units: Option<Arc<str>>) -> Def {
+        Stated::bare(key, units.clone()).unwrap_or_else(|| {
+            let text = format!("{:?}", ("float64", &units));
+            Def {
+                key: Arc::from(format!("sum:{}", digest(&[text.as_bytes()]))),
+                family: Family::Num,
+                dtype: Some(Arc::from("float64")),
+                len: None,
+                units,
+                exact: false,
+                min: None,
+                max: None,
+                step: None,
+                terms: None,
+                run_count: None,
+                runs: vec![],
+            }
+        })
+    }
+
     /// The definition of a coordinate the rows hold without values, which
     /// only a value identity states.
     fn bare(key: Option<Arc<str>>, units: Option<Arc<str>>) -> Option<Def> {
@@ -405,6 +427,7 @@ pub fn chunked(
     name: &str,
     trimmed: &HashSet<String>,
     token: &str,
+    conflict: crate::plan::chunk::Conflict,
 ) -> Relation {
     let family = plan.family.unwrap_or(Family::Num);
     let rows: Vec<Row<'_>> = plan
@@ -434,7 +457,32 @@ pub fn chunked(
             }
         })
         .collect();
-    restate(rel, &plan.policed, &rows, name, trimmed, token)
+    let at: std::collections::HashMap<i64, usize> = plan
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(j, o)| (o.id, j))
+        .collect();
+    let mut fed: Vec<Vec<crate::plan::aux::Fed>> = plan.outputs.iter().map(|_| vec![]).collect();
+    for m in &plan.members {
+        fed[at[&m.output]].push(fed_of(m, m.modified));
+    }
+    let joined = Joined {
+        fed,
+        concat: false,
+        conflict,
+    };
+    restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+}
+
+/// A member as the description of its output reads it.
+fn fed_of(m: &crate::plan::chunk::Member, modified: bool) -> crate::plan::aux::Fed {
+    crate::plan::aux::Fed {
+        row: m.row,
+        window: m.modified.then(|| (m.lo.clone(), m.hi.clone())),
+        units: m.units.clone(),
+        modified,
+    }
 }
 
 /// A concat plan's outputs as a relation: the joined dimension stated from
@@ -445,6 +493,7 @@ pub fn concatenated(
     name: &str,
     trimmed: &HashSet<String>,
     token: &str,
+    conflict: crate::plan::chunk::Conflict,
 ) -> Relation {
     let rows: Vec<Row<'_>> = plan
         .outputs
@@ -511,11 +560,36 @@ pub fn concatenated(
             }
         })
         .collect();
-    restate(rel, &plan.policed, &rows, name, trimmed, token)
+    let fed = plan
+        .outputs
+        .iter()
+        .map(|o| {
+            o.members
+                .iter()
+                .map(|m| fed_of(m, m.modified || rel.rows.modified.value(m.row)))
+                .collect()
+        })
+        .collect();
+    let joined = Joined {
+        fed,
+        concat: true,
+        conflict,
+    };
+    restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+}
+
+/// How a plan joined its members, for describing what they hold off
+/// their dimensions.
+struct Joined {
+    /// Each output's members.
+    fed: Vec<Vec<crate::plan::aux::Fed>>,
+    concat: bool,
+    conflict: crate::plan::chunk::Conflict,
 }
 
 /// Output rows as a relation: the planned dimension's definitions given,
-/// the others and the attrs carried from each row's first relation row.
+/// the others and the attrs carried from each row's first relation row,
+/// the coordinates off their dimensions described from their members.
 fn restate(
     rel: &Relation,
     policed: &[String],
@@ -523,6 +597,7 @@ fn restate(
     name: &str,
     trimmed: &HashSet<String>,
     token: &str,
+    joined: Joined,
 ) -> Relation {
     use crate::relation::{AttrCol, AttrValues};
     let n = rows.len();
@@ -626,6 +701,19 @@ fn restate(
             let code = defs.code(stated.def());
             let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
             put((c.name.clone(), c.family), j, code, Arc::from(cdims), dtype);
+        }
+    }
+    let outputs: Vec<(Option<Arc<str>>, Vec<crate::plan::aux::Fed>)> = rows
+        .iter()
+        .map(|o| o.dims.clone())
+        .zip(joined.fed)
+        .collect();
+    let held = crate::plan::aux::aux(rel, &outputs, name, trimmed, joined.concat, joined.conflict);
+    for (j, held) in held.into_iter().enumerate() {
+        for h in held {
+            let dtype = h.def.dtype.clone();
+            let code = defs.code(h.def);
+            put((h.name, h.family), j, code, h.dims, dtype);
         }
     }
     let defs = Arc::new(defs);

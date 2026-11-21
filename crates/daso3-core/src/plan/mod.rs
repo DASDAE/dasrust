@@ -5,6 +5,7 @@
 //! operation, so every answer is what dascore's planner gives.
 
 pub mod along;
+pub mod aux;
 pub mod cells;
 pub mod chunk;
 pub mod collapse;

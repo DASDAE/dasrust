@@ -439,7 +439,7 @@ pub fn spool_chunk<'py>(
     }
     let token = token();
     let stale: std::collections::HashSet<String> = stale.into_iter().collect();
-    let outputs_rel = derived::chunked(&rel, &plan, &name, &stale, &token);
+    let outputs_rel = derived::chunked(&rel, &plan, &name, &stale, &token, conflict_kind);
     let mut members: Vec<Vec<Member>> = vec![vec![]; plan.outputs.len()];
     let index: std::collections::HashMap<i64, usize> = plan
         .outputs
@@ -1035,7 +1035,7 @@ pub fn spool_concatenate<'py>(
     }
     let stale: std::collections::HashSet<String> = trimmed(&s.get().view, &rel);
     let token = token();
-    let outputs_rel = derived::concatenated(&rel, &plan, &name, &stale, &token);
+    let outputs_rel = derived::concatenated(&rel, &plan, &name, &stale, &token, conflict_kind);
     let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
     let source = Planned {
         mode: Mode::Concat,
@@ -1131,6 +1131,22 @@ fn concatenated<'py>(
         }
         if bad {
             unreconciled.push(name.clone());
+            continue;
+        }
+        // one every holder states alike rides along on the first member
+        let first_holds = patches[0]
+            .getattr("coords")?
+            .getattr("coord_map")?
+            .contains(name)?;
+        if !cdims.contains(dim)? && holders.len() != patches.len() && !first_holds {
+            let update = PyDict::new(py);
+            update.set_item(name, (&cdims, coord_of(holders[0])?))?;
+            let coords = patches[0]
+                .getattr("coords")?
+                .call_method("update", (), Some(&update))?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("coords", coords)?;
+            patches[0] = patches[0].call_method("update", (), Some(&kwargs))?;
         }
     }
     if !unreconciled.is_empty() {
@@ -1247,6 +1263,7 @@ fn concatenated<'py>(
         let joined = joined_coord(py, &members, dim, &units)?;
         let update = PyDict::new(py);
         update.set_item(dim, joined)?;
+        update.update(riders(py, &patches, dim)?.as_mapping())?;
         let coords = first
             .getattr("coords")?
             .call_method("update", (), Some(&update))?;
@@ -1270,6 +1287,77 @@ fn concatenated<'py>(
     let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(&kwargs));
     context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
     out
+}
+
+/// The coordinates riding the dimension, each joined along it as its
+/// dimension is: in the units of the member lowest along it, a member
+/// stating none taking the others' kind (`_concatenate_group`).
+fn riders<'py>(
+    py: Python<'py>,
+    patches: &[Bound<'py, PyAny>],
+    dim: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    let dim_map = patches[0].getattr("coords")?.getattr("dim_map")?;
+    for item in dim_map.call_method0("items")?.try_iter()? {
+        let (name, cdims): (String, Bound<'py, PyTuple>) = item?.extract()?;
+        if name == dim || !cdims.contains(dim)? {
+            continue;
+        }
+        let mut members: Vec<Bound<'py, PyAny>> = patches
+            .iter()
+            .map(|p| p.call_method1("get_coord", (&name,)))
+            .collect::<PyResult<_>>()?;
+        let lowest = python!(py, "dascore.utils.patch", "_lowest_units")?;
+        let units = match lowest.call1((PyList::new(py, &members)?,)) {
+            Ok(units) => units,
+            Err(e) => return Err(unjoinable(py, e, dim, &name)),
+        };
+        if !units.is_none() {
+            members = members
+                .into_iter()
+                .map(|m| m.call_method1("convert_units", (&units,)))
+                .collect::<PyResult<_>>()
+                .map_err(|e| unjoinable(py, e, dim, &name))?;
+        }
+        let axis = cdims.index(dim)?;
+        let arrays = python!(py, "dascore.utils.patch", "_joinable")?
+            .call1((PyList::new(py, &members)?, dim))?;
+        let values = numpy(py)?.getattr("concatenate")?.call1((arrays, axis))?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("data", values)?;
+        kwargs.set_item("units", units)?;
+        let joined = python!(py, "daso3._engine", "get_coord")?.call((), Some(&kwargs))?;
+        out.set_item(name, (cdims, joined))?;
+    }
+    Ok(out)
+}
+
+/// The refusal of a rider whose members' units do not convert.
+fn unjoinable(py: Python<'_>, e: PyErr, dim: &str, name: &str) -> PyErr {
+    let pint = python!(py, "pint", "DimensionalityError")
+        .map(|t| e.is_instance(py, t))
+        .unwrap_or(false);
+    let units = python!(py, "dascore.exceptions", "UnitError")
+        .map(|t| e.is_instance(py, t))
+        .unwrap_or(false);
+    if !(pint || units) {
+        return e;
+    }
+    let msg = format!(
+        "Cannot concatenate along {}: the coordinate {} is stated in units which do not \
+         convert to one another ({}). Pass conflict='drop' to leave it out.",
+        PyString::new(py, dim)
+            .repr()
+            .map(|x| x.to_string())
+            .unwrap_or_default(),
+        PyString::new(py, name)
+            .repr()
+            .map(|x| x.to_string())
+            .unwrap_or_default(),
+        e.value(py)
+    );
+    dascore_error(py, "CoordMergeError", msg)
 }
 
 /// The members' coordinates of the dimension joined: in order, each its

@@ -246,7 +246,7 @@ pub fn plan(
         .policed
         .iter()
         .map(|c| {
-            let v = super::chunk::column_values(rel, cands, c);
+            let v = super::chunk::column_values(rel, c, name);
             let blank = super::chunk::coordinate_of(c).filter(|x| *x != name);
             let keys: Vec<Vec<Key>> = perm
                 .iter()

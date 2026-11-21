@@ -496,6 +496,42 @@ class TestReviewD3b:
         monkeypatch.setattr(dascore.core.spool, "available_memory", lambda: 1)
         both(lambda dc: _units_pair(dc).select(x=(1, 3)).load())
 
+    def test_concatenation_joins_riders(self):
+        """A coordinate riding the dimension joins along it (finding 6)."""
+        both(lambda dc: _shown(_riders(dc).concatenate(x=None)))
+
+    def test_chunk_joins_riders(self):
+        """A rider's envelopes differ by design and are not policed (7)."""
+        both(lambda dc: _shown(_riders(dc).chunk(x=None)))
+
+    @pytest.mark.parametrize("verb", ["chunk", "concatenate"])
+    def test_outputs_state_other_coordinates(self, verb):
+        """An output's row states the coordinates off its dims (8)."""
+
+        def run_it(dc):
+            patch = dc.Patch(
+                data=np.arange(5.0),
+                coords={"x": np.arange(5), "aux": ((), np.array(77))},
+                dims=("x",),
+            )
+            return _shown(getattr(dc.spool([patch]), verb)(x=None))
+
+        both(run_it)
+
+
+def _riders(dc):
+    """Two patches end to end along x, each with a coordinate riding x."""
+    return dc.spool(
+        [
+            dc.Patch(
+                data=np.arange(5.0),
+                coords={"x": np.arange(5) + s, "aux": ("x", np.arange(5) + 100 + s)},
+                dims=("x",),
+            )
+            for s in (0, 5)
+        ]
+    )
+
 
 class TestPlanAccidents:
     """dascore behaviours of its call structure the plans match, for now."""

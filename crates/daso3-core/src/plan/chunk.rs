@@ -169,43 +169,10 @@ pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// A coordinate envelope column's values as group keys.
-fn envelope_values(rel: &Relation, column: &str) -> Option<Vec<Key>> {
-    let (name, end) = ["_min", "_max", "_step"]
-        .iter()
-        .find_map(|e| column.strip_suffix(e).map(|n| (n, *e)))?;
-    let n = rel.len();
-    let mut out = vec![Key::Missing; n];
-    let shown = along::shown(rel, name);
-    for col in rel.coords_named(name).filter(|c| shown.contains(&c.family)) {
-        let b = match end {
-            "_min" => &col.lo,
-            "_max" => &col.hi,
-            _ => &col.step,
-        };
-        for (i, slot) in out.iter_mut().enumerate() {
-            if !col.held(i) || b.is_null(i) {
-                continue;
-            }
-            *slot = match b {
-                crate::relation::Bounds::Num(a) => Key::Num(if a.value(i) == 0.0 {
-                    0f64.to_bits()
-                } else {
-                    a.value(i).to_bits()
-                }),
-                crate::relation::Bounds::Ticks(a) => Key::Ticks(a.value(i), true),
-                crate::relation::Bounds::Str(a) => Key::Str(Arc::from(a.value(i))),
-            };
-        }
-    }
-    Some(out)
-}
-
-/// A frame column's values as group keys: an envelope's, an attr's, a
-/// base column's.
-pub fn column_values(rel: &Relation, cands: &Relation, column: &str) -> Vec<Key> {
-    let _ = cands;
-    envelope_values(rel, column).unwrap_or_else(|| values(rel, column))
+/// A frame column's values as group keys, as policing along `dim` reads
+/// them: an envelope's, an attr's, a base column's.
+pub fn column_values(rel: &Relation, column: &str, dim: &str) -> Vec<Key> {
+    super::cells::envelope_values(rel, column, Some(dim)).unwrap_or_else(|| values(rel, column))
 }
 
 /// The coordinate an envelope column belongs to.
@@ -532,7 +499,7 @@ fn plan_as<T: Label>(
     let column_keys: Vec<Vec<Key>> = policed
         .iter()
         .map(|c| {
-            let v = column_values(rel, rel, c);
+            let v = column_values(rel, c, name);
             positions.iter().map(|&i| v[i].clone()).collect()
         })
         .collect();

@@ -41,7 +41,8 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **D2 Patch and lazy arrays.** `daso3.Patch`/`PatchMeta` subclass dascore's and override construction only (`docs/design/processing-compat.md`, mechanism (e)). Rust coordinates come in, while dascore's `PatchAttrs` stay until D3. Lazy arrays move to Rust, and the core processing subset runs from dascore.
 - **D3 Spool and catalog.** The index, the relation, selection, planning and the MVP spool API.
 - **D4 Readers.** Native DASDAE, PRODML, Febus and Terra15 kernels, then OptoDAS, Sintela and Silixa H5. Every other format goes through dascore's FiberIO.
-- **K Kernels.** Rust kernels for the gate subset, registered for the `daso3` backend through dascore's `dascore.kernels` entry points. Each replaces a bridge kernel only when measured faster than dascore's numpy kernel.
+- **B Benchmarks.** No benchmarks run until D3 and D4 work and are tested (Derrick, 2026-11-22). Then this pass runs the full ledger against dascore at the design sizes (20k and 30k indexes, a 200k walk, lazy fills, `spool[i]`), restores the rows the feature phases skipped, and fixes what loses.
+- **K Kernels.** After B, as its own phase. Rust kernels for the gate subset, registered for the `daso3` backend through dascore's `dascore.kernels` entry points. Each replaces a bridge kernel only when measured faster than dascore's numpy kernel.
 - **D5 Packaging.** Wheels for Linux, macOS, Windows, free-threaded Python and Pyodide, plus CI.
 - **S Scale pass.** Runs at 1M and 10M patches, and fixes for what they show.
 

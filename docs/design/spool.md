@@ -1,0 +1,411 @@
+# D3 design: the spool, the relation and the index
+
+What D3 builds: dascore's spool at the pinned dev commit aa861252, on an engine-held typed Arrow relation, with the index, selection, planning and patch assembly in `daso3-core`. Ground truth: `.scratch/dascore-aa861252/dascore/core/spool.py` (4,090 lines), `io/index/*` (8,379), `utils/chunk_plan.py` (4,546), `utils/patch_assembly.py` (1,273), `utils/gaps.py` (401), `docs/notes/spool_chunking.qmd`, `spool_index.qmd` and `coordinates.qmd`. Line numbers below are in those files. Selection on coordinates is the coordinate core's (`.scratch/design/coordinates.md` §2.3, §2.8); this design only says where it is called.
+
+## 0. Why the earlier engine stalled, and what changes
+
+The earlier engine (`.scratch/reference/engine`, 21,480 Rust lines) moved SQL, ingest, walk and the planner's numeric core into Rust and measured large gains (get_contents 20k 501 → 41 ms, chunk-all 50k 860 → 397 ms, update noop 30k 654 → 23 ms). It stalled with 5,652 of 6,034 lines of `chunk_plan.py` and `planned.py` still in Python, for two reasons (PLAN.md "After P4b"):
+
+1. The relation was a pandas frame of object columns, so every kernel needed Python glue to read columns into arrays (`_plan_columns`) and turn arrays back into frames (`_plan_frames`).
+2. Coordinate selection on summaries was replayed through Python coordinate objects (`patch_local_adjusted_envelopes`, `_SampleTracker`).
+
+daso3 removes both. The relation is a typed Arrow table that never leaves the engine except at the public frame edge, and selection on summaries calls the D1 coordinate core in Rust.
+
+## 1. The relation
+
+One row per patch, in presentation order, held as Arrow record batches in `daso3-core`. Every spool kind produces the same schema; every operation reads and writes it.
+
+### 1.1 Patch and source columns
+
+| column | Arrow type | dascore frame column | notes |
+|---|---|---|---|
+| `_patch_row` | int64 | `_patch_row` | row id in its base (index row, registry id, plan output) |
+| `_resolver` | uint8 (file, live, plan) | from the `source_path` scheme | how the row loads |
+| `_ordinal` | int64 | hidden `s.ordinal` | source order key |
+| `base_uri` | dict utf8 | joined into `source_path` | |
+| `source_path` | utf8 | `source_path` | relative for a directory; absolute after a union; `memorypatch://<id>`; `plan://<token>/<n>` |
+| `source_format`, `source_version` | dict utf8 | same | |
+| `source_patch_key` | utf8 | same | empty for a one-patch source unless an HDF5 dataset path |
+| `_mtime_ns`, `_size_bytes` | int64, nullable | `SOURCE_STAT_COLUMNS` | checked before an index-fed read |
+| `_path_attrs` | list<struct<key, value>> | `_path_attrs` (JSON) | hive pairs |
+| `dims` | dict utf8 | `dims` | comma joined |
+| `_dtype` | dict utf8 | `_dtype` | data dtype |
+| `_data_size` | uint64, nullable | `_data_size` | blanked on trimmed rows |
+| `_modified` | bool | `_modified` | a selection or plan cut the row |
+| `_attrs_complete` | bool | `_attrs_complete` | |
+| `_attr_dtypes`, `_attr_defaults` | utf8 JSON, nullable | same | numeric attr dtypes; vendor model defaults |
+| `_data_offsets`, `_data_chunk_rows` | list<uint64>, uint32 | same | byte layout for direct reads |
+
+### 1.2 Coordinates: one struct column per name
+
+`c:<name>`, null where the row lacks the coordinate. Mixed value families under one name (datetime `time` in some rows, float `time` in others) are a per-row `family` tag with typed children. A union array was rejected: kernels work per family over plain buffers, each family's children convert to numpy without a copy, and the pandas edge builds dascore's object column only where families mix.
+
+| child | type | dascore column | meaning |
+|---|---|---|---|
+| `family` | uint8 | via `value_kind`, `is_relative` | int, float, datetime, timedelta, str, opaque |
+| `dtype`, `units`, `dims` | dict utf8 | `_c_coord_dtype`, `_c_units`, `_c_dims` | as written; units never converted |
+| `def_key` | utf8 | `_c_def_key` | `fp:<data_id>` or `sum:<hash>` |
+| `len` | uint64 | `length` | |
+| `lo_i`, `hi_i`, `step_i` | int64 | `c_min`, `c_max`, `c_step` | int, datetime, timedelta, in ticks (ns, or the integer itself) |
+| `lo_f`, `hi_f`, `step_f` | float64 | same | float family; float32 is widened, `dtype` keeps the width |
+| `lo_s`, `hi_s` | utf8 | same | str family |
+| `exact` | bool | `is_exact` | the row rebuilds every value |
+| `num`, `den`, `phase` | int64 | `_c_grid` | exact tick grid (coordinates.md §1.2) |
+| `run_count`, `runs` | uint32, list<struct<count, lo_*, hi_*, step_*>> | `coord_runs` | one entry per segment when 1 < n ≤ `max_index_runs` |
+
+A trim keeps the untrimmed struct beside the row as `c0:<name>` (dascore's `_c_source_envelope`), which read hints and relative selection need. `step_*` is null unless the coordinate is one grid (rule 11). Integers are held exactly in ticks; dascore's index stores them as float64, so the edge presents float64 where dascore does.
+
+### 1.3 Attrs: one column per name and kind
+
+`a:<name>:<kind>`, kind one of num (float64), str (dict utf8), bool, time (timestamp[ns]), dur (duration[ns]), matching the index's `<name>__<kind>` columns. An attr held under one kind presents as one typed column; under several, the edge coalesces them into an object column as dascore's `_flatten` does. Field metadata records each num attr's canonical units (`attr_meta.units`). `origin_id` and `data_id` are ordinary str attrs. An attr named like a coordinate column is left out, its rows marked `_attrs_complete = false`, with one warning per name set (`_apply_attr_columns`).
+
+### 1.4 Where rows come from
+
+| base | built from | held | dascore today |
+|---|---|---|---|
+| memory | daso3 summaries of the patches (D2), one per distinct instance; the patch objects sit in a registry in `daso3-py`, keyed by instance id | the relation itself | an in-memory SQLite index per spool |
+| directory | SQL candidates over the on-disk index (§2), fetched into batches | a cached realization per view | SQLite → pandas |
+| file | one scan of the file | as memory | an in-memory index |
+| plan | a plan's output rows (§3.7), same schema | with the plan's members table | a fresh in-memory SQLite index per derived catalog |
+| union | the operands' realized rows concatenated (§3.6) | as memory | a fresh in-memory index, rebuilt through pandas |
+
+Only directory spools touch SQLite. Memory, file, plan and union relations skip ingest and SQL entirely, which removes the fixed cost that kept the earlier union at 80 ms (dascore 184 ms): about 35 ms per operand in pandas plus a memory index per operand.
+
+### 1.5 Views
+
+A spool is a view over a base: `View { base, preds, log, order, ids, cache }`.
+
+- `preds`: attr predicates and coordinate candidate predicates, in one Rust representation (`Pred`).
+- `log`: coordinate selections in call order, each `(coords, samples, relative)`, as dascore's residuals. They adjust envelopes at realization and are applied again to each patch at load.
+- `order`: a user sort spec; otherwise the base's default (directory spools present by time).
+- `ids`: a fixed membership in presentation order (slices, arrays).
+
+Realization: candidates (SQL for a directory, else the whole base) → exact predicate evaluation in Rust → the log replayed on each row through the coordinate core → order → membership. The result is cached per base revision, as dascore's `_RevisionCache` does.
+
+One evaluator decides: predicates are evaluated in Rust over Arrow for every base, and SQL only narrows a directory's candidates to a superset. So there is one implementation of predicate semantics, and pushing more into SQL later (the scale pass) cannot change an answer.
+
+### 1.6 The pandas edge
+
+pandas appears only where the public API returns a frame (`get_contents`, `get_gaps`, `get_coverage`, `scan_to_df`). `daso3-py` turns each presented column into a numpy array, numeric ones without a copy, and Python calls `pd.DataFrame(columns, copy=False)` and then copies once, since `get_contents` returns a writable copy. pyarrow is not needed; dascore does not depend on it at the pin. The relation also exports `__arrow_c_stream__` for callers who want Arrow.
+
+| relation | presented as (dascore's dtypes) |
+|---|---|
+| one family int / float | float64 for both, since dascore's index stores numbers as floats (pinned by a literal test) |
+| one family datetime / timedelta | datetime64[ns] / timedelta64[ns] |
+| several families | object, values as dascore's `_pivot_coords` gives them |
+| str | pandas 3 `str` |
+| `_data_size` | Int64 (nullable) |
+
+Presenters run as dascore's `PRESENTERS` (`utils/pd.py` 104): `_{c}_units` → `{c}_units`, `_dtype` → `dtype`, `_data_size` → `data_size`, every other `_` column dropped. Column order follows dascore's frame, which a boundary test pins.
+
+## 2. The index on disk
+
+### 2.1 Decision: keep the earlier engine's SQLite design, with its own file
+
+SQLite stays: bundled in the engine (no second library beside Python's sqlite3), one connection owned by the engine, `BEGIN IMMEDIATE` writes, 30 s busy timeout, many readers and one writer. It already has measured walk, diff, order and write paths, and it updates in place, which Arrow or Parquet files would not without a compaction scheme.
+
+daso3 has its own file and version, and never reads dascore's. Confirmed:
+
+- file `.daso3_index.sqlite3`, `what_is_this = "daso3_spool_index"`, `INDEX_VERSION` from 1, and its own index-map directory for read-only roots;
+- both names are hidden, so neither library's walk sees the other's file, and one directory can carry both indexes;
+- reading dascore's index would bind daso3 to every future dascore schema bump; the index is a cache, so rebuilding it costs only a scan;
+- a dascore index handed to daso3 explicitly (`index=`) raises "not a daso3 index", as dascore raises for a foreign file. `spool(index=...)` is outside the MVP anyway.
+
+### 2.2 Tables
+
+The v39 tables, with these changes.
+
+| table | kept | change |
+|---|---|---|
+| `meta_data` | identity, version, patch count, `snap`/`max_shift` decode, `last_indexed_ns` marker | adds `ordered` (explicit; the earlier engine used the presence of `idx_sources_ordinal` as the marker) |
+| `sources` | path, format, version, stats, `path_attrs`, ordinal | |
+| `patches` | key, dims, dtype, size, hot `time_*`/`distance_*`, completeness, layout | `data_offsets` as a little-endian u64 blob instead of space-separated text |
+| `attrs`, `attr_meta` | dynamic `<name>__<kind>` columns | |
+| `coord_defs`, `coord_runs`, `patch_coords` | dedup by `def_key`, runs, clustered links | `coord_defs` gains `family`, and int coordinates' ends go in `min_int`/`max_int` exactly |
+| `coord_variants` | counts for `coord_names()` and `len()` | maintained by the engine inside each write transaction; **no triggers**, since daso3 alone writes its file |
+| `patch_row_floor` | row numbers never reused | |
+
+Scale hooks, built later but not blocked: an index on `patches(time_min)` with a stored max-duration bound for time-range seeks, joins driven from `sources.ordinal`, and a narrow ordinal table if mid-archive shifts show up (P3 measured 28 s at 10M).
+
+### 2.3 Writes and ordering
+
+- Records (`records.rs`) are the transfer format: summaries → records (Rust) → one transaction per batch. No Python runs while the connection lock is held. Unit compatibility for attr columns comes in as a plan the edge made with pint, checked against `attr_meta` inside the transaction (P2's design).
+- Ordering (`order.rs`, P3): directory sources are kept ordered by (has time, earliest patch time, path), with consecutive ordinals from a free base. Appends, oldest-first removals and in-place rescans rewrite no other row. Every write orders inside its own transaction.
+- Memory spools present in construction order, `(ordinal, patch_row)`. A replaced source keeps its place.
+
+### 2.4 Walk, update, moves, deletions, hive paths
+
+Moved in from the earlier engine, reorganized, behaviour as P3 measured it against dev (900/900 and 1,200/1,200 differential steps identical):
+
+| step | rule |
+|---|---|
+| walk (`walk.rs`) | readdir order, depth first; hidden names skipped (a hidden symlink still followed); `ext` filter; each directory offered once to the directory-format check (zarr, XMLBinary), served on the calling thread so dascore's ContextVar config is visible; rayon workers, sequential on wasm |
+| problems | permission, symlink loop, non-UTF-8 name: reported through `on_error` (warn / raise `ScanError` / ignore) with dascore's wording, before the index changes |
+| diff (`sync.rs`) | changed: stats differ (or no patches and `retry_unreadable`); stale: not walked; moved: a stale and a new source sharing a unique `(mtime_ns, size)` (a unit's manifest signature for directory formats), whose new path keeps every hive key of the old |
+| moves | path and path attrs rewritten without opening the file; rescanned instead when the move drops a key or is ambiguous |
+| scoped (`paths=`) | only the named files or folders; moves in caught by mtime; moved-out sources wait for a full update; a rebuilt or never-finished index ignores `paths` with a warning |
+| hive (`hive.rs`) | `key=value` folder segments, `__` separated, file name never parsed, values stay strings, reserved and `_` keys skipped, path wins over file; percent-decoding in Rust; acquisition-key validation asks dascore's `validate_acquisition_key` once per distinct key |
+| scan | native kernels on engine threads for formats they claim; every other file through dascore's FiberIO (lazy-and-readers.md §6); results become records in one write |
+
+P3's departures from dascore (symlink loops, non-UTF-8 names, vanished subdirectories, unsearchable folders reported instead of raising) go to `docs/deviations.md` with their tests. See decisions.
+
+### 2.5 Version, decode and concurrency
+
+As dascore's `spool_index.qmd`, with daso3's version: not a daso3 index or incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b).
+
+## 3. Operations over the relation
+
+Each operation keeps dascore's semantics, exception classes and messages. Messages are built in Rust; `daso3-py` fills in `repr()` of the caller's original arguments where dascore's f-strings use `!r`, and emits warnings from the calling thread with dascore's categories. The edge converts quantities, percentages, datetime-likes and `GapTolerance` into the relation's units and ticks, once per distinct unit present.
+
+### 3.1 `select`
+
+| aspect | semantics (dascore) | engine |
+|---|---|---|
+| names | bare kwargs resolve attrs first, then coords; `_attrs`/`_coords` name the namespace; unknown or doubly given names raise `InvalidSpoolQueryError` | `catalog/names.rs` |
+| attr scalar | typed equality within the selector's kind; a string becomes a time where the attr holds times; `""` is a str | `Pred::Eq` per `a:<name>:<kind>` |
+| attr glob | a string with `*?[` matches as SQLite GLOB, str kind only | GLOB matcher in Rust (no regex crate needed) |
+| attr collection | `IN` per kind; values of no held kind are dropped | `Pred::In` |
+| attr range | inclusive; bounds of one kind; unit-bearing bounds converted to the column's canonical unit | `Pred::Range` |
+| attr regex (`re.Pattern`) | `pattern.search` on str values | the edge evaluates Python's `re` over the column's dictionary values only, returning a mask over codes |
+| `source_path` | selects like a str attr on the presented path | |
+| coord range | a `(start, stop)` 2-sequence or slice, None/`...` open, both ends inclusive; the bounds' kind picks the family (a time range never matches float time); quantities convert per stored unit, NULL-unit rows stay candidates | candidates by envelope overlap, then the coordinate core's `select` on each row's coordinate rebuilt from its struct (`CoordSummary.to_coord` rules, coordinates.md §2.8), or on its two-label extremes when inexact (`_extremes_coord`) |
+| result of a trim | trimmed envelopes, `_modified`, `_data_size` and `data_id` blanked (`origin_id` kept), rows a selection empties dropped; riders along the dim trimmed as `to_df` trims them | `catalog/replay.rs` |
+| `relative=True` | candidates: coordinate exists, with unit compatibility; bounds resolved per row (`min + v`, or `max + v` for negative); crossed bounds select nothing | same replay |
+| `samples=True` | coordinate-only; never excludes patches; applied at load; envelopes adjusted only where the row is exact; `data_size` blanked on every row | same replay |
+| `(n, 2)` arrays | explicit windows: one piece per window per source, window order, duplicates kept | deferred with `cut` (decisions) |
+
+Errors, as dascore: `"{name!r} is not an attribute of any patch in this spool."`, `"Cannot use {value!r} as a spool query value."`, `"Range {value!r} has no usable bounds."`, `"Range bounds {value!r} have mixed kinds ({kind}, {knd})."`, `"Range {value!r} has lo > hi after coercion."` (all `InvalidSpoolQueryError`); `"Coordinate range for {name!r} must be a length 2 sequence."` (`ParameterError`); the boolean-mask and scalar refusals (`InvalidSpoolQueryError`, query.py 892, 909); `"samples=True selections are coordinate-only; got attrs {sorted(...)}."`; `UnitError` `"Cannot query unitless {name!r} with units {units!r}."` and `"Coordinate {name!r} has no units compatible with {first!r}."`.
+
+### 3.2 `unselect`
+
+The complement of an attr-only `select`, taken against `select` itself by row membership (spool.py 1182). Refusals: `samples`/`relative` (`ParameterError` "Spool.unselect does not support samples or relative selections."); patch coordinates (`InvalidSpoolQueryError`, the long message at 1243); nothing stated (`ParameterError` "unselect needs something to remove; ..."). The inventory branch is deferred.
+
+### 3.3 `sort`
+
+`sort(name)`: a coordinate sorts by its minimum, an attr by its value, and `{c}_min` means coordinate `c`. Anything else raises `IndexError("Invalid attribute. Please use a valid attribute such as: 'time'")`. Nulls sort last whatever the direction, and ties break by `(ordinal, patch_row)`. A coordinate under several kinds gets one key per kind in name order (num, str, time), so numbers, then text, then times; `time` itself sorts absolute times first, then every other kind on one key (oddity 2); an attr with several kinds sorts by its first kind's column only (query.py 696–754). All of this is done in Rust over the relation: SQLite's value ordering (null < numbers < text) reproduced, integers and reals compared exactly.
+
+### 3.4 `chunk`
+
+Planner semantics are `spool_chunking.qmd` and coordinate rules 5, 6, 8 and 9, unchanged:
+
+| piece | rule |
+|---|---|
+| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction) |
+| seams | furthest label so far; join within `max_shift` of one step on the earlier patch's step, at label precision; overlaps trimmed, earlier patch wins; `tolerance` as steps, a width (quantity, timedelta) or a `GapTolerance`; a seam wider than 1.5 steps joined by `tolerance` warns |
+| holes | rows cut at their stored runs along the dim, or at runs read from the source past `max_index_runs` (`with_runs`) |
+| grid | one per stretch: the roundest stated step that keeps every patch's ends within `max_shift` of their numbered positions, else spread evenly; exact tick fractions; no grid for a stretch holding a stepless piece or needing a fractional step under 100 ticks |
+| windows | half-open `[start, start + length)` from the stretch's first label, every `length − overlap`; a window holds the samples whose labels on the stretch's grid fall inside, and members map back onto each source's own lattice (source-lattice snapping), so no sample is lost or doubled at an edge; `get_intervals` uses numpy's `arange` arithmetic per kind |
+| partials | complete when it ends ≤ one sample past the group's last; dropped unless `keep_partial` |
+| sizes | a data size per partition: `n = floor(bytes / (itemsize · other dims' samples)) / packing`; packing is the highest local sample density; a one-sample output that exceeds the request warns |
+| dtype | per output: the members' upcast |
+| conflicts | other attrs equal within a partition (null and `""` are values); `raise`, `drop`, `keep_first`; history, SEG-Y text header and ids never policed; differing histories warn at load |
+| re-chunk | the same dim collapses to the members unless the plan is lossy, a fill, or carries sample or relative residuals; another dim plans over the outputs |
+
+Kernels: the earlier `plan.rs` (seams, cells, grids, lattice labels) and `chunk.rs` (partitions, windows, members, pieces, carried grids, police), with their pyo3 glue removed and their inputs read straight from the relation's columns. The edge resolves only pint quantities, data sizes (`get_byte_count`), `GapTolerance` per distinct (dtype, units), and config values.
+
+Errors, as dascore (chunk_plan.py line): `ParameterError` "Chunking only supported along one dimension. You passed kwargs: {kwargs}" (2919); the explicit-window refusal (2927); merge mode with `keep_partial`/`overlap` (2946); "Chunk value must be greater than 0." (2952); `max_shift` range (1590); `on_missing_dim` value (1424); `on_incomplete` and `fill_value` refusals (spool.py 2433, 2436). `ChunkError` "No patch in the spool has a {name!r} dimension to chunk." (2957); missing dim with its count and rows (1486); "Could not chunk. No segments with sufficient length found." plus its detail (3329, 3355); the three size errors (2266, 2274, 2281). `UnitError` for a dimensionless or unitless quantity (2372, 383). `InvalidSpoolQueryError` for unknown group names (306). `CoordMergeError` "Cannot merge on dim {name} because {col} holds conflicting values. ..." (2550). Warnings: `snap_coords` deprecated (spool.py 214); tolerance spread (4152); one-sample size (3321).
+
+### 3.5 `get_gaps` and `get_coverage`
+
+Same cells and seams as `chunk` (rules 1–4), over the rows the spool presents (a chunked spool reports its outputs; never collapsed), cut at holes. `on_missing_dim` defaults to `"drop"`.
+
+- Gap rows: `{d}_min` (the last sample before), `{d}_max` (the first after), `{d}_step`, `gap_size = max − min`, `missing` (samples missing on the earlier step, NaN without one), `group_id`, then the carried group attrs. Sorted by `(group_id, {d}_min)`.
+- Coverage rows: min, max, step (`get_middle_value`), `span`, `gap_total`, `covered`, `coverage` (1.0 for a zero span), `missing` (summed, NaN if any is unknown), `group_id`, carried attrs.
+- Empty results keep dascore's empty dtypes.
+- Errors: `ParameterError` "Cannot report on {name!r}: no {missing} in the relation. Valid dimensions or columns are {dims}." and the group-column collision.
+
+Built in Rust from the seam kernel's output (`plan/report.rs`).
+
+### 3.6 Union (`+`) and `concatenate`
+
+Union: the operands' realized relations are concatenated. Attr and coordinate columns are unified by name, kind and family (absent ones null), relative paths are made absolute, and the same source keeps one row, at its first position with its latest metadata. Identity is (absolute path, key) for files, the instance for live patches, and (token, output) for plans. A view with a selection log or a sort contributes its realized rows through an identity plan that applies its log again at load (dascore's `_materialize_lossy`). No rows are rebuilt through pandas or a memory index. A trimmed view therefore no longer dedupes against its source. Inventories are deferred.
+
+`concatenate(dim=count)`:
+
+- Partitions as `chunk`, conflicts as `chunk`.
+- Rows are ordered along the dim, or by spool order where nothing orders them, and bundled by `count` (None means the whole partition).
+- A dim no patch has concatenates along a new axis.
+- Assembly keeps every label, each member its own segment unless it continues the one before exactly; overlapping labels give an unordered coordinate and a warning.
+- Errors (chunk_plan.py 3456–3501): exactly one keyword; a whole number of at least 1; envelope attrs colliding with a new dim. Warnings: the all-missing new dim (`DASCoreWarning`), and the `check_behavior` deprecation.
+
+### 3.7 Derived and planned catalogs
+
+A plan is `Plan { token, mode: chunk | concat | identity, dim, members, outputs, merge }`.
+
+- `members` is a table of `output_id`, parent row reference, per-dim trims, `_modified`, the stretch slice (`_c_stretch`) and the source range.
+- `outputs` is a relation in §1's schema with `_resolver = plan`, so select, sort, chunk, gaps and union on a chunked spool are the ordinary operations.
+- The plan holds a reference to its parent base and the parent view's log. Nested plans are rows whose resolver is another plan.
+- Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, with `_modified` carried (dascore's #832 fix).
+
+Planned catalogs, computed at first use, cover `fill_gaps` (`_PendingFill`). They are outside the MVP; the `Plan` type leaves room for one.
+
+### 3.8 `get_contents`
+
+The presented realization (§1.6), a caller-owned writable copy. One pass, no presenter frames.
+
+### 3.9 Iteration and indexing
+
+| call | semantics |
+|---|---|
+| `len` | the index's patch count for an unfiltered directory view, else the realized length (an SQL count when no log can drop rows) |
+| `spool[i]` | the row at presentation position `i` (negatives count from the end); a directory view fetches only that row the first time (an ordinal seek, or `LIMIT/OFFSET`), then the whole realization on the second; `IndexError("index of [{item}] is out of bounds for spool.")`; `MissingPatchError` passes through |
+| `spool[a:b:c]` | a membership view; forward contiguous slices push `LIMIT/OFFSET` into SQL |
+| arrays, lists, Series | bool masks of exactly `len` (a Series must carry `get_contents`' index); int positions bounds-checked, duplicates collapsed (set semantics); dascore's selector errors (spool.py 623–660) |
+| `iter` | snapshot of the realization; rows that cannot resolve are skipped (#583) |
+| `iterate(max_in_flight=n)` | as iteration, with the engine filling the next `n` patches' data on its threads (lazy-and-readers.md §4.4); `ParameterError` "max_in_flight must be a non-negative integer." |
+| `split(size, count)` | membership windows over the ordered ids; needed by `map` with a client; dascore's messages, including its `spool_count`/`spool_size` wording |
+| pickling | a relation as Arrow IPC bytes, plus the live registry's patches, plans and index path |
+
+### 3.10 `update`
+
+As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` with the "only allowed on a root spool" message; a directory re-indexes (§2.4) with `paths`, `retry_unreadable`, `on_error` and `client`; a file rescans and re-sniffs; a memory spool returns itself. With `client`, the files no native kernel claims are scanned in its workers through dascore's batch scan; native ones stay on engine threads.
+
+### 3.11 `map` and `get_patch_names`
+
+These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascore.utils.patch.get_patch_names`). They use only the public spool surface: iteration, `split`, `get_contents` through `scan_to_df`. That works because `daso3.Spool` subclasses `dascore.Spool` (as `daso3.Patch` subclasses `dascore.Patch`), which keeps dascore's `isinstance(x, Spool)` checks true: `scan_to_df` (io/core.py 2076), `write` (2726) and `utils/patch.py` (392, 561). Every inherited public method is overridden; any outside the MVP raises `NotImplementedError` naming the verb, rather than failing deep inside dascore's catalog.
+
+### 3.12 Construction and equality
+
+- `spool(obj)` dispatches as dascore (spool.py 3917–4090): path (directory, file, remote single file through dascore), patch, sequence of patches or paths (one union), spool. dascore's messages are kept: "spool needs a data source, an index, or both.", "Could not get spool from: {obj}", "could not get spool from argument: ...".
+- `==` compares semantic rows as dascore's `_eq_state`: identity, provenance, def keys, grids, sizes and stats are dropped, columns sorted, and trims folded in. There is a fast path for views over one base with equal specs.
+
+## 4. Patch assembly from plan rows
+
+`assemble/` builds one output patch from its plan row and members, without loading member patches where the rows describe them (dascore's index-fed path, made the only path for file members).
+
+| part | source |
+|---|---|
+| chunked dim coordinate | the output's slice of its stretch grid (`_c_stretch` → a D1 grid); a stretch with no grid joins the members' trimmed labels (`concat_coords`); concat mode joins members' coordinates as segments |
+| other dims' coordinates | the coordinate the structure key guarantees members share, from the first member's struct when exact, else from its source's metadata (native kernel, or the dascore reader's metadata) |
+| non-dim coords on other dims | `conflict`: `keep_first` keeps the first member's, `drop` drops; both warn naming it |
+| associated coords along the dim | members' trims concatenated |
+| attrs | the output row's carried attrs; plus what the index never holds (history, SEG-Y text header, attrs of an incomplete row) from the first member's metadata, read without data; a histories-differ warning compared across members |
+| ids | `origin_id`/`data_id` derived from the members' `data_id`s in order, by the identity rules (D1 `ids/`), byte for byte |
+| units | members converted to the plan's unit spelling (dascore's `_in_plan_units`), except in identity mode |
+| data | a recipe (lazy-and-readers.md §2): each member is a window of its source (stored, live or another plan's output recipe) placed in its box along the dim and cast once to the output dtype |
+| checks | each distinct member file's stat is compared with the row's; a changed source sends that output down the metadata-read path, as dascore's `_sources_unchanged` does |
+
+Identity mode loads one member and applies the parent log by selecting on its coordinate, which slices its recipe. A `select` on a plan output slices the output recipe and keeps only the members it reaches.
+
+## 5. Module layout
+
+**`crates/daso3-core/src/`** (beside D1's `ids/`, `values/`, `coords/`, `manager/`)
+
+```
+relation/   schema.rs (columns, families, kinds), batch.rs (builders), unify.rs (union of schemas), present.rs (edge column plan), ipc.rs
+catalog/    view.rs, names.rs, pred.rs (evaluation), replay.rs (log through coords::select), order.rs (sort keys), resolve.rs (row → load request)
+index/      conn.rs, raw.rs, schema.rs, meta.rs, query.rs (candidate SQL), fetch.rs (rows → batches), records.rs, ingest.rs, write.rs, order.rs, walk.rs, sync.rs, hive.rs
+plan/       seams.rs, cells.rs, grids.rs, intervals.rs, chunk.rs, concat.rs, police.rs, report.rs, derived.rs
+assemble/   output.rs, members.rs
+error.rs    kinds with message text; warnings collected per call
+```
+
+Host callbacks (directory-format checks, acquisition-key validation, Python-only scans, regex masks) go through a `Host` trait that `daso3-py` implements. Core never names Python.
+
+**`crates/daso3-py/src/`**: `spool.rs` (the `View` pyclass), `relation.rs` (numpy columns for pandas, `__arrow_c_stream__`), `host.rs`, `errors.rs`.
+
+**`python/daso3/core/spool.py`**: `Spool(dascore.Spool)`, `spool()`, docstrings taken from dascore's at import; `_edge.py` additions (selector values, quantities per unit, `GapTolerance`, regex masks, frame building). Estimated under 600 Python lines for D3.
+
+## 6. Migration map: the earlier engine's spool modules
+
+| module (lines) | verdict | home | pyo3 to strip |
+|---|---|---|---|
+| `engine.rs` (1,027) | redesign: connection, transactions, page cache, commit timer; drop the transitional `execute`/`executemany`/`fetch_arrow` surface and sqlite3 exception mapping | `index/conn.rs` | `Connection` pyclass, error mapping (97 refs) |
+| `raw.rs` (150) | keep | `index/raw.rs` | none |
+| `meta.rs` (169) | keep | `index/meta.rs` | none |
+| `fetch.rs` (195) | redesign: rows → typed Arrow builders; Python parameter binding goes | `index/fetch.rs` | `param_from_py` (15 refs) |
+| `query.rs` (612) | redesign: candidate SQL from `Pred`, a superset by construction | `index/query.rs` | `spec_from_py` (16 refs) |
+| `relation.rs` (1,212) | drop: it reproduced pandas' inference and object columns; replaced by `relation/` and `index/fetch.rs` | — | — |
+| `arrow.rs` (339) | drop the dense-union object columns; keep typed builders | `relation/batch.rs` | 2 refs |
+| `records.rs` (1,087) | keep the structs, merge and with-paths; drop the dataclass views and pickling | `index/records.rs` | 141 refs |
+| `ingest.rs` (1,473) | redesign: daso3 summaries → records natively; Python callbacks only at the FiberIO edge (dascore summaries) | `index/ingest.rs` | `Ctx` of Python callables (131 refs) |
+| `write.rs` (1,426) | keep; drop trigger muting and batched trigger counts in favour of plain counts | `index/write.rs` | 8 refs |
+| `sync.rs` (713) | keep | `index/sync.rs` | `SyncPlan` pyclass (7 refs) |
+| `order.rs` (466) | keep as is | `index/order.rs` | none |
+| `walk.rs` (816) | keep; format checks through `Host` | `index/walk.rs` | `Listing` pyclass, callbacks (42 refs) |
+| `hive.rs` (240) | keep | `index/hive.rs` | wrappers, key callback (18 refs) |
+| `idhash.rs` (103) | keep | D1 `ids/` | 1 ref |
+| `plan.rs` (1,775) | keep the kernels; inputs from the relation | `plan/seams.rs`, `cells.rs`, `grids.rs` | `PyResult` returns in kernels, five pyfunctions (135 refs) |
+| `chunk.rs` (2,747) | keep the planner (lines 1–2030); drop the 700 lines of dict-of-arrays glue | `plan/chunk.rs`, `intervals.rs`, `police.rs` | 155 refs |
+| `summary.rs` (3,192) | redesign as D1 `CoordSummary` and D2 `PatchSummary` over native runs; nothing Python-held | D1 `coords/summary.rs`, D2 | 394 refs |
+| `lib.rs` (76) | drop | `daso3-py` | — |
+
+## 7. Boundary test plan
+
+Generators live in `tests/core/spool_cases.py`. They are seeded; a case is a plain spec that builds through both libraries.
+
+| axis | values |
+|---|---|
+| layout | 1–3 stations (`acquisition_key`), 1–8 patches each; dims from (time, distance, a third such as `channel`), 1–3 of them, any order |
+| time family | datetime64[ns], datetime64[us], timedelta, float seconds, int; mixed families under `time` across stations |
+| steps | 1 ms, 1/1024 s (exact fraction), 1/3 s, float 0.1, int 3, descending distance |
+| seams | contiguous, jitter within and beyond `max_shift`, 1.3-step and k-step gaps, overlaps on grid and half a step off, half-step seams |
+| coordinates | grids, irregular labels, multi-run coordinates (from `concatenate`), riders and non-dim coords, float32 grids, reversed |
+| units | m vs ft vs none on distance; `10 m` |
+| data | float32, float64, int16; data_size known and unknown |
+| attrs | `data_type` conflicts, tags, missing values (null and `""`), one name holding int in some rows and str in others, ids |
+| materialized as | a memory spool; DASDAE files written by dascore's writer into a temp directory, indexed (plain and hive folders, multi-patch files); a single-file spool; a union of one memory and one directory spool |
+
+Operation sequences: seeded chains of 1–6 steps, weighted by use, run through `boundary.both`.
+
+- `select`: every attr form, coord absolute, relative and samples, open bounds, quantity, percent, `source_path`.
+- `unselect`, `sort`.
+- `chunk`: lengths, None, overlap, `keep_partial`, every `tolerance` form, `max_shift`, `conflict`, `group`, `on_missing_dim`, byte sizes.
+- `concatenate`: count, None, a new dim.
+- Union with a second generated spool; indexing (int, negative, slice, mask, int array, Series); `len`; iteration.
+- `update` after file edits: add, rewrite, touch, delete, rename, move a hive folder.
+- Terminal: `get_contents`, `get_gaps`, `get_coverage`, `map(np.sum)`.
+
+A chain stops when both raise; one raising alone is a failure.
+
+Compared at every step:
+
+- `get_contents()`: columns in order, dtypes, values exact, NaN/NaT aware, ids up to consistent renaming;
+- `len`, and the patches iteration yields, each through the D0 comparator (data bytes, coordinates, attrs, ids);
+- the gap and coverage frames;
+- `==` against a second realization;
+- errors (class and message) and warnings (category, message, order).
+
+Volume: 2,000 chains by default at `-n 3`, a `--deep` mark for 50k, and every failing seed kept as a regression case. The earlier `compare_plan.py` reached 8,276 records over 220 seeds; the default run matches that.
+
+Literal tests pin each oddity in §8 and every deviation in `docs/deviations.md`. Rust-side invariants:
+
+- order: consecutive ordinals after random edits (`stress_order.py`'s cases, as a Rust property test);
+- planner: windows partition a stretch's samples, members cover outputs exactly;
+- predicates: the SQL candidates are a superset of the Rust evaluation on generated rows in an in-memory SQLite;
+- the presentation dtype table.
+
+Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`, union; chunk50k chunk-all-10 min, `time=None`, gaps, coverage; memory 5k contents, select and chunk; update noop, small change and rename at 30k; walk 200k; dir 3k fresh scan.
+
+## 8. Oddities (match unless Derrick says otherwise)
+
+1. **Fill `x_max` one past what loads.** A `fill_gaps` over an int coordinate selected between samples states `x_max` 75 where the loaded patch ends at 74 (P4b). `fill_gaps` is outside the MVP; this is carried to when it lands.
+2. **Multi-kind sorts.** Sorting by an attr held under several kinds orders by the first kind's column only; the other kinds' rows sort last in ordinal order. `time` alone sorts absolute times first and then compares durations (in ns) and float seconds on one number line, so a 1 s duration sorts after a 5.0 s float. Datetimes and durations under any other coordinate name share the `min_int` key and interleave the same way.
+3. **`sort` error.** An unknown name raises `IndexError` suggesting `'time'`, whatever the spool holds.
+4. **`split` wording.** Its error names `spool_count`/`spool_size`, though the parameters are `count`/`size`; a non-integral `size` is rounded up.
+5. **Duplicates.** Duplicate int positions collapse (`spool[[0, 0]]` holds one patch), while explicit-window `select` keeps duplicates.
+6. **`len` vs iteration.** `len` can exceed what iteration yields (#583 skip).
+7. **Contents vs loaded patches.** An inexact coordinate selected twice keeps the first selection's envelope ("left to the patch"), so `get_contents` can state a wider range than the patches load.
+8. **Equality ignores ids.** Spool `==` drops `origin_id`, `data_id` and def keys, so spools over different data with equal metadata compare equal.
+9. **`group=` vs config names.** Explicit `group=` names must exist, but config's `patch_kind_attrs` names are ignored where absent: the same name can raise or not depending on how it was given.
+10. **float32 double selection.** A trim applied as a read hint and then again at load can drop a sample on float32 coordinates (seen on dev in September). To verify at the pin; daso3 applies each selection once, so a match needs a deliberate repeat.
+
+## 9. Decisions for Derrick
+
+1. **One predicate evaluator.** Rust over Arrow decides for every base; SQL only narrows a directory's candidates to a superset. Alternative: memory spools write an in-memory SQLite index as dascore does, so SQL is the one evaluator. That costs about 40 ms per 5k-patch spool and keeps the union fixed cost.
+2. **Own index file and version.** `.daso3_index.sqlite3`, version 1, dascore's index never read, `index=` on a dascore file raises.
+3. **No triggers.** Counts are kept by the engine's writes, since daso3 alone writes its file.
+4. **P3's walk departures.** Symlink loops, non-UTF-8 names, vanished folders and unsearchable folders are reported through `on_error` instead of raising as dascore does. Keep them, logged as deviations, or match dascore's raises.
+5. **Verbs outside the MVP** (`fill_gaps`, `cut`, `snap_coords`, `stack`, `chunk_plan`, explicit-window `select`, inventory verbs, `set_backend`): raise `NotImplementedError` naming the verb. `split`, `iterate` and `load` are included because `map` and read-ahead need them and they are small.
+6. **`daso3.Spool` subclasses `dascore.Spool`**, overriding everything, so dascore's `isinstance` checks, `get_patch_names` and `map` work unchanged.
+7. **Spool repr.** Bind dascore's `_repr_node` over an edge frame holding the private columns it reads, or write it fresh. Recommendation: bind it.
+8. **The oddities in §8**: match all of them by default.
+
+## Decided (2026-11-21)
+
+- One predicate evaluator: Rust over Arrow. SQL only narrows a directory's candidates to a superset.
+- daso3 has its own index file, `.daso3_index.sqlite3` at version 1, and no triggers. Passing a dascore index raises.
+- The walk's departures (symlink loops, non-UTF-8 names, vanished or unsearchable folders reported through `on_error`) are kept and logged in `docs/deviations.md`.
+- Verbs outside the MVP raise `NotImplementedError` naming the verb. `split`, `iterate` and `load` are in.
+- `daso3.Spool` subclasses `dascore.Spool` (dascore defines `BaseSpool = Spool`, and its `isinstance` checks name `Spool`), overriding every inherited method. The repr binds dascore's `_repr_node`.
+- All the oddities in section 8 are matched.

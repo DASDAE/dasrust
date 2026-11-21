@@ -146,21 +146,19 @@ pub fn stored_units(conn: &Connection) -> Result<HashMap<Key, Option<String>>> {
     Ok(map.into_iter().map(|(k, c)| (k, c.units)).collect())
 }
 
+/// Whether `attr_meta` still holds the units a plan was made from.
+fn plan_holds(conn: &Connection, plan: &UnitPlan) -> Result<bool> {
+    let (meta, _) = attr_meta(conn)?;
+    Ok(plan
+        .canonical
+        .keys()
+        .all(|key| meta.get(key).map(|c| &c.units) == plan.stored.get(key)))
+}
+
 /// The column of each key, in first-seen order, adding the missing ones
-/// with the plan's units. None when `attr_meta` no longer holds the units
-/// the plan was made from.
-fn attr_columns(
-    conn: &Connection,
-    keys: &[Key],
-    plan: &UnitPlan,
-) -> Result<Option<HashMap<Key, String>>> {
+/// with the plan's units.
+fn attr_columns(conn: &Connection, keys: &[Key], plan: &UnitPlan) -> Result<HashMap<Key, String>> {
     let (meta, mut taken) = attr_meta(conn)?;
-    for key in plan.canonical.keys() {
-        let now = meta.get(key).map(|c| &c.units);
-        if now != plan.stored.get(key) {
-            return Ok(None);
-        }
-    }
     let mut out = HashMap::new();
     for key in keys {
         let canonical = plan.canonical.get(key).cloned().flatten();
@@ -192,7 +190,7 @@ fn attr_columns(
             }
         }
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 /// Delete sources by path; the schema cascades to their patches, attrs and
@@ -214,8 +212,12 @@ pub enum Wrote {
     Stale,
 }
 
-/// Insert or replace sources and everything they hold (`write_sources`).
+/// Insert or replace sources and everything they hold (`write_sources`);
+/// nothing is written where the plan no longer holds.
 pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -> Result<Wrote> {
+    if !plan_holds(conn, plan)? {
+        return Ok(Wrote::Stale);
+    }
     let first_row = floor(conn)?;
     let paths: Vec<&str> = records.iter().map(|s| s.path.as_str()).collect();
     delete(conn, &paths)?;
@@ -230,9 +232,7 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -
             keys.push((a.name.clone(), a.kind));
         }
     }
-    let Some(columns) = attr_columns(conn, &keys, plan)? else {
-        return Ok(Wrote::Stale);
-    };
+    let columns = attr_columns(conn, &keys, plan)?;
     let mut source_row = one_int(conn, "SELECT max(source_row) FROM sources")?.map_or(1, |x| x + 1);
     let mut patch_row = first_row;
     let total: usize = records.iter().map(|s| s.patches.len()).sum();
@@ -434,7 +434,7 @@ pub fn move_rows(conn: &Connection, moves: &[Move], now: i64) -> Result<()> {
         canonical: keys.iter().map(|k| (k.clone(), None)).collect(),
         skip: HashSet::new(),
     };
-    let columns = attr_columns(conn, &keys, &plan)?.expect("read in this transaction");
+    let columns = attr_columns(conn, &keys, &plan)?;
     let mut kinds: HashMap<String, Vec<(String, String)>> = HashMap::new();
     {
         let mut stmt = conn.prepare("SELECT attr_name, value_kind, column_name FROM attr_meta")?;
@@ -559,4 +559,95 @@ pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
 pub fn mark_done(conn: &Connection, now: i64) -> Result<()> {
     conn.execute("UPDATE meta_data SET last_indexed_ns = ?", [now])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::records::{Attr, Patch};
+
+    fn index() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in schema::create_statements() {
+            conn.execute_batch(&sql).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO meta_data VALUES ('dascore_spool_index', 39, '', 0, 0, 'null', 0.5)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn source(units: &str) -> Source {
+        let attr = Attr {
+            name: "resolution".into(),
+            kind: Kind::Num,
+            value: Value::Num(2.0),
+            units: Some(units.into()),
+        };
+        let patch = Patch {
+            key: String::new(),
+            dims: "time".into(),
+            dtype: "float64".into(),
+            data_size: Some(3),
+            attrs: vec![attr],
+            coords: vec![],
+            attrs_complete: false,
+            attr_dtypes: None,
+            attr_defaults: None,
+            data_offsets: None,
+            data_chunk_rows: None,
+        };
+        Source {
+            path: "a.h5".into(),
+            format: "DASDAE".into(),
+            version: "1".into(),
+            mtime_ns: Some(1),
+            size_bytes: Some(2),
+            path_attrs: None,
+            patches: vec![patch],
+        }
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_stale_plan_writes_nothing() {
+        let conn = index();
+        let plan = |canonical: Option<&str>, stored: Option<Option<&str>>| UnitPlan {
+            stored: stored
+                .map(|u| (("resolution".to_string(), Kind::Num), u.map(String::from)))
+                .into_iter()
+                .collect(),
+            canonical: [(
+                ("resolution".to_string(), Kind::Num),
+                canonical.map(String::from),
+            )]
+            .into(),
+            skip: HashSet::new(),
+        };
+        let first = plan(Some("m"), None);
+        assert_eq!(
+            write(&conn, &[source("m")], &first, 0).unwrap(),
+            Wrote::Done
+        );
+        assert_eq!(count(&conn, "patches"), 1);
+        // made before another writer gave the column its units
+        let stale = plan(Some("s"), None);
+        assert_eq!(
+            write(&conn, &[source("s")], &stale, 0).unwrap(),
+            Wrote::Stale
+        );
+        assert_eq!((count(&conn, "sources"), count(&conn, "patches")), (1, 1));
+        let fresh = plan(Some("m"), Some(Some("m")));
+        assert_eq!(
+            write(&conn, &[source("m")], &fresh, 0).unwrap(),
+            Wrote::Done
+        );
+        assert_eq!(count(&conn, "patches"), 1);
+    }
 }

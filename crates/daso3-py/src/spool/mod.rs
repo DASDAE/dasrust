@@ -10,6 +10,7 @@ mod load;
 mod memory;
 mod select;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use daso3_core::catalog::order::Order;
@@ -69,11 +70,22 @@ pub struct State {
     pub failed: Option<Arc<Py<PyAny>>>,
     /// The attr name sets a collision warning was given for, per base.
     warned: Arc<Mutex<Vec<Vec<String>>>>,
+    /// The base's revision the caches were made at.
+    revision: AtomicU64,
+}
+
+/// The revision of a directory base; other bases never change.
+fn revision_of(source: &Source) -> u64 {
+    match source {
+        Source::Directory(dir) => dir.revision(),
+        Source::Live(_) => 0,
+    }
 }
 
 impl State {
     pub fn new(view: View, source: Source, residuals: Py<PyTuple>) -> State {
         State {
+            revision: AtomicU64::new(revision_of(&source)),
             view: Arc::new(view),
             source,
             residuals,
@@ -110,6 +122,7 @@ impl State {
     /// A state over the same base and source, composing another spec.
     pub fn derive(&self, py: Python<'_>, spec: Spec, residuals: Option<Py<PyTuple>>) -> State {
         State {
+            revision: AtomicU64::new(revision_of(&self.source)),
             view: Arc::new(self.view.with(spec)),
             source: self.source.clone(),
             residuals: residuals.unwrap_or_else(|| self.residuals.clone_ref(py)),
@@ -136,10 +149,19 @@ impl State {
     /// A directory's index brought up to date where its first update
     /// never ran.
     fn ensure(&self, py: Python<'_>) -> PyResult<()> {
-        match &self.source {
-            Source::Directory(dir) => directory::ensure(py, dir),
-            Source::Live(_) => Ok(()),
+        let Source::Directory(dir) = &self.source else {
+            return Ok(());
+        };
+        if directory::ensure(py, dir)? {
+            // the caches are made after the first update, at its revision
+            self.revision.store(dir.revision(), Ordering::Relaxed);
         }
+        Ok(())
+    }
+
+    /// Whether the base was written since the caches were made.
+    fn outdated(&self) -> bool {
+        revision_of(&self.source) != self.revision.load(Ordering::Relaxed)
     }
 
     /// The distinct texts an attr holds, for a pattern to search.
@@ -221,11 +243,21 @@ impl State {
     }
 }
 
-/// The state a spool holds.
+/// The state a spool holds, made again over the same spec where its base
+/// was written since, as every spool of a directory sees its update.
 fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
     let py = spool.py();
     match spool.getattr_opt(pyo3::intern!(py, "_state"))? {
-        Some(s) => Ok(s.cast_into::<State>()?),
+        Some(s) => {
+            let s = s.cast_into::<State>()?;
+            if !s.get().outdated() {
+                return Ok(s);
+            }
+            let fresh = s.get().derive(py, s.get().view.spec.clone(), None);
+            let fresh = Bound::new(py, fresh)?;
+            spool.setattr(pyo3::intern!(py, "_state"), &fresh)?;
+            Ok(fresh)
+        }
         None => Err(dascore_error(
             py,
             "InvalidSpoolError",

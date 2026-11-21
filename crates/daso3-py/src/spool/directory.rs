@@ -12,10 +12,12 @@ use daso3_core::index::schema::INDEX_NAME;
 use daso3_core::index::update::{self, Update};
 use daso3_core::index::{ingest, order, write};
 use pyo3::prelude::*;
+use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::host::{PyHost, record};
 use super::{Source, State, dascore_error, index_error, spool_of, state};
+use crate::py::Maybe;
 
 /// dascore's `max_shift` setting.
 fn max_shift(py: Python<'_>) -> PyResult<f64> {
@@ -89,14 +91,47 @@ fn spool_of_class<'py>(cls: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<
     Ok(out)
 }
 
-/// Bring a directory's index up to date where its first update never ran.
-pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<()> {
+/// Bring a directory's index up to date where its first update never ran;
+/// true where one ran. One thread runs it, and the others wait for it with
+/// the interpreter released.
+pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<bool> {
     if dir.file.is_some() || dir.standing().initial_done {
-        return Ok(());
+        return Ok(false);
     }
+    let _syncing = dir
+        .syncing
+        .lock_py_attached(py)
+        .unwrap_or_else(|e| e.into_inner());
     let mut host = PyHost::new(py, dir.decode.1);
-    update::ensure_updated(dir, &mut host).map_err(|e| host.error(e))?;
-    Ok(())
+    update::ensure_updated(dir, &mut host).map_err(|e| host.error(e))
+}
+
+/// The scopes an update names: each path, and how its object shows it.
+/// An object that is no path is refused as joining it to one refuses it.
+fn scopes<'py>(root: &Path, paths: Bound<'py, PyAny>) -> PyResult<Vec<(String, String)>> {
+    let py = paths.py();
+    let path_like = python!(py, "os", "PathLike")?;
+    let single = paths.is_instance_of::<PyString>() || paths.is_instance(path_like)?;
+    let items: Vec<Bound<'py, PyAny>> = if single {
+        vec![paths]
+    } else {
+        paths.try_iter()?.collect::<PyResult<_>>()?
+    };
+    let base = python!(py, "pathlib", "Path")?.call1((root,))?;
+    let fspath = python!(py, "os", "fspath")?;
+    let text = python!(py, "builtins", "str")?;
+    items
+        .iter()
+        .map(|one| {
+            if !(one.is_instance_of::<PyString>() || one.is_instance(path_like)?) {
+                base.div(one)?;
+            }
+            Ok((
+                fspath.call1((one,))?.extract()?,
+                text.call1((one,))?.extract()?,
+            ))
+        })
+        .collect()
 }
 
 /// A spool over one file, scanned now into an index of its own in memory.
@@ -212,14 +247,14 @@ fn derived(spec: &Spec) -> bool {
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#update>.
 #[pyfunction]
-#[pyo3(signature = (spool, progress = None, *, client = None, paths = None, retry_unreadable = false, on_error = None))]
+#[pyo3(signature = (spool, progress = Maybe::Omitted, *, client = None, paths = None, retry_unreadable = false, on_error = Maybe::Omitted))]
 pub fn spool_update<'py>(
     spool: &Bound<'py, PyAny>,
-    progress: Option<Bound<'py, PyAny>>,
+    progress: Maybe<'py>,
     client: Option<Bound<'py, PyAny>>,
     paths: Option<Bound<'py, PyAny>>,
     retry_unreadable: bool,
-    on_error: Option<Bound<'py, PyAny>>,
+    on_error: Maybe<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let s = state(spool)?;
@@ -251,34 +286,20 @@ pub fn spool_update<'py>(
         let path = python!(py, "pathlib", "Path")?.call1((file,))?;
         return file_spool(cls.as_any(), &path);
     }
-    let progress = match progress {
-        Some(p) => p,
-        None => PyString::new(py, "standard").into_any(),
-    };
+    let progress = progress.or(PyString::new(py, "standard").into_any());
     let progress =
         python!(py, "dascore.utils.progress", "validate_progress_level")?.call1((progress,))?;
-    let on_error = on_error.unwrap_or_else(|| PyString::new(py, "warn").into_any());
+    let on_error = on_error.or(PyString::new(py, "warn").into_any());
     let on_error: String = python!(py, "dascore.utils.misc", "validate_warn_level")?
         .call1((on_error, "on_error"))?
         .extract()?;
-    let paths: Option<Vec<String>> = match paths.filter(|p| !p.is_none()) {
+    let _syncing = dir
+        .syncing
+        .lock_py_attached(py)
+        .unwrap_or_else(|e| e.into_inner());
+    let paths = match paths.filter(|p| !p.is_none()) {
         None => None,
-        Some(p) => {
-            let text = python!(py, "builtins", "str")?;
-            let single =
-                p.is_instance_of::<PyString>() || p.is_instance(python!(py, "os", "PathLike")?)?;
-            let items: Vec<Bound<'py, PyAny>> = if single {
-                vec![p]
-            } else {
-                p.try_iter()?.collect::<PyResult<_>>()?
-            };
-            Some(
-                items
-                    .iter()
-                    .map(|x| text.call1((x,))?.extract())
-                    .collect::<PyResult<_>>()?,
-            )
-        }
+        Some(p) => Some(scopes(&dir.root, p)?),
     };
     let mut host = PyHost::new(py, dir.decode.1);
     host.on_error = on_error;

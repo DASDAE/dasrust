@@ -2,9 +2,12 @@
 An index file's contents, keyed so two indexes of one directory compare.
 
 Row ids and stamps are left out, rows are keyed by source path and patch
-key, attr cells by attr name and kind, and links by definition key. Run as
-a script, it prints the dump of the file given as JSON, so a test reads an
-index in a process of its own.
+key, attr cells by attr name and kind, and links by definition key. The
+whole dump holds every row; the content dump only what a patch references,
+for comparing an updated index, which keeps the definitions and attr
+columns of sources since removed, with a fresh one. Run as a script, it
+prints the dump of the file given as JSON, so a test reads an index in a
+process of its own.
 """
 
 import json
@@ -24,11 +27,11 @@ def _rows(con, table):
     ]
 
 
-def dump(path, master=True) -> dict:
-    """What an index holds; with `master`, its schema statements too."""
+def dump(path, whole=True) -> dict:
+    """What an index holds: whole, schema included, or what patches reference."""
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     out = {}
-    if master:
+    if whole:
         rows = con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master")
         out["master"] = sorted(rows.fetchall())
     meta = _rows(con, "meta_data")[0]
@@ -87,7 +90,7 @@ def dump(path, master=True) -> dict:
             )
         )
     out["links"] = sorted(links, key=repr)
-    used = {r["coord_row"] for r in _rows(con, "patch_coords")}
+    used = set(defs) if whole else {r["coord_row"] for r in _rows(con, "patch_coords")}
     out["defs"] = sorted(
         (sorted(d.items()) for c, d in defs.items() if c in used), key=repr
     )
@@ -99,11 +102,11 @@ def dump(path, master=True) -> dict:
         ),
         key=repr,
     )
-    variants = con.execute("SELECT * FROM coord_variants WHERE patch_count > 0")
+    variants = con.execute("SELECT * FROM coord_variants")
     out["variants"] = sorted(variants.fetchall(), key=repr)
     con.close()
     return out
 
 
 if __name__ == "__main__":
-    sys.stdout.write(json.dumps(dump(sys.argv[1], master=sys.argv[2:] != ["content"])))
+    sys.stdout.write(json.dumps(dump(sys.argv[1], whole=sys.argv[2:] != ["content"])))

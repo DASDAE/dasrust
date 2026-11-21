@@ -21,8 +21,9 @@ use crate::index::{order, records::Attr};
 /// What an update is asked to do.
 #[derive(Clone, Debug, Default)]
 pub struct Update {
-    /// Files or folders to walk alone, as the caller gave them.
-    pub paths: Option<Vec<String>>,
+    /// Files or folders to walk alone: each path, and how the caller's
+    /// object shows it.
+    pub paths: Option<Vec<(String, String)>>,
     /// Rescan walked sources that gave no patches.
     pub retry: bool,
     pub ext: Option<String>,
@@ -66,6 +67,7 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
 }
 
 /// Run the first update where it never finished; true where one ran.
+/// Callers hold `dir.syncing`, as for `update`.
 pub fn ensure_updated(dir: &Directory, host: &mut dyn Host) -> Result<bool> {
     if !dir.standing().initial_done {
         check_decode(dir, host)?;
@@ -96,12 +98,12 @@ fn absolute(base: &Path, path: &str) -> PathBuf {
 }
 
 /// The scopes `paths` name, relative and POSIX, refusing bad ones.
-fn scopes(root: &Path, paths: &[String], stored: &[Stored]) -> Result<Vec<String>> {
+fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<Vec<String>> {
     let held: HashSet<&str> = stored.iter().map(|s| s.path.as_str()).collect();
     let base = absolute(root, ".");
     let mut out = vec![];
-    for one in paths {
-        let full = absolute(&base, one);
+    for (path, one) in paths {
+        let full = absolute(&base, path);
         let Ok(rel) = full.strip_prefix(&base) else {
             return Err(Error::Value(format!(
                 "{one} is not inside the spool directory {}",
@@ -185,7 +187,8 @@ fn warn_legacy(dir: &Directory, host: &mut dyn Host) -> Result<()> {
 }
 
 /// Update the index: scan new and changed sources, drop removed ones,
-/// rename moved ones in place.
+/// rename moved ones in place. Callers hold `dir.syncing`, so updates of
+/// one base run one at a time.
 pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()> {
     check_decode(dir, host)?;
     warn_legacy(dir, host)?;
@@ -299,13 +302,10 @@ mod tests {
             stats: None,
             unread: false,
         }];
-        let ok = scopes(
-            root,
-            &["a/b".into(), "/data/spool/c/../d".into(), ".".into()],
-            &stored,
-        );
-        assert_eq!(ok.unwrap(), ["a/b", "d", "."]);
-        let refused = |p: &str| match scopes(root, &[p.into()], &stored) {
+        let given = |p: &str| (p.to_string(), p.to_string());
+        let paths = [given("a/b"), given("/data/spool/c/../d"), given(".")];
+        assert_eq!(scopes(root, &paths, &stored).unwrap(), ["a/b", "d", "."]);
+        let refused = |p: &str| match scopes(root, &[given(p)], &stored) {
             Err(Error::Value(m)) => m,
             other => panic!("{other:?}"),
         };

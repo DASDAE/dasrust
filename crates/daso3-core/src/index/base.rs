@@ -2,6 +2,7 @@
 //! the one evaluator, presented by time.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::catalog::order::{Order, Variants};
@@ -33,6 +34,10 @@ pub struct Directory {
     /// For a spool of one file, scanned into an index in memory: the file,
     /// and the format and version it was read as.
     pub file: Option<(PathBuf, String, String)>,
+    /// Held by whoever updates the index, so one update runs at a time.
+    pub syncing: Mutex<()>,
+    /// Moved by every write, so views know their rows may be out of date.
+    revision: AtomicU64,
 }
 
 impl Directory {
@@ -57,6 +62,8 @@ impl Directory {
             decode: (fresh.snap.to_string(), fresh.max_shift),
             standing: Mutex::new(Standing::default()),
             file: None,
+            syncing: Mutex::new(()),
+            revision: AtomicU64::new(0),
         })
     }
 
@@ -74,7 +81,13 @@ impl Directory {
     /// Run `f` in one write transaction.
     pub fn write<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
         let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        self.revision.fetch_add(1, Ordering::Relaxed);
         guard.0.transaction(f)
+    }
+
+    /// How many writes the index has had through this base.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Relaxed)
     }
 
     pub fn standing(&self) -> Standing {
@@ -188,7 +201,11 @@ impl Base for Directory {
     }
 
     fn default_order(&self) -> Option<Order> {
-        Some(Order::Coord("time".into(), true))
+        // a file's patches present in the order its scan gives them
+        match self.file {
+            Some(_) => None,
+            None => Some(Order::Coord("time".into(), true)),
+        }
     }
 
     fn holds_runs(&self) -> Result<bool> {

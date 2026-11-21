@@ -514,3 +514,110 @@ class TestIndexVersion:
             return _read_now(dc.spool(path).update(paths=["nothing"], progress=None))
 
         both(run)
+
+
+class _Scope:
+    """A path-like object whose str is not its path."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __fspath__(self):
+        return self.path
+
+
+# A scan dascore's indexer and daso3's host both call, recording its
+# progress option; the first call waits for a second to arrive.
+_RECORDING_SCAN = """
+import sys, threading, time, dascore, daso3
+real, calls, second = dascore.scan, [], threading.Event()
+def scan(*args, **kwargs):
+    calls.append(kwargs.get("progress"))
+    if len(calls) == 1:
+        second.wait(1.0)
+    else:
+        second.set()
+    return real(*args, **kwargs)
+dascore.scan = scan
+"""
+
+
+class TestReviewD3a2:
+    """Differences the D3a2 review found, each against dascore."""
+
+    def test_update_refreshes_its_spool(self, area):
+        """The spool update was called on shows the update too."""
+
+        def run(dc):
+            path = area.reset()
+            spool = dc.spool(path)
+            spool.get_contents()
+            area.add("a", path / "new" / "a.h5")
+            spool.update(progress=None)
+            return _read_now(spool)
+
+        both(run)
+
+    def test_file_patches_in_scan_order(self, area):
+        """A file's patches present in the order its scan gives them."""
+        patch = dascore.get_example_patch()
+        start = patch.get_coord("time").min() + np.timedelta64(60, "s")
+        two = area.root / "two.h5"
+        dascore.write(
+            dascore.spool([patch, patch.update_coords(time_min=start)]), two, "DASDAE"
+        )
+        # a scan giving the later patch first, as some formats' do
+        code = (
+            "import dascore, daso3\n"
+            "real = dascore.scan\n"
+            "dascore.scan = lambda *a, **k: list(reversed(real(*a, **k)))\n"
+            f"theirs = dascore.spool({str(two)!r}).get_contents()\n"
+            f"ours = daso3.spool({str(two)!r}).get_contents()\n"
+            "assert list(theirs['time_min']) == list(ours['time_min'])\n"
+            "assert theirs['time_min'].iloc[0] > theirs['time_min'].iloc[1]\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+    def test_path_like_scope(self, area):
+        """A scope given as a path-like object is its path."""
+
+        def run(dc):
+            path = area.reset()
+            area.add("a", path / "in" / "a.h5")
+            return _read_now(dc.spool(path).update(paths=[_Scope("in")], progress=None))
+
+        both(run)
+
+    @pytest.mark.parametrize("paths", [[123], 123])
+    def test_scope_of_another_type(self, area, paths):
+        """A scope that is no path refuses as dascore's does."""
+        both(lambda dc: dc.spool(area.reset()).update(paths=paths, progress=None))
+
+    def test_explicit_none_on_error(self, area):
+        """on_error=None is refused, not read as the default."""
+        both(lambda dc: dc.spool(area.reset()).update(on_error=None))
+
+    def test_explicit_none_progress(self, area):
+        """progress=None reaches the scan as None."""
+        path = area.reset()
+        code = _RECORDING_SCAN + (
+            f"daso3.spool({str(path)!r}).update(progress=None)\n"
+            "assert calls == [None], calls\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+    def test_first_update_runs_once(self, area):
+        """Two threads reading a new spool at once scan it once."""
+        path = area.reset()
+        code = _RECORDING_SCAN + (
+            f"spool = daso3.spool({str(path)!r})\n"
+            "out = {}\n"
+            "first = threading.Thread(target=lambda: out.update(part=spool[:1]))\n"
+            "first.start()\n"
+            "time.sleep(0.2)\n"
+            "len(spool)\n"
+            "first.join()\n"
+            "assert len(calls) == 1, calls\n"
+            "assert len(out['part']) == 1\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)

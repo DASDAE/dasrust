@@ -10,8 +10,10 @@ import hashlib
 import json
 import pickle
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import dascore
@@ -26,11 +28,11 @@ DUMP = Path(__file__).parent / "index_dump.py"
 INDEX = ".dascore_index.sqlite3"
 
 
-def _dump(path: Path, master=True) -> dict:
+def _dump(path: Path, whole=True) -> dict:
     """An index's contents, read in a process of its own."""
     args = [sys.executable, str(DUMP), str(path / INDEX)]
     out = subprocess.run(
-        [*args, *([] if master else ["content"])], check=True, capture_output=True
+        [*args, *([] if whole else ["content"])], check=True, capture_output=True
     )
     return json.loads(out.stdout)
 
@@ -153,8 +155,8 @@ class TestAlternatingUpdates:
                 _dascore(paths["shared"], then="spool = spool.update(progress=None)")
             else:
                 daso3.spool(paths["shared"]).update(progress=None).get_contents()
-        shared = _dump(paths["shared"], master=False)
-        assert shared == _dump(paths["dascore"], master=False)
+        assert _dump(paths["shared"]) == _dump(paths["dascore"])
+        shared = _dump(paths["shared"], whole=False)
         for name in ("dascore", "daso3"):
             fresh = Path(
                 shutil.copytree(
@@ -165,9 +167,7 @@ class TestAlternatingUpdates:
                 _dascore(fresh)
             else:
                 len(daso3.spool(fresh))
-            assert _without_ids(_dump(fresh, master=False)) == _without_ids(shared), (
-                name
-            )
+            assert _without_ids(_dump(fresh, whole=False)) == _without_ids(shared), name
 
 
 def _mirror(source: Path, target: Path):
@@ -189,3 +189,20 @@ def _without_ids(dump: dict) -> dict:
         for key, cells in dump["attrs"]
     ]
     return {**dump, "attrs": attrs}
+
+
+class TestDump:
+    """The dump shows what dascore would read."""
+
+    def test_zero_count_variant_shows(self, written):
+        """A variant row left at zero is a difference."""
+        _, copies = written
+        len(daso3.spool(copies["daso3"]))
+        other = Path(shutil.copytree(copies["daso3"], copies["daso3"].parent / "ghost"))
+        with closing(sqlite3.connect(other / INDEX)) as con:
+            con.execute(
+                "INSERT INTO coord_variants VALUES "
+                "('ghost', 'ghost', 'float64', 'num', NULL, NULL, 0)"
+            )
+            con.commit()
+        assert _dump(other) != _dump(copies["daso3"])

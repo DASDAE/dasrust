@@ -25,6 +25,7 @@ struct Scan<'py> {
     on_error: Bound<'py, PyAny>,
     snap: Bound<'py, PyAny>,
     file_version: Bound<'py, PyAny>,
+    timestamp: Bound<'py, PyAny>,
     hint: Bound<'py, PyDict>,
     missing: HashMap<String, usize>,
     out: Vec<Bound<'py, PyAny>>,
@@ -165,9 +166,36 @@ impl<'py> Scan<'py> {
             .iter()
             .map(|m| self.core.getattr("_validate_metadata")?.call1((m,)))
             .collect::<PyResult<Vec<_>>>()?;
-        let kw = PyDict::new(py);
-        kw.set_item("indices", py.None())?;
         let directory = io.getattr("input_type")?.extract::<String>()? == "directory";
+        // a directory's members can change without its mtime moving
+        let mut indices = py.None().into_bound(py);
+        if directory && !self.timestamp.is_none() {
+            let kept = PyList::empty(py);
+            for (index, member) in members.iter().enumerate() {
+                let path = member.getattr("_source")?;
+                let path = if path.is_none() {
+                    py.None().into_bound(py)
+                } else {
+                    path.getattr("path")?
+                };
+                let path = if path.is_truthy()? {
+                    path
+                } else {
+                    resource.clone().unwrap_or_else(|| candidate.clone())
+                };
+                match io.call_method1("_updated_after", (path, &self.timestamp)) {
+                    Ok(after) if after.is_truthy()? => kept.append(index)?,
+                    Ok(_) => {}
+                    Err(e) if e.is_instance_of::<pyo3::exceptions::PyPermissionError>(py) => {
+                        return self.denied(candidate, &e);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            indices = kept.into_any();
+        }
+        let kw = PyDict::new(py);
+        kw.set_item("indices", indices)?;
         kw.set_item("describe", !directory)?;
         kw.set_item("snap", &self.snap)?;
         let default = self
@@ -375,6 +403,7 @@ pub fn scan<'py>(
         on_error: on_error.clone(),
         snap,
         file_version: file_version.clone(),
+        timestamp: timestamp.clone(),
         hint: PyDict::new(py),
         missing: HashMap::new(),
         out: vec![],

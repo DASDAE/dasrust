@@ -21,6 +21,8 @@ use crate::lazy::source::Layout;
 #[derive(Clone, Debug)]
 pub struct DsInfo {
     pub shape: Vec<u64>,
+    /// A Null dataspace, whose shape h5py gives as None.
+    pub null: bool,
     pub elem: Elem,
     /// A compound type's member names.
     pub fields: Option<Vec<String>>,
@@ -216,7 +218,10 @@ impl File {
             .chain(datasets.into_iter().map(|x| (x, false)))
             .collect();
         members.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        let attrs = values::attrs(group.attributes()?);
+        let mut attrs = values::attrs(group.attributes()?);
+        for name in values::unusual(group.raw_attributes()?) {
+            attrs.insert(name, values::Value::Unsupported);
+        }
         Ok(Obj {
             path,
             address,
@@ -234,8 +239,14 @@ impl File {
     fn make_dataset(&self, ds: Dataset, path: String) -> Result<Obj> {
         let address = ds.address();
         let flags = flags(self, address)?;
-        let attrs = values::attrs(ds.attributes());
-        let elem = Elem::of(ds.dtype());
+        let mut attrs = values::attrs(ds.attributes());
+        for name in values::unusual(ds.raw_attributes()?) {
+            attrs.insert(name, values::Value::Unsupported);
+        }
+        let elem = match Elem::of(ds.dtype()) {
+            Elem::Num(..) if !values::standard(&ds.raw_datatype()?) => Elem::Other,
+            elem => elem,
+        };
         let fields = match ds.dtype() {
             Datatype::Compound { fields, .. } => {
                 Some(fields.iter().map(|x| x.name.clone()).collect())
@@ -248,8 +259,10 @@ impl File {
             .chunks()
             .map(|c| c.iter().take(shape.len()).map(|x| *x as u64).collect());
         let stored = layout::stored(self, address);
+        let null = shape.is_empty() && ds.num_elements()? == 0;
         let mut info = DsInfo {
             shape,
+            null,
             elem,
             fields,
             chunks,

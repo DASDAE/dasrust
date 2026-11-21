@@ -69,8 +69,9 @@ pub fn carina(file: &File, version: &str) -> D<Answer> {
     if rank(get(file, CARINA_DATA)?.as_deref()) != 2 {
         return Ok(Answer::No);
     }
+    // a Null dataspace's shape is None
     match get(file, CARINA_MAP)? {
-        Some(o) if !o.is_group() => {}
+        Some(o) if o.info().is_some_and(|i| !i.null) => {}
         _ => return Ok(Answer::No),
     }
     if has_all(&*root(file)?, &CARINA_ATTRS) {

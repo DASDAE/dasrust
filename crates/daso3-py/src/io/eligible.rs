@@ -22,6 +22,12 @@ static JUDGED: Mutex<Vec<(usize, Vec<usize>, Verdict)>> = Mutex::new(Vec::new())
 static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 /// Each module's definitions: qualified name -> (hash, first line, def line).
 static DEFINITIONS: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+/// Each module's code as its installed source compiles: qualified name -> code.
+static CODES: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+/// A qualified name as a module and the path inside it.
+type Split = Option<(String, String)>;
+/// Where each qualified name splits.
+static SPLITS: Mutex<Option<HashMap<String, Split>>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
@@ -36,7 +42,13 @@ enum Verdict {
 pub fn step(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Step> {
     let py = io.py();
     let cls = io.get_type();
-    let verdict = judged(&cls, extra)?;
+    let mut verdict = judged(&cls, extra)?;
+    // a method set on the instance is the one dascore calls
+    if matches!(verdict, Verdict::Detect(_) | Verdict::RuledOut) {
+        if let Some(name) = shadowed(io, extra)? {
+            verdict = Verdict::Changed(name);
+        }
+    }
     Ok(match verdict {
         Verdict::Detect(detector) => Step::Native {
             name: io.getattr("name")?.extract()?,
@@ -50,6 +62,28 @@ pub fn step(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Step> {
         }
         Verdict::Other => Step::Python,
     })
+}
+
+/// The first mirrored method the reader instance itself holds, if any.
+fn shadowed(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Option<&'static str>> {
+    let Ok(own) = io.getattr("__dict__") else {
+        return Ok(None);
+    };
+    let cls = io.get_type();
+    let qualified = format!(
+        "{}.{}",
+        cls.getattr("__module__")?.extract::<String>()?,
+        cls.getattr("__qualname__")?.extract::<String>()?
+    );
+    let listed = readers::builtin(&qualified).map_or(&[][..], |b| b.mirrors);
+    for mirror in std::iter::once(&GET_FORMAT).chain(listed).chain(extra) {
+        if let Some(attr) = mirror.attr {
+            if own.contains(attr)? {
+                return Ok(Some(mirror.name));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn warn_once(py: Python<'_>, io: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
@@ -89,10 +123,21 @@ fn judged(cls: &Bound<'_, pyo3::types::PyType>, extra: &[Mirror]) -> PyResult<Ve
         .iter()
         .map(|m| resolve(cls, m))
         .collect::<PyResult<Vec<_>>>()?;
-    let ids: Vec<usize> = found
-        .iter()
-        .map(|x| x.as_ref().map_or(0, |o| o.as_ptr() as usize))
-        .collect();
+    // each object, and the code it runs, so code replaced in place is seen
+    let mut ids: Vec<usize> = vec![];
+    for obj in &found {
+        let Some(obj) = obj else {
+            ids.extend([0, 0]);
+            continue;
+        };
+        let func = if is_caster(obj)? {
+            obj.getattr("func")?
+        } else {
+            obj.clone()
+        };
+        let code = func.getattr("__code__").map_or(0, |c| c.as_ptr() as usize);
+        ids.extend([obj.as_ptr() as usize, code]);
+    }
     let key = cls.as_ptr() as usize;
     if let Some(seen) = cached(key, &ids) {
         return Ok(seen);
@@ -151,21 +196,17 @@ fn resolve<'py>(
 
 /// The object at a qualified name: a module, then attributes of it.
 fn lookup<'py>(py: Python<'py>, name: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let parts: Vec<&str> = name.split('.').collect();
-    for cut in (1..parts.len()).rev() {
-        let Ok(module) = py.import(parts[..cut].join(".")) else {
-            continue;
-        };
-        let mut obj = module.into_any();
-        for part in &parts[cut..] {
-            match obj.getattr(*part) {
-                Ok(next) => obj = next,
-                Err(_) => return Ok(None),
-            }
+    let Some((module, path)) = split(py, name)? else {
+        return Ok(None);
+    };
+    let mut obj = py.import(&module)?.into_any();
+    for part in path.split('.') {
+        match obj.getattr(part) {
+            Ok(next) => obj = next,
+            Err(_) => return Ok(None),
         }
-        return Ok(Some(obj));
     }
-    Ok(None)
+    Ok(Some(obj))
 }
 
 /// Whether an object is the definition a mirror names, unchanged: dascore's
@@ -197,7 +238,14 @@ fn unchanged(py: Python<'_>, obj: &Bound<'_, PyAny>, mirror: &Mirror) -> PyResul
     let (digest, first, def): (String, u32, u32) = found.extract()?;
     let line: u32 = code.getattr("co_firstlineno")?.extract()?;
     let expected = readers::hash(mirror.name).unwrap_or("");
-    Ok(digest == expected && first <= line && line <= def)
+    if digest != expected || line < first || line > def {
+        return Ok(false);
+    }
+    // the running code is the code that source compiles to
+    match compiled(py, &module, &qualname)? {
+        Some(own) => code.eq(own),
+        None => Ok(false),
+    }
 }
 
 /// Whether a function is dascore's type caster's wrapper.
@@ -212,15 +260,29 @@ fn is_caster(func: &Bound<'_, PyAny>) -> PyResult<bool> {
 }
 
 /// A qualified name as (module, qualified name inside it).
-fn split(py: Python<'_>, name: &str) -> PyResult<Option<(String, String)>> {
+fn split(py: Python<'_>, name: &str) -> PyResult<Split> {
+    if let Some(found) = SPLITS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get(name)
+    {
+        return Ok(found.clone());
+    }
     let parts: Vec<&str> = name.split('.').collect();
+    let mut out = None;
     for cut in (1..parts.len()).rev() {
         let module = parts[..cut].join(".");
         if py.import(&module).is_ok() {
-            return Ok(Some((module, parts[cut..].join("."))));
+            out = Some((module, parts[cut..].join(".")));
+            break;
         }
     }
-    Ok(None)
+    let mut splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
+    splits
+        .get_or_insert_with(HashMap::new)
+        .insert(name.to_string(), out.clone());
+    Ok(out)
 }
 
 /// A definition's (hash, first line, def line) in a module's installed
@@ -281,6 +343,39 @@ fn definitions<'py>(py: Python<'py>, module: &str) -> PyResult<Bound<'py, PyDict
         }
     }
     Ok(out)
+}
+
+/// The code a module's installed source compiles to for a qualified name;
+/// each module compiled once.
+fn compiled<'py>(
+    py: Python<'py>,
+    module: &str,
+    qualname: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let all = CODES.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if !all.contains(module)? {
+        let codes = PyDict::new(py);
+        let found = py.import(module)?;
+        let source = python!(py, "inspect", "getsource")?.call1((&found,));
+        let file = python!(py, "inspect", "getsourcefile")?.call1((&found,));
+        if let (Ok(source), Ok(file)) = (source, file) {
+            let top = python!(py, "builtins", "compile")?.call1((source, file, "exec"))?;
+            let code_type = python!(py, "types", "CodeType")?;
+            let mut todo = vec![top];
+            while let Some(code) = todo.pop() {
+                for c in code.getattr("co_consts")?.try_iter()? {
+                    let c = c?;
+                    if c.is_instance(code_type)? {
+                        codes.set_item(c.getattr("co_qualname")?, &c)?;
+                        todo.push(c);
+                    }
+                }
+            }
+        }
+        all.set_item(module, codes)?;
+    }
+    let table = all.get_item(module)?.expect("compiled above");
+    table.cast_into::<PyDict>()?.get_item(qualname)
 }
 
 /// pin_diff's digest of a definition: its syntax tree, its own name left out.

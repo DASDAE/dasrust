@@ -15,10 +15,14 @@ use crate::coords::request::{self, Made, Request};
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, TimeTy};
 
 /// Python's `Fraction.limit_denominator`: the closest fraction with a
-/// denominator at most `max`, the smaller denominator on a tie.
-pub fn limit_denominator(x: Frac, max: i128) -> Frac {
+/// denominator at most `max`, the smaller denominator on a tie; None where
+/// `max` is below one, which Python refuses.
+pub fn limit_denominator(x: Frac, max: i128) -> Option<Frac> {
+    if max < 1 {
+        return None;
+    }
     if x.den <= max {
-        return x;
+        return Some(x);
     }
     let (mut p0, mut q0, mut p1, mut q1) = (0i128, 1i128, 1i128, 0i128);
     let (mut n, mut d) = (x.num, x.den);
@@ -32,11 +36,11 @@ pub fn limit_denominator(x: Frac, max: i128) -> Frac {
         (n, d) = (d, n - a * d);
     }
     let k = (max - q0).div_euclid(q1);
-    if 2 * d * (q0 + k * q1) <= x.den {
+    Some(if 2 * d * (q0 + k * q1) <= x.den {
         Frac::new(p1, q1)
     } else {
         Frac::new(p0 + k * p1, q0 + k * q1)
-    }
+    })
 }
 
 /// Python's `round` of a fraction: to the nearest integer, ties to even.
@@ -95,6 +99,8 @@ fn resolution(stored: &[f64], width: FloatTy) -> f64 {
 enum Span {
     Grid(Num, Step),
     Kept,
+    /// What dascore's helper raises on.
+    Refused,
 }
 
 /// The grid the checked labels span, where each sits on it.
@@ -139,10 +145,12 @@ fn span(values: &Column, dtype: &DType, max_shift: f64) -> Span {
     }
     let first = ticks[0];
     let whole = ticks.last().unwrap() - first;
-    let exact = limit_denominator(
+    let Some(exact) = limit_denominator(
         Frac::new(whole, count as i128 - 1),
         (1i128 << 62) / whole.abs().max(1),
-    );
+    ) else {
+        return Span::Refused;
+    };
     let rounded = round_even(exact);
     // within half a tick at the last label: integers and times are exact
     let off = (rounded * exact.den - exact.num).abs();
@@ -234,6 +242,11 @@ pub fn snapped(
     let (start, step) = match span(values, &dtype, max_shift) {
         Span::Grid(start, step) => (start, step),
         Span::Kept => return Ok(None),
+        Span::Refused => {
+            return Err(crate::coords::error::Error::value(
+                "max_denominator should be at least 1",
+            ));
+        }
     };
     let req = Request {
         start: Some(Some(start)),
@@ -251,21 +264,25 @@ pub fn snapped(
     }
     let grid = out.labels()?;
     let n = values.len();
-    // every label against the grid, in its own ticks, before any float
-    let ticks: Vec<f64> = match &dtype {
-        DType::Time(_) | DType::Int(IntTy { signed: false, .. }) => {
-            let own = |c: &Column, i: usize| c.get(i).cast(dtype.num_ty().unwrap_or(NumTy::I64));
-            let tick = |x: Num| x.cast(NumTy::I64).int_value().unwrap_or(0) as f64;
+    // every label against the grid, in its own ticks, before any float:
+    // integers and times subtract as int64 does, floats as float64
+    let int = |x: Num| x.cast(NumTy::I64).int_value().unwrap_or(0) as i64;
+    let (rel, span): (Vec<f64>, f64) = match &dtype {
+        DType::Time(_) | DType::Int(_) => {
+            let own = dtype.num_ty().unwrap_or(NumTy::I64);
             let rel = (0..n)
-                .map(|i| tick(own(values, i)) - tick(own(grid, i)))
+                .map(|i| int(values.get(i)).wrapping_sub(int(grid.get(i).cast(own))) as f64)
                 .collect();
-            let span = tick(values.get(n - 1)) - tick(values.get(0));
-            return finish(rel, span, n, max_shift, &out, values);
+            let span = int(values.get(n - 1)).wrapping_sub(int(values.get(0))) as f64;
+            (rel, span)
         }
-        _ => (0..n).map(|i| values.get(i).as_f64()).collect(),
+        _ => {
+            let rel = (0..n)
+                .map(|i| values.get(i).as_f64() - grid.get(i).as_f64())
+                .collect();
+            (rel, values.get(n - 1).as_f64() - values.get(0).as_f64())
+        }
     };
-    let rel = (0..n).map(|i| ticks[i] - grid.get(i).as_f64()).collect();
-    let span = ticks[n - 1] - ticks[0];
     finish(rel, span, n, max_shift, &out, values)
 }
 
@@ -303,12 +320,11 @@ mod tests {
     fn python_fractions() {
         // Fraction(3141592653589793, 10**15).limit_denominator(10) == 22/7
         let pi = Frac::new(3_141_592_653_589_793, 1_000_000_000_000_000);
-        assert_eq!(limit_denominator(pi, 10), Frac::new(22, 7));
-        assert_eq!(limit_denominator(pi, 100), Frac::new(311, 99));
-        assert_eq!(
-            limit_denominator(Frac::new(4321, 8765), 10_000),
-            Frac::new(4321, 8765)
-        );
+        assert_eq!(limit_denominator(pi, 10), Some(Frac::new(22, 7)));
+        assert_eq!(limit_denominator(pi, 100), Some(Frac::new(311, 99)));
+        let x = Frac::new(4321, 8765);
+        assert_eq!(limit_denominator(x, 10_000), Some(x));
+        assert_eq!(limit_denominator(x, 0), None);
         assert_eq!(round_even(Frac::new(5, 2)), 2);
         assert_eq!(round_even(Frac::new(7, 2)), 4);
         assert_eq!(round_even(Frac::new(-5, 2)), -2);

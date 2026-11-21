@@ -108,7 +108,11 @@ pub fn h5_dump<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyAny
             }
             Kind::Dataset { info, .. } => {
                 entry.set_item("kind", "dataset")?;
-                entry.set_item("shape", PyTuple::new(py, &info.shape)?)?;
+                if info.null {
+                    entry.set_item("shape", py.None())?;
+                } else {
+                    entry.set_item("shape", PyTuple::new(py, &info.shape)?)?;
+                }
                 entry.set_item("dtype", info.elem.descr())?;
                 let numeric = matches!(info.elem, Elem::Num(..));
                 entry.set_item(

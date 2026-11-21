@@ -36,8 +36,13 @@ pub fn records<'py>(
     let hint = PyDict::new(py);
     let enabled = super::switch::enabled(py)?;
     for unit in units {
+        // a unit the engine cannot settle is dascore's to scan and report
         let made = if enabled {
-            native_unit(py, unit, &hint, limit)?
+            match native_unit(py, unit, &hint, limit) {
+                Ok(made) => made,
+                Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => None,
+                Err(e) => return Err(e),
+            }
         } else {
             None
         };

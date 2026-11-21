@@ -327,6 +327,85 @@ fn numbers(a: &Attribute, num: Num0, big: bool, scalar: bool, count: u64) -> Val
     }
 }
 
+/// Whether a stored datatype's numbers are the standard encoding numpy's
+/// dtype holds: an integer or bitfield of full precision at offset 0, an
+/// IEEE float, an enum of either. h5py converts any other encoding, which
+/// this does not. Non-numeric classes are not judged here.
+pub fn standard(raw: &[u8]) -> bool {
+    if raw.len() < 8 {
+        return false;
+    }
+    let class = raw[0] & 0x0f;
+    let size = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]) as u64;
+    let field = |at: usize, n: usize| -> Option<u64> {
+        let bytes = raw.get(at..at + n)?;
+        Some(
+            bytes
+                .iter()
+                .rev()
+                .fold(0u64, |acc, b| (acc << 8) | *b as u64),
+        )
+    };
+    match class {
+        // fixed-point and bitfield: bit offset, bit precision
+        0 | 4 => field(8, 2) == Some(0) && field(10, 2) == Some(size * 8),
+        // floating point: IEEE single or double, implied leading bit
+        1 => {
+            let bits = (raw[1] as u32) | (raw[2] as u32) << 8 | (raw[3] as u32) << 16;
+            let normalized = (bits >> 4) & 0b11 == 2;
+            let sign = (bits >> 8) & 0xff;
+            let layout = (
+                field(8, 2),
+                field(10, 2),
+                field(12, 1),
+                field(13, 1),
+                field(14, 1),
+                field(15, 1),
+                field(16, 4),
+            );
+            let ieee = match size {
+                4 => {
+                    layout
+                        == (
+                            Some(0),
+                            Some(32),
+                            Some(23),
+                            Some(8),
+                            Some(0),
+                            Some(23),
+                            Some(127),
+                        )
+                }
+                8 => {
+                    layout
+                        == (
+                            Some(0),
+                            Some(64),
+                            Some(52),
+                            Some(11),
+                            Some(0),
+                            Some(52),
+                            Some(1023),
+                        )
+                }
+                _ => false,
+            };
+            ieee && normalized && sign as u64 == size * 8 - 1
+        }
+        // enumeration: the base type follows the properties' start
+        8 => standard(&raw[8..]),
+        _ => true,
+    }
+}
+
+/// The names of the attributes whose stored numbers are not standard.
+pub fn unusual(raw: Vec<hdf5_reader::RawAttribute>) -> Vec<String> {
+    raw.iter()
+        .filter(|a| !standard(a.raw_datatype()))
+        .map(|a| a.name().to_string())
+        .collect()
+}
+
 /// An object's attributes by name, in h5py's order (by name).
 pub type Attrs = BTreeMap<String, Value>;
 

@@ -41,8 +41,10 @@ pub enum AttrTest {
         lo: Option<Value>,
         hi: Option<Value>,
     },
-    /// A string among these (a pattern's matches, found at the edge).
-    OneOf(Arc<HashSet<Arc<str>>>),
+    /// A string a pattern matches, these being its matches the edge found.
+    /// Any string is a candidate; the matches are kept once the candidates
+    /// are presented (`patterns`), as dascore applies a regex to its frame.
+    Pattern(Arc<HashSet<Arc<str>>>),
     /// Nothing matches.
     Nothing,
 }
@@ -272,10 +274,7 @@ fn test_one(values: &AttrValues, kind: Kind, i: usize, test: &AttrTest) -> bool 
             _ => false,
         },
         AttrTest::Range { kind: k, lo, hi } => *k == kind && within(values, i, lo, hi),
-        AttrTest::OneOf(set) => match values {
-            AttrValues::Str(a) if a.is_valid(i) => set.contains(a.value(i)),
-            _ => false,
-        },
+        AttrTest::Pattern(_) => matches!(values, AttrValues::Str(a) if a.is_valid(i)),
         AttrTest::Nothing => false,
     }
 }
@@ -335,6 +334,32 @@ pub fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
                         }
                 }
             };
+        }
+    }
+    out
+}
+
+/// Which candidates every pattern's matches keep; None without patterns.
+pub fn patterns(rel: &Relation, preds: &[Pred]) -> Option<Vec<bool>> {
+    let mut out: Option<Vec<bool>> = None;
+    for pred in preds {
+        let Pred::Attr(p) = pred else { continue };
+        let AttrTest::Pattern(set) = &p.test else {
+            continue;
+        };
+        let matched = |values: &AttrValues, i: usize| match values {
+            AttrValues::Str(a) => a.is_valid(i) && set.contains(a.value(i)),
+            _ => false,
+        };
+        let keep = out.get_or_insert_with(|| vec![true; rel.len()]);
+        let paths = AttrValues::Str(rel.rows.source_path.clone());
+        let cols: Vec<&AttrValues> = if &*p.name == "source_path" {
+            vec![&paths]
+        } else {
+            rel.attrs_named(&p.name).map(|a| &a.values).collect()
+        };
+        for (i, k) in keep.iter_mut().enumerate() {
+            *k &= cols.iter().any(|v| matched(v, i));
         }
     }
     out

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use daso3_core::catalog::pred::{
     AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed, Value,
 };
-use daso3_core::catalog::replay::{Rel, Sel, Selection};
+use daso3_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use daso3_core::catalog::view::Meta;
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Kind};
@@ -150,7 +150,7 @@ fn attr_pred(
                     matched.insert(Arc::from(t.as_str()));
                 }
             }
-            AttrTest::OneOf(Arc::new(matched))
+            AttrTest::Pattern(Arc::new(matched))
         }
     } else if python!(py, "dascore.utils.misc", "is_range")?
         .call1((value,))?
@@ -563,7 +563,10 @@ pub fn spool_select<'py>(
                 name: Arc::from(name.as_str()),
                 test: CoordTest::Exists { not_str, units },
             }));
-            sel.push((Arc::from(name.as_str()), relative_sel(py, &v)?));
+            sel.push((
+                Arc::from(name.as_str()),
+                relative_sel(py, &names, &name, &v)?,
+            ));
         }
         spec.log.push(Selection {
             coords: sel,
@@ -829,8 +832,14 @@ pub fn spool_unselect<'py>(
     spool_of(spool, s.get().derive(py, spec, None))
 }
 
-/// A relative range as the envelopes resolve it.
-fn relative_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
+/// A relative range as the envelopes resolve it, a quantity's magnitude
+/// converted once per stored unit of the coordinate.
+fn relative_sel(
+    py: Python<'_>,
+    names: &Names,
+    name: &str,
+    value: &Bound<'_, PyAny>,
+) -> PyResult<Sel> {
     let is_range = python!(py, "dascore.utils.misc", "is_range")?
         .call1((value,))?
         .is_truthy()?;
@@ -838,48 +847,87 @@ fn relative_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
         return Ok(Sel::Opaque);
     }
     let ends: Vec<Bound<'_, PyAny>> = value.try_iter()?.collect::<PyResult<_>>()?;
-    let end = |x: &Bound<'_, PyAny>| -> PyResult<Rel> {
-        if x.is_none() || x.is(py.Ellipsis()) {
-            return Ok(Rel::Open);
-        }
-        if x.hasattr("units")? {
-            let percent = python!(py, "dascore.units", "is_percent")?
-                .call1((x,))?
-                .is_truthy()?;
-            if percent {
-                return Ok(Rel::Percent(x.getattr("magnitude")?.extract()?));
-            }
-            return Ok(Rel::Unresolved);
-        }
-        let isnull = python!(py, "pandas", "isnull")?.call1((x,))?;
-        if isnull.is_instance_of::<pyo3::types::PyBool>() && isnull.is_truthy()? {
-            return Ok(Rel::Open);
-        }
-        let Ok(num) = python!(py, "dascore.utils.time", "to_float")?
-            .call1((x,))
-            .and_then(|f| f.extract::<f64>())
-        else {
-            return Ok(Rel::Unresolved);
-        };
-        if !num.is_finite() {
-            return Ok(Rel::Unresolved);
-        }
-        let ticks = python!(py, "dascore.utils.time", "to_timedelta64")?
-            .call1((x,))
-            .and_then(|t| t.call_method1("astype", ("int64",)))
-            .and_then(|t| t.extract::<i64>())
-            .ok();
-        let timedelta = python!(py, "numpy", "timedelta64")?;
-        let numeric = !x.is_instance(timedelta)?
-            && x.is_instance(&python!(py, "numbers", "Real")?.clone())?;
-        Ok(Rel::Offset {
-            ticks,
-            num,
-            numeric,
-        })
-    };
     if ends.len() != 2 {
         return Ok(Sel::Opaque);
     }
-    Ok(Sel::Relative(end(&ends[0])?, end(&ends[1])?))
+    let stored = stored_units(py, names, name)?;
+    Ok(Sel::Relative(
+        relative_end(py, &stored, &ends[0])?,
+        relative_end(py, &stored, &ends[1])?,
+    ))
+}
+
+/// A number of seconds as nanoseconds, as dascore's `to_timedelta64`
+/// gives them; None where it refuses.
+fn seconds_ticks(py: Python<'_>, x: &Bound<'_, PyAny>) -> Option<i64> {
+    python!(py, "dascore.utils.time", "to_timedelta64")
+        .ok()?
+        .call1((x,))
+        .and_then(|t| t.call_method1("astype", ("int64",)))
+        .and_then(|t| t.extract::<i64>())
+        .ok()
+}
+
+/// One end of a relative range, as dascore's `_relative_bound` reads it.
+fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>) -> PyResult<Rel> {
+    if x.is_none() || x.is(py.Ellipsis()) {
+        return Ok(Rel::Open);
+    }
+    if x.hasattr("units")? {
+        let percent = python!(py, "dascore.units", "is_percent")?
+            .call1((x,))?
+            .is_truthy()?;
+        let Ok(magnitude) = x.getattr("magnitude")?.extract::<f64>() else {
+            return Ok(Rel::Unresolved);
+        };
+        if percent {
+            return Ok(Rel::Percent(magnitude));
+        }
+        let units = x.getattr("units")?.str()?.to_string();
+        let mag = magnitude.into_pyobject(py)?.into_any();
+        let ticks = convert(py, &mag, "s", &units)
+            .ok()
+            .and_then(|s| seconds_ticks(py, s.bind(py)));
+        let mut by_unit = vec![];
+        for u in stored.iter().flatten() {
+            if let Ok(m) = convert(py, &mag, u, &units).and_then(|m| m.extract::<f64>(py)) {
+                by_unit.push((Arc::from(u.as_str()), m));
+            }
+        }
+        return Ok(Rel::Offset(Offset {
+            from_start: magnitude >= 0.0,
+            finite: magnitude.is_finite(),
+            amount: Amount::Quantity { ticks, by_unit },
+        }));
+    }
+    let isnull = python!(py, "pandas", "isnull")?.call1((x,))?;
+    if isnull.is_instance_of::<pyo3::types::PyBool>() && isnull.is_truthy()? {
+        return Ok(Rel::Open);
+    }
+    let Ok(num) = python!(py, "dascore.utils.time", "to_float")?
+        .call1((x,))
+        .and_then(|f| f.extract::<f64>())
+    else {
+        return Ok(Rel::Unresolved);
+    };
+    let duration = x.is_instance(python!(py, "numpy", "timedelta64")?)?
+        || x.is_instance(python!(py, "datetime", "timedelta")?)?;
+    let amount = if duration {
+        match seconds_ticks(py, x) {
+            Some(t) => Amount::Duration(t),
+            None => return Ok(Rel::Unresolved),
+        }
+    } else if x.is_instance(&python!(py, "numbers", "Real")?.clone())? {
+        Amount::Number {
+            num,
+            ticks: seconds_ticks(py, x),
+        }
+    } else {
+        return Ok(Rel::Unresolved);
+    };
+    Ok(Rel::Offset(Offset {
+        from_start: num >= 0.0,
+        finite: num.is_finite(),
+        amount,
+    }))
 }

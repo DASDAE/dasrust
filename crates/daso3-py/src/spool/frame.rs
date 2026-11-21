@@ -310,7 +310,10 @@ pub fn frame<'py>(
                 for ((i, _), u) in held.iter().zip(&units) {
                     all[*i] = *u;
                 }
-                texts.column(&StringArray::from(all), &nan)?
+                // text, even where every unit the candidates state is trimmed away
+                let column = texts.column(&StringArray::from(all), &nan)?;
+                pd.getattr("Series")?
+                    .call((column,), Some(&[("dtype", "str")].into_py_dict(py)?))?
             } else if any_units {
                 floats(py, std::iter::repeat_n(None, n))?
             } else {
@@ -534,12 +537,11 @@ fn envelopes<'py>(
     let _ = rows;
     let mut out = vec![];
     for which in 0..3 {
+        // a trim can blank every value, which keeps the candidates' dtype
         let mut values = column(which, held, n, texts)?;
-        if nc != n {
-            let dtype = column(which, cheld, nc, texts)?.getattr("dtype")?;
-            if !values.getattr("dtype")?.eq(&dtype)? {
-                values = values.call_method1("astype", (dtype,))?;
-            }
+        let dtype = column(which, cheld, nc, texts)?.getattr("dtype")?;
+        if !values.getattr("dtype")?.eq(&dtype)? {
+            values = values.call_method1("astype", (dtype,))?;
         }
         out.push(values);
     }

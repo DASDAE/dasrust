@@ -226,9 +226,15 @@ def s_select_distance(rng, case):
 
 
 def s_select_samples(rng, case):
-    """A sample range on time."""
+    """
+    A sample range on time. Where durations and numbers share `time`,
+    dascore's frame refuses it (a deviation), so such a case selects a tag.
+    """
     lo = _pick(rng, [None, 0, 1, 2, -2])
     hi = _pick(rng, [None, 2, 4, -1])
+    families = {p["time"][0] for p in case["patches"]}
+    if "timedelta64[ns]" in families and families & {"float", "int"}:
+        return ("select", {"tag": "a"}, {})
     return ("select", {"time": (lo, hi)}, {"samples": True})
 
 

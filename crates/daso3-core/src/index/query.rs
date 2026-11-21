@@ -134,35 +134,12 @@ fn lower_attr(out: &mut Where, pred: &AttrPred, attrs: &[AttrMeta]) {
             }
             None => out.add("FALSE".into(), []),
         },
-        AttrTest::OneOf(set) => match col(Kind::Str) {
-            Some(c) => {
-                let items: Vec<String> = set.iter().map(|s| json_string(s)).collect();
-                let json = format!("[{}]", items.join(","));
-                out.add(
-                    format!("{c} IN (SELECT value FROM json_each(?))"),
-                    [Param::Text(json)],
-                );
-            }
+        AttrTest::Pattern(_) => match col(Kind::Str) {
+            Some(c) => out.add(format!("{c} IS NOT NULL"), []),
             None => out.add("FALSE".into(), []),
         },
         AttrTest::Nothing => out.add("FALSE".into(), []),
     }
-}
-
-/// A string as a JSON literal.
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn envelope_columns(family: Family) -> (&'static str, &'static str) {

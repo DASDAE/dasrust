@@ -43,7 +43,8 @@ pub fn patch<'py>(
     let Source::Directory(dir) = &s.source else {
         unreachable!("file rows come from a directory");
     };
-    let row = row_dict(py, rel, i, residuals)?;
+    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
+    let row = row_dict(py, rel, i, residuals, envelopes)?;
     let catalog = py.import("dascore.io.index.catalog")?;
     let resolver = s.resolver(py, dir)?;
     let (trim, exact_residuals) = if residuals.is_empty() {
@@ -166,6 +167,7 @@ fn row_dict<'py>(
     rel: &Relation,
     i: usize,
     residuals: &Bound<'py, PyTuple>,
+    envelopes: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let r = &rel.rows;
     let row = PyDict::new(py);
@@ -176,7 +178,7 @@ fn row_dict<'py>(
     row.set_item("source_patch_key", text(&r.source_patch_key))?;
     let side = rel.side.get(r.patch_row.value(i));
     row.set_item("_path_attrs", side.path_attrs.as_deref())?;
-    if residuals.is_empty() {
+    if residuals.is_empty() || !envelopes {
         return Ok(row);
     }
     let mut named: Vec<String> = vec![];

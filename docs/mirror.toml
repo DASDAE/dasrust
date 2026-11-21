@@ -3,7 +3,7 @@
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
 [pin]
-dascore = "cba18fbc18548c75da43854eb83b26943a9908b2"
+dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-core/src/coords/exact_grid.rs"]
 "dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
@@ -119,7 +119,7 @@ dascore = "cba18fbc18548c75da43854eb83b26943a9908b2"
 "dascore.core.coords.CoordString" = "a9b2b4f3dd1c0ea26abe79f8c9b49af3"
 
 ["crates/daso3-core/src/coords/request.rs"]
-"dascore.core.coords.get_coord" = "8dca5bbb6eb5e03764d88b42a5cb880f"
+"dascore.core.coords.get_coord" = "ef1610d2ed7eb6e1144f59071f5292c1"
 "dascore.core.coords.NumericCoord.new" = "38c74ceee6c760bea06779b69ae8f865"
 "dascore.core.coords.BaseCoord.update" = "a592679fc59c7aacd347e787f3a85d6f"
 "dascore.core.coords.NumericCoord.sort" = "4d2e2794c50588126571a6f0af9ced22"
@@ -135,7 +135,7 @@ dascore = "cba18fbc18548c75da43854eb83b26943a9908b2"
 "dascore.core.coordmanager._cell_edge_names" = "b578b858081889d4eca0e895852ed8e3"
 
 ["crates/daso3-core/src/manager/build.rs"]
-"dascore.core.coordmanager.get_coord_manager" = "4c45b13c7f3b2c23f8111caabdcb11ab"
+"dascore.core.coordmanager.get_coord_manager" = "d088d8934341640ec33f03f9439d9ac5"
 "dascore.core.coordmanager._get_coord_dim_map" = "3ebc8012f58ab609baa017e5ce793ca2"
 
 ["crates/daso3-core/src/manager/select.rs"]
@@ -177,7 +177,7 @@ dascore = "cba18fbc18548c75da43854eb83b26943a9908b2"
 "dascore.core.coords.get_compatible_values" = "4dd99b604f1c2b6f986a8a5367ac1ab3"
 
 ["crates/daso3-py/src/edge.rs::labels"]
-"dascore.core.coords.get_coord" = "8dca5bbb6eb5e03764d88b42a5cb880f"
+"dascore.core.coords.get_coord" = "ef1610d2ed7eb6e1144f59071f5292c1"
 
 ["crates/daso3-py/src/edge.rs::reduced"]
 "dascore.core.coords.BaseCoord.reduce_coord" = "8a844e2d2d8949c34d22dfd19c9cbc84"
@@ -202,7 +202,7 @@ dascore = "cba18fbc18548c75da43854eb83b26943a9908b2"
 "dascore.core.coordmanager._get_coord_dim_map" = "3ebc8012f58ab609baa017e5ce793ca2"
 
 ["crates/daso3-py/src/manager.rs::get_coord_manager"]
-"dascore.core.coordmanager.get_coord_manager" = "4c45b13c7f3b2c23f8111caabdcb11ab"
+"dascore.core.coordmanager.get_coord_manager" = "d088d8934341640ec33f03f9439d9ac5"
 
 ["crates/daso3-py/src/manager.rs::typed_step"]
 "dascore.core.coordmanager.CoordManager._get_dim_summary" = "d58833550f56385412822d8a44815cac"

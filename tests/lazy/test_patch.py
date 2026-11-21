@@ -14,6 +14,7 @@ import pickle
 import dascore
 import numpy as np
 import pytest
+from dascore.lazy.recipe import Recipe
 from dascore.utils.identity import operation_context
 
 import daso3
@@ -230,6 +231,15 @@ class TestPatch:
         """A pickled lazy patch carries the data it read."""
         back = pickle.loads(pickle.dumps(read(daso3, path)))
         assert_same(run(read, dascore, path), run(lambda: back))
+
+    def test_recipe_becomes_daso3_s_array(self, path):
+        """A recipe given to the patch is held as daso3's lazy array, unread."""
+        stored = dascore.read(path)[0]
+        recipe = Recipe.from_source(stored._source)
+        with reads(0):
+            patch = daso3.Patch(data=recipe, coords=stored.coords, dims=stored.dims)
+        assert isinstance(patch._data, LazyArray)
+        assert np.array_equal(patch.data, stored.data)
 
 
 class TestGate:

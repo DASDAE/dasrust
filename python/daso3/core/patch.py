@@ -25,7 +25,9 @@ class PatchMeta(dascore.PatchMeta):
     See <https://dascore.org/api/dascore/core/patch_meta/PatchMeta.html>.
     """
 
-    _provider = provider.CoordProvider(_engine.get_coord, _engine.get_coord_manager)
+    _provider = provider.Provider(
+        _engine.get_coord, _engine.get_coord_manager, _engine.LazyArray
+    )
 
 
 class Patch(dascore.Patch, PatchMeta):

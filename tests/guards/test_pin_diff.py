@@ -91,7 +91,7 @@ class TestPinDiff:
         import tomllib  # noqa: PLC0415 (only this test reads the manifest)
 
         manifest = tomllib.loads(pin_diff.MANIFEST.read_text())
-        pinned = Path(__file__).parents[2] / ".scratch" / "dascore-cba18fbc"
+        pinned = Path(__file__).parents[2] / ".scratch" / "dascore-fbaf8732"
         if not pinned.exists():
             pytest.skip("the pinned dascore source is not here")
         tree = pin_diff.Tree(str(pinned), None)

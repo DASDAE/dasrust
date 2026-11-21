@@ -1,0 +1,229 @@
+"""Fills: memory, constants and stored arrays written into one buffer."""
+
+import contextvars
+import os
+import threading
+import time
+
+import dascore
+import numpy as np
+import pytest
+from dascore.core.source import ArraySource
+from dascore.lazy.recipe import Recipe
+
+import daso3
+from boundary import both
+from daso3.lazy.array import LazyArray
+
+
+@pytest.fixture(scope="module")
+def stored(tmp_path_factory):
+    """A DASDAE file of dascore's example patch, and the patch read from it."""
+    path = tmp_path_factory.mktemp("fill") / "example.h5"
+    dascore.write(dascore.get_example_patch(), path, "DASDAE")
+    return path, dascore.read(path)[0]
+
+
+def _base():
+    """An array whose every sample says where it is."""
+    return np.arange(5 * 6 * 4, dtype=np.int32).reshape(5, 6, 4)
+
+
+class TestMemory:
+    """Arrays in memory are read in place through their strides."""
+
+    @pytest.mark.parametrize(
+        "view",
+        [
+            lambda a: a,
+            lambda a: a[::2, 1:, ::-1],
+            lambda a: a.transpose(2, 0, 1),
+            lambda a: a[:, ::-2].T,
+            lambda a: a[1, :, 2],
+            lambda a: a[2, 3, 1, ...],
+            lambda a: a[:0],
+            lambda a: a.astype(">f8")[:, ::3],
+            lambda a: (a + 1j * a).astype(np.complex64)[::2],
+        ],
+        ids=[
+            "whole",
+            "stepped",
+            "transposed",
+            "reversed",
+            "line",
+            "scalar",
+            "empty",
+            "big-endian",
+            "complex",
+        ],
+    )
+    def test_fills_as_numpy_copies(self, view):
+        """The filled array equals the view, dtype and byte order kept."""
+        array = view(_base())
+        out = np.asarray(LazyArray(array))
+        assert out.dtype == array.dtype and out.shape == array.shape
+        assert out.tobytes() == np.ascontiguousarray(array).tobytes()
+        assert not out.flags.writeable and out.flags.c_contiguous
+
+    def test_object_arrays_are_refused(self):
+        """An array of objects has no samples to fill."""
+        with pytest.raises(TypeError, match="objects"):
+            LazyArray(np.array([object()]))
+
+
+def _recipe(dc, sources, **kwargs):
+    """The library's lazy array of dascore's recipe of sources."""
+    return dc.lazy.array.LazyArray(Recipe.from_sources(sources, **kwargs))
+
+
+class TestConstants:
+    """Constants fill in the engine where it converts exactly, else in numpy."""
+
+    @pytest.mark.parametrize(
+        "sources, kwargs",
+        [
+            ([ArraySource.full((2, 3), 1, "i2"), ArraySource.full((2, 3), 0.5)], {}),
+            ([ArraySource.full((3,), np.nan), ArraySource.full((2,), -0.0)], {}),
+            ([ArraySource.full((4,), 0.1, "f8")], {"dtype": "f4"}),
+            ([ArraySource.full((4,), 0.1, "f8")], {"cast_via": ["f4"]}),
+            ([ArraySource.full((2,), True), ArraySource.full((2,), 3, "u1")], {}),
+            ([ArraySource.full((3,), np.nan)], {"dtype": "i8"}),
+            ([ArraySource.full((3,), 2.5)], {"dtype": "?"}),
+            ([ArraySource.full((2, 2), 7, ">i4")], {}),
+        ],
+        ids=[
+            "promoted",
+            "nan",
+            "narrowed",
+            "via",
+            "bool",
+            "nan-to-int",
+            "to-bool",
+            "big-endian",
+        ],
+    )
+    def test_fills_as_dascore_loads(self, sources, kwargs):
+        """Values, dtype and numpy's cast warnings are dascore's."""
+        both(lambda dc: np.asarray(_recipe(dc, sources, **kwargs)))
+
+
+class TestStored:
+    """Stored arrays are read through dascore's readers on the calling thread."""
+
+    def test_window_of_a_file(self, stored):
+        """A window of a DASDAE file reads as dascore reads it."""
+        _, patch = stored
+        source = patch._source
+
+        def window(dc):
+            recipe = Recipe.from_source(source)[10:50, 5:]
+            return np.asarray(dc.lazy.array.LazyArray(recipe))
+
+        assert np.array_equal(both(window).value, patch.data[10:50, 5:])
+
+    def test_read_on_the_calling_thread_in_its_context(self, stored, monkeypatch):
+        """The reader runs on the caller's thread and sees its context."""
+        _, patch = stored
+        seen = []
+        marker = contextvars.ContextVar("marker", default=None)
+        original = dascore.io.core._open_array_reader
+
+        def spy(source, *args, **kwargs):
+            seen.append((threading.get_ident(), marker.get()))
+            return original(source, *args, **kwargs)
+
+        monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
+        marker.set("caller")
+        np.asarray(LazyArray(patch._source))
+        assert seen == [(threading.get_ident(), "caller")]
+
+    def test_one_resource_is_opened_once(self, stored, monkeypatch):
+        """Members of one file share one reader; abutting windows read once."""
+        _, patch = stored
+        recipe = Recipe.from_sources(
+            [patch._source[:100], patch._source[100:], patch._source[:50]], axis=0
+        )
+        opened = []
+        original = dascore.io.core._open_array_reader
+
+        def spy(source, *args, **kwargs):
+            opened.append(source.windows)
+            return original(source, *args, **kwargs)
+
+        monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
+        before = daso3._engine.lazy_reads()
+        out = np.asarray(LazyArray(recipe))
+        assert np.array_equal(out, np.concatenate([patch.data, patch.data[:50]]))
+        assert len(opened) == 1
+        assert daso3._engine.lazy_reads() - before == 2
+
+    def test_reader_errors_propagate(self, tmp_path):
+        """A file the reader cannot open fails as dascore's read fails."""
+        source = ArraySource(
+            path=str(tmp_path / "gone.h5"), format="DASDAE", version="2", key="x"
+        ).describe((3,), "f8")
+        out = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(source)))
+        assert out.error is not None
+
+
+class TestDetached:
+    """A fill lets other Python threads run."""
+
+    def test_large_fill_frees_the_interpreter(self):
+        """Python runs in another thread while 4 * 10^7 strided samples copy."""
+        base = np.ones((2, 4 * 10**7), dtype=np.float32)[:, ::2]
+        array = LazyArray(base)
+        ticks, done = [], threading.Event()
+
+        def tick():
+            while not done.is_set():
+                ticks.append(time.perf_counter())
+                time.sleep(0.001)
+
+        ticker = threading.Thread(target=tick)
+        ticker.start()
+        time.sleep(0.01)
+        start = time.perf_counter()
+        np.asarray(array)
+        end = time.perf_counter()
+        done.set()
+        ticker.join()
+        third = (end - start) / 3
+        middle = [t for t in ticks if start + third < t < end - third]
+        assert middle, f"no other thread ran in {end - start:.3f} s"
+
+
+class TestOnce:
+    """Concurrent reads of one array fill it once."""
+
+    def test_threads_share_one_fill(self, stored):
+        """Eight threads asking at once see one read and one array."""
+        _, patch = stored
+        array = LazyArray(patch._source)
+        before = daso3._engine.lazy_reads()
+        results = []
+        threads = [
+            threading.Thread(target=lambda: results.append(np.asarray(array)))
+            for _ in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert daso3._engine.lazy_reads() - before == 1
+        assert all(x is results[0] for x in results)
+
+
+def test_stat_unchanged_reads(stored):
+    """A source whose file is what its stat says reads as usual."""
+    path, patch = stored
+    stat = os.stat(path)
+    source = ArraySource(
+        **{
+            **patch._source.to_dict(),
+            "dtype": patch.dtype,
+            "mtime_ns": stat.st_mtime_ns,
+            "size_bytes": stat.st_size,
+        }
+    )
+    assert np.array_equal(np.asarray(LazyArray(source)), patch.data)

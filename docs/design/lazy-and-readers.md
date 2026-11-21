@@ -244,12 +244,14 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 ## 7. Module layout
 
 ```
-daso3-core/src/lazy/   source.rs, recipe.rs (members, view, slice, transpose, squeeze/expand, concat, stack, rechunk),
-                       validate.rs, coalesce.rs, identity.rs, cast.rs, jobs.rs, fill.rs, prefetch.rs
+daso3-core/src/lazy/   source.rs, block.rs (members as columns), recipe.rs (view, slice, transpose, squeeze/expand),
+                       join.rs (concat; stack, rechunk to come), validate.rs, coalesce.rs, identity.rs, cast.rs,
+                       jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
 daso3-core/src/io/     h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, one file per format),
                        kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs), scan.rs, read.rs, ids.rs
 daso3-py/src/          lazy.rs (LazyArray, Dest from numpy buffers, borrowed sources), io.rs (Host bridge, payload validation cache)
-python/daso3/          io/core.py, core/patch.py (the data property, load), _edge.py
+python/daso3/          io/core.py, core/patch.py (the data property, load), _edge.py,
+                       lazy/ (array.py, _edge.py: dascore's recipes as columns)
 ```
 
 ## 8. Migration map: the earlier kernels

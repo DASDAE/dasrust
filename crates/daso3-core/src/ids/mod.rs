@@ -3,5 +3,5 @@
 pub mod blake;
 pub mod json;
 
-pub use blake::{digest, h, hash_array, hash_scalar};
+pub use blake::{digest, h, hash_array, hash_scalar, raw_digest};
 pub use json::Json;

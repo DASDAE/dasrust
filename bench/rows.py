@@ -1,10 +1,15 @@
 """The ledger's rows: each times one call against dascore and against daso3."""
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+# Where rows reading files write them, once; DASO3_BENCH_DATA moves it.
+DATA = Path(os.environ.get("DASO3_BENCH_DATA", Path(__file__).parents[1] / ".scratch"))
 
 
 def _nothing(dc):
@@ -133,6 +138,85 @@ GATE = {
     "dropna": lambda p: p.dropna("time"),
     "where": lambda p: p.where(p > 0),
 }
+# Each lazy fill row fills 100 by 100,000 float32 samples (40 MB), cut into
+# members.
+_LAZY_SHAPE = (100, 100_000)
+
+
+def _is_daso3(dc) -> bool:
+    return dc.__name__ == "daso3"
+
+
+def _memory_members(count):
+    """Setup: arrays in memory laid end to end along time, `count` of them."""
+
+    def setup(dc):
+        rng = np.random.default_rng(0)
+        width = _LAZY_SHAPE[1] // count
+        arrays = [rng.random((_LAZY_SHAPE[0], width), np.float32) for _ in range(count)]
+        for array in arrays:
+            array.flags.writeable = False
+        if not _is_daso3(dc):
+            return arrays
+        parts = [dc.lazy.array.LazyArray(x) for x in arrays]
+        return dc._engine.lazy_concat(parts, axis=1)
+
+    return setup
+
+
+def _fill_memory(dc, state):
+    """
+    daso3 fills its lazy join; dascore concatenates the arrays, as it
+    streams loaded patches into one buffer.
+    """
+    if _is_daso3(dc):
+        return np.asarray(state[...])
+    return np.concatenate(state, axis=1)
+
+
+def _file_recipe(count):
+    """The recipe of `count` DASDAE files laid end to end along time."""
+    import dascore  # noqa: PLC0415 (rows take the library as an argument)
+    from dascore.lazy.recipe import Recipe, concat  # noqa: PLC0415
+
+    folder = DATA / "bench-lazy" / f"files-{count}"
+    width = _LAZY_SHAPE[1] // count
+    paths = [folder / f"{i:03d}.h5" for i in range(count)]
+    if not all(x.exists() for x in paths):
+        folder.mkdir(parents=True, exist_ok=True)
+        rng = np.random.default_rng(0)
+        start = np.datetime64("2024-01-01")
+        for i, path in enumerate(paths):
+            time = start + (np.arange(width) + i * width) * np.timedelta64(1, "ms")
+            coords = {"distance": np.arange(_LAZY_SHAPE[0]), "time": time}
+            data = rng.random((_LAZY_SHAPE[0], width), np.float32)
+            patch = dascore.Patch(data=data, coords=coords, dims=("distance", "time"))
+            dascore.write(patch, path, "DASDAE")
+    sources = [dascore.read(x)[0]._source for x in paths]
+    return concat([Recipe.from_source(x) for x in sources], axis=1)
+
+
+def _file_members(count):
+    """Setup: the library's lazy array of `count` file members."""
+    return lambda dc: dc.lazy.array.LazyArray(_file_recipe(count))
+
+
+def _fill(dc, lazy):
+    """A fill: daso3's of a fresh view, as its array is read once and held."""
+    return np.asarray(lazy[...] if _is_daso3(dc) else lazy)
+
+
+def _data_then_selects(dc, recipe):
+    """
+    `.data` of a one-file array, then 100 windows of it: daso3 reads once
+    and slices what it holds, dascore's lazy windows each read again.
+    """
+    if _is_daso3(dc):
+        array = dc.lazy.array.LazyArray(recipe)
+        np.asarray(array)
+        return [np.asarray(array[i : i + 10]) for i in range(100)]
+    np.asarray(dc.lazy.array.LazyArray(recipe))
+    return [np.asarray(dc.lazy.array.LazyArray(recipe[i : i + 10])) for i in range(100)]
 
 
 ROWS = (
@@ -219,5 +303,18 @@ ROWS = (
         "dft then idft with six coordinates",
         call=lambda dc, p: p.dft("time").idft(),
         setup=_six,
+    ),
+    *(
+        Row(f"lazy fill of {n} memory members", _fill_memory, _memory_members(n))
+        for n in (1, 10, 100)
+    ),
+    *(
+        Row(f"lazy fill of {n} file members", _fill, _file_members(n))
+        for n in (1, 10, 100)
+    ),
+    Row(
+        "lazy .data then 100 selects of one file",
+        call=_data_then_selects,
+        setup=lambda dc: _file_recipe(1),
     ),
 )

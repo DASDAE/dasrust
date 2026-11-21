@@ -1,0 +1,103 @@
+{
+  "label": "d2b",
+  "created": "2026-11-21T11:40:00+00:00",
+  "commit": "ce29569",
+  "dirty": false,
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev715+gaa8612523",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "lazy fill of 1 memory members": {
+      "dascore": {
+        "median_s": 0.005913249013246968,
+        "min_s": 0.005349201004719362,
+        "n": 167
+      },
+      "daso3": {
+        "median_s": 0.005192756492760964,
+        "min_s": 0.004771225998410955,
+        "n": 192,
+        "threads": 16
+      }
+    },
+    "lazy fill of 10 memory members": {
+      "dascore": {
+        "median_s": 0.006613888021092862,
+        "min_s": 0.006265398988034576,
+        "n": 149
+      },
+      "daso3": {
+        "median_s": 0.0051841469830833375,
+        "min_s": 0.00467457200284116,
+        "n": 194,
+        "threads": 16
+      }
+    },
+    "lazy fill of 100 memory members": {
+      "dascore": {
+        "median_s": 0.005513524010893889,
+        "min_s": 0.005442583002150059,
+        "n": 172
+      },
+      "daso3": {
+        "median_s": 0.005158146494068205,
+        "min_s": 0.004774846020154655,
+        "n": 194,
+        "threads": 16
+      }
+    },
+    "lazy fill of 1 file members": {
+      "dascore": {
+        "median_s": 0.013809921976644546,
+        "min_s": 0.013706591009395197,
+        "n": 73
+      },
+      "daso3": {
+        "median_s": 0.01393480550905224,
+        "min_s": 0.013755232997937128,
+        "n": 72,
+        "threads": 16
+      }
+    },
+    "lazy fill of 10 file members": {
+      "dascore": {
+        "median_s": 0.01760868749988731,
+        "min_s": 0.014751750975847244,
+        "n": 58
+      },
+      "daso3": {
+        "median_s": 0.017234372004168108,
+        "min_s": 0.016761699022026733,
+        "n": 58,
+        "threads": 16
+      }
+    },
+    "lazy fill of 100 file members": {
+      "dascore": {
+        "median_s": 0.05166087900579441,
+        "min_s": 0.05098066502250731,
+        "n": 20
+      },
+      "daso3": {
+        "median_s": 0.05045628499647137,
+        "min_s": 0.04975140100577846,
+        "n": 20,
+        "threads": 16
+      }
+    },
+    "lazy .data then 100 selects of one file": {
+      "dascore": {
+        "median_s": 0.2571758574922569,
+        "min_s": 0.25483553201775067,
+        "n": 4
+      },
+      "daso3": {
+        "median_s": 0.014475695992587134,
+        "min_s": 0.014341904985485598,
+        "n": 69,
+        "threads": 16
+      }
+    }
+  }
+}

@@ -113,6 +113,17 @@ mod threaded {
         let min = super::PARALLEL;
         pool().install(|| (0..n).into_par_iter().with_min_len(min).all(f))
     }
+
+    pub fn alongside<R>(
+        n: usize,
+        work: impl Fn(usize) + Sync + Send,
+        meanwhile: impl FnOnce() -> R,
+    ) -> R {
+        pool().in_place_scope(|scope| {
+            scope.spawn(|_| (0..n).into_par_iter().for_each(&work));
+            meanwhile()
+        })
+    }
 }
 
 /// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
@@ -134,6 +145,22 @@ pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
     (0..n).all(f)
 }
 
+/// `work` of each of `0..n` on the pool, one item a task, while the calling
+/// thread runs `meanwhile`; returns once both are done.
+pub fn alongside<R>(
+    n: usize,
+    work: impl Fn(usize) + Sync + Send,
+    meanwhile: impl FnOnce() -> R,
+) -> R {
+    #[cfg(not(target_family = "wasm"))]
+    return threaded::alongside(n, work, meanwhile);
+    #[cfg(target_family = "wasm")]
+    {
+        (0..n).for_each(work);
+        meanwhile()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +172,21 @@ mod tests {
         assert!(squares.iter().enumerate().all(|(i, x)| *x == i * i));
         assert!(all(n, |i| i < n));
         assert!(!all(n, |i| i != n - 1));
+    }
+
+    #[test]
+    fn alongside_runs_both() {
+        let done = AtomicUsize::new(0);
+        let calling = std::thread::current().id();
+        let out = alongside(
+            8,
+            |_| {
+                done.fetch_add(1, Ordering::Relaxed);
+            },
+            || std::thread::current().id() == calling,
+        );
+        assert!(out);
+        assert_eq!(done.into_inner(), 8);
     }
 
     #[test]

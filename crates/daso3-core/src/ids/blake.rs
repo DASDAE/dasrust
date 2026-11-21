@@ -9,8 +9,8 @@ use crate::values::num::Num;
 /// The identity scheme version `H` hashes into every id.
 const SCHEME: i128 = 1;
 
-/// The 32 character hex BLAKE2b-128 digest of some byte slices.
-pub fn digest(parts: &[&[u8]]) -> String {
+/// The BLAKE2b-128 digest of some byte slices.
+pub fn raw_digest(parts: &[&[u8]]) -> [u8; 16] {
     let mut hasher = Blake2bVar::new(16).expect("16 is a valid BLAKE2b size");
     for part in parts {
         hasher.update(part);
@@ -19,7 +19,15 @@ pub fn digest(parts: &[&[u8]]) -> String {
     hasher
         .finalize_variable(&mut buf)
         .expect("the buffer is the digest size");
-    buf.iter().map(|b| format!("{b:02x}")).collect()
+    buf
+}
+
+/// The 32 character hex BLAKE2b-128 digest of some byte slices.
+pub fn digest(parts: &[&[u8]]) -> String {
+    raw_digest(parts)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// `H(domain, payload, encoded=True)`.

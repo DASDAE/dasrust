@@ -1,0 +1,362 @@
+//! Labels and the sample lattices they lie on (`chunk_plan._sample_lattices`,
+//! `_lattice_label`, `_own_label_at`, `_precision`).
+//!
+//! Labels are numbers of one of two kinds. Ticks are whole numbers
+//! (nanoseconds for time, the integers themselves otherwise) whose
+//! lattices are exact fractions, worked in i128 so a long fractional
+//! grid's products never overflow. Floats follow numpy's float64
+//! arithmetic operation for operation.
+
+use std::cmp::Ordering;
+
+use super::error::{Error, Result};
+use super::numbers::{
+    GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, floor_div, nan_to_num, np_max,
+    spacing32, spacing64,
+};
+
+/// One tick label of a lattice, in Python ints:
+/// `base + (phase - ((phase - (x - base) * den) // stride + before) * stride) // den`.
+/// None where Python would raise (a zero divisor) or the answer is no
+/// int64.
+fn tick_label(x: i64, base: i64, stride: i64, den: i64, phase: i64, before: bool) -> Option<i64> {
+    let (x, base, stride, den, phase) = (
+        x as i128,
+        base as i128,
+        stride as i128,
+        den as i128,
+        phase as i128,
+    );
+    let inner = phase.checked_sub((x - base).checked_mul(den)?)?;
+    let k = floor_div(inner, stride)?.checked_add(i128::from(before))?;
+    let num = phase.checked_sub(k.checked_mul(stride)?)?;
+    let found = base.checked_add(floor_div(num, den)?)?;
+    i64::try_from(found).ok()
+}
+
+/// One float label of a lattice:
+/// `base + (ceil((x - base) / stride - 1e-9) - before) * stride`.
+fn float_label(x: f64, base: f64, stride: f64, before: bool) -> f64 {
+    base + (((x - base) / stride - GRID_SNAP_RTOL).ceil() - f64::from(u8::from(before))) * stride
+}
+
+/// The error Python gives an int too large for int64.
+pub fn overflow() -> Error {
+    Error::overflow("Python int too large to convert to C long")
+}
+
+/// A label kind: whole ticks (i64) or float64.
+pub trait Label: Copy + PartialOrd + Send + Sync + Default + std::fmt::Debug + 'static {
+    /// Whether labels are whole ticks.
+    const TICKS: bool;
+    /// The label as numpy's `astype(float64)` gives it.
+    fn f(self) -> f64;
+    /// `a - b` (int64 wraps as numpy does).
+    fn minus(self, other: Self) -> Self;
+    /// `a + b`.
+    fn plus(self, other: Self) -> Self;
+    /// `self * sign` for a sign of +-1.
+    fn signed(self, sign: i64) -> Self;
+    /// `self + whole(offset)` for ticks (`ceil` if `up`, else `floor`),
+    /// `self + offset` for floats.
+    fn offset(self, offset: f64, up: bool) -> Self;
+    /// The next label up: a tick, or the next float.
+    fn next_up(self) -> Self;
+    /// The bump past a label which still names it: a tick, or a float
+    /// rounding of the row's own step.
+    fn bump(own: f64) -> Self;
+    /// The first lattice label at or after `x` (the last before it).
+    fn lattice(x: Self, lat: &Lattice, row: usize, before: bool) -> Result<Self>;
+    /// Ordering for sorting (NaN last, -0.0 equal to 0.0).
+    fn order(self, other: Self) -> Ordering;
+    /// Zero.
+    fn zero() -> Self;
+    /// The label as Python's `int` gives it.
+    fn as_i128(self) -> i128;
+    /// An int64 tick as a label (a float for float labels).
+    fn from_i64(v: i64) -> Self;
+    /// A float as a label (truncated to a tick, as `astype(int64)` does).
+    fn from_f64(v: f64) -> Self;
+    /// Whether the label is NaN.
+    fn is_nan(self) -> bool;
+}
+
+impl Label for i64 {
+    const TICKS: bool = true;
+    fn f(self) -> f64 {
+        self as f64
+    }
+    fn minus(self, other: Self) -> Self {
+        self.wrapping_sub(other)
+    }
+    fn plus(self, other: Self) -> Self {
+        self.wrapping_add(other)
+    }
+    fn signed(self, sign: i64) -> Self {
+        self.wrapping_mul(sign)
+    }
+    fn offset(self, offset: f64, up: bool) -> Self {
+        let whole = if up { offset.ceil() } else { offset.floor() };
+        self.wrapping_add(whole as i64)
+    }
+    fn next_up(self) -> Self {
+        self.wrapping_add(1)
+    }
+    fn bump(_own: f64) -> Self {
+        1
+    }
+    fn lattice(x: Self, lat: &Lattice, row: usize, before: bool) -> Result<Self> {
+        let (den, phase) = (lat.den[row], lat.phase[row]);
+        let stride = if lat.stride_i[row] > 0 {
+            lat.stride_i[row]
+        } else {
+            1
+        };
+        tick_label(x, lat.base_i[row], stride, den, phase, before).ok_or_else(overflow)
+    }
+    fn order(self, other: Self) -> Ordering {
+        self.cmp(&other)
+    }
+    fn zero() -> Self {
+        0
+    }
+    fn as_i128(self) -> i128 {
+        self as i128
+    }
+    fn from_i64(v: i64) -> Self {
+        v
+    }
+    fn from_f64(v: f64) -> Self {
+        v as i64
+    }
+    fn is_nan(self) -> bool {
+        false
+    }
+}
+
+impl Label for f64 {
+    const TICKS: bool = false;
+    fn f(self) -> f64 {
+        self
+    }
+    fn minus(self, other: Self) -> Self {
+        self - other
+    }
+    fn plus(self, other: Self) -> Self {
+        self + other
+    }
+    fn signed(self, sign: i64) -> Self {
+        self * sign as f64
+    }
+    fn offset(self, offset: f64, _up: bool) -> Self {
+        self + offset
+    }
+    fn next_up(self) -> Self {
+        // numpy's nextafter(x, inf): NaN stays NaN, inf stays inf
+        super::numbers::float_up(self)
+    }
+    fn bump(own: f64) -> Self {
+        2.0 * GRID_SNAP_RTOL * nan_to_num(own)
+    }
+    fn lattice(x: Self, lat: &Lattice, row: usize, before: bool) -> Result<Self> {
+        let stride = if lat.stride_f[row] > 0.0 {
+            lat.stride_f[row]
+        } else {
+            1.0
+        };
+        Ok(float_label(x, lat.base_f[row], stride, before))
+    }
+    fn order(self, other: Self) -> Ordering {
+        match self.partial_cmp(&other) {
+            Some(x) => x,
+            None => self.is_nan().cmp(&other.is_nan()),
+        }
+    }
+    fn zero() -> Self {
+        0.0
+    }
+    fn as_i128(self) -> i128 {
+        self as i128
+    }
+    fn from_i64(v: i64) -> Self {
+        v as f64
+    }
+    fn from_f64(v: f64) -> Self {
+        v
+    }
+    fn is_nan(self) -> bool {
+        f64::is_nan(self)
+    }
+}
+
+/// Each row's source sample grid (`chunk_plan._sample_lattices`):
+/// tick labels are `base + (phase + k * stride) // den`, float ones
+/// `base + k * stride`; a zero stride is an unknown lattice. Tick labels
+/// keep an integer lattice, whose float terms follow it.
+#[derive(Clone, Debug, Default)]
+pub struct Lattice {
+    pub base_i: Vec<i64>,
+    pub stride_i: Vec<i64>,
+    pub base_f: Vec<f64>,
+    pub stride_f: Vec<f64>,
+    pub den: Vec<i64>,
+    pub phase: Vec<i64>,
+    pub width: Vec<f64>,
+}
+
+impl Lattice {
+    /// A lattice of whole-tick terms; float bases and strides follow.
+    pub fn new(
+        base: Vec<i64>,
+        stride: Vec<i64>,
+        den: Vec<i64>,
+        phase: Vec<i64>,
+        width: Vec<f64>,
+    ) -> Lattice {
+        let base_f = base.iter().map(|&x| x as f64).collect();
+        let stride_f = stride.iter().map(|&x| x as f64).collect();
+        Lattice {
+            base_i: base,
+            stride_i: stride,
+            base_f,
+            stride_f,
+            den,
+            phase,
+            width,
+        }
+    }
+
+    /// A lattice of float terms, for float labels.
+    pub fn floats(base: Vec<f64>, stride: Vec<f64>, width: Vec<f64>) -> Lattice {
+        let n = base.len();
+        Lattice {
+            base_i: vec![],
+            stride_i: vec![],
+            base_f: base,
+            stride_f: stride,
+            den: vec![1; n],
+            phase: vec![0; n],
+            width,
+        }
+    }
+
+    /// The rows at these positions.
+    pub fn take(&self, rows: &[usize]) -> Lattice {
+        let pick_i = |v: &Vec<i64>| -> Vec<i64> {
+            if v.is_empty() {
+                vec![]
+            } else {
+                rows.iter().map(|&i| v[i]).collect()
+            }
+        };
+        let pick_f = |v: &Vec<f64>| -> Vec<f64> { rows.iter().map(|&i| v[i]).collect() };
+        Lattice {
+            base_i: pick_i(&self.base_i),
+            stride_i: pick_i(&self.stride_i),
+            base_f: pick_f(&self.base_f),
+            stride_f: pick_f(&self.stride_f),
+            den: pick_i(&self.den),
+            phase: pick_i(&self.phase),
+            width: pick_f(&self.width),
+        }
+    }
+
+    /// Each row's exact spacing between its own labels, as a float
+    /// (`chunk_plan._own_steps`); NaN where it states none.
+    pub fn own_steps(&self) -> Vec<f64> {
+        (0..self.base_f.len())
+            .map(|i| {
+                let (stride, width) = (self.stride_f[i], self.width[i]);
+                let exact = if self.den[i] > 1 {
+                    stride / self.den[i] as f64
+                } else if stride > 0.0 {
+                    stride
+                } else {
+                    width
+                };
+                if width.is_finite() && width > 0.0 {
+                    exact
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect()
+    }
+
+    /// Each row's first own label at or past `first + offset` (the last
+    /// one at or before it, unless `after`), as `chunk_plan._own_label_at`.
+    ///
+    /// `first` and the answer are forward numbers; a descending row asks
+    /// its value-space lattice for the last label at or below the negated
+    /// value. A row whose lattice is unknown counts its own steps from
+    /// `first`, or, unless `snap`, answers with the position asked about.
+    #[allow(clippy::too_many_arguments)]
+    pub fn own_label_at<T: Label>(
+        &self,
+        offset: &[f64],
+        rows: &[usize],
+        forward: &[i64],
+        first: &[T],
+        own: &[f64],
+        after: bool,
+        snap: bool,
+    ) -> Result<Vec<T>> {
+        let mut out = Vec::with_capacity(offset.len());
+        for i in 0..offset.len() {
+            let row = rows[i];
+            let off = nan_to_num(offset[i]);
+            let x = first[i].offset(off, after);
+            let value = x.signed(forward[i]);
+            let found = if self.stride_f[row] > 0.0 {
+                let low = after == (forward[i] > 0);
+                let label = if low {
+                    T::lattice(value, self, row, false)?
+                } else {
+                    T::lattice(value.plus(T::bump(own[i])), self, row, true)?
+                };
+                Some(label.signed(forward[i]))
+            } else {
+                None
+            };
+            out.push(match found {
+                Some(label) => label,
+                None => {
+                    let k = off / own[i];
+                    let steps = if after {
+                        (k - 1e-9).ceil()
+                    } else {
+                        (k + 1e-9).floor()
+                    };
+                    let steps = if snap {
+                        nan_to_num(steps * own[i])
+                    } else {
+                        off
+                    };
+                    first[i].offset(steps, after)
+                }
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// What a label is known to (`chunk_plan._precision`): a tick on a
+/// fractional step, or float exactness in the stored dtype.
+pub fn precision<T: Label>(step: f64, narrow: bool, a: T, b: T) -> f64 {
+    precision_of(T::TICKS, step, narrow, a, b)
+}
+
+/// `chunk_plan._precision` with the tick decision given apart from the
+/// label type (an integer coordinate a frame holds in floats).
+pub fn precision_of<T: Label>(ticks: bool, step: f64, narrow: bool, a: T, b: T) -> f64 {
+    if ticks {
+        return if step >= MIN_FRACTION_TICKS { 1.0 } else { 0.0 };
+    }
+    let biggest = np_max(a.f().abs(), b.f().abs());
+    let ulp = if narrow {
+        f64::from(spacing32(biggest as f32))
+    } else {
+        spacing64(biggest)
+    };
+    np_max(GRID_RTOL * nan_to_num(step), GRID_ULPS * ulp)
+}

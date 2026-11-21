@@ -5,6 +5,7 @@
 //! taken of one base.
 
 pub mod attrs;
+pub mod codec;
 pub mod coords;
 pub mod defs;
 pub mod side;
@@ -27,6 +28,8 @@ pub enum Resolver {
     File = 0,
     /// A patch held in memory, by its instance.
     Live = 1,
+    /// An output of a plan, assembled from its members.
+    Plan = 2,
 }
 
 /// The patch and source columns every row has.
@@ -52,6 +55,9 @@ pub struct Rows {
     pub modified: BooleanArray,
     /// The row states no size or data id: a trim made them untrue.
     pub forgot: BooleanArray,
+    /// A sample selection left the row's patch empty; plans and reports
+    /// leave it out.
+    pub emptied: BooleanArray,
     pub attrs_complete: BooleanArray,
 }
 
@@ -91,6 +97,7 @@ impl Rows {
             data_size: take(&self.data_size, i),
             modified: take(&self.modified, i),
             forgot: take(&self.forgot, i),
+            emptied: take(&self.emptied, i),
             attrs_complete: take(&self.attrs_complete, i),
         }
     }

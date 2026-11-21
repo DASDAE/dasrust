@@ -9,7 +9,9 @@ values and one name holding a number in some patches and text in others.
 It is materialized as a memory spool, or as DASDAE files dascore writes
 and indexes, each run reading its own copy. A chain runs 1-6 spool
 operations on it: selections of every attr form, coordinate ranges
-absolute, relative and in samples, unselect, sort and indexing. An update
+absolute, relative and in samples, unselect, sort, indexing, chunk with
+each of its options, concatenate, union with a second generated spool,
+the gap and coverage reports and map. An update
 chain edits a directory's files between operations (adds, rewrites,
 touches, deletes, renames, folder moves and files no reader reads) and
 updates the root spool after each edit, fully, scoped to the folder
@@ -17,12 +19,14 @@ edited, or retrying unread files.
 """
 
 import os
+import re
 import shutil
 from pathlib import Path
 
 import dascore
 import numpy as np
 from dascore.units import get_quantity
+from dascore.utils.gaps import GapTolerance
 
 TIMES = ["datetime64[ns]", "datetime64[us]", "timedelta64[ns]", "float", "int"]
 STEPS = {
@@ -194,7 +198,7 @@ def s_select_attr(rng, case):
         {"code": _pick(rng, [1, 2.5, "x", (1, 3), [1, "x"]])},
         {"gain": _pick(rng, [(1.0, 5.0), 2.0, (None, 1.0)])},
         {"data_type": _pick(rng, ["velocity", "", "strain*"])},
-        {"source_path": "*1*" if case["where"] == "directory" else "memory*"},
+        {"source_path": "*/p1*" if case["where"] == "directory" else "memory*"},
         {"station": __import__("re").compile("S[01]")},
         {"nothing_here": 1},
     ]
@@ -270,6 +274,88 @@ def s_index(rng, case):
     return ("index", _pick(rng, ["int", "neg", "slice", "mask", "ints", "series"]), {})
 
 
+def _family(case):
+    """The time family of the case's first patch."""
+    return case["patches"][0]["time"][0]
+
+
+def _length(rng, case):
+    """A chunk length in what the case's time is counted in."""
+    family = _family(case)
+    if family.startswith(("datetime", "timedelta")):
+        ms = np.timedelta64(1, "ms")
+        return _pick(rng, [3 * ms, 0.002, ms, get_quantity("2 ms")])
+    if family == "float":
+        return _pick(rng, [0.3, 0.25, 1.0, get_quantity("0.5 s")])
+    return _pick(rng, [5, 9, 3])
+
+
+def _overlap(length):
+    """An overlap a third of a length, of its kind."""
+    if isinstance(length, np.timedelta64):
+        return length // 3
+    if isinstance(length, float):
+        return length / 3
+    return max(length // 3, 1)
+
+
+def _tolerance(rng, case):
+    """A tolerance of any form the case's time takes."""
+    width = np.timedelta64(5, "ms") if _family(case)[0] in "dt" else 0.5
+    return _pick(rng, [1.5, 3, width, GapTolerance.samples(2), get_quantity("4 ms")])
+
+
+def s_chunk(rng, case):
+    """Chunk along time (now and then distance), with its options."""
+    if rng.random() < 0.1:
+        return ("chunk", {"distance": None, "on_missing_dim": "drop"}, {})
+    value = _pick(rng, [_length(rng, case), None, None, get_quantity("200 B")])
+    kwargs = {}
+    plain = value is not None and not hasattr(value, "units")
+    if plain and rng.random() < 0.3:
+        kwargs["overlap"] = _overlap(value)
+    if value is not None and rng.random() < 0.3:
+        kwargs["keep_partial"] = True
+    if rng.random() < 0.3:
+        kwargs["tolerance"] = _tolerance(rng, case)
+    if rng.random() < 0.2:
+        kwargs["max_shift"] = 0.4
+    if rng.random() < 0.5:
+        kwargs["conflict"] = _pick(rng, ["drop", "keep_first", "raise"])
+    if rng.random() < 0.15:
+        kwargs["group"] = "tag"
+    if rng.random() < 0.3:
+        kwargs["on_missing_dim"] = "drop"
+    return ("chunk", {"time": value}, kwargs)
+
+
+def s_concatenate(rng, case):
+    """Concatenate along time, by a count or whole, or along a new dim."""
+    form = _pick(rng, [{"time": None}, {"time": 2}, {"rank": None}, {"time": 1}])
+    kwargs = {"conflict": _pick(rng, ["drop", "keep_first", "raise"])}
+    return ("concatenate", form, kwargs)
+
+
+def s_union(rng, case):
+    """A union with a second generated spool."""
+    return ("union", int(rng.integers(1 << 30)), {})
+
+
+def s_report(rng, case):
+    """A gap or coverage report, its options drawn as chunk's."""
+    kwargs = {}
+    if rng.random() < 0.3:
+        kwargs["tolerance"] = _tolerance(rng, case)
+    if rng.random() < 0.2:
+        kwargs["group"] = "tag"
+    return (_pick(rng, ["gaps", "coverage"]), _pick(rng, ["time", "distance"]), kwargs)
+
+
+def s_map(rng, case):
+    """Map np.sum over the patches."""
+    return ("map", None, {})
+
+
 OPERATIONS = [
     (s_select_attr, 4),
     (s_select_time, 4),
@@ -279,6 +365,11 @@ OPERATIONS = [
     (s_unselect, 1),
     (s_sort, 2),
     (s_index, 3),
+    (s_chunk, 4),
+    (s_concatenate, 2),
+    (s_union, 1),
+    (s_report, 2),
+    (s_map, 1),
 ]
 
 
@@ -311,11 +402,54 @@ def _index(spool, how, rng):
     return spool[contents["station"] == contents["station"].iloc[0]] if n else spool
 
 
+# a working copy's folder, which differs between the two libraries' runs
+_COPY = re.compile(r"/(dascore|daso3)\d+/")
+
+
 def _seen(spool):
-    """What a spool shows: its length, contents and patches, read in the chain."""
+    """
+    What a spool shows: its length, contents and patches, read in the chain.
+    Absolute paths (a union's) name each library's own copy, made one.
+    """
     if isinstance(spool, dascore.Patch):
         return spool
-    return len(spool), spool.get_contents(), list(spool)
+    contents = spool.get_contents()
+    if "source_path" in contents:
+        paths = contents["source_path"]
+        contents["source_path"] = paths.map(
+            lambda x: _COPY.sub("/<copy>/", x) if isinstance(x, str) else x
+        )
+    return len(spool), contents, list(spool)
+
+
+def _other(dc, seed, root):
+    """The second spool a union step joins: a generated case of its own."""
+    case = spool_case(seed)
+    return build_spool(dc, case, None if root is None else root / f"other{seed}")
+
+
+def _step(dc, spool, step, rng, root):
+    """One chain step: the spool it leaves, and any report it makes."""
+    name, args, kwargs = step
+    if name == "select":
+        return spool.select(**args, **kwargs), None
+    if name == "unselect":
+        return spool.unselect(**args), None
+    if name == "sort":
+        return spool.sort(args), None
+    if name == "chunk":
+        return spool.chunk(**args, **kwargs), None
+    if name == "concatenate":
+        return spool.concatenate(**args, **kwargs), None
+    if name == "union":
+        return spool + _other(dc, args, root), None
+    if name == "gaps":
+        return spool, spool.get_gaps(args, **kwargs)
+    if name == "coverage":
+        return spool, spool.get_coverage(args, **kwargs)
+    if name == "map":
+        return spool, spool.map(np.sum, progress=None)
+    return _index(spool, args, rng), None
 
 
 def run_spool_chain(dc, case, steps, root=None):
@@ -323,16 +457,9 @@ def run_spool_chain(dc, case, steps, root=None):
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    for name, args, kwargs in steps:
-        if name == "select":
-            spool = spool.select(**args, **kwargs)
-        elif name == "unselect":
-            spool = spool.unselect(**args)
-        elif name == "sort":
-            spool = spool.sort(args)
-        else:
-            spool = _index(spool, args, rng)
-        out.append(_seen(spool))
+    for step in steps:
+        spool, report = _step(dc, spool, step, rng, root)
+        out.append(_seen(spool) if report is None else report)
         if isinstance(spool, dascore.Patch):
             break
     return out

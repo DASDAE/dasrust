@@ -5,13 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arrow_array::Array;
 use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
-use daso3_core::catalog::order::Variants;
-use daso3_core::catalog::view::{Memory, Meta};
+use daso3_core::catalog::view::Memory;
 use daso3_core::index::ingest;
-use daso3_core::index::meta::{AttrMeta, CoordMeta};
 use daso3_core::index::names::{RESERVED, SKIPPED, sanitize};
 use daso3_core::index::records::{Attr, Value};
 use daso3_core::manager::Coord;
@@ -292,6 +289,7 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
         data_size: ints(fill.4),
         modified: BooleanArray::from(vec![false; n]),
         forgot: BooleanArray::from(vec![false; n]),
+        emptied: BooleanArray::from(vec![false; n]),
         attrs_complete: BooleanArray::from(vec![true; n]),
     };
     let relation = Relation {
@@ -301,87 +299,5 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
         defs: Arc::new(defs),
         side: Arc::new(Side::default()),
     };
-    let variants = variants_of(&relation);
-    let meta = meta_of(&relation);
-    Ok((
-        Live { patches: live },
-        Memory {
-            relation,
-            variants,
-            meta,
-        },
-    ))
-}
-
-/// What a sort needs to know of a relation's coordinates.
-fn variants_of(rel: &Relation) -> Variants {
-    let mut kinds: Vec<(Arc<str>, Vec<&'static str>)> = vec![];
-    let mut time_elsewhere = false;
-    for c in &rel.coords {
-        let kind: &'static str = match c.family {
-            Family::Num => "num",
-            Family::Str => "str",
-            Family::Time | Family::Dur => "time",
-        };
-        if &*c.name == "time" && c.family != Family::Time {
-            time_elsewhere = true;
-        }
-        match kinds.iter_mut().find(|(n, _)| *n == c.name) {
-            Some((_, k)) => {
-                if !k.contains(&kind) {
-                    k.push(kind);
-                    k.sort();
-                }
-            }
-            None => kinds.push((c.name.clone(), vec![kind])),
-        }
-    }
-    Variants {
-        kinds,
-        time_elsewhere,
-    }
-}
-
-/// The attrs and coordinate variants a relation holds, as an index of it
-/// would list them.
-fn meta_of(rel: &Relation) -> Meta {
-    let attrs = rel
-        .attrs
-        .iter()
-        .map(|a| AttrMeta {
-            name: a.name.clone(),
-            kind: Arc::from(a.kind.name()),
-            column: Arc::from(format!("{}__{}", sanitize(&a.name), a.kind.name())),
-            units: a.units.clone(),
-        })
-        .collect();
-    let mut coords: Vec<CoordMeta> = vec![];
-    for c in &rel.coords {
-        let relative = match c.family {
-            Family::Time => Some(false),
-            Family::Dur => Some(true),
-            _ => None,
-        };
-        for i in 0..rel.len() {
-            if !c.held(i) {
-                continue;
-            }
-            let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
-            let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
-            let one = CoordMeta {
-                name: c.name.clone(),
-                kind: Arc::from(c.family.kind()),
-                units,
-                relative,
-                dtype,
-            };
-            if !coords.contains(&one) {
-                coords.push(one);
-            }
-        }
-    }
-    coords.sort_by(|a, b| {
-        (&a.name, &a.kind, &a.units, a.relative).cmp(&(&b.name, &b.kind, &b.units, b.relative))
-    });
-    Meta { attrs, coords }
+    Ok((Live { patches: live }, Memory::of(relation)))
 }

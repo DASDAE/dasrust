@@ -25,6 +25,18 @@ pub fn patch<'py>(
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let residuals = s.residuals.bind(py);
+    if let Source::Union(u) = &s.source {
+        let row = rel.rows.patch_row.value(i);
+        let origin = u.origins[(row - 1) as usize];
+        let (part, rows) = &u.parts[origin.part];
+        let loaded = patch(py, part.get(), rows, origin.row)?;
+        return exact(py, loaded, residuals);
+    }
+    if let Source::Plan(planned) = &s.source {
+        let output = (rel.rows.patch_row.value(i) - 1) as usize;
+        let assembled = super::chunk::load_output(py, planned, output)?;
+        return exact(py, assembled, residuals);
+    }
     let path = rel.rows.source_path.value(i).to_string();
     if rel.rows.resolver.value(i) == Resolver::Live as u8 {
         let Source::Live(live) = &s.source else {

@@ -6,6 +6,7 @@ pub mod ids;
 pub mod index;
 pub mod lazy;
 pub mod manager;
+pub mod plan;
 pub mod pool;
 pub mod relation;
 pub mod values;

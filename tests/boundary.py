@@ -43,7 +43,8 @@ from pydantic_core import ValidationError
 import daso3
 
 ID_FIELDS = frozenset({"origin_id", "data_id"})
-MEMORY_SCHEME = "memorypatch://"
+# Paths naming what a run made afresh: a live patch's instance, a plan's token.
+RANDOM_SCHEMES = ("memorypatch://", "plan://")
 # Which coordinate properties are compared, in order; the first four say
 # what kind of coordinate it is.
 COORD_FIELDS = (
@@ -204,7 +205,7 @@ def _is_id(name, value) -> bool:
     if not isinstance(value, str) or not value:
         return False
     return name in ID_FIELDS or (
-        name == "source_path" and value.startswith(MEMORY_SCHEME)
+        name == "source_path" and value.startswith(RANDOM_SCHEMES)
     )
 
 

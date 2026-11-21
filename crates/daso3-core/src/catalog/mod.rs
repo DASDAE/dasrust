@@ -4,4 +4,6 @@
 pub mod order;
 pub mod pred;
 pub mod replay;
+pub mod size;
+pub mod union;
 pub mod view;

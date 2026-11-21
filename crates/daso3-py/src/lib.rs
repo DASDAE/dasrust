@@ -41,6 +41,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<spool::Method>()?;
     m.add_class::<spool::Stub>()?;
     m.add_class::<spool::Patches>()?;
+    m.add_class::<spool::Split>()?;
     m.add_function(wrap_pyfunction!(coord::coord_new, m)?)?;
     m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
     m.add_function(wrap_pyfunction!(coord::get_coord, m)?)?;
@@ -55,6 +56,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(examples::get_example_patch, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool_class, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool, m)?)?;
+    m.add_function(wrap_pyfunction!(spool::spool_restore, m)?)?;
     m.add_function(wrap_pyfunction!(examples::example, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;

@@ -185,9 +185,16 @@ impl State {
         if !clobbered.is_empty() {
             let mut names = clobbered.clone();
             names.sort();
-            let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
-            if !warned.contains(&names) {
-                warned.push(names.clone());
+            let first = {
+                let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
+                let first = !warned.contains(&names);
+                if first {
+                    warned.push(names.clone());
+                }
+                first
+            };
+            // warned with the lock released: a warning runs Python
+            if first {
                 let msg = format!(
                     "Attr(s) {} collide with coordinate envelope columns and are omitted \
                      from the flat contents; query them via the _attrs namespace.",

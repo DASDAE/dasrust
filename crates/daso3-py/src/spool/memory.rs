@@ -189,11 +189,18 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
     let daso3_patch = python!(py, "daso3.core.patch", "Patch")?;
     let mut live: HashMap<String, Py<PyAny>> = HashMap::new();
     let mut order: Vec<(String, Bound<'_, PyAny>)> = vec![];
+    // each instance once, a dascore patch converted once however often given
+    let mut converted: HashMap<String, Bound<'_, PyAny>> = HashMap::new();
     for p in patches {
+        let given: String = p.getattr("_instance_id")?.extract()?;
         let p = if p.is_instance(daso3_patch)? {
             p
+        } else if let Some(done) = converted.get(&given) {
+            done.clone()
         } else {
-            crate::patch::from_dascore(&p)?
+            let out = crate::patch::from_dascore(&p)?;
+            converted.insert(given, out.clone());
+            out
         };
         let id: String = p.getattr("_instance_id")?.extract()?;
         let path = format!("memorypatch://{id}");

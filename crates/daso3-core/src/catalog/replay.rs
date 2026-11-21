@@ -283,7 +283,8 @@ fn cut_samples(
         (Bounds::Ticks(a), Bounds::Ticks(b), Bounds::Ticks(s)) => {
             let (min, max, step) = (a.value(i) as i128, b.value(i) as i128, s.value(i) as i128);
             let width = step.abs();
-            let (first, last) = ends(a.value(i) as f64, b.value(i) as f64, width as f64);
+            // positions count from the start, which float64 holds exactly
+            let (first, last) = ends(0.0, (max - min) as f64, width as f64);
             let (lo_off, hi_off) = (first as i128 * width, last.map(|l| l as i128 * width));
             // an ascending grid of a fractional step: sample k sits at the
             // floor of its ideal position, as the kept samples state it
@@ -299,8 +300,10 @@ fn cut_samples(
             if let Some((num, den, phase)) = grid {
                 let label =
                     |k: i128| min + (phase + k * num).div_euclid(den) - phase.div_euclid(den);
-                let first = first as i128;
-                let last = last.map_or_else(|| ((max - min) * den / num).max(0), |l| l as i128);
+                // a grid's samples are as many as its length states
+                let count = col.len.value(i) as f64;
+                let first = position(lo, count, 0.0) as i128;
+                let last = position(hi, count, count) as i128 - 1;
                 let (new_min, new_max) = (label(first), label(last));
                 let kept = first <= last && new_min <= max && new_max >= min;
                 if kept {

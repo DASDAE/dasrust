@@ -168,7 +168,8 @@ fn glob_at(p: &[char], t: &[char]) -> bool {
 }
 
 /// Whether `c` is in the class opening at `p[at]`, and where the class
-/// ends; None where the class never closes.
+/// ends; None where the class never closes. Read as SQLite reads one: a
+/// leading `]` is a member, and `-` ranges from the member before it.
 fn class(p: &[char], at: usize, c: char) -> Option<(bool, usize)> {
     let mut i = at + 1;
     let negate = p.get(i) == Some(&'^');
@@ -176,19 +177,25 @@ fn class(p: &[char], at: usize, c: char) -> Option<(bool, usize)> {
         i += 1;
     }
     let mut matched = false;
-    let mut first = true;
+    if p.get(i) == Some(&']') {
+        matched = c == ']';
+        i += 1;
+    }
+    let mut prior: Option<char> = None;
     loop {
         let x = *p.get(i)?;
-        if x == ']' && !first {
+        if x == ']' {
             return Some((matched != negate, i + 1));
         }
-        first = false;
-        if p.get(i + 1) == Some(&'-') && p.get(i + 2).is_some_and(|&y| y != ']') {
-            let y = p[i + 2];
-            matched |= x <= c && c <= y;
-            i += 3;
+        let next = p.get(i + 1).copied();
+        if x == '-' && prior.is_some() && next.is_some_and(|n| n != ']') {
+            let high = next.expect("checked above");
+            matched |= prior.is_some_and(|low| low <= c && c <= high);
+            prior = None;
+            i += 2;
         } else {
             matched |= x == c;
+            prior = Some(x);
             i += 1;
         }
     }

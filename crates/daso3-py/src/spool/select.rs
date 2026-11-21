@@ -345,6 +345,10 @@ fn coord_range(
     let kind_set = PySet::new(py, &kinds)?;
     let out = query.getattr("_range_bounds")?.call1((value, &kind_set))?;
     let kind: String = out.get_item(0)?.extract()?;
+    if kind == "bool" {
+        // dascore's clause builder has no column for booleans
+        return Err(pyo3::exceptions::PyKeyError::new_err("bool"));
+    }
     let family = family_of(&kind).ok_or_else(|| {
         dascore_error(
             py,

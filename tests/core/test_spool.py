@@ -174,3 +174,65 @@ class TestMemory:
         """spool() refuses what dascore's refuses."""
         both(lambda dc: dc.spool())
         both(lambda dc: dc.spool([1, 2]))
+
+
+def _one(dc, coords, dims, **attrs):
+    shape = tuple(len(coords[d]) for d in dims)
+    patch = dc.Patch(data=np.zeros(shape), coords=coords, dims=dims)
+    return patch.update_attrs(**attrs) if attrs else patch
+
+
+class TestReview:
+    """Differences the D3a review found, each against dascore."""
+
+    def test_samples_keep_nanoseconds(self):
+        """A sample range counts nanosecond grids exactly."""
+        time = np.datetime64("2024-01-02", "ns") + np.arange(10)
+        both(
+            lambda dc: dc.spool([_one(dc, {"time": time}, ("time",))]).select(
+                time=(-2, None), samples=True
+            )
+        )
+
+    def test_samples_on_a_fractional_grid(self):
+        """An open-ended sample range ends on a fractional grid's last sample."""
+        from fractions import Fraction  # noqa: PLC0415
+
+        def run(dc):
+            start = np.datetime64(0, "ns")
+            time = dc.get_coord(start=start, shape=(2,), step=Fraction(1, 1024))
+            patch = dc.Patch(data=np.zeros(2), coords={"time": time}, dims=("time",))
+            spool = dc.spool([patch])
+            return [spool.select(time=x, samples=True) for x in [(0, None), (-1, None)]]
+
+        both(run)
+
+    def test_repeated_dascore_patch(self):
+        """One dascore patch given twice is one patch of the spool."""
+        patch = dascore.get_example_patch()
+        assert len(daso3.spool([patch, patch])) == len(dascore.spool([patch, patch]))
+
+    def test_boolean_bounds(self):
+        """Boolean range bounds fail when read, as dascore's do."""
+        coords = {"x": np.arange(3.0)}
+        both(
+            lambda dc: (
+                dc.spool([_one(dc, coords, ("x",))])
+                .select(x=(False, True))
+                .get_contents()
+            )
+        )
+
+    def test_collision_warning_reenters(self):
+        """A warning handler reading the spool again does not hang."""
+        code = (
+            "import warnings, numpy as np, daso3\n"
+            "c = {'x': np.arange(3)}\n"
+            "p = daso3.Patch(data=np.zeros(3), coords=c, dims=('x',))\n"
+            "s = daso3.spool([p.update_attrs(x_min=99.0)])\n"
+            "def show(*a, **k):\n"
+            "    s.select(x=(0, 5)).get_contents()\n"
+            "warnings.showwarning = show\n"
+            "s.get_contents()\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=60)

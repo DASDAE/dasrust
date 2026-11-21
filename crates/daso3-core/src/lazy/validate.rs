@@ -1,0 +1,141 @@
+//! The rules a block must keep before it is read, checked in dascore's
+//! order and refused in its words: boxes inside the output, axis maps that
+//! name a source's leading axes once each, windows inside their sources,
+//! canonical order, and every output sample in exactly one box.
+
+use super::block::{Block, NEW_AXIS};
+use super::error::{Error, Result, py_tuple};
+
+pub fn validate(block: &Block) -> Result<()> {
+    let shape = &block.shape;
+    let ndim = block.ndim() as i64;
+    let fail = |msg: String| Err(Error::parameter(msg));
+    if shape.iter().any(|&n| n < 0) {
+        return fail(format!(
+            "A lazy array cannot have shape {}.",
+            py_tuple(shape)
+        ));
+    }
+    let outside = (0..block.len()).any(|m| {
+        let (start, stop) = (block.out_start(m), block.out_stop(m));
+        (0..shape.len()).any(|a| start[a] < 0 || stop[a] > shape[a] || stop[a] <= start[a])
+    });
+    if outside {
+        return fail(format!(
+            "Some boxes are empty or fall outside an array of {}.",
+            py_tuple(shape)
+        ));
+    }
+    if let Some(&bad) = block.src_axis.iter().find(|&&s| s >= ndim || s < NEW_AXIS) {
+        return fail(format!(
+            "A member reads stored axis {bad}, which an array of {ndim} dimensions does not have."
+        ));
+    }
+    let maps = (0..block.len()).map(|m| block.src_axis(m));
+    if maps.clone().any(repeats) {
+        return fail("A member reads one stored axis onto two output axes.".into());
+    }
+    let leading = |axes: &[i64]| {
+        let stored = axes.iter().filter(|&&s| s >= 0).count() as i64;
+        axes.iter().copied().max().unwrap_or(NEW_AXIS).max(NEW_AXIS) == stored - 1
+    };
+    let every_axis_stored = block.src_axis.iter().all(|&s| s >= 0);
+    if !every_axis_stored && !maps.clone().all(leading) {
+        return fail("A member's stored axes are not the first axes of its source.".into());
+    }
+    if !(0..block.len()).all(|m| windows_inside(block, m)) {
+        return fail("Some windows fall outside the source they read.".into());
+    }
+    if !block.is_canonical() {
+        return fail("The members are not in canonical placement order.".into());
+    }
+    check_cover(block)
+}
+
+fn repeats(axes: &[i64]) -> bool {
+    let mut stored: Vec<i64> = axes.iter().copied().filter(|&s| s >= 0).collect();
+    stored.sort_unstable();
+    stored.windows(2).any(|w| w[0] == w[1])
+}
+
+fn windows_inside(block: &Block, m: usize) -> bool {
+    let (start, stop) = (block.out_start(m), block.out_stop(m));
+    let (axes, window, extent) = (block.src_axis(m), block.src_start(m), block.src_extent(m));
+    (0..block.ndim()).all(|a| {
+        if axes[a] >= 0 {
+            window[a] >= 0 && window[a] + (stop[a] - start[a]) <= extent[a]
+        } else {
+            window[a] == 0 && extent[a] == 0
+        }
+    })
+}
+
+/// The boxes cover the whole output exactly once: as many samples as it
+/// holds, and no two boxes share one.
+fn check_cover(block: &Block) -> Result<()> {
+    let size = block.size();
+    if size == 0 {
+        assert!(block.is_empty(), "no box fits an empty array");
+        return Ok(());
+    }
+    let covered: i64 = (0..block.len())
+        .map(|m| {
+            let (start, stop) = (block.out_start(m), block.out_stop(m));
+            start.iter().zip(stop).map(|(a, z)| z - a).product::<i64>()
+        })
+        .sum();
+    if covered != size {
+        let why = if covered > size {
+            "overlap"
+        } else {
+            "leave a hole, which must be a member"
+        };
+        return Err(Error::parameter(format!(
+            "The members cover {covered} of {size} samples, so they {why}."
+        )));
+    }
+    if overlaps(block) {
+        return Err(Error::parameter(
+            "Some members overlap, so the boxes do not tile the array.",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether any two boxes share a sample: a sweep along the axis where the
+/// fewest boxes are open at once.
+fn overlaps(block: &Block) -> bool {
+    let (count, ndim) = (block.len(), block.ndim());
+    if count < 2 || ndim == 0 {
+        return count > 1;
+    }
+    let density = |a: usize| {
+        let total: i64 = (0..count)
+            .map(|m| block.out_stop(m)[a] - block.out_start(m)[a])
+            .sum();
+        let low = (0..count).map(|m| block.out_start(m)[a]).min().unwrap_or(0);
+        let high = (0..count).map(|m| block.out_stop(m)[a]).max().unwrap_or(0);
+        total as f64 / (high - low).max(1) as f64
+    };
+    let axis = (0..ndim)
+        .min_by(|a, b| density(*a).total_cmp(&density(*b)))
+        .unwrap_or(0);
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by_key(|&m| block.out_start(m)[axis]);
+    let mut open: Vec<usize> = Vec::new();
+    for m in order {
+        let start = block.out_start(m)[axis];
+        open.retain(|&o| block.out_stop(o)[axis] > start);
+        let meets = |&o: &usize| {
+            (0..ndim).all(|a| {
+                block.out_start(o)[a] < block.out_stop(m)[a]
+                    && block.out_start(m)[a] < block.out_stop(o)[a]
+            })
+        };
+        if open.iter().any(meets) {
+            return true;
+        }
+        open.push(m);
+    }
+    false
+}

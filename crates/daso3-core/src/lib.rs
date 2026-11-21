@@ -2,6 +2,7 @@
 
 pub mod coords;
 pub mod ids;
+pub mod lazy;
 pub mod manager;
 pub mod pool;
 pub mod values;

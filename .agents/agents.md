@@ -10,10 +10,12 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
   - conversion of Python values (quantities, datetime-likes, dtypes) into engine values;
   - conversion to and from dascore objects at the edge.
 
-  Logic belongs in Rust. Python line count is tracked, and a change that grows it says why.
+  The rule a tool checks: a wrapper body is argument conversion plus one engine call. Dispatch lives in the engine, which takes keywords as a typed spec. Where numpy or pint must run, the call takes the plan-and-rebuild shape `convert_units` has (`unit_plan`, the edge's conversions, `unit_rebuild`). ruff's C901 is capped at max-complexity 5 on `python/daso3`, and every exception is a waiver listed in `pyproject.toml`. Logic belongs in Rust. Python line count is tracked, and a change that grows it says why.
 - **Core and bindings stay apart.** `crates/daso3-core` holds the logic, has no pyo3, and is tested with `cargo test`. `crates/daso3-py` only translates types.
 - **Data crosses the boundary as Arrow or numpy buffers.** Arrow goes through the PyCapsule interface. Copy only where a caller needs to own the data.
 - **Behaviour matches dascore dev at the pinned commit** (`pyproject.toml`). Each deliberate difference goes in `docs/deviations.md` with the test that pins it.
+- **The pin moves with the mirror manifest.** A checked-in manifest maps each Rust module and Python edge function to the dascore qualified names it mirrors, with each function's source hash at the pin. `scripts/pin_diff.py OLD NEW` lists the mirrored functions that changed, were renamed or vanished; that list is the work order for a pin move. The pin moves on a cadence, not with every dascore dev commit.
+- **Docs cite dascore by qualified name** (`NumericCoord.update_limits`, `dascore.io.core.scan_to_df`), not by line number; the manifest carries locations. A section still citing line numbers is converted when next touched.
 - **Scale work waits for the scale pass**, unless a design choice would block scaling later.
 - **Keep it pretty.**
   - Small modules with one job each, named in the domain's terms.
@@ -51,11 +53,14 @@ uv pip install --python .venv/bin/python maturin
 VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release --uv -E test,dev
 ```
 
-Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger.
+Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger. `OMP_NUM_THREADS` does not reach the engine's pool, so every ledger row records the engine's thread count.
 
 ## Tests
 
 - **Boundary tests.** Run the same public call through dascore and through daso3, then compare the results with `tests/boundary.py`: data, coordinates, attrs, frames, errors and warnings. Generated cases are seeded.
+  - The comparator has two tiers (`docs/design/coordinates.md` §6): the contract blocks, and incidental differences (accidental exception text, numpy RuntimeWarnings) are counted.
+  - On the daso3 side, every coordinate, manager, patch and spool must be daso3's class.
+  - `boundary.both` gives each library its own copy of a directory. Tests that share one index file run dascore in a subprocess, since one process never opens an index through both libraries.
 - **Behaviour, not internals.** Test public behaviour. Each Rust module tests its own invariants.
 - **Organization.** Group tests in classes, and keep fixtures close to where they are used.
 

@@ -1,6 +1,6 @@
 # MVP API (draft for Derrick to cut)
 
-This is the slice of dascore dev's public API that daso3 implements, with each part matching dascore at the boundary. Everything else in `daso3`'s namespace comes from dascore unchanged.
+This is the slice of dascore dev's public API that daso3 implements, with each part matching dascore at the boundary. Everything else in `daso3`'s namespace comes from dascore unchanged. A test reads this list and asserts that each name under "Implemented by daso3" exists on the daso3 class and is not inherited from dascore; the run methods belong to dascore's dataclasses and are checked through the dascore view.
 
 ## Implemented by daso3
 
@@ -12,8 +12,9 @@ This is the slice of dascore dev's public API that daso3 implements, with each p
 
 **Coordinates: all of them**
 - Types, as at the pinned commit: `NumericCoord` (built from `Grid`, `Labels` and `Blank` runs), `CoordString`, `CoordSummary`, plus `get_coord` and `concat_coords`.
-- Coordinate methods: `select`, `snap`, `sort`, `order`, `update`, `update_limits`, `change_length`, `resized`, `sliced`, `window`, `align_to`, `reduce_coord`, `convert_units`, `set_units`, `simplify_units`, `get_sample_count`, `get_next_index`, `get_discontinuities`, `index`, `index_of`, `coord_range`, `min`, `max`, `empty`, `new`, `approx_equal`, `canonical`, `from_labels`, `to_summary`.
-- Coordinate properties: `values`, `data`, `data_id`, `units`, `unit_str`, `step`, `step_exact`, `exact`, `size`, `ndim`, `labels`, `segments`, `runs_count`, `evenly_sampled`, `sorted`, `reverse_sorted`, `degenerate`, `end_ticks`, `ideal_origin`.
+- Coordinate methods: `select`, `snap`, `sort`, `order`, `update`, `update_limits`, `change_length`, `align_to`, `reduce_coord`, `convert_units`, `set_units`, `simplify_units`, `get_sample_count`, `get_next_index`, `get_discontinuities`, `index`, `coord_range`, `min`, `max`, `empty`, `new`, `approx_equal`, `from_labels`, `to_summary`.
+- Coordinate properties: `values`, `data`, `data_id`, `units`, `unit_str`, `step`, `step_exact`, `exact`, `size`, `ndim`, `segments`, `runs_count`, `evenly_sampled`, `sorted`, `reverse_sorted`, `degenerate`.
+- Run methods, on the `Grid` and `Labels` runs a coordinate's `runs` gives (dascore's dataclasses, built by the dascore view, coordinates.md §5): `Grid.resized`, `Grid.sliced`, `Grid.index_of`, `Grid.canonical`, `Grid.labels`, `Grid.end_ticks`, `Grid.ideal_origin`, `Labels.window`.
 - `CoordManager`: `isel`, `select_indexers`, `coord_map`, `dim_map`, `dim_to_coord_map` and `coord_shapes`, which the processing gate needs. Then every public method: `select`, `order`, `update`, `update_coords`, `new`, `drop_coords`, `drop_private_coords`, `drop_disassociated_coords`, `disassociate_coord`, `rename_coord`, `set_dims`, `set_units`, `convert_units`, `simplify_units`, `transpose`, `squeeze`, `flip`, `sort`, `snap`, `decimate`, `get_coord`, `get_array`, `get_axis`, `get_coord_tuple_map`, `coord_range`, `coord_size`, `min`, `max`, `step`, `keys`, `equals`, `make_broadcastable_to`, `validate_data`, `to_summary_dict`.
 
 **Patch core**
@@ -34,7 +35,7 @@ The other processing methods are attached too and measured. Failures are listed,
 
 **Spool**
 - Construction: `spool(path | patch | list of patches | spool)`.
-- Methods: `select`, `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`.
+- Methods: `select`, `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`.
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
 **IO**
@@ -45,7 +46,7 @@ The other processing methods are attached too and measured. Failures are listed,
 
 - **Inventory:** `Inventory`, `get_example_inventory`, and the spool verbs `attach_inventory`, `conform_to_inventory`, `remove_inventory`, `enrich`, `expand_by` and `cut`.
 - **Annotations:** `AnnotationSet`.
-- **Spool verbs:** `split`, `stack` and `chunk_plan` (the public plan object and its builders).
+- **Spool verbs:** `stack` and `chunk_plan` (the public plan object and its builders).
 - **Other:** `PatchProcessor` and processors, and `scan_payloads`.
 - **Remote paths:** remote indexing was already dropped. Reads of a remote single file come through dascore.
 - **Processing outside the gate subset:** whatever fails is listed and comes later.

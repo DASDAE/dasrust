@@ -4,14 +4,14 @@ How dascore's own processing (`dascore/proc`, `dascore/transform`, the `dascore/
 
 ## 0. Facts that frame the answer
 
-- **dascore has two coordinate classes, not seven.** At aa861252, `CoordRange`, `CoordArray`, `CoordMonotonicArray`, `CoordSegmented` and `CoordPartial` are gone. `NumericCoord` holds runs (`Grid`, `Labels`, `Blank` dataclasses) and `CoordString` holds text. `docs/mvp_api.md` still lists the old names, `fingerprint` (now `data_id`) and `update_data` (now `update(values=...)`); see decisions.
+- **dascore has two coordinate classes, not seven.** At aa861252, `CoordRange`, `CoordArray`, `CoordMonotonicArray`, `CoordSegmented` and `CoordPartial` are gone. `NumericCoord` holds runs (`Grid`, `Labels`, `Blank` dataclasses) and `CoordString` holds text. `fingerprint` is now `data_id`, and `update_data` is `update(values=...)`.
 - **Processing is `PatchProcessor` classes.** Each `Patch` method is a two-line body, `Proc(...).run(self)`. `run` calls `patch.drop_data()`, `get_metadata(meta)`, the kernel, then `out.to_patch(result)`. The result class comes from `type(self)` (`_new_like`) and `meta._patch_type` (`to_patch`), so a `Patch` subclass stays that subclass through processing.
 - **`Patch` and `PatchMeta` are plain classes; coords, the manager, attrs and summaries are pydantic models.** A Rust pyclass cannot subclass a pydantic model, but a Python class can subclass `Patch`.
 - **dascore's `CoordManager` does not validate its coordinates' types.** `coord_map` uses a bare `FrozenDict` validator, and `get_coord_manager` normalizes each coordinate through `model_dump()`. A daso3 coordinate that dumps in dascore's run layout therefore becomes a dascore coordinate when dascore builds a manager from it. Nothing raises.
 
 ## 1. Touchpoints
 
-Counted by regex over the code, skipping comments and doctest lines (`>>>`, `...`).
+Counted by regex over the code at the pin, skipping comments and doctest lines (`>>>`, `...`). The counts are a snapshot; the private names are kept current by a test (below).
 
 - **A ctor**: calls of `get_coord`, `get_coord_manager`, `concat_coords`, `CoordManager(`, `NumericCoord(`, `CoordString(`, `CoordSummary(`, run classes, `from_labels`, `to_summary`, `to_coord`.
 - **A ref**: other references to those class names.
@@ -65,7 +65,7 @@ Counted by regex over the code, skipping comments and doctest lines (`>>>`, `...
 
 ### What the categories hold
 
-- **Private names reached** (count): `_source` 39, `_update_grid` 12, `_grid` 11, `runs` 11, `_partial` 9, `_get_index_values` 7, `_get_compatible_value` 3, `_patch_type` 3, `_data` 2, `_run_offsets` 2, `_get_dim_summary` 2, `_metadata_equals` 2, and one each of `_with_runs`, `_select`, `_run_records`, `_get_slice_tuple`, `_get_coord_dims_tuple`, `_get_index`, `_direction`, `_samples_in`, `_new_like`, `_reattach`, `_set_state` and `_like`. `getattr` forms add `runs` ×5, `runs_count` ×3, `_data` and `_identity` (the id encoder asks every parameter for `_identity()`).
+- **Private names reached** (count): `_source` 39, `_update_grid` 12, `_grid` 11, `runs` 11, `_partial` 9, `_get_index_values` 7, `_get_compatible_value` 3, `_patch_type` 3, `_data` 2, `_run_offsets` 2, `_get_dim_summary` 2, `_metadata_equals` 2, and one each of `_with_runs`, `_select`, `_run_records`, `_get_slice_tuple`, `_get_coord_dims_tuple`, `_get_index`, `_direction`, `_samples_in`, `_new_like`, `_reattach`, `_set_state` and `_like`. `getattr` forms add `runs` ×5, `runs_count` ×3, `_data` and `_identity` (the id encoder asks every parameter for `_identity()`). `repr(patch)` also reaches the manager's `_repr_section`, from `Patch._repr_node` and `PatchMeta._repr_node`.
 - **isinstance targets**:
   - `dc.Patch` ×31 (processor.py 6, utils/array.py 13, utils/patch.py 7, proc/basic.py 3, proc/correlate.py 1, utils/attrs.py 1);
   - `dc.PatchMeta` ×5;
@@ -82,6 +82,10 @@ Counted by regex over the code, skipping comments and doctest lines (`>>>`, `...
   - `get_coord_manager(...)` in fourier ×2 (dft, idft);
   - `PatchAttrs(**...)` in fourier ×2 (dft, idft).
   - Outside the gate, stft, istft and tile_apply add 3 `get_coord`, 4 `get_coord_manager` and 2 `PatchAttrs(**...)`.
+
+### The survey as a test
+
+An AST pass over the installed dascore collects every attribute name read on objects reached from `.coords`, `coord_map[...]`, `get_coord(...)` and `_source`, and asserts that those names are a subset of what the daso3 view provides (coordinates.md §5). A pin move then prints the new names, rather than leaving them for a user to meet as an `AttributeError` on one inherited path.
 
 ## 2. The gate subset, method by method
 
@@ -132,7 +136,7 @@ The gate needs no `isinstance` check against a coordinate class. dascore's `get_
 | (b) daso3 classes subclass dascore's | `Patch` and `PatchMeta` subclass cleanly. Coordinates and managers are pydantic models: a subclass inherits fields, validators, `model_dump`, `__eq__`, `__getattr__` and `__deepcopy__` that all expect stored runs. A Rust handle behind them means overriding nearly everything, or pydantic validating twice. | high for coords and the manager; low for `Patch` | poor for coords; natural for `Patch` | pydantic construction on every coordinate | the subclasses stay as long as dascore's classes exist |
 | (c) duck types, with dascore's module names rebound to daso3 at import | any module that bound a name before the rebind (`from dascore.core.coords import get_coord` in about 60 places). The rebind is global, so dascore's own patches start getting daso3 objects, and the boundary comparator's reference side stops being dascore. | a scanner test over every binding, re-run on each dascore pin | monkeypatching | no conversions | this is the hook done without permission |
 | (d) a minimal hook PR to dascore | nothing | dascore carries a small provider interface | clean | no conversions | it is the hook |
-| (e) **daso3 `Patch`/`PatchMeta` subclass dascore's; Rust-backed duck types for coordinates and the manager that speak dascore's model; daso3 converts whatever dascore builds where it enters daso3** | dascore helpers that receive a daso3 coordinate and test `isinstance(x, BaseCoord)` read it as an array (`dascore.get_coord(data=coord)`, `concat_coords`, the dasdae writer). None is on a gate path. | the private surface listed above, which the boundary tests pin; conversions only where dascore builds objects (9 gate call sites) | thin: `Patch` overrides construction only, and coordinates are daso3's | coordinate work in Rust; conversions only after dascore builds a coordinate itself (dft, interpolate, pad riders) | each conversion site disappears once the hook routes dascore's constructors to daso3 |
+| (e) **daso3 `Patch`/`PatchMeta` subclass dascore's; Rust-backed duck types for coordinates and the manager that speak dascore's model; daso3 converts whatever dascore builds where it enters daso3** | dascore helpers that receive a daso3 coordinate and test `isinstance(x, BaseCoord)` read it as an array (`dascore.get_coord(data=coord)`, `concat_coords`, the dasdae writer). None is on a gate path. | the private surface listed above, which the survey test (§1) and the boundary tests pin; conversions only where dascore builds objects (9 gate call sites) | thin: `Patch` overrides construction only, and coordinates are daso3's | coordinate work in Rust; conversions where dascore builds a coordinate or a manager itself (dft, idft, interpolate, pad riders). At a `get_coord_manager` site dascore dumps every coordinate of the patch, not only the new one; a cached dascore twin keeps each dump cheap (§4 item 11) | each conversion site disappears once the hook routes dascore's constructors to daso3 |
 
 Sketch of (d), the smallest dascore change:
 
@@ -145,20 +149,22 @@ Total: one new module and about 20 changed lines. With it, dascore's constructor
 
 ## 4. Recommendation: (e)
 
-daso3's `Patch` and `PatchMeta` subclass dascore's and override only construction: `__init__`, `_set_state`, `new`/`update`/`replace`, `drop_data`, `to_patch`, `_like` and `_new_like`. They hold a daso3 `CoordManager`. Coordinates and the manager are daso3's own Rust-backed classes. They expose dascore's public surface plus the private names processing reads. They present dascore's data model (runs as dascore's `Grid`/`Labels`/`Blank`, sources as read-only numpy, and a `model_dump` in dascore's layout), so dascore code can read them. Every daso3 entry point that takes a coordinate or manager converts a dascore one first. dascore itself is not modified or patched.
+daso3's `Patch` and `PatchMeta` subclass dascore's and override only construction (item 2). They hold a daso3 `CoordManager`. Coordinates and the manager are daso3's own Rust-backed classes. They expose dascore's public surface plus the private names processing reads. They present dascore's data model (runs as dascore's `Grid`/`Labels`/`Blank`, sources as read-only numpy, and a `model_dump` in dascore's layout), so dascore code can read them. Every daso3 entry point that takes a coordinate or manager converts a dascore one first. dascore itself is not modified or patched.
 
 Ordered list of what D2 must handle:
 
 1. **Patch classes.** `daso3.Patch(dascore.Patch)` and `daso3.PatchMeta(dascore.PatchMeta)`, with `_patch_type` set to `daso3.Patch`. All 31 `isinstance(x, dc.Patch)` checks then pass, and processors return daso3 patches.
-2. **Construction overrides.** `__init__`, `_set_state`, `new`/`update`/`replace` (dascore's version calls dascore's `get_coord_manager` and `isinstance(coords, CoordManager)`), `drop_data`, `to_patch`, `_like` and `_new_like`.
+2. **Construction overrides.** `new`/`update`/`replace` (dascore's version calls dascore's `get_coord_manager` and `isinstance(coords, CoordManager)`), `drop_data`, `to_patch`, `_like` and `_new_like`. `Patch.__init__` and `PatchMeta.__init__` build their manager with dascore's `get_coord_manager` inline, so their bodies are not restated by hand. D2 measures two routes and takes one: override only `_set_state`, converting whatever manager dascore built (one conversion per construction), or add a seam to the planned dascore hook PR, where `Patch.__init__` and `PatchMeta.__init__` call `self._coord_manager(...)` and daso3 overrides that.
 3. **Edge conversion in.** dascore `NumericCoord`/`CoordString`/`CoordManager` → daso3, read from `runs` and `sources` without rehashing. It applies in `get_coord`, `get_coord_manager`, `CoordManager.update`/`_update_grid`/`new` and `Patch.new`. Gate sites: fourier (dft, idft) ×5, resample and interpolate ×2, pad ×1, integrate ×1.
-4. **The dascore view.** On coordinates: `runs` (dascore dataclasses, cached), `sources`, `_grid`, `_partial`, `_with_runs(runs)`, `model_dump()` in dascore's field layout, and `_identity()` returning `("coord", data_id)`.
-5. **Private manager methods.** `_update_grid`, `drop_associated`, `isel`, `select_indexers`, `decimate`, `_get_dim_summary` and `_get_coord_dims_tuple`.
+4. **The dascore view.** On coordinates: `runs` (dascore dataclasses built by keyword, their `dataclasses.fields` names asserted at import), `sources`, `_grid`, `_partial`, `_with_runs(runs)`, `model_dump()` in dascore's field layout from a dascore twin built once, and `_identity()` returning `("coord", data_id)`. The pieces sit in once-cells (coordinates.md §5). An unknown underscore name raises "dascore private `_x` is not provided by daso3".
+5. **Private manager methods.** `_update_grid`, `drop_associated`, `isel`, `select_indexers`, `decimate`, `_get_dim_summary`, `_get_coord_dims_tuple`, and `_repr_section` for `repr`.
 6. **Private coordinate methods** reached outside the gate (sel/isel helpers, window, chunk_plan): `_get_index_values`, `_get_compatible_value`, `_run_offsets`, `_direction`, `_samples_in`, `_get_slice_tuple`, `_run_records` and `_get_index`. They are measured, not blocking.
 7. **Attrs.** Keep dascore's `PatchAttrs` inside daso3 patches at first (see decisions). The `model_dump`/`model_copy`/`from_dict`/`update`/history touchpoints then work unchanged.
 8. **Writers.** `write` converts the patch to dascore objects once, then calls dascore's writer. The dasdae writer's `isinstance(coord, NumericCoord)` and `Grid` checks then see dascore objects. Writing is IO-bound, so this costs nothing that matters.
 9. **viz.** Public API only (`get_coord`, `get_array`, `evenly_sampled`, `sorted`, `step`, `values`, `runs` through `get_gap_edges`). It runs on (e) as is; measure it.
 10. **Spool-side builders** (`dc.Patch(...)` in merge, concatenate and stack, `concat_coords` on daso3 coordinates): D3 implements these in daso3, and any left over convert their result at the edge.
+11. **`get_coord_manager` sites.** dft and idft (and stft, istft and tile_apply outside the gate) pass every coordinate of the patch to dascore's `get_coord_manager`, which keeps a coordinate untouched only when it is a dascore `BaseCoord` with a grid and otherwise rebuilds it from `model_dump`. The cached twin keeps each dump cheap. Bench rows measure the cost: `dft` then `idft` on the example patch and on a patch with six coordinates. Whether `get_coord_tuple_map` returns the twins themselves, so dascore's short-circuit applies, is decided after that measurement, since it would hand dascore coordinates to users.
+12. **Provenance.** daso3's namespace forwards to dascore the names it does not define. A checked-in list classifies each forwarded name at the pin: "pure" names (units, exceptions, config, constants) are forwarded, and "producers" (anything returning patches, spools, coordinates or managers) are implemented, wrapped or raise. A test fails on an unclassified name. The comparator fails any coordinate, manager, patch or spool on the daso3 side whose class module is not daso3's (coordinates.md §6).
 
 ## Decisions for Derrick
 
@@ -178,3 +184,11 @@ Ordered list of what D2 must handle:
 - Attrs stay dascore's `PatchAttrs` in D2 and move to Rust when D3's relation needs typed scalars.
 - A manager passed as an operation parameter hashes with dascore's payload and tag, computed by daso3.
 - `write` converts to dascore objects once, then calls dascore's writer.
+
+### Revised after the design review (2026-11-21)
+
+- The private-name survey is a test over the installed dascore (§1).
+- The view builds runs by keyword with their field names asserted, provides `_repr_section`, keeps its pieces in once-cells, and raises on unknown privates by name (§4 items 4–5).
+- Patch construction does not restate `__init__`: D2 measures `_set_state` alone against a seam in the hook PR and takes one (§4 item 2).
+- `get_coord_manager` sites get bench rows; returning twins from `get_coord_tuple_map` waits for them (§3, §4 item 11).
+- Forwarded names are classified pure or producer, and the comparator checks provenance (§4 item 12).

@@ -17,7 +17,7 @@ There are two coordinate classes. The old ones (`CoordRange`, `CoordArray`, `Coo
 | string and labels | `CoordString` (unicode array) | no | None |
 | summary | `CoordSummary` (pydantic): envelope, exact grid terms, run records | — | grids only |
 
-The public names daso3 must provide are `NumericCoord`, `CoordString`, `CoordSummary`, `concat_coords`, `get_coord`, `CoordManager` and `get_coord_manager`. `docs/mvp_api.md` lists names that no longer exist (see decisions).
+The public names daso3 must provide are `NumericCoord`, `CoordString`, `CoordSummary`, `concat_coords`, `get_coord`, `CoordManager` and `get_coord_manager`, as `docs/mvp_api.md` lists them.
 
 ## 1. Rust type model (`daso3-core`)
 
@@ -47,24 +47,26 @@ enum DType {
 enum Run { Exact(ExactGrid), Float(FloatGrid), Labels(Window), Blank(Blank) }
 
 struct ExactGrid { origin: i128, num: i128, den: i128, phase: i128, count: i64 }
-// label k = origin + floor((phase + k*num) / den); normalized as Grid.__post_init__ (1723):
+// label k = origin + floor((phase + k*num) / den); normalized as Grid.__post_init__:
 // (whole, phase) = divmod(phase, den); g = gcd(num, den, phase); divide all three by g.
 
 struct FloatGrid { origin: Num, step: Num, count: i64, window: Option<Parent> }
 struct Parent { count: i64, k0: i64, stride: i64 }   // Grid.parent_count/k0/stride
-// labels reproduce Grid.labels (1783) operation for operation: num==1 or time/object kind →
+// labels reproduce Grid.labels operation for operation: num==1 or time/object kind →
 // start + i*step in numpy promotion; else linspace: last=(start+step*n)-step,
 // wide=result_type(start,last,0.0), delta, spacing, where(i==n-1, last, i*spacing+start).astype(dtype)
 
 struct Window { store: Arc<Store>, count: i64, offset: i64, stride: i64 }  // stride may be < 0
-struct Store { id: Id, dtype: DType, big_endian: bool, shape: Vec<usize>, bytes: Arc<[u8]> }
+struct Store { id: OnceLock<Id>, dtype: DType, big_endian: bool, shape: Vec<usize>, bytes: Buffer }
+// Buffer = Arc<dyn AsRef<[u8]> + Send + Sync>: owned bytes, or a held read-only numpy array (§5)
 struct Blank { shape: Vec<usize>, start: Option<Num>, stop: Option<Num> }
 ```
 
-- **Exact grid methods** (from `Grid`): `labels(idx, dtype)` splits num as `whole, part = divmod(num, den)` so only `count*den` must fit int64 (1788). Then `ticks_as(dtype)`: a coarser time unit floors from ns (1598). Also `sliced(first, stride, count)` (1806), `index_of(ticks, forward)` (1858, exact), `step(dtype)` (`round(num/den)` ticks, `timedelta64[ns]` for time even when the labels are coarser), `step_exact` (`Fraction(num, den*1e9)` for time), `canonical`, `resized`, and `check(dtype)` (2018: `count*den < 2^63`, end ticks inside the dtype).
-- **Float grid methods.** `sliced` keeps the parent window unless `_float_arithmetic_exact` (1837) allows a flat grid. Time and object origins take the plain `origin + first*step` path. `resized` drops the window (1856).
-- **Stores** are copied once on the way in, as `_store` (1956) copies, and are immutable. The id is `hash_array(array as given)`. Object arrays get a random uuid id, as dascore does. A `Window` is checked against its store (`_check_window`, 1990).
-- **Fusing** (`_fuse_runs`, 2275). Two exact grids fuse when `run.ideal_origin == prev.ideal_origin + prev.count*num/den`. Two float grids fuse when their steps are equal and `prev.origin + prev.count*step == run.origin` in numpy arithmetic, or when their parent windows continue. Two windows fuse when they share a store and stride and the offsets continue. Empty runs drop when there are several; a blank must be alone.
+- **Exact grid methods** (from `Grid`): `labels(idx, dtype)` splits num as `whole, part = divmod(num, den)` so only `count*den` must fit int64 (`Grid.labels`). Then `ticks_as(dtype)`: a coarser time unit floors from ns (`_ticks_as`). Also `sliced(first, stride, count)` (`Grid.sliced`), `index_of(ticks, forward)` (`Grid.index_of`, exact), `step(dtype)` (`round(num/den)` ticks, `timedelta64[ns]` for time even when the labels are coarser), `step_exact` (`Fraction(num, den*1e9)` for time), `canonical`, `resized`, and `check(dtype)` (`_check_grid`: `count*den < 2^63`, end ticks inside the dtype).
+- **Float grid methods.** `sliced` keeps the parent window unless `Grid._float_arithmetic_exact` allows a flat grid. Time and object origins take the plain `origin + first*step` path. `resized` drops the window (`Grid.resized`).
+- **Stores** are copied once on the way in, as `_store` copies, and are immutable. The id is `hash_array(array as given)`, computed on first use. Object arrays get a random uuid id, as dascore does. A `Window` is checked against its store (`_check_window`).
+- **Native width.** A store's typed view reads its bytes in place at the dtype's own width: float32 stays float32 and narrow ints stay narrow, with no widened copy beside the bytes; a big-endian store is read with a byte swap. Bounds and searches read these views directly.
+- **Fusing** (`_fuse_runs`). Two exact grids fuse when `run.ideal_origin == prev.ideal_origin + prev.count*num/den`. Two float grids fuse when their steps are equal and `prev.origin + prev.count*step == run.origin` in numpy arithmetic, or when their parent windows continue. Two windows fuse when they share a store and stride and the offsets continue. Empty runs drop when there are several; a blank must be alone.
 
 ### 1.3 Coordinates
 
@@ -72,7 +74,7 @@ struct Blank { shape: Vec<usize>, start: Option<Num>, stop: Option<Num> }
 struct NumericCoord {
     runs: SmallVec<[Run; 1]>, dtype: DType, units: Option<UnitStr>, shape: Vec<usize>,
     stated_step: Option<Num>,          // blank only; otherwise derived
-    cache: OnceLock<…>,                // offsets, bounds, direction, values, data_id, min, max
+    cache: OnceLock<…>,                // offsets, bounds, direction, labels (native width), data_id, min, max
 }
 struct StringCoord { values: Arc<Store /* U */>, shape: Vec<usize>, cache: OnceLock<…> }
 enum Coord { Numeric(NumericCoord), Str(StringCoord) }
@@ -80,7 +82,7 @@ struct CoordSummary { dtype, min, max, step, units, dims, len, data_id,
                       step_numerator, step_denominator, origin_offset, run_count, runs: Option<Vec<RunRecord>> }
 ```
 
-Construction validates as `_validate_runs` (2477):
+Construction validates as `NumericCoord._validate_runs`:
 
 - runs must be non-empty;
 - empty runs drop, and a blank must be the only run;
@@ -90,7 +92,9 @@ Construction validates as `_validate_runs` (2477):
 - shape: one window gives its windowed store shape (N-d allowed); otherwise the sum of counts, and N-d with several runs is refused;
 - `step` is the grid's step for one grid, the stated step for a blank, and None otherwise.
 
-Everything is immutable and `Send + Sync`. Caches are `OnceLock`. Large inference and hashing release the GIL.
+Everything is immutable and `Send + Sync`. Caches are `OnceLock`s in the core value, behind its `Arc`. The labels are filled there once, at the dtype's native width, and every Python wrapper over the same `Arc` exports that one buffer (§5).
+
+**The GIL.** Arguments are converted before a coordinate's engine call, and no coordinate or manager call calls back into Python. Any kernel linear in samples (inference, hashing, label fills, label comparisons behind `==`, `isin` and `intersect1d`, unordered min and max) runs detached from the GIL above a size threshold, applied in the one `engine()` wrapper of `daso3-py`. Kernels that run in parallel use the engine's one pool (lazy-and-readers.md §4.1).
 
 ### 1.4 Families: what each must preserve
 
@@ -209,19 +213,19 @@ Each row gives the semantics to reproduce. The exact wording of errors is in sec
 
 | method | semantics |
 |---|---|
-| `update(**kw)` (1207) | A blank goes to `new`. Otherwise it compares each kwarg with `model_dump()` via `all_close`, and drops the "unchanged" ones (a step within `np.isclose` is ignored). `dtype` is ignored. Others go to `update_limits`. `values=` gives `get_coord(data=values, units=new or own)`. `units=` then converts (it does not set). |
-| `new(**kw)` (3347) | Data or values give `get_coord(data, units=kw.units or own, step=kw.step)`. `segments=` gives `get_coord(segments, units)`. An equal dtype drops. Empty kwargs return self; units alone go to `set_units`. A blank rebuilds from shape, dtype, start, stop and step. Stored labels give `get_coord(data=values, units, **kw)`. A grid: start = label 0, stop = label n, step = own, plus the shape unless stop or step is given. An exact grid without `step=` goes through `_grid_coord(terms)` so a fractional step survives. |
-| `update_limits(min, max, step)` (3240) | Blank: `new(step)`. One grid (`_range_limits`): all three raise `ValueError`; min+max give exact span/len as `Grid(min, num, den, n)` if ≥1 tick, else a float range; step re-resolves from label 0 with the shape kept; min and max shift (`_shifted`). Otherwise: several runs with both min and max raise `ParameterError`; more than one parameter raises `ValueError`; a step on several runs raises `ParameterError`; a step on labels is `snap().update_limits(step)`; min or max shift. |
-| `_shifted(delta)` (3314) | Windows get `values + delta`, a new store. Exact grids move the origin by `to_tick(delta)` (a non-integer refuses). Float grids rebuild from label 0 + delta with `step(dtype)`, dropping the parent window. The dtype is kept for exact grids, else `asarray(min + delta).dtype`. |
-| `change_length(n)` (3146) | Blank: 1-D only, `Blank((n,), start)` (the stop drops). Not a grid: `NotImplementedError` naming the class. Grid: validate n, same n returns self, else `resized`. |
-| `set_units(u)` | `units_match` returns self; else rebuild with the new units. Strings refuse real units. |
-| `convert_units(u)` (520, 3391) | Matching units return self; time returns self; no units set them; otherwise each run converts in its own form (1.5). |
-| `simplify_units()` | `get_factor_and_unit(simplify=True)` at the edge, then `convert_units`. |
-| `snap(step, max_shift, warn)` (3172) | A blank, or one grid with no step, returns self. `_spread` (3213): a single label gets step 1 in the coord's units (1 s for time); time uses `round(ns/(n−1))` ns, with months and years through days; otherwise `(max−min)/(n−1)`, which makes ints float. `assert step > 0` (constant labels hit an `AssertionError`). Reversed for descending, then `change_length(n)`. `_on_step` (3201): positions are `rint((v−v0)/step)`; two labels on one position raise; then `get_coord(data=v0+pos·step, step=step)`. `max_shift` raises past its value; `warn` warns (`UserWarning`) past 1 step. |
-| `sort(reverse)` (3130) | A blank returns `(self, slice(None))`. Monotonic: same direction returns `(self, slice(None))`, else `(self[::-1], slice(None, None, -1))`. Unordered: numpy `argsort` at the edge (unstable, so ties depend on numpy; see oddities), reversed if asked, then `get_coord(data=values[argsort])`. |
-| `align_to(other)` (659) | Equal coords give `(self, other, slice(None), slice(None))`. N-d raises. A blank on either side gets only a length check. Otherwise `intersect1d` of values, then each `order`s it. |
-| `reduce_coord(dim_reduce)` (1430) | `empty`: length 1 returns self, else `Blank((1,), dtype, units)`. `squeeze`: None. A name or callable is applied to `values` at the edge (`_AGG_FUNCS`, `_reduce_time_like`), then `update(values=atleast_1d(r))`. Anything else raises `ParameterError`. |
-| `empty(axes)` (1140) | Zeros the shape and returns `get_coord(data=np.empty(shape, dtype))`, a blank with no units. |
+| `BaseCoord.update(**kw)` | A blank goes to `new`. Otherwise it compares each kwarg with `model_dump()` via `all_close`, and drops the "unchanged" ones (a step within `np.isclose` is ignored). `dtype` is ignored. Others go to `update_limits`. `values=` gives `get_coord(data=values, units=new or own)`. `units=` then converts (it does not set). |
+| `NumericCoord.new(**kw)` | Data or values give `get_coord(data, units=kw.units or own, step=kw.step)`. `segments=` gives `get_coord(segments, units)`. An equal dtype drops. Empty kwargs return self; units alone go to `set_units`. A blank rebuilds from shape, dtype, start, stop and step. Stored labels give `get_coord(data=values, units, **kw)`. A grid: start = label 0, stop = label n, step = own, plus the shape unless stop or step is given. An exact grid without `step=` goes through `_grid_coord(terms)` so a fractional step survives. |
+| `NumericCoord.update_limits(min, max, step)` | Blank: `new(step)`. One grid (`NumericCoord._range_limits`): all three raise `ValueError`; min+max give exact span/len as `Grid(min, num, den, n)` if ≥1 tick, else a float range; step re-resolves from label 0 with the shape kept; min and max shift (`_shifted`). Otherwise: several runs with both min and max raise `ParameterError`; more than one parameter raises `ValueError`; a step on several runs raises `ParameterError`; a step on labels is `snap().update_limits(step)`; min or max shift. |
+| `NumericCoord._shifted(delta)` | Windows get `values + delta`, a new store. Exact grids move the origin by `to_tick(delta)` (a non-integer refuses). Float grids rebuild from label 0 + delta with `step(dtype)`, dropping the parent window. The dtype is kept for exact grids, else `asarray(min + delta).dtype`. |
+| `NumericCoord.change_length(n)` | Blank: 1-D only, `Blank((n,), start)` (the stop drops). Not a grid: `NotImplementedError` naming the class. Grid: validate n, same n returns self, else `resized`. |
+| `BaseCoord.set_units(u)` | `units_match` returns self; else rebuild with the new units. Strings refuse real units. |
+| `BaseCoord.convert_units(u)`, `NumericCoord._convert_units` | Matching units return self; time returns self; no units set them; otherwise each run converts in its own form (1.5). |
+| `BaseCoord.simplify_units()` | `get_factor_and_unit(simplify=True)` at the edge, then `convert_units`. |
+| `NumericCoord.snap(step, max_shift, warn)` | A blank, or one grid with no step, returns self. `NumericCoord._spread`: a single label gets step 1 in the coord's units (1 s for time); time uses `round(ns/(n−1))` ns, with months and years through days; otherwise `(max−min)/(n−1)`, which makes ints float. `assert step > 0` (constant labels hit an `AssertionError`). Reversed for descending, then `change_length(n)`. `NumericCoord._on_step`: positions are `rint((v−v0)/step)`; two labels on one position raise; then `get_coord(data=v0+pos·step, step=step)`. `max_shift` raises past its value; `warn` warns (`UserWarning`) past 1 step. |
+| `NumericCoord.sort(reverse)` | A blank returns `(self, slice(None))`. Monotonic: same direction returns `(self, slice(None))`, else `(self[::-1], slice(None, None, -1))`. Unordered: numpy `argsort` at the edge (unstable, so ties depend on numpy; see oddities), reversed if asked, then `get_coord(data=values[argsort])`. |
+| `BaseCoord.align_to(other)` | Equal coords give `(self, other, slice(None), slice(None))`. N-d raises. A blank on either side gets only a length check. Two exact grids with equal steps whose ideal origins differ by a whole number of steps share one lattice: their intersection and both indexers are computed arithmetically from the grid terms, as slices, with dascore's equality and ordering and no labels built. Otherwise `intersect1d` of values, then each `order`s it. |
+| `BaseCoord.reduce_coord(dim_reduce)` | `empty`: length 1 returns self, else `Blank((1,), dtype, units)`. `squeeze`: None. A name or callable is applied to `values` at the edge (`_AGG_FUNCS`, `_reduce_time_like`), then `update(values=atleast_1d(r))`. Anything else raises `ParameterError`. |
+| `BaseCoord.empty(axes)` | Zeros the shape and returns `get_coord(data=np.empty(shape, dtype))`, a blank with no units. |
 
 ### 2.5 Questions a coordinate answers
 
@@ -342,21 +346,23 @@ Cell edges are `{dim}_start` and `{dim}_stop`, held when both are present (136).
 
 ## 4. Errors and warnings
 
-daso3 raises dascore's own exception classes (`dascore.exceptions`). Rust returns `(kind, message)`, and `daso3-py` maps the kind to the class. Messages are byte-identical to dascore's, so read each template at the line given. Several embed `str(coord)`: the coordinate repr must therefore match too. It is built in Python from dascore's display helpers (`range_texts`, `span_text`, `rate_text`, `get_nice_text`), fed with daso3's facts.
+daso3 raises dascore's own exception classes (`dascore.exceptions`). Rust returns `(kind, message)`, and `daso3-py` maps the kind to the class. The messages of dascore's own exceptions, and the warnings dascore issues on purpose, are byte-identical to dascore's: they are the comparator's contract tier (§6). Each template is read from the function named below. Several embed `str(coord)`: the coordinate repr must therefore match too. It is built in Python from dascore's display helpers (`range_texts`, `span_text`, `rate_text`, `get_nice_text`), fed with daso3's facts.
 
-| class | coords.py lines | coordmanager.py lines |
+| class | `dascore.core.coords` | `dascore.core.coordmanager` |
 |---|---|---|
-| `CoordError` | 167 (order missing), 334/340 (summary), 582/598/602 (array select), 650 and 2872 (blank query), 683/689 (align), 951 (coord_range), 1246/1249 (sample count), 1297 (`_get_index` on a type without one), 1336 (next index unsorted), 1516/1524 (declared step), 1621/1627 (ticks), 1676 (fraction), 1732/1742 (grid), 1946 (blank shape), 1986/2000 (stores), 2030 (grid range), 2063/2066/2069/2078 (exact run), 2137 (float sign), 2159/2163/2488/2494/2504/2527 (runs), 3153 (change_length 1-D), 3192/3210 (snap), 3429 (fractional units), 3627–3696 (concat), 3812/3829 (fill), 3896 (string), 3926 (string ctor), 4165/4188/4233/4238 (get_coord), 4451 (declared step) | 117 (N-d select), 145–166 (cell edges), 276/291 (validation), 318 (getattr becomes AttributeError), 719/727 (set_dims), 986 (relative twice), 1058 (axis), 1264/1269 (squeeze), 1405 (get_coord), 1461 (flip), 1613/1627/1637 (coord input) |
-| `ParameterError` | 201/204 (length), 1002 (kind), 1253/1273 (sample count), 1452 (dim_reduce), 3251/3262 (update_limits), 3874/3879 (fill) | 1176/1190 (transpose) |
-| `ValueError` (plain) | 1355 (next index out of bounds), 3254/3274 (update_limits) | — |
-| `IndexError`, `TypeError`, `NotImplementedError` | 2759 (int index); 795 (`__hash__`); 542 (`_convert_units`), 1427 (change_length; the message prints `<class 'dascore.core.coords.NumericCoord'>`, so daso3 prints dascore's class path) | — |
-| `CoordSortError`, `CoordDataError`, `PatchBroadcastError` | — | 506/512; 1109; 975 |
-| `AssertionError` | 3230 (spread of constant labels) | 294 (dim association), 1646 (input shape) |
-| warnings | 2341 `DASCoreWarning` (too many segments), 3198 `UserWarning` (snap moved > 1 step) | 127 `DASCoreWarning` (dropped riders), via `_warn_dropped` from 375 and 470 |
+| `CoordError` | `_refuse_order_missing`; `CoordSummary.to_coord` (summary); `BaseCoord._order_by_sample_array`, `BaseCoord._select_by_sample_array` (array select); `BaseCoord.order` and `NumericCoord.select` (blank query); `BaseCoord.align_to`; `BaseCoord.coord_range`; `BaseCoord.get_sample_count`; `BaseCoord._get_index` (a type without one); `BaseCoord.get_next_index` (unsorted); `_declared_step`, `_exact_coord` (declared step); `_to_tick` (ticks); `_exact_dtype` (fraction); `Grid.__post_init__` (grid); `Blank.__post_init__` (blank shape); `_union_sources`, `_check_window` (stores); `_check_grid` (grid range); `_exact_run`; `_float_run` (float sign); `_coerce_run`, `NumericCoord._validate_runs` (runs); `NumericCoord.change_length` (1-D); `NumericCoord.snap`, `NumericCoord._on_step` (snap); `NumericCoord._converted_run` (fractional units); `concat_coords`, `_check_concat`, `_check_chain` (concat); `_fill_layout` (fill); `_raise_string_coord_error`, `CoordString._validate_values` (string); `get_coord` and its nested checks | `_ensure_1d_coord` (N-d select); `_validate_cell_edges` (cell edges); `CoordManager._validate_coords` (validation); `CoordManager.__getattr__` (becomes `AttributeError`); `CoordManager.set_dims`; `CoordManager._check_multiple_relative` (relative twice); `CoordManager.get_axis`; `CoordManager.squeeze`; `CoordManager.get_coord`; `CoordManager.flip`; `_get_coord_dim_map` (coord input) |
+| `ParameterError` | `_validate_new_length` (length); `BaseCoord.get_discontinuities` (kind); `BaseCoord.get_sample_count`; `BaseCoord.reduce_coord` (dim_reduce); `NumericCoord.update_limits`; `_fill_limit` (fill) | `CoordManager.transpose` |
+| `ValueError` (plain) | `BaseCoord.get_next_index` (out of bounds); `NumericCoord.update_limits`, `NumericCoord._range_limits` | — |
+| `IndexError`, `TypeError`, `NotImplementedError` | `NumericCoord.__getitem__` (int index); `BaseCoord.__hash__`; `BaseCoord._convert_units`, `BaseCoord.change_length` (the message prints `<class 'dascore.core.coords.NumericCoord'>`, so daso3 prints dascore's class path) | — |
+| `CoordSortError`, `CoordDataError`, `PatchBroadcastError` | — | `CoordManager.sort`; `CoordManager.validate_data`; `CoordManager.make_broadcastable_to` |
+| `AssertionError` | `NumericCoord._spread` (spread of constant labels) | `CoordManager._validate_coords` (dim association), `_get_coord_dim_map` (input shape) |
+| warnings | `_too_many_segments` `DASCoreWarning` (too many segments), `NumericCoord.snap` `UserWarning` (snap moved > 1 step) | `_warn_dropped` `DASCoreWarning` (dropped riders), from `CoordManager.update` and `CoordManager.drop_associated` |
 
-Rust errors are a class, a Python `str.format` template and its arguments (numbers, dtypes, the coordinate itself), so `daso3-py` formats each value as numpy prints it and the coordinate as its repr. numpy's own scalar RuntimeWarnings (overflow, invalid value, divide by zero) are reproduced where dascore does scalar arithmetic, and not where it does array arithmetic.
+Rust errors are a class, a Python `str.format` template and its arguments (numbers, dtypes, the coordinate itself), so `daso3-py` formats each value as numpy prints it and the coordinate as its repr.
 
-**Validation errors.** dascore raises most construction errors inside a pydantic `model_validator`, so they reach the caller as `pydantic.ValidationError`, whose text embeds the constructor's input dict. daso3 raises the inner `CoordError` for now; matching the wrapper needs the edge to rebuild that input dict per call site (open, see STATUS).
+**Incidental failures.** Some exceptions reach dascore's callers from Python or numpy rather than by design: `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError`, and numpy's ufunc refusals, which are `TypeError`s. daso3 raises the same builtin class with its own message; the text is incidental (§6). numpy's RuntimeWarnings (overflow, invalid value, divide by zero, all-NaN slices) are incidental too, and daso3 does not issue them, so it keeps no record of which of dascore's arithmetic is scalar and which is array.
+
+**Validation errors.** dascore raises most construction errors inside a pydantic `model_validator`, so they reach the caller as `pydantic.ValidationError`, whose text embeds the constructor's input dict. daso3 raises a `ValidationError` holding dascore's error, and the errors must match. It shows no input: the input dict depends on the keyword order of each internal call site, so it is incidental (§6), and no call site is recorded.
 
 Warnings cross from Rust as values and are emitted in Python with `skip_file_prefixes` covering daso3 and dascore. The comparator checks category, message and order, not location.
 
@@ -384,15 +390,21 @@ Each module tests its invariants in place:
 - the JSON writer against Python's escaping rules;
 - the `hash_array` header.
 
-**`crates/daso3-py/src/`.** The pyclasses are `_engine.Coord` (numeric), `_engine.StringCoord`, `_engine.CoordManager` and `_engine.CoordSummary`, all `frozen`. Plus `convert/` (numpy in and out, scalars, dtype descriptors) and `errors.rs` (kind → `dascore.exceptions` class, warnings out). Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy, and converting a dascore coordinate borrows its sources. Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
+**`crates/daso3-py/src/`.** The pyclasses are `_engine.Coord` (numeric), `_engine.StringCoord`, `_engine.CoordManager` and `_engine.CoordSummary`, all `frozen`. Plus `convert/` (numpy in and out, scalars, dtype descriptors) and `errors.rs` (kind → `dascore.exceptions` class, warnings out, and the `engine()` wrapper every engine call goes through). Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy, and converting a dascore coordinate borrows its sources. Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
 
 **How values cross:**
-- **Arrays in.** numpy arrays come in through `PyReadonlyArray`/the buffer protocol and are copied once into a `Store`, as dascore copies. Hashing and inference on large arrays run with the GIL released.
-- **Arrays out.** `values` is a read-only numpy view of Rust memory. The `base` is the owning pyclass, which keeps the `Arc` alive. A single window returns a strided view with no copy, as dascore does. Grids and multi-run coords fill a new buffer once and cache it, as `_labels` caches.
+- **Arrays in.** numpy arrays come in through `PyReadonlyArray`/the buffer protocol and are copied once into a `Store` at their own width, as dascore copies. Long kernels run detached from the GIL (§1.3).
+- **Arrays out.** `values` exports the core value's one label buffer (§1.3) through the buffer protocol as a read-only numpy array whose `base` is the pyclass, which keeps the `Arc` alive. Every wrapper over the same `Arc` gets the same memory, and nothing is copied into `bytes` on the way. A single window returns a strided view of its store with no copy, as dascore does.
 - **Scalars** cross as the numpy scalar types dascore returns. Which type is returned is part of the contract: exact int steps are Python ints, exact time steps are `timedelta64[ns]`, and float steps take the type of `step_num`.
 - **`max_index_runs`** (from `dascore.config`) is passed per call wherever segments can be made.
 
-**Python surface** (`python/daso3/core/{coords,coordmanager}.py`, plus `_edge.py`). Thin classes `NumericCoord`, `CoordString`, `CoordSummary` and `CoordManager` hold one engine object each (`__slots__ = ("_e",)`). Each method is one call, after the edge converts its arguments.
+**Python surface** (`python/daso3/core/{coords,coordmanager}.py`, plus `_edge.py`). Thin classes `NumericCoord`, `CoordString`, `CoordSummary` and `CoordManager` hold one engine object each (`__slots__ = ("_e",)`). The rule, which a tool checks: a wrapper body is argument conversion plus one engine call.
+
+- **Dispatch lives in the engine.** `get_coord`, `new`, `update`, `sort`, `align_to` and `reduce_coord` branch in Rust; the edge passes their keywords as a typed spec.
+- **numpy and pint work** takes the plan-and-rebuild shape `convert_units` has (§1.5): the engine returns a plan, the edge applies numpy or pint to each item, and the engine rebuilds.
+- **Complexity is capped.** ruff's C901 runs on `python/daso3` at max-complexity 5, with an explicit waiver list in `pyproject.toml`. The waivers are the measure of logic left in Python.
+
+The manager pyclass builds its `coord_map` and `dim_map` mappings once, so `cm.coord_map["time"] is cm.coord_map["time"]`, as in dascore, and each coordinate's caches survive repeated access.
 
 The edge (`_edge.py`) holds:
 - quantities to magnitudes in the coord's units (pint);
@@ -407,13 +419,16 @@ The edge (`_edge.py`) holds:
 - dascore ↔ daso3 conversion (read `runs` and `sources`; write the dascore view);
 - the repr (`RichRepr` from dascore's display helpers).
 
-**The dascore view** (needed by processing; see the survey):
-- `runs` as dascore `Grid`/`Labels`/`Blank` dataclasses, with float origins and steps in their numpy types;
+**The dascore view** (needed by processing; see `processing-compat.md` §1 and §4):
+- `runs` as dascore `Grid`/`Labels`/`Blank` dataclasses, built by keyword, with float origins and steps in their numpy types; each dataclass's `dataclasses.fields` names are asserted at import, so a field dascore adds, renames or reorders fails at import rather than mislabelling;
 - `sources` as read-only numpy arrays;
 - `_grid`, `_partial`, `_with_runs`;
-- `model_dump(**kw)` in dascore's field layout (runs, sources, dtype, units string, step, shape);
+- `model_dump(**kw)` in dascore's field layout (runs, sources, dtype, units string, step, shape), read from a dascore twin of the coordinate built once;
 - `_identity()`;
+- on the manager, `_repr_section`, which `Patch._repr_node` and `PatchMeta._repr_node` call;
 - pickling through the same dump.
+
+The view's pieces (`runs`, the dascore twin, `units`) sit in once-cells on the pyclass. An underscore name the view does not provide raises `AttributeError` "dascore private `_x` is not provided by daso3", so a dascore path that reaches a missing private says which.
 
 Docstrings come from dascore's objects at import (`__doc__` assigned from the matching dascore method), so nothing is copied and they stay in step with the pin.
 
@@ -448,9 +463,16 @@ Manager cases are built from 1–3 dims of the coordinates above. They add non-d
 - `select`/`order`/`isel`/`select_indexers`, with several coords on one dim;
 - `sort`, `snap`, `transpose` (with `...`), `squeeze`, `drop_coords` with an array, the drop variants, `disassociate_coord`, `rename_coord` (dims and edges), `set_dims`, units, `decimate`, `flip`, `make_broadcastable_to`, `validate_data`, `to_summary_dict`, `equals`, `get_coord_tuple_map`, `new`, `_update_grid`, `drop_associated`.
 
-**What is compared.** Through the D0 comparator, extended for D1:
+**What is compared.** Through the D0 comparator, extended for D1. It compares in two tiers:
 
-- **Outcome**: the result, or the exception class and message, plus warnings (category, message, order).
+- **Contract**, which blocks: results, ids, dtypes, the warnings dascore issues on purpose (category, message, order), and the class and message of dascore's own exceptions (§4).
+- **Incidental**, counted in a ledger the test report carries, but not blocking: the message text of `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError` and numpy ufunc refusals, matched by builtin class; numpy `RuntimeWarning` counts; and the input dict inside a `pydantic.ValidationError`, whose errors must still match. One entry in `docs/deviations.md` covers this tier.
+
+On the daso3 side, any coordinate, manager, patch or spool whose class module is not daso3's fails, so a dascore object passed through is never compared with itself. Ids derived deterministically compare exactly; consistent renaming applies only to ids from random roots, such as object-array stores: ids dascore gives differently when the call runs again.
+
+Within the tiers:
+
+- **Outcome**: the result, or the exception, plus warnings.
 - **Coordinates**: public class name, `values` (dtype-exact, NaN-aware), `shape`, `dtype`, units string, `step` value and Python type, `step_exact`, `evenly_sampled`, `sorted`, `reverse_sorted`, `degenerate`, `min()`/`max()` values and types, `runs_count`, each segment's step and length, run kinds through the dascore view (`type(run).__name__`, `exact`), `data_id`, and `str(coord)`.
 - **Indexers** returned by select, order and sort: slice objects as values (None kept), arrays dtype-exact, bool vs int.
 - **Managers**: dims, `scalar`, `shape`, `coord_map` keys **in order**, `dim_map`, every coord as above, returned arrays.
@@ -469,28 +491,32 @@ Manager cases are built from 1–3 dims of the coordinates above. They add non-d
 - `get_coord(data=1e6 labels)`;
 - `select` on a 1e6 grid;
 - `CoordManager.update(time=…)` on the example patch;
-- `to_summary_dict()`.
+- `to_summary_dict()`;
+- repeated `patch.get_array(dim)` on one patch;
+- repeated `coord_map[name]` access.
 
 ## 7. Oddities (match unless Derrick says otherwise)
 
-1. **Empty selections drop units.** `select` and `empty()` build `get_coord(data=np.empty(...))`, which carries no units, while `coord[5:5]` keeps them (1157 vs 2766). Selected coords come back as blanks; riders on the same dim become empty stored runs (coordmanager 880). Two kinds of empty from one call.
-2. **`empty(axes)`** asserts `max(axes) <= len(self) - 1`, comparing an axis number with the length, not ndim (1152).
+Each is matched within the comparator's tiers (§6): where an oddity is an incidental exception, its class is matched and its text is counted.
+
+1. **Empty selections drop units.** `select` and `empty()` build `get_coord(data=np.empty(...))`, which carries no units, while `coord[5:5]` keeps them (`BaseCoord.empty` vs `NumericCoord.__getitem__`). Selected coords come back as blanks; riders on the same dim become empty stored runs (`CoordManager._apply_indexers`). Two kinds of empty from one call.
+2. **`empty(axes)`** asserts `max(axes) <= len(self) - 1`, comparing an axis number with the length, not ndim (`BaseCoord.empty`).
 3. **Equality is loose.** `==` uses `np.isclose` (rtol 1e-5, atol 1e-8), so labels near zero, like nanometre positions in metres, always match. `approx_equal` and `all_close` also treat a null in either array as matching anything. `CoordManager.__eq__` compares dims as a set, so `cm == cm.transpose()`.
-4. **`update(step=s)` is silently a no-op** when `s` is within `np.isclose` of the current step (1212).
-5. **Constant labels hit an `AssertionError`.** `snap()` on labels that are all equal fails `assert step > 0` (3230).
-6. **Error classes are inconsistent.** In `update_limits`, too many parameters raise `ValueError` on grids and single label runs but `ParameterError` on segments (3251–3274). `get_next_index` out of bounds raises plain `ValueError`, not `CoordError` (1355).
-7. **Scalar riders.** `update_coords(x=(None, 5.0))`, with a Python or numpy scalar, raises `AssertionError`: the coord has shape `(1,)` and `np.shape(5.0)` is `()` (coordmanager 1645).
-8. **`decimate(dim=2.0)`** slices the coords with `int(2.0)` but returns `slice(None, None, 2.0)` for the data (1294, 1303).
-9. **`get_discontinuities` on one list of labels** compares each float spacing with the median exactly, so any float jitter reports every spacing. Its docstring still describes a declared step that labels no longer carry (993).
-10. **`get_sample_count`** takes a negative value as `max + v` before subtracting `min`, so `-1` counts the whole span less one (1256).
+4. **`update(step=s)` is silently a no-op** when `s` is within `np.isclose` of the current step (`BaseCoord.update`).
+5. **Constant labels hit an `AssertionError`.** `snap()` on labels that are all equal fails `assert step > 0` (`NumericCoord._spread`).
+6. **Error classes are inconsistent.** In `update_limits`, too many parameters raise `ValueError` on grids and single label runs but `ParameterError` on segments (`NumericCoord.update_limits`, `NumericCoord._range_limits`). `get_next_index` out of bounds raises plain `ValueError`, not `CoordError` (`BaseCoord.get_next_index`).
+7. **Scalar riders.** `update_coords(x=(None, 5.0))`, with a Python or numpy scalar, raises `AssertionError`: the coord has shape `(1,)` and `np.shape(5.0)` is `()` (`_get_coord_dim_map`).
+8. **`decimate(dim=2.0)`** slices the coords with `int(2.0)` but returns `slice(None, None, 2.0)` for the data (`CoordManager.decimate`).
+9. **`get_discontinuities` on one list of labels** compares each float spacing with the median exactly, so any float jitter reports every spacing. Its docstring still describes a declared step that labels no longer carry (`BaseCoord.get_discontinuities`).
+10. **`get_sample_count`** takes a negative value as `max + v` before subtracting `min`, so `-1` counts the whole span less one (`BaseCoord.get_sample_count`).
 11. **Unordered `sort` and `order`** use numpy's unstable `argsort`. The order of tied labels depends on numpy's sort kernel, SIMD on x86, so dascore itself is not machine-stable there. daso3 calls the same numpy.
-12. **Blank `change_length` drops the stop; blank `__getitem__` drops start and stop** (3154, 2755).
-13. **Two labels always become a grid.** `_promoted` turns any two-label window with a nonzero spacing into a grid, so a 2-sample slice of irregular labels comes back evenly sampled (2168).
-14. **`update_limits(step=...)` on labels snaps first**, moving labels with no warning (3263).
-15. **Time units are forced.** `units="ms"` on a datetime coordinate is replaced by `s` without a word (503).
-16. **Reserved names.** A non-dim coordinate named `{dim}_min`, `{dim}_max` or `{dim}_step` cannot be added through `update`; it is read as a limit update (381).
+12. **Blank `change_length` drops the stop; blank `__getitem__` drops start and stop** (`NumericCoord.change_length`, `NumericCoord.__getitem__`).
+13. **Two labels always become a grid.** `_promoted` turns any two-label window with a nonzero spacing into a grid, so a 2-sample slice of irregular labels comes back evenly sampled.
+14. **`update_limits(step=...)` on labels snaps first**, moving labels with no warning (`NumericCoord.update_limits`).
+15. **Time units are forced.** `units="ms"` on a datetime coordinate is replaced by `s` without a word (`BaseCoord._check_time_units`).
+16. **Reserved names.** A non-dim coordinate named `{dim}_min`, `{dim}_max` or `{dim}_step` cannot be added through `update`; it is read as a limit update (`CoordManager.update`).
 17. **`CoordSummary.to_coord` without exact terms** rebuilds from min, max and step with no shape, so float rounding can change the length from `len`.
-18. **`select` on an unordered coord** returns int positions, but a value-array `select` returns a bool mask (2966 vs 592).
+18. **`select` on an unordered coord** returns int positions, but a value-array `select` returns a bool mask (`NumericCoord._select_by_mask` vs `BaseCoord._select_by_value_array`).
 19. **Big-endian times read as null.** `pd.isnull` reads a datetime or timedelta array's bytes as native int64, so in a big-endian array every label whose byte-swapped value is NaT's (128 µs is one) counts as null, and `get_coord(data=...)` stores such labels rather than inferring their grid (found by the D1 chains).
 20. **`degenerate` is a numpy bool** for any non-empty shape (`np.prod(shape) == 0`), a Python bool only for a 0-d one.
 
@@ -508,4 +534,14 @@ Manager cases are built from 1–3 dims of the coordinates above. They add non-d
 - Ids hash dascore's class paths, for byte-for-byte parity.
 - bool, complex, float16, longdouble and object coordinates are stored labels supporting values, indexing, equality and ids only. Their other operations raise. Each is logged in `docs/deviations.md` with its test.
 - The four numpy-semantics calls (unstable `argsort` ties, N-d fancy indexing, reduction callables, compiled regex) and the repr stay at the Python edge, built from dascore's own functions.
-- All 18 oddities in section 7 are matched. Fixing any of them is Derrick's call, and each fix gets a deviation entry.
+- All 20 oddities in section 7 are matched. Fixing any of them is Derrick's call, and each fix gets a deviation entry.
+
+### Revised after the design review (2026-11-21)
+
+- Stores and the label cache keep native width; labels are cached once in the core value and exported through the buffer protocol, shared by every wrapper (§1.2, §1.3, §5).
+- Arguments convert before the engine call, no coordinate or manager call calls back into Python, and kernels linear in samples run detached in `engine()` on the one engine pool (§1.3).
+- `align_to` intersects exact grids on one lattice arithmetically (§2.4).
+- Errors and warnings compare in two tiers: incidental exception text, numpy RuntimeWarnings and the `ValidationError` input dict are counted, not blocking, and no internal call site is recorded (§4, §6).
+- Python stays thin by a checked rule: conversion plus one engine call, dispatch in the engine, plan-and-rebuild for numpy and pint, C901 capped at 5 with listed waivers (§5).
+- The manager builds `coord_map` and `dim_map` once; the view's pieces sit in once-cells; runs are built by keyword with their field names asserted; `_repr_section` is provided; unknown privates raise naming themselves (§5).
+- The comparator fails non-daso3 classes on the daso3 side and compares deterministic ids exactly; bench rows cover repeated `get_array` and `coord_map` access (§6).

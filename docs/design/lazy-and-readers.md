@@ -25,12 +25,12 @@ enum Source {
     Stored { path, format, version, key, extent: Vec<u64>, dtype: DType, origin_id,
              layout: Option<Layout>, stat: Option<(i64 /*mtime_ns*/, u64 /*size*/)> },
     Constant { value: Num, dtype: DType },       // NaN kept; bool, uint, int, float ≤ 8 bytes only
-    Memory { buffer: Borrowed, dtype: DType },   // a read-only numpy array a live patch holds
+    Memory { buffer: Borrowed, dtype: DType },   // a numpy array a live patch holds, borrowed with its strides
 }
 struct Layout { offsets: Vec<u64>, chunk_rows: u64 }   // contiguous rows by byte offset
 ```
 
-`Memory` is new. A merge of live patches becomes a recipe like any other, and its members are copied with the GIL released; dascore instead streams loaded patches into a buffer. `daso3-py` owns the borrowed buffer: it holds the Python object and the buffer view for the recipe's lifetime, and the numpy array is read-only, so the bytes cannot change under a fill.
+`Memory` is new. A merge of live patches becomes a recipe like any other, and its members are copied with the GIL released; dascore instead streams loaded patches into a buffer. `daso3-py` owns the borrowed buffer: it holds the Python object and its buffer view, strides included, for the recipe's lifetime, so a strided array is read in place. The array a patch holds is read-only, but its memory may also belong to a writable array elsewhere (a patch built from `base[:, ::2]` leaves `base` writable). The contract is numpy's own for kernels that release the GIL: a write to that memory during a fill gives unspecified values in the output. Nothing is snapshotted.
 
 ### 2.2 Recipes
 
@@ -74,32 +74,34 @@ A frozen pyclass over one recipe, read-only and numpy-like:
 | member | behaviour |
 |---|---|
 | `shape`, `dtype`, `ndim`, `size`, `nbytes`, `__len__` | from the recipe, no read; `len()` of a 0-d array raises `TypeError("len() of unsized object")` |
-| `__getitem__` | a tuple of step-1 slices and ellipsis gives another `LazyArray`; anything else (ints, steps, arrays, masks) loads and indexes the loaded array with numpy |
-| `T`, `transpose(*axes)` | lazy |
+| `__getitem__` | unfilled, a tuple of step-1 slices and ellipsis gives another `LazyArray`; filled, a numpy view of the cached array; anything else (ints, steps, arrays, masks) loads and indexes the loaded array with numpy |
+| `T`, `transpose(*axes)` | lazy until filled, then a numpy view of the cached array |
 | `__array__(dtype=None, copy=None)` | loads once and caches the read-only ndarray; `dtype` casts the cached array; `copy=False` with a cast raises as numpy does |
 | `__bool__` | loads (as dascore's does) |
 | `data_id` | the recipe's id |
 | `__repr__` | `LazyArray(shape=..., dtype=...)` |
 | pickling | pickles the loaded array: a patch carries its data across processes, as dascore's do |
 
-It has no `__array_namespace__`, so dascore's `backend_name` reads it as numpy (array_api.py 344: unknown array-likes fall back to numpy's namespace). The cache is a once-cell in `daso3-py`, so concurrent `.data` calls fill once.
+It has no `__array_namespace__`, so dascore's `backend_name` reads it as numpy (`dascore.utils.array_api.backend_name`: unknown array-likes fall back to numpy's namespace). The cache is a once-cell in `daso3-py`, so concurrent `.data` calls fill once.
+
+Once filled, an array answers from its cache: the recipe operations the patch methods use (`slice`, `transpose`, `squeeze`, `expand`, §2.2) give numpy views over the cached ndarray, with it as their base. Only an unfilled array composes on the recipe, so data a process already holds is never read from the file again.
 
 ### 3.2 In a `daso3.Patch`
 
 | touchpoint (dascore) | with a lazy array |
 |---|---|
 | `patch._data` | the `LazyArray` |
-| `patch.data` (the property processing calls, processor.py 554) | overridden by `daso3.Patch`: fills once, returns the cached read-only ndarray |
+| `patch.data` (the property processing calls in `PatchProcessor._run`) | overridden by `daso3.Patch`: fills once, returns the cached read-only ndarray |
 | `patch.dtype`, `shape`, `drop_data()`, `backend` | no read; `backend == "numpy"`, as dascore says of a read patch |
 | `patch._source` | a property building dascore's `ArraySource` from the engine `Source` on first access, so `drop_data`, `set_backend("lazy")` and writers see dascore's type |
-| metadata-only operations (`update_attrs`, `rename_coords`, `set_units`, `drop_coords`, ...) | carry `_data` through `_reattach`/`_new_like` (processor.py 545, patch.py 507–520), still lazy |
-| daso3's patch-core methods (`select`, `transpose`, `squeeze`, `append_dims`, `order` by slice) | slice, permute, drop or insert axes on the recipe, still lazy |
+| metadata-only operations (`update_attrs`, `rename_coords`, `set_units`, `drop_coords`, ...) | carry `_data` through `Patch._reattach`/`Patch._new_like` (from `PatchProcessor._run`), still lazy |
+| daso3's patch-core methods (`select`, `transpose`, `squeeze`, `append_dims`, `order` by slice) | unfilled: slice, permute, drop or insert axes on the recipe, still lazy; filled: numpy views of the cached array (§3.1), so nothing is read again |
 | `load()` | overridden: fills and returns the same patch (dascore returns a patch in memory unchanged) |
 | `set_backend("numpy")` | `to_backend` → `np.asarray` → fills |
 | `set_backend("lazy")` | dascore's own path: `LazyArray(Recipe.from_source(self._lazy_source()))` over the `_source` property. It reads through dascore's readers (correct, slow); native recipes for the lazy backend come later (decisions) |
 | `equals`, `repr`, pickling | read the data, as dascore's do |
 
-So dascore's processing never sees a lazy object. A kernel receives `patch.data`, a plain read-only ndarray, and the gate subset runs unchanged. The gain is that `spool[i].select(time=...)`, `transpose`, `squeeze` and every metadata operation before the first `.data` read nothing, and the final read fills only the window.
+So dascore's processing never sees a lazy object. A kernel receives `patch.data`, a plain read-only ndarray, and the gate subset runs unchanged. The gain is that `spool[i].select(time=...)`, `transpose`, `squeeze` and every metadata operation before the first `.data` read nothing, and the final read fills only the window. After the first `.data`, a `select` costs what it costs dascore: a view.
 
 ## 4. The buffer-fill engine (`lazy/fill.rs`, `lazy/jobs.rs`)
 
@@ -107,17 +109,18 @@ So dascore's processing never sees a lazy object. A kernel receives `patch.data`
 
 1. `daso3-py` allocates the output with `numpy.empty(shape, dtype)`, takes a writable C-contiguous buffer view (abi3, no numpy crate needed), and hands the pointer, length and item size to core as `Dest`.
 2. Core validates the recipe (§2.2). Every output sample then belongs to exactly one member, which is what makes parallel writes into one buffer sound.
-3. Core coalesces, then turns members into jobs grouped by resource: stored windows of one file, constants, memory copies.
-4. With the GIL released, a rayon pool runs one task per resource (a file is opened once per fill). Each task:
+3. Core coalesces, then turns members into jobs. The job unit is a run of stored chunks, not a file: a chunked dataset's members split into runs of chunks, and a contiguous dataset's at the 16 MB coalescing unit (§2.2). Constants and memory copies are jobs too. Each file is opened once per fill, and its jobs share the handle.
+4. With the GIL released, the engine pool (below) runs the jobs. A job:
    - fills constants in Rust;
-   - copies memory sources;
+   - copies memory sources, following their strides;
    - for a stored source with a native kernel, asks the kernel to map `(key, windows, dtype)` onto stored blocks (dataset, windows, box, scale), then reads them:
      - straight into place with `pread` when the box is one stretch of the output and the dataset is unfiltered in whole-row chunks, or contiguous;
-     - else through the HDF5 crate's hyperslab read (gzip, shuffle, fletcher32) and a strided copy.
-5. Members no native kernel reads (other formats, declined windows) queue to the calling thread. It reattaches, reads each resource group through dascore's `_open_array_reader(source)` (io/core.py 1636), casts with numpy where needed, and copies into the box. It serves that queue while the workers run, as `walk.rs` served format checks, so dascore's ContextVar config is visible to those reads.
+     - for gzip and shuffle, `pread` of each chunk's compressed bytes (address and size from the chunk index the kernel reads for `Layout`), inflated and unshuffled on the pool, straight into the output where the chunk maps to one box, else through a per-thread scratch buffer;
+     - otherwise through the HDF5 crate's hyperslab read and a strided copy.
+5. Members no native kernel reads (other formats, declined windows) queue to the calling thread. It reattaches, reads each resource group through `dascore.io.core._open_array_reader(source)`, casts with numpy where needed, and copies into the box. It serves that queue while the workers run, as `walk.rs` served format checks, so dascore's ContextVar config is visible to those reads.
 6. The buffer is marked read-only and cached in the `LazyArray`.
 
-On Pyodide the pool is the calling thread.
+**The engine pool.** The engine has one rayon pool, shared by fills, walks, scans, read-ahead and coordinate kernels. Its size comes from a daso3 setting or an environment variable, with a conservative default inside a worker process (`map` with a client), so N workers do not each start a full pool. Every ledger row records the thread count it ran with. On Pyodide the pool is the calling thread.
 
 ### 4.2 Failure and change
 
@@ -131,7 +134,7 @@ The earlier engine measured the native fill at 0.10 s of a 0.26 s 200-file merge
 
 ### 4.4 Read-ahead
 
-`Spool.iterate(max_in_flight=n)` and `map` without a client start the next `n` rows' fills on the pool as each patch is handed out. `.data` on a patch whose fill is running waits for it. Memory is bounded by `n` patches in flight. This replaces dascore's prefetch thread for native sources; Python-read members of a prefetched patch are read when the calling thread next serves the queue.
+`Spool.iterate(max_in_flight=n)` and `map` without a client start the next `n` rows' fills on the engine pool (§4.1) as each patch is handed out. `.data` on a patch whose fill is running waits for it. Memory is bounded by `n` patches in flight, per process; inside a worker the pool's conservative default keeps read-ahead from multiplying threads. This replaces dascore's prefetch thread for native sources; Python-read members of a prefetched patch are read when the calling thread next serves the queue.
 
 ## 5. Readers
 
@@ -140,6 +143,7 @@ The earlier engine measured the native fill at 0.10 s of a 0.26 s 200-file merge
 ```rust
 pub trait Kernel: Sync {
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];  // dascore (format, version) pairs
+    fn mirrors(&self) -> &'static [Mirror];                         // dascore functions replaced, with source hashes at the pin
     fn detect(&self, file: &H5File) -> Answer;                       // Claim(version) | No | Ask
     fn metadata(&self, file: &H5File, ctx: &ReadCtx) -> Result<Vec<PatchMeta>, Decline>;
     fn jobs(&self, file: &H5File, key: &str, windows: &[(u64, u64)], dtype: DType)
@@ -155,7 +159,7 @@ pub trait Kernel: Sync {
 | `terra15` | TERRA15 4, 5, 6 | native |
 | detectors only | ai4eps, ap_sensing, asdf, dashdf5, dasvader, gdr, h5simple, neubrex_das, neubrex_rfs, nokia_h5, odh4, optodas 7–11, puniu, silixa_h5 1–3, uptech, xdas, netcdf_cf, netcdf_nocf (29 detectors in all) | dascore's FiberIO |
 
-OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. A kernel's `PatchMeta` holds:
+OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. Each kernel declares, through `mirrors`, the dascore functions it stands for: the detector (`get_format`), `get_version`, `_version_check`, the scan and read methods (`read_array` among them) and the helpers they call, each with its source hash at the pin, as the mirror manifest records them (`.agents/agents.md`). A kernel's `PatchMeta` holds:
 
 - dims and coordinates, built with the D1 core, including the reader snap helper (`dascore.io.utils.stored_coord`, rule 3, `step_from_rate`, `step_from_interval`), which D1 must add as `coords/stored.rs`;
 - an attrs payload: the attrs class's import path, which of its constructors the reader calls (`from_dict`, `model_validate` or the class itself), and typed field values;
@@ -166,9 +170,9 @@ OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. A kern
 
 dascore decides the order, and the engine only answers steps of it.
 
-1. The edge asks dascore for the readers in detection order: `FiberIO.manager.yield_fiberio(format, version, extension, fiber_io_hint, input_type)` (io/core.py 496). That covers format and version hints, the previous file's reader as a hint unless `after` or a `before` forbids it, extension preference, catch-alls last, newest version first, then name, then `before`/`after` moves and plugins.
+1. The edge asks dascore for the readers in detection order: `FiberIO.manager.yield_fiberio(format, version, extension, fiber_io_hint, input_type)` (`dascore.io.core._FiberIOManager.yield_fiberio`). That covers format and version hints, the previous file's reader as a hint unless `after` or a `before` forbids it, extension preference, catch-alls last, newest version first, then name, then `before`/`after` moves and plugins.
 2. Each reader becomes a step:
-   - `Native(detector)`: a built-in dascore class the registry stands for, whose `get_format`, `get_version` and `_version_check` are dascore's own code. This is P6a's rule; a plugin, a subclass replacing a method, or a monkeypatched method fails it.
+   - `Native(kernel)`: a built-in dascore class the registry stands for, where every method the kernel replaces (§5.1) is dascore's own function, unwrapped, with the source hash the kernel declares. Classification hashes the installed functions once per process and compares them with the kernel's. A plugin, a subclass replacing a method, a monkeypatched method, a method wrapped with `functools.wraps` (a wrapped `read_array` included), or a reader dascore changed since the pin fails it. A built-in format that fails goes through FiberIO for detection, scan and read, with one warning per format per process naming it.
    - `RuledOut`: a built-in reader whose check at offset 0 contradicts the HDF5 signature. These are DASARROW, FEBUS_G1_CSV, MSEED, NETCDF3, NOKIAOFDR, PICKLE, RSF, SEGY, SENTEK, SINTELA_BINARY, SINTELA_PROTOBUF, SR4731, TDMS, WAV and WITSML; P6a checked them over 42 HDF5 files under 15 extensions, 13,230 calls, with no claim.
    - `Python` otherwise.
 3. The engine opens the file (it must have the HDF5 signature at offset 0) and walks the steps. A `Claim` answers. `No` and `RuledOut` move on. `Ask` or a `Python` step before any claim makes the whole call dascore's `get_format`, so its errors and warnings are dascore's. A file that is not HDF5 goes to dascore from the start.
@@ -188,10 +192,10 @@ The names each detector checks are Rust constants, and a test asserts they equal
 `scan`, `scan_to_df` and the index update share one path:
 
 1. **Walk.** Directories are walked by `index/walk.rs` in a scan mode with `dc.scan`'s rules: the `ext` filter, the `timestamp` (mtime) filter, directory units found through `get_format`, and permission reports. P3 left `dc.scan` on Python's walk because those rules differ; here they become a mode.
-2. **Detect and scan natively.** Files are batched (64 at a time) onto the pool. Each is opened once, detected, and `metadata` runs on its kernel.
+2. **Detect in parallel, choose in order, then scan.** Files are batched (64 at a time). Every native detector's answer for each file of a batch is computed on the pool, each file opened once. Readers are then chosen in walk order: each file's step list carries the hint the previous file's choice left (§5.2), so when two formats claim one file the choice is dascore's, across batch boundaries too. `metadata` work on the chosen kernels is dispatched to the pool afterwards.
 3. **Everything else.** Asked, declined and non-HDF5 files go to dascore per file: `dascore.scan(path, file_format=, file_version=)` when the engine already knows the format (dascore believes a format and version given together), else `dascore.scan(path)`. Its `PatchSummary`s convert (§5.6).
 4. **Attrs.** A payload is validated once per distinct (class, constructor, payload) per call, through the reader's own constructor, and the result is cached. Payloads without ids repeat across an archive's files, so most files cost no Python. The relation's typed values come from that instance's `model_dump()`, also cached.
-5. **Ids.** `origin_id` and `data_id` are stamped in Rust by dascore's `_stamp_source_ids` rules (io/core.py 1766): the source identity (path, size, mtime, ordinal, format, version, key), the read decode's operation id when `snap` is not the format's default, and a stored origin id where the file has one. Positional keys are exposed after hashing.
+5. **Ids.** `origin_id` and `data_id` are stamped in Rust by the rules of `dascore.io.core._stamp_source_ids`: the source identity (path, size, mtime, ordinal, format, version, key), the read decode's operation id when `snap` is not the format's default, and a stored origin id where the file has one. Positional keys are exposed after hashing.
 6. **Feeding the index.** The update writes native summaries straight into records, with no Python object per patch. `dc.scan` returns `daso3.PatchSummary` objects whose `.attrs` is built on first access: the cached validated instance with the patch's ids applied.
 
 Results and warnings keep dascore's order: files in walk order, patches in file order, each file's warnings together, `on_error` as dascore's.
@@ -272,6 +276,8 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 - Every registry HDF5 file under the extensions "", .h5, .hdf5, .nc, .xyz: native answer equals dascore's, and every non-netCDF file is answered natively under some order.
 - Near misses generated from the small files' skeletons: one checked name removed, version attrs of 11 types, format markers of 4 types, rank-checked datasets of other ranks, two formats' markers merged.
 - Order: a plugin reader ahead (→ dascore), a subclass replacing `get_version` (→ dascore), a `functools.wraps`-wrapped detector, the previous file's hint, `before`/`after`.
+- Ordered choice in scans: ambiguous consecutive files (two formats claiming one file, after a file of each), and the same transitions across a 64-file batch boundary.
+- Eligibility: a built-in reader with a replaced or `functools.wraps`-wrapped `read_array`, scan or metadata method, and one whose source hash differs from the kernel's, read through FiberIO with one warning per format.
 - Files: not HDF5, userblock, truncated, wrong extension.
 
 **Scans**
@@ -295,7 +301,8 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 **Fill invariants**
 
 - Poisoned `numpy.empty` (signaling NaN, 0x5A, 0xA5): every output byte identical under each poison and no runtime warning, over contiguous, gap and overlap layouts of float32, float64 and int16 members (P4b's 111 cases, extended to recipes).
-- Results byte-identical with 1 and N threads.
+- Results byte-identical with 1 and N threads, and gzip and shuffle chunks inflated on the pool equal to the crate's read.
+- Strided memory sources fill as numpy copies them.
 - A Python thread makes progress during a 1 GB fill (GIL released).
 - A file changed after metadata were read (stat check and fallback).
 - A declined window read by dascore inside a native fill.
@@ -303,6 +310,7 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 **Patch integration**
 
 - `spool[i].data` equals dascore's, and `spool[i].select(...)` reads only the window (engine read counters).
+- After `spool[i].data`, `select`, `transpose` and `squeeze` read nothing more (engine read counters).
 - Metadata-only operations on a lazy patch read nothing.
 - The processing gate subset run on lazy patches equals dascore's.
 - `set_backend("lazy")` on a daso3 patch equals dascore's.
@@ -314,7 +322,10 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 - the 400-file merged read;
 - dir 3k fresh scan and read all;
 - a mixed-format directory's fresh index;
-- `spool[i].select(...).data` against dascore.
+- `spool[i].select(...).data` against dascore;
+- `spool[i].data` then 100 selects, against dascore.
+
+Each row records the engine's thread count (§4.1).
 
 ## 10. Oddities (match unless Derrick says otherwise)
 
@@ -327,7 +338,7 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 7. **Legacy DASDAE everywhere.** Every DASDAE file in the test data is a legacy PyTables file, so the native DASDAE kernel only ever reads files the current writer makes.
 8. **Writer-open files.** A file another process holds open: h5py's locking refuses it, and the engine can only detect the writer flag from superblock v2 on. A v0 file mid-write is read as it is on disk (a deviation).
 9. **`None` windows.** `read_array` must accept `None` entries in `windows`, because the framework passes them.
-10. **gzip speed.** The HDF5 crate's pure-Rust deflate read a 69 MB gzip PRODML file in 328 ms against libhdf5's 303 ms (P6a), one file on one thread.
+10. **gzip speed.** On one thread, the HDF5 crate's pure-Rust deflate read a 69 MB gzip PRODML file in 328 ms against libhdf5's 303 ms (P6a). The fill inflates gzip chunks on the pool instead (§4.1).
 
 ## 11. Decisions for Derrick
 
@@ -351,3 +362,12 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 - The native switch is a daso3 config value, so a test can force dascore's readers.
 - D1 gains borrowing label stores and the readers' stored-label helper.
 - All the oddities in section 10 are matched.
+
+### Revised after the design review (2026-11-21)
+
+- Memory sources are borrowed with their strides; a write to aliased memory during a fill gives unspecified values, numpy's contract for kernels that release the GIL, and nothing is snapshotted (§2.1).
+- A filled lazy array answers slices, transposes, squeezes and expands as numpy views of its cache; only an unfilled one composes on the recipe (§3.1, §3.2).
+- Fill jobs are runs of stored chunks; gzip and shuffle chunks are read with `pread` and inflated on the pool (§4.1).
+- One engine pool, sized by a daso3 setting or an environment variable, with a conservative default in worker processes; ledger rows record the thread count (§4.1, §4.4, §9).
+- Kernels declare the dascore functions they replace with source hashes; a mismatch, or any replaced method that is not dascore's own, sends the format through FiberIO with one warning per format per process (§5.1, §5.2).
+- Scans compute detector answers in parallel, choose readers in walk order with the updated hint, then dispatch metadata work (§5.3).

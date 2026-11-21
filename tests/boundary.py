@@ -6,13 +6,24 @@ warnings it issued. `assert_same` compares two of those and names the first
 path where they differ, such as `patch.coords['time'].step`. `both` runs one
 callable against each library and compares the two.
 
-A patch made in memory gets random ids, so ids (`origin_id`, `data_id` and
-`memorypatch://` source paths) compare up to a consistent renaming: each id
-on one side must pair with one id on the other side throughout.
+Differences come in two tiers. The contract blocks: results, ids, dtypes,
+the warnings dascore issues on purpose, and the class and message of
+dascore's own exceptions. The incidental tier is counted in `LEDGER` and
+passes: the message of an exception Python or numpy raises (an
+AssertionError, TypeError, OverflowError or ZeroDivisionError, numpy's
+ufunc refusals among them), which still matches by that builtin class;
+numpy's RuntimeWarnings; and the input a pydantic ValidationError shows.
+
+On the daso3 side every coordinate and summary must be daso3's own class.
+
+Ids compare exactly, except those from a random root (a patch made in
+memory, an object array's labels): an id dascore gives differently when the
+call runs again pairs with daso3's, one to one throughout.
 """
 
 import reprlib
 import warnings
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +32,7 @@ import dascore
 import numpy as np
 import pandas as pd
 import pint
+from pydantic_core import ValidationError
 
 import daso3
 
@@ -40,10 +52,13 @@ COORD_FIELDS = (
     "step_exact",
     "degenerate",
     "values",
-    "data_id",
 )
 # Methods whose results are compared too, called with no arguments.
 COORD_CALLS = ("min", "max", "__str__")
+# The builtin classes an exception Python or numpy raises matches by.
+FAILURES = (AssertionError, TypeError, OverflowError, ZeroDivisionError)
+# Incidental differences seen by passing comparisons, by kind.
+LEDGER: Counter[str] = Counter()
 _short = reprlib.Repr(maxstring=60, maxother=60).repr
 
 
@@ -68,10 +83,23 @@ def run(fn: Callable, *args, **kwargs) -> Outcome:
     return Outcome(value, error, issued)
 
 
-def assert_same(expected: Outcome, actual: Outcome) -> None:
-    """Raise AssertionError naming the first path where two outcomes differ."""
+def assert_same(
+    expected: Outcome,
+    actual: Outcome,
+    again: Callable[[], Outcome] | None = None,
+    provenance: bool = True,
+) -> None:
+    """
+    Raise AssertionError naming the first path where two outcomes differ.
+
+    `again` reruns the expected call, to tell ids from random roots; without
+    it every id compares exactly. `provenance` checks that the actual side's
+    coordinates are daso3's.
+    """
     __tracebackhide__ = True
-    _Comparer().outcomes(expected, actual)
+    comparer = _Comparer(provenance, again)
+    comparer.outcomes(expected, actual)
+    LEDGER.update(comparer.incidental)
 
 
 def both(fn: Callable, *args, **kwargs) -> Outcome:
@@ -79,8 +107,15 @@ def both(fn: Callable, *args, **kwargs) -> Outcome:
     __tracebackhide__ = True
     expected = run(fn, dascore, *args, **kwargs)
     actual = run(fn, daso3, *args, **kwargs)
-    assert_same(expected, actual)
+    assert_same(expected, actual, lambda: run(fn, dascore, *args, **kwargs))
     return actual
+
+
+def take_ledger() -> Counter[str]:
+    """The incidental counts since the last take, clearing them."""
+    out = Counter(LEDGER)
+    LEDGER.clear()
+    return out
 
 
 def _types(name: str) -> tuple[type, ...]:
@@ -101,6 +136,8 @@ _COORD = (
     daso3.core.NumericCoord,
     daso3.core.CoordString,
 )
+# What daso3 must make itself rather than forward.
+_PRODUCED = (dascore.core.coords.BaseCoord, dascore.core.coords.CoordSummary)
 _ROOTS = (
     (_PATCH, "patch"),
     (_SPOOL, "spool"),
@@ -128,11 +165,15 @@ def _get(obj, name: str):
 
 
 def _call(obj, name: str):
-    """A method's result, or the exception calling it raised."""
-    try:
-        return getattr(obj, name)()
-    except Exception as exc:
-        return exc
+    """A method's result, or the exception calling it raised; its warnings
+    were compared where the call that made obj was.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return getattr(obj, name)()
+        except Exception as exc:
+            return exc
 
 
 def _run_kind(coord):
@@ -144,7 +185,7 @@ def _run_kind(coord):
 
 
 def _is_id(name, value) -> bool:
-    """Whether a value found under name is an id, which pairs rather than matches."""
+    """Whether a value found under name is an id."""
     if not isinstance(value, str) or not value:
         return False
     return name in ID_FIELDS or (
@@ -160,14 +201,40 @@ def _is_null(value) -> bool:
     return False
 
 
+def _failure(error: BaseException) -> type | None:
+    """
+    The builtin class an exception Python or numpy raised matches by; None
+    for one raised on purpose, which matches by class and message.
+    """
+    if type(error).__module__.split(".")[0] not in ("builtins", "numpy"):
+        return None
+    return next((x for x in FAILURES if isinstance(error, x)), None)
+
+
+def _lines(error: ValidationError) -> list:
+    """What a ValidationError says, without the input it shows."""
+    out = []
+    for line in error.errors(include_url=False, include_input=False):
+        inner = line.get("ctx", {}).get("error")
+        said = None if line["type"] == "assertion_error" else line["msg"]
+        out.append((line["type"], line["loc"], type(inner).__name__, said))
+    return out
+
+
 class _Comparer:
     """One comparison, holding the pairing of ids it has seen."""
 
-    def __init__(self):
+    def __init__(self, provenance=False, again=None):
+        self._provenance = provenance
+        self._again = again
+        self._random: set[str] | None = None
+        self._expected = Outcome()
         self._ids: dict[str, str] = {}
         self._ids_back: dict[str, str] = {}
+        self.incidental: Counter[str] = Counter()
 
     def outcomes(self, expected: Outcome, actual: Outcome) -> None:
+        self._expected = expected
         if expected.error is not None or actual.error is not None:
             if expected.error is None or actual.error is None:
                 given = [
@@ -179,19 +246,19 @@ class _Comparer:
         else:
             root = next((n for t, n in _ROOTS if isinstance(expected.value, t)), None)
             self.compare(expected.value, actual.value, root or "result")
-        self.compare(
-            [f"{c.__name__}: {m}" for c, m in expected.warnings],
-            [f"{c.__name__}: {m}" for c, m in actual.warnings],
-            "warnings",
-        )
+        self._warnings(expected.warnings, actual.warnings)
 
     def compare(self, a, b, path: str) -> None:
+        if isinstance(a, BaseException) and isinstance(b, BaseException):
+            return self._error(a, b, path)
         if isinstance(a, np.dtype) and isinstance(b, np.dtype):
             if a != b:
                 _fail(path, f"dtype {a} != {b}")
             return
         if type(a).__name__ != type(b).__name__:
             _fail(path, f"type {type(a).__name__} != {type(b).__name__}")
+        if self._provenance and isinstance(a, _PRODUCED):
+            _check_made_by_daso3(b, path)
         if isinstance(a, _PATCH):
             self._patch(a, b, path)
         elif isinstance(a, _SPOOL):
@@ -204,7 +271,7 @@ class _Comparer:
             self._frame(a, b, path)
         elif isinstance(a, np.ndarray):
             self._array(a, b, path)
-        elif isinstance(a, pint.Quantity | pint.Unit | BaseException):
+        elif isinstance(a, pint.Quantity | pint.Unit):
             if str(a) != str(b):
                 _fail(path, f"{_short(str(a))} != {_short(str(b))}")
             if isinstance(a, pint.Quantity):
@@ -217,6 +284,33 @@ class _Comparer:
             self.compare(a.model_dump(), b.model_dump(), path)
         else:
             self._scalar(a, b, path)
+
+    def _error(self, a, b, path):
+        failure = _failure(a)
+        if failure is not None:
+            if _failure(b) is not failure:
+                _fail(path, f"class {type(a).__name__} != {type(b).__name__}")
+            if str(a) != str(b):
+                self.incidental[f"{failure.__name__} message"] += 1
+            return
+        if type(a).__name__ != type(b).__name__:
+            _fail(path, f"class {type(a).__name__} != {type(b).__name__}")
+        if isinstance(a, ValidationError):
+            self.compare(_lines(a), _lines(b), f"{path}.errors()")
+            if str(a) != str(b):
+                self.incidental["ValidationError input"] += 1
+        elif str(a) != str(b):
+            _fail(path, f"{_short(str(a))} != {_short(str(b))}")
+
+    def _warnings(self, a, b):
+        said = [
+            [f"{c.__name__}: {m}" for c, m in x if c is not RuntimeWarning]
+            for x in (a, b)
+        ]
+        self.compare(said[0], said[1], "warnings")
+        numpy = [Counter(m for c, m in x if c is RuntimeWarning) for x in (a, b)]
+        if numpy[0] != numpy[1]:
+            self.incidental["RuntimeWarning"] += 1
 
     def _patch(self, a, b, path):
         self.compare(a.dims, b.dims, f"{path}.dims")
@@ -239,6 +333,8 @@ class _Comparer:
     def _coord(self, a, b, path):
         for name in COORD_FIELDS:
             self.compare(_get(a, name), _get(b, name), f"{path}.{name}")
+        ids = (_get(a, "data_id"), _get(b, "data_id"))
+        self._value("data_id", *ids, f"{path}.data_id")
         for name in COORD_CALLS:
             self.compare(_call(a, name), _call(b, name), f"{path}.{name}()")
         runs = [_run_kind(x) for x in (a, b)]
@@ -295,17 +391,27 @@ class _Comparer:
             self.compare(x, y, f"{path}[{i}]")
 
     def _value(self, name, a, b, path):
-        """Compare a value found under name; ids pair rather than match."""
+        """Compare a value found under name; ids from random roots pair."""
         if _is_id(name, a) and _is_id(name, b):
-            return self._pair(a, b, path)
+            return self._id(a, b, path)
         self.compare(a, b, path)
 
-    def _pair(self, a: str, b: str, path):
-        """Pair two ids, which must pair the same way throughout."""
+    def _id(self, a: str, b: str, path):
+        if a != b and a not in self._random_ids():
+            _fail(path, f"id {a!r} != {b!r}")
         if self._ids.setdefault(a, b) != b:
             _fail(path, f"id {a!r} pairs with {self._ids[a]!r} elsewhere, not {b!r}")
         if self._ids_back.setdefault(b, a) != a:
             _fail(path, f"id {b!r} pairs with {self._ids_back[b]!r} elsewhere")
+
+    def _random_ids(self) -> set[str]:
+        """The expected ids a rerun of the expected call gives differently."""
+        if self._random is None:
+            probe = _Probe()
+            if self._again is not None:
+                probe.outcomes(self._expected, self._again())
+            self._random = probe.random
+        return self._random
 
     def _scalar(self, a, b, path):
         if isinstance(a, np.generic) and a.dtype != b.dtype:
@@ -320,3 +426,22 @@ class _Comparer:
             raise TypeError(msg) from exc
         if not equal:
             _fail(path, f"{_short(a)} != {_short(b)}")
+
+
+def _check_made_by_daso3(obj, path):
+    """Fail unless daso3 made obj itself, rather than forwarding dascore's."""
+    cls = type(obj)
+    if cls.__module__.split(".")[0] != "daso3":
+        _fail(path, f"daso3 gave {cls.__module__}.{cls.__qualname__}")
+
+
+class _Probe(_Comparer):
+    """Two runs of one call, noting the ids that differ between them."""
+
+    def __init__(self):
+        super().__init__()
+        self.random: set[str] = set()
+
+    def _id(self, a: str, b: str, path):
+        if a != b:
+            self.random.add(a)

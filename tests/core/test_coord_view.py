@@ -80,7 +80,7 @@ class TestConversion:
         dump = expected.model_dump(exclude_defaults=True)
         want = run(dascore.get_coord_manager, {"x": dump}, dims=("x",))
         made = run(dascore.get_coord_manager, {"x": actual}, dims=("x",))
-        assert_same(want, made)
+        assert_same(want, made, provenance=False)
 
     def test_borrows_labels(self):
         """A converted coordinate reads dascore's stored array, not a copy."""
@@ -97,17 +97,18 @@ class TestDascorePatch:
         """Dascore builds the same Patch from daso3 coordinates as from its own."""
         time = np.datetime64("2020-01-01") + np.arange(10) * np.timedelta64(1, "ms")
         distance = np.arange(5) * 1.5
-        made = {
-            lib.__name__: dascore.Patch(
-                data=np.zeros((5, 10)),
-                coords={
-                    "distance": lib.core.get_coord(data=distance, units="m"),
-                    "time": lib.core.get_coord(data=time),
-                },
-                dims=("distance", "time"),
+
+        def made(lib):
+            coords = {
+                "distance": lib.core.get_coord(data=distance, units="m"),
+                "time": lib.core.get_coord(data=time),
+            }
+            dims = ("distance", "time")
+            return Outcome(
+                dascore.Patch(data=np.zeros((5, 10)), coords=coords, dims=dims)
             )
-            for lib in (dascore, daso3)
-        }
-        assert_same(Outcome(made["dascore"]), Outcome(made["daso3"]))
-        coords = made["daso3"].coords
+
+        out = made(daso3)
+        assert_same(made(dascore), out, lambda: made(dascore), provenance=False)
+        coords = out.value.coords
         assert isinstance(coords.coord_map["time"], dascore.core.coords.NumericCoord)

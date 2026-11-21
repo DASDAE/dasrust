@@ -7,20 +7,23 @@ import numpy as np
 import pandas as pd
 import pytest
 from dascore.core.coords import get_coord
+from dascore.exceptions import CoordError, TimeOverflowError
+from pydantic_core import ValidationError
 
-from boundary import Outcome, assert_same, both, run
+from boundary import Outcome, assert_same, both, run, take_ledger
 
 
-def assert_differs(expected: Outcome, actual: Outcome, path: str):
-    """assert_same fails, naming path as the first difference."""
+def assert_differs(expected: Outcome, actual: Outcome, path: str, again=None):
+    """assert_same of two dascore outcomes fails, naming path first."""
     with pytest.raises(AssertionError) as info:
-        assert_same(expected, actual)
+        assert_same(expected, actual, again, provenance=False)
     assert str(info.value).startswith(f"{path}: "), str(info.value)
 
 
-def values_differ(expected, actual, path: str):
-    """Two values differ first at path."""
-    assert_differs(Outcome(expected), Outcome(actual), path)
+def values_differ(expected, actual, path: str, again=None):
+    """Two values differ first at path; `again` remakes the expected one."""
+    rerun = None if again is None else lambda: Outcome(again())
+    assert_differs(Outcome(expected), Outcome(actual), path, rerun)
 
 
 def warn(*messages, category=UserWarning):
@@ -32,6 +35,19 @@ def warn(*messages, category=UserWarning):
 def fail(exc: Exception):
     """Raise exc."""
     raise exc
+
+
+def invalid(message: str, given) -> ValidationError:
+    """The ValidationError a model raises around a CoordError, showing given."""
+    line = {"type": "value_error", "loc": (), "input": given}
+    line["ctx"] = {"error": CoordError(message)}
+    return ValidationError.from_exception_data("NumericCoord", [line])
+
+
+def twice():
+    """One new example patch, twice."""
+    patch = dascore.get_example_patch()
+    return patch, patch
 
 
 @pytest.fixture()
@@ -75,7 +91,7 @@ class TestSame:
     )
     def test_equal_objects(self, make):
         """Two independent constructions of one object are the same."""
-        assert_same(run(make), run(make))
+        assert_same(run(make), run(make), lambda: run(make), provenance=False)
 
     def test_same_error_and_warnings(self):
         """Equal exceptions and warnings are the same."""
@@ -84,18 +100,13 @@ class TestSame:
             warn("a", "b")
             fail(ValueError("bad"))
 
-        assert_same(run(call), run(call))
+        assert_same(run(call), run(call), provenance=False)
 
     def test_lazy_data_by_value(self, file_spool):
         """Lazy data compare by value with the same data in memory."""
         lazy = file_spool.set_backend("lazy")[0]
         assert type(lazy.data).__name__ == "LazyArray"
-        assert_same(Outcome(file_spool[0]), Outcome(lazy))
-
-    def test_both_while_forwarding(self):
-        """both() passes while daso3 forwards to dascore."""
-        outcome = both(lambda dc: dc.get_example_patch().select(distance=(10, 20)))
-        assert outcome.value.shape[0] == 11
+        assert_same(Outcome(file_spool[0]), Outcome(lazy), provenance=False)
 
 
 class TestPatchDiffers:
@@ -216,17 +227,20 @@ class TestSpoolDiffers:
         """The same patches in another order."""
         spool = dascore.get_example_spool()
         other = dascore.spool([spool[1], spool[0], spool[2]])
-        values_differ(spool, other, "spool.get_contents()['time_min'].iloc[0]")
+        path = "spool.get_contents()['time_min'].iloc[0]"
+        values_differ(spool, other, path, dascore.get_example_spool)
 
     def test_patch_data(self, patch):
         """Equal contents over different data."""
         data = patch.data.copy()
         data[0, 0] += 1
-        spools = [
-            dascore.spool([dascore.Patch(data=x, coords=patch.coords, dims=patch.dims)])
-            for x in (patch.data, data)
-        ]
-        values_differ(*spools, "spool[0].data[0, 0]")
+
+        def spool(values):
+            made = dascore.Patch(data=values, coords=patch.coords, dims=patch.dims)
+            return dascore.spool([made])
+
+        path = "spool[0].data[0, 0]"
+        values_differ(spool(patch.data), spool(data), path, lambda: spool(patch.data))
 
 
 class TestOutcomeDiffers:
@@ -254,14 +268,31 @@ class TestOutcomeDiffers:
         assert_differs(run(warn, "a"), other, "warnings[0]")
 
     def test_ids_pair_consistently(self, patch):
-        """An id must pair with one id throughout."""
-        other = dascore.get_example_patch()
-        values_differ((patch, patch), (patch, other), "result[1].attrs['origin_id']")
+        """An id from a random root must pair with one id throughout."""
+        other, path = dascore.get_example_patch(), "result[1].attrs['origin_id']"
+        values_differ((patch, patch), (patch, other), path, twice)
 
     def test_ids_stay_distinct(self, patch):
-        """Two ids may not pair with the same id."""
+        """Two ids from random roots may not pair with the same id."""
+        other, path = dascore.get_example_patch(), "result[1].attrs['origin_id']"
+        again = lambda: (dascore.get_example_patch(), dascore.get_example_patch())  # noqa: E731
+        values_differ((patch, other), (patch, patch), path, again)
+
+    def test_deterministic_id(self):
+        """An id the call gives again compares exactly."""
+        given = {"data_id": "a"}
+        values_differ(given, {"data_id": "b"}, "result['data_id']", lambda: given)
+
+    def test_random_id_pairs(self):
+        """An id the call gives differently pairs with another."""
+        again = lambda: Outcome({"data_id": "c"})  # noqa: E731
+        expected, actual = Outcome({"data_id": "a"}), Outcome({"data_id": "b"})
+        assert_same(expected, actual, again, provenance=False)
+
+    def test_ids_without_a_rerun(self, patch):
+        """Without a rerun, every id compares exactly."""
         other = dascore.get_example_patch()
-        values_differ((patch, other), (patch, patch), "result[1].attrs['origin_id']")
+        values_differ(patch, other, "patch.attrs['origin_id']")
 
     def test_memory_path_only_pairs_as_a_source(self):
         """A memorypatch:// string outside source_path compares as a string."""
@@ -304,3 +335,79 @@ class TestOutcomeDiffers:
         """both() fails when the two libraries disagree."""
         with pytest.raises(AssertionError, match="result: 1 != 2"):
             both(lambda dc: 1 if dc is dascore else 2)
+
+
+class TestIncidental:
+    """Differences the ledger counts, which pass."""
+
+    def test_python_error_message(self):
+        """A TypeError with another message matches by its class."""
+        assert_same(run(fail, TypeError("a")), run(fail, TypeError("b")))
+        assert take_ledger() == {"TypeError message": 1}
+
+    def test_numpy_refusal(self):
+        """A ufunc refusal from numpy matches a plain TypeError."""
+        times = np.zeros((), "M8[ns]")
+        assert_same(run(np.add, times, times), run(fail, TypeError("no")))
+        assert take_ledger() == {"TypeError message": 1}
+
+    def test_python_error_class(self):
+        """An OverflowError does not match a TypeError."""
+        expected, actual = run(fail, OverflowError("a")), run(fail, TypeError("a"))
+        assert_differs(expected, actual, "raised")
+
+    def test_dascore_error(self):
+        """An exception dascore raises matches by message, whatever it subclasses."""
+        expected = run(fail, TimeOverflowError("a"))
+        assert_differs(expected, run(fail, TimeOverflowError("b")), "raised")
+
+    def test_runtime_warnings(self):
+        """RuntimeWarnings from numpy need not match."""
+        nans = np.array([np.nan])
+        assert_same(run(np.nanmin, nans), run(np.min, nans))
+        assert take_ledger() == {"RuntimeWarning": 1}
+
+    def test_validation_input(self):
+        """A ValidationError may show another input."""
+        expected = run(fail, invalid("a", {"runs": ()}))
+        assert_same(expected, run(fail, invalid("a", {})))
+        assert take_ledger() == {"ValidationError input": 1}
+
+    def test_validation_error(self):
+        """A ValidationError must hold the same error."""
+        expected, actual = run(fail, invalid("a", {})), run(fail, invalid("b", {}))
+        assert_differs(expected, actual, "raised.errors()[0][3]")
+
+
+class TestProvenance:
+    """On the daso3 side, coordinates and summaries must be daso3's."""
+
+    def test_forwarded_coordinate(self):
+        """A dascore coordinate fails, though it equals dascore's."""
+        coord = get_coord(start=0, stop=10, step=1)
+        with pytest.raises(AssertionError, match=r"^coord: daso3 gave dascore"):
+            assert_same(Outcome(coord), Outcome(coord))
+
+    def test_forwarded_patch(self):
+        """A forwarded patch fails at its first coordinate."""
+        match = r"^patch.coords\['distance'\]: daso3 gave dascore"
+        with pytest.raises(AssertionError, match=match):
+            both(lambda dc: dc.get_example_patch())
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda dc: dc.core.get_coord(start=0, stop=10, step=1),
+            lambda dc: dc.core.get_coord(data=np.array(["a", "b"])),
+            lambda dc: dc.core.get_coord(start=0, stop=10, step=1).to_summary(),
+        ],
+    )
+    def test_daso3_objects(self, make):
+        """daso3's own coordinates and summaries pass."""
+        both(make)
+
+    def test_summary(self):
+        """A dascore summary fails."""
+        summary = get_coord(start=0, stop=10, step=1).to_summary()
+        with pytest.raises(AssertionError, match=r"^result: daso3 gave dascore"):
+            assert_same(Outcome(summary), Outcome(summary))

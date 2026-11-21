@@ -600,8 +600,10 @@ class TestReviewD3a2:
     def test_explicit_none_progress(self, area):
         """progress=None reaches the scan as None."""
         path = area.reset()
+        # native readers off: dascore's scan is what the update calls
         code = _RECORDING_SCAN + (
-            f"daso3.spool({str(path)!r}).update(progress=None)\n"
+            "with daso3.native_readers(False):\n"
+            f"    daso3.spool({str(path)!r}).update(progress=None)\n"
             "assert calls == [None], calls\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
@@ -609,13 +611,18 @@ class TestReviewD3a2:
     def test_first_update_runs_once(self, area):
         """Two threads reading a new spool at once scan it once."""
         path = area.reset()
+        # native readers off in each thread: dascore's scan is what an update calls
         code = _RECORDING_SCAN + (
             f"spool = daso3.spool({str(path)!r})\n"
             "out = {}\n"
-            "first = threading.Thread(target=lambda: out.update(part=spool[:1]))\n"
+            "def part():\n"
+            "    with daso3.native_readers(False):\n"
+            "        out.update(part=spool[:1])\n"
+            "first = threading.Thread(target=part)\n"
             "first.start()\n"
             "time.sleep(0.2)\n"
-            "len(spool)\n"
+            "with daso3.native_readers(False):\n"
+            "    len(spool)\n"
             "first.join()\n"
             "assert len(calls) == 1, calls\n"
             "assert len(out['part']) == 1\n"

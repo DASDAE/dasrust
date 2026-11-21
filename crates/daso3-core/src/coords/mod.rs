@@ -16,6 +16,7 @@ pub mod request;
 pub mod run;
 pub mod seams;
 pub mod select;
+pub mod stored;
 pub mod string;
 pub mod summary;
 pub mod units;

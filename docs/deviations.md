@@ -98,3 +98,15 @@ An update walks the directory as dascore's indexer does, and skips what it canno
 - a link resolving through a file (`ENOTDIR`): skipped as a dangling link is, where dascore's walk stops at it and indexes nothing more of the folder holding it; and a subdirectory vanishing while the walk runs: skipped, as a vanishing file is, where dascore raises `FileNotFoundError`.
 
 Test: `tests/core/test_deviations.py::TestWalk`.
+
+## Readers
+
+### A changed built-in reader warns once
+
+daso3 stands in for a built-in dascore reader only while every definition behind it (its class, detector, metadata and array methods and their helpers) is dascore's own at the pin, matched by source hash. One that is not (monkeypatched, wrapped, subclassed in place, or changed by a newer dascore) is read through dascore's FiberIO, as dascore reads it, with one `UserWarning` per format per process saying so; dascore gives no such warning.
+
+Tests: `tests/io/test_detect.py::TestOrder::test_changed_detector`, `tests/io/test_dasdae.py::TestEligible::test_replaced`.
+
+### A file mid-write is read as it is on disk
+
+h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

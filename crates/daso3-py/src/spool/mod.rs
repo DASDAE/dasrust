@@ -6,7 +6,7 @@
 pub mod chunk;
 mod directory;
 mod frame;
-mod host;
+pub(crate) mod host;
 mod iterate;
 mod load;
 mod memory;

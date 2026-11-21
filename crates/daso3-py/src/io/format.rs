@@ -1,0 +1,188 @@
+//! `get_format`: dascore's detection order, answered by the engine's
+//! detectors where every reader tried before the answer is one it judges,
+//! else dascore's `get_format` itself, so its answers, errors and warnings
+//! are dascore's.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use daso3_core::io::detect::steps::{Found, Step};
+use daso3_core::io::h5::File;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
+
+use super::{eligible, switch};
+
+/// The local regular file a path names, after an examples:// name
+/// resolves; None for anything else (a directory, a remote path, an open
+/// resource), which dascore reads.
+pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
+    let py = path.py();
+    let text = py.import("builtins")?.getattr("str")?;
+    let path_like = path.is_instance(&text)? || path.hasattr("__fspath__")?;
+    if !path_like
+        || !python!(py, "dascore.utils.paths", "is_local_path")?
+            .call1((path,))?
+            .is_truthy()?
+    {
+        return Ok(None);
+    }
+    let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
+        .call1((path,))?
+        .extract()?;
+    Ok(local.is_file().then_some(local))
+}
+
+/// A file opened natively, or None where it is not HDF5 or declined.
+pub fn open(py: Python<'_>, local: &std::path::Path) -> Option<Arc<File>> {
+    py.detach(|| File::open(local)).ok().flatten().map(Arc::new)
+}
+
+/// What native detection made of a file.
+pub enum Detected {
+    /// A reader claimed it: its name and version.
+    Format(String, String),
+    /// No reader claims it.
+    Unknown,
+    /// dascore's to detect.
+    Dascore,
+}
+
+/// Walk dascore's detection order over an open file.
+pub fn detect<'py>(
+    py: Python<'py>,
+    file: &File,
+    local: &std::path::Path,
+    file_format: &Bound<'py, PyAny>,
+    file_version: &Bound<'py, PyAny>,
+    hint: &Bound<'py, PyAny>,
+) -> PyResult<Detected> {
+    let ext = local
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("extension", ext)?;
+    kwargs.set_item("fiber_io_hint", hint)?;
+    kwargs.set_item("input_type", "file")?;
+    let order = manager.call_method("yield_fiberio", (file_format, file_version), Some(&kwargs));
+    // a format or version dascore does not know is dascore's to report
+    let Ok(order) = order else {
+        return Ok(Detected::Dascore);
+    };
+    let Ok(order) = order.try_iter() else {
+        return Ok(Detected::Dascore);
+    };
+    for io in order {
+        let Ok(io) = io else {
+            return Ok(Detected::Dascore);
+        };
+        let step = eligible::step(&io, &[])?;
+        let found = match &step {
+            Step::Python => return Ok(Detected::Dascore),
+            Step::RuledOut => continue,
+            Step::Native { .. } => py.detach(|| daso3_core::io::detect::steps::walk(file, &[step])),
+        };
+        match found {
+            Found::Format(name, version) => return Ok(Detected::Format(name, version)),
+            Found::Unknown => continue,
+            Found::Dascore(_) => return Ok(Detected::Dascore),
+        }
+    }
+    Ok(Detected::Unknown)
+}
+
+/// dascore's message for a file no reader claims, as `UnknownFiberFormatError`.
+pub fn unknown(path: &Bound<'_, PyAny>) -> PyResult<PyErr> {
+    let py = path.py();
+    let msg = format!("Could not determine file format of {}", path.str()?);
+    let class = python!(py, "dascore.exceptions", "UnknownFiberFormatError")?;
+    Ok(PyErr::from_value(class.call1((msg,))?))
+}
+
+/// The file's format and version, as dascore's `get_format` gives them.
+/// See <https://dascore.org/api/dascore/io/core/get_format.html>.
+#[pyfunction]
+#[pyo3(signature = (path, file_format=None, file_version=None, fiber_io_hint=None, **kwargs))]
+pub fn get_format<'py>(
+    py: Python<'py>,
+    path: Bound<'py, PyAny>,
+    file_format: Option<Bound<'py, PyAny>>,
+    file_version: Option<Bound<'py, PyAny>>,
+    fiber_io_hint: Option<Bound<'py, PyAny>>,
+    kwargs: Option<Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let none = || py.None().into_bound(py);
+    let (file_format, file_version) = (
+        file_format.unwrap_or_else(none),
+        file_version.unwrap_or_else(none),
+    );
+    let hint = fiber_io_hint.unwrap_or_else(none);
+    let dascore = |path: &Bound<'py, PyAny>| {
+        python!(py, "dascore", "get_format")?
+            .call((path, &file_format, &file_version, &hint), kwargs.as_ref())
+    };
+    if !switch::enabled(py)? {
+        return dascore(&path);
+    }
+    let path = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((&path,))?;
+    let Some(local) = local_file(&path)? else {
+        return dascore(&path);
+    };
+    let Some(file) = open(py, &local) else {
+        return dascore(&path);
+    };
+    match detect(py, &file, &local, &file_format, &file_version, &hint)? {
+        Detected::Format(name, version) => Ok(PyTuple::new(py, [name, version])?.into_any()),
+        Detected::Unknown => Err(unknown(&path)?),
+        Detected::Dascore => dascore(&path),
+    }
+}
+
+/// For the tests: what native detection makes of a path, without asking
+/// dascore: `(name, version)`, `"unknown"`, or None where it is dascore's.
+#[pyfunction]
+#[pyo3(signature = (path, file_format=None, file_version=None, fiber_io_hint=None))]
+pub fn native_format<'py>(
+    py: Python<'py>,
+    path: Bound<'py, PyAny>,
+    file_format: Option<Bound<'py, PyAny>>,
+    file_version: Option<Bound<'py, PyAny>>,
+    fiber_io_hint: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let none = || py.None().into_bound(py);
+    let Some(local) = local_file(&path)? else {
+        return Ok(none());
+    };
+    let Some(file) = open(py, &local) else {
+        return Ok(none());
+    };
+    let (f, v, h) = (
+        file_format.unwrap_or_else(none),
+        file_version.unwrap_or_else(none),
+        fiber_io_hint.unwrap_or_else(none),
+    );
+    Ok(match detect(py, &file, &local, &f, &v, &h)? {
+        Detected::Format(name, version) => PyTuple::new(py, [name, version])?.into_any(),
+        Detected::Unknown => "unknown".into_pyobject(py)?.into_any(),
+        Detected::Dascore => none(),
+    })
+}
+
+/// For the tests: the names each detector checks, by the dascore constant
+/// that states them.
+#[pyfunction]
+pub fn detector_names() -> std::collections::HashMap<String, Vec<(String, Vec<String>)>> {
+    daso3_core::io::detect::Detector::ALL
+        .iter()
+        .map(|d| {
+            let names = d
+                .names()
+                .into_iter()
+                .map(|(c, n)| (c.to_string(), n.iter().map(|x| x.to_string()).collect()))
+                .collect();
+            (format!("{d:?}"), names)
+        })
+        .collect()
+}

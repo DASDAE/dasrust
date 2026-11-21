@@ -2,7 +2,7 @@
 //! through dascore's readers and converted with numpy, on the calling thread.
 
 use daso3_core::lazy::error::Error;
-use daso3_core::lazy::fill::{self, Dest, Fail, Host, Strided};
+use daso3_core::lazy::fill::{self, Dest, Fail, Host, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Source;
@@ -151,8 +151,20 @@ fn read_resource(
     }
 }
 
-/// Fill a new array with what a recipe describes, read-only once full.
+/// Fill a new array with what a recipe describes, read-only once full;
+/// stored members of a native kernel's formats read by the engine.
 pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'py, PyAny>> {
+    let natives = crate::io::natives(py)?;
+    filled_with(py, recipe, &natives)
+}
+
+/// Fill a new array with what a recipe describes, stored members `readers`
+/// claims read by the engine.
+pub fn filled_with<'py>(
+    py: Python<'py>,
+    recipe: &Recipe,
+    readers: &dyn Readers,
+) -> PyResult<Bound<'py, PyAny>> {
     let prepared = py
         .detach(|| fill::prepare(recipe))
         .map_err(|e| to_py(py, e))?;
@@ -165,7 +177,7 @@ pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'p
     // SAFETY: the new array is C-contiguous, aligned for its dtype, and no
     // one else holds it until the fill returns.
     let dest = unsafe { Dest::new(ptr as *mut u8, len) };
-    let result = py.detach(|| prepared.run(&dest, &mut PyHost));
+    let result = py.detach(|| prepared.run_with(&dest, &mut PyHost, readers));
     match result {
         Ok(()) => {}
         Err(Fail::Engine(e)) => return Err(to_py(py, e)),

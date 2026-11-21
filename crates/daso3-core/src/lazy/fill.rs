@@ -8,8 +8,8 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::UNIX_EPOCH;
 
 use super::block::Block;
 use super::cast::Plan;
@@ -17,13 +17,13 @@ use super::coalesce::coalesce;
 use super::error::{Error, Kind};
 use super::jobs::{self, Native, Piece, Task, volume};
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat};
+use super::source::{OnChange, Source, Stored, stat_of};
 use super::validate::validate;
 use crate::pool;
 
 static READS: AtomicUsize = AtomicUsize::new(0);
 
-/// How many stored members fills have read so far.
+/// How many stored members fills have read so far, natively or by the host.
 pub fn reads() -> usize {
     READS.load(Ordering::Relaxed)
 }
@@ -64,6 +64,29 @@ pub trait Host {
         task: &Task<'_>,
         place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
     ) -> Result<(), Fail<Self::Error>>;
+}
+
+/// What reads stored members natively: a kernel's format read on the
+/// engine's threads. A member it declines is read by the host.
+pub trait Readers: Sync {
+    /// Whether this reads a stored source.
+    fn claims(&self, stored: &Stored) -> bool;
+    /// Read a window (per source axis) of a stored source, as stored (its
+    /// dtype and byte order), into `out`; false where it declines.
+    fn read(&self, stored: &Stored, windows: &[(i64, i64)], out: &mut [u8]) -> bool;
+}
+
+/// No native readers: the host reads every stored member.
+pub struct NoReaders;
+
+impl Readers for NoReaders {
+    fn claims(&self, _: &Stored) -> bool {
+        false
+    }
+
+    fn read(&self, _: &Stored, _: &[(i64, i64)], _: &mut [u8]) -> bool {
+        false
+    }
 }
 
 /// The output buffer: C-ordered, of the recipe's shape and dtype.
@@ -137,19 +160,33 @@ pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), F
 impl Prepared<'_> {
     /// Fill `dest`, which holds the recipe's array, C-ordered.
     pub fn run<H: Host>(&self, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+        self.run_with(dest, host, &NoReaders)
+    }
+
+    /// Fill `dest`, stored members `readers` claims read natively.
+    pub fn run_with<H: Host>(
+        &self,
+        dest: &Dest,
+        host: &mut H,
+        readers: &dyn Readers,
+    ) -> Result<(), Fail<H::Error>> {
         let block: &Block = &self.block;
         let expected = block.size() as usize * block.dtype.dtype.itemsize();
         assert_eq!(dest.len, expected, "the output holds the recipe's array");
-        let work = jobs::plan(block);
+        let work = jobs::plan(block, readers);
         let layout = Layout::of(block);
+        let declined: Mutex<Vec<usize>> = Mutex::new(vec![]);
         let natives = |band: usize| {
             for piece in &work.bands[band] {
                 let how = work.natives[piece.member].as_ref().expect("a native piece");
                 // SAFETY: the piece is inside its member's box, inside the output.
-                unsafe { fill_piece(block, piece, how, dest, &layout) }
+                if !unsafe { fill_piece(block, piece, how, dest, &layout, readers) } {
+                    let mut declined = declined.lock().unwrap_or_else(|e| e.into_inner());
+                    declined.push(piece.member);
+                }
             }
         };
-        let serve = |host: &mut H| -> Result<(), Fail<H::Error>> {
+        let serve_all = |host: &mut H| -> Result<(), Fail<H::Error>> {
             for task in &work.tasks {
                 serve(block, task, dest, &layout, host)?;
             }
@@ -157,9 +194,29 @@ impl Prepared<'_> {
         };
         if work.native_bytes < INLINE_BYTES {
             (0..work.bands.len()).for_each(natives);
-            return serve(host);
+            serve_all(host)?;
+        } else {
+            pool::alongside(work.bands.len(), natives, || serve_all(host))?;
         }
-        pool::alongside(work.bands.len(), natives, || serve(host))
+        // what a native reader declined, the host reads, whole
+        let mut declined = declined.into_inner().unwrap_or_else(|e| e.into_inner());
+        declined.sort_unstable();
+        declined.dedup();
+        let read = (0..block.len())
+            .filter(|m| matches!(work.natives[*m], Some(Native::Read(_))))
+            .filter(|m| declined.binary_search(m).is_err())
+            .count();
+        READS.fetch_add(read, Ordering::Relaxed);
+        if declined.is_empty() {
+            return Ok(());
+        }
+        let unread = jobs::tasked(block, vec![None; block.len()], |m| {
+            declined.binary_search(&m).is_ok()
+        });
+        for task in &unread.tasks {
+            serve(block, task, dest, &layout, host)?;
+        }
+        Ok(())
     }
 }
 
@@ -174,7 +231,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Some(stat) = stored.stat else { continue };
         let changed = *seen
             .entry(&stored.path)
-            .or_insert_with(|| stat_of(&stored.path) != Some(stat));
+            .or_insert_with(|| stat_of(std::path::Path::new(&*stored.path)) != Some(stat));
         if changed && stored.on_change == OnChange::Refuse {
             let msg = format!(
                 "{} changed after the patch was read from it; read the patch again.",
@@ -184,16 +241,6 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-/// A file's stat now, as `os.stat` gives it, or None where it cannot be.
-fn stat_of(path: &str) -> Option<Stat> {
-    let meta = std::fs::metadata(path).ok()?;
-    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(Stat {
-        mtime_ns: i64::try_from(since.as_nanos()).ok()?,
-        size: meta.len(),
-    })
 }
 
 /// Hand a task to the host and place what it reads.
@@ -243,10 +290,65 @@ fn out_strides(axes: &[i64], strides: &[isize]) -> Vec<isize> {
         .collect()
 }
 
+/// Read a piece of a stored member natively and place it; false where the
+/// reader declines.
+///
 /// # Safety
 /// The piece is inside its member's box, which is inside the output.
-unsafe fn fill_piece(block: &Block, piece: &Piece, how: &Native, dest: &Dest, layout: &Layout) {
+unsafe fn read_piece(
+    block: &Block,
+    piece: &Piece,
+    plan: Option<&Plan>,
+    dest: &Dest,
+    layout: &Layout,
+    readers: &dyn Readers,
+) -> bool {
     let m = piece.member;
+    let Source::Stored(stored) = block.source_of(m) else {
+        unreachable!("only stored members are read")
+    };
+    let (axes, out, window) = (block.src_axis(m), block.out_start(m), block.src_start(m));
+    let rank = axes.iter().filter(|&&s| s >= 0).count();
+    let mut windows = vec![(0i64, 0i64); rank];
+    for a in 0..block.ndim() {
+        if let Ok(s) = usize::try_from(axes[a]) {
+            let start = window[a] + piece.start[a] - out[a];
+            windows[s] = (start, start + piece.stop[a] - piece.start[a]);
+        }
+    }
+    let item = stored.dtype.dtype.itemsize();
+    let count: i64 = windows.iter().map(|(a, z)| z - a).product();
+    let mut buf = vec![0u8; count as usize * item];
+    if !readers.read(stored, &windows, &mut buf) {
+        return false;
+    }
+    let mut strides = vec![item as isize; rank];
+    for s in (0..rank.saturating_sub(1)).rev() {
+        strides[s] = strides[s + 1] * (windows[s + 1].1 - windows[s + 1].0) as isize;
+    }
+    let strides = out_strides(axes, &strides);
+    // SAFETY: the buffer holds the piece's window, the piece is in the output.
+    unsafe { copy_box(piece, buf.as_ptr(), &strides, plan, dest, layout) };
+    true
+}
+
+/// Fill one piece natively; false where a reader declines it.
+///
+/// # Safety
+/// The piece is inside its member's box, which is inside the output.
+unsafe fn fill_piece(
+    block: &Block,
+    piece: &Piece,
+    how: &Native,
+    dest: &Dest,
+    layout: &Layout,
+    readers: &dyn Readers,
+) -> bool {
+    let m = piece.member;
+    if let Native::Read(plan) = how {
+        // SAFETY: the caller's contract.
+        return unsafe { read_piece(block, piece, plan.as_ref(), dest, layout, readers) };
+    }
     let Native::Fill(sample) = how else {
         let Source::Memory(memory) = block.source_of(m) else {
             unreachable!("only memory is copied")
@@ -265,7 +367,7 @@ unsafe fn fill_piece(block: &Block, piece: &Piece, how: &Native, dest: &Dest, la
         };
         // SAFETY: the window is inside the array, the piece inside the output.
         unsafe { copy_box(piece, memory.at(&index), &strides, plan, dest, layout) };
-        return;
+        return true;
     };
     let row = row_length(piece);
     let pattern: Vec<u8> = sample.repeat(row);
@@ -276,6 +378,7 @@ unsafe fn fill_piece(block: &Block, piece: &Piece, how: &Native, dest: &Dest, la
             std::ptr::copy_nonoverlapping(pattern.as_ptr(), dest.ptr.offset(at), pattern.len())
         };
     });
+    true
 }
 
 fn row_length(piece: &Piece) -> usize {

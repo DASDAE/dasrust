@@ -1,0 +1,1037 @@
+//! The built-in dascore readers the engine stands in for: each class, what
+//! the engine does for it (runs its detector, or rules it out for a file
+//! starting with the HDF5 signature), and the dascore methods and functions
+//! that stand behind it, each with its source hash at the pin. A reader is
+//! the engine's only while each of those is dascore's own, unchanged.
+
+use super::detect::Detector;
+
+/// What the engine does for a built-in reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Detect(Detector),
+    RuledOut,
+}
+
+/// A dascore definition a reader depends on: a method found on the
+/// reader's class by attribute, or a function found by its qualified name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mirror {
+    pub attr: Option<&'static str>,
+    pub name: &'static str,
+}
+
+impl Mirror {
+    pub const fn attr(attr: &'static str, name: &'static str) -> Mirror {
+        Mirror {
+            attr: Some(attr),
+            name,
+        }
+    }
+
+    pub const fn function(name: &'static str) -> Mirror {
+        Mirror { attr: None, name }
+    }
+}
+
+/// Every reader's detection goes through dascore's `FiberIO.get_format`.
+pub const GET_FORMAT: Mirror = Mirror::attr("get_format", "dascore.io.core.FiberIO.get_format");
+
+/// One built-in reader.
+#[derive(Clone, Copy, Debug)]
+pub struct Builtin {
+    /// The class's qualified name.
+    pub class: &'static str,
+    pub role: Role,
+    pub mirrors: &'static [Mirror],
+}
+
+/// The built-in reader of a class, by its qualified name.
+pub fn builtin(class: &str) -> Option<&'static Builtin> {
+    BUILTINS.iter().find(|b| b.class == class)
+}
+
+/// The source hash at the pin of a definition the engine stands in for,
+/// for detection or a kernel.
+pub fn hash(name: &str) -> Option<&'static str> {
+    HASHES.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
+}
+
+pub const BUILTINS: &[Builtin] = &[
+    Builtin {
+        class: "dascore.io.ai4eps.core.AI4EPSV1",
+        role: Role::Detect(Detector::Ai4eps),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.ai4eps.core.AI4EPSV1.get_version"),
+            Mirror::function("dascore.io.ai4eps.utils._is_ai4eps"),
+            Mirror::function("dascore.utils.hdf5.h5_matches_structure"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.ap_sensing.core.APSensingV10",
+        role: Role::Detect(Detector::ApSensing),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.ap_sensing.core.APSensingV10.get_version",
+            ),
+            Mirror::function("dascore.io.ap_sensing.utils._get_version_string"),
+            Mirror::function("dascore.utils.misc._maybe_unpack"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.asdf.core.ASDFV1",
+        role: Role::Detect(Detector::Asdf),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.asdf.core.ASDFV1.get_version"),
+            Mirror::function("dascore.io.asdf.utils.get_asdf_version"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.arrow.core.ArrowV1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.arrow.core.ArrowV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.dasdae.core.DASDAEV1",
+        role: Role::Detect(Detector::Dasdae),
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.dasdae.core.DASDAEV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.dasdae.core.DASDAEV2",
+        role: Role::Detect(Detector::Dasdae),
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.dasdae.core.DASDAEV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.dashdf5.core.DASHDF5",
+        role: Role::Detect(Detector::Dashdf5),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.dashdf5.core.DASHDF5.get_version"),
+            Mirror::function("dascore.io.dashdf5.utils._get_cf_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.dasvader.core.DASVaderV1",
+        role: Role::Detect(Detector::Dasvader),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.dasvader.core.DASVaderV1.get_version",
+            ),
+            Mirror::function("dascore.io.dasvader.utils._is_dasvader_jld2"),
+            Mirror::function("dascore.io.dasvader.utils._get_reference_names"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.febus.core.Febus1",
+        role: Role::Detect(Detector::Febus),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.febus.core.Febus2.get_version"),
+            Mirror::function("dascore.io.febus.a1utils._get_febus_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.febus.core.Febus2",
+        role: Role::Detect(Detector::Febus),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.febus.core.Febus2.get_version"),
+            Mirror::function("dascore.io.febus.a1utils._get_febus_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.febus.core.FebusBSLH5V1",
+        role: Role::Detect(Detector::FebusBsl),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.febus.core.FebusBSLH5V1.get_version",
+            ),
+            Mirror::function("dascore.io.febus.g1utils._bsl_version"),
+            Mirror::function("dascore.io.febus.g1utils._get_g1_h5_version"),
+            Mirror::function("dascore.io.febus.g1utils._get_g1_h5_mapped_attrs"),
+            Mirror::function("dascore.utils.misc.maybe_get_items"),
+            Mirror::function("dascore.utils.misc._maybe_unpack"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.febus.core.FebusG1CSV1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.febus.core.FebusG1CSV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.febus.core.FebusMTXH5V1",
+        role: Role::Detect(Detector::FebusMtx),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.febus.core.FebusMTXH5V1.get_version",
+            ),
+            Mirror::function("dascore.io.febus.g1utils._mtx_version"),
+            Mirror::function("dascore.io.febus.g1utils._get_g1_h5_version"),
+            Mirror::function("dascore.io.febus.g1utils._get_g1_h5_mapped_attrs"),
+            Mirror::function("dascore.utils.misc.maybe_get_items"),
+            Mirror::function("dascore.utils.misc._maybe_unpack"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.febus.core.FebusT1V1",
+        role: Role::Detect(Detector::FebusT1),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.febus.core.FebusT1V1.get_version"),
+            Mirror::function("dascore.io.febus.t1utils._is_t1_file"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.gdr.core.GDR_V1",
+        role: Role::Detect(Detector::Gdr),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.gdr.core.GDR_V1.get_version"),
+            Mirror::function("dascore.io.gdr.utils_das._get_version"),
+            Mirror::function("dascore.utils.hdf5.h5_matches_structure"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.h5simple.core.H5Simple",
+        role: Role::Detect(Detector::H5Simple),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.h5simple.core.H5Simple.get_version",
+            ),
+            Mirror::function("dascore.io.h5simple.utils._is_h5simple"),
+            Mirror::function("dascore.io.h5simple.utils._has_required_arrays"),
+            Mirror::function("dascore.io.h5simple.utils._no_format_or_simple_specified"),
+            Mirror::function("dascore.io.xdas.utils.is_xdas_file"),
+            Mirror::function("dascore.utils.misc._maybe_unpack"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.mseed.core.MSeedV2",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.mseed.core.MSeedV2.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.mseed.core.MSeedV3",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.mseed.core.MSeedV2.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.netcdf.core.NetCDF3V1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.netcdf.core.NetCDF3V1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.netcdf.core.NetCDFNoCF",
+        role: Role::Detect(Detector::NetcdfNoCf),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.netcdf.core.NetCDFNoCF.get_version",
+            ),
+            Mirror::function("dascore.io.netcdf.core._takes_cf"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.netcdf.core.NetCDFCFV18",
+        role: Role::Detect(Detector::NetcdfCf),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.netcdf.core.NetCDFCFV18.get_version",
+            ),
+            Mirror::function("dascore.io.netcdf.core._takes_cf"),
+            Mirror::function("dascore.io.netcdf.utils.is_netcdf4_file"),
+            Mirror::function("dascore.io.xdas.utils.is_xdas_file"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.neubrex.core.NeubrexDASV1",
+        role: Role::Detect(Detector::NeubrexDas),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.neubrex.core.NeubrexDASV1.get_version",
+            ),
+            Mirror::function("dascore.io.neubrex.utils_das._is_neubrex"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.neubrex.core.NeubrexRFSV1",
+        role: Role::Detect(Detector::NeubrexRfs),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.neubrex.core.NeubrexRFSV1.get_version",
+            ),
+            Mirror::function("dascore.io.neubrex.utils_rfs._is_neubrex"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.nokia.core.NokiaOFDRV1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.nokia.core.NokiaOFDRV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.nokia.core.NokiaOFDRH5V1",
+        role: Role::Detect(Detector::NokiaH5),
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.nokia.core.NokiaOFDRH5V1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.odh4.core.ODH4V1",
+        role: Role::Detect(Detector::Odh4),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.odh4.core.ODH4V1.get_version"),
+            Mirror::function("dascore.io.odh4.utils._is_odh4"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.optodas.core.OptoDASV10",
+        role: Role::Detect(Detector::OptoDas),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.optodas.core.OptoDASV8.get_version",
+            ),
+            Mirror::function("dascore.io.optodas.utils._get_opto_das_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.optodas.core.OptoDASV11",
+        role: Role::Detect(Detector::OptoDas),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.optodas.core.OptoDASV8.get_version",
+            ),
+            Mirror::function("dascore.io.optodas.utils._get_opto_das_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.optodas.core.OptoDASV7",
+        role: Role::Detect(Detector::OptoDas),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.optodas.core.OptoDASV8.get_version",
+            ),
+            Mirror::function("dascore.io.optodas.utils._get_opto_das_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.optodas.core.OptoDASV8",
+        role: Role::Detect(Detector::OptoDas),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.optodas.core.OptoDASV8.get_version",
+            ),
+            Mirror::function("dascore.io.optodas.utils._get_opto_das_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.optodas.core.OptoDASV9",
+        role: Role::Detect(Detector::OptoDas),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.optodas.core.OptoDASV8.get_version",
+            ),
+            Mirror::function("dascore.io.optodas.utils._get_opto_das_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.pickle.core.PickleIO",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.pickle.core.PickleIO.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.prodml.core.ProdMLV2_0",
+        role: Role::Detect(Detector::Prodml),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.prodml.core.ProdMLV2_0.get_version",
+            ),
+            Mirror::function("dascore.io.prodml.utils._get_prodml_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.prodml.core.ProdMLV2_1",
+        role: Role::Detect(Detector::Prodml),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.prodml.core.ProdMLV2_0.get_version",
+            ),
+            Mirror::function("dascore.io.prodml.utils._get_prodml_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.prodml.core.ProdMLFlatV1",
+        role: Role::Detect(Detector::ProdmlFlat),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.prodml.core.ProdMLFlatV1.get_version",
+            ),
+            Mirror::function("dascore.io.prodml.utils._is_flat_prodml"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.puniu.core.PuniuV1",
+        role: Role::Detect(Detector::Puniu),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.puniu.core.PuniuV1.get_version"),
+            Mirror::function("dascore.io.puniu.utils._is_puniu"),
+            Mirror::function("dascore.io.puniu.utils._version"),
+            Mirror::function("dascore.io.puniu.utils._scalar"),
+            Mirror::function("dascore.io.puniu.utils._text"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.rsf.core.RSFV1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.rsf.core.RSFV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.segy.core.SegyV0_0",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.segy.core.SegyV1_0.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.segy.core.SegyV0_100",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.segy.core.SegyV1_0.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.segy.core.SegyV1_0",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.segy.core.SegyV1_0.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.segy.core.SegyV2_0",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.segy.core.SegyV1_0.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.segy.core.SegyV2_1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.segy.core.SegyV1_0.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.sentek.core.SentekV5",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.sentek.core.SentekV5.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.silixah5.core.SilixaH5V1",
+        role: Role::Detect(Detector::SilixaH5),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.silixah5.core.SilixaH5V1.get_version",
+            ),
+            Mirror::attr(
+                "_version_check",
+                "dascore.io.silixah5.utils._get_version_string",
+            ),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.silixah5.core.SilixaH5V2",
+        role: Role::Detect(Detector::SilixaCarina),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.silixah5.core.SilixaH5V1.get_version",
+            ),
+            Mirror::attr(
+                "_version_check",
+                "dascore.io.silixah5.utils._get_carina_version_string",
+            ),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.silixah5.core.SilixaH5V3",
+        role: Role::Detect(Detector::SilixaIdas2),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.silixah5.core.SilixaH5V1.get_version",
+            ),
+            Mirror::attr(
+                "_version_check",
+                "dascore.io.silixah5.utils._get_idas2_version_string",
+            ),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.sintela.core.SintelaBinaryV3",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.sintela.core.SintelaBinaryV3.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.sintela.core.SintelaProtobufV1",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.sintela.core.SintelaProtobufV1.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.sr4731.core.SR4731V200",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.sr4731.core.SR4731V200.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.tdms.core.TDMSFormatterV4713",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.tdms.core.TDMSFormatterV4713.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.terra15.core.Terra15FormatterV4",
+        role: Role::Detect(Detector::Terra15),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.terra15.core.Terra15FormatterV4.get_version",
+            ),
+            Mirror::function("dascore.io.terra15.utils._get_terra15_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.terra15.core.Terra15FormatterV5",
+        role: Role::Detect(Detector::Terra15),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.terra15.core.Terra15FormatterV4.get_version",
+            ),
+            Mirror::function("dascore.io.terra15.utils._get_terra15_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.terra15.core.Terra15FormatterV6",
+        role: Role::Detect(Detector::Terra15),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.terra15.core.Terra15FormatterV4.get_version",
+            ),
+            Mirror::function("dascore.io.terra15.utils._get_terra15_version_str"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.uptech.core.UptechH5V1",
+        role: Role::Detect(Detector::Uptech),
+        mirrors: &[
+            Mirror::attr(
+                "get_version",
+                "dascore.io.uptech.core.UptechH5V1.get_version",
+            ),
+            Mirror::function("dascore.io.uptech.utils._is_uptech"),
+        ],
+    },
+    Builtin {
+        class: "dascore.io.wav.core.WavIO",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.core.FiberIO.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.witsml.core.WITSMLV1400",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.witsml.core.WITSMLV1411.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.witsml.core.WITSMLV1411",
+        role: Role::RuledOut,
+        mirrors: &[Mirror::attr(
+            "get_version",
+            "dascore.io.witsml.core.WITSMLV1411.get_version",
+        )],
+    },
+    Builtin {
+        class: "dascore.io.xdas.core.XdasV1",
+        role: Role::Detect(Detector::Xdas),
+        mirrors: &[
+            Mirror::attr("get_version", "dascore.io.xdas.core.XdasV1.get_version"),
+            Mirror::function("dascore.io.xdas.utils.is_xdas_file"),
+        ],
+    },
+];
+pub const HASHES: &[(&str, &str)] = &[
+    (
+        "dascore.io.ai4eps.core.AI4EPSV1.get_version",
+        "6a2f4ab402ad2904711f69deca8d987e",
+    ),
+    (
+        "dascore.io.ai4eps.utils._is_ai4eps",
+        "c32b336b101d19ddd582957a90b431b0",
+    ),
+    (
+        "dascore.io.ap_sensing.core.APSensingV10.get_version",
+        "d63a2707b24b719f256a14aa24ee4060",
+    ),
+    (
+        "dascore.io.ap_sensing.utils._get_version_string",
+        "8140062cd24802770a7e963b0aa59178",
+    ),
+    (
+        "dascore.io.arrow.core.ArrowV1.get_version",
+        "3c1f62eade39c65753b948806ff60e20",
+    ),
+    (
+        "dascore.io.asdf.core.ASDFV1.get_version",
+        "92ff5b44cb4e8540df995bb7ad7aecfc",
+    ),
+    (
+        "dascore.io.asdf.utils.get_asdf_version",
+        "02e68d5865e906fc681d76cf07898a93",
+    ),
+    (
+        "dascore.io.core.FiberIO.get_format",
+        "64d2b2e1dd80e0e2825977897fe54117",
+    ),
+    (
+        "dascore.io.core.FiberIO.get_version",
+        "50de90536024a9ef4803274ccd95a6a1",
+    ),
+    (
+        "dascore.io.core.FiberIO.read",
+        "eae384919c9cbdee2d05ca0f94ecef47",
+    ),
+    (
+        "dascore.io.core.FiberIO.scan",
+        "f174fccd522ded32a4f31a49da306063",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1._prepare_array_reader",
+        "143def9e53410549e1c3d9a62e2fb261",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1._prepare_read",
+        "a2075439c614f5c0f1f1b79829ef6570",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1.get_metadata",
+        "c5de77fbd1fa060365ecc3c593ba1682",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1.get_version",
+        "1fd2d51de8c42aebe5ecdb4abc41fa6b",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1.read_array",
+        "5527f1d5ab8dae74d3c3aedd632ce82d",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_contents_from_patch_groups_generic",
+        "ceb0c55ecfd92d247d042aa5f8fbcfa2",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_coords",
+        "4f414ee5698036989afbcdf9f2033951",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_dims",
+        "b23bf3110d69e20f5b835ae69ebfe13e",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_metadata_from_group",
+        "aa13325588a3966ee4e74a258d21db4c",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_patch_group",
+        "2bd68c991f4d697819d124020da2d656",
+    ),
+    (
+        "dascore.io.dasdae.utils._is_legacy_file",
+        "054ba997b7f6e44b4807adc71c8d9bd1",
+    ),
+    (
+        "dascore.io.dasdae.utils._is_legacy_group",
+        "10c94739daa7494917b0a369a04effa6",
+    ),
+    (
+        "dascore.io.dasdae.utils._node_step",
+        "15ece9354cd1a9ce46c6b549498fcfbd",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_array",
+        "27fc91c70638a7a3fda0ceb55e1098d8",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_array_sample",
+        "64a5ced9e3524c8cb52e3f496e5e01da",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_coord",
+        "53d1a948bdb2497dcf940b617ee0dbfd",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_stored_coord",
+        "8fef05da97eeac21c7d114a9488a01c5",
+    ),
+    (
+        "dascore.io.dasdae.utils.read_grid_fields",
+        "174ec19e1d8a63d5c7cc1f7f1fad7a17",
+    ),
+    (
+        "dascore.io.dashdf5.core.DASHDF5.get_version",
+        "990bb37b545d78b392fae327427c4d82",
+    ),
+    (
+        "dascore.io.dashdf5.utils._get_cf_version_str",
+        "9431a2d3f144459ea284dd307a644f97",
+    ),
+    (
+        "dascore.io.dasvader.core.DASVaderV1.get_version",
+        "08a53bedf6638c08f58c67e2977dcda5",
+    ),
+    (
+        "dascore.io.dasvader.utils._get_reference_names",
+        "8803d1e67095cfc3c1517fc6f9fb341d",
+    ),
+    (
+        "dascore.io.dasvader.utils._is_dasvader_jld2",
+        "792b0ac222d3cd18dbf5428bea6ac233",
+    ),
+    (
+        "dascore.io.febus.a1utils._get_febus_version_str",
+        "563c21d34ff0a2c6c2ca1409cd4ebd37",
+    ),
+    (
+        "dascore.io.febus.core.Febus2.get_version",
+        "4e391cdce0771eb0ccfe5b0684e86e0c",
+    ),
+    (
+        "dascore.io.febus.core.FebusBSLH5V1.get_version",
+        "a311653a35ee85bd486ca3040e6834fe",
+    ),
+    (
+        "dascore.io.febus.core.FebusG1CSV1.get_version",
+        "a1c7b7e594c0cc66fb0020318f32000a",
+    ),
+    (
+        "dascore.io.febus.core.FebusMTXH5V1.get_version",
+        "3b570740b3c70e9121f6b21a8b2c124a",
+    ),
+    (
+        "dascore.io.febus.core.FebusT1V1.get_version",
+        "4a281be514a142db777affaa42a38dee",
+    ),
+    (
+        "dascore.io.febus.g1utils._bsl_version",
+        "dbc4d7ec588a1459bbb2726af650fe90",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_g1_h5_mapped_attrs",
+        "1ff96dcf2f6bc26d0fe57d1e2324d4be",
+    ),
+    (
+        "dascore.io.febus.g1utils._get_g1_h5_version",
+        "e2ee022e90623711fa9fc92ccf5c50fe",
+    ),
+    (
+        "dascore.io.febus.g1utils._mtx_version",
+        "e5ae2023ebc188fbf7dced31a105c326",
+    ),
+    (
+        "dascore.io.febus.t1utils._is_t1_file",
+        "cba4ccca59ffbe662660f7d635ca45f7",
+    ),
+    (
+        "dascore.io.gdr.core.GDR_V1.get_version",
+        "1ade150aae35d769312e59a5119665ca",
+    ),
+    (
+        "dascore.io.gdr.utils_das._get_version",
+        "62dae9149e3e513879cf031940997383",
+    ),
+    (
+        "dascore.io.h5simple.core.H5Simple.get_version",
+        "d82ac92335e93f5c9eb5d2f5ea494ca4",
+    ),
+    (
+        "dascore.io.h5simple.utils._has_required_arrays",
+        "89408c12f9f101c06c5d36fd68ddd17b",
+    ),
+    (
+        "dascore.io.h5simple.utils._is_h5simple",
+        "47e4b1ba44a8fe7d33e81a5d74b2f24c",
+    ),
+    (
+        "dascore.io.h5simple.utils._no_format_or_simple_specified",
+        "011a8f0f88b0911d1d5d74314807cdfa",
+    ),
+    (
+        "dascore.io.mseed.core.MSeedV2.get_version",
+        "225a0e40034f61ac92a82fcfa6ff1450",
+    ),
+    (
+        "dascore.io.netcdf.core.NetCDF3V1.get_version",
+        "79fdd7a2fc8d9f984b25e705e9db2ec9",
+    ),
+    (
+        "dascore.io.netcdf.core.NetCDFCFV18.get_version",
+        "2eb9f1e3c18738d810a1275bcb1a671b",
+    ),
+    (
+        "dascore.io.netcdf.core.NetCDFNoCF.get_version",
+        "f498b6f030483831c6bd2fc3358b40f8",
+    ),
+    (
+        "dascore.io.netcdf.core._takes_cf",
+        "d234fb1590a654b2ca62cd8662c329c1",
+    ),
+    (
+        "dascore.io.netcdf.utils.is_netcdf4_file",
+        "469dea136fe2cddf1bdcc6740307ad19",
+    ),
+    (
+        "dascore.io.neubrex.core.NeubrexDASV1.get_version",
+        "0dbf4a9e531ac880ca776dbb4a96fb4d",
+    ),
+    (
+        "dascore.io.neubrex.core.NeubrexRFSV1.get_version",
+        "730fcc41f1ea5366f742c8868bc20e80",
+    ),
+    (
+        "dascore.io.neubrex.utils_das._is_neubrex",
+        "b34ce3e7f13fe0694609658753cad591",
+    ),
+    (
+        "dascore.io.neubrex.utils_rfs._is_neubrex",
+        "5e2b49494fbf74b8ba6c403733939388",
+    ),
+    (
+        "dascore.io.nokia.core.NokiaOFDRH5V1.get_version",
+        "a84bc6b302d55194340f8864f50be8ff",
+    ),
+    (
+        "dascore.io.nokia.core.NokiaOFDRV1.get_version",
+        "0eb3ad58b4c826990baec2ce15e768f5",
+    ),
+    (
+        "dascore.io.odh4.core.ODH4V1.get_version",
+        "06eccb40b3c417b06af1eddb13e5ee8c",
+    ),
+    (
+        "dascore.io.odh4.utils._is_odh4",
+        "4e188e83db095f740a68df254ed3b2cd",
+    ),
+    (
+        "dascore.io.optodas.core.OptoDASV8.get_version",
+        "807a43a0598b8e9f0dc59b5c035dd20d",
+    ),
+    (
+        "dascore.io.optodas.utils._get_opto_das_version_str",
+        "81c3ff26fa58420aba701e57c8ebe111",
+    ),
+    (
+        "dascore.io.pickle.core.PickleIO.get_version",
+        "98ab0c02b4b985a95e40bfaa3f97f831",
+    ),
+    (
+        "dascore.io.prodml.core.ProdMLFlatV1.get_version",
+        "56e9cd8581b7853c9eee3fb7d655918f",
+    ),
+    (
+        "dascore.io.prodml.core.ProdMLV2_0.get_version",
+        "b3b979a8b27afdb8699a814208b9e2fe",
+    ),
+    (
+        "dascore.io.prodml.utils._get_prodml_version_str",
+        "0da18726d88cd73f86e353b6ea91f394",
+    ),
+    (
+        "dascore.io.prodml.utils._is_flat_prodml",
+        "84e8ee7b3a2c35548fe680585404aae3",
+    ),
+    (
+        "dascore.io.puniu.core.PuniuV1.get_version",
+        "c038d87a4c9a9964ea9f13538a01f553",
+    ),
+    (
+        "dascore.io.puniu.utils._is_puniu",
+        "05f72f308e67c2eceb1fcda4fcec50f3",
+    ),
+    (
+        "dascore.io.puniu.utils._scalar",
+        "14c00a8cfab52c9fd2d9955662ae7440",
+    ),
+    (
+        "dascore.io.puniu.utils._text",
+        "1624ceaf18575cf9273aa72e018c0cf4",
+    ),
+    (
+        "dascore.io.puniu.utils._version",
+        "ea3f22e2acaec3ed6493eb4344887517",
+    ),
+    (
+        "dascore.io.rsf.core.RSFV1.get_version",
+        "83ceba42250768a22c9c1168f79832e5",
+    ),
+    (
+        "dascore.io.segy.core.SegyV1_0.get_version",
+        "fb87d1ae3fe5d1ca2412b6f96be01720",
+    ),
+    (
+        "dascore.io.sentek.core.SentekV5.get_version",
+        "b6e4cc07e54fb5092f59376dcf2a50e4",
+    ),
+    (
+        "dascore.io.silixah5.core.SilixaH5V1.get_version",
+        "fa9395c5f03e6afdfbd4bed47cad9df2",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_carina_version_string",
+        "2809a0d446e038114b7279fb1a598cda",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_idas2_version_string",
+        "a1f03d7403a7090f68f10c98f2f3f09e",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_version_string",
+        "0998bb714eab699bf58e770d457e18aa",
+    ),
+    (
+        "dascore.io.sintela.core.SintelaBinaryV3.get_version",
+        "90dc6153b5fba2a72826c6c7d8de052d",
+    ),
+    (
+        "dascore.io.sintela.core.SintelaProtobufV1.get_version",
+        "798123244e2f64a87224c351f629be60",
+    ),
+    (
+        "dascore.io.sr4731.core.SR4731V200.get_version",
+        "0f88503aac9dc9616e6092f9917c0145",
+    ),
+    (
+        "dascore.io.tdms.core.TDMSFormatterV4713.get_version",
+        "e1c32770ea4e41a2d17eb24306d6e3bd",
+    ),
+    (
+        "dascore.io.terra15.core.Terra15FormatterV4.get_version",
+        "1f2ef6dd37f5d02780e522daf8fee0f7",
+    ),
+    (
+        "dascore.io.terra15.utils._get_terra15_version_str",
+        "9122e8e5d6ba77f026aaad91afdb017c",
+    ),
+    (
+        "dascore.io.uptech.core.UptechH5V1.get_version",
+        "cf5b6ebb906e2feb599d7bc55ff2261b",
+    ),
+    (
+        "dascore.io.uptech.utils._is_uptech",
+        "646fee5d4d5f328d2a41a3b8db2f58bf",
+    ),
+    (
+        "dascore.io.utils.resolve_keyed_source",
+        "da9d3c42d003950117a774399e1fb1f9",
+    ),
+    (
+        "dascore.io.utils.slice_dataset",
+        "481887eb15000a1908b4986e89f2e250",
+    ),
+    (
+        "dascore.io.utils.windows_to_slices",
+        "081250e32cacab6da7864530e6daf0a1",
+    ),
+    (
+        "dascore.io.witsml.core.WITSMLV1411.get_version",
+        "69e0d0ed872c44714e710ee948d79cc2",
+    ),
+    (
+        "dascore.io.xdas.core.XdasV1.get_version",
+        "2ae8af2e0a3976f83e8ca2dabbd7993f",
+    ),
+    (
+        "dascore.io.xdas.utils.is_xdas_file",
+        "b8be1f66ca1217a21997b093c30d8b9e",
+    ),
+    (
+        "dascore.utils.array.convert_bytes_to_strings",
+        "724ba20374bd7168510fdd16657da2e0",
+    ),
+    (
+        "dascore.utils.hdf5.h5_matches_structure",
+        "c16d3375ae69d4d52084d492b6799b75",
+    ),
+    (
+        "dascore.utils.misc._maybe_unpack",
+        "ad3e573599e7c1a0f526808b6bfe99ad",
+    ),
+    (
+        "dascore.utils.misc.maybe_get_items",
+        "d69c2465280474ccad73a445df6de236",
+    ),
+];

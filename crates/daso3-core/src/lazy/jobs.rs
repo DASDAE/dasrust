@@ -4,6 +4,7 @@
 
 use super::block::Block;
 use super::cast::{Plan, constant_bytes};
+use super::fill::Readers;
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
 
@@ -21,6 +22,9 @@ pub enum Native {
     Copy,
     /// Memory converted sample by sample.
     Convert(Plan),
+    /// A stored array a native kernel reads, in its stored dtype, then
+    /// converted where that is not the output's.
+    Read(Option<Plan>),
 }
 
 /// A box of one member the engine fills: the member, and the part of its
@@ -62,12 +66,19 @@ pub fn volume(start: &[i64], stop: &[i64]) -> i64 {
     start.iter().zip(stop).map(|(a, z)| z - a).product()
 }
 
-fn native(block: &Block, m: usize) -> Option<Native> {
+fn native(block: &Block, m: usize, readers: &dyn Readers) -> Option<Native> {
     let (via, out) = (block.cast_of(m), &block.dtype);
     match block.source_of(m) {
         Source::Constant(c) => constant_bytes(c.value, &c.dtype, via, out).map(Native::Fill),
         Source::Memory(memory) if via.is_none() && memory.dtype == *out => Some(Native::Copy),
         Source::Memory(memory) => Plan::new(&memory.dtype, via, out).map(Native::Convert),
+        Source::Stored(stored) if readers.claims(stored) => {
+            // a native read gives the samples as stored
+            if via.is_none() && stored.dtype == *out {
+                return Some(Native::Read(None));
+            }
+            Plan::new(&stored.dtype, via, out).map(|p| Native::Read(Some(p)))
+        }
         Source::Stored(_) => None,
     }
 }
@@ -88,23 +99,41 @@ pub fn source_windows(block: &Block, m: usize) -> (Vec<(i64, i64)>, Vec<i64>) {
     (windows, extents)
 }
 
-/// The work a valid block makes.
-pub fn plan(block: &Block) -> Work<'_> {
-    let natives: Vec<Option<Native>> = (0..block.len()).map(|m| native(block, m)).collect();
+/// The work a valid block makes, stored members a reader claims among the
+/// engine's.
+pub fn plan<'a>(block: &'a Block, readers: &dyn Readers) -> Work<'a> {
+    let natives: Vec<Option<Native>> = (0..block.len())
+        .map(|m| native(block, m, readers))
+        .collect();
+    let mut work = tasked(block, natives, |_| true);
     let item = block.dtype.dtype.itemsize() as i64;
-    let native_bytes: i64 = (0..block.len())
-        .filter(|&m| natives[m].is_some())
+    work.native_bytes = (0..block.len())
+        .filter(|&m| work.natives[m].is_some())
         .map(|m| volume(block.out_start(m), block.out_stop(m)) * item)
         .sum();
-    let (axis, bounds) = bands(block, native_bytes);
-    let mut bands = vec![vec![]; bounds.len().saturating_sub(1).max(1)];
+    let (axis, bounds) = bands(block, work.native_bytes);
+    work.bands = vec![vec![]; bounds.len().saturating_sub(1).max(1)];
+    for m in 0..block.len() {
+        if work.natives[m].is_some() {
+            cut(block, m, axis, &bounds, &mut work.bands);
+        }
+    }
+    work
+}
+
+/// The host's tasks for the members `wanted` keeps of those no native work
+/// fills: a resource's stored members together.
+pub fn tasked<'a>(
+    block: &'a Block,
+    natives: Vec<Option<Native>>,
+    wanted: impl Fn(usize) -> bool,
+) -> Work<'a> {
     let mut tasks: Vec<Task<'_>> = vec![];
     // The task each resource's members join, by (path, format, version).
     let mut resources: Vec<(&str, &str, &str)> = vec![];
     let mut at: Vec<usize> = vec![];
     for (m, how) in natives.iter().enumerate() {
-        if how.is_some() {
-            cut(block, m, axis, &bounds, &mut bands);
+        if how.is_some() || !wanted(m) {
             continue;
         }
         let (windows, extent) = source_windows(block, m);
@@ -133,9 +162,9 @@ pub fn plan(block: &Block) -> Work<'_> {
     }
     Work {
         natives,
-        bands,
+        bands: vec![],
         tasks,
-        native_bytes,
+        native_bytes: 0,
     }
 }
 

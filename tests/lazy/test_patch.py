@@ -115,7 +115,9 @@ class TestUnread:
         both(lambda dc: UNREAD[name](read(dc, path)))
 
     def test_only_the_window_is_read(self, path, monkeypatch):
-        """The reader is asked for the window the methods kept, once."""
+        """With native readers off, the reader is asked for the window the
+        methods kept, once.
+        """
         windows = []
         original = dascore.io.core._open_array_reader
 
@@ -126,7 +128,8 @@ class TestUnread:
         monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
         out = UNREAD["chain"](read(daso3, path))
         assert not windows
-        out.data
+        with daso3.native_readers(False):
+            out.data
         assert windows == [((10, 20), (0, 101))]
 
     @pytest.mark.parametrize("name", METADATA)

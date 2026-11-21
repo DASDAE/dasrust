@@ -27,6 +27,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **One implementation of selection.** It serves patches and the catalog alike.
 - **The relation.** A typed Arrow table that stays in the engine. It runs from the index through selection, planning (chunk, gaps, coverage, union, concatenate, derived catalogs) and output. pandas appears only where the public API returns a frame.
 - **Lazy arrays.** A recipe over sources: slicing composes, and data fills buffers through the engine, with the GIL released. Patch data can be a lazy array.
+- **Processing.** dascore's processors run unchanged. daso3 is an array backend for them: patch data is a daso3 array, and compute dispatches through dascore's kernel registry to Rust kernels, or to bridge kernels that run dascore's numpy kernel without a copy (`docs/design/processing-compat.md` §5).
 - **Readers.** Native kernels for HDF5 formats. dascore's FiberIO serves every other format, and its outputs convert to daso3 objects at the edge.
 
 ## Phases
@@ -40,6 +41,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **D2 Patch and lazy arrays.** `daso3.Patch`/`PatchMeta` subclass dascore's and override construction only (`docs/design/processing-compat.md`, mechanism (e)). Rust coordinates come in, while dascore's `PatchAttrs` stay until D3. Lazy arrays move to Rust, and the core processing subset runs from dascore.
 - **D3 Spool and catalog.** The index, the relation, selection, planning and the MVP spool API.
 - **D4 Readers.** Native DASDAE, PRODML, Febus and Terra15 kernels, then OptoDAS, Sintela and Silixa H5. Every other format goes through dascore's FiberIO.
+- **K Kernels.** Rust kernels for the gate subset, registered for the `daso3` backend through dascore's `dascore.kernels` entry points. Each replaces a bridge kernel only when measured faster than dascore's numpy kernel.
 - **D5 Packaging.** Wheels for Linux, macOS, Windows, free-threaded Python and Pyodide, plus CI.
 - **S Scale pass.** Runs at 1M and 10M patches, and fixes for what they show.
 

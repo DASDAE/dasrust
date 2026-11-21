@@ -22,7 +22,7 @@ This is the slice of dascore dev's public API that daso3 implements, with each p
 - Properties: `data`, `coords`, `dims`, `attrs`, `shape`, `ndim`, `size`, `dtype`.
 - Methods: `new`, `update`, `update_attrs`, `update_coords`, `select`, `unselect`, `transpose`, `squeeze`, `append_dims`, `rename_coords`, `set_dims`, `set_units`, `convert_units`, `simplify_units`, `drop_coords`, `drop_private_coords`, `sort_coords`, `snap_coords`, `flip`, `order`, `get_coord`, `get_array`, `get_axis`, `coords_from_df`, `make_broadcastable_to`, `equals`, `get_patch_name`, `__repr__`.
 
-**Processing from dascore: the gate subset.** These run from dascore's own code on daso3 patches, and their boundary tests must pass:
+**Processing from dascore: the gate subset.** These run from dascore's own code on daso3 patches, and their boundary tests must pass. Their compute dispatches through dascore's kernel registry to daso3's array backend: bridge kernels first, then Rust kernels where measured faster (`docs/design/processing-compat.md` §5).
 - `pass_filter`, `decimate`, `resample`, `interpolate`, `detrend`, `demean`, `taper`, `normalize`, `standardize`;
 - `dft`, `idft`, `hilbert`, `envelope`, `differentiate`, `integrate`;
 - `mean`, `sum`, `max`, `min`, `std`, `rolling`, `roll`, `pad`, `fillna`, `dropna`, `where`.

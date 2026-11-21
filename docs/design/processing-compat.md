@@ -166,6 +166,32 @@ Ordered list of what D2 must handle:
 11. **`get_coord_manager` sites.** dft and idft (and stft, istft and tile_apply outside the gate) pass every coordinate of the patch to dascore's `get_coord_manager`, which keeps a coordinate untouched only when it is a dascore `BaseCoord` with a grid and otherwise rebuilds it from `model_dump`. The cached twin keeps each dump cheap. Bench rows measure the cost: `dft` then `idft` on the example patch and on a patch with six coordinates. Whether `get_coord_tuple_map` returns the twins themselves, so dascore's short-circuit applies, is decided after that measurement, since it would hand dascore coordinates to users.
 12. **Provenance.** daso3's namespace forwards to dascore the names it does not define. A checked-in list classifies each forwarded name at the pin: "pure" names (units, exceptions, config, constants) are forwarded, and "producers" (anything returning patches, spools, coordinates or managers) are implemented, wrapped or raise. A test fails on an unclassified name. The comparator fails any coordinate, manager, patch or spool on the daso3 side whose class module is not daso3's (coordinates.md §6).
 
+## 5. Processing kernels: daso3 as an array backend
+
+Direction (Derrick's idea, 2026-11-21; confirmed or revised when D2 starts): daso3 writes no patch processor of its own. It plugs Rust kernels into dascore's processor as an array backend.
+
+**The seam at the pin.** dascore's `PatchProcessor` already splits an operation in two:
+- `get_metadata(meta)` derives the output metadata and a kernel plan from metadata alone. On a daso3 patch this runs on daso3 coordinates through mechanism (e).
+- The compute is found by `PatchProcessor.kernel_for(meta.backend)`, where the backend is `backend_name(patch._data)`. Kernels come from `register_kernel(cls, backend)`, and `_load_kernel_plugin` loads the `dascore.kernels` entry points named for a backend the first time a patch of that backend is processed.
+
+So daso3 needs no change in dascore for this route.
+
+**How daso3 uses it.**
+1. **The array.** Patch data is a daso3 array over Arrow buffers, eager or lazy, with `__array_namespace__`. dascore names a backend by its namespace's top-level package, so the backend is `daso3`. `patch.data` returns that array, as dascore's `Patch.data` already returns lazy and dask arrays. numpy reads it without a copy through the buffer protocol. It is read-only, as dascore's patch arrays are.
+2. **Rust kernels.** daso3's `pyproject.toml` declares a `dascore.kernels` entry point named `daso3`. Loading it registers a kernel for each operation that has one in Rust. A kernel takes `(processor, data, **plan)` with the plan dascore derived, runs in the engine with the GIL released on the one pool, and returns a daso3 array.
+3. **Lazy chains.** On a lazy array a kernel adds a node to the recipe instead of computing, using the processor's `chunk_contract` and `halo`. A processing chain then runs inside the fill engine's chunk jobs (`lazy-and-readers.md` §4.1).
+4. **Everything else.** At plugin load, every processor without a Rust kernel gets a bridge kernel: a numpy view in, dascore's own `numpy_kernel` (or `kernel`), and the result wrapped back as a daso3 array. No `NumpyFallbackWarning` is raised, and warnings match dascore's. A processor defined after the load (out of tree) falls back as dascore's `numpy_fallback` setting says.
+
+**What follows.**
+- daso3 has no processor classes, and `PatchProcessor` stays dascore's: the MVP defers it because it runs unchanged.
+- The gate subset first passes on bridge kernels. Rust kernels then replace bridges one at a time, each kept only when its ledger row beats dascore's numpy kernel on the same patch.
+- Metadata stays single-sourced in dascore's `get_metadata`. daso3 reimplements compute only, never the metadata rules.
+
+**Open.**
+- **The data type.** `type(patch.data)` is daso3's array, not `np.ndarray`, so an `isinstance(x, np.ndarray)` check in user code fails. Logged as a deviation, or `.data` hands out a numpy view while `_data` keeps the array; but dascore's processor reads `patch.data` and dispatches on `_data`, so the second needs care.
+- **The backend's name.** It is `daso3`, from the namespace package. Calling it `arrow` would need a one-line dascore change letting an array name its own backend.
+- **Subclasses.** `kernel_for` reads each class's own registrations, so a Rust kernel registered on a parent processor does not answer for a subclass. Bridges are registered per class for the same reason.
+
 ## Decisions for Derrick
 
 - **Mechanism (e), with no change to dascore.** The hook in (d) waits until the plan's later step, and it removes conversion sites rather than reworking daso3.

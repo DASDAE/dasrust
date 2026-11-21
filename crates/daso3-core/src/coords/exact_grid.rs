@@ -136,6 +136,11 @@ impl ExactGrid {
     /// Refuse a grid whose labels, or the arithmetic reaching them, do not
     /// fit its dtype (`_check_grid`).
     pub fn check(&self, dtype: &DType) -> Result<()> {
+        self.check_named(dtype, dtype.to_string())
+    }
+
+    /// `check`, naming the dtype as the coordinate states it.
+    pub fn check_named(&self, dtype: &DType, name: String) -> Result<()> {
         let ty = match dtype {
             DType::Int(t) => *t,
             _ => IntTy::I64,
@@ -153,7 +158,7 @@ impl ExactGrid {
                 self.num,
                 self.den,
                 self.origin,
-                dtype.clone()
+                name
             ));
         }
         Ok(())

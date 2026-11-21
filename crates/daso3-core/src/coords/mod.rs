@@ -4,12 +4,17 @@
 pub mod blank;
 pub mod build;
 pub mod change;
+pub mod concat;
 pub mod error;
 pub mod exact_grid;
 pub mod float_grid;
 pub mod identity;
 pub mod index;
 pub mod numeric;
+pub mod query;
 pub mod run;
+pub mod seams;
 pub mod select;
+pub mod summary;
+pub mod units;
 pub mod window;

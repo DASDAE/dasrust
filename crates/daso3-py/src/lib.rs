@@ -1,7 +1,7 @@
 //! Python bindings for the daso3 engine, built as `daso3._engine`.
 
 mod convert;
-mod coord;
+pub mod coord;
 mod errors;
 
 use pyo3::prelude::*;
@@ -17,5 +17,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(coord::coord_from_labels, m)?)?;
     m.add_function(wrap_pyfunction!(coord::coord_blank, m)?)?;
     m.add_function(wrap_pyfunction!(coord::coord_new, m)?)?;
+    m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
+    m.add_function(wrap_pyfunction!(coord::grid_coord, m)?)?;
     Ok(())
 }

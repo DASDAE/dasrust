@@ -55,6 +55,17 @@ def _value(rng, coord):
     return label
 
 
+def _real(rng, coord):
+    """A value to move a limit to: a label, between two, or outside; never open."""
+    value = _value(rng, coord)
+    if hasattr(value, "units"):
+        value = value.magnitude
+    if value is None or value is ... or (isinstance(value, float) and value != value):
+        labels = _labels(coord)
+        return labels[0] if len(labels) else 0
+    return value
+
+
 def _offset(rng, coord):
     """A relative offset: from the start, from the end, or a percent."""
     labels = _labels(coord)
@@ -160,6 +171,198 @@ def _not_scalar(coord):
     return coord.ndim > 0
 
 
+UNIT_CHOICES = [None, "m", "km", "ft", "s", "10 m", "degC", "K", "dimensionless", "1/s"]
+
+
+def _units(rng):
+    return _pick(rng, UNIT_CHOICES)
+
+
+def _step_like(rng, coord):
+    """A step to set: the coordinate's own kind, scaled, or odd."""
+    step = coord.step
+    if _time(coord):
+        return _pick(rng, [np.timedelta64(2, "s"), np.timedelta64(500, "ms"), 0.25])
+    if step is None or isinstance(step, tuple):
+        return _pick(rng, [1, 0.5, 2.0])
+    return _pick(rng, [step * 2, step / 2, step, -step, 3])
+
+
+def update_params(rng, coord):
+    """Keyword arguments of update."""
+    choice = rng.random()
+    if choice < 0.25:
+        return {"min": _real(rng, coord)}
+    if choice < 0.45:
+        return {"max": _real(rng, coord)}
+    if choice < 0.6:
+        return {"step": _step_like(rng, coord)}
+    if choice < 0.75:
+        return {"units": _units(rng)}
+    labels = _labels(coord)
+    if len(labels) and coord.ndim == 1:
+        return {"values": labels[::-1].copy()}
+    return {"min": _real(rng, coord), "max": _real(rng, coord)}
+
+
+def limits_params(rng, coord):
+    """Arguments of update_limits: one, two or all three of min, max, step."""
+    out = {}
+    for name in ("min", "max", "step"):
+        if rng.random() < 0.45:
+            out[name] = _step_like(rng, coord) if name == "step" else _real(rng, coord)
+    return out
+
+
+def new_params(rng, coord):
+    """Keyword arguments of new."""
+    choice = rng.random()
+    if choice < 0.2:
+        return {}
+    if choice < 0.4:
+        return {"units": _units(rng)}
+    if choice < 0.55:
+        return {"step": _step_like(rng, coord)}
+    if choice < 0.7:
+        return {"start": _real(rng, coord)}
+    if choice < 0.8:
+        return {"shape": (int(rng.integers(0, 12)),)}
+    if choice < 0.9:
+        return {"dtype": coord.dtype}
+    labels = _labels(coord)
+    return {"values": labels[: max(1, len(labels) // 2)]} if len(labels) else {}
+
+
+def length_params(rng, coord):
+    """The length of change_length."""
+    n = coord.shape[0] if coord.shape else 1
+    return {"length": _pick(rng, [n, n + 3, max(n - 2, 0), 0, 1, -1])}
+
+
+def units_params(rng, coord):
+    """Arguments of set_units and convert_units."""
+    return {"units": _units(rng)}
+
+
+def snap_params(rng, coord):
+    """Arguments of snap."""
+    out = {}
+    if rng.random() < 0.3:
+        out["step"] = _step_like(rng, coord)
+    if rng.random() < 0.3:
+        out["max_shift"] = _pick(rng, [0.1, 0.5, 2, 10])
+    if rng.random() < 0.5:
+        out["warn"] = True
+    return out
+
+
+def sort_params(rng, coord):
+    """Arguments of sort."""
+    return {"reverse": bool(rng.random() < 0.5)}
+
+
+def reduce_params(rng, coord):
+    """The dim_reduce of reduce_coord."""
+    names = ["empty", "squeeze", "mean", "median", "min", "max", "sum", "std", "first"]
+    return {"dim_reduce": _pick(rng, [*names, "last", "nope"])}
+
+
+def count_params(rng, coord):
+    """Arguments of get_sample_count."""
+    if rng.random() < 0.3:
+        return {"value": _pick(rng, [0, 3, 7, 2.5]), "samples": True}
+    labels = _labels(coord)
+    if _time(coord):
+        value = _pick(rng, [np.timedelta64(3, "s"), 1.5, np.timedelta64(10, "ms")])
+    elif len(labels) and labels.dtype.kind in "iuf":
+        span = float(np.nanmax(labels)) - float(np.nanmin(labels))
+        value = _pick(rng, [span / 3, span, span * 2, 0.0])
+        if coord.units is not None and rng.random() < 0.3:
+            value = value * coord.units
+    else:
+        value = 1
+    return {"value": value, "enforce_lt_coord": bool(rng.random() < 0.3)}
+
+
+def next_params(rng, coord):
+    """Arguments of get_next_index."""
+    flags = {
+        "allow_out_of_bounds": bool(rng.random() < 0.3),
+        "relative": bool(rng.random() < 0.2),
+    }
+    if rng.random() < 0.3:
+        positions = rng.integers(-3, (coord.shape[0] if coord.shape else 1) + 3, 3)
+        return {
+            "value": _pick(rng, [positions, int(positions[0])]),
+            "samples": True,
+            **flags,
+        }
+    if flags["relative"]:
+        return {"value": _offset(rng, coord), **flags}
+    value = _value(rng, coord)
+    if hasattr(value, "units"):
+        value = value.magnitude
+    if value is None or value is ...:
+        value = _labels(coord)[:2] if len(_labels(coord)) else 0
+    return {"value": value, **flags}
+
+
+def gaps_params(rng, coord):
+    """Arguments of get_discontinuities."""
+    kind = _pick(rng, ["all", "gaps", "gaps", "bad"])
+    if _time(coord):
+        tolerance = _pick(rng, [None, 0.5, np.timedelta64(1, "s")])
+    else:
+        tolerance = _pick(rng, [None, 0, 0.5, 2])
+    return {"kind": kind, "tolerance": tolerance}
+
+
+def range_params(rng, coord):
+    """Arguments of coord_range."""
+    return {"extend": bool(rng.random() < 0.5)}
+
+
+def summary_params(rng, coord):
+    """Arguments of to_summary."""
+    return {"dims": _pick(rng, [(), ("time",)])}
+
+
+def _summary_round_trip(coord, dims):
+    summary = coord.to_summary(dims=dims)
+    return summary, summary.to_coord()
+
+
+def concat_params(rng, coord):
+    """Cuts of the coordinate into pieces, with gaps, in some order."""
+    n = coord.shape[0] if coord.shape else 0
+    cuts = sorted(set(rng.integers(0, max(n, 1), int(rng.integers(1, 4))).tolist()))
+    gaps = [int(rng.integers(0, 3)) for _ in cuts]
+    order = rng.permutation(len(cuts) + 1).tolist()
+    return {"cuts": cuts, "gaps": gaps, "order": order}
+
+
+def _concat(coord, cuts, gaps, order):
+    """The pieces of a coordinate between cuts, dropping gaps, concatenated."""
+    pieces, start = [], 0
+    for cut, gap in zip(cuts, gaps, strict=True):
+        pieces.append(coord[start:cut])
+        start = cut + gap
+    pieces.append(coord[start:])
+    module = dascore if isinstance(coord, dascore.core.coords.BaseCoord) else daso3
+    return module.core.concat_coords(*[pieces[i] for i in order])
+
+
+def other_params(rng, coord):
+    """Another coordinate built from this one, to compare or align with."""
+    n = coord.shape[0] if coord.shape else 0
+    start = int(rng.integers(0, max(n, 1)))
+    return {"start": start, "stop": _pick(rng, [None, start + 3, n])}
+
+
+def _other(coord, start, stop):
+    return coord if coord.ndim != 1 else coord[start:stop]
+
+
 @dataclass(frozen=True)
 class Op:
     """One operation: how often it is drawn, its parameters, and the call."""
@@ -181,6 +384,31 @@ OPS = (
     Op("getitem", 3, item_params, _getitem),
     Op("index", 1, index_params, lambda c, **kw: c.index(**kw)),
     Op("empty", 0.5, empty_params, lambda c, **kw: c.empty(**kw), _not_scalar),
+    Op("update", 2, update_params, lambda c, **kw: c.update(**kw)),
+    Op("update_limits", 1.5, limits_params, lambda c, **kw: c.update_limits(**kw)),
+    Op("new", 1.5, new_params, lambda c, **kw: c.new(**kw)),
+    Op("change_length", 1, length_params, lambda c, **kw: c.change_length(**kw)),
+    Op("set_units", 0.7, units_params, lambda c, **kw: c.set_units(**kw)),
+    Op("convert_units", 1, units_params, lambda c, **kw: c.convert_units(**kw)),
+    Op("simplify_units", 0.3, lambda r, c: {}, lambda c: c.simplify_units()),
+    Op("snap", 1.5, snap_params, lambda c, **kw: c.snap(**kw)),
+    Op("sort", 1, sort_params, lambda c, **kw: c.sort(**kw)),
+    Op("reduce_coord", 1, reduce_params, lambda c, **kw: c.reduce_coord(**kw)),
+    Op("sample_count", 1, count_params, lambda c, **kw: c.get_sample_count(**kw)),
+    Op("next_index", 1, next_params, lambda c, **kw: c.get_next_index(**kw)),
+    Op("discontinuities", 1, gaps_params, lambda c, **kw: c.get_discontinuities(**kw)),
+    Op("coord_range", 0.7, range_params, lambda c, **kw: c.coord_range(**kw)),
+    Op("summary", 1, summary_params, _summary_round_trip),
+    Op("concat", 1.5, concat_params, _concat),
+    Op("equals", 0.7, other_params, lambda c, **kw: c == _other(c, **kw)),
+    Op(
+        "approx_equal",
+        0.5,
+        other_params,
+        lambda c, **kw: c.approx_equal(_other(c, **kw)),
+    ),
+    Op("align_to", 0.7, other_params, lambda c, **kw: c.align_to(_other(c, **kw))),
+    Op("segments", 0.5, lambda r, c: {}, lambda c: c.segments),
 )
 BY_NAME = {op.name: op for op in OPS}
 
@@ -190,7 +418,13 @@ COORDS = (dascore.core.coords.BaseCoord, daso3.core.NumericCoord)
 
 def _coord_of(result):
     """The coordinate an operation's result goes on with, if any."""
-    out = result[0] if isinstance(result, tuple) else result
+    out = result
+    while isinstance(out, tuple) and out:
+        out = (
+            out[-1]
+            if isinstance(out[-1], COORDS) and not isinstance(out[0], COORDS)
+            else out[0]
+        )
     return out if isinstance(out, COORDS) else None
 
 

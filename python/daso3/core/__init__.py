@@ -2,9 +2,9 @@
 
 import dascore.core
 
-from daso3.core.coords import NumericCoord, get_coord
+from daso3.core.coords import CoordSummary, NumericCoord, concat_coords, get_coord
 
-__all__ = ["NumericCoord", "get_coord"]
+__all__ = ["CoordSummary", "NumericCoord", "concat_coords", "get_coord"]
 
 
 def __getattr__(name: str):

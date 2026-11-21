@@ -1,0 +1,51 @@
+//! A coordinate's summary: the fields `CoordSummary` is built from.
+
+use crate::coords::error::Result;
+use crate::coords::numeric::NumericCoord;
+use crate::coords::run::Run;
+use crate::coords::seams::{Record, run_records};
+use crate::values::Num;
+
+pub struct Summary {
+    pub min: Num,
+    pub max: Num,
+    /// One grid's step; None for anything else, and for an exact grid on a
+    /// coarse time unit, whose labels floor a nanosecond grid.
+    pub step: Option<Num>,
+    pub len: usize,
+    pub data_id: String,
+    pub run_count: usize,
+    /// The segments, kept for more than one and at most `max_index_runs`.
+    pub runs: Option<Vec<Record>>,
+    /// `step_numerator`, `step_denominator`, `origin_offset` of an exact grid.
+    pub terms: Option<(i128, i128, i128)>,
+}
+
+/// The summary fields of a coordinate (`to_summary`).
+pub fn summary(coord: &NumericCoord, limit: usize) -> Result<Summary> {
+    let records = run_records(coord)?;
+    let mut step = if coord.evenly_sampled() {
+        coord.step
+    } else {
+        None
+    };
+    let mut terms = None;
+    if let Some(Run::Exact(g)) = coord.grid() {
+        if coord.num_dtype().tick_scale() != Some(1) {
+            step = None;
+        } else {
+            terms = Some((g.num, g.den, g.phase));
+        }
+    }
+    let run_count = records.len();
+    Ok(Summary {
+        min: coord.min()?,
+        max: coord.max()?,
+        step,
+        len: coord.shape.first().copied().unwrap_or(1),
+        data_id: coord.data_id()?,
+        run_count,
+        runs: (1 < run_count && run_count <= limit).then_some(records),
+        terms,
+    })
+}

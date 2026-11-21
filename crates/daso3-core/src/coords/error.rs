@@ -18,6 +18,9 @@ pub enum Kind {
     Value,
     Index,
     Type,
+    /// numpy refusing a ufunc for these operand types; the template's
+    /// first argument names the ufunc and the next two the dtypes.
+    UFunc,
     Overflow,
     ZeroDivision,
     NotImplemented,
@@ -35,8 +38,12 @@ pub enum Arg {
     DType(DType),
     /// Several dtypes, printed as the Python set of them.
     DTypeSet(Vec<DType>),
+    /// Several coordinate dtypes, byte order kept, printed as a set.
+    CoordDTypes(Vec<crate::coords::numeric::CoordDType>),
     /// The coordinate the failing call was made on, printed as its repr.
     This,
+    /// An array, printed as numpy prints it.
+    Column(crate::values::Column),
     /// A value the bindings hold, by position among the call's inputs.
     Input(usize),
 }
@@ -89,6 +96,38 @@ impl From<DType> for Arg {
     }
 }
 
+/// Where dascore calls its coordinate constructor, which decides the input
+/// a pydantic `ValidationError` shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Site {
+    /// `_range_coord`: runs, units, dtype.
+    Range,
+    /// `_blank_coord`: runs, step, units, dtype.
+    Blank,
+    /// `from_labels` and `_exact_coord`: runs, units, dtype.
+    Labels,
+    /// `_with_runs`: runs, units, dtype, step, sources.
+    WithRuns,
+    /// `concat_coords`: runs, sources, dtype, units.
+    Concat,
+    /// `_convert_units`: runs, units, dtype, step.
+    Units,
+    /// `get_coord(runs=...)`: runs, sources, units, dtype, step.
+    Runs,
+}
+
+/// The constructor input a validation error shows.
+#[derive(Clone, Debug)]
+pub struct Validator {
+    pub site: Site,
+    pub runs: Vec<crate::coords::run::Run>,
+    /// Whether stored runs were given as the arrays they hold.
+    pub arrays: bool,
+    pub dtype: Option<crate::coords::numeric::CoordDType>,
+    pub units: Option<std::sync::Arc<str>>,
+    pub step: Option<Num>,
+}
+
 /// An error, as a class and a message to format.
 #[derive(Clone, Debug)]
 pub struct Error {
@@ -96,6 +135,9 @@ pub struct Error {
     /// A Python `str.format` template; `{}` fields take `args` in order.
     pub template: String,
     pub args: Vec<Arg>,
+    /// Set where dascore raises the error inside a pydantic validator,
+    /// which wraps it in a `ValidationError`.
+    pub validator: Option<Box<Validator>>,
 }
 
 impl Error {
@@ -104,7 +146,21 @@ impl Error {
             kind,
             template: template.into(),
             args,
+            validator: None,
         }
+    }
+
+    /// This error as raised inside dascore's constructor: the value errors
+    /// pydantic wraps.
+    pub fn in_validator(mut self, validator: Validator) -> Error {
+        let wrapped = matches!(
+            self.kind,
+            Kind::Coord | Kind::Parameter | Kind::Value | Kind::Assertion | Kind::TimeOverflow
+        );
+        if wrapped && self.validator.is_none() {
+            self.validator = Some(Box::new(validator));
+        }
+        self
     }
 
     /// A `CoordError` with a fixed message.
@@ -156,7 +212,7 @@ impl From<NumError> for Error {
     fn from(error: NumError) -> Error {
         match error {
             NumError::Types { op, a, b } => Error::new(
-                Kind::Type,
+                Kind::UFunc,
                 "ufunc '{}' cannot use operands with types {!r} and {!r}",
                 vec![
                     Arg::Str(op.to_string()),

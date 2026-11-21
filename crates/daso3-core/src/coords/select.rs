@@ -363,7 +363,7 @@ pub fn get_index(coord: &NumericCoord, value: Option<Num>, forward: bool) -> Res
                 &Column::from_nums(&value.dtype(), [value]).expect("numeric"),
             )?
             .get(0);
-            match float_index(coord, g, value, forward)? {
+            match float_index(coord, g, value, forward, false)? {
                 Some(i) => i,
                 None => return Ok(None),
             }
@@ -387,6 +387,25 @@ pub fn get_index(coord: &NumericCoord, value: Option<Num>, forward: bool) -> Res
         return Ok(None);
     }
     Ok(Some(out))
+}
+
+/// `_get_index` of one value of an array (its `Sized` path): an exact grid
+/// answers by ticks with no end checks, a float grid rounds with numpy.
+pub fn index_many(coord: &NumericCoord, value: Num, forward: bool) -> Result<i64> {
+    match coord.grid() {
+        Some(Run::Exact(g)) if g.num != 0 => {
+            Ok(g.index_of(bound_tick(coord, value, forward)?, forward) as i64)
+        }
+        Some(Run::Float(g)) => {
+            let value = onto_grid(
+                coord,
+                &Column::from_nums(&value.dtype(), [value]).expect("numeric"),
+            )?
+            .get(0);
+            Ok(float_index(coord, g, value, forward, true)?.map_or(i64::MIN, |x| x as i64))
+        }
+        _ => Ok(get_index(coord, Some(value), forward)?.map_or(i64::MIN, |x| x as i64)),
+    }
 }
 
 /// The index of each value in stored labels, found by search (`_searched_index`).
@@ -485,6 +504,7 @@ fn float_index(
     grid: &FloatGrid,
     value: Num,
     forward: bool,
+    array: bool,
 ) -> Result<Option<i128>> {
     let n = coord.len()? as i128;
     if grid.parent.is_some() {
@@ -498,6 +518,20 @@ fn float_index(
         return Ok(Some(out));
     }
     let (start, step) = (grid.origin, grid.step);
+    if array {
+        // np.round(x, 10) of the array path, then the reached-label check
+        let ratio = crate::values::num::quietly(|| (value - start).and_then(|d| d / step))?
+            .cast(NumTy::PyFloat)
+            .as_f64();
+        let fraction = crate::values::exact::np_round(ratio, 10);
+        let out = if forward {
+            fraction.ceil()
+        } else {
+            fraction.floor()
+        };
+        let out = out.clamp(-9.2e18, 9.2e18) as i128;
+        return include_reached(coord, grid, value, out, forward).map(Some);
+    }
     let ratio = (value - start)? / step;
     let fraction = match ratio {
         Err(crate::values::NumError::ZeroDivision(_)) => {

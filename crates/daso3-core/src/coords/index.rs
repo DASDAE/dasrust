@@ -289,12 +289,17 @@ pub fn take(
 
 /// Labels computed for a coordinate, stored in its dtype and byte order.
 pub fn stored(values: &Column, dtype: &CoordDType) -> Store {
+    stored_shaped(values, dtype, vec![values.len()])
+}
+
+/// Labels stored with a shape, as an N-d window's labels are.
+pub fn stored_shaped(values: &Column, dtype: &CoordDType, shape: Vec<usize>) -> Store {
     let mut bytes = values.to_bytes();
     let width = values.dtype().itemsize();
     if dtype.big_endian && width > 1 {
         bytes.chunks_exact_mut(width).for_each(<[u8]>::reverse);
     }
-    Store::new(values.dtype(), dtype.big_endian, vec![values.len()], bytes)
+    Store::new(values.dtype(), dtype.big_endian, shape, bytes)
 }
 
 /// `get_coord(data=values, units=coord.units, snap=...)` of labels computed

@@ -149,7 +149,7 @@ impl NumericCoord {
         };
         for run in &runs {
             if let Run::Exact(g) = run {
-                g.check(&dtype.dtype)?;
+                g.check_named(&dtype.dtype, dtype.name())?;
             }
         }
         let units = if dtype.dtype.is_time() {
@@ -189,6 +189,37 @@ impl NumericCoord {
         })
     }
 
+    /// `new` as called from `site`, so a validation error shows its input.
+    pub fn at(
+        site: crate::coords::error::Site,
+        runs: Vec<Run>,
+        dtype: Option<CoordDType>,
+        units: Option<Arc<str>>,
+        step: Option<Num>,
+    ) -> Result<NumericCoord> {
+        NumericCoord::shown(site, false, runs, dtype, units, step)
+    }
+
+    /// `at`, stating whether stored runs were given as arrays.
+    pub fn shown(
+        site: crate::coords::error::Site,
+        arrays: bool,
+        runs: Vec<Run>,
+        dtype: Option<CoordDType>,
+        units: Option<Arc<str>>,
+        step: Option<Num>,
+    ) -> Result<NumericCoord> {
+        let validator = crate::coords::error::Validator {
+            site,
+            runs: runs.clone(),
+            arrays,
+            dtype: dtype.clone(),
+            units: units.clone(),
+            step,
+        };
+        NumericCoord::new(runs, dtype, units, step).map_err(|e| e.in_validator(validator))
+    }
+
     /// One stored run holding these labels exactly (`from_labels`).
     pub fn from_labels(store: Arc<Store>, units: Option<Arc<str>>) -> Result<NumericCoord> {
         let dtype = CoordDType {
@@ -213,7 +244,8 @@ impl NumericCoord {
         dtype: Option<CoordDType>,
     ) -> Result<NumericCoord> {
         let run = Run::Blank(Blank::new(shape, start, stop));
-        NumericCoord::new(vec![run], dtype, units, step.and_then(Step::num))?.stating(step)
+        let site = crate::coords::error::Site::Blank;
+        NumericCoord::at(site, vec![run], dtype, units, step.and_then(Step::num))?.stating(step)
     }
 
     /// This blank stating a fraction or tuple step as it was given.
@@ -228,7 +260,8 @@ impl NumericCoord {
     /// (`_with_runs`).
     pub fn with_runs(&self, runs: Vec<Run>, dtype: Option<CoordDType>) -> Result<NumericCoord> {
         let dtype = dtype.unwrap_or_else(|| self.dtype.clone());
-        NumericCoord::new(runs, Some(dtype), self.units.clone(), self.step)?
+        let site = crate::coords::error::Site::WithRuns;
+        NumericCoord::at(site, runs, Some(dtype), self.units.clone(), self.step)?
             .stating(self.fraction_step)
     }
 

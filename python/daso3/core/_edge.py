@@ -17,6 +17,7 @@ from dascore.units import (
     percent,
 )
 from dascore.utils.array import _is_text_coercible_array
+from dascore.utils.gaps import RunRecord
 from dascore.utils.time import dtype_time_like, to_datetime64, to_timedelta64
 
 from daso3 import _engine
@@ -103,6 +104,63 @@ def bound(coord, value, relative):
     if relative:
         return to_timedelta64(value) if dtype_time_like(coord.dtype) else value
     return get_compatible_values(value, coord.dtype)
+
+
+def compatible(coord, value):
+    """A value in the coordinate's kind (`get_compatible_values`), or None."""
+    return None if value is None else get_compatible_values(value, coord.dtype)
+
+
+def engine_of(coord):
+    """The engine coordinate of a daso3 or dascore coordinate."""
+    from daso3.core import _view  # noqa: PLC0415 (it imports this)
+
+    return coord._e if hasattr(coord, "_e") else _view.from_dascore(coord)._e
+
+
+def dascore_type(coord):
+    """The class dascore would name for a coordinate in a message."""
+    return getattr(dascore.core.coords, type(coord).__name__, type(coord))
+
+
+def grid_coord(terms, kind, **spec):
+    """`_grid_coord`: the range a spec states on an exact grid's terms."""
+    given = {x: spec.get(x) for x in ("start", "stop", "step")}
+    if (shape := spec.get("shape")) is not None:
+        given["shape"] = tuple(np.atleast_1d(shape).tolist())
+    return wrap(_engine.grid_coord(terms, given, units(spec.get("units")), kind))
+
+
+def converted(piece, to, given):
+    """One run's values converted as `_converted_run` converts them."""
+    tag, *values = piece
+    if tag == "grid":
+        first, step = values
+        anchor = convert_units(step * 0, to, given)  # an affine unit's offset
+        return (
+            tag,
+            convert_units(first, to, given),
+            convert_units(step, to, given) - anchor,
+        )
+    return tag, *(None if x is None else convert_units(x, to, given) for x in values)
+
+
+def converted_step(step, to, given):
+    """A step converted as a difference, so an affine offset cancels."""
+    return convert_units(step, to, given) - convert_units(step * 0, to, given)
+
+
+def summary(coord, dims):
+    """A coordinate's CoordSummary, cast as dascore casts one."""
+    from daso3.core.coords import CoordSummary  # noqa: PLC0415 (coords imports this)
+
+    fields = dict(coord._e.summary(), dtype=coord.dtype, units=coord.units, dims=dims)
+    runs = fields.pop("runs", None)
+    dascore.core.coords._cast_summary_values(fields)
+    fields["dims"] = tuple(fields["dims"])
+    if runs is not None:
+        fields["runs"] = tuple(RunRecord(*x) for x in runs)
+    return CoordSummary.model_construct(**fields)
 
 
 def adopt_docs(cls, source):

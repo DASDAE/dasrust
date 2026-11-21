@@ -194,6 +194,17 @@ impl Column {
         }
     }
 
+    /// The first value, or a zero of the dtype for an empty column.
+    pub fn get_or_zero(&self) -> Num {
+        if self.is_empty() {
+            Column::from_nums(&self.dtype(), [Num::PyInt(0)])
+                .expect("numeric")
+                .get(0)
+        } else {
+            self.get(0)
+        }
+    }
+
     /// Every value as a number.
     pub fn nums(&self) -> impl Iterator<Item = Num> + '_ {
         (0..self.len()).map(|i| self.get(i))

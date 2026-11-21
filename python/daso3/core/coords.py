@@ -1,12 +1,17 @@
 """daso3's coordinates, with dascore's API."""
 
 import math
-from collections.abc import Sized
+from collections.abc import Mapping, Sized
+from fractions import Fraction
 
 import dascore.core.coords as dcc
 import numpy as np
-from dascore.exceptions import CoordError
+from dascore.constants import _AGG_FUNCS
+from dascore.exceptions import CoordError, ParameterError
+from dascore.units import get_factor_and_unit, units_match
 from dascore.utils.display import RichRepr
+from dascore.utils.misc import all_close
+from dascore.utils.time import dtype_time_like, is_timedelta64, to_timedelta64
 
 from daso3 import _engine
 from daso3.core import _edge, _view
@@ -153,6 +158,199 @@ class NumericCoord(RichRepr):
         axes = None if axes is None else list(np.atleast_1d(axes))
         return _edge.wrap(self._e.empty(axes))
 
+    def update(self, **kwargs):
+        """Update parts of the coordinate."""
+        if self._partial:
+            return self.new(**kwargs)
+        info = {"units": self.unit_str, "step": self.step, "shape": self.shape}
+        fields = {k: v for k, v in kwargs.items() if not all_close(v, info.get(k))}
+        units = fields.pop("units", None)
+        fields.pop("dtype", None)
+        out = self
+        if fields:
+            values = fields.pop("values", None)
+            out = out.update_limits(**fields)
+            if values is not None:
+                out = get_coord(
+                    data=values, units=self.units if units is None else units
+                )
+        return out if units is None else out.convert_units(units)
+
+    def update_limits(self, min=None, max=None, step=None, **kwargs):
+        """Update the limits or sampling of the coordinates."""
+        if self._partial:
+            return self.new(**({} if step is None else {"step": step}), **kwargs)
+        min, max = (_edge.compatible(self, x) for x in (min, max))
+        if step is not None and dtype_time_like(self.dtype):
+            step = step if isinstance(step, Fraction | tuple) else to_timedelta64(step)
+        out = _edge.public(self._e.update_limits(min, max, step), self)
+        return out.new(**kwargs) if kwargs else out
+
+    def new(self, **kwargs):
+        """Update coordinate; the runs are kept unless the labels change."""
+        units = kwargs.get("units", self.units)
+        if "data" in kwargs or "values" in kwargs:
+            data = kwargs.get("data", kwargs.get("values"))
+            return get_coord(data=data, units=units, step=kwargs.get("step"))
+        if "segments" in kwargs:
+            return get_coord(segments=kwargs["segments"], units=units)
+        if kwargs.get("dtype") is not None and np.dtype(kwargs["dtype"]) == self.dtype:
+            kwargs = {k: v for k, v in kwargs.items() if k != "dtype"}
+        if not kwargs:
+            return self
+        if set(kwargs) <= {"units"}:
+            return self.set_units(kwargs["units"])
+        info = {"units": self.units}
+        if self._partial:
+            _, _, start, stop = self._e.runs()[0]
+            info.update(shape=self.shape, dtype=self.dtype, start=start, stop=stop)
+            return get_coord(**{**info, "step": self.step, **kwargs})
+        if not self.evenly_sampled:
+            return get_coord(**{**info, "data": self.values, **kwargs})
+        info["start"], info["stop"] = self._e.grid_ends()
+        info["step"] = self.step
+        if "stop" not in kwargs and "step" not in kwargs:
+            info["shape"] = self.shape
+        terms = self._e.grid_terms()
+        if terms is None or "step" in kwargs:
+            return get_coord(**{**info, **kwargs})
+        spec = {**info, **kwargs}
+        spec.pop("dtype", None)
+        kind = self.dtype if dtype_time_like(self.dtype) else None
+        return _edge.grid_coord(terms, kind, **spec)
+
+    def _shifted(self, delta):
+        return _edge.public(self._e.shifted(delta), self)
+
+    def snap(self, step=None, max_shift=None, warn=False):
+        """Snap the coordinates to evenly sampled grid points."""
+        if (
+            step is not None
+            and dtype_time_like(self.dtype)
+            and not is_timedelta64(step)
+        ):
+            step = to_timedelta64(step)
+        return _edge.public(self._e.snap(step, max_shift, warn), self)
+
+    def sort(self, reverse=False):
+        """Sort the contents of the coord. Return new coord and slice for sorting."""
+        if self._partial:
+            return self, slice(None)
+        if direction := self._e.direction:
+            if (direction < 0) == reverse:
+                return self, slice(None)
+            return self[::-1], slice(None, None, -1)
+        argsort = np.argsort(self.values)[:: -1 if reverse else 1]
+        return get_coord(data=self.values[argsort], units=self.units), argsort
+
+    def align_to(self, other):
+        """Align the coordinate to another coordinate."""
+        if self == other:
+            return self, other, slice(None), slice(None)
+        if self.ndim != 1:
+            raise CoordError("can only align 1D coords.")
+        if self._partial or other._partial:
+            if not ({len(self), len(other)} & {1} or len(self) == len(other)):
+                msg = (
+                    "Non coordinates must be the same length as coordinate "
+                    "or length 1 for broadcasting to work."
+                )
+                raise CoordError(msg)
+            return self, other, slice(None), slice(None)
+        common = self._e.intersect(_edge.engine_of(other))
+        (one, first), (two, second) = self.order(common), other.order(common)
+        return one, two, first, second
+
+    def reduce_coord(self, dim_reduce="empty"):
+        """Get a reduced coordinate."""
+        if dim_reduce == "empty":
+            if len(self) == 1:
+                return self
+            return get_coord(shape=(1,), units=self.units, dtype=self.dtype)
+        if dim_reduce == "squeeze":
+            return None
+        func = dim_reduce if callable(dim_reduce) else _AGG_FUNCS.get(dim_reduce)
+        if func is None:
+            raise ParameterError(
+                "dim_reduce must be 'empty', 'squeeze' or valid aggregator."
+            )
+        data = self.values
+        if dtype_time_like(data):
+            result = dcc._reduce_time_like(func, data)
+        else:
+            result = func(data)
+        return self.update(values=np.atleast_1d(result))
+
+    def set_units(self, units):
+        """Set new units on coordinates."""
+        if units_match(self.units, units):
+            return self
+        return _edge.wrap(self._e.with_units(_edge.units(units)))
+
+    def convert_units(self, units):
+        """Convert from one unit to another. Set units if None are set."""
+        if units_match(self.units, units) or dtype_time_like(self.dtype):
+            return self
+        if self.units is None:
+            return self.set_units(units)
+        pieces = [
+            _edge.converted(piece, units, self.units) for piece in self._e.unit_plan()
+        ]
+        step = (
+            None
+            if self.step is None
+            else _edge.converted_step(self.step, units, self.units)
+        )
+        return _edge.wrap(self._e.unit_rebuild(pieces, _edge.units(units), step))
+
+    def simplify_units(self):
+        """Simplify the coordinate units."""
+        _, unit = get_factor_and_unit(self.units, simplify=True)
+        return self.convert_units(unit)
+
+    def coord_range(self, extend=True):
+        """Return a scalar value for the coordinate range."""
+        return self._e.coord_range(extend)
+
+    def get_sample_count(self, value, samples=False, enforce_lt_coord=False):
+        """Return the number of samples represented by a value."""
+        return self._e.sample_count(value, value, samples, enforce_lt_coord)
+
+    def get_next_index(
+        self, value, samples=False, allow_out_of_bounds=False, relative=False
+    ):
+        """Get the index a value would have in a coordinate."""
+        out = self._e.next_index(
+            np.atleast_1d(value), samples, allow_out_of_bounds, relative
+        )
+        return out if isinstance(value, Sized) else out[0]
+
+    def approx_equal(self, other):
+        """Return True if the coordinates are approximately equal."""
+        return self is other or self._e.approx_equal(_edge.engine_of(other))
+
+    def get_discontinuities(self, kind="all", tolerance=None):
+        """Return a dataframe describing discontinuities in the coordinate."""
+        if kind not in ("all", "gaps"):
+            raise ParameterError(f"kind must be 'all' or 'gaps', got {kind!r}")
+        tolerance = dcc.BaseCoord._gap_tolerance(self, tolerance)
+        return dcc._discontinuity_frame(self._e.seams(), kind, tolerance)
+
+    def to_summary(self, dims=()):
+        """Get the summary info about the coord."""
+        return _edge.summary(self, dims)
+
+    def __eq__(self, other):
+        if isinstance(other, NumericCoord | dcc.NumericCoord):
+            return self._e.equals(_edge.engine_of(other))
+        if isinstance(other, Mapping | dcc.BaseCoord):
+            return False
+        return NotImplemented
+
+    def __hash__(self):
+        msg = "Coordinates are not hashable; use `data_id` for stable IDs."
+        raise TypeError(msg)
+
     def _get_index_values(self, indices):
         return self._e.index_values(np.atleast_1d(indices).tolist())
 
@@ -161,10 +359,6 @@ class NumericCoord(RichRepr):
 
     def __array__(self, dtype=None, copy=None):
         return self.values
-
-    def __hash__(self):
-        msg = "Coordinates are not hashable; use `data_id` for stable IDs."
-        raise TypeError(msg)
 
     def __rich__(self):
         return _view.to_dascore(self).__rich__()
@@ -222,6 +416,15 @@ def get_coord(
     snap=None,
 ):
     """Return a coordinate from provided inputs."""
+    if segments is not None:
+        if any(x is not None for x in (data, values, start, min, stop, max)):
+            msg = "segments cannot be combined with other coordinate value inputs."
+            raise CoordError(msg)
+        out = concat_coords(*segments, units=units)
+        steps = {abs(x.step) for x in out.segments if not dcc._is_null(x.step)}
+        if step is not None and not dcc._is_null(step) and steps - {abs(step)}:
+            raise CoordError(f"step {step} contradicts the segments' steps {steps}.")
+        return out
     if runs is not None:
         tuples, given = _view.run_tuples(runs), dict(sources or {})
         out = _engine.coord_from_runs(
@@ -250,5 +453,58 @@ def get_coord(
     return _edge.from_data(data, start, stop, step, units, dtype, snap)
 
 
-_edge.adopt_docs(NumericCoord, dcc.NumericCoord)
+def concat_coords(*coords, units=None):
+    """Concatenate monotonic coordinates into a single coordinate."""
+    flat = []
+    for coord in coords:
+        if isinstance(coord, Mapping):
+            coord = get_coord(**coord)
+        if not isinstance(coord, NumericCoord | dcc.BaseCoord):
+            raise CoordError(f"concat_coords requires coordinates, got {type(coord)}.")
+        if coord.degenerate:
+            continue
+        if not isinstance(coord, NumericCoord | dcc.NumericCoord):
+            msg = (
+                "concat_coords only supports numeric, monotonic coordinates, "
+                f"got {_edge.dascore_type(coord)}."
+            )
+            raise CoordError(msg)
+        coord = get_coord(data=coord)
+        flat.append(coord.set_units(units) if units is not None else coord)
+    return _edge.wrap(_engine.concat_coords([x._e for x in flat]))
+
+
+class CoordSummary(dcc.CoordSummary):
+    """dascore's CoordSummary, rebuilding daso3 coordinates."""
+
+    def to_coord(self):
+        """Convert to an evenly sampled coord, if possible."""
+        if not self.is_range_like:
+            msg = "Cannot convert summary which is not evenly sampled to coord."
+            raise CoordError(msg)
+        step = self.step
+        if (num := self.step_numerator) is not None:
+            if self.len is None:
+                msg = "An exact grid summary needs its length to rebuild a coord."
+                raise CoordError(msg)
+            terms = (num, self.step_denominator or 1, self.origin_offset or 0)
+            start = self.min if num >= 0 else self.max
+            spec = {"start": start, "shape": (self.len,), "units": self.units}
+            return _edge.grid_coord(terms, None, **spec)
+        start, stop = self.min, self.max + step
+        if np.sign(step) == -1:
+            start, stop = self.max, self.min + step
+        if self.dtype and (dtype := np.dtype(self.dtype)).kind in "mM":
+            start, stop = (np.asarray(x).astype(dtype)[()] for x in (start, stop))
+            unit, count = np.datetime_data(dtype.str)
+            step = np.asarray(step).astype(f"m8[{count}{unit}]")[()]
+        return get_coord(start=start, stop=stop, step=step, units=self.units)
+
+
+for _cls, _source in (
+    (NumericCoord, dcc.NumericCoord),
+    (CoordSummary, dcc.CoordSummary),
+):
+    _edge.adopt_docs(_cls, _source)
 get_coord.__doc__ = dcc.get_coord.__doc__
+concat_coords.__doc__ = dcc.concat_coords.__doc__

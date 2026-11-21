@@ -1,5 +1,6 @@
 """The ledger's rows: each times one call against dascore and against daso3."""
 
+import functools
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -219,6 +220,64 @@ def _data_then_selects(dc, recipe):
     return [np.asarray(dc.lazy.array.LazyArray(recipe[i : i + 10])) for i in range(100)]
 
 
+def _example_file():
+    """A DASDAE file of dascore's example patch, written once."""
+    import dascore  # noqa: PLC0415 (rows take the library as an argument)
+
+    path = DATA / "bench-lazy" / "example.h5"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        dascore.write(dascore.get_example_patch(), path, "DASDAE")
+    return path
+
+
+@functools.cache
+def _stored():
+    """The example file's patch, as dascore read it once."""
+    import dascore  # noqa: PLC0415 (rows take the library as an argument)
+
+    return dascore.read(_example_file())[0]
+
+
+def _read_patch(dc, lazy):
+    """
+    The example file's patch, nothing read: daso3's lazy over its source, as
+    a reader builds one; dascore's lazy patch, or the patch it read.
+    """
+    from dascore.utils.identity import operation_context  # noqa: PLC0415
+
+    stored = _stored()
+    if not _is_daso3(dc):
+        return stored.set_backend("lazy") if lazy else stored
+    with operation_context():
+        return dc.Patch(
+            data=dc.LazyArray(stored._source),
+            coords=stored.coords,
+            attrs=stored.attrs,
+            source=stored._source,
+        )
+
+
+def _file_patch(lazy):
+    """Setup: the example file's patch, dascore's eager or lazy."""
+    return lambda dc: _read_patch(dc, lazy)
+
+
+def _data_then_patch_selects(dc, lazy):
+    """Read a lazy patch once, then take 100 windows of it, each `.data`."""
+    patch = _read_patch(dc, lazy)
+    patch = patch.load() if lazy else patch
+    patch.data
+    return [patch.select(time=(i, i + 10), samples=True).data for i in range(100)]
+
+
+def _filtered(dc, patch):
+    """pass_filter on a fresh lazy patch, read and computed."""
+    patch = _read_patch(dc, lazy=True)
+    out = patch.pass_filter(time=(None, 50))
+    return out.data if _is_daso3(dc) else out.load().data
+
+
 ROWS = (
     Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),
     Row(
@@ -316,5 +375,28 @@ ROWS = (
         "lazy .data then 100 selects of one file",
         call=_data_then_selects,
         setup=lambda dc: _file_recipe(1),
+    ),
+    Row(
+        "lazy patch select(time=...), dascore's read patch",
+        call=lambda dc, p: p.select(time=(None, p.get_array("time")[100])),
+        setup=_file_patch(lazy=False),
+    ),
+    Row(
+        "lazy patch select(time=...), dascore's lazy patch",
+        call=lambda dc, p: p.select(time=(None, p.get_array("time")[100])),
+        setup=_file_patch(lazy=True),
+    ),
+    Row(
+        "lazy patch transpose(), dascore's read patch",
+        call=lambda dc, p: p.transpose(),
+        setup=_file_patch(lazy=False),
+    ),
+    Row(
+        "lazy patch .data then 100 selects, dascore's lazy patch loaded",
+        call=lambda dc, _: _data_then_patch_selects(dc, lazy=True),
+    ),
+    Row(
+        "lazy patch pass_filter read, dascore's lazy patch loaded",
+        call=_filtered,
     ),
 )

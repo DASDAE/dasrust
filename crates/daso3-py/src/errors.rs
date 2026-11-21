@@ -1,7 +1,7 @@
 //! Engine errors raised as dascore's exception classes, and engine warnings
 //! issued as dascore issues them.
 
-use daso3_core::coords::error::{Arg, Error, Kind, WarningKind, take_warnings};
+use daso3_core::coords::error::{Arg, Error, Given, Kind, WarningKind, take_warnings};
 use pyo3::exceptions::{
     PyAssertionError, PyIndexError, PyKeyError, PyMemoryError, PyNotImplementedError,
     PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError,
@@ -111,26 +111,18 @@ pub fn to_py(py: Python<'_>, error: Error, this: Option<&Bound<'_, PyAny>>) -> P
     to_py_with(py, error, this, &[])
 }
 
-thread_local! {
-    static DEFERRED: std::cell::RefCell<Vec<PyErr>> = const { std::cell::RefCell::new(Vec::new()) };
+/// An exception a conversion raised, carried by the error that stands for
+/// it to where dispatch reads the argument.
+pub fn defer(error: PyErr) -> Arg {
+    Arg::Given(Given(std::sync::Arc::new(error)))
 }
 
-/// Hold an exception a conversion raised, to raise where it is read.
-pub fn defer(error: PyErr) -> usize {
-    DEFERRED.with(|d| {
-        let mut held = d.borrow_mut();
-        held.push(error);
-        held.len() - 1
-    })
-}
-
-/// The held exception an error stands for, if it is still held.
+/// The exception an error stands for, if a conversion raised one.
 fn deferred(py: Python<'_>, error: &Error) -> Option<PyErr> {
-    let at = error.args.iter().find_map(|a| match a {
-        Arg::Given(i) => Some(*i),
+    error.args.iter().find_map(|a| match a {
+        Arg::Given(Given(held)) => held.downcast_ref::<PyErr>().map(|e| e.clone_ref(py)),
         _ => None,
-    })?;
-    DEFERRED.with(|d| d.borrow().get(at).map(|e| e.clone_ref(py)))
+    })
 }
 
 /// The exception an engine error is raised as, its message formatted with
@@ -252,7 +244,5 @@ pub fn engine_with<'py, T: Send>(
         call()
     };
     issue_warnings(py, this)?;
-    let out = out.map_err(|e| to_py_with(py, e, this, inputs));
-    DEFERRED.with(|d| d.borrow_mut().clear());
-    out
+    out.map_err(|e| to_py_with(py, e, this, inputs))
 }

@@ -15,7 +15,7 @@ use crate::convert::{column_out, dtype_out, num_out, numpy, store_array, store_c
 use crate::coord::{Coord, base_method, get_coord_with, index_coord};
 use crate::edge;
 use crate::errors::{engine, to_py};
-use crate::py::{call_kw, max_index_runs, obj};
+use crate::py::{Maybe, Truth, call_kw, max_index_runs, obj};
 use crate::twin::Twin;
 use crate::view;
 
@@ -319,13 +319,15 @@ impl StringCoord {
 
     /// Select by exact values, wildcard patterns, regexes, samples or masks.
     #[doc = doc_url!("select")]
-    #[pyo3(signature = (args, relative=false, samples=false))]
+    #[pyo3(signature = (args, relative=Truth(false), samples=Truth(false)))]
     fn select<'py>(
         slf: &Bound<'py, Self>,
         args: &Bound<'py, PyAny>,
-        relative: bool,
-        samples: bool,
+        relative: Truth,
+        samples: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let relative = relative.0;
+        let samples = samples.0;
         let py = slf.py();
         if relative {
             return Err(refused(py, "relative selection"));
@@ -385,14 +387,10 @@ impl StringCoord {
 
     /// The coordinate reduced: emptied, squeezed, or aggregated.
     #[doc = doc_url!("reduce_coord")]
-    #[pyo3(signature = (dim_reduce=None))]
-    fn reduce_coord(
-        slf: &Bound<'_, Self>,
-        dim_reduce: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Option<Py<PyAny>>> {
+    #[pyo3(signature = (dim_reduce=Maybe::Omitted))]
+    fn reduce_coord(slf: &Bound<'_, Self>, dim_reduce: Maybe<'_>) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
-        let empty = obj(py, "empty")?;
-        let dim_reduce = dim_reduce.unwrap_or(&empty);
+        let dim_reduce = &dim_reduce.or(obj(py, "empty")?);
         let how = match edge::reduced(slf.as_any(), dim_reduce)? {
             Some(values) => Reduce::Values(store_copy(&values)?),
             None if dim_reduce.extract::<String>().is_ok_and(|x| x == "empty") => Reduce::Empty,
@@ -409,13 +407,10 @@ impl StringCoord {
 
     /// The coordinate's summary.
     #[doc = doc_url!("to_summary")]
-    #[pyo3(signature = (dims=None))]
-    fn to_summary<'py>(
-        slf: &Bound<'py, Self>,
-        dims: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (dims=Maybe::Omitted))]
+    fn to_summary<'py>(slf: &Bound<'py, Self>, dims: Maybe<'py>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let dims = dims.map_or_else(|| PyTuple::empty(py).into_any(), Bound::clone);
+        let dims = dims.or(PyTuple::empty(py).into_any());
         let summary = StringCoord::base(slf, "to_summary", &PyTuple::new(py, [dims])?, None)?;
         let fields = python!(py, "builtins", "dict")?.call1((summary,))?;
         python!(py, "daso3.core._summary", "CoordSummary")?.call_method(
@@ -429,8 +424,9 @@ impl StringCoord {
         PyList::empty(py)
     }
 
-    #[pyo3(signature = (value, forward=true))]
-    fn _get_index(&self, py: Python<'_>, value: &Bound<'_, PyAny>, forward: bool) -> PyResult<()> {
+    #[pyo3(signature = (value, forward=Truth(true)))]
+    fn _get_index(&self, py: Python<'_>, value: &Bound<'_, PyAny>, forward: Truth) -> PyResult<()> {
+        let forward = forward.0;
         let _ = (value, forward);
         let msg = "CoordString does not support indexing by value.";
         Err(to_py(py, Error::coord(msg), None))
@@ -438,11 +434,12 @@ impl StringCoord {
 
     /// The labels sorted, and the indexer that sorts them.
     #[doc = doc_url!("sort")]
-    #[pyo3(signature = (reverse=false))]
+    #[pyo3(signature = (reverse=Truth(false)))]
     fn sort<'py>(
         slf: &Bound<'py, Self>,
-        reverse: bool,
+        reverse: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let reverse = reverse.0;
         let py = slf.py();
         let argsort = numpy(py)?.getattr("argsort")?;
         let mut inds = argsort.call1((slf.get().values(py)?,))?;
@@ -454,8 +451,9 @@ impl StringCoord {
     }
 
     /// String coordinates do not support range calculations.
-    #[pyo3(signature = (extend=true))]
-    fn coord_range(&self, py: Python<'_>, extend: bool) -> PyResult<()> {
+    #[pyo3(signature = (extend=Truth(true)))]
+    fn coord_range(&self, py: Python<'_>, extend: Truth) -> PyResult<()> {
+        let extend = extend.0;
         let _ = extend;
         Err(refused(py, "range operations"))
     }
@@ -509,13 +507,14 @@ impl StringCoord {
     }
 
     /// String coordinates have no grid to snap to.
-    #[pyo3(signature = (step=None, max_shift=None, warn=false))]
+    #[pyo3(signature = (step=None, max_shift=None, warn=Truth(false)))]
     fn snap(
         slf: &Bound<'_, Self>,
         step: Option<&Bound<'_, PyAny>>,
         max_shift: Option<&Bound<'_, PyAny>>,
-        warn: bool,
+        warn: Truth,
     ) -> Py<PyAny> {
+        let warn = warn.0;
         let _ = (step, max_shift, warn);
         slf.clone().unbind().into_any()
     }

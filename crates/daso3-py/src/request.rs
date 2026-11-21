@@ -1,7 +1,7 @@
 //! A `get_coord`, `new`, `update` or `update_limits` call read into the
 //! engine's request, and the coordinates the engine gives back.
 
-use daso3_core::coords::error::{Arg, Error, Kind, escape};
+use daso3_core::coords::error::{Error, Kind, escape};
 use daso3_core::coords::request::{Data, Held, Item, Made, Request, Summary};
 use daso3_core::values::Num;
 use pyo3::exceptions::PyTypeError;
@@ -89,7 +89,7 @@ fn deferred<'py, T>(
         Ok(v) => Some(v),
         Err(e) => {
             let mut error = unread_of(value.py(), &e);
-            error.args.push(Arg::Given(crate::errors::defer(e)));
+            error.args.push(crate::errors::defer(e));
             unread.push((name, error));
             Some(None)
         }
@@ -159,9 +159,13 @@ pub fn request_in(
         ..Request::default()
     };
     let snap = kwargs.get_item("snap")?;
-    let sources = match kwargs.get_item("sources")? {
-        Some(s) if !s.is_none() => s,
-        _ => PyDict::new(py).into_any(),
+    // `dict(sources or {})`, read only with the runs that use them
+    let given_sources = kwargs.get_item("sources")?;
+    let sources = || -> PyResult<Bound<'_, PyAny>> {
+        match &given_sources {
+            Some(s) if s.is_truthy()? => python!(py, "builtins", "dict")?.call1((s,)),
+            _ => Ok(PyDict::new(py).into_any()),
+        }
     };
     let bounds = match coord {
         Some(c) if limits && !c.getattr("_partial")?.is_truthy()? => Some(c),
@@ -204,7 +208,7 @@ pub fn request_in(
                 out.segments = deferred(v, "segments", u, |x| opt(x, |s| items_in(s, &unit)));
             }
             "runs" => {
-                let read = |x: &Bound<'_, PyAny>| opt(x, |r| crate::view::runs_in(r, &sources));
+                let read = |x: &Bound<'_, PyAny>| opt(x, |r| crate::view::runs_in(r, &sources()?));
                 out.runs = deferred(v, "runs", u, read);
             }
             "sources" => {}

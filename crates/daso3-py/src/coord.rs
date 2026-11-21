@@ -20,7 +20,7 @@ use crate::convert::{
 };
 use crate::edge;
 use crate::errors::{engine, engine_with, to_py};
-use crate::py::{call_kw, max_index_runs, obj, time_like};
+use crate::py::{Maybe, Truth, call_kw, max_index_runs, obj, time_like};
 use crate::request::{made_in, made_out, request_in, summary_in};
 use crate::twin::Twin;
 use crate::view;
@@ -779,13 +779,15 @@ impl Coord {
     /// Select by values, ranges or samples: the coordinate and the indexer
     /// for the data.
     #[doc = doc_url!("select")]
-    #[pyo3(signature = (args, relative=false, samples=false))]
+    #[pyo3(signature = (args, relative=Truth(false), samples=Truth(false)))]
     fn select<'py>(
         slf: &Bound<'py, Self>,
         args: &Bound<'py, PyAny>,
-        relative: bool,
-        samples: bool,
+        relative: Truth,
+        samples: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let relative = relative.0;
+        let samples = samples.0;
         let query = edge::selection(slf.as_any(), args, relative, samples)?;
         let limit = max_index_runs(slf.py())?;
         let (out, indexer) = Coord::selected(slf, &query, relative, samples, limit)?;
@@ -794,13 +796,15 @@ impl Coord {
 
     /// Order by values or samples: the coordinate and the indexer.
     #[doc = doc_url!("order")]
-    #[pyo3(signature = (array, relative=false, samples=false))]
+    #[pyo3(signature = (array, relative=Truth(false), samples=Truth(false)))]
     fn order<'py>(
         slf: &Bound<'py, Self>,
         array: &Bound<'py, PyAny>,
-        relative: bool,
-        samples: bool,
+        relative: Truth,
+        samples: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let relative = relative.0;
+        let samples = samples.0;
         let array = edge::order_values(slf.as_any(), array, relative, samples)?;
         let limit = max_index_runs(slf.py())?;
         let (out, indexer) = Coord::ordered_by(slf, &array, relative, samples, limit)?;
@@ -901,13 +905,14 @@ impl Coord {
 
     /// The coordinate snapped to an evenly sampled grid.
     #[doc = doc_url!("snap")]
-    #[pyo3(signature = (step=None, max_shift=None, warn=false))]
+    #[pyo3(signature = (step=None, max_shift=None, warn=Truth(false)))]
     fn snap(
         slf: &Bound<'_, Self>,
         step: Option<&Bound<'_, PyAny>>,
         max_shift: Option<&Bound<'_, PyAny>>,
-        warn: bool,
+        warn: Truth,
     ) -> PyResult<Py<PyAny>> {
+        let warn = warn.0;
         let py = slf.py();
         let mut step = step.filter(|s| !s.is_none()).cloned();
         if let Some(given) = &step {
@@ -926,11 +931,12 @@ impl Coord {
 
     /// The coordinate sorted, and the indexer that sorts the data.
     #[doc = doc_url!("sort")]
-    #[pyo3(signature = (reverse=false))]
+    #[pyo3(signature = (reverse=Truth(false)))]
     fn sort<'py>(
         slf: &Bound<'py, Self>,
-        reverse: bool,
+        reverse: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let reverse = reverse.0;
         let py = slf.py();
         // the argsort numpy gives unordered labels, which the engine follows
         let (argsort, sorted) =
@@ -989,14 +995,10 @@ impl Coord {
 
     /// The coordinate reduced: emptied, squeezed, or aggregated.
     #[doc = doc_url!("reduce_coord")]
-    #[pyo3(signature = (dim_reduce=None))]
-    fn reduce_coord(
-        slf: &Bound<'_, Self>,
-        dim_reduce: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Option<Py<PyAny>>> {
+    #[pyo3(signature = (dim_reduce=Maybe::Omitted))]
+    fn reduce_coord(slf: &Bound<'_, Self>, dim_reduce: Maybe<'_>) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
-        let empty = obj(py, "empty")?;
-        let dim_reduce = dim_reduce.unwrap_or(&empty);
+        let dim_reduce = &dim_reduce.or(obj(py, "empty")?);
         let how = match edge::reduced(slf.as_any(), dim_reduce)? {
             Some(values) => Reduce::Values(store_copy(&values)?),
             None if dim_reduce.extract::<String>().is_ok_and(|x| x == "empty") => Reduce::Empty,
@@ -1058,21 +1060,24 @@ impl Coord {
 
     /// The coordinate's range as one scalar.
     #[doc = doc_url!("coord_range")]
-    #[pyo3(signature = (extend=true))]
-    fn coord_range(slf: &Bound<'_, Self>, extend: bool) -> PyResult<Py<PyAny>> {
+    #[pyo3(signature = (extend=Truth(true)))]
+    fn coord_range(slf: &Bound<'_, Self>, extend: Truth) -> PyResult<Py<PyAny>> {
+        let extend = extend.0;
         let out = Coord::call(slf, |c| query::coord_range(c, extend))?;
         num_out(slf.py(), out)
     }
 
     /// The number of samples a value spans.
     #[doc = doc_url!("get_sample_count")]
-    #[pyo3(signature = (value, samples=false, enforce_lt_coord=false))]
+    #[pyo3(signature = (value, samples=Truth(false), enforce_lt_coord=Truth(false)))]
     fn get_sample_count(
         slf: &Bound<'_, Self>,
         value: &Bound<'_, PyAny>,
-        samples: bool,
-        enforce_lt_coord: bool,
+        samples: Truth,
+        enforce_lt_coord: Truth,
     ) -> PyResult<i128> {
+        let samples = samples.0;
+        let enforce_lt_coord = enforce_lt_coord.0;
         let py = slf.py();
         let coord = &slf.get().inner;
         let inputs = [value.clone()];
@@ -1099,14 +1104,17 @@ impl Coord {
 
     /// The index a value would have in the coordinate.
     #[doc = doc_url!("get_next_index")]
-    #[pyo3(signature = (value, samples=false, allow_out_of_bounds=false, relative=false))]
+    #[pyo3(signature = (value, samples=Truth(false), allow_out_of_bounds=Truth(false), relative=Truth(false)))]
     fn get_next_index<'py>(
         slf: &Bound<'py, Self>,
         value: &Bound<'py, PyAny>,
-        samples: bool,
-        allow_out_of_bounds: bool,
-        relative: bool,
+        samples: Truth,
+        allow_out_of_bounds: Truth,
+        relative: Truth,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let samples = samples.0;
+        let allow_out_of_bounds = allow_out_of_bounds.0;
+        let relative = relative.0;
         let py = slf.py();
         let query = edge::next_values(slf.as_any(), value, samples, relative)?;
         if !Coord::call(slf, |c| c.sorted())? {
@@ -1163,15 +1171,14 @@ impl Coord {
 
     /// A frame of the coordinate's discontinuities.
     #[doc = doc_url!("get_discontinuities")]
-    #[pyo3(signature = (kind=None, tolerance=None))]
+    #[pyo3(signature = (kind=Maybe::Omitted, tolerance=None))]
     fn get_discontinuities<'py>(
         slf: &Bound<'py, Self>,
-        kind: Option<&Bound<'py, PyAny>>,
+        kind: Maybe<'py>,
         tolerance: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let all = obj(py, "all")?;
-        let kind = kind.unwrap_or(&all);
+        let kind = &kind.or(obj(py, "all")?);
         let known = kind
             .extract::<String>()
             .is_ok_and(|k| k == "all" || k == "gaps");
@@ -1197,11 +1204,8 @@ impl Coord {
 
     /// The coordinate's summary.
     #[doc = doc_url!("to_summary")]
-    #[pyo3(signature = (dims=None))]
-    fn to_summary<'py>(
-        slf: &Bound<'py, Self>,
-        dims: Option<&Bound<'py, PyAny>>,
-    ) -> PyResult<Bound<'py, PyAny>> {
+    #[pyo3(signature = (dims=Maybe::Omitted))]
+    fn to_summary<'py>(slf: &Bound<'py, Self>, dims: Maybe<'py>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
         let fields = Coord::summary_fields(slf)?;
         fields.set_item("dtype", Coord::dtype(slf.get(), py)?)?;
@@ -1210,13 +1214,7 @@ impl Coord {
         if runs.is_some() {
             fields.del_item("runs")?;
         }
-        fields.set_item(
-            "dims",
-            dims.map_or_else(
-                || Ok(PyTuple::empty(py).into_any()),
-                |d| Ok::<_, PyErr>(d.clone()),
-            )?,
-        )?;
+        fields.set_item("dims", dims.or(PyTuple::empty(py).into_any()))?;
         python!(py, "dascore.core.coords", "_cast_summary_values")?.call1((&fields,))?;
         let dims = python!(py, "builtins", "tuple")?.call1((fields.get_item("dims")?,))?;
         fields.set_item("dims", dims)?;
@@ -1304,12 +1302,13 @@ impl Coord {
 
     /// The index a value (or each of an array of them) would occupy; None
     /// for a scalar past the coordinate in the direction asked.
-    #[pyo3(signature = (value, forward=true))]
+    #[pyo3(signature = (value, forward=Truth(true)))]
     fn _get_index<'py>(
         slf: &Bound<'py, Self>,
         value: &Bound<'py, PyAny>,
-        forward: bool,
+        forward: Truth,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let forward = forward.0;
         let py = slf.py();
         let args = PyTuple::new(py, [value])?;
         let mut value = Coord::_get_compatible_value(slf, &args, None)?;
@@ -1560,12 +1559,23 @@ pub fn index_coord(
     get_coord_with(&kwargs).map(Bound::unbind)
 }
 
+/// The keyword arguments `get_coord` takes.
+const GET_COORD: [&str; 14] = [
+    "data", "values", "start", "min", "stop", "max", "step", "units", "shape", "dtype", "segments",
+    "runs", "sources", "snap",
+];
+
 /// `get_coord(**kwargs)`, Nones left out; a coordinate given as data comes
 /// back as the same object.
 pub fn get_coord_with<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
     let py = kwargs.py();
     let given = PyDict::new(py);
     for (key, value) in kwargs.iter() {
+        let name: String = key.extract()?;
+        if !GET_COORD.contains(&name.as_str()) {
+            let msg = format!("get_coord() got an unexpected keyword argument '{name}'");
+            return Err(PyTypeError::new_err(msg));
+        }
         if !value.is_none() {
             given.set_item(key, value)?;
         }

@@ -16,7 +16,7 @@ use crate::convert::numpy;
 use crate::edge;
 use crate::errors::engine_with;
 use crate::managed::{self, Known, iterate, key_in, strings};
-use crate::py::{max_index_runs, obj};
+use crate::py::{Truth, max_index_runs, obj};
 use crate::twin::Twin;
 use crate::view;
 
@@ -543,13 +543,14 @@ impl Manager {
 
     /// The manager sorted along these coordinates, and the data with it.
     #[doc = doc_url!("sort")]
-    #[pyo3(signature = (*coords, array=None, reverse=false))]
+    #[pyo3(signature = (*coords, array=None, reverse=Truth(false)))]
     fn sort<'py>(
         slf: &Bound<'py, Self>,
         coords: Vec<String>,
         array: Option<Bound<'py, PyAny>>,
-        reverse: bool,
+        reverse: Truth,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
+        let reverse = reverse.0;
         let py = slf.py();
         let array = array.unwrap_or_else(|| py.None().into_bound(py));
         let given = if coords.is_empty() {
@@ -598,22 +599,23 @@ impl Manager {
 
     /// The manager with these coordinates sorted and evenly sampled.
     #[doc = doc_url!("snap")]
-    #[pyo3(signature = (*coords, array=None, reverse=false, step=None, max_shift=None))]
+    #[pyo3(signature = (*coords, array=None, reverse=Truth(false), step=None, max_shift=None))]
     fn snap<'py>(
         slf: &Bound<'py, Self>,
         coords: Vec<String>,
         array: Option<Bound<'py, PyAny>>,
-        reverse: bool,
+        reverse: Truth,
         step: Option<Bound<'py, PyAny>>,
         max_shift: Option<Bound<'py, PyAny>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
+        let reverse = reverse.0;
         let py = slf.py();
         let names = if coords.is_empty() {
             slf.get().inner.dims.clone()
         } else {
             coords
         };
-        let (cm, array) = Manager::sort(slf, names.clone(), array, reverse)?;
+        let (cm, array) = Manager::sort(slf, names.clone(), array, Truth(reverse))?;
         let cm = cm.into_bound(py);
         let kwargs = PyDict::new(py);
         kwargs.set_item("step", step)?;
@@ -783,14 +785,16 @@ impl Manager {
 
     /// Select on coordinates: the manager and the data with it.
     #[doc = doc_url!("select")]
-    #[pyo3(signature = (array=None, relative=false, samples=false, **kwargs))]
+    #[pyo3(signature = (array=None, relative=Truth(false), samples=Truth(false), **kwargs))]
     fn select<'py>(
         slf: &Bound<'py, Self>,
         array: Option<Bound<'py, PyAny>>,
-        relative: bool,
-        samples: bool,
+        relative: Truth,
+        samples: Truth,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
+        let relative = relative.0;
+        let samples = samples.0;
         let py = slf.py();
         let how = How {
             operation: "select",
@@ -805,13 +809,15 @@ impl Manager {
     /// Select on coordinates: the manager and each dimension's positional
     /// indexer on the original grid.
     #[doc = doc_url!("select_indexers")]
-    #[pyo3(signature = (*, relative=false, samples=false, **kwargs))]
+    #[pyo3(signature = (*, relative=Truth(false), samples=Truth(false), **kwargs))]
     fn select_indexers<'py>(
         slf: &Bound<'py, Self>,
-        relative: bool,
-        samples: bool,
+        relative: Truth,
+        samples: Truth,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyDict>)> {
+        let relative = relative.0;
+        let samples = samples.0;
         let py = slf.py();
         let indexers = PyDict::new(py);
         let how = How {
@@ -825,18 +831,21 @@ impl Manager {
         Ok((cm, indexers))
     }
 
-    #[pyo3(signature = (queries, array=None, *, operation="select", relative=false, samples=false, drop=false, _indexers=None))]
+    #[pyo3(signature = (queries, array=None, *, operation="select", relative=Truth(false), samples=Truth(false), drop=Truth(false), _indexers=None))]
     #[allow(clippy::too_many_arguments)]
     fn _select<'py>(
         slf: &Bound<'py, Self>,
         queries: &Bound<'py, PyAny>,
         array: Option<Bound<'py, PyAny>>,
         operation: &str,
-        relative: bool,
-        samples: bool,
-        drop: bool,
+        relative: Truth,
+        samples: Truth,
+        drop: Truth,
         _indexers: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
+        let relative = relative.0;
+        let samples = samples.0;
+        let drop = drop.0;
         let py = slf.py();
         let operation = match operation {
             "isel" => "isel",
@@ -858,15 +867,16 @@ impl Manager {
 
     /// Index dimensions by position, reducing scalar-indexed axes.
     #[doc = doc_url!("isel")]
-    #[pyo3(signature = (indexers=None, *, array=None, drop=false, missing_dims="raise", **indexers_kwargs))]
+    #[pyo3(signature = (indexers=None, *, array=None, drop=Truth(false), missing_dims="raise", **indexers_kwargs))]
     fn isel<'py>(
         slf: &Bound<'py, Self>,
         indexers: Option<Bound<'py, PyAny>>,
         array: Option<Bound<'py, PyAny>>,
-        drop: bool,
+        drop: Truth,
         missing_dims: &str,
         indexers_kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
+        let drop = drop.0;
         let py = slf.py();
         let requested = python!(py, "dascore.utils.indexing", "get_indexers")?.call1((
             indexers,
@@ -889,14 +899,16 @@ impl Manager {
 
     /// Order coordinates by values: the manager and the data with it.
     #[doc = doc_url!("order")]
-    #[pyo3(signature = (array=None, relative=false, samples=false, **kwargs))]
+    #[pyo3(signature = (array=None, relative=Truth(false), samples=Truth(false), **kwargs))]
     fn order<'py>(
         slf: &Bound<'py, Self>,
         array: Option<Bound<'py, PyAny>>,
-        relative: bool,
-        samples: bool,
+        relative: Truth,
+        samples: Truth,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
+        let relative = relative.0;
+        let samples = samples.0;
         let py = slf.py();
         let how = How {
             operation: "order",
@@ -910,12 +922,13 @@ impl Manager {
 
     /// The manager made broadcastable to a shape.
     #[doc = doc_url!("make_broadcastable_to")]
-    #[pyo3(signature = (shape, *, drop_coords=false))]
+    #[pyo3(signature = (shape, *, drop_coords=Truth(false)))]
     fn make_broadcastable_to(
         slf: &Bound<'_, Self>,
         shape: &Bound<'_, PyAny>,
-        drop_coords: bool,
+        drop_coords: Truth,
     ) -> PyResult<Py<Manager>> {
+        let drop_coords = drop_coords.0;
         let py = slf.py();
         let target: Vec<usize> = numpy(py)?
             .getattr("broadcast_shapes")?

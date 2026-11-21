@@ -45,3 +45,38 @@ pub fn time_like(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         .call1((value,))?
         .is_truthy()
 }
+
+/// A flag read as Python reads one: by its truth.
+pub struct Truth(pub bool);
+
+impl<'a, 'py> FromPyObject<'a, 'py> for Truth {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Truth> {
+        obj.is_truthy().map(Truth)
+    }
+}
+
+/// An argument left out, told apart from one given (as None, say).
+pub enum Maybe<'py> {
+    Omitted,
+    Given(Bound<'py, PyAny>),
+}
+
+impl<'a, 'py> FromPyObject<'a, 'py> for Maybe<'py> {
+    type Error = PyErr;
+
+    fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Maybe<'py>> {
+        Ok(Maybe::Given(obj.to_owned()))
+    }
+}
+
+impl<'py> Maybe<'py> {
+    /// The value given, or this default where it was left out.
+    pub fn or(self, default: Bound<'py, PyAny>) -> Bound<'py, PyAny> {
+        match self {
+            Maybe::Given(value) => value,
+            Maybe::Omitted => default,
+        }
+    }
+}

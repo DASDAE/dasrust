@@ -1207,12 +1207,48 @@ pub const HASHES: &[(&str, &str)] = &[
         "e1c32770ea4e41a2d17eb24306d6e3bd",
     ),
     (
+        "dascore.io.terra15.core.Terra15FormatterV4.get_metadata",
+        "12e5b1ea5bfb116b01457b7f53c4bb6d",
+    ),
+    (
         "dascore.io.terra15.core.Terra15FormatterV4.get_version",
         "1f2ef6dd37f5d02780e522daf8fee0f7",
     ),
     (
+        "dascore.io.terra15.core.Terra15FormatterV4.read_array",
+        "0a9a7f3620de3feaee64c2f5c7cb0f23",
+    ),
+    (
+        "dascore.io.terra15.utils._get_default_attrs",
+        "bd4a05812e94d037152f2a6151ee19b1",
+    ),
+    (
+        "dascore.io.terra15.utils._get_distance_coord",
+        "30199cf67a8156f00ec3e354a644e74f",
+    ),
+    (
         "dascore.io.terra15.utils._get_terra15_version_str",
         "9122e8e5d6ba77f026aaad91afdb017c",
+    ),
+    (
+        "dascore.io.terra15.utils._get_time_coord",
+        "30016c2131d9280ca82ac720ac6cfd6a",
+    ),
+    (
+        "dascore.io.terra15.utils._get_time_node",
+        "e9843e6455591c2df09f75fb7c5c9416",
+    ),
+    (
+        "dascore.io.terra15.utils._get_version_data_node",
+        "d4927ad495163e09674c20d8a3fc317b",
+    ),
+    (
+        "dascore.io.terra15.utils._get_written_count",
+        "94bc127889690d32c7df7fa35718124c",
+    ),
+    (
+        "dascore.io.terra15.utils._scan_terra15",
+        "d884ef26ebbeaf6d456e9ec517ef05e4",
     ),
     (
         "dascore.io.uptech.core.UptechH5V1.get_version",

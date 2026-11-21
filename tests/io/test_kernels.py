@@ -28,6 +28,9 @@ READERS = {
     ("febus_bsl_h5", "1"): "febusg1_C2_2026-06-03T17.18.13+0200.bsl.h5",
     ("febus_mtx_h5", "1"): "febus-g1-spectra_C2_2026-06-03T17.28.13+0200.mtx.h5",
     ("FEBUS_T1", "1"): "febus_dts.h5",
+    ("TERRA15", "4"): "terra15_das_1_trimmed.hdf5",
+    ("TERRA15", "5"): "terra15_v5_test_file.hdf5",
+    ("TERRA15", "6"): "terra15_v6_test_file.hdf5",
 }
 
 

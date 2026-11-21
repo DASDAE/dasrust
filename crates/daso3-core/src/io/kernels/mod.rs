@@ -6,6 +6,7 @@ pub mod febus;
 pub mod found;
 pub mod header;
 pub mod prodml;
+pub mod terra15;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,7 +92,7 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
 }
 
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 7] = [
+pub const KERNELS: [&dyn Kernel; 8] = [
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,
@@ -99,6 +100,7 @@ pub const KERNELS: [&dyn Kernel; 7] = [
     &febus::FEBUS_BSL,
     &febus::FEBUS_MTX,
     &febus::FEBUS_T1,
+    &terra15::TERRA15,
 ];
 
 /// The kernel standing for a dascore format and version.

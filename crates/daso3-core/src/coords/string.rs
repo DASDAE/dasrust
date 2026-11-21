@@ -53,6 +53,11 @@ impl StringCoord {
         &self.store.shape
     }
 
+    /// A 0-d or empty shape.
+    pub fn degenerate(&self) -> bool {
+        self.store.shape.is_empty() || self.store.size() == 0
+    }
+
     /// `data_id`: the class path, no units, and the labels' hash.
     pub fn data_id(&self) -> String {
         let array = Json::List(vec![Json::str("array"), Json::str(&**self.store.id())]);

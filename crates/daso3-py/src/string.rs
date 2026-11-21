@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use daso3_core::coords::request::{self, Reduce};
 use daso3_core::coords::string::StringCoord as Engine;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -14,7 +15,13 @@ use daso3_core::values::{Column, DType};
 /// A string coordinate held by the engine.
 #[pyclass(frozen, module = "daso3._engine")]
 pub struct StringCoord {
-    inner: Arc<Engine>,
+    pub inner: Arc<Engine>,
+}
+
+impl StringCoord {
+    pub fn wrap(inner: Arc<Engine>) -> StringCoord {
+        StringCoord { inner }
+    }
 }
 
 #[pymethods]
@@ -82,6 +89,33 @@ impl StringCoord {
     fn isin<'py>(&self, py: Python<'py>, probes: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
         let mask = self.run(py, |c| c.isin(&probes))?;
         self.mask(py, mask)
+    }
+
+    /// `reduce_coord(dim_reduce)`: `values` the labels the edge aggregated,
+    /// None for "empty" and "squeeze".
+    fn reduce(
+        &self,
+        py: Python<'_>,
+        dim_reduce: &Bound<'_, PyAny>,
+        values: &Bound<'_, PyAny>,
+        limit: usize,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let how = if values.is_none() {
+            let empty = dim_reduce.extract::<String>().is_ok_and(|x| x == "empty");
+            if empty {
+                Reduce::Empty
+            } else {
+                Reduce::Squeeze
+            }
+        } else {
+            Reduce::Values(store_copy(values)?)
+        };
+        let inner = &self.inner;
+        let made = engine(py, None, inner.store.size(), || {
+            request::reduce_text(inner, how, limit)
+        })?;
+        made.map(|m| crate::request::made_out(py, None, m))
+            .transpose()
     }
 
     /// Which labels a glob matches, as SQLite's GLOB does.

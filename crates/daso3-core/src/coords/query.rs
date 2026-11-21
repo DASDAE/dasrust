@@ -418,6 +418,35 @@ pub fn approx_equal(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<(boo
     Ok((all_close(a.labels()?, b.labels()?), true))
 }
 
+/// `align_to(other)`: None where the coordinates are equal, or a blank's
+/// length broadcasts against the other's; else each one's positions of
+/// the labels both hold, in order (unordered labels with numpy's argsort).
+pub fn align(
+    a: &NumericCoord,
+    b: &NumericCoord,
+    argsort: Option<&[i64]>,
+    other_argsort: Option<&[i64]>,
+) -> Result<Option<(Vec<i64>, Vec<i64>)>> {
+    if equal(a, b)? {
+        return Ok(None);
+    }
+    if a.ndim() != 1 {
+        return Err(Error::coord("can only align 1D coords."));
+    }
+    if a.is_blank() || b.is_blank() {
+        let (n, m) = (a.len()?, b.len()?);
+        if n == 1 || m == 1 || n == m {
+            return Ok(None);
+        }
+        let msg = "Non coordinates must be the same length as coordinate or length 1 for broadcasting to work.";
+        return Err(Error::coord(msg));
+    }
+    let common = intersect(a.labels()?, b.labels()?);
+    let first = select::order_values(a, &common, argsort)?;
+    let second = select::order_values(b, &common, other_argsort)?;
+    Ok(Some((first, second)))
+}
+
 /// `np.intersect1d(a, b)`: the sorted unique values both hold.
 pub fn intersect(a: &Column, b: &Column) -> Column {
     let dtype = DType::promote(&a.dtype(), &b.dtype()).unwrap_or(DType::F64);

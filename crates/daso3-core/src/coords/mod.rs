@@ -12,6 +12,7 @@ pub mod identity;
 pub mod index;
 pub mod numeric;
 pub mod query;
+pub mod request;
 pub mod run;
 pub mod seams;
 pub mod select;

@@ -53,6 +53,13 @@ fn args<'py>(
                     .collect::<PyResult<Vec<_>>>()?;
                 PySet::new(py, items)?.into_any()
             }
+            Arg::NumSet(ns) => {
+                let items = ns
+                    .iter()
+                    .map(|n| num_out(py, *n))
+                    .collect::<PyResult<Vec<_>>>()?;
+                PySet::new(py, items)?.into_any()
+            }
             Arg::CoordDTypes(ds) => {
                 let items = ds
                     .iter()

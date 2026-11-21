@@ -5,6 +5,7 @@ mod convert;
 pub mod coord;
 mod errors;
 mod pool;
+mod request;
 mod string;
 
 use pyo3::prelude::*;
@@ -15,15 +16,11 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<buffer::Bytes>()?;
     m.add_class::<coord::Coord>()?;
     m.add_class::<string::StringCoord>()?;
-    m.add_function(wrap_pyfunction!(coord::coord_from_range, m)?)?;
-    m.add_function(wrap_pyfunction!(coord::coord_from_shape, m)?)?;
-    m.add_function(wrap_pyfunction!(coord::coord_from_data, m)?)?;
-    m.add_function(wrap_pyfunction!(coord::coord_from_runs, m)?)?;
     m.add_function(wrap_pyfunction!(coord::coord_from_labels, m)?)?;
-    m.add_function(wrap_pyfunction!(coord::coord_blank, m)?)?;
     m.add_function(wrap_pyfunction!(coord::coord_new, m)?)?;
     m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
-    m.add_function(wrap_pyfunction!(coord::grid_coord, m)?)?;
+    m.add_function(wrap_pyfunction!(coord::get_coord, m)?)?;
+    m.add_function(wrap_pyfunction!(coord::summary_coord, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;
     m.add_function(wrap_pyfunction!(pool::get_num_threads, m)?)?;

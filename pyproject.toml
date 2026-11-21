@@ -38,14 +38,21 @@ target-version = "py312"
 src = ["python", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "UP", "RUF", "I", "D", "N", "NPY", "PLC0415", "T20"]
+select = ["E", "F", "UP", "RUF", "I", "D", "N", "NPY", "PLC0415", "T20", "C901"]
 ignore = ["D105", "D107", "D200", "D205", "D400", "D401"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
+# A wrapper is argument conversion plus one engine call, so the cap is low.
+# Functions over it are waived one by one with `# noqa: C901`; there are none.
+[tool.ruff.lint.mccabe]
+max-complexity = 5
+
 [tool.ruff.lint.per-file-ignores]
-"bench/*" = ["T20"]
+"bench/*" = ["T20", "C901"]
+"tests/*" = ["C901"]
+"scripts/*" = ["C901"]
 
 [tool.ruff.format]
 line-ending = "lf"

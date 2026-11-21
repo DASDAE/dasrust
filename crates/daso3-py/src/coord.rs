@@ -763,19 +763,16 @@ impl Coord {
         result(slf.py(), slf, out)
     }
 
-    /// `snap(step, max_shift, warn)`.
-    #[pyo3(signature = (step=None, max_shift=None, warn=false))]
+    /// `snap(step, max_shift, warn)`; `limit` is `max_index_runs`.
     fn snap(
         slf: &Bound<'_, Self>,
         step: Option<&Bound<'_, PyAny>>,
         max_shift: Option<&Bound<'_, PyAny>>,
         warn: bool,
+        limit: usize,
     ) -> PyResult<Py<Coord>> {
         let (step, max_shift) = (opt_num(step)?, opt_num(max_shift)?);
-        let coord = &slf.get().inner;
-        let out = engine(slf.py(), Some(slf.as_any()), slf.get().inner.size(), || {
-            change::snap(coord, step, max_shift, warn)
-        })?;
+        let out = Coord::call(slf, |c| change::snap(c, step, max_shift, warn, limit))?;
         result(slf.py(), slf, out)
     }
 

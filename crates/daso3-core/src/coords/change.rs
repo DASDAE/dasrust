@@ -239,7 +239,7 @@ pub fn update_limits(
             let msg = "A coordinate of several segments has no single step; use fill_gaps or snap_coords to put it on one grid first.";
             return Err(Error::parameter(msg));
         }
-        let snapped = snap(coord, None, None, false)?;
+        let snapped = spread(coord)?;
         return update_limits(&snapped, None, None, Some(step));
     }
     if let Some(min) = min {
@@ -313,13 +313,14 @@ pub fn snap(
     step: Option<Num>,
     max_shift: Option<Num>,
     warn: bool,
+    limit: usize,
 ) -> Result<Arc<NumericCoord>> {
     if coord.is_blank() || (coord.grid().is_some() && step.is_none()) {
         return Ok(coord.clone());
     }
     let out = match step {
         None => spread(coord)?,
-        Some(step) => on_step(coord, step)?,
+        Some(step) => on_step(coord, step, limit)?,
     };
     if coord.len()? < 2 || (max_shift.is_none() && !warn) {
         return Ok(out);
@@ -344,8 +345,8 @@ pub fn snap(
 }
 
 /// Every label at the nearest position of a step's grid through the first
-/// (`_on_step`).
-fn on_step(coord: &NumericCoord, step: Num) -> Result<Arc<NumericCoord>> {
+/// (`_on_step`), in segments up to `limit` (`max_index_runs`).
+fn on_step(coord: &NumericCoord, step: Num, limit: usize) -> Result<Arc<NumericCoord>> {
     let values = coord.labels()?;
     let magnitude = step.abs();
     let step = if coord.direction()? >= 0 {
@@ -390,7 +391,7 @@ fn on_step(coord: &NumericCoord, step: Num) -> Result<Arc<NumericCoord>> {
         crate::coords::build::Snap::Exact,
         coord.units.clone(),
         None,
-        usize::MAX,
+        limit,
     )
 }
 

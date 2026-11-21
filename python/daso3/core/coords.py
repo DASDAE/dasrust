@@ -190,7 +190,8 @@ class NumericCoord(RichRepr):
             and not is_timedelta64(step)
         ):
             step = to_timedelta64(step)
-        return _edge.public(self._e.snap(step, max_shift, warn), self)
+        out = self._e.snap(step, max_shift, warn, _edge.max_index_runs())
+        return _edge.public(out, self)
 
     def sort(self, reverse=False):
         """Sort the contents of the coord. Return new coord and slice for sorting."""

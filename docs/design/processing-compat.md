@@ -220,3 +220,13 @@ So daso3 needs no change in dascore for this route.
 - Patch construction does not restate `__init__`: D2 measures `_set_state` alone against a seam in the hook PR and takes one (§4 item 2).
 - `get_coord_manager` sites get bench rows; returning twins from `get_coord_tuple_map` waits for them (§3, §4 item 11).
 - Forwarded names are classified pure or producer, and the comparator checks provenance (§4 item 12).
+
+### Revised for D2c (2026-11-21)
+
+Derrick: dascore may change on a dev-based branch. The hooks are on the local `daso3-hooks` branch, which daso3 pins, all in `dascore/core/provider.py`:
+- **A coordinate provider** (sketch (d)): `CoordProvider(get_coord, get_coord_manager)`, set as `PatchMeta._provider`. `PatchProcessor.run` makes the patch class's provider active, and dascore's `get_coord` and `get_coord_manager` hand their arguments to the active one, so an operation on a daso3 patch builds daso3's objects. `attrs_from_dict` is not taken: attrs stay dascore's (D2).
+- **The construction seam** (item 2): `Patch.__init__`, `PatchMeta.__init__` and `update` build their manager through `PatchMeta._coord_manager`, with the class's provider active. daso3 overrides construction nowhere; only `drop_data`, which names dascore's `PatchMeta`, stays.
+- **Registries for type checks**: `NumericCoordLike` and `CoordManagerLike` (ABCs, dascore's classes registered) are what the constructors' dims checks, `split_gaps` and `_fill_layout` ask; daso3 registers its classes.
+- **Identity**: a registered manager is encoded as dascore's `CoordManager`, so `pin_id` and managers as parameters get dascore's ids.
+
+The conversion sites of item 3 and the twin cost of item 11 are gone: dascore builds no dascore object on a daso3 path. Conversion in stays for dascore objects a user hands daso3. The dascore view now lives in the bindings (`coordinates.md` §5).

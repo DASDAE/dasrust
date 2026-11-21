@@ -390,7 +390,14 @@ Each module tests its invariants in place:
 - the JSON writer against Python's escaping rules;
 - the `hash_array` header.
 
-**`crates/daso3-py/src/`.** The pyclasses are `_engine.Coord` (numeric), `_engine.StringCoord`, `_engine.CoordManager` and `_engine.CoordSummary`, all `frozen`. Plus `convert/` (numpy in and out, scalars, dtype descriptors) and `errors.rs` (kind → `dascore.exceptions` class, warnings out, and the `engine()` wrapper every engine call goes through). Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy, and converting a dascore coordinate borrows its sources. Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
+**`crates/daso3-py/src/`.** The public classes are pyclasses in `daso3.core`, all `frozen`: `NumericCoord` (`coord.rs`), `CoordString` (`string.rs`) and `CoordManager` (`manager.rs`), with `get_coord`, `concat_coords` and `get_coord_manager`. Beside them:
+- `edge.rs`: Python values as a coordinate reads them (units through pint, datetime-likes, dtypes, query values, percent, aggregations), converted with dascore's own helpers;
+- `request.rs`: a call's keyword arguments read into the core's request, a conversion's failure deferred to where dispatch reads the argument;
+- `managed.rs`: a manager's inputs (coordinate inputs, `{dim}_{attr}` keys, positional keys) and the public coordinates its entries stand for;
+- `view.rs`: the dascore view (below) and conversion from dascore's objects;
+- `convert.rs` (numpy in and out, scalars, dtype descriptors), `errors.rs` (kind → `dascore.exceptions` class, warnings out, and the `engine()` wrapper every engine call goes through), `py.rs` (Python callables imported once).
+
+Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy, and converting a dascore coordinate borrows its sources. Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
 
 **How values cross:**
 - **Arrays in.** numpy arrays come in through `PyReadonlyArray`/the buffer protocol and are copied once into a `Store` at their own width, as dascore copies. Long kernels run detached from the GIL (§1.3).
@@ -398,39 +405,26 @@ Each module tests its invariants in place:
 - **Scalars** cross as the numpy scalar types dascore returns. Which type is returned is part of the contract: exact int steps are Python ints, exact time steps are `timedelta64[ns]`, and float steps take the type of `step_num`.
 - **`max_index_runs`** (from `dascore.config`) is passed per call wherever segments can be made.
 
-**Python surface** (`python/daso3/core/{coords,coordmanager}.py`, plus `_edge.py`). Thin classes `NumericCoord`, `CoordString`, `CoordSummary` and `CoordManager` hold one engine object each (`__slots__ = ("_e",)`). The rule, which a tool checks: a wrapper body is argument conversion plus one engine call.
+**Python surface.** `python/daso3` holds only what must be Python: `Patch` and `PatchMeta` (subclasses of dascore's, `processing-compat.md` §4), `CoordSummary` (a subclass of dascore's pydantic model whose `to_coord` calls the engine), the top-level namespace forwarding dascore's names, and the examples shim. ruff's C901 runs on it at max-complexity 5, with no waivers.
 
-- **Dispatch lives in the engine.** `get_coord`, `new`, `update`, `sort`, `align_to` and `reduce_coord` branch in Rust; the edge passes their keywords as a typed spec.
-- **numpy and pint work** takes the plan-and-rebuild shape `convert_units` has (§1.5): the engine returns a plan, the edge applies numpy or pint to each item, and the engine rebuilds.
-- **Complexity is capped.** ruff's C901 runs on `python/daso3` at max-complexity 5, with an explicit waiver list in `pyproject.toml`. The waivers are the measure of logic left in Python.
+- **Dispatch lives in the engine.** `get_coord`, `new`, `update`, `sort`, `align_to` and `reduce_coord` branch in Rust.
+- **numpy and pint work** takes the plan-and-rebuild shape `convert_units` has (§1.5): the core gives a plan, the bindings apply pint to each item, and the core rebuilds.
+- **dascore's generic paths** that read only the public surface (`_get_compatible_value`, `_get_relative_values`, `_gap_tolerance`, and on `CoordString` the `BaseCoord` methods it inherits in dascore) are called on daso3's coordinate rather than restated.
 
-The manager pyclass builds its `coord_map` and `dim_map` mappings once, so `cm.coord_map["time"] is cm.coord_map["time"]`, as in dascore, and each coordinate's caches survive repeated access.
-
-The edge (`_edge.py`) holds:
-- quantities to magnitudes in the coord's units (pint);
-- percent;
-- datetime-likes (`dc.to_datetime64`/`to_timedelta64`);
-- pandas tz;
-- Fraction and tuple steps;
-- lists to arrays;
-- bool masks to positions;
-- `GapTolerance` resolution;
-- the four numpy-semantics calls kept in Python: unstable `argsort`, N-d fancy indexing, reduction callables, compiled regex;
-- dascore ↔ daso3 conversion (read `runs` and `sources`; write the dascore view);
-- the repr (`RichRepr` from dascore's display helpers).
+The manager builds its `coord_map` and `dim_map` mappings once, so `cm.coord_map["time"] is cm.coord_map["time"]`, as in dascore, and each coordinate's caches survive repeated access.
 
 **The dascore view** (needed by processing; see `processing-compat.md` §1 and §4):
-- `runs` as dascore `Grid`/`Labels`/`Blank` dataclasses, built by keyword, with float origins and steps in their numpy types; each dataclass's `dataclasses.fields` names are asserted at import, so a field dascore adds, renames or reorders fails at import rather than mislabelling;
+- `runs` as dascore `Grid`/`Labels`/`Blank` dataclasses, built by keyword, with float origins and steps in their numpy types; the dataclasses' field names are checked when `daso3._engine` is imported, so a field dascore adds, renames or reorders fails at import rather than mislabelling;
 - `sources` as read-only numpy arrays;
-- `_grid`, `_partial`, `_with_runs`;
-- `model_dump(**kw)` in dascore's field layout (runs, sources, dtype, units string, step, shape), read from a dascore twin of the coordinate built once;
+- `_grid`, `_partial`, `_with_runs`, `_run_offsets`, `_run_labels`, `_slice_runs` (fill_gaps and split_gaps) and `_get_index` (sel by labels, correlate);
+- `model_dump(**kw)` and the repr, read from a dascore twin of the coordinate built once;
 - `_identity()`;
 - on the manager, `_repr_section`, which `Patch._repr_node` and `PatchMeta._repr_node` call;
-- pickling through the same dump.
+- pickling through the runs and sources.
 
-The view's pieces (`runs`, the dascore twin, `units`) sit in once-cells on the pyclass. An underscore name the view does not provide raises `AttributeError` "dascore private `_x` is not provided by daso3", so a dascore path that reaches a missing private says which.
+An underscore name the manager does not provide raises `AttributeError` "dascore private `_x` is not provided by daso3", so a dascore path that reaches a missing private says which.
 
-Docstrings come from dascore's objects at import (`__doc__` assigned from the matching dascore method), so nothing is copied and they stay in step with the pin.
+Docstrings are daso3's own, short, written in Rust, each linking to dascore's API page for the full text.
 
 ## 6. Boundary test plan
 

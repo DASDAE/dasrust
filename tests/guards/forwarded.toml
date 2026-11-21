@@ -15,9 +15,9 @@ pure = [
     "version", "viz", "warnings", "write",
 ]
 producers = [
-    "BaseSpool", "PatchAttrs", "PatchProcessor", "PatchSummary", "Spool",
+    "PatchAttrs", "PatchProcessor", "PatchSummary",
     "get_example_spool", "io", "proc", "read", "scan",
-    "scan_payloads", "spool", "transform", "xarray",
+    "scan_payloads", "transform", "xarray",
 ]
 
 [core]
@@ -27,5 +27,5 @@ pure = [
 ]
 producers = [
     "PatchSummary", "attrs", "coordmanager", "coords", "patch_meta", "processor",
-    "source", "spool", "summary",
+    "source", "summary",
 ]

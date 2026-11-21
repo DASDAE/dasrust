@@ -155,7 +155,7 @@ def _new(patch, method, data=False, attrs=None, dims=None, coords=None):
     if data:
         kwargs["data"] = np.asarray(patch.data) * 2
     if coords is not None:
-        kwargs["coords"] = {d: patch.get_array(d) for d in coords}
+        kwargs["coords"] = {d: patch.coords.get_array(d) for d in coords}
     return getattr(patch, method)(**{k: v for k, v in kwargs.items() if v is not None})
 
 
@@ -225,9 +225,9 @@ def p_get_coord(rng, patch):
 def p_from_df(rng, patch):
     """A table of a dimension's labels and a column to interpolate onto it."""
     dim = _dim(rng, patch)
-    if dim is None or patch.get_coord(dim).dtype.kind not in "iuf":
+    if dim is None or patch.coords.get_coord(dim).dtype.kind not in "iuf":
         return {"frame": pd.DataFrame({"z": [1.0]}), "units": None}
-    labels = np.unique(patch.get_array(dim))
+    labels = np.unique(patch.coords.get_array(dim))
     labels = labels[rng.permutation(len(labels))[: max(2, len(labels) // 3)]]
     frame = pd.DataFrame({dim: labels, "elevation": labels * 2.0 + 1})
     return {"frame": frame, "units": _pick(rng, [None, {"elevation": "m"}])}

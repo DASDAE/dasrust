@@ -81,3 +81,20 @@ class TestConversion:
         if made.error is not None:
             pytest.skip("dascore refuses this case")
         both(lambda dc: dc.get_coord_manager(made.value, dims=made.value.dims))
+
+
+class TestDascorePatch:
+    """dascore's own Patch takes a daso3 manager through its conversion."""
+
+    def test_patch_of_daso3_manager(self):
+        """With dims given, dascore builds the Patch it builds from its own."""
+
+        def made(lib):
+            cm = _example(lib)
+            return Outcome(
+                dascore.Patch(data=np.zeros(cm.shape), coords=cm, dims=cm.dims)
+            )
+
+        out = made(daso3)
+        assert_same(made(dascore), out, lambda: made(dascore), provenance=False)
+        assert isinstance(out.value.coords, dascore.core.CoordManager)

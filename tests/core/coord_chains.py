@@ -309,6 +309,9 @@ def next_params(rng, coord):
     value = _value(rng, coord)
     if hasattr(value, "units"):
         value = value.magnitude
+    if value is ... and not _time(coord):
+        # a time asked of a coordinate of numbers, which numpy refuses
+        value = np.datetime64("2020-01-01")
     if value is None or value is ...:
         value = _labels(coord)[:2] if len(_labels(coord)) else 0
     return {"value": value, **flags}

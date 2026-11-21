@@ -47,6 +47,27 @@ def _grid_pair(dc):
     return one, dc.core.get_coord(start=5_000_000, stop=15_000_000, step=1)
 
 
+def _manager(dc):
+    """The example patch's coordinates, in dc's manager, and a later time."""
+    coords = dc_example().coords
+    time, distance = coords.get_array("time"), coords.get_array("distance")
+    dims = ("distance", "time")
+    cm = dc.get_coord_manager({"time": time, "distance": distance}, dims)
+    return cm, time + np.timedelta64(1, "s")
+
+
+def dc_example():
+    """The example patch of dascore, which both libraries' managers are built from."""
+    import dascore  # noqa: PLC0415 (rows take the library as an argument)
+
+    return dascore.get_example_patch()
+
+
+def _repeat(n, call):
+    for _ in range(n):
+        call()
+
+
 ROWS = (
     Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),
     Row(
@@ -78,5 +99,25 @@ ROWS = (
         "1e6 grid values",
         call=lambda dc, coord: coord.update(min=1.0).values,
         setup=_grid_coord,
+    ),
+    Row(
+        "CoordManager.update(time=...) on the example coords",
+        call=lambda dc, state: state[0].update(time=state[1]),
+        setup=_manager,
+    ),
+    Row(
+        "CoordManager.to_summary_dict() on the example coords",
+        call=lambda dc, state: state[0].to_summary_dict(),
+        setup=_manager,
+    ),
+    Row(
+        "1000 coord_map['time'] accesses",
+        call=lambda dc, state: _repeat(1000, lambda: state[0].coord_map["time"]),
+        setup=_manager,
+    ),
+    Row(
+        "1000 get_array('time') calls",
+        call=lambda dc, state: _repeat(1000, lambda: state[0].get_array("time")),
+        setup=_manager,
     ),
 )

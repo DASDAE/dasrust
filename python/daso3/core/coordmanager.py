@@ -44,6 +44,12 @@ class CoordManager(RichRepr):
     def __iter__(self):
         yield from self.coord_map.items()
 
+    def items(self):
+        """`(name, (dims, coord))` of each coordinate, which dascore's own
+        conversion reads from a manager that is not its class.
+        """
+        return self.get_coord_tuple_map().items()
+
     def __contains__(self, key):
         return key in self.coord_map
 

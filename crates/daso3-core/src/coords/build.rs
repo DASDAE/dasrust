@@ -729,14 +729,22 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
         }
     }
     // a grid holding the labels exactly first, else the one spanning them
-    // if it holds them within float exactness
-    for grid in &grids {
-        if grid_holds(grid, values, dtype) {
+    // if it holds them within float exactness; each grid's labels are
+    // computed once
+    let built: Vec<(Run, Option<Column>)> = grids
+        .into_iter()
+        .map(|g| {
+            let labels = grid_labels(&g, n, dtype);
+            (g, labels)
+        })
+        .collect();
+    for (grid, labels) in &built {
+        if holds(grid, labels.as_ref(), values, dtype) {
             return Ok(vec![grid.clone()]);
         }
     }
-    if let Some(last) = grids.last() {
-        if restated(last, values, dtype)? {
+    if let Some((last, labels)) = built.last() {
+        if within_allowance(last, labels.as_ref(), values, dtype)? {
             return Ok(vec![last.clone()]);
         }
     }
@@ -862,11 +870,22 @@ pub fn too_many_segments(count: usize, limit: usize) -> bool {
 
 /// Whether a grid restates these labels exactly (`_grid_holds`).
 pub fn grid_holds(grid: &Run, values: &Column, dtype: &DType) -> bool {
-    if grid.len() != values.len() {
-        return false;
+    let labels = grid_labels(grid, values.len(), dtype);
+    holds(grid, labels.as_ref(), values, dtype)
+}
+
+/// A grid's labels, where it has `count` of them and can compute them.
+fn grid_labels(grid: &Run, count: usize, dtype: &DType) -> Option<Column> {
+    if grid.len() != count {
+        return None;
     }
-    let indices: Vec<i64> = (0..values.len() as i64).collect();
-    let Ok(labels) = grid.grid_labels(&indices, dtype) else {
+    let indices: Vec<i64> = (0..count as i64).collect();
+    grid.grid_labels(&indices, dtype).ok()
+}
+
+/// `grid_holds`, given the grid's labels.
+fn holds(grid: &Run, labels: Option<&Column>, values: &Column, dtype: &DType) -> bool {
+    let Some(labels) = labels else {
         return false;
     };
     if let Run::Exact(g) = grid {
@@ -880,14 +899,30 @@ pub fn grid_holds(grid: &Run, values: &Column, dtype: &DType) -> bool {
 /// Whether a grid holds these labels, float ones within twice the
 /// allowance (`_restated`).
 fn restated(grid: &Run, values: &Column, dtype: &DType) -> Result<bool> {
-    if grid_holds(grid, values, dtype) {
+    let labels = grid_labels(grid, values.len(), dtype);
+    if holds(grid, labels.as_ref(), values, dtype) {
         return Ok(true);
     }
+    within_allowance(grid, labels.as_ref(), values, dtype)
+}
+
+/// Whether a grid's labels hold floats within twice the float allowance.
+fn within_allowance(
+    grid: &Run,
+    labels: Option<&Column>,
+    values: &Column,
+    dtype: &DType,
+) -> Result<bool> {
     if !values.dtype().is_float() || grid.len() != values.len() {
         return Ok(false);
     }
-    let indices: Vec<i64> = (0..values.len() as i64).collect();
-    let labels = grid.grid_labels(&indices, dtype)?;
+    let labels = match labels {
+        Some(l) => l.clone(),
+        None => {
+            let indices: Vec<i64> = (0..values.len() as i64).collect();
+            grid.grid_labels(&indices, dtype)?
+        }
+    };
     let allowance = float_allowance(values, grid.grid_step(dtype)?.as_f64(), None);
     let worst = max_abs_diff(&labels, values);
     Ok(worst <= 2.0 * allowance)

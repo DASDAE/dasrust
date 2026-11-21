@@ -184,6 +184,16 @@ pub fn next_index(
             }
             let column = Column::from_nums(&promoted_dtype(&compat), compat.iter().copied())
                 .ok_or_else(|| Error::coord("values are numbers"))?;
+            if column.dtype().is_time() != coord.num_dtype().is_time() {
+                // numpy has no comparison of times with numbers
+                let template = "ufunc 'greater' did not contain a loop with signature \
+                                matching types ({!r}, {!r})";
+                let args = vec![
+                    Arg::DType(column.dtype()),
+                    Arg::DType(coord.num_dtype().clone()),
+                ];
+                return Err(Error::new(Kind::Type, template, args));
+            }
             let column = select::onto_grid(coord, &column)?;
             let (low, high) = (coord.min()?, coord.max()?);
             let outside = column.nums().any(|x| x.gt(high) || x.lt(low));

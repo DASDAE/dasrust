@@ -110,3 +110,18 @@ class TestMemory:
         with pytest.raises(MemoryError):
             dascore.core.get_coord(start=0, stop=10**12, step=1).values
         both(lambda dc: dc.core.get_coord(start=0, stop=10**12, step=1).values)
+
+
+class TestNextIndex:
+    """A time asked of a coordinate of numbers is refused, as numpy refuses it."""
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda dc: dc.core.get_coord(start=0.0, stop=10.0, step=1.0),
+            lambda dc: dc.core.get_coord(data=np.array([0.0, 1.5, 4.0])),
+        ],
+    )
+    def test_time_on_numbers(self, make):
+        """get_next_index(np.datetime64) on floats raises TypeError in both."""
+        both(lambda dc: make(dc).get_next_index(np.datetime64("2020-01-01")))

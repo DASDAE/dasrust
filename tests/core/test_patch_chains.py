@@ -1,5 +1,7 @@
 """Seeded chains of patch-core operations match between dascore and daso3."""
 
+import pytest
+
 from boundary import both
 from core.patch_cases import patch_chain, run_patch_chain
 
@@ -11,3 +13,17 @@ class TestPatchChains:
         """One patch case and up to five patch-core operations, through both."""
         case, steps = patch_chain(seed)
         both(run_patch_chain, case, steps)
+
+
+# patch chain seeds past the default run that once failed, kept as regressions
+REGRESSIONS = [67387]
+
+
+class TestPatchRegressions:
+    """Once-failing patch seeds still match."""
+
+    @pytest.mark.parametrize("case", REGRESSIONS)
+    def test_chain(self, case):
+        """A patch chain seed that once differed."""
+        spec, steps = patch_chain(case)
+        both(run_patch_chain, spec, steps)

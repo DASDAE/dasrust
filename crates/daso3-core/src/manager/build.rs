@@ -213,7 +213,14 @@ pub fn renamed(
             let msg = format!("zip() argument 2 is {side} than argument 1");
             return Err(Error::value(msg));
         }
-        let pairs: Vec<(String, String)> = cm.dims.iter().cloned().zip(dims).collect();
+        // as dascore's dict of them: a name twice keeps its place, its last value
+        let mut pairs: Vec<(String, String)> = vec![];
+        for (old, new) in cm.dims.iter().cloned().zip(dims) {
+            match pairs.iter_mut().find(|(o, _)| *o == old) {
+                Some(pair) => pair.1 = new,
+                None => pairs.push((old, new)),
+            }
+        }
         out = reshape::rename(&out, &pairs)?;
     }
     if let Some(shape) = shape {

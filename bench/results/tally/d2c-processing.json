@@ -243,7 +243,7 @@
    "generated 7": "no example patch"
   },
   "kurtosis": {
-   "example": "unstable: result['data'][0, 0]: np.float64(-0.9694613154010467) != np.float64(0.6925632500520011)",
+   "example": "unstable: result['data'][0, 0]: np.float64(-0.43506475892176544) != np.float64(1.3183968805003032)",
    "generated 2": "no example patch",
    "generated 4": "no example patch",
    "generated 7": "no example patch"

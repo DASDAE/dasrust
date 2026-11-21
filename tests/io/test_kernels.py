@@ -1,0 +1,88 @@
+"""
+What every native kernel shares: the dascore constants it holds copies of
+equal dascore's, and a reader whose methods are not dascore's own goes
+through dascore, with one warning, until they are again.
+"""
+
+import contextlib
+import importlib
+import warnings
+
+import dascore as dc
+import pytest
+from dascore.io.core import FiberIO
+from dascore.utils.downloader import fetch
+
+import daso3
+from boundary import both
+from daso3 import _engine
+from parity import counted
+
+# A file each kernel reads, by the reader standing for it.
+READERS = {
+    ("PRODML", "2.0"): "prodml_2.0.h5",
+    ("PRODML", "2.1"): "prodml_2.1.h5",
+    ("PRODML_FLAT", "1"): "prodml_flat_1.h5",
+}
+
+
+def _value(name):
+    module, _, attr = name.rpartition(".")
+    return getattr(importlib.import_module(module), attr)
+
+
+class TestConstants:
+    """The constants the kernels copy are dascore's."""
+
+    @pytest.mark.parametrize("name", [n for n, _ in _engine.kernel_constants()])
+    def test_constant(self, name):
+        """A dict's items in order, or a sequence's members."""
+        held = dict(_engine.kernel_constants())[name]
+        stated = _value(name)
+        if isinstance(stated, dict):
+            assert [list(x) for x in stated.items()] == held
+        elif isinstance(stated, str):
+            assert [[stated]] == held
+        else:
+            assert sorted(stated) == sorted(x[0] for x in held)
+
+
+class TestEligible:
+    """A reader whose methods are not dascore's own is dascore's to run."""
+
+    @pytest.mark.parametrize("method", ["get_metadata", "read_array"])
+    @pytest.mark.parametrize("reader", sorted(READERS))
+    def test_replaced(self, monkeypatch, reader, method):
+        """Replaced, the reader's files read through dascore; restored,
+        natively again.
+        """
+        path = fetch(READERS[reader])
+        # dascore caches each reader's default snap from its signature
+        daso3.read(path)
+        io = FiberIO.manager.get_fiberio(format=reader[0], version=reader[1])
+        cls = type(io)
+        original = getattr(cls, method)
+
+        def replaced(self, *args, **kwargs):
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(cls, method, replaced)
+        with warnings.catch_warnings(record=True), contextlib.suppress(Exception):
+            warnings.simplefilter("always")
+            daso3.read(path)
+        decoded, read = counted(lambda: both(lambda dc: dc.read(path)))
+        assert (decoded, read) == (0, 0)
+        monkeypatch.undo()
+        decoded, read = counted(lambda: daso3.read(path))
+        assert decoded and read
+
+    @pytest.mark.parametrize("reader", sorted(READERS))
+    def test_switch(self, reader):
+        """With native readers off nothing is read natively."""
+        path = fetch(READERS[reader])
+        with daso3.native_readers(False):
+            decoded, read = counted(
+                lambda: [daso3.read(path), daso3.scan(path), daso3.spool(path)[0].data]
+            )
+        assert (decoded, read) == (0, 0)
+        assert dc.get_format(path) == reader

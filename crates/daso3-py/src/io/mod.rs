@@ -57,5 +57,21 @@ pub fn natives(py: Python<'_>) -> PyResult<Natives> {
 /// windows native kernels read, so far.
 #[pyfunction]
 pub fn native_counts() -> (usize, usize) {
-    (kernels::dasdae::decoded(), kernels::reads())
+    (kernels::decoded(), kernels::reads())
+}
+
+/// For the tests: each dascore constant the kernels hold a copy of, by its
+/// qualified name: a dict's items in order, or a sequence's members.
+#[pyfunction]
+pub fn kernel_constants() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
+    use daso3_core::io::kernels::found::Constant;
+    kernels::constants()
+        .map(|(name, c)| {
+            let values = match c {
+                Constant::Map(m) => m.iter().map(|(k, v)| vec![*k, *v]).collect(),
+                Constant::Names(n) => n.iter().map(|x| vec![*x]).collect(),
+            };
+            (*name, values)
+        })
+        .collect()
 }

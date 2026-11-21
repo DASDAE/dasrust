@@ -655,6 +655,14 @@ pub const HASHES: &[(&str, &str)] = &[
         "02e68d5865e906fc681d76cf07898a93",
     ),
     (
+        "dascore.io.core.FiberIO._prepare_array_reader",
+        "7a0fd565b0f428b528bb9a2a6d79e162",
+    ),
+    (
+        "dascore.io.core.FiberIO._prepare_read",
+        "5b918e78c569367a81a65082814e8a01",
+    ),
+    (
         "dascore.io.core.FiberIO.get_format",
         "64d2b2e1dd80e0e2825977897fe54117",
     ),
@@ -669,6 +677,18 @@ pub const HASHES: &[(&str, &str)] = &[
     (
         "dascore.io.core.FiberIO.scan",
         "f174fccd522ded32a4f31a49da306063",
+    ),
+    (
+        "dascore.io.core.H5ArrayMixin._dataset_meta",
+        "2bc60ddb8b26cfa373a9447980305689",
+    ),
+    (
+        "dascore.io.core.H5ArrayMixin.read_array",
+        "91e2323fe27de05a29ce43a7cc1c1d81",
+    ),
+    (
+        "dascore.io.core._dataset_source",
+        "6749c77178cbd52ca90b0a8fc2a7c847",
     ),
     (
         "dascore.io.dasdae.core.DASDAEV1._prepare_array_reader",
@@ -899,20 +919,104 @@ pub const HASHES: &[(&str, &str)] = &[
         "98ab0c02b4b985a95e40bfaa3f97f831",
     ),
     (
+        "dascore.io.prodml.core.ProdMLFlatV1.get_metadata",
+        "a8cb9c7675046c87dec3c0bfa9f8253e",
+    ),
+    (
         "dascore.io.prodml.core.ProdMLFlatV1.get_version",
         "56e9cd8581b7853c9eee3fb7d655918f",
+    ),
+    (
+        "dascore.io.prodml.core.ProdMLV2_0.get_metadata",
+        "f06bd4eadf33190a32dedd73e08af495",
     ),
     (
         "dascore.io.prodml.core.ProdMLV2_0.get_version",
         "b3b979a8b27afdb8699a814208b9e2fe",
     ),
     (
+        "dascore.io.prodml.core.ProdMLV2_0.read_array",
+        "f76d55d9ba255f95dc4f812dc9e1bcb8",
+    ),
+    (
+        "dascore.io.prodml.utils._get_custom_attrs",
+        "61fbcf18deb2d8fd2390bf3452796789",
+    ),
+    (
+        "dascore.io.prodml.utils._get_data_node",
+        "14364bf02665c34e484a06a3fe7991fc",
+    ),
+    (
+        "dascore.io.prodml.utils._get_data_unit_and_type",
+        "9c280b83c76ecf9f2f0d6c57fcb99a76",
+    ),
+    (
+        "dascore.io.prodml.utils._get_dims_from_attrs",
+        "510fe704dd8aaf3acbf46c64ef5c8437",
+    ),
+    (
+        "dascore.io.prodml.utils._get_distance_coord",
+        "0beb000e6966c7240f6a0029e51e8f42",
+    ),
+    (
+        "dascore.io.prodml.utils._get_fbe_data",
+        "621176f080ff8aafda0706095cfb82b7",
+    ),
+    (
+        "dascore.io.prodml.utils._get_flat_metadata",
+        "bc4e64b15abc6a8255a82dd58cde7c5a",
+    ),
+    (
+        "dascore.io.prodml.utils._get_node_dims",
+        "58ae1ff5d1c1371692cc03ee3a8c018a",
+    ),
+    (
+        "dascore.io.prodml.utils._get_processed_node_attr_coords",
+        "dabd0289423c9ebb91ac0cac47a8fd39",
+    ),
+    (
         "dascore.io.prodml.utils._get_prodml_version_str",
         "0da18726d88cd73f86e353b6ea91f394",
     ),
     (
+        "dascore.io.prodml.utils._get_raw_data",
+        "0185a005ecd129a228434f1420df891b",
+    ),
+    (
+        "dascore.io.prodml.utils._get_raw_node_attr_coords",
+        "38a2a60536d73533fc2631fa28058087",
+    ),
+    (
+        "dascore.io.prodml.utils._get_root_attrs",
+        "a1f2348614105b6ccc5ab75ca03e846a",
+    ),
+    (
+        "dascore.io.prodml.utils._get_time_coord",
+        "ebd00f40dde1770bb3fdecc91606cd9a",
+    ),
+    (
         "dascore.io.prodml.utils._is_flat_prodml",
         "84e8ee7b3a2c35548fe680585404aae3",
+    ),
+    (
+        "dascore.io.prodml.utils._node_dataset",
+        "922a616930e7ee0aa71018026ada7523",
+    ),
+    (
+        "dascore.io.prodml.utils._part_time",
+        "31a7d0f747ed324506286f8072f98a7d",
+    ),
+    (
+        "dascore.io.prodml.utils._time_unit",
+        "7a7c07a3f69ce7f370a7659939fe2df5",
+    ),
+    (
+        "dascore.io.prodml.utils._yield_data_nodes",
+        "55776d1e74cb96f56ac71531bd4c3ec2",
+    ),
+    (
+        "dascore.io.prodml.utils._yield_prodml_attrs_coords",
+        "fa6b44e939751262a7df986063ab78c8",
     ),
     (
         "dascore.io.puniu.core.PuniuV1.get_version",
@@ -999,8 +1103,20 @@ pub const HASHES: &[(&str, &str)] = &[
         "da9d3c42d003950117a774399e1fb1f9",
     ),
     (
+        "dascore.io.utils.should_snap",
+        "8e3fa0897f4ad50c4974d32145c345d3",
+    ),
+    (
         "dascore.io.utils.slice_dataset",
         "481887eb15000a1908b4986e89f2e250",
+    ),
+    (
+        "dascore.io.utils.step_from_rate",
+        "4a8039274d5a8ec145b257a926d7c7c6",
+    ),
+    (
+        "dascore.io.utils.stored_coord",
+        "2e625555358a88cf9f3f14d12efd341d",
     ),
     (
         "dascore.io.utils.windows_to_slices",
@@ -1033,5 +1149,17 @@ pub const HASHES: &[(&str, &str)] = &[
     (
         "dascore.utils.misc.maybe_get_items",
         "d69c2465280474ccad73a445df6de236",
+    ),
+    (
+        "dascore.utils.time._float_to_timedelta64",
+        "7d3869ef8e8363131d2288df40906b93",
+    ),
+    (
+        "dascore.utils.time._pandas_timestamp",
+        "acfb773362259213391ab1ec327e468d",
+    ),
+    (
+        "dascore.utils.time.to_exact_fraction",
+        "94a24be5b5797887239cd57d1aa12ac6",
     ),
 ];

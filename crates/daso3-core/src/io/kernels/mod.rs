@@ -2,6 +2,9 @@
 //! itself, and the reader the lazy fill asks for stored members of them.
 
 pub mod dasdae;
+pub mod found;
+pub mod header;
+pub mod prodml;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,10 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::coords::numeric::CoordDType;
-use crate::io::h5::{Decline, File, Result};
+use crate::io::h5::{Decline, File, Obj, Result};
 use crate::io::readers::Mirror;
 use crate::lazy::fill::Readers;
-use crate::lazy::source::Stored;
+use crate::lazy::source::{Layout, Stored};
+use found::{Ctx, Found};
 
 /// A format the engine reads natively.
 pub trait Kernel: Sync {
@@ -22,6 +26,11 @@ pub trait Kernel: Sync {
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];
     /// The dascore definitions it replaces, beyond detection's.
     fn mirrors(&self) -> &'static [Mirror];
+    /// The patches of a file, as the reader's `get_metadata` describes them;
+    /// DASDAE's own groups are decoded by `dasdae::metadata`.
+    fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {
+        Err(Decline::new("a kernel read by its own decoder"))
+    }
     /// Read a window (half-open per stored axis) of the array a key names,
     /// stored as `dtype`, into `out` as stored, its byte order kept.
     fn read(
@@ -35,14 +44,53 @@ pub trait Kernel: Sync {
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
+static FOUND: AtomicUsize = AtomicUsize::new(0);
 
 /// How many windows native kernels have read so far.
 pub fn reads() -> usize {
     READS.load(Ordering::Relaxed)
 }
 
+/// How many files native kernels have decoded so far.
+pub fn decoded() -> usize {
+    dasdae::decoded() + FOUND.load(Ordering::Relaxed)
+}
+
+/// A kernel's patches of a file, counted where it decodes them.
+pub fn found(kernel: &dyn Kernel, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
+    let out = kernel.found(file, ctx)?;
+    FOUND.fetch_add(1, Ordering::Relaxed);
+    Ok(out)
+}
+
+/// Where plain reads find a dataset's rows, with its shape, as
+/// `_dataset_source` states them.
+pub fn layout_of(obj: &Obj) -> Option<(Layout, Vec<u64>)> {
+    let info = obj.info()?;
+    Some((info.layout.clone()?, info.shape.clone()))
+}
+
+/// Every dascore constant the kernels hold copies of.
+pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Constant)> {
+    prodml::CONSTANTS.iter()
+}
+
+/// Every value of a dataset of numbers, in C order.
+pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
+    let (ds, info) = obj.dataset().ok_or_else(|| Decline::new("a group"))?;
+    let crate::io::h5::Elem::Num(num, big) = info.elem else {
+        return Err(Decline::new("values of a type not read natively"));
+    };
+    let shape: Vec<usize> = info.shape.iter().map(|x| *x as usize).collect();
+    let store = crate::values::Store::new(num.dtype(), big, shape, ds.read_raw_bytes()?);
+    store
+        .column()
+        .cloned()
+        .ok_or_else(|| Decline::new("values not read"))
+}
+
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 1] = [&dasdae::DASDAE];
+pub const KERNELS: [&dyn Kernel; 3] = [&dasdae::DASDAE, &prodml::PRODML, &prodml::PRODML_FLAT];
 
 /// The kernel standing for a dascore format and version.
 pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {

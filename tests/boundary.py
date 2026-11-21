@@ -301,6 +301,7 @@ class _Comparer:
         if type(a).__name__ != type(b).__name__:
             _fail(path, f"class {type(a).__name__} != {type(b).__name__}")
         if isinstance(a, ValidationError):
+            self.compare(a.title, b.title, f"{path}.title")
             self.compare(_lines(a), _lines(b), f"{path}.errors()")
             if str(a) != str(b):
                 self.incidental["ValidationError input"] += 1

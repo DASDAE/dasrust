@@ -9,7 +9,7 @@ use daso3_core::coords::exact_grid::ExactGrid;
 use daso3_core::coords::float_grid::FloatGrid;
 use daso3_core::coords::index::{self, Slice};
 use daso3_core::coords::numeric::{CoordDType, NumericCoord};
-use daso3_core::coords::request::{self, Reduce, Sorted};
+use daso3_core::coords::request::{self, Made, Reduce, Sorted};
 use daso3_core::coords::run::Run;
 use daso3_core::coords::select::{self, Bound as Bound_, Chosen, Indexer};
 use daso3_core::coords::window::Window;
@@ -25,7 +25,7 @@ use crate::convert::{
     store_array, store_borrow, store_copy, units_in, window_view,
 };
 use crate::errors::engine;
-use crate::request::{made_out, request_in, summary_in};
+use crate::request::{made_in, made_out, request_in, summary_in};
 
 /// What `align` gives: each coordinate (None where numpy indexes the
 /// labels) and the indexer of each.
@@ -634,6 +634,11 @@ impl Coord {
             (array.clone(), positions_in(array)?)
         } else {
             let values = column_in(array)?;
+            let values = if relative {
+                Coord::call(slf, |c| select::relative_values(c, &values))?
+            } else {
+                values
+            };
             let argsort: Option<Vec<i64>> = if Coord::call(slf, |c| c.direction())? == 0 {
                 let labels = Coord::values(slf)?.into_bound(py);
                 let argsort = np.getattr("argsort")?.call1((&labels,))?;
@@ -667,7 +672,11 @@ impl Coord {
     #[pyo3(name = "new")]
     fn renew<'py>(slf: &Bound<'py, Self>, kwargs: &Bound<'py, PyDict>) -> PyResult<Py<PyAny>> {
         let kw = request_in(kwargs)?;
-        let made = Coord::call(slf, |c| request::new(c, &kw))?;
+        let samples = slf.get().inner.size() + samples_of(&kw);
+        let coord = &slf.get().inner;
+        let made = engine(slf.py(), Some(slf.as_any()), samples, || {
+            request::new(coord, &kw)
+        })?;
         made_out(slf.py(), Some(slf), made)
     }
 
@@ -680,7 +689,11 @@ impl Coord {
     ) -> PyResult<(Py<PyAny>, bool)> {
         let (all, changed) = (request_in(all)?, request_in(changed)?);
         let convert = !slf.get().inner.is_blank() && matches!(changed.units, Some(Some(_)));
-        let made = Coord::call(slf, |c| request::update(c, &all, &changed))?;
+        let samples = slf.get().inner.size() + samples_of(&all);
+        let coord = &slf.get().inner;
+        let made = engine(slf.py(), Some(slf.as_any()), samples, || {
+            request::update(coord, &all, &changed)
+        })?;
         Ok((made_out(slf.py(), Some(slf), made)?, convert))
     }
 
@@ -691,12 +704,7 @@ impl Coord {
         kwargs: &Bound<'py, PyDict>,
     ) -> PyResult<Py<PyAny>> {
         let (limits, kw) = (request_in(limits)?, request_in(kwargs)?);
-        let (min, max, step) = (
-            limits.min.flatten(),
-            limits.max.flatten(),
-            limits.step.flatten(),
-        );
-        let made = Coord::call(slf, |c| request::update_limits(c, min, max, step, &kw))?;
+        let made = Coord::call(slf, |c| request::update_limits(c, &limits, &kw))?;
         made_out(slf.py(), Some(slf), made)
     }
 
@@ -1063,16 +1071,34 @@ fn wrap(coord: NumericCoord) -> Coord {
 #[pyfunction]
 pub fn get_coord(py: Python<'_>, kwargs: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
     let req = request_in(kwargs)?;
-    let samples = [&req.data, &req.values]
+    let made = engine(py, None, samples_of(&req), || request::get_coord(&req))?;
+    // a coordinate given as data comes back as the same object
+    let given = kwargs.get_item("data")?.and_then(|d| d.get_item(0).ok());
+    if let Some(given) = given {
+        let same = match (made_in(&given), &made) {
+            (Some(Made::Numeric(a)), Made::Numeric(b)) => Arc::ptr_eq(&a, b),
+            (Some(Made::Text(a)), Made::Text(b)) => Arc::ptr_eq(&a, b),
+            _ => false,
+        };
+        if same {
+            return Ok(given.unbind());
+        }
+    }
+    made_out(py, None, made)
+}
+
+/// The labels a request hands the engine to read, which decide, with a
+/// coordinate's own, whether the call runs detached.
+fn samples_of(req: &request::Request) -> usize {
+    [&req.data, &req.values]
         .iter()
         .filter_map(|d| d.as_ref().and_then(Option::as_ref))
         .map(|d| match &d.held {
             request::Held::Labels(s) => s.size(),
+            request::Held::Coord(Made::Numeric(c)) => c.size(),
             _ => 0,
         })
-        .sum();
-    let made = engine(py, None, samples, || request::get_coord(&req))?;
-    made_out(py, None, made)
+        .sum()
 }
 
 /// `CoordSummary.to_coord` of the summary's fields (`_edge.summary_fields`).

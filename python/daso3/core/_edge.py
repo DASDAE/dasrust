@@ -105,12 +105,33 @@ def public(out, coord=None):
     return wrap_string(out) if isinstance(out, _engine.StringCoord) else out
 
 
+class Unread:
+    """An argument the edge could not convert, raised only where it is read."""
+
+    __slots__ = ("error",)
+
+    def __init__(self, error):
+        self.error = error
+
+
+def deferred(convert, *args):
+    """A conversion's result, or the failure dispatch raises if it reads it."""
+    try:
+        return convert(*args)
+    except Exception as exc:
+        return Unread(exc)
+
+
 def request(kwargs, coord=None):
     """get_coord's keyword arguments, or new's on coord, as the engine reads them."""
-    out = {k: _READ.get(k, _as_given)(v, kwargs, coord) for k, v in kwargs.items()}
+    out = {
+        k: deferred(_READ.get(k, _as_given), v, kwargs, coord)
+        for k, v in kwargs.items()
+    }
     out["limit"] = max_index_runs()
     if coord is not None and "units" in kwargs:
-        out["same_units"] = bool(units_match(coord.units, kwargs["units"]))
+        same = deferred(units_match, coord.units, kwargs["units"])
+        out["same_units"] = same is True or same is np.True_
     return out
 
 
@@ -128,6 +149,7 @@ _READ = {
     "data": lambda v, kw, c: data_in(v, kw.get("snap")),
     "values": lambda v, kw, c: data_in(v, kw.get("snap")),
     "units": lambda v, kw, c: units(v),
+    "shape": lambda v, kw, c: int(v) if isinstance(v, np.integer) else v,
     "dtype": lambda v, kw, c: dtype(v),
     "segments": _segments,
     "runs": lambda v, kw, c: None if v is None else _runs(v),
@@ -150,8 +172,10 @@ def data_in(data, snap):
 
 def held(data, snap):
     """An int, an engine coordinate, or an array of labels as get_coord reads it."""
-    if data is None or isinstance(data, int | np.integer):
+    if data is None or isinstance(data, int):
         return data
+    if isinstance(data, np.integer):
+        return int(data)
     engine = coordinate(data)
     return labels(data, snap) if engine is None else engine
 
@@ -227,9 +251,9 @@ def limits(coord, kwargs):
         return out
     for name in ("min", "max"):
         if name in kwargs:
-            out[name] = compatible(coord, kwargs[name])
+            out[name] = deferred(compatible, coord, kwargs[name])
     if "step" in kwargs:
-        out["step"] = time_step(coord, kwargs["step"])
+        out["step"] = deferred(time_step, coord, kwargs["step"])
     return out
 
 
@@ -361,11 +385,6 @@ def engine_of(coord):
     from daso3.core import _view  # noqa: PLC0415 (it imports this)
 
     return coord._e if hasattr(coord, "_e") else _view.from_dascore(coord)._e
-
-
-def dascore_type(coord):
-    """The class dascore would name for a coordinate in a message."""
-    return getattr(dascore.core.coords, type(coord).__name__, type(coord))
 
 
 def converted(piece, to, given):

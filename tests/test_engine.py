@@ -73,12 +73,25 @@ class TestFork:
         assert child.exitcode == 0
 
 
+def _labels():
+    return np.cumsum(np.random.default_rng(0).uniform(1, 2, 10**7))
+
+
 class TestDetached:
     """Calls linear in samples let other Python threads run."""
 
-    def test_inference_frees_the_interpreter(self):
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda labels: daso3.core.get_coord(data=labels),
+            lambda labels: daso3.core.get_coord(data=[1.0]).new(data=labels),
+            lambda labels: daso3.core.get_coord(data=[1.0]).update(values=labels),
+        ],
+        ids=["get_coord", "new", "update"],
+    )
+    def test_inference_frees_the_interpreter(self, call):
         """Python runs in another thread while 10^7 labels are inferred."""
-        labels = np.cumsum(np.random.default_rng(0).uniform(1, 2, 10**7))
+        labels = _labels()
         ticks, done = [], threading.Event()
 
         def tick():
@@ -90,7 +103,7 @@ class TestDetached:
         ticker.start()
         time.sleep(0.01)
         start = time.perf_counter()
-        daso3.core.get_coord(data=labels)
+        call(labels)
         end = time.perf_counter()
         done.set()
         ticker.join()

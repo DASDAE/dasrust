@@ -37,11 +37,11 @@ def fail(exc: Exception):
     raise exc
 
 
-def invalid(message: str, given) -> ValidationError:
+def invalid(message: str, given, model="NumericCoord") -> ValidationError:
     """The ValidationError a model raises around a CoordError, showing given."""
     line = {"type": "value_error", "loc": (), "input": given}
     line["ctx"] = {"error": CoordError(message)}
-    return ValidationError.from_exception_data("NumericCoord", [line])
+    return ValidationError.from_exception_data(model, [line])
 
 
 def twice():
@@ -377,6 +377,12 @@ class TestIncidental:
         """A ValidationError must hold the same error."""
         expected, actual = run(fail, invalid("a", {})), run(fail, invalid("b", {}))
         assert_differs(expected, actual, "raised.errors()[0][3]")
+
+    def test_validation_title(self):
+        """A ValidationError must name the same model."""
+        expected = run(fail, invalid("a", {}))
+        actual = run(fail, invalid("a", {}, model="OtherModel"))
+        assert_differs(expected, actual, "raised.title")
 
 
 class TestProvenance:

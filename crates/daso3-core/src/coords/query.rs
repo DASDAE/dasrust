@@ -471,7 +471,9 @@ fn grid_overlap(a: &NumericCoord, b: &NumericCoord) -> Option<(Overlap, Overlap)
         return None;
     };
     let ticks = a.num_dtype() == b.num_dtype() && a.num_dtype().tick_scale() == Some(1);
-    if !ticks || g.step_ticks() != h.step_ticks() {
+    // under a tick apart, labels repeat, and only the general path keeps each
+    let distinct = g.num.abs() >= g.den;
+    if !ticks || !distinct || g.step_ticks() != h.step_ticks() {
         return None;
     }
     let apart = h.ideal_origin().checked_sub(g.ideal_origin())?;
@@ -555,7 +557,7 @@ mod tests {
         let mut fast = 0;
         for _ in 0..2000 {
             let den = 1 + draw(4);
-            let num = (den + draw(3 * den)) * if draw(4) == 0 { -1 } else { 1 };
+            let num = (1 + draw(4 * den)) * if draw(4) == 0 { -1 } else { 1 };
             let a = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
             let b = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
             let common = intersect(a.labels().unwrap(), b.labels().unwrap());

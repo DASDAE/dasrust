@@ -12,7 +12,7 @@ use crate::coords::numeric::{CoordDType, NumericCoord};
 use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
 use crate::coords::{change, concat};
-use crate::values::{DType, Num, NumTy, Store, TimeTy};
+use crate::values::{DType, Frac, Num, NumTy, Store, TimeTy};
 
 /// A coordinate of either class.
 #[derive(Clone)]
@@ -96,9 +96,9 @@ pub struct Request {
     pub limit: usize,
     /// Whether the units given name the coordinate's own (`units_match`).
     pub same_units: bool,
-    /// Why a bound given (start, stop, min or max) is no number, raised
-    /// only where get_coord reads the bounds.
-    pub unread: Option<Error>,
+    /// The arguments given that the edge could not convert, each with why;
+    /// the error is raised only where dispatch reads the argument.
+    pub unread: Vec<(&'static str, Error)>,
 }
 
 impl Request {
@@ -123,22 +123,68 @@ impl Request {
             snap: pick(&self.snap, &base.snap),
             limit: self.limit,
             same_units: self.same_units,
-            unread: self.unread.clone().or_else(|| base.unread.clone()),
+            unread: self
+                .unread
+                .iter()
+                .chain(base.unread.iter().filter(|(n, _)| !self.is_unread(n)))
+                .cloned()
+                .collect(),
         }
     }
 
-    /// The bounds, refused where one given is no number.
+    fn is_unread(&self, name: &str) -> bool {
+        self.unread.iter().any(|(n, _)| *n == name)
+    }
+
+    /// An argument as dispatch reads it: its value, or why the edge could
+    /// not convert it.
+    pub fn get<T: Clone>(&self, name: &str, field: &Given<T>) -> Result<Option<T>> {
+        match self.unread.iter().find(|(n, _)| *n == name) {
+            Some((_, e)) => Err(e.clone()),
+            None => Ok(value(field)),
+        }
+    }
+
+    /// Whether an argument states something: a value, or one that failed.
+    fn states<T: Clone>(&self, name: &str, field: &Given<T>) -> bool {
+        value(field).is_some() || self.is_unread(name)
+    }
+
+    /// The bounds start and stop.
     fn bounds(&self) -> Result<(Option<Num>, Option<Num>)> {
-        if let Some(e) = &self.unread {
-            return Err(e.clone());
-        }
-        Ok((value(&self.start), value(&self.stop)))
+        Ok((
+            self.get("start", &self.start)?,
+            self.get("stop", &self.stop)?,
+        ))
     }
 
-    /// The bounds, start and stop standing in for missing min and max.
+    /// The bounds, min and max read only where start and stop are missing.
     fn limits(&self) -> Result<(Option<Num>, Option<Num>)> {
         let (start, stop) = self.bounds()?;
-        Ok((start.or(value(&self.min)), stop.or(value(&self.max))))
+        let start = match start {
+            Some(s) => Some(s),
+            None => self.get("min", &self.min)?,
+        };
+        let stop = match stop {
+            Some(s) => Some(s),
+            None => self.get("max", &self.max)?,
+        };
+        Ok((start, stop))
+    }
+
+    /// The step, read.
+    fn step(&self) -> Result<Option<Step>> {
+        self.get("step", &self.step)
+    }
+
+    /// The dtype, read.
+    fn dtype(&self) -> Result<Option<CoordDType>> {
+        self.get("dtype", &self.dtype)
+    }
+
+    /// The units, read.
+    fn units(&self) -> Result<Option<Arc<str>>> {
+        self.get("units", &self.units)
     }
 
     /// The names given, in get_coord's order.
@@ -163,62 +209,69 @@ impl Request {
 }
 
 /// A step that states something: a fraction, or a number that is not null.
-fn stated(step: &Given<Step>) -> Option<Step> {
-    value(step).filter(|s| !matches!(s, Step::Num(n) if n.is_null()))
+fn stated(step: Option<Step>) -> Option<Step> {
+    step.filter(|s| !matches!(s, Step::Num(n) if n.is_null()))
 }
 
-/// `get_coord`.
+/// `get_coord`. Each branch reads only the arguments it uses.
 pub fn get_coord(req: &Request) -> Result<Made> {
-    let units = value(&req.units);
-    if let Some(items) = value(&req.segments) {
+    if let Some(items) = req.get("segments", &req.segments)? {
         return segmented(req, items);
     }
-    let (dtype, step) = (value(&req.dtype), value(&req.step));
-    if let Some(runs) = value(&req.runs) {
-        return build::from_runs(runs, dtype, units, step).map(Made::from);
+    if let Some(runs) = req.get("runs", &req.runs)? {
+        return build::from_runs(runs, req.dtype()?, req.units()?, req.step()?).map(Made::from);
     }
-    if value(&req.data).is_some() && value(&req.values).is_some() {
+    if req.states("data", &req.data) && req.states("values", &req.values) {
         return Err(Error::coord(
             "Cannot specify both data and values. Use only data.",
         ));
     }
-    let data = value(&req.data).or_else(|| value(&req.values));
+    let data = match req.get("data", &req.data)? {
+        Some(d) => Some(d),
+        None => req.get("values", &req.values)?,
+    };
     let Some(data) = data else {
-        if let Some(shape) = value(&req.shape) {
+        if let Some(shape) = req.get("shape", &req.shape)? {
             let (start, stop) = req.bounds()?;
-            let range = Range::new(start, stop, step, None);
-            return build::from_shape(shape, range, units, dtype).map(Made::from);
+            let range = Range::new(start, stop, req.step()?, None);
+            return build::from_shape(shape, range, req.units()?, req.dtype()?).map(Made::from);
         }
         let (start, stop) = req.limits()?;
+        let step = req.step()?;
         if start.is_none() || stop.is_none() || step.is_none() {
             let msg = "When data is not defined, start, stop, and step must be.";
             return Err(Error::coord(msg));
         }
         let range = Range::new(start, stop, step, None);
-        return build::range_coord(&range, units, None).map(Made::from);
+        return build::range_coord(&range, req.units()?, None).map(Made::from);
     };
-    let units = units.or(data.units);
+    if let Held::Coord(made) = data.held {
+        return Ok(made);
+    }
+    let units = req.units()?.or(data.units);
     match data.held {
         Held::Length(n) => {
             let (start, stop) = req.limits()?;
-            NumericCoord::blank(vec![n], start, stop, step, units, dtype).map(Made::from)
+            NumericCoord::blank(vec![n], start, stop, req.step()?, units, req.dtype()?)
+                .map(Made::from)
         }
-        Held::Coord(made) => Ok(made),
+        Held::Coord(_) => unreachable!("a coordinate is returned above"),
         Held::Labels(store) if matches!(store.dtype, DType::Str(_)) => {
             if units.is_some() {
                 return Err(string_refusal("unit conversion"));
             }
-            if stated(&req.step).is_some() {
+            if stated(req.step()?).is_some() {
                 return Err(string_refusal("range operations"));
             }
             Ok(Made::Text(Arc::new(StringCoord::new(store)?)))
         }
         Held::Labels(store) => {
-            let snap = if value(&req.snap) == Some(true) {
+            let snap = if req.get("snap", &req.snap)? == Some(true) {
                 Snap::Released
             } else {
                 Snap::Exact
             };
+            let (step, dtype) = (req.step()?, req.dtype()?);
             build::from_data(store, step, snap, units, dtype, req.limit).map(Made::from)
         }
     }
@@ -231,24 +284,31 @@ fn string_refusal(operation: &str) -> Error {
 /// `get_coord(segments=...)`: their concatenation, refused where a stated
 /// step contradicts a segment's.
 fn segmented(req: &Request, items: Vec<Item>) -> Result<Made> {
-    let values = [&req.data, &req.values].map(|x| value(x).is_some());
-    let bounds = [&req.start, &req.min, &req.stop, &req.max].map(|x| value(x).is_some());
+    let values = [("data", &req.data), ("values", &req.values)].map(|(n, x)| req.states(n, x));
+    let bounds = [
+        ("start", &req.start),
+        ("min", &req.min),
+        ("stop", &req.stop),
+        ("max", &req.max),
+    ]
+    .map(|(n, x)| req.states(n, x));
     if values.iter().chain(&bounds).any(|x| *x) {
         let msg = "segments cannot be combined with other coordinate value inputs.";
         return Err(Error::coord(msg));
     }
     let out = concat_items(items)?;
-    let Some(Step::Num(step)) = stated(&req.step) else {
+    let given = stated(req.step()?);
+    if let Some(Step::Pair(..)) = given {
+        let msg = "bad operand type for abs(): 'tuple'";
+        return Err(Error::new(Kind::Type, msg, vec![]));
+    }
+    if let Some(Step::Frac(f)) = given {
+        return fraction_contradicts(out, f);
+    }
+    let Some(Step::Num(step)) = given else {
         return Ok(out.into());
     };
-    let mut steps: Vec<Num> = vec![];
-    for part in out.segments()? {
-        if let Some(s) = part.step.filter(|s| !s.is_null()) {
-            if !steps.iter().any(|x| x.num_eq(s.abs())) {
-                steps.push(s.abs());
-            }
-        }
-    }
+    let steps = segment_steps(&out)?;
     if steps.iter().any(|s| !s.num_eq(step.abs())) {
         let template = "step {} contradicts the segments' steps {}.";
         return Err(Error::new(
@@ -258,6 +318,36 @@ fn segmented(req: &Request, items: Vec<Item>) -> Result<Made> {
         ));
     }
     Ok(out.into())
+}
+
+/// The segments' distinct steps, as magnitudes.
+fn segment_steps(out: &NumericCoord) -> Result<Vec<Num>> {
+    let mut steps: Vec<Num> = vec![];
+    for part in out.segments()? {
+        if let Some(s) = part.step.filter(|s| !s.is_null()) {
+            if !steps.iter().any(|x| x.num_eq(s.abs())) {
+                steps.push(s.abs());
+            }
+        }
+    }
+    Ok(steps)
+}
+
+/// A `Fraction` step against the segments' steps, compared as Python
+/// compares a fraction with a number.
+fn fraction_contradicts(out: Arc<NumericCoord>, f: Frac) -> Result<Made> {
+    let f = Frac::new(f.num.abs(), f.den);
+    let steps = segment_steps(&out)?;
+    let equal = |s: &Num| match s.int_value() {
+        Some(i) => i * f.den == f.num,
+        None => s.as_f64() == f.num as f64 / f.den as f64,
+    };
+    if steps.iter().all(equal) {
+        return Ok(out.into());
+    }
+    let template = "step {} contradicts the segments' steps {}.";
+    let args = vec![Arg::Str(build::frac_text(f)), Arg::NumSet(steps)];
+    Err(Error::new(Kind::Coord, template, args))
 }
 
 /// `concat_coords` of what the edge made of its inputs, which already
@@ -287,7 +377,7 @@ pub fn concat_items(items: Vec<Item>) -> Result<Arc<NumericCoord>> {
 /// states with `kw` laid over it; its runs are kept unless the labels change.
 pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Made> {
     let units = match &kw.units {
-        Some(given) => given.clone(),
+        Some(_) => kw.units()?,
         None => coord.units.clone(),
     };
     let base = Request {
@@ -296,17 +386,33 @@ pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Made> {
         ..Request::default()
     };
     if kw.data.is_some() || kw.values.is_some() {
-        let data = kw.data.clone().or_else(|| kw.values.clone());
+        let (data, name) = match &kw.data {
+            Some(_) => (kw.data.clone(), "data"),
+            None => (kw.values.clone(), "values"),
+        };
+        let carried = ["step", "units"];
+        let unread = kw
+            .unread
+            .iter()
+            .filter(|(n, _)| *n == name || carried.contains(n));
         let ask = Request {
             data,
             step: kw.step,
+            unread: unread
+                .map(|(n, e)| (if *n == name { "data" } else { n }, e.clone()))
+                .collect(),
             ..base
         };
         return get_coord(&ask);
     }
     if kw.segments.is_some() {
+        let unread = kw
+            .unread
+            .iter()
+            .filter(|(n, _)| ["segments", "units"].contains(n));
         let ask = Request {
             segments: kw.segments.clone(),
+            unread: unread.cloned().collect(),
             ..base
         };
         return get_coord(&ask);
@@ -359,33 +465,33 @@ pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Made> {
         return get_coord(&spec);
     };
     let range = Range {
-        start: value(&spec.start),
-        stop: value(&spec.stop),
-        step: value(&spec.step),
-        shape: value(&spec.shape),
+        start: spec.get("start", &spec.start)?,
+        stop: spec.get("stop", &spec.stop)?,
+        step: spec.step()?,
+        shape: spec.get("shape", &spec.shape)?,
         terms: Some(terms),
     };
     let kind = coord.is_time().then(|| coord.dtype.clone());
-    build::grid_coord(range, value(&spec.units), kind).map(Made::from)
+    build::grid_coord(range, spec.units()?, kind).map(Made::from)
 }
 
-/// `update_limits(min, max, step, **kwargs)`, its bounds in the
-/// coordinate's kind: a blank takes only a new step.
-pub fn update_limits(
-    coord: &Arc<NumericCoord>,
-    min: Option<Num>,
-    max: Option<Num>,
-    step: Option<Step>,
-    kw: &Request,
-) -> Result<Made> {
+/// `update_limits(min, max, step, **kwargs)`, its bounds (in `limits`) in
+/// the coordinate's kind: a blank takes only a new step.
+pub fn update_limits(coord: &Arc<NumericCoord>, limits: &Request, kw: &Request) -> Result<Made> {
     if coord.is_blank() {
         let mut kw = kw.clone();
-        if step.is_some() {
-            kw.step = Some(step);
+        if limits.states("step", &limits.step) {
+            kw.step = limits.step;
+            let failed = limits.unread.iter().filter(|(n, _)| *n == "step");
+            kw.unread.extend(failed.cloned());
         }
         return new(coord, &kw);
     }
-    let out = change::update_limits(coord, min, max, step)?;
+    let (min, max) = (
+        limits.get("min", &limits.min)?,
+        limits.get("max", &limits.max)?,
+    );
+    let out = change::update_limits(coord, min, max, limits.step()?)?;
     if kw.given().is_empty() {
         return Ok(out.into());
     }
@@ -406,13 +512,18 @@ pub fn update(coord: &Arc<NumericCoord>, all: &Request, changed: &Request) -> Re
         return Ok(coord.clone().into());
     }
     // the limits update even with nothing left once the values are taken
-    let values = fields.values.take().flatten();
-    let (min, max, step) = (
-        fields.min.take().flatten(),
-        fields.max.take().flatten(),
-        fields.step.take().flatten(),
-    );
-    let out = update_limits(coord, min, max, step, &fields)?;
+    let values = fields.get("values", &fields.values)?;
+    fields.values = None;
+    let limits = Request {
+        min: fields.min.take(),
+        max: fields.max.take(),
+        step: fields.step.take(),
+        unread: fields.unread.clone(),
+        ..Request::default()
+    };
+    let taken = ["values", "min", "max", "step"];
+    fields.unread.retain(|(n, _)| !taken.contains(n));
+    let out = update_limits(coord, &limits, &fields)?;
     let Some(values) = values else {
         return Ok(out);
     };

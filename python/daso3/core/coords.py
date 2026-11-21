@@ -546,7 +546,8 @@ def get_coord(
 ):
     """Return a coordinate from provided inputs."""
     given = {k: v for k, v in dict(locals()).items() if v is not None}
-    return _edge.public(_engine.get_coord(_edge.request(given)))
+    held = data if isinstance(data, NumericCoord | CoordString) else None
+    return _edge.public(_engine.get_coord(_edge.request(given)), held)
 
 
 def concat_coords(*coords, units=None):

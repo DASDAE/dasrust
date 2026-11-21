@@ -346,6 +346,11 @@ impl Column {
             borrowed.unwrap_or_else(|| Values::decoded(buffer.bytes(), big))
         }
         Some(match dtype {
+            // numpy reads any nonzero byte as True, so the labels compare as such
+            DType::Bool if buffer.bytes().iter().any(|b| *b > 1) => {
+                let truths = buffer.bytes().iter().map(|b| u8::from(*b != 0)).collect();
+                Column::Bool(Values::owned(truths))
+            }
             DType::Bool => Column::Bool(read(buffer, big)),
             DType::Int(t) => match (t.bits, t.signed) {
                 (8, true) => Column::I8(read(buffer, big)),
@@ -655,6 +660,17 @@ mod tests {
         });
         let column = Column::from_bytes(&DType::I64, false, &held).unwrap();
         column.get(0);
+    }
+
+    #[test]
+    fn booleans_compare_as_truths() {
+        let column = Column::from_bytes(&DType::Bool, false, &buffer(&[2, 3, 0])).unwrap();
+        let truths: Vec<_> = column.nums().map(Num::truthy).collect();
+        assert_eq!(truths, [true, true, false]);
+        assert_eq!(
+            column.get(0).compare(column.get(1)),
+            Some(std::cmp::Ordering::Equal)
+        );
     }
 
     #[test]

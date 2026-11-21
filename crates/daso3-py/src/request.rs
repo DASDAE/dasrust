@@ -54,15 +54,49 @@ fn data_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Data>> {
     Ok(Some(Data { held, units }))
 }
 
-/// A bound given: a number, or None; anything else is noted in `unread`,
-/// to be refused only where the bounds are read.
-fn bound_in(value: &Bound<'_, PyAny>, unread: &mut Option<Error>) -> Option<Num> {
-    match opt_num(Some(value)) {
-        Ok(n) => n,
+/// The engine's error for a conversion the edge or the bindings could not
+/// make, raised where dispatch reads the argument.
+fn unread_of(py: Python<'_>, error: &PyErr) -> Error {
+    let message = escape(&error.value(py).to_string());
+    let is = |name: &str| {
+        py.import("dascore.exceptions")
+            .and_then(|m| m.getattr(name))
+            .is_ok_and(|class| error.value(py).is_instance(&class).unwrap_or(false))
+    };
+    let kind = if is("ParameterError") {
+        Kind::Parameter
+    } else if is("CoordError") {
+        Kind::Coord
+    } else if error.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) {
+        Kind::Overflow
+    } else if error.is_instance_of::<pyo3::exceptions::PyValueError>(py) {
+        Kind::Value
+    } else {
+        Kind::Type
+    };
+    Error::new(kind, message, vec![])
+}
+
+/// An argument read with `read`, or noted in `unread` (with the edge's own
+/// failures, given as `_edge.Unread`) and given as None.
+fn deferred<'py, T>(
+    value: &Bound<'py, PyAny>,
+    name: &'static str,
+    unread: &mut Vec<(&'static str, Error)>,
+    read: impl FnOnce(&Bound<'py, PyAny>) -> PyResult<Option<T>>,
+) -> Option<Option<T>> {
+    let py = value.py();
+    let failed = value.get_type().name().is_ok_and(|n| n == "Unread");
+    let out = if failed {
+        Err(value.getattr("error").map_or_else(|e| e, PyErr::from_value))
+    } else {
+        read(value)
+    };
+    match out {
+        Ok(v) => Some(v),
         Err(e) => {
-            let message = e.value(value.py()).to_string();
-            unread.get_or_insert(Error::new(Kind::Type, escape(&message), vec![]));
-            None
+            unread.push((name, unread_of(py, &e)));
+            Some(None)
         }
     }
 }
@@ -91,29 +125,34 @@ fn shape_of(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
 /// The engine's request from the edge's (`_edge.request`).
 pub fn request_in(spec: &Bound<'_, PyDict>) -> PyResult<Request> {
     let mut out = Request::default();
+    let sources = match spec.get_item("sources")? {
+        Some(s) if !s.is_none() => s.cast_into::<PyDict>()?,
+        _ => PyDict::new(spec.py()),
+    };
+    let u = &mut out.unread;
     for (key, value) in spec.iter() {
         let key: String = key.extract()?;
+        let v = &value;
         match key.as_str() {
-            "data" => out.data = Some(data_in(&value)?),
-            "values" => out.values = Some(data_in(&value)?),
-            "start" => out.start = Some(bound_in(&value, &mut out.unread)),
-            "min" => out.min = Some(bound_in(&value, &mut out.unread)),
-            "stop" => out.stop = Some(bound_in(&value, &mut out.unread)),
-            "max" => out.max = Some(bound_in(&value, &mut out.unread)),
-            "step" => out.step = Some(step_in(Some(&value))?),
-            "units" => out.units = Some(value.extract::<Option<String>>()?.map(Arc::from)),
-            "shape" => out.shape = Some(opt(&value, shape_of)?),
-            "dtype" => out.dtype = Some(opt(&value, dtype_in)?),
-            "segments" => out.segments = Some(opt(&value, items_in)?),
+            "data" => out.data = deferred(v, "data", u, data_in),
+            "values" => out.values = deferred(v, "values", u, data_in),
+            "start" => out.start = deferred(v, "start", u, |x| opt_num(Some(x))),
+            "min" => out.min = deferred(v, "min", u, |x| opt_num(Some(x))),
+            "stop" => out.stop = deferred(v, "stop", u, |x| opt_num(Some(x))),
+            "max" => out.max = deferred(v, "max", u, |x| opt_num(Some(x))),
+            "step" => out.step = deferred(v, "step", u, |x| step_in(Some(x))),
+            "units" => {
+                let read = |x: &Bound<'_, PyAny>| Ok(x.extract::<Option<String>>()?.map(Arc::from));
+                out.units = deferred(v, "units", u, read);
+            }
+            "shape" => out.shape = deferred(v, "shape", u, |x| opt(x, shape_of)),
+            "dtype" => out.dtype = deferred(v, "dtype", u, |x| opt(x, dtype_in)),
+            "segments" => out.segments = deferred(v, "segments", u, |x| opt(x, items_in)),
             "runs" => {
-                let sources = match spec.get_item("sources")? {
-                    Some(s) if !s.is_none() => s.cast_into::<PyDict>()?,
-                    _ => PyDict::new(spec.py()),
-                };
-                out.runs = Some(opt(&value, |r| runs_in(r, &sources))?);
+                out.runs = deferred(v, "runs", u, |x| opt(x, |r| runs_in(r, &sources)));
             }
             "sources" => {}
-            "snap" => out.snap = Some(opt(&value, |v| v.is_truthy())?),
+            "snap" => out.snap = deferred(v, "snap", u, |x| opt(x, |b| b.is_truthy())),
             "limit" => out.limit = value.extract()?,
             "same_units" => out.same_units = value.extract()?,
             other => {

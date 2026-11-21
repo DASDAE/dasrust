@@ -175,5 +175,4 @@ fn reprs_read_as_python_writes_them() {
     assert_eq!(py_ints(&[3]), "(3,)");
     assert_eq!(py_ints(&[3, 4]), "(3, 4)");
     assert_eq!(py_list(&["x"]), "['x']");
-    assert_eq!(py_set(&["x"]), "{'x'}");
 }

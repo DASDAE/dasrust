@@ -1,77 +1,29 @@
 """
 daso3's Patch and PatchMeta: dascore's, holding daso3's coordinate manager.
 
-dascore's constructors run unchanged. They are handed dascore's form of
-daso3's managers and coordinates (their twins), so they build exactly what
-they build from their own, and the manager they settle on becomes daso3's
-where the state is set.
+dascore builds a patch's manager, and an operation's coordinates, with the
+patch class's provider, which is daso3's (`dascore.core.provider`).
 """
 
-from collections.abc import Mapping
-
 import dascore
-import dascore.proc
+from dascore.core.provider import CoordManagerLike, CoordProvider, NumericCoordLike
 
-from daso3.core import _edge, _managed, _view
-from daso3.core.coordmanager import CoordManager
-from daso3.core.coords import CoordString, NumericCoord
+from daso3.core import _edge
+from daso3.core.coordmanager import CoordManager, get_coord_manager
+from daso3.core.coords import NumericCoord, get_coord
 
-
-def dascore_form(coords):
-    """Coordinates as dascore reads its own: daso3 ones as their twins."""
-    if isinstance(coords, CoordManager):
-        return _view.manager_twin(coords)
-    if isinstance(coords, Mapping):
-        return {name: _twinned(value) for name, value in coords.items()}
-    return coords
-
-
-def _twinned(value):
-    """A coordinate input with any daso3 coordinate in it as its twin."""
-    if isinstance(value, tuple) and len(value) == 2:
-        return value[0], _twinned(value[1])
-    return _view.twin(value) if isinstance(value, NumericCoord | CoordString) else value
+NumericCoordLike.register(NumericCoord)
+CoordManagerLike.register(CoordManager)
 
 
 class PatchMeta(dascore.PatchMeta):
     """dascore's PatchMeta, holding a daso3 coordinate manager."""
 
-    def __init__(
-        self,
-        coords=None,
-        dims=None,
-        attrs=None,
-        dtype=None,
-        backend="numpy",
-        source=None,
-    ):
-        coords = dascore_form(coords)
-        super().__init__(coords, dims, attrs, dtype, backend, source)
-
-    def _set_state(self, coords, attrs, source):
-        super()._set_state(_managed.manager_of(coords), attrs, source)
-
-    def update(
-        self, data=None, coords=None, dims=None, attrs=None, dtype=None, source=None
-    ):
-        """Return a copy with replaced data, coords, dims, or attrs."""
-        coords = dascore_form(self.coords if coords is None else coords)
-        return dascore.proc.update(self, data, coords, dims, attrs, dtype, source)
-
-    new = replace = update
+    _provider = CoordProvider(get_coord, get_coord_manager)
 
 
 class Patch(dascore.Patch, PatchMeta):
     """dascore's Patch, holding a daso3 coordinate manager."""
-
-    def __init__(
-        self, data=None, coords=None, dims=None, attrs=None, dtype=None, source=None
-    ):
-        if dims is None and isinstance(data, Patch):
-            # dascore reads the dims of a manager of its own class only
-            dims = data.dims
-        coords = dascore_form(coords)
-        super().__init__(data, coords, dims, attrs, dtype, source)
 
     def drop_data(self):
         """Return this patch's metadata, without its data."""

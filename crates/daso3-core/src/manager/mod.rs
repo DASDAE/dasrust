@@ -147,7 +147,7 @@ impl CoordManager {
             return Err(Error::new(
                 Kind::Coord,
                 template,
-                vec![py_set(&missing).into()],
+                vec![Arg::StrSet(missing.into_iter().cloned().collect())],
             ));
         }
         for dim in &self.dims {
@@ -410,14 +410,6 @@ pub fn py_ints(items: &[usize]) -> String {
 /// A list of strings as Python shows it.
 pub fn py_list<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", joined(items, |s| py_repr(s.as_ref())))
-}
-
-/// A set of strings as Python shows it, in the order given.
-pub fn py_set<S: AsRef<str>>(items: &[S]) -> String {
-    if items.is_empty() {
-        return "set()".to_string();
-    }
-    format!("{{{}}}", joined(items, |s| py_repr(s.as_ref())))
 }
 
 impl From<&String> for Arg {

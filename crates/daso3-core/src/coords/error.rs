@@ -41,6 +41,8 @@ pub enum Arg {
     DTypeSet(Vec<DType>),
     /// Several numbers, printed as the Python set of them.
     NumSet(Vec<Num>),
+    /// Several names, printed as the Python set of them.
+    StrSet(Vec<String>),
     /// Several coordinate dtypes, byte order kept, printed as a set.
     CoordDTypes(Vec<crate::coords::numeric::CoordDType>),
     /// The coordinate the failing call was made on, printed as its repr.

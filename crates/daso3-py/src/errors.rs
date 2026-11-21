@@ -60,6 +60,7 @@ fn args<'py>(
                     .collect::<PyResult<Vec<_>>>()?;
                 PySet::new(py, items)?.into_any()
             }
+            Arg::StrSet(names) => PySet::new(py, names)?.into_any(),
             Arg::CoordDTypes(ds) => {
                 let items = ds
                     .iter()

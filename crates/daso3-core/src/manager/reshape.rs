@@ -11,7 +11,7 @@ use crate::coords::query;
 use crate::manager::build::{Form, Input};
 use crate::manager::index::{Item, Key, index_coord};
 use crate::manager::update::{self, Update};
-use crate::manager::{Coord, CoordManager, Entry, py_ints, py_list, py_repr, py_set, py_tuple};
+use crate::manager::{Coord, CoordManager, Entry, py_ints, py_list, py_repr, py_tuple};
 
 /// A manager of these entries with the dims and scalar flag of `cm`.
 fn with_entries(
@@ -235,7 +235,11 @@ pub fn squeeze(cm: &Arc<CoordManager>, given: Option<Vec<String>>) -> Result<Arc
     if !bad.is_empty() {
         let template = "The following dims cannot be dropped because they don't exist in \
                         the coordinate manager {}";
-        return Err(Error::new(Kind::Coord, template, vec![py_set(&bad).into()]));
+        return Err(Error::new(
+            Kind::Coord,
+            template,
+            vec![Arg::StrSet(bad.into_iter().cloned().collect())],
+        ));
     }
     for name in &names {
         if cm.require(name)?.coord.length()? > 1 {

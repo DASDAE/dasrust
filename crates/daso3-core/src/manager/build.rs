@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use crate::coords::build::{self, Snap};
-use crate::coords::error::{Error, Kind, Result};
+use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::index::stored_shaped;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
-use crate::manager::{Coord, CoordManager, Entry, py_set, py_tuple, reshape};
+use crate::manager::{Coord, CoordManager, Entry, py_tuple, reshape};
 
 /// How a coordinate was given.
 #[derive(Clone, Debug)]
@@ -117,7 +117,8 @@ pub fn coord_dim_map(
                 if !bad.is_empty() && !own {
                     let template =
                         "Coordinate specified invalid dimension(s) {}. Valid dimensions are {}";
-                    let args = vec![py_set(&bad).into(), py_tuple(dims).into()];
+                    let bad = bad.into_iter().cloned().collect();
+                    let args = vec![Arg::StrSet(bad), py_tuple(dims).into()];
                     return Err(Error::new(Kind::Coord, template, args));
                 }
                 let coord = canonical(input.value()?, limit)?;

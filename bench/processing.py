@@ -44,6 +44,8 @@ from proc.signal_cases import build_signal, signal_case
 RESULTS = Path(__file__).parent / "results" / "tally"
 MVP = (Path(__file__).parents[1] / "docs" / "mvp_api.md").read_text()
 EXAMPLE = "dc.get_example_patch()"
+# dascore modules examples import from, and daso3's in their place.
+MODULES = {"dascore.examples": "daso3.examples", "dascore.core.coords": "daso3.core"}
 # Generated stand-ins for the example patch: two dimensions, distance and time.
 SEEDS = (2, 4, 7)
 # Calls for the methods whose docstrings hold no example.
@@ -192,9 +194,10 @@ def _spelled(lib, statement: str, given) -> str:
             r"^import dascore$", "import daso3 as dascore", statement, flags=re.M
         )
         statement = statement.replace("import dascore as dc", "import daso3 as dc")
-        statement = statement.replace(
-            "from dascore.examples import", "from daso3.examples import"
-        )
+        for theirs, ours in MODULES.items():
+            statement = statement.replace(
+                f"from {theirs} import", f"from {ours} import"
+            )
     return statement if given is None else statement.replace(EXAMPLE, "_given")
 
 

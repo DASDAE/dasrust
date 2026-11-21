@@ -100,12 +100,14 @@ impl Selection {
     }
 }
 
-/// Replay every selection; then narrow cut rows to the runs they reach,
-/// and blank what a trim leaves untrue.
+/// Replay every selection onto the rows; then narrow cut rows to the
+/// runs they reach, and blank what a trim leaves untrue. The candidates
+/// the rows were kept from decide what the frame shows, as dascore's
+/// frame is pivoted on them.
 ///
 /// No rows to replay on present `time` as absolute times, which a range of
 /// durations cannot be compared with, as dascore's frame refuses it.
-pub fn replay(rel: Relation, log: &[Selection]) -> Result<Relation> {
+pub fn replay(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result<Relation> {
     let durations = log.iter().flat_map(|s| &s.coords).any(|(name, sel)| {
         &**name == "time" && matches!(sel, Sel::Range(r) if r.family == Family::Dur)
     });
@@ -113,7 +115,7 @@ pub fn replay(rel: Relation, log: &[Selection]) -> Result<Relation> {
         let msg = "float() argument must be a string or a real number, not 'datetime.timedelta'";
         return Err(Error::Type(msg.into()));
     }
-    let mut state = State::new(rel);
+    let mut state = State::new(rel, candidates);
     let mut tracker = track::Tracker::new(&state);
     for (p, selection) in log.iter().enumerate() {
         if selection.samples {
@@ -163,11 +165,11 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn new(rel: Relation) -> State {
+    fn new(rel: Relation, candidates: &Relation) -> State {
         let n = rel.len();
         let mut shown: Vec<Shown> = vec![];
-        for col in &rel.coords {
-            if !(0..n).any(|i| col.held(i)) {
+        for col in &candidates.coords {
+            if !(0..candidates.len()).any(|i| col.held(i)) {
                 continue;
             }
             match shown.iter_mut().find(|s| s.name == col.name) {

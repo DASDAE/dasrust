@@ -577,6 +577,9 @@ impl Tracker {
     /// selection drew, unless another on its dimension was named beside
     /// it: then each is cut to the samples both keep.
     pub fn trim(&mut self, state: &mut State, selection: &Selection, riders: bool) {
+        if self.kept.is_empty() {
+            return;
+        }
         let keys: Vec<Arc<str>> = self.kept.iter().map(|(k, _)| k.clone()).collect();
         let place: HashMap<usize, usize> =
             state.at.iter().enumerate().map(|(i, &r)| (r, i)).collect();

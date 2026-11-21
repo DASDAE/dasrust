@@ -52,7 +52,9 @@ fn counted_ticks(
     (start, stop): (Option<i64>, Option<i64>),
 ) -> (i128, i128) {
     let (lo, hi, width) = (lo as i128, hi as i128, (step as i128).abs());
-    let count = ((hi - lo) as f64 / width as f64).round_ties_even() + 1.0;
+    // counted in seconds, as dascore's `to_float` gives durations
+    let seconds = |ns: i128| ns as f64 / 1e9;
+    let count = (seconds(hi - lo) / seconds(width)).round_ties_even() + 1.0;
     let first = position(start, count).map(|p| p as i128 * width);
     let last = position(stop, count).map(|p| (p as i128 - 1) * width);
     if step < 0 {

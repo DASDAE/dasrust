@@ -162,11 +162,12 @@ impl View {
         if let Some(out) = self.realized.get() {
             return Ok(out.clone());
         }
-        let ordered = self.matched()?;
+        let matched = self.matched()?;
         let rel = if self.spec.log.is_empty() {
-            ordered
+            matched
         } else {
-            Arc::new(replay((*ordered).clone(), &self.spec.log)?)
+            let candidates = self.ordered()?;
+            Arc::new(replay((*matched).clone(), &candidates, &self.spec.log)?)
         };
         Ok(self.realized.get_or_init(|| rel).clone())
     }

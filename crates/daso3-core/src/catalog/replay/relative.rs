@@ -125,7 +125,7 @@ impl Scalar for f64 {
         self + o
     }
     fn percent(min: f64, max: f64, p: f64) -> f64 {
-        min + p / 100.0 * (max - min)
+        (if p >= 0.0 { min } else { max }) + p / 100.0 * (max - min)
     }
     fn offset(amount: &Amount, units: Option<&str>, _: bool) -> Option<f64> {
         match amount {
@@ -139,13 +139,28 @@ impl Scalar for f64 {
     }
 }
 
+/// A float32 coordinate's ends, which dascore's arithmetic keeps at
+/// float32, a Python number cast to it.
+impl Scalar for f32 {
+    const TIME: bool = false;
+    fn plus(self, o: f32) -> f32 {
+        self + o
+    }
+    fn percent(min: f32, max: f32, p: f64) -> f32 {
+        (if p >= 0.0 { min } else { max }) + (p / 100.0) as f32 * (max - min)
+    }
+    fn offset(amount: &Amount, units: Option<&str>, mixed: bool) -> Option<f32> {
+        f64::offset(amount, units, mixed).map(|x| x as f32)
+    }
+}
+
 impl Scalar for i128 {
     const TIME: bool = true;
     fn plus(self, o: i128) -> i128 {
         self + o
     }
     fn percent(min: i128, max: i128, p: f64) -> i128 {
-        min + ((max - min) as f64 * (p / 100.0)) as i128
+        (if p >= 0.0 { min } else { max }) + ((max - min) as f64 * (p / 100.0)) as i128
     }
     fn offset(amount: &Amount, _: Option<&str>, mixed: bool) -> Option<i128> {
         // a frame of mixed families adds the value itself, which only a
@@ -273,18 +288,22 @@ pub fn replay(state: &mut State, selection: &Selection, uncertain: &Uncertain) {
             let doubt = blind.is_some_and(|b| b.contains(&state.at[i]));
             let how = (units, mixed, doubt);
             match (get(&col.lo, i), get(&col.hi, i)) {
-                (Some(Bound::Num(mut min)), Some(Bound::Num(mut max))) => {
-                    if narrow {
-                        (min, max) = ((min as f32) as f64, (max as f32) as f64);
-                    }
-                    let eps = if narrow {
-                        f32::EPSILON as f64
-                    } else {
-                        f64::EPSILON
+                (Some(Bound::Num(min)), Some(Bound::Num(max))) if narrow => {
+                    let (min, max) = (min as f32, max as f32);
+                    let tiny = |l: f32, r: f32| {
+                        let extent = l.abs().max(r.abs()) + (max - min).abs();
+                        l - r <= 4.0 * f32::EPSILON * extent
                     };
+                    let (x, y, kept, moved) = window((lo, hi), (min, max), how, tiny);
+                    keep[i] &= kept;
+                    modified[i] |= moved;
+                    l.set(i, &Bound::Num(x as f64));
+                    h.set(i, &Bound::Num(y as f64));
+                }
+                (Some(Bound::Num(min)), Some(Bound::Num(max))) => {
                     let tiny = |l: f64, r: f64| {
                         let extent = l.abs().max(r.abs()) + (max - min).abs();
-                        l - r <= 4.0 * eps * extent
+                        l - r <= 4.0 * f64::EPSILON * extent
                     };
                     let (x, y, kept, moved) = window((lo, hi), (min, max), how, tiny);
                     keep[i] &= kept;

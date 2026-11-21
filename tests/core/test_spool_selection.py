@@ -86,3 +86,63 @@ class TestRiders:
         """The same of the patches' files, read with their reader's hints."""
         patches, steps = rider_chain(case)
         both(run_rider_chain, patches, steps, materialize(patches, tmp_path))
+
+
+class TestCounterpart:
+    """Differences the D3a3 counterpart review found, each against dascore."""
+
+    def test_float32_relative_bounds(self):
+        """A float32 coordinate's relative window is resolved at float32."""
+        m = get_quantity("m")
+
+        def run(dc):
+            x = np.arange(5, dtype=np.float32) * np.float32(0.1)
+            spool = dc.spool([p.set_units(x="m") for p in _spool(dc, {"x": x})])
+            out = spool.select(x=(-0.3 * m, 0.1 * m), relative=True)
+            # dascore presents these columns as float32 (a proposed deviation)
+            ends = out.get_contents()[["x_min", "x_max"]].astype("float64")
+            return len(out), ends, list(out)
+
+        both(run)
+
+    def test_sample_counts_in_seconds(self):
+        """A time envelope's samples are counted in seconds, as dascore counts."""
+        start = np.datetime64("2024-01-01", "ns")
+        time = start + np.arange(8) * np.timedelta64(100, "ms")
+        both(
+            lambda dc: seen(
+                _spool(dc, {"time": time}, ("time",))
+                .select(time=(None, start + np.timedelta64(350, "ms")))
+                .select(time=(-1, None), samples=True)
+                .select(time=(0, None), relative=True)
+            )
+        )
+
+    @pytest.mark.parametrize("name", ["time", "distance"])
+    def test_candidates_decide_shown_families(self, name):
+        """A family the candidates' frame hides stays hidden after a pattern."""
+        start = np.datetime64("2024-01-01", "ns")
+        times = start + np.arange(5) * np.timedelta64(1, "s")
+        # the hot family, which hides the other where any candidate holds it
+        shown, hidden = (times, np.arange(5.0))[:: 1 if name == "time" else -1]
+        offset = 10 if name == "time" else np.timedelta64(10, "ns")
+
+        def run(dc):
+            drop = _spool(dc, {name: shown}, (name,), tag="drop")
+            keep = _spool(dc, {name: hidden}, (name,), tag="keep")
+            spool = dc.spool([*drop, *keep]).select(tag=re.compile("keep"))
+            return seen(spool.select(**{name: (offset, None)}, relative=True))
+
+        both(run)
+
+    @pytest.mark.parametrize("then", [None, (0, 2)])
+    def test_negative_percents_count_from_the_end(self, then):
+        """A negative percent of a row's extent counts back from its end."""
+        percent = get_quantity("percent")
+
+        def run(dc):
+            spool = _spool(dc, {"x": np.arange(5.0)})
+            spool = spool.select(x=(-25 * percent, None), relative=True)
+            return seen(spool if then is None else spool.select(x=then))
+
+        both(run)

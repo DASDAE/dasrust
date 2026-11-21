@@ -3,6 +3,7 @@
 mod convert;
 pub mod coord;
 mod errors;
+mod string;
 
 use pyo3::prelude::*;
 
@@ -10,6 +11,7 @@ use pyo3::prelude::*;
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", daso3_core::version::VERSION)?;
     m.add_class::<coord::Coord>()?;
+    m.add_class::<string::StringCoord>()?;
     m.add_function(wrap_pyfunction!(coord::coord_from_range, m)?)?;
     m.add_function(wrap_pyfunction!(coord::coord_from_shape, m)?)?;
     m.add_function(wrap_pyfunction!(coord::coord_from_data, m)?)?;

@@ -96,7 +96,11 @@ def _types(name: str) -> tuple[type, ...]:
 _PATCH = _types("Patch")
 _SPOOL = _types("BaseSpool")
 _COORDS = _types("CoordManager")
-_COORD = (dascore.core.coords.BaseCoord, daso3.core.NumericCoord)
+_COORD = (
+    dascore.core.coords.BaseCoord,
+    daso3.core.NumericCoord,
+    daso3.core.CoordString,
+)
 _ROOTS = (
     (_PATCH, "patch"),
     (_SPOOL, "spool"),

@@ -1,6 +1,7 @@
 """daso3's coordinates, with dascore's API."""
 
 import math
+import re
 from collections.abc import Mapping, Sized
 from fractions import Fraction
 
@@ -137,7 +138,7 @@ class NumericCoord(RichRepr):
             fill = slice(None, None)
             indexer = tuple(fill if i != axis else indexer for i in range(self.ndim))
         out = self[indexer]
-        if isinstance(out, NumericCoord):
+        if isinstance(out, NumericCoord | CoordString):
             if out.ndim:
                 return out
             out = out.values[()]
@@ -398,6 +399,190 @@ class NumericCoord(RichRepr):
         return _view.to_dascore(self).model_dump(**kwargs)
 
 
+def _refuse(operation):
+    """The error string coordinates raise for numeric operations."""
+    raise CoordError(f"String coordinates do not support {operation}.")
+
+
+class CoordString(RichRepr):
+    """dascore's CoordString, held by the engine."""
+
+    __slots__ = ("_e",)
+    units = unit_str = step = step_exact = _grid = None
+    evenly_sampled = _partial = False
+
+    values = property(lambda self: self._e.values, doc="The labels.")
+    data = values
+    shape = property(lambda self: self._e.shape, doc="The labels' shape.")
+    dtype = property(lambda self: self._e.dtype, doc="The labels' dtype.")
+    ndim = property(lambda self: len(self._e.shape), doc="The number of dimensions.")
+    size = property(lambda self: math.prod(self._e.shape), doc="The number of labels.")
+    data_id = property(lambda self: self._e.data_id, doc="The id of the labels.")
+    sorted = property(lambda self: self._e.sorted, doc="Labels nondecreasing.")
+    reverse_sorted = property(lambda self: self._e.reverse_sorted, doc="Nonincreasing.")
+    degenerate = property(
+        lambda self: not self.shape or np.prod(self.shape) == 0, doc="Empty or 0-d."
+    )
+
+    # dascore's generic paths, which read only this public surface
+    order = dcc.BaseCoord.order
+    _order_by_value_array = dcc.BaseCoord._order_by_value_array
+    _order_by_sample_array = dcc.BaseCoord._order_by_sample_array
+    _get_value_index = dcc.BaseCoord._get_value_index
+    _select_by_array = dcc.BaseCoord._select_by_array
+    _select_by_samples = dcc.BaseCoord._select_by_samples
+    _select_by_sample_array = dcc.BaseCoord._select_by_sample_array
+    get_sample_count = dcc.BaseCoord.get_sample_count
+    get_next_index = dcc.BaseCoord.get_next_index
+    get_discontinuities = dcc.BaseCoord.get_discontinuities
+    _gap_tolerance = dcc.BaseCoord._gap_tolerance
+    approx_equal = dcc.BaseCoord.approx_equal
+    to_summary = dcc.BaseCoord.to_summary
+    _summary_fields = dcc.BaseCoord._summary_fields
+    _summary_update = dcc.BaseCoord._summary_update
+    _get_compatible_value = dcc.CoordString._get_compatible_value
+    index = NumericCoord.index
+    reduce_coord = NumericCoord.reduce_coord
+    align_to = dcc.BaseCoord.align_to
+
+    def min(self):
+        """Return lexicographic minimum."""
+        return self._e.min()
+
+    def max(self):
+        """Return lexicographic maximum."""
+        return self._e.max()
+
+    def __len__(self):
+        return self._e.shape[0]
+
+    def __getitem__(self, item):
+        out = self.values[item]
+        if np.ndim(out) == 0:
+            return out
+        return _edge.wrap_text(np.asarray(out, dtype=self.dtype))
+
+    def _select_by_value_array(self, array):
+        mask = self._e.isin([str(x) for x in np.asarray(array).ravel()])
+        return self[mask], mask
+
+    def _seams(self):
+        return []
+
+    def _get_index(self, value, forward=True):
+        raise CoordError("CoordString does not support indexing by value.")
+
+    def select(self, args, relative=False, samples=False):
+        """Select by exact values, wildcard patterns, regexes, samples, or masks."""
+        if relative:
+            _refuse("relative selection")
+        if args is None:
+            return self, slice(None)
+        if isinstance(args, np.ndarray):
+            return self._select_by_array(args, samples=samples)
+        if samples:
+            return self._select_by_samples(args)
+        if isinstance(args, slice | tuple):
+            _refuse("range selection")
+        if isinstance(args, re.Pattern):
+            mask = np.array([bool(args.search(value)) for value in self.values])
+            return self._select_by_value_array(self.values[mask])
+        if isinstance(args, str) and any(char in args for char in "*?["):
+            # a list of bools, as dascore builds it: no labels make a float array
+            mask = np.array(self._e.glob(args).tolist())
+            return self._select_by_value_array(self.values[mask])
+        return self._select_by_value_array(np.asarray([args]))
+
+    def sort(self, reverse=False):
+        """Sort values lexicographically."""
+        inds = np.argsort(self.values)
+        inds = inds[::-1] if reverse else inds
+        return self[inds], inds
+
+    def coord_range(self, extend=True):
+        """String coordinates do not support range calculations."""
+        _refuse("range operations")
+
+    def update_limits(self, min=None, max=None, step=None, **kwargs):
+        """Reject numeric limit updates on string coords."""
+        if any(x is not None for x in (min, max, step)) or set(kwargs) - {"data"}:
+            _refuse("limit updates")
+        return self
+
+    def convert_units(self, units):
+        """String coordinates cannot be converted between units."""
+        if units_match(None, units):
+            return self
+        _refuse("unit conversion")
+
+    set_units = convert_units
+
+    def simplify_units(self):
+        """Simplify the coordinate units."""
+        return self.convert_units(get_factor_and_unit(None, simplify=True)[1])
+
+    def snap(self, step=None, max_shift=None, warn=False):
+        """String coordinates have no grid to snap to."""
+        return self
+
+    def change_length(self, length):
+        """Not implemented for string coordinates."""
+        msg = "Coordinate type <class 'dascore.core.coords.CoordString'> does not "
+        raise NotImplementedError(msg + "implement change_length")
+
+    def update(self, **kwargs):
+        """Update parts of the coordinate."""
+        info = {"shape": self.shape, "dtype": self.dtype, "values": self.values}
+        fields = {k: v for k, v in kwargs.items() if not all_close(v, info.get(k))}
+        units = fields.pop("units", None)
+        fields.pop("dtype", None)
+        out = self
+        if fields:
+            values = fields.pop("values", None)
+            out = out.update_limits(**fields)
+            if values is not None:
+                out = get_coord(data=values, units=None)
+        return out if units is None else out.convert_units(units)
+
+    def new(self, **kwargs):
+        """Update coordinate."""
+        info = {"shape": self.shape, "dtype": self.dtype, "values": self.values}
+        if "values" in kwargs:
+            info.pop("shape")
+        return get_coord(**{**info, **kwargs})
+
+    def empty(self, axes=None):
+        """Empty out the coordinate."""
+        return get_coord(data=np.empty(_edge.emptied(self, axes), dtype=self.dtype))
+
+    def __eq__(self, other):
+        if not isinstance(other, CoordString | dcc.CoordString):
+            return (
+                False if isinstance(other, NumericCoord | Mapping) else NotImplemented
+            )
+        return self.dtype == other.dtype and np.array_equal(self.values, other.values)
+
+    def __hash__(self):
+        msg = "Coordinates are not hashable; use `data_id` for stable IDs."
+        raise TypeError(msg)
+
+    def __array__(self, dtype=None, copy=None):
+        return self.values
+
+    def __rich__(self):
+        return dcc.CoordString(values=self.values).__rich__()
+
+    def __reduce__(self):
+        return _edge.wrap_text, (self.values,)
+
+    def _identity(self):
+        return "coord", self._e.data_id
+
+    def model_dump(self, **kwargs):
+        """The coordinate's fields, in dascore's layout."""
+        return dcc.CoordString(values=self.values).model_dump(**kwargs)
+
+
 def get_coord(
     *,
     data=None,
@@ -459,7 +644,7 @@ def concat_coords(*coords, units=None):
     for coord in coords:
         if isinstance(coord, Mapping):
             coord = get_coord(**coord)
-        if not isinstance(coord, NumericCoord | dcc.BaseCoord):
+        if not isinstance(coord, NumericCoord | CoordString | dcc.BaseCoord):
             raise CoordError(f"concat_coords requires coordinates, got {type(coord)}.")
         if coord.degenerate:
             continue

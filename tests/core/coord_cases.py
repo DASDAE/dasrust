@@ -31,7 +31,9 @@ SHAPES = [
     "nulls",
     "2d",
 ]
+WORDS = ["a", "b", "ab", "abc", "ba", "z", "été", "x1", "x10", "x2", "]", "*", ""]
 PATHS = [
+    "text",
     "data",
     "data",
     "data",
@@ -135,6 +137,22 @@ def labels(rng, family, n, shape):
     return out
 
 
+def text(rng, n, shape):
+    """Text labels: unicode, bytes or object strings, in some order."""
+    words = [WORDS[int(i)] for i in rng.integers(0, len(WORDS), min(n, 40))]
+    if shape in ("grid", "monotonic"):
+        words = sorted(words)
+    elif shape == "reversed":
+        words = sorted(words, reverse=True)
+    kind = _pick(rng, ["U", "U", "S", "O"])
+    if kind == "S":
+        return np.array([w.encode() for w in words], dtype="S")
+    out = np.array(words, dtype=object if kind == "O" else "U")
+    if shape == "2d" and len(out) >= 4:
+        out = out[: len(out) - len(out) % 2].reshape(2, -1)
+    return out
+
+
 def _scalar(rng, value):
     """A number as a Python or numpy scalar, chosen at random."""
     if isinstance(value, np.generic) and rng.random() < 0.5:
@@ -205,6 +223,8 @@ def construction(seed: int) -> dict:
         return {**out, **kept, "shape": (n,) if rng.random() < 0.8 else (2, n)}
     if path == "int":
         return {**out, "data": n}
+    if path == "text":
+        return {"data": text(rng, n, shape)}
     values = labels(rng, family, n, shape)
     if path == "quantity" and values.dtype.kind in "iuf":
         return {"data": dascore.get_quantity(_pick(rng, ["m", "s", "ft"])) * values}

@@ -9,6 +9,7 @@ import dascore
 import numpy as np
 import pandas as pd
 from dascore.core.coords import get_compatible_values
+from dascore.exceptions import CoordError
 from dascore.units import (
     Quantity,
     convert_units,
@@ -16,7 +17,7 @@ from dascore.units import (
     get_quantity_str,
     percent,
 )
-from dascore.utils.array import _is_text_coercible_array
+from dascore.utils.array import _coerce_text_array, _is_text_coercible_array
 from dascore.utils.gaps import RunRecord
 from dascore.utils.time import dtype_time_like, to_datetime64, to_timedelta64
 
@@ -56,6 +57,30 @@ def wrap(engine):
     return out
 
 
+def wrap_text(values):
+    """A string coordinate of text labels, as dascore normalizes them."""
+    from daso3.core.coords import CoordString  # noqa: PLC0415 (coords imports this)
+
+    try:
+        values = _coerce_text_array(values)
+    except ValueError as exc:
+        raise CoordError(str(exc)) from exc
+    out = object.__new__(CoordString)
+    out._e = _engine.StringCoord(values)
+    return out
+
+
+def emptied(coord, axes):
+    """The shape `empty(axes)` gives: all, or those axes, zeroed."""
+    if axes is None:
+        return (0,) * coord.ndim
+    assert np.max(axes) <= (len(coord) - 1)
+    shape = list(coord.shape)
+    for axis in np.atleast_1d(axes):
+        shape[axis] = 0
+    return tuple(shape)
+
+
 def public(out, coord):
     """An engine result as the public object: the coordinate itself where it is."""
     if out is coord._e:
@@ -73,8 +98,10 @@ def from_data(data, start, stop, step, unit, kind, snap):
     if isinstance(data, int | np.integer):
         out = _engine.coord_blank((data,), start, stop, step, units(unit), dtype(kind))
         return wrap(out)
-    if isinstance(data, coords.NumericCoord):
+    if isinstance(data, coords.NumericCoord | coords.CoordString):
         return data
+    if isinstance(data, dascore.core.coords.CoordString):
+        return wrap_text(data.values)
     if isinstance(data, dascore.core.coords.BaseCoord):
         return _view.from_dascore(data)
     if isinstance(getattr(data, "dtype", None), pd.DatetimeTZDtype):
@@ -82,7 +109,11 @@ def from_data(data, start, stop, step, unit, kind, snap):
     if not isinstance(data, np.ndarray) or not (snap is not False or data.ndim):
         data = np.atleast_1d(data)
     if _is_text_coercible_array(data):
-        raise NotImplementedError("daso3 string coordinates come in D1 layer 6.")
+        if unit not in (None, ""):
+            raise CoordError("String coordinates do not support unit conversion.")
+        if step not in (None, "") and not pd.isnull(step):
+            raise CoordError("String coordinates do not support range operations.")
+        return wrap_text(data)
     out = _engine.coord_from_data(
         data, step, bool(snap), max_index_runs(), units(unit), dtype(kind)
     )

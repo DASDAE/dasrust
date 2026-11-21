@@ -8,6 +8,7 @@ are drawn from dascore's coordinate, then each library runs the same
 chain on its own.
 """
 
+import re
 from dataclasses import dataclass
 
 import dascore
@@ -89,6 +90,11 @@ def _position(rng, coord):
 def select_params(rng, coord):
     """Arguments of one select call."""
     choice = rng.random()
+    if np.dtype(coord.dtype).kind == "U" and choice < 0.5:
+        patterns = ["a*", "x?", "[ab]*", "[^a]*", "*", "[z-a]", "[abc", "été", "nope"]
+        if rng.random() < 0.3:
+            return {"args": re.compile(_pick(rng, ["^a", "b$", "x\\d+"]))}
+        return {"args": _pick(rng, patterns)}
     n = coord.shape[0] if coord.shape else 0
     if choice < 0.35:
         return {"args": (_value(rng, coord), _value(rng, coord))}
@@ -413,7 +419,11 @@ OPS = (
 BY_NAME = {op.name: op for op in OPS}
 
 
-COORDS = (dascore.core.coords.BaseCoord, daso3.core.NumericCoord)
+COORDS = (
+    dascore.core.coords.BaseCoord,
+    daso3.core.NumericCoord,
+    daso3.core.CoordString,
+)
 
 
 def _coord_of(result):

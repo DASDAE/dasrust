@@ -15,6 +15,7 @@ pub mod query;
 pub mod run;
 pub mod seams;
 pub mod select;
+pub mod string;
 pub mod summary;
 pub mod units;
 pub mod window;

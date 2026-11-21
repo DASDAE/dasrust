@@ -11,12 +11,14 @@ from boundary import Outcome, assert_same, both, run
 from core.coord_cases import build, construction
 
 
-def _built(case):
-    """A seed's coordinate from both libraries, or None if dascore refuses it."""
+def _built(case, runs=False):
+    """A seed's coordinate from both libraries; with runs, a numeric one."""
     spec = construction(case)
     made = run(build, dascore, spec)
     if made.error is not None:
         pytest.skip("dascore refuses this case")
+    if runs and not hasattr(made.value, "runs"):
+        pytest.skip("string coordinates have no runs")
     return made.value, build(daso3, spec)
 
 
@@ -36,7 +38,7 @@ class TestView:
     @pytest.mark.parametrize("case", range(300))
     def test_runs_and_identity(self, case):
         """Runs, grid, partial flag and identity are dascore's."""
-        expected, actual = _built(case)
+        expected, actual = _built(case, runs=True)
         assert expected.runs == actual.runs
         assert expected._grid == actual._grid
         assert expected._partial == actual._partial
@@ -46,7 +48,7 @@ class TestView:
     @pytest.mark.parametrize("case", range(300))
     def test_with_runs(self, case):
         """_with_runs of a coordinate's own runs rebuilds it."""
-        expected, actual = _built(case)
+        expected, actual = _built(case, runs=True)
         assert_same(
             run(expected._with_runs, expected.runs), run(actual._with_runs, actual.runs)
         )

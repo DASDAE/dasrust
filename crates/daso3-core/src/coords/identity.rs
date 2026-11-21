@@ -9,8 +9,9 @@ use crate::coords::run::Run;
 use crate::ids::{Json, h, hash_array};
 use crate::values::{DType, Num, NumTy, TimeTy};
 
-/// The class path ids name, dascore's, so ids match.
+/// The class paths ids name, dascore's, so ids match.
 pub const NUMERIC_CLASS: &str = "dascore.core.coords.NumericCoord";
+pub const STRING_CLASS: &str = "dascore.core.coords.CoordString";
 
 /// `data_id` of a numeric coordinate.
 pub fn numeric_id(coord: &NumericCoord) -> Result<String> {
@@ -92,6 +93,10 @@ fn token(coord: &NumericCoord, value: Option<Num>, step: bool) -> Result<Json> {
     let Some(value) = value else {
         return Ok(Json::List(vec![Json::str("none"), Json::Null]));
     };
+    // anything conforms to an object dtype, which hash_array refuses
+    if coord.dtype.dtype.kind() == 'O' {
+        return Err(object_array());
+    }
     let target = scalar_dtype(&coord.dtype.dtype, step);
     let big = coord.dtype.big_endian && !(step && coord.is_time());
     let (value, big) = match target.and_then(|t| conformed(value, t)) {

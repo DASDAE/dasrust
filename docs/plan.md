@@ -11,6 +11,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **Nothing copied from dascore, code or tests.** Behaviour is checked at the public boundary: the same calls go through both, and the results must match.
 - **Starting point.** A fresh repo. The earlier engine lives on dascore's `rust-engine` branch (7bdb4062, plus an uncommitted Terra15 kernel), with a copy in `.scratch/reference/engine`. Its modules move in as each piece is redesigned, not as a bulk import.
 - **Local only** until Derrick says otherwise.
+- **One index.** daso3 reads and writes dascore's on-disk index: the same file, schema, version and triggers. Index changes that pay go into dascore as PRs, and daso3 follows the pin.
 - **Carried over from the rust-engine work:**
   - Arrow across the boundary, through the PyCapsule interface;
   - HDF5 through a lock-free, pure-Rust reader;

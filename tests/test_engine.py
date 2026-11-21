@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 
@@ -47,6 +48,29 @@ class TestPool:
         monkeypatch.delenv("DASO3_NUM_THREADS", raising=False)
         with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
             assert pool.submit(daso3.get_num_threads).result() == 1
+
+
+def _grid_in_fork():
+    """A forked child's labels of a grid long enough to fill in parallel."""
+    return len(daso3.core.get_coord(start=0.0, step=0.5, shape=(100_000,)).values)
+
+
+class TestFork:
+    """A forked child does not use the pool its parent started."""
+
+    def test_child_fills_labels(self):
+        """After the parent fills labels on its pool, a forked child can too."""
+        assert len(daso3.core.get_coord(start=0.0, step=0.5, shape=(100_000,)).values)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            child = get_context("fork").Process(target=_grid_in_fork)
+            child.start()
+        child.join(timeout=60)
+        if child.is_alive():
+            child.kill()
+            child.join()
+            pytest.fail("the forked child hung on its parent's pool")
+        assert child.exitcode == 0
 
 
 class TestDetached:

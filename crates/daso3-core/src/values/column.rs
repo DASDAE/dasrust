@@ -66,7 +66,8 @@ impl<T> Drop for Owned<T> {
     }
 }
 
-impl<T: Native> Held for Owned<T> {
+// SAFETY: the Vec is never resized or written once it is held.
+unsafe impl<T: Native> Held for Owned<T> {
     fn bytes(&self) -> &[u8] {
         // SAFETY: the Vec holds len initialized Ts, viewed as their bytes.
         unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len() * size_of::<T>()) }
@@ -89,7 +90,8 @@ struct Part {
     len: usize,
 }
 
-impl Held for Part {
+// SAFETY: a range of a buffer that keeps its own contract.
+unsafe impl Held for Part {
     fn bytes(&self) -> &[u8] {
         &self.whole.bytes()[self.start..self.start + self.len]
     }
@@ -160,8 +162,13 @@ impl<T: Native> Values<T> {
 
     fn base(&self) -> &[T] {
         let bytes = self.buffer.bytes();
-        // SAFETY: the buffer's alignment and length were checked when it was
-        // read, it never changes, and every bit pattern of T is a value.
+        let aligned = bytes.as_ptr().align_offset(align_of::<T>()) == 0;
+        assert!(
+            aligned && bytes.len() % size_of::<T>() == 0,
+            "a held buffer changed under its values"
+        );
+        // SAFETY: the bytes are aligned and whole for T (checked above), the
+        // buffer never changes (`Held`), and every bit pattern of T is a value.
         unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / size_of::<T>()) }
     }
 
@@ -615,6 +622,39 @@ mod tests {
 
     fn buffer(bytes: &[u8]) -> Buffer {
         owned_buffer(bytes.to_vec())
+    }
+
+    /// A buffer that breaks `Held`'s contract: aligned when first read,
+    /// one byte off after.
+    struct Shifting {
+        words: Vec<u64>,
+        calls: AtomicUsize,
+    }
+
+    // SAFETY: deliberately not; the test shows the cast refuses it.
+    unsafe impl Held for Shifting {
+        fn bytes(&self) -> &[u8] {
+            let all: &[u8] = unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast(), 16) };
+            match self.calls.fetch_add(1, Ordering::Relaxed) {
+                0 => &all[..8],
+                _ => &all[1..9],
+            }
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "a held buffer changed under its values")]
+    fn a_moved_buffer_is_refused_not_read() {
+        let held: Buffer = Arc::new(Shifting {
+            words: vec![1, 2],
+            calls: Default::default(),
+        });
+        let column = Column::from_bytes(&DType::I64, false, &held).unwrap();
+        column.get(0);
     }
 
     #[test]

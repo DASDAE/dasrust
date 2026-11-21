@@ -4,9 +4,11 @@
 //! through `set_threads` before first use, else one thread inside a worker
 //! process and every core elsewhere. Kernels split work only past
 //! `PARALLEL` items, and run on the calling thread where there are no
-//! threads (wasm).
+//! threads (wasm). The size and the pool belong to the process that made
+//! them: a forked child, which has none of its parent's threads, is a
+//! worker and starts its own.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The fewest items a kernel splits across threads.
@@ -14,13 +16,14 @@ pub const PARALLEL: usize = 1 << 16;
 
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 static WORKER: AtomicBool = AtomicBool::new(false);
-static SIZE: OnceLock<usize> = OnceLock::new();
+/// The process the size was fixed in, and the size.
+static SIZE: Mutex<Option<(u32, usize)>> = Mutex::new(None);
 
 /// Ask for `threads` threads, or the default for `None`; true where the
 /// pool has not started or already has that many.
 pub fn set_threads(threads: Option<usize>) -> bool {
     CHOSEN.store(threads.unwrap_or(0), Ordering::Relaxed);
-    SIZE.get().is_none_or(|n| *n == size_for(threads))
+    started().is_none_or(|n| n == size_for(threads))
 }
 
 /// Say that this process is a worker, which starts one thread by default.
@@ -28,12 +31,30 @@ pub fn set_worker(worker: bool) {
     WORKER.store(worker, Ordering::Relaxed);
 }
 
+/// The size fixed in this process, if any; a size inherited through a fork
+/// is forgotten, and the child marked a worker.
+fn started() -> Option<usize> {
+    let mut size = SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    match *size {
+        Some((pid, n)) if pid == std::process::id() => Some(n),
+        Some(_) => {
+            WORKER.store(true, Ordering::Relaxed);
+            *size = None;
+            None
+        }
+        None => None,
+    }
+}
+
 /// How many threads the pool runs, starting it if it has not started.
 pub fn threads() -> usize {
-    *SIZE.get_or_init(|| {
-        let chosen = CHOSEN.load(Ordering::Relaxed);
-        size_for((chosen > 0).then_some(chosen))
-    })
+    if let Some(n) = started() {
+        return n;
+    }
+    let chosen = CHOSEN.load(Ordering::Relaxed);
+    let n = size_for((chosen > 0).then_some(chosen));
+    let mut size = SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    size.get_or_insert((std::process::id(), n)).1
 }
 
 fn size_for(chosen: Option<usize>) -> usize {
@@ -53,20 +74,34 @@ fn size_for(chosen: Option<usize>) -> usize {
 
 #[cfg(not(target_family = "wasm"))]
 mod threaded {
-    use std::sync::OnceLock;
+    use std::sync::{Arc, Mutex};
 
     use rayon::prelude::*;
 
-    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    /// The process the pool was started in, and the pool.
+    static POOL: Mutex<Option<(u32, Arc<rayon::ThreadPool>)>> = Mutex::new(None);
 
-    fn pool() -> &'static rayon::ThreadPool {
-        POOL.get_or_init(|| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(super::threads())
-                .thread_name(|i| format!("daso3-{i}"))
-                .build()
-                .expect("the engine pool starts")
-        })
+    /// This process's pool. One inherited through a fork has no threads
+    /// behind it; it is left alone, since dropping it would wait on them.
+    fn pool() -> Arc<rayon::ThreadPool> {
+        let pid = std::process::id();
+        let mut held = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((owner, pool)) = held.as_ref() {
+            if *owner == pid {
+                return pool.clone();
+            }
+        }
+        if let Some((_, inherited)) = held.take() {
+            std::mem::forget(inherited);
+        }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(super::threads())
+            .thread_name(|i| format!("daso3-{i}"))
+            .build()
+            .expect("the engine pool starts");
+        let pool = Arc::new(pool);
+        *held = Some((pid, pool.clone()));
+        pool
     }
 
     pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {

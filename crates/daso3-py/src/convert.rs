@@ -28,7 +28,9 @@ pub struct Holder {
     len: usize,
 }
 
-impl Held for Holder {
+// SAFETY: the array is C-contiguous and read-only, and `array` keeps it
+// alive at its address.
+unsafe impl Held for Holder {
     fn bytes(&self) -> &[u8] {
         // The array is C-contiguous, read-only and kept alive by `array`.
         unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }

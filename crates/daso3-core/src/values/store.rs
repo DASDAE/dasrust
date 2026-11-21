@@ -12,7 +12,26 @@ use crate::ids::{Json, hash_array};
 /// read-only numpy array the bindings keep alive, which they can ask back
 /// for through `as_any`), so converting labels that already have an id
 /// copies nothing.
-pub trait Held: Send + Sync + 'static {
+///
+/// # Safety
+///
+/// Columns read the bytes in place as typed values, so `bytes` must give
+/// the same slice, at the same address and of the same length, on every
+/// call for as long as the value lives, and nothing may write to those
+/// bytes meanwhile.
+///
+/// ```compile_fail
+/// struct Mine;
+/// impl daso3_core::values::store::Held for Mine {
+///     fn bytes(&self) -> &[u8] {
+///         &[]
+///     }
+///     fn as_any(&self) -> &dyn std::any::Any {
+///         self
+///     }
+/// }
+/// ```
+pub unsafe trait Held: Send + Sync + 'static {
     fn bytes(&self) -> &[u8];
     fn as_any(&self) -> &dyn Any;
 }

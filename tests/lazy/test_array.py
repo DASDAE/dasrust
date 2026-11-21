@@ -306,6 +306,26 @@ class TestShapes:
         moved = _as_numpy(loaded, recipe, lambda x: np.reshape(x, (*x.shape, 1)))
         assert isinstance(moved, LazyArray)
 
+    @pytest.mark.parametrize("axis", [None, 0, -1, (0,), 1, ()])
+    def test_squeeze_zero_dimensions(self, axis):
+        """A 0-d array squeezes as numpy's, which takes axis 0 and -1 alone."""
+        array = np.array(2.5)
+        expected = run(lambda: array.squeeze(axis))
+        assert_same(expected, run(lambda: _read(LazyArray(array).squeeze(axis))))
+
+    def test_shapes_numpy_refuses(self):
+        """Bools and generators are refused as numpy refuses them, unread or not."""
+        array = np.ones((1, 2))
+        calls = [
+            lambda x: np.broadcast_to(x, (True, 2)),
+            lambda x: x.reshape(n for n in (1, 2, 1)),
+            lambda x: x.reshape((True, 2, 1)),
+        ]
+        for call in calls:
+            expected = run(lambda call=call: call(array))
+            assert expected.error is not None
+            assert_same(expected, run(lambda call=call: call(LazyArray(array))))
+
     def test_copy(self, files):
         """A copy of an array not read is another lazy array of its samples."""
         recipe = recipe_case(5, files)

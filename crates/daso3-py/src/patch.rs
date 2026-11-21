@@ -29,12 +29,12 @@ impl Drop for Composing {
     }
 }
 
-/// The lazy array a patch holds, if it holds one it has not read.
+/// The lazy array a patch holds, if it holds one it has not read; metadata
+/// holds none, and dascore's operation refuses it.
 fn unread<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, LazyArray>>> {
-    let data = patch.getattr(pyo3::intern!(patch.py(), "_data"))?;
+    let data = patch.getattr_opt(pyo3::intern!(patch.py(), "_data"))?;
     Ok(data
-        .cast_into::<LazyArray>()
-        .ok()
+        .and_then(|x| x.cast_into::<LazyArray>().ok())
         .filter(|x| !x.get().is_filled(patch.py())))
 }
 
@@ -55,9 +55,21 @@ pub fn patch_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
 /// A dascore patch method run with the patch's lazy data handed to its
 /// kernel unread, so the step-1 windows, transposes, squeezes and new axes
 /// of length 1 it takes compose on the recipe; anything else reads them.
+/// Only the operation's own kernel is handed them: one registered for numpy
+/// in its place gets the array read.
 #[pyclass(frozen, dict, module = "daso3.core")]
 pub struct Lazily {
     method: Py<PyAny>,
+    operation: Py<PyAny>,
+}
+
+impl Lazily {
+    /// Whether the kernel the operation runs on numpy data is its own.
+    fn own_kernel(&self, py: Python<'_>) -> PyResult<bool> {
+        let operation = self.operation.bind(py);
+        let found = operation.call_method1(pyo3::intern!(py, "kernel_for"), ("numpy",))?;
+        Ok(found.is(operation.getattr(pyo3::intern!(py, "kernel"))?))
+    }
 }
 
 #[pymethods]
@@ -69,6 +81,7 @@ impl Lazily {
             py,
             Lazily {
                 method: method.clone().unbind(),
+                operation: method.getattr("__processor__")?.unbind(),
             },
         )?;
         python!(py, "functools", "update_wrapper")?.call1((&out, method))?;
@@ -97,7 +110,8 @@ impl Lazily {
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyAny>> {
         let py = patch.py();
-        let _unread = unread(patch)?.map(|_| Composing::enter(patch));
+        let composes = unread(patch)?.is_some() && self.own_kernel(py)?;
+        let _unread = composes.then(|| Composing::enter(patch));
         let args: Vec<Bound<'_, PyAny>> = std::iter::once(patch.clone()).chain(args).collect();
         let args = PyTuple::new(py, args)?;
         Ok(self.method.bind(py).call(args, kwargs)?.unbind())

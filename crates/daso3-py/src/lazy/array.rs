@@ -6,7 +6,7 @@ use daso3_core::lazy::recipe::Recipe;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PySlice, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PyList, PySlice, PyTuple, PyType};
 
 use super::dascore::recipe_of;
 use super::host::filled;
@@ -47,19 +47,33 @@ impl LazyArray {
         Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
     }
 
+    /// An integer as numpy takes one for a length or an axis: not a bool.
+    fn int_of(value: &Bound<'_, PyAny>) -> Option<i64> {
+        (!value.is_instance_of::<PyBool>())
+            .then(|| value.extract().ok())
+            .flatten()
+    }
+
+    /// A shape as numpy takes one: an integer, or a tuple or list of them.
+    fn shape_of(value: &Bound<'_, PyAny>) -> Option<Vec<i64>> {
+        if let Some(n) = LazyArray::int_of(value) {
+            return Some(vec![n]);
+        }
+        let items: Vec<Bound<'_, PyAny>> = match (value.cast::<PyTuple>(), value.cast::<PyList>()) {
+            (Ok(tuple), _) => tuple.iter().collect(),
+            (_, Ok(list)) => list.iter().collect(),
+            _ => return None,
+        };
+        items.iter().map(LazyArray::int_of).collect()
+    }
+
     /// The shape numpy's `reshape(*shape)` names, or None where numpy must
     /// read it (an unknown length, a bool, anything but integers).
     fn new_shape(given: &Bound<'_, PyTuple>) -> Option<Vec<i64>> {
-        let first = given.get_item(0).ok()?;
-        let items: Vec<Bound<'_, PyAny>> = match given.len() {
-            1 if !first.is_instance_of::<PyInt>() => {
-                first.try_iter().ok()?.collect::<PyResult<_>>().ok()?
-            }
-            _ => given.iter().collect(),
-        };
-        let ints =
-            |x: &Bound<'_, PyAny>| (!x.is_instance_of::<PyBool>()).then(|| x.extract().ok())?;
-        items.iter().map(ints).collect()
+        match given.len() {
+            1 => LazyArray::shape_of(&given.get_item(0).ok()?),
+            _ => given.iter().map(|x| LazyArray::int_of(&x)).collect(),
+        }
     }
 
     /// The axes numpy's `squeeze(axis)` names: Some(None) for every axis of
@@ -280,7 +294,9 @@ impl LazyArray {
         if let Some(array) = self.cache.get(py) {
             return numpy_does(array.bind(py));
         }
-        match LazyArray::squeeze_axes(axis) {
+        // numpy takes axis 0 or -1 of a 0-d array alone, so it answers those.
+        let zero_d = self.recipe.ndim() == 0 && axis.is_some_and(|x| !x.is_none());
+        match LazyArray::squeeze_axes(axis).filter(|_| !zero_d) {
             Some(axes) => {
                 let recipe = self.recipe.squeezed(axes.as_deref());
                 LazyArray::lazy(py, recipe.map_err(|e| to_py(py, e))?)
@@ -368,11 +384,7 @@ impl LazyArray {
                 Some(shape) => Some(shape),
                 None => args.get_item(1).ok(),
             };
-            let shape = shape.and_then(|x| {
-                x.extract::<Vec<i64>>()
-                    .or_else(|_| x.extract::<i64>().map(|n| vec![n]))
-                    .ok()
-            });
+            let shape = shape.and_then(|x| LazyArray::shape_of(&x));
             let first = args.get_item(0).ok();
             if first.is_some_and(|x| x.is(slf)) && shape == Some(slf.get().recipe.shape()) {
                 return Ok(slf.clone().into_any().unbind());

@@ -154,6 +154,21 @@ class TestUnread:
             patch.detrend("time").abs()
         both(lambda dc: read(dc, path).pass_filter(time=(None, 50)))
 
+    def test_registered_kernels_get_arrays(self, path):
+        """A kernel registered for an operation is handed the data read."""
+        from dascore.core.processor import register_kernel  # noqa: PLC0415
+        from dascore.proc.coords import Select  # noqa: PLC0415
+
+        def kernel(processor, data, **plan):
+            assert isinstance(data, np.ndarray)
+            return Select.kernel(processor, data, **plan)
+
+        register_kernel(Select, "numpy")(kernel)
+        try:
+            both(lambda dc: UNREAD["select"](read(dc, path)))
+        finally:
+            del Select._kernels
+
     def test_read_patches_give_views(self, path):
         """After `.data`, the methods slice what is held."""
         patch = read(daso3, path)
@@ -199,9 +214,17 @@ class TestPatch:
 
         def lazy(dc):
             array = data if dc is dascore else LazyArray(data)
-            return dc.Patch(data=array, coords={"x": range(300), "y": range(2000)})
+            coords = {"x": range(300), "y": range(2000)}
+            return dc.Patch(data=array, coords=coords, dims=("x", "y"))
 
-        both(lambda dc: lazy(dc).set_backend("lazy"))
+        refused = both(lambda dc: lazy(dc).set_backend("lazy")).error
+        assert isinstance(refused, dascore.exceptions.ParameterError)
+        assert isinstance(lazy(daso3).set_backend("numpy")._data, LazyArray)
+
+    @pytest.mark.parametrize("name", ["select", "transpose", "squeeze"])
+    def test_methods_refuse_metadata(self, name):
+        """A patch method handed metadata refuses it as dascore's does."""
+        both(lambda dc: getattr(dc.Patch, name)(dc.get_example_patch().drop_data()))
 
     def test_pickles_with_its_data(self, path):
         """A pickled lazy patch carries the data it read."""

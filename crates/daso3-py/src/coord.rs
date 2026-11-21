@@ -9,14 +9,16 @@ use daso3_core::coords::change;
 use daso3_core::coords::error::Error;
 use daso3_core::coords::exact_grid::ExactGrid;
 use daso3_core::coords::float_grid::FloatGrid;
+use daso3_core::coords::index::{self, Slice};
 use daso3_core::coords::numeric::{CoordDType, NumericCoord};
 use daso3_core::coords::run::Run;
+use daso3_core::coords::select::{self, Bound as Bound_, Chosen, Indexer};
 use daso3_core::coords::window::Window;
-use daso3_core::values::{Num, Store};
+use daso3_core::values::{Column, DType, IntTy, Num, Store};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyTuple};
 
 use crate::convert::{
     column_out, dtype_in, dtype_out, frac_out, num_in, num_out, opt_num, step_in, step_out,
@@ -388,6 +390,255 @@ impl Coord {
         })?;
         result(slf.py(), slf, out)
     }
+
+    /// `coord[item]`: a label, a coordinate, or what numpy indexing gives.
+    fn getitem(slf: &Bound<'_, Self>, item: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let this = slf.get();
+        let coord = &this.inner;
+        let np = crate::convert::numpy(py)?;
+        let wrapped = |out: Arc<NumericCoord>| -> PyResult<Py<PyAny>> {
+            Ok(result(py, slf, out)?.into_any())
+        };
+        if coord.is_blank() {
+            let probe = np
+                .getattr("broadcast_to")?
+                .call1((false, PyTuple::new(py, &coord.shape)?))?;
+            let shape: Vec<usize> = probe.get_item(item)?.getattr("shape")?.extract()?;
+            let whole = item.is_instance_of::<PySlice>() && {
+                let step = item.getattr("step")?;
+                step.is_none() || step.extract::<i64>().is_ok_and(|s| s == 1)
+            };
+            return wrapped(engine(py, Some(slf.as_any()), || {
+                index::blank_index(coord, shape, whole)
+            })?);
+        }
+        let one_d = coord.ndim() == 1;
+        let integer =
+            item.is_instance_of::<PyInt>() || item.is_instance(&np.getattr("integer")?)?;
+        if one_d && integer {
+            let at: i128 = item.call_method0("__index__")?.extract()?;
+            let label = engine(py, Some(slf.as_any()), || index::label_at(coord, at))?;
+            return num_out(py, label);
+        }
+        if one_d && item.is_instance_of::<PySlice>() {
+            let s = Slice {
+                start: index_in(&item.getattr("start")?)?,
+                stop: index_in(&item.getattr("stop")?)?,
+                step: index_in(&item.getattr("step")?)?,
+            };
+            return wrapped(engine(py, Some(slf.as_any()), || index::sliced(coord, s))?);
+        }
+        if one_d {
+            let mut indices = np.getattr("asarray")?.call1((item,))?;
+            let kind: String = indices.getattr("dtype")?.getattr("kind")?.extract()?;
+            let shape: Vec<usize> = indices.getattr("shape")?.extract()?;
+            if kind == "b" && shape == coord.shape {
+                indices = np.getattr("flatnonzero")?.call1((indices,))?;
+            }
+            let kind: String = indices.getattr("dtype")?.getattr("kind")?.extract()?;
+            let shape: Vec<usize> = indices.getattr("shape")?.extract()?;
+            if shape.len() == 1 && shape[0] > 0 && (kind == "i" || kind == "u") {
+                let positions: Vec<i64> = indices
+                    .call_method1("astype", ("int64",))?
+                    .call_method0("tolist")?
+                    .extract()?;
+                let limit = max_index_runs(py)?;
+                if let Some(out) = engine(py, Some(slf.as_any()), || {
+                    index::take(coord, &positions, limit)
+                })? {
+                    return wrapped(out);
+                }
+            }
+        }
+        // anything else is numpy indexing of the labels, read back
+        let out = Coord::values(slf)?.into_bound(py).get_item(item)?;
+        if np.getattr("ndim")?.call1((&out,))?.extract::<usize>()? == 0 {
+            return Ok(out.unbind());
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("data", out)?;
+        kwargs.set_item("units", this.inner.units.as_deref())?;
+        if !coord.evenly_sampled() {
+            kwargs.set_item("snap", false)?;
+        }
+        let get_coord = py.import("daso3.core.coords")?.getattr("get_coord")?;
+        Ok(get_coord.call((), Some(&kwargs))?.unbind())
+    }
+
+    /// `select(args, relative, samples)`.
+    fn select<'py>(
+        slf: &Bound<'py, Self>,
+        args: &Bound<'py, PyAny>,
+        relative: bool,
+        samples: bool,
+    ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let py = slf.py();
+        let coord = &slf.get().inner;
+        let np = crate::convert::numpy(py)?;
+        let is_array = args.is_instance(&np.getattr("ndarray")?)?;
+        let blank_query = coord.is_blank() && (relative || !samples);
+        if blank_query && is_array {
+            return Err(crate::errors::to_py(
+                py,
+                Error::coord(select::BLANK_QUERY),
+                None,
+            ));
+        }
+        let chosen = if is_array {
+            let kind: String = args.getattr("dtype")?.getattr("kind")?.extract()?;
+            if samples {
+                if kind != "i" && kind != "u" {
+                    let msg =
+                        "Using an array input for select with samples requires integer dtype.";
+                    return Err(crate::errors::to_py(py, Error::coord(msg), None));
+                }
+                let positions: Vec<i64> = args
+                    .call_method1("astype", ("int64",))?
+                    .call_method0("ravel")?
+                    .call_method0("tolist")?
+                    .extract()?;
+                engine(py, Some(slf.as_any()), || {
+                    select::select_samples(coord, &positions)
+                })?
+            } else if kind == "b" {
+                (Chosen::Index, Indexer::Mask(vec![]))
+            } else {
+                let values = values_in(slf, args, relative)?;
+                engine(py, Some(slf.as_any()), || {
+                    select::select_values(coord, &values)
+                })?
+            }
+        } else if samples && !blank_query {
+            let misc = py.import("dascore.utils.misc")?;
+            misc.getattr("_validate_sample_values")?.call1((args,))?;
+            let given = misc.getattr("_to_slice")?.call1((args,))?;
+            let out = Coord::getitem(slf, &given)?;
+            return Ok((out, given));
+        } else {
+            let pair = py
+                .import("dascore.utils.misc")?
+                .getattr("sanitize_range_param")?
+                .call1((args,))?;
+            let read = if blank_query { false } else { relative };
+            let bounds = (
+                bound_in(slf, &pair.get_item(0)?, read)?,
+                bound_in(slf, &pair.get_item(1)?, read)?,
+            );
+            engine(py, Some(slf.as_any()), || {
+                select::select_range(coord, bounds, relative, None)
+            })?
+        };
+        let indexer = match &chosen.1 {
+            Indexer::Mask(m) if m.is_empty() && is_array => args.clone(),
+            other => indexer_out(py, other, &coord.shape)?,
+        };
+        let out = match chosen.0 {
+            Chosen::Same => slf.clone().unbind().into_any(),
+            Chosen::Empty => Py::new(py, Coord::empty(slf, None)?)?.into_any(),
+            Chosen::Index => Coord::getitem(slf, &indexer)?,
+        };
+        Ok((out, indexer))
+    }
+
+    /// `order(array, relative, samples)`.
+    fn order<'py>(
+        slf: &Bound<'py, Self>,
+        array: &Bound<'py, PyAny>,
+        relative: bool,
+        samples: bool,
+    ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
+        let py = slf.py();
+        let coord = &slf.get().inner;
+        if coord.is_blank() && (relative || !samples) {
+            return Err(crate::errors::to_py(
+                py,
+                Error::coord(select::BLANK_QUERY),
+                None,
+            ));
+        }
+        let np = crate::convert::numpy(py)?;
+        let array = np.getattr("atleast_1d")?.call1((array,))?;
+        let n = Coord::__len__(slf)? as i64;
+        let (taken, inds) = if samples {
+            let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+            if kind != "i" && kind != "u" {
+                let msg = "Using an array input for select with samples requires integer dtype.";
+                return Err(crate::errors::to_py(py, Error::coord(msg), None));
+            }
+            let positions: Vec<i64> = array
+                .call_method1("astype", ("int64",))?
+                .call_method0("tolist")?
+                .extract()?;
+            engine(py, Some(slf.as_any()), || {
+                select::order_samples(coord, &positions)
+            })?;
+            (array.clone(), positions)
+        } else {
+            let values = values_in(slf, &array, relative)?;
+            let argsort: Option<Vec<i64>> =
+                if engine(py, Some(slf.as_any()), || coord.direction())? == 0 {
+                    let labels = Coord::values(slf)?.into_bound(py);
+                    let argsort = np.getattr("argsort")?.call1((&labels,))?;
+                    if coord.ndim() != 1 {
+                        // numpy's sort and search of N-d labels refuse as they do in dascore
+                        let probes = values_in(slf, &array, relative).map(|_| array.clone())?;
+                        let held = np.getattr("isin")?.call1((&probes, &labels))?;
+                        let missing = probes.get_item(held.call_method0("__invert__")?)?;
+                        if missing.len()? > 0 {
+                            let values = values_in(slf, &missing, false)?;
+                            let refusal = select::order_values(coord, &values, None).err();
+                            if let Some(e) = refusal {
+                                return Err(crate::errors::to_py(py, e, Some(slf.as_any())));
+                            }
+                        }
+                        let sorted = labels.get_item(&argsort)?;
+                        np.getattr("searchsorted")?.call1((sorted, probes))?;
+                    }
+                    Some(argsort.call_method0("tolist")?.extract()?)
+                } else {
+                    None
+                };
+            let inds = engine(py, Some(slf.as_any()), || {
+                select::order_values(coord, &values, argsort.as_deref())
+            })?;
+            let column = Column::Int(inds.clone(), IntTy::I64);
+            (
+                column_out(py, &column, &CoordDType::native(DType::I64), &[inds.len()])?,
+                inds,
+            )
+        };
+        let out = Coord::getitem(slf, &taken)?;
+        // `_maybe_array_to_slice`, in the positions' own type
+        let indexer = match select::maybe_slice(inds, n) {
+            Indexer::Slice(s) if s == Slice::ALL => slice_out(py, s)?,
+            Indexer::Slice(_) => {
+                let (first, last) = (taken.get_item(0)?, taken.get_item(-1)?);
+                py.get_type::<PySlice>()
+                    .call1((first, last.call_method1("__add__", (1,))?))?
+            }
+            _ => taken,
+        };
+        Ok((out, indexer))
+    }
+
+    /// `empty(axes)`: a blank of the dtype with those axes zeroed.
+    #[pyo3(signature = (axes=None))]
+    fn empty(slf: &Bound<'_, Self>, axes: Option<Vec<usize>>) -> PyResult<Coord> {
+        let out = engine(slf.py(), Some(slf.as_any()), || {
+            index::empty(&slf.get().inner, axes.as_deref())
+        })?;
+        Ok(Coord::new(out))
+    }
+
+    /// The labels at these sample indices (`_get_index_values`).
+    fn index_values<'py>(slf: &Bound<'py, Self>, indices: Vec<i64>) -> PyResult<Bound<'py, PyAny>> {
+        let coord = &slf.get().inner;
+        let values = engine(slf.py(), Some(slf.as_any()), || {
+            coord.index_values(&indices)
+        })?;
+        column_out(slf.py(), &values, &coord.dtype, &[indices.len()])
+    }
 }
 
 fn wrap(coord: NumericCoord) -> Coord {
@@ -534,4 +785,117 @@ pub fn coord_new(
         NumericCoord::new(runs, dtype, units_in(units), step.and_then(|s| s.num()))?.stating(step)
     })?;
     Ok(wrap(out))
+}
+
+/// A Python slice of an indexer.
+fn slice_out<'py>(py: Python<'py>, s: Slice) -> PyResult<Bound<'py, PyAny>> {
+    let end = |x: Option<i64>| -> PyResult<Bound<'py, PyAny>> {
+        Ok(match x {
+            Some(v) => v.into_pyobject(py)?.into_any(),
+            None => py.None().into_bound(py),
+        })
+    };
+    py.get_type::<PySlice>()
+        .call1((end(s.start)?, end(s.stop)?, end(s.step)?))
+}
+
+/// An indexer as the data takes it: a slice, int positions or a bool mask
+/// of the coordinate's shape.
+fn indexer_out<'py>(
+    py: Python<'py>,
+    indexer: &Indexer,
+    shape: &[usize],
+) -> PyResult<Bound<'py, PyAny>> {
+    match indexer {
+        Indexer::Slice(s) => slice_out(py, *s),
+        Indexer::Positions(p) => {
+            let column = Column::Int(p.clone(), IntTy::I64);
+            column_out(py, &column, &CoordDType::native(DType::I64), &[p.len()])
+        }
+        Indexer::Mask(m) => {
+            let column = Column::Bool(m.clone());
+            let whole = shape.iter().product::<usize>() == m.len();
+            let shape = if whole { shape.to_vec() } else { vec![m.len()] };
+            column_out(py, &column, &CoordDType::native(DType::Bool), &shape)
+        }
+    }
+}
+
+/// An optional Python index (`operator.index`), None for None or `...`.
+fn index_in(value: &Bound<'_, PyAny>) -> PyResult<Option<i64>> {
+    if value.is_none() || value.is(value.py().Ellipsis()) {
+        return Ok(None);
+    }
+    Ok(Some(
+        value
+            .py()
+            .import("operator")?
+            .getattr("index")?
+            .call1((value,))?
+            .extract()?,
+    ))
+}
+
+fn edge<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    py.import("daso3.core._edge")?.getattr(name)
+}
+
+/// One bound as the edge reads it.
+fn bound_in(this: &Bound<'_, Coord>, value: &Bound<'_, PyAny>, relative: bool) -> PyResult<Bound_> {
+    let py = this.py();
+    let read = edge(py, "bound")?.call1((edge(py, "wrap")?.call1((this,))?, value, relative))?;
+    if read.is_none() {
+        return Ok(Bound_::Open);
+    }
+    if read.is_instance_of::<PyTuple>() {
+        return Ok(Bound_::Percent(read.get_item(1)?.extract()?));
+    }
+    Ok(Bound_::Value(num_in(&read)?))
+}
+
+/// An array argument read as labels, through the edge's conversions.
+fn values_in(
+    this: &Bound<'_, Coord>,
+    value: &Bound<'_, PyAny>,
+    relative: bool,
+) -> PyResult<Column> {
+    let py = this.py();
+    let read = edge(py, "bound")?.call1((edge(py, "wrap")?.call1((this,))?, value, relative))?;
+    let read = crate::convert::numpy(py)?
+        .getattr("atleast_1d")?
+        .call1((read,))?;
+    let store = store_copy(&read)?;
+    let column = store
+        .column()
+        .ok_or_else(|| PyTypeError::new_err("values to select by are numbers"))?;
+    let column = column.clone();
+    if !relative {
+        return Ok(column);
+    }
+    let coord = &this.get().inner;
+    let mut out = Column::empty(&column.dtype(), column.len()).expect("numeric");
+    for v in column.nums() {
+        let value = engine(py, Some(this.as_any()), || {
+            select::compatible(coord, Bound_::Value(v), true)
+        })?;
+        out = push_promoted(out, value.unwrap_or(v));
+    }
+    Ok(out)
+}
+
+/// Append to a column, widening it to hold the value as numpy's where would.
+fn push_promoted(column: Column, value: Num) -> Column {
+    let dtype = DType::promote(&column.dtype(), &value.dtype()).unwrap_or(column.dtype());
+    let mut out = column.cast(&dtype).unwrap_or(column);
+    out.push(value);
+    out
+}
+
+/// `dascore.get_config().max_index_runs`.
+pub fn max_index_runs(py: Python<'_>) -> PyResult<usize> {
+    py.import("dascore")?
+        .getattr("get_config")?
+        .call0()?
+        .getattr("max_index_runs")?
+        .extract()
 }

@@ -118,8 +118,43 @@ class NumericCoord(RichRepr):
 
     def change_length(self, length):
         """Adjust the length of the coordinate by changing the end value."""
-        out = self._e.change_length(length)
-        return self if out is self._e else _edge.wrap(out)
+        return _edge.public(self._e.change_length(length), self)
+
+    def __getitem__(self, item):
+        return _edge.public(self._e.getitem(item), self)
+
+    def index(self, indexer, axis=None):
+        """Index the coordinate; a slice keeps the runs, as ``coord[slice]`` does."""
+        if isinstance(indexer, slice) and not axis:
+            return self[indexer]
+        if axis:
+            assert self.ndim >= axis + 1
+            fill = slice(None, None)
+            indexer = tuple(fill if i != axis else indexer for i in range(self.ndim))
+        out = self[indexer]
+        if isinstance(out, NumericCoord):
+            if out.ndim:
+                return out
+            out = out.values[()]
+        return get_coord(data=out, units=self.units)
+
+    def select(self, args, relative=False, samples=False):
+        """Apply select, return selected coords and index for selecting data."""
+        out, indexer = self._e.select(args, relative, samples)
+        return _edge.public(out, self), indexer
+
+    def order(self, array, relative=False, samples=False):
+        """Order coordinate according to array values or samples."""
+        out, indexer = self._e.order(array, relative, samples)
+        return _edge.public(out, self), indexer
+
+    def empty(self, axes=None):
+        """Empty out the coordinate."""
+        axes = None if axes is None else list(np.atleast_1d(axes))
+        return _edge.wrap(self._e.empty(axes))
+
+    def _get_index_values(self, indices):
+        return self._e.index_values(np.atleast_1d(indices).tolist())
 
     def __len__(self):
         return len(self._e)

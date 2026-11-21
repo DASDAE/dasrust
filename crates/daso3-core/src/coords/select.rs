@@ -1,0 +1,770 @@
+//! Selecting from a coordinate by value or by sample (`select`, `order`):
+//! the selected coordinate and the indexer the data takes.
+
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+use crate::coords::build::float_allowance;
+use crate::coords::error::{Arg, Error, Kind, Result};
+use crate::coords::float_grid::FloatGrid;
+use crate::coords::index::{self, Slice};
+use crate::coords::numeric::NumericCoord;
+use crate::coords::run::Run;
+use crate::values::{Column, DType, FloatTy, IntTy, NAT, Num, NumTy, TimeTy};
+
+pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
+
+/// One end of a range, as the edge reads it: open, a value in the
+/// coordinate's units and kind, or a percent of the coordinate's range.
+#[derive(Clone, Copy, Debug)]
+pub enum Bound {
+    Open,
+    Value(Num),
+    Percent(f64),
+}
+
+/// What indexes the data along the coordinate's axis.
+#[derive(Clone, Debug)]
+pub enum Indexer {
+    Slice(Slice),
+    Positions(Vec<i64>),
+    Mask(Vec<bool>),
+}
+
+/// The coordinate a selection gives: the coordinate itself, its empty
+/// form, or the coordinate indexed by the indexer, which `__getitem__` does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Same,
+    Empty,
+    Index,
+}
+
+pub type Selected = (Chosen, Indexer);
+
+/// `_get_compatible_value` once the edge has converted units and kinds:
+/// percent and relative values resolve against the coordinate, and times
+/// are held in nanoseconds.
+pub fn compatible(coord: &NumericCoord, bound: Bound, relative: bool) -> Result<Option<Num>> {
+    let (value, relative) = match bound {
+        Bound::Open => return Ok(None),
+        Bound::Value(v) => (v, relative),
+        Bound::Percent(p) => ((Num::PyFloat(p / 100.0) * coord_span(coord)?)?, true),
+    };
+    let value = if relative {
+        relative_value(coord, value)?
+    } else {
+        value
+    };
+    Ok(Some(time_ns(value)?))
+}
+
+/// `max() - min()`.
+fn coord_span(coord: &NumericCoord) -> Result<Num> {
+    Ok((coord.max()? - coord.min()?)?)
+}
+
+/// `min + v` for a value of positive sign, `max + v` otherwise.
+fn relative_value(coord: &NumericCoord, value: Num) -> Result<Num> {
+    let value = if coord.is_time() && !value.is_time() {
+        seconds(value)?
+    } else {
+        value
+    };
+    let anchor = if value.ge(value.zero()) || value.is_null() {
+        coord.min()?
+    } else {
+        coord.max()?
+    };
+    Ok((anchor + value)?)
+}
+
+/// A number of seconds as a duration in nanoseconds (`to_timedelta64`).
+fn seconds(value: Num) -> Result<Num> {
+    let ns = (value.cast(NumTy::PyFloat).as_f64() * 1e9).round();
+    Ok(Num::ns(ns as i64, true))
+}
+
+/// A time as dascore's `to_datetime64`/`to_timedelta64` hold it: nanoseconds.
+fn time_ns(value: Num) -> Result<Num> {
+    match value {
+        Num::Time(t, ty) if (ty.unit, ty.mult) != (crate::values::TimeUnit::Ns, 1) => {
+            let ns = crate::coords::exact_grid::to_tick(value)?;
+            Ok(Num::Time(
+                if t == NAT { NAT } else { ns as i64 },
+                TimeTy::ns(ty.delta),
+            ))
+        }
+        other => Ok(other),
+    }
+}
+
+/// `select`: a range of values, a sample range, or an array of values,
+/// samples or a mask.
+pub fn select_range(
+    coord: &Arc<NumericCoord>,
+    bounds: (Bound, Bound),
+    relative: bool,
+    samples: Option<(Option<i64>, Option<i64>)>,
+) -> Result<Selected> {
+    if coord.is_blank() && (relative || samples.is_none()) {
+        // unknown labels answer no value query, only one bounding nothing;
+        // the bounds are read as absolute whatever `relative` says
+        let open = |b: Bound| -> Result<bool> {
+            Ok(compatible(coord, b, false)?.is_none_or(|v| v.is_null()))
+        };
+        if !(open(bounds.0)? && open(bounds.1)?) {
+            return Err(Error::coord(BLANK_QUERY));
+        }
+        return Ok((Chosen::Same, Indexer::Slice(Slice::ALL)));
+    }
+    if let Some((start, stop)) = samples {
+        return Ok((Chosen::Index, Indexer::Slice(Slice::new(start, stop))));
+    }
+    if coord.direction()? == 0 {
+        return select_mask(coord, bounds, relative);
+    }
+    let (v1, v2) = slice_tuple(coord, bounds, relative)?;
+    if let (Some(a), Some(b)) = (v1, v2) {
+        if a.gt(b) {
+            // crossed relative bounds name no interval at all
+            return Ok((Chosen::Empty, Indexer::Slice(Slice::new(Some(0), Some(0)))));
+        }
+    }
+    let out = if coord.grid().is_some() {
+        let sorted = coord.sorted()?;
+        let mut start = get_index(coord, v1, sorted)?;
+        let mut stop = get_index(coord, v2, !sorted)?;
+        if !sorted {
+            std::mem::swap(&mut start, &mut stop);
+        }
+        let start = start.filter(|s| *s != 0);
+        Slice::new(start.map(|x| x as i64), stop.map(|x| x as i64 + 1))
+    } else if coord.runs_count() > 1 {
+        run_window(coord, v1, v2)?
+    } else {
+        window(coord, v1, v2)?
+    };
+    if degenerate(coord, out)? {
+        return Ok((Chosen::Empty, Indexer::Slice(Slice::new(Some(0), Some(0)))));
+    }
+    Ok((Chosen::Index, Indexer::Slice(out)))
+}
+
+/// `_get_slice_tuple` after the edge's checks: compatible values, with
+/// absolute bounds swapped into order.
+fn slice_tuple(
+    coord: &NumericCoord,
+    bounds: (Bound, Bound),
+    relative: bool,
+) -> Result<(Option<Num>, Option<Num>)> {
+    let a = compatible(coord, bounds.0, relative)?;
+    let b = compatible(coord, bounds.1, relative)?;
+    Ok(match (a, b) {
+        (Some(x), Some(y)) if !relative && y.lt(x) => (Some(y), Some(x)),
+        other => other,
+    })
+}
+
+/// Whether a slice selects nothing (`_slice_degenerate`).
+fn degenerate(coord: &NumericCoord, out: Slice) -> Result<bool> {
+    let n = coord.len()? as i64;
+    let between = out.start.is_some() && out.start == out.stop;
+    let bad_start = out.start.is_some_and(|s| s < 0 || s >= n);
+    let bad_stop = out.stop.is_some_and(|s| s <= 0);
+    Ok(between || bad_start || bad_stop)
+}
+
+/// Unordered labels, selected by comparing every one (`_select_by_mask`);
+/// a 1-D coordinate gives int positions, an N-d one its mask.
+fn select_mask(
+    coord: &Arc<NumericCoord>,
+    bounds: (Bound, Bound),
+    relative: bool,
+) -> Result<Selected> {
+    let (low, high) = slice_tuple(coord, bounds, relative)?;
+    let values = coord.labels()?;
+    let mask: Vec<bool> = values
+        .nums()
+        .map(|v| low.is_none_or(|x| v.ge(x)) && high.is_none_or(|x| v.le(x)))
+        .collect();
+    if !mask.iter().any(|x| *x) {
+        return Ok((Chosen::Empty, Indexer::Mask(mask)));
+    }
+    if mask.iter().all(|x| *x) {
+        return Ok((Chosen::Same, Indexer::Slice(Slice::ALL)));
+    }
+    if coord.ndim() != 1 {
+        return Ok((Chosen::Index, Indexer::Mask(mask)));
+    }
+    let positions: Vec<i64> = (0..mask.len())
+        .filter(|i| mask[*i])
+        .map(|i| i as i64)
+        .collect();
+    Ok((Chosen::Index, Indexer::Positions(positions)))
+}
+
+/// The samples inside `[v1, v2]` of one stored run (`_window`).
+fn window(coord: &NumericCoord, v1: Option<Num>, v2: Option<Num>) -> Result<Slice> {
+    let values = coord.labels()?;
+    let n = values.len();
+    let (low, high) = if coord.reverse_sorted()? {
+        let negated = negate(values);
+        let flip = |v: Option<Num>| v.map(|x| negate_one(x, values));
+        (
+            search(&negated, flip(v2), false),
+            search(&negated, flip(v1), true),
+        )
+    } else {
+        (search(values, v1, false), search(values, v2, true))
+    };
+    let (low, high) = (low.unwrap_or(0), high.unwrap_or(n));
+    Ok(Slice::new(
+        (low != 0).then_some(low as i64),
+        (high < n).then_some(high as i64),
+    ))
+}
+
+/// A Python number as the array numpy makes of it (`np.asarray`): strong,
+/// so it no longer takes the other operand's type.
+pub fn strong(value: Num) -> Num {
+    match value {
+        Num::PyInt(_) | Num::PyFloat(_) => value.cast(value.dtype().num_ty().unwrap_or(NumTy::F64)),
+        other => other,
+    }
+}
+
+/// `np.searchsorted(values, value, side)`; None for an open bound. The
+/// value becomes an array first, so a Python number is strong.
+fn search(values: &Column, value: Option<Num>, right: bool) -> Option<usize> {
+    let value = strong(value?);
+    let mut lo = 0;
+    let mut hi = values.len();
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let v = values.get(mid);
+        let before = if right {
+            !sorts_before(value, v)
+        } else {
+            sorts_before(v, value)
+        };
+        if before {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Some(lo)
+}
+
+/// numpy's sort order: NaN and NaT after everything.
+fn sorts_before(a: Num, b: Num) -> bool {
+    match (a.is_null(), b.is_null()) {
+        (false, true) => true,
+        (true, _) => false,
+        _ => a.lt(b),
+    }
+}
+
+/// Labels negated so descending ones search ascending (`_negate_for_search`):
+/// times as nanosecond integers, unsigned and bool as floats.
+pub fn negate(values: &Column) -> Column {
+    match values {
+        Column::Time(..) => Column::Int(
+            values
+                .nums()
+                .map(|x| negate_one(x, values))
+                .map(|x| x.int_value().unwrap_or(0) as i64)
+                .collect(),
+            IntTy::I64,
+        ),
+        Column::Bool(_) | Column::U64(_) => {
+            Column::Float(values.nums().map(|x| -x.as_f64()).collect(), FloatTy::F64)
+        }
+        Column::Int(v, t) if !t.signed => {
+            Column::Float(v.iter().map(|x| -(*x as f64)).collect(), FloatTy::F64)
+        }
+        Column::Int(v, t) => {
+            Column::Int(v.iter().map(|x| t.wrap(-(*x as i128)) as i64).collect(), *t)
+        }
+        Column::Float(v, t) => Column::Float(v.iter().map(|x| -x).collect(), *t),
+    }
+}
+
+/// One value negated as its labels are.
+pub fn negate_one(value: Num, labels: &Column) -> Num {
+    let value = strong(value);
+    match labels {
+        Column::Time(..) => match value {
+            Num::Time(t, _) if t == NAT => Num::i64(i64::MIN),
+            other => Num::i64(-other.ns_ticks().unwrap_or(0)),
+        },
+        Column::Bool(_) | Column::U64(_) => Num::f64(-value.as_f64()),
+        Column::Int(_, t) if !t.signed => Num::f64(-value.as_f64()),
+        _ => -value,
+    }
+}
+
+/// The samples inside `[v1, v2]`, asked of each run in turn (`_run_window`).
+fn run_window(coord: &Arc<NumericCoord>, v1: Option<Num>, v2: Option<Num>) -> Result<Slice> {
+    let sorted = coord.sorted()?;
+    let (mut low, mut high) = (None, None);
+    for (run, offset) in coord.runs().iter().zip(coord.offsets()) {
+        let (first, last) = coord.run_edges(run)?;
+        let (near, far) = if sorted { (first, last) } else { (last, first) };
+        let outside = v2.is_some_and(|x| near.gt(x)) || v1.is_some_and(|x| far.lt(x));
+        if outside {
+            continue;
+        }
+        let whole = v1.is_none_or(|x| x.le(near)) && v2.is_none_or(|x| x.ge(far));
+        let (begin, stop) = if whole {
+            (0, run.len() as i64)
+        } else {
+            // a boundary run makes the exact trim
+            let part = Arc::new(coord.with_runs(vec![run.clone()], None)?);
+            let bounds = (
+                v1.map_or(Bound::Open, Bound::Value),
+                v2.map_or(Bound::Open, Bound::Value),
+            );
+            let (_, indexer) = select_range(&part, bounds, false, None)?;
+            let Indexer::Slice(s) = indexer else {
+                return Err(Error::assertion(""));
+            };
+            let span = index::Span::of_slice(run.len(), s.start, s.stop, s.step)?;
+            if span.stop <= span.start {
+                continue;
+            }
+            (span.start, span.stop)
+        };
+        if low.is_none() {
+            low = Some(*offset as i64 + begin);
+        }
+        high = Some(*offset as i64 + stop);
+    }
+    let n = coord.len()? as i64;
+    Ok(match (low, high) {
+        (Some(l), Some(h)) => Slice::new((l != 0).then_some(l), (h < n).then_some(h)),
+        _ => Slice::new(Some(0), Some(0)),
+    })
+}
+
+/// The index a value would occupy (`_get_index`); None for an open bound
+/// or one past the coordinate in the direction asked.
+pub fn get_index(coord: &NumericCoord, value: Option<Num>, forward: bool) -> Result<Option<i128>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let n = coord.len()? as i128;
+    let out = match coord.grid() {
+        None => searched_index(coord, &[value], forward)?[0] as i128,
+        Some(Run::Float(g)) => {
+            let value = onto_grid(
+                coord,
+                &Column::from_nums(&value.dtype(), [value]).expect("numeric"),
+            )?
+            .get(0);
+            match float_index(coord, g, value, forward)? {
+                Some(i) => i,
+                None => return Ok(None),
+            }
+        }
+        Some(Run::Exact(g)) => {
+            if g.num == 0 {
+                zero_step_index(coord, value, forward)?
+            } else if value.is_float() && !value.as_f64().is_finite() {
+                if (value.as_f64() > 0.0) == coord.sorted()? {
+                    n
+                } else {
+                    -1
+                }
+            } else {
+                g.index_of(bound_tick(coord, value, forward)?, forward)
+            }
+        }
+        _ => unreachable!("a grid is exact or float"),
+    };
+    if (forward && out < 0) || (!forward && out >= n) {
+        return Ok(None);
+    }
+    Ok(Some(out))
+}
+
+/// The index of each value in stored labels, found by search (`_searched_index`).
+pub fn searched_index(coord: &NumericCoord, values: &[Num], forward: bool) -> Result<Vec<i64>> {
+    let labels = coord.labels()?;
+    let reverse = coord.reverse_sorted()?;
+    let (labels, probes): (Column, Vec<Num>) = if reverse {
+        (
+            negate(labels),
+            values.iter().map(|v| negate_one(*v, labels)).collect(),
+        )
+    } else {
+        (labels.clone(), values.to_vec())
+    };
+    let n = labels.len();
+    Ok(probes
+        .iter()
+        .map(|v| {
+            let left = search(&labels, Some(*v), false).unwrap_or(0);
+            let right = search(&labels, Some(*v), true).unwrap_or(0);
+            let at = labels.get(left.min(n.saturating_sub(1)));
+            let equal = left < n && at.num_eq(*v);
+            (if equal || !forward { left } else { right }) as i64
+        })
+        .collect())
+}
+
+fn zero_step_index(coord: &NumericCoord, value: Num, forward: bool) -> Result<i128> {
+    let start = coord.min()?;
+    Ok(if forward {
+        if value.le(start) {
+            0
+        } else {
+            coord.len()? as i128
+        }
+    } else if value.ge(start) {
+        0
+    } else {
+        -1
+    })
+}
+
+/// The integer tick a query bound is equivalent to (`_bound_ticks`): a
+/// bound between ticks asks for the labels past it.
+fn bound_tick(coord: &NumericCoord, value: Num, forward: bool) -> Result<i128> {
+    let sorted = coord.sorted()?;
+    if let Num::Time(..) = value {
+        let ticks = value
+            .cast(NumTy::Time(TimeTy::ns(value.is_timedelta())))
+            .ns_ticks()
+            .unwrap_or(0) as i128;
+        let scale = coord.num_dtype().tick_scale().unwrap_or(1) as i128;
+        if scale > 1 {
+            // a coarser unit floors each label
+            return Ok(if forward == sorted {
+                crate::values::exact::ceil_div(ticks, scale) * scale
+            } else {
+                ticks.div_euclid(scale) * scale + scale - 1
+            });
+        }
+        return Ok(ticks);
+    }
+    let value = match value {
+        Num::Float(x, t) => Num::Float(
+            if forward == sorted {
+                x.ceil()
+            } else {
+                x.floor()
+            },
+            t,
+        ),
+        Num::PyFloat(x) => Num::Float(
+            if forward == sorted {
+                x.ceil()
+            } else {
+                x.floor()
+            },
+            FloatTy::F64,
+        ),
+        other => other,
+    };
+    // a bound past the int64 range lies past the coordinate either way
+    let clipped = match value {
+        Num::Float(x, _) => x.clamp(i64::MIN as f64, i64::MAX as f64) as i64 as i128,
+        other => other
+            .int_value()
+            .unwrap_or(0)
+            .clamp(i64::MIN as i128, i64::MAX as i128),
+    };
+    Ok(clipped)
+}
+
+/// The index of a value on a float grid (`_get_float_index`).
+fn float_index(
+    coord: &NumericCoord,
+    grid: &FloatGrid,
+    value: Num,
+    forward: bool,
+) -> Result<Option<i128>> {
+    let n = coord.len()? as i128;
+    if grid.parent.is_some() {
+        let sorted = coord.sorted()?;
+        let left = forward == sorted;
+        let pos = range_search(coord, value, left)? as i128;
+        let mut out = if left { pos } else { pos - 1 };
+        if coord.reverse_sorted()? {
+            out = n - 1 - out;
+        }
+        return Ok(Some(out));
+    }
+    let (start, step) = (grid.origin, grid.step);
+    let ratio = (value - start)? / step;
+    let fraction = match ratio {
+        Err(crate::values::NumError::ZeroDivision(_)) => {
+            return zero_step_index(coord, value, forward).map(Some);
+        }
+        other => crate::values::exact::py_round(other?.as_f64(), 10),
+    };
+    let out = if !fraction.is_finite() {
+        if !step.truthy() {
+            return zero_step_index(coord, value, forward).map(Some);
+        }
+        if fraction > 0.0 { n } else { -1 }
+    } else {
+        let out = if forward {
+            fraction.ceil()
+        } else {
+            fraction.floor()
+        } as i128;
+        if fraction != out as f64 {
+            include_reached(coord, grid, value, out, forward)?
+        } else {
+            out
+        }
+    };
+    Ok(Some(out))
+}
+
+/// Step an index one sample toward the bound if that label meets it.
+fn include_reached(
+    coord: &NumericCoord,
+    grid: &FloatGrid,
+    value: Num,
+    out: i128,
+    forward: bool,
+) -> Result<i128> {
+    let neighbor = if forward { out - 1 } else { out + 1 };
+    let label = grid.labels(&[neighbor as i64], coord.num_dtype())?.get(0);
+    let reached = if forward != coord.reverse_sorted()? {
+        label.ge(value)
+    } else {
+        label.le(value)
+    };
+    let inside = neighbor >= 0 && neighbor < coord.len()? as i128;
+    Ok(if reached && inside { neighbor } else { out })
+}
+
+/// A binary search over evaluated labels (`_range_searchsorted` without
+/// an estimate): the first position whose label is not before the bound.
+fn range_search(coord: &NumericCoord, bound: Num, left: bool) -> Result<usize> {
+    let size = coord.len()?;
+    let reverse = coord.reverse_sorted()?;
+    let (mut low, mut high) = (0usize, size);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let at = if reverse { size - 1 - middle } else { middle };
+        let label = coord.index_values(&[at as i64])?.get(0);
+        let before = if left {
+            label.lt(bound)
+        } else {
+            label.le(bound)
+        };
+        if before {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+/// Float values within a float grid's allowance of a label, as that label
+/// (`_onto_grid`), in a dtype holding both.
+pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
+    let Some(Run::Float(grid)) = coord.grid() else {
+        return Ok(values.clone());
+    };
+    if !values.dtype().is_float() || values.is_empty() {
+        return Ok(values.clone());
+    }
+    let dtype = coord.num_dtype();
+    let ends = grid.labels(&[0, grid.count - 1], dtype)?;
+    let (first, last) = (ends.get(0).as_f64(), ends.get(1).as_f64());
+    let step = grid.step()?.cast(NumTy::PyFloat).as_f64();
+    if step == 0.0 {
+        return Ok(values.clone());
+    }
+    let width = match dtype {
+        DType::Float(t) => Some(*t),
+        _ => None,
+    };
+    let slack = 2.0 * float_allowance(&ends, step, width.or(Some(FloatTy::F64)));
+    let out_dtype = DType::promote(&values.dtype(), dtype).unwrap_or(DType::F64);
+    let simple = (grid.k0, grid.stride, grid.parent) == (0, 1, None)
+        && *dtype == DType::F64
+        && !coord.dtype.big_endian;
+    let mut out = Column::empty(&out_dtype, values.len()).expect("numeric");
+    if simple && values.len() == 1 {
+        let spacing = (last - first) / ((grid.count - 1).max(1) as f64);
+        let value = values.get(0).as_f64();
+        let index = (value - first) / step;
+        let index = if index.is_finite() {
+            index.round_ties_even()
+        } else {
+            -1.0
+        };
+        let label = if index == (grid.count - 1) as f64 {
+            last
+        } else {
+            index * spacing + first
+        };
+        let near = 0.0 <= index && index < grid.count as f64 && (label - value).abs() <= slack;
+        out.push(if near { Num::f64(label) } else { values.get(0) });
+        return Ok(out);
+    }
+    let indices: Vec<i64> = values
+        .nums()
+        .map(|v| {
+            let raw = ((v.as_f64() - first) / step).round_ties_even();
+            let raw = if raw.is_nan() {
+                0.0
+            } else {
+                raw.clamp(-9.2e18, 9.2e18)
+            };
+            (raw as i64).clamp(0, grid.count - 1)
+        })
+        .collect();
+    let labels = grid.labels(&indices, dtype)?;
+    for (label, value) in labels.nums().zip(values.nums()) {
+        let near = (label.as_f64() - value.as_f64()).abs() <= slack;
+        out.push(if near { label } else { value });
+    }
+    Ok(out)
+}
+
+/// `select` by an array of values: a mask of the labels it holds.
+pub fn select_values(coord: &NumericCoord, values: &Column) -> Result<Selected> {
+    let probes = onto_grid(coord, values)?;
+    let mask = isin(coord.labels()?, &probes);
+    Ok((Chosen::Index, Indexer::Mask(mask)))
+}
+
+/// `select` by an array of sample positions: a mask of those positions.
+pub fn select_samples(coord: &NumericCoord, positions: &[i64]) -> Result<Selected> {
+    if coord.ndim() != 1 {
+        return Err(Error::coord("Select only works on 1D coords."));
+    }
+    let n = coord.len()?;
+    let wanted: std::collections::HashSet<i64> = positions.iter().copied().collect();
+    let mask: Vec<bool> = (0..n as i64).map(|i| wanted.contains(&i)).collect();
+    Ok((Chosen::Index, Indexer::Mask(mask)))
+}
+
+/// `np.isin(labels, probes)`: equality in the promoted type, NaN matching nothing.
+pub fn isin(labels: &Column, probes: &Column) -> Vec<bool> {
+    let mut sorted: Vec<Num> = probes.nums().filter(|x| !x.is_null()).collect();
+    sorted.sort_by(|a, b| a.compare(*b).unwrap_or(Ordering::Equal));
+    labels
+        .nums()
+        .map(|v| {
+            sorted
+                .binary_search_by(|p| p.compare(v).unwrap_or(Ordering::Less))
+                .is_ok()
+        })
+        .collect()
+}
+
+/// `order` by an array of values: the positions of the labels in that order,
+/// found exactly; the coordinate is `coord[positions]`.
+pub fn order_values(
+    coord: &NumericCoord,
+    values: &Column,
+    argsort: Option<&[i64]>,
+) -> Result<Vec<i64>> {
+    let labels = coord.labels()?;
+    let probes = onto_grid(coord, values)?;
+    let held = isin(&probes, labels);
+    let missing: Vec<Num> = probes
+        .nums()
+        .zip(&held)
+        .filter(|(_, h)| !**h)
+        .map(|(v, _)| v)
+        .collect();
+    refuse_missing(&missing)?;
+    let inds = if coord.sorted()? {
+        value_index(labels, &probes)
+    } else if coord.reverse_sorted()? {
+        let negated: Vec<Num> = probes.nums().map(|v| negate_one(v, labels)).collect();
+        let probes = Column::from_nums(&negate(labels).dtype(), negated).expect("numeric");
+        value_index(&negate(labels), &probes)
+    } else {
+        // unordered: numpy's own argsort, from the edge
+        let argsort =
+            argsort.ok_or_else(|| Error::assertion("an unordered order needs numpy's argsort"))?;
+        let at: Vec<usize> = argsort.iter().map(|i| *i as usize).collect();
+        let sorted = labels.take(&at);
+        value_index(&sorted, &probes)
+            .iter()
+            .map(|i| argsort[*i as usize])
+            .collect()
+    };
+    Ok(inds)
+}
+
+/// The positions of each value in ascending labels, every duplicate kept
+/// (`_get_value_index`).
+fn value_index(labels: &Column, values: &Column) -> Vec<i64> {
+    let bounds: Vec<(usize, usize)> = values
+        .nums()
+        .map(|v| {
+            (
+                search(labels, Some(v), false).unwrap_or(0),
+                search(labels, Some(v), true).unwrap_or(0),
+            )
+        })
+        .collect();
+    if bounds.iter().all(|(l, r)| *r == l + 1) {
+        return bounds.iter().map(|(l, _)| *l as i64).collect();
+    }
+    bounds
+        .iter()
+        .flat_map(|(l, r)| (*l..*r).map(|i| i as i64))
+        .collect()
+}
+
+/// `_maybe_array_to_slice`.
+pub fn maybe_slice(inds: Vec<i64>, length: i64) -> Indexer {
+    if inds.len() < 2 {
+        return Indexer::Positions(inds);
+    }
+    let (first, last) = (inds[0], inds[inds.len() - 1]);
+    if last - first == inds.len() as i64 - 1 && inds.windows(2).all(|w| w[1] > w[0]) {
+        if inds.len() as i64 == length {
+            return Indexer::Slice(Slice::ALL);
+        }
+        return Indexer::Slice(Slice::new(Some(first), Some(last + 1)));
+    }
+    Indexer::Positions(inds)
+}
+
+/// Refuse sample positions the coordinate does not hold (`order` by samples).
+pub fn order_samples(coord: &NumericCoord, positions: &[i64]) -> Result<()> {
+    let n = coord.len()? as i64;
+    let missing: Vec<Num> = positions
+        .iter()
+        .filter(|p| **p < -n || **p >= n)
+        .map(|p| Num::i64(*p))
+        .collect();
+    refuse_missing(&missing)
+}
+
+/// Refuse values to order by which the coordinate lacks (`_refuse_order_missing`).
+fn refuse_missing(missing: &[Num]) -> Result<()> {
+    if missing.is_empty() {
+        return Ok(());
+    }
+    // shown with str(), as dascore joins them
+    let shown: Vec<String> = (0..missing.len().min(3))
+        .map(|i| format!("{{{i}!s}}"))
+        .collect();
+    let mut shown = shown.join(", ");
+    if missing.len() > 3 {
+        shown.push_str(", ...");
+    }
+    let template = format!(
+        "order got {} value(s) the coordinate does not hold ({shown}). Select only values the coordinate holds.",
+        missing.len()
+    );
+    let args = missing.iter().take(3).map(|x| Arg::Num(*x)).collect();
+    Err(Error::new(Kind::Coord, template, args))
+}

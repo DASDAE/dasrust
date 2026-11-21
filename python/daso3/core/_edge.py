@@ -8,9 +8,16 @@ objects become the public coordinates.
 import dascore
 import numpy as np
 import pandas as pd
-from dascore.units import Quantity, get_quantity, get_quantity_str
+from dascore.core.coords import get_compatible_values
+from dascore.units import (
+    Quantity,
+    convert_units,
+    get_quantity,
+    get_quantity_str,
+    percent,
+)
 from dascore.utils.array import _is_text_coercible_array
-from dascore.utils.time import to_datetime64
+from dascore.utils.time import dtype_time_like, to_datetime64, to_timedelta64
 
 from daso3 import _engine
 
@@ -48,6 +55,13 @@ def wrap(engine):
     return out
 
 
+def public(out, coord):
+    """An engine result as the public object: the coordinate itself where it is."""
+    if out is coord._e:
+        return coord
+    return wrap(out) if isinstance(out, _engine.Coord) else out
+
+
 def from_data(data, start, stop, step, unit, kind, snap):
     """`get_coord(data=...)` once data is known to be given."""
     from daso3.core import _view, coords  # noqa: PLC0415 (they import this)
@@ -72,6 +86,23 @@ def from_data(data, start, stop, step, unit, kind, snap):
         data, step, bool(snap), max_index_runs(), units(unit), dtype(kind)
     )
     return wrap(out)
+
+
+def bound(coord, value, relative):
+    """
+    A query value in the coordinate's units and kind: None for open, or
+    ("%", magnitude) for a percent of its range, which the engine resolves.
+    """
+    if hasattr(value, "units"):
+        magnitude, unit = value.magnitude, value.units
+        if unit == percent:
+            return "%", magnitude
+        value = convert_units(magnitude, coord.units, unit)
+    if not isinstance(value, np.ndarray) and (pd.isnull(value) or value is Ellipsis):
+        return None
+    if relative:
+        return to_timedelta64(value) if dtype_time_like(coord.dtype) else value
+    return get_compatible_values(value, coord.dtype)
 
 
 def adopt_docs(cls, source):

@@ -8,6 +8,8 @@ pub mod error;
 pub mod exact_grid;
 pub mod float_grid;
 pub mod identity;
+pub mod index;
 pub mod numeric;
 pub mod run;
+pub mod select;
 pub mod window;

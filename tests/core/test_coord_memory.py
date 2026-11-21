@@ -66,3 +66,17 @@ class TestNativeWidth:
         assert out.values.dtype == np.dtype(dtype)
         assert np.shares_memory(out.values, coord.values)
         assert _engine.owned_bytes() == before
+
+
+class TestAlignGrids:
+    """Exact grids on one lattice align from their terms, not their labels."""
+
+    def test_no_labels_are_made(self):
+        """Two 10^7-sample grids align without filling their labels."""
+        one = daso3.core.get_coord(start=0, stop=10**7, step=1)
+        two = daso3.core.get_coord(start=5 * 10**6, stop=2 * 10**7, step=1)
+        before = _engine.owned_bytes()
+        first, second, at, other_at = one.align_to(two)
+        assert (at, other_at) == (slice(5 * 10**6, 10**7), slice(0, 5 * 10**6))
+        assert first.evenly_sampled and second.evenly_sampled
+        assert _engine.owned_bytes() - before < 10**6

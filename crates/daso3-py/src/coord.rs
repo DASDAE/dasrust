@@ -60,6 +60,28 @@ impl Coord {
         engine(slf.py(), Some(slf.as_any()), coord.size(), || f(coord))
     }
 
+    /// Where an overlap sits, as `order` gives it: a span is the slice of
+    /// it, its ends int64 as the positions' would be.
+    fn overlapped<'py>(
+        slf: &Bound<'py, Self>,
+        overlap: query::Overlap,
+        limit: usize,
+    ) -> PyResult<(Option<Py<PyAny>>, Bound<'py, PyAny>)> {
+        let (start, stop) = match overlap {
+            query::Overlap::Positions(inds) => return Coord::ordered(slf, None, inds, limit),
+            query::Overlap::Span(start, stop) => (start, stop),
+        };
+        let py = slf.py();
+        let whole = start == 0 && stop == Coord::__len__(slf)? as i64;
+        let indexer = if whole {
+            slice_out(py, Slice::ALL)?
+        } else {
+            let end = |x: i64| num_out(py, Num::i64(x));
+            py.get_type::<PySlice>().call1((end(start)?, end(stop)?))?
+        };
+        Ok((Coord::getitem(slf, &indexer, limit)?, indexer))
+    }
+
     /// `self[inds]` and `_maybe_array_to_slice(inds)`, as `order` gives
     /// them: the positions as `taken`, or int64 where that is None. The
     /// coordinate is None where numpy indexes the labels.
@@ -712,8 +734,8 @@ impl Coord {
             let (one, two) = (slf.clone().unbind(), other.clone().unbind());
             return Ok((Some(one.into_any()), Some(two.into_any()), all.clone(), all));
         };
-        let (one, at) = Coord::ordered(slf, None, first, limit)?;
-        let (two, other_at) = Coord::ordered(other, None, second, limit)?;
+        let (one, at) = Coord::overlapped(slf, first, limit)?;
+        let (two, other_at) = Coord::overlapped(other, second, limit)?;
         Ok((one, two, at, other_at))
     }
 

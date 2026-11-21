@@ -41,6 +41,12 @@ def _grid_coord(dc):
     return dc.core.get_coord(start=0.0, stop=250_000.0, step=0.25)
 
 
+def _grid_pair(dc):
+    """Two exact grids of 10^7 samples, half overlapping."""
+    one = dc.core.get_coord(start=0, stop=10_000_000, step=1)
+    return one, dc.core.get_coord(start=5_000_000, stop=15_000_000, step=1)
+
+
 ROWS = (
     Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),
     Row(
@@ -62,6 +68,11 @@ ROWS = (
         "select on a 1e6 grid",
         call=lambda dc, coord: coord.select((1000.0, 200_000.0)),
         setup=_grid_coord,
+    ),
+    Row(
+        "align_to of two 1e7 exact grids",
+        call=lambda dc, pair: pair[0].align_to(pair[1]),
+        setup=_grid_pair,
     ),
     Row(
         "1e6 grid values",

@@ -418,15 +418,24 @@ pub fn approx_equal(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<(boo
     Ok((all_close(a.labels()?, b.labels()?), true))
 }
 
+/// Where the labels two coordinates both hold sit in one of them, in the
+/// order of those labels (`order(intersect1d(..))`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Overlap {
+    Positions(Vec<i64>),
+    /// The samples `start..stop`, at least two of them.
+    Span(i64, i64),
+}
+
 /// `align_to(other)`: None where the coordinates are equal, or a blank's
-/// length broadcasts against the other's; else each one's positions of
-/// the labels both hold, in order (unordered labels with numpy's argsort).
+/// length broadcasts against the other's; else where the labels both hold
+/// sit in each (unordered labels with numpy's argsort).
 pub fn align(
     a: &NumericCoord,
     b: &NumericCoord,
     argsort: Option<&[i64]>,
     other_argsort: Option<&[i64]>,
-) -> Result<Option<(Vec<i64>, Vec<i64>)>> {
+) -> Result<Option<(Overlap, Overlap)>> {
     if equal(a, b)? {
         return Ok(None);
     }
@@ -441,10 +450,45 @@ pub fn align(
         let msg = "Non coordinates must be the same length as coordinate or length 1 for broadcasting to work.";
         return Err(Error::coord(msg));
     }
+    if let Some(found) = grid_overlap(a, b) {
+        return Ok(Some(found));
+    }
     let common = intersect(a.labels()?, b.labels()?);
     let first = select::order_values(a, &common, argsort)?;
     let second = select::order_values(b, &common, other_argsort)?;
-    Ok(Some((first, second)))
+    Ok(Some((
+        Overlap::Positions(first),
+        Overlap::Positions(second),
+    )))
+}
+
+/// The overlap of two exact grids with one step on one lattice, found from
+/// their terms; None for any other pair. Labels are ticks (ints, ns time),
+/// one step apart at least, so b's label j is a's label j + m for the m
+/// their ideal origins differ by, and no other pair of labels is equal.
+fn grid_overlap(a: &NumericCoord, b: &NumericCoord) -> Option<(Overlap, Overlap)> {
+    let (Some(Run::Exact(g)), Some(Run::Exact(h))) = (a.grid(), b.grid()) else {
+        return None;
+    };
+    let ticks = a.num_dtype() == b.num_dtype() && a.num_dtype().tick_scale() == Some(1);
+    if !ticks || g.step_ticks() != h.step_ticks() {
+        return None;
+    }
+    let apart = h.ideal_origin().checked_sub(g.ideal_origin())?;
+    let steps = apart.checked_div(g.step_ticks())?;
+    if !steps.is_int() {
+        return None;
+    }
+    let m = i64::try_from(steps.num).ok()?;
+    let (low, high) = (m.max(0), g.count.min(h.count.checked_add(m)?));
+    if high - low >= 2 && g.num > 0 {
+        return Some((Overlap::Span(low, high), Overlap::Span(low - m, high - m)));
+    }
+    // fewer than two labels, or descending ones, which the common labels
+    // (ascending) visit backwards
+    let first: Vec<i64> = (low..high.max(low)).rev().collect();
+    let second = first.iter().map(|k| k - m).collect();
+    Some((Overlap::Positions(first), Overlap::Positions(second)))
 }
 
 /// `np.intersect1d(a, b)`: the sorted unique values both hold.
@@ -477,5 +521,53 @@ pub fn duration_ns(value: Num) -> Option<i64> {
     match value {
         Num::Time(_, t) if t.delta => value.cast(NumTy::Time(TimeTy::ns(true))).ns_ticks(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coords::exact_grid::ExactGrid;
+    use crate::coords::numeric::CoordDType;
+
+    fn grid(origin: i128, num: i128, den: i128, phase: i128, count: i64) -> NumericCoord {
+        let g = ExactGrid::new(origin, num, den, count, 0, phase).unwrap();
+        let dtype = Some(CoordDType::native(DType::I64));
+        NumericCoord::new(vec![Run::Exact(g)], dtype, None, None).unwrap()
+    }
+
+    fn positions(overlap: Overlap) -> Vec<i64> {
+        match overlap {
+            Overlap::Positions(p) => p,
+            Overlap::Span(start, stop) => (start..stop).collect(),
+        }
+    }
+
+    #[test]
+    fn grid_overlap_matches_the_general_path() {
+        let mut state = 7u64;
+        let mut draw = |n: i128| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) as i128) % n
+        };
+        let mut fast = 0;
+        for _ in 0..2000 {
+            let den = 1 + draw(4);
+            let num = (den + draw(3 * den)) * if draw(4) == 0 { -1 } else { 1 };
+            let a = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
+            let b = grid(draw(40) - 20, num, den, draw(den), 1 + draw(30) as i64);
+            let common = intersect(a.labels().unwrap(), b.labels().unwrap());
+            let want = (
+                select::order_values(&a, &common, None).unwrap(),
+                select::order_values(&b, &common, None).unwrap(),
+            );
+            if let Some((p, q)) = grid_overlap(&a, &b) {
+                fast += 1;
+                assert_eq!((positions(p), positions(q)), want, "{a:?} {b:?}");
+            }
+        }
+        assert!(fast > 200, "the fast path ran {fast} times");
     }
 }

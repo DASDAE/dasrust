@@ -5,6 +5,7 @@ from pathlib import Path
 
 import dascore
 import dascore.core
+import dascore.viz  # imported by any patch's viz, so always listed
 import pytest
 
 import daso3

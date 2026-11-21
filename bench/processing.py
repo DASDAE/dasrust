@@ -4,9 +4,10 @@ Tally dascore's processing beyond the gate on daso3 patches, and viz.
 Every method attached to Patch that is neither patch core nor in the gate
 subset (docs/mvp_api.md), and every viz function, runs the examples of
 its docstring with dascore and with daso3, as written and then on a few
-generated patches standing in for the example patch. The outcomes are
-compared as the boundary tests compare them. A method with no examples
-runs the call listed in CALLS.
+generated patches standing in for the example patch. The outcomes, the
+values each statement binds or shows among them, are compared as the
+boundary tests compare them. A method whose examples never call it (none,
+or numpy's own) runs the call listed in CALLS.
 
     OMP_NUM_THREADS=1 .venv/bin/python bench/processing.py LABEL
 
@@ -61,6 +62,15 @@ CALLS = {
     "flat_dump": "out = patch.flat_dump()",
     "get_registered_namespaces": "out = sorted(patch.get_registered_namespaces())",
     "summary": "out = patch.summary",
+    # docstrings of numpy's ufuncs, whose examples call numpy only
+    **{
+        name: f"out = patch.{name}()"
+        for name in ("exp", "log", "log10", "log2", "is_finite", "isinf", "isnan")
+    },
+    **{
+        name: f"out = (patch.{name}(2), patch.{name}(patch))"
+        for name in ("add", "subtract", "multiply", "divide", "maximum", "minimum")
+    },
     **{
         name: f"out = patch.dft('time', real=True).{name}()"
         for name in (
@@ -74,7 +84,11 @@ CALLS = {
 }
 # Objects with no equality of their own, compared by what they print.
 OPAQUE = {"PatchWindow", "PatchImpulseWindow", "Recipe"}
-PRELUDE = "import numpy as np\nimport dascore as dc\npatch = dc.get_example_patch()\n"
+PRELUDE = [
+    "import numpy as np",
+    "import dascore as dc",
+    "patch = dc.get_example_patch()",
+]
 
 
 def _names(prefix: str) -> set[str]:
@@ -105,12 +119,30 @@ def viz() -> list[str]:
     ]
 
 
-def source(name: str, doc: str | None) -> str:
-    """The examples of a docstring as one script, or the listed call."""
+def invokes(statements: list[str], name: str) -> bool:
+    """Whether statements call the target on something other than numpy."""
+    code = re.sub(rf"\bnp\.{name}\b", "", "".join(statements))
+    return f".{name}" in code
+
+
+def source(name: str, doc: str | None) -> list[str]:
+    """
+    The statements of a docstring's examples, if they call the target;
+    else the prelude and the listed call.
+    """
     examples = doctest.DocTestParser().get_examples(doc or "")
-    if not examples:
-        return PRELUDE + CALLS[name]
-    return "".join(x.source for x in examples)
+    statements = [x.source for x in examples]
+    return statements if invokes(statements, name) else [*PRELUDE, CALLS[name]]
+
+
+def _run(statement: str, namespace: dict, index: int) -> None:
+    """Run one statement; an expression's value is kept as `said_<index>`."""
+    try:
+        code = compile(statement, "<example>", "eval")
+    except SyntaxError:
+        exec(compile(statement, "<example>", "exec"), namespace)
+        return
+    namespace[f"said_{index}"] = eval(code, namespace)
 
 
 def _axes(value):
@@ -153,25 +185,31 @@ def _kept(namespace) -> dict:
     return out
 
 
-def execute(lib, code: str, given=None) -> Outcome:
+def _spelled(lib, statement: str, given) -> str:
+    """A statement as it runs with lib: daso3 imported where dascore was."""
+    if lib is daso3:
+        statement = re.sub(
+            r"^import dascore$", "import daso3 as dascore", statement, flags=re.M
+        )
+        statement = statement.replace("import dascore as dc", "import daso3 as dc")
+        statement = statement.replace(
+            "from dascore.examples import", "from daso3.examples import"
+        )
+    return statement if given is None else statement.replace(EXAMPLE, "_given")
+
+
+def execute(lib, statements: list[str], given=None) -> Outcome:
     """Run an example with lib as dc, the given patch standing in for the example."""
     import matplotlib.pyplot as plt  # noqa: PLC0415
 
-    if lib is daso3:
-        code = re.sub(r"^import dascore$", "import daso3 as dascore", code, flags=re.M)
-        code = code.replace("import dascore as dc", "import daso3 as dc")
-        code = code.replace(
-            "from dascore.examples import", "from daso3.examples import"
-        )
     np.random.seed(0)  # noqa: NPY002 (examples draw from the global generator)
     _WARNED_RANDOM_IDS.clear()  # dascore warns of a random id once a session
-    if given is not None:
-        code = code.replace(EXAMPLE, "_given")
     namespace = {"_given": given}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         try:
-            exec(compile(code, "<example>", "exec"), namespace)
+            for index, statement in enumerate(statements):
+                _run(_spelled(lib, statement, given), namespace, index)
             error = None
         except Exception as exc:
             error = exc
@@ -187,10 +225,10 @@ def _given(seed, lib=dascore):
     return None if seed is None else build_signal(lib, signal_case(seed))
 
 
-def measure(code: str, seed=None) -> str:
+def measure(code: list[str], seed=None) -> str:
     """One example on one patch: pass, fail and the difference, or dascore raises."""
     given = [_given(seed, lib) for lib in (dascore, daso3)]
-    if seed is not None and EXAMPLE not in code:
+    if seed is not None and EXAMPLE not in "".join(code):
         return "no example patch"
     expected = execute(dascore, code, given[0])
     if expected.error is not None:

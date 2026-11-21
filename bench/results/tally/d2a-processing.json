@@ -1,8 +1,8 @@
 {
  "threads": 16,
  "counts": {
-  "pass": 174,
-  "no example patch": 135,
+  "pass": 213,
+  "no example patch": 96,
   "dascore raises": 42,
   "fail": 12,
   "unstable": 1
@@ -22,9 +22,9 @@
   },
   "add": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "add_distance_to": {
    "example": "pass",
@@ -112,9 +112,9 @@
   },
   "divide": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "drop_data": {
    "example": "pass",
@@ -130,9 +130,9 @@
   },
   "exp": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "fbe": {
    "example": "pass",
@@ -214,9 +214,9 @@
   },
   "is_finite": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "isel": {
    "example": "pass",
@@ -226,15 +226,15 @@
   },
   "isinf": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "isnan": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "istft": {
    "example": "pass",
@@ -243,7 +243,7 @@
    "generated 7": "no example patch"
   },
   "kurtosis": {
-   "example": "unstable: result['data'][0, 0]: np.float64(-0.8705574918018738) != np.float64(0.04818557130260475)",
+   "example": "unstable: result['data'][0, 0]: np.float64(0.3726283270908227) != np.float64(1.5765211019114056)",
    "generated 2": "no example patch",
    "generated 4": "no example patch",
    "generated 7": "no example patch"
@@ -268,27 +268,27 @@
   },
   "log": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "log10": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "log2": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "maximum": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "median": {
    "example": "pass",
@@ -310,15 +310,15 @@
   },
   "minimum": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "multiply": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "notch_filter": {
    "example": "pass",
@@ -466,9 +466,9 @@
   },
   "subtract": {
    "example": "pass",
-   "generated 2": "no example patch",
-   "generated 4": "no example patch",
-   "generated 7": "no example patch"
+   "generated 2": "pass",
+   "generated 4": "pass",
+   "generated 7": "pass"
   },
   "summary": {
    "example": "pass",

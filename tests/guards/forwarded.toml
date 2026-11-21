@@ -12,7 +12,7 @@ pure = [
     "inventory", "models", "patch_function", "print", "read_array",
     "reset_config", "scan_to_df", "set_config", "std_warnings",
     "to_datetime64", "to_float", "to_timedelta64", "units", "utils",
-    "version", "warnings", "write",
+    "version", "viz", "warnings", "write",
 ]
 producers = [
     "BaseSpool", "PatchAttrs", "PatchProcessor", "PatchSummary", "Spool",

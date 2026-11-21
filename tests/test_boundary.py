@@ -386,7 +386,7 @@ class TestIncidental:
 
 
 class TestProvenance:
-    """On the daso3 side, coordinates and summaries must be daso3's."""
+    """On the daso3 side, patches, coordinates and summaries must be daso3's."""
 
     def test_forwarded_coordinate(self):
         """A dascore coordinate fails, though it equals dascore's."""
@@ -395,10 +395,16 @@ class TestProvenance:
             assert_same(Outcome(coord), Outcome(coord))
 
     def test_forwarded_patch(self):
-        """A forwarded patch fails at its coordinate manager."""
-        match = r"^patch.coords: daso3 gave dascore"
-        with pytest.raises(AssertionError, match=match):
-            both(lambda dc: dc.get_example_patch())
+        """A dascore patch fails, though it equals dascore's."""
+        patch = dascore.get_example_patch()
+        with pytest.raises(AssertionError, match=r"^patch: daso3 gave dascore"):
+            assert_same(Outcome(patch), Outcome(patch))
+
+    def test_forwarded_metadata(self):
+        """Patch metadata of dascore's fails, though it equals dascore's."""
+        meta = dascore.get_example_patch().drop_data()
+        with pytest.raises(AssertionError, match=r"^meta: daso3 gave dascore"):
+            assert_same(Outcome(meta), Outcome(meta))
 
     @pytest.mark.parametrize(
         "make",
@@ -406,10 +412,12 @@ class TestProvenance:
             lambda dc: dc.core.get_coord(start=0, stop=10, step=1),
             lambda dc: dc.core.get_coord(data=np.array(["a", "b"])),
             lambda dc: dc.core.get_coord(start=0, stop=10, step=1).to_summary(),
+            lambda dc: dc.get_example_patch(),
+            lambda dc: dc.get_example_patch().drop_data(),
         ],
     )
     def test_daso3_objects(self, make):
-        """daso3's own coordinates and summaries pass."""
+        """daso3's own patches, coordinates and summaries pass."""
         both(make)
 
     def test_summary(self):

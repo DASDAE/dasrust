@@ -15,8 +15,8 @@ MemoryError, numpy's ufunc refusals and allocation failures among them),
 which still matches by that builtin class;
 numpy's RuntimeWarnings; and the input a pydantic ValidationError shows.
 
-On the daso3 side every coordinate, manager and summary must be daso3's own
-class.
+On the daso3 side every patch, patch metadata, coordinate, manager and
+summary must be daso3's own class.
 
 Ids compare exactly, except those from a random root (a patch made in
 memory, an object array's labels): an id dascore gives differently when the
@@ -131,6 +131,7 @@ def _types(name: str) -> tuple[type, ...]:
 
 
 _PATCH = _types("Patch")
+_META = _types("PatchMeta")
 _SPOOL = _types("BaseSpool")
 _COORDS = _types("CoordManager")
 _COORD = (
@@ -140,12 +141,14 @@ _COORD = (
 )
 # What daso3 must make itself rather than forward.
 _PRODUCED = (
+    dascore.PatchMeta,
     dascore.core.coords.BaseCoord,
     dascore.core.coords.CoordSummary,
     dascore.core.coordmanager.CoordManager,
 )
 _ROOTS = (
     (_PATCH, "patch"),
+    (_META, "meta"),
     (_SPOOL, "spool"),
     (_COORDS, "coords"),
     (_COORD, "coord"),
@@ -267,6 +270,8 @@ class _Comparer:
             _check_made_by_daso3(b, path)
         if isinstance(a, _PATCH):
             self._patch(a, b, path)
+        elif isinstance(a, _META):
+            self._meta(a, b, path)
         elif isinstance(a, _SPOOL):
             self._spool(a, b, path)
         elif isinstance(a, _COORDS):
@@ -323,6 +328,13 @@ class _Comparer:
         self.compare(a.dims, b.dims, f"{path}.dims")
         self.compare(a.coords, b.coords, f"{path}.coords")
         self._array(np.asarray(a.data), np.asarray(b.data), f"{path}.data")
+        self.compare(a.attrs, b.attrs, f"{path}.attrs")
+
+    def _meta(self, a, b, path):
+        self.compare(a.dims, b.dims, f"{path}.dims")
+        self.compare(a.coords, b.coords, f"{path}.coords")
+        self.compare(a.dtype, b.dtype, f"{path}.dtype")
+        self.compare(a.backend, b.backend, f"{path}.backend")
         self.compare(a.attrs, b.attrs, f"{path}.attrs")
 
     def _spool(self, a, b, path):

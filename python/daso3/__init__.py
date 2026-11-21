@@ -7,6 +7,7 @@ import dascore
 
 from daso3 import _engine
 from daso3 import core as core
+from daso3 import examples as examples
 from daso3._engine import __version__ as __version__
 from daso3._engine import get_num_threads as get_num_threads
 from daso3._engine import set_num_threads as set_num_threads
@@ -23,6 +24,12 @@ from daso3.core import (
     NumericCoord as NumericCoord,
 )
 from daso3.core import (
+    Patch as Patch,
+)
+from daso3.core import (
+    PatchMeta as PatchMeta,
+)
+from daso3.core import (
     concat_coords as concat_coords,
 )
 from daso3.core import (
@@ -31,6 +38,7 @@ from daso3.core import (
 from daso3.core import (
     get_coord_manager as get_coord_manager,
 )
+from daso3.examples import get_example_patch as get_example_patch
 
 _engine.set_worker(multiprocessing.parent_process() is not None)
 

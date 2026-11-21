@@ -10,12 +10,15 @@ from daso3.core.coords import (
     concat_coords,
     get_coord,
 )
+from daso3.core.patch import Patch, PatchMeta
 
 __all__ = [
     "CoordManager",
     "CoordString",
     "CoordSummary",
     "NumericCoord",
+    "Patch",
+    "PatchMeta",
     "concat_coords",
     "get_coord",
     "get_coord_manager",

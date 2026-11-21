@@ -12,7 +12,7 @@ import daso3
 class TestForwarding:
     """Names daso3 doesn't define come from dascore."""
 
-    @pytest.mark.parametrize("name", ["Patch", "spool", "get_example_patch", "proc"])
+    @pytest.mark.parametrize("name", ["spool", "proc", "PatchAttrs"])
     def test_attribute_is_dascores(self, name):
         """A top-level name is dascore's own object."""
         assert getattr(daso3, name) is getattr(dascore, name)

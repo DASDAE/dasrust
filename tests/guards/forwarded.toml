@@ -15,8 +15,7 @@ pure = [
     "version", "warnings", "write",
 ]
 producers = [
-    "BaseSpool", "Patch", "PatchAttrs", "PatchMeta", "PatchProcessor",
-    "PatchSummary", "Spool", "examples", "get_example_patch",
+    "BaseSpool", "PatchAttrs", "PatchProcessor", "PatchSummary", "Spool",
     "get_example_spool", "io", "lazy", "proc", "read", "scan",
     "scan_payloads", "spool", "transform", "xarray",
 ]
@@ -27,6 +26,6 @@ pure = [
     "inventory_loader",
 ]
 producers = [
-    "Patch", "PatchMeta", "PatchSummary", "attrs", "patch", "patch_meta",
-    "processor", "source", "spool", "summary",
+    "PatchSummary", "attrs", "patch_meta", "processor", "source", "spool",
+    "summary",
 ]

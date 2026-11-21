@@ -140,6 +140,20 @@ class CoordManager(RichRepr):
         coords, _ = _managed.selected(self, kwargs, None, how)
         return coords, indexers
 
+    def _select(
+        self,
+        queries,
+        array=None,
+        *,
+        operation="select",
+        relative=False,
+        samples=False,
+        drop=False,
+        _indexers=None,
+    ):
+        how = (operation, relative, samples, drop, _indexers)
+        return _managed.selected(self, queries, array, how)
+
     def isel(
         self,
         indexers=None,

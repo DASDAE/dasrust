@@ -4,8 +4,8 @@ import daso3
 from guards.surface import attribute_reads
 
 # `.coords` of a patch summary or an xarray object is a mapping, not a
-# manager.
-NOT_MANAGERS = {"items"}
+# manager, and the index backend names a frame `coords`.
+NOT_MANAGERS = {"items", "index"}
 # The data source of a lazy patch, which D2 provides: the names dascore
 # reads on one, kept so a pin move that changes them shows.
 SOURCE = {

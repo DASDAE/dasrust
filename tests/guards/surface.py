@@ -2,7 +2,8 @@
 The attribute names dascore reads on coordinates and managers.
 
 An AST pass over the installed dascore follows, within each function,
-expressions reached from `.coords` (a manager), `coord_map[...]` and
+expressions reached from `.coords` and parameters named `coords` or `cm`
+(a manager), `coord_map[...]` and
 `get_coord(...)` (a coordinate) and `._source` (a patch's data source),
 and the local names assigned from them, and collects every attribute read
 on one. dascore's own coordinate and manager modules are left out: their
@@ -16,6 +17,8 @@ from pathlib import Path
 import dascore
 
 SKIPPED = ("core/coords.py", "core/coordmanager.py")
+# Parameters named so hold a manager, as `_dimension_indexers(coords, ...)`.
+MANAGER_PARAMETERS = ("coords", "cm")
 
 
 def _module(node) -> bool:
@@ -56,6 +59,9 @@ class _Reads(ast.NodeVisitor):
 
     def visit_FunctionDef(self, node):
         outer, self.names = self.names, {}
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+            if arg.arg in MANAGER_PARAMETERS:
+                self.names[arg.arg] = "manager"
         self.generic_visit(node)
         self.names = outer
 

@@ -3,7 +3,7 @@
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
 [pin]
-dascore = "b798056ef69c475b182cebe3ac585638f85842fe"
+dascore = "cba18fbc18548c75da43854eb83b26943a9908b2"
 
 ["crates/daso3-core/src/coords/exact_grid.rs"]
 "dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
@@ -146,7 +146,7 @@ dascore = "b798056ef69c475b182cebe3ac585638f85842fe"
 ["crates/daso3-core/src/manager/index.rs"]
 "dascore.core.coordmanager.CoordManager._apply_indexers" = "2d81b9296f1cb6d4b43ec6530a31d7db"
 "dascore.core.coordmanager._canonicalization_moved_values" = "d0f7304ced3df1f51ff8698d728484ff"
-"dascore.utils.misc._apply_union_indexers" = "8b68e7eb9650a0f2666ff79e41b978ac"
+"dascore.utils.misc._apply_union_indexers" = "c086acc1c40d8af5c622466c3a890300"
 
 ["crates/daso3-core/src/manager/update.rs"]
 "dascore.core.coordmanager.CoordManager.update" = "99a02bcb6da136bfb8affc49d6245909"

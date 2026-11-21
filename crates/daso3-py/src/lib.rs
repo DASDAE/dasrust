@@ -64,6 +64,10 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(string::string_coord, m)?)?;
     m.add_class::<io::switch::NativeReaders>()?;
     m.add_function(wrap_pyfunction!(io::format::get_format, m)?)?;
+    m.add_function(wrap_pyfunction!(io::read::read, m)?)?;
+    m.add_function(wrap_pyfunction!(io::native_counts, m)?)?;
+    m.add_function(wrap_pyfunction!(io::scan::scan, m)?)?;
+    m.add_function(wrap_pyfunction!(io::scan::scan_to_df, m)?)?;
     m.add_function(wrap_pyfunction!(io::format::native_format, m)?)?;
     m.add_function(wrap_pyfunction!(io::format::detector_names, m)?)?;
     m.add_function(wrap_pyfunction!(io::eligible::mirror_hashes, m)?)?;

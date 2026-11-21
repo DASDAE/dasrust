@@ -96,6 +96,29 @@ pub fn window(
     windows: &[(u64, u64)],
     out: &mut [u8],
 ) -> Result<()> {
+    read_window(file, ds, info, windows, out, true)
+}
+
+/// Read a window of a dataset of numbers into `out` as stored: C-ordered,
+/// in the stored byte order.
+pub fn stored_window(
+    file: &File,
+    ds: &Dataset,
+    info: &DsInfo,
+    windows: &[(u64, u64)],
+    out: &mut [u8],
+) -> Result<()> {
+    read_window(file, ds, info, windows, out, false)
+}
+
+fn read_window(
+    file: &File,
+    ds: &Dataset,
+    info: &DsInfo,
+    windows: &[(u64, u64)],
+    out: &mut [u8],
+    native: bool,
+) -> Result<()> {
     let (item, big) = numbers(info)?;
     let shape = &info.shape;
     let inside = windows.len() == shape.len()
@@ -122,7 +145,7 @@ pub fn window(
         }
     };
     read?;
-    if big {
+    if big && native {
         swap(out, item);
     }
     Ok(())

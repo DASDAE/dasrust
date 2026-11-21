@@ -3,4 +3,5 @@
 
 pub mod detect;
 pub mod h5;
+pub mod kernels;
 pub mod readers;

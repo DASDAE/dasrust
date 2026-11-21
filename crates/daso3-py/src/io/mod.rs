@@ -1,8 +1,59 @@
 //! The native readers' bindings: HDF5 values as h5py gives them, whether a
 //! dascore reader is the engine's to stand in for, the native-reader
-//! switch, and the IO functions.
+//! switch, the DASDAE kernel's patches, and the IO functions.
 
+pub mod dasdae;
 pub mod eligible;
 pub mod format;
 pub mod h5;
+pub mod read;
+pub mod scan;
 pub mod switch;
+
+use daso3_core::io::kernels::{self, Natives};
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+/// Whether a dascore reader is one a native kernel reads: a built-in whose
+/// detection and reading code are dascore's own.
+pub fn kernel_io(io: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let format: String = io.getattr("name")?.extract()?;
+    let version: String = io.getattr("version")?.extract()?;
+    let Some(kernel) = kernels::kernel(&format, &version) else {
+        return Ok(false);
+    };
+    let step = eligible::step(io, kernel.mirrors())?;
+    Ok(matches!(
+        step,
+        daso3_core::io::detect::steps::Step::Native { .. }
+    ))
+}
+
+/// The kernels a fill reads stored members with here: none with native
+/// readers off, else each whose dascore reader is dascore's own.
+pub fn natives(py: Python<'_>) -> PyResult<Natives> {
+    if !switch::enabled(py)? {
+        return Ok(Natives::default());
+    }
+    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let mut formats = vec![];
+    for kernel in kernels::KERNELS {
+        for (format, version) in kernel.stands_for() {
+            let kw = PyDict::new(py);
+            kw.set_item("format", *format)?;
+            kw.set_item("version", *version)?;
+            let io = manager.call_method("get_fiberio", (), Some(&kw))?;
+            if kernel_io(&io)? {
+                formats.push((format.to_uppercase(), version.to_string()));
+            }
+        }
+    }
+    Ok(Natives::new(formats))
+}
+
+/// For the tests: how many files the DASDAE kernel decoded and how many
+/// windows native kernels read, so far.
+#[pyfunction]
+pub fn native_counts() -> (usize, usize) {
+    (kernels::dasdae::decoded(), kernels::reads())
+}

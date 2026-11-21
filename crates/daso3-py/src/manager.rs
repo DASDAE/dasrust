@@ -94,6 +94,11 @@ struct How {
 }
 
 impl Manager {
+    /// A manager the engine built, its coordinates made public.
+    pub fn from_core(py: Python<'_>, inner: CoordManager) -> PyResult<Py<Manager>> {
+        Py::new(py, Manager::made(py, Arc::new(inner), &Known::default())?)
+    }
+
     fn made(py: Python<'_>, inner: Arc<CoordManager>, known: &Known) -> PyResult<Manager> {
         let coords = inner
             .entries

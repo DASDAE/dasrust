@@ -8,6 +8,7 @@ mod host;
 mod memory;
 
 pub use array::{LazyArray, lazy_concat, lazy_filled, lazy_reads};
+pub use host::filled_with;
 
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::lazy::error::{Error, Kind};

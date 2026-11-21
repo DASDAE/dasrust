@@ -6,17 +6,17 @@
 
 [top]
 pure = [
-    "AnnotationSet", "DascoreConfig", "Inventory", "annotations", "compat",
+    "AnnotationSet", "DascoreConfig", "Inventory", "annotations", "cli", "compat",
     "config", "config_context", "constants", "exceptions", "get_config",
     "get_example_inventory", "get_quantity", "get_unit",
     "inventory", "models", "patch_function", "print", "read_array",
-    "reset_config", "scan_to_df", "set_config", "std_warnings",
+    "reset_config", "set_config", "std_warnings",
     "to_datetime64", "to_float", "to_timedelta64", "units", "utils",
     "version", "viz", "warnings", "write",
 ]
 producers = [
     "PatchAttrs", "PatchProcessor", "PatchSummary",
-    "get_example_spool", "io", "proc", "read", "scan",
+    "get_example_spool", "io", "proc",
     "scan_payloads", "transform", "xarray",
 ]
 

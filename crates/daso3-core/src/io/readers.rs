@@ -51,7 +51,8 @@ pub fn builtin(class: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.class == class)
 }
 
-/// The source hash of a mirrored definition at the pin.
+/// The source hash at the pin of a definition the engine stands in for,
+/// for detection or a kernel.
 pub fn hash(name: &str) -> Option<&'static str> {
     HASHES.iter().find(|(n, _)| *n == name).map(|(_, h)| *h)
 }
@@ -662,8 +663,84 @@ pub const HASHES: &[(&str, &str)] = &[
         "50de90536024a9ef4803274ccd95a6a1",
     ),
     (
+        "dascore.io.core.FiberIO.read",
+        "eae384919c9cbdee2d05ca0f94ecef47",
+    ),
+    (
+        "dascore.io.core.FiberIO.scan",
+        "f174fccd522ded32a4f31a49da306063",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1._prepare_array_reader",
+        "143def9e53410549e1c3d9a62e2fb261",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1._prepare_read",
+        "a2075439c614f5c0f1f1b79829ef6570",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1.get_metadata",
+        "c5de77fbd1fa060365ecc3c593ba1682",
+    ),
+    (
         "dascore.io.dasdae.core.DASDAEV1.get_version",
         "1fd2d51de8c42aebe5ecdb4abc41fa6b",
+    ),
+    (
+        "dascore.io.dasdae.core.DASDAEV1.read_array",
+        "5527f1d5ab8dae74d3c3aedd632ce82d",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_contents_from_patch_groups_generic",
+        "ceb0c55ecfd92d247d042aa5f8fbcfa2",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_coords",
+        "4f414ee5698036989afbcdf9f2033951",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_dims",
+        "b23bf3110d69e20f5b835ae69ebfe13e",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_metadata_from_group",
+        "aa13325588a3966ee4e74a258d21db4c",
+    ),
+    (
+        "dascore.io.dasdae.utils._get_patch_group",
+        "2bd68c991f4d697819d124020da2d656",
+    ),
+    (
+        "dascore.io.dasdae.utils._is_legacy_file",
+        "054ba997b7f6e44b4807adc71c8d9bd1",
+    ),
+    (
+        "dascore.io.dasdae.utils._is_legacy_group",
+        "10c94739daa7494917b0a369a04effa6",
+    ),
+    (
+        "dascore.io.dasdae.utils._node_step",
+        "15ece9354cd1a9ce46c6b549498fcfbd",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_array",
+        "27fc91c70638a7a3fda0ceb55e1098d8",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_array_sample",
+        "64a5ced9e3524c8cb52e3f496e5e01da",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_coord",
+        "53d1a948bdb2497dcf940b617ee0dbfd",
+    ),
+    (
+        "dascore.io.dasdae.utils._read_stored_coord",
+        "8fef05da97eeac21c7d114a9488a01c5",
+    ),
+    (
+        "dascore.io.dasdae.utils.read_grid_fields",
+        "174ec19e1d8a63d5c7cc1f7f1fad7a17",
     ),
     (
         "dascore.io.dashdf5.core.DASHDF5.get_version",
@@ -918,6 +995,18 @@ pub const HASHES: &[(&str, &str)] = &[
         "646fee5d4d5f328d2a41a3b8db2f58bf",
     ),
     (
+        "dascore.io.utils.resolve_keyed_source",
+        "da9d3c42d003950117a774399e1fb1f9",
+    ),
+    (
+        "dascore.io.utils.slice_dataset",
+        "481887eb15000a1908b4986e89f2e250",
+    ),
+    (
+        "dascore.io.utils.windows_to_slices",
+        "081250e32cacab6da7864530e6daf0a1",
+    ),
+    (
         "dascore.io.witsml.core.WITSMLV1411.get_version",
         "69e0d0ed872c44714e710ee948d79cc2",
     ),
@@ -928,6 +1017,10 @@ pub const HASHES: &[(&str, &str)] = &[
     (
         "dascore.io.xdas.utils.is_xdas_file",
         "b8be1f66ca1217a21997b093c30d8b9e",
+    ),
+    (
+        "dascore.utils.array.convert_bytes_to_strings",
+        "724ba20374bd7168510fdd16657da2e0",
     ),
     (
         "dascore.utils.hdf5.h5_matches_structure",

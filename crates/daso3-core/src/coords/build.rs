@@ -731,21 +731,17 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
     // a grid holding the labels exactly first, else the one spanning them
     // if it holds them within float exactness; each grid's labels are
     // computed once
-    let built: Vec<(Run, Option<Column>)> = grids
-        .into_iter()
-        .map(|g| {
-            let labels = grid_labels(&g, n, dtype);
-            (g, labels)
-        })
-        .collect();
-    for (grid, labels) in &built {
-        if holds(grid, labels.as_ref(), values, dtype) {
-            return Ok(vec![grid.clone()]);
+    let mut last = None;
+    for grid in grids {
+        let labels = grid_labels(&grid, n, dtype);
+        if holds(&grid, labels.as_ref(), values, dtype) {
+            return Ok(vec![grid]);
         }
+        last = Some((grid, labels));
     }
-    if let Some((last, labels)) = built.last() {
-        if within_allowance(last, labels.as_ref(), values, dtype)? {
-            return Ok(vec![last.clone()]);
+    if let Some((grid, labels)) = last {
+        if within_allowance(&grid, labels.as_ref(), values, dtype)? {
+            return Ok(vec![grid]);
         }
     }
     Ok(stored())

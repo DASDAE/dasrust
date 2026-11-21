@@ -4,8 +4,10 @@ The MVP list's coordinate and manager names are daso3's own.
 The test reads `docs/mvp_api.md`: each name it lists as implemented must
 exist on daso3's class, defined by daso3 rather than inherited from
 dascore. Run methods belong to dascore's dataclasses, which daso3's view
-builds, so they are checked on the runs a coordinate gives. Later phases
-add the patch and spool lines.
+builds, so they are checked on the runs a coordinate gives. A patch-core
+name daso3 inherits from dascore must be an operation of the patch chains
+(or a property they compare), which verify it at the boundary. Later
+phases add the spool lines.
 """
 
 import re
@@ -14,6 +16,7 @@ from pathlib import Path
 import pytest
 
 import daso3
+from core.patch_cases import PATCH_BY_NAME, PROPERTIES
 
 MVP = (Path(__file__).parents[2] / "docs" / "mvp_api.md").read_text()
 
@@ -67,6 +70,18 @@ class TestMvp:
         if name in ("Grid", "Labels", "Blank"):
             pytest.skip("runs are dascore's dataclasses, built by the view")
         assert getattr(daso3.core, name).__module__.startswith("daso3")
+
+    @pytest.mark.parametrize(
+        "name", [n for p in ("Properties: `data`", "Methods: `new`") for n in _line(p)]
+    )
+    def test_patch_core(self, name):
+        """A patch-core name is daso3's, or the patch chains verify it."""
+        assert _own(daso3.Patch, name) or name in {*PATCH_BY_NAME, *PROPERTIES}
+
+    @pytest.mark.parametrize("name", ["Patch", "PatchMeta", "get_example_patch"])
+    def test_patch_top_level(self, name):
+        """The patch classes and the example patch are daso3's own."""
+        assert getattr(daso3, name).__module__.startswith("daso3")
 
     @pytest.mark.parametrize("qualified", RUNS)
     def test_run_methods(self, qualified):

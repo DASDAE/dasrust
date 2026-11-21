@@ -35,8 +35,8 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
   - dascore pinned at a dev commit, with `tests/boundary.py`.
   - cargo and pytest checks, and a bench harness with a dascore column.
   - A survey of how dascore's processing touches coordinates and patches: constructors, `isinstance` checks, private attributes. It ends with the compatibility mechanism chosen.
-- **D1 Coordinates.** Every coordinate type and the coordinate manager, in Rust with the dascore API. Gate: boundary tests over generated coordinates and operations.
-- **D2 Patch and lazy arrays.** `daso3.Patch` with Rust coordinates and attrs; lazy arrays in Rust; the core processing subset running from dascore.
+- **D1 Coordinates.** Every coordinate type and the coordinate manager, in Rust with the dascore API (`docs/design/coordinates.md`). Gate: boundary tests over generated coordinates and operation chains.
+- **D2 Patch and lazy arrays.** `daso3.Patch`/`PatchMeta` subclass dascore's and override construction only (`docs/design/processing-compat.md`, mechanism (e)). Rust coordinates come in, while dascore's `PatchAttrs` stay until D3. Lazy arrays move to Rust, and the core processing subset runs from dascore.
 - **D3 Spool and catalog.** The index, the relation, selection, planning and the MVP spool API.
 - **D4 Readers.** Native DASDAE, PRODML, Febus and Terra15 kernels, then OptoDAS, Sintela and Silixa H5. Every other format goes through dascore's FiberIO.
 - **D5 Packaging.** Wheels for Linux, macOS, Windows, free-threaded Python and Pyodide, plus CI.

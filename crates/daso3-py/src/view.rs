@@ -21,9 +21,9 @@ use pyo3::exceptions::{PyImportError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use crate::convert::{dtype_in, num_in, num_out, opt_num, step_in, store_borrow, store_copy};
+use crate::convert::{num_in, num_out, opt_num, store_borrow, store_copy};
 use crate::coord::Coord;
-use crate::errors::{engine, to_py};
+use crate::errors::to_py;
 use crate::string::StringCoord;
 
 /// A run class: its tag, dascore's dataclass, and its fields.
@@ -288,28 +288,6 @@ pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<
     runs.try_iter()?.map(|r| run_in(&r?, &mut read)).collect()
 }
 
-/// A coordinate of these runs exactly, with this metadata (as a pickle
-/// gives it back).
-#[pyfunction]
-#[pyo3(signature = (runs, sources, dtype=None, units=None, step=None))]
-pub fn coord_from_runs(
-    py: Python<'_>,
-    runs: &Bound<'_, PyAny>,
-    sources: &Bound<'_, PyAny>,
-    dtype: Option<&Bound<'_, PyAny>>,
-    units: Option<String>,
-    step: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Coord> {
-    let runs = runs_in(runs, sources)?;
-    let dtype = dtype.filter(|d| !d.is_none()).map(dtype_in).transpose()?;
-    let step = step_in(step)?;
-    let units = units.map(Arc::from);
-    let out = engine(py, None, 0, || {
-        NumericCoord::new(runs, dtype, units, step.and_then(|s| s.num()))?.stating(step)
-    })?;
-    Ok(Coord::new(Arc::new(out)))
-}
-
 /// The daso3 coordinate of a dascore one, its labels borrowed and its
 /// sources' ids trusted.
 pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -318,15 +296,12 @@ pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
         let values = crate::edge::text(&coord.getattr("values")?)?;
         return Ok(Bound::new(py, StringCoord::of(&values)?)?.into_any());
     }
+    // read in dascore's order, so what lacks a part fails at the same one
+    let (runs, sources) = (coord.getattr("runs")?, coord.getattr("sources")?);
+    let dtype = coord.getattr("dtype")?;
     let unit_str: Option<String> = coord.getattr("unit_str")?.extract()?;
-    let out = coord_from_runs(
-        py,
-        &coord.getattr("runs")?,
-        coord.getattr("sources")?.as_any(),
-        Some(&coord.getattr("dtype")?),
-        unit_str,
-        Some(&coord.getattr("step")?),
-    )?;
+    let step = coord.getattr("step")?;
+    let out = crate::coord::coord_new(py, &runs, &sources, Some(&dtype), unit_str, Some(&step))?;
     Ok(Bound::new(py, out)?.into_any())
 }
 

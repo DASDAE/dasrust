@@ -1430,7 +1430,7 @@ impl Coord {
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
-        let rebuild = py.import("daso3._engine")?.getattr("coord_from_runs")?;
+        let rebuild = py.import("daso3._engine")?.getattr("coord_new")?;
         let this = slf.get();
         let state = [
             Coord::runs(slf)?.into_any(),
@@ -1648,6 +1648,31 @@ pub fn concat_coords(
     let items = crate::request::items_in(coords.as_any(), &units)?;
     let out = engine(py, None, 0, || request::concat_items(items))?;
     Ok(Coord::new(out))
+}
+
+/// A coordinate of these runs exactly, with this metadata (as a pickle
+/// gives it back).
+#[pyfunction]
+#[pyo3(signature = (runs, sources, dtype=None, units=None, step=None))]
+pub fn coord_new(
+    py: Python<'_>,
+    runs: &Bound<'_, PyAny>,
+    sources: &Bound<'_, PyAny>,
+    dtype: Option<&Bound<'_, PyAny>>,
+    units: Option<String>,
+    step: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Coord> {
+    let runs = view::runs_in(runs, sources)?;
+    let dtype = dtype
+        .filter(|d| !d.is_none())
+        .map(crate::convert::dtype_in)
+        .transpose()?;
+    let step = crate::convert::step_in(step)?;
+    let units = units.map(Arc::from);
+    let out = engine(py, None, 0, || {
+        NumericCoord::new(runs, dtype, units, step.and_then(|s| s.num()))?.stating(step)
+    })?;
+    Ok(Coord::new(Arc::new(out)))
 }
 
 /// `CoordSummary.to_coord`: the coordinate a summary states.

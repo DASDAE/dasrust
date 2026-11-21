@@ -1255,14 +1255,14 @@ impl Manager {
         kwargs.set_item("coord_map", Manager::coord_map(this, py)?)?;
         kwargs.set_item("dim_map", Manager::dim_map(this, py)?)?;
         kwargs.set_item("scalar", this.inner.scalar)?;
-        let rebuild = py.import("daso3._engine")?.getattr("manager_from_parts")?;
+        let rebuild = py.import("daso3._engine")?.getattr("manager_new")?;
         Ok((rebuild, PyTuple::new(py, [class, kwargs.into_any()])?))
     }
 }
 
 /// `cls(**kwargs)`: how a pickled manager is built back.
 #[pyfunction]
-pub fn manager_from_parts<'py>(
+pub fn manager_new<'py>(
     cls: &Bound<'py, PyAny>,
     kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {

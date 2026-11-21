@@ -1,0 +1,49 @@
+# Plan
+
+## Goal
+
+Rust implementations of dascore's spool machinery (indexing, the catalog, planning, all of it), its coordinates (every coordinate type and the coordinate manager) and its lazy arrays, behind thin Python wrappers. They cover a minimal viable slice of dascore dev's public API (`docs/mvp_api.md`). `import daso3 as dc` replaces `import dascore as dc` for that slice.
+
+## Decisions (Derrick, 2026-11-21)
+
+- **Drop-in mechanism.** Start with `import daso3 as dc`. A hook through which dascore itself uses daso3 can come later.
+- **Processing.** dascore's processing methods must work on daso3 patches with Rust coordinates. The gate is a core subset first (`docs/mvp_api.md`), then the rest, measured.
+- **Nothing copied from dascore, code or tests.** Behaviour is checked at the public boundary: the same calls go through both, and the results must match.
+- **Starting point.** A fresh repo. The earlier engine lives on dascore's `rust-engine` branch (7bdb4062, plus an uncommitted Terra15 kernel), with a copy in `.scratch/reference/engine`. Its modules move in as each piece is redesigned, not as a bulk import.
+- **Local only** until Derrick says otherwise.
+- **Carried over from the rust-engine work:**
+  - Arrow across the boundary, through the PyCapsule interface;
+  - HDF5 through a lock-free, pure-Rust reader;
+  - formats without a Rust kernel read through dascore's FiberIO;
+  - `get_contents` returns a writable copy;
+  - remote indexing dropped;
+  - attrs are scalars, so the relation is typed Arrow columns end to end;
+  - scale work deferred to a final pass.
+
+## Design outline
+
+- **Coordinates.** Coordinates are values in the core: ranges (including exact fractional steps), arrays, monotonic arrays, segmented runs, strings and labels, partial and summary forms. The coordinate manager and patch metadata are built on them.
+- **One implementation of selection.** It serves patches and the catalog alike.
+- **The relation.** A typed Arrow table that stays in the engine. It runs from the index through selection, planning (chunk, gaps, coverage, union, concatenate, derived catalogs) and output. pandas appears only where the public API returns a frame.
+- **Lazy arrays.** A recipe over sources: slicing composes, and data fills buffers through the engine, with the GIL released. Patch data can be a lazy array.
+- **Readers.** Native kernels for HDF5 formats. dascore's FiberIO serves every other format, and its outputs convert to daso3 objects at the edge.
+
+## Phases
+
+- **D0 Setup.**
+  - Cargo workspace (`daso3-core`, `daso3-py`), maturin mixed layout and a uv venv.
+  - dascore pinned at a dev commit, with `tests/boundary.py`.
+  - cargo and pytest checks, and a bench harness with a dascore column.
+  - A survey of how dascore's processing touches coordinates and patches: constructors, `isinstance` checks, private attributes. It ends with the compatibility mechanism chosen.
+- **D1 Coordinates.** Every coordinate type and the coordinate manager, in Rust with the dascore API. Gate: boundary tests over generated coordinates and operations.
+- **D2 Patch and lazy arrays.** `daso3.Patch` with Rust coordinates and attrs; lazy arrays in Rust; the core processing subset running from dascore.
+- **D3 Spool and catalog.** The index, the relation, selection, planning and the MVP spool API.
+- **D4 Readers.** Native DASDAE, PRODML, Febus and Terra15 kernels, then OptoDAS, Sintela and Silixa H5. Every other format goes through dascore's FiberIO.
+- **D5 Packaging.** Wheels for Linux, macOS, Windows, free-threaded Python and Pyodide, plus CI.
+- **S Scale pass.** Runs at 1M and 10M patches, and fixes for what they show.
+
+## Measures
+
+- Boundary tests pass for the MVP API.
+- The ledger tracks daso3 against dascore dev, with no regressions.
+- Lines of Python in `python/daso3`.

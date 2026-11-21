@@ -1,0 +1,9 @@
+/target/
+/.venv/
+__pycache__/
+*.py[cod]
+*.so
+.pytest_cache/
+.ruff_cache/
+/.scratch/
+/bench/results/*.tmp

@@ -170,6 +170,40 @@ impl Recipe {
         Ok(self.viewed(self.window.clone(), axes, self.rows))
     }
 
+    /// The array without the length-1 axes numpy's `squeeze(axis)` names,
+    /// negative ones counting from the end, or without every length-1 axis
+    /// for None; refused in numpy's words.
+    pub fn squeezed(&self, axes: Option<&[i64]>) -> Result<Recipe> {
+        let ndim = self.ndim() as i64;
+        let mut chosen = match axes {
+            None => (0..self.ndim())
+                .filter(|&a| self.length(self.axes[a]) == 1)
+                .collect(),
+            Some(given) => {
+                let mut out: Vec<usize> = Vec::with_capacity(given.len());
+                for &axis in given {
+                    let at = if axis < 0 { axis + ndim } else { axis };
+                    if !(0..ndim).contains(&at) {
+                        let msg =
+                            format!("axis {axis} is out of bounds for array of dimension {ndim}");
+                        return Err(Error::new(Kind::Axis, msg));
+                    }
+                    if out.contains(&(at as usize)) {
+                        return Err(Error::new(Kind::Value, "duplicate value in 'axis'"));
+                    }
+                    out.push(at as usize);
+                }
+                out
+            }
+        };
+        chosen.sort_unstable();
+        let mut out = self.slice(&[]);
+        for axis in chosen.into_iter().rev() {
+            out = out.squeeze(axis)?;
+        }
+        Ok(out)
+    }
+
     /// The array with a new axis of length 1 before output axis `axis`
     /// (`ndim` for the end).
     pub fn expand(&self, axis: usize) -> Recipe {

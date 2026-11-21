@@ -6,7 +6,7 @@ use daso3_core::lazy::recipe::Recipe;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PySlice, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PySlice, PyTuple, PyType};
 
 use super::dascore::recipe_of;
 use super::host::filled;
@@ -31,10 +31,76 @@ impl LazyArray {
     }
 
     /// The array, filled on first use; every later use answers from it.
-    fn data<'py>(&self, py: Python<'py>) -> PyResult<&Bound<'py, PyAny>> {
+    pub(crate) fn data<'py>(&self, py: Python<'py>) -> PyResult<&Bound<'py, PyAny>> {
         self.cache
             .get_or_try_init(py, || filled(py, &self.recipe).map(Bound::unbind))
             .map(|array| array.bind(py))
+    }
+
+    /// Whether the array has been read and is held.
+    pub(crate) fn is_filled(&self, py: Python<'_>) -> bool {
+        self.cache.get(py).is_some()
+    }
+
+    /// A new lazy array of `recipe`, as a Python object.
+    fn lazy(py: Python<'_>, recipe: Recipe) -> PyResult<Py<PyAny>> {
+        Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
+    }
+
+    /// The shape numpy's `reshape(*shape)` names, or None where numpy must
+    /// read it (an unknown length, a bool, anything but integers).
+    fn new_shape(given: &Bound<'_, PyTuple>) -> Option<Vec<i64>> {
+        let first = given.get_item(0).ok()?;
+        let items: Vec<Bound<'_, PyAny>> = match given.len() {
+            1 if !first.is_instance_of::<PyInt>() => {
+                first.try_iter().ok()?.collect::<PyResult<_>>().ok()?
+            }
+            _ => given.iter().collect(),
+        };
+        let ints =
+            |x: &Bound<'_, PyAny>| (!x.is_instance_of::<PyBool>()).then(|| x.extract().ok())?;
+        items.iter().map(ints).collect()
+    }
+
+    /// The axes numpy's `squeeze(axis)` names: Some(None) for every axis of
+    /// length 1, None where numpy must read them.
+    fn squeeze_axes(axis: Option<&Bound<'_, PyAny>>) -> Option<Option<Vec<i64>>> {
+        let Some(axis) = axis.filter(|x| !x.is_none()) else {
+            return Some(None);
+        };
+        if axis.is_instance_of::<PyBool>() {
+            return None;
+        }
+        if let Ok(one) = axis.extract::<i64>() {
+            return Some(Some(vec![one]));
+        }
+        let items = axis.cast::<PyTuple>().ok()?;
+        if items.iter().any(|x| x.is_instance_of::<PyBool>()) {
+            return None;
+        }
+        items.extract().ok().map(Some)
+    }
+
+    /// The span a 1-D array of consecutive ascending integers takes of an
+    /// axis of length `n`, which numpy indexes as that slice; None for any
+    /// other index.
+    fn run_of(item: &Bound<'_, PyAny>, n: i64) -> PyResult<Option<(i64, i64)>> {
+        let py = item.py();
+        if !item.is_instance(&numpy(py)?.getattr("ndarray")?)? {
+            return Ok(None);
+        }
+        let kind: String = item.getattr("dtype")?.getattr("kind")?.extract()?;
+        if !matches!(kind.as_str(), "i" | "u") || item.getattr("ndim")?.extract::<usize>()? != 1 {
+            return Ok(None);
+        }
+        let Ok(values) = item.call_method0("tolist")?.extract::<Vec<i64>>() else {
+            return Ok(None);
+        };
+        let (Some(&first), Some(&last)) = (values.first(), values.last()) else {
+            return Ok(Some((0, 0)));
+        };
+        let consecutive = values.windows(2).all(|w| w[1] == w[0] + 1);
+        Ok((consecutive && 0 <= first && last < n).then_some((first, last + 1)))
     }
 
     /// The step-1 slices a key gives, or None for any other key.
@@ -53,6 +119,7 @@ impl LazyArray {
         }
         let explicit = items.len() - ellipses;
         let mut spans: Vec<(i64, i64)> = vec![];
+        let mut arrays = 0;
         for item in items {
             if item.is_instance_of::<PyEllipsis>() {
                 for _ in explicit..shape.len() {
@@ -61,7 +128,13 @@ impl LazyArray {
                 continue;
             }
             let Ok(slice) = item.cast::<PySlice>() else {
-                return Ok(None);
+                // One index array among slices keeps the axes where they are.
+                arrays += 1;
+                match LazyArray::run_of(&item, shape[spans.len()])? {
+                    Some(span) if arrays == 1 => spans.push(span),
+                    _ => return Ok(None),
+                }
+                continue;
             };
             let found = slice.indices(shape[spans.len()] as isize)?;
             if found.step != 1 {
@@ -194,6 +267,121 @@ impl LazyArray {
             }
             None => Ok(self.data(py)?.call_method1("transpose", axes)?.unbind()),
         }
+    }
+
+    /// The array without length-1 axes, as numpy's `squeeze(axis)`.
+    #[pyo3(signature = (axis=None))]
+    fn squeeze(&self, py: Python<'_>, axis: Option<&Bound<'_, PyAny>>) -> PyResult<Py<PyAny>> {
+        let numpy_does = |array: &Bound<'_, PyAny>| -> PyResult<Py<PyAny>> {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("axis", axis)?;
+            Ok(array.call_method("squeeze", (), Some(&kwargs))?.unbind())
+        };
+        if let Some(array) = self.cache.get(py) {
+            return numpy_does(array.bind(py));
+        }
+        match LazyArray::squeeze_axes(axis) {
+            Some(axes) => {
+                let recipe = self.recipe.squeezed(axes.as_deref());
+                LazyArray::lazy(py, recipe.map_err(|e| to_py(py, e))?)
+            }
+            None => numpy_does(self.data(py)?),
+        }
+    }
+
+    /// The array in a new shape, as numpy's `reshape`; read nothing for
+    /// while that only adds axes of length 1 after its own.
+    #[pyo3(signature = (*shape, **kwargs))]
+    fn reshape(
+        &self,
+        py: Python<'_>,
+        shape: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let numpy_does = |array: &Bound<'_, PyAny>| -> PyResult<Py<PyAny>> {
+            Ok(array.call_method("reshape", shape, kwargs)?.unbind())
+        };
+        if let Some(array) = self.cache.get(py) {
+            return numpy_does(array.bind(py));
+        }
+        let in_c_order = match kwargs {
+            None => true,
+            Some(given) => {
+                let order = given.get_item("order")?;
+                given.len() == 1 && order.is_some_and(|x| x.eq("C").unwrap_or(false))
+            }
+        };
+        let own = self.recipe.shape();
+        let appended = LazyArray::new_shape(shape).filter(|new| {
+            new.len() >= own.len()
+                && new[..own.len()] == own[..]
+                && new[own.len()..].iter().all(|&n| n == 1)
+        });
+        match appended.filter(|_| in_c_order) {
+            Some(new) => {
+                let mut recipe = self.recipe.slice(&[]);
+                for _ in own.len()..new.len() {
+                    recipe = recipe.expand(recipe.ndim());
+                }
+                LazyArray::lazy(py, recipe)
+            }
+            None => numpy_does(self.data(py)?),
+        }
+    }
+
+    /// A copy, as numpy's `copy()`: of an array not read yet, another lazy
+    /// array of the same samples.
+    #[pyo3(signature = (*args, **kwargs))]
+    fn copy(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        if self.cache.get(py).is_none() && args.is_empty() && kwargs.is_none_or(|x| x.is_empty()) {
+            return LazyArray::lazy(py, self.recipe.slice(&[]));
+        }
+        Ok(self.data(py)?.call_method("copy", args, kwargs)?.unbind())
+    }
+
+    /// numpy's functions, as on the array read; `broadcast_to` the shape it
+    /// has gives the array itself, read nothing for.
+    fn __array_function__(
+        slf: &Bound<'_, Self>,
+        func: &Bound<'_, PyAny>,
+        types: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: &Bound<'_, PyDict>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        let ndarray = numpy(py)?.getattr("ndarray")?;
+        let lazy = slf.get_type();
+        // As numpy's arrays answer: for arrays and lazy arrays only.
+        for kind in types.try_iter()? {
+            let kind = kind?;
+            if !kind.is(&lazy) && !kind.cast::<PyType>()?.is_subclass(&ndarray)? {
+                return Ok(py.NotImplemented());
+            }
+        }
+        if func.is(numpy(py)?.getattr("broadcast_to")?) && !slf.get().is_filled(py) {
+            let shape = match kwargs.get_item("shape")? {
+                Some(shape) => Some(shape),
+                None => args.get_item(1).ok(),
+            };
+            let shape = shape.and_then(|x| {
+                x.extract::<Vec<i64>>()
+                    .or_else(|_| x.extract::<i64>().map(|n| vec![n]))
+                    .ok()
+            });
+            let first = args.get_item(0).ok();
+            if first.is_some_and(|x| x.is(slf)) && shape == Some(slf.get().recipe.shape()) {
+                return Ok(slf.clone().into_any().unbind());
+            }
+        }
+        Ok(func
+            .getattr("_implementation")?
+            .call(args, Some(kwargs))?
+            .unbind())
     }
 
     #[pyo3(signature = (dtype=None, copy=None))]

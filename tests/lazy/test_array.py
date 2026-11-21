@@ -169,6 +169,10 @@ def _keys(shape):
         (Ellipsis, 0),
         None,
         np.arange(first) % 2 == 0,
+        np.arange(first),
+        np.arange(first)[::-1],
+        np.arange(first, dtype="u1") - (first > 1),
+        np.arange(0),
         [0, 0],
         (slice(None), None),
         1.5,
@@ -188,9 +192,20 @@ class TestIndexing:
         loaded = recipe.load()
         for key in _keys(recipe.shape):
             expected = run(lambda key=key: loaded[key])
-            assert_same(
-                expected, run(lambda key=key: LazyArray(recipe)[key]), provenance=False
-            )
+            actual = run(lambda key=key: _read(LazyArray(recipe)[key]))
+            assert_same(expected, actual, provenance=False)
+
+    @pytest.mark.parametrize("number", range(40))
+    def test_runs_of_integers_compose(self, files, number):
+        """One array of consecutive positions is its slice, read nothing for."""
+        recipe = recipe_case(number, files)
+        first = recipe.shape[0]
+        start = first // 2
+        for key in (np.arange(start, first), (np.arange(start, first), Ellipsis)):
+            out = LazyArray(recipe)[key]
+            assert isinstance(out, LazyArray)
+            expected = run(lambda key=key: recipe.load()[key])
+            assert_same(expected, run(lambda o=out: np.asarray(o)), provenance=False)
 
     @pytest.mark.parametrize("number", range(40))
     def test_filled_arrays_give_views(self, files, number):
@@ -223,6 +238,108 @@ class TestIndexing:
             actual = run(lambda axes=axes: LazyArray(recipe).transpose(*axes))
             assert_same(expected, actual, provenance=False)
         assert daso3._engine.lazy_reads() == before
+
+
+def _read(out):
+    """What a call gave, read: lazy arrays as the arrays they hold."""
+    return np.asarray(out) if isinstance(out, LazyArray) else out
+
+
+def _as_numpy(loaded, recipe, call):
+    """
+    Compare `call` on the array dascore loads with it on daso3's lazy array;
+    return what daso3's gave.
+    """
+    made = []
+
+    def ours():
+        made.append(call(LazyArray(recipe)))
+        return _read(made[-1])
+
+    assert_same(run(lambda: call(loaded)), run(ours), provenance=False)
+    return made[0] if made else None
+
+
+def _squeezes(shape):
+    """`squeeze` axes for this shape, refused ones among them."""
+    ones = [i for i, n in enumerate(shape) if n == 1]
+    long = [i for i, n in enumerate(shape) if n != 1]
+    out = [None, *ones, *(i - len(shape) for i in ones), tuple(ones), len(shape)]
+    out += [(ones[0], ones[0])] if ones else []
+    return out + long[:1] + [True]
+
+
+def _reshapes(shape):
+    """`reshape` arguments for this shape: new axes of length 1, and others."""
+    return [shape, (*shape, 1), (*shape, 1, 1), ((*shape, 1),), (-1,), shape[::-1]]
+
+
+class TestShapes:
+    """squeeze, reshape, copy and numpy's functions answer as numpy's."""
+
+    @pytest.mark.parametrize("number", range(40))
+    def test_squeeze(self, files, number):
+        """Length-1 axes go unread; refusals are numpy's."""
+        recipe = recipe_case(number, files)
+        loaded = recipe.load()
+        for axis in _squeezes(recipe.shape):
+            out = _as_numpy(loaded, recipe, lambda x, axis=axis: x.squeeze(axis))
+            if axis is not True and out is not None:
+                assert isinstance(out, LazyArray)
+        before = daso3._engine.lazy_reads()
+        assert isinstance(np.squeeze(LazyArray(recipe)), LazyArray)
+        assert isinstance(LazyArray(recipe).squeeze(), LazyArray)
+        assert daso3._engine.lazy_reads() == before
+
+    @pytest.mark.parametrize("number", range(40))
+    def test_reshape(self, files, number):
+        """New axes of length 1 at the end go unread; anything else reads."""
+        recipe = recipe_case(number, files)
+        loaded = recipe.load()
+        for shape in _reshapes(recipe.shape):
+            out = _as_numpy(loaded, recipe, lambda x, shape=shape: x.reshape(*shape))
+            appended = (shape and isinstance(shape[0], tuple)) or shape[:1] != (-1,)
+            if appended and shape != recipe.shape[::-1]:
+                assert isinstance(out, LazyArray)
+        ordered = _as_numpy(loaded, recipe, lambda x: x.reshape(x.shape, order="F"))
+        assert isinstance(ordered, np.ndarray)
+        moved = _as_numpy(loaded, recipe, lambda x: np.reshape(x, (*x.shape, 1)))
+        assert isinstance(moved, LazyArray)
+
+    def test_copy(self, files):
+        """A copy of an array not read is another lazy array of its samples."""
+        recipe = recipe_case(5, files)
+        loaded = recipe.load()
+        assert isinstance(_as_numpy(loaded, recipe, lambda x: x.copy()), LazyArray)
+        held = _as_numpy(loaded, recipe, lambda x: x.copy(order="F"))
+        assert isinstance(held, np.ndarray) and held.flags.writeable
+        array = LazyArray(recipe)
+        np.asarray(array)
+        assert isinstance(array.copy(), np.ndarray)
+
+    def test_numpy_functions(self, files):
+        """Numpy's functions read the array, but for those composed unread."""
+        recipe = recipe_case(7, files)
+        loaded = recipe.load()
+        shape = recipe.shape
+        composed = [
+            lambda x: np.broadcast_to(x, shape),
+            lambda x: np.broadcast_to(x, shape=shape),
+            lambda x: np.transpose(x),
+            lambda x: np.squeeze(x),
+        ]
+        for call in composed:
+            assert isinstance(_as_numpy(loaded, recipe, call), LazyArray)
+        read = [
+            lambda x: np.broadcast_to(x, (2, *shape)),
+            lambda x: np.mean(x),
+            lambda x: np.concatenate([x, x]),
+            lambda x: np.array_equal(x, x),
+            lambda x: np.broadcast_to(x, (0,)),
+        ]
+        for call in read:
+            _as_numpy(loaded, recipe, call)
+        assert np.broadcast_to(array := LazyArray(recipe), shape) is array
 
 
 class TestProtocol:

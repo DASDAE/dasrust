@@ -225,3 +225,37 @@ fn numpy_refusals_of_transpose_and_squeeze() {
         assert_eq!(recipe.squeeze(axis).unwrap_err().kind, Kind::Value);
     }
 }
+
+#[test]
+fn squeezing_named_axes_as_numpy() {
+    let mut named = 0;
+    for seed in 0..500 {
+        let Case { recipe, dense, .. } = case(seed);
+        let shape = recipe.shape();
+        let ndim = shape.len() as i64;
+        let ones: Vec<usize> = (0..shape.len()).filter(|&a| shape[a] == 1).collect();
+        let all = recipe.squeezed(None).unwrap();
+        let mut expected = dense.clone();
+        for &axis in ones.iter().rev() {
+            expected = expected.squeeze(axis);
+        }
+        assert_eq!(all.shape(), expected.shape, "seed {seed}");
+        if let Some(&axis) = ones.first() {
+            named += 1;
+            let one = recipe.squeezed(Some(&[axis as i64 - ndim])).unwrap();
+            assert_eq!(one.shape(), dense.squeeze(axis).shape, "seed {seed}");
+            let twice = recipe.squeezed(Some(&[axis as i64, axis as i64 - ndim]));
+            assert_eq!(
+                twice.unwrap_err(),
+                Error::new(Kind::Value, "duplicate value in 'axis'")
+            );
+        }
+        let far = recipe.squeezed(Some(&[ndim])).unwrap_err();
+        assert_eq!(far.kind, Kind::Axis, "seed {seed}");
+        if let Some(axis) = shape.iter().position(|&n| n != 1) {
+            let long = recipe.squeezed(Some(&[axis as i64])).unwrap_err();
+            assert_eq!(long.kind, Kind::Value, "seed {seed}");
+        }
+    }
+    assert!(named > 50, "{named} cases had an axis of length 1");
+}

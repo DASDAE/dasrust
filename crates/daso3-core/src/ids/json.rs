@@ -96,7 +96,13 @@ pub fn float_repr(x: f64) -> String {
     if x == 0.0 {
         return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
     }
-    let text = format!("{x:e}");
+    // The shortest length that reads back, then the digits of that length
+    // closest to the value, which is how Python picks among them.
+    let shortest = format!("{x:e}");
+    let length = shortest
+        .split_once('e')
+        .map_or(0, |(m, _)| m.chars().filter(char::is_ascii_digit).count());
+    let text = format!("{:.*e}", length.saturating_sub(1), x);
     let (mantissa, exponent) = text.split_once('e').expect("exponent form");
     let exponent: i64 = exponent.parse().expect("an integer exponent");
     let (sign, mantissa) = match mantissa.strip_prefix('-') {
@@ -175,6 +181,9 @@ mod tests {
             (-2.5e-310, "-2.5e-310"),
             (1.7976931348623157e308, "1.7976931348623157e+308"),
             (0.1f32 as f64, "0.10000000149011612"),
+            // 17 digits, where more than one spelling reads back
+            (2065594985630696.2, "2065594985630696.2"),
+            (-243915020125850.12, "-243915020125850.12"),
         ];
         for (x, text) in cases {
             assert_eq!(float_repr(x), text);

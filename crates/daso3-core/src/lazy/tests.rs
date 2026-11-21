@@ -179,21 +179,21 @@ fn generated_tilings_refuse_a_moved_box() {
 fn joins_refuse_what_does_not_line_up() {
     let Case { recipe, .. } = case(11);
     let other = recipe.expand(0);
-    let error = super::join::concat(&[&recipe, &other], 0).unwrap_err();
+    let error = super::join::concat(&[&recipe, &other], 0, None).unwrap_err();
     assert!(
         error.message.ends_with("dimensions cannot be combined."),
         "{}",
         error.message
     );
-    let error = super::join::concat(&[&recipe], 9).unwrap_err();
+    let error = super::join::concat(&[&recipe], 9, None).unwrap_err();
     assert!(
         error.message.starts_with("Axis 9 is outside"),
         "{}",
         error.message
     );
-    let longer = super::join::concat(&[&recipe, &recipe], 0).unwrap();
+    let longer = super::join::concat(&[&recipe, &recipe], 0, None).unwrap();
     if recipe.ndim() > 1 {
-        let error = super::join::concat(&[&recipe, &longer], 1).unwrap_err();
+        let error = super::join::concat(&[&recipe, &longer], 1, None).unwrap_err();
         assert!(
             error.message.contains("cannot be joined on axis 1"),
             "{}",

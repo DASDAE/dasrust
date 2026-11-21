@@ -314,7 +314,7 @@ pub fn step(rng: &mut Rng, recipe: &Recipe, dense: &Dense) -> (Recipe, Dense) {
     match rng.below(5) {
         4 if ndim > 0 => {
             let axis = rng.below(ndim);
-            let joined = super::join::concat(&[recipe, recipe], axis as i64).unwrap();
+            let joined = super::join::concat(&[recipe, recipe], axis as i64, None).unwrap();
             (joined, dense.concat(dense, axis))
         }
         0 if ndim > 0 => {

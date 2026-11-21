@@ -17,7 +17,7 @@ use daso3_core::values::store::{Buffer, Held};
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyEllipsis, PySlice, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PySlice, PyTuple};
 
 use crate::convert::{dtype_in, dtype_out, num_in, numpy};
 
@@ -88,13 +88,20 @@ fn layout_of(array: &Bound<'_, PyAny>) -> PyResult<(usize, Vec<usize>, Vec<isize
 }
 
 /// A memory source reading an array where it lies.
-fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
-    let dtype = dtype_in(&array.getattr("dtype")?)?;
-    if dtype.dtype.kind() == 'O' {
+/// A dtype a lazy array holds: any but objects, whose samples are
+/// references the engine does not own.
+fn sample_dtype(dtype: &Bound<'_, PyAny>) -> PyResult<CoordDType> {
+    let out = dtype_in(dtype)?;
+    if out.dtype.kind() == 'O' {
         return Err(PyTypeError::new_err(
             "daso3 lazy arrays do not hold objects.",
         ));
     }
+    Ok(out)
+}
+
+fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
+    let dtype = sample_dtype(&array.getattr("dtype")?)?;
     let (ptr, shape, strides) = layout_of(array)?;
     let item = dtype.dtype.itemsize() as isize;
     let (mut low, mut high) = (0isize, item);
@@ -150,7 +157,7 @@ fn dascore_recipe(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let py = data.py();
     let parts = edge(py)?.getattr("parts")?.call1((data,))?;
     let shape: Vec<i64> = parts.get_item(0)?.extract()?;
-    let dtype = dtype_in(&parts.get_item(1)?)?;
+    let dtype = sample_dtype(&parts.get_item(1)?)?;
     let axes: Vec<Vec<i64>> = parts.get_item(2)?.extract()?;
     let columns = parts.get_item(3)?;
     let column = |name: &str| columns.get_item(name);
@@ -168,12 +175,12 @@ fn dascore_recipe(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
         if let Some(d) = dtypes.get(text) {
             return Ok(d.clone());
         }
-        let d = dtype_in(&numpy(py)?.getattr("dtype")?.call1((text,))?)?;
+        let d = sample_dtype(&numpy(py)?.getattr("dtype")?.call1((text,))?)?;
         dtypes.insert(text.to_string(), d.clone());
         Ok(d)
     };
     let mut sources: Vec<Source> = vec![];
-    let mut seen: HashMap<String, u32> = HashMap::new();
+    let mut seen = HashMap::new();
     let mut casts: Vec<CoordDType> = vec![];
     let mut cast_codes: HashMap<String, u32> = HashMap::new();
     let mut block_sources = vec![];
@@ -208,20 +215,14 @@ fn dascore_recipe(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
                 on_change: OnChange::Refuse,
             })
         };
-        let name = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{}",
+        // Every field apart, and a value by its type and repr, so 1, 1.0
+        // and True are three values and no two fields run together.
+        let value = values[m].get_type().name()?.to_string() + &values[m].repr()?.to_string();
+        let name = (
             filled[m],
-            path[m],
-            format[m],
-            version[m],
-            key[m],
-            origin_id[m],
-            stored[m],
-            offsets[m],
-            chunk_rows[m],
-            mtime[m],
-            size[m],
-            values[m].repr()?
+            (&path[m], &format[m], &version[m], &key[m], &origin_id[m]),
+            (&stored[m], &offsets[m], chunk_rows[m], mtime[m], size[m]),
+            value,
         );
         let code = *seen.entry(name).or_insert_with(|| {
             sources.push(source);
@@ -516,21 +517,21 @@ impl LazyArray {
     /// read them.
     fn axes(&self, given: &Bound<'_, PyTuple>) -> Option<Vec<i64>> {
         let ndim = self.recipe.ndim() as i64;
-        let reversed = || Some((0..ndim).rev().collect());
-        match given.len() {
-            0 => reversed(),
-            1 => {
-                let first = given.get_item(0).ok()?;
-                if first.is_none() {
-                    return reversed();
-                }
-                first
-                    .extract::<Vec<i64>>()
-                    .or_else(|_| first.extract::<i64>().map(|a| vec![a]))
-                    .ok()
-            }
-            _ => given.extract::<Vec<i64>>().ok(),
+        let first = given.get_item(0).ok();
+        if given.is_empty() || (given.len() == 1 && first.as_ref().is_some_and(|x| x.is_none())) {
+            return Some((0..ndim).rev().collect());
         }
+        let items: Vec<Bound<'_, PyAny>> = match first.filter(|_| given.len() == 1) {
+            Some(one) if !one.is_instance_of::<PyInt>() => {
+                one.try_iter().ok()?.collect::<PyResult<_>>().ok()?
+            }
+            _ => given.iter().collect(),
+        };
+        // numpy takes axes as integers only, a bool not among them.
+        if items.iter().any(|x| x.is_instance_of::<PyBool>()) {
+            return None;
+        }
+        items.iter().map(|x| x.extract::<i64>().ok()).collect()
     }
 }
 
@@ -680,7 +681,19 @@ pub fn lazy_concat(
     axis: i64,
 ) -> PyResult<LazyArray> {
     let recipes: Vec<&Recipe> = arrays.iter().map(|a| &a.get().recipe).collect();
-    daso3_core::lazy::join::concat(&recipes, axis)
+    let dtypes = arrays
+        .iter()
+        .map(|a| dtype_out(py, a.get().recipe.dtype()))
+        .collect::<PyResult<Vec<_>>>()?;
+    let promoted = match dtypes.is_empty() {
+        true => None,
+        false => Some(sample_dtype(
+            &numpy(py)?
+                .getattr("result_type")?
+                .call1(PyTuple::new(py, dtypes)?)?,
+        )?),
+    };
+    daso3_core::lazy::join::concat(&recipes, axis, promoted)
         .map(LazyArray::of)
         .map_err(|e| to_py(py, e))
 }

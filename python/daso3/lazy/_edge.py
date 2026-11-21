@@ -40,4 +40,6 @@ def parts(data) -> tuple:
         columns[name] = [None if pd.isna(x) else int(x) for x in rows[name]]
     columns["filled"] = rows["filled"].astype(bool).tolist()
     columns["value"] = rows["value"].tolist()
-    return found.shape, found.dtype, axes, columns
+    # The dtype numpy allocates, which gives a zero-width text dtype a width.
+    dtype = np.empty(0, found.dtype).dtype
+    return found.shape, dtype, axes, columns

@@ -122,10 +122,14 @@ impl Plan {
     }
 }
 
+/// Whether numpy makes a conversion the same way for every sample, with
+/// no error its `errstate` could raise: not float to integer, nothing to
+/// bool, and not float64 to float32, which overflows.
 fn step_is_native(from: Prim, to: Prim) -> bool {
     match (from, to) {
         (_, Prim::Bool) => from == Prim::Bool,
         (Prim::Float(_), Prim::Int(_)) => false,
+        (Prim::Float(FloatTy::F64), Prim::Float(FloatTy::F32)) => false,
         _ => true,
     }
 }
@@ -277,6 +281,9 @@ mod tests {
         assert!(Plan::new(&dt("<i8"), None, &dt("|b1")).is_none());
         assert!(Plan::new(&dt("<f8"), None, &dt(">f8")).is_none());
         assert!(Plan::new(&dt("<i8"), Some(&dt("<f4")), &dt("<i8")).is_none());
+        // float64 to float32 overflows, which numpy's errstate may raise
+        assert!(Plan::new(&dt("<f8"), None, &dt("<f4")).is_none());
+        assert!(Plan::new(&dt("<f4"), None, &dt("<f8")).is_some());
     }
 
     #[test]
@@ -295,9 +302,9 @@ mod tests {
         // big-endian int32 read swapped
         let v = run(">i4", None, "<f8", &7i32.to_be_bytes());
         assert_eq!(f64::from_le_bytes(v.try_into().unwrap()), 7.0);
-        // float64 through float32 rounds once there
-        let v = run("<f8", Some("<f4"), "<f8", &0.1f64.to_le_bytes());
-        assert_eq!(f64::from_le_bytes(v.try_into().unwrap()), 0.1f32 as f64);
+        // int32 through float32 rounds once there
+        let v = run("<i4", Some("<f4"), "<f8", &16_777_217i32.to_le_bytes());
+        assert_eq!(f64::from_le_bytes(v.try_into().unwrap()), 16_777_216.0);
     }
 
     #[test]

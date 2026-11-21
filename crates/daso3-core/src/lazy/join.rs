@@ -7,11 +7,11 @@ use super::block::{Block, Member, NEW_AXIS};
 use super::error::{Error, Result, py_tuple};
 use super::recipe::Recipe;
 use crate::coords::numeric::CoordDType;
-use crate::values::DType;
 
 /// The arrays laid end to end along `axis`, which may count from the end;
-/// they agree on every other axis. The output's dtype is their promotion.
-pub fn concat(recipes: &[&Recipe], axis: i64) -> Result<Recipe> {
+/// they agree on every other axis. The output's dtype is `dtype`, numpy's
+/// `result_type` of theirs, which the caller states.
+pub fn concat(recipes: &[&Recipe], axis: i64, dtype: Option<CoordDType>) -> Result<Recipe> {
     let Some(first) = recipes.first() else {
         return Err(Error::parameter("At least one array is needed."));
     };
@@ -42,7 +42,7 @@ pub fn concat(recipes: &[&Recipe], axis: i64) -> Result<Recipe> {
         );
         return Err(Error::parameter(msg));
     }
-    let dtype = promoted(recipes)?;
+    let dtype = dtype.unwrap_or_else(|| first.dtype().clone());
     let blocks: Vec<_> = recipes.iter().map(|r| r.block()).collect();
     let width = blocks.iter().map(|b| b.ndim()).max().unwrap_or(ndim);
     let mut shape = shapes[0].clone();
@@ -83,21 +83,4 @@ fn padded(mut member: Member, width: usize) -> Member {
     member.src_start.extend(std::iter::repeat_n(0, extra));
     member.src_extent.extend(std::iter::repeat_n(0, extra));
     member
-}
-
-/// `np.result_type` of the arrays' dtypes: one dtype kept as it is, else
-/// numbers promoted, in native byte order.
-fn promoted(recipes: &[&Recipe]) -> Result<CoordDType> {
-    let first = recipes[0].dtype();
-    if recipes.iter().all(|r| r.dtype() == first) {
-        return Ok(first.clone());
-    }
-    let dtypes: Vec<&DType> = recipes.iter().map(|r| &r.dtype().dtype).collect();
-    DType::promote_all(dtypes.iter().copied())
-        .filter(|d| !matches!(d, DType::Opaque(_)))
-        .map(CoordDType::native)
-        .ok_or_else(|| {
-            let names: Vec<String> = dtypes.iter().map(|d| d.to_string()).collect();
-            Error::parameter(format!("Arrays of {} cannot be joined.", names.join(", ")))
-        })
 }

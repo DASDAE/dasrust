@@ -23,7 +23,7 @@ producers = [
 [core]
 pure = [
     "Inventory", "annotation_loader", "annotations", "inventory",
-    "inventory_loader",
+    "inventory_loader", "provider",
 ]
 producers = [
     "PatchSummary", "attrs", "patch_meta", "processor", "source", "spool",

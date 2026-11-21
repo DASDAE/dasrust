@@ -10,13 +10,13 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
-    "dascore @ git+https://github.com/DASDAE/dascore@aa861252397c476ebda899cceda7e9748e1b2351",
+    "dascore @ git+file:///home/derrick/Gits/dascore@ac3c49f435bb7c4bb5b604dd537259734ad3603c",
 ]
 
 [project.optional-dependencies]
 test = [
     # dascore's optional readers, so the tests can read every test file.
-    "dascore[extras] @ git+https://github.com/DASDAE/dascore@aa861252397c476ebda899cceda7e9748e1b2351",
+    "dascore[extras] @ git+file:///home/derrick/Gits/dascore@ac3c49f435bb7c4bb5b604dd537259734ad3603c",
     "pytest",
     "pytest-xdist",
 ]

@@ -6,6 +6,7 @@ pub mod dasdae;
 pub mod eligible;
 pub mod format;
 pub mod h5;
+pub mod ingest;
 pub mod read;
 pub mod scan;
 pub mod switch;

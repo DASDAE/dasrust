@@ -10,6 +10,7 @@ kernel declines go to dascore's reader whole, with dascore's results.
 """
 
 import contextlib
+import shutil
 import warnings
 from fractions import Fraction
 
@@ -219,6 +220,43 @@ class TestWritten:
         both(lambda dc: dc.scan(tmp_path))
         both(lambda dc: dc.scan_to_df(tmp_path))
         both(lambda dc: dc.scan(tmp_path, ext=".h5"))
+
+    def test_spool_rows(self, tmp_path):
+        """A spool's rows of a written file fill natively."""
+        path = _write(tmp_path, "example", "2")
+        _, read = _native(lambda: both(lambda dc: dc.spool(path)[0]))
+        assert read
+        selected = lambda dc: dc.spool(path).select(time=(None, T0))[0]  # noqa: E731
+        _, read = _native(lambda: both(selected))
+        assert read
+
+
+class TestIngest:
+    """A directory of written files, indexed fresh by each library: equal
+    contents and patches, its DASDAE files made into records natively.
+    """
+
+    NAMES = ("example", "float32", "string_coord", "irregular_time", "history")
+
+    def test_directory(self, tmp_path):
+        """Hive folders of written files, a junk file among them."""
+        source = tmp_path / "source"
+        for i, name in enumerate(self.NAMES):
+            folder = source / f"station={i % 2}"
+            folder.mkdir(parents=True, exist_ok=True)
+            dc.write(CASES[name], folder / f"{name}.h5", "DASDAE")
+        (source / "junk.txt").write_text("not data")
+        paths = {
+            lib: shutil.copytree(source, tmp_path / lib) for lib in ("dascore", "daso3")
+        }
+
+        def seen(dc):
+            spool = dc.spool(paths[dc.__name__]).update(progress=None)
+            return len(spool), spool.get_contents(), list(spool)
+
+        decoded, read = _native(lambda: both(seen))
+        assert decoded >= len(self.NAMES)
+        assert read
 
 
 class TestRegistry:

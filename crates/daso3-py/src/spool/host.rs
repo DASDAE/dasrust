@@ -83,27 +83,42 @@ impl<'py> PyHost<'py> {
 
     fn scanned(&self, root: &Path, units: &[Scan]) -> PyResult<Vec<Record>> {
         let py = self.py;
-        let paths = PyList::new(py, units.iter().map(|u| u.abs.as_os_str()))?;
         let config = python!(py, "dascore.config", "config_context")?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("max_shift", self.max_shift)?;
         let context = config.call((), Some(&kwargs))?;
         context.call_method0("__enter__")?;
-        let summaries =
-            match &self.client {
-                None => {
-                    let kwargs = PyDict::new(py);
-                    kwargs.set_item("progress", &self.progress)?;
-                    kwargs.set_item("snap", py.None())?;
-                    kwargs.set_item("on_error", &self.on_error)?;
-                    python!(py, "dascore", "scan")?.call((&paths,), Some(&kwargs))
-                }
-                Some(client) => python!(py, "dascore.io.index.indexer", "_scan_with_client")?
-                    .call1((&paths, client, &self.progress, py.None(), &self.on_error)),
-            };
+        let out = match &self.client {
+            // the files a native kernel reads become records natively
+            None => crate::io::ingest::records(py, root, units, &|paths| {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("progress", &self.progress)?;
+                kwargs.set_item("snap", py.None())?;
+                kwargs.set_item("on_error", &self.on_error)?;
+                python!(py, "dascore", "scan")?.call((paths,), Some(&kwargs))
+            }),
+            Some(client) => self.client_scanned(root, units, client),
+        };
         let none = py.None();
         context.call_method1("__exit__", (&none, &none, &none))?;
-        let summaries = summaries?;
+        out
+    }
+
+    fn client_scanned(
+        &self,
+        root: &Path,
+        units: &[Scan],
+        client: &Bound<'py, PyAny>,
+    ) -> PyResult<Vec<Record>> {
+        let py = self.py;
+        let paths = PyList::new(py, units.iter().map(|u| u.abs.as_os_str()))?;
+        let summaries = python!(py, "dascore.io.index.indexer", "_scan_with_client")?.call1((
+            &paths,
+            client,
+            &self.progress,
+            py.None(),
+            &self.on_error,
+        ))?;
         let mtimes = PyDict::new(py);
         let sizes = PyDict::new(py);
         let text = python!(py, "builtins", "str")?;

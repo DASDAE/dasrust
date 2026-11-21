@@ -437,3 +437,8 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.utils._checked_positions" = "c3dfb2493e5adb4eb3598ff6b6a298fe"
 "dascore.io.dasdae.utils._read_coord" = "53d1a948bdb2497dcf940b617ee0dbfd"
 
+["crates/daso3-py/src/io/ingest.rs::records"]
+"dascore.io.index.ingest.summaries_to_records" = "5f8ab4bf3cff9712a9d21e920f6d4084"
+"dascore.io.index.ingest.patch_record" = "d5a572ec603c0ee1a921db038b206703"
+"dascore.io.index.ingest._coord_record" = "ad04855f6cd0c1ff723ee5e637836d97"
+"dascore.io.index.ingest._warn_unstored_runs" = "f3928f149e9c00e5f20b694cb0457388"

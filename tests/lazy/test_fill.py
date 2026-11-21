@@ -108,7 +108,10 @@ class TestConstants:
 
 
 class TestStored:
-    """Stored arrays are read through dascore's readers on the calling thread."""
+    """
+    Stored arrays are read through dascore's readers on the calling thread,
+    with native readers off.
+    """
 
     def test_window_of_a_file(self, stored):
         """A window of a DASDAE file reads as dascore reads it."""
@@ -134,7 +137,8 @@ class TestStored:
 
         monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
         marker.set("caller")
-        np.asarray(LazyArray(patch._source))
+        with daso3.native_readers(False):
+            np.asarray(LazyArray(patch._source))
         assert seen == [(threading.get_ident(), "caller")]
 
     def test_one_resource_is_opened_once(self, stored, monkeypatch):
@@ -152,7 +156,8 @@ class TestStored:
 
         monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
         before = daso3._engine.lazy_reads()
-        out = np.asarray(LazyArray(recipe))
+        with daso3.native_readers(False):
+            out = np.asarray(LazyArray(recipe))
         assert np.array_equal(out, np.concatenate([patch.data, patch.data[:50]]))
         assert len(opened) == 1
         assert daso3._engine.lazy_reads() - before == 2

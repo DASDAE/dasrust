@@ -5,7 +5,7 @@
 
 mod directory;
 mod frame;
-mod host;
+pub(crate) mod host;
 mod load;
 mod memory;
 mod select;

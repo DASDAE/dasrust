@@ -1,0 +1,13 @@
+//! Values as numpy holds them: dtypes, scalars, exact arithmetic, typed
+//! columns and stores.
+
+pub mod column;
+pub mod dtype;
+pub mod exact;
+pub mod num;
+pub mod store;
+
+pub use column::Column;
+pub use dtype::{DType, FloatTy, IntTy, NumTy, Opaque, TimeTy, TimeUnit};
+pub use num::{NAT, Num, NumError};
+pub use store::Store;

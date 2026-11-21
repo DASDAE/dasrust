@@ -1,0 +1,65 @@
+//! dascore's identity hashes: `H`, `hash_array` and the scalar token.
+
+use blake2::Blake2bVar;
+use blake2::digest::{Update, VariableOutput};
+
+use super::json::Json;
+use crate::values::num::Num;
+
+/// The identity scheme version `H` hashes into every id.
+const SCHEME: i128 = 1;
+
+/// The 32 character hex BLAKE2b-128 digest of some byte slices.
+pub fn digest(parts: &[&[u8]]) -> String {
+    let mut hasher = Blake2bVar::new(16).expect("16 is a valid BLAKE2b size");
+    for part in parts {
+        hasher.update(part);
+    }
+    let mut buf = [0u8; 16];
+    hasher
+        .finalize_variable(&mut buf)
+        .expect("the buffer is the digest size");
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `H(domain, payload, encoded=True)`.
+pub fn h(domain: &str, payload: Json) -> String {
+    let doc = Json::List(vec![Json::Int(SCHEME), Json::str(domain), payload]);
+    digest(&[doc.compact().as_bytes()])
+}
+
+/// `hash_array(a)` for an array whose dtype is described by `descr` (its
+/// `dtype.str`, or the JSON list of a record's fields) and whose C-order
+/// bytes are `bytes`, in the byte order `descr` states.
+pub fn hash_array(descr: Json, shape: &[usize], bytes: &[u8]) -> String {
+    let dims = shape.iter().map(|x| Json::Int(*x as i128)).collect();
+    let header = Json::List(vec![descr, Json::List(dims)]).spaced();
+    let size = (header.len() as u64).to_le_bytes();
+    digest(&[&size, header.as_bytes(), bytes])
+}
+
+/// `hash_array(np.asarray([x]))`, or None where that array would hold
+/// objects (an int past uint64), which `hash_array` refuses.
+pub fn hash_scalar(value: Num) -> Option<String> {
+    let (descr, bytes) = value.array_bytes()?;
+    Some(hash_array(Json::Str(descr), &[1], &bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_is_blake2b_128() {
+        // hashlib.blake2b(b"", digest_size=16).hexdigest()
+        assert_eq!(digest(&[]), "cae66941d9efbd404e4d88758ea67670");
+    }
+
+    #[test]
+    fn header_uses_default_separators() {
+        let a = hash_array(Json::str("<f8"), &[0], &[]);
+        let header = r#"["<f8", [0]]"#;
+        let b = digest(&[&(header.len() as u64).to_le_bytes(), header.as_bytes()]);
+        assert_eq!(a, b);
+    }
+}

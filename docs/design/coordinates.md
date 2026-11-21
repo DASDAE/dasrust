@@ -360,7 +360,8 @@ Warnings cross from Rust as values and are emitted in Python with `skip_file_pre
 
 ```
 ids/        json.rs (Python json.dumps subset), blake.rs (H, hash_array, hash_scalar)
-values/     dtype.rs, num.rs (numpy kinds + NEP 50), exact.rs (i128 fractions), store.rs (typed immutable buffers, byte order, views)
+values/     dtype.rs, num.rs (numpy kinds + NEP 50), exact.rs (i128 fractions), column.rs (typed native columns, numpy casts),
+            store.rs (immutable buffers under their id, byte order)
 coords/     run.rs, exact_grid.rs, float_grid.rs, window.rs, blank.rs, numeric.rs (validation, offsets, direction, bounds, values),
             build.rs (2.1 dispatch, range, inference, declared step, released snap), index.rs (2.2),
             select.rs (2.3), change.rs (2.4), query.rs (2.5), seams.rs (discontinuities, run records, gap tolerance),

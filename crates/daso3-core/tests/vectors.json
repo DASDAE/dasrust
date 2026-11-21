@@ -1,0 +1,277 @@
+{
+ "json": [
+  {
+   "text": "",
+   "dumped": "\"\""
+  },
+  {
+   "text": "m",
+   "dumped": "\"m\""
+  },
+  {
+   "text": "\"q\"",
+   "dumped": "\"\\\"q\\\"\""
+  },
+  {
+   "text": "back\\slash",
+   "dumped": "\"back\\\\slash\""
+  },
+  {
+   "text": "\n\r\t\b\f",
+   "dumped": "\"\\n\\r\\t\\b\\f\""
+  },
+  {
+   "text": "\u0000\u001f\u007f",
+   "dumped": "\"\\u0000\\u001f\\u007f\""
+  },
+  {
+   "text": "\u00b0C",
+   "dumped": "\"\\u00b0C\""
+  },
+  {
+   "text": "\u00b5m",
+   "dumped": "\"\\u00b5m\""
+  },
+  {
+   "text": "\ud83d\ude00",
+   "dumped": "\"\\ud83d\\ude00\""
+  }
+ ],
+ "arrays": [
+  {
+   "descr": "<f8",
+   "shape": [],
+   "bytes": "000000000000f83f",
+   "hash": "64c40ebf770f8a076dd9a1d7665415e5"
+  },
+  {
+   "descr": "<f8",
+   "shape": [
+    0
+   ],
+   "bytes": "",
+   "hash": "03e3a49c51d0af01375e26280e1f52e6"
+  },
+  {
+   "descr": "<f8",
+   "shape": [
+    4
+   ],
+   "bytes": "9a9999999999b93f00000000000004c0000000000000f87f000000000000f07f",
+   "hash": "d2949a3ea5e6836bca0d8e67db2ad235"
+  },
+  {
+   "descr": ">f8",
+   "shape": [
+    2
+   ],
+   "bytes": "3fb999999999999ac004000000000000",
+   "hash": "7819ee20a83fcd855ac4ff88cb5276d5"
+  },
+  {
+   "descr": "<f4",
+   "shape": [
+    2
+   ],
+   "bytes": "0000a03f00004040",
+   "hash": "53e37c95e0d9e9f8b386d5a6e69ba642"
+  },
+  {
+   "descr": "|i1",
+   "shape": [
+    2
+   ],
+   "bytes": "fd07",
+   "hash": "f8a91ddc4292bb5637995f1311917e7f"
+  },
+  {
+   "descr": "<i2",
+   "shape": [
+    2,
+    3
+   ],
+   "bytes": "010002000300040005000600",
+   "hash": "e53aefb9cd4c3842987ada38afd03e8f"
+  },
+  {
+   "descr": "<u8",
+   "shape": [
+    2
+   ],
+   "bytes": "ffffffffffffffff0000000000000000",
+   "hash": "42e1f9d02eb83e8e736f20b2b4a81084"
+  },
+  {
+   "descr": "<M8[ns]",
+   "shape": [
+    3
+   ],
+   "bytes": "00000000000000000500000000000000f9ffffffffffffff",
+   "hash": "df518594f63426632c8929dcd05d16cb"
+  },
+  {
+   "descr": "<M8[s]",
+   "shape": [
+    2
+   ],
+   "bytes": "000000000000008000e10b5e00000000",
+   "hash": "7cb920c4b6bdc489b6f553fe923d0a35"
+  },
+  {
+   "descr": "<m8[us]",
+   "shape": [
+    2
+   ],
+   "bytes": "03000000000000000400000000000000",
+   "hash": "dfcda44f4630bd41faf8f205d4447a85"
+  },
+  {
+   "descr": "|b1",
+   "shape": [
+    2
+   ],
+   "bytes": "0100",
+   "hash": "c1b4c5f532688762785fda40b5b5fc62"
+  },
+  {
+   "descr": "<U3",
+   "shape": [
+    3
+   ],
+   "bytes": "610000000000000000000000620000006300000064000000e90000000000000000000000",
+   "hash": "7028f88a8ddaf10db479dc2aaa784898"
+  },
+  {
+   "descr": ">i4",
+   "shape": [
+    2
+   ],
+   "bytes": "0000000100000002",
+   "hash": "f7704c82cf18722af96d34f7a4048ead"
+  }
+ ],
+ "scalars": [
+  {
+   "kind": "pyint",
+   "value": "1",
+   "hash": "8db9bf58e9fb9c7c1aa7c1fa515e5ca7"
+  },
+  {
+   "kind": "pyint",
+   "value": "-1099511627776",
+   "hash": "1960ec5ae42d05f29d9e2f4a575b80c4"
+  },
+  {
+   "kind": "pyint",
+   "value": "9223372036854775808",
+   "hash": "38a04ac8302bce390b6ce575031b8709"
+  },
+  {
+   "kind": "pyfloat",
+   "value": "1.5",
+   "hash": "6a41770930ec2dadcac42fb17bab1300"
+  },
+  {
+   "kind": "pyfloat",
+   "value": "-0.0",
+   "hash": "2cd32f940e5b4c1e12c435267d94de5f"
+  },
+  {
+   "kind": "int",
+   "dtype": "|i1",
+   "value": "-3",
+   "hash": "c45c4570c4903fb4def09bdf8022183a"
+  },
+  {
+   "kind": "int",
+   "dtype": "<u2",
+   "value": "65535",
+   "hash": "45150f6bc25d137d3533b89becfb86e6"
+  },
+  {
+   "kind": "int",
+   "dtype": "<i8",
+   "value": "4611686018427387904",
+   "hash": "e1bd58e6c5f5005990736b47f989deb9"
+  },
+  {
+   "kind": "float",
+   "dtype": "<f4",
+   "value": "1.100000023841858",
+   "hash": "bb37cd608ade60d1513d690ab82e76f2"
+  },
+  {
+   "kind": "float",
+   "dtype": "<f8",
+   "value": "0.1",
+   "hash": "1517f818b06a348f53e8807fd0227bd9"
+  },
+  {
+   "kind": "time",
+   "value": "5",
+   "unit": "ns",
+   "delta": false,
+   "hash": "4ff873d017661199bcdac883379af834"
+  },
+  {
+   "kind": "time",
+   "value": "-2",
+   "unit": "ms",
+   "delta": true,
+   "hash": "97816fa2aab8833e3a1ca6660350622f"
+  }
+ ],
+ "payloads": [
+  {
+   "domain": "coord",
+   "payload": [
+    "dascore.core.coords.NumericCoord",
+    null,
+    [
+     10
+    ],
+    "int64",
+    []
+   ],
+   "id": "4ccd15a6e55e57406abfafc4ef612b9d"
+  },
+  {
+   "domain": "coord",
+   "payload": [
+    "a",
+    "m",
+    [
+     3,
+     2
+    ],
+    "float64",
+    [
+     [
+      "grid",
+      0,
+      1,
+      1,
+      0,
+      10
+     ]
+    ]
+   ],
+   "id": "c29c51f56c4eb79a6e8a3686bc58f5ad"
+  },
+  {
+   "domain": "operation",
+   "payload": [
+    1180591620717411303424,
+    -1,
+    "\u00e9",
+    [
+     [],
+     [
+      null
+     ]
+    ]
+   ],
+   "id": "3de01f6571ca657276636563dabb3ef7"
+  }
+ ]
+}

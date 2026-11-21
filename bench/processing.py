@@ -10,7 +10,7 @@ runs the call listed in CALLS.
 
     OMP_NUM_THREADS=1 .venv/bin/python bench/processing.py LABEL
 
-writes bench/results/LABEL.json: per method and patch, "pass", "fail"
+writes bench/results/tally/LABEL.json: per method and patch, "pass", "fail"
 (with the first difference), "dascore raises" (the example fails on
 dascore's own patch, so nothing is measured), "unstable" (two runs on
 dascore differ, as an unseeded generator makes them) or "uncompared" (it
@@ -40,7 +40,7 @@ from dascore.utils.identity import _WARNED_RANDOM_IDS
 from boundary import Outcome, assert_same
 from proc.signal_cases import build_signal, signal_case
 
-RESULTS = Path(__file__).parent / "results"
+RESULTS = Path(__file__).parent / "results" / "tally"
 MVP = (Path(__file__).parents[1] / "docs" / "mvp_api.md").read_text()
 EXAMPLE = "dc.get_example_patch()"
 # Generated stand-ins for the example patch: two dimensions, distance and time.
@@ -216,7 +216,7 @@ def measure(code: str, seed=None) -> str:
 def main():
     """Measure every method and viz function, and write the tally."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("label", help="the result's name: bench/results/LABEL.json")
+    parser.add_argument("label", help="the tally's name: results/tally/LABEL.json")
     args = parser.parse_args()
     targets = [(n, getattr(dascore.Patch, n).__doc__) for n in methods()]
     space = type(dascore.get_example_patch().viz)

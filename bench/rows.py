@@ -68,6 +68,73 @@ def _repeat(n, call):
         call()
 
 
+def _example(dc):
+    """The example patch, in dc's class."""
+    return dc.get_example_patch()
+
+
+def _arrays(dc):
+    """The example patch's data and its coordinates as arrays, with a rider."""
+    patch = dc_example()
+    distance = patch.get_array("distance")
+    coords = {
+        "time": patch.get_array("time"),
+        "distance": distance,
+        "lat": ("distance", np.linspace(0, 1, len(distance))),
+    }
+    return patch.data, coords
+
+
+def _six(dc):
+    """The example patch with six coordinates: the dims and four riders."""
+    patch = dc.get_example_patch()
+    shape, n = patch.shape, patch.shape[0]
+    return patch.update_coords(
+        lat=("distance", np.linspace(0, 1, n)),
+        lon=("distance", np.linspace(5, 6, n)),
+        quality=(("distance", "time"), np.zeros(shape)),
+        _index=("time", np.arange(shape[1])),
+    )
+
+
+def _gate(name, call):
+    """A row timing a gate function on the example patch."""
+    return Row(
+        f"{name} on the example patch", call=lambda dc, p: call(p), setup=_example
+    )
+
+
+# The gate subset, each in its first form of tests/proc/test_gate.py.
+GATE = {
+    "pass_filter": lambda p: p.pass_filter(time=(None, 50)),
+    "decimate": lambda p: p.decimate(time=2),
+    "resample": lambda p: p.resample(time=np.timedelta64(8, "ms")),
+    "interpolate": lambda p: p.interpolate(time=p.get_array("time")[::3]),
+    "detrend": lambda p: p.detrend("time"),
+    "demean": lambda p: p.demean("time"),
+    "taper": lambda p: p.taper(time=0.05),
+    "normalize": lambda p: p.normalize("time"),
+    "standardize": lambda p: p.standardize("time"),
+    "dft": lambda p: p.dft("time"),
+    "idft": lambda p: p.dft("time").idft(),
+    "hilbert": lambda p: p.hilbert("time"),
+    "envelope": lambda p: p.envelope("time"),
+    "differentiate": lambda p: p.differentiate("time"),
+    "integrate": lambda p: p.integrate("time"),
+    "mean": lambda p: p.mean("time"),
+    "sum": lambda p: p.sum("time"),
+    "max": lambda p: p.max("time"),
+    "min": lambda p: p.min("time"),
+    "std": lambda p: p.std("time"),
+    "rolling": lambda p: p.rolling(time=0.02).mean(),
+    "roll": lambda p: p.roll(time=5, samples=True),
+    "pad": lambda p: p.pad(time=10, samples=True),
+    "fillna": lambda p: p.fillna(0),
+    "dropna": lambda p: p.dropna("time"),
+    "where": lambda p: p.where(p > 0),
+}
+
+
 ROWS = (
     Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),
     Row(
@@ -119,5 +186,38 @@ ROWS = (
         "1000 get_array('time') calls",
         call=lambda dc, state: _repeat(1000, lambda: state[0].get_array("time")),
         setup=_manager,
+    ),
+    Row(
+        "Patch(data, coords={3 arrays}, dims)",
+        call=lambda dc, given: dc.Patch(
+            data=given[0], coords=given[1], dims=("distance", "time")
+        ),
+        setup=_arrays,
+    ),
+    Row(
+        "Patch(data, coords=manager)",
+        call=lambda dc, p: dc.Patch(data=p.data, coords=p.coords),
+        setup=_example,
+    ),
+    Row(
+        "select(time=...) on the example patch",
+        call=lambda dc, p: p.select(time=(None, p.get_array("time")[100])),
+        setup=_example,
+    ),
+    Row(
+        "transpose() on the example patch",
+        call=lambda dc, p: p.transpose(),
+        setup=_example,
+    ),
+    *(_gate(name, call) for name, call in GATE.items()),
+    Row(
+        "dft then idft on the example patch",
+        call=lambda dc, p: p.dft("time").idft(),
+        setup=_example,
+    ),
+    Row(
+        "dft then idft with six coordinates",
+        call=lambda dc, p: p.dft("time").idft(),
+        setup=_six,
     ),
 )

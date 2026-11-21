@@ -76,6 +76,9 @@ fn column<'py>(
 /// source from its first row.
 pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let py = data.py();
+    if let Some(recipe) = source_recipe(data)? {
+        return Ok(recipe);
+    }
     let found = dascore_recipe(data)?;
     let frame = found.call_method0("to_frame")?;
     let ndim: isize = found.getattr("ndim")?.extract()?;
@@ -185,6 +188,76 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     (block.out_start, block.out_stop, block.src_axis) = (out_start, out_stop, src_axis);
     (block.src_start, block.src_extent) = (src_start, src_extent);
     Ok(Recipe::new(block))
+}
+
+/// The recipe of one stored source read off its fields, as its frame would
+/// state it; None for any other input, which goes through the frame.
+fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
+    let py = data.py();
+    let source = if data.is_instance(python!(py, "dascore.core.source", "ArraySource")?)? {
+        data.clone()
+    } else {
+        return Ok(None);
+    };
+    let path = source.getattr("path")?;
+    let dtype = source.getattr("dtype")?;
+    let text_kind = matches!(
+        dtype.getattr("kind")?.extract::<String>()?.as_str(),
+        "U" | "S"
+    );
+    if source.getattr("filled")?.is_truthy()?
+        || !path.is_instance_of::<pyo3::types::PyString>()
+        || text_kind
+    {
+        return Ok(None);
+    }
+    let text = |name: &str| -> PyResult<Arc<str>> {
+        Ok(Arc::from(
+            source.getattr(name)?.extract::<String>()?.as_str(),
+        ))
+    };
+    let shape: Vec<i64> = source.getattr("shape")?.extract()?;
+    let windows: Vec<(i64, i64)> = source.getattr("windows")?.extract()?;
+    let extent: Vec<i64> = source.getattr("extent")?.extract()?;
+    let offsets: Vec<i64> = source.getattr("offsets")?.extract()?;
+    let chunk_rows: i64 = source.getattr("chunk_rows")?.extract()?;
+    let stat = match (
+        source.getattr("mtime_ns")?.extract::<Option<i64>>()?,
+        source.getattr("size_bytes")?.extract::<Option<u64>>()?,
+    ) {
+        (Some(mtime_ns), Some(size)) => Some(Stat { mtime_ns, size }),
+        _ => None,
+    };
+    let dtype = sample_dtype(&dtype)?;
+    let stored = Stored {
+        path: text("path")?,
+        format: text("format")?,
+        version: text("version")?,
+        key: text("key")?,
+        origin_id: text("origin_id")?,
+        dtype: dtype.clone(),
+        layout: (!offsets.is_empty()).then_some(Layout {
+            offsets,
+            chunk_rows,
+        }),
+        stat,
+        on_change: OnChange::Refuse,
+    };
+    let ndim = shape.len();
+    let mut block = Block::empty(
+        shape.clone(),
+        dtype,
+        Arc::from(vec![Source::Stored(stored)]),
+        Arc::from(vec![]),
+    );
+    block.source = vec![0];
+    block.cast = vec![None];
+    block.out_start = vec![0; ndim];
+    block.out_stop = shape;
+    block.src_axis = (0..ndim as i64).collect();
+    block.src_start = windows.iter().map(|w| w.0).collect();
+    block.src_extent = extent;
+    Ok(Some(Recipe::new(block)))
 }
 
 /// dascore's `ArraySource` for what one member reads.

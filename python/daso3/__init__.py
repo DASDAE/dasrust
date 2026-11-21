@@ -12,6 +12,7 @@ from daso3 import lazy as lazy
 from daso3._engine import __version__ as __version__
 from daso3._engine import get_num_threads as get_num_threads
 from daso3._engine import set_num_threads as set_num_threads
+from daso3.core import BaseSpool as BaseSpool
 from daso3.core import (
     CoordManager as CoordManager,
 )
@@ -30,6 +31,7 @@ from daso3.core import (
 from daso3.core import (
     PatchMeta as PatchMeta,
 )
+from daso3.core import Spool as Spool
 from daso3.core import (
     concat_coords as concat_coords,
 )
@@ -39,6 +41,7 @@ from daso3.core import (
 from daso3.core import (
     get_coord_manager as get_coord_manager,
 )
+from daso3.core import spool as spool
 from daso3.examples import get_example_patch as get_example_patch
 from daso3.lazy import LazyArray as LazyArray
 

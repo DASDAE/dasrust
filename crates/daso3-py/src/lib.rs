@@ -16,6 +16,7 @@ mod manager;
 mod patch;
 mod pool;
 mod request;
+mod spool;
 mod string;
 mod twin;
 
@@ -36,6 +37,10 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<lazy::LazyArray>()?;
     m.add_class::<patch::Lazily>()?;
     m.add_class::<examples::Example>()?;
+    m.add_class::<spool::State>()?;
+    m.add_class::<spool::Method>()?;
+    m.add_class::<spool::Stub>()?;
+    m.add_class::<spool::Patches>()?;
     m.add_function(wrap_pyfunction!(coord::coord_new, m)?)?;
     m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
     m.add_function(wrap_pyfunction!(coord::get_coord, m)?)?;
@@ -48,6 +53,8 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(patch::patch_data, m)?)?;
     m.add_function(wrap_pyfunction!(patch::from_dascore, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_patch, m)?)?;
+    m.add_function(wrap_pyfunction!(spool::spool_class, m)?)?;
+    m.add_function(wrap_pyfunction!(spool::spool, m)?)?;
     m.add_function(wrap_pyfunction!(examples::example, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;

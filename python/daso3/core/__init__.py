@@ -12,17 +12,21 @@ from daso3._engine import (
 )
 from daso3.core._summary import CoordSummary
 from daso3.core.patch import Patch, PatchMeta
+from daso3.core.spool import BaseSpool, Spool, spool
 
 __all__ = [
+    "BaseSpool",
     "CoordManager",
     "CoordString",
     "CoordSummary",
     "NumericCoord",
     "Patch",
     "PatchMeta",
+    "Spool",
     "concat_coords",
     "get_coord",
     "get_coord_manager",
+    "spool",
 ]
 
 

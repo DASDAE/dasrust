@@ -49,12 +49,14 @@ def main():
     """Measure the selected rows and write the result file."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("label", help="the result's name: bench/results/LABEL.json")
-    parser.add_argument("-k", default="", help="only rows whose name contains this")
+    parser.add_argument(
+        "-k", default="", help="only rows whose name contains this, or one of a|b"
+    )
     parser.add_argument("--budget", type=float, default=1.0, help="seconds per call")
     args = parser.parse_args()
     rows = {}
     for row in ROWS:
-        if args.k in row.name:
+        if any(k in row.name for k in args.k.split("|")):
             rows[row.name] = {
                 lib.__name__: measure(row, lib, args.budget) for lib in (dascore, daso3)
             }

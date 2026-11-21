@@ -13,8 +13,9 @@ exceptions. The incidental tier is counted in `LEDGER` and passes: the
 message of an exception Python or numpy raises (an AssertionError,
 TypeError, OverflowError, ZeroDivisionError or MemoryError, numpy's ufunc
 refusals and allocation failures among them), which still matches by that
-builtin class; numpy's RuntimeWarnings; and the input a pydantic
-ValidationError shows.
+builtin class; numpy's RuntimeWarnings and deprecations, and the warnings
+pandas issues about its own next versions, from inside dascore's frames;
+and the input a pydantic ValidationError shows.
 
 On the daso3 side every patch, patch metadata, coordinate, manager and
 summary must be daso3's own class.
@@ -36,6 +37,7 @@ import numpy as np
 import pandas as pd
 import pint
 from dascore.utils.identity import _WARNED_RANDOM_IDS
+from pandas.errors import PandasChangeWarning
 from pydantic_core import ValidationError
 
 import daso3
@@ -323,13 +325,17 @@ class _Comparer:
     def _warnings(self, a, b):
         # in any order: dascore issues some in the order a set iterates
         said = [
-            sorted(f"{c.__name__}: {m}" for c, m in x if c is not RuntimeWarning)
+            sorted(f"{c.__name__}: {m}" for c, m in x if not _incidental(c, m))
             for x in (a, b)
         ]
         self.compare(said[0], said[1], "warnings")
-        numpy = [Counter(m for c, m in x if c is RuntimeWarning) for x in (a, b)]
-        if numpy[0] != numpy[1]:
-            self.incidental["RuntimeWarning"] += 1
+        for kind in (RuntimeWarning, DeprecationWarning, PandasChangeWarning):
+            seen = [
+                Counter(m for c, m in x if issubclass(c, kind) and _incidental(c, m))
+                for x in (a, b)
+            ]
+            if seen[0] != seen[1]:
+                self.incidental[kind.__name__] += 1
 
     def _patch(self, a, b, path):
         self.compare(a.dims, b.dims, f"{path}.dims")
@@ -454,6 +460,14 @@ class _Comparer:
             raise TypeError(msg) from exc
         if not equal:
             _fail(path, f"{_short(a)} != {_short(b)}")
+
+
+def _incidental(category, message: str) -> bool:
+    """Whether a warning is numpy's or pandas' own, not dascore's."""
+    numpy = category is DeprecationWarning and "NumPy" in message
+    return (
+        category is RuntimeWarning or numpy or issubclass(category, PandasChangeWarning)
+    )
 
 
 def _check_made_by_daso3(obj, path):

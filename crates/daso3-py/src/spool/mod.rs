@@ -1,0 +1,828 @@
+//! `daso3.Spool`: a subclass of dascore's `Spool` made here, its verbs the
+//! engine's. Every public callable dascore's class has that daso3 does not
+//! define is a stub refusing the verb, so a verb dascore adds later
+//! arrives closed rather than running dascore's catalog code.
+
+mod frame;
+mod load;
+mod memory;
+mod select;
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+use daso3_core::catalog::order::Order;
+use daso3_core::catalog::view::{Spec, View};
+use daso3_core::index::base::Directory;
+use daso3_core::index::conn::Fresh;
+use daso3_core::index::error::Error as IndexError;
+use daso3_core::index::schema::INDEX_NAME;
+use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
+
+pub use memory::Live;
+
+/// A dascore exception, by class name, with a message.
+pub fn dascore_error(py: Python<'_>, class: &str, msg: impl Into<String>) -> PyErr {
+    match py
+        .import("dascore.exceptions")
+        .and_then(|m| m.getattr(class))
+        .and_then(|c| c.call1((msg.into(),)))
+    {
+        Ok(e) => PyErr::from_value(e),
+        Err(e) => e,
+    }
+}
+
+/// An index failure as dascore raises it.
+pub fn index_error(py: Python<'_>, e: IndexError) -> PyErr {
+    match e {
+        IndexError::Invalid(m) => dascore_error(py, "InvalidIndexError", m),
+        IndexError::Version(m) => dascore_error(py, "InvalidIndexVersionError", m),
+        IndexError::Sqlite(m) | IndexError::Decode(m) => dascore_error(py, "InvalidIndexError", m),
+        IndexError::Type(m) => PyTypeError::new_err(m),
+    }
+}
+
+/// What a spool's rows load from.
+#[derive(Clone)]
+pub enum Source {
+    Directory(Arc<Directory>),
+    Live(Arc<Live>),
+}
+
+/// One spool's state: its view, what loads its rows, and the selections
+/// a load applies to each patch, as the caller gave them.
+#[pyclass(frozen, module = "daso3._engine")]
+pub struct State {
+    pub view: Arc<View>,
+    pub source: Source,
+    /// `(coords, samples, relative)` per selection, as dascore holds them.
+    pub residuals: Py<PyTuple>,
+    frame: OnceLock<Py<PyAny>>,
+    /// dascore's reader of the directory's files, made once per base.
+    resolver: Arc<OnceLock<Py<PyAny>>>,
+    /// A selector dascore judges only once the rows are asked for, which
+    /// failed; every read of the rows raises it.
+    pub failed: Option<Arc<Py<PyAny>>>,
+    /// The attr name sets a collision warning was given for, per base.
+    warned: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl State {
+    pub fn new(view: View, source: Source, residuals: Py<PyTuple>) -> State {
+        State {
+            view: Arc::new(view),
+            source,
+            residuals,
+            frame: OnceLock::new(),
+            resolver: Arc::new(OnceLock::new()),
+            failed: None,
+            warned: Arc::new(Mutex::new(vec![])),
+        }
+    }
+
+    /// The failure a selector left for the rows, raised now.
+    pub fn check(&self, py: Python<'_>) -> PyResult<()> {
+        match &self.failed {
+            Some(e) => Err(PyErr::from_value(e.bind(py).clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// dascore's `FileResolver` of a directory, under the decode its index
+    /// was scanned with.
+    pub fn resolver<'py>(&self, py: Python<'py>, dir: &Directory) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(r) = self.resolver.get() {
+            return Ok(r.bind(py).clone());
+        }
+        let max_shift = dir.metadata().map_err(|e| index_error(py, e))?.max_shift;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("root", &dir.root)?;
+        kwargs.set_item("max_shift", max_shift)?;
+        let made =
+            python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
+        Ok(self.resolver.get_or_init(|| made.unbind()).bind(py).clone())
+    }
+
+    /// A state over the same base and source, composing another spec.
+    pub fn derive(&self, py: Python<'_>, spec: Spec, residuals: Option<Py<PyTuple>>) -> State {
+        State {
+            view: Arc::new(self.view.with(spec)),
+            source: self.source.clone(),
+            residuals: residuals.unwrap_or_else(|| self.residuals.clone_ref(py)),
+            frame: OnceLock::new(),
+            resolver: self.resolver.clone(),
+            failed: self.failed.clone(),
+            warned: self.warned.clone(),
+        }
+    }
+
+    fn engine<T>(
+        &self,
+        py: Python<'_>,
+        f: impl FnOnce(&View) -> Result<T, IndexError> + Send,
+    ) -> PyResult<T>
+    where
+        T: Send,
+    {
+        let view = self.view.clone();
+        py.detach(move || f(&view)).map_err(|e| index_error(py, e))
+    }
+
+    /// The distinct texts an attr holds, for a pattern to search.
+    fn distinct_texts(&self, py: Python<'_>, name: &str) -> PyResult<Vec<String>> {
+        match &self.source {
+            Source::Directory(dir) => {
+                let dir = dir.clone();
+                let name = name.to_string();
+                py.detach(move || dir.distinct_texts(&name))
+                    .map_err(|e| index_error(py, e))
+            }
+            Source::Live(_) => {
+                let rel = self.engine(py, |v| v.base.candidates(&[], None))?;
+                let mut out: Vec<String> = vec![];
+                let mut push = |a: &arrow_array::StringArray| {
+                    for x in a.iter().flatten() {
+                        if !out.iter().any(|y| y == x) {
+                            out.push(x.to_string());
+                        }
+                    }
+                };
+                if name == "source_path" {
+                    push(&rel.rows.source_path);
+                }
+                for a in rel.attrs_named(name) {
+                    if let daso3_core::relation::AttrValues::Str(v) = &a.values {
+                        push(v);
+                    }
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// The presented frame, built once.
+    fn frame<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(f) = self.frame.get() {
+            return Ok(f.bind(py).clone());
+        }
+        let rel = self.engine(py, |v| v.realized())?;
+        let any_units = self.engine(py, |v| {
+            let candidates = v.ordered()?;
+            let total = v.base.count(&[], None)?;
+            if candidates.len() * 4 >= total {
+                Ok(v.base.meta()?.coords.iter().any(|c| c.units.is_some()))
+            } else {
+                Ok(candidates
+                    .coords
+                    .iter()
+                    .any(|c| c.units.iter().any(|u| u.is_some())))
+            }
+        })?;
+        let cands = self.engine(py, |v| v.ordered())?;
+        let (frame, clobbered) = frame::frame(py, &rel, &cands, any_units)?;
+        if !clobbered.is_empty() {
+            let mut names = clobbered.clone();
+            names.sort();
+            let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
+            if !warned.contains(&names) {
+                warned.push(names.clone());
+                let msg = format!(
+                    "Attr(s) {} collide with coordinate envelope columns and are omitted \
+                     from the flat contents; query them via the _attrs namespace.",
+                    names.join(", ")
+                );
+                let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
+                PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
+            }
+        }
+        Ok(self.frame.get_or_init(|| frame.unbind()).bind(py).clone())
+    }
+}
+
+/// The state a spool holds.
+fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
+    let py = spool.py();
+    match spool.getattr_opt(pyo3::intern!(py, "_state"))? {
+        Some(s) => Ok(s.cast_into::<State>()?),
+        None => Err(dascore_error(
+            py,
+            "InvalidSpoolError",
+            format!(
+                "{} has no catalog; Spool.__init__ never ran.",
+                spool.get_type().name()?
+            ),
+        )),
+    }
+}
+
+/// A new spool of the spool's class holding this state.
+fn spool_of<'py>(like: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, PyAny>> {
+    let py = like.py();
+    let cls = like.get_type();
+    let out = python!(py, "builtins", "object")?.call_method1("__new__", (&cls,))?;
+    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
+    Ok(out)
+}
+
+/// A spool's method: the engine function, bound to the spool it is read
+/// from, as a Python function is.
+#[pyclass(frozen, module = "daso3._engine")]
+pub struct Method {
+    func: Py<PyAny>,
+}
+
+#[pymethods]
+impl Method {
+    #[getter]
+    fn __doc__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.func.bind(py).getattr("__doc__")?.unbind())
+    }
+
+    fn __get__(
+        slf: &Bound<'_, Self>,
+        obj: Option<&Bound<'_, PyAny>>,
+        _owner: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        match obj.filter(|x| !x.is_none()) {
+            Some(obj) => Ok(python!(py, "types", "MethodType")?
+                .call1((slf.get().func.bind(py), obj))?
+                .unbind()),
+            None => Ok(slf.get().func.clone_ref(py)),
+        }
+    }
+}
+
+/// A verb daso3 does not implement: calling it says so.
+#[pyclass(frozen, module = "daso3._engine")]
+pub struct Stub {
+    name: String,
+}
+
+#[pymethods]
+impl Stub {
+    #[pyo3(signature = (*_args, **_kwargs))]
+    fn __call__(
+        &self,
+        _args: &Bound<'_, PyTuple>,
+        _kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<()> {
+        Err(PyNotImplementedError::new_err(format!(
+            "daso3's Spool does not implement {}.",
+            self.name
+        )))
+    }
+
+    fn __get__(
+        slf: &Bound<'_, Self>,
+        obj: Option<&Bound<'_, PyAny>>,
+        _owner: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        match obj.filter(|x| !x.is_none()) {
+            Some(obj) => Ok(python!(py, "types", "MethodType")?
+                .call1((slf, obj))?
+                .unbind()),
+            None => Ok(slf.clone().into_any().unbind()),
+        }
+    }
+}
+
+fn method<'py>(py: Python<'py>, func: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    Ok(Bound::new(
+        py,
+        Method {
+            func: func.unbind(),
+        },
+    )?
+    .into_any())
+}
+
+/// The verbs daso3 defines, by name.
+fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
+    Ok(vec![
+        ("__init__", wrap_pyfunction!(spool_init, py)?.into_any()),
+        ("__len__", wrap_pyfunction!(spool_len, py)?.into_any()),
+        ("__iter__", wrap_pyfunction!(spool_iter, py)?.into_any()),
+        (
+            "__getitem__",
+            wrap_pyfunction!(spool_getitem, py)?.into_any(),
+        ),
+        (
+            "get_contents",
+            wrap_pyfunction!(get_contents, py)?.into_any(),
+        ),
+        (
+            "select",
+            wrap_pyfunction!(select::spool_select, py)?.into_any(),
+        ),
+        (
+            "unselect",
+            wrap_pyfunction!(select::spool_unselect, py)?.into_any(),
+        ),
+        ("sort", wrap_pyfunction!(spool_sort, py)?.into_any()),
+    ])
+}
+
+/// The dunder methods dascore's class defines that daso3 refuses for now.
+const REFUSED_DUNDERS: &[&str] = &["__add__", "__eq__", "__getstate__", "__reduce__"];
+
+/// Make `daso3.Spool`, a subclass of dascore's.
+#[pyfunction]
+pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = base.py();
+    let ns = PyDict::new(py);
+    ns.set_item("__module__", "daso3.core.spool")?;
+    ns.set_item(
+        "__doc__",
+        "A container of patches, dascore's `Spool` with daso3's engine.\n\n\
+         See <https://dascore.org/api/dascore/core/spool/Spool.html>.",
+    )?;
+    let mut defined: Vec<&str> = vec![];
+    for (name, func) in verbs(py)? {
+        ns.set_item(name, method(py, func)?)?;
+        defined.push(name);
+    }
+    for name in REFUSED_DUNDERS {
+        ns.set_item(
+            *name,
+            Bound::new(
+                py,
+                Stub {
+                    name: name.to_string(),
+                },
+            )?,
+        )?;
+    }
+    ns.set_item("__hash__", py.None())?;
+    let names: Vec<String> = python!(py, "builtins", "dir")?.call1((base,))?.extract()?;
+    let builtins_callable = python!(py, "builtins", "callable")?;
+    for name in names {
+        if name.starts_with('_') || defined.contains(&name.as_str()) {
+            continue;
+        }
+        let attr = base.getattr(&*name)?;
+        let property = attr.is_instance(&python!(py, "builtins", "property")?.clone())?;
+        if builtins_callable.call1((&attr,))?.is_truthy()? {
+            ns.set_item(&*name, Bound::new(py, Stub { name: name.clone() })?)?;
+        } else if property {
+            let stub = Bound::new(py, Stub { name: name.clone() })?;
+            ns.set_item(&*name, python!(py, "builtins", "property")?.call1((stub,))?)?;
+        }
+    }
+    python!(py, "builtins", "type")?.call1(("Spool", PyTuple::new(py, [base])?, ns))
+}
+
+/// The state of a memory spool of these patches.
+fn memory_state(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<State> {
+    let (live, base) = memory::build(py, patches)?;
+    let view = View::new(Arc::new(base), Spec::default());
+    Ok(State::new(
+        view,
+        Source::Live(Arc::new(live)),
+        PyTuple::empty(py).unbind(),
+    ))
+}
+
+/// Spool(data=None): a spool of a patch, a sequence of patches, or another
+/// spool, whose state it shares.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html>.
+#[pyfunction]
+#[pyo3(signature = (spool, data = None))]
+fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+    let py = spool.py();
+    let patch_cls = python!(py, "dascore", "Patch")?;
+    let spool_cls = python!(py, "dascore", "Spool")?;
+    let state = match data.filter(|d| !d.is_none()) {
+        None => memory_state(py, vec![])?,
+        Some(d) if d.is_instance(spool_cls)? => {
+            let other = state(d)?;
+            let dict = d.getattr("__dict__")?;
+            spool.getattr("__dict__")?.call_method1("update", (dict,))?;
+            let _ = other;
+            return Ok(());
+        }
+        Some(d) if d.is_instance(patch_cls)? => memory_state(py, vec![d.clone()])?,
+        Some(d) => {
+            let seq = python!(py, "collections.abc", "Sequence")?;
+            let items: Option<Vec<Bound<'_, PyAny>>> = if d.is_instance(seq)? {
+                let v: Vec<Bound<'_, PyAny>> = d.try_iter()?.collect::<PyResult<_>>()?;
+                v.iter()
+                    .all(|x| x.is_instance(patch_cls).unwrap_or(false))
+                    .then_some(v)
+            } else {
+                None
+            };
+            match items {
+                Some(v) => memory_state(py, v)?,
+                None => {
+                    let msg =
+                        python!(py, "dascore.core.spool", "_spool_input_message")?.call1((d,))?;
+                    return Err(dascore_error(
+                        py,
+                        "InvalidSpoolError",
+                        msg.extract::<String>()?,
+                    ));
+                }
+            }
+        }
+    };
+    spool.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)
+}
+
+/// Return len of spool.
+#[pyfunction]
+fn spool_len(spool: &Bound<'_, PyAny>) -> PyResult<usize> {
+    let s = state(spool)?;
+    s.get().check(spool.py())?;
+    s.get().engine(spool.py(), |v| v.len())
+}
+
+/// Get a dataframe of the spool contents.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_contents>.
+#[pyfunction]
+fn get_contents<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let s = state(spool)?;
+    s.get().check(spool.py())?;
+    let frame = s.get().frame(spool.py())?;
+    let kwargs = PyDict::new(spool.py());
+    kwargs.set_item("deep", false)?;
+    frame.call_method("copy", (), Some(&kwargs))
+}
+
+/// Sort the Spool based on a specific attribute.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#sort>.
+#[pyfunction]
+fn spool_sort<'py>(
+    spool: &Bound<'py, PyAny>,
+    attribute: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    let name: String = attribute.str()?.extract()?;
+    let names = select::Names::of(py, s.get())?;
+    let order = if names.coords.contains(&name) {
+        Order::Coord(name.as_str().into(), true)
+    } else if names.attrs.contains(&name) {
+        Order::Attr(name.as_str().into(), true)
+    } else if let Some(c) = name
+        .strip_suffix("_min")
+        .filter(|c| names.coords.contains(&c.to_string()))
+    {
+        Order::Coord(c.into(), true)
+    } else {
+        let msg = "Invalid attribute. Please use a valid attribute such as: 'time'";
+        return Err(PyIndexError::new_err(msg));
+    };
+    let mut spec = s.get().view.spec.clone();
+    spec.order = Some(order);
+    spool_of(spool, s.get().derive(py, spec, None))
+}
+
+/// Iterate through the Patches in the spool.
+#[pyfunction]
+fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    s.get().check(py)?;
+    let rel = s.get().engine(py, |v| v.realized())?;
+    Bound::new(
+        py,
+        Patches {
+            state: s.unbind(),
+            rows: rel,
+            next: Mutex::new(0),
+        },
+    )
+}
+
+/// The patches of a spool, one at a time; one that cannot be resolved is
+/// skipped with a warning (dascore's #583).
+#[pyclass(module = "daso3._engine")]
+pub struct Patches {
+    state: Py<State>,
+    rows: Arc<daso3_core::relation::Relation>,
+    next: Mutex<usize>,
+}
+
+#[pymethods]
+impl Patches {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        loop {
+            let index = {
+                let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+                let i = *next;
+                *next += 1;
+                i
+            };
+            if index >= self.rows.len() {
+                return Ok(None);
+            }
+            match load::patch(py, self.state.get(), &self.rows, index) {
+                Ok(p) => return Ok(Some(p.unbind())),
+                Err(e) if e.is_instance_of::<PyIndexError>(py) && load::missing(py, &e)? => {
+                    let msg = format!(
+                        "Skipping patch at index {index} (see #583): {}",
+                        e.value(py)
+                    );
+                    let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
+                    PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// Return a patch (int index) or a new spool (anything else).
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html>.
+#[pyfunction]
+fn spool_getitem<'py>(
+    spool: &Bound<'py, PyAny>,
+    item: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    s.get().check(py)?;
+    if let Ok(slice) = item.cast::<PySlice>() {
+        let ids = s.get().engine(py, |v| v.ordered_ids())?;
+        let picked = PyList::new(py, ids)?.as_any().get_item(slice)?;
+        let picked: Vec<i64> = picked.extract()?;
+        return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
+    }
+    let series = python!(py, "pandas", "Series")?;
+    let is_array = python!(py, "dascore.compat", "is_array")?
+        .call1((item,))?
+        .is_truthy()?;
+    if is_array || item.is_instance(series)? || item.cast::<PyList>().is_ok() {
+        let array = selector_array(spool, s.get(), item)?;
+        let ids = s.get().engine(py, |v| v.ordered_ids())?;
+        let ids_array = crate::convert::numpy(py)?
+            .getattr("asarray")?
+            .call1((PyList::new(py, &ids)?, "int64"))?;
+        let picked = ids_array.get_item(array)?;
+        let mut seen = std::collections::HashSet::new();
+        let picked: Vec<i64> = picked
+            .call_method0("tolist")?
+            .extract::<Vec<i64>>()?
+            .into_iter()
+            .filter(|x| seen.insert(*x))
+            .collect();
+        return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
+    }
+    let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
+    let out_of_bounds =
+        || PyIndexError::new_err(format!("index of [{}] is out of bounds for spool.", item));
+    let rel = if s.get().view.is_realized() || index >= 0 {
+        s.get().engine(py, |v| v.realized())?
+    } else {
+        s.get().engine(py, |v| v.realized())?
+    };
+    let n = if s.get().view.is_realized() {
+        rel.len() as i64
+    } else {
+        s.get().engine(py, |v| v.len())? as i64
+    };
+    let at = if index < 0 { index + n } else { index };
+    if at < 0 || at >= rel.len() as i64 {
+        return Err(out_of_bounds());
+    }
+    load::patch(py, s.get(), &rel, at as usize)
+}
+
+/// A spec keeping these ids, in this order, over the state's own.
+fn with_ids(s: &State, ids: Vec<i64>) -> Spec {
+    let mut spec = s.view.spec.clone();
+    spec.ids = Some(Arc::new(ids));
+    spec
+}
+
+/// An array-like selector checked against the spool, as dascore checks one.
+fn selector_array<'py>(
+    spool: &Bound<'py, PyAny>,
+    s: &State,
+    item: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let np = crate::convert::numpy(py)?;
+    let pd = py.import("pandas")?;
+    let types = pd.getattr("api")?.getattr("types")?;
+    let series = pd.getattr("Series")?;
+    let param = |m: String| dascore_error(py, "ParameterError", m);
+    let array = if item.is_instance(&series)?
+        && types
+            .call_method1("is_integer_dtype", (item,))?
+            .is_truthy()?
+    {
+        let dtype = item.getattr("dtype")?;
+        let dtype = dtype.getattr_opt("numpy_dtype")?.unwrap_or(dtype);
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("dtype", dtype)?;
+        match item.call_method("to_numpy", (), Some(&kwargs)) {
+            Ok(a) => a,
+            Err(e) if e.is_instance_of::<PyValueError>(py) => {
+                return Err(param(
+                    "An integer selector cannot contain missing values.".into(),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
+    } else if item.is_instance(&series)?
+        && types.call_method1("is_bool_dtype", (item,))?.is_truthy()?
+    {
+        let frame = s.frame(py)?;
+        if !item
+            .getattr("index")?
+            .call_method1("equals", (frame.getattr("index")?,))?
+            .is_truthy()?
+        {
+            return Err(param(
+                "The index of a boolean Series selector must match this spool's get_contents; \
+                 build the mask from it, or pass a numpy array to select by position."
+                    .into(),
+            ));
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("dtype", "bool")?;
+        kwargs.set_item("na_value", false)?;
+        item.call_method("to_numpy", (), Some(&kwargs))?
+    } else {
+        let a = np.getattr("asarray")?.call1((item,))?;
+        if a.getattr("size")?.extract::<usize>()? == 0 {
+            a.call_method1("astype", ("int64",))?
+        } else {
+            a
+        }
+    };
+    let ndim: usize = array.getattr("ndim")?.extract()?;
+    if ndim != 1 {
+        return Err(param(format!(
+            "Spool selectors must be one dimensional, got {ndim}D."
+        )));
+    }
+    let length = spool_len(spool)? as i64;
+    let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+    let size: i64 = array.getattr("size")?.extract()?;
+    match kind.as_str() {
+        "b" => {
+            if size != length {
+                return Err(param(format!(
+                    "Boolean selector has {size} values but the spool has {length} patches; \
+                     it must have one per patch."
+                )));
+            }
+        }
+        "i" | "u" => {
+            if size > 0 {
+                let lo: i128 = array.call_method0("min")?.extract()?;
+                let hi: i128 = array.call_method0("max")?.extract()?;
+                if lo < -(length as i128) || hi >= length as i128 {
+                    return Err(PyIndexError::new_err(format!(
+                        "Integer selector is out of bounds for {length} patches."
+                    )));
+                }
+            }
+        }
+        _ => {
+            return Err(PyValueError::new_err(
+                "Only bool or int dtypes are supported for spool array selection.",
+            ));
+        }
+    }
+    Ok(array)
+}
+
+/// The index file of a directory, by dascore's rules.
+fn index_path(py: Python<'_>, root: &std::path::Path) -> PyResult<std::path::PathBuf> {
+    let expected = root.join(INDEX_NAME);
+    let unit = python!(py, "dascore.io.index.indexer", "is_directory_format")?
+        .call1((root,))?
+        .is_truthy()?;
+    if !unit && expected.exists() {
+        return Ok(expected);
+    }
+    let map_dir = python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("directory_index_map_dir")?;
+    let mapped = python!(py, "dascore.io.index.indexer", "_get_mapped_index_path")?
+        .call1((root, &map_dir))?;
+    if !mapped.is_none() {
+        return mapped.extract();
+    }
+    let writable = python!(py, "dascore.utils.paths", "directory_writable")?
+        .call1((root,))?
+        .is_truthy()?;
+    if unit || !writable {
+        let digest: String = python!(py, "dascore.io.index.indexer", "_path_digest")?
+            .call1((root,))?
+            .extract()?;
+        let map: std::path::PathBuf = map_dir.extract()?;
+        std::fs::create_dir_all(&map)?;
+        return Ok(map.join(format!("_dascore_index_{digest}.sqlite3")));
+    }
+    Ok(expected)
+}
+
+/// A spool over a directory's index, opened without a rescan.
+fn directory_spool<'py>(
+    cls: &Bound<'py, PyAny>,
+    root: std::path::PathBuf,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let path = index_path(py, &root)?;
+    let version: String = python!(py, "dascore", "__version__")?.extract()?;
+    let max_shift: f64 = python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("max_shift")?
+        .extract()?;
+    let fresh = Fresh {
+        version: &version,
+        max_shift,
+    };
+    let dir = py
+        .detach(|| Directory::open(&root, &path, false, &fresh))
+        .map_err(|e| index_error(py, e))?;
+    let meta = dir.metadata().map_err(|e| index_error(py, e))?;
+    let decode = (Some("null".to_string()), Some(max_shift));
+    if meta.last_indexed_ns <= 0 || (meta.snap.clone(), meta.max_shift) != decode {
+        return Err(PyNotImplementedError::new_err(format!(
+            "daso3 does not yet index {}: index it with dascore first.",
+            root.display()
+        )));
+    }
+    let dir = Arc::new(dir);
+    let view = View::new(dir.clone(), Spec::default());
+    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
+    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
+    Ok(out)
+}
+
+/// Create a spool from a data source: a directory, a patch, a sequence of
+/// patches, or a spool.
+///
+/// See <https://dascore.org/api/dascore/core/spool/spool.html>.
+#[pyfunction]
+#[pyo3(signature = (obj = None, **kwargs))]
+pub fn spool<'py>(
+    py: Python<'py>,
+    obj: Option<&Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let cls = python!(py, "daso3.core.spool", "Spool")?;
+    let Some(obj) = obj.filter(|o| !o.is_none()) else {
+        return Err(dascore_error(
+            py,
+            "ParameterError",
+            "spool needs a data source, an index, or both.",
+        ));
+    };
+    if kwargs.is_some_and(|k| !k.is_empty()) {
+        return Err(PyNotImplementedError::new_err(
+            "daso3.spool takes no options yet.",
+        ));
+    }
+    let base_spool = python!(py, "dascore", "Spool")?;
+    if obj.is_instance(cls)? {
+        return Ok(obj.clone());
+    }
+    if obj.is_instance(base_spool)? {
+        return Err(PyTypeError::new_err(
+            "daso3.spool does not convert dascore spools.",
+        ));
+    }
+    let path_types = (
+        py.get_type::<pyo3::types::PyString>(),
+        python!(py, "pathlib", "Path")?.clone(),
+    );
+    if obj.is_instance(&path_types.0)? || obj.is_instance(&path_types.1)? {
+        let path: std::path::PathBuf = python!(py, "os.path", "abspath")?
+            .call1((obj,))?
+            .extract()?;
+        if path.is_dir() {
+            return directory_spool(cls, path);
+        }
+        return Err(PyNotImplementedError::new_err(
+            "daso3.spool reads directories and patches; single files come in D3b.",
+        ));
+    }
+    let out = cls.call1((obj,));
+    match out {
+        Ok(s) => Ok(s),
+        Err(e) if e.is_instance_of::<PyTypeError>(py) => Err(PyValueError::new_err(format!(
+            "Could not get spool from: {}",
+            obj.str()?
+        ))),
+        Err(e) => Err(e),
+    }
+}

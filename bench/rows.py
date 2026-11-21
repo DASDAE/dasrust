@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import spools
 
 # Where rows reading files write them, once; DASO3_BENCH_DATA moves it.
 DATA = Path(os.environ.get("DASO3_BENCH_DATA", Path(__file__).parents[1] / ".scratch"))
@@ -271,6 +272,40 @@ def _data_then_patch_selects(dc, lazy):
     return [patch.select(time=(i, i + 10), samples=True).data for i in range(100)]
 
 
+def _q20k(dc):
+    """Setup: the 20k-file directory's path for dc's copy of the index."""
+    return spools.q20k()[dc.__name__]
+
+
+def _q20k_spool(dc):
+    """Setup: a spool of the 20k-file directory, indexed rows read twice."""
+    spool = dc.spool(_q20k(dc))
+    spool[0], spool[1]
+    return spool
+
+
+_HOUR = np.datetime64("2024-01-01T01:00:00", "ns")
+
+
+def _station_hour(dc, spool):
+    """One station's patches over one hour, as a frame."""
+    hour = (_HOUR, _HOUR + np.timedelta64(3600, "s"))
+    return spool.select(station="S042", time=hour).get_contents()
+
+
+def _memory_spool(dc):
+    """Setup: a spool of 5k patches in memory, its contents built."""
+    spool = dc.spool(spools.memory_patches(dc))
+    spool.get_contents()
+    return spool
+
+
+def _memory_select(dc, spool):
+    """One of 50 stations over half an hour of the memory spool, as a frame."""
+    span = (_HOUR, _HOUR + np.timedelta64(1800, "s"))
+    return spool.select(station="S007", time=span).get_contents()
+
+
 def _filtered(dc, patch):
     """pass_filter on a fresh lazy patch, read and computed."""
     patch = _read_patch(dc, lazy=True)
@@ -399,4 +434,17 @@ ROWS = (
         "lazy patch pass_filter read, dascore's lazy patch loaded",
         call=_filtered,
     ),
+    Row(
+        "q20k open and get_contents",
+        call=lambda dc, path: dc.spool(path).get_contents(),
+        setup=_q20k,
+    ),
+    Row("q20k select station+hour", call=_station_hour, setup=_q20k_spool),
+    Row("q20k spool[i]", call=lambda dc, spool: spool[10_000], setup=_q20k_spool),
+    Row(
+        "memory 5k spool and get_contents",
+        call=lambda dc, patches: dc.spool(patches).get_contents(),
+        setup=spools.memory_patches,
+    ),
+    Row("memory 5k select", call=_memory_select, setup=_memory_spool),
 )

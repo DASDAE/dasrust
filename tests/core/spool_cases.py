@@ -1,0 +1,319 @@
+"""
+Seeded spool cases, and chains of spool operations on them.
+
+A case is a few stations' patches: dims from (distance, time, channel),
+time held as datetimes of two units, durations, float seconds or integers,
+steps exact and fractional, distance ascending or descending in metres,
+feet or no units, data of three dtypes, and attrs with tags, missing
+values and one name holding a number in some patches and text in others.
+It is materialized as a memory spool, or as DASDAE files dascore writes
+and indexes, each library reading its own copy. A chain runs 1-6 spool
+operations on it: selections of every attr form, coordinate ranges
+absolute, relative and in samples, unselect, sort and indexing.
+"""
+
+import shutil
+from pathlib import Path
+
+import dascore
+import numpy as np
+from dascore.units import get_quantity
+
+TIMES = ["datetime64[ns]", "datetime64[us]", "timedelta64[ns]", "float", "int"]
+STEPS = {
+    "datetime64[ns]": [np.timedelta64(1, "ms"), np.timedelta64(976562, "ns"), 0],
+    "datetime64[us]": [np.timedelta64(1000, "us"), np.timedelta64(250, "us")],
+    "timedelta64[ns]": [np.timedelta64(1, "ms"), np.timedelta64(10, "ms")],
+    "float": [0.1, 1 / 3, 0.25],
+    "int": [3, 1],
+}
+START = np.datetime64("2024-01-02T00:00:00", "ns")
+
+
+def _pick(rng, options):
+    return options[int(rng.integers(len(options)))]
+
+
+def _time(rng, family, start, count):
+    """A time coordinate of a family: an exact grid, or irregular labels."""
+    step = _pick(rng, STEPS[family])
+    if family.startswith("datetime"):
+        unit = family[len("datetime64[") : -1]
+        if isinstance(step, int):  # irregular labels
+            offsets = np.cumsum(rng.integers(1, 5, count)) * np.timedelta64(1, "ms")
+            return (START + offsets + start * np.timedelta64(1, "s")).astype(family)
+        begin = (START + start * np.timedelta64(1, "s")).astype(family)
+        return begin + np.arange(count) * step.astype(f"m8[{unit}]")
+    if family.startswith("timedelta"):
+        return start * np.timedelta64(1, "s") + np.arange(count) * step
+    if family == "float":
+        return start + np.arange(count) * step
+    return start * 10 + np.arange(count) * step
+
+
+def _patch_spec(rng, station, index, family, dims):
+    """One patch of a station, its start after the one before."""
+    counts = {"time": int(rng.integers(3, 9)), "distance": int(rng.integers(2, 5))}
+    counts["channel"] = int(rng.integers(1, 3))
+    start = index * 2 + int(rng.integers(0, 2))
+    attrs = {"station": f"S{station}", "tag": _pick(rng, ["a", "b", "", "ab1"])}
+    if rng.random() < 0.5:
+        attrs["data_type"] = _pick(rng, ["velocity", "strain_rate", ""])
+    if rng.random() < 0.4:
+        attrs["code"] = _pick(rng, [1, 2.5, "x", "y1"])
+    if rng.random() < 0.3:
+        attrs["gain"] = float(_pick(rng, [1.0, 2.0, 10.0]))
+    return {
+        "dims": dims,
+        "counts": counts,
+        "time": (family, start, int(rng.integers(1 << 30))),
+        "distance": (
+            _pick(rng, [1.0, -1.0, 0.5]),
+            _pick(rng, ["m", "ft", None]),
+            float(_pick(rng, [0.0, 10.0])),
+        ),
+        "dtype": _pick(rng, ["f4", "f8", "i2"]),
+        "attrs": attrs,
+    }
+
+
+def spool_case(seed: int) -> dict:
+    """A seeded spool case."""
+    rng = np.random.default_rng(seed)
+    stations = int(rng.integers(1, 4))
+    dims = _pick(rng, [("distance", "time"), ("time", "distance"), ("time",)])
+    if rng.random() < 0.2:
+        dims = (*dims, "channel")
+    mixed = rng.random() < 0.15
+    patches = []
+    for station in range(stations):
+        family = _pick(rng, TIMES) if mixed or station == 0 else patches[0]["time"][0]
+        for index in range(int(rng.integers(1, 6))):
+            patches.append(_patch_spec(rng, station, index, family, dims))
+    where = "directory" if rng.random() < 0.3 else "memory"
+    return {"patches": patches, "where": where}
+
+
+def build_patch(dc, spec):
+    """One patch of a spec, built with dc."""
+    rng = np.random.default_rng(spec["time"][2])
+    counts = spec["counts"]
+    family, start, _ = spec["time"]
+    coords = {"time": _time(rng, family, start, counts["time"])}
+    if "distance" in spec["dims"]:
+        step, units, origin = spec["distance"]
+        values = origin + np.arange(counts["distance"]) * step
+        coords["distance"] = values
+    if "channel" in spec["dims"]:
+        coords["channel"] = np.arange(counts["channel"])
+    shape = tuple(counts[d] for d in spec["dims"])
+    data = (np.arange(np.prod(shape)).reshape(shape) % 7).astype(spec["dtype"])
+    patch = dc.Patch(data=data, coords=coords, dims=spec["dims"], attrs=spec["attrs"])
+    units = spec["distance"][1]
+    if "distance" in spec["dims"] and units is not None:
+        patch = patch.set_units(distance=units)
+    return patch
+
+
+def materialize(case, root: Path) -> dict:
+    """The case's DASDAE files, indexed by dascore, a copy per library."""
+    source = root / "dascore"
+    if not (source / ".dascore_index.sqlite3").exists():
+        shutil.rmtree(source, ignore_errors=True)
+        source.mkdir(parents=True)
+        for i, spec in enumerate(case["patches"]):
+            folder = source / f"station={spec['attrs']['station']}"
+            folder.mkdir(exist_ok=True)
+            dascore.write(build_patch(dascore, spec), folder / f"p{i}.h5", "DASDAE")
+        dascore.spool(source).update(progress=None)
+        shutil.copytree(source, root / "daso3")
+    return {"dascore": source, "daso3": root / "daso3"}
+
+
+def build_spool(dc, case, root: Path | None):
+    """The case's spool in dc: of patches in memory, or of its directory."""
+    if case["where"] == "memory":
+        return dc.spool([build_patch(dc, spec) for spec in case["patches"]])
+    return dc.spool(materialize(case, root)[dc.__name__])
+
+
+# --- the operations -------------------------------------------------------
+
+
+def _bounds(rng, values):
+    """A range over some values: open, inside, or outside them."""
+    values = sorted(values)
+    lo, hi = values[0], values[-1]
+    pick = rng.integers(6)
+    if pick == 0:
+        return (None, hi)
+    if pick == 1:
+        return (lo, None)
+    if pick == 2:
+        mid = values[len(values) // 2]
+        return (lo, mid)
+    if pick == 3:
+        return (values[len(values) // 3], values[-1 - len(values) // 3])
+    if pick == 4:
+        return (hi, hi)
+    return (lo, hi)
+
+
+def _times(case):
+    """The time labels a case's patches hold, and their family."""
+    rng_values = []
+    for spec in case["patches"]:
+        rng = np.random.default_rng(spec["time"][2])
+        values = _time(rng, spec["time"][0], spec["time"][1], spec["counts"]["time"])
+        rng_values.append((spec["time"][0], values))
+    return rng_values
+
+
+def s_select_attr(rng, case):
+    """An attr selection, of any form."""
+    stations = sorted({p["attrs"]["station"] for p in case["patches"]})
+    forms = [
+        {"station": _pick(rng, stations)},
+        {"station": "S*"},
+        {"station": list(stations[: int(rng.integers(1, len(stations) + 1))])},
+        {"tag": _pick(rng, ["a", "b", "", "a*", "?b*", "[ab]*"])},
+        {"tag": ("a", "b")},
+        {"code": _pick(rng, [1, 2.5, "x", (1, 3), [1, "x"]])},
+        {"gain": _pick(rng, [(1.0, 5.0), 2.0, (None, 1.0)])},
+        {"data_type": _pick(rng, ["velocity", "", "strain*"])},
+        {"source_path": "*1*" if case["where"] == "directory" else "memory*"},
+        {"station": __import__("re").compile("S[01]")},
+        {"nothing_here": 1},
+    ]
+    return ("select", _pick(rng, forms), {})
+
+
+def s_select_time(rng, case):
+    """An absolute range on time, in the family of a patch's time."""
+    family, values = _pick(rng, _times(case))
+    lo, hi = _bounds(rng, list(values))
+    if family.startswith("datetime") and rng.random() < 0.3:
+        lo = None if lo is None else str(np.datetime64(lo, "ns"))
+    return ("select", {"time": (lo, hi)}, {})
+
+
+def s_select_distance(rng, case):
+    """An absolute range on distance, sometimes as a quantity."""
+    spec = _pick(rng, case["patches"])
+    if "distance" not in spec["dims"]:
+        return ("select", {"distance": (0, 1)}, {})
+    step, _, origin = spec["distance"]
+    values = origin + np.arange(spec["counts"]["distance"]) * step
+    lo, hi = _bounds(rng, list(values))
+    if rng.random() < 0.3:
+        unit = get_quantity("m")
+        lo = None if lo is None else lo * unit
+        hi = None if hi is None else hi * unit
+    return ("select", {"distance": (lo, hi)}, {})
+
+
+def s_select_samples(rng, case):
+    """A sample range on time."""
+    lo = _pick(rng, [None, 0, 1, 2, -2])
+    hi = _pick(rng, [None, 2, 4, -1])
+    return ("select", {"time": (lo, hi)}, {"samples": True})
+
+
+def s_select_relative(rng, case):
+    """A relative range on time, in the family every patch's time is of."""
+    families = {p["time"][0] for p in case["patches"]}
+    if len(families) > 1:
+        return ("select", {"tag": "a"}, {})
+    family = families.pop()
+    if family in ("float",):
+        bounds = _pick(rng, [(0.1, 0.5), (None, 0.3), (-0.3, None)])
+    elif family == "int":
+        bounds = _pick(rng, [(3, 9), (None, 6)])
+    else:
+        ms = np.timedelta64(1, "ms")
+        bounds = _pick(rng, [(ms, 4 * ms), (None, 2 * ms), (-3 * ms, None)])
+    return ("select", {"time": bounds}, {"relative": True})
+
+
+def s_unselect(rng, case):
+    """An attr selection's complement."""
+    stations = sorted({p["attrs"]["station"] for p in case["patches"]})
+    return ("unselect", _pick(rng, [{"station": stations[0]}, {"tag": "a*"}]), {})
+
+
+def s_sort(rng, case):
+    """A sort by a coordinate or an attr."""
+    return ("sort", _pick(rng, ["time", "station", "distance", "tag", "code", "x"]), {})
+
+
+def s_index(rng, case):
+    """Indexing by int, slice, mask, int array or Series."""
+    return ("index", _pick(rng, ["int", "neg", "slice", "mask", "ints", "series"]), {})
+
+
+OPERATIONS = [
+    (s_select_attr, 4),
+    (s_select_time, 4),
+    (s_select_distance, 2),
+    (s_select_samples, 1),
+    (s_select_relative, 1),
+    (s_unselect, 1),
+    (s_sort, 2),
+    (s_index, 3),
+]
+
+
+def spool_chain(seed: int):
+    """A case and 1-6 operations on it, drawn from the seed."""
+    case = spool_case(seed)
+    rng = np.random.default_rng([seed, 1])
+    ops, weights = zip(*OPERATIONS, strict=True)
+    p = np.asarray(weights, float) / sum(weights)
+    count = rng.integers(1, 7)
+    steps = [ops[rng.choice(len(ops), p=p)](rng, case) for _ in range(count)]
+    return case, steps
+
+
+def _index(spool, how, rng):
+    """Index a spool the way a step says, from its contents."""
+    n = len(spool.get_contents())
+    if how == "int":
+        return spool[int(rng.integers(max(n, 1)))]
+    if how == "neg":
+        return spool[-1]
+    if how == "slice":
+        return spool[1:]
+    if how == "mask":
+        return spool[np.arange(n) % 2 == 0]
+    if how == "ints":
+        picked = np.array([0, 0, -1][: max(n, 1)]) if n else np.array([], int)
+        return spool[picked]
+    contents = spool.get_contents()
+    return spool[contents["station"] == contents["station"].iloc[0]] if n else spool
+
+
+def _seen(spool):
+    """What a spool shows: its length, contents and patches, read in the chain."""
+    if isinstance(spool, dascore.Patch):
+        return spool
+    return len(spool), spool.get_contents(), list(spool)
+
+
+def run_spool_chain(dc, case, steps, root=None):
+    """Build the case's spool with dc and run the chain; every step's result."""
+    spool = build_spool(dc, case, root)
+    out = [_seen(spool)]
+    rng = np.random.default_rng(len(steps))
+    for name, args, kwargs in steps:
+        if name == "select":
+            spool = spool.select(**args, **kwargs)
+        elif name == "unselect":
+            spool = spool.unselect(**args)
+        elif name == "sort":
+            spool = spool.sort(args)
+        else:
+            spool = _index(spool, args, rng)
+        out.append(_seen(spool))
+        if isinstance(spool, dascore.Patch):
+            break
+    return out

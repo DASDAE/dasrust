@@ -1,6 +1,7 @@
 //! Python bindings for the daso3 engine, built as `daso3._engine`: the
-//! public coordinates and manager, the conversion of Python values, and the
-//! dascore view. The logic is the core's; these translate types.
+//! public coordinates and manager, lazy arrays and what a patch adds for
+//! them, the conversion of Python values, and the dascore view. The logic is
+//! the core's; these translate types.
 
 #[macro_use]
 mod py;
@@ -11,6 +12,7 @@ pub mod coord;
 mod errors;
 mod lazy;
 mod manager;
+mod patch;
 mod pool;
 mod request;
 mod string;
@@ -31,6 +33,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<string::StringCoord>()?;
     m.add_class::<manager::Manager>()?;
     m.add_class::<lazy::LazyArray>()?;
+    m.add_class::<patch::Lazily>()?;
     m.add_function(wrap_pyfunction!(coord::coord_new, m)?)?;
     m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
     m.add_function(wrap_pyfunction!(coord::get_coord, m)?)?;
@@ -40,6 +43,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lazy::lazy_filled, m)?)?;
     m.add_function(wrap_pyfunction!(lazy::lazy_concat, m)?)?;
     m.add_function(wrap_pyfunction!(lazy::lazy_reads, m)?)?;
+    m.add_function(wrap_pyfunction!(patch::patch_data, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;
     m.add_function(wrap_pyfunction!(pool::get_num_threads, m)?)?;

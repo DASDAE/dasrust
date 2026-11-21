@@ -1,0 +1,105 @@
+//! What daso3's `Patch` adds to dascore's: data read once when asked for,
+//! and the methods whose kernels are given lazy data unread, so the
+//! windows, transposes and squeezes they take compose on the recipe.
+
+use std::cell::Cell;
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyTuple};
+
+use crate::lazy::LazyArray;
+
+thread_local! {
+    /// The patch whose data a `Lazily` method is running on, unread.
+    static COMPOSING: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The patch a method runs on, unread, until dropped.
+struct Composing(usize);
+
+impl Composing {
+    fn enter(patch: &Bound<'_, PyAny>) -> Composing {
+        Composing(COMPOSING.replace(patch.as_ptr() as usize))
+    }
+}
+
+impl Drop for Composing {
+    fn drop(&mut self) {
+        COMPOSING.set(self.0);
+    }
+}
+
+/// The lazy array a patch holds, if it holds one it has not read.
+fn unread<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, LazyArray>>> {
+    let data = patch.getattr(pyo3::intern!(patch.py(), "_data"))?;
+    Ok(data
+        .cast_into::<LazyArray>()
+        .ok()
+        .filter(|x| !x.get().is_filled(patch.py())))
+}
+
+/// Return the data contained in patch: lazy data are read once, then held
+/// read-only.
+///
+/// See <https://dascore.org/api/dascore/core/patch/Patch.html#data>.
+#[pyfunction]
+pub fn patch_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    match data.cast::<LazyArray>() {
+        Ok(lazy) if COMPOSING.get() != patch.as_ptr() as usize => lazy.get().data(py).cloned(),
+        _ => Ok(data),
+    }
+}
+
+/// A dascore patch method run with the patch's lazy data handed to its
+/// kernel unread, so the step-1 windows, transposes, squeezes and new axes
+/// of length 1 it takes compose on the recipe; anything else reads them.
+#[pyclass(frozen, dict, module = "daso3.core")]
+pub struct Lazily {
+    method: Py<PyAny>,
+}
+
+#[pymethods]
+impl Lazily {
+    #[new]
+    fn new<'py>(method: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Lazily>> {
+        let py = method.py();
+        let out = Bound::new(
+            py,
+            Lazily {
+                method: method.clone().unbind(),
+            },
+        )?;
+        python!(py, "functools", "update_wrapper")?.call1((&out, method))?;
+        Ok(out)
+    }
+
+    fn __get__(
+        slf: &Bound<'_, Self>,
+        patch: Option<&Bound<'_, PyAny>>,
+        _owner: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        match patch.filter(|x| !x.is_none()) {
+            Some(patch) => Ok(python!(py, "types", "MethodType")?
+                .call1((slf, patch))?
+                .unbind()),
+            None => Ok(slf.clone().into_any().unbind()),
+        }
+    }
+
+    #[pyo3(signature = (patch, *args, **kwargs))]
+    fn __call__(
+        &self,
+        patch: &Bound<'_, PyAny>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = patch.py();
+        let _unread = unread(patch)?.map(|_| Composing::enter(patch));
+        let args: Vec<Bound<'_, PyAny>> = std::iter::once(patch.clone()).chain(args).collect();
+        let args = PyTuple::new(py, args)?;
+        Ok(self.method.bind(py).call(args, kwargs)?.unbind())
+    }
+}

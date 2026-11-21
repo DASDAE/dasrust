@@ -14,6 +14,11 @@ class TestPatchChains:
         case, steps = patch_chain(seed)
         both(run_patch_chain, case, steps)
 
+    def test_seeded_lazy(self, seed):
+        """The same chains with daso3's data lazy until something reads them."""
+        case, steps = patch_chain(seed)
+        both(run_patch_chain, case, steps, lazy=True)
+
 
 # patch chain seeds past the default run that once failed, kept as regressions
 REGRESSIONS = [67387]

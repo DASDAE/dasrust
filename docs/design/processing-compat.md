@@ -230,3 +230,7 @@ Derrick: dascore may change on a dev-based branch. The hooks are on the local `d
 - **Identity**: a registered manager is encoded as dascore's `CoordManager`, so `pin_id` and managers as parameters get dascore's ids.
 
 The conversion sites of item 3 and the twin cost of item 11 are gone: dascore builds no dascore object on a daso3 path. Conversion in stays for dascore objects a user hands daso3. The dascore view now lives in the bindings (`coordinates.md` §5).
+
+### Revised for D2d (2026-11-21)
+
+A fifth registry on `daso3-hooks`, in `dascore/core/provider.py`: `LazyArrayLike` (dascore's `LazyArray` registered), asked by `core/patch.py:_is_lazy` and by `utils/misc.py:_apply_union_indexers`, which keeps a registered lazy window rather than converting it with `asarray`. daso3 registers its `LazyArray`, so `load` reads a daso3 lazy patch and the select family's kernels compose on it unread (`lazy-and-readers.md` §3.2).

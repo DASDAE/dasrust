@@ -91,15 +91,16 @@ Once filled, an array answers from its cache: the recipe operations the patch me
 | touchpoint (dascore) | with a lazy array |
 |---|---|
 | `patch._data` | the `LazyArray` |
-| `patch.data` (the property processing calls in `PatchProcessor._run`) | overridden by `daso3.Patch`: fills once, returns the cached read-only ndarray |
+| `patch.data` (the property processing calls in `PatchProcessor._run`) | overridden by `daso3.Patch` (`_engine.patch_data`): fills once, returns the cached read-only ndarray |
 | `patch.dtype`, `shape`, `drop_data()`, `backend` | no read; `backend == "numpy"`, as dascore says of a read patch |
-| `patch._source` | a property building dascore's `ArraySource` from the engine `Source` on first access, so `drop_data`, `set_backend("lazy")` and writers see dascore's type |
-| metadata-only operations (`update_attrs`, `rename_coords`, `set_units`, `drop_coords`, ...) | carry `_data` through `Patch._reattach`/`Patch._new_like` (from `PatchProcessor._run`), still lazy |
-| daso3's patch-core methods (`select`, `transpose`, `squeeze`, `append_dims`, `order` by slice) | unfilled: slice, permute, drop or insert axes on the recipe, still lazy; filled: numpy views of the cached array (§3.1), so nothing is read again |
-| `load()` | overridden: fills and returns the same patch (dascore returns a patch in memory unchanged) |
-| `set_backend("numpy")` | `to_backend` → `np.asarray` → fills |
-| `set_backend("lazy")` | dascore's own path: `LazyArray(Recipe.from_source(self._lazy_source()))` over the `_source` property. It reads through dascore's readers (correct, slow); native recipes for the lazy backend come later (decisions) |
+| `patch._source` | dascore's `ArraySource`, given at construction as dascore's readers give it; `select` narrows it as dascore's does |
+| metadata-only operations (`update_attrs`, `rename_coords`, `set_units`, `drop_coords`, `update` without data, ...) | carry `_data` through `Patch._reattach`/`Patch._new_like` (from `PatchProcessor._run`), still lazy |
+| `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims` | `daso3.Patch` holds them as `_engine.Lazily(dascore's method)`: on unread data, dascore's own operation runs once with its kernel handed the unread `LazyArray`. The kernels' step-1 windows (and one index array of consecutive positions), `np.transpose`, `np.squeeze`, `np.reshape` adding trailing axes of length 1 and `np.broadcast_to` its own shape compose on the recipe, through `__getitem__`, the methods and `__array_function__`; any other index or shape reads once. Read: numpy views of the cached array (§3.1), so nothing is read again |
+| `load()` | dascore's: `_is_lazy` asks `LazyArrayLike` (hook on `daso3-hooks`), so `load` reads and returns the patch in memory under the same id |
+| `set_backend("numpy")` | `to_backend` sees a numpy array-like and hands the patch back, unread |
+| `set_backend("lazy")` | dascore's own path: `LazyArray(Recipe.from_source(self._lazy_source()))` over `_source`. It reads through dascore's readers (correct, slow); native recipes for the lazy backend come later (decisions) |
 | `equals`, `repr`, pickling | read the data, as dascore's do |
+| an operation dascore's lazy backend defers by its chunk contract (`abs`, filters, ...) | reads once and runs dascore's numpy kernel: daso3 has no chain of pending steps until phase K |
 
 So dascore's processing never sees a lazy object. A kernel receives `patch.data`, a plain read-only ndarray, and the gate subset runs unchanged. The gain is that `spool[i].select(time=...)`, `transpose`, `squeeze` and every metadata operation before the first `.data` read nothing, and the final read fills only the window. After the first `.data`, a `select` costs what it costs dascore: a view.
 
@@ -249,9 +250,11 @@ daso3-core/src/lazy/   source.rs, block.rs (members as columns), recipe.rs (view
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
 daso3-core/src/io/     h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, one file per format),
                        kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs), scan.rs, read.rs, ids.rs
-daso3-py/src/          lazy.rs (LazyArray, Dest from numpy buffers, borrowed sources), io.rs (Host bridge, payload validation cache)
-python/daso3/          io/core.py, core/patch.py (the data property, load), _edge.py,
-                       lazy/ (array.py, _edge.py: dascore's recipes as columns)
+daso3-py/src/          lazy/ (array.rs: LazyArray; memory.rs: borrowed sources; dascore.rs: dascore's recipes, sources and
+                       lazy arrays read off their frames; host.rs: the fill's host), patch.rs (the data property, Lazily),
+                       io.rs (Host bridge, payload validation cache)
+python/daso3/          io/core.py, core/patch.py (the data property and the Lazily methods as class attributes),
+                       lazy/ (the namespace and array.py, forwarding the engine's LazyArray)
 ```
 
 ## 8. Migration map: the earlier kernels

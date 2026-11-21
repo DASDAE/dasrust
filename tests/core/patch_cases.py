@@ -16,6 +16,7 @@ import dascore
 import numpy as np
 import pandas as pd
 
+import daso3
 from core import coord_cases as mc
 from core.coord_cases import _pick, build
 
@@ -116,12 +117,17 @@ def patch_case(seed: int) -> dict:
     }
 
 
-def build_patch(dc, case: dict):
-    """A case's patch, built with dc as dascore or daso3."""
+def build_patch(dc, case: dict, lazy=False):
+    """
+    A case's patch, built with dc as dascore or daso3; `lazy` gives daso3's
+    its data as a lazy array over the same samples.
+    """
     parts = case["manager"]
     if case["shape"] is None:
         return mc.build_manager(dc, parts)
     data = _data(case["data"], case["shape"], case["seed"])
+    if lazy and dc is daso3:
+        data = daso3.LazyArray(np.asarray(data))
     coords = _coords(dc, parts)
     if case["form"] == "manager":
         coords = dc.get_coord_manager(coords, dims=parts["dims"], shape=data.shape)
@@ -390,12 +396,13 @@ def patch_chain(seed: int):
     return case, steps
 
 
-def run_patch_chain(dc, case, steps):
+def run_patch_chain(dc, case, steps, lazy=False):
     """
     Build the case with dc and run each step, keeping every result; a step
-    that raises ends the chain with its exception.
+    that raises ends the chain with its exception. `lazy` builds daso3's
+    patch over lazy data.
     """
-    patch = build_patch(dc, case)
+    patch = build_patch(dc, case, lazy)
     out = [patch]
     for name, params in steps:
         try:

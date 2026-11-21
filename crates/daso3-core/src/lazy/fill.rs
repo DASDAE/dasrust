@@ -1,0 +1,370 @@
+//! One fill: a recipe's samples written into an output buffer.
+//!
+//! The block is checked first, so every output sample belongs to exactly
+//! one member, which is what makes parallel writes into one buffer sound.
+//! Constants and memory fill on the engine pool while the calling thread
+//! serves the host, which reads every member the engine cannot (stored
+//! arrays without a native kernel, conversions numpy must make).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::UNIX_EPOCH;
+
+use super::block::Block;
+use super::cast::Plan;
+use super::coalesce::coalesce;
+use super::error::{Error, Kind};
+use super::jobs::{self, Native, Piece, Task, volume};
+use super::recipe::Recipe;
+use super::source::{OnChange, Source, Stat};
+use super::validate::validate;
+use crate::pool;
+
+static READS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many stored members fills have read so far.
+pub fn reads() -> usize {
+    READS.load(Ordering::Relaxed)
+}
+
+/// Native work below this many bytes runs on the calling thread.
+const INLINE_BYTES: i64 = 1 << 20;
+
+/// Why a fill failed: the engine refused, or the host raised.
+#[derive(Debug)]
+pub enum Fail<E> {
+    Engine(Error),
+    Host(E),
+}
+
+impl<E> From<Error> for Fail<E> {
+    fn from(error: Error) -> Fail<E> {
+        Fail::Engine(error)
+    }
+}
+
+/// An array the host read, in the output's dtype: its first sample, and
+/// the shape and byte strides of each source axis.
+pub struct Strided<'a> {
+    pub ptr: *const u8,
+    pub shape: &'a [usize],
+    pub strides: &'a [isize],
+}
+
+/// What reads the members the engine cannot.
+pub trait Host {
+    type Error: Send;
+
+    /// Read each member of `task`, converted to the output's dtype, and hand
+    /// it to `place` with its place in the task; the array need live only
+    /// for that call.
+    fn read(
+        &mut self,
+        task: &Task<'_>,
+        place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
+    ) -> Result<(), Fail<Self::Error>>;
+}
+
+/// The output buffer: C-ordered, of the recipe's shape and dtype.
+pub struct Dest {
+    ptr: *mut u8,
+    len: usize,
+}
+
+// SAFETY: each piece writes only its own box, and a valid block's boxes do
+// not overlap.
+unsafe impl Send for Dest {}
+unsafe impl Sync for Dest {}
+
+impl Dest {
+    /// # Safety
+    /// `ptr` is valid for writes of `len` bytes, aligned for the output's
+    /// dtype, and nothing else reads or writes them until the fill returns.
+    pub unsafe fn new(ptr: *mut u8, len: usize) -> Dest {
+        Dest { ptr, len }
+    }
+}
+
+/// The output's layout: its byte strides, C order.
+struct Layout {
+    item: usize,
+    strides: Vec<isize>,
+}
+
+impl Layout {
+    fn of(block: &Block) -> Layout {
+        let item = block.dtype.dtype.itemsize();
+        let mut strides = vec![item as isize; block.ndim()];
+        for a in (0..block.ndim().saturating_sub(1)).rev() {
+            strides[a] = strides[a + 1] * block.shape[a + 1] as isize;
+        }
+        Layout { item, strides }
+    }
+
+    fn offset(&self, index: &[i64]) -> isize {
+        index
+            .iter()
+            .zip(&self.strides)
+            .map(|(i, s)| *i as isize * s)
+            .sum()
+    }
+}
+
+/// Fill `dest` with the array `recipe` describes.
+pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+    let shown = recipe.block();
+    validate(&shown)?;
+    let merged = coalesce(&shown);
+    let block = merged.as_ref().unwrap_or(&shown);
+    let expected = block.size() as usize * block.dtype.dtype.itemsize();
+    assert_eq!(dest.len, expected, "the output holds the recipe's array");
+    check_stats(block)?;
+    let work = jobs::plan(block);
+    let layout = Layout::of(block);
+    let natives = |i: usize| {
+        let piece = &work.pieces[i];
+        let how = work.natives[piece.member].as_ref().expect("a native piece");
+        // SAFETY: the piece is inside its member's box, inside the output.
+        unsafe { fill_piece(block, piece, how, dest, &layout) }
+    };
+    let serve = |host: &mut H| -> Result<(), Fail<H::Error>> {
+        for task in &work.tasks {
+            serve(block, task, dest, &layout, host)?;
+        }
+        Ok(())
+    };
+    if work.native_bytes(block) < INLINE_BYTES {
+        (0..work.pieces.len()).for_each(natives);
+        return serve(host);
+    }
+    pool::alongside(work.pieces.len(), natives, || serve(host))
+}
+
+/// Stat each distinct stored file once; one that is not what its metadata
+/// were read from refuses a patch's own source.
+fn check_stats(block: &Block) -> Result<(), Error> {
+    let mut seen: HashMap<&str, bool> = HashMap::new();
+    for m in 0..block.len() {
+        let Source::Stored(stored) = block.source_of(m) else {
+            continue;
+        };
+        let Some(stat) = stored.stat else { continue };
+        let changed = *seen
+            .entry(&stored.path)
+            .or_insert_with(|| stat_of(&stored.path) != Some(stat));
+        if changed && stored.on_change == OnChange::Refuse {
+            let msg = format!(
+                "{} changed after the patch was read from it; read the patch again.",
+                stored.path
+            );
+            return Err(Error::new(Kind::Patch, msg));
+        }
+    }
+    Ok(())
+}
+
+/// A file's stat now, as `os.stat` gives it, or None where it cannot be.
+fn stat_of(path: &str) -> Option<Stat> {
+    let meta = std::fs::metadata(path).ok()?;
+    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(Stat {
+        mtime_ns: i64::try_from(since.as_nanos()).ok()?,
+        size: meta.len(),
+    })
+}
+
+/// Hand a task to the host and place what it reads.
+fn serve<H: Host>(
+    block: &Block,
+    task: &Task<'_>,
+    dest: &Dest,
+    layout: &Layout,
+    host: &mut H,
+) -> Result<(), Fail<H::Error>> {
+    let stored = task
+        .reads
+        .iter()
+        .filter(|r| matches!(r.source, Source::Stored(_)))
+        .count();
+    READS.fetch_add(stored, Ordering::Relaxed);
+    let mut place = |i: usize, array: Strided<'_>| -> Result<(), Error> {
+        let read = &task.reads[i];
+        let lengths: Vec<usize> = read.windows.iter().map(|(a, z)| (z - a) as usize).collect();
+        if array.shape != lengths.as_slice() || array.strides.len() != lengths.len() {
+            let msg = format!(
+                "A reader gave an array of shape {:?} for a window of {:?}.",
+                array.shape, lengths
+            );
+            return Err(Error::new(Kind::Value, msg));
+        }
+        let m = read.member;
+        let strides = out_strides(block.src_axis(m), array.strides);
+        let piece = Piece {
+            member: m,
+            start: block.out_start(m).to_vec(),
+            stop: block.out_stop(m).to_vec(),
+        };
+        // SAFETY: the host's array has the window's shape and strides, and
+        // the member's box is inside the output.
+        unsafe { copy_box(&piece, array.ptr, &strides, None, dest, layout) };
+        Ok(())
+    };
+    host.read(task, &mut place)
+}
+
+/// The byte stride of each output axis in a source's array: its source
+/// axis's, or none for an inserted axis.
+fn out_strides(axes: &[i64], strides: &[isize]) -> Vec<isize> {
+    axes.iter()
+        .map(|&s| usize::try_from(s).map_or(0, |s| strides[s]))
+        .collect()
+}
+
+/// # Safety
+/// The piece is inside its member's box, which is inside the output.
+unsafe fn fill_piece(block: &Block, piece: &Piece, how: &Native, dest: &Dest, layout: &Layout) {
+    let m = piece.member;
+    let Native::Fill(sample) = how else {
+        let Source::Memory(memory) = block.source_of(m) else {
+            unreachable!("only memory is copied")
+        };
+        let (axes, out, window) = (block.src_axis(m), block.out_start(m), block.src_start(m));
+        let mut index = vec![0i64; memory.shape.len()];
+        for a in 0..block.ndim() {
+            if let Ok(s) = usize::try_from(axes[a]) {
+                index[s] = window[a] + piece.start[a] - out[a];
+            }
+        }
+        let strides = out_strides(axes, &memory.strides);
+        let plan = match how {
+            Native::Convert(plan) => Some(plan),
+            _ => None,
+        };
+        // SAFETY: the window is inside the array, the piece inside the output.
+        unsafe { copy_box(piece, memory.at(&index), &strides, plan, dest, layout) };
+        return;
+    };
+    let row = row_length(piece);
+    let pattern: Vec<u8> = sample.repeat(row);
+    for_rows(piece, |index| {
+        let at = layout.offset(index);
+        // SAFETY: a row of the piece, inside the output.
+        unsafe {
+            std::ptr::copy_nonoverlapping(pattern.as_ptr(), dest.ptr.offset(at), pattern.len())
+        };
+    });
+}
+
+fn row_length(piece: &Piece) -> usize {
+    match (piece.start.last(), piece.stop.last()) {
+        (Some(a), Some(z)) => (z - a) as usize,
+        _ => 1,
+    }
+}
+
+/// Call `f` with the output index of the first sample of each row (the
+/// last axis) of a piece.
+fn for_rows(piece: &Piece, mut f: impl FnMut(&[i64])) {
+    if volume(&piece.start, &piece.stop) == 0 {
+        return;
+    }
+    let outer = piece.start.len().saturating_sub(1);
+    let mut index = piece.start.clone();
+    loop {
+        f(&index);
+        let mut axis = outer;
+        loop {
+            if axis == 0 {
+                return;
+            }
+            axis -= 1;
+            index[axis] += 1;
+            if index[axis] < piece.stop[axis] {
+                break;
+            }
+            index[axis] = piece.start[axis];
+        }
+    }
+}
+
+/// Copy a strided array of the piece's lengths into the piece's place:
+/// byte for byte, or through a conversion plan.
+///
+/// # Safety
+/// `src` with `strides` (one per output axis) addresses an array of the
+/// piece's lengths, and the piece is inside the output.
+unsafe fn copy_box(
+    piece: &Piece,
+    src: *const u8,
+    strides: &[isize],
+    plan: Option<&Plan>,
+    dest: &Dest,
+    layout: &Layout,
+) {
+    let n = piece.start.len();
+    let (row, item) = (row_length(piece), layout.item);
+    let (src_step, dst_step) = match n {
+        0 => (0, item as isize),
+        _ => (strides[n - 1], layout.strides[n - 1]),
+    };
+    for_rows(piece, |index| {
+        let from: isize = (0..n)
+            .map(|a| (index[a] - piece.start[a]) as isize * strides[a])
+            .sum();
+        // SAFETY: the caller's contract covers this row.
+        unsafe {
+            let (s, d) = (src.offset(from), dest.ptr.offset(layout.offset(index)));
+            match plan {
+                Some(plan) => plan.run(s, src_step, d, dst_step, row),
+                None if src_step == item as isize && dst_step == item as isize => {
+                    std::ptr::copy_nonoverlapping(s, d, row * item)
+                }
+                None => strided_copy(s, src_step, d, dst_step, row, item),
+            }
+        }
+    });
+}
+
+/// Copy `n` samples of `item` bytes, `src_step` and `dst_step` bytes apart.
+///
+/// # Safety
+/// Every sample read and written lies in memory valid for it.
+unsafe fn strided_copy(
+    src: *const u8,
+    src_step: isize,
+    dst: *mut u8,
+    dst_step: isize,
+    n: usize,
+    item: usize,
+) {
+    macro_rules! typed {
+        ($t:ty) => {
+            for i in 0..n as isize {
+                // SAFETY: the caller's contract covers sample i.
+                unsafe {
+                    let value = src.offset(i * src_step).cast::<$t>().read_unaligned();
+                    dst.offset(i * dst_step).cast::<$t>().write_unaligned(value);
+                }
+            }
+        };
+    }
+    match item {
+        1 => typed!(u8),
+        2 => typed!(u16),
+        4 => typed!(u32),
+        8 => typed!(u64),
+        16 => typed!(u128),
+        _ => {
+            for i in 0..n as isize {
+                // SAFETY: the caller's contract covers sample i.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        src.offset(i * src_step),
+                        dst.offset(i * dst_step),
+                        item,
+                    )
+                };
+            }
+        }
+    }
+}

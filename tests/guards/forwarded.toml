@@ -17,7 +17,7 @@ pure = [
 producers = [
     "BaseSpool", "Patch", "PatchAttrs", "PatchMeta", "PatchProcessor",
     "PatchSummary", "Spool", "examples", "get_example_patch",
-    "get_example_spool", "io", "lazy", "proc", "read", "scan",
+    "get_example_spool", "io", "proc", "read", "scan",
     "scan_payloads", "spool", "transform", "xarray",
 ]
 

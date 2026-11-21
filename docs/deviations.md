@@ -31,3 +31,17 @@ Test: `tests/core/test_deviations.py::TestManager::test_unknown_private_says_so`
 Where dascore fails through Python or numpy rather than on purpose, daso3 fails the same way but not in the same words. An `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError` or `MemoryError` (numpy's ufunc refusals are `TypeError`s, its refused allocations `MemoryError`s) is raised as that builtin class with daso3's own message. numpy's `RuntimeWarning`s (overflow in scalar arithmetic, all-NaN slices) are not issued. A pydantic `ValidationError` holds dascore's error under dascore's title but shows none of the constructor's input. The boundary comparator counts these differences in its ledger instead of failing on them; dascore's own exceptions and warnings still match exactly.
 
 Test: `tests/core/test_deviations.py::TestIncidental`.
+
+## Lazy arrays
+
+### A file changed since its metadata were read refuses the read
+
+A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does.
+
+Test: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`.
+
+### A lazy array fills once and holds its array read-only
+
+`np.asarray` of daso3's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.
+
+Test: `tests/lazy/test_deviations.py::TestCache::test_filled_array_is_held_read_only`.

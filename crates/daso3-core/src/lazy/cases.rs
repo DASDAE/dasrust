@@ -121,10 +121,11 @@ impl Dense {
     }
 }
 
-/// The arrays stored sources hold, by path.
+/// The arrays stored sources hold, by path, and how many reads they took.
 #[derive(Default)]
 pub struct MapHost {
     pub arrays: HashMap<String, Dense>,
+    pub reads: usize,
 }
 
 pub fn memory(dense: &Dense, dtype: &str) -> Memory {

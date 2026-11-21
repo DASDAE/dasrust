@@ -7,6 +7,7 @@ import dascore
 
 from daso3 import _engine
 from daso3 import core as core
+from daso3 import lazy as lazy
 from daso3._engine import __version__ as __version__
 from daso3._engine import get_num_threads as get_num_threads
 from daso3._engine import set_num_threads as set_num_threads
@@ -31,6 +32,7 @@ from daso3.core import (
 from daso3.core import (
     get_coord_manager as get_coord_manager,
 )
+from daso3.lazy import LazyArray as LazyArray
 
 _engine.set_worker(multiprocessing.parent_process() is not None)
 

@@ -5,12 +5,16 @@ pub mod block;
 pub mod cast;
 pub mod coalesce;
 pub mod error;
+pub mod fill;
 pub mod identity;
+pub mod jobs;
 pub mod recipe;
 pub mod source;
 pub mod validate;
 
 #[cfg(test)]
 mod cases;
+#[cfg(test)]
+mod fill_tests;
 #[cfg(test)]
 mod tests;

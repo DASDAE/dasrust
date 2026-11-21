@@ -337,6 +337,35 @@ class TestOutcomeDiffers:
             both(lambda dc: 1 if dc is dascore else 2)
 
 
+class TestSeries:
+    """A pandas Series compares as a one-column frame."""
+
+    def test_same(self, frame):
+        """Equal series pass."""
+        series = frame["source_format"]
+        assert_same(Outcome(series), Outcome(series.copy()), provenance=False)
+
+    def test_value(self, frame):
+        """A changed value fails at its row."""
+        other = frame["source_format"].copy()
+        other.iloc[0] = "changed"
+        values_differ(frame["source_format"], other, "result['source_format'].iloc[0]")
+
+
+class TestRandomIdWarning:
+    """Each call sees dascore's once-a-session warnings afresh."""
+
+    def test_warned_each_run(self):
+        """A random-id warning dascore gave once is given again in the next run."""
+
+        def lambda_id(dc):
+            patch = dc.get_example_patch()
+            return patch.window(time=0.2).apply(lambda x: x, mode="stack")
+
+        first, second = run(lambda_id, dascore), run(lambda_id, dascore)
+        assert first.warnings and first.warnings == second.warnings
+
+
 class TestIncidental:
     """Differences the ledger counts, which pass."""
 

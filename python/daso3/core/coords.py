@@ -285,6 +285,11 @@ class NumericCoord(RichRepr):
         msg = "Coordinates are not hashable; use `data_id` for stable IDs."
         raise TypeError(msg)
 
+    # dascore's generic conversion of query values, which reads only the
+    # public surface (units, dtype, range and ends)
+    _get_compatible_value = dcc.BaseCoord._get_compatible_value
+    _get_relative_values = dcc.BaseCoord._get_relative_values
+
     def _get_index_values(self, indices):
         values = self._e.index_values(np.ravel(indices).tolist())
         return values.reshape(np.shape(indices))

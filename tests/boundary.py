@@ -34,6 +34,7 @@ import dascore
 import numpy as np
 import pandas as pd
 import pint
+from dascore.utils.identity import _WARNED_RANDOM_IDS
 from pydantic_core import ValidationError
 
 import daso3
@@ -75,6 +76,8 @@ class Outcome:
 
 def run(fn: Callable, *args, **kwargs) -> Outcome:
     """Call fn, recording its result or exception and every warning issued."""
+    # dascore warns of a random id once a session; each call starts afresh
+    _WARNED_RANDOM_IDS.clear()
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         try:
@@ -280,6 +283,8 @@ class _Comparer:
             self._coord(a, b, path)
         elif isinstance(a, pd.DataFrame):
             self._frame(a, b, path)
+        elif isinstance(a, pd.Series):
+            self._frame(a.to_frame(), b.to_frame(), path)
         elif isinstance(a, np.ndarray):
             self._array(a, b, path)
         elif isinstance(a, pint.Quantity | pint.Unit):

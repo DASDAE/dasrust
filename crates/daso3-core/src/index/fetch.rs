@@ -1,0 +1,383 @@
+//! Rows of the index into a relation: patch and source columns, attr
+//! columns, coordinate envelope columns, the defs table and the side table.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arrow_array::types::UInt8Type;
+use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
+use rusqlite::types::ValueRef;
+
+use crate::index::conn::Conn;
+use crate::index::error::{Error, Result};
+use crate::index::meta::AttrMeta;
+use crate::index::query::{FROM, SOURCE_PATH, Where};
+use crate::index::schema::quote;
+use crate::relation::defs::{Bound, Def, Defs, RunRow};
+use crate::relation::side::{Side, SideRow};
+use crate::relation::{
+    AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
+};
+
+fn text(v: ValueRef<'_>) -> Result<Option<Arc<str>>> {
+    match v {
+        ValueRef::Null => Ok(None),
+        ValueRef::Text(b) => std::str::from_utf8(b)
+            .map(|s| Some(Arc::from(s)))
+            .map_err(|e| Error::Decode(e.to_string())),
+        other => Err(Error::Decode(format!("expected text, got {other:?}"))),
+    }
+}
+
+fn int(v: ValueRef<'_>) -> Result<Option<i64>> {
+    match v {
+        ValueRef::Null => Ok(None),
+        ValueRef::Integer(x) => Ok(Some(x)),
+        ValueRef::Real(x) => Ok(Some(x as i64)),
+        other => Err(Error::Decode(format!("expected an integer, got {other:?}"))),
+    }
+}
+
+fn real(v: ValueRef<'_>) -> Result<Option<f64>> {
+    match v {
+        ValueRef::Null => Ok(None),
+        ValueRef::Real(x) => Ok(Some(x)),
+        ValueRef::Integer(x) => Ok(Some(x as f64)),
+        other => Err(Error::Decode(format!("expected a real, got {other:?}"))),
+    }
+}
+
+/// One attr column being filled.
+enum AttrFill {
+    Num(Vec<Option<f64>>),
+    Str(Vec<Option<Arc<str>>>),
+    Bool(Vec<Option<bool>>),
+    Ticks(Vec<Option<i64>>),
+}
+
+impl AttrFill {
+    fn new(kind: Kind) -> AttrFill {
+        match kind {
+            Kind::Num => AttrFill::Num(vec![]),
+            Kind::Str => AttrFill::Str(vec![]),
+            Kind::Bool => AttrFill::Bool(vec![]),
+            Kind::Time | Kind::Dur => AttrFill::Ticks(vec![]),
+        }
+    }
+
+    fn push(&mut self, v: ValueRef<'_>) -> Result<()> {
+        match self {
+            AttrFill::Num(x) => x.push(real(v)?),
+            AttrFill::Str(x) => x.push(text(v)?),
+            AttrFill::Bool(x) => x.push(int(v)?.map(|i| i != 0)),
+            AttrFill::Ticks(x) => x.push(int(v)?),
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> AttrValues {
+        match self {
+            AttrFill::Num(x) => AttrValues::Num(Float64Array::from(x)),
+            AttrFill::Str(x) => AttrValues::Str(strings(x)),
+            AttrFill::Bool(x) => AttrValues::Bool(BooleanArray::from(x)),
+            AttrFill::Ticks(x) => AttrValues::Ticks(Int64Array::from(x)),
+        }
+    }
+}
+
+/// The patch and source columns, filled row by row.
+#[derive(Default)]
+struct RowFill {
+    patch_row: Vec<i64>,
+    ordinal: Vec<Option<i64>>,
+    source_path: Vec<Option<Arc<str>>>,
+    source_format: Vec<Option<Arc<str>>>,
+    source_version: Vec<Option<Arc<str>>>,
+    source_patch_key: Vec<Option<Arc<str>>>,
+    mtime_ns: Vec<Option<i64>>,
+    size_bytes: Vec<Option<i64>>,
+    dims: Vec<Option<Arc<str>>>,
+    dtype: Vec<Option<Arc<str>>>,
+    data_size: Vec<Option<i64>>,
+    attrs_complete: Vec<bool>,
+}
+
+/// The rows of candidates a WHERE clause keeps, in no order.
+pub fn fetch(conn: &Conn, cond: &Where, attrs: &[AttrMeta]) -> Result<Relation> {
+    let attr_cols: String = attrs
+        .iter()
+        .map(|m| format!(", a.{}", quote(&m.column)))
+        .collect();
+    let sql = format!(
+        "SELECT p.patch_row, s.ordinal, {SOURCE_PATH}, s.source_format, s.format_version, \
+         s.mtime_ns, s.size_bytes, s.path_attrs, p.source_patch_key, p.dims, p.dtype, \
+         p.data_size, p.attrs_complete, p.attr_dtypes, p.attr_defaults, p.data_offsets, \
+         p.data_chunk_rows{attr_cols} {FROM}WHERE {}",
+        cond.sql()
+    );
+    let mut stmt = conn.conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(cond.params.iter()))?;
+    let mut fill = RowFill::default();
+    let mut side = Side::default();
+    let mut fills: Vec<AttrFill> = attrs
+        .iter()
+        .map(|m| AttrFill::new(Kind::parse(&m.kind).unwrap_or(Kind::Str)))
+        .collect();
+    while let Some(row) = rows.next()? {
+        let patch_row = int(row.get_ref(0)?)?.unwrap_or(0);
+        fill.patch_row.push(patch_row);
+        fill.ordinal.push(int(row.get_ref(1)?)?);
+        fill.source_path.push(text(row.get_ref(2)?)?);
+        fill.source_format.push(text(row.get_ref(3)?)?);
+        fill.source_version.push(text(row.get_ref(4)?)?);
+        fill.mtime_ns.push(int(row.get_ref(5)?)?);
+        fill.size_bytes.push(int(row.get_ref(6)?)?);
+        let path_attrs = text(row.get_ref(7)?)?;
+        fill.source_patch_key.push(text(row.get_ref(8)?)?);
+        fill.dims.push(text(row.get_ref(9)?)?);
+        fill.dtype.push(text(row.get_ref(10)?)?);
+        fill.data_size.push(int(row.get_ref(11)?)?);
+        fill.attrs_complete
+            .push(int(row.get_ref(12)?)?.unwrap_or(1) != 0);
+        side.insert(
+            patch_row,
+            SideRow {
+                path_attrs,
+                attr_dtypes: text(row.get_ref(13)?)?,
+                attr_defaults: text(row.get_ref(14)?)?,
+                data_offsets: text(row.get_ref(15)?)?,
+                data_chunk_rows: int(row.get_ref(16)?)?,
+            },
+        );
+        for (j, f) in fills.iter_mut().enumerate() {
+            f.push(row.get_ref(17 + j)?)?;
+        }
+    }
+    let n = fill.patch_row.len();
+    let attrs = attrs
+        .iter()
+        .zip(fills)
+        .map(|(m, f)| AttrCol {
+            name: m.name.clone(),
+            kind: Kind::parse(&m.kind).unwrap_or(Kind::Str),
+            units: m.units.clone(),
+            values: f.finish(),
+        })
+        .collect();
+    let rows = Rows {
+        patch_row: Int64Array::from(fill.patch_row),
+        resolver: PrimitiveArray::<UInt8Type>::from(vec![Resolver::File as u8; n]),
+        ordinal: ints(fill.ordinal),
+        source_path: strings(fill.source_path),
+        source_format: strings(fill.source_format),
+        source_version: strings(fill.source_version),
+        source_patch_key: strings(fill.source_patch_key),
+        mtime_ns: ints(fill.mtime_ns),
+        size_bytes: ints(fill.size_bytes),
+        dims: strings(fill.dims),
+        dtype: strings(fill.dtype),
+        data_size: ints(fill.data_size),
+        modified: BooleanArray::from(vec![false; n]),
+        forgot: BooleanArray::from(vec![false; n]),
+        attrs_complete: BooleanArray::from(fill.attrs_complete),
+    };
+    let mut rel = Relation {
+        rows,
+        coords: vec![],
+        attrs,
+        defs: Arc::new(Defs::default()),
+        side: Arc::new(side),
+    };
+    let total: i64 = conn
+        .conn
+        .query_row("SELECT patch_count FROM meta_data", [], |r| r.get(0))?;
+    coords(conn, &mut rel, (n as i64) * 4 >= total)?;
+    Ok(rel)
+}
+
+/// A coordinate column being filled, one slot per row.
+struct CoordFill {
+    def: Vec<Option<u32>>,
+    dims: Vec<Option<Arc<str>>>,
+    dtype: Vec<Option<Arc<str>>>,
+}
+
+impl CoordFill {
+    fn new(n: usize) -> CoordFill {
+        CoordFill {
+            def: vec![None; n],
+            dims: vec![None; n],
+            dtype: vec![None; n],
+        }
+    }
+}
+
+const DEF_COLUMNS: &str = "cd.coord_row, cd.def_key, cd.value_kind, cd.dtype, cd.length, \
+    cd.units, cd.is_exact, cd.min_float, cd.max_float, cd.step_float, cd.min_int, cd.max_int, \
+    cd.step_int, cd.min_str, cd.max_str, cd.is_relative, cd.step_numerator, \
+    cd.step_denominator, cd.origin_offset, cd.run_count";
+
+fn bounds_of(
+    family: Family,
+    floats: [Option<f64>; 3],
+    ints: [Option<i64>; 3],
+    texts: [Option<Arc<str>>; 2],
+) -> [Option<Bound>; 3] {
+    match family {
+        Family::Num => floats.map(|x| x.map(Bound::Num)),
+        Family::Time | Family::Dur => ints.map(|x| x.map(Bound::Ticks)),
+        Family::Str => {
+            let [lo, hi] = texts;
+            [lo.map(Bound::Str), hi.map(Bound::Str), None]
+        }
+    }
+}
+
+/// One `coord_defs` row from the columns `DEF_COLUMNS` names, at `at`.
+fn def_from(row: &rusqlite::Row<'_>, at: usize) -> Result<(i64, Def)> {
+    let g = |i: usize| row.get_ref(at + i);
+    let coord_row = int(g(0)?)?.unwrap_or(0);
+    let kind = text(g(2)?)?.unwrap_or_else(|| "num".into());
+    let relative = int(g(15)?)?.map(|x| x != 0);
+    let family = Family::of(&kind, relative)
+        .ok_or_else(|| Error::Decode(format!("unknown value kind {kind}")))?;
+    let floats = [real(g(7)?)?, real(g(8)?)?, real(g(9)?)?];
+    let ints = [int(g(10)?)?, int(g(11)?)?, int(g(12)?)?];
+    let texts = [text(g(13)?)?, text(g(14)?)?];
+    let [min, max, step] = bounds_of(family, floats, ints, texts);
+    let terms = match (int(g(16)?)?, int(g(17)?)?, int(g(18)?)?) {
+        (Some(n), Some(d), Some(o)) => Some((n, d, o)),
+        _ => None,
+    };
+    let def = Def {
+        key: text(g(1)?)?.unwrap_or_else(|| "".into()),
+        family,
+        dtype: text(g(3)?)?,
+        len: int(g(4)?)?,
+        units: text(g(5)?)?,
+        exact: int(g(6)?)?.unwrap_or(0) != 0,
+        min,
+        max,
+        step,
+        terms,
+        run_count: int(g(19)?)?,
+        runs: vec![],
+    };
+    Ok((coord_row, def))
+}
+
+/// Fill the relation's coordinate columns and defs from the links of its
+/// rows; `most` reads every link rather than those of the rows' ids.
+fn coords(conn: &Conn, rel: &mut Relation, most: bool) -> Result<()> {
+    let n = rel.len();
+    if n == 0 {
+        return Ok(());
+    }
+    let position = rel.positions();
+    let base = format!(
+        "SELECT pc.patch_row, pc.coord_name, pc.coord_dims, pc.dtype, {DEF_COLUMNS} \
+         FROM patch_coords pc JOIN coord_defs cd ON cd.coord_row = pc.coord_row"
+    );
+    let (sql, params) = if most {
+        (base, vec![])
+    } else {
+        let ids: Vec<String> = rel
+            .rows
+            .patch_row
+            .values()
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        (
+            format!("{base} WHERE pc.patch_row IN (SELECT value FROM json_each(?))"),
+            vec![format!("[{}]", ids.join(","))],
+        )
+    };
+    let mut stmt = conn.conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+    let mut defs = Defs::default();
+    let mut by_row: HashMap<i64, u32> = HashMap::new();
+    let mut columns: HashMap<(Arc<str>, Family), CoordFill> = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let patch_row = int(row.get_ref(0)?)?.unwrap_or(0);
+        let Some(&at) = position.get(&patch_row) else {
+            continue;
+        };
+        let name = text(row.get_ref(1)?)?.unwrap_or_else(|| "".into());
+        let coord_row = int(row.get_ref(4)?)?.unwrap_or(0);
+        let code = match by_row.get(&coord_row) {
+            Some(&c) => c,
+            None => {
+                let (_, def) = def_from(row, 4)?;
+                let c = defs.code(def);
+                by_row.insert(coord_row, c);
+                c
+            }
+        };
+        let family = defs.get(code).family;
+        let col = columns
+            .entry((name, family))
+            .or_insert_with(|| CoordFill::new(n));
+        col.def[at] = Some(code);
+        col.dims[at] = text(row.get_ref(2)?)?;
+        col.dtype[at] = text(row.get_ref(3)?)?;
+    }
+    drop(rows);
+    drop(stmt);
+    runs(conn, &mut defs, &by_row)?;
+    let mut keys: Vec<(Arc<str>, Family)> = columns.keys().cloned().collect();
+    keys.sort();
+    let defs = Arc::new(defs);
+    rel.coords = keys
+        .into_iter()
+        .map(|key| {
+            let fill = columns.remove(&key).expect("a filled column");
+            CoordCol::of_defs(key.0, key.1, fill.def, fill.dims, fill.dtype, &defs)
+        })
+        .collect();
+    rel.defs = defs;
+    Ok(())
+}
+
+/// Read the runs of the definitions of several.
+fn runs(conn: &Conn, defs: &mut Defs, by_row: &HashMap<i64, u32>) -> Result<()> {
+    let wanted: Vec<i64> = by_row
+        .iter()
+        .filter(|(_, c)| defs.get(**c).run_count.unwrap_or(0) > 1)
+        .map(|(r, _)| *r)
+        .collect();
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = wanted.iter().map(|x| x.to_string()).collect();
+    let mut stmt = conn.conn.prepare(
+        "SELECT coord_row, run, count, min_float, max_float, step_float, min_int, max_int, \
+         step_int FROM coord_runs WHERE coord_row IN (SELECT value FROM json_each(?)) \
+         ORDER BY coord_row, run",
+    )?;
+    let mut rows = stmt.query([format!("[{}]", ids.join(","))])?;
+    while let Some(row) = rows.next()? {
+        let coord_row = int(row.get_ref(0)?)?.unwrap_or(0);
+        let code = by_row[&coord_row];
+        let family = defs.get(code).family;
+        let floats = [
+            real(row.get_ref(3)?)?,
+            real(row.get_ref(4)?)?,
+            real(row.get_ref(5)?)?,
+        ];
+        let ticks = [
+            int(row.get_ref(6)?)?,
+            int(row.get_ref(7)?)?,
+            int(row.get_ref(8)?)?,
+        ];
+        let [min, max, step] = bounds_of(family, floats, ticks, [None, None]);
+        let run = RunRow {
+            count: int(row.get_ref(2)?)?.unwrap_or(0),
+            min,
+            max,
+            step,
+        };
+        defs.items[code as usize].runs.push(run);
+    }
+    Ok(())
+}

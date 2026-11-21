@@ -1,0 +1,255 @@
+//! One connection to an index file: opened by dascore's rules against the
+//! compiled `INDEX_VERSION`, with the schema created where the file is new.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::index::error::{Error, Result};
+use crate::index::schema::{self, INDEX_VERSION, TABLES, WHAT_IS_THIS};
+
+/// What a new index records beside its schema.
+pub struct Fresh<'a> {
+    /// The library version the `dascore_version` column names.
+    pub version: &'a str,
+    /// The `max_shift` the index's files are read under.
+    pub max_shift: f64,
+}
+
+/// An open index file.
+pub struct Conn {
+    pub conn: Connection,
+    pub path: PathBuf,
+    pub read_only: bool,
+    /// Write statements and rollbacks run, for the metadata cache.
+    pub writes: u64,
+}
+
+impl Conn {
+    /// Open `path`, creating its schema when the file holds none, and
+    /// check an existing one as dascore does.
+    pub fn open(path: &Path, read_only: bool, fresh: &Fresh<'_>) -> Result<Conn> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(Duration::from_millis(30_000))?;
+        conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        if read_only {
+            conn.execute_batch("PRAGMA query_only = ON")?;
+        }
+        let mut out = Conn {
+            conn,
+            path: path.to_path_buf(),
+            read_only,
+            writes: 0,
+        };
+        out.ensure_schema(fresh)?;
+        Ok(out)
+    }
+
+    fn tables(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        )?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(names.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn ensure_schema(&mut self, fresh: &Fresh<'_>) -> Result<()> {
+        let tables = self.tables()?;
+        if !tables.is_empty() {
+            return self.validate(&tables);
+        }
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let made = (|| {
+            // another connection may have made it while this one waited
+            let tables = self.tables()?;
+            if !tables.is_empty() {
+                return self.validate(&tables);
+            }
+            for sql in schema::create_statements() {
+                self.conn.execute_batch(&sql)?;
+            }
+            self.conn.execute(
+                "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
+                 \"dascore_version\", \"last_indexed_ns\", \"patch_count\", \"snap\", \
+                 \"max_shift\") VALUES (?, ?, ?, ?, ?, ?, ?)",
+                rusqlite::params![
+                    WHAT_IS_THIS,
+                    INDEX_VERSION,
+                    fresh.version,
+                    0,
+                    0,
+                    "null",
+                    fresh.max_shift
+                ],
+            )?;
+            Ok(())
+        })();
+        match made {
+            Ok(()) => Ok(self.conn.execute_batch("COMMIT")?),
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    /// Check an existing index before anything reads or writes it.
+    fn validate(&self, tables: &[String]) -> Result<()> {
+        let incomplete = |missing: Vec<String>| {
+            Error::Invalid(format!(
+                "Existing spool index is incomplete; missing tables {}. \
+                 Delete it and rebuild the index.",
+                py_list(&missing)
+            ))
+        };
+        let absent = |have: &[String]| -> Vec<String> {
+            let mut out: Vec<String> = TABLES
+                .iter()
+                .map(|t| t.name.to_string())
+                .filter(|t| !have.contains(t))
+                .collect();
+            out.sort();
+            out
+        };
+        if !tables.iter().any(|t| t == "meta_data") {
+            return Err(incomplete(absent(tables)));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT what_is_this, index_version FROM meta_data")?;
+        let rows: Vec<(Option<String>, Option<i64>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if rows.len() != 1 || rows[0].0.as_deref() != Some(WHAT_IS_THIS) {
+            let msg = "File is not a valid DASCore spool index; delete it and rebuild.";
+            return Err(Error::Invalid(msg.into()));
+        }
+        let version = rows[0].1.unwrap_or(0);
+        if version > INDEX_VERSION {
+            let msg = format!(
+                "Spool index version {version} was written by a newer DASCore, which \
+                 this version (index version {INDEX_VERSION}) cannot read. Upgrade \
+                 DASCore, or give this version its own index."
+            );
+            return Err(if self.read_only {
+                Error::Version(msg)
+            } else {
+                Error::Invalid(msg)
+            });
+        }
+        if version != INDEX_VERSION {
+            return Err(Error::Version(format!(
+                "Spool index version {version} is incompatible with supported version \
+                 {INDEX_VERSION}; delete it and rebuild."
+            )));
+        }
+        let missing = absent(tables);
+        if !missing.is_empty() {
+            return Err(incomplete(missing));
+        }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'")?;
+        let triggers: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut missing: Vec<String> = schema::triggers()
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .filter(|t| !triggers.contains(t))
+            .collect();
+        missing.sort();
+        if !missing.is_empty() {
+            return Err(Error::Invalid(format!(
+                "Spool index is missing triggers {}; delete it and rebuild.",
+                py_list(&missing)
+            )));
+        }
+        for table in TABLES {
+            let have = self.columns(table.name)?;
+            let mut absent: Vec<String> = table
+                .columns
+                .iter()
+                .map(|(c, _)| c.to_string())
+                .filter(|c| !have.contains(c))
+                .collect();
+            absent.sort();
+            if !absent.is_empty() {
+                return Err(Error::Invalid(format!(
+                    "Spool index table '{}' is missing columns {}; delete it and rebuild.",
+                    table.name,
+                    py_list(&absent)
+                )));
+            }
+        }
+        let have = self.columns("attrs")?;
+        let mut stmt = self.conn.prepare("SELECT column_name FROM attr_meta")?;
+        let wanted: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut absent: Vec<String> = wanted.into_iter().filter(|c| !have.contains(c)).collect();
+        absent.sort();
+        absent.dedup();
+        if !absent.is_empty() {
+            return Err(Error::Invalid(format!(
+                "Spool index attrs table is missing dynamic columns {}; delete it and rebuild.",
+                py_list(&absent)
+            )));
+        }
+        Ok(())
+    }
+
+    /// The columns a table holds.
+    pub fn columns(&self, table: &str) -> Result<Vec<String>> {
+        let sql = format!("PRAGMA table_info({})", schema::quote(table));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let names = stmt.query_map([], |r| r.get::<_, String>(1))?;
+        Ok(names.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The state the metadata cache is valid at: this connection's writes,
+    /// its changes, and the file's `data_version`, which another
+    /// connection's commit moves.
+    pub fn state(&self) -> Result<(u64, u64, i64)> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        Ok((self.writes, self.conn.total_changes(), version))
+    }
+
+    /// The `meta_data` row's fields the read path consults.
+    pub fn metadata(&self) -> Result<Metadata> {
+        Ok(self.conn.query_row(
+            "SELECT last_indexed_ns, patch_count, snap, max_shift FROM meta_data",
+            [],
+            |r| {
+                Ok(Metadata {
+                    last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                    patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    snap: r.get::<_, Option<String>>(2)?,
+                    max_shift: r.get::<_, Option<f64>>(3)?,
+                })
+            },
+        )?)
+    }
+}
+
+/// The `meta_data` fields the read path consults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Metadata {
+    pub last_indexed_ns: i64,
+    pub patch_count: i64,
+    pub snap: Option<String>,
+    pub max_shift: Option<f64>,
+}
+
+/// A list of names as Python prints a sorted list of strings.
+pub fn py_list(names: &[String]) -> String {
+    let items: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+    format!("[{}]", items.join(", "))
+}

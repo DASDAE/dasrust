@@ -1,0 +1,221 @@
+//! A view over a base: predicates, the selection log, an order and a fixed
+//! membership, realized on demand and cached.
+//!
+//! Realization: candidates (SQL for a directory, else the whole base) the
+//! predicates keep on the stored envelopes, then order, then membership,
+//! then the log replayed onto each row.
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+
+use crate::catalog::order::{Order, Variants, sorted};
+use crate::catalog::pred::{Pred, mask};
+use crate::catalog::replay::{Sel, Selection, replay};
+use crate::index::error::Result;
+use crate::relation::Relation;
+
+/// What a base holds: each attr's kinds and units, each coordinate's
+/// variants, as the index's `attr_meta` and `coord_variants` state them.
+#[derive(Clone, Debug, Default)]
+pub struct Meta {
+    pub attrs: Vec<crate::index::meta::AttrMeta>,
+    pub coords: Vec<crate::index::meta::CoordMeta>,
+}
+
+/// Where a view's rows come from.
+pub trait Base: Send + Sync {
+    /// The attrs and coordinate variants the base holds.
+    fn meta(&self) -> Result<Meta>;
+    /// The rows every predicate keeps, untrimmed, among `ids` where given.
+    fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation>;
+    /// How many rows `candidates` would give.
+    fn count(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<usize> {
+        Ok(self.candidates(preds, ids)?.len())
+    }
+    /// What a sort needs to know of the base's coordinates.
+    fn variants(&self) -> Result<Variants>;
+    /// The order rows present in when no sort is given.
+    fn default_order(&self) -> Option<Order>;
+    /// Whether some definition holds several runs.
+    fn holds_runs(&self) -> Result<bool>;
+}
+
+/// What a view composes.
+#[derive(Clone, Default)]
+pub struct Spec {
+    pub preds: Vec<Pred>,
+    pub log: Vec<Selection>,
+    pub order: Option<Order>,
+    /// A fixed membership, in presentation order.
+    pub ids: Option<Arc<Vec<i64>>>,
+}
+
+impl Spec {
+    /// Whether a selection keeps bounds relative to each row.
+    pub fn has_relative(&self) -> bool {
+        self.log.iter().any(|s| s.relative && !s.samples)
+    }
+
+    /// Whether counting needs the log replayed: patch-relative bounds, an
+    /// absolute range after a sample or relative one.
+    fn count_needs_rows(&self) -> bool {
+        let mut local = false;
+        for s in &self.log {
+            if s.relative && !s.samples {
+                return true;
+            }
+            if s.samples || s.relative {
+                local = true;
+            } else if local {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a value range may land in a hole between runs.
+    fn ranges(&self) -> bool {
+        self.log.iter().any(|s| {
+            !(s.samples || s.relative) && s.coords.iter().any(|(_, x)| matches!(x, Sel::Range(_)))
+        })
+    }
+}
+
+/// A view and its caches.
+pub struct View {
+    pub base: Arc<dyn Base>,
+    pub spec: Spec,
+    ordered: OnceLock<Arc<Relation>>,
+    realized: OnceLock<Arc<Relation>>,
+}
+
+impl View {
+    pub fn new(base: Arc<dyn Base>, spec: Spec) -> View {
+        View {
+            base,
+            spec,
+            ordered: OnceLock::new(),
+            realized: OnceLock::new(),
+        }
+    }
+
+    /// A view of the same base composing another spec.
+    pub fn with(&self, spec: Spec) -> View {
+        View::new(self.base.clone(), spec)
+    }
+
+    /// The candidates, in presentation order, untrimmed.
+    pub fn ordered(&self) -> Result<Arc<Relation>> {
+        if let Some(out) = self.ordered.get() {
+            return Ok(out.clone());
+        }
+        let ids = self.spec.ids.as_deref().map(Vec::as_slice);
+        let rel = self.base.candidates(&self.spec.preds, ids)?;
+        let positions = match (&self.spec.ids, &self.spec.order) {
+            (Some(ids), None) => {
+                let at: HashMap<i64, usize> =
+                    ids.iter().enumerate().map(|(i, &r)| (r, i)).collect();
+                let mut out: Vec<usize> = (0..rel.len()).collect();
+                let rows = rel.rows.patch_row.values();
+                out.sort_by_key(|&i| at.get(&rows[i]).copied().unwrap_or(usize::MAX));
+                out
+            }
+            (_, order) => {
+                let order = order.clone().or_else(|| self.base.default_order());
+                sorted(&rel, order.as_ref(), &self.base.variants()?)
+            }
+        };
+        let rel = Arc::new(rel.take(&positions));
+        Ok(self.ordered.get_or_init(|| rel).clone())
+    }
+
+    /// The rows the view presents: the candidates with the log replayed.
+    pub fn realized(&self) -> Result<Arc<Relation>> {
+        if let Some(out) = self.realized.get() {
+            return Ok(out.clone());
+        }
+        let ordered = self.ordered()?;
+        let rel = if self.spec.log.is_empty() {
+            ordered
+        } else {
+            Arc::new(replay((*ordered).clone(), &self.spec.log)?)
+        };
+        Ok(self.realized.get_or_init(|| rel).clone())
+    }
+
+    /// Whether the presented rows are realized already.
+    pub fn is_realized(&self) -> bool {
+        self.realized.get().is_some()
+    }
+
+    /// The row ids in presentation order: the candidates', unless a
+    /// relative selection can drop some.
+    pub fn ordered_ids(&self) -> Result<Vec<i64>> {
+        let rel = if self.spec.has_relative() {
+            self.realized()?
+        } else {
+            self.ordered()?
+        };
+        Ok(rel.rows.patch_row.values().to_vec())
+    }
+
+    /// How many patches the view holds: its realized rows when it has
+    /// them or needs them, else the candidates the predicates keep.
+    pub fn len(&self) -> Result<usize> {
+        if let Some(rel) = self.realized.get() {
+            return Ok(rel.len());
+        }
+        if self.spec.count_needs_rows() || (self.spec.ranges() && self.base.holds_runs()?) {
+            return Ok(self.realized()?.len());
+        }
+        if let Some(rel) = self.ordered.get() {
+            return Ok(rel.len());
+        }
+        let ids = self.spec.ids.as_deref().map(Vec::as_slice);
+        self.base.count(&self.spec.preds, ids)
+    }
+
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.len()? == 0)
+    }
+}
+
+/// A base held whole in memory: a spool of patches, or of a file's.
+pub struct Memory {
+    pub relation: Relation,
+    pub variants: Variants,
+    pub meta: Meta,
+}
+
+impl Base for Memory {
+    fn meta(&self) -> Result<Meta> {
+        Ok(self.meta.clone())
+    }
+
+    fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
+        let mut keep = mask(&self.relation, preds);
+        if let Some(ids) = ids {
+            let wanted: std::collections::HashSet<i64> = ids.iter().copied().collect();
+            let rows = self.relation.rows.patch_row.values();
+            for (k, r) in keep.iter_mut().zip(rows.iter()) {
+                *k &= wanted.contains(r);
+            }
+        }
+        Ok(self.relation.filter(&keep))
+    }
+
+    fn variants(&self) -> Result<Variants> {
+        Ok(Variants {
+            kinds: self.variants.kinds.clone(),
+            time_elsewhere: self.variants.time_elsewhere,
+        })
+    }
+
+    fn default_order(&self) -> Option<Order> {
+        None
+    }
+
+    fn holds_runs(&self) -> Result<bool> {
+        Ok(self.relation.defs.holds_runs())
+    }
+}

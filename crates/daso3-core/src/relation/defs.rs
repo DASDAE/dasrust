@@ -1,0 +1,176 @@
+//! The defs table: one row per distinct coordinate definition a relation's
+//! rows reference, as the index's `coord_defs` and `coord_runs` hold them.
+//! A trim overrides a row's envelope and keeps its definition, so the
+//! untrimmed envelope is the definition's.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use super::coords::Family;
+
+/// An envelope end or step, in its family's storage.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Bound {
+    Num(f64),
+    Ticks(i64),
+    Str(Arc<str>),
+}
+
+/// One run of a definition of several.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRow {
+    pub count: i64,
+    pub min: Option<Bound>,
+    pub max: Option<Bound>,
+    pub step: Option<Bound>,
+}
+
+/// One coordinate definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Def {
+    /// `fp:<data_id>` for value identity, `sum:<hash>` for a summary.
+    pub key: Arc<str>,
+    pub family: Family,
+    pub dtype: Option<Arc<str>>,
+    pub len: Option<i64>,
+    pub units: Option<Arc<str>>,
+    pub exact: bool,
+    pub min: Option<Bound>,
+    pub max: Option<Bound>,
+    pub step: Option<Bound>,
+    /// Step numerator, denominator and origin offset of an exact tick grid.
+    pub terms: Option<(i64, i64, i64)>,
+    pub run_count: Option<i64>,
+    pub runs: Vec<RunRow>,
+}
+
+impl Def {
+    /// The coordinate's data id, where the key names its values.
+    pub fn data_id(&self) -> Option<&str> {
+        self.key.strip_prefix("fp:")
+    }
+}
+
+/// The definitions, with their codes by key.
+#[derive(Clone, Debug, Default)]
+pub struct Defs {
+    pub items: Vec<Def>,
+    codes: HashMap<Arc<str>, u32>,
+}
+
+impl Defs {
+    /// The code of a definition, adding it where new.
+    pub fn code(&mut self, def: Def) -> u32 {
+        if let Some(&code) = self.codes.get(&def.key) {
+            return code;
+        }
+        let code = self.items.len() as u32;
+        self.codes.insert(def.key.clone(), code);
+        self.items.push(def);
+        code
+    }
+
+    pub fn get(&self, code: u32) -> &Def {
+        &self.items[code as usize]
+    }
+
+    pub fn by_key(&self, key: &str) -> Option<u32> {
+        self.codes.get(key).copied()
+    }
+
+    /// Whether any definition holds several runs.
+    pub fn holds_runs(&self) -> bool {
+        self.items.iter().any(|d| d.run_count.unwrap_or(0) > 1)
+    }
+}
+
+mod of_coords {
+    use super::*;
+    use crate::coords::error::Result;
+    use crate::coords::numeric::NumericCoord;
+    use crate::coords::string::StringCoord;
+    use crate::coords::summary::summary;
+    use crate::values::num::convert_ticks;
+    use crate::values::{DType, Num, TimeTy};
+
+    /// A number as a family's stored bound: nanoseconds for times, a
+    /// float otherwise, none for NaN, which SQLite stores as NULL.
+    fn stored(value: Num, family: Family) -> Option<Bound> {
+        match (family, value) {
+            (Family::Time | Family::Dur, Num::Time(t, ty)) => {
+                Some(Bound::Ticks(convert_ticks(t, ty, TimeTy::ns(ty.delta))))
+            }
+            (Family::Num, v) => {
+                let x = v.as_f64();
+                (!x.is_nan()).then_some(Bound::Num(x))
+            }
+            _ => None,
+        }
+    }
+
+    impl Def {
+        /// The definition a numeric coordinate states, as dascore's
+        /// index records it; runs kept up to `limit`.
+        pub fn of_numeric(coord: &NumericCoord, limit: usize) -> Result<Def> {
+            let s = summary(coord, limit)?;
+            let dtype = coord.dtype.name();
+            let family = match coord.num_dtype() {
+                DType::Time(t) if t.delta => Family::Dur,
+                DType::Time(_) => Family::Time,
+                _ => Family::Num,
+            };
+            let numeric = !matches!(coord.num_dtype(), DType::Bool);
+            let bound = |v: Num| if numeric { stored(v, family) } else { None };
+            let runs = s
+                .runs
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(count, lo, hi, step)| RunRow {
+                    count: count as i64,
+                    min: bound(lo),
+                    max: bound(hi),
+                    step: step.and_then(|x| match family {
+                        Family::Num => bound(x),
+                        _ => stored(x, Family::Dur),
+                    }),
+                })
+                .collect();
+            let step = s.step.and_then(|x| match family {
+                Family::Num => bound(x),
+                _ => stored(x, Family::Dur),
+            });
+            Ok(Def {
+                key: Arc::from(format!("fp:{}", s.data_id)),
+                family,
+                dtype: Some(Arc::from(dtype)),
+                len: Some(s.len as i64),
+                units: coord.units.clone(),
+                exact: s.step.is_some(),
+                min: bound(s.min),
+                max: bound(s.max),
+                step,
+                terms: s.terms.map(|(n, d, p)| (n as i64, d as i64, p as i64)),
+                run_count: Some(s.run_count as i64),
+                runs,
+            })
+        }
+
+        /// The definition a text coordinate states.
+        pub fn of_text(coord: &StringCoord, dtype: &str) -> Def {
+            Def {
+                key: Arc::from(format!("fp:{}", coord.data_id())),
+                family: Family::Str,
+                dtype: Some(Arc::from(dtype)),
+                len: Some(coord.shape().first().copied().unwrap_or(1) as i64),
+                units: None,
+                exact: false,
+                min: coord.min().map(|x| Bound::Str(Arc::from(x))),
+                max: coord.max().map(|x| Bound::Str(Arc::from(x))),
+                step: None,
+                terms: None,
+                run_count: None,
+                runs: vec![],
+            }
+        }
+    }
+}

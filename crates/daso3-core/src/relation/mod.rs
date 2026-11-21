@@ -1,0 +1,160 @@
+//! The relation: one row per patch, in presentation order, held as Arrow
+//! arrays. Every spool kind produces the same columns, and every operation
+//! reads and writes them. Beside the rows sit the defs table of coordinate
+//! definitions and the side table of load-only columns, shared by the views
+//! taken of one base.
+
+pub mod attrs;
+pub mod coords;
+pub mod defs;
+pub mod side;
+
+use std::sync::Arc;
+
+use arrow_array::types::{Int64Type, UInt8Type};
+use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, UInt32Array};
+
+pub use attrs::{AttrCol, AttrValues, Kind};
+pub use coords::{Bounds, CoordCol, Family};
+pub use defs::{Def, Defs};
+pub use side::Side;
+
+/// How a row loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Resolver {
+    /// Read from a file through its reader.
+    File = 0,
+    /// A patch held in memory, by its instance.
+    Live = 1,
+}
+
+/// The patch and source columns every row has.
+#[derive(Clone)]
+pub struct Rows {
+    /// The row's id in its base.
+    pub patch_row: Int64Array,
+    pub resolver: PrimitiveArray<UInt8Type>,
+    /// The source's order key.
+    pub ordinal: Int64Array,
+    /// As presented: a directory's relative path, base joined, or the
+    /// memory scheme and instance id.
+    pub source_path: StringArray,
+    pub source_format: StringArray,
+    pub source_version: StringArray,
+    pub source_patch_key: StringArray,
+    pub mtime_ns: Int64Array,
+    pub size_bytes: Int64Array,
+    pub dims: StringArray,
+    pub dtype: StringArray,
+    pub data_size: Int64Array,
+    /// A selection cut the row.
+    pub modified: BooleanArray,
+    /// The row states no size or data id: a trim made them untrue.
+    pub forgot: BooleanArray,
+    pub attrs_complete: BooleanArray,
+}
+
+/// The rows, their coordinate and attr columns, and the tables beside them.
+#[derive(Clone)]
+pub struct Relation {
+    pub rows: Rows,
+    pub coords: Vec<CoordCol>,
+    pub attrs: Vec<AttrCol>,
+    pub defs: Arc<Defs>,
+    pub side: Arc<Side>,
+}
+
+/// An array's rows at these positions.
+pub fn take<A: Array + Clone + 'static>(array: &A, indices: &UInt32Array) -> A {
+    let out = arrow_select::take::take(array, indices, None).expect("positions in range");
+    out.as_any()
+        .downcast_ref::<A>()
+        .expect("take keeps the array's type")
+        .clone()
+}
+
+impl Rows {
+    fn take(&self, i: &UInt32Array) -> Rows {
+        Rows {
+            patch_row: take(&self.patch_row, i),
+            resolver: take(&self.resolver, i),
+            ordinal: take(&self.ordinal, i),
+            source_path: take(&self.source_path, i),
+            source_format: take(&self.source_format, i),
+            source_version: take(&self.source_version, i),
+            source_patch_key: take(&self.source_patch_key, i),
+            mtime_ns: take(&self.mtime_ns, i),
+            size_bytes: take(&self.size_bytes, i),
+            dims: take(&self.dims, i),
+            dtype: take(&self.dtype, i),
+            data_size: take(&self.data_size, i),
+            modified: take(&self.modified, i),
+            forgot: take(&self.forgot, i),
+            attrs_complete: take(&self.attrs_complete, i),
+        }
+    }
+}
+
+impl Relation {
+    pub fn len(&self) -> usize {
+        self.rows.patch_row.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The rows at these positions, in this order; the defs and side
+    /// tables are shared.
+    pub fn take(&self, positions: &[usize]) -> Relation {
+        let i = UInt32Array::from_iter_values(positions.iter().map(|&p| p as u32));
+        Relation {
+            rows: self.rows.take(&i),
+            coords: self.coords.iter().map(|c| c.take(&i)).collect(),
+            attrs: self.attrs.iter().map(|a| a.take(&i)).collect(),
+            defs: self.defs.clone(),
+            side: self.side.clone(),
+        }
+    }
+
+    /// The rows a mask keeps.
+    pub fn filter(&self, keep: &[bool]) -> Relation {
+        let positions: Vec<usize> = (0..self.len()).filter(|&i| keep[i]).collect();
+        if positions.len() == self.len() {
+            return self.clone();
+        }
+        self.take(&positions)
+    }
+
+    /// The coordinate columns of a name, in family order.
+    pub fn coords_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a CoordCol> + 'a {
+        self.coords.iter().filter(move |c| &*c.name == name)
+    }
+
+    /// The attr columns of a name, in kind order as the index states them.
+    pub fn attrs_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a AttrCol> + 'a {
+        self.attrs.iter().filter(move |a| &*a.name == name)
+    }
+
+    /// Each row's position by its id.
+    pub fn positions(&self) -> std::collections::HashMap<i64, usize> {
+        self.rows
+            .patch_row
+            .values()
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| (r, i))
+            .collect()
+    }
+}
+
+/// An Int64 array of optional values.
+pub fn ints(values: impl IntoIterator<Item = Option<i64>>) -> Int64Array {
+    PrimitiveArray::<Int64Type>::from_iter(values)
+}
+
+/// A string array of optional values.
+pub fn strings<S: AsRef<str>>(values: impl IntoIterator<Item = Option<S>>) -> StringArray {
+    StringArray::from_iter(values)
+}

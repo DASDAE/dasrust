@@ -1,0 +1,97 @@
+//! The index metadata the read path consults, cached until what the
+//! connection reads may differ: its write count, its changes, and the
+//! file's `data_version`, which another connection's commit moves.
+
+use std::sync::Arc;
+
+use crate::index::conn::Conn;
+use crate::index::error::Result;
+
+/// One `attr_meta` row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttrMeta {
+    pub name: Arc<str>,
+    pub kind: Arc<str>,
+    pub column: Arc<str>,
+    pub units: Option<Arc<str>>,
+}
+
+/// One distinct coordinate variant: name, kind, units and relativity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoordMeta {
+    pub name: Arc<str>,
+    pub kind: Arc<str>,
+    pub units: Option<Arc<str>>,
+    pub relative: Option<bool>,
+    pub dtype: Option<Arc<str>>,
+}
+
+#[derive(Default)]
+pub struct Meta {
+    state: Option<(u64, u64, i64)>,
+    attrs: Option<Arc<Vec<AttrMeta>>>,
+    coords: Option<Arc<Vec<CoordMeta>>>,
+}
+
+fn text(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Arc<str>>> {
+    Ok(row.get::<_, Option<String>>(i)?.map(Arc::from))
+}
+
+impl Meta {
+    /// Drop every entry unless the connection reads what it read then.
+    pub fn refresh(&mut self, conn: &Conn) -> Result<()> {
+        let state = conn.state()?;
+        if self.state != Some(state) {
+            *self = Meta {
+                state: Some(state),
+                ..Meta::default()
+            };
+        }
+        Ok(())
+    }
+
+    /// The `attr_meta` rows, in table order.
+    pub fn attrs(&mut self, conn: &Conn) -> Result<Arc<Vec<AttrMeta>>> {
+        self.refresh(conn)?;
+        if let Some(out) = &self.attrs {
+            return Ok(out.clone());
+        }
+        let mut stmt = conn
+            .conn
+            .prepare("SELECT attr_name, value_kind, column_name, units FROM attr_meta")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(AttrMeta {
+                name: text(r, 0)?.unwrap_or_else(|| "".into()),
+                kind: text(r, 1)?.unwrap_or_else(|| "".into()),
+                column: text(r, 2)?.unwrap_or_else(|| "".into()),
+                units: text(r, 3)?,
+            })
+        })?;
+        let out = Arc::new(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        Ok(self.attrs.insert(out).clone())
+    }
+
+    /// The coordinate variants, ordered so a name's kinds sort in a fixed
+    /// order (name, kind, units, relativity).
+    pub fn coords(&mut self, conn: &Conn) -> Result<Arc<Vec<CoordMeta>>> {
+        self.refresh(conn)?;
+        if let Some(out) = &self.coords {
+            return Ok(out.clone());
+        }
+        let mut stmt = conn.conn.prepare(
+            "SELECT coord_name, value_kind, units, is_relative, dtype FROM coord_variants \
+             ORDER BY 1, 2, 3, 4",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CoordMeta {
+                name: text(r, 0)?.unwrap_or_else(|| "".into()),
+                kind: text(r, 1)?.unwrap_or_else(|| "".into()),
+                units: text(r, 2)?,
+                relative: r.get::<_, Option<i64>>(3)?.map(|x| x != 0),
+                dtype: text(r, 4)?,
+            })
+        })?;
+        let out = Arc::new(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        Ok(self.coords.insert(out).clone())
+    }
+}

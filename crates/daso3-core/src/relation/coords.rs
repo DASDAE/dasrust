@@ -1,0 +1,177 @@
+//! Coordinate envelope columns: one per coordinate name and value family,
+//! null where a row lacks that coordinate in that family.
+
+use std::sync::Arc;
+
+use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray, UInt32Array};
+
+use super::defs::{Bound, Def, Defs};
+use super::{ints, strings, take};
+
+/// What a coordinate's values are, as the index tells them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Family {
+    /// Numbers, held as float64 as the index stores them.
+    Num,
+    /// Absolute times, in nanoseconds.
+    Time,
+    /// Durations, in nanoseconds.
+    Dur,
+    Str,
+}
+
+impl Family {
+    /// The index's `value_kind`.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Family::Num => "num",
+            Family::Time | Family::Dur => "time",
+            Family::Str => "str",
+        }
+    }
+
+    /// The family of an index `value_kind` and `is_relative`.
+    pub fn of(kind: &str, relative: Option<bool>) -> Option<Family> {
+        Some(match kind {
+            "num" => Family::Num,
+            "time" if relative == Some(true) => Family::Dur,
+            "time" => Family::Time,
+            "str" => Family::Str,
+            _ => return None,
+        })
+    }
+}
+
+/// A family's envelope values.
+#[derive(Clone, Debug)]
+pub enum Bounds {
+    Num(Float64Array),
+    Ticks(Int64Array),
+    Str(StringArray),
+}
+
+impl Bounds {
+    fn take(&self, i: &UInt32Array) -> Bounds {
+        match self {
+            Bounds::Num(a) => Bounds::Num(take(a, i)),
+            Bounds::Ticks(a) => Bounds::Ticks(take(a, i)),
+            Bounds::Str(a) => Bounds::Str(take(a, i)),
+        }
+    }
+
+    pub fn is_null(&self, i: usize) -> bool {
+        match self {
+            Bounds::Num(a) => a.is_null(i),
+            Bounds::Ticks(a) => a.is_null(i),
+            Bounds::Str(a) => a.is_null(i),
+        }
+    }
+}
+
+/// One coordinate name in one family.
+#[derive(Clone, Debug)]
+pub struct CoordCol {
+    pub name: Arc<str>,
+    pub family: Family,
+    /// The definition each row holds; null where the row lacks it.
+    pub def: UInt32Array,
+    /// The dims it lies on, comma joined.
+    pub dims: StringArray,
+    /// The dtype the source states it in.
+    pub dtype: StringArray,
+    pub units: StringArray,
+    pub len: Int64Array,
+    /// The row rebuilds every value.
+    pub exact: BooleanArray,
+    pub lo: Bounds,
+    pub hi: Bounds,
+    /// One grid's step; null for anything else.
+    pub step: Bounds,
+    /// An exact tick grid's terms: step numerator, denominator and phase.
+    pub num: Int64Array,
+    pub den: Int64Array,
+    pub phase: Int64Array,
+}
+
+impl CoordCol {
+    pub fn take(&self, i: &UInt32Array) -> CoordCol {
+        CoordCol {
+            name: self.name.clone(),
+            family: self.family,
+            def: take(&self.def, i),
+            dims: take(&self.dims, i),
+            dtype: take(&self.dtype, i),
+            units: take(&self.units, i),
+            len: take(&self.len, i),
+            exact: take(&self.exact, i),
+            lo: self.lo.take(i),
+            hi: self.hi.take(i),
+            step: self.step.take(i),
+            num: take(&self.num, i),
+            den: take(&self.den, i),
+            phase: take(&self.phase, i),
+        }
+    }
+
+    /// Whether row `i` holds this coordinate in this family.
+    pub fn held(&self, i: usize) -> bool {
+        self.def.is_valid(i)
+    }
+}
+
+impl CoordCol {
+    /// A column whose rows hold these definitions, each row's envelope
+    /// its definition's.
+    pub fn of_defs(
+        name: Arc<str>,
+        family: Family,
+        def: Vec<Option<u32>>,
+        dims: Vec<Option<Arc<str>>>,
+        dtype: Vec<Option<Arc<str>>>,
+        defs: &Defs,
+    ) -> CoordCol {
+        let held: Vec<Option<&Def>> = def.iter().map(|c| c.map(|c| defs.get(c))).collect();
+        let bound = |pick: &dyn Fn(&Def) -> Option<Bound>| -> Bounds {
+            let values = held.iter().map(|d| d.and_then(pick));
+            match family {
+                Family::Num => Bounds::Num(Float64Array::from_iter(values.map(|b| match b {
+                    Some(Bound::Num(x)) => Some(x),
+                    _ => None,
+                }))),
+                Family::Time | Family::Dur => {
+                    Bounds::Ticks(Int64Array::from_iter(values.map(|b| match b {
+                        Some(Bound::Ticks(x)) => Some(x),
+                        _ => None,
+                    })))
+                }
+                Family::Str => Bounds::Str(StringArray::from_iter(values.map(|b| match b {
+                    Some(Bound::Str(x)) => Some(x.to_string()),
+                    _ => None,
+                }))),
+            }
+        };
+        let term = |i: usize| {
+            ints(
+                held.iter()
+                    .map(|d| d.and_then(|d| d.terms.map(|t| [t.0, t.1, t.2][i]))),
+            )
+        };
+        CoordCol {
+            name,
+            family,
+            def: UInt32Array::from(def.clone()),
+            dims: strings(dims),
+            dtype: strings(dtype),
+            units: strings(held.iter().map(|d| d.and_then(|d| d.units.clone()))),
+            len: ints(held.iter().map(|d| d.and_then(|d| d.len))),
+            exact: BooleanArray::from(held.iter().map(|d| d.map(|d| d.exact)).collect::<Vec<_>>()),
+            lo: bound(&|d| d.min.clone()),
+            hi: bound(&|d| d.max.clone()),
+            // the relation states the step of a range only
+            step: bound(&|d| if d.exact { d.step.clone() } else { None }),
+            num: term(0),
+            den: term(1),
+            phase: term(2),
+        }
+    }
+}

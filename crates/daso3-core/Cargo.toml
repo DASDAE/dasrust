@@ -9,7 +9,14 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+arrow-array = "60.1"
+arrow-buffer = "60.1"
+arrow-schema = "60.1"
+arrow-select = "60.1"
 blake2 = "0.10.6"
+# The index is SQLite, bundled, so the engine never shares the process's
+# other SQLite library and its locks.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }

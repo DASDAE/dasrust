@@ -10,7 +10,7 @@ use arrow_array::Array;
 
 use super::along::{self, Units};
 use super::cells::{Key, frame_columns, ngroup, values};
-use super::chunk::Conflict;
+use super::chunk::{Conflict, Member};
 use super::error::{Category, Class, Error, Result, Warning};
 use super::report::group_names;
 use crate::relation::defs::{Bound, RunRow};
@@ -45,6 +45,9 @@ pub struct Output {
     pub carried: Vec<bool>,
     /// Its members.
     pub rows: Vec<usize>,
+    /// Each member's window: the row's envelope, which a row a selection
+    /// or an earlier plan cut keeps (`_modified`).
+    pub members: Vec<Member>,
     /// The joined coordinate's segments, where it has more than one.
     pub runs: Vec<RunRow>,
     /// The identity of a dimension its members hold without values: a
@@ -56,9 +59,6 @@ pub struct Output {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub family: Option<Family>,
-    /// Each relation row's units of the dimension, one spelling per
-    /// dimensionality, which members load in.
-    pub units: Vec<Option<Arc<str>>>,
     pub policed: Vec<String>,
     pub outputs: Vec<Output>,
     pub warnings: Vec<Warning>,
@@ -91,7 +91,6 @@ pub fn plan(
     let mut read = along::read_each(rel, cands, name)?;
     let mut out = Plan {
         family: read.family,
-        units: vec![],
         policed: vec![],
         outputs: vec![],
         warnings: vec![],
@@ -117,7 +116,6 @@ pub fn plan(
     if has_envelope {
         along::normalize_units(rel, &mut read, &present, units)?;
     }
-    out.units = read.units.clone();
     // how each row spells the dimension: its units and value family
     let spelling: Vec<String> = present
         .iter()
@@ -351,6 +349,10 @@ pub fn plan(
         } else {
             None
         };
+        let members = rows
+            .iter()
+            .map(|&i| member(rel, &read, o as i64, i))
+            .collect();
         out.outputs.push(Output {
             id: o as i64,
             family: rows.iter().find_map(|&i| read.row_family[i]),
@@ -364,11 +366,38 @@ pub fn plan(
             dtype,
             carried: (0..out.policed.len()).map(|c| keeps[c][o]).collect(),
             rows: rows.clone(),
+            members,
             runs,
             key,
         });
     }
     Ok(out)
+}
+
+/// A row as a member: loaded whole, unless a selection or an earlier plan
+/// cut it, when it keeps its envelope along the dimension.
+fn member(rel: &Relation, read: &along::Read, output: i64, i: usize) -> Member {
+    let env = read.env[i].filter(|_| read.is_dim[i] && rel.rows.modified.value(i));
+    let (lo, hi, step) = match env.map(|e| (e, e.ticks)) {
+        Some((_, Some((lo, hi, step)))) => {
+            (Bound::Ticks(lo), Bound::Ticks(hi), step.map(Bound::Ticks))
+        }
+        Some((e, None)) => (
+            Bound::Num(e.lo),
+            Bound::Num(e.hi),
+            (!e.step.is_nan()).then_some(Bound::Num(e.step)),
+        ),
+        None => (Bound::Num(0.0), Bound::Num(0.0), None),
+    };
+    Member {
+        output,
+        row: i,
+        lo,
+        hi,
+        step,
+        modified: env.is_some(),
+        units: read.units[i].clone(),
+    }
 }
 
 /// Dense ranks of the rows' starts (or stops) along the dimension.

@@ -12,6 +12,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore.units import get_quantity
+from dascore.utils.array_api import reading_lazily
 from dascore.utils.gaps import GapTolerance
 
 import daso3
@@ -494,3 +495,35 @@ class TestReviewD3b:
         """A load past the memory there is raises dascore's error (13)."""
         monkeypatch.setattr(dascore.core.spool, "available_memory", lambda: 1)
         both(lambda dc: _units_pair(dc).select(x=(1, 3)).load())
+
+
+class TestPlanAccidents:
+    """dascore behaviours of its call structure the plans match, for now."""
+
+    def test_collapse_reloads_members_unselected(self):
+        """A re-chunk loads members without the selections before the plan."""
+        both(
+            lambda dc: _shown(
+                _joined(dc).select(distance=(0, 0)).chunk(time=0.3).chunk(time=None)
+            )
+        )
+
+    def test_samples_on_a_plan_select_by_value(self):
+        """A sample range on a plan's outputs selects their values."""
+        both(
+            lambda dc: _shown(
+                _joined(dc).chunk(time=None).select(time=(1, -1), samples=True)
+            )
+        )
+
+    def test_relative_members_cut_on_every_dimension(self):
+        """
+        Members loaded under a relative selection are cut on each of their
+        row's dims: an emptied one refuses a value range.
+        """
+
+        def run_it(dc):
+            spool = _gappy(dc).select(time=(1, 1), relative=True)
+            return _shown(spool.concatenate(rank=None))
+
+        both(run_it)

@@ -273,7 +273,7 @@ pub fn report(
         }
     }
     let max_shift = tolerances.begin()?;
-    let items = along::items(rel, &read, &rows, args.enveloped, false);
+    let items = along::items(rel, &read, &rows, &vec![args.enveloped; rel.len()], false);
     let mut out = Report {
         family: read.family,
         carried,

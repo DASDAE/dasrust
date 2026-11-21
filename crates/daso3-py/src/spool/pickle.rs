@@ -92,6 +92,12 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                     members,
                     stretches,
                     plan.outer.bind(py),
+                    (
+                        plan.raw,
+                        plan.ranged.clone(),
+                        plan.enveloped.clone(),
+                        plan.restated.clone(),
+                    ),
                 ),
             )
                 .into_pyobject(py)?
@@ -349,6 +355,10 @@ fn restore_plan(given: &Bound<'_, PyAny>) -> PyResult<Source> {
         count,
         parent: parent.unbind(),
         outer: tail.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
+        raw: tail.get_item(5)?.get_item(0)?.extract()?,
+        ranged: tail.get_item(5)?.get_item(1)?.extract()?,
+        enveloped: tail.get_item(5)?.get_item(2)?.extract()?,
+        restated: tail.get_item(5)?.get_item(3)?.extract()?,
         rows,
         dim,
         conflict: tail.get_item(0)?.unbind(),

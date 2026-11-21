@@ -5,7 +5,7 @@
 
 use arrow_array::Array;
 use daso3_core::relation::defs::{Bound as End, Def};
-use daso3_core::relation::{Family, Relation, Resolver};
+use daso3_core::relation::{Family, Relation};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -17,7 +17,29 @@ pub fn missing(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
     e.value(py).is_instance(class)
 }
 
-/// The patch of row `i`.
+/// The patch of row `i` a spool presents. A plan's rows have their
+/// sample ranges restated as values, as a file's are, since dascore's
+/// catalog of a plan finds no plans in its resolver (`_samples_as_values`).
+pub fn presented<'py>(
+    py: Python<'py>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    let residuals = s.residuals.bind(py);
+    if !matches!(s.source, Source::Plan(_)) || residuals.is_empty() {
+        return patch(py, s, rel, i);
+    }
+    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
+    let row = row_dict(py, rel, i, residuals, envelopes)?;
+    let catalog = py.import("dascore.io.index.catalog")?;
+    let none = py.None().into_bound(py);
+    let (_, exact_residuals) = hints(py, &catalog, &none, residuals, &row)?;
+    exact(py, source(py, s, rel, i, None)?, &exact_residuals)
+}
+
+/// The patch of row `i`, the spool's selections applied as dascore's
+/// plans apply them to a member.
 pub fn patch<'py>(
     py: Python<'py>,
     s: &State,
@@ -25,35 +47,8 @@ pub fn patch<'py>(
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     let residuals = s.residuals.bind(py);
-    if let Source::Union(u) = &s.source {
-        let row = rel.rows.patch_row.value(i);
-        let origin = u.origins[(row - 1) as usize];
-        let (part, rows) = &u.parts[origin.part];
-        let loaded = patch(py, part.get(), rows, origin.row)?;
-        return exact(py, loaded, residuals);
-    }
-    if let Source::Plan(planned) = &s.source {
-        let output = (rel.rows.patch_row.value(i) - 1) as usize;
-        let assembled = super::chunk::load_output(py, planned, output)?;
-        return exact(py, assembled, residuals);
-    }
-    let path = rel.rows.source_path.value(i).to_string();
-    if rel.rows.resolver.value(i) == Resolver::Live as u8 {
-        let Source::Live(live) = &s.source else {
-            unreachable!("live rows come from a live source");
-        };
-        let Some(patch) = live.patches.get(&path) else {
-            let msg = format!(
-                "The in-memory patch for {path} is not available in this session (e.g. the \
-                 row came from a reopened index). In-memory patches only persist by writing \
-                 them to files."
-            );
-            return Err(dascore_error(py, "MissingPatchError", msg));
-        };
-        return exact(py, patch.bind(py).clone(), residuals);
-    }
     let Source::Directory(dir) = &s.source else {
-        unreachable!("file rows come from a directory");
+        return exact(py, source(py, s, rel, i, None)?, residuals);
     };
     let envelopes = s.engine(py, |v| v.tells_envelopes())?;
     let row = row_dict(py, rel, i, residuals, envelopes)?;
@@ -64,12 +59,72 @@ pub fn patch<'py>(
     } else {
         hints(py, &catalog, &resolver, residuals, &row)?
     };
+    let patch = read(py, &resolver, &row, &trim)?;
+    exact(py, patch, &exact_residuals)
+}
+
+/// The patch of row `i` as its source holds it, none of the spool's own
+/// selections applied; a file is read with `hints`, as a plan's members
+/// read under a collapse (`PlanResolver._load_member`).
+pub fn source<'py>(
+    py: Python<'py>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+    hints: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match &s.source {
+        Source::Union(u) => {
+            let row = rel.rows.patch_row.value(i);
+            let origin = u.origins[(row - 1) as usize];
+            let (part, rows) = &u.parts[origin.part];
+            if hints.is_some() {
+                return source(py, part.get(), rows, origin.row, hints);
+            }
+            patch(py, part.get(), rows, origin.row)
+        }
+        Source::Plan(planned) => {
+            let output = (rel.rows.patch_row.value(i) - 1) as usize;
+            super::chunk::load_output(py, planned, output)
+        }
+        Source::Live(live) => {
+            let path = rel.rows.source_path.value(i);
+            match live.patches.get(path) {
+                Some(patch) => Ok(patch.bind(py).clone()),
+                None => {
+                    let msg = format!(
+                        "The in-memory patch for {path} is not available in this session (e.g. \
+                         the row came from a reopened index). In-memory patches only persist by \
+                         writing them to files."
+                    );
+                    Err(dascore_error(py, "MissingPatchError", msg))
+                }
+            }
+        }
+        Source::Directory(dir) => {
+            let empty = PyTuple::empty(py);
+            let row = row_dict(py, rel, i, &empty, false)?;
+            let resolver = s.resolver(py, dir)?;
+            let none = PyDict::new(py);
+            read(py, &resolver, &row, hints.unwrap_or(&none))
+        }
+    }
+}
+
+/// A file row read through dascore's resolver with read hints, lazily
+/// where the reader can; the patch as daso3's.
+fn read<'py>(
+    py: Python<'py>,
+    resolver: &Bound<'py, PyAny>,
+    row: &Bound<'py, PyDict>,
+    trim: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
     let read = |lazy: bool| -> PyResult<Bound<'py, PyAny>> {
         let backend: Option<&str> = lazy.then_some("numpy");
         let context =
             python!(py, "dascore.utils.array_api", "reading_lazily")?.call1((backend,))?;
         context.call_method0("__enter__")?;
-        let out = resolver.call_method("resolve", (&row,), Some(&trim));
+        let out = resolver.call_method("resolve", (row,), Some(trim));
         context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
         out
     };
@@ -79,8 +134,7 @@ pub fn patch<'py>(
         Err(e) if e.value(py).is_instance(lazy_error)? => read(false)?,
         Err(e) => return Err(e),
     };
-    let patch = daso3_patch(py, &read_patch)?;
-    exact(py, patch, &exact_residuals)
+    daso3_patch(py, &read_patch)
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.

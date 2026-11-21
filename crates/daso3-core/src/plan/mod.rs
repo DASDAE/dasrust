@@ -7,6 +7,7 @@
 pub mod along;
 pub mod cells;
 pub mod chunk;
+pub mod collapse;
 pub mod concat;
 pub mod derived;
 pub mod error;

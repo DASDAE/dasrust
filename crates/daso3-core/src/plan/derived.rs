@@ -170,9 +170,9 @@ pub fn identity(
             let stale = dims.split(',').any(|d| trimmed.contains(d));
             let key = (!stale).then(|| def.key.clone());
             let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
-            if !shown {
-                // a coordinate without values: its identity and units only
-                // where it has a value identity, none else
+            // a coordinate without values, or one a selection emptied:
+            // its identity and units only where it has a value identity
+            if !shown || (bound(&c.lo, i).is_none() && bound(&c.hi, i).is_none()) {
                 if let Some(def) = Stated::bare(key, units) {
                     bare[i] = Some(defs.code(def));
                 }
@@ -608,6 +608,21 @@ fn restate(
                 key: (!stale).then(|| def.key.clone()),
                 grid: (!stale).then(|| grid_of(def)).flatten(),
             };
+            if stated.lo.is_none() && stated.hi.is_none() {
+                // no values stated: its identity alone, where it has one
+                if let Some(bare) = Stated::bare(stated.key, stated.units) {
+                    let dtype = Some(Arc::from("float64"));
+                    let code = defs.code(bare);
+                    put(
+                        (c.name.clone(), Family::Num),
+                        j,
+                        code,
+                        Arc::from(cdims),
+                        dtype,
+                    );
+                }
+                continue;
+            }
             let code = defs.code(stated.def());
             let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
             put((c.name.clone(), c.family), j, code, Arc::from(cdims), dtype);

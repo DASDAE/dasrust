@@ -658,7 +658,7 @@ impl Patches {
             if index >= self.rows.len() {
                 return Ok(None);
             }
-            match load::patch(py, self.state.get(), &self.rows, index) {
+            match load::presented(py, self.state.get(), &self.rows, index) {
                 Ok(p) => return Ok(Some(p.unbind())),
                 Err(e) if e.is_instance_of::<PyIndexError>(py) && load::missing(py, &e)? => {
                     let msg = format!(
@@ -728,7 +728,7 @@ fn spool_getitem<'py>(
     if at < 0 || at >= rel.len() as i64 {
         return Err(out_of_bounds());
     }
-    load::patch(py, s.get(), &rel, at as usize)
+    load::presented(py, s.get(), &rel, at as usize)
 }
 
 /// A spec keeping these ids, in this order, over the state's own.

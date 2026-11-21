@@ -498,11 +498,13 @@ pub struct Item {
 /// row's own envelope, and a row none of whose segments survive the clip
 /// lies in a hole and goes. Whole rows come first, in order, then the
 /// segments; `cut_modified` marks segments to load as selections.
+/// `sourced` says, per relation row, the frame keeps its source's
+/// untrimmed first label.
 pub fn items(
     rel: &Relation,
     read: &Read,
     rows: &[usize],
-    enveloped: bool,
+    sourced: &[bool],
     cut_modified: bool,
 ) -> Vec<Item> {
     use crate::relation::defs::Bound;
@@ -512,7 +514,7 @@ pub fn items(
     for &i in rows {
         let Some(env) = read.env[i] else { continue };
         let modified = rel.rows.modified.value(i);
-        let source = if enveloped { read.source_lo[i] } else { None };
+        let source = if sourced[i] { read.source_lo[i] } else { None };
         let col = rel
             .coords_named(&read.name)
             .find(|c| c.held(i) && Some(c.family) == family);

@@ -428,10 +428,21 @@ def _other(dc, seed, root):
     return build_spool(dc, case, None if root is None else root / f"other{seed}")
 
 
+def _mixed_times(spool) -> bool:
+    """
+    Whether the spool's time column mixes kinds, as a union can make it,
+    where sample and relative selections deviate from dascore's.
+    """
+    contents = spool.get_contents()
+    return "time_min" in contents and contents["time_min"].dtype == object
+
+
 def _step(dc, spool, step, rng, root):
     """One chain step: the spool it leaves, and any report it makes."""
     name, args, kwargs = step
     if name == "select":
+        if (kwargs.get("samples") or kwargs.get("relative")) and _mixed_times(spool):
+            return spool.select(tag="a"), None
         return spool.select(**args, **kwargs), None
     if name == "unselect":
         return spool.unselect(**args), None

@@ -39,7 +39,10 @@ pub struct Args<'a> {
     pub kind_names: &'a [String],
     pub sampling_tolerance: f64,
     pub raise_missing: bool,
-    pub enveloped: bool,
+    /// Per relation row, the frame keeps its source's untrimmed first
+    /// label: the frame's untrimmed envelopes, or a plan member's source
+    /// range (`_with_source_range`).
+    pub sourced: &'a [bool],
     /// The length or overlap is a quantity, resolved per partition.
     pub per_partition: bool,
     /// The length is a data size.
@@ -310,7 +313,7 @@ pub fn plan(
         "chunk dimension",
         "chunking",
     )?;
-    let items = along::items(rel, &read, &rows, args.enveloped, true);
+    let items = along::items(rel, &read, &rows, args.sourced, true);
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);

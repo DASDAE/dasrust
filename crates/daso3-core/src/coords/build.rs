@@ -283,21 +283,24 @@ fn float_run(range: &Range) -> Result<(FloatGrid, DType)> {
             vec![],
         )
     };
-    let (mut start, mut stop) = (known(range.start), known(range.stop));
-    let mut step = stated(range.step).and_then(Step::num);
+    // A null (NaN, NaT) is filled from the shape, as None is; with no
+    // shape it stays, and the span it makes refuses to become a length.
+    let (mut start, mut stop) = (range.start, range.stop);
+    let mut step = range.step.and_then(Step::num);
+    let null = |x: Option<Num>| known(x).is_none();
     let mut stated_len = None;
     if let Some(length) = range.length() {
         let n = Num::PyInt(length as i128);
-        if start.is_none() || stop.is_none() || step.is_none() {
+        if null(start) || null(stop) || null(step) {
             stated_len = Some(length as i64);
         }
-        if start.is_none() {
+        if null(start) {
             start = Some((stop.ok_or_else(missing)? - (step.ok_or_else(missing)? * n)?)?);
         }
-        if stop.is_none() {
+        if null(stop) {
             stop = Some((start.ok_or_else(missing)? + (step.ok_or_else(missing)? * n)?)?);
         }
-        if step.is_none() {
+        if null(step) {
             let (a, b) = (start.ok_or_else(missing)?, stop.ok_or_else(missing)?);
             let mut s = ((b - a)? / n)?;
             if let (Num::PyInt(_), Num::PyInt(_)) = (a, b) {

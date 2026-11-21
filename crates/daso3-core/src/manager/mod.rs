@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::numeric::NumericCoord;
 pub use crate::coords::request::Made as Coord;
-use crate::values::{Column, Num};
+use crate::values::{Column, DType, Num};
 
 /// One coordinate: its name, the dimensions it rides and the coordinate.
 #[derive(Clone, Debug)]
@@ -330,6 +330,12 @@ impl CoordManager {
 /// Whether `test` holds for every pair of labels, as numpy compares them
 /// elementwise (a length mismatch is numpy's broadcast refusal).
 fn all_pairs(a: &Column, b: &Column, test: fn(Num, Num) -> bool) -> Result<bool> {
+    if !comparable(&a.dtype(), &b.dtype()) {
+        let template = "ufunc 'less_equal' did not contain a loop with signature matching \
+                        types ({!r}, {!r}) -> None";
+        let args = vec![Arg::DType(a.dtype()), Arg::DType(b.dtype())];
+        return Err(Error::new(Kind::Type, template, args));
+    }
     if a.len() != b.len() {
         let template = "operands could not be broadcast together with shapes ({},) ({},)";
         return Err(Error::new(
@@ -339,6 +345,22 @@ fn all_pairs(a: &Column, b: &Column, test: fn(Num, Num) -> bool) -> Result<bool>
         ));
     }
     Ok(a.nums().zip(b.nums()).all(|(x, y)| test(x, y)))
+}
+
+/// Whether numpy compares labels of two dtypes: datetimes only with
+/// datetimes, and timedeltas with timedeltas and integers.
+fn comparable(a: &DType, b: &DType) -> bool {
+    let kind = |d: &DType| match d {
+        DType::Time(t) if t.delta => 'm',
+        DType::Time(_) => 'M',
+        DType::Float(_) => 'f',
+        _ => 'i',
+    };
+    match (kind(a), kind(b)) {
+        ('M', other) | (other, 'M') => other == 'M',
+        ('m', 'f') | ('f', 'm') => false,
+        _ => true,
+    }
 }
 
 /// A string as Python's `repr` shows it.

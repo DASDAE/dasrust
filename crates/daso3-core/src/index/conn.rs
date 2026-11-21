@@ -13,7 +13,9 @@ use crate::index::schema::{self, INDEX_VERSION, TABLES, WHAT_IS_THIS};
 pub struct Fresh<'a> {
     /// The library version the `dascore_version` column names.
     pub version: &'a str,
-    /// The `max_shift` the index's files are read under.
+    /// The snap, as JSON, and the `max_shift` the index's files are read
+    /// under.
+    pub snap: &'a str,
     pub max_shift: f64,
 }
 
@@ -202,6 +204,29 @@ impl Conn {
             )));
         }
         Ok(())
+    }
+
+    /// Run `f` in one write transaction, committing what it did, or rolling
+    /// it back where it fails.
+    pub fn transaction<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.writes += 1;
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        match f(&self.conn) {
+            Ok(out) => match self.conn.execute_batch("COMMIT") {
+                Ok(()) => Ok(out),
+                Err(e) => {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    Err(e.into())
+                }
+            },
+            Err(e) => {
+                // a failed rollback must not mask the error
+                if !self.conn.is_autocommit() {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                }
+                Err(e)
+            }
+        }
     }
 
     /// The columns a table holds.

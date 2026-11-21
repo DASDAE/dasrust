@@ -51,3 +51,16 @@ Test: `tests/lazy/test_deviations.py::TestCache::test_filled_array_is_held_read_
 dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). daso3's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
 
 Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
+
+## Spool index
+
+### The walk reports what dascore's walk raises or stops on
+
+An update walks the directory as dascore's indexer does, and skips what it cannot read with dascore's report: a warning, a `ScanError` (its cause the OS error) or nothing, as `on_error` says. Four things dascore raises or stops on are reported the same way instead, before the index changes, so one bad entry no longer stops the update of an archive:
+
+- a symlink loop (a directory link to one of its own ancestors, or a link resolving to itself): "Symlink loop; skipping <path>", where dascore follows the loop 40 levels deep and raises `OSError` (`ELOOP`);
+- a name that is not UTF-8, which an index cannot store: "Name is not valid UTF-8; skipping <path>", where dascore walks it and raises `UnicodeEncodeError` when writing the path;
+- a file in a directory without search permission: "Permission denied; skipping <path>", where dascore raises `PermissionError` from its walk on Python 3.12 and 3.13;
+- a link resolving through a file (`ENOTDIR`): skipped as a dangling link is, where dascore's walk stops at it and indexes nothing more of the folder holding it; and a subdirectory vanishing while the walk runs: skipped, as a vanishing file is, where dascore raises `FileNotFoundError`.
+
+Test: `tests/core/test_deviations.py::TestWalk`.

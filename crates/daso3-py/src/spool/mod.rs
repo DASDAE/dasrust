@@ -3,6 +3,7 @@
 //! define is a stub refusing the verb, so a verb dascore adds later
 //! arrives closed rather than running dascore's catalog code.
 
+mod directory;
 mod frame;
 mod host;
 mod load;
@@ -14,9 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use daso3_core::catalog::order::Order;
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
-use daso3_core::index::conn::Fresh;
 use daso3_core::index::error::Error as IndexError;
-use daso3_core::index::schema::INDEX_NAME;
 use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
@@ -129,12 +128,23 @@ impl State {
     where
         T: Send,
     {
+        self.ensure(py)?;
         let view = self.view.clone();
         py.detach(move || f(&view)).map_err(|e| index_error(py, e))
     }
 
+    /// A directory's index brought up to date where its first update
+    /// never ran.
+    fn ensure(&self, py: Python<'_>) -> PyResult<()> {
+        match &self.source {
+            Source::Directory(dir) => directory::ensure(py, dir),
+            Source::Live(_) => Ok(()),
+        }
+    }
+
     /// The distinct texts an attr holds, for a pattern to search.
     fn distinct_texts(&self, py: Python<'_>, name: &str) -> PyResult<Vec<String>> {
+        self.ensure(py)?;
         match &self.source {
             Source::Directory(dir) => {
                 let dir = dir.clone();
@@ -333,6 +343,10 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
             wrap_pyfunction!(select::spool_unselect, py)?.into_any(),
         ),
         ("sort", wrap_pyfunction!(spool_sort, py)?.into_any()),
+        (
+            "update",
+            wrap_pyfunction!(directory::spool_update, py)?.into_any(),
+        ),
     ])
 }
 
@@ -712,72 +726,6 @@ fn selector_array<'py>(
     Ok(array)
 }
 
-/// The index file of a directory, by dascore's rules.
-fn index_path(py: Python<'_>, root: &std::path::Path) -> PyResult<std::path::PathBuf> {
-    let expected = root.join(INDEX_NAME);
-    let unit = python!(py, "dascore.io.index.indexer", "is_directory_format")?
-        .call1((root,))?
-        .is_truthy()?;
-    if !unit && expected.exists() {
-        return Ok(expected);
-    }
-    let map_dir = python!(py, "dascore", "get_config")?
-        .call0()?
-        .getattr("directory_index_map_dir")?;
-    let mapped = python!(py, "dascore.io.index.indexer", "_get_mapped_index_path")?
-        .call1((root, &map_dir))?;
-    if !mapped.is_none() {
-        return mapped.extract();
-    }
-    let writable = python!(py, "dascore.utils.paths", "directory_writable")?
-        .call1((root,))?
-        .is_truthy()?;
-    if unit || !writable {
-        let digest: String = python!(py, "dascore.io.index.indexer", "_path_digest")?
-            .call1((root,))?
-            .extract()?;
-        let map: std::path::PathBuf = map_dir.extract()?;
-        std::fs::create_dir_all(&map)?;
-        return Ok(map.join(format!("_dascore_index_{digest}.sqlite3")));
-    }
-    Ok(expected)
-}
-
-/// A spool over a directory's index, opened without a rescan.
-fn directory_spool<'py>(
-    cls: &Bound<'py, PyAny>,
-    root: std::path::PathBuf,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = cls.py();
-    let path = index_path(py, &root)?;
-    let version: String = python!(py, "dascore", "__version__")?.extract()?;
-    let max_shift: f64 = python!(py, "dascore", "get_config")?
-        .call0()?
-        .getattr("max_shift")?
-        .extract()?;
-    let fresh = Fresh {
-        version: &version,
-        max_shift,
-    };
-    let dir = py
-        .detach(|| Directory::open(&root, &path, false, &fresh))
-        .map_err(|e| index_error(py, e))?;
-    let meta = dir.metadata().map_err(|e| index_error(py, e))?;
-    let decode = (Some("null".to_string()), Some(max_shift));
-    if meta.last_indexed_ns <= 0 || (meta.snap.clone(), meta.max_shift) != decode {
-        return Err(PyNotImplementedError::new_err(format!(
-            "daso3 does not yet index {}: index it with dascore first.",
-            root.display()
-        )));
-    }
-    let dir = Arc::new(dir);
-    let view = View::new(dir.clone(), Spec::default());
-    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
-    let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
-    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
-    Ok(out)
-}
-
 /// Create a spool from a data source: a directory, a patch, a sequence of
 /// patches, or a spool.
 ///
@@ -816,14 +764,25 @@ pub fn spool<'py>(
         python!(py, "pathlib", "Path")?.clone(),
     );
     if obj.is_instance(&path_types.0)? || obj.is_instance(&path_types.1)? {
-        let path: std::path::PathBuf = python!(py, "os.path", "abspath")?
-            .call1((obj,))?
-            .extract()?;
-        if path.is_dir() {
-            return directory_spool(cls, path);
+        let given =
+            python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((obj,))?;
+        let given = python!(py, "pathlib", "Path")?.call1((given,))?;
+        if given.call_method0("is_dir")?.is_truthy()? {
+            let path = python!(py, "os.path", "abspath")?
+                .call1((&given,))?
+                .extract()?;
+            return directory::directory_spool(cls, path);
         }
-        return Err(PyNotImplementedError::new_err(
-            "daso3.spool reads directories and patches; single files come in D3b.",
+        if given.call_method0("exists")?.is_truthy()? {
+            return directory::file_spool(cls, &given);
+        }
+        return Err(dascore_error(
+            py,
+            "InvalidSpoolError",
+            format!(
+                "could not get spool from argument: {}. If it is a path, it may not exist.",
+                given.str()?
+            ),
         ));
     }
     let out = cls.call1((obj,));

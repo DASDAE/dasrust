@@ -206,3 +206,56 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-py/src/manager.rs::typed_step"]
 "dascore.core.coordmanager.CoordManager._get_dim_summary" = "d58833550f56385412822d8a44815cac"
+
+["crates/daso3-core/src/index/walk.rs"]
+"dascore.io.index.indexer.DBDirectoryIndexer._walk" = "8dfe535a8abd8ed79a19562d8d5066fd"
+"dascore.io.index.indexer.DBDirectoryIndexer._walk_root" = "f3532ec9bf7bbe6798cb0a81d0b02286"
+"dascore.utils.misc._iter_local_filesystem" = "0c05763eafc91d0b34c8a4e77634fd66"
+
+["crates/daso3-core/src/index/hive.rs"]
+"dascore.utils.paths.parse_hive_path_attrs" = "c4bdb4f69bf2a3100490d9d14456bf0a"
+"dascore.io.index.ingest.hive_path_attrs" = "d62b601dd05833be591e93c9f54cc242"
+
+["crates/daso3-core/src/index/names.rs"]
+"dascore.io.index.ingest.sanitize_attr_name" = "b748484b0a9cf4ca38af232d0d166a46"
+"dascore.io.index.ingest.attr_column_name" = "29009097dd278e3c5300b7ce30931f63"
+"dascore.io.index.ingest._attr_name_status" = "7d1c54558d64abd83ef9f45112706cb6"
+
+["crates/daso3-core/src/index/ingest.rs"]
+"dascore.io.index.backend.SQLiteIndexBackend._ensure_attr_columns_for" = "abe285786dad50d4f2a04c8cc0d90c08"
+
+["crates/daso3-core/src/index/records.rs"]
+"dascore.io.index.ingest._envelope" = "e9df5534df3debca5fa9efe05cdd57a1"
+
+["crates/daso3-core/src/index/sync.rs"]
+"dascore.io.index.indexer.DBDirectoryIndexer._detect_moves" = "b4ebb3c9395bbb94547170362c26944f"
+"dascore.io.index.indexer.DBDirectoryIndexer._scoped_stale" = "ac50a7f1de881efebe5ff48aadb2611c"
+
+["crates/daso3-core/src/index/write.rs"]
+"dascore.io.index.backend.SQLiteIndexBackend.write_sources" = "f6f001e36f395e7d5324b645a9c66bb7"
+"dascore.io.index.backend.SQLiteIndexBackend._counted_inserts" = "48d73c74df3b31f3c12ad569061d30db"
+"dascore.io.index.backend.SQLiteIndexBackend._patch_row_floor" = "18950840532aff692b9d12328cc4b244"
+"dascore.io.index.backend.SQLiteIndexBackend._ensure_coord_defs" = "97e0f801028e1bcd83bcd328a40be47e"
+"dascore.io.index.backend.SQLiteIndexBackend._delete_by_paths" = "af30625ac5619c84c6d1075bd8847562"
+"dascore.io.index.backend.SQLiteIndexBackend.move_sources" = "18bb741e886611f951561b7e76f0f212"
+"dascore.io.index.backend.SQLiteIndexBackend._forget_lineage" = "51db59887065e8cfb103e3f5de3dadf0"
+"dascore.io.index.backend.SQLiteIndexBackend.clear" = "f428c9016c229d8c939cb9a068c5bb81"
+"dascore.io.index.backend.SQLiteIndexBackend.set_decode" = "67e2bb2c7f834c73b2a030d6064d67ad"
+"dascore.io.index.backend.SQLiteIndexBackend.mark_initial_update_done" = "9f701a6fa4bc422b865dd008c8a66963"
+
+["crates/daso3-core/src/index/order.rs"]
+"dascore.io.index.backend.SQLiteIndexBackend.renumber_ordinals_by_time" = "cbd5ad7c38cca56011637b928a2463db"
+
+["crates/daso3-core/src/index/update.rs"]
+"dascore.io.index.indexer.DBDirectoryIndexer.update" = "e1b315f34176646d8062bae51864d375"
+"dascore.io.index.indexer.DBDirectoryIndexer._check_decode" = "6c2859ea7bb329837bb50518ac22ccec"
+"dascore.io.index.indexer.DBDirectoryIndexer.ensure_updated" = "8f404952f55960a1eaa620c0b84af80e"
+"dascore.io.index.indexer.DBDirectoryIndexer._scopes" = "4fb3b0292d620b394955dcd22ff968a8"
+
+["crates/daso3-py/src/spool/directory.rs"]
+"dascore.core.spool.Spool.update" = "edb84b3ffc413506a24ca3fa7dcea3c8"
+"dascore.core.spool.Spool._from_file" = "29e74b93334632726372269fb1aca6b4"
+"dascore.core.spool._spool_from_str" = "64e0968ed2a663908453296cfcecd2ab"
+"dascore.io.index.catalog.PatchCatalog.from_file" = "38280d74586adc742eeba04dec4b9207"
+"dascore.io.index.indexer.DBDirectoryIndexer._find_index_path" = "b8d05115236b5e9a6af5eead2530ccf5"
+"dascore.io.index.indexer.DBDirectoryIndexer.__init__" = "34ea5c0f05bca2f56503589558d44dbf"

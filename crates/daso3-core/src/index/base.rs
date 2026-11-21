@@ -14,19 +14,49 @@ use crate::index::meta::{AttrMeta, CoordMeta, Meta};
 use crate::index::query::{FROM, Where, lower};
 use crate::relation::Relation;
 
+/// Where a directory's index stands against the files: whether its first
+/// update finished under the decode it is opened with, and whether it was
+/// rebuilt or cleared, so it must be walked whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    pub initial_done: bool,
+    pub reset: bool,
+}
+
 /// An open index and its cached metadata.
 pub struct Directory {
     pub root: PathBuf,
     db: Mutex<(Conn, Meta)>,
+    /// The snap (as JSON) and max_shift its files are read under.
+    pub decode: (String, f64),
+    pub standing: Mutex<Standing>,
+    /// For a spool of one file, scanned into an index in memory: the file,
+    /// and the format and version it was read as.
+    pub file: Option<(PathBuf, String, String)>,
 }
 
 impl Directory {
-    /// Open the index at `path`, of the directory `root`.
+    /// Open the index at `path`, of the directory `root`. An index of an
+    /// older schema is a cache to rebuild: deleted, made again and marked
+    /// cleared, unless it is read-only.
     pub fn open(root: &Path, path: &Path, read_only: bool, fresh: &Fresh<'_>) -> Result<Directory> {
-        let conn = Conn::open(path, read_only, fresh)?;
+        let conn = match Conn::open(path, read_only, fresh) {
+            Err(crate::index::error::Error::Version(_)) if !read_only => {
+                std::fs::remove_file(path).map_err(|e| {
+                    crate::index::error::Error::Sqlite(format!("{}: {e}", path.display()))
+                })?;
+                let mut conn = Conn::open(path, read_only, fresh)?;
+                conn.transaction(crate::index::write::clear)?;
+                conn
+            }
+            other => other?,
+        };
         Ok(Directory {
             root: root.to_path_buf(),
             db: Mutex::new((conn, Meta::default())),
+            decode: (fresh.snap.to_string(), fresh.max_shift),
+            standing: Mutex::new(Standing::default()),
+            file: None,
         })
     }
 
@@ -34,6 +64,25 @@ impl Directory {
         let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let (conn, meta) = &mut *guard;
         f(conn, meta)
+    }
+
+    /// Read through the connection.
+    pub fn read<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
+        self.with(|conn, _| f(&conn.conn))
+    }
+
+    /// Run `f` in one write transaction.
+    pub fn write<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
+        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        guard.0.transaction(f)
+    }
+
+    pub fn standing(&self) -> Standing {
+        *self.standing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_standing(&self, standing: Standing) {
+        *self.standing.lock().unwrap_or_else(|e| e.into_inner()) = standing;
     }
 
     pub fn metadata(&self) -> Result<Metadata> {

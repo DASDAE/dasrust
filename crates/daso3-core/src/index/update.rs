@@ -1,0 +1,325 @@
+//! A directory index's update: walk, diff, apply moves and deletions,
+//! scan what changed, write it, keep the order, and mark a first update
+//! done. Every step that writes is one transaction, and no caller code
+//! runs while one is open.
+
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+
+use crate::ids::json::float_repr;
+use crate::index::base::{Directory, Standing};
+use crate::index::error::{Error, Result};
+use crate::index::hive::Rules;
+use crate::index::host::{Category, Host, Scan};
+use crate::index::ingest::plan_units;
+use crate::index::records::Source;
+use crate::index::sync::{self, Stored};
+use crate::index::walk::{self, abs_of};
+use crate::index::write::{self, Move, Wrote};
+use crate::index::{order, records::Attr};
+
+/// What an update is asked to do.
+#[derive(Clone, Debug, Default)]
+pub struct Update {
+    /// Files or folders to walk alone, as the caller gave them.
+    pub paths: Option<Vec<String>>,
+    /// Rescan walked sources that gave no patches.
+    pub retry: bool,
+    pub ext: Option<String>,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i64)
+}
+
+/// Start the index again where its files were scanned under another
+/// decode, and note where it stands. Checked when opened and before each
+/// update, since another spool of the directory may have changed it.
+pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
+    let meta = dir.metadata()?;
+    let mut marker = meta.last_indexed_ns;
+    let (snap, shift) = &dir.decode;
+    let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
+    if !same && marker > 0 {
+        let msg = format!(
+            "The index of {} was scanned with snap={} and max_shift={}; rescanning its \
+             files with snap={snap} and max_shift={}.",
+            dir.root.display(),
+            meta.snap.as_deref().unwrap_or("None"),
+            meta.max_shift.map_or("None".to_string(), float_repr),
+            float_repr(*shift)
+        );
+        host.warn(Category::User, &msg)?;
+        dir.write(write::clear)?;
+        marker = -1;
+    }
+    if !same {
+        dir.write(|c| write::set_decode(c, snap, *shift))?;
+    }
+    dir.set_standing(Standing {
+        initial_done: marker > 0 && same,
+        reset: marker < 0,
+    });
+    Ok(())
+}
+
+/// Run the first update where it never finished; true where one ran.
+pub fn ensure_updated(dir: &Directory, host: &mut dyn Host) -> Result<bool> {
+    if !dir.standing().initial_done {
+        check_decode(dir, host)?;
+    }
+    if dir.standing().initial_done {
+        return Ok(false);
+    }
+    update(dir, &Update::default(), host)?;
+    Ok(true)
+}
+
+/// A path made absolute against `base` and cleaned of `.` and `..`, as
+/// `os.path.abspath` does, without reading the filesystem.
+fn absolute(base: &Path, path: &str) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in base.join(path).components() {
+        match part {
+            Component::ParentDir => {
+                if out.parent().is_some() {
+                    out.pop();
+                }
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The scopes `paths` name, relative and POSIX, refusing bad ones.
+fn scopes(root: &Path, paths: &[String], stored: &[Stored]) -> Result<Vec<String>> {
+    let held: HashSet<&str> = stored.iter().map(|s| s.path.as_str()).collect();
+    let base = absolute(root, ".");
+    let mut out = vec![];
+    for one in paths {
+        let full = absolute(&base, one);
+        let Ok(rel) = full.strip_prefix(&base) else {
+            return Err(Error::Value(format!(
+                "{one} is not inside the spool directory {}",
+                root.display()
+            )));
+        };
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        if parts.iter().any(|p| p.starts_with('.')) {
+            return Err(Error::Value(format!(
+                "{one} is hidden, and the index skips hidden paths"
+            )));
+        }
+        // the folders holding it, deepest first, then the root
+        let mut parents: Vec<String> = (1..parts.len())
+            .rev()
+            .map(|n| parts[..n].join("/"))
+            .collect();
+        if !parts.is_empty() {
+            parents.push(".".into());
+        }
+        if let Some(source) = parents.iter().find(|p| held.contains(p.as_str())) {
+            return Err(Error::Value(format!(
+                "{one} is inside the indexed source {source}; name that"
+            )));
+        }
+        out.push(if parts.is_empty() {
+            ".".to_string()
+        } else {
+            parts.join("/")
+        });
+    }
+    Ok(out)
+}
+
+/// Write records with their attr units planned, again where another
+/// writer moved the units in between.
+fn write_records(dir: &Directory, records: &[Source], host: &mut dyn Host) -> Result<()> {
+    loop {
+        let stored = dir.read(write::stored_units)?;
+        let attrs: Vec<&Attr> = records
+            .iter()
+            .flat_map(|s| &s.patches)
+            .flat_map(|p| &p.attrs)
+            .collect();
+        let plan = plan_units(attrs, &stored, host)?;
+        let wrote = dir.write(|c| {
+            let wrote = write::write(c, records, &plan, now())?;
+            if wrote == Wrote::Done {
+                order::renumber(c)?;
+            }
+            Ok(wrote)
+        })?;
+        if wrote == Wrote::Done {
+            return Ok(());
+        }
+    }
+}
+
+/// The legacy index a directory may still hold, warned about.
+fn warn_legacy(dir: &Directory, host: &mut dyn Host) -> Result<()> {
+    let legacy = dir.root.join(".dascore_index.h5");
+    let Ok(mut file) = std::fs::File::open(&legacy) else {
+        return Ok(());
+    };
+    let mut head = [0u8; 16];
+    let foreign = std::io::Read::read_exact(&mut file, &mut head).is_ok()
+        && !head.starts_with(b"SQLite format 3");
+    if foreign {
+        let msg = format!(
+            "{} holds a legacy .dascore_index.h5, which DASCore no longer uses and can be \
+             deleted; the index is now {}, so delete that file to reset the index.",
+            dir.root.display(),
+            dir.path().display()
+        );
+        host.warn(Category::Dascore, &msg)?;
+    }
+    Ok(())
+}
+
+/// Update the index: scan new and changed sources, drop removed ones,
+/// rename moved ones in place.
+pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()> {
+    check_decode(dir, host)?;
+    warn_legacy(dir, host)?;
+    let standing = dir.standing();
+    let stored = dir.read(sync::stored)?;
+    // only a new, empty index may be built a scope at a time
+    let unfinished = !standing.initial_done && (!stored.is_empty() || standing.reset);
+    if opts.paths.is_some() && unfinished {
+        let msg = format!(
+            "The index of {} was rebuilt or never finished its first update; ignoring \
+             paths and walking the whole directory.",
+            dir.root.display()
+        );
+        host.warn(Category::User, &msg)?;
+    }
+    let scoped = match &opts.paths {
+        Some(paths) if !unfinished => Some(scopes(&dir.root, paths, &stored)?),
+        _ => None,
+    };
+    let root = &dir.root;
+    let listing = match &scoped {
+        // a vanished root raises rather than reading as deletions
+        Some(scopes) if root.is_dir() => {
+            let present: Vec<String> = scopes
+                .iter()
+                .filter(|s| abs_of(root, s).exists())
+                .cloned()
+                .collect();
+            walk::walk(root, Some(&present), opts.ext.as_deref(), host)?
+        }
+        _ => walk::walk(root, None, opts.ext.as_deref(), host)?,
+    };
+    for (problem, path) in &listing.problems {
+        host.report(problem, path)?;
+    }
+    let mut rules = Rules::default();
+    let plan = sync::plan(
+        root,
+        &listing,
+        &stored,
+        scoped.as_deref(),
+        opts.retry,
+        &mut rules,
+        host,
+    )?;
+    let mut moves = vec![];
+    for (old, new) in &plan.moves {
+        let attrs = rules.attrs_warned(&new.rel, host)?;
+        moves.push(Move {
+            old: old.clone(),
+            new: new.rel.clone(),
+            attrs,
+        });
+    }
+    if !moves.is_empty() || !plan.stale.is_empty() {
+        let stale: Vec<&str> = plan.stale.iter().map(String::as_str).collect();
+        dir.write(|c| {
+            write::floor(c)?;
+            write::move_rows(c, &moves, now())?;
+            write::delete(c, &stale)?;
+            order::renumber(c)?;
+            Ok(())
+        })?;
+    }
+    if !plan.changed.is_empty() {
+        let units: Vec<Scan> = plan
+            .changed
+            .iter()
+            .map(|e| Scan {
+                rel: e.rel.clone(),
+                abs: abs_of(root, &e.rel),
+                mtime_ns: e.mtime,
+                size_bytes: e.size,
+            })
+            .collect();
+        let mut records = host.scan(root, &units)?;
+        // every unit walked gets a row, patches or none, so one no reader
+        // reads is not new on every update
+        let recorded: HashSet<String> = records.iter().map(|s| s.path.clone()).collect();
+        for e in &plan.changed {
+            if !recorded.contains(&e.rel) {
+                let attrs = rules.attrs(&e.rel, host)?;
+                records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
+            }
+        }
+        write_records(dir, &records, host)?;
+    } else if !standing.initial_done {
+        // a first update interrupted before its mark may have left the
+        // order unkept
+        dir.write(|c| order::renumber(c).map(|_| ()))?;
+    }
+    if !standing.initial_done {
+        dir.write(|c| write::mark_done(c, now()))?;
+        dir.set_standing(Standing {
+            initial_done: true,
+            reset: standing.reset,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scopes_are_checked() {
+        let root = Path::new("/data/spool");
+        let stored = vec![Stored {
+            path: "unit.x".into(),
+            stats: None,
+            unread: false,
+        }];
+        let ok = scopes(
+            root,
+            &["a/b".into(), "/data/spool/c/../d".into(), ".".into()],
+            &stored,
+        );
+        assert_eq!(ok.unwrap(), ["a/b", "d", "."]);
+        let refused = |p: &str| match scopes(root, &[p.into()], &stored) {
+            Err(Error::Value(m)) => m,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            refused("../x"),
+            "../x is not inside the spool directory /data/spool"
+        );
+        assert_eq!(
+            refused("a/.h/x"),
+            "a/.h/x is hidden, and the index skips hidden paths"
+        );
+        assert_eq!(
+            refused("unit.x/m"),
+            "unit.x/m is inside the indexed source unit.x; name that"
+        );
+    }
+}

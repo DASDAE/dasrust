@@ -3,7 +3,12 @@
 import pytest
 
 from boundary import both
-from core.spool_cases import run_spool_chain, spool_chain
+from core.spool_cases import (
+    run_spool_chain,
+    run_update_chain,
+    spool_chain,
+    update_chain,
+)
 
 # Seeds of the default run that still differ, open in D3a's STATUS: relative
 # windows after another selection of the same coordinate, sample ranges the
@@ -69,3 +74,22 @@ class TestSpoolChains:
             pytest.xfail("a known difference, listed in KNOWN")
         case, steps = spool_chain(seed)
         both(run_spool_chain, case, steps, tmp_path)
+
+
+# Seeds of the update chains, as many as the default run's tenth.
+UPDATE_SEEDS = range(200)
+# Update chain seeds that differ in one of KNOWN's categories: a regex
+# selection's frame dtypes, before any edit.
+UPDATE_KNOWN = frozenset({161})
+
+
+class TestSpoolUpdateChains:
+    """Chains editing a directory and updating its spool match dascore's."""
+
+    @pytest.mark.parametrize("number", UPDATE_SEEDS)
+    def test_seeded(self, number, tmp_path):
+        """A directory case, file edits and updates among its operations."""
+        if number in UPDATE_KNOWN:
+            pytest.xfail("a known difference, listed in UPDATE_KNOWN")
+        case, steps = update_chain(number)
+        both(run_update_chain, case, steps, tmp_path)

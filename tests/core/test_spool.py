@@ -5,6 +5,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
+from pathlib import Path
 
 import dascore
 import numpy as np
@@ -12,6 +14,7 @@ import pytest
 
 import daso3
 from boundary import both
+from core.spool_cases import _read_now
 
 
 def _digest(path):
@@ -59,15 +62,10 @@ class TestOpen:
         """A selection on the index, as dascore's."""
         both(lambda dc: dc.spool(indexed[dc.__name__]).select(**query))
 
-    def test_unindexed_directory_is_refused(self, tmp_path):
-        """Indexing a directory waits for the write path."""
-        with pytest.raises(NotImplementedError, match="index it with dascore"):
-            daso3.spool(tmp_path)
-
 
 def _master(path):
     """The schema a file states, rowpages aside."""
-    with sqlite3.connect(path) as con:
+    with closing(sqlite3.connect(path)) as con:
         rows = con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master")
         return sorted(rows.fetchall())
 
@@ -84,8 +82,7 @@ class TestSchema:
         )
         subprocess.run([sys.executable, "-c", code], check=True)
         (tmp_path / "data").mkdir()
-        with pytest.raises(NotImplementedError):
-            daso3.spool(tmp_path / "data")
+        assert len(daso3.spool(tmp_path / "data")) == 0
         ours = tmp_path / "data" / ".dascore_index.sqlite3"
         assert _master(ours) == _master(theirs)
 
@@ -254,3 +251,266 @@ class TestReview:
             "s.get_contents()\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+class Area:
+    """
+    One directory both libraries run in, in turn: each run starts it again
+    from the same files, so paths, stats and ids are the same for both.
+    """
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.pristine = dascore.examples.spool_to_directory(
+            dascore.get_example_spool("diverse_das"), root / "pristine"
+        )
+        (self.pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
+        self.files = root / "files"
+        for name in ("a", "b", "c"):
+            _write_one(self.files / f"{name}.h5")
+
+    def reset(self) -> Path:
+        """The directory, as the pristine files."""
+        work = self.root / "work"
+        shutil.rmtree(work, ignore_errors=True)
+        return Path(shutil.copytree(self.pristine, work))
+
+    def add(self, name: str, to: Path) -> Path:
+        """Copy one of the prepared files to a path, its stats kept."""
+        to.parent.mkdir(parents=True, exist_ok=True)
+        return Path(shutil.copy2(self.files / f"{name}.h5", to))
+
+
+def _write_one(path, **attrs):
+    """One small DASDAE file of the example patch."""
+    patch = dascore.get_example_patch()
+    patch = patch.update_attrs(**attrs) if attrs else patch
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dascore.write(patch, path, "DASDAE")
+    return path
+
+
+@pytest.fixture
+def area(tmp_path):
+    """A directory for both libraries to run in, in turn."""
+    return Area(tmp_path)
+
+
+class TestIndexing:
+    """daso3 indexes a directory and keeps it current, as dascore does."""
+
+    def test_fresh_directory(self, area):
+        """A directory no index covers is indexed when first read."""
+        both(lambda dc: _read_now(dc.spool(area.reset())))
+
+    def test_update_after_edits(self, area):
+        """Added, removed and renamed files, then an update."""
+
+        def run(dc):
+            path = area.reset()
+            spool = dc.spool(path)
+            len(spool)
+            files = sorted(path.rglob("*.hdf5"))
+            files[0].unlink()
+            files[1].rename(files[1].with_name("renamed.hdf5"))
+            area.add("a", path / "station=new" / "added.h5")
+            return _read_now(spool.update(progress=None))
+
+        both(run)
+
+    def test_scoped_update(self, area):
+        """An update of one folder sees only what is under it."""
+
+        def run(dc):
+            path = area.reset()
+            spool = dc.spool(path).update(progress=None)
+            area.add("a", path / "in" / "a.h5")
+            area.add("b", path / "out" / "b.h5")
+            return _read_now(spool.update(paths=[path / "in"], progress=None))
+
+        both(run)
+
+    def test_first_update_of_scopes(self, area):
+        """A new index may be built one folder at a time."""
+
+        def run(dc):
+            path = area.reset()
+            area.add("a", path / "in" / "a.h5")
+            return _read_now(dc.spool(path).update(paths="in", progress=None))
+
+        both(run)
+
+    @pytest.mark.parametrize("paths", ["../elsewhere", ".hidden", "station=x/a.h5/b"])
+    def test_scope_refusals(self, area, paths):
+        """Scopes outside the directory, hidden, or inside a source."""
+
+        def run(dc):
+            path = area.reset()
+            area.add("a", path / "station=x" / "a.h5")
+            spool = dc.spool(path).update(progress=None)
+            return spool.update(paths=[paths], progress=None)
+
+        both(run)
+
+    def test_rebuilt_index_ignores_paths(self, area):
+        """An index rescanned under another decode walks everything."""
+
+        def run(dc):
+            path = area.reset()
+            len(dc.spool(path))
+            with dascore.config_context(max_shift=0.25):
+                spool = dc.spool(path)
+                return _read_now(spool.update(paths=["nothing"], progress=None))
+
+        both(run)
+
+    def test_unreadable_files(self, area):
+        """A file no reader reads is kept as a source, and retried on asking."""
+
+        def run(dc):
+            path = area.reset()
+            (path / "junk.txt").write_text("not fiber data")
+            spool = dc.spool(path).update(progress=None)
+            again = dc.spool(path).update(retry_unreadable=True, progress=None)
+            return len(spool), _read_now(again)
+
+        both(run)
+
+    @pytest.mark.parametrize("on_error", ["warn", "raise", "ignore"])
+    def test_damaged_file(self, area, on_error):
+        """A damaged fiber file: warned of, raised, or skipped quietly."""
+
+        def run(dc):
+            path = area.reset()
+            file = sorted(path.rglob("*.hdf5"))[0]
+            file.write_bytes(file.read_bytes()[:3000])
+            return _read_now(dc.spool(path).update(on_error=on_error, progress=None))
+
+        both(run)
+
+    def test_view_refuses(self, area):
+        """Only a root spool updates."""
+        both(lambda dc: dc.spool(area.reset()).select(station="wayout").update())
+
+    def test_memory_spool_is_current(self):
+        """A spool of patches is its own update."""
+        spool = daso3.spool([daso3.get_example_patch()])
+        assert spool.update() is spool
+
+    @pytest.mark.parametrize("kwargs", [{"on_error": "loud"}, {"progress": "fancy"}])
+    def test_bad_arguments(self, area, kwargs):
+        """Progress and on_error are checked as dascore checks them."""
+        both(lambda dc: dc.spool(area.reset()).update(**kwargs))
+
+    def test_hive_moves(self, area):
+        """Folder renames: a new key, a changed value, a key dropped."""
+
+        def run(dc):
+            path = area.reset()
+            for i, name in enumerate("abc"):
+                area.add(name, path / f"station=s{i}" / f"f{i}.h5")
+            spool = dc.spool(path).update(progress=None)
+            (path / "station=s0").rename(path / "station=s0__site=x")
+            (path / "station=s1").rename(path / "station=t1")
+            (path / "station=s2").rename(path / "plain")
+            return _read_now(spool.update(progress=None))
+
+        both(run)
+
+    def test_hive_notes(self, area):
+        """Keys a path may not state are left out with dascore's warnings."""
+
+        def run(dc):
+            path = area.reset()
+            area.add("a", path / "a" / "f.h5")
+            spool = dc.spool(path).update(progress=None)
+            (path / "a").rename(path / "data_id=x__time_min=3__acquisition_key=bad key")
+            return _read_now(spool.update(progress=None))
+
+        both(run)
+
+    def test_attr_units(self, tmp_path):
+        """An attr in units of another dimension stays out of its column."""
+        source = tmp_path / "source"
+        for i, units in enumerate(["m", "s", "km"]):
+            patch = dascore.get_example_patch().update_attrs(
+                resolution=dascore.get_quantity(f"2 {units}")
+            )
+            dascore.write(patch, source / f"f{i}.h5", "DASDAE")
+
+        def run(dc):
+            path = tmp_path / "work"
+            shutil.rmtree(path, ignore_errors=True)
+            shutil.copytree(source, path)
+            spool = dc.spool(path)
+            return _read_now(spool), spool.select(resolution=(0, 3)).get_contents()
+
+        both(run)
+
+    def test_legacy_index_warns(self, area):
+        """An old index file left in the directory is named."""
+
+        def run(dc):
+            path = area.reset()
+            (path / ".dascore_index.h5").write_bytes(b"\x89HDF\r\n\x1a\n" + bytes(16))
+            return _read_now(dc.spool(path).update(progress=None))
+
+        both(run)
+
+
+class TestFileSpool:
+    """A spool of one file."""
+
+    def test_contents(self, area):
+        """Its rows and patches, as dascore's."""
+        both(lambda dc: _read_now(dc.spool(area.add("a", area.root / "one.h5"))))
+
+    def test_select(self, area):
+        """Selections on it."""
+        both(
+            lambda dc: _read_now(
+                dc.spool(area.add("a", area.root / "one.h5")).select(
+                    time=(None, "2017-09-18T00:00:04")
+                )
+            )
+        )
+
+    def test_update_rescans(self, area):
+        """Its update reads the file again."""
+
+        def run(dc):
+            path = area.add("a", area.root / "one.h5")
+            spool = dc.spool(path)
+            first = _read_now(spool)
+            area.add("b", path)
+            return first, _read_now(spool.update())
+
+        both(run)
+
+    def test_missing(self, tmp_path):
+        """A path that is not there."""
+        both(lambda dc: dc.spool(tmp_path / "nothing.h5"))
+
+
+class TestIndexVersion:
+    """An index of an older schema is rebuilt, as dascore rebuilds it."""
+
+    def test_older_index_is_rebuilt(self, area):
+        """The file is made again and the directory walked whole."""
+        built = area.reset()
+        code = f"import dascore; len(dascore.spool({str(built)!r}))"
+        subprocess.run([sys.executable, "-c", code], check=True)
+        with closing(sqlite3.connect(built / ".dascore_index.sqlite3")) as con:
+            con.execute("UPDATE meta_data SET index_version = 38")
+            con.commit()
+        old = area.root / "old"
+        shutil.rmtree(old, ignore_errors=True)
+        shutil.copytree(built, old)
+
+        def run(dc):
+            path = area.root / "work"
+            shutil.rmtree(path, ignore_errors=True)
+            shutil.copytree(old, path)
+            return _read_now(dc.spool(path).update(paths=["nothing"], progress=None))
+
+        both(run)

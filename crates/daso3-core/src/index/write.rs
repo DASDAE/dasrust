@@ -1,0 +1,562 @@
+//! Writes to the index, each inside a transaction its caller opened:
+//! records in, sources out or renamed, the patch-row floor, and the
+//! `meta_data` marks of a first update and its decode.
+//!
+//! Inserts mute the counting triggers on this connection and count the
+//! block with one statement per table, as dascore's writer does; other
+//! connections keep their triggers.
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::types::Value as Sql;
+use rusqlite::{Connection, params_from_iter};
+
+use crate::ids::json::Json;
+use crate::index::error::Result;
+use crate::index::ingest::{Key, UnitPlan};
+use crate::index::names;
+use crate::index::records::{Attr, Coord, Source, Value};
+use crate::index::schema::{self, Store, count_variants_added, quote};
+use crate::relation::Kind;
+
+/// Values per `IN (...)` list, under SQLite's bound-variable cap.
+const IN_BATCH: usize = 5000;
+
+/// The attrs a moved source can no longer vouch for: an id derived from a
+/// path names where the source used to be.
+const LINEAGE: [&str; 2] = ["origin_id", "data_id"];
+
+fn int(x: Option<i64>) -> Sql {
+    x.map_or(Sql::Null, Sql::Integer)
+}
+
+fn real(x: Option<f64>) -> Sql {
+    x.map_or(Sql::Null, Sql::Real)
+}
+
+fn text(x: Option<&str>) -> Sql {
+    x.map_or(Sql::Null, |s| Sql::Text(s.to_string()))
+}
+
+fn flag(x: Option<bool>) -> Sql {
+    x.map_or(Sql::Null, |b| Sql::Integer(b as i64))
+}
+
+fn value(v: &Value) -> Sql {
+    match v {
+        Value::Num(x) => Sql::Real(*x),
+        Value::Str(s) => Sql::Text(s.clone()),
+        Value::Bool(b) => Sql::Integer(*b as i64),
+        Value::Ticks(t) => Sql::Integer(*t),
+    }
+}
+
+fn store_of(kind: Kind) -> Store {
+    match kind {
+        Kind::Num => Store::Real,
+        Kind::Str => Store::Text,
+        Kind::Bool => Store::Bool,
+        Kind::Time | Kind::Dur => Store::Int,
+    }
+}
+
+fn insert_sql(table: &str, columns: &[&str]) -> String {
+    let names: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+    let marks = vec!["?"; columns.len()].join(", ");
+    format!(
+        "INSERT INTO {} ({}) VALUES ({marks})",
+        quote(table),
+        names.join(", ")
+    )
+}
+
+/// The columns of a table, as the schema lists them.
+fn columns_of(table: &str) -> Vec<&'static str> {
+    schema::table(table)
+        .expect("a schema table")
+        .columns
+        .iter()
+        .map(|(c, _)| *c)
+        .collect()
+}
+
+/// A path's hive pairs as the `sources` table stores them: JSON with
+/// sorted keys, or nothing.
+pub fn dump_path_attrs(pairs: &Option<Vec<(String, String)>>) -> Option<String> {
+    let pairs = pairs.as_ref().filter(|p| !p.is_empty())?;
+    let items = pairs
+        .iter()
+        .map(|(k, v)| (k.clone(), Json::str(v.clone())))
+        .collect();
+    Some(Json::Dict(items).spaced())
+}
+
+fn one_int(conn: &Connection, sql: &str) -> Result<Option<i64>> {
+    Ok(conn.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))?)
+}
+
+/// The first patch row never handed out. Views pin patch rows, so a row
+/// once given never names another patch: the mark lives in a table each
+/// writer makes on demand, raised past any row present.
+pub fn floor(conn: &Connection) -> Result<i64> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS patch_row_floor (key INTEGER PRIMARY KEY \
+         CHECK (key = 0), next_row INTEGER NOT NULL) STRICT;\
+         INSERT OR IGNORE INTO patch_row_floor \
+         SELECT 0, coalesce(max(patch_row), 0) + 1 FROM patches;\
+         UPDATE patch_row_floor SET next_row = max(next_row, \
+         (SELECT coalesce(max(patch_row), 0) + 1 FROM patches));",
+    )?;
+    Ok(one_int(conn, "SELECT next_row FROM patch_row_floor")?.unwrap_or(1))
+}
+
+/// One `attr_meta` row.
+struct Column {
+    name: String,
+    units: Option<String>,
+}
+
+/// The `attr_meta` rows by key, and every column name taken.
+fn attr_meta(conn: &Connection) -> Result<(HashMap<Key, Column>, HashSet<String>)> {
+    let mut stmt =
+        conn.prepare_cached("SELECT attr_name, value_kind, column_name, units FROM attr_meta")?;
+    let mut rows = stmt.query([])?;
+    let mut map = HashMap::new();
+    let mut taken = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let column: String = row.get(2)?;
+        taken.insert(column.clone());
+        if let Some(kind) = Kind::parse(&row.get::<_, String>(1)?) {
+            let units: Option<String> = row.get(3)?;
+            map.insert(
+                (row.get(0)?, kind),
+                Column {
+                    name: column,
+                    units,
+                },
+            );
+        }
+    }
+    Ok((map, taken))
+}
+
+/// The stored units of every attr column, for a unit plan.
+pub fn stored_units(conn: &Connection) -> Result<HashMap<Key, Option<String>>> {
+    let (map, _) = attr_meta(conn)?;
+    Ok(map.into_iter().map(|(k, c)| (k, c.units)).collect())
+}
+
+/// The column of each key, in first-seen order, adding the missing ones
+/// with the plan's units. None when `attr_meta` no longer holds the units
+/// the plan was made from.
+fn attr_columns(
+    conn: &Connection,
+    keys: &[Key],
+    plan: &UnitPlan,
+) -> Result<Option<HashMap<Key, String>>> {
+    let (meta, mut taken) = attr_meta(conn)?;
+    for key in plan.canonical.keys() {
+        let now = meta.get(key).map(|c| &c.units);
+        if now != plan.stored.get(key) {
+            return Ok(None);
+        }
+    }
+    let mut out = HashMap::new();
+    for key in keys {
+        let canonical = plan.canonical.get(key).cloned().flatten();
+        match meta.get(key) {
+            Some(column) => {
+                if column.units.is_none() && canonical.is_some() {
+                    conn.execute(
+                        "UPDATE attr_meta SET units = ? WHERE attr_name = ? AND value_kind = ?",
+                        rusqlite::params![canonical, key.0, key.1.name()],
+                    )?;
+                }
+                out.insert(key.clone(), column.name.clone());
+            }
+            None => {
+                let base = names::column(&key.0, key.1);
+                let mut column = base.clone();
+                let mut suffix = 2;
+                while taken.contains(&column) {
+                    column = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                taken.insert(column.clone());
+                conn.execute_batch(&schema::add_column("attrs", &column, store_of(key.1)))?;
+                conn.execute(
+                    "INSERT INTO attr_meta VALUES (?, ?, ?, ?)",
+                    rusqlite::params![key.0, key.1.name(), column, canonical],
+                )?;
+                out.insert(key.clone(), column);
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Delete sources by path; the schema cascades to their patches, attrs and
+/// links, and the triggers count the removals. Definitions stay.
+pub fn delete(conn: &Connection, paths: &[&str]) -> Result<()> {
+    for chunk in paths.chunks(IN_BATCH) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("DELETE FROM sources WHERE source_path IN ({marks}) AND base_uri = ''");
+        conn.execute(&sql, params_from_iter(chunk.iter()))?;
+    }
+    Ok(())
+}
+
+/// What a write did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wrote {
+    Done,
+    /// The attr columns' units moved since the plan was made.
+    Stale,
+}
+
+/// Insert or replace sources and everything they hold (`write_sources`).
+pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -> Result<Wrote> {
+    let first_row = floor(conn)?;
+    let paths: Vec<&str> = records.iter().map(|s| s.path.as_str()).collect();
+    delete(conn, &paths)?;
+    let mut keys: Vec<Key> = vec![];
+    let mut seen: HashSet<(&str, Kind)> = HashSet::new();
+    for a in records
+        .iter()
+        .flat_map(|s| &s.patches)
+        .flat_map(|p| &p.attrs)
+    {
+        if seen.insert((&a.name, a.kind)) {
+            keys.push((a.name.clone(), a.kind));
+        }
+    }
+    let Some(columns) = attr_columns(conn, &keys, plan)? else {
+        return Ok(Wrote::Stale);
+    };
+    let mut source_row = one_int(conn, "SELECT max(source_row) FROM sources")?.map_or(1, |x| x + 1);
+    let mut patch_row = first_row;
+    let total: usize = records.iter().map(|s| s.patches.len()).sum();
+    let end_row = first_row + total as i64;
+    conn.execute("UPDATE patch_row_floor SET next_row = ?", [end_row])?;
+    let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
+    conn.set_db_config(trigger, false)?;
+    let out = (|| -> Result<()> {
+        let mut sources = conn.prepare(&insert_sql("sources", &columns_of("sources")))?;
+        let mut patches = conn.prepare(&insert_sql("patches", &columns_of("patches")))?;
+        // the attrs rows, grouped by the columns they fill, in first-seen order
+        let mut groups: Vec<(Vec<&str>, Vec<Vec<Sql>>)> = vec![];
+        let mut group_of: HashMap<Vec<&str>, usize> = HashMap::new();
+        let mut links: Vec<(i64, &Coord)> = vec![];
+        for s in records {
+            sources.execute(params_from_iter([
+                Sql::Integer(source_row),
+                Sql::Text(String::new()),
+                Sql::Text(s.path.clone()),
+                Sql::Text(s.format.clone()),
+                Sql::Text(s.version.clone()),
+                int(s.mtime_ns),
+                int(s.size_bytes),
+                text(dump_path_attrs(&s.path_attrs).as_deref()),
+                Sql::Integer(now),
+                Sql::Null,
+            ]))?;
+            for p in &s.patches {
+                let [t0, t1, ts] = p.time_envelope();
+                let [d0, d1, ds] = p.distance_envelope();
+                patches.execute(params_from_iter([
+                    Sql::Integer(patch_row),
+                    Sql::Integer(source_row),
+                    Sql::Text(p.key.clone()),
+                    Sql::Text(p.dims.clone()),
+                    Sql::Text(p.dtype.clone()),
+                    int(p.data_size),
+                    int(t0),
+                    int(t1),
+                    int(ts),
+                    real(d0),
+                    real(d1),
+                    real(ds),
+                    Sql::Integer(p.attrs_complete as i64),
+                    text(p.attr_dtypes.as_deref()),
+                    text(p.attr_defaults.as_deref()),
+                    text(p.data_offsets.as_deref()),
+                    int(p.data_chunk_rows),
+                ]))?;
+                let kept: Vec<&Attr> = p.attrs.iter().filter(|a| plan.keeps(a)).collect();
+                let cols: Vec<&str> = kept
+                    .iter()
+                    .map(|a| columns[&(a.name.clone(), a.kind)].as_str())
+                    .collect();
+                let mut row = vec![Sql::Integer(patch_row)];
+                row.extend(kept.iter().map(|a| value(&a.value)));
+                match group_of.get(&cols) {
+                    Some(&at) => groups[at].1.push(row),
+                    None => {
+                        group_of.insert(cols.clone(), groups.len());
+                        groups.push((cols, vec![row]));
+                    }
+                }
+                links.extend(p.coords.iter().map(|c| (patch_row, c)));
+                patch_row += 1;
+            }
+            source_row += 1;
+        }
+        for (cols, rows) in &groups {
+            let mut names = vec!["patch_row"];
+            names.extend(cols.iter());
+            let mut stmt = conn.prepare(&insert_sql("attrs", &names))?;
+            for row in rows {
+                stmt.execute(params_from_iter(row.iter()))?;
+            }
+        }
+        let defs = coord_defs(conn, links.iter().map(|(_, c)| *c))?;
+        let mut stmt = conn.prepare(&insert_sql("patch_coords", &columns_of("patch_coords")))?;
+        for (row, c) in &links {
+            stmt.execute(params_from_iter([
+                Sql::Integer(*row),
+                Sql::Text(c.name.clone()),
+                Sql::Text(c.dims.clone()),
+                Sql::Integer(defs[&c.def.key]),
+                Sql::Text(c.dtype.clone()),
+            ]))?;
+        }
+        conn.execute(
+            "UPDATE meta_data SET patch_count = patch_count + ?",
+            [end_row - first_row],
+        )?;
+        conn.execute(&count_variants_added(), [first_row, end_row])?;
+        Ok(())
+    })();
+    conn.set_db_config(trigger, true)?;
+    out.map(|_| Wrote::Done)
+}
+
+/// The `coord_defs` row of each definition the links use, adding the new
+/// ones (first occurrence's fields) with their runs.
+fn coord_defs<'a>(
+    conn: &Connection,
+    links: impl Iterator<Item = &'a Coord>,
+) -> Result<HashMap<String, i64>> {
+    let mut needed: Vec<&Coord> = vec![];
+    let mut seen: HashSet<&str> = HashSet::new();
+    for c in links {
+        if seen.insert(&c.def.key) {
+            needed.push(c);
+        }
+    }
+    let mut out: HashMap<String, i64> = HashMap::new();
+    for chunk in needed.chunks(IN_BATCH) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let sql = format!("SELECT def_key, coord_row FROM coord_defs WHERE def_key IN ({marks})");
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(chunk.iter().map(|c| &c.def.key)))?;
+        while let Some(row) = rows.next()? {
+            out.insert(row.get(0)?, row.get(1)?);
+        }
+    }
+    let mut next = one_int(conn, "SELECT max(coord_row) FROM coord_defs")?.map_or(1, |x| x + 1);
+    let mut defs = conn.prepare(&insert_sql("coord_defs", &columns_of("coord_defs")))?;
+    let mut runs = conn.prepare(&insert_sql("coord_runs", &columns_of("coord_runs")))?;
+    for c in needed {
+        if out.contains_key(&c.def.key) {
+            continue;
+        }
+        let d = &c.def;
+        defs.execute(params_from_iter([
+            Sql::Integer(next),
+            Sql::Text(d.key.clone()),
+            Sql::Text(d.value_kind.clone()),
+            Sql::Text(d.dtype.clone()),
+            int(d.length),
+            text(d.units.as_deref()),
+            Sql::Integer(d.is_exact as i64),
+            real(d.min_float),
+            real(d.max_float),
+            real(d.step_float),
+            int(d.min_int),
+            int(d.max_int),
+            int(d.step_int),
+            text(d.min_str.as_deref()),
+            text(d.max_str.as_deref()),
+            flag(d.is_relative),
+            int(d.step_numerator),
+            int(d.step_denominator),
+            int(d.origin_offset),
+            int(d.run_count),
+        ]))?;
+        for (num, r) in d.runs.iter().enumerate() {
+            runs.execute(params_from_iter([
+                Sql::Integer(next),
+                Sql::Integer(num as i64),
+                Sql::Integer(r.count),
+                real(r.min_float),
+                real(r.max_float),
+                real(r.step_float),
+                int(r.min_int),
+                int(r.max_int),
+                int(r.step_int),
+            ]))?;
+        }
+        out.insert(d.key.clone(), next);
+        next += 1;
+    }
+    Ok(out)
+}
+
+/// One rename applied in place of a rescan.
+pub struct Move {
+    pub old: String,
+    pub new: String,
+    /// The new path's hive pairs.
+    pub attrs: Vec<(String, String)>,
+}
+
+/// Rename stored sources in place (`move_sources`): each new hive key's
+/// str column is set and the attr's columns of other kinds cleared, as a
+/// fresh ingest of the merged attrs would give, and the ids a path derived
+/// are forgotten, since they name where the source used to be.
+pub fn move_rows(conn: &Connection, moves: &[Move], now: i64) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let mut keys: Vec<Key> = vec![];
+    for (name, _) in moves.iter().flat_map(|m| &m.attrs) {
+        let key = (name.clone(), Kind::Str);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    let plan = UnitPlan {
+        stored: stored_units(conn)?
+            .into_iter()
+            .filter(|(k, _)| keys.contains(k))
+            .collect(),
+        canonical: keys.iter().map(|k| (k.clone(), None)).collect(),
+        skip: HashSet::new(),
+    };
+    let columns = attr_columns(conn, &keys, &plan)?.expect("read in this transaction");
+    let mut kinds: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT attr_name, value_kind, column_name FROM attr_meta")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            kinds
+                .entry(row.get(0)?)
+                .or_default()
+                .push((row.get(1)?, row.get(2)?));
+        }
+    }
+    let mut found: Vec<(i64, &Move)> = vec![];
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT source_row FROM sources WHERE source_path = ? AND base_uri = ''",
+        )?;
+        for m in moves {
+            let row: Option<i64> =
+                stmt.query_row([&m.old], |r| r.get(0))
+                    .map(Some)
+                    .or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        e => Err(e),
+                    })?;
+            if let Some(row) = row {
+                found.push((row, m));
+            }
+        }
+    }
+    {
+        let mut stmt = conn.prepare_cached(
+            "UPDATE sources SET source_path = ?, path_attrs = ?, last_indexed_ns = ? \
+             WHERE source_row = ?",
+        )?;
+        for (row, m) in &found {
+            let attrs = dump_path_attrs(&Some(m.attrs.clone()));
+            stmt.execute(rusqlite::params![m.new, attrs, now, row])?;
+        }
+    }
+    // a folder rename gives its sources one assignment, applied at once
+    type Sig = Vec<(String, Option<String>)>;
+    let mut groups: Vec<(Sig, Vec<i64>)> = vec![];
+    let mut group_of: HashMap<Sig, usize> = HashMap::new();
+    for (row, m) in found.iter().filter(|(_, m)| !m.attrs.is_empty()) {
+        let mut sig: Sig = vec![];
+        for (name, value) in &m.attrs {
+            sig.push((
+                columns[&(name.clone(), Kind::Str)].clone(),
+                Some(value.clone()),
+            ));
+            for (kind, col) in kinds.get(name).into_iter().flatten() {
+                if kind != "str" {
+                    sig.push((col.clone(), None));
+                }
+            }
+        }
+        sig.sort();
+        match group_of.get(&sig) {
+            Some(&at) => groups[at].1.push(*row),
+            None => {
+                group_of.insert(sig.clone(), groups.len());
+                groups.push((sig, vec![*row]));
+            }
+        }
+    }
+    for (sig, rows) in &groups {
+        let sets: Vec<String> = sig
+            .iter()
+            .map(|(c, _)| format!("{} = ?", quote(c)))
+            .collect();
+        let values: Vec<Sql> = sig.iter().map(|(_, v)| text(v.as_deref())).collect();
+        update_patches_of(conn, &sets.join(", "), &values, rows)?;
+    }
+    let lineage: Vec<String> = LINEAGE
+        .iter()
+        .flat_map(|name| kinds.get(*name).into_iter().flatten())
+        .map(|(_, col)| format!("{} = NULL", quote(col)))
+        .collect();
+    if !lineage.is_empty() {
+        let rows: Vec<i64> = found.iter().map(|(r, _)| *r).collect();
+        update_patches_of(conn, &lineage.join(", "), &[], &rows)?;
+    }
+    Ok(())
+}
+
+/// `UPDATE attrs SET <sets>` for the patches of some sources.
+fn update_patches_of(conn: &Connection, sets: &str, values: &[Sql], rows: &[i64]) -> Result<()> {
+    for chunk in rows.chunks(IN_BATCH) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "UPDATE attrs SET {sets} WHERE patch_row IN \
+             (SELECT patch_row FROM patches WHERE source_row IN ({marks}))"
+        );
+        let mut params: Vec<Sql> = values.to_vec();
+        params.extend(chunk.iter().map(|x| Sql::Integer(*x)));
+        conn.execute(&sql, params_from_iter(params))?;
+    }
+    Ok(())
+}
+
+/// Delete every source and definition, as before a first scan; the mark
+/// becomes -1, so the next update knows the index held an archive.
+pub fn clear(conn: &Connection) -> Result<()> {
+    floor(conn)?;
+    conn.execute_batch(
+        "DELETE FROM sources; DELETE FROM coord_runs; DELETE FROM coord_defs; \
+         UPDATE meta_data SET last_indexed_ns = -1;",
+    )?;
+    Ok(())
+}
+
+/// Record the decode the sources are scanned under.
+pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
+    conn.execute(
+        "UPDATE meta_data SET snap = ?, max_shift = ?",
+        rusqlite::params![snap, max_shift],
+    )?;
+    Ok(())
+}
+
+/// Mark the first update complete.
+pub fn mark_done(conn: &Connection, now: i64) -> Result<()> {
+    conn.execute("UPDATE meta_data SET last_indexed_ns = ?", [now])?;
+    Ok(())
+}

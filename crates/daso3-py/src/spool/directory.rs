@@ -1,0 +1,300 @@
+//! Spools of a directory and of one file, and `update`: the engine walks,
+//! diffs and writes, and the host scans through dascore's readers.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use daso3_core::catalog::view::{Spec, View};
+use daso3_core::index::base::{Directory, Standing};
+use daso3_core::index::conn::Fresh;
+use daso3_core::index::records::Source as Record;
+use daso3_core::index::schema::INDEX_NAME;
+use daso3_core::index::update::{self, Update};
+use daso3_core::index::{ingest, order, write};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString, PyTuple};
+
+use super::host::{PyHost, record};
+use super::{Source, State, dascore_error, index_error, spool_of, state};
+
+/// dascore's `max_shift` setting.
+fn max_shift(py: Python<'_>) -> PyResult<f64> {
+    python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("max_shift")?
+        .extract()
+}
+
+/// The index file of a directory, by dascore's rules.
+fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
+    let expected = root.join(INDEX_NAME);
+    let unit = python!(py, "dascore.io.index.indexer", "is_directory_format")?
+        .call1((root,))?
+        .is_truthy()?;
+    if !unit && expected.exists() {
+        return Ok(expected);
+    }
+    let map_dir = python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("directory_index_map_dir")?;
+    let mapped = python!(py, "dascore.io.index.indexer", "_get_mapped_index_path")?
+        .call1((root, &map_dir))?;
+    // a mapped index an older dascore kept in another format is replaced
+    let foreign = python!(py, "dascore.io.index.indexer", "DBDirectoryIndexer")?
+        .getattr("_is_legacy_or_foreign_index")?;
+    if !mapped.is_none() && !foreign.call1((&mapped,))?.is_truthy()? {
+        return mapped.extract();
+    }
+    let writable = python!(py, "dascore.utils.paths", "directory_writable")?
+        .call1((root,))?
+        .is_truthy()?;
+    if unit || !writable {
+        let digest: String = python!(py, "dascore.io.index.indexer", "_path_digest")?
+            .call1((root,))?
+            .extract()?;
+        let map: PathBuf = map_dir.extract()?;
+        std::fs::create_dir_all(&map)?;
+        return Ok(map.join(format!("_dascore_index_{digest}.sqlite3")));
+    }
+    Ok(expected)
+}
+
+/// A spool over a directory's index; the index is brought up to date when
+/// its rows are first read, as dascore's is.
+pub fn directory_spool<'py>(cls: &Bound<'py, PyAny>, root: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let path = index_path(py, &root)?;
+    let version: String = python!(py, "dascore", "__version__")?.extract()?;
+    let shift = max_shift(py)?;
+    let fresh = Fresh {
+        version: &version,
+        snap: "null",
+        max_shift: shift,
+    };
+    let dir = py
+        .detach(|| Directory::open(&root, &path, false, &fresh))
+        .map_err(|e| index_error(py, e))?;
+    let mut host = PyHost::new(py, shift);
+    update::check_decode(&dir, &mut host).map_err(|e| host.error(e))?;
+    let dir = Arc::new(dir);
+    let view = View::new(dir.clone(), Spec::default());
+    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    spool_of_class(cls, state)
+}
+
+fn spool_of_class<'py>(cls: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
+    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
+    Ok(out)
+}
+
+/// Bring a directory's index up to date where its first update never ran.
+pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<()> {
+    if dir.file.is_some() || dir.standing().initial_done {
+        return Ok(());
+    }
+    let mut host = PyHost::new(py, dir.decode.1);
+    update::ensure_updated(dir, &mut host).map_err(|e| host.error(e))?;
+    Ok(())
+}
+
+/// A spool over one file, scanned now into an index of its own in memory.
+pub fn file_spool<'py>(
+    cls: &Bound<'py, PyAny>,
+    path: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let exists = path.call_method0("exists")?.is_truthy()?;
+    if !exists {
+        return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
+            "{} does not exist",
+            path.str()?
+        )));
+    }
+    let found = python!(py, "dascore", "get_format")?.call1((path,))?;
+    let (format, version): (String, String) = found.extract()?;
+    let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
+        .call1((path,))?
+        .extract()?;
+    // measured around the scan, so a source replaced meanwhile is left
+    // unmeasured rather than promised
+    let stats = python!(py, "dascore.io.index.indexer", "scan_unit_stats")?;
+    let before: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("file_format", &format)?;
+    kwargs.set_item("file_version", &version)?;
+    kwargs.set_item("progress", py.None())?;
+    kwargs.set_item("snap", py.None())?;
+    let summaries = python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))?;
+    let after: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
+    let mtimes = PyDict::new(py);
+    let sizes = PyDict::new(py);
+    if let (Some(m), Some(s)) = before
+        && before == after
+    {
+        let key = python!(py, "builtins", "str")?.call1((&local,))?;
+        mtimes.set_item(&key, m)?;
+        sizes.set_item(&key, s)?;
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("mtimes_ns", mtimes)?;
+    kwargs.set_item("sizes_bytes", sizes)?;
+    let records: Vec<Record> = python!(py, "dascore.io.index.ingest", "summaries_to_records")?
+        .call((&summaries,), Some(&kwargs))?
+        .try_iter()?
+        .map(|r| record(&r?))
+        .collect::<PyResult<_>>()?;
+    let shift = max_shift(py)?;
+    let version_text: String = python!(py, "dascore", "__version__")?.extract()?;
+    let fresh = Fresh {
+        version: &version_text,
+        snap: "null",
+        max_shift: shift,
+    };
+    let root = local.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+    let mut dir = Directory::open(&root, Path::new(":memory:"), false, &fresh)
+        .map_err(|e| index_error(py, e))?;
+    dir.file = Some((local.clone(), format.clone(), version.clone()));
+    let mut host = PyHost::new(py, shift);
+    let stored = dir.read(write::stored_units).map_err(|e| host.error(e))?;
+    let plan = ingest::plan_units(
+        records
+            .iter()
+            .flat_map(|s| &s.patches)
+            .flat_map(|p| &p.attrs),
+        &stored,
+        &mut host,
+    )
+    .map_err(|e| host.error(e))?;
+    dir.write(|c| {
+        write::write(c, &records, &plan, 0)?;
+        order::renumber(c).map(|_| ())
+    })
+    .map_err(|e| host.error(e))?;
+    dir.set_standing(Standing {
+        initial_done: true,
+        reset: false,
+    });
+    // each source read under the decode its format gives by default
+    let snaps = PyDict::new(py);
+    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    for summary in summaries.try_iter()? {
+        let summary = summary?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("format", summary.getattr("source_format")?)?;
+        kwargs.set_item("version", summary.getattr("source_version")?)?;
+        let io = manager.call_method("get_fiberio", (), Some(&kwargs))?;
+        let posix: String = python!(py, "builtins", "str")?
+            .call1((summary.getattr("source_path")?,))?
+            .extract::<String>()?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let snap = python!(py, "dascore.io.core", "_resolve_snap")?.call1((io, py.None()))?;
+        snaps.set_item(posix, snap)?;
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("snaps", snaps)?;
+    let resolver =
+        python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
+    let dir = Arc::new(dir);
+    let view = View::new(dir.clone(), Spec::default());
+    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    let _ = state.resolver.set(resolver.unbind());
+    spool_of_class(cls, state)
+}
+
+/// Whether a spec composes anything over its base.
+fn derived(spec: &Spec) -> bool {
+    !spec.preds.is_empty() || !spec.log.is_empty() || spec.order.is_some() || spec.ids.is_some()
+}
+
+/// Updates the contents of the spool, return the updated spool.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#update>.
+#[pyfunction]
+#[pyo3(signature = (spool, progress = None, *, client = None, paths = None, retry_unreadable = false, on_error = None))]
+pub fn spool_update<'py>(
+    spool: &Bound<'py, PyAny>,
+    progress: Option<Bound<'py, PyAny>>,
+    client: Option<Bound<'py, PyAny>>,
+    paths: Option<Bound<'py, PyAny>>,
+    retry_unreadable: bool,
+    on_error: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    let s = s.get();
+    if derived(&s.view.spec) {
+        return Err(dascore_error(
+            py,
+            "InvalidSpoolError",
+            "update() is only allowed on a root spool; this spool is the result of an \
+             operation (select/slice/sort/chunk/combine). Update the root spool and re-apply \
+             the operations, e.g. root = root.update(); view = root.select(...).",
+        ));
+    }
+    let Source::Directory(dir) = &s.source else {
+        return Ok(spool.clone());
+    };
+    if let Some((file, format, version)) = &dir.file {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("format", format)?;
+        kwargs.set_item("version", version)?;
+        let io = python!(py, "dascore.io.core", "FiberIO")?
+            .getattr("manager")?
+            .call_method("get_fiberio", (), Some(&kwargs))?;
+        if let Some(index) = io.getattr_opt("index")? {
+            index.call1((file,))?;
+        }
+        // sniffed again: the file may now hold another version
+        let cls = spool.get_type();
+        let path = python!(py, "pathlib", "Path")?.call1((file,))?;
+        return file_spool(cls.as_any(), &path);
+    }
+    let progress = match progress {
+        Some(p) => p,
+        None => PyString::new(py, "standard").into_any(),
+    };
+    let progress =
+        python!(py, "dascore.utils.progress", "validate_progress_level")?.call1((progress,))?;
+    let on_error = on_error.unwrap_or_else(|| PyString::new(py, "warn").into_any());
+    let on_error: String = python!(py, "dascore.utils.misc", "validate_warn_level")?
+        .call1((on_error, "on_error"))?
+        .extract()?;
+    let paths: Option<Vec<String>> = match paths.filter(|p| !p.is_none()) {
+        None => None,
+        Some(p) => {
+            let text = python!(py, "builtins", "str")?;
+            let single =
+                p.is_instance_of::<PyString>() || p.is_instance(python!(py, "os", "PathLike")?)?;
+            let items: Vec<Bound<'py, PyAny>> = if single {
+                vec![p]
+            } else {
+                p.try_iter()?.collect::<PyResult<_>>()?
+            };
+            Some(
+                items
+                    .iter()
+                    .map(|x| text.call1((x,))?.extract())
+                    .collect::<PyResult<_>>()?,
+            )
+        }
+    };
+    let mut host = PyHost::new(py, dir.decode.1);
+    host.on_error = on_error;
+    host.progress = progress;
+    host.client = client.filter(|c| !c.is_none());
+    let opts = Update {
+        paths,
+        retry: retry_unreadable,
+        ext: None,
+    };
+    update::update(dir, &opts, &mut host).map_err(|e| host.error(e))?;
+    let view = View::new(s.view.base.clone(), Spec::default());
+    let fresh = State::new(view, s.source.clone(), PyTuple::empty(py).unbind());
+    let _ = s
+        .resolver
+        .get()
+        .map(|r| fresh.resolver.set(r.clone_ref(py)));
+    spool_of(spool, fresh)
+}

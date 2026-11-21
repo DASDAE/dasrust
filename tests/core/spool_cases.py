@@ -7,11 +7,16 @@ steps exact and fractional, distance ascending or descending in metres,
 feet or no units, data of three dtypes, and attrs with tags, missing
 values and one name holding a number in some patches and text in others.
 It is materialized as a memory spool, or as DASDAE files dascore writes
-and indexes, each library reading its own copy. A chain runs 1-6 spool
+and indexes, each run reading its own copy. A chain runs 1-6 spool
 operations on it: selections of every attr form, coordinate ranges
-absolute, relative and in samples, unselect, sort and indexing.
+absolute, relative and in samples, unselect, sort and indexing. An update
+chain edits a directory's files between operations (adds, rewrites,
+touches, deletes, renames, folder moves and files no reader reads) and
+updates the root spool after each edit, fully, scoped to the folder
+edited, or retrying unread files.
 """
 
+import os
 import shutil
 from pathlib import Path
 
@@ -115,9 +120,9 @@ def build_patch(dc, spec):
     return patch
 
 
-def materialize(case, root: Path) -> dict:
-    """The case's DASDAE files, indexed by dascore, a copy per library."""
-    source = root / "dascore"
+def materialize(case, root: Path) -> Path:
+    """The case's DASDAE files, indexed by dascore, made once."""
+    source = root / "pristine"
     if not (source / ".dascore_index.sqlite3").exists():
         shutil.rmtree(source, ignore_errors=True)
         source.mkdir(parents=True)
@@ -126,15 +131,23 @@ def materialize(case, root: Path) -> dict:
             folder.mkdir(exist_ok=True)
             dascore.write(build_patch(dascore, spec), folder / f"p{i}.h5", "DASDAE")
         dascore.spool(source).update(progress=None)
-        shutil.copytree(source, root / "daso3")
-    return {"dascore": source, "daso3": root / "daso3"}
+    return source
+
+
+def working_copy(case, root: Path, name: str) -> Path:
+    """A copy of the case's indexed directory for one run to read and edit."""
+    source = materialize(case, root)
+    count = 0
+    while (root / f"{name}{count}").exists():
+        count += 1
+    return Path(shutil.copytree(source, root / f"{name}{count}"))
 
 
 def build_spool(dc, case, root: Path | None):
     """The case's spool in dc: of patches in memory, or of its directory."""
     if case["where"] == "memory":
         return dc.spool([build_patch(dc, spec) for spec in case["patches"]])
-    return dc.spool(materialize(case, root)[dc.__name__])
+    return dc.spool(working_copy(case, root, dc.__name__))
 
 
 # --- the operations -------------------------------------------------------
@@ -316,4 +329,118 @@ def run_spool_chain(dc, case, steps, root=None):
         out.append(_seen(spool))
         if isinstance(spool, dascore.Patch):
             break
+    return out
+
+
+# --- updates after file edits ----------------------------------------------
+
+EDITS = ("add", "rewrite", "touch", "delete", "rename", "move", "junk")
+
+
+def s_update(rng, case):
+    """A file edit, then an update of the root: full, scoped or retrying."""
+    how = _pick(rng, ["full", "full", "scoped", "retry"])
+    return (
+        "update",
+        _pick(rng, EDITS),
+        {"how": how, "seed": int(rng.integers(1 << 30))},
+    )
+
+
+UPDATE_OPERATIONS = [
+    (s_update, 5),
+    (s_select_attr, 2),
+    (s_select_time, 2),
+    (s_sort, 1),
+    (s_index, 1),
+]
+
+
+def update_chain(seed: int):
+    """A directory case and 2-8 operations, edits and updates among them."""
+    case = {**spool_case(seed), "where": "directory"}
+    rng = np.random.default_rng([seed, 2])
+    ops, weights = zip(*UPDATE_OPERATIONS, strict=True)
+    p = np.asarray(weights, float) / sum(weights)
+    steps = [
+        ops[rng.choice(len(ops), p=p)](rng, case) for _ in range(rng.integers(2, 9))
+    ]
+    return case, steps
+
+
+def _new_spec(rng, case, seed):
+    """A patch of one of the case's stations, after every other."""
+    spec = _pick(rng, case["patches"])
+    family, start, _ = spec["time"]
+    return {**spec, "time": (family, start + 50 + int(rng.integers(20)), seed)}
+
+
+def edit(path: Path, how: str, seed: int, case) -> str:
+    """Edit a run's directory as a step says; the folder edited, relative."""
+    rng = np.random.default_rng(seed)
+    files = sorted(x for x in path.rglob("*.h5") if x.is_file())
+    folders = sorted(x for x in path.iterdir() if x.is_dir() and x.name[0] != ".")
+    if how == "add" or not files:
+        spec = _new_spec(rng, case, seed)
+        folder = path / f"station={spec['attrs']['station']}"
+        folder.mkdir(exist_ok=True)
+        dascore.write(build_patch(dascore, spec), folder / f"n{seed}.h5", "DASDAE")
+        return folder.name
+    target = files[int(rng.integers(len(files)))]
+    if how == "rewrite":
+        target.unlink()
+        dascore.write(
+            build_patch(dascore, _new_spec(rng, case, seed)), target, "DASDAE"
+        )
+    elif how == "touch":
+        stat = target.stat()
+        os.utime(target, ns=(stat.st_atime_ns, stat.st_mtime_ns + 7_000_000_000))
+    elif how == "delete":
+        target.unlink()
+    elif how == "rename":
+        target.rename(target.with_name(f"r{target.name}"))
+    elif how == "junk":
+        (target.parent / f"junk{seed}.txt").write_bytes(b"not fiber data")
+    else:
+        folder = _pick(rng, folders)
+        name = _pick(rng, ["station=S7", f"{folder.name}__site=x", "plain"])
+        if not (path / name).exists():
+            folder.rename(path / name)
+            return name
+        return folder.name
+    return target.parent.relative_to(path).as_posix()
+
+
+def _read_now(spool):
+    """What a spool shows, its patches' data read before the files change."""
+    if isinstance(spool, dascore.Patch):
+        return spool.load()
+    patches = [p.load() for p in spool]
+    return len(spool), spool.get_contents(), patches
+
+
+def run_update_chain(dc, case, steps, root):
+    """Build the case's directory spool with dc; run the chain, edits too."""
+    path = working_copy(case, root, dc.__name__)
+    base = spool = dc.spool(path)
+    out = [_read_now(spool)]
+    rng = np.random.default_rng(len(steps))
+    for name, args, kwargs in steps:
+        if name == "update":
+            folder = edit(path, args, kwargs["seed"], case)
+            if kwargs["how"] == "scoped":
+                base = base.update(paths=[folder], progress=None)
+            else:
+                retry = kwargs["how"] == "retry"
+                base = base.update(retry_unreadable=retry, progress=None)
+            spool = base
+        elif name == "select":
+            spool = spool.select(**args, **kwargs)
+        elif name == "sort":
+            spool = spool.sort(args)
+        else:
+            spool = _index(spool, args, rng)
+        out.append(_read_now(spool))
+        if isinstance(spool, dascore.Patch):
+            spool = base
     return out

@@ -1,0 +1,60 @@
+"""
+Print the ledger as a markdown table of median times.
+
+The dascore column comes from the newest result; each label's column gives
+daso3's time and its ratio to dascore in the same run.
+
+    .venv/bin/python bench/summarize.py [LABEL ...]
+"""
+
+import argparse
+import json
+from pathlib import Path
+
+RESULTS = Path(__file__).parent / "results"
+
+
+def seconds(value: float) -> str:
+    """A duration in the unit that reads best."""
+    for unit, scale in (("s", 1), ("ms", 1e-3), ("us", 1e-6)):
+        if value >= scale:
+            return f"{value / scale:.3g} {unit}"
+    return f"{value / 1e-9:.3g} ns"
+
+
+def cell(run: dict | None) -> str:
+    """daso3's time in one run, with its ratio to dascore's."""
+    if run is None:
+        return ""
+    ours, theirs = run["daso3"]["median_s"], run["dascore"]["median_s"]
+    return f"{seconds(ours)} ({ours / theirs:.2f}x)"
+
+
+def table(results: list[dict]) -> str:
+    """The markdown table for results, oldest first."""
+    labels = [r["label"] for r in results]
+    names = list(dict.fromkeys(n for r in results for n in r["rows"]))
+    lines = [
+        "| row | dascore | " + " | ".join(labels) + " |",
+        "|---" * (len(labels) + 2) + "|",
+    ]
+    for name in names:
+        runs = [r["rows"].get(name) for r in results]
+        newest = next(x for x in reversed(runs) if x is not None)
+        dascore = seconds(newest["dascore"]["median_s"])
+        lines.append(f"| {name} | {dascore} | " + " | ".join(map(cell, runs)) + " |")
+    return "\n".join(lines)
+
+
+def main():
+    """Print the table for the labels given, or for every result."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    parser.add_argument("labels", nargs="*", help="results to show; all by default")
+    args = parser.parse_args()
+    paths = [RESULTS / f"{x}.json" for x in args.labels] or RESULTS.glob("*.json")
+    results = [json.loads(p.read_text()) for p in paths]
+    print(table(sorted(results, key=lambda r: r["created"])))
+
+
+if __name__ == "__main__":
+    main()

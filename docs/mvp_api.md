@@ -11,8 +11,9 @@ This is the slice of dascore dev's public API that daso3 implements, with each p
 - `get_example_patch`, `get_example_spool`: these return daso3 objects.
 
 **Coordinates: all of them**
-- Types: `CoordRange`, `CoordArray`, `CoordMonotonicArray`, `CoordSegmented`, `CoordString`, `CoordPartial`, `CoordSummary`, plus `concat_coords`.
-- Coordinate methods: `select`, `snap`, `sort`, `order`, `update`, `update_data`, `update_limits`, `change_length`, `align_to`, `reduce_coord`, `convert_units`, `set_units`, `simplify_units`, `get_slice_tuple`, `get_sample_count`, `get_next_index`, `get_discontinuities`, `coord_range`, `min`, `max`, `empty`, `index`, `new`, `approx_equal`, `fingerprint`, `to_summary`, `values`, `data`, `units`, `step`.
+- Types, as at the pinned commit: `NumericCoord` (built from `Grid`, `Labels` and `Blank` runs), `CoordString`, `CoordSummary`, plus `get_coord` and `concat_coords`.
+- Coordinate methods: `select`, `snap`, `sort`, `order`, `update`, `update_limits`, `change_length`, `resized`, `sliced`, `window`, `align_to`, `reduce_coord`, `convert_units`, `set_units`, `simplify_units`, `get_sample_count`, `get_next_index`, `get_discontinuities`, `index`, `index_of`, `coord_range`, `min`, `max`, `empty`, `new`, `approx_equal`, `canonical`, `from_labels`, `to_summary`.
+- Coordinate properties: `values`, `data`, `data_id`, `units`, `unit_str`, `step`, `step_exact`, `exact`, `size`, `ndim`, `labels`, `segments`, `runs_count`, `evenly_sampled`, `sorted`, `reverse_sorted`, `degenerate`, `end_ticks`, `ideal_origin`.
 - `CoordManager`, every public method: `select`, `order`, `update`, `update_coords`, `new`, `drop_coords`, `drop_private_coords`, `drop_disassociated_coords`, `disassociate_coord`, `rename_coord`, `set_dims`, `set_units`, `convert_units`, `simplify_units`, `transpose`, `squeeze`, `flip`, `sort`, `snap`, `decimate`, `get_coord`, `get_array`, `get_axis`, `get_coord_tuple_map`, `coord_range`, `coord_size`, `min`, `max`, `step`, `keys`, `equals`, `make_broadcastable_to`, `validate_data`, `to_summary_dict`.
 
 **Patch core**

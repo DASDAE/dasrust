@@ -99,6 +99,7 @@ pub struct View {
     ordered: OnceLock<Arc<Relation>>,
     matched: OnceLock<Arc<Relation>>,
     realized: OnceLock<Arc<Relation>>,
+    envelopes: OnceLock<bool>,
 }
 
 impl View {
@@ -109,6 +110,7 @@ impl View {
             ordered: OnceLock::new(),
             matched: OnceLock::new(),
             realized: OnceLock::new(),
+            envelopes: OnceLock::new(),
         }
     }
 
@@ -167,6 +169,31 @@ impl View {
             Arc::new(replay((*ordered).clone(), &self.spec.log)?)
         };
         Ok(self.realized.get_or_init(|| rel).clone())
+    }
+
+    /// Whether a read is told its row's untrimmed envelopes, by which it
+    /// trims and restates what it trimmed: not where some candidate lies
+    /// off a selected coordinate's dimensions, as a rider does, which an
+    /// envelope cannot follow sample by sample (`_source_envelopes`).
+    pub fn tells_envelopes(&self) -> Result<bool> {
+        if let Some(x) = self.envelopes.get() {
+            return Ok(*x);
+        }
+        let names: Vec<&str> = self
+            .spec
+            .log
+            .iter()
+            .flat_map(|s| s.coords.iter().map(|(n, _)| &**n))
+            .collect();
+        let rel = self.matched()?;
+        let mut seen = std::collections::HashSet::new();
+        let off = rel
+            .rows
+            .dims
+            .iter()
+            .flatten()
+            .any(|d| seen.insert(d) && names.iter().any(|n| !d.split(',').any(|x| x == *n)));
+        Ok(*self.envelopes.get_or_init(|| !off))
     }
 
     /// Whether the presented rows are realized already.

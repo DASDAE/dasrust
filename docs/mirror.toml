@@ -206,3 +206,43 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-py/src/manager.rs::typed_step"]
 "dascore.core.coordmanager.CoordManager._get_dim_summary" = "d58833550f56385412822d8a44815cac"
+
+["crates/daso3-core/src/catalog/view.rs"]
+"dascore.io.index.query.apply_residuals" = "2adb636a1939811c64b3c3ce00dad920"
+
+["crates/daso3-core/src/catalog/replay/mod.rs"]
+"dascore.utils.chunk_plan.patch_local_adjusted_envelopes" = "8f3bc01af8f57253481f5dfc514b6d75"
+"dascore.io.index.catalog._residual_cuts_unmarked_rows" = "79cc225fb99b7b945063e0a6445b72bb"
+"dascore.io.index.catalog._forget_what_a_trim_invalidates" = "a7241005d7c81bcd82cc14a3bb6e14b8"
+
+["crates/daso3-core/src/catalog/replay/absolute.rs"]
+"dascore.utils.chunk_plan._adjust_absolute_envelopes" = "258e8d37a866d8e190907a55571ba5c7"
+"dascore.utils.chunk_plan._adjust_unit_segments" = "538a93a168e3b6c4d0b7976696d156c7"
+"dascore.utils.pd.adjust_segments" = "6594d8e70413c6e77ede0b9af38467c4"
+
+["crates/daso3-core/src/catalog/replay/relative.rs"]
+"dascore.utils.chunk_plan._relative_endpoints" = "6afacf7d183d02a3f68322a92acc4767"
+"dascore.utils.chunk_plan._adjust_relative_envelopes" = "9b2380b6dd55a080d5b30f82c75a2ba8"
+"dascore.utils.chunk_plan._relative_bound" = "35ae081a13555893a3789c761a771b53"
+
+["crates/daso3-core/src/catalog/replay/rebuild.rs"]
+"dascore.utils.patch_assembly.coord_from_row" = "a2f074dcf0181584e1b8fc089b1f04c6"
+"dascore.utils.patch_assembly._row_values" = "5bb18dc2679705607d07f0b0ed505ae9"
+"dascore.utils.patch_assembly._sized_coord" = "6e6d7a9bdbf5bb4265005db2dc88a275"
+"dascore.utils.chunk_plan._held_coord" = "71d80551ee24461a133597ed676c512a"
+
+["crates/daso3-core/src/catalog/replay/track.rs"]
+"dascore.utils.chunk_plan._SampleTracker" = "af35e9991c96f196048985cef509925e"
+"dascore.utils.chunk_plan._Kept" = "a065d30f1fed353fed0616e6289ea8e2"
+"dascore.utils.chunk_plan._sliced" = "6150dc47e77887f57a4ac7192008a803"
+"dascore.utils.chunk_plan._span" = "17c031581df1e9590499cb63867e9768"
+"dascore.utils.chunk_plan._relative_span" = "b3ab5f4cb75aa59ba5de34a239dd47e6"
+"dascore.utils.chunk_plan._outward" = "fa6e6667a1063545ca15e4d54ad5ca84"
+
+["crates/daso3-core/src/catalog/replay/runs.rs"]
+"dascore.utils.chunk_plan.clip_to_runs" = "0f909225e368020ebbc4631055031e73"
+"dascore.utils.chunk_plan._stretches" = "fb251f08963bf7519e47420788a302a0"
+"dascore.io.index.catalog.PatchCatalog._clipped_to_runs" = "da3f10f012edb5d7cc80c4eab09dcde4"
+
+["crates/daso3-py/src/spool/load.rs::row_dict"]
+"dascore.io.index.catalog._source_envelopes" = "94cf88d9f7fd758b91e9cc7fdef374a9"

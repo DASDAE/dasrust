@@ -414,6 +414,35 @@ impl DType {
         Some((dtype, big))
     }
 
+    /// The dtype `str(np.dtype(..))` names, or a `dtype.str` reads as.
+    pub fn named(name: &str) -> Option<DType> {
+        if let Some((dtype, _)) = DType::parse(name) {
+            return Some(dtype);
+        }
+        let descr = |kind: &str, rest: &str| DType::parse(&format!("<{kind}{rest}")).map(|x| x.0);
+        if let Some(unit) = name.strip_prefix("datetime64") {
+            return descr("M8", unit);
+        }
+        if let Some(unit) = name.strip_prefix("timedelta64") {
+            return descr("m8", unit);
+        }
+        let bytes = |bits: &str| bits.parse::<u8>().ok().map(|b| (b / 8).to_string());
+        match name {
+            "bool" => Some(DType::Bool),
+            _ => {
+                if let Some(bits) = name.strip_prefix("float") {
+                    descr("f", &bytes(bits)?)
+                } else if let Some(bits) = name.strip_prefix("uint") {
+                    descr("u", &bytes(bits)?)
+                } else if let Some(bits) = name.strip_prefix("int") {
+                    descr("i", &bytes(bits)?)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     /// numpy's kind character.
     pub fn kind(&self) -> char {
         match self {
@@ -597,6 +626,27 @@ mod tests {
             let (dtype, big) = DType::parse(descr).unwrap();
             assert_eq!(dtype.descr(big), descr, "{descr}");
         }
+    }
+
+    #[test]
+    fn names_read_back() {
+        for descr in [
+            "|b1",
+            "|i1",
+            "<i2",
+            "<u8",
+            "<f4",
+            "<f8",
+            "<M8[ns]",
+            "<m8[10ms]",
+            "<M8",
+        ] {
+            let dtype = d(descr);
+            assert_eq!(DType::named(&dtype.to_string()), Some(dtype), "{descr}");
+        }
+        assert_eq!(DType::named(">f8"), Some(DType::F64));
+        assert_eq!(DType::named("float128"), None);
+        assert_eq!(DType::named("object"), None);
     }
 
     #[test]

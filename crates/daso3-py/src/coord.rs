@@ -26,6 +26,7 @@ use crate::convert::{
 };
 use crate::errors::engine;
 use crate::request::{made_in, made_out, request_in, summary_in};
+use crate::twin::Twin;
 
 /// What `align` gives: each coordinate (None where numpy indexes the
 /// labels) and the indexer of each.
@@ -37,10 +38,11 @@ type Aligned<'py> = (
 );
 
 /// A numeric coordinate held by the engine.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, weakref, module = "daso3._engine")]
 pub struct Coord {
     pub inner: Arc<NumericCoord>,
     values: PyOnceLock<Py<PyAny>>,
+    twin: Twin,
 }
 
 impl Coord {
@@ -48,6 +50,7 @@ impl Coord {
         Coord {
             inner,
             values: PyOnceLock::new(),
+            twin: Twin::default(),
         }
     }
 
@@ -292,6 +295,16 @@ fn tagged<'py, const N: usize>(
 
 #[pymethods]
 impl Coord {
+    /// The dascore coordinate holding these labels, built once by `build`.
+    fn twin(slf: &Bound<'_, Self>, build: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        slf.get().twin.get(slf.as_any(), build)
+    }
+
+    /// The dascore twin, if one has been built.
+    fn built_twin(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.twin.built(py)
+    }
+
     #[getter]
     fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, &self.inner.shape)

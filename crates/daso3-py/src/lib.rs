@@ -8,6 +8,7 @@ mod manager;
 mod pool;
 mod request;
 mod string;
+mod twin;
 
 use pyo3::prelude::*;
 

@@ -17,6 +17,7 @@ use crate::coord::Coord as PyCoord;
 use crate::errors::engine_with;
 use crate::request::{made_in, request_in};
 use crate::string::StringCoord;
+use crate::twin::Twin;
 
 static PUBLIC: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
 static FROZEN: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
@@ -213,12 +214,13 @@ impl Known {
 }
 
 /// A coordinate manager held by the engine, with its public coordinates.
-#[pyclass(frozen, name = "CoordManager", module = "daso3._engine")]
+#[pyclass(frozen, weakref, name = "CoordManager", module = "daso3._engine")]
 pub struct Manager {
     pub inner: Arc<CoordManager>,
     coords: Vec<Py<PyAny>>,
     coord_map: PyOnceLock<Py<PyAny>>,
     dim_map: PyOnceLock<Py<PyAny>>,
+    twin: Twin,
 }
 
 /// How many labels a manager holds, which decides whether a call on it
@@ -239,6 +241,7 @@ impl Manager {
             coords,
             coord_map: PyOnceLock::new(),
             dim_map: PyOnceLock::new(),
+            twin: Twin::default(),
         })
     }
 
@@ -298,6 +301,16 @@ fn emptied<'py>(py: Python<'py>, flags: &[bool]) -> PyResult<Bound<'py, PyTuple>
 
 #[pymethods]
 impl Manager {
+    /// The dascore manager holding these coordinates, built once by `build`.
+    fn twin(slf: &Bound<'_, Self>, build: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        slf.get().twin.get(slf.as_any(), build)
+    }
+
+    /// The dascore twin, if one has been built.
+    fn built_twin(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.twin.built(py)
+    }
+
     #[getter]
     fn dims<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, &self.inner.dims)

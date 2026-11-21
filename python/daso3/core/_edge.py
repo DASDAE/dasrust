@@ -186,8 +186,6 @@ def coordinate(data):
 
     if isinstance(data, coords.NumericCoord | coords.CoordString):
         return data._e
-    if isinstance(data, dascore.core.coords.CoordString):
-        return _engine.StringCoord(text(data.values))
     if isinstance(data, dascore.core.coords.BaseCoord):
         return _view.from_dascore(data)._e
     return None

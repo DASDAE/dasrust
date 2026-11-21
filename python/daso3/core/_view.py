@@ -6,6 +6,7 @@ dump, so a daso3 coordinate states them in dascore's own classes.
 """
 
 import dataclasses
+import weakref
 from collections.abc import Mapping
 
 import dascore.core.coordmanager as dcm
@@ -49,9 +50,13 @@ check_fields()
 
 def runs(coord) -> tuple:
     """The runs as dascore's Grid, Labels and Blank, built by keyword."""
+    return _runs_of(coord._e)
+
+
+def _runs_of(e) -> tuple:
     return tuple(
         _CLASSES[tag](**dict(zip(_FIELDS[tag], fields, strict=True)))
-        for tag, *fields in coord._e.runs()
+        for tag, *fields in e.runs()
     )
 
 
@@ -71,11 +76,30 @@ def run_tuples(given) -> list:
     return out
 
 
-def to_dascore(coord):
-    """The dascore coordinate holding the same runs, sources trusted."""
-    e = coord._e
+# The engine object each twin was built for, by the twin's id; an entry
+# goes when its engine object does, which holds the twin until then.
+_ORIGINS: dict[int, weakref.ref] = {}
+
+
+def _twin(engine, build):
+    """The dascore twin of an engine object, built once and traced back to it."""
+    out = engine.twin(build)
+    key = id(out)
+    if key not in _ORIGINS:
+        _ORIGINS[key] = weakref.ref(engine, lambda _: _ORIGINS.pop(key, None))
+    return out
+
+
+def origin(obj):
+    """The engine object a dascore twin was built for, or None."""
+    ref = _ORIGINS.get(id(obj))
+    engine = None if ref is None else ref()
+    return engine if engine is not None and engine.built_twin() is obj else None
+
+
+def _numeric_twin(e):
     return dcc.NumericCoord(
-        runs=runs(coord),
+        runs=_runs_of(e),
         sources=e.sources(),
         dtype=e.dtype,
         units=e.unit_str,
@@ -83,8 +107,17 @@ def to_dascore(coord):
     )
 
 
+def to_dascore(coord):
+    """The dascore coordinate holding the same runs, sources trusted."""
+    return _twin(coord._e, _numeric_twin)
+
+
 def from_dascore(coord):
     """The daso3 coordinate of a dascore one, its labels borrowed."""
+    if (engine := origin(coord)) is not None:
+        return _edge.public(engine)
+    if isinstance(coord, dcc.CoordString):
+        return _edge.wrap_text(coord.values)
     out = _engine.coord_new(
         run_tuples(coord.runs),
         dict(coord.sources),
@@ -110,12 +143,16 @@ def twin(coord):
     """The dascore coordinate holding what a daso3 one holds."""
     if hasattr(coord, "runs"):
         return to_dascore(coord)
-    return dcc.CoordString(values=coord.values)
+    return _twin(coord._e, lambda e: dcc.CoordString(values=e.values))
+
+
+def _manager_twin(e):
+    coords = FrozenDict({name: twin(c) for name, c in e.coord_map.items()})
+    return dcm.CoordManager.model_construct(
+        dims=e.dims, scalar=e.scalar, coord_map=coords, dim_map=e.dim_map
+    )
 
 
 def manager_twin(cm):
     """The dascore manager holding what a daso3 one holds, not validated again."""
-    coords = FrozenDict({name: twin(c) for name, c in cm.coord_map.items()})
-    return dcm.CoordManager.model_construct(
-        dims=cm.dims, scalar=cm.scalar, coord_map=coords, dim_map=cm.dim_map
-    )
+    return _twin(cm._e, _manager_twin)

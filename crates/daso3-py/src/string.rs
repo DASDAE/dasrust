@@ -9,32 +9,45 @@ use pyo3::types::PyTuple;
 
 use crate::convert::{column_out, dtype_out, numpy, store_array, store_copy};
 use crate::errors::engine;
+use crate::twin::Twin;
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::values::{Column, DType};
 
 /// A string coordinate held by the engine.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, weakref, module = "daso3._engine")]
 pub struct StringCoord {
     pub inner: Arc<Engine>,
+    twin: Twin,
 }
 
 impl StringCoord {
     pub fn wrap(inner: Arc<Engine>) -> StringCoord {
-        StringCoord { inner }
+        StringCoord {
+            inner,
+            twin: Twin::default(),
+        }
     }
 }
 
 #[pymethods]
 impl StringCoord {
+    /// The dascore coordinate holding these labels, built once by `build`.
+    fn twin(slf: &Bound<'_, Self>, build: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        slf.get().twin.get(slf.as_any(), build)
+    }
+
+    /// The dascore twin, if one has been built.
+    fn built_twin(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.twin.built(py)
+    }
+
     /// A coordinate of a copy of these `<U` labels.
     #[new]
     fn new(py: Python<'_>, values: &Bound<'_, PyAny>) -> PyResult<StringCoord> {
         let store = store_copy(values)?;
         let samples = store.size();
         let inner = engine(py, None, samples, || Engine::new(store))?;
-        Ok(StringCoord {
-            inner: Arc::new(inner),
-        })
+        Ok(StringCoord::wrap(Arc::new(inner)))
     }
 
     #[getter]

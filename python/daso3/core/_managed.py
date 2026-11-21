@@ -14,7 +14,7 @@ from dascore.utils.indexing import compose_indexers, positional_indexer
 from dascore.utils.misc import _apply_union_indexers, _matches_prefix_suffix, iterate
 
 from daso3 import _engine
-from daso3.core import _edge
+from daso3.core import _edge, _view
 
 LIMITS = ("step", "min", "max")
 
@@ -114,6 +114,8 @@ def manager_of(value):
         return value
     if not isinstance(value, dascore.core.coordmanager.CoordManager):
         return None
+    if (engine := _view.origin(value)) is not None:
+        return wrap(engine)
     entries = [(n, value.dim_map[n], held(c)) for n, c in value.coord_map.items()]
     return wrap(_engine.manager_new(list(value.dims), entries, value.scalar))
 

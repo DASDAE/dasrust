@@ -11,7 +11,7 @@ use daso3_core::values::{Column, DType, FloatTy, Frac, IntTy, NAT, Num, Opaque, 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PySlice, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PySlice, PyTuple};
 
 static NUMPY: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
@@ -149,7 +149,8 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
     }))
 }
 
-/// The array a store holds, as numpy has it.
+/// The array a store holds, as numpy has it: the array it borrows, or a
+/// read-only view of the engine's bytes.
 pub fn store_array<'py>(py: Python<'py>, store: &Store) -> PyResult<Bound<'py, PyAny>> {
     if let Some(holder) = store.buffer().as_any().downcast_ref::<Holder>() {
         return Ok(holder.array.bind(py).clone());
@@ -158,35 +159,39 @@ pub fn store_array<'py>(py: Python<'py>, store: &Store) -> PyResult<Bound<'py, P
         dtype: store.dtype.clone(),
         big_endian: store.big_endian,
     };
-    let column = store
-        .column()
-        .ok_or_else(|| PyTypeError::new_err("an engine store holds numbers"))?;
-    column_out(py, column, &dtype, &store.shape)
+    let array = buffer_array(py, store.buffer(), &dtype)?;
+    array.call_method1("reshape", (PyTuple::new(py, &store.shape)?,))
 }
 
-/// A read-only numpy array of a column, in a coordinate's dtype and order.
+/// The whole of an engine buffer as a read-only array of `dtype`, its base
+/// the object exporting the buffer.
+fn buffer_array<'py>(
+    py: Python<'py>,
+    buffer: &daso3_core::values::store::Buffer,
+    dtype: &CoordDType,
+) -> PyResult<Bound<'py, PyAny>> {
+    let bytes = Py::new(py, crate::buffer::Bytes::new(buffer.clone()))?;
+    numpy(py)?
+        .getattr("frombuffer")?
+        .call1((bytes, dtype_out(py, dtype)?))
+}
+
+/// A read-only numpy array of a column, in a coordinate's dtype and order:
+/// a view of the column's buffer, copied only into a big-endian order.
 pub fn column_out<'py>(
     py: Python<'py>,
     column: &Column,
     dtype: &CoordDType,
     shape: &[usize],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let big = dtype.big_endian && column.dtype() == dtype.dtype;
-    let own = CoordDType {
-        dtype: column.dtype(),
-        big_endian: big,
-    };
-    let width = own.dtype.itemsize();
-    let data = PyBytes::new_with(py, column.len() * width, |buf| {
-        column.write_bytes(buf);
-        if big && width > 1 {
-            buf.chunks_exact_mut(width).for_each(<[u8]>::reverse);
-        }
-        Ok(())
-    })?;
-    let array = numpy(py)?
-        .getattr("frombuffer")?
-        .call1((data, dtype_out(py, &own)?))?;
+    let own = CoordDType::native(column.dtype());
+    let (buffer, start, stride) = column.layout();
+    let whole = buffer_array(py, buffer, &own)?;
+    let mut array = window_view(py, &whole, start as i64, column.len() as i64, stride as i64)?;
+    if dtype.big_endian && column.dtype() == dtype.dtype && own.dtype.itemsize() > 1 {
+        array = array.call_method1("astype", (dtype_out(py, dtype)?,))?;
+        array.getattr("flags")?.setattr("writeable", false)?;
+    }
     array.call_method1("reshape", (PyTuple::new(py, shape)?,))
 }
 

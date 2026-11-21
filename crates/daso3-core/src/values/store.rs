@@ -17,21 +17,13 @@ pub trait Held: Send + Sync + 'static {
     fn as_any(&self) -> &dyn Any;
 }
 
-impl Held for Vec<u8> {
-    fn bytes(&self) -> &[u8] {
-        self
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 pub type Buffer = Arc<dyn Held>;
 
 /// An array of labels as it came in: its dtype and byte order, its shape,
 /// and its C-order bytes, which never change, so its id always names them.
-/// An object array has no bytes the engine reads; its holder keeps it.
+/// Its numbers are read in place, unless they are big-endian, which the
+/// engine reads through one native copy. An object array has no bytes the
+/// engine reads; its holder keeps it.
 pub struct Store {
     id: OnceLock<Arc<str>>,
     pub dtype: DType,
@@ -54,7 +46,7 @@ impl fmt::Debug for Store {
 impl Store {
     /// A store of its own copy of these bytes, named by their hash.
     pub fn new(dtype: DType, big_endian: bool, shape: Vec<usize>, bytes: Vec<u8>) -> Store {
-        Store::hashed(dtype, big_endian, shape, Arc::new(bytes))
+        Store::hashed(dtype, big_endian, shape, super::column::owned_buffer(bytes))
     }
 
     /// A store of these bytes, owned or borrowed, named by their hash,
@@ -99,11 +91,9 @@ impl Store {
         })
     }
 
-    /// A store of a computed column, named by its hash.
+    /// A store of a computed column's bytes, shared, named by their hash.
     pub fn from_column(column: &Column, shape: Vec<usize>) -> Store {
-        let store = Store::new(column.dtype(), false, shape, column.to_bytes());
-        let _ = store.column.set(Some(column.clone()));
-        store
+        Store::hashed(column.dtype(), false, shape, column.contiguous())
     }
 
     fn descr_json(dtype: &DType, big_endian: bool) -> Json {
@@ -147,7 +137,7 @@ impl Store {
 
     /// The labels as native numbers, for dtypes the engine computes with.
     pub fn column(&self) -> Option<&Column> {
-        let read = || Column::from_bytes(&self.dtype, self.big_endian, self.bytes());
+        let read = || Column::from_bytes(&self.dtype, self.big_endian, &self.buffer);
         self.column.get_or_init(read).as_ref()
     }
 
@@ -167,6 +157,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::values::Num;
     use crate::values::dtype::{FloatTy, IntTy};
 
     fn f64_store(bytes: Vec<u8>, big: bool) -> Store {
@@ -186,15 +177,17 @@ mod tests {
     fn borrowed_bytes_hash_alike() {
         let bytes = 2.5f64.to_le_bytes().to_vec();
         let owned = f64_store(bytes.clone(), false);
-        let borrowed = Store::hashed(DType::Float(FloatTy::F64), false, vec![1], Arc::new(bytes));
+        let buffer = crate::values::column::owned_buffer(bytes);
+        let borrowed = Store::hashed(DType::Float(FloatTy::F64), false, vec![1], buffer);
         assert_eq!(owned.id(), borrowed.id());
     }
 
     #[test]
     fn computed_columns_hash_as_numpy_bytes() {
-        let column = Column::Int(vec![1, 2, 3], IntTy::I32);
+        let column = Column::from_nums(&DType::Int(IntTy::I32), (1..4).map(Num::PyInt)).unwrap();
         let store = Store::from_column(&column, vec![3]);
         let again = Store::new(DType::Int(IntTy::I32), false, vec![3], column.to_bytes());
         assert_eq!(store.id(), again.id());
+        assert_eq!(store.bytes(), [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
     }
 }

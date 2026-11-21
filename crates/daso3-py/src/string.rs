@@ -98,7 +98,7 @@ impl StringCoord {
         let shape = self.inner.shape().to_vec();
         column_out(
             py,
-            &Column::Bool(mask),
+            &Column::bools(mask),
             &CoordDType::native(DType::Bool),
             &shape,
         )

@@ -136,7 +136,7 @@ fn continues_float(prev: &FloatGrid, next: &FloatGrid) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::values::{IntTy, Store};
+    use crate::values::Store;
     use std::sync::Arc;
 
     fn exact(origin: i128, num: i128, den: i128, count: i64, phase: i128) -> Run {
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn abutting_windows_fuse() {
-        let column = Column::Int(vec![0, 1, 5, 9, 10], IntTy::I64);
+        let column = Column::i64s(vec![0, 1, 5, 9, 10]);
         let store = Arc::new(Store::from_column(&column, vec![5]));
         let whole = Window::whole(store);
         let (a, b) = (whole.window(0, 1, 2), whole.window(2, 1, 3));

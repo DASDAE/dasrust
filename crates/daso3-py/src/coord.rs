@@ -14,7 +14,7 @@ use daso3_core::coords::run::Run;
 use daso3_core::coords::select::{self, Bound as Bound_, Chosen, Indexer};
 use daso3_core::coords::window::Window;
 use daso3_core::coords::{change, query, seams, units};
-use daso3_core::values::{Column, DType, IntTy, Num, Store};
+use daso3_core::values::{Column, DType, Num, Store};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -363,8 +363,13 @@ impl Coord {
         Ok(out)
     }
 
+    /// Each run as a coordinate; a coordinate of one run is its own segment.
     fn segments(slf: &Bound<'_, Self>) -> PyResult<Vec<Coord>> {
-        let parts = engine(slf.py(), Some(slf.as_any()), || slf.get().inner.segments())?;
+        let coord = &slf.get().inner;
+        if coord.runs_count() == 1 {
+            return Ok(vec![Coord::new(coord.clone())]);
+        }
+        let parts = engine(slf.py(), Some(slf.as_any()), || coord.segments())?;
         Ok(parts.into_iter().map(|c| Coord::new(Arc::new(c))).collect())
     }
 
@@ -602,7 +607,7 @@ impl Coord {
             let inds = engine(py, Some(slf.as_any()), || {
                 select::order_values(coord, &values, argsort.as_deref())
             })?;
-            let column = Column::Int(inds.clone(), IntTy::I64);
+            let column = Column::i64s(inds.clone());
             (
                 column_out(py, &column, &CoordDType::native(DType::I64), &[inds.len()])?,
                 inds,
@@ -845,7 +850,7 @@ impl Coord {
                 let n = out.len();
                 return column_out(
                     py,
-                    &Column::Int(out, IntTy::I64),
+                    &Column::i64s(out),
                     &CoordDType::native(DType::I64),
                     &[n],
                 );
@@ -866,7 +871,7 @@ impl Coord {
         let n = out.len();
         column_out(
             py,
-            &Column::Int(out, IntTy::I64),
+            &Column::i64s(out),
             &CoordDType::native(DType::I64),
             &[n],
         )
@@ -1173,11 +1178,11 @@ fn indexer_out<'py>(
     match indexer {
         Indexer::Slice(s) => slice_out(py, *s),
         Indexer::Positions(p) => {
-            let column = Column::Int(p.clone(), IntTy::I64);
+            let column = Column::i64s(p.clone());
             column_out(py, &column, &CoordDType::native(DType::I64), &[p.len()])
         }
         Indexer::Mask(m) => {
-            let column = Column::Bool(m.clone());
+            let column = Column::bools(m.clone());
             let whole = shape.iter().product::<usize>() == m.len();
             let shape = if whole { shape.to_vec() } else { vec![m.len()] };
             column_out(py, &column, &CoordDType::native(DType::Bool), &shape)
@@ -1237,22 +1242,17 @@ fn values_in(
         return Ok(column);
     }
     let coord = &this.get().inner;
-    let mut out = Column::empty(&column.dtype(), column.len()).expect("numeric");
+    let (mut dtype, mut values) = (column.dtype(), vec![]);
     for v in column.nums() {
         let value = engine(py, Some(this.as_any()), || {
             select::compatible(coord, Bound_::Value(v), true)
-        })?;
-        out = push_promoted(out, value.unwrap_or(v));
+        })?
+        .unwrap_or(v);
+        // widened to hold every value, as numpy's where would
+        dtype = DType::promote(&dtype, &value.dtype()).unwrap_or(dtype);
+        values.push(value);
     }
-    Ok(out)
-}
-
-/// Append to a column, widening it to hold the value as numpy's where would.
-fn push_promoted(column: Column, value: Num) -> Column {
-    let dtype = DType::promote(&column.dtype(), &value.dtype()).unwrap_or(column.dtype());
-    let mut out = column.cast(&dtype).unwrap_or(column);
-    out.push(value);
-    out
+    Ok(Column::from_nums(&dtype, values).expect("numeric"))
 }
 
 /// `dascore.get_config().max_index_runs`.

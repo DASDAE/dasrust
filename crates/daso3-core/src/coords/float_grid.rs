@@ -5,6 +5,7 @@
 //! parent computes.
 
 use crate::coords::error::{Error, Result};
+use crate::values::column::Builder;
 use crate::values::exact::float_parts;
 use crate::values::{Column, DType, FloatTy, Num, NumTy};
 
@@ -82,13 +83,13 @@ impl FloatGrid {
         let positions = indices
             .iter()
             .map(|i| self.k0.wrapping_add(i.wrapping_mul(self.stride)));
-        let mut out = Column::empty(dtype, indices.len())
+        let mut out = Builder::new(dtype, indices.len())
             .ok_or_else(|| Error::coord("A grid needs a numeric dtype."))?;
         if total == 1 || dtype.is_time() {
             for pos in positions {
                 out.push((self.origin + (Num::i64(pos) * self.step)?)?);
             }
-            return Ok(out);
+            return Ok(out.finish());
         }
         // Match linspace's inferred floating dtype, rounding, and exact endpoint.
         let start = self.origin;
@@ -113,12 +114,12 @@ impl FloatGrid {
                 })
                 .collect();
             if *dtype == DType::Float(w) {
-                return Ok(Column::Float(values, w));
+                return Ok(Column::floats(values, w));
             }
             for value in values {
                 out.push(Num::Float(value, w));
             }
-            return Ok(out);
+            return Ok(out.finish());
         }
         for pos in positions {
             let value = if pos == total - 1 {
@@ -134,7 +135,7 @@ impl FloatGrid {
             };
             out.push(value);
         }
-        Ok(out)
+        Ok(out.finish())
     }
 
     /// The run of the samples `first, first + stride, ...` (count of them).

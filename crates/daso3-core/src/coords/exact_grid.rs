@@ -5,6 +5,7 @@
 
 use crate::coords::error::{Error, Result};
 use crate::err;
+use crate::values::column::Builder;
 use crate::values::exact::{divmod, floor_div, gcd};
 use crate::values::{Column, DType, Frac, IntTy, Num, TimeTy};
 
@@ -188,19 +189,19 @@ pub fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Colu
     let column = match dtype {
         DType::Time(t) if t.unit != crate::values::TimeUnit::Ns => {
             let ns = TimeTy::ns(t.delta);
-            let mut out = Column::empty(dtype, 0).expect("time is numeric");
+            let mut out = Builder::new(dtype, 0).expect("time is numeric");
             for tick in ticks {
                 out.push(Num::Time(IntTy::I64.wrap(tick) as i64, ns));
             }
-            out
+            out.finish()
         }
         other => {
-            let mut out = Column::empty(other, 0)
+            let mut out = Builder::new(other, 0)
                 .ok_or_else(|| Error::coord("An exact grid needs a numeric dtype."))?;
             for tick in ticks {
                 out.push(Num::Int(IntTy::I64.wrap(tick), IntTy::I64));
             }
-            out
+            out.finish()
         }
     };
     Ok(column)
@@ -356,7 +357,7 @@ mod tests {
         let column = g.labels(&[-1, 0, 1, 2], &us).unwrap();
         assert_eq!(
             column,
-            Column::Time(
+            Column::times(
                 vec![-2, 0, 1, 3],
                 match us {
                     DType::Time(t) => t,

@@ -73,19 +73,19 @@ impl Window {
         self.offset == 0 && self.stride == 1 && self.count as usize == self.store.len()
     }
 
-    /// The labels, flattened in C order, as `dtype` (`_source`). None for
-    /// a store the engine cannot read.
+    /// The labels, flattened in C order, as `dtype` (`_source`): a view of
+    /// the store where the dtype is its own and the rows are evenly apart.
+    /// None for a store the engine cannot read.
     pub fn values(&self, dtype: &DType) -> Option<Column> {
         let column = self.store.column()?;
         let row = self.store.shape.iter().skip(1).product::<usize>().max(1);
+        let (offset, count) = (self.offset as usize, self.count as usize);
         let out = if self.store.ndim() == 0 || self.is_whole() {
             column.clone()
         } else if row == 1 {
-            column.window(
-                self.offset as usize,
-                self.stride as isize,
-                self.count as usize,
-            )
+            column.window(offset, self.stride as isize, count)
+        } else if self.stride == 1 {
+            column.window(offset * row, 1, count * row)
         } else {
             let positions: Vec<usize> = (0..self.count)
                 .flat_map(|k| {

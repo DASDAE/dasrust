@@ -10,7 +10,8 @@ use crate::coords::float_grid::FloatGrid;
 use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
-use crate::values::{Column, DType, FloatTy, IntTy, NAT, Num, NumTy, TimeTy};
+use crate::values::column::Builder;
+use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
 
@@ -209,14 +210,15 @@ fn window(coord: &NumericCoord, v1: Option<Num>, v2: Option<Num>) -> Result<Slic
     let values = coord.labels()?;
     let n = values.len();
     let (low, high) = if coord.reverse_sorted()? {
-        let negated = negate(values);
-        let flip = |v: Option<Num>| v.map(|x| negate_one(x, values));
         (
-            search(&negated, flip(v2), false),
-            search(&negated, flip(v1), true),
+            search(values, v2, false, true),
+            search(values, v1, true, true),
         )
     } else {
-        (search(values, v1, false), search(values, v2, true))
+        (
+            search(values, v1, false, false),
+            search(values, v2, true, false),
+        )
     };
     let (low, high) = (low.unwrap_or(0), high.unwrap_or(n));
     Ok(Slice::new(
@@ -234,15 +236,18 @@ pub fn strong(value: Num) -> Num {
     }
 }
 
-/// `np.searchsorted(values, value, side)`; None for an open bound. The
-/// value becomes an array first, so a Python number is strong.
-fn search(values: &Column, value: Option<Num>, right: bool) -> Option<usize> {
-    let value = strong(value?);
+/// `np.searchsorted(values, value, side)`, of the labels negated where
+/// they descend (`_negate_for_search`), reading them in place; None for an
+/// open bound. The value becomes an array first, so a Python number is
+/// strong.
+fn search(values: &Column, value: Option<Num>, right: bool, descending: bool) -> Option<usize> {
+    let key = |x: Num| if descending { negate_one(x, values) } else { x };
+    let value = strong(key(value?));
     let mut lo = 0;
     let mut hi = values.len();
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let v = values.get(mid);
+        let v = key(values.get(mid));
         let before = if right {
             !sorts_before(value, v)
         } else {
@@ -266,31 +271,6 @@ fn sorts_before(a: Num, b: Num) -> bool {
     }
 }
 
-/// Labels negated so descending ones search ascending (`_negate_for_search`):
-/// times as nanosecond integers, unsigned and bool as floats.
-pub fn negate(values: &Column) -> Column {
-    match values {
-        Column::Time(..) => Column::Int(
-            values
-                .nums()
-                .map(|x| negate_one(x, values))
-                .map(|x| x.int_value().unwrap_or(0) as i64)
-                .collect(),
-            IntTy::I64,
-        ),
-        Column::Bool(_) | Column::U64(_) => {
-            Column::Float(values.nums().map(|x| -x.as_f64()).collect(), FloatTy::F64)
-        }
-        Column::Int(v, t) if !t.signed => {
-            Column::Float(v.iter().map(|x| -(*x as f64)).collect(), FloatTy::F64)
-        }
-        Column::Int(v, t) => {
-            Column::Int(v.iter().map(|x| t.wrap(-(*x as i128)) as i64).collect(), *t)
-        }
-        Column::Float(v, t) => Column::Float(v.iter().map(|x| -x).collect(), *t),
-    }
-}
-
 /// One value negated as its labels are.
 pub fn negate_one(value: Num, labels: &Column) -> Num {
     let value = strong(value);
@@ -299,8 +279,9 @@ pub fn negate_one(value: Num, labels: &Column) -> Num {
             Num::Time(t, _) if t == NAT => Num::i64(i64::MIN),
             other => Num::i64(-other.ns_ticks().unwrap_or(0)),
         },
-        Column::Bool(_) | Column::U64(_) => Num::f64(-value.as_f64()),
-        Column::Int(_, t) if !t.signed => Num::f64(-value.as_f64()),
+        Column::Bool(_) | Column::U8(_) | Column::U16(_) | Column::U32(_) | Column::U64(_) => {
+            Num::f64(-value.as_f64())
+        }
         _ => -value,
     }
 }
@@ -412,22 +393,15 @@ pub fn index_many(coord: &NumericCoord, value: Num, forward: bool) -> Result<i64
 pub fn searched_index(coord: &NumericCoord, values: &[Num], forward: bool) -> Result<Vec<i64>> {
     let labels = coord.labels()?;
     let reverse = coord.reverse_sorted()?;
-    let (labels, probes): (Column, Vec<Num>) = if reverse {
-        (
-            negate(labels),
-            values.iter().map(|v| negate_one(*v, labels)).collect(),
-        )
-    } else {
-        (labels.clone(), values.to_vec())
-    };
+    let key = |x: Num| if reverse { negate_one(x, labels) } else { x };
     let n = labels.len();
-    Ok(probes
+    Ok(values
         .iter()
         .map(|v| {
-            let left = search(&labels, Some(*v), false).unwrap_or(0);
-            let right = search(&labels, Some(*v), true).unwrap_or(0);
-            let at = labels.get(left.min(n.saturating_sub(1)));
-            let equal = left < n && at.num_eq(*v);
+            let left = search(labels, Some(*v), false, reverse).unwrap_or(0);
+            let right = search(labels, Some(*v), true, reverse).unwrap_or(0);
+            let at = key(labels.get(left.min(n.saturating_sub(1))));
+            let equal = left < n && at.num_eq(key(*v));
             (if equal || !forward { left } else { right }) as i64
         })
         .collect())
@@ -625,7 +599,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
     let simple = (grid.k0, grid.stride, grid.parent) == (0, 1, None)
         && *dtype == DType::F64
         && !coord.dtype.big_endian;
-    let mut out = Column::empty(&out_dtype, values.len()).expect("numeric");
+    let mut out = Builder::new(&out_dtype, values.len()).expect("numeric");
     if simple && values.len() == 1 {
         let spacing = (last - first) / ((grid.count - 1).max(1) as f64);
         let value = values.get(0).as_f64();
@@ -642,7 +616,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
         };
         let near = 0.0 <= index && index < grid.count as f64 && (label - value).abs() <= slack;
         out.push(if near { Num::f64(label) } else { values.get(0) });
-        return Ok(out);
+        return Ok(out.finish());
     }
     let indices: Vec<i64> = values
         .nums()
@@ -661,7 +635,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
         let near = (label.as_f64() - value.as_f64()).abs() <= slack;
         out.push(if near { label } else { value });
     }
-    Ok(out)
+    Ok(out.finish())
 }
 
 /// `select` by an array of values: a mask of the labels it holds.
@@ -714,18 +688,16 @@ pub fn order_values(
         .collect();
     refuse_missing(&missing)?;
     let inds = if coord.sorted()? {
-        value_index(labels, &probes)
+        value_index(labels, &probes, false)
     } else if coord.reverse_sorted()? {
-        let negated: Vec<Num> = probes.nums().map(|v| negate_one(v, labels)).collect();
-        let probes = Column::from_nums(&negate(labels).dtype(), negated).expect("numeric");
-        value_index(&negate(labels), &probes)
+        value_index(labels, &probes, true)
     } else {
         // unordered: numpy's own argsort, from the edge
         let argsort =
             argsort.ok_or_else(|| Error::assertion("an unordered order needs numpy's argsort"))?;
         let at: Vec<usize> = argsort.iter().map(|i| *i as usize).collect();
         let sorted = labels.take(&at);
-        value_index(&sorted, &probes)
+        value_index(&sorted, &probes, false)
             .iter()
             .map(|i| argsort[*i as usize])
             .collect()
@@ -733,15 +705,15 @@ pub fn order_values(
     Ok(inds)
 }
 
-/// The positions of each value in ascending labels, every duplicate kept
+/// The positions of each value in sorted labels, every duplicate kept
 /// (`_get_value_index`).
-fn value_index(labels: &Column, values: &Column) -> Vec<i64> {
+fn value_index(labels: &Column, values: &Column, descending: bool) -> Vec<i64> {
     let bounds: Vec<(usize, usize)> = values
         .nums()
         .map(|v| {
             (
-                search(labels, Some(v), false).unwrap_or(0),
-                search(labels, Some(v), true).unwrap_or(0),
+                search(labels, Some(v), false, descending).unwrap_or(0),
+                search(labels, Some(v), true, descending).unwrap_or(0),
             )
         })
         .collect();

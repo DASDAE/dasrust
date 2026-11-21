@@ -55,7 +55,7 @@ pub fn seams(coord: &NumericCoord) -> Result<Vec<Seam>> {
 fn expected_spacing(spacing: &Column, sorted: bool) -> Num {
     let out = match spacing {
         Column::Time(v, t) => {
-            let mut magnitudes: Vec<i64> = v.iter().map(|x| x.abs()).collect();
+            let mut magnitudes: Vec<i64> = v.iter().map(i64::abs).collect();
             magnitudes.sort();
             let n = magnitudes.len();
             let mid = if n % 2 == 1 {
@@ -66,9 +66,9 @@ fn expected_spacing(spacing: &Column, sorted: bool) -> Num {
             };
             Num::Time(mid, *t)
         }
-        Column::Float(v, FloatTy::F32) => {
-            let magnitudes: Vec<f64> = v.iter().map(|x| x.abs()).collect();
-            Num::Float(median_f32(&magnitudes), FloatTy::F32)
+        Column::F32(v) => {
+            let magnitudes: Vec<f32> = v.iter().map(f32::abs).collect();
+            Num::Float(median_f32(magnitudes).into(), FloatTy::F32)
         }
         other => {
             let magnitudes: Vec<f64> = other.nums().map(|x| x.as_f64().abs()).collect();
@@ -79,16 +79,14 @@ fn expected_spacing(spacing: &Column, sorted: bool) -> Num {
 }
 
 /// `np.median` of float32 values: the middle two averaged in float32.
-fn median_f32(values: &[f64]) -> f64 {
-    let mut v: Vec<f32> = values.iter().map(|x| *x as f32).collect();
+fn median_f32(mut v: Vec<f32>) -> f32 {
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let n = v.len();
-    let out = if n % 2 == 1 {
+    if n % 2 == 1 {
         v[n / 2]
     } else {
         (v[n / 2 - 1] + v[n / 2]) / 2.0
-    };
-    out as f64
+    }
 }
 
 /// The spacing a run expects after itself, or None (`_run_step`).

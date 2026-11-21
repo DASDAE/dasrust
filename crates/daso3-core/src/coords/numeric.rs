@@ -10,6 +10,7 @@ use crate::coords::error::{Error, Kind, Result};
 use crate::coords::run::{Run, fuse};
 use crate::coords::window::Window;
 use crate::err;
+use crate::values::column::{Builder, Native, Values};
 use crate::values::{Column, DType, Frac, Num, NumTy, Store, TimeTy};
 
 /// A dtype with the byte order a coordinate states it in; dascore keeps a
@@ -367,12 +368,9 @@ impl NumericCoord {
                     DType::Float(_) | DType::Time(_) => self.num_dtype().clone(),
                     _ => DType::F64,
                 };
-                let mut out = Column::empty(&dtype, b.shape.iter().product())
-                    .ok_or_else(|| opaque(&dtype))?;
-                for _ in 0..b.shape.iter().product::<usize>() {
-                    out.push(null);
-                }
-                return Ok(out);
+                let n = b.shape.iter().product::<usize>();
+                return Column::from_nums(&dtype, std::iter::repeat_n(null, n))
+                    .ok_or_else(|| opaque(&dtype));
             }
             if let [run] = &self.runs[..] {
                 return self.run_labels(run, None);
@@ -404,14 +402,14 @@ impl NumericCoord {
             return Ok(values.take(&at));
         }
         let offsets = self.offsets();
-        let mut out = Column::empty(self.num_dtype(), wrapped.len())
+        let mut out = Builder::new(self.num_dtype(), wrapped.len())
             .ok_or_else(|| opaque(self.num_dtype()))?;
         for i in &wrapped {
             let which = offsets.partition_point(|o| *o as i64 <= *i) - 1;
             let local = *i - offsets[which] as i64;
             out.push(self.run_labels(&self.runs[which], Some(&[local]))?.get(0));
         }
-        Ok(out)
+        Ok(out.finish())
     }
 
     /// The first and last label of a run (`_run_edges`).
@@ -612,24 +610,15 @@ fn promote_error(dtypes: &[DType]) -> Error {
 
 /// Whether labels strictly rise or strictly fall (`is_strictly_monotonic`).
 pub fn strictly_monotonic(values: &Column) -> bool {
-    let n = values.len();
-    if n < 2 {
-        return true;
+    fn either<T: Native>(v: &Values<T>) -> bool {
+        v.pairs().all(|(a, b)| b > a) || v.pairs().all(|(a, b)| a > b)
     }
-    match values {
-        Column::Float(v, _) => {
-            v.windows(2).all(|w| w[1] > w[0]) || v.windows(2).all(|w| w[0] > w[1])
-        }
-        Column::Int(v, _) => v.windows(2).all(|w| w[1] > w[0]) || v.windows(2).all(|w| w[0] > w[1]),
-        Column::Time(v, _) => {
-            let nat = v.contains(&crate::values::NAT);
-            !nat && (v.windows(2).all(|w| w[1] > w[0]) || v.windows(2).all(|w| w[0] > w[1]))
-        }
-        _ => {
-            let rising = (1..n).all(|i| values.get(i).gt(values.get(i - 1)));
-            rising || (1..n).all(|i| values.get(i).lt(values.get(i - 1)))
+    if let Column::Time(v, _) = values {
+        if v.iter().any(|x| x == crate::values::NAT) {
+            return false;
         }
     }
+    crate::values::column::each!(values, v => either(v))
 }
 
 /// `np.nanmin`/`np.nanmax` of a non-empty column; a null where all are.

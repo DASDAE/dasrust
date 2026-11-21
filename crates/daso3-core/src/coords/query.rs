@@ -170,7 +170,7 @@ pub fn next_index(
             }
             let outside = array.iter().any(|x| *x > hi || *x < lo);
             if outside && !allow_out {
-                return Err(out_of_bounds(Column::Int(array.clone(), IntTy::I64)));
+                return Err(out_of_bounds(Column::i64s(array.clone())));
             }
             if outside {
                 return Ok(array);

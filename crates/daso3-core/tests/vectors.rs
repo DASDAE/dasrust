@@ -5,6 +5,7 @@ use daso3_core::coords::exact_grid::ExactGrid;
 use daso3_core::coords::float_grid::FloatGrid;
 use daso3_core::coords::run::Run;
 use daso3_core::ids::{Json, h, hash_array, hash_scalar};
+use daso3_core::values::column::owned_buffer;
 use daso3_core::values::{Column, DType, Num, NumTy, TimeTy, TimeUnit};
 use serde_json::Value;
 
@@ -145,7 +146,8 @@ fn same_grid(got: &Run, want: &Run) -> bool {
 
 fn column(v: &Value) -> Column {
     let (dtype, big) = DType::parse(v["descr"].as_str().unwrap()).unwrap();
-    Column::from_bytes(&dtype, big, &hex(v["bytes"].as_str().unwrap())).unwrap()
+    let bytes = owned_buffer(hex(v["bytes"].as_str().unwrap()));
+    Column::from_bytes(&dtype, big, &bytes).unwrap()
 }
 
 #[test]

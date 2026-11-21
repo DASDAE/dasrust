@@ -11,8 +11,9 @@ use crate::coords::float_grid::FloatGrid;
 use crate::coords::numeric::{CoordDType, NumericCoord, strictly_monotonic};
 use crate::coords::run::Run;
 use crate::err;
+use crate::values::column::{Builder, Native, Values};
 use crate::values::exact::py_round;
-use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, Store, TimeTy};
+use crate::values::{Column, DType, FloatTy, Frac, Num, NumTy, Store, TimeTy};
 
 /// A step as get_coord takes it: a number, or an exact fraction, given as
 /// a `Fraction` or as a `(numerator, denominator)` tuple (which a blank
@@ -581,8 +582,9 @@ pub fn pd_isnull(store: &Store, values: &Column) -> Vec<bool> {
             .collect();
     }
     match values {
-        Column::Float(v, _) => v.iter().map(|x| x.is_nan()).collect(),
-        Column::Time(v, _) => v.iter().map(|x| *x == crate::values::NAT).collect(),
+        Column::F64(v) => v.iter().map(f64::is_nan).collect(),
+        Column::F32(v) => v.iter().map(f32::is_nan).collect(),
+        Column::Time(v, _) => v.iter().map(|x| x == crate::values::NAT).collect(),
         other => vec![false; other.len()],
     }
 }
@@ -659,51 +661,35 @@ pub fn frac_text(f: Frac) -> String {
 
 /// Neighbour spacings, signed even for unsigned values (`_diffs`).
 pub fn diffs(values: &Column) -> Result<Column> {
-    let n = values.len();
+    fn signed<T: Native + Into<i64>>(v: &Values<T>) -> Column {
+        Column::i64s(v.pairs().map(|(a, b)| b.into() - a.into()).collect())
+    }
+    fn wrapping<T: Native>(v: &Values<T>, sub: fn(T, T) -> T) -> Values<T> {
+        Values::owned(v.pairs().map(|(a, b)| sub(b, a)).collect())
+    }
+    let float = |v: &Values<f64>| Values::owned(v.pairs().map(|(a, b)| b - a).collect());
     Ok(match values {
-        Column::Int(v, t) if !t.signed => {
-            Column::Int(v.windows(2).map(|w| w[1] - w[0]).collect(), IntTy::I64)
-        }
-        Column::U64(v) => Column::Int(
-            v.windows(2)
-                .map(|w| w[1].wrapping_sub(w[0]) as i64)
-                .collect(),
-            IntTy::I64,
-        ),
-        Column::Int(v, t) => Column::Int(
-            v.windows(2)
-                .map(|w| t.wrap((w[1] - w[0]) as i128) as i64)
-                .collect(),
-            *t,
-        ),
-        Column::Float(v, FloatTy::F32) => Column::Float(
-            v.windows(2)
-                .map(|w| (w[1] as f32 - w[0] as f32) as f64)
-                .collect(),
-            FloatTy::F32,
-        ),
-        Column::Float(v, t) => Column::Float(v.windows(2).map(|w| w[1] - w[0]).collect(), *t),
+        Column::Bool(v) | Column::U8(v) => signed(v),
+        Column::U16(v) => signed(v),
+        Column::U32(v) => signed(v),
+        Column::U64(v) => Column::i64s(v.pairs().map(|(a, b)| b.wrapping_sub(a) as i64).collect()),
+        Column::I8(v) => Column::I8(wrapping(v, i8::wrapping_sub)),
+        Column::I16(v) => Column::I16(wrapping(v, i16::wrapping_sub)),
+        Column::I32(v) => Column::I32(wrapping(v, i32::wrapping_sub)),
+        Column::I64(v) => Column::I64(wrapping(v, i64::wrapping_sub)),
+        Column::F32(v) => Column::F32(Values::owned(v.pairs().map(|(a, b)| b - a).collect())),
+        Column::F64(v) => Column::F64(float(v)),
         Column::Time(v, t) => {
             let nat = crate::values::NAT;
-            let out = v.windows(2).map(|w| {
-                if w[0] == nat || w[1] == nat {
+            let out = v.pairs().map(|(a, b)| {
+                if a == nat || b == nat {
                     nat
                 } else {
-                    w[1].wrapping_sub(w[0])
+                    b.wrapping_sub(a)
                 }
             });
-            Column::Time(out.collect(), t.with_delta(true))
+            Column::times(out.collect(), t.with_delta(true))
         }
-        Column::Bool(_) => Column::from_nums(
-            &DType::I64,
-            (1..n).map(|i| {
-                Num::PyInt(
-                    values.get(i).int_value().unwrap_or(0)
-                        - values.get(i - 1).int_value().unwrap_or(0),
-                )
-            }),
-        )
-        .expect("int64 is numeric"),
     })
 }
 
@@ -829,7 +815,7 @@ fn on_grid(deltas: &Column, step: Num) -> Result<Option<Vec<i64>>> {
             let ns: Vec<Num> = v
                 .iter()
                 .map(|x| {
-                    Num::Time(*x, *t)
+                    Num::Time(x, *t)
                         .cast(NumTy::Time(TimeTy::ns(true)))
                         .cast(NumTy::I64)
                 })
@@ -909,13 +895,7 @@ fn restated(grid: &Run, values: &Column, dtype: &DType) -> Result<bool> {
 
 /// The largest |a - b|, in the type numpy subtracts them in; NaN if any is.
 pub fn max_abs_diff(a: &Column, b: &Column) -> f64 {
-    let both32 = matches!(
-        (a, b),
-        (
-            Column::Float(_, FloatTy::F32),
-            Column::Float(_, FloatTy::F32)
-        )
-    );
+    let both32 = matches!((a, b), (Column::F32(_), Column::F32(_)));
     let mut worst = f64::NEG_INFINITY;
     for (x, y) in a.nums().zip(b.nums()) {
         let d = if both32 {
@@ -936,10 +916,8 @@ pub fn max_abs_diff(a: &Column, b: &Column) -> f64 {
 /// were stored in (float64 holding float32 values counts as float32).
 pub fn float_allowance(values: &Column, step: f64, dtype: Option<FloatTy>) -> f64 {
     let dtype = dtype.unwrap_or_else(|| match values {
-        Column::Float(v, FloatTy::F64) if v.iter().all(|x| (*x as f32) as f64 == *x) => {
-            FloatTy::F32
-        }
-        Column::Float(_, t) => *t,
+        Column::F64(v) if v.iter().all(|x| (x as f32) as f64 == x) => FloatTy::F32,
+        Column::F32(_) => FloatTy::F32,
         _ => FloatTy::F64,
     });
     let largest = values
@@ -1070,15 +1048,14 @@ fn start_stop_step(store: &Arc<Store>, values: &Column) -> Result<Option<(Num, N
     }
     let n = values.len();
     let deltas = match values {
-        Column::Int(_, t) if !t.signed => diffs(values)?,
-        Column::U64(_) => diffs(values)?,
+        Column::U8(_) | Column::U16(_) | Column::U32(_) | Column::U64(_) => diffs(values)?,
         Column::Bool(_) => return Ok(None),
         _ => {
-            let mut out = Column::empty(&diffs(values)?.dtype(), n - 1).expect("numeric");
+            let mut out = Builder::new(&diffs(values)?.dtype(), n - 1).expect("numeric");
             for i in 1..n {
                 out.push((values.get(i) - values.get(i - 1))?);
             }
-            out
+            out.finish()
         }
     };
     let mut sorted: Vec<Num> = deltas.nums().collect();
@@ -1182,7 +1159,7 @@ mod tests {
     }
 
     fn ints(values: &[i64]) -> Column {
-        Column::Int(values.to_vec(), IntTy::I64)
+        Column::i64s(values.to_vec())
     }
 
     /// The simplest step whose floors hold every label, by brute force
@@ -1246,12 +1223,12 @@ mod tests {
     #[test]
     fn float_labels_within_the_allowance_are_a_grid() {
         let values: Vec<f64> = (0..100).map(|k| k as f64 * 0.1).collect();
-        let column = Column::Float(values, FloatTy::F64);
+        let column = Column::f64s(values);
         let out = exact_coord(&store(column.clone()), &column, None, None, 256).unwrap();
         assert!(out.evenly_sampled());
         let mut jitter: Vec<f64> = (0..100).map(|k| k as f64 * 0.1).collect();
         jitter[50] += 0.01;
-        let column = Column::Float(jitter, FloatTy::F64);
+        let column = Column::f64s(jitter);
         let out = exact_coord(&store(column.clone()), &column, None, None, 256).unwrap();
         assert!(!out.evenly_sampled());
     }

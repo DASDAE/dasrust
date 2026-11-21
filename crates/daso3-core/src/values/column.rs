@@ -1,135 +1,381 @@
-//! Typed, native-order arrays of numbers, read from and written to the
-//! bytes numpy holds.
+//! Typed arrays of numbers, each in its own width: owned by the engine, or
+//! read in place from the bytes a store holds. A column is a strided window
+//! of a shared buffer, so slicing, striding and reversing copy nothing.
+
+use std::any::Any;
+use std::fmt;
+use std::marker::PhantomData;
+use std::mem::{align_of, size_of};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::dtype::{DType, FloatTy, IntTy, NumTy, TimeTy};
-use super::num::Num;
+use super::num::{NAT, Num};
+use super::store::{Buffer, Held};
 
-/// The labels of an array, flattened in C order, in a native type wide
-/// enough for their dtype. Every integer type but uint64 is held as i64,
-/// and float32 values as the float64s they are exactly.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Column {
-    Bool(Vec<bool>),
-    Int(Vec<i64>, IntTy),
-    U64(Vec<u64>),
-    Float(Vec<f64>, FloatTy),
-    Time(Vec<i64>, TimeTy),
+static OWNED: AtomicUsize = AtomicUsize::new(0);
+
+/// The bytes the engine holds in buffers of its own right now, which says
+/// what it copied.
+pub fn owned_bytes() -> usize {
+    OWNED.load(Ordering::Relaxed)
 }
 
-fn chunks<const N: usize>(bytes: &[u8], big: bool) -> impl Iterator<Item = [u8; N]> + '_ {
-    bytes.chunks_exact(N).map(move |c| {
-        let mut out: [u8; N] = c.try_into().expect("chunks_exact gives N bytes");
-        if big {
-            out.reverse();
-        }
-        out
-    })
+/// A number type numpy stores, read in place: every bit pattern is a value.
+pub trait Native: Copy + PartialEq + PartialOrd + Send + Sync + fmt::Debug + 'static {
+    /// The value with its bytes reversed, as a big-endian array holds it.
+    fn swapped(self) -> Self;
 }
 
-impl Column {
-    /// The values numpy bytes of `dtype` hold, or None for a dtype the
-    /// engine does not compute with.
-    pub fn from_bytes(dtype: &DType, big: bool, bytes: &[u8]) -> Option<Column> {
-        Some(match dtype {
-            DType::Bool => Column::Bool(bytes.iter().map(|b| *b != 0).collect()),
-            DType::Int(t) if t.bits == 64 && !t.signed => {
-                Column::U64(chunks::<8>(bytes, big).map(u64::from_le_bytes).collect())
+macro_rules! native_ints {
+    ($($t:ty),*) => {$(
+        impl Native for $t {
+            fn swapped(self) -> Self {
+                self.swap_bytes()
             }
-            DType::Int(t) => Column::Int(
-                match (t.bits, t.signed) {
-                    (8, true) => bytes.iter().map(|b| *b as i8 as i64).collect(),
-                    (8, false) => bytes.iter().map(|b| *b as i64).collect(),
-                    (16, true) => chunks::<2>(bytes, big)
-                        .map(|c| i16::from_le_bytes(c) as i64)
-                        .collect(),
-                    (16, false) => chunks::<2>(bytes, big)
-                        .map(|c| u16::from_le_bytes(c) as i64)
-                        .collect(),
-                    (32, true) => chunks::<4>(bytes, big)
-                        .map(|c| i32::from_le_bytes(c) as i64)
-                        .collect(),
-                    (32, false) => chunks::<4>(bytes, big)
-                        .map(|c| u32::from_le_bytes(c) as i64)
-                        .collect(),
-                    _ => chunks::<8>(bytes, big).map(i64::from_le_bytes).collect(),
-                },
-                *t,
-            ),
-            DType::Float(FloatTy::F32) => Column::Float(
-                chunks::<4>(bytes, big)
-                    .map(|c| f32::from_le_bytes(c) as f64)
-                    .collect(),
-                FloatTy::F32,
-            ),
-            DType::Float(FloatTy::F64) => Column::Float(
-                chunks::<8>(bytes, big).map(f64::from_le_bytes).collect(),
-                FloatTy::F64,
-            ),
-            DType::Time(t) => Column::Time(
-                chunks::<8>(bytes, big).map(i64::from_le_bytes).collect(),
-                *t,
-            ),
-            DType::Str(_) | DType::Opaque(_) => return None,
+        }
+    )*};
+}
+native_ints!(i8, i16, i32, i64, u8, u16, u32, u64);
+
+impl Native for f32 {
+    fn swapped(self) -> Self {
+        f32::from_bits(self.to_bits().swap_bytes())
+    }
+}
+
+impl Native for f64 {
+    fn swapped(self) -> Self {
+        f64::from_bits(self.to_bits().swap_bytes())
+    }
+}
+
+/// Values the engine computed and owns, counted in `owned_bytes`.
+struct Owned<T>(Vec<T>);
+
+impl<T> Owned<T> {
+    fn new(values: Vec<T>) -> Owned<T> {
+        OWNED.fetch_add(values.capacity() * size_of::<T>(), Ordering::Relaxed);
+        Owned(values)
+    }
+}
+
+impl<T> Drop for Owned<T> {
+    fn drop(&mut self) {
+        OWNED.fetch_sub(self.0.capacity() * size_of::<T>(), Ordering::Relaxed);
+    }
+}
+
+impl<T: Native> Held for Owned<T> {
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: the Vec holds len initialized Ts, viewed as their bytes.
+        unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len() * size_of::<T>()) }
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A buffer of bytes the engine owns.
+pub fn owned_buffer(bytes: Vec<u8>) -> Buffer {
+    Arc::new(Owned::new(bytes))
+}
+
+/// A byte range of another buffer, which it keeps alive.
+struct Part {
+    whole: Buffer,
+    start: usize,
+    len: usize,
+}
+
+impl Held for Part {
+    fn bytes(&self) -> &[u8] {
+        &self.whole.bytes()[self.start..self.start + self.len]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// `len` values of one type from `start`, `stride` apart, in a shared
+/// buffer of them.
+#[derive(Clone)]
+pub struct Values<T> {
+    buffer: Buffer,
+    start: usize,
+    stride: isize,
+    len: usize,
+    kind: PhantomData<T>,
+}
+
+impl<T: Native> Values<T> {
+    pub fn owned(values: Vec<T>) -> Values<T> {
+        let len = values.len();
+        Values {
+            buffer: Arc::new(Owned::new(values)),
+            start: 0,
+            stride: 1,
+            len,
+            kind: PhantomData,
+        }
+    }
+
+    /// The whole of a buffer read in place, or None where its bytes are not
+    /// aligned for `T`.
+    fn borrowed(buffer: &Buffer) -> Option<Values<T>> {
+        let bytes = buffer.bytes();
+        let aligned = bytes.as_ptr().align_offset(align_of::<T>()) == 0;
+        if !aligned || bytes.len() % size_of::<T>() != 0 {
+            return None;
+        }
+        Some(Values {
+            buffer: buffer.clone(),
+            start: 0,
+            stride: 1,
+            len: bytes.len() / size_of::<T>(),
+            kind: PhantomData,
         })
     }
 
-    /// The values as native little-endian numpy bytes of `self.dtype()`.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        match self {
-            Column::Bool(v) => v.iter().map(|b| *b as u8).collect(),
-            Column::U64(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
-            Column::Int(v, t) => {
-                let width = (t.bits / 8) as usize;
-                v.iter()
-                    .flat_map(|x| x.to_le_bytes().into_iter().take(width))
-                    .collect()
-            }
-            Column::Float(v, FloatTy::F32) => {
-                v.iter().flat_map(|x| (*x as f32).to_le_bytes()).collect()
-            }
-            Column::Float(v, FloatTy::F64) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
-            Column::Time(v, _) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+    /// Native values decoded from bytes in either order, copied.
+    fn decoded(bytes: &[u8], big: bool) -> Values<T> {
+        let n = bytes.len() / size_of::<T>();
+        let mut out: Vec<T> = Vec::with_capacity(n);
+        // SAFETY: T has no invalid bit patterns, and the copy fills n of them.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                out.as_mut_ptr().cast(),
+                n * size_of::<T>(),
+            );
+            out.set_len(n);
+        }
+        if big && size_of::<T>() > 1 {
+            out.iter_mut().for_each(|x| *x = x.swapped());
+        }
+        Values::owned(out)
+    }
+
+    fn base(&self) -> &[T] {
+        let bytes = self.buffer.bytes();
+        // SAFETY: the buffer's alignment and length were checked when it was
+        // read, it never changes, and every bit pattern of T is a value.
+        unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len() / size_of::<T>()) }
+    }
+
+    fn at(&self, index: usize) -> usize {
+        (self.start as isize + index as isize * self.stride) as usize
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, index: usize) -> T {
+        self.base()[self.at(index)]
+    }
+
+    /// The values as a slice, where they sit one after another.
+    pub fn as_slice(&self) -> Option<&[T]> {
+        (self.stride == 1).then(|| &self.base()[self.start..self.start + self.len])
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
+        let base = self.base();
+        (0..self.len).map(move |i| base[self.at(i)])
+    }
+
+    /// Each value and the one after it.
+    pub fn pairs(&self) -> impl Iterator<Item = (T, T)> + '_ {
+        let base = self.base();
+        (1..self.len).map(move |i| (base[self.at(i - 1)], base[self.at(i)]))
+    }
+
+    pub fn to_vec(&self) -> Vec<T> {
+        match self.as_slice() {
+            Some(s) => s.to_vec(),
+            None => self.iter().collect(),
         }
     }
 
-    /// Write the values as native little-endian numpy bytes into `out`,
-    /// which holds exactly `len * itemsize` bytes.
-    pub fn write_bytes(&self, out: &mut [u8]) {
-        fn fill<const N: usize, T: Copy>(
-            out: &mut [u8],
-            values: &[T],
-            bytes: impl Fn(T) -> [u8; N],
-        ) {
-            for (chunk, v) in out.chunks_exact_mut(N).zip(values) {
-                chunk.copy_from_slice(&bytes(*v));
-            }
+    /// The values `first, first + stride, ...`, count of them, copying nothing.
+    fn window(&self, first: usize, stride: isize, count: usize) -> Values<T> {
+        Values {
+            buffer: self.buffer.clone(),
+            start: if count == 0 {
+                self.start
+            } else {
+                self.at(first)
+            },
+            stride: self.stride * stride,
+            len: count,
+            kind: PhantomData,
         }
-        match self {
-            Column::Float(v, FloatTy::F64) => fill(out, v, f64::to_le_bytes),
-            Column::Float(v, FloatTy::F32) => fill(out, v, |x: f64| (x as f32).to_le_bytes()),
-            Column::Time(v, _) => fill(out, v, i64::to_le_bytes),
-            Column::Int(v, t) if t.bits == 64 => fill(out, v, i64::to_le_bytes),
-            other => out.copy_from_slice(&other.to_bytes()),
+    }
+
+    fn take(&self, positions: &[usize]) -> Values<T> {
+        let base = self.base();
+        Values::owned(positions.iter().map(|i| base[self.at(*i)]).collect())
+    }
+
+    /// The values' bytes as one buffer: shared where they are contiguous.
+    fn contiguous(&self) -> Buffer {
+        if self.stride != 1 {
+            return Values::owned(self.to_vec()).buffer;
         }
+        let size = size_of::<T>();
+        let (start, len) = (self.start * size, self.len * size);
+        if start == 0 && len == self.buffer.bytes().len() {
+            return self.buffer.clone();
+        }
+        Arc::new(Part {
+            whole: self.buffer.clone(),
+            start,
+            len,
+        })
+    }
+}
+
+/// The labels of an array, flattened, each in its dtype's own width.
+#[derive(Clone)]
+pub enum Column {
+    Bool(Values<u8>),
+    I8(Values<i8>),
+    I16(Values<i16>),
+    I32(Values<i32>),
+    I64(Values<i64>),
+    U8(Values<u8>),
+    U16(Values<u16>),
+    U32(Values<u32>),
+    U64(Values<u64>),
+    F32(Values<f32>),
+    F64(Values<f64>),
+    Time(Values<i64>, TimeTy),
+}
+
+/// `$body` with `$v` bound to a column's values, whatever their type.
+macro_rules! each {
+    ($column:expr, $v:ident => $body:expr) => {
+        match $column {
+            $crate::values::Column::Bool($v) => $body,
+            $crate::values::Column::I8($v) => $body,
+            $crate::values::Column::I16($v) => $body,
+            $crate::values::Column::I32($v) => $body,
+            $crate::values::Column::I64($v) => $body,
+            $crate::values::Column::U8($v) => $body,
+            $crate::values::Column::U16($v) => $body,
+            $crate::values::Column::U32($v) => $body,
+            $crate::values::Column::U64($v) => $body,
+            $crate::values::Column::F32($v) => $body,
+            $crate::values::Column::F64($v) => $body,
+            $crate::values::Column::Time($v, _) => $body,
+        }
+    };
+}
+pub(crate) use each;
+
+/// A column of the same type, its values `$body` of `$v`.
+macro_rules! same {
+    ($column:expr, $v:ident => $body:expr) => {
+        match $column {
+            Column::Bool($v) => Column::Bool($body),
+            Column::I8($v) => Column::I8($body),
+            Column::I16($v) => Column::I16($body),
+            Column::I32($v) => Column::I32($body),
+            Column::I64($v) => Column::I64($body),
+            Column::U8($v) => Column::U8($body),
+            Column::U16($v) => Column::U16($body),
+            Column::U32($v) => Column::U32($body),
+            Column::U64($v) => Column::U64($body),
+            Column::F32($v) => Column::F32($body),
+            Column::F64($v) => Column::F64($body),
+            Column::Time($v, t) => Column::Time($body, *t),
+        }
+    };
+}
+
+impl Column {
+    pub fn bools(values: Vec<bool>) -> Column {
+        Column::Bool(Values::owned(values.into_iter().map(u8::from).collect()))
+    }
+
+    pub fn i64s(values: Vec<i64>) -> Column {
+        Column::I64(Values::owned(values))
+    }
+
+    pub fn f64s(values: Vec<f64>) -> Column {
+        Column::F64(Values::owned(values))
+    }
+
+    /// Floats of a width; float32 ones are the float64s they are exactly.
+    pub fn floats(values: Vec<f64>, width: FloatTy) -> Column {
+        match width {
+            FloatTy::F64 => Column::f64s(values),
+            FloatTy::F32 => Column::F32(Values::owned(values.iter().map(|x| *x as f32).collect())),
+        }
+    }
+
+    pub fn times(values: Vec<i64>, ty: TimeTy) -> Column {
+        Column::Time(Values::owned(values), ty)
+    }
+
+    /// The values numpy bytes of `dtype` hold, read in place where they are
+    /// native and aligned, or None for a dtype the engine does not compute
+    /// with.
+    pub fn from_bytes(dtype: &DType, big: bool, buffer: &Buffer) -> Option<Column> {
+        fn read<T: Native>(buffer: &Buffer, big: bool) -> Values<T> {
+            let native = !big || size_of::<T>() == 1;
+            let borrowed = if native {
+                Values::borrowed(buffer)
+            } else {
+                None
+            };
+            borrowed.unwrap_or_else(|| Values::decoded(buffer.bytes(), big))
+        }
+        Some(match dtype {
+            DType::Bool => Column::Bool(read(buffer, big)),
+            DType::Int(t) => match (t.bits, t.signed) {
+                (8, true) => Column::I8(read(buffer, big)),
+                (16, true) => Column::I16(read(buffer, big)),
+                (32, true) => Column::I32(read(buffer, big)),
+                (64, true) => Column::I64(read(buffer, big)),
+                (8, false) => Column::U8(read(buffer, big)),
+                (16, false) => Column::U16(read(buffer, big)),
+                (32, false) => Column::U32(read(buffer, big)),
+                _ => Column::U64(read(buffer, big)),
+            },
+            DType::Float(FloatTy::F32) => Column::F32(read(buffer, big)),
+            DType::Float(FloatTy::F64) => Column::F64(read(buffer, big)),
+            DType::Time(t) => Column::Time(read(buffer, big), *t),
+            DType::Str(_) | DType::Opaque(_) => return None,
+        })
     }
 
     pub fn dtype(&self) -> DType {
         match self {
             Column::Bool(_) => DType::Bool,
-            Column::Int(_, t) => DType::Int(*t),
+            Column::I8(_) => DType::Int(IntTy::I8),
+            Column::I16(_) => DType::Int(IntTy::I16),
+            Column::I32(_) => DType::Int(IntTy::I32),
+            Column::I64(_) => DType::Int(IntTy::I64),
+            Column::U8(_) => DType::Int(IntTy::U8),
+            Column::U16(_) => DType::Int(IntTy::U16),
+            Column::U32(_) => DType::Int(IntTy::U32),
             Column::U64(_) => DType::Int(IntTy::U64),
-            Column::Float(_, t) => DType::Float(*t),
+            Column::F32(_) => DType::Float(FloatTy::F32),
+            Column::F64(_) => DType::Float(FloatTy::F64),
             Column::Time(_, t) => DType::Time(*t),
         }
     }
 
     pub fn len(&self) -> usize {
-        match self {
-            Column::Bool(v) => v.len(),
-            Column::Int(v, _) | Column::Time(v, _) => v.len(),
-            Column::U64(v) => v.len(),
-            Column::Float(v, _) => v.len(),
-        }
+        each!(self, v => v.len())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -138,91 +384,20 @@ impl Column {
 
     /// One value, as the numpy scalar indexing would give.
     pub fn get(&self, index: usize) -> Num {
+        let int = |v: i128, t: IntTy| Num::Int(v, t);
         match self {
-            Column::Bool(v) => Num::Bool(v[index]),
-            Column::Int(v, t) => Num::Int(v[index] as i128, *t),
-            Column::U64(v) => Num::Int(v[index] as i128, IntTy::U64),
-            Column::Float(v, t) => Num::Float(v[index], *t),
-            Column::Time(v, t) => Num::Time(v[index], *t),
-        }
-    }
-
-    /// An empty column of a numeric dtype, with room for `capacity`.
-    pub fn empty(dtype: &DType, capacity: usize) -> Option<Column> {
-        Some(match dtype {
-            DType::Bool => Column::Bool(Vec::with_capacity(capacity)),
-            DType::Int(t) if t.bits == 64 && !t.signed => Column::U64(Vec::with_capacity(capacity)),
-            DType::Int(t) => Column::Int(Vec::with_capacity(capacity), *t),
-            DType::Float(t) => Column::Float(Vec::with_capacity(capacity), *t),
-            DType::Time(t) => Column::Time(Vec::with_capacity(capacity), *t),
-            _ => return None,
-        })
-    }
-
-    /// Append a number, cast to the column's dtype as `astype` casts.
-    pub fn push(&mut self, value: Num) {
-        match self {
-            Column::Bool(v) => v.push(value.truthy()),
-            Column::Int(v, t) => v.push(value.cast(NumTy::Int(*t)).int_value().unwrap_or(0) as i64),
-            Column::U64(v) => {
-                v.push(value.cast(NumTy::Int(IntTy::U64)).int_value().unwrap_or(0) as u64)
-            }
-            Column::Float(v, t) => v.push(value.cast(NumTy::Float(*t)).as_f64()),
-            Column::Time(v, t) => v.push(match value.cast(NumTy::Time(*t)) {
-                Num::Time(x, _) => x,
-                _ => unreachable!("a cast to time gives a time"),
-            }),
-        }
-    }
-
-    /// The numbers cast into a column of `dtype`.
-    pub fn from_nums(dtype: &DType, values: impl IntoIterator<Item = Num>) -> Option<Column> {
-        let values = values.into_iter();
-        let mut out = Column::empty(dtype, values.size_hint().0)?;
-        for value in values {
-            out.push(value);
-        }
-        Some(out)
-    }
-
-    /// The values `first, first + stride, ...` (count of them).
-    pub fn window(&self, first: usize, stride: isize, count: usize) -> Column {
-        fn take<T: Copy>(v: &[T], first: usize, stride: isize, count: usize) -> Vec<T> {
-            (0..count)
-                .map(|k| v[(first as isize + k as isize * stride) as usize])
-                .collect()
-        }
-        match self {
-            Column::Bool(v) => Column::Bool(take(v, first, stride, count)),
-            Column::Int(v, t) => Column::Int(take(v, first, stride, count), *t),
-            Column::U64(v) => Column::U64(take(v, first, stride, count)),
-            Column::Float(v, t) => Column::Float(take(v, first, stride, count), *t),
-            Column::Time(v, t) => Column::Time(take(v, first, stride, count), *t),
-        }
-    }
-
-    /// Values gathered at positions, which must be in range.
-    pub fn take(&self, positions: &[usize]) -> Column {
-        fn pick<T: Copy>(v: &[T], positions: &[usize]) -> Vec<T> {
-            positions.iter().map(|i| v[*i]).collect()
-        }
-        match self {
-            Column::Bool(v) => Column::Bool(pick(v, positions)),
-            Column::Int(v, t) => Column::Int(pick(v, positions), *t),
-            Column::U64(v) => Column::U64(pick(v, positions)),
-            Column::Float(v, t) => Column::Float(pick(v, positions), *t),
-            Column::Time(v, t) => Column::Time(pick(v, positions), *t),
-        }
-    }
-
-    /// The first value, or a zero of the dtype for an empty column.
-    pub fn get_or_zero(&self) -> Num {
-        if self.is_empty() {
-            Column::from_nums(&self.dtype(), [Num::PyInt(0)])
-                .expect("numeric")
-                .get(0)
-        } else {
-            self.get(0)
+            Column::Bool(v) => Num::Bool(v.get(index) != 0),
+            Column::I8(v) => int(v.get(index).into(), IntTy::I8),
+            Column::I16(v) => int(v.get(index).into(), IntTy::I16),
+            Column::I32(v) => int(v.get(index).into(), IntTy::I32),
+            Column::I64(v) => int(v.get(index).into(), IntTy::I64),
+            Column::U8(v) => int(v.get(index).into(), IntTy::U8),
+            Column::U16(v) => int(v.get(index).into(), IntTy::U16),
+            Column::U32(v) => int(v.get(index).into(), IntTy::U32),
+            Column::U64(v) => int(v.get(index).into(), IntTy::U64),
+            Column::F32(v) => Num::Float(v.get(index).into(), FloatTy::F32),
+            Column::F64(v) => Num::Float(v.get(index), FloatTy::F64),
+            Column::Time(v, t) => Num::Time(v.get(index), *t),
         }
     }
 
@@ -231,7 +406,37 @@ impl Column {
         (0..self.len()).map(|i| self.get(i))
     }
 
-    /// The column cast to another numeric dtype (`astype`).
+    /// The first value, or a zero of the dtype for an empty column.
+    pub fn get_or_zero(&self) -> Num {
+        if self.is_empty() {
+            Num::PyInt(0).cast(self.dtype().num_ty().expect("numeric"))
+        } else {
+            self.get(0)
+        }
+    }
+
+    /// The values `first, first + stride, ...` (count of them), copying nothing.
+    pub fn window(&self, first: usize, stride: isize, count: usize) -> Column {
+        same!(self, v => v.window(first, stride, count))
+    }
+
+    /// Values gathered at positions, which must be in range.
+    pub fn take(&self, positions: &[usize]) -> Column {
+        same!(self, v => v.take(positions))
+    }
+
+    /// The numbers cast into a column of `dtype`.
+    pub fn from_nums(dtype: &DType, values: impl IntoIterator<Item = Num>) -> Option<Column> {
+        let values = values.into_iter();
+        let mut out = Builder::new(dtype, values.size_hint().0)?;
+        for value in values {
+            out.push(value);
+        }
+        Some(out.finish())
+    }
+
+    /// The column as another numeric dtype (`astype`); the same dtype copies
+    /// nothing.
     pub fn cast(&self, dtype: &DType) -> Option<Column> {
         if &self.dtype() == dtype {
             return Some(self.clone());
@@ -242,29 +447,27 @@ impl Column {
     /// The columns joined, cast to `dtype` (`np.concatenate(..).astype`).
     pub fn concat(dtype: &DType, parts: &[Column]) -> Option<Column> {
         let total = parts.iter().map(Column::len).sum();
-        let mut out = Column::empty(dtype, total)?;
+        let mut out = Builder::new(dtype, total)?;
         for part in parts {
-            if &part.dtype() == dtype {
-                out.extend_same(part);
-            } else {
-                for value in part.nums() {
-                    out.push(value);
-                }
-            }
+            out.extend(part);
         }
-        Some(out)
+        Some(out.finish())
     }
 
-    fn extend_same(&mut self, other: &Column) {
-        match (self, other) {
-            (Column::Bool(a), Column::Bool(b)) => a.extend_from_slice(b),
-            (Column::Int(a, _), Column::Int(b, _)) | (Column::Time(a, _), Column::Time(b, _)) => {
-                a.extend_from_slice(b)
-            }
-            (Column::U64(a), Column::U64(b)) => a.extend_from_slice(b),
-            (Column::Float(a, _), Column::Float(b, _)) => a.extend_from_slice(b),
-            _ => unreachable!("columns of one dtype"),
-        }
+    /// The values' native bytes as one buffer, shared where they are contiguous.
+    pub fn contiguous(&self) -> Buffer {
+        each!(self, v => v.contiguous())
+    }
+
+    /// The values as native little-endian numpy bytes of `self.dtype()`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.contiguous().bytes().to_vec()
+    }
+
+    /// Where the values sit: their buffer, the first one's index in it,
+    /// and the stride between them, both counted in values.
+    pub fn layout(&self) -> (&Buffer, usize, isize) {
+        each!(self, v => (&v.buffer, v.start, v.stride))
     }
 
     /// Whether two columns hold the same values (`np.array_equal`), NaN
@@ -274,19 +477,134 @@ impl Column {
             return false;
         }
         match (self, other) {
-            (Column::Float(a, _), Column::Float(b, _)) => a
-                .iter()
-                .zip(b)
-                .all(|(x, y)| x == y || (equal_nan && x.is_nan() && y.is_nan())),
-            (Column::Int(a, _), Column::Int(b, _)) => a == b,
+            (Column::F64(a), Column::F64(b)) => {
+                let same = |(x, y): (f64, f64)| x == y || (equal_nan && x.is_nan() && y.is_nan());
+                a.iter().zip(b.iter()).all(same)
+            }
+            (Column::I64(a), Column::I64(b)) => a.iter().eq(b.iter()),
             (Column::Time(a, ta), Column::Time(b, tb)) if ta == tb => a
                 .iter()
-                .zip(b)
-                .all(|(x, y)| x == y && (*x != super::num::NAT || equal_nan)),
+                .zip(b.iter())
+                .all(|(x, y)| x == y && (x != NAT || equal_nan)),
             _ => self
                 .nums()
                 .zip(other.nums())
                 .all(|(x, y)| x.num_eq(y) || (equal_nan && x.is_null() && y.is_null())),
+        }
+    }
+
+    /// The values as float64s, as `astype(float)` gives them.
+    pub fn f64_values(&self) -> Vec<f64> {
+        match self {
+            Column::F64(v) => v.to_vec(),
+            Column::F32(v) => v.iter().map(f64::from).collect(),
+            other => other.nums().map(Num::as_f64).collect(),
+        }
+    }
+}
+
+impl PartialEq for Column {
+    /// The same dtype and the same bytes.
+    fn eq(&self, other: &Column) -> bool {
+        self.dtype() == other.dtype() && self.to_bytes() == other.to_bytes()
+    }
+}
+
+impl fmt::Debug for Column {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Column<{}>", self.dtype())?;
+        f.debug_list().entries(self.nums().take(8)).finish()
+    }
+}
+
+/// A column being filled, value by value.
+pub enum Builder {
+    Bool(Vec<u8>),
+    I8(Vec<i8>),
+    I16(Vec<i16>),
+    I32(Vec<i32>),
+    I64(Vec<i64>),
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+    U32(Vec<u32>),
+    U64(Vec<u64>),
+    F32(Vec<f32>),
+    F64(Vec<f64>),
+    Time(Vec<i64>, TimeTy),
+}
+
+impl Builder {
+    /// An empty column of a numeric dtype, with room for `capacity`.
+    pub fn new(dtype: &DType, capacity: usize) -> Option<Builder> {
+        let c = capacity;
+        Some(match dtype {
+            DType::Bool => Builder::Bool(Vec::with_capacity(c)),
+            DType::Int(t) => match (t.bits, t.signed) {
+                (8, true) => Builder::I8(Vec::with_capacity(c)),
+                (16, true) => Builder::I16(Vec::with_capacity(c)),
+                (32, true) => Builder::I32(Vec::with_capacity(c)),
+                (64, true) => Builder::I64(Vec::with_capacity(c)),
+                (8, false) => Builder::U8(Vec::with_capacity(c)),
+                (16, false) => Builder::U16(Vec::with_capacity(c)),
+                (32, false) => Builder::U32(Vec::with_capacity(c)),
+                _ => Builder::U64(Vec::with_capacity(c)),
+            },
+            DType::Float(FloatTy::F32) => Builder::F32(Vec::with_capacity(c)),
+            DType::Float(FloatTy::F64) => Builder::F64(Vec::with_capacity(c)),
+            DType::Time(t) => Builder::Time(Vec::with_capacity(c), *t),
+            _ => return None,
+        })
+    }
+
+    /// Append a number, cast to the column's dtype as `astype` casts.
+    pub fn push(&mut self, value: Num) {
+        // a cast to an integer type wraps into its range, so `as` is exact
+        let int = |t: IntTy| value.cast(NumTy::Int(t)).int_value().unwrap_or(0);
+        let float = |t: FloatTy| value.cast(NumTy::Float(t)).as_f64();
+        match self {
+            Builder::Bool(v) => v.push(value.truthy().into()),
+            Builder::I8(v) => v.push(int(IntTy::I8) as i8),
+            Builder::I16(v) => v.push(int(IntTy::I16) as i16),
+            Builder::I32(v) => v.push(int(IntTy::I32) as i32),
+            Builder::I64(v) => v.push(int(IntTy::I64) as i64),
+            Builder::U8(v) => v.push(int(IntTy::U8) as u8),
+            Builder::U16(v) => v.push(int(IntTy::U16) as u16),
+            Builder::U32(v) => v.push(int(IntTy::U32) as u32),
+            Builder::U64(v) => v.push(int(IntTy::U64) as u64),
+            Builder::F32(v) => v.push(float(FloatTy::F32) as f32),
+            Builder::F64(v) => v.push(float(FloatTy::F64)),
+            Builder::Time(v, t) => v.push(match value.cast(NumTy::Time(*t)) {
+                Num::Time(x, _) => x,
+                _ => unreachable!("a cast to time gives a time"),
+            }),
+        }
+    }
+
+    /// Append a column, copying its values as they are where the types match.
+    pub fn extend(&mut self, part: &Column) {
+        match (&mut *self, part) {
+            (Builder::F64(a), Column::F64(b)) => a.extend(b.iter()),
+            (Builder::F32(a), Column::F32(b)) => a.extend(b.iter()),
+            (Builder::I64(a), Column::I64(b)) => a.extend(b.iter()),
+            (Builder::Time(a, x), Column::Time(b, y)) if x == y => a.extend(b.iter()),
+            _ => part.nums().for_each(|value| self.push(value)),
+        }
+    }
+
+    pub fn finish(self) -> Column {
+        match self {
+            Builder::Bool(v) => Column::Bool(Values::owned(v)),
+            Builder::I8(v) => Column::I8(Values::owned(v)),
+            Builder::I16(v) => Column::I16(Values::owned(v)),
+            Builder::I32(v) => Column::I32(Values::owned(v)),
+            Builder::I64(v) => Column::I64(Values::owned(v)),
+            Builder::U8(v) => Column::U8(Values::owned(v)),
+            Builder::U16(v) => Column::U16(Values::owned(v)),
+            Builder::U32(v) => Column::U32(Values::owned(v)),
+            Builder::U64(v) => Column::U64(Values::owned(v)),
+            Builder::F32(v) => Column::F32(Values::owned(v)),
+            Builder::F64(v) => Column::F64(Values::owned(v)),
+            Builder::Time(v, t) => Column::Time(Values::owned(v), t),
         }
     }
 }
@@ -295,35 +613,60 @@ impl Column {
 mod tests {
     use super::*;
 
+    fn buffer(bytes: &[u8]) -> Buffer {
+        owned_buffer(bytes.to_vec())
+    }
+
     #[test]
-    fn bytes_round_trip() {
+    fn bytes_round_trip_in_their_width() {
         let (dtype, _) = DType::parse("<i2").unwrap();
         let bytes = [1u8, 0, 255, 255];
-        let column = Column::from_bytes(&dtype, false, &bytes).unwrap();
-        assert_eq!(column, Column::Int(vec![1, -1], IntTy::I16));
+        let column = Column::from_bytes(&dtype, false, &buffer(&bytes)).unwrap();
+        assert!(matches!(column, Column::I16(_)));
+        let ints: Vec<_> = column.nums().map(Num::int_value).collect();
+        assert_eq!(ints, [Some(1), Some(-1)]);
         assert_eq!(column.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn native_bytes_are_read_in_place() {
+        let held = buffer(&1.5f32.to_le_bytes());
+        let column = Column::from_bytes(&DType::Float(FloatTy::F32), false, &held).unwrap();
+        assert!(Arc::ptr_eq(column.layout().0, &held));
+        assert_eq!(column.get(0).as_f64(), 1.5);
     }
 
     #[test]
     fn big_endian_reads_natively() {
         let (dtype, big) = DType::parse(">f8").unwrap();
-        let column = Column::from_bytes(&dtype, big, &1.5f64.to_be_bytes()).unwrap();
-        assert_eq!(column, Column::Float(vec![1.5], FloatTy::F64));
+        let column = Column::from_bytes(&dtype, big, &buffer(&1.5f64.to_be_bytes())).unwrap();
+        assert_eq!(column, Column::f64s(vec![1.5]));
     }
 
     #[test]
     fn casts_wrap_and_round() {
-        let column = Column::Float(vec![1.5, -1.5, 300.7], FloatTy::F64);
+        let column = Column::f64s(vec![1.5, -1.5, 300.7]);
         let out = column.cast(&DType::Int(IntTy::U8)).unwrap();
-        assert_eq!(out, Column::Int(vec![1, 255, 44], IntTy::U8));
+        assert_eq!(out.to_bytes(), [1, 255, 44]);
     }
 
     #[test]
-    fn windows_step_backwards() {
-        let column = Column::Int(vec![0, 1, 2, 3, 4], IntTy::I64);
-        assert_eq!(
-            column.window(4, -2, 3),
-            Column::Int(vec![4, 2, 0], IntTy::I64)
-        );
+    fn windows_step_backwards_without_copying() {
+        let column = Column::i64s(vec![0, 1, 2, 3, 4]);
+        let out = column.window(4, -2, 3);
+        assert!(Arc::ptr_eq(out.layout().0, column.layout().0));
+        assert_eq!(out, Column::i64s(vec![4, 2, 0]));
+        assert_eq!(out.window(1, -1, 2), Column::i64s(vec![2, 4]));
+    }
+
+    #[test]
+    fn owned_bytes_count_engine_buffers() {
+        let column = Column::f64s(vec![0.0; 1000]);
+        let view = column.window(0, 2, 500);
+        drop(column);
+        // a window keeps its buffer: the count only falls once both are gone
+        let (buffer, _, _) = view.layout();
+        assert_eq!(Arc::strong_count(buffer), 1);
+        assert!(owned_bytes() >= 8000);
     }
 }

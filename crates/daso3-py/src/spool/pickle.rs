@@ -153,11 +153,22 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
     PyTuple::new(py, [restorer(py)?, args.into_pyobject(py)?.into_any()])
 }
 
+/// The refusal of a pickle that holds no spool.
+fn malformed() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err("These bytes hold no pickled spool.")
+}
+
 /// A relation from pickled bytes.
 fn relation(bytes: &Bound<'_, PyAny>) -> PyResult<daso3_core::relation::Relation> {
     let bytes = bytes.cast::<PyBytes>()?;
-    codec::decode(bytes.as_bytes())
-        .map_err(|_| pyo3::exceptions::PyValueError::new_err("These bytes hold no pickled spool."))
+    codec::decode(bytes.as_bytes()).map_err(|_| malformed())
+}
+
+/// Whether what each row names by its id less one is something its source
+/// holds.
+fn named(rel: &daso3_core::relation::Relation, holds: impl Fn(usize) -> bool) -> bool {
+    let row = |&id: &i64| usize::try_from(id - 1).is_ok_and(&holds);
+    rel.rows.patch_row.values().iter().all(row)
 }
 
 /// A spool restored from its pickle.
@@ -192,7 +203,7 @@ pub fn spool_restore<'py>(
             }
             Source::Live(Arc::new(Live { patches }))
         }
-        "plan" => restore_plan(&given)?,
+        "plan" => restore_plan(&given, &rel)?,
         _ => {
             let mut parts = vec![];
             for item in given.get_item(1)?.try_iter()? {
@@ -202,6 +213,15 @@ pub fn spool_restore<'py>(
                 parts.push((s.unbind(), rows));
             }
             let origins: Vec<(usize, usize)> = given.get_item(2)?.extract()?;
+            // the origins the rows name; a view's pickle keeps only those parts' rows
+            let held = |k: usize| {
+                origins.get(k).is_some_and(|&(part, row)| {
+                    parts.get(part).is_some_and(|(_, rows)| row < rows.len())
+                })
+            };
+            if !named(&rel, held) {
+                return Err(malformed());
+            }
             let origins = origins
                 .into_iter()
                 .map(|(part, row)| Origin { part, row })
@@ -224,12 +244,17 @@ pub fn spool_restore<'py>(
     Ok(out)
 }
 
-/// A plan's source from its pickle.
-fn restore_plan(given: &Bound<'_, PyAny>) -> PyResult<Source> {
+/// A plan's source from its pickle, each of the rows one of its outputs.
+fn restore_plan(
+    given: &Bound<'_, PyAny>,
+    rel: &daso3_core::relation::Relation,
+) -> PyResult<Source> {
     let bytes = given.get_item(2)?;
-    let plan = assemble::Planned::decode(bytes.cast::<PyBytes>()?.as_bytes()).map_err(|_| {
-        pyo3::exceptions::PyValueError::new_err("These bytes hold no pickled spool.")
-    })?;
+    let plan =
+        assemble::Planned::decode(bytes.cast::<PyBytes>()?.as_bytes()).map_err(|_| malformed())?;
+    if !named(rel, |k| k < plan.members.len()) {
+        return Err(malformed());
+    }
     Ok(Source::Plan(Arc::new(Planned {
         plan,
         parent: state(&given.get_item(1)?)?.unbind(),

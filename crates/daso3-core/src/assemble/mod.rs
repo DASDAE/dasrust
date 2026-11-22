@@ -294,13 +294,16 @@ impl Planned {
         let dim = r.str()?;
         let mode = match r.u8()? {
             0 => Mode::Chunk,
-            _ => Mode::Concat,
+            1 => Mode::Concat,
+            _ => return Err(Malformed),
         };
-        let count = r.opt_i64()?.map(|c| c as usize);
+        let count = r.opt_i64()?.map(usize::try_from).transpose();
+        let count = count.map_err(|_| Malformed)?;
         let conflict = match r.u8()? {
             0 => Conflict::Raise,
             1 => Conflict::Drop,
-            _ => Conflict::KeepFirst,
+            2 => Conflict::KeepFirst,
+            _ => return Err(Malformed),
         };
         let raw = r.u8()? == 1;
         let flags = |r: &mut R<'_>| -> Read<Vec<bool>> {
@@ -340,20 +343,21 @@ impl Planned {
                 2 => {
                     let (origin, num, den, phase) =
                         (wide(&mut r)?, wide(&mut r)?, wide(&mut r)?, wide(&mut r)?);
+                    let count = r.i64()?;
+                    // a grid as `ExactGrid::new` leaves one, or no grid
+                    let grid = (den > 0)
+                        .then(|| ExactGrid::new(origin, num, den, count, 0, phase).ok())
+                        .flatten()
+                        .filter(|g| (g.origin, g.num, g.den, g.phase) == (origin, num, den, phase))
+                        .ok_or(Malformed)?;
                     Some(Stretch::Exact {
-                        grid: ExactGrid {
-                            origin,
-                            num,
-                            den,
-                            count: r.i64()?,
-                            phase,
-                        },
+                        grid,
                         first: r.i64()?,
                         size: r.i64()?,
                         dtype: Arc::from(r.str()?),
                     })
                 }
-                _ => Some(Stretch::Float {
+                3 => Some(Stretch::Float {
                     origin: r.f64()?,
                     step: r.f64()?,
                     count: r.i64()?,
@@ -361,9 +365,16 @@ impl Planned {
                     size: r.i64()?,
                     dtype: Arc::from(r.str()?),
                 }),
+                _ => return Err(Malformed),
             });
         }
-        if !r.0.is_empty() {
+        // per row flags, members of those rows, a stretch for each output
+        let n = rows.len();
+        let flagged = ranged.as_ref().is_none_or(|v| v.len() == n)
+            && enveloped.len() == n
+            && restated.len() == n;
+        let held = members.iter().flatten().all(|m| m.row < n);
+        if !r.0.is_empty() || !flagged || !held || stretches.len() != members.len() {
             return Err(Malformed);
         }
         Ok(Planned {
@@ -456,6 +467,26 @@ mod tests {
             (&plan.ranged, &plan.enveloped)
         );
         assert!(Planned::decode(&plan.encode()[..20]).is_err());
+        let broken: [fn(&mut Planned); 4] = [
+            |p| p.enveloped.truncate(1),
+            |p| p.members[0][0].row = 2,
+            |p| p.stretches.truncate(1),
+            |p| {
+                if let Some(Stretch::Exact { grid, .. }) = &mut p.stretches[0] {
+                    grid.phase = 9;
+                }
+            },
+        ];
+        for (k, breaks) in broken.iter().enumerate() {
+            let mut bad = planned();
+            breaks(&mut bad);
+            assert!(Planned::decode(&bad.encode()).is_err(), "case {k}");
+        }
+        let mut tagged = plan.encode();
+        let at = tagged.len() - 1 - "datetime64[ns]".len() - 8 * 4 - 16 * 4 - 1;
+        assert_eq!(tagged[at], 2, "the exact stretch's tag");
+        tagged[at] = 7;
+        assert!(Planned::decode(&tagged).is_err());
         let kept = plan.kept(&[0].into_iter().collect());
         assert_eq!(kept.rows.len(), 2);
         let none = plan.kept(&[1].into_iter().collect());

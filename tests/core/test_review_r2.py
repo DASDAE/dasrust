@@ -86,3 +86,17 @@ class TestShapes:
         """A length no index holds is refused, not wrapped to zero."""
         with pytest.raises(OverflowError, match="index-sized"):
             daso3.get_coord(shape=(1 << 64,))
+
+
+class TestRestore:
+    """A pickle whose parts do not hold its rows is refused when read."""
+
+    def test_a_union_naming_a_missing_part(self):
+        """An origin past the union's parts is a ValueError, not a panic."""
+        first = daso3.spool([daso3.get_example_patch()])
+        other = daso3.spool([daso3.get_example_patch().update_attrs(station="x")])
+        restore, args = (first + other)[0:2].__reduce__()
+        tag, parts, origins = args[4]
+        tampered = (tag, parts, [(9, 0), *origins[1:]])
+        with pytest.raises(ValueError, match="no pickled spool"):
+            restore(*args[:4], tampered)

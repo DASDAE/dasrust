@@ -11,7 +11,7 @@ use arrow_array::{
 
 use super::defs::{Bound, Def, Defs, RunRow};
 use super::side::{Side, SideRow};
-use super::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Rows};
+use super::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Resolver, Rows};
 
 /// Bytes that do not hold a relation.
 #[derive(Debug)]
@@ -452,7 +452,8 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
         });
     }
     let mut defs = Defs::default();
-    for _ in 0..r.len()? {
+    let stated = r.len()?;
+    for _ in 0..stated {
         let key = Arc::from(r.str()?);
         let family = family_of(r.u8()?)?;
         let dtype = r.opt_str()?;
@@ -504,16 +505,95 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
             },
         );
     }
-    if !r.0.is_empty() {
+    if !r.0.is_empty() || defs.items.len() != stated {
         return Err(Malformed);
     }
-    Ok(Relation {
+    let rel = Relation {
         rows,
         coords,
         attrs,
         defs: Arc::new(defs),
         side: Arc::new(side),
-    })
+    };
+    if whole(&rel) { Ok(rel) } else { Err(Malformed) }
+}
+
+fn bounds_len(b: &Bounds) -> usize {
+    match b {
+        Bounds::Num(a) => a.len(),
+        Bounds::Ticks(a) => a.len(),
+        Bounds::Str(a) => a.len(),
+    }
+}
+
+/// Whether a family's envelope values are of the type it holds.
+fn of_family(b: &Bounds, family: Family) -> bool {
+    matches!(
+        (b, family),
+        (Bounds::Num(_), Family::Num)
+            | (Bounds::Ticks(_), Family::Time | Family::Dur)
+            | (Bounds::Str(_), Family::Str)
+    )
+}
+
+/// Whether a decoded relation keeps what the code reading it relies on:
+/// every column as long as the rows, each resolver one there is, each
+/// definition code one the table holds, each column's values of its family
+/// or kind, and every grid's denominator positive.
+fn whole(rel: &Relation) -> bool {
+    let n = rel.len();
+    let r = &rel.rows;
+    let rows: [&dyn Array; 15] = [
+        &r.resolver,
+        &r.ordinal,
+        &r.source_path,
+        &r.source_format,
+        &r.source_version,
+        &r.source_patch_key,
+        &r.mtime_ns,
+        &r.size_bytes,
+        &r.dims,
+        &r.dtype,
+        &r.data_size,
+        &r.modified,
+        &r.forgot,
+        &r.emptied,
+        &r.attrs_complete,
+    ];
+    let resolved = r
+        .resolver
+        .values()
+        .iter()
+        .all(|&x| x <= Resolver::Plan as u8);
+    let defs = rel.defs.items.len();
+    let coords = rel.coords.iter().all(|c| {
+        let columns: [&dyn Array; 9] = [
+            &c.def, &c.dims, &c.dtype, &c.units, &c.len, &c.exact, &c.num, &c.den, &c.phase,
+        ];
+        let envelopes = [&c.lo, &c.hi, &c.step];
+        columns.iter().all(|a| a.len() == n)
+            && envelopes
+                .iter()
+                .all(|b| bounds_len(b) == n && of_family(b, c.family))
+            && c.def.iter().flatten().all(|d| (d as usize) < defs)
+            && c.den.iter().flatten().all(|d| d > 0)
+    });
+    let attrs = rel.attrs.iter().all(|a| {
+        let typed = matches!(
+            (&a.values, a.kind),
+            (AttrValues::Num(_), Kind::Num)
+                | (AttrValues::Str(_), Kind::Str)
+                | (AttrValues::Bool(_), Kind::Bool)
+                | (AttrValues::Ticks(_), Kind::Time | Kind::Dur)
+        );
+        typed && a.values_len() == n
+    });
+    let grids = rel
+        .defs
+        .items
+        .iter()
+        .all(|d| d.terms.is_none_or(|(_, den, _)| den > 0));
+    rows.iter().all(|a| a.len() == n) && resolved && coords && attrs && grids
 }
 
 #[cfg(test)]
@@ -599,6 +679,27 @@ pub(crate) mod tests {
         assert_eq!(back.side.get(7), rel.side.get(7));
         assert!(back.coords[0].held(0) && !back.coords[0].held(1));
         assert!(decode(&encode(&rel)[..10]).is_err());
+    }
+
+    #[test]
+    fn malformed_structures_are_refused() {
+        let broken: [fn(&mut Relation); 6] = [
+            |rel| rel.rows.ordinal = Int64Array::from(vec![0]),
+            |rel| rel.rows.resolver = PrimitiveArray::<UInt8Type>::from(vec![0, 9]),
+            |rel| rel.coords[0].def = UInt32Array::from(vec![Some(5), None]),
+            |rel| rel.coords[0].lo = Bounds::Str(StringArray::from(vec!["a", "b"])),
+            |rel| rel.attrs[0].values = AttrValues::Num(Float64Array::from(vec![1.0, 2.0])),
+            |rel| rel.coords[0].den = Int64Array::from(vec![Some(0), None]),
+        ];
+        assert!(whole(&sample()));
+        for (k, breaks) in broken.iter().enumerate() {
+            let mut rel = sample();
+            breaks(&mut rel);
+            assert!(!whole(&rel), "case {k}");
+        }
+        let mut short = sample();
+        broken[0](&mut short);
+        assert!(decode(&encode(&short)).is_err());
     }
 
     #[test]

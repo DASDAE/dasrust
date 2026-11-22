@@ -3,6 +3,9 @@
 
 use std::cmp::Ordering;
 
+use num_rational::Ratio;
+use num_traits::{CheckedAdd, CheckedDiv, CheckedMul, CheckedSub};
+
 /// Floor division, as Python's `//` on ints; None for a zero divisor,
 /// which Python refuses, or a quotient past i128.
 pub fn checked_floor_div(a: i128, b: i128) -> Option<i128> {
@@ -30,31 +33,33 @@ pub fn ceil_div(a: i128, b: i128) -> i128 {
     -floor_div(-a, b)
 }
 
-pub fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a as i128
-}
+pub use num_integer::gcd;
 
 /// An exact fraction, as Python's `Fraction`: always reduced, with a
-/// positive denominator.
+/// positive denominator. Arithmetic and order are `Ratio`'s; the roundings
+/// are Python's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Frac {
     pub num: i128,
     pub den: i128,
 }
 
+impl From<Ratio<i128>> for Frac {
+    fn from(r: Ratio<i128>) -> Frac {
+        Frac {
+            num: *r.numer(),
+            den: *r.denom(),
+        }
+    }
+}
+
 impl Frac {
     pub fn new(num: i128, den: i128) -> Frac {
-        assert!(den != 0, "a fraction needs a nonzero denominator");
-        let g = gcd(num, den).max(1);
-        let sign = if den < 0 { -1 } else { 1 };
-        Frac {
-            num: sign * num / g,
-            den: sign * den / g,
-        }
+        Ratio::new(num, den).into()
+    }
+
+    fn ratio(self) -> Ratio<i128> {
+        Ratio::new_raw(self.num, self.den)
     }
 
     pub fn int(value: i128) -> Frac {
@@ -91,35 +96,20 @@ impl Frac {
     }
 
     pub fn checked_add(self, other: Frac) -> Option<Frac> {
-        let g = gcd(self.den, other.den);
-        let den = (self.den / g).checked_mul(other.den)?;
-        let num = self
-            .num
-            .checked_mul(other.den / g)?
-            .checked_add(other.num.checked_mul(self.den / g)?)?;
-        Some(Frac::new(num, den))
+        self.ratio().checked_add(&other.ratio()).map(Frac::from)
     }
 
     pub fn checked_sub(self, other: Frac) -> Option<Frac> {
-        self.checked_add(Frac {
-            num: -other.num,
-            den: other.den,
-        })
+        self.ratio().checked_sub(&other.ratio()).map(Frac::from)
     }
 
     pub fn checked_mul(self, other: Frac) -> Option<Frac> {
-        let g1 = gcd(self.num, other.den).max(1);
-        let g2 = gcd(other.num, self.den).max(1);
-        let num = (self.num / g1).checked_mul(other.num / g2)?;
-        let den = (self.den / g2).checked_mul(other.den / g1)?;
-        Some(Frac::new(num, den))
+        self.ratio().checked_mul(&other.ratio()).map(Frac::from)
     }
 
+    /// None for a zero divisor.
     pub fn checked_div(self, other: Frac) -> Option<Frac> {
-        if other.num == 0 {
-            return None;
-        }
-        self.checked_mul(Frac::new(other.den, other.num))
+        self.ratio().checked_div(&other.ratio()).map(Frac::from)
     }
 
     /// `Fraction.limit_denominator`: the closest fraction with a
@@ -169,25 +159,7 @@ impl PartialOrd for Frac {
 
 impl Ord for Frac {
     fn cmp(&self, other: &Frac) -> Ordering {
-        // a/b < c/d  <=>  a*d < c*b for positive denominators
-        match (
-            self.num.checked_mul(other.den),
-            other.num.checked_mul(self.den),
-        ) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            _ => {
-                let (a, b) = (self.floor(), other.floor());
-                if a != b {
-                    return a.cmp(&b);
-                }
-                let fa = Frac::new(self.num - a * self.den, self.den);
-                let fb = Frac::new(other.num - b * other.den, other.den);
-                fa.num
-                    .signum()
-                    .cmp(&fb.num.signum())
-                    .then_with(|| fb.recip().cmp(&fa.recip()))
-            }
-        }
+        self.ratio().cmp(&other.ratio())
     }
 }
 

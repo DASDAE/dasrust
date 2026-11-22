@@ -4,6 +4,7 @@
 
 use std::sync::Mutex;
 
+use daso3_core::pool::locked;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyDict;
@@ -47,11 +48,7 @@ impl NativeReaders {
 
     fn __enter__(slf: Bound<'_, Self>) -> PyResult<Bound<'_, Self>> {
         let token = var(slf.py())?.call_method1("set", (slf.get().on,))?;
-        slf.get()
-            .tokens
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(token.unbind());
+        locked(&slf.get().tokens).push(token.unbind());
         Ok(slf)
     }
 
@@ -62,7 +59,7 @@ impl NativeReaders {
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        let token = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let token = locked(&self.tokens).pop();
         if let Some(token) = token {
             var(py)?.call_method1("reset", (token,))?;
         }

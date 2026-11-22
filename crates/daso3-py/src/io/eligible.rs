@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use daso3_core::io::detect::Detector;
 use daso3_core::io::detect::steps::Step;
 use daso3_core::io::readers::{self, GET_FORMAT, Mirror, Role};
+use daso3_core::pool::locked;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
@@ -90,9 +91,7 @@ fn shadowed(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Option<&'static
 
 fn warn_once(py: Python<'_>, io: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     let format: String = io.getattr("name")?.extract()?;
-    let first = WARNED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    let first = locked(&WARNED)
         .get_or_insert_with(HashSet::new)
         .insert(format.to_uppercase());
     if !first {
@@ -165,14 +164,14 @@ fn judged(cls: &Bound<'_, pyo3::types::PyType>, extra: &[Mirror]) -> PyResult<Ve
             }
         }
     }
-    let mut judged = JUDGED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut judged = locked(&JUDGED);
     judged.retain(|(k, _, _)| *k != key);
     judged.push((key, ids, verdict));
     Ok(verdict)
 }
 
 fn cached(key: Key, ids: &[usize]) -> Option<Verdict> {
-    let judged = JUDGED.lock().unwrap_or_else(|e| e.into_inner());
+    let judged = locked(&JUDGED);
     judged
         .iter()
         .find(|(k, seen, _)| *k == key && seen == ids)
@@ -273,12 +272,7 @@ fn is_caster(func: &Bound<'_, PyAny>) -> PyResult<bool> {
 
 /// A qualified name as (module, qualified name inside it).
 fn split(py: Python<'_>, name: &str) -> PyResult<Split> {
-    if let Some(found) = SPLITS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .get(name)
-    {
+    if let Some(found) = locked(&SPLITS).get_or_insert_with(HashMap::new).get(name) {
         return Ok(found.clone());
     }
     let parts: Vec<&str> = name.split('.').collect();
@@ -290,7 +284,7 @@ fn split(py: Python<'_>, name: &str) -> PyResult<Split> {
             break;
         }
     }
-    let mut splits = SPLITS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut splits = locked(&SPLITS);
     splits
         .get_or_insert_with(HashMap::new)
         .insert(name.to_string(), out.clone());

@@ -809,11 +809,9 @@ fn part_cut<T: Label>(
             .fold(f64::NAN, f64::min),
     };
     let mut resolve = |x: Length, is_overlap: bool| -> Result<Num> {
-        let Length::Bytes(bytes) = x else {
-            return Ok(match x {
-                Length::Num(n) => n,
-                Length::Bytes(_) => unreachable!(),
-            });
+        let bytes = match x {
+            Length::Num(n) => return Ok(n),
+            Length::Bytes(b) => b,
         };
         let sign = if bytes < 0.0 { -1.0 } else { 1.0 };
         let (samples, was_clamped) = size_samples(
@@ -837,10 +835,7 @@ fn part_cut<T: Label>(
         })
     };
     let length = resolve(length, false)?;
-    let overlap = match overlap {
-        Some(o) => Some(resolve(o, true)?),
-        None => None,
-    };
+    let overlap = overlap.map(|o| resolve(o, true)).transpose()?;
     Ok(Cut { length, overlap })
 }
 

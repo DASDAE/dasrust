@@ -13,6 +13,7 @@ use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
 use crate::index::meta::{AttrMeta, CoordMeta, Meta};
 use crate::index::query::{FROM, Where, lower};
+use crate::pool::locked;
 use crate::relation::Relation;
 
 /// Where a directory's index stands against the files: whether its first
@@ -68,7 +69,7 @@ impl Directory {
     }
 
     fn with<T>(&self, f: impl FnOnce(&Conn, &mut Meta) -> Result<T>) -> Result<T> {
-        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = locked(&self.db);
         let (conn, meta) = &mut *guard;
         f(conn, meta)
     }
@@ -80,7 +81,7 @@ impl Directory {
 
     /// Run `f` in one write transaction.
     pub fn write<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
-        let mut guard = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = locked(&self.db);
         self.revision.fetch_add(1, Ordering::Relaxed);
         guard.0.transaction(f)
     }
@@ -91,11 +92,11 @@ impl Directory {
     }
 
     pub fn standing(&self) -> Standing {
-        *self.standing.lock().unwrap_or_else(|e| e.into_inner())
+        *locked(&self.standing)
     }
 
     pub fn set_standing(&self, standing: Standing) {
-        *self.standing.lock().unwrap_or_else(|e| e.into_inner()) = standing;
+        *locked(&self.standing) = standing;
     }
 
     pub fn metadata(&self) -> Result<Metadata> {

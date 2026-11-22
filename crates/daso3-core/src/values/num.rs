@@ -431,12 +431,9 @@ impl Num {
                 let (x, y) = (convert_ticks(a, ta, common), convert_ticks(b, tb, common));
                 (x != NAT && y != NAT).then(|| x.cmp(&y))
             }
-            (Num::Time(a, _), n) => (a != NAT)
-                .then_some(())
-                .and_then(|_| Some((a as i128).cmp(&n.int_value()?))),
-            (n, Num::Time(b, _)) => (b != NAT)
-                .then_some(())
-                .and_then(|_| Some(n.int_value()?.cmp(&(b as i128)))),
+            (Num::Time(a, _), n) if a != NAT => Some((a as i128).cmp(&n.int_value()?)),
+            (n, Num::Time(b, _)) if b != NAT => Some(n.int_value()?.cmp(&(b as i128))),
+            (Num::Time(..), _) | (_, Num::Time(..)) => None,
             // numpy floats promote to the wider, which holds both exactly
             (Num::Float(x, _), Num::Float(y, _)) => x.partial_cmp(&y),
             _ => {

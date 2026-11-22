@@ -23,6 +23,7 @@ use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
+use crate::pool::locked;
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.
@@ -198,21 +199,16 @@ impl Natives {
 
     /// Hold an open file, so a read reuses it.
     pub fn hold(&self, file: Arc<File>) {
-        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let mut files = locked(&self.files);
         files.insert(file.path.clone(), file);
     }
 
     fn file(&self, path: &Path) -> Result<Arc<File>> {
-        if let Some(found) = self
-            .files
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(path)
-        {
+        if let Some(found) = locked(&self.files).get(path) {
             return Ok(found.clone());
         }
         let opened = Arc::new(File::open(path)?.ok_or_else(|| Decline::new("not HDF5"))?);
-        let mut files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+        let mut files = locked(&self.files);
         Ok(files.entry(path.to_path_buf()).or_insert(opened).clone())
     }
 

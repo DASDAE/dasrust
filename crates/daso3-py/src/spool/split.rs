@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 
 use super::{spool_of, state, with_ids};
 use crate::errors::dascore;
+use daso3_core::pool::locked;
 
 /// What a split has left to give.
 enum Left {
@@ -70,18 +71,15 @@ impl Split {
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let started = matches!(
-            *self.left.lock().unwrap_or_else(|e| e.into_inner()),
-            Left::Unstarted
-        );
+        let started = matches!(*locked(&self.left), Left::Unstarted);
         if started {
             let left = self.start(py).inspect_err(|_| {
-                *self.left.lock().unwrap_or_else(|e| e.into_inner()) = Left::Done;
+                *locked(&self.left) = Left::Done;
             })?;
-            *self.left.lock().unwrap_or_else(|e| e.into_inner()) = left;
+            *locked(&self.left) = left;
         }
         let picked = {
-            let mut left = self.left.lock().unwrap_or_else(|e| e.into_inner());
+            let mut left = locked(&self.left);
             match &mut *left {
                 Left::Windows { ids, step, at } if *at < ids.len() => {
                     let end = (*at + *step).min(ids.len());

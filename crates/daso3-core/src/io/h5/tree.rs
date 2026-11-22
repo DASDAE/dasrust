@@ -15,6 +15,7 @@ use super::open::File;
 use super::values::{self, Attrs, Elem};
 use super::{Decline, Result};
 use crate::lazy::source::Layout;
+use crate::pool::locked;
 
 /// A dataset's shape, element type, chunks, filters and where plain reads
 /// find its rows.
@@ -166,12 +167,7 @@ impl File {
     /// does not resolve it as h5py would.
     pub fn obj(&self, path: &str) -> Result<Option<Arc<Obj>>> {
         let path = normalize(path)?;
-        if let Some(found) = self
-            .objs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&path)
-        {
+        if let Some(found) = locked(&self.objs).get(&path) {
             return Ok(Some(found.clone()));
         }
         let made = if path == "/" {
@@ -198,7 +194,7 @@ impl File {
             }
         };
         let made = Arc::new(made);
-        let mut objs = self.objs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut objs = locked(&self.objs);
         Ok(Some(objs.entry(path).or_insert(made).clone()))
     }
 

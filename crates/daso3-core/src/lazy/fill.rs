@@ -20,6 +20,7 @@ use super::source::{OnChange, Source, Stored, stat_of};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::pool;
+use crate::pool::locked;
 
 static READS: AtomicUsize = AtomicUsize::new(0);
 
@@ -190,7 +191,7 @@ impl Prepared<'_> {
                 let how = work.natives[piece.member].as_ref().expect("a native piece");
                 // SAFETY: the piece is inside its member's box, inside the output.
                 if !unsafe { fill_piece(block, piece, how, dest, &layout, readers) } {
-                    let mut declined = declined.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut declined = locked(&declined);
                     declined.push(piece.member);
                 }
             }
@@ -353,40 +354,43 @@ unsafe fn fill_piece(
     layout: &Layout,
     readers: &dyn Readers,
 ) -> bool {
-    let m = piece.member;
-    if let Native::Read(plan) = how {
+    let plan = match how {
         // SAFETY: the caller's contract.
-        return unsafe { read_piece(block, piece, plan.as_ref(), dest, layout, readers) };
-    }
-    let Native::Fill(sample) = how else {
-        let Source::Memory(memory) = block.source_of(m) else {
-            unreachable!("only memory is copied")
-        };
-        let (axes, out, window) = (block.src_axis(m), block.out_start(m), block.src_start(m));
-        let mut index = vec![0i64; memory.shape.len()];
-        for a in 0..block.ndim() {
-            if let Ok(s) = usize::try_from(axes[a]) {
-                index[s] = window[a] + piece.start[a] - out[a];
-            }
+        Native::Read(plan) => {
+            return unsafe { read_piece(block, piece, plan.as_ref(), dest, layout, readers) };
         }
-        let strides = out_strides(axes, &memory.strides);
-        let plan = match how {
-            Native::Convert(plan) => Some(plan),
-            _ => None,
-        };
-        // SAFETY: the window is inside the array, the piece inside the output.
-        unsafe { copy_box(piece, memory.at(&index), &strides, plan, dest, layout) };
-        return true;
+        Native::Fill(sample) => {
+            let pattern: Vec<u8> = sample.repeat(row_length(piece));
+            for_rows(piece, |index| {
+                let at = layout.offset(index);
+                // SAFETY: a row of the piece, inside the output.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        pattern.as_ptr(),
+                        dest.ptr.offset(at),
+                        pattern.len(),
+                    )
+                };
+            });
+            return true;
+        }
+        Native::Copy => None,
+        Native::Convert(plan) => Some(plan),
     };
-    let row = row_length(piece);
-    let pattern: Vec<u8> = sample.repeat(row);
-    for_rows(piece, |index| {
-        let at = layout.offset(index);
-        // SAFETY: a row of the piece, inside the output.
-        unsafe {
-            std::ptr::copy_nonoverlapping(pattern.as_ptr(), dest.ptr.offset(at), pattern.len())
-        };
-    });
+    let m = piece.member;
+    let Source::Memory(memory) = block.source_of(m) else {
+        unreachable!("only memory is copied")
+    };
+    let (axes, out, window) = (block.src_axis(m), block.out_start(m), block.src_start(m));
+    let mut index = vec![0i64; memory.shape.len()];
+    for a in 0..block.ndim() {
+        if let Ok(s) = usize::try_from(axes[a]) {
+            index[s] = window[a] + piece.start[a] - out[a];
+        }
+    }
+    let strides = out_strides(axes, &memory.strides);
+    // SAFETY: the window is inside the array, the piece inside the output.
+    unsafe { copy_box(piece, memory.at(&index), &strides, plan, dest, layout) };
     true
 }
 

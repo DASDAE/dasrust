@@ -27,6 +27,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 use crate::errors::{dascore, to_py};
+use daso3_core::pool::locked;
 
 pub use memory::Live;
 pub use pickle::spool_restore;
@@ -245,7 +246,7 @@ impl State {
             let mut names = clobbered.clone();
             names.sort();
             let first = {
-                let mut warned = self.warned.lock().unwrap_or_else(|e| e.into_inner());
+                let mut warned = locked(&self.warned);
                 let first = !warned.contains(&names);
                 if first {
                     warned.push(names.clone());
@@ -598,13 +599,13 @@ impl Patches {
 
     /// Stop early: no further patch is read.
     fn close(&self) {
-        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = self.rows.len();
+        *locked(&self.next) = self.rows.len();
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         loop {
             let index = {
-                let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+                let mut next = locked(&self.next);
                 let i = *next;
                 *next += 1;
                 i

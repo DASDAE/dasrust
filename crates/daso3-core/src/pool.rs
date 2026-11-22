@@ -8,8 +8,14 @@
 //! them: a forked child, which has none of its parent's threads, is a
 //! worker and starts its own.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+/// A lock taken, recovered where a thread panicked holding it: what it
+/// guards is whole between the steps that write it.
+pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The fewest items a kernel splits across threads.
 pub const PARALLEL: usize = 1 << 16;
@@ -34,7 +40,7 @@ pub fn set_worker(worker: bool) {
 /// The size fixed in this process, if any; a size inherited through a fork
 /// is forgotten, and the child marked a worker.
 fn started() -> Option<usize> {
-    let mut size = SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut size = locked(&SIZE);
     match *size {
         Some((pid, n)) if pid == std::process::id() => Some(n),
         Some(_) => {
@@ -53,7 +59,7 @@ pub fn threads() -> usize {
     }
     let chosen = CHOSEN.load(Ordering::Relaxed);
     let n = size_for((chosen > 0).then_some(chosen));
-    let mut size = SIZE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut size = locked(&SIZE);
     size.get_or_insert((std::process::id(), n)).1
 }
 
@@ -76,6 +82,8 @@ fn size_for(chosen: Option<usize>) -> usize {
 mod threaded {
     use std::sync::{Arc, Mutex};
 
+    use super::locked;
+
     use rayon::prelude::*;
 
     /// The process the pool was started in, and the pool.
@@ -85,7 +93,7 @@ mod threaded {
     /// behind it; it is left alone, since dropping it would wait on them.
     fn pool() -> Arc<rayon::ThreadPool> {
         let pid = std::process::id();
-        let mut held = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = locked(&POOL);
         if let Some((owner, pool)) = held.as_ref() {
             if *owner == pid {
                 return pool.clone();

@@ -372,7 +372,7 @@ Compared at every step, in the comparator's two tiers (coordinates.md §6):
 - `==` against a second realization;
 - errors and warnings.
 
-Volume: 2,000 chains by default at `-n 3`, a `--deep` mark for 50k, and every failing seed kept as a regression case. The earlier `compare_plan.py` reached 8,276 records over 220 seeds; the default run matches that.
+Volume: 1,000 chains by default at `-n 3` and 2,000 under `--deep` (they are most of the suite's time), and every failing seed kept as a regression case. The earlier `compare_plan.py` reached 8,276 records over 220 seeds; the default run matches that.
 
 Literal tests pin each oddity in §8 and every deviation in `docs/deviations.md`. A test asserts that `daso3.Spool` inherits no public callable from `dascore.Spool` (§3.11). Rust-side invariants:
 

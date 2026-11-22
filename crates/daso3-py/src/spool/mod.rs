@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use daso3_core::catalog::order::Order;
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
@@ -55,11 +57,23 @@ pub struct State {
     resolver: Arc<OnceLock<Py<PyAny>>>,
     /// A selector dascore judges only once the rows are asked for, which
     /// failed; every read of the rows raises it.
-    pub failed: Option<Arc<Py<PyAny>>>,
+    pub failed: Option<Py<PyAny>>,
     /// The attr name sets a collision warning was given for, per base.
     warned: Arc<Mutex<Vec<Vec<String>>>>,
     /// The base's revision the caches were made at.
     revision: AtomicU64,
+}
+
+#[pymethods]
+impl State {
+    /// What the state alone holds; what it shares with the other states of
+    /// its base (the source, the resolver) the collector would count once
+    /// for each of them, so it is left out.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.residuals)?;
+        visit.call(self.frame.get())?;
+        visit.call(&self.failed)
+    }
 }
 
 /// The revision of a directory base; other bases never change.
@@ -127,7 +141,7 @@ impl State {
             residuals: residuals.unwrap_or_else(|| self.residuals.clone_ref(py)),
             frame: OnceLock::new(),
             resolver: self.resolver.clone(),
-            failed: self.failed.clone(),
+            failed: self.failed.as_ref().map(|e| e.clone_ref(py)),
             warned: self.warned.clone(),
         }
     }
@@ -600,6 +614,10 @@ impl Patches {
     /// Stop early: no further patch is read.
     fn close(&self) {
         *locked(&self.next) = self.rows.len();
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.state)
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {

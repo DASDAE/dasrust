@@ -1,6 +1,8 @@
 """Findings of the second R reviews, kept as regressions."""
 
+import gc
 import itertools
+import weakref
 
 import numpy as np
 import pytest
@@ -127,6 +129,19 @@ class TestLazyRuns:
         expected = run(lambda: data[key])
         actual = run(lambda: np.asarray(LazyArray(data)[key]))
         assert_same(expected, actual, provenance=False)
+
+
+class TestCollection:
+    """A cycle through a split is collected."""
+
+    def test_a_split_kept_on_its_spool(self):
+        """The split's spool is freed once only the cycle holds it."""
+        spool = daso3.spool([daso3.get_example_patch()])
+        spool.saved = spool.split(size=1)
+        held = weakref.ref(spool)
+        del spool
+        gc.collect()
+        assert held() is None
 
 
 class TestRestore:

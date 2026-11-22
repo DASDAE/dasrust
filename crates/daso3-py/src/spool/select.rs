@@ -553,7 +553,7 @@ pub fn spool_select<'py>(
         let mut out = s.derive(py, spec, Some(PyTuple::new(py, residuals)?.unbind()));
         if let Some(e) = failed {
             out.failed
-                .get_or_insert_with(|| Arc::new(e.value(py).clone().into_any().unbind()));
+                .get_or_insert_with(|| e.value(py).clone().into_any().unbind());
         }
         return spool_of(spool, out);
     }
@@ -606,7 +606,7 @@ pub fn spool_select<'py>(
     let mut out = s.derive(py, spec, Some(PyTuple::new(py, residuals)?.unbind()));
     if let Some(e) = failed {
         out.failed
-            .get_or_insert_with(|| Arc::new(e.value(py).clone().into_any().unbind()));
+            .get_or_insert_with(|| e.value(py).clone().into_any().unbind());
     }
     spool_of(spool, out)
 }

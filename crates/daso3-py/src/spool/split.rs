@@ -4,6 +4,8 @@
 
 use std::sync::Mutex;
 
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 
 use super::{spool_of, state, with_ids};
@@ -22,10 +24,12 @@ enum Left {
     Done,
 }
 
-/// The spools a split gives, one at a time.
+/// The spools a split gives, one at a time. It holds the spool and the
+/// arguments, which a cycle may run through (a split kept on its spool),
+/// so the collector sees and clears them.
 #[pyclass(module = "daso3._engine")]
 pub struct Split {
-    spool: Py<PyAny>,
+    spool: Option<Py<PyAny>>,
     size: Option<Py<PyAny>>,
     count: Option<Py<PyAny>>,
     left: Mutex<Left>,
@@ -34,7 +38,7 @@ pub struct Split {
 impl Split {
     /// The windows over the spool's rows, their step found as dascore's is,
     /// its failures and its zero for an infinite count among them.
-    fn start(&self, py: Python<'_>) -> PyResult<Left> {
+    fn start(&self, py: Python<'_>, spool: &Bound<'_, PyAny>) -> PyResult<Left> {
         let given = match (&self.size, &self.count) {
             (Some(x), None) | (None, Some(x)) => x.bind(py),
             _ => {
@@ -56,7 +60,6 @@ impl Split {
             Some(_) => ceil(length.into_pyobject(py)?.div(given)?),
             None => ceil(given.clone()),
         };
-        let spool = self.spool.bind(py);
         step_of(spool.len()?)?;
         if spool.len()? == 0 {
             return Ok(Left::Done);
@@ -75,9 +78,12 @@ impl Split {
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let Some(spool) = self.spool.as_ref().map(|s| s.bind(py)) else {
+            return Ok(None);
+        };
         let started = matches!(*locked(&self.left), Left::Unstarted);
         if started {
-            let left = self.start(py).inspect_err(|_| {
+            let left = self.start(py, spool).inspect_err(|_| {
                 *locked(&self.left) = Left::Done;
             })?;
             *locked(&self.left) = left;
@@ -97,10 +103,19 @@ impl Split {
                 }
             }
         };
-        let spool = self.spool.bind(py);
         let s = state(spool)?;
         let member = s.get().derive(py, with_ids(s.get(), picked), None);
         Ok(Some(spool_of(spool, member)?.unbind()))
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.spool)?;
+        visit.call(&self.size)?;
+        visit.call(&self.count)
+    }
+
+    fn __clear__(&mut self) {
+        (self.spool, self.size, self.count) = (None, None, None);
     }
 }
 
@@ -116,7 +131,7 @@ pub fn spool_split(
 ) -> Split {
     let keep = |x: Option<Bound<'_, PyAny>>| x.filter(|x| !x.is_none()).map(Bound::unbind);
     Split {
-        spool: spool.clone().unbind(),
+        spool: Some(spool.clone().unbind()),
         size: keep(size),
         count: keep(count),
         left: Mutex::new(Left::Unstarted),

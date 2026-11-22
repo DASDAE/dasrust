@@ -1,0 +1,190 @@
+{
+  "label": "d6b",
+  "created": "2026-11-22T16:49:08+00:00",
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev730+g2acc27c4d",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "TDMS get_format per file": {
+      "dascore": {
+        "median_s": 4.5312001020647585e-05,
+        "min_s": 4.319599247537553e-05,
+        "n": 10968
+      },
+      "daso3": {
+        "median_s": 1.1653493857011199e-05,
+        "min_s": 1.1257987353019416e-05,
+        "n": 42774,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "TDMS scan per file": {
+      "dascore": {
+        "median_s": 0.0009691680024843663,
+        "min_s": 0.000949898996623233,
+        "n": 514
+      },
+      "daso3": {
+        "median_s": 0.0004977305070497096,
+        "min_s": 0.00047978399379644543,
+        "n": 1003,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "TDMS read per file": {
+      "dascore": {
+        "median_s": 0.0010414187490823679,
+        "min_s": 0.0010176375071750954,
+        "n": 476
+      },
+      "daso3": {
+        "median_s": 0.0009926217462634668,
+        "min_s": 0.0009125075011979789,
+        "n": 498,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "TDMS spool fill": {
+      "dascore": {
+        "median_s": 0.0024672400031704456,
+        "min_s": 0.002418998017674312,
+        "n": 397
+      },
+      "daso3": {
+        "median_s": 0.002165295009035617,
+        "min_s": 0.0019683260179590434,
+        "n": 459,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SEG-Y get_format per file": {
+      "dascore": {
+        "median_s": 5.166350456420332e-05,
+        "min_s": 4.9966503866016865e-05,
+        "n": 9611
+      },
+      "daso3": {
+        "median_s": 1.1182506568729877e-05,
+        "min_s": 1.0946503607556224e-05,
+        "n": 44559,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SEG-Y scan per file": {
+      "dascore": {
+        "median_s": 0.0035579657487687655,
+        "min_s": 0.003533760493155569,
+        "n": 140
+      },
+      "daso3": {
+        "median_s": 0.0007131024976843037,
+        "min_s": 0.0006967364897718653,
+        "n": 700,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SEG-Y read per file": {
+      "dascore": {
+        "median_s": 0.005955080996500328,
+        "min_s": 0.005884669502847828,
+        "n": 83
+      },
+      "daso3": {
+        "median_s": 0.003205169487046078,
+        "min_s": 0.003068690493819304,
+        "n": 153,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SEG-Y spool fill": {
+      "dascore": {
+        "median_s": 0.012373621022561565,
+        "min_s": 0.012175028008641675,
+        "n": 81
+      },
+      "daso3": {
+        "median_s": 0.006493162014521658,
+        "min_s": 0.006228810991160572,
+        "n": 151,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SAC get_format per file": {
+      "dascore": {
+        "median_s": 5.9708540211431684e-05,
+        "min_s": 5.9294839738868175e-05,
+        "n": 335
+      },
+      "daso3": {
+        "median_s": 1.118950021918863e-05,
+        "min_s": 1.1050459579564632e-05,
+        "n": 1767,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SAC scan per file": {
+      "dascore": {
+        "median_s": 0.0012086912203812972,
+        "min_s": 0.0012040751799941062,
+        "n": 17
+      },
+      "daso3": {
+        "median_s": 0.0006741584901465103,
+        "min_s": 0.0006699436402413994,
+        "n": 30,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SAC read per file": {
+      "dascore": {
+        "median_s": 0.0010113454700331204,
+        "min_s": 0.0010065309202764183,
+        "n": 20
+      },
+      "daso3": {
+        "median_s": 0.0007728500902885571,
+        "min_s": 0.0007681041199248285,
+        "n": 26,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    },
+    "SAC spool fill": {
+      "dascore": {
+        "median_s": 0.06497079100518022,
+        "min_s": 0.06457069399766624,
+        "n": 16
+      },
+      "daso3": {
+        "median_s": 0.04154146398650482,
+        "min_s": 0.041209443006664515,
+        "n": 25,
+        "threads": 16
+      },
+      "commit": "fee5c22",
+      "dirty": false
+    }
+  }
+}

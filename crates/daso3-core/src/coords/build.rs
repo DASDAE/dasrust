@@ -8,6 +8,7 @@ use crate::coords::change;
 use crate::coords::exact_grid::{ExactGrid, to_tick};
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::numeric::{CoordDType, NumericCoord, strictly_monotonic};
+use crate::coords::query::is_close;
 use crate::coords::run::Run;
 use crate::err;
 use crate::error::{Error, Kind, Result, Warning, WarningKind, warn};
@@ -305,7 +306,7 @@ fn float_run(range: &Range) -> Result<(FloatGrid, DType)> {
             let mut s = ((b - a)? / n)?;
             if let (Num::PyInt(_), Num::PyInt(_)) = (a, b) {
                 let whole = s.as_f64().round_ties_even();
-                if is_close(whole, s.as_f64()) {
+                if is_close(Num::PyFloat(whole), s) {
                     s = Num::PyInt(float_int(s.as_f64())?);
                 }
             }
@@ -342,11 +343,6 @@ fn float_run(range: &Range) -> Result<(FloatGrid, DType)> {
     }
     let dtype = (start + step)?.dtype();
     Ok((FloatGrid::plain(start, step, length)?, dtype))
-}
-
-/// `np.isclose(a, b)`.
-fn is_close(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-8 + 1e-5 * b.abs()
 }
 
 /// The single run, and its dtype, a set of range inputs describes (`_range_run`).

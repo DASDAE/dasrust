@@ -50,6 +50,53 @@ pub fn py_list<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", joined(items, |s| py_repr(s.as_ref())))
 }
 
+/// `repr(x)` of a Python float: the shortest digits that read back as `x`,
+/// fixed from 1e-4 up to 1e16 and in exponent form outside.
+pub fn py_float(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
+    }
+    // The shortest length that reads back, then the digits of that length
+    // closest to the value, which is how Python picks among them.
+    let shortest = format!("{x:e}");
+    let length = shortest
+        .split_once('e')
+        .map_or(0, |(m, _)| m.chars().filter(char::is_ascii_digit).count());
+    let text = format!("{:.*e}", length.saturating_sub(1), x);
+    let (mantissa, exponent) = text.split_once('e').expect("exponent form");
+    let exponent: i64 = exponent.parse().expect("an integer exponent");
+    let (sign, mantissa) = match mantissa.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", mantissa),
+    };
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    if (-4..16).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            return format!("{sign}0.{}{digits}", "0".repeat(-point as usize));
+        }
+        let point = point as usize;
+        if point >= digits.len() {
+            return format!("{sign}{digits}{}.0", "0".repeat(point - digits.len()));
+        }
+        return format!("{sign}{}.{}", &digits[..point], &digits[point..]);
+    }
+    let lead = &digits[..1];
+    let mantissa = if digits.len() > 1 {
+        format!("{lead}.{}", &digits[1..])
+    } else {
+        lead.to_string()
+    };
+    let power = if exponent < 0 { '-' } else { '+' };
+    format!("{sign}{mantissa}e{power}{:02}", exponent.abs())
+}
+
 /// Python's `format(x, ".{digits}g")`.
 pub fn format_g(x: f64, digits: usize) -> String {
     if x.is_nan() {

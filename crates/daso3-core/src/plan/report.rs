@@ -9,6 +9,7 @@ use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
+use crate::values::text::{py_float, py_repr};
 
 /// What resolves a tolerance in one cell's own units, which needs pint.
 pub trait Tolerances {
@@ -91,7 +92,7 @@ pub fn group_names(
         Some(given) => {
             let missing: Vec<&String> = given.iter().filter(|x| !columns.contains(x)).collect();
             if !missing.is_empty() {
-                let listed: Vec<String> = missing.iter().map(|x| along::py_repr(x)).collect();
+                let listed: Vec<String> = missing.iter().map(|x| py_repr(x)).collect();
                 return Err(Error::text(
                     Kind::InvalidSpoolQuery,
                     format!(
@@ -207,11 +208,11 @@ pub fn report(
         let dims = dims_of_columns(&columns);
         let missing: Vec<String> = ["_max", "_min", "_step"]
             .iter()
-            .map(|e| along::py_repr(&format!("{name}{e}")))
+            .map(|e| py_repr(&format!("{name}{e}")))
             .collect();
         return Err(Error::parameter(format!(
             "Cannot report on {}: no [{}] in the relation. Valid dimensions or columns are {}.",
-            along::py_repr(name),
+            py_repr(name),
             missing.join(", "),
             dims
         )));
@@ -240,7 +241,7 @@ pub fn report(
         .collect();
     collide.sort();
     if !collide.is_empty() {
-        let listed: Vec<String> = collide.iter().map(|x| along::py_repr(x)).collect();
+        let listed: Vec<String> = collide.iter().map(|x| py_repr(x)).collect();
         return Err(Error::parameter(format!(
             "Cannot group a report by [{}]: the name(s) collide with the columns the report emits.",
             listed.join(", ")
@@ -348,7 +349,7 @@ fn dims_of_columns(columns: &[String]) -> String {
         .iter()
         .filter_map(|c| c.strip_suffix("_min"))
         .filter(|c| columns.contains(&format!("{c}_max")))
-        .map(along::py_repr)
+        .map(py_repr)
         .collect();
     names.sort();
     names.dedup();
@@ -387,7 +388,7 @@ fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
         if a.values.is_valid(i) {
             return match &a.values {
                 AttrValues::Str(v) => v.value(i).to_string(),
-                AttrValues::Num(v) => python_float(v.value(i)),
+                AttrValues::Num(v) => py_float(v.value(i)),
                 AttrValues::Bool(v) => if v.value(i) { "True" } else { "False" }.into(),
                 AttrValues::Ticks(v) => v.value(i).to_string(),
             };
@@ -398,25 +399,6 @@ fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
         [one] if matches!(one.values, AttrValues::Bool(_)) => "<NA>".into(),
         _ => "nan".into(),
     }
-}
-
-/// A float as Python's `repr` spells it.
-pub fn python_float(x: f64) -> String {
-    if x.is_nan() {
-        return "nan".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "inf" } else { "-inf" }.into();
-    }
-    let plain = format!("{x:?}");
-    if x != 0.0 && (x.abs() >= 1e16 || x.abs() < 1e-4) {
-        let e = format!("{x:e}");
-        let (m, exp) = e.split_once('e').expect("an exponent");
-        let exp: i32 = exp.parse().expect("an integer");
-        let sign = if exp < 0 { '-' } else { '+' };
-        return format!("{m}e{sign}{:02}", exp.abs());
-    }
-    plain
 }
 
 /// One cell's seams and envelope.

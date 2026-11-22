@@ -22,6 +22,7 @@ use crate::relation::defs::Terms;
 use crate::relation::{Family, Relation};
 use crate::values::Num;
 use crate::values::exact::rint;
+use crate::values::text::{py_float, py_repr};
 use crate::values::{DType, Frac};
 
 /// How conflicting attrs within an output are settled.
@@ -242,7 +243,7 @@ fn shown(x: Num, time: bool) -> String {
     } else {
         match x.int_value() {
             Some(v) => v.to_string(),
-            None => super::report::python_float(x.as_f64()),
+            None => py_float(x.as_f64()),
         }
     }
 }
@@ -262,7 +263,7 @@ pub fn plan(
     if !columns.contains(&format!("{name}_min")) && !rel.is_empty() {
         return Err(Error::chunk(format!(
             "No patch in the spool has a {} dimension to chunk.",
-            along::py_repr(name)
+            py_repr(name)
         )));
     }
     let group = group_names(args.group, args.kind_names, &columns)?;
@@ -671,7 +672,7 @@ fn plan_as<T: Label>(
                 "A single sample along {} is larger than the requested size of {{value}} in {} \
                  partition(s), so those patches contain one sample each and exceed the request. \
                  Chunk another dimension first to make them smaller.",
-                along::py_repr(name),
+                py_repr(name),
                 out.clamped
             ),
         });
@@ -726,7 +727,7 @@ fn no_segments<T: Label>(
         let template = format!(
             "Could not chunk. The requested chunk length {{}} is shorter than the sample step \
              along {} ({}). Use a larger chunk length.",
-            escape(&along::py_repr(name)),
+            escape(&py_repr(name)),
             escape(&least)
         );
         return Error::new(Kind::Chunk, template, vec![Arg::Input(0)]);
@@ -747,13 +748,13 @@ fn no_segments<T: Label>(
     let unit = planner.parts.order[planner.parts.starts[p]];
     let unit = units_of(unit).unwrap_or_default();
     let longest = if time {
-        format!("{} s", super::report::python_float(longest / 1e9))
+        format!("{} s", py_float(longest / 1e9))
     } else {
         let int = planner.parts.step[p].is_some_and(Num::is_int);
         let text = if int && T::TICKS {
             (longest as i64).to_string()
         } else {
-            super::report::python_float(longest)
+            py_float(longest)
         };
         format!("{text} {unit}").trim().to_string()
     };
@@ -763,7 +764,7 @@ fn no_segments<T: Label>(
         "Could not chunk. The longest contiguous segment along {} is {}, shorter than the \
          requested chunk value of {requested}. Use a smaller chunk value, a larger tolerance to \
          join segments separated by gaps, or keep_partial=True to keep the short segments.",
-        escape(&along::py_repr(name)),
+        escape(&py_repr(name)),
         escape(&longest)
     );
     Error::new(Kind::Chunk, template, vec![Arg::Input(given)])
@@ -870,21 +871,21 @@ fn size_samples<T: Label>(
             "Cannot chunk by data size along {}: the patch relation carries no dtype \
              information. Hand-built dataframes and spools indexed by an older DASCore lack it; \
              delete and rebuild the index, or pass an explicit length instead of a size.",
-            along::py_repr(name)
+            py_repr(name)
         )));
     };
     let Some(slab) = slab_samples(rel, name, &positions) else {
         return Err(Error::chunk(format!(
             "Cannot chunk by data size along {}: the sample count of another dimension cannot \
              be determined from its envelope (missing or non-uniform sampling).",
-            along::py_repr(name)
+            py_repr(name)
         )));
     };
     let step = if time { size_step / 1e9 } else { size_step };
     if !step.is_finite() || step == 0.0 {
         return Err(Error::chunk(format!(
             "Cannot chunk by data size along {}: the sampling interval is unknown.",
-            along::py_repr(name)
+            py_repr(name)
         )));
     }
     let per_sample = dtype.itemsize() as f64 * slab as f64;

@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Error, Kind, Result};
-use crate::ids::json::float_repr;
 use crate::index::base::{Directory, Standing};
 use crate::index::hive::Rules;
 use crate::index::host::{Category, Host, Scan};
@@ -17,6 +16,7 @@ use crate::index::sync::{self, Stored};
 use crate::index::walk::{self, abs_of};
 use crate::index::write::{self, Move, Wrote};
 use crate::index::{order, records::Attr};
+use crate::values::text::py_float;
 
 /// What an update is asked to do.
 #[derive(Clone, Debug, Default)]
@@ -49,8 +49,8 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
              files with snap={snap} and max_shift={}.",
             dir.root.display(),
             meta.snap.as_deref().unwrap_or("None"),
-            meta.max_shift.map_or("None".to_string(), float_repr),
-            float_repr(*shift)
+            meta.max_shift.map_or("None".to_string(), py_float),
+            py_float(*shift)
         );
         host.warn(Category::User, &msg)?;
         dir.write(write::clear)?;

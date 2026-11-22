@@ -8,6 +8,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::error::{Error, Kind, Result};
 use crate::index::schema::{self, INDEX_VERSION, TABLES, WHAT_IS_THIS};
+use crate::values::text::py_list;
 
 /// What a new index records beside its schema.
 pub struct Fresh<'a> {
@@ -286,10 +287,4 @@ pub struct Metadata {
     pub patch_count: i64,
     pub snap: Option<String>,
     pub max_shift: Option<f64>,
-}
-
-/// A list of names as Python prints a sorted list of strings.
-pub fn py_list(names: &[String]) -> String {
-    let items: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
-    format!("[{}]", items.join(", "))
 }

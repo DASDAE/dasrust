@@ -13,6 +13,7 @@ use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{RunRow, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::Num;
+use crate::values::text::py_repr;
 
 /// What converts units, which only pint knows.
 pub trait Units {
@@ -249,15 +250,6 @@ pub fn usable(
         py_repr(&read.name),
         rows.join(", ")
     )))
-}
-
-/// A string as Python's `repr` gives it.
-pub fn py_repr(s: &str) -> String {
-    if s.contains('\'') && !s.contains('"') {
-        format!("\"{s}\"")
-    } else {
-        format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
-    }
 }
 
 /// Envelopes of compatible units re-spelled in one unit per

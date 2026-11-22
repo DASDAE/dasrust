@@ -16,6 +16,7 @@ use super::report::group_names;
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow};
 use crate::relation::{Family, Relation};
+use crate::values::text::py_repr;
 
 /// What `concatenate` was asked.
 pub struct Args<'a> {
@@ -90,11 +91,11 @@ fn collision(rel: &Relation, name: &str, rows: &[usize]) -> Result<()> {
             })
     };
     if rows.iter().any(|&i| named.iter().any(|c| states(c, i))) {
-        let listed: Vec<String> = named.iter().map(|x| along::py_repr(x)).collect();
+        let listed: Vec<String> = named.iter().map(|x| py_repr(x)).collect();
         return Err(Error::parameter(format!(
             "Cannot concatenate along the new dimension {}: the attributes [{}] would \
              describe it. Rename them first.",
-            along::py_repr(name),
+            py_repr(name),
             listed.join(", ")
         )));
     }
@@ -174,7 +175,7 @@ pub fn plan(
                  coordinate is all missing. This follows reducing the dimension with the default \
                  dim_reduce='empty'; reduce with dim_reduce='min' (or another reducer) to keep a \
                  label per patch.",
-                along::py_repr(name)
+                py_repr(name)
             ),
         });
     }

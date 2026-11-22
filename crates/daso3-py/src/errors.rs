@@ -82,9 +82,9 @@ fn format<'py>(
 }
 
 /// A dascore exception, by class name, with a message.
-pub fn dascore(py: Python<'_>, class: &str, message: impl Into<String>) -> PyErr {
+pub fn dascore<'py>(py: Python<'py>, class: &str, message: impl IntoPyObject<'py>) -> PyErr {
     let exceptions = py.import("dascore.exceptions");
-    match exceptions.and_then(|m| m.getattr(class)?.call1((message.into(),))) {
+    match exceptions.and_then(|m| m.getattr(class)?.call1((message,))) {
         Ok(exc) => PyErr::from_value(exc),
         Err(e) => e,
     }

@@ -52,7 +52,10 @@ pub fn text<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     coerce
         .call1((values,))
         .map_err(|e| match e.is_instance_of::<PyValueError>(py) {
-            true => dascore(py, "CoordError", e.value(py).to_string()),
+            true => e
+                .value(py)
+                .str()
+                .map_or_else(|f| f, |m| dascore(py, "CoordError", m)),
             false => e,
         })
 }

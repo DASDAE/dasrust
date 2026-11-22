@@ -1467,17 +1467,23 @@ const GET_COORD: [&str; 14] = [
     "runs", "sources", "snap",
 ];
 
+/// Refuse a keyword `get_coord` does not take.
+fn known_keyword(key: &Bound<'_, PyAny>) -> PyResult<()> {
+    let name: String = key.extract()?;
+    if GET_COORD.contains(&name.as_str()) {
+        return Ok(());
+    }
+    let msg = format!("get_coord() got an unexpected keyword argument '{name}'");
+    Err(PyTypeError::new_err(msg))
+}
+
 /// `get_coord(**kwargs)`, Nones left out; a coordinate given as data comes
 /// back as the same object.
 pub fn get_coord_with<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
     let py = kwargs.py();
     let given = PyDict::new(py);
     for (key, value) in kwargs.iter() {
-        let name: String = key.extract()?;
-        if !GET_COORD.contains(&name.as_str()) {
-            let msg = format!("get_coord() got an unexpected keyword argument '{name}'");
-            return Err(PyTypeError::new_err(msg));
-        }
+        known_keyword(&key)?;
         if !value.is_none() {
             given.set_item(key, value)?;
         }
@@ -1505,7 +1511,19 @@ pub fn get_coord<'py>(
     py: Python<'py>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    get_coord_with(&kwargs.cloned().unwrap_or_else(|| PyDict::new(py)))
+    // read in the order get_coord declares its keywords, not the caller's
+    let ordered = PyDict::new(py);
+    if let Some(kwargs) = kwargs {
+        for key in kwargs.keys() {
+            known_keyword(&key)?;
+        }
+        for name in GET_COORD {
+            if let Some(value) = kwargs.get_item(name)? {
+                ordered.set_item(name, value)?;
+            }
+        }
+    }
+    get_coord_with(&ordered)
 }
 
 /// Monotonic coordinates joined into one, these units set on it.

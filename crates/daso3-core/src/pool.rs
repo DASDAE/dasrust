@@ -87,51 +87,91 @@ mod threaded {
     use rayon::prelude::*;
 
     /// The process the pool was started in, and the pool.
-    static POOL: Mutex<Option<(u32, Arc<rayon::ThreadPool>)>> = Mutex::new(None);
+    pub(super) static POOL: Mutex<Option<(u32, Arc<rayon::ThreadPool>)>> = Mutex::new(None);
 
-    /// This process's pool. One inherited through a fork has no threads
-    /// behind it; it is left alone, since dropping it would wait on them.
-    fn pool() -> Arc<rayon::ThreadPool> {
+    /// This process's pool, None where its threads could not start (the
+    /// system's limits), which leaves the work to the calling thread and
+    /// the next call to try again. One inherited through a fork has no
+    /// threads behind it; it is left alone, since dropping it would wait on
+    /// them.
+    pub fn pool() -> Option<Arc<rayon::ThreadPool>> {
         let pid = std::process::id();
         let mut held = locked(&POOL);
-        if let Some((owner, pool)) = held.as_ref() {
-            if *owner == pid {
-                return pool.clone();
-            }
+        if let Some((owner, pool)) = held.as_ref()
+            && *owner == pid
+        {
+            return Some(pool.clone());
         }
         if let Some((_, inherited)) = held.take() {
             std::mem::forget(inherited);
         }
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(super::threads())
-            .thread_name(|i| format!("daso3-{i}"))
+            .spawn_handler(spawn)
             .build()
-            .expect("the engine pool starts");
+            .ok()?;
         let pool = Arc::new(pool);
         *held = Some((pid, pool.clone()));
-        pool
+        Some(pool)
     }
 
-    pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+    #[cfg(test)]
+    thread_local! {
+        /// Whether this thread's pool starts refuse their threads.
+        pub static REFUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Start one of the pool's threads.
+    fn spawn(thread: rayon::ThreadBuilder) -> std::io::Result<()> {
+        #[cfg(test)]
+        if REFUSE.get() {
+            return Err(std::io::Error::other("the system refused a thread"));
+        }
+        let name = format!("daso3-{}", thread.index());
+        std::thread::Builder::new()
+            .name(name)
+            .spawn(|| thread.run())?;
+        Ok(())
+    }
+
+    /// The pool to split work across, None for one thread.
+    pub fn parallel() -> Option<Arc<rayon::ThreadPool>> {
+        if super::threads() > 1 { pool() } else { None }
+    }
+
+    pub fn map<T: Send>(
+        pool: &rayon::ThreadPool,
+        n: usize,
+        f: impl Fn(usize) -> T + Sync + Send,
+    ) -> Vec<T> {
         let min = super::PARALLEL;
-        pool().install(|| (0..n).into_par_iter().with_min_len(min).map(f).collect())
+        pool.install(|| (0..n).into_par_iter().with_min_len(min).map(f).collect())
     }
 
-    pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-        pool().install(|| (0..n).into_par_iter().map(f).collect())
+    pub fn each<T: Send>(
+        pool: &rayon::ThreadPool,
+        n: usize,
+        f: impl Fn(usize) -> T + Sync + Send,
+    ) -> Vec<T> {
+        pool.install(|| (0..n).into_par_iter().map(f).collect())
     }
 
-    pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
+    pub fn all(
+        pool: &rayon::ThreadPool,
+        n: usize,
+        f: impl Fn(usize) -> bool + Sync + Send,
+    ) -> bool {
         let min = super::PARALLEL;
-        pool().install(|| (0..n).into_par_iter().with_min_len(min).all(f))
+        pool.install(|| (0..n).into_par_iter().with_min_len(min).all(f))
     }
 
     pub fn alongside<R>(
+        pool: &rayon::ThreadPool,
         n: usize,
         work: impl Fn(usize) + Sync + Send,
         meanwhile: impl FnOnce() -> R,
     ) -> R {
-        pool().in_place_scope(|scope| {
+        pool.in_place_scope(|scope| {
             scope.spawn(|_| (0..n).into_par_iter().for_each(&work));
             meanwhile()
         })
@@ -141,8 +181,10 @@ mod threaded {
 /// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
 pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_family = "wasm"))]
-    if n >= PARALLEL && threads() > 1 {
-        return threaded::map(n, f);
+    if n >= PARALLEL
+        && let Some(pool) = threaded::parallel()
+    {
+        return threaded::map(&pool, n, f);
     }
     (0..n).map(f).collect()
 }
@@ -151,8 +193,10 @@ pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// on the system, such as listing directories.
 pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_family = "wasm"))]
-    if n > 1 && threads() > 1 {
-        return threaded::each(n, f);
+    if n > 1
+        && let Some(pool) = threaded::parallel()
+    {
+        return threaded::each(&pool, n, f);
     }
     (0..n).map(f).collect()
 }
@@ -161,26 +205,28 @@ pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// `PARALLEL` items.
 pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
     #[cfg(not(target_family = "wasm"))]
-    if n >= PARALLEL && threads() > 1 {
-        return threaded::all(n, f);
+    if n >= PARALLEL
+        && let Some(pool) = threaded::parallel()
+    {
+        return threaded::all(&pool, n, f);
     }
     (0..n).all(f)
 }
 
 /// `work` of each of `0..n` on the pool, one item a task, while the calling
-/// thread runs `meanwhile`; returns once both are done.
+/// thread runs `meanwhile`; returns once both are done. Without a pool the
+/// calling thread runs the work first.
 pub fn alongside<R>(
     n: usize,
     work: impl Fn(usize) + Sync + Send,
     meanwhile: impl FnOnce() -> R,
 ) -> R {
     #[cfg(not(target_family = "wasm"))]
-    return threaded::alongside(n, work, meanwhile);
-    #[cfg(target_family = "wasm")]
-    {
-        (0..n).for_each(work);
-        meanwhile()
+    if let Some(pool) = threaded::pool() {
+        return threaded::alongside(&pool, n, work, meanwhile);
     }
+    (0..n).for_each(work);
+    meanwhile()
 }
 
 #[cfg(test)]
@@ -209,6 +255,24 @@ mod tests {
         );
         assert!(out);
         assert_eq!(done.into_inner(), 8);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn work_runs_here_when_no_thread_starts() {
+        threaded::REFUSE.set(true);
+        locked(&threaded::POOL).take();
+        let n = 2 * PARALLEL;
+        assert_eq!(map(n, |i| i).len(), n);
+        assert_eq!(each(3, |i| i), [0, 1, 2]);
+        assert!(all(n, |i| i < n));
+        let calling = std::thread::current().id();
+        assert!(alongside(
+            2,
+            |_| (),
+            || std::thread::current().id() == calling
+        ));
+        threaded::REFUSE.set(false);
     }
 
     #[test]

@@ -215,7 +215,7 @@ pub fn exact_fraction(x: f64) -> Option<Option<Frac>> {
 }
 
 /// `dc.to_timedelta64(seconds)` of a float, as a step.
-fn seconds_step(seconds: f64) -> Option<Step> {
+pub fn seconds_step(seconds: f64) -> Option<Step> {
     if !seconds.is_finite() {
         return Some(Step::Num(Num::Time(crate::values::NAT, TimeTy::ns(true))));
     }

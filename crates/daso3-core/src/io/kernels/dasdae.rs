@@ -21,7 +21,7 @@ use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
+use crate::io::h5::{self, Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
@@ -428,7 +428,7 @@ fn first_sample(node: &Obj) -> Result<Num> {
 /// order, int64 viewed as nanosecond times where flagged, text decoded.
 fn stored_array(node: &Obj) -> Result<Arc<Store>> {
     let (ds, info) = node.dataset().ok_or_else(|| Decline::new("a group"))?;
-    let shape: Vec<usize> = info.shape.iter().map(|x| *x as usize).collect();
+    let shape = h5::sizes(&info.shape)?;
     let attrs = &node.attrs;
     if truthy(attrs, "is_string")? {
         return text_array(node, shape);
@@ -436,10 +436,10 @@ fn stored_array(node: &Obj) -> Result<Arc<Store>> {
     let Elem::Num(num, big) = info.elem else {
         return declined("labels of a type not read natively");
     };
-    let count: usize = shape.iter().product();
+    let size = h5::bytes_of(&info.shape, num.size())?;
     // in its stored order, which the coordinate's dtype keeps
     let bytes = ds.read_raw_bytes()?;
-    if bytes.len() != count * num.size() {
+    if bytes.len() != size {
         return declined("labels of another size");
     }
     let dtype = match time_view(attrs)? {
@@ -457,9 +457,9 @@ fn text_array(node: &Obj, shape: Vec<usize>) -> Result<Arc<Store>> {
     let Elem::Fixed(width, padding) = info.elem else {
         return declined("text labels of another type");
     };
+    let count = h5::bytes_of(&info.shape, 1)?;
     let raw = ds.read_raw_bytes()?;
-    let count: usize = shape.iter().product();
-    if width == 0 || raw.len() < width * count || count == 0 {
+    if width == 0 || raw.len() / width < count || count == 0 {
         return declined("text labels not read natively");
     }
     let items: Vec<String> = raw
@@ -487,7 +487,11 @@ fn text_array(node: &Obj, shape: Vec<usize>) -> Result<Arc<Store>> {
             None => return declined("text labels of another dtype"),
         }
     };
-    let mut bytes = Vec::with_capacity(count * chars * 4);
+    let room = count.checked_mul(chars).and_then(|n| n.checked_mul(4));
+    let mut bytes = Vec::new();
+    if room.is_none_or(|n| bytes.try_reserve_exact(n).is_err()) {
+        return declined("text labels too wide to hold");
+    }
     for item in &items {
         let mut taken = 0;
         for c in item.chars().take(chars) {

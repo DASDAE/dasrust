@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
-use crate::io::h5::{Decline, Elem, File, Obj, Result, declined};
+use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined};
 use crate::io::readers::Mirror;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
@@ -145,7 +145,8 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
     let Elem::Num(num, big) = info.elem else {
         return Err(Decline::new("values of a type not read natively"));
     };
-    let shape: Vec<usize> = info.shape.iter().map(|x| *x as usize).collect();
+    let shape = h5::sizes(&info.shape)?;
+    h5::bytes_of(&info.shape, num.size())?;
     let store = crate::values::Store::new(num.dtype(), big, shape, ds.read_raw_bytes()?);
     store
         .column()

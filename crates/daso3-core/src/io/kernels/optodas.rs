@@ -309,8 +309,8 @@ fn scaled_read(
     let Some(scale) = scale else {
         return read::stored_window(file, ds, info, windows, out);
     };
-    let count = windows.iter().map(|(a, z)| z - a).product::<u64>() as usize;
-    let mut raw = vec![0u8; count * stored.dtype.itemsize()];
+    let count: Vec<u64> = windows.iter().map(|(a, z)| z - a).collect();
+    let mut raw = vec![0u8; crate::io::h5::bytes_of(&count, stored.dtype.itemsize())?];
     read::window(file, ds, info, windows, &mut raw)?;
     scaled(&raw, &CoordDType::native(stored.dtype), dtype, scale, out)
 }

@@ -10,7 +10,7 @@ use super::layout::{self, Chunk};
 use super::open::File;
 use super::tree::DsInfo;
 use super::values::Elem;
-use super::{Decline, Result};
+use super::{Decline, Result, bytes_of};
 use hdf5_reader::Dataset;
 
 /// The item size and byte order of a dataset this reads.
@@ -130,7 +130,7 @@ fn read_window(
         return Err(Decline::new("a window past the stored extent"));
     }
     let count: Vec<u64> = windows.iter().map(|(a, z)| z - a).collect();
-    if out.len() != count.iter().product::<u64>() as usize * item {
+    if out.len() != bytes_of(&count, item)? {
         return Err(Decline::new("a buffer of another size"));
     }
     if out.is_empty() {
@@ -162,7 +162,7 @@ fn plain_rows(
 ) -> Result<()> {
     let layout = info.layout.as_ref().expect("a plain layout");
     let shape = &info.shape;
-    let row = shape[1..].iter().product::<u64>() as usize * item;
+    let row = bytes_of(&shape[1..], item)?;
     let (r0, r1) = windows[0];
     let per = layout.chunk_rows as u64;
     let trailing_whole = windows[1..]
@@ -172,16 +172,16 @@ fn plain_rows(
     let mut scratch = if trailing_whole {
         vec![]
     } else {
-        vec![0u8; (r1 - r0) as usize * row]
+        vec![0u8; bytes_of(&[r1 - r0], row)?]
     };
     let rows: &mut [u8] = if trailing_whole { out } else { &mut scratch };
     let (mut done, mut r) = (0usize, r0);
     while r < r1 {
         let chunk = r / per;
         let end = ((chunk + 1) * per).min(r1);
-        let base = *layout
-            .offsets
-            .get(chunk as usize)
+        let base = *usize::try_from(chunk)
+            .ok()
+            .and_then(|c| layout.offsets.get(c))
             .ok_or_else(|| Decline::new("a row past the layout"))?;
         let len = (end - r) as usize * row;
         let at = base as u64 + (r - chunk * per) * row as u64;
@@ -236,9 +236,14 @@ fn chunked(
         // unwritten chunks hold the fill value, which the crate supplies
         return whole(ds, info, windows, count, item, out);
     }
-    let chunk_bytes = dims.iter().product::<u64>() as usize * item;
+    let chunk_bytes = bytes_of(&dims, item)?;
     for chunk in found {
-        let mut raw = vec![0u8; chunk.size as usize];
+        // a chunk's stated size is bounded by the file before it is allocated
+        let end = chunk.address.checked_add(chunk.size);
+        if end.is_none_or(|end| end > file.stat.size) {
+            return Err(Decline::new("a chunk past the end of the file"));
+        }
+        let mut raw = vec![0u8; bytes_of(&[chunk.size], 1)?];
         file.read_at(&mut raw, chunk.address)
             .map_err(|e| Decline::new(e.to_string()))?;
         // Bounded one past the chunk's size, as the crate bounds its own
@@ -290,8 +295,9 @@ fn whole(
     item: usize,
     out: &mut [u8],
 ) -> Result<()> {
+    let size = bytes_of(&info.shape, item)?;
     let all = ds.read_raw_bytes()?;
-    if all.len() != info.shape.iter().product::<u64>() as usize * item {
+    if all.len() != size {
         return Err(Decline::new("a dataset of another size"));
     }
     let from: Vec<u64> = windows.iter().map(|w| w.0).collect();

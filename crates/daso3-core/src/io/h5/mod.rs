@@ -41,3 +41,38 @@ pub type Result<T> = std::result::Result<T, Decline>;
 pub fn declined<T>(why: impl Into<String>) -> Result<T> {
     Err(Decline::new(why))
 }
+
+/// A shape a file states, in memory's sizes; declined where one cannot be.
+pub fn sizes(shape: &[u64]) -> Result<Vec<usize>> {
+    shape.iter().map(|&n| size(n)).collect()
+}
+
+/// The bytes `shape`'s samples of `item` bytes take; declined where they
+/// overflow the address space, as a corrupt file's may.
+pub fn bytes_of(shape: &[u64], item: usize) -> Result<usize> {
+    shape
+        .iter()
+        .try_fold(item, |n, &k| size(k)?.checked_mul(n).ok_or_else(too_large))
+}
+
+fn size(n: u64) -> Result<usize> {
+    usize::try_from(n).map_err(|_| too_large())
+}
+
+fn too_large() -> Decline {
+    Decline::new("a size past the address space")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_past_the_address_space_decline() {
+        assert_eq!(bytes_of(&[3, 4], 8), Ok(96));
+        assert_eq!(bytes_of(&[], 8), Ok(8));
+        assert!(bytes_of(&[u64::MAX, 2], 1).is_err());
+        assert!(bytes_of(&[1 << 62], 8).is_err());
+        assert_eq!(sizes(&[2, 5]), Ok(vec![2, 5]));
+    }
+}

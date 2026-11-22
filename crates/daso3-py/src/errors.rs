@@ -103,6 +103,15 @@ fn format<'py>(
         .extract()
 }
 
+/// A dascore exception, by class name, with a message.
+pub fn dascore(py: Python<'_>, class: &str, message: impl Into<String>) -> PyErr {
+    let exceptions = py.import("dascore.exceptions");
+    match exceptions.and_then(|m| m.getattr(class)?.call1((message.into(),))) {
+        Ok(exc) => PyErr::from_value(exc),
+        Err(e) => e,
+    }
+}
+
 /// The exception an engine error is raised as.
 pub fn to_py(py: Python<'_>, error: Error, this: Option<&Bound<'_, PyAny>>) -> PyErr {
     to_py_with(py, error, this, &[])
@@ -137,18 +146,7 @@ pub fn to_py_with<'py>(
         Ok(m) => m,
         Err(e) => return e,
     };
-    let dascore = |name: &str| -> PyErr {
-        match py
-            .import("dascore.exceptions")
-            .and_then(|m| m.getattr(name))
-        {
-            Ok(class) => match class.call1((message.clone(),)) {
-                Ok(exc) => PyErr::from_value(exc),
-                Err(e) => e,
-            },
-            Err(e) => e,
-        }
-    };
+    let dascore = |name: &str| dascore(py, name, message.clone());
     let err = match error.kind {
         Kind::Coord => dascore("CoordError"),
         Kind::Parameter => dascore("ParameterError"),

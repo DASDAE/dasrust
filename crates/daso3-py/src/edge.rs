@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use crate::convert::numpy;
+use crate::errors::dascore;
 use crate::py::{none, obj, time_like};
 
 /// The unit string a units argument names, spelled as dascore spells it.
@@ -47,17 +49,12 @@ pub fn dtype<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny
 pub fn text<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = values.py();
     let coerce = python!(py, "dascore.utils.array", "_coerce_text_array")?;
-    coerce.call1((values,)).map_err(|e| {
-        if e.is_instance_of::<pyo3::exceptions::PyValueError>(py) {
-            let class = python!(py, "dascore.exceptions", "CoordError");
-            match class.and_then(|c| c.call1((e.value(py).str()?,))) {
-                Ok(exc) => PyErr::from_value(exc),
-                Err(other) => other,
-            }
-        } else {
-            e
-        }
-    })
+    coerce
+        .call1((values,))
+        .map_err(|e| match e.is_instance_of::<PyValueError>(py) {
+            true => dascore(py, "CoordError", e.value(py).to_string()),
+            false => e,
+        })
 }
 
 /// Labels as get_coord reads them: tz-aware times in UTC, at least 1-D (but
@@ -261,8 +258,7 @@ pub fn reduced<'py>(
     };
     let Some(func) = func else {
         let msg = "dim_reduce must be 'empty', 'squeeze' or valid aggregator.";
-        let class = python!(py, "dascore.exceptions", "ParameterError")?;
-        return Err(PyErr::from_value(class.call1((msg,))?));
+        return Err(dascore(py, "ParameterError", msg));
     };
     let values = coord.getattr("values")?;
     let out = if time_like(&values)? {

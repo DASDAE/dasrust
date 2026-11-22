@@ -449,3 +449,19 @@ class TestPlanSamples:
         with pytest.raises(dascore.exceptions.CoordError):
             selected(dascore)
         assert selected(daso3).get_array("x").tolist() == [125, 126]
+
+
+class TestGlobs:
+    """Globs read labels as SQLite's GLOB does."""
+
+    @pytest.mark.parametrize(
+        ("label", "pattern", "matched"),
+        [("a\x00b", "a*b", False), ("\ud800", "\ufffd*", True)],
+        ids=["nul", "surrogate"],
+    )
+    def test_labels_read_as_sqlite_reads_them(self, label, pattern, matched):
+        """A NUL ends a label, and a lone surrogate reads as U+FFFD."""
+        data = np.array([label, "c"])
+        for dc, want in ((daso3, matched), (dascore, not matched)):
+            _, indexer = dc.get_coord(data=data).select(pattern)
+            assert bool(np.asarray(indexer)[0]) is want, dc.__name__

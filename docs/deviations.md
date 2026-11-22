@@ -28,6 +28,12 @@ A string coordinate keeps a label holding a lone surrogate as Python holds it. A
 
 Test: `tests/core/test_review_r2.py::TestLabels::test_a_spool_envelope_replaces_a_surrogate`.
 
+### Globs read labels as SQLite's GLOB does
+
+A glob selecting string labels (a string coordinate's `select`, a spool's string attrs) is matched by the bundled SQLite's own `sqlite3_strglob`, the matcher the index's SQL `GLOB` runs, so a spool in memory and one on an index file select alike. SQLite reads text as UTF-8 C strings: a label holding a NUL is matched up to the NUL, and a lone surrogate, which a string coordinate keeps as Python does, is matched as U+FFFD. dascore's regex translation (`glob_to_regex`) reads every code point, so `"a*b"` selects `"a\x00b"` there and not here, and `"\ufffd*"` selects `"\ud800"` here and not there.
+
+Test: `tests/core/test_deviations.py::TestGlobs`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager

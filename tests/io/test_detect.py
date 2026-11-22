@@ -11,6 +11,7 @@ built-in, the previous file's hint), and files the engine leaves to dascore.
 import importlib
 import itertools
 import os
+import struct
 
 import dascore as dc
 import h5py
@@ -445,6 +446,27 @@ class TestFiles:
         with h5py.File(path, "w") as h5:
             h5["x"] = np.arange(3)
         assert _engine.native_format(path) == "unknown"
+        _same_as_dascore(path)
+
+    @pytest.mark.parametrize("version", [5, 6, 7])
+    def test_sac_header(self, tmp_path, version):
+        """An HDF5 file whose free bytes hold a SAC header of a version SAC
+        reads is dascore's to judge (it claims SAC); of another, unknown.
+        """
+        path = tmp_path / "sac.h5"
+        with h5py.File(path, "w", libver="earliest") as h5:
+            h5["x"] = np.arange(3)
+        raw = bytearray(path.read_bytes())
+        footer = 22 * 8 if version == 7 else 0
+        raw += bytes(-(len(raw) - 632 - footer) % 4)
+        npts = (len(raw) - 632 - footer) // 4
+        assert not any(raw[280:440]), "the header's bytes are free"
+        # version, sample count, file type and evenly sampled, little-endian
+        for at, value in ((304, version), (316, npts), (340, 1), (420, 1)):
+            raw[at : at + 4] = struct.pack("<i", value)
+        path.write_bytes(bytes(raw))
+        native = _engine.native_format(path)
+        assert native == ("unknown" if version == 5 else None)
         _same_as_dascore(path)
 
     def test_missing(self, tmp_path):

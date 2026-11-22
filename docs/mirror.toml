@@ -3,7 +3,7 @@
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
 [pin]
-dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
+dascore = "2acc27c4dc392f96cca9b4d14a15e8b2609c9cfd"
 
 ["crates/daso3-core/src/coords/exact_grid.rs"]
 "dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
@@ -65,7 +65,7 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-core/src/coords/select.rs"]
 "dascore.core.coords.NumericCoord.select" = "03c2d07758e2ca9ed0f7ef3ff4dfcaa9"
-"dascore.core.coords.BaseCoord._get_compatible_value" = "48c034905eb2368e571849b780377b51"
+"dascore.core.coords.BaseCoord._get_compatible_value" = "4553e6d99219fee14de0464591e3cc91"
 "dascore.core.coords.BaseCoord._get_slice_tuple" = "8934b2722be6d213380ff31618a055cd"
 "dascore.core.coords.NumericCoord._get_index" = "d5dd5ef74977c6523337f7bbb5df2898"
 "dascore.core.coords.NumericCoord._get_float_index" = "2cc4a6331e1f6e2a648295446425569a"
@@ -90,7 +90,7 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 ["crates/daso3-core/src/coords/query.rs"]
 "dascore.core.coords.BaseCoord.coord_range" = "e972f3a9f1aa06f9f1518d2fe6918726"
 "dascore.core.coords.NumericCoord.coord_range" = "994670a293289927175e7313c3ac739c"
-"dascore.core.coords.BaseCoord.get_sample_count" = "dda0c8af234c970cb0fbd7ec4d25bbbb"
+"dascore.core.coords.BaseCoord.get_sample_count" = "0c914fa1ad7d178e7f64b0fceca8d25d"
 "dascore.core.coords.NumericCoord._samples_in" = "1eee6225eb20282ff77c0b4325bb22c3"
 "dascore.core.coords.BaseCoord.get_next_index" = "2c063f101c88dfbb6cb053b7f99502eb"
 "dascore.core.coords.NumericCoord.__eq__" = "ae61b6f843ae742fcaf0c9a55f278f85"
@@ -116,10 +116,10 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.core.coords.CoordSummary.to_coord" = "0f43c56a9c3383e4b343bca279afceb2"
 
 ["crates/daso3-core/src/coords/string.rs"]
-"dascore.core.coords.CoordString" = "a9b2b4f3dd1c0ea26abe79f8c9b49af3"
+"dascore.core.coords.CoordString" = "2c3b862e1bc8e48af9edbe3e8ae51866"
 
 ["crates/daso3-core/src/coords/request.rs"]
-"dascore.core.coords.get_coord" = "ef1610d2ed7eb6e1144f59071f5292c1"
+"dascore.core.coords.get_coord" = "8df072aaa29fc33a02551502185eb2f1"
 "dascore.core.coords.NumericCoord.new" = "38c74ceee6c760bea06779b69ae8f865"
 "dascore.core.coords.BaseCoord.update" = "a592679fc59c7aacd347e787f3a85d6f"
 "dascore.core.coords.NumericCoord.sort" = "4d2e2794c50588126571a6f0af9ced22"
@@ -173,11 +173,11 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.core.coordmanager.CoordManager.equals" = "ce165162f34e3227535a63d509bbc388"
 
 ["crates/daso3-py/src/edge.rs::bound"]
-"dascore.core.coords.BaseCoord._get_compatible_value" = "48c034905eb2368e571849b780377b51"
+"dascore.core.coords.BaseCoord._get_compatible_value" = "4553e6d99219fee14de0464591e3cc91"
 "dascore.core.coords.get_compatible_values" = "4dd99b604f1c2b6f986a8a5367ac1ab3"
 
 ["crates/daso3-py/src/edge.rs::labels"]
-"dascore.core.coords.get_coord" = "ef1610d2ed7eb6e1144f59071f5292c1"
+"dascore.core.coords.get_coord" = "8df072aaa29fc33a02551502185eb2f1"
 
 ["crates/daso3-py/src/edge.rs::reduced"]
 "dascore.core.coords.BaseCoord.reduce_coord" = "8a844e2d2d8949c34d22dfd19c9cbc84"
@@ -264,7 +264,7 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.index.query.apply_residuals" = "2adb636a1939811c64b3c3ce00dad920"
 
 ["crates/daso3-core/src/catalog/replay/mod.rs"]
-"dascore.utils.chunk_plan.patch_local_adjusted_envelopes" = "8f3bc01af8f57253481f5dfc514b6d75"
+"dascore.utils.chunk_plan.patch_local_adjusted_envelopes" = "25454f22dfad588220eb7354f19c0bd9"
 "dascore.io.index.catalog._residual_cuts_unmarked_rows" = "79cc225fb99b7b945063e0a6445b72bb"
 "dascore.io.index.catalog._forget_what_a_trim_invalidates" = "a7241005d7c81bcd82cc14a3bb6e14b8"
 
@@ -302,9 +302,9 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-core/src/plan/along.rs"]
 "dascore.utils.chunk_plan._prepare_relation" = "72b0f1d00e69a5d5cdc2fd2fc6beea71"
-"dascore.utils.chunk_plan._normalize_chunk_units" = "80640a5bf081f007e9e832a0d0ae7939"
+"dascore.utils.chunk_plan._normalize_chunk_units" = "34c6f4fe7c0c3945adcf49550fb796b1"
 "dascore.utils.chunk_plan._integer_ticks" = "4f27956b852bf065927473e284d44fae"
-"dascore.utils.chunk_plan._sample_lattices" = "a6ecb09f592c3296d6f2d816862d8640"
+"dascore.utils.chunk_plan._sample_lattices" = "a16697af75e51e07a5349121b4d9442e"
 "dascore.utils.chunk_plan.with_runs" = "b27139ef2a86bdcfeb934f7bd9cac78c"
 "dascore.core.spool.Spool._with_runs" = "61867069d52c6dd5f5dbc6b2fcaec542"
 "dascore.utils.chunk_plan._stretches" = "fb251f08963bf7519e47420788a302a0"
@@ -406,9 +406,9 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "858d98716188fa6cb96de243a43c5b30"
 "dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
 "dascore.utils.patch._concatenate_group" = "7e7a9ab48dcd4c28d5448d0dd33f3d2c"
-"dascore.core.spool.Spool._plan_frames" = "e08908fa6dff559636b9ab39469251a7"
+"dascore.core.spool.Spool._plan_frames" = "042ca776db3aba0a180d88ca86e9fd55"
 "dascore.io.index.planned._trim_loaded_member" = "009885170ffaaac99cb13e8be505212a"
-"dascore.io.index.planned._with_source_range" = "41a2154f4a039e4fdf386ba6242ced72"
+"dascore.io.index.planned._with_source_range" = "9e101c0462cb1169c5e61132e6d24ef4"
 "dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
 "dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
 "dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
@@ -477,6 +477,8 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.puniu.utils._text" = "1624ceaf18575cf9273aa72e018c0cf4"
 "dascore.io.puniu.utils._version" = "ea3f22e2acaec3ed6493eb4344887517"
 "dascore.io.rsf.core.RSFV1.get_version" = "83ceba42250768a22c9c1168f79832e5"
+"dascore.io.sac.core.SacV6.get_version" = "78593334f5c8695a6c23ce0391f9db8c"
+"dascore.io.sac.utils._read_header" = "afdabfc57c4b335d64d2be70b2ab06d8"
 "dascore.io.segy.core.SegyV1_0.get_version" = "fb87d1ae3fe5d1ca2412b6f96be01720"
 "dascore.io.sentek.core.SentekV5.get_version" = "b6e4cc07e54fb5092f59376dcf2a50e4"
 "dascore.io.silixah5.core.SilixaH5V1.get_version" = "fa9395c5f03e6afdfbd4bed47cad9df2"
@@ -605,7 +607,7 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.febus.a1utils._flatten_febus_info" = "57d6d65f301cee2dcafde27f8818cda6"
 "dascore.io.febus.a1utils._get_block_time" = "9a9c3922bb531993ab4d61dbb6ac1d37"
 "dascore.io.febus.a1utils._get_distance_coord" = "521ed9b43cad28a0ec2104426a20e8f3"
-"dascore.io.febus.a1utils._get_febus_attrs" = "5e818391a0e26e38ef169ae4c5a93dbb"
+"dascore.io.febus.a1utils._get_febus_attrs" = "9c699751504a9a3e9eea5912763ed0c8"
 "dascore.io.febus.a1utils._get_febus_coord_manager" = "2c6284f2bc2ef67705d4f4b5fd436046"
 "dascore.io.febus.a1utils._get_source_patch_key" = "76a9a0d8a07c2215df3300eb7b807bba"
 "dascore.io.febus.a1utils._get_time_coord" = "3af5af198dd100146b895426113a650c"
@@ -739,7 +741,7 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 
 ["crates/daso3-core/src/assemble/collapse.rs"]
 "dascore.io.index.planned.collapse_working_df" = "076de924c4aa2bbcbf70dbdea0d8a121"
-"dascore.io.index.planned.derived_catalog" = "649393a2fc64318aa6d5eb2ae25c5b6d"
+"dascore.io.index.planned.derived_catalog" = "7448cc9c6b82ec162d633d11c87c7dea"
 
 ["crates/daso3-py/src/spool/load.rs"]
 "dascore.io.index.catalog.PatchCatalog.resolve_row" = "d20cdffca24a81e812032621d705703c"

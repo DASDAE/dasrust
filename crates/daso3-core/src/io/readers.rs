@@ -30,7 +30,7 @@ pub fn pin() -> &'static str {
         .expect("the manifest states its pin")
 }
 
-/// Whether a dascore version (`0.1.26.dev722+gfbaf8732d`) is a build of the
+/// Whether a dascore version (`0.1.26.dev730+g2acc27c4d`) is a build of the
 /// pinned commit: its local part names the commit.
 pub fn is_pin(version: &str) -> bool {
     let Some((_, local)) = version.split_once("+g") else {
@@ -82,6 +82,8 @@ const BUILTINS: &[(&str, Role)] = {
         ("dascore.io.prodml.core.ProdMLFlatV1", Detect(ProdmlFlat)),
         ("dascore.io.puniu.core.PuniuV1", Detect(Puniu)),
         ("dascore.io.rsf.core.RSFV1", RuledOut),
+        ("dascore.io.sac.core.SacV6", Detect(Sac)),
+        ("dascore.io.sac.core.SacV7", Detect(Sac)),
         ("dascore.io.segy.core.SegyV0_0", RuledOut),
         ("dascore.io.segy.core.SegyV0_100", RuledOut),
         ("dascore.io.segy.core.SegyV1_0", RuledOut),

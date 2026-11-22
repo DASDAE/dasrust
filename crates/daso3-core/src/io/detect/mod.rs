@@ -22,6 +22,7 @@ mod prodml;
 mod puniu;
 pub mod py;
 pub mod ruled_out;
+mod sac;
 mod silixa;
 pub mod steps;
 mod terra15;
@@ -72,6 +73,7 @@ pub enum Detector {
     Prodml,
     ProdmlFlat,
     Puniu,
+    Sac,
     SilixaH5,
     SilixaCarina,
     SilixaIdas2,
@@ -82,7 +84,7 @@ pub enum Detector {
 
 impl Detector {
     /// Every detector.
-    pub const ALL: [Detector; 28] = [
+    pub const ALL: [Detector; 29] = [
         Detector::Ai4eps,
         Detector::ApSensing,
         Detector::Asdf,
@@ -105,6 +107,7 @@ impl Detector {
         Detector::Prodml,
         Detector::ProdmlFlat,
         Detector::Puniu,
+        Detector::Sac,
         Detector::SilixaH5,
         Detector::SilixaCarina,
         Detector::SilixaIdas2,
@@ -139,6 +142,7 @@ impl Detector {
             Detector::Prodml => prodml::detect(file),
             Detector::ProdmlFlat => prodml::flat(file, version),
             Detector::Puniu => puniu::detect(file, version),
+            Detector::Sac => sac::detect(file),
             Detector::SilixaH5 => silixa::h5(file, version),
             Detector::SilixaCarina => silixa::carina(file, version),
             Detector::SilixaIdas2 => silixa::idas2(file, version),

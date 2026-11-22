@@ -223,7 +223,7 @@ So daso3 needs no change in dascore for this route.
 
 ### Revised for D2c (2026-11-21)
 
-Derrick: dascore may change on a dev-based branch. The hooks are on the local `daso3-hooks` branch, which daso3 pins, all in `dascore/core/provider.py`:
+Derrick: dascore may change on a dev-based branch. The hooks are on a local hooks branch (`daso3-hooks-2` since dev 924c528b), which daso3 pins, all in `dascore/core/provider.py`:
 - **A provider** (sketch (d)): `Provider(get_coord, get_coord_manager, lazy_array)`, set as `PatchMeta._provider`; `lazy_array` is the array `Patch.__init__` makes of a recipe. `PatchProcessor.run` makes the patch class's provider active, and dascore's `get_coord` and `get_coord_manager` hand their arguments to the active one, so an operation on a daso3 patch builds daso3's objects. `attrs_from_dict` is not taken: attrs stay dascore's (D2).
 - **The construction seam** (item 2): `Patch.__init__`, `PatchMeta.__init__` and `update` build their manager through `PatchMeta._coord_manager`, with the class's provider active. daso3 overrides construction nowhere; only `drop_data`, which names dascore's `PatchMeta`, stays.
 - **Registries for type checks**: `NumericCoordLike` and `CoordManagerLike` (ABCs, dascore's classes registered) are what the constructors' dims checks, `split_gaps` and `_fill_layout` ask; daso3 registers its classes.

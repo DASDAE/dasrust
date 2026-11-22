@@ -348,7 +348,7 @@ fn zone_attrs(zone: &Zone) -> Result<Fields> {
     let schema = version.split('.').next().unwrap_or("").to_string();
     out.set("schema_version", Field::Text(schema));
     out.set("dims", Field::Texts(vec!["time".into(), "distance".into()]));
-    out.set("data_type", Field::Text("strainrate".into()));
+    out.set("data_type", Field::Text("strain_rate".into()));
     out.set("data_units", Field::Text("nanostrain/s".into()));
     Ok(out)
 }

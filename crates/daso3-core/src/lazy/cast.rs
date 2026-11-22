@@ -106,6 +106,12 @@ impl Plan {
         dst_stride: isize,
         n: usize,
     ) {
+        if let ([Prim::Float(to)], (from, false)) = (&self.steps[..], self.from) {
+            // SAFETY: the caller's contract.
+            if unsafe { to_float(from, *to, src, src_stride, dst, dst_stride, n) } {
+                return;
+            }
+        }
         let last = *self.steps.last().expect("a plan converts to the output");
         for i in 0..n as isize {
             // SAFETY: the caller's contract covers sample i.
@@ -119,6 +125,60 @@ impl Plan {
                 write(dst.offset(i * dst_stride), last, value);
             }
         }
+    }
+}
+
+/// One step from a native-order number to a float, in a loop of its own
+/// types: `as` rounds to the nearest float, as `astype` does. False for a
+/// bool, which the general loop converts.
+///
+/// # Safety
+/// As `Plan::run`.
+unsafe fn to_float(
+    from: Prim,
+    to: FloatTy,
+    src: *const u8,
+    src_stride: isize,
+    dst: *mut u8,
+    dst_stride: isize,
+    n: usize,
+) -> bool {
+    macro_rules! each {
+        ($s:ty, $d:ty) => {{
+            for i in 0..n as isize {
+                // SAFETY: the caller's contract covers sample i.
+                unsafe {
+                    let v = src.offset(i * src_stride).cast::<$s>().read_unaligned();
+                    dst.offset(i * dst_stride)
+                        .cast::<$d>()
+                        .write_unaligned(v as $d);
+                }
+            }
+            true
+        }};
+    }
+    macro_rules! from {
+        ($d:ty) => {
+            match from {
+                Prim::Int(t) => match (t.bits, t.signed) {
+                    (8, true) => each!(i8, $d),
+                    (16, true) => each!(i16, $d),
+                    (32, true) => each!(i32, $d),
+                    (64, true) => each!(i64, $d),
+                    (8, false) => each!(u8, $d),
+                    (16, false) => each!(u16, $d),
+                    (32, false) => each!(u32, $d),
+                    _ => each!(u64, $d),
+                },
+                Prim::Float(FloatTy::F32) => each!(f32, $d),
+                Prim::Float(FloatTy::F64) => each!(f64, $d),
+                Prim::Bool => false,
+            }
+        };
+    }
+    match to {
+        FloatTy::F32 => from!(f32),
+        FloatTy::F64 => from!(f64),
     }
 }
 

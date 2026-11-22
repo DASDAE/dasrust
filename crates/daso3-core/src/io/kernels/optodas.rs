@@ -15,6 +15,7 @@ use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::py::scalar_value;
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, read, values};
 use crate::io::readers::Mirror;
+use crate::lazy::cast::Plan;
 use crate::manager::Coord;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{DType, FloatTy, Frac, Num, TimeTy};
@@ -324,23 +325,30 @@ fn scaled_read(
     let Some(scale) = scale else {
         return read::stored_window(file, ds, info, windows, out);
     };
-    let count: u64 = windows.iter().map(|(a, z)| z - a).product();
-    let mut raw = vec![0u8; count as usize * stored.dtype.itemsize()];
+    let count = windows.iter().map(|(a, z)| z - a).product::<u64>() as usize;
+    let mut raw = vec![0u8; count * stored.dtype.itemsize()];
     read::window(file, ds, info, windows, &mut raw)?;
-    let Elem::Num(num, _) = info.elem else {
-        return declined("data of a type not read natively");
+    let from = CoordDType::native(stored.dtype);
+    let Some(cast) = Plan::new(&from, None, dtype) else {
+        return declined("data numpy converts otherwise");
     };
-    let values = values::decode(&raw, num, false);
+    // SAFETY: `raw` holds `count` samples of `from`, `out` as many of `dtype`.
+    unsafe {
+        let (step, size) = (cast.from_size() as isize, cast.to_size() as isize);
+        cast.run(raw.as_ptr(), step, out.as_mut_ptr(), size, count);
+    }
     match dtype.dtype {
         DType::Float(FloatTy::F32) => {
             let s = scale as f32;
-            for (slot, x) in out.chunks_exact_mut(4).zip(values) {
-                slot.copy_from_slice(&((x.as_f64() as f32) * s).to_ne_bytes());
+            for slot in out.chunks_exact_mut(4) {
+                let x = f32::from_ne_bytes(slot.try_into().expect("four bytes"));
+                slot.copy_from_slice(&(x * s).to_ne_bytes());
             }
         }
         _ => {
-            for (slot, x) in out.chunks_exact_mut(8).zip(values) {
-                slot.copy_from_slice(&(x.as_f64() * scale).to_ne_bytes());
+            for slot in out.chunks_exact_mut(8) {
+                let x = f64::from_ne_bytes(slot.try_into().expect("eight bytes"));
+                slot.copy_from_slice(&(x * scale).to_ne_bytes());
             }
         }
     }

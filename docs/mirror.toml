@@ -745,3 +745,11 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.index.catalog.PatchCatalog.resolve_row" = "d20cdffca24a81e812032621d705703c"
 "dascore.io.index.catalog.PatchCatalog._samples_as_values" = "5e2a825d0f6c03d70179d8d9eabeb2b1"
 "dascore.io.index.catalog.CompositeResolver.resolve" = "7b8ac3d5efd09a6596240d6d358464cc"
+
+["crates/daso3-py/src/lazy/dascore.rs::recipe_of"]
+"dascore.lazy.recipe.Recipe._block" = "b4ae523f921ebe322375f6f33342d80a"
+"dascore.lazy.block._Block" = "a7f0b6bf05d47a95077e1065821278fa"
+"dascore.lazy.columns._Members" = "e003161a5aefb53cc8103909665c1aab"
+"dascore.lazy.columns._Sources" = "73a9b9479297e5fd8f943c7a2c134a65"
+"dascore.lazy.columns._Column" = "d5eb6df6e94250e0b02657024ab43aee"
+"dascore.lazy.columns._Strings.at" = "f02004f8bcb873a9b951e5e6793078d3"

@@ -37,6 +37,7 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     let py = spool.py();
     let s = state(spool)?;
     s.get().check(py)?;
+    let rel = s.get().framed_rows(py)?;
     // read at each call, so a test can stand in for psutil
     let available = py
         .import("dascore.core.spool")?
@@ -45,7 +46,6 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     if !available.is_none() {
         let available: i64 = available.extract()?;
         let lazy = s.get().lazy_live(py)?;
-        let rel = s.get().engine(py, |v| v.realized())?;
         let needed = daso3_core::catalog::size::bytes_to_load(&rel, &|p| lazy.contains(p));
         if needed > available {
             let format = python!(py, "rich.filesize", "decimal")?;

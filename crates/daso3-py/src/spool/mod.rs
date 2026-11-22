@@ -16,7 +16,7 @@ mod select;
 mod split;
 mod union;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use daso3_core::catalog::order::Order;
@@ -60,6 +60,11 @@ pub struct State {
     pub failed: Option<Py<PyAny>>,
     /// The attr name sets a collision warning was given for, per base.
     warned: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Whether a view was made of the base, after which dascore's catalog
+    /// of it builds its frame to read its rows (`_cold_live_values`).
+    viewed: Arc<AtomicBool>,
+    /// Whether the state is a view of its base, not the base itself.
+    is_view: bool,
     /// The base's revision the caches were made at.
     revision: AtomicU64,
 }
@@ -95,6 +100,8 @@ impl State {
             resolver: Arc::new(OnceLock::new()),
             failed: None,
             warned: Arc::new(Mutex::new(vec![])),
+            viewed: Arc::new(AtomicBool::new(false)),
+            is_view: false,
         }
     }
 
@@ -134,6 +141,7 @@ impl State {
 
     /// A state over the same base and source, composing another spec.
     pub fn derive(&self, py: Python<'_>, spec: Spec, residuals: Option<Py<PyTuple>>) -> State {
+        self.viewed.store(true, Ordering::Relaxed);
         State {
             revision: AtomicU64::new(revision_of(&self.source)),
             view: Arc::new(self.view.with(spec)),
@@ -143,7 +151,21 @@ impl State {
             resolver: self.resolver.clone(),
             failed: self.failed.as_ref().map(|e| e.clone_ref(py)),
             warned: self.warned.clone(),
+            viewed: self.viewed.clone(),
+            is_view: true,
         }
+    }
+
+    /// The state made again over the same spec, its base written since.
+    fn refreshed(&self, py: Python<'_>) -> State {
+        let mut out = self.derive(py, self.view.spec.clone(), None);
+        out.is_view = self.is_view;
+        out
+    }
+
+    /// Whether the state is a view of its base (`PatchCatalog.is_view`).
+    pub fn is_view(&self) -> bool {
+        self.is_view
     }
 
     fn engine<T>(
@@ -251,29 +273,65 @@ impl State {
             replayed: !self.residuals.bind(py).is_empty(),
         };
         let (frame, clobbered) = frame::frame(py, &rels)?;
-        if !clobbered.is_empty() {
-            let mut names = clobbered.clone();
-            names.sort();
-            let first = {
-                let mut warned = locked(&self.warned);
-                let first = !warned.contains(&names);
-                if first {
-                    warned.push(names.clone());
-                }
-                first
-            };
-            // warned with the lock released: a warning runs Python
-            if first {
-                let msg = format!(
-                    "Attr(s) {} collide with coordinate envelope columns and are omitted \
-                     from the flat contents; query them via the _attrs namespace.",
-                    names.join(", ")
-                );
-                let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
-                PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
-            }
-        }
+        self.warn_collided(py, clobbered)?;
         Ok(self.frame.get_or_init(|| frame.unbind()).bind(py).clone())
+    }
+
+    /// The presented rows as dascore's frame holds them: the attrs named
+    /// as its columns left out, with the warning building it gives.
+    pub fn framed_rows(&self, py: Python<'_>) -> PyResult<Arc<daso3_core::relation::Relation>> {
+        let rel = self.engine(py, |v| v.realized())?;
+        let cands = self.engine(py, |v| v.ordered())?;
+        let collided = frame::collisions(&rel, &cands);
+        if collided.is_empty() {
+            return Ok(rel);
+        }
+        let mut framed = (*rel).clone();
+        framed
+            .attrs
+            .retain(|a| !collided.iter().any(|c| **c == *a.name));
+        self.warn_collided(py, collided)?;
+        Ok(Arc::new(framed))
+    }
+
+    /// The rows a read of the patches goes through: a root spool of
+    /// patches no view was made of reads them without a frame.
+    pub fn read_rows(&self, py: Python<'_>) -> PyResult<Arc<daso3_core::relation::Relation>> {
+        let cold = matches!(self.source, Source::Live(_))
+            && !self.is_view
+            && !self.viewed.load(Ordering::Relaxed);
+        match cold {
+            true => self.engine(py, |v| v.realized()),
+            false => self.framed_rows(py),
+        }
+    }
+
+    /// Warn, once per base and set of names, that attrs named as columns
+    /// of the frame are left out of it (`_apply_attr_columns`).
+    fn warn_collided(&self, py: Python<'_>, mut names: Vec<String>) -> PyResult<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        names.sort();
+        let first = {
+            let mut warned = locked(&self.warned);
+            let first = !warned.contains(&names);
+            if first {
+                warned.push(names.clone());
+            }
+            first
+        };
+        // warned with the lock released: a warning runs Python
+        if first {
+            let msg = format!(
+                "Attr(s) {} collide with coordinate envelope columns and are omitted \
+                 from the flat contents; query them via the _attrs namespace.",
+                names.join(", ")
+            );
+            let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
+            PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
+        }
+        Ok(())
     }
 }
 
@@ -287,7 +345,7 @@ fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
             if !s.get().outdated() {
                 return Ok(s);
             }
-            let fresh = s.get().derive(py, s.get().view.spec.clone(), None);
+            let fresh = s.get().refreshed(py);
             let fresh = Bound::new(py, fresh)?;
             spool.setattr(pyo3::intern!(py, "_state"), &fresh)?;
             Ok(fresh)
@@ -580,7 +638,7 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
     let py = spool.py();
     let s = state(spool)?;
     s.get().check(py)?;
-    let rel = s.get().engine(py, |v| v.realized())?;
+    let rel = s.get().read_rows(py)?;
     Bound::new(
         py,
         Patches {
@@ -682,11 +740,7 @@ fn spool_getitem<'py>(
     let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
     let out_of_bounds =
         || PyIndexError::new_err(format!("index of [{}] is out of bounds for spool.", item));
-    let rel = if s.get().view.is_realized() || index >= 0 {
-        s.get().engine(py, |v| v.realized())?
-    } else {
-        s.get().engine(py, |v| v.realized())?
-    };
+    let rel = s.get().read_rows(py)?;
     let n = if s.get().view.is_realized() {
         rel.len() as i64
     } else {

@@ -422,6 +422,79 @@ fn text_series<'py>(py: Python<'py>, values: Bound<'py, PyAny>) -> PyResult<Boun
     python!(py, "pandas", "Series")?.call((values,), Some(&[("dtype", "str")].into_py_dict(py)?))
 }
 
+/// The columns every frame has, before its coordinates'.
+const BASE_COLUMNS: [&str; 13] = [
+    "source_path",
+    "source_format",
+    "source_version",
+    "source_patch_key",
+    "dims",
+    "dtype",
+    "data_size",
+    "time_min",
+    "time_max",
+    "time_step",
+    "distance_min",
+    "distance_max",
+    "distance_step",
+];
+
+/// The coordinate names the candidates hold, sorted, and whether the
+/// index states each one's envelope (a dtype it states).
+fn coordinate_names(cands: &Relation) -> Vec<(Arc<str>, bool)> {
+    let nc = cands.len();
+    let names: BTreeSet<Arc<str>> = cands
+        .coords
+        .iter()
+        .filter(|c| (0..nc).any(|i| c.held(i)))
+        .map(|c| c.name.clone())
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let stateable = cands.coords_named(&name).any(|c| {
+                (0..nc)
+                    .any(|i| c.held(i) && c.dtype.is_valid(i) && stateable_dtype(c.dtype.value(i)))
+            });
+            (name, stateable)
+        })
+        .collect()
+}
+
+/// The attr names the rows hold, in order.
+fn attr_names(rel: &Relation) -> Vec<Arc<str>> {
+    let mut out: Vec<Arc<str>> = vec![];
+    for a in &rel.attrs {
+        if !out.contains(&a.name) {
+            out.push(a.name.clone());
+        }
+    }
+    out
+}
+
+/// The attrs the presented frame leaves out, each named as one of its
+/// columns or as a coordinate's units, in the rows' order
+/// (`_apply_attr_columns`).
+pub fn collisions(rel: &Relation, cands: &Relation) -> Vec<String> {
+    let names = coordinate_names(cands);
+    let column = |attr: &str| {
+        BASE_COLUMNS.contains(&attr)
+            || names.iter().any(|(name, stateable)| {
+                let envelope = *stateable && !matches!(&**name, "time" | "distance");
+                attr.strip_suffix("_units") == Some(&**name)
+                    || (envelope
+                        && ["_min", "_max", "_step"]
+                            .iter()
+                            .any(|end| attr.strip_suffix(end) == Some(&**name)))
+            })
+    };
+    attr_names(rel)
+        .into_iter()
+        .filter(|a| column(a))
+        .map(|a| a.to_string())
+        .collect()
+}
+
 /// The presented frame of a relation, the candidates it was kept from
 /// deciding which columns it has and how they are typed.
 pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
@@ -477,17 +550,7 @@ pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAn
             cols.push((format!("{name}{suffix}"), column));
         }
     }
-    // each coordinate the candidates hold, by name
-    let names: BTreeSet<Arc<str>> = cands
-        .coords
-        .iter()
-        .filter(|c| (0..nc).any(|i| c.held(i)))
-        .map(|c| c.name.clone())
-        .collect();
-    for name in names.iter().filter(|_| nc > 0) {
-        let stateable = cands.coords_named(name).any(|c| {
-            (0..nc).any(|i| c.held(i) && c.dtype.is_valid(i) && stateable_dtype(c.dtype.value(i)))
-        });
+    for (name, stateable) in &coordinate_names(cands) {
         if !stateable {
             continue;
         }
@@ -515,26 +578,12 @@ pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAn
         }
     }
     // attrs, an attr named as a column the frame holds left out
-    let taken: std::collections::HashSet<String> = cols.iter().map(|(k, _)| k.clone()).collect();
-    let collides = |name: &str| {
-        taken.contains(name)
-            || name
-                .strip_suffix("_units")
-                .is_some_and(|c| names.iter().any(|x| &**x == c) && nc > 0)
-    };
-    let mut clobbered = vec![];
-    let mut seen: Vec<Arc<str>> = vec![];
-    for a in &rel.attrs {
-        if !seen.contains(&a.name) {
-            seen.push(a.name.clone());
-        }
-    }
-    for name in &seen {
-        if collides(name) {
-            clobbered.push(name.to_string());
+    let clobbered = collisions(rel, cands);
+    for name in attr_names(rel) {
+        if clobbered.iter().any(|c| **c == *name) {
             continue;
         }
-        let parts: Vec<_> = rel.attrs_named(name).collect();
+        let parts: Vec<_> = rel.attrs_named(&name).collect();
         let column = match parts.as_slice() {
             [one] => attr_column(py, &pd, one, rel, &mut texts)?,
             _ => {

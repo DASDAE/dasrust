@@ -1275,7 +1275,7 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
     if let Some(c) = collapse(py, s.get(), name)? {
         return Ok(c);
     }
-    let rel = s.get().engine(py, |v| v.realized())?;
+    let rel = s.get().framed_rows(py)?;
     let cands = s.get().engine(py, |v| v.ordered())?;
     let enveloped = enveloped(py, s.get(), name)?;
     let whole: Vec<bool> = (0..rel.len())

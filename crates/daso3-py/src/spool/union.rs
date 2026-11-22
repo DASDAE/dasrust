@@ -85,8 +85,13 @@ fn part_of(
 ) -> PyResult<(Relation, Arc<Relation>, Option<String>)> {
     let state = s.get();
     state.check(py)?;
-    let rel = state.engine(py, |v| v.realized())?;
-    if lossy(py, state)? {
+    // a view, or a spool baked into one, moves the rows its frame presents
+    let lossy = lossy(py, state)?;
+    let rel = match state.is_view() || lossy {
+        false => state.engine(py, |v| v.realized())?,
+        true => state.framed_rows(py)?,
+    };
+    if lossy {
         let dims = trimmed(py, state, &rel)?;
         let cands = state.engine(py, |v| v.ordered())?;
         return Ok((identity(&rel, &cands, &dims, &token()), rel, None));

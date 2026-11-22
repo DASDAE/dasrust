@@ -12,7 +12,6 @@ use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Result, declined, read};
-use crate::io::readers::Mirror;
 use crate::manager::CoordManager;
 use crate::values::{Column, FloatTy, Num, TimeTy};
 
@@ -316,7 +315,7 @@ fn keyed_read(
 }
 
 macro_rules! silixa_kernel {
-    ($kind:ident, $static:ident, $name:literal, $version:literal, $variant:expr, $mirrors:ident) => {
+    ($kind:ident, $static:ident, $name:literal, $version:literal, $variant:expr) => {
         /// A Silixa H5 kernel.
         pub struct $kind;
 
@@ -329,10 +328,6 @@ macro_rules! silixa_kernel {
 
             fn stands_for(&self) -> &'static [(&'static str, &'static str)] {
                 &[("Silixa_H5", $version)]
-            }
-
-            fn mirrors(&self) -> &'static [Mirror] {
-                $mirrors
             }
 
             fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -353,29 +348,20 @@ macro_rules! silixa_kernel {
     };
 }
 
-silixa_kernel!(
-    SilixaH5,
-    SILIXA_H5,
-    "silixa_h5",
-    "1",
-    Variant::Acoustic,
-    V1_MIRRORS
-);
+silixa_kernel!(SilixaH5, SILIXA_H5, "silixa_h5", "1", Variant::Acoustic);
 silixa_kernel!(
     SilixaCarina,
     SILIXA_CARINA,
     "silixa_carina",
     "2",
-    Variant::Carina,
-    CARINA_MIRRORS
+    Variant::Carina
 );
 silixa_kernel!(
     SilixaIdas2,
     SILIXA_IDAS2,
     "silixa_idas2",
     "3",
-    Variant::Idas2,
-    IDAS2_MIRRORS
+    Variant::Idas2
 );
 
 /// The dascore constants these kernels hold copies of.
@@ -413,58 +399,3 @@ pub const CONSTANTS: &[(&str, Constant)] = &[
         Constant::Names(&[IDAS2_DATA]),
     ),
 ];
-
-macro_rules! mirrors {
-    ($name:ident, $($extra:expr),* $(,)?) => {
-        /// The dascore definitions a Silixa kernel stands for.
-        pub const $name: &[Mirror] = &[
-            Mirror("dascore.io.core.FiberIO._prepare_read"),
-            Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
-            Mirror("dascore.io.core.FiberIO.scan"),
-            Mirror("dascore.io.core.FiberIO.read"),
-            Mirror("dascore.io.silixah5.core.SilixaH5V1.get_metadata"),
-            Mirror("dascore.io.core.H5ArrayMixin.read_array"),
-            Mirror("dascore.io.core.H5ArrayMixin._dataset_meta"),
-            Mirror("dascore.io.core._dataset_source"),
-            Mirror("dascore.io.silixah5.utils._validate_attrs"),
-            Mirror("dascore.io.utils.drop_blank_attrs"),
-            Mirror("dascore.io.utils.step_from_rate"),
-            Mirror("dascore.io.utils.slice_dataset"),
-            Mirror("dascore.io.utils.windows_to_slices"),
-            Mirror("dascore.utils.misc.maybe_get_items"),
-            Mirror("dascore.utils.time.to_exact_fraction"),
-            Mirror("dascore.utils.time._float_to_timedelta64"),
-            $($extra),*
-        ];
-    };
-}
-
-mirrors!(
-    V1_MIRRORS,
-    Mirror("_attr_getter=dascore.io.silixah5.utils._get_attr"),
-    Mirror("dascore.io.silixah5.utils._get_attr_dict"),
-    Mirror("dascore.io.silixah5.utils._get_coords"),
-    Mirror("dascore.io.silixah5.utils._get_time_coord"),
-    Mirror("dascore.io.silixah5.utils._get_distance_coord"),
-    Mirror("dascore.io.silixah5.utils._read_time_string"),
-    Mirror("dascore.utils.time._pandas_timestamp"),
-);
-mirrors!(
-    CARINA_MIRRORS,
-    Mirror("_attr_getter=dascore.io.silixah5.utils._get_carina_attr"),
-    Mirror("dascore.io.silixah5.utils._get_carina_attrs_and_coords"),
-    Mirror("dascore.io.silixah5.utils._get_carina_time_coord"),
-    Mirror("dascore.io.silixah5.utils._get_carina_distance_coord"),
-    Mirror("dascore.io.utils.stored_coord"),
-    Mirror("dascore.utils.misc._maybe_unpack"),
-);
-mirrors!(
-    IDAS2_MIRRORS,
-    Mirror("_attr_getter=dascore.io.silixah5.utils._get_idas2_attr"),
-    Mirror("dascore.io.silixah5.utils._get_attr_dict"),
-    Mirror("dascore.io.silixah5.utils._get_coords"),
-    Mirror("dascore.io.silixah5.utils._get_time_coord"),
-    Mirror("dascore.io.silixah5.utils._get_distance_coord"),
-    Mirror("dascore.io.silixah5.utils._read_time_string"),
-    Mirror("dascore.utils.time._pandas_timestamp"),
-);

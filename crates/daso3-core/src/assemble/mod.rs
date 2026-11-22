@@ -148,16 +148,14 @@ impl Planned {
             matches!(m.step, Some(Bound::Num(x)) if x < 0.0)
                 || matches!(m.step, Some(Bound::Ticks(x)) if x < 0)
         });
-        let key = |m: &Member| match m.lo {
-            Bound::Num(x) => x,
-            Bound::Ticks(t) => t as f64,
-            Bound::Str(_) => 0.0,
-        };
+        // ticks compare exactly; text, and a NaN, keep the members' order
         let mut order: Vec<usize> = (0..members.len()).collect();
         order.sort_by(|&a, &b| {
-            let o = key(&members[a])
-                .partial_cmp(&key(&members[b]))
-                .unwrap_or(std::cmp::Ordering::Equal);
+            let o = match (&members[a].lo, &members[b].lo) {
+                (Bound::Str(_), Bound::Str(_)) => None,
+                (x, y) => x.partial_cmp(y),
+            };
+            let o = o.unwrap_or(std::cmp::Ordering::Equal);
             if descending { o.reverse() } else { o }
         });
         order
@@ -458,6 +456,22 @@ mod tests {
         let trims = plan.trims(cut);
         assert_eq!(trims.len(), 1);
         assert_eq!((trims[0].dim.as_str(), trims[0].time), ("distance", None));
+        assert_eq!(plan.order(0), vec![1, 0]);
+    }
+
+    #[test]
+    fn members_order_by_exact_ticks() {
+        let mut plan = planned();
+        let at = 1_700_000_000_000_000_000i64;
+        let tick = |row, lo: i64, step: i64| Member {
+            lo: Bound::Ticks(lo),
+            hi: Bound::Ticks(lo + 10),
+            step: Some(Bound::Ticks(step)),
+            ..member(row, 0.0, 0.0, false)
+        };
+        plan.members[0] = vec![tick(0, at + 1, 1), tick(1, at, 1)];
+        assert_eq!(plan.order(0), vec![1, 0]);
+        plan.members[0] = vec![tick(0, at, -1), tick(1, at + 1, -1)];
         assert_eq!(plan.order(0), vec![1, 0]);
     }
 

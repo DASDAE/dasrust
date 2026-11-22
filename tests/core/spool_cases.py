@@ -430,11 +430,16 @@ def _other(dc, seed, root):
 
 def _mixed_times(spool) -> bool:
     """
-    Whether the spool's time column mixes kinds, as a union can make it,
-    where sample and relative selections deviate from dascore's.
+    Whether the spool's rows hold time in several kinds, as a union can
+    make them, where sample and relative selections, and planning, deviate
+    from dascore's: an object column, or absolute times with rows the frame
+    shows none for.
     """
     contents = spool.get_contents()
-    return "time_min" in contents and contents["time_min"].dtype == object
+    if "time_min" not in contents:
+        return False
+    times = contents["time_min"]
+    return times.dtype == object or (times.dtype.kind == "M" and times.isna().any())
 
 
 def _step(dc, spool, step, rng, root):
@@ -448,6 +453,8 @@ def _step(dc, spool, step, rng, root):
         return spool.unselect(**args), None
     if name == "sort":
         return spool.sort(args), None
+    if name in ("chunk", "gaps", "coverage") and _mixed_times(spool):
+        return spool, None
     if name == "chunk":
         return spool.chunk(**args, **kwargs), None
     if name == "concatenate":
@@ -463,12 +470,41 @@ def _step(dc, spool, step, rng, root):
     return _index(spool, args, rng), None
 
 
+# The coordinates a case's patches hold.
+COORDINATES = {"time", "distance", "channel"}
+
+
+def _plan_accident(case, done, step) -> bool:
+    """
+    Whether a plan step meets a plan accident daso3 no longer follows
+    (docs/deviations.md): any plan after a sample or relative selection,
+    and a re-plan along a dimension of a memory spool selected on another
+    coordinate, or along durations.
+    """
+    name, args, _ = step
+    if name not in ("chunk", "concatenate"):
+        return False
+    selects = [s for s in done if s[0] == "select"]
+    if any(s[2].get("samples") or s[2].get("relative") for s in selects):
+        return True
+    dims = set(args)
+    if not any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
+        return False
+    off = any((set(s[1]) & COORDINATES) - dims for s in selects)
+    durations = any(p["time"][0] == "timedelta64[ns]" for p in case["patches"])
+    durations |= any(s[0] == "union" for s in done)
+    return (case["where"] == "memory" and off) or ("time" in dims and durations)
+
+
 def run_spool_chain(dc, case, steps, root=None):
     """Build the case's spool with dc and run the chain; every step's result."""
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
-    for step in steps:
+    for k, step in enumerate(steps):
+        if _plan_accident(case, steps[:k], step):
+            out.append(_seen(spool))
+            continue
         spool, report = _step(dc, spool, step, rng, root)
         out.append(_seen(spool) if report is None else report)
         if isinstance(spool, dascore.Patch):

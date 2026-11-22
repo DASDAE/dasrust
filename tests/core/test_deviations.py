@@ -2,6 +2,8 @@
 
 import gc
 import os
+import subprocess
+import sys
 import warnings
 from fractions import Fraction
 from types import SimpleNamespace
@@ -12,7 +14,7 @@ import pytest
 from pydantic_core import ValidationError
 
 import daso3
-from boundary import both, run, take_ledger
+from boundary import assert_same, both, run, take_ledger
 
 
 class TestEmpty:
@@ -256,3 +258,248 @@ class TestSpoolSelection:
         assert len(out) == 1
         with pytest.raises(dascore.exceptions.ParameterError, match="integers"):
             list(out)
+
+
+@pytest.fixture
+def dasdae_file(tmp_path):
+    """A DASDAE file, read once by dascore so its reader's default snap is
+    cached from dascore's own signature.
+    """
+    path = tmp_path / "x.h5"
+    dascore.write(dascore.get_example_patch(), path, "DASDAE")
+    dascore.read(path)
+    return path
+
+
+class TestReaders:
+    """A built-in reader is the engine's by its class and the pin."""
+
+    def test_replaced_method_not_followed(self, dasdae_file, monkeypatch):
+        """A method replaced on a built-in reader runs in dascore; daso3 reads
+        natively, unless native readers are off.
+        """
+        io = dascore.io.core.FiberIO.manager.get_fiberio(format="DASDAE", version="2")
+
+        def get_metadata(self, *args, **kwargs):
+            raise RuntimeError("replaced")
+
+        monkeypatch.setattr(type(io), "get_metadata", get_metadata)
+        with pytest.raises(RuntimeError, match="replaced"):
+            dascore.read(dasdae_file)
+        assert len(daso3.read(dasdae_file)) == 1
+        with daso3.native_readers(False), pytest.raises(RuntimeError):
+            daso3.read(dasdae_file)
+
+    def test_off_the_pin(self, dasdae_file):
+        """With another dascore installed, daso3 warns at import and reads
+        every format through dascore.
+        """
+        code = (
+            "import warnings, dascore\n"
+            "dascore.__version__ = '0.1.27'\n"
+            "with warnings.catch_warnings(record=True) as caught:\n"
+            "    warnings.simplefilter('always')\n"
+            "    import daso3\n"
+            "assert any('not the commit' in str(w.message) for w in caught)\n"
+            f"daso3.read({str(dasdae_file)!r})\n"
+            "assert daso3._engine.native_counts() == (0, 0)\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+def _station(dc, scale=1.0):
+    """Two patches along float time, their data scaled."""
+    return dc.spool(
+        [
+            dc.Patch(
+                data=np.arange(6.0) * scale,
+                coords={"time": np.arange(6) * 0.1 + start},
+                dims=("time",),
+                attrs={"station": "S1"},
+            )
+            for start in (0.0, 1.0)
+        ]
+    )
+
+
+class TestSpoolEquality:
+    """Spool equality compares the data ids rows state."""
+
+    def test_different_data_differ(self):
+        """Spools over different data with equal metadata are equal in dascore
+        and differ in daso3.
+        """
+        assert _station(dascore) == _station(dascore, 2.0)
+        assert _station(daso3) != _station(daso3, 2.0)
+        spool = _station(daso3)
+        assert spool == daso3.spool(list(spool))
+        # a patch made in memory draws its data id afresh
+        assert _station(dascore) == _station(dascore)
+        assert _station(daso3) != _station(daso3)
+
+    def test_trimmed_views_compare_as_in_dascore(self):
+        """A trimmed view's rows state no data ids, so two of one spool are
+        equal, in both.
+        """
+
+        def compared(dc):
+            spool = _station(dc)
+            return spool.select(time=(0.2, 1.3)) == spool.select(time=(0.2, 1.3))
+
+        assert both(compared).value is True
+
+
+def _twelve(dc):
+    """Twelve patches along x, the last stating x in metres and a station
+    no other states.
+    """
+    patches = [
+        dc.Patch(data=np.zeros(3), coords={"x": np.arange(3)}, dims=("x",))
+        for _ in range(12)
+    ]
+    patches[-1] = patches[-1].set_units(x="m").update_attrs(station="S1", gain=2.0)
+    return dc.spool(patches)
+
+
+class TestContents:
+    """get_contents types a column by its kind, not by the rows selected."""
+
+    @pytest.mark.parametrize("count", [1, 3, 12])
+    def test_units_are_objects(self, count):
+        """A units column holds objects, None where no unit is stated, where
+        dascore's dtype follows how many rows are selected.
+        """
+        units = _twelve(daso3)[:count].get_contents()["x_units"]
+        assert units.dtype == object
+        assert units.tolist() == [None] * min(count, 11) + ["m"] * (count == 12)
+        expected = {1: "object", 3: "float64", 12: "str"}[count]
+        assert str(_twelve(dascore)[:count].get_contents()["x_units"].dtype) == expected
+
+    def test_attrs_keep_their_kind(self):
+        """An attr no selected row states keeps its kind's dtype, where
+        dascore's falls back to objects.
+        """
+        theirs = _twelve(dascore)[:2].get_contents()
+        mine = _twelve(daso3)[:2].get_contents()
+        assert theirs["gain"].dtype == object and theirs["station"].dtype == object
+        assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
+        assert str(mine["station"].dtype) == "str"
+
+
+def _along_time(dc, time):
+    """A patch of five samples along these times."""
+    return dc.Patch(data=np.zeros(5), coords={"time": time}, dims=("time",))
+
+
+def _mixed(dc, durations=False):
+    """Two float-time patches a gap apart, beside absolute times or
+    durations.
+    """
+    second = np.timedelta64(1, "s")
+    other = np.arange(5) * second
+    if not durations:
+        other = np.datetime64("2024-01-01") + other
+    floats = [_along_time(dc, np.arange(5.0) + start) for start in (0.0, 10.0)]
+    return dc.spool([_along_time(dc, other), *floats])
+
+
+class TestPlanningFamilies:
+    """chunk, get_gaps and get_coverage read each row in its own family."""
+
+    @pytest.mark.parametrize("durations", [False, True])
+    def test_chunk_plans_each_family(self, durations):
+        """Where dascore raises, each family's rows chunk as a spool of their
+        own would.
+        """
+        with pytest.raises((dascore.exceptions.ChunkError, TypeError)):
+            _mixed(dascore, durations).chunk(time=None)
+        mixed = _mixed(daso3, durations)
+        out = list(mixed.chunk(time=None))
+        alone = list(daso3.spool(list(mixed)[1:]).chunk(time=None))
+        assert len(out) == 1 + len(alone)
+        for mine, theirs in zip(out[1:], alone, strict=True):
+            assert_same(run(lambda p=theirs: p.coords), run(lambda p=mine: p.coords))
+            np.testing.assert_array_equal(mine.data, theirs.data)
+
+    def test_reports_cover_each_family(self):
+        """The float rows' gap and coverage, which dascore leaves out, as
+        for those rows alone.
+        """
+        assert len(_mixed(dascore).get_gaps()) == 0
+        gaps = _mixed(daso3).get_gaps()
+        alone = daso3.spool(list(_mixed(daso3))[1:]).get_gaps()
+        assert len(gaps) == 1
+        assert gaps["time_min"].tolist() == alone["time_min"].tolist()
+        assert len(_mixed(dascore).get_coverage()) == 1
+        assert len(_mixed(daso3).get_coverage()) == 2
+
+    def test_durations_beside_numbers_report(self):
+        """Where dascore raises dascore's float() TypeError, daso3 reports."""
+        with pytest.raises(TypeError, match="Timedelta"):
+            _mixed(dascore, durations=True).get_gaps()
+        assert len(_mixed(daso3, durations=True).get_gaps()) == 1
+        assert len(_mixed(daso3, durations=True).get_coverage()) == 2
+
+
+def _two_channels(dc, step=0.1):
+    """Patches of two channels along float time, end to end."""
+    return dc.spool(
+        [
+            dc.Patch(
+                data=np.ones((2, 6)) * k,
+                coords={"distance": [0.0, 1.0], "time": (np.arange(6) + k * 6) * step},
+                dims=("distance", "time"),
+            )
+            for k in range(3)
+        ]
+    )
+
+
+class TestPlanAccidents:
+    """Re-planned members load as the plain path loads them."""
+
+    def test_rechunk_keeps_the_selection(self):
+        """A re-chunk of a selected memory spool keeps the selected channel,
+        as a directory spool does, where dascore's loads every channel.
+        """
+
+        def channels(dc):
+            spool = _two_channels(dc).select(distance=(0, 0))
+            return [p.shape[0] for p in spool.chunk(time=0.3).chunk(time=None)]
+
+        assert channels(dascore) == [2]
+        assert channels(daso3) == [1]
+
+    def test_members_cut_on_the_plan_dimension(self):
+        """A member a relative selection emptied concatenates as the patch
+        the spool loads does, where dascore cuts it on every dimension and
+        raises.
+        """
+
+        def selected(dc):
+            patch = _two_channels(dc, 2.0)[0]
+            return dc.spool([patch]).select(time=(1, 1), relative=True)
+
+        with pytest.raises(dascore.exceptions.CoordError):
+            list(selected(dascore).concatenate(rank=None))
+        out = [p.shape for p in selected(daso3).concatenate(rank=None)]
+        loaded = daso3.spool(list(selected(daso3))).concatenate(rank=None)
+        assert out == [p.shape for p in loaded] == [(2, 0, 1)]
+
+
+class TestPlanSamples:
+    """A plan row's sample range restated on its untrimmed coordinate."""
+
+    def test_at_the_dtype_edge(self):
+        """An int8 coordinate ending at 127: dascore's rebuild wraps and
+        refuses; daso3's selects.
+        """
+
+        def selected(dc):
+            x = np.array([125, 126, 127], dtype="int8")
+            p = dc.Patch(data=np.zeros(3), coords={"x": x}, dims=("x",))
+            return dc.spool([p]).chunk(x=None).select(x=(0, 2), samples=True)[0]
+
+        with pytest.raises(dascore.exceptions.CoordError):
+            selected(dascore)
+        assert selected(daso3).get_array("x").tolist() == [125, 126]

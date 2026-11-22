@@ -18,7 +18,6 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
-use crate::io::readers::Mirror;
 use crate::manager::CoordManager;
 use crate::values::{Column, Num, Store, TimeTy, TimeUnit};
 
@@ -623,10 +622,6 @@ impl Kernel for Prodml {
         &[("PRODML", "2.0"), ("PRODML", "2.1")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         found(file, ctx)
     }
@@ -711,10 +706,6 @@ impl Kernel for ProdmlFlat {
         &[("PRODML_FLAT", "1")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        FLAT_MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         flat(file, ctx)
     }
@@ -738,66 +729,6 @@ impl Kernel for ProdmlFlat {
         stored_window(file, &data, windows, dtype, out)
     }
 }
-
-/// The dascore definitions the PRODML kernel stands for.
-pub const MIRRORS: &[Mirror] = &[
-    Mirror("dascore.io.prodml.core.ProdMLV2_0.get_metadata"),
-    Mirror("dascore.io.prodml.core.ProdMLV2_0.read_array"),
-    Mirror("dascore.io.core.FiberIO._prepare_read"),
-    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
-    Mirror("dascore.io.core.FiberIO.scan"),
-    Mirror("dascore.io.core.FiberIO.read"),
-    Mirror("dascore.io.prodml.utils._get_root_attrs"),
-    Mirror("dascore.io.prodml.utils._get_custom_attrs"),
-    Mirror("dascore.io.prodml.utils._get_distance_coord"),
-    Mirror("dascore.io.prodml.utils._part_time"),
-    Mirror("dascore.io.prodml.utils._time_unit"),
-    Mirror("dascore.io.prodml.utils._get_time_coord"),
-    Mirror("dascore.io.prodml.utils._yield_data_nodes"),
-    Mirror("dascore.io.prodml.utils._get_data_unit_and_type"),
-    Mirror("dascore.io.prodml.utils._get_node_dims"),
-    Mirror("dascore.io.prodml.utils._get_data_node"),
-    Mirror("dascore.io.prodml.utils._node_dataset"),
-    Mirror("dascore.io.prodml.utils._get_raw_node_attr_coords"),
-    Mirror("dascore.io.prodml.utils._get_processed_node_attr_coords"),
-    Mirror("dascore.io.prodml.utils._get_raw_data"),
-    Mirror("dascore.io.prodml.utils._get_fbe_data"),
-    Mirror("dascore.io.prodml.utils._yield_prodml_attrs_coords"),
-    Mirror("dascore.io.prodml.utils._get_dims_from_attrs"),
-    Mirror("dascore.io.core._dataset_source"),
-    Mirror("dascore.io.utils.stored_coord"),
-    Mirror("dascore.io.utils.step_from_rate"),
-    Mirror("dascore.io.utils.should_snap"),
-    Mirror("dascore.io.utils.resolve_keyed_source"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.utils.misc.maybe_get_items"),
-    Mirror("dascore.utils.time.to_exact_fraction"),
-    Mirror("dascore.utils.time._pandas_timestamp"),
-    Mirror("dascore.utils.time._float_to_timedelta64"),
-];
-
-/// The dascore definitions the PRODML_FLAT kernel stands for.
-pub const FLAT_MIRRORS: &[Mirror] = &[
-    Mirror("dascore.io.prodml.core.ProdMLFlatV1.get_metadata"),
-    Mirror("dascore.io.core.H5ArrayMixin.read_array"),
-    Mirror("dascore.io.core.H5ArrayMixin._dataset_meta"),
-    Mirror("dascore.io.core.FiberIO._prepare_read"),
-    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
-    Mirror("dascore.io.core.FiberIO.scan"),
-    Mirror("dascore.io.core.FiberIO.read"),
-    Mirror("dascore.io.prodml.utils._get_flat_metadata"),
-    Mirror("dascore.io.prodml.utils._part_time"),
-    Mirror("dascore.io.prodml.utils._get_data_unit_and_type"),
-    Mirror("dascore.io.core._dataset_source"),
-    Mirror("dascore.io.utils.step_from_rate"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.utils.misc.maybe_get_items"),
-    Mirror("dascore.utils.time.to_exact_fraction"),
-    Mirror("dascore.utils.time._pandas_timestamp"),
-    Mirror("dascore.utils.time._float_to_timedelta64"),
-];
 
 #[cfg(test)]
 mod tests {

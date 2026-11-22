@@ -152,7 +152,7 @@ pub fn plan(
     let present: Vec<usize> = (0..rel.len())
         .filter(|&i| !rel.rows.emptied.value(i))
         .collect();
-    let mut read = along::read_each(rel, cands, name)?;
+    let mut read = along::read(rel, name, &cands.shown(name));
     let mut out = Plan {
         family: read.family,
         policed: vec![],
@@ -199,7 +199,7 @@ pub fn plan(
         })
         .collect();
     let kinds: Vec<Vec<Key>> = {
-        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g)).collect();
+        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, true)).collect();
         present
             .iter()
             .map(|&i| groups.iter().map(|v| v[i].clone()).collect())
@@ -298,21 +298,16 @@ pub fn plan(
         };
     }
     let n_out = seen.len();
-    let rows_of: Vec<Vec<usize>> = (0..n_out)
-        .map(|o| {
-            perm.iter()
-                .zip(&codes)
-                .filter(|(_, c)| **c as usize == o)
-                .map(|(&k, _)| present[k])
-                .collect()
-        })
-        .collect();
+    let mut rows_of: Vec<Vec<usize>> = vec![vec![]; n_out];
+    for (&k, &c) in perm.iter().zip(&codes) {
+        rows_of[c as usize].push(present[k]);
+    }
     // police the carried columns: a coordinate's envelope only where it is a dimension
     let police_codes: Vec<Vec<i64>> = out
         .policed
         .iter()
         .map(|c| {
-            let v = super::chunk::column_values(rel, c, name);
+            let v = super::chunk::column_values(rel, c, name, true);
             let blank = super::chunk::coordinate_of(c).filter(|x| *x != name);
             let keys: Vec<Vec<Key>> = perm
                 .iter()
@@ -353,7 +348,7 @@ pub fn plan(
             ),
         ));
     }
-    let data_units = values(rel, "data_units");
+    let data_units = values(rel, "data_units", true);
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];
         let dims = rel

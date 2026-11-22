@@ -13,6 +13,7 @@
 
 mod absolute;
 mod ends;
+pub mod hints;
 mod rebuild;
 mod relative;
 mod runs;
@@ -169,27 +170,11 @@ impl State {
         let n = rel.len();
         let mut shown: Vec<Shown> = vec![];
         for col in &candidates.coords {
-            if !(0..candidates.len()).any(|i| col.held(i)) {
-                continue;
-            }
-            match shown.iter_mut().find(|s| s.name == col.name) {
-                Some(s) => s.families.push(col.family),
-                None => shown.push(Shown {
+            if !shown.iter().any(|s| s.name == col.name) {
+                shown.push(Shown {
                     name: col.name.clone(),
-                    families: vec![col.family],
-                }),
-            }
-        }
-        // the frame's hot columns hold their family alone where any row
-        // holds it, and leave the other families' rows empty
-        for s in &mut shown {
-            let hot = match &*s.name {
-                "time" => Some(Family::Time),
-                "distance" => Some(Family::Num),
-                _ => None,
-            };
-            if let Some(hot) = hot.filter(|h| s.families.contains(h)) {
-                s.families = vec![hot];
+                    families: candidates.shown(&col.name),
+                });
             }
         }
         State {

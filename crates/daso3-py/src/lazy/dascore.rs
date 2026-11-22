@@ -12,7 +12,7 @@ use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{Constant, Layout, OnChange, Source, Stat, Stored};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySlice, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::sample_dtype;
 use crate::convert::{dtype_out, num_in, numpy};
@@ -53,39 +53,24 @@ fn dascore_recipe<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> 
     Ok(data.clone())
 }
 
-/// A column of a frame as a list, `dtype` and `na_value` as pandas'
-/// `to_numpy` takes them.
-fn column<'py>(
-    frame: &Bound<'py, PyAny>,
-    name: &str,
-    dtype: &str,
-    na_value: Option<Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let kwargs = PyDict::new(frame.py());
-    kwargs.set_item("dtype", dtype)?;
-    if let Some(value) = na_value {
-        kwargs.set_item("na_value", value)?;
-    }
-    frame
-        .get_item(name)?
-        .call_method("to_numpy", (), Some(&kwargs))?
-        .call_method0("tolist")
+/// The values a dictionary-encoded source column (`_Column`) gives the
+/// source rows `rows`.
+fn coded<'py>(column: &Bound<'py, PyAny>, rows: &[usize]) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let values = column.getattr("values")?;
+    let codes: Vec<usize> = column.getattr("codes")?.call_method0("tolist")?.extract()?;
+    rows.iter().map(|&r| values.get_item(codes[r])).collect()
 }
 
 /// The recipe of a dascore recipe, source or lazy array, read off its
-/// frame: the placement of each member on each axis, and each member's
-/// source from its first row.
+/// storage (`Recipe._block`): the placement of each member on each axis,
+/// each source its members read decoded once, and their casts.
 pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let py = data.py();
     if let Some(recipe) = source_recipe(data)? {
         return Ok(recipe);
     }
     let found = dascore_recipe(data)?;
-    let frame = found.call_method0("to_frame")?;
-    let ndim: isize = found.getattr("ndim")?.extract()?;
-    let rows = frame
-        .getattr("iloc")?
-        .get_item(PySlice::new(py, 0, isize::MAX, ndim))?;
+    let block = found.call_method0("_block")?;
     let shape: Vec<i64> = found.getattr("shape")?.extract()?;
     // The dtype numpy allocates, which gives a zero-width text dtype a width.
     let empty = numpy(py)?.getattr("empty")?;
@@ -94,23 +79,67 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
             .call1((0, found.getattr("dtype")?))?
             .getattr("dtype")?,
     )?;
+    let placed = block.getattr("axes")?;
     let axes = AXIS_FIELDS
         .iter()
-        .map(|name| column(&frame, name, "int64", None)?.extract())
+        .map(|name| {
+            placed
+                .get_item(name)?
+                .call_method1("reshape", (-1,))?
+                .call_method0("tolist")?
+                .extract()
+        })
         .collect::<PyResult<Vec<Vec<i64>>>>()?;
-    let texts =
-        |name: &str| -> PyResult<Vec<String>> { column(&rows, name, "object", None)?.extract() };
-    let (uri, path) = (texts("base_uri")?, texts("path")?);
-    let path: Vec<String> = uri.into_iter().zip(path).map(|(a, b)| a + &b).collect();
+    let members = block.getattr("members")?;
+    let sources = members.getattr("sources")?;
+    let source_row: Vec<usize> = members
+        .getattr("source_row")?
+        .call_method0("tolist")?
+        .extract()?;
+    // the source rows the members read, in order of first reading
+    let mut used: Vec<usize> = vec![];
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    for &r in &source_row {
+        at.entry(r).or_insert_with(|| {
+            used.push(r);
+            used.len() - 1
+        });
+    }
+    let texts = |name: &str| -> PyResult<Vec<String>> {
+        let column = sources.getattr(name)?;
+        if ["path", "origin_id"].contains(&name) {
+            return column
+                .call_method1("at", (PyList::new(py, &used)?,))?
+                .extract();
+        }
+        coded(&column, &used)?
+            .iter()
+            .map(|x| Ok(x.str()?.to_string()))
+            .collect()
+    };
+    let numbers = |name: &str| -> PyResult<Vec<Option<i64>>> {
+        coded(&sources.getattr(name)?, &used)?
+            .iter()
+            .map(|x| x.extract())
+            .collect()
+    };
+    let uri = texts("base_uri")?;
+    let path: Vec<String> = uri
+        .into_iter()
+        .zip(texts("path")?)
+        .map(|(a, b)| a + &b)
+        .collect();
     let (format, version) = (texts("format")?, texts("version")?);
     let (key, origin_id, stored) = (texts("key")?, texts("origin_id")?, texts("dtype")?);
-    let (offsets, cast) = (texts("offsets")?, texts("cast")?);
-    let chunk_rows: Vec<i64> = column(&rows, "chunk_rows", "int64", None)?.extract()?;
-    let nullable = |name: &str| column(&rows, name, "object", Some(py.None().into_bound(py)));
-    let mtime: Vec<Option<i64>> = nullable("mtime_ns")?.extract()?;
-    let size: Vec<Option<u64>> = nullable("size_bytes")?.extract()?;
-    let filled: Vec<bool> = column(&rows, "filled", "bool", None)?.extract()?;
-    let values: Vec<Bound<'_, PyAny>> = column(&rows, "value", "object", None)?.extract()?;
+    let offsets = texts("offsets")?;
+    let (chunk_rows, mtime) = (numbers("chunk_rows")?, numbers("mtime_ns")?);
+    let size = numbers("size_bytes")?;
+    let filled_all: Vec<bool> = sources
+        .getattr("filled")?
+        .call_method0("tolist")?
+        .extract()?;
+    let filled: Vec<bool> = used.iter().map(|&r| filled_all[r]).collect();
+    let values = coded(&sources.getattr("value")?, &used)?;
     let mut dtypes: HashMap<String, CoordDType> = HashMap::new();
     let mut parse = |text: &str| -> PyResult<CoordDType> {
         if let Some(d) = dtypes.get(text) {
@@ -120,60 +149,55 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
         dtypes.insert(text.to_string(), d.clone());
         Ok(d)
     };
-    let mut sources: Vec<Source> = vec![];
-    let mut seen = HashMap::new();
-    let mut casts: Vec<CoordDType> = vec![];
-    let mut cast_codes: HashMap<String, u32> = HashMap::new();
-    let mut block_sources = vec![];
-    let mut block_casts = vec![];
-    for m in 0..path.len() {
-        let dtype = parse(&stored[m])?;
-        let source = if filled[m] {
-            let value = num_in(&values[m])?;
-            Source::Constant(Constant { value, dtype })
+    // the table holds each distinct source once (`_sources_of_columns`)
+    let mut out_sources: Vec<Source> = vec![];
+    for u in 0..used.len() {
+        let dtype = parse(&stored[u])?;
+        out_sources.push(if filled[u] {
+            Source::Constant(Constant {
+                value: num_in(&values[u])?,
+                dtype,
+            })
         } else {
-            let offsets: Vec<i64> = offsets[m]
+            let offsets: Vec<i64> = offsets[u]
                 .split_whitespace()
                 .map(|x| x.parse().unwrap_or(0))
                 .collect();
             let layout = (!offsets.is_empty()).then(|| Layout {
                 offsets,
-                chunk_rows: chunk_rows[m],
+                chunk_rows: chunk_rows[u].unwrap_or(0),
             });
-            let stat = match (mtime[m], size[m]) {
-                (Some(mtime_ns), Some(size)) => Some(Stat { mtime_ns, size }),
+            let stat = match (mtime[u], size[u]) {
+                (Some(mtime_ns), Some(size)) => Some(Stat {
+                    mtime_ns,
+                    size: size as u64,
+                }),
                 _ => None,
             };
             Source::Stored(Stored {
-                path: path[m].as_str().into(),
-                format: format[m].as_str().into(),
-                version: version[m].as_str().into(),
-                key: key[m].as_str().into(),
-                origin_id: origin_id[m].as_str().into(),
+                path: path[u].as_str().into(),
+                format: format[u].as_str().into(),
+                version: version[u].as_str().into(),
+                key: key[u].as_str().into(),
+                origin_id: origin_id[u].as_str().into(),
                 dtype,
                 layout,
                 stat,
                 on_change: OnChange::Refuse,
             })
-        };
-        // Every field apart, and a value by its type and repr, so 1, 1.0
-        // and True are three values and no two fields run together.
-        let value = values[m].get_type().name()?.to_string() + &values[m].repr()?.to_string();
-        let name = (
-            filled[m],
-            (&path[m], &format[m], &version[m], &key[m], &origin_id[m]),
-            (&stored[m], &offsets[m], chunk_rows[m], mtime[m], size[m]),
-            value,
-        );
-        let code = *seen.entry(name).or_insert_with(|| {
-            sources.push(source);
-            (sources.len() - 1) as u32
         });
-        block_sources.push(code);
-        block_casts.push(if cast[m].is_empty() {
+    }
+    // each member's cast: its text, none where empty
+    let cast = members.getattr("cast")?;
+    let every: Vec<usize> = (0..source_row.len()).collect();
+    let mut casts: Vec<CoordDType> = vec![];
+    let mut cast_codes: HashMap<String, u32> = HashMap::new();
+    let mut block_casts = vec![];
+    for text in coded(&cast, &every)? {
+        let text = text.str()?.to_string();
+        block_casts.push(if text.is_empty() {
             None
         } else {
-            let text = cast[m].clone();
             if !cast_codes.contains_key(&text) {
                 casts.push(parse(&text)?);
                 cast_codes.insert(text.clone(), (casts.len() - 1) as u32);
@@ -181,14 +205,14 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
             Some(cast_codes[&text])
         });
     }
-    let mut block = Block::empty(shape, dtype, Arc::from(sources), Arc::from(casts));
+    let mut out = Block::empty(shape, dtype, Arc::from(out_sources), Arc::from(casts));
     let [out_start, out_stop, src_axis, src_start, src_extent] =
         <[Vec<i64>; 5]>::try_from(axes).map_err(|_| PyTypeError::new_err("five axis columns"))?;
-    block.source = block_sources;
-    block.cast = block_casts;
-    (block.out_start, block.out_stop, block.src_axis) = (out_start, out_stop, src_axis);
-    (block.src_start, block.src_extent) = (src_start, src_extent);
-    Ok(Recipe::new(block))
+    out.source = source_row.iter().map(|r| at[r] as u32).collect();
+    out.cast = block_casts;
+    (out.out_start, out.out_stop, out.src_axis) = (out_start, out_stop, src_axis);
+    (out.src_start, out.src_extent) = (src_start, src_extent);
+    Ok(Recipe::new(out))
 }
 
 /// The recipe of one stored source read off its fields, as its frame would

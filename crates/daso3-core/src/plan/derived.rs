@@ -150,7 +150,7 @@ pub fn identity(
     let mut defs = Defs::default();
     let mut coords: Vec<CoordCol> = vec![];
     for c in &rel.coords {
-        let shown = crate::plan::along::shown(cands, &c.name).contains(&c.family);
+        let shown = cands.shown(&c.name).contains(&c.family);
         let mut codes: Vec<Option<u32>> = vec![None; n];
         let mut bare: Vec<Option<u32>> = vec![None; n];
         for i in (0..n).filter(|&i| c.held(i)) {
@@ -404,14 +404,13 @@ pub fn chunked(
     token: &str,
     conflict: crate::plan::chunk::Conflict,
 ) -> Relation {
-    let family = plan.family.unwrap_or(Family::Num);
     let rows: Vec<Row<'_>> = plan
         .outputs
         .iter()
         .map(|o| {
             let fits = o.grid.filter(|g| grid_fits(g, &o.lo, &o.hi));
             let stated = Stated {
-                family,
+                family: o.family,
                 dtype: o.coord_dtype.clone(),
                 units: o.units.clone(),
                 lo: Some(o.lo.clone()),
@@ -547,7 +546,7 @@ pub fn concatenated(
         })
         .collect();
     // the first data units any member states (`build_concat_plan`)
-    let units = crate::plan::cells::values(rel, "data_units");
+    let units = crate::plan::cells::values(rel, "data_units", false);
     let data_units: Vec<Option<Arc<str>>> = plan
         .outputs
         .iter()
@@ -638,7 +637,7 @@ fn restate(
                 }
                 continue;
             }
-            let shown = crate::plan::along::shown(rel, dim);
+            let shown = rel.shown(dim);
             let Some(c) = rel.coords_named(dim).find(|c| c.held(i)) else {
                 continue;
             };

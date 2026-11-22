@@ -17,7 +17,6 @@ use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined, read};
-use crate::io::readers::Mirror;
 use crate::values::reduce::{mean, tukey_fence};
 use crate::values::{Column, FloatTy, Frac, Num, TimeTy};
 
@@ -447,10 +446,6 @@ impl Kernel for FebusA1 {
         &[("febus", "1"), ("febus", "2")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        A1_MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         a1(file, ctx)
     }
@@ -710,10 +705,6 @@ impl Kernel for FebusBsl {
         &[("febus_bsl_h5", "1")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        BSL_MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         g1(file, ctx, false)
     }
@@ -742,10 +733,6 @@ impl Kernel for FebusMtx {
 
     fn stands_for(&self) -> &'static [(&'static str, &'static str)] {
         &[("febus_mtx_h5", "1")]
-    }
-
-    fn mirrors(&self) -> &'static [Mirror] {
-        MTX_MIRRORS
     }
 
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -858,10 +845,6 @@ impl Kernel for FebusT1 {
         &[("FEBUS_T1", "1")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        T1_MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         t1(file, ctx)
     }
@@ -892,122 +875,4 @@ pub const CONSTANTS: &[(&str, Constant)] = &[
         "dascore.io.febus.t1utils._T1_ROOT_ATTRS",
         Constant::Map(T1_ROOT_ATTRS),
     ),
-];
-
-const FIBER_IO: &[Mirror] = &[
-    Mirror("dascore.io.core.FiberIO._prepare_read"),
-    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
-    Mirror("dascore.io.core.FiberIO.scan"),
-    Mirror("dascore.io.core.FiberIO.read"),
-];
-
-/// The dascore definitions the A1 kernel stands for.
-pub const A1_MIRRORS: &[Mirror] = &[
-    FIBER_IO[0],
-    FIBER_IO[1],
-    FIBER_IO[2],
-    FIBER_IO[3],
-    Mirror("dascore.io.febus.core.Febus2.get_metadata"),
-    Mirror("dascore.io.febus.core.Febus2.read_array"),
-    Mirror("dascore.io.febus.a1utils._get_zone_time"),
-    Mirror("dascore.io.febus.a1utils._step_from_ms"),
-    Mirror("dascore.io.febus.a1utils._get_block_time"),
-    Mirror("dascore.io.febus.a1utils._flatten_febus_info"),
-    Mirror("dascore.io.febus.a1utils._get_febus_attrs"),
-    Mirror("dascore.io.febus.a1utils._get_time_coord"),
-    Mirror("dascore.io.febus.a1utils._get_distance_coord"),
-    Mirror("dascore.io.febus.a1utils._get_febus_coord_manager"),
-    Mirror("dascore.io.febus.a1utils._yield_attrs_coords"),
-    Mirror("dascore.io.febus.a1utils._get_source_patch_key"),
-    Mirror("dascore.io.febus.a1utils._read_febus_array"),
-    Mirror("dascore.io.utils.drop_blank_attrs"),
-    Mirror("dascore.io.utils.step_from_rate"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.io.utils.resolve_keyed_source"),
-    Mirror("dascore.utils.misc.maybe_get_items"),
-    Mirror("dascore.utils.misc._maybe_unpack"),
-    Mirror("dascore.utils.misc.tukey_fence"),
-    Mirror("dascore.utils.time.to_exact_fraction"),
-    Mirror("dascore.utils.time._seconds_to_ns"),
-    Mirror("dascore.utils.time._float_to_timedelta64"),
-];
-
-/// The dascore definitions the G1 kernels share.
-const G1_SHARED: &[Mirror] = &[
-    Mirror("dascore.io.febus.g1utils._get_g1_h5_mapped_attrs"),
-    Mirror("dascore.io.febus.g1utils._get_g1_h5_base_coords"),
-    Mirror("dascore.io.utils.stored_coord"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.utils.misc.maybe_get_items"),
-    Mirror("dascore.utils.misc._maybe_unpack"),
-    Mirror("dascore.utils.time._array_to_datetime64"),
-    Mirror("dascore.utils.time._array_to_timedelta64"),
-    Mirror("dascore.utils.time._float_array_to_ns"),
-];
-
-/// The dascore definitions the BSL kernel stands for.
-pub const BSL_MIRRORS: &[Mirror] = &[
-    FIBER_IO[0],
-    FIBER_IO[1],
-    FIBER_IO[2],
-    FIBER_IO[3],
-    G1_SHARED[0],
-    G1_SHARED[1],
-    G1_SHARED[2],
-    G1_SHARED[3],
-    G1_SHARED[4],
-    G1_SHARED[5],
-    G1_SHARED[6],
-    G1_SHARED[7],
-    G1_SHARED[8],
-    G1_SHARED[9],
-    Mirror("dascore.io.febus.core.FebusBSLH5V1.get_metadata"),
-    Mirror("dascore.io.febus.core.FebusBSLH5V1.read_array"),
-    Mirror("dascore.io.febus.g1utils._get_bsl_coords"),
-    Mirror("dascore.io.febus.g1utils._get_bsl_attrs"),
-];
-
-/// The dascore definitions the MTX kernel stands for.
-pub const MTX_MIRRORS: &[Mirror] = &[
-    FIBER_IO[0],
-    FIBER_IO[1],
-    FIBER_IO[2],
-    FIBER_IO[3],
-    G1_SHARED[0],
-    G1_SHARED[1],
-    G1_SHARED[2],
-    G1_SHARED[3],
-    G1_SHARED[4],
-    G1_SHARED[5],
-    G1_SHARED[6],
-    G1_SHARED[7],
-    G1_SHARED[8],
-    G1_SHARED[9],
-    Mirror("dascore.io.febus.core.FebusMTXH5V1.get_metadata"),
-    Mirror("dascore.io.febus.core.FebusMTXH5V1.read_array"),
-    Mirror("dascore.io.febus.g1utils._get_mtx_attrs"),
-    Mirror("dascore.io.febus.g1utils._get_mtx_frequency"),
-    Mirror("dascore.io.febus.g1utils._get_mtx_coords"),
-];
-
-/// The dascore definitions the T1 kernel stands for.
-pub const T1_MIRRORS: &[Mirror] = &[
-    FIBER_IO[0],
-    FIBER_IO[1],
-    FIBER_IO[2],
-    FIBER_IO[3],
-    Mirror("dascore.io.febus.core.FebusT1V1.get_metadata"),
-    Mirror("dascore.io.febus.core.FebusT1V1.read_array"),
-    Mirror("dascore.io.febus.t1utils._get_distance_coord"),
-    Mirror("dascore.io.febus.t1utils._get_time_coord"),
-    Mirror("dascore.io.febus.t1utils._seconds"),
-    Mirror("dascore.io.febus.t1utils._get_coords"),
-    Mirror("dascore.io.febus.t1utils._get_t1_attrs"),
-    Mirror("dascore.io.febus.t1utils._scan_t1"),
-    Mirror("dascore.io.utils.drop_blank_attrs"),
-    Mirror("dascore.io.utils.stored_coord"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.utils.misc.maybe_get_items"),
 ];

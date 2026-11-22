@@ -22,7 +22,6 @@ use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
 use crate::io::h5::{self, Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
-use crate::io::readers::Mirror;
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{DType, Num, NumTy, Store, TimeTy};
@@ -584,10 +583,6 @@ impl Kernel for Dasdae {
         &[("DASDAE", "1"), ("DASDAE", "2")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        MIRRORS
-    }
-
     /// The data of the patch group a key names (the only group for an empty
     /// key), in its stored dtype.
     fn read(
@@ -631,30 +626,3 @@ impl Kernel for Dasdae {
         read::stored_window(file, ds, info, windows, out)
     }
 }
-
-/// The dascore definitions the kernel stands for.
-pub const MIRRORS: &[Mirror] = &[
-    Mirror("dascore.io.dasdae.core.DASDAEV1.get_metadata"),
-    Mirror("dascore.io.dasdae.core.DASDAEV1.read_array"),
-    Mirror("dascore.io.dasdae.core.DASDAEV1._prepare_array_reader"),
-    Mirror("dascore.io.dasdae.core.DASDAEV1._prepare_read"),
-    Mirror("dascore.io.core.FiberIO.scan"),
-    Mirror("dascore.io.core.FiberIO.read"),
-    Mirror("dascore.io.dasdae.utils._get_contents_from_patch_groups_generic"),
-    Mirror("dascore.io.dasdae.utils._get_metadata_from_group"),
-    Mirror("dascore.io.dasdae.utils._get_coords"),
-    Mirror("dascore.io.dasdae.utils._get_dims"),
-    Mirror("dascore.io.dasdae.utils._read_coord"),
-    Mirror("dascore.io.dasdae.utils._read_stored_coord"),
-    Mirror("dascore.io.dasdae.utils.read_grid_fields"),
-    Mirror("dascore.io.dasdae.utils._node_step"),
-    Mirror("dascore.io.dasdae.utils._read_array"),
-    Mirror("dascore.io.dasdae.utils._read_array_sample"),
-    Mirror("dascore.io.dasdae.utils._is_legacy_file"),
-    Mirror("dascore.io.dasdae.utils._is_legacy_group"),
-    Mirror("dascore.io.dasdae.utils._get_patch_group"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.io.utils.resolve_keyed_source"),
-    Mirror("dascore.utils.array.convert_bytes_to_strings"),
-];

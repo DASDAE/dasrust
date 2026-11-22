@@ -130,6 +130,8 @@ pub enum Stretch {
 #[derive(Clone, Debug)]
 pub struct Output {
     pub id: i64,
+    /// The family its rows hold the dimension in.
+    pub family: Family,
     /// The relation row its partition's carried columns are read from.
     pub first: usize,
     pub lo: Bound,
@@ -163,7 +165,6 @@ pub struct Member {
 /// A chunk plan.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    pub family: Option<Family>,
     /// The frame columns policed per partition, in frame order.
     pub policed: Vec<String>,
     pub outputs: Vec<Output>,
@@ -201,8 +202,9 @@ pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
 
 /// A frame column's values as group keys, as policing along `dim` reads
 /// them: an envelope's, an attr's, a base column's.
-pub fn column_values(rel: &Relation, column: &str, dim: &str) -> Vec<Key> {
-    super::cells::envelope_values(rel, column, Some(dim)).unwrap_or_else(|| values(rel, column))
+pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> Vec<Key> {
+    super::cells::envelope_values(rel, column, Some(dim), framed)
+        .unwrap_or_else(|| values(rel, column, framed))
 }
 
 /// The coordinate an envelope column belongs to.
@@ -287,8 +289,45 @@ pub fn plan(
     }
     let group = group_names(args.group, args.kind_names, &columns)?;
     let policed = policed(rel, cands, name);
+    let present: Vec<usize> = (0..rel.len())
+        .filter(|&i| !rel.rows.emptied.value(i))
+        .collect();
+    let families = rel.families(name, &present);
+    if families.len() < 2 {
+        let at = Planning {
+            group: &group,
+            policed: &policed,
+            families: &families,
+            quiet: false,
+        };
+        return plan_rows(rel, args, host, spread, &at, &present);
+    }
+    // each family's rows plan as a spool of their own, the rows lacking the
+    // dimension with the first; only when none feeds an output is that an error
+    let mut plans = vec![];
+    for (k, family) in families.iter().enumerate() {
+        let rows: Vec<usize> = present
+            .iter()
+            .copied()
+            .filter(|&i| match rel.coords_named(name).find(|c| c.held(i)) {
+                Some(c) => c.family == *family,
+                None => k == 0,
+            })
+            .collect();
+        let at = Planning {
+            group: &group,
+            policed: &policed,
+            families: std::slice::from_ref(family),
+            quiet: true,
+        };
+        plans.push((plan_rows(rel, args, host, spread, &at, &rows)?, rows, at));
+    }
+    if plans.iter().all(|(p, _, _)| p.outputs.is_empty()) {
+        let (_, rows, mut at) = plans.swap_remove(0);
+        at.quiet = false;
+        return plan_rows(rel, args, host, spread, &at, &rows);
+    }
     let mut out = Plan {
-        family: None,
         policed: policed.clone(),
         outputs: vec![],
         members: vec![],
@@ -296,16 +335,59 @@ pub fn plan(
         tolerance_spread: false,
         clamped: 0,
     };
-    let present: Vec<usize> = (0..rel.len())
-        .filter(|&i| !rel.rows.emptied.value(i))
-        .collect();
-    let mut read = along::read(rel, cands, name)?;
-    out.family = read.family;
-    along::normalize_units(rel, &mut read, &present, host)?;
+    for (plan, _, _) in plans {
+        let offset = out.outputs.iter().map(|o| o.id + 1).max().unwrap_or(0);
+        out.outputs.extend(plan.outputs.into_iter().map(|o| Output {
+            id: o.id + offset,
+            ..o
+        }));
+        out.members.extend(plan.members.into_iter().map(|m| Member {
+            output: m.output + offset,
+            ..m
+        }));
+        out.warnings.extend(plan.warnings);
+        out.tolerance_spread |= plan.tolerance_spread;
+        out.clamped += plan.clamped;
+    }
+    *spread = out.tolerance_spread;
+    Ok(out)
+}
+
+/// What planning one family's rows shares with the others.
+struct Planning<'a> {
+    group: &'a [String],
+    policed: &'a [String],
+    /// The family the rows hold the dimension in; none where none does.
+    families: &'a [Family],
+    /// No output fed is an empty plan, not an error.
+    quiet: bool,
+}
+
+/// The plan of some rows, all holding the dimension in one family or none.
+fn plan_rows(
+    rel: &Relation,
+    args: &Args<'_>,
+    host: &mut dyn Host,
+    spread: &mut bool,
+    at: &Planning<'_>,
+    present: &[usize],
+) -> Result<Plan> {
+    let name = args.name;
+    let (group, policed) = (at.group, at.policed);
+    let out = Plan {
+        policed: policed.to_vec(),
+        outputs: vec![],
+        members: vec![],
+        warnings: vec![],
+        tolerance_spread: false,
+        clamped: 0,
+    };
+    let mut read = along::read(rel, name, at.families);
+    along::normalize_units(rel, &mut read, present, host)?;
     let rows = along::usable(
         rel,
         &read,
-        &present,
+        present,
         args.raise_missing,
         "chunk dimension",
         "chunking",
@@ -324,13 +406,14 @@ pub fn plan(
     let time = matches!(family, Family::Time | Family::Dur);
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
     let ticks = time || along::counts_ticks(&read, &positions);
+    let quiet = at.quiet;
     if ticks {
         plan_as::<i64>(
-            rel, &read, &items, &group, &policed, args, host, out, time, spread,
+            rel, &read, &items, group, policed, args, host, out, time, spread, quiet,
         )
     } else {
         plan_as::<f64>(
-            rel, &read, &items, &group, &policed, args, host, out, time, spread,
+            rel, &read, &items, group, policed, args, host, out, time, spread, quiet,
         )
     }
 }
@@ -347,6 +430,7 @@ fn plan_as<T: Label>(
     mut out: Plan,
     time: bool,
     spread: &mut bool,
+    quiet: bool,
 ) -> Result<Plan> {
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
@@ -535,7 +619,7 @@ fn plan_as<T: Label>(
     let column_keys: Vec<Vec<Key>> = policed
         .iter()
         .map(|c| {
-            let v = column_values(rel, c, name);
+            let v = column_values(rel, c, name, false);
             positions.iter().map(|&i| v[i].clone()).collect()
         })
         .collect();
@@ -573,6 +657,9 @@ fn plan_as<T: Label>(
         return Err(e);
     }
     let fed: i64 = planned.fed.iter().sum();
+    if fed == 0 && quiet {
+        return Ok(out);
+    }
     if fed == 0 {
         let units_of = |k: usize| read.units[items[k].pos].clone();
         return Err(no_segments(&planner, &planned, args, time, &units_of));
@@ -639,6 +726,7 @@ fn plan_as<T: Label>(
             .collect();
         out.outputs.push(Output {
             id,
+            family,
             first: items[first_rows[p]].pos,
             lo: bound(planned.out_start[j], time),
             hi: bound(planned.out_stop[j], time),
@@ -669,9 +757,12 @@ fn plan_as<T: Label>(
         });
     }
     // an output of one whole member states its size
+    let mut held: std::collections::HashMap<i64, (usize, &Member)> = Default::default();
+    for m in &out.members {
+        held.entry(m.output).or_insert((0, m)).0 += 1;
+    }
     for o in out.outputs.iter_mut() {
-        let held: Vec<&Member> = out.members.iter().filter(|m| m.output == o.id).collect();
-        if let [one] = held.as_slice()
+        if let Some(&(1, one)) = held.get(&o.id)
             && !one.modified
         {
             let r = &rel.rows;
@@ -919,11 +1010,8 @@ fn slab_samples(rel: &Relation, name: &str, positions: &[usize]) -> Option<i64> 
     };
     let mut total = vec![1f64; positions.len()];
     for dim in dims.split(',').filter(|d| !d.is_empty() && *d != name) {
-        let shown = along::shown(rel, dim);
         for (k, &i) in positions.iter().enumerate() {
-            let col = rel
-                .coords_named(dim)
-                .find(|c| c.held(i) && shown.contains(&c.family))?;
+            let col = rel.coords_named(dim).find(|c| c.held(i))?;
             let count = match (&col.lo, &col.hi, &col.step) {
                 (
                     crate::relation::Bounds::Num(a),

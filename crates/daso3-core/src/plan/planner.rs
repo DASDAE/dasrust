@@ -105,6 +105,8 @@ pub struct Planner<T> {
     pub relabel: Vec<bool>,
     /// Each relation row's samples changed from its source's.
     pub mod_after: Vec<bool>,
+    /// The one dtype every row of a partition states, by partition.
+    uniform: Vec<Option<i64>>,
 }
 
 /// np.sort's order of steps: nulls last.
@@ -115,6 +117,19 @@ fn step_order(a: Option<Num>, b: Option<Num>) -> Ordering {
         (_, None) => Ordering::Less,
         (Some(x), Some(y)) => x.compare(y).unwrap_or(Ordering::Equal),
     }
+}
+
+/// Whether every row of a partition states one dtype, and which.
+fn uniform_dtype<T>(rows: &Rows<T>, parts: &Partitions<T>, part: usize) -> Option<i64> {
+    let dtype = rows.dtype.as_ref()?;
+    let end = parts
+        .starts
+        .get(part + 1)
+        .copied()
+        .unwrap_or(parts.order.len());
+    let rows = &parts.order[parts.starts[part]..end];
+    let first = dtype[rows[0]];
+    rows.iter().all(|&r| dtype[r] == first).then_some(first)
 }
 
 /// Order the relation by (partition, first label, patch row)
@@ -281,6 +296,9 @@ impl<T: Label> Planner<T> {
             lat: klat,
             rows: kept_rows,
         };
+        let uniform = (0..n_parts)
+            .map(|p| uniform_dtype(&rows, &parts, p))
+            .collect();
         let mut planner = Planner {
             rows,
             kinds,
@@ -289,6 +307,7 @@ impl<T: Label> Planner<T> {
             grids: vec![],
             relabel: vec![],
             mod_after,
+            uniform,
         };
         planner.fit_grids(max_shift)?;
         Ok(planner)
@@ -577,26 +596,12 @@ impl<T: Label> Planner<T> {
         }
     }
 
-    /// Whether every row of a partition states one dtype, and which.
-    fn uniform_dtype(&self, part: usize) -> Option<i64> {
-        let dtype = self.rows.dtype.as_ref()?;
-        let end = self
-            .parts
-            .starts
-            .get(part + 1)
-            .copied()
-            .unwrap_or(self.parts.order.len());
-        let rows = &self.parts.order[self.parts.starts[part]..end];
-        let first = dtype[rows[0]];
-        rows.iter().all(|&r| dtype[r] == first).then_some(first)
-    }
-
     /// The distinct dtypes of the kept rows given (or the partition's one).
     fn dtypes_of(&self, part: usize, kept: &[usize]) -> Vec<i64> {
         let Some(dtype) = self.rows.dtype.as_ref() else {
             return vec![];
         };
-        if let Some(one) = self.uniform_dtype(part) {
+        if let Some(one) = self.uniform[part] {
             return vec![one];
         }
         let mut out: Vec<i64> = kept.iter().map(|&k| dtype[self.kept.rows[k]]).collect();

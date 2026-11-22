@@ -4,15 +4,13 @@ Native detection answers as dascore's `get_format` does.
 Every registry HDF5 file under several extensions, each reader's own
 answer, near misses made from the small files' skeletons (one name gone,
 version attrs of many types, two formats' markers in one file), detection
-order (a reader ahead the engine does not judge, a changed or wrapped
-detector, the previous file's hint), and files the engine leaves to dascore.
+order (a reader ahead the engine does not judge, a class posing as a
+built-in, the previous file's hint), and files the engine leaves to dascore.
 """
 
-import functools
 import importlib
 import itertools
 import os
-import warnings
 
 import dascore as dc
 import h5py
@@ -374,38 +372,25 @@ class TestOrder:
         assert _engine.native_format(dasdae_file) is None
         assert _same_as_dascore(dasdae_file) is False
 
-    @pytest.mark.parametrize("how", ["replaced", "wrapped"])
-    def test_changed_detector(self, dasdae_file, monkeypatch, how):
-        """A replaced or wrapped detector is dascore's to run, with one
-        warning for its format.
+    def test_impostor_class(self, dasdae_file, monkeypatch):
+        """A class named as a built-in but not the one dascore's module
+        defines makes the call dascore's.
         """
-        cls = importlib.import_module("dascore.io.dasdae.core").DASDAEV1
-        original = cls.get_version
-        if how == "replaced":
-
-            def get_version(self, resource, **kwargs):
-                return original(self, resource, _pre_cast=True, **kwargs)
-
-        else:
-
-            @functools.wraps(original)
-            def get_version(*args, **kwargs):
-                return original(*args, **kwargs)
-
-        monkeypatch.setattr(cls, "get_version", get_version)
-        monkeypatch.setattr(
-            importlib.import_module("dascore.io.dasdae.core").DASDAEV2,
-            "get_version",
-            get_version,
+        builtin = FiberIO.manager.get_fiberio(format="DASDAE", version="2")
+        impostor = type(
+            "DASDAEV2",
+            (type(builtin),),
+            {"__module__": type(builtin).__module__},
         )
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            assert _engine.native_format(dasdae_file) is None
-            assert _same_as_dascore(dasdae_file) is False
-        said = [str(w.message) for w in caught if "daso3 reads" in str(w.message)]
-        assert len(said) <= 1
-        monkeypatch.undo()
-        assert _engine.native_format(dasdae_file) == ("DASDAE", "2")
+        original = FiberIO.manager.yield_fiberio
+
+        def order(*args, **kwargs):
+            yield impostor()
+            yield from original(*args, **kwargs)
+
+        monkeypatch.setattr(FiberIO.manager, "yield_fiberio", order)
+        assert _engine.native_format(dasdae_file) is None
+        assert _same_as_dascore(dasdae_file) is False
 
     def test_hint_first(self, tmp_path):
         """The previous file's reader is tried first, as dascore tries it."""
@@ -493,22 +478,8 @@ MODULES = {
 }
 
 
-class TestEligible:
-    """The engine's definitions are dascore's at the pin."""
-
-    def test_hashes(self):
-        """Each definition the engine stands for hashes as installed."""
-        for name, (expected, installed) in _engine.mirror_hashes().items():
-            assert expected == installed, name
-
-    def test_builtins_judged(self, tmp_path):
-        """A pristine install warns of no reader."""
-        path = tmp_path / "x.h5"
-        dc.write(dc.get_example_patch(), path, "DASDAE")
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            for fmt, version, _ in READERS:
-                _engine.native_format(path, fmt, version)
+class TestConstants:
+    """The engine's detectors check dascore's constants."""
 
     @pytest.mark.parametrize("detector", sorted(MODULES))
     def test_constants(self, detector):

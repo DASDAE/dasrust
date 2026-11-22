@@ -28,23 +28,22 @@ pub fn fiberio<'py>(
     manager.call_method("get_fiberio", (), Some(&kw))
 }
 
-/// Whether a dascore reader is one a native kernel reads: a built-in whose
-/// detection and reading code are dascore's own.
+/// Whether a dascore reader is one a native kernel reads: a built-in of a
+/// format and version a kernel stands for.
 pub fn kernel_io(io: &Bound<'_, PyAny>) -> PyResult<bool> {
     let format: String = io.getattr("name")?.extract()?;
     let version: String = io.getattr("version")?.extract()?;
-    let Some(kernel) = kernels::kernel(&format, &version) else {
+    if kernels::kernel(&format, &version).is_none() {
         return Ok(false);
-    };
-    let step = eligible::step(io, kernel.mirrors())?;
+    }
     Ok(matches!(
-        step,
+        eligible::step(io)?,
         daso3_core::io::detect::steps::Step::Native { .. }
     ))
 }
 
 /// The kernels a fill reads stored members with here: none with native
-/// readers off, else each whose dascore reader is dascore's own.
+/// readers off, else each whose dascore reader is a built-in.
 pub fn natives(py: Python<'_>) -> PyResult<Natives> {
     if !switch::enabled(py)? {
         return Ok(Natives::default());

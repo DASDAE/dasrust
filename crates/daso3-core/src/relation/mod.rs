@@ -144,6 +144,42 @@ impl Relation {
         self.attrs.iter().filter(move |a| &*a.name == name)
     }
 
+    /// The families the presented frame shows a name's envelopes in, by
+    /// these rows (a view's candidates): `time` and `distance` show their
+    /// hot family alone where any row holds it, every other row empty.
+    /// Materializing and replaying a view follow the frame; planning reads
+    /// each row in its own family.
+    pub fn shown(&self, name: &str) -> Vec<Family> {
+        let mut families: Vec<Family> = vec![];
+        for col in self.coords_named(name) {
+            if (0..self.len()).any(|i| col.held(i)) && !families.contains(&col.family) {
+                families.push(col.family);
+            }
+        }
+        let hot = match name {
+            "time" => Some(Family::Time),
+            "distance" => Some(Family::Num),
+            _ => None,
+        };
+        match hot.filter(|h| families.contains(h)) {
+            Some(h) => vec![h],
+            None => families,
+        }
+    }
+
+    /// The families rows hold a name in, in order of the first row of each.
+    pub fn families(&self, name: &str, rows: &[usize]) -> Vec<Family> {
+        let mut out: Vec<Family> = vec![];
+        for &i in rows {
+            if let Some(c) = self.coords_named(name).find(|c| c.held(i))
+                && !out.contains(&c.family)
+            {
+                out.push(c.family);
+            }
+        }
+        out
+    }
+
     /// Each row's position by its id.
     pub fn positions(&self) -> std::collections::HashMap<i64, usize> {
         self.rows

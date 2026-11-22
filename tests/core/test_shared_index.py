@@ -23,9 +23,17 @@ import pandas as pd
 import pytest
 
 import daso3
+from boundary import Outcome, assert_same
 from core.spool_cases import EDITS, build_patch, edit, spool_case
 
 DUMP = Path(__file__).parent / "index_dump.py"
+
+
+def _same_contents(ours, theirs):
+    """daso3's contents frame against dascore's, as the comparator compares."""
+    assert_same(Outcome(theirs), Outcome(ours), provenance=False)
+
+
 INDEX = ".dascore_index.sqlite3"
 
 
@@ -112,7 +120,7 @@ class TestFreshIndex:
         _, copies = written
         theirs = _dascore(copies["dascore"])
         ours = daso3.spool(copies["daso3"]).get_contents()
-        pd.testing.assert_frame_equal(ours, theirs)
+        _same_contents(ours, theirs)
 
 
 class TestOpenTheOther:
@@ -128,7 +136,7 @@ class TestOpenTheOther:
         ours = spool.get_contents()
         list(spool)
         assert _digest(path) == before
-        pd.testing.assert_frame_equal(ours, theirs)
+        _same_contents(ours, theirs)
 
     def test_dascore_opens_daso3_index(self, written):
         """No rescan by dascore, and its contents are daso3's."""
@@ -138,7 +146,7 @@ class TestOpenTheOther:
         before = _digest(path)
         theirs = _dascore(path, then="list(spool)")
         assert _digest(path) == before
-        pd.testing.assert_frame_equal(ours, theirs)
+        _same_contents(ours, theirs)
 
 
 class TestAlternatingUpdates:

@@ -1,6 +1,6 @@
 //! `get_gaps` and `get_coverage`: the engine's report, laid out as
-//! dascore's frames, with pandas inferring each column's dtype from the
-//! same values dascore's frames are built of.
+//! dascore's frames, each column built once in the dtype dascore's frames
+//! give it.
 
 use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::Units;
@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyDict, PyList, PyString};
 
-use super::{State, state};
+use super::{State, frame, state};
 use crate::convert::numpy;
 use crate::errors::{host, to_py_with};
 
@@ -279,43 +279,87 @@ fn run<'py>(
     Ok((s, out))
 }
 
-/// A cell's numbers as a numpy array of the frame's dtype for them.
-fn labels<'py>(py: Python<'py>, v: &Labels, family: Family) -> PyResult<Bound<'py, PyAny>> {
-    let np = numpy(py)?;
-    Ok(match v {
-        Labels::Ticks(t) => {
-            let a = np
-                .getattr("asarray")?
-                .call1((PyList::new(py, t)?, "int64"))?;
-            match family {
-                Family::Time => a.call_method1("view", ("M8[ns]",))?,
-                Family::Dur => a.call_method1("view", ("m8[ns]",))?,
-                _ => a,
-            }
-        }
-        Labels::Floats(f) => np
-            .getattr("asarray")?
-            .call1((PyList::new(py, f)?, "float64"))?,
-    })
+/// One value of a report column, as the frame holds it.
+#[derive(Clone, Copy)]
+enum Value {
+    Instant(Option<i64>),
+    Duration(Option<i64>),
+    Int(i64),
+    Float(f64),
 }
 
-/// A cell's steps as the frame's step column holds them.
-fn steps<'py>(
-    py: Python<'py>,
-    values: &[f64],
-    ticks: &[Option<i64>],
-    family: Family,
-) -> PyResult<Bound<'py, PyAny>> {
-    let np = numpy(py)?;
-    if matches!(family, Family::Time | Family::Dur) {
-        let v: Vec<i64> = ticks.iter().map(|x| x.unwrap_or(i64::MIN)).collect();
-        return np
-            .getattr("asarray")?
-            .call1((PyList::new(py, v)?, "int64"))?
-            .call_method1("view", ("m8[ns]",));
+/// A report column of one dtype: datetime64 or timedelta64, int64, or
+/// float64 where ints and floats meet; objects for several families.
+fn column<'py>(py: Python<'py>, values: &[Value]) -> PyResult<Bound<'py, PyAny>> {
+    use Value::*;
+    let ticks = |dtype| {
+        let values = values.iter().map(|v| match v {
+            Instant(t) | Duration(t) => *t,
+            _ => None,
+        });
+        frame::ticks(py, values, dtype)
+    };
+    if values.iter().all(|v| matches!(v, Instant(_))) {
+        return ticks("datetime64[ns]");
     }
-    np.getattr("asarray")?
-        .call1((PyList::new(py, values)?, "float64"))
+    if values.iter().all(|v| matches!(v, Duration(_))) {
+        return ticks("timedelta64[ns]");
+    }
+    if values.iter().all(|v| matches!(v, Int(_))) {
+        let ints = values.iter().map(|v| match v {
+            Int(x) => x.to_ne_bytes(),
+            _ => unreachable!("ints"),
+        });
+        return frame::written(py, ints, "int64");
+    }
+    if values.iter().all(|v| matches!(v, Int(_) | Float(_))) {
+        let floats = values.iter().map(|v| match v {
+            Int(x) => Some(*x as f64),
+            Float(x) => Some(*x),
+            _ => unreachable!("numbers"),
+        });
+        return frame::floats(py, floats);
+    }
+    let items = values
+        .iter()
+        .map(|v| match v {
+            Instant(Some(t)) => python!(py, "pandas", "Timestamp")?.call1((*t,)),
+            Duration(Some(t)) => python!(py, "pandas", "Timedelta")?.call1((*t,)),
+            Instant(None) | Duration(None) => python!(py, "pandas", "NaT").cloned(),
+            Int(x) => Ok(x.into_pyobject(py)?.into_any()),
+            Float(x) => Ok(x.into_pyobject(py)?.into_any()),
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    frame::objects(py, items)
+}
+
+/// A label of a cell as the frame holds it; integers counted in ticks are
+/// floats again.
+fn label(cell: &Cell, ticks: Option<i64>, float: f64) -> Value {
+    match (cell.family, ticks) {
+        (Family::Time, t) => Value::Instant(t),
+        (Family::Dur, t) => Value::Duration(t),
+        (_, Some(t)) => Value::Float(t as f64),
+        (_, None) => Value::Float(float),
+    }
+}
+
+/// A step or size of a cell as the frame holds it: ticks of a number are
+/// ints.
+fn length(cell: &Cell, ticks: Option<i64>, float: f64) -> Value {
+    match (cell.family, ticks) {
+        (Family::Time | Family::Dur, t) => Value::Duration(t),
+        (_, Some(t)) => Value::Int(t),
+        (_, None) => Value::Float(float),
+    }
+}
+
+/// A gap's end: whole ticks or a float.
+fn end(labels: &Labels, k: usize) -> (Option<i64>, f64) {
+    match labels {
+        Labels::Ticks(v) => (Some(v[k]), v[k] as f64),
+        Labels::Floats(v) => (None, v[k]),
+    }
 }
 
 /// The frame column a report carries, its units re-spelled where planning
@@ -340,56 +384,6 @@ fn carried_column<'py>(
         }
     }
     Ok(series)
-}
-
-/// One cell's gaps, as `_cell_gaps` frames them.
-fn cell_gaps<'py>(
-    py: Python<'py>,
-    rep: &Report,
-    cell: &Cell,
-    names: &[String; 3],
-    carried: &[(String, Bound<'py, PyAny>)],
-) -> PyResult<Bound<'py, PyAny>> {
-    let family = rep.family.expect("a cell holds envelopes");
-    let np = numpy(py)?;
-    let low = labels(py, &cell.gap_min, family)?;
-    let high = labels(py, &cell.gap_max, family)?;
-    let n: usize = low.len()?;
-    let data = PyDict::new(py);
-    let as_frame = |a: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-        if cell.int_ticks {
-            a.call_method1("astype", ("float64",))
-        } else {
-            Ok(a)
-        }
-    };
-    data.set_item(&names[0], as_frame(low.clone())?)?;
-    data.set_item(&names[1], as_frame(high.clone())?)?;
-    data.set_item(
-        &names[2],
-        steps(py, &cell.gap_step, &cell.gap_step_ticks, family)?,
-    )?;
-    data.set_item("gap_size", high.sub(&low)?)?;
-    data.set_item(
-        "missing",
-        np.getattr("asarray")?
-            .call1((PyList::new(py, &cell.missing)?, "float64"))?,
-    )?;
-    data.set_item(
-        "group_id",
-        np.getattr("full")?.call1((n, cell.group_id, "int64"))?,
-    )?;
-    let first = cell.rows[0];
-    for (name, series) in carried {
-        let one = series
-            .getattr("iloc")?
-            .get_item(PyList::new(py, [first])?)?;
-        data.set_item(
-            name,
-            one.call_method1("repeat", (n,))?.call_method0("to_numpy")?,
-        )?;
-    }
-    python!(py, "pandas", "DataFrame")?.call1((data,))
 }
 
 /// The frame's columns sliced empty, which a report with no rows keeps
@@ -417,6 +411,50 @@ fn names_of(dim: &str) -> [String; 3] {
     ]
 }
 
+/// The columns a report's rows carry, each taken once at those rows as the
+/// values dascore's frames are built of, a gap frame's as a numpy array, a
+/// coverage frame's as scalars, which pandas infers a dtype from.
+fn carried_at<'py>(
+    py: Python<'py>,
+    carried: &[(String, Bound<'py, PyAny>)],
+    rows: &[usize],
+    scalars: bool,
+) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    let at = PyList::new(py, rows)?;
+    let out = if scalars { "tolist" } else { "to_numpy" };
+    carried
+        .iter()
+        .map(|(name, series)| {
+            let taken = series.getattr("iloc")?.get_item(&at)?;
+            Ok((name.clone(), taken.call_method0(out)?))
+        })
+        .collect()
+}
+
+/// The report's carried columns, as the frame holds them.
+fn carried_of<'py>(
+    frame: &Bound<'py, PyAny>,
+    rep: &Report,
+    dim: &str,
+) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    rep.carried
+        .iter()
+        .map(|c| Ok((c.clone(), carried_column(frame, rep, dim, c)?)))
+        .collect()
+}
+
+/// A frame of these columns, in order.
+fn table<'py>(
+    py: Python<'py>,
+    columns: Vec<(String, Bound<'py, PyAny>)>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let data = PyDict::new(py);
+    for (k, v) in columns {
+        data.set_item(k, v)?;
+    }
+    python!(py, "pandas", "DataFrame")?.call1((data,))
+}
+
 /// Return a dataframe with one row per gap along a dimension.
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_gaps>.
@@ -435,85 +473,58 @@ pub fn get_gaps<'py>(
     let (s, rep) = run(spool, &dim, tolerance, max_shift, group, &missing)?;
     let frame = s.get().frame(py)?;
     let names = names_of(&dim);
-    let carried: Vec<(String, Bound<'py, PyAny>)> = rep
-        .carried
-        .iter()
-        .map(|c| Ok((c.clone(), carried_column(&frame, &rep, &dim, c)?)))
-        .collect::<PyResult<_>>()?;
-    let mut columns: Vec<String> = names.to_vec();
-    columns.extend(["gap_size", "missing", "group_id"].map(String::from));
-    columns.extend(rep.carried.iter().cloned());
-    let mut frames = vec![];
-    for cell in &rep.cells {
-        let gaps = match &cell.gap_min {
-            Labels::Ticks(v) => v.len(),
-            Labels::Floats(v) => v.len(),
-        };
-        if gaps > 0 {
-            frames.push(cell_gaps(py, &rep, cell, &names, &carried)?);
-        }
-    }
-    let columns_list = PyList::new(py, &columns)?;
-    if frames.is_empty() {
+    let carried = carried_of(&frame, &rep, &dim)?;
+    let gaps = rep.gaps();
+    if gaps.is_empty() {
         let pd = py.import("pandas")?;
         let low = frame.get_item(&names[0])?;
         let high = frame.get_item(&names[1])?;
+        let series = |dtype: &str| {
+            pd.getattr("Series")?
+                .call((), Some(&[("dtype", dtype)].into_py_dict(py)?))
+        };
         let mut parts = vec![
             (names[0].clone(), low.clone()),
             (names[1].clone(), high.clone()),
             (names[2].clone(), frame.get_item(&names[2])?),
             ("gap_size".into(), high.sub(&low)?),
-            (
-                "missing".into(),
-                pd.getattr("Series")?
-                    .call((), Some(&[("dtype", "float64")].into_py_dict(py)?))?,
-            ),
-            (
-                "group_id".into(),
-                pd.getattr("Series")?
-                    .call((), Some(&[("dtype", "int64")].into_py_dict(py)?))?,
-            ),
+            ("missing".into(), series("float64")?),
+            ("group_id".into(), series("int64")?),
         ];
         parts.extend(carried);
-        return empty(py, &parts)?.get_item(columns_list);
+        return empty(py, &parts);
     }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("ignore_index", true)?;
-    let out = python!(py, "pandas", "concat")?.call((PyList::new(py, frames)?,), Some(&kwargs))?;
-    let by = PyList::new(py, ["group_id", names[0].as_str()])?;
-    let reset = PyDict::new(py);
-    reset.set_item("drop", true)?;
-    out.get_item(columns_list)?
-        .call_method1("sort_values", (by,))?
-        .call_method("reset_index", (), Some(&reset))
+    let mut columns: [Vec<Value>; 4] = Default::default();
+    let (mut lost, mut groups, mut first) = (vec![], vec![], vec![]);
+    for &(c, k) in &gaps {
+        let cell = &rep.cells[c];
+        let (lo, hi) = (end(&cell.gap_min, k), end(&cell.gap_max, k));
+        let (ticks, float) = cell.gap_size(k);
+        columns[0].push(label(cell, lo.0, lo.1));
+        columns[1].push(label(cell, hi.0, hi.1));
+        columns[2].push(length(cell, cell.gap_step_ticks[k], cell.gap_step[k]));
+        columns[3].push(length(cell, ticks, float));
+        lost.push(Some(cell.missing[k]));
+        groups.push(cell.group_id.to_ne_bytes());
+        first.push(cell.rows[0]);
+    }
+    let [lo, hi, steps, sizes] = columns;
+    let mut out = vec![
+        (names[0].clone(), column(py, &lo)?),
+        (names[1].clone(), column(py, &hi)?),
+        (names[2].clone(), column(py, &steps)?),
+        ("gap_size".into(), column(py, &sizes)?),
+        ("missing".into(), frame::floats(py, lost.into_iter())?),
+        (
+            "group_id".into(),
+            frame::written(py, groups.into_iter(), "int64")?,
+        ),
+    ];
+    out.extend(carried_at(py, &carried, &first, false)?);
+    table(py, out)
 }
 
 use pyo3::types::IntoPyDict;
-
-/// A cell's envelope end or step as the frame's scalar.
-fn scalar<'py>(
-    py: Python<'py>,
-    value: f64,
-    ticks: Option<i64>,
-    family: Family,
-    step: bool,
-) -> PyResult<Bound<'py, PyAny>> {
-    let np = numpy(py)?;
-    match family {
-        Family::Time if !step => python!(py, "pandas", "Timestamp")?.call1((ticks.unwrap_or(0),)),
-        Family::Time | Family::Dur => match ticks {
-            Some(t) if !(step && value.is_nan()) => {
-                if step {
-                    np.getattr("timedelta64")?.call1((t, "ns"))
-                } else {
-                    python!(py, "pandas", "Timedelta")?.call1((t,))
-                }
-            }
-            _ => np.getattr("timedelta64")?.call1(("NaT", "ns")),
-        },
-        _ => np.getattr("float64")?.call1((value,)),
-    }
-}
 
 /// Return a dataframe summarizing how complete the spool is.
 ///
@@ -533,25 +544,7 @@ pub fn get_coverage<'py>(
     let (s, rep) = run(spool, &dim, tolerance, max_shift, group, &missing)?;
     let frame = s.get().frame(py)?;
     let names = names_of(&dim);
-    let carried: Vec<(String, Bound<'py, PyAny>)> = rep
-        .carried
-        .iter()
-        .map(|c| Ok((c.clone(), carried_column(&frame, &rep, &dim, c)?)))
-        .collect::<PyResult<_>>()?;
-    let mut columns: Vec<String> = names.to_vec();
-    columns.extend(
-        [
-            "span",
-            "gap_total",
-            "covered",
-            "coverage",
-            "missing",
-            "group_id",
-        ]
-        .map(String::from),
-    );
-    columns.extend(rep.carried.iter().cloned());
-    let columns_list = PyList::new(py, &columns)?;
+    let carried = carried_of(&frame, &rep, &dim)?;
     let pd = py.import("pandas")?;
     if rep.cells.is_empty() {
         let low = frame.get_item(&names[0])?;
@@ -577,62 +570,106 @@ pub fn get_coverage<'py>(
             ),
         ];
         parts.extend(carried);
-        return empty(py, &parts)?.get_item(columns_list);
+        return empty(py, &parts);
     }
-    let family = rep.family.expect("cells hold envelopes");
-    let rows = PyList::empty(py);
-    for cell in &rep.cells {
-        let gaps = cell_gaps(py, &rep, cell, &names, &carried)?;
-        let low = scalar(py, cell.low, cell.low_ticks, family, false)?;
-        let high = scalar(py, cell.high, cell.high_ticks, family, false)?;
-        let span = high.sub(&low)?;
-        let gap_total = if gaps.len()? > 0 {
-            gaps.get_item("gap_size")?.call_method0("sum")?
-        } else {
-            span.sub(&span)?
-        };
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("skipna", false)?;
-        let missing = gaps
-            .get_item("missing")?
-            .call_method("sum", (), Some(&kwargs))?;
-        let row = PyDict::new(py);
-        row.set_item(&names[0], low)?;
-        row.set_item(&names[1], high)?;
-        row.set_item(
-            &names[2],
-            scalar(py, cell.step, cell.step_ticks, family, true)?,
-        )?;
-        row.set_item("span", span)?;
-        row.set_item("gap_total", gap_total)?;
-        row.set_item("missing", missing)?;
-        row.set_item("group_id", cell.group_id)?;
-        for (name, series) in &carried {
-            row.set_item(name, series.getattr("iloc")?.get_item(cell.rows[0])?)?;
-        }
-        rows.append(row)?;
-    }
-    let out = pd.getattr("DataFrame")?.call1((rows,))?;
-    let covered = out.get_item("span")?.sub(out.get_item("gap_total")?)?;
-    out.set_item("covered", &covered)?;
-    let to_float = python!(py, "dascore.utils.time", "to_float")?;
     let np = numpy(py)?;
-    let as_float = |x: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-        let kwargs = [("dtype", "float64")].into_py_dict(py)?;
-        np.getattr("asarray")?
-            .call((to_float.call1((x,))?,), Some(&kwargs))
+    // a cell's float sums as numpy sums its frame's column
+    let summed = |values: Vec<f64>, nan_skipped: bool| -> PyResult<f64> {
+        let array = frame::floats(py, values.into_iter().map(Some))?;
+        let sum = if nan_skipped { "nansum" } else { "sum" };
+        np.getattr(sum)?.call1((array,))?.extract()
     };
-    let covered = as_float(out.get_item("covered")?)?;
-    let total = as_float(out.get_item("span")?)?;
+    let mut columns: [Vec<Value>; 5] = Default::default();
+    let (mut lost, mut groups, mut first) = (vec![], vec![], vec![]);
+    for cell in &rep.cells {
+        let gaps = cell.gap_count();
+        let low = label(cell, cell.low_ticks, cell.low);
+        let high = label(cell, cell.high_ticks, cell.high);
+        let step = cell.step_ticks.filter(|_| !cell.step.is_nan());
+        let every = length(cell, step, cell.step);
+        let span = match (low, high) {
+            (Value::Float(a), Value::Float(b)) => Value::Float(b - a),
+            (Value::Instant(a) | Value::Duration(a), Value::Instant(b) | Value::Duration(b)) => {
+                match a.zip(b) {
+                    Some((a, b)) => Value::Duration(Some(match b.checked_sub(a) {
+                        Some(t) => t,
+                        // past pandas' range its subtraction refuses, as dascore's does
+                        None => {
+                            let class = match cell.family {
+                                Family::Time => python!(py, "pandas", "Timestamp")?,
+                                _ => python!(py, "pandas", "Timedelta")?,
+                            };
+                            let (a, b) = (class.call1((a,))?, class.call1((b,))?);
+                            b.sub(a)?.getattr("value")?.extract()?
+                        }
+                    })),
+                    None => Value::Duration(None),
+                }
+            }
+            _ => unreachable!("a cell's ends are of one family"),
+        };
+        let total = match (span, cell.tick_total()) {
+            (_, _) if gaps == 0 => match span {
+                Value::Duration(t) => Value::Duration(t.map(|_| 0)),
+                Value::Float(x) => Value::Float(if x.is_finite() { 0.0 } else { f64::NAN }),
+                _ => unreachable!("a span is a duration or a float"),
+            },
+            (Value::Duration(_), t) => Value::Duration(t),
+            (_, Some(t)) => Value::Int(t),
+            (_, None) => Value::Float(summed(
+                (0..gaps).map(|k| cell.gap_size(k).1).collect(),
+                true,
+            )?),
+        };
+        columns[0].push(low);
+        columns[1].push(high);
+        columns[2].push(every);
+        columns[3].push(span);
+        columns[4].push(total);
+        lost.push(Some(summed(cell.missing.clone(), false)?));
+        groups.push(cell.group_id.to_ne_bytes());
+        first.push(cell.rows[0]);
+    }
+    let [lo, hi, steps, span, total] = columns;
+    let span = column(py, &span)?;
+    let total = column(py, &total)?;
+    let covered = span.sub(&total)?;
+    let to_float = python!(py, "dascore.utils.time", "to_float")?;
+    // seconds of durations, the floats as they are
+    let as_float = |x: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
+        let kwargs = [("dtype", "float64")].into_py_dict(py)?;
+        let floats = if x.getattr("dtype")?.getattr("kind")?.eq("O")? {
+            let each = x
+                .try_iter()?
+                .map(|v| to_float.call1((v?,)))
+                .collect::<PyResult<Vec<_>>>()?;
+            PyList::new(py, each)?.into_any()
+        } else {
+            to_float.call1((x,))?
+        };
+        np.getattr("asarray")?.call((floats,), Some(&kwargs))
+    };
+    let whole = as_float(&span)?;
     let kwargs = PyDict::new(py);
-    kwargs.set_item("out", np.getattr("ones_like")?.call1((&total,))?)?;
-    kwargs.set_item("where", total.rich_compare(0, CompareOp::Ne)?)?;
+    kwargs.set_item("out", np.getattr("ones_like")?.call1((&whole,))?)?;
+    kwargs.set_item("where", whole.rich_compare(0, CompareOp::Ne)?)?;
     let coverage = np
         .getattr("divide")?
-        .call((covered, &total), Some(&kwargs))?;
-    out.set_item("coverage", coverage)?;
-    let reset = PyDict::new(py);
-    reset.set_item("drop", true)?;
-    out.get_item(columns_list)?
-        .call_method("reset_index", (), Some(&reset))
+        .call((as_float(&covered)?, &whole), Some(&kwargs))?;
+    let mut out = vec![
+        (names[0].clone(), column(py, &lo)?),
+        (names[1].clone(), column(py, &hi)?),
+        (names[2].clone(), column(py, &steps)?),
+        ("span".into(), span),
+        ("gap_total".into(), total),
+        ("covered".into(), covered),
+        ("coverage".into(), coverage),
+        ("missing".into(), frame::floats(py, lost.into_iter())?),
+        (
+            "group_id".into(),
+            frame::written(py, groups.into_iter(), "int64")?,
+        ),
+    ];
+    out.extend(carried_at(py, &carried, &first, true)?);
+    table(py, out)
 }

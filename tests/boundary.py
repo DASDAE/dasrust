@@ -17,6 +17,11 @@ builtin class; numpy's RuntimeWarnings and deprecations, and the warnings
 pandas issues about its own next versions, from inside dascore's frames;
 and the input a pydantic ValidationError shows.
 
+A spool's contents and reports type a column by its kind where dascore's
+infers it from the rows (docs/deviations.md): outside the base, size, time,
+distance and report columns, their values compare with every null alike,
+and a dtype difference is counted.
+
 On the daso3 side every patch, patch metadata, coordinate, manager and
 summary must be daso3's own class.
 
@@ -64,6 +69,26 @@ COORD_FIELDS = (
 COORD_CALLS = ("min", "max", "__str__")
 # The builtin classes an exception Python or numpy raises matches by.
 FAILURES = (AssertionError, TypeError, OverflowError, ZeroDivisionError, MemoryError)
+# The columns of contents and report frames whose dtypes are dascore's.
+DTYPED = frozenset(
+    {
+        "source_path",
+        "source_format",
+        "source_version",
+        "source_patch_key",
+        "dims",
+        "dtype",
+        "data_size",
+        "gap_size",
+        "span",
+        "gap_total",
+        "covered",
+        "coverage",
+        "missing",
+        "group_id",
+    }
+    | {f"{n}{end}" for n in ("time", "distance") for end in ("_min", "_max", "_step")}
+)
 # Incidental differences seen by passing comparisons, by kind.
 LEDGER: Counter[str] = Counter()
 _short = reprlib.Repr(maxstring=60, maxother=60).repr
@@ -382,8 +407,14 @@ class _Comparer:
         self.compare(list(a.columns), list(b.columns), f"{path}.columns")
         if not a.index.equals(b.index):
             self.compare(list(a.index), list(b.index), f"{path}.index")
+        contents = "source_path" in a.columns or "group_id" in a.columns
         for i, name in enumerate(a.columns):
             col, x, y = f"{path}[{name!r}]", a.iloc[:, i], b.iloc[:, i]
+            if contents and name not in DTYPED:
+                if x.dtype != y.dtype:
+                    self.incidental["contents dtype"] += 1
+                self._array(_alike(x), _alike(y), f"{col}.iloc", name)
+                continue
             if x.dtype != y.dtype:
                 _fail(f"{col}.dtype", f"{x.dtype} != {y.dtype}")
             # Extension values go as objects, since numpy's form can be lossy.
@@ -461,6 +492,19 @@ class _Comparer:
             raise TypeError(msg) from exc
         if not equal:
             _fail(path, f"{_short(a)} != {_short(b)}")
+
+
+def _alike(column: pd.Series) -> np.ndarray:
+    """A column's values as objects: numbers as Python's, every null None."""
+    out = np.empty(len(column), dtype=object)
+    for i, value in enumerate(column.to_numpy(object)):
+        if value is None or (not isinstance(value, str) and pd.isna(value)):
+            out[i] = None
+        elif isinstance(value, np.integer | np.floating | np.bool_):
+            out[i] = value.item()
+        else:
+            out[i] = value
+    return out
 
 
 def _incidental(category, message: str) -> bool:

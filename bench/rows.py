@@ -1,30 +1,35 @@
 """The ledger's rows: each times one call against dascore and against daso3."""
 
 import functools
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
+import formats
 import numpy as np
 import spools
-
-# Where rows reading files write them, once; DASO3_BENCH_DATA moves it.
-DATA = Path(os.environ.get("DASO3_BENCH_DATA", Path(__file__).parents[1] / ".scratch"))
+from spools import DATA
 
 
-def _nothing(dc):
-    """No setup."""
+def _nothing(dc, state=None):
+    """No setup, or nothing to put back."""
 
 
 @dataclass(frozen=True)
 class Row:
-    """One measured call: `setup(dc)` builds its input, `call(dc, input)` is timed."""
+    """
+    One measured call: `setup(dc)` builds its input once, `reset(dc, input)`
+    runs untimed before each call, and `call(dc, input)` is timed, its time
+    divided by `per`. `earlier` is the earlier engine's time in seconds,
+    where it measured the same thing.
+    """
 
     name: str
     call: Callable[[Any, Any], Any]
     setup: Callable[[Any], Any] = _nothing
+    reset: Callable[[Any, Any], Any] = _nothing
+    per: int = 1
+    earlier: float | None = None
 
 
 def _grid(dc):
@@ -313,6 +318,115 @@ def _filtered(dc, patch):
     return out.data if _is_daso3(dc) else out.load().data
 
 
+def _union(dc, spool):
+    """The union of two stations' hours, as a frame."""
+    hour = (_HOUR, _HOUR + np.timedelta64(3600, "s"))
+    one = spool.select(station="S042", time=hour)
+    return (one + spool.select(station="S043", time=hour)).get_contents()
+
+
+def _chunk50k(dc):
+    """Setup: a spool of the 50k-source index, its contents built."""
+    spool = dc.spool(spools.chunk50k()[dc.__name__])
+    spool.get_contents()
+    return spool
+
+
+@functools.cache
+def _archives():
+    return spools.upd30k()
+
+
+def _update(dc, root):
+    return dc.spool(root).update(progress=None)
+
+
+def _update_row(kind: str, change: str, earlier: float) -> Row:
+    """An update of the 30k archive after one change, the index put back first."""
+    return Row(
+        f"update at 30k, {change}",
+        call=lambda dc, archive: _update(dc, archive.root),
+        setup=lambda dc: _archives()[dc.__name__],
+        reset=lambda dc, archive: archive.change(kind),
+        earlier=earlier,
+    )
+
+
+def _formats_dasdae(dc):
+    return formats.files(formats.dasdae()[dc.__name__])
+
+
+def _read_all(dc, path):
+    return [x.data for x in dc.read(path)]
+
+
+def _indexed(folder):
+    """Setup: a spool of the library's copy of a directory, indexed."""
+
+    def setup(dc):
+        spool = dc.spool(folder()[dc.__name__]).update(progress=None)
+        spool.get_contents()
+        return spool
+
+    return setup
+
+
+def _filled(dc, spool):
+    """Every patch of a spool, its data read."""
+    return [x.data for x in spool]
+
+
+def _reader_rows(name: str, folder, count: int, earlier=(None, None, None)) -> list:
+    """get_format, scan and read of each file in a directory, and its spool's fill."""
+
+    def setup(dc):
+        return formats.files(folder()[dc.__name__])
+
+    each = {
+        "get_format": lambda dc, x: dc.get_format(x),
+        "scan": lambda dc, x: dc.scan(x, progress=None),
+        "read": _read_all,
+    }
+    rows = [
+        Row(
+            f"{name} {verb} per file",
+            call=lambda dc, paths, how=how: [how(dc, x) for x in paths],
+            setup=setup,
+            per=count,
+            earlier=before,
+        )
+        for (verb, how), before in zip(each.items(), earlier, strict=True)
+    ]
+    return [*rows, Row(f"{name} spool fill", call=_filled, setup=_indexed(folder))]
+
+
+def _registry(name):
+    return functools.partial(formats.registry, name)
+
+
+def _fresh_index(name: str, folder, earlier=None) -> Row:
+    """A fresh index of a directory, its old index removed first."""
+    return Row(
+        name,
+        call=_update,
+        setup=lambda dc: folder()[dc.__name__],
+        reset=lambda dc, root: spools.unindexed(root),
+        earlier=earlier,
+    )
+
+
+def _selected_data(dc, spool):
+    """One patch of a spool, a window of it, its data."""
+    return spool[200].select(time=(100, 1100), samples=True).data
+
+
+def _data_then_spool_selects(dc, spool):
+    """One patch of a spool, its data, then 100 windows of it, each `.data`."""
+    patch = spool[200]
+    patch.data
+    return [patch.select(time=(i, i + 10), samples=True).data for i in range(100)]
+
+
 ROWS = (
     Row("get_example_patch", call=lambda dc, _: dc.get_example_patch()),
     Row(
@@ -438,13 +552,89 @@ ROWS = (
         "q20k open and get_contents",
         call=lambda dc, path: dc.spool(path).get_contents(),
         setup=_q20k,
+        earlier=40.9e-3,
     ),
-    Row("q20k select station+hour", call=_station_hour, setup=_q20k_spool),
+    Row(
+        "q20k select station+hour",
+        call=_station_hour,
+        setup=_q20k_spool,
+        earlier=7.75e-3,
+    ),
     Row("q20k spool[i]", call=lambda dc, spool: spool[10_000], setup=_q20k_spool),
+    Row("q20k union", call=_union, setup=_q20k_spool, earlier=80e-3),
+    Row(
+        "chunk50k chunk all 10 min",
+        call=lambda dc, spool: spool.chunk(time=600).get_contents(),
+        setup=_chunk50k,
+        earlier=397e-3,
+    ),
+    Row(
+        "chunk50k chunk time=None",
+        call=lambda dc, spool: spool.chunk(time=None).get_contents(),
+        setup=_chunk50k,
+        earlier=270e-3,
+    ),
+    Row(
+        "chunk50k get_gaps",
+        call=lambda dc, spool: spool.get_gaps(),
+        setup=_chunk50k,
+        earlier=75e-3,
+    ),
+    Row(
+        "chunk50k get_coverage",
+        call=lambda dc, spool: spool.get_coverage(),
+        setup=_chunk50k,
+        earlier=81e-3,
+    ),
     Row(
         "memory 5k spool and get_contents",
         call=lambda dc, patches: dc.spool(patches).get_contents(),
         setup=spools.memory_patches,
+        earlier=132e-3,
     ),
-    Row("memory 5k select", call=_memory_select, setup=_memory_spool),
+    Row("memory 5k select", call=_memory_select, setup=_memory_spool, earlier=9e-3),
+    Row(
+        "memory 5k chunk",
+        call=lambda dc, spool: spool.chunk(time=600).get_contents(),
+        setup=_memory_spool,
+        earlier=85e-3,
+    ),
+    _update_row("noop", "no change", 22.9e-3),
+    _update_row("small", "a small change", 293e-3),
+    _update_row("rename", "a folder renamed", 204e-3),
+    Row(
+        "walk 200k: no-op update",
+        call=_update,
+        setup=lambda dc: spools.walk200k()[dc.__name__],
+        earlier=143e-3,
+    ),
+    _fresh_index("dir 3k fresh scan", spools.dir3k, earlier=1.35),
+    *_reader_rows(
+        "DASDAE",
+        formats.dasdae,
+        formats.DASDAE_COUNT,
+        earlier=(None, 312e-6, 1.31e-3),
+    ),
+    Row(
+        "DASDAE 400-file merged read",
+        call=lambda dc, spool: [x.data for x in spool.chunk(time=None)],
+        setup=_indexed(formats.dasdae),
+        earlier=312e-3,
+    ),
+    Row(
+        "DASDAE spool[i].select(...).data",
+        call=_selected_data,
+        setup=_indexed(formats.dasdae),
+    ),
+    Row(
+        "DASDAE spool[i].data then 100 selects",
+        call=_data_then_spool_selects,
+        setup=_indexed(formats.dasdae),
+    ),
+    *(
+        row
+        for name, files in formats.REGISTRY.items()
+        for row in _reader_rows(name, _registry(name), len(files))
+    ),
+    _fresh_index("mixed-format directory fresh index", formats.mixed),
 )

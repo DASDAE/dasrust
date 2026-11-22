@@ -1,0 +1,98 @@
+"""
+The reader ledger's data, under spools.DATA: 400 DASDAE files the writer
+makes, and each native format's registry files, hard linked into a
+directory per format and library.
+"""
+
+import os
+import shutil
+from pathlib import Path
+
+from spools import DATA, LIBRARIES, linked, made
+
+# Each native format's registry files, as its tests read them; the large gzip
+# PRODML file stands alone.
+REGISTRY = {
+    "PRODML": (
+        "prodml_2.0.h5",
+        "prodml_2.1.h5",
+        "iDAS005_hdf5_example.626.h5",
+        "prodml_fbe_1.h5",
+        "prodml_flat_1.h5",
+    ),
+    "PRODML gzip": ("opta_sense_quantx_v2.h5",),
+    "Febus": (
+        "febus_1.h5",
+        "febus_2.h5",
+        "valencia_febus_example.h5",
+        "febus_dts.h5",
+        "febus_dts_single_reading.h5",
+        "febusg1_C2_2026-06-03T17.18.13+0200.bsl.h5",
+        "febus-g1-spectra_C2_2026-06-03T17.28.13+0200.mtx.h5",
+    ),
+    "Terra15": (
+        "terra15_das_1_trimmed.hdf5",
+        "terra15_das_unfinished.hdf5",
+        "terra15_v5_test_file.hdf5",
+        "terra15_v6_test_file.hdf5",
+    ),
+    "OptoDAS": ("opto_das_1.hdf5", "decimated_optodas.hdf5", "opto_das_v7_1.hdf5"),
+    "Silixa": ("silixa_h5_1.hdf5", "silixa_h5_ingv_1.h5", "silixa_h5_idas2_1.h5"),
+}
+DASDAE_COUNT, DASDAE_SHAPE = 400, (50, 2000)
+
+
+def dasdae() -> dict[str, Path]:
+    """400 files of one station, 50 by 2000 float64, end to end in time."""
+    import dascore  # noqa: PLC0415 (made only when a row asks)
+
+    root = DATA / "dasdae400"
+    if not made("dasdae400").exists():
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        base = dascore.get_example_patch("random_das", shape=DASDAE_SHAPE)
+        base = base.update_attrs(history=[])
+        time = base.get_coord("time")
+        span = time.step * DASDAE_SHAPE[1]
+        for i in range(DASDAE_COUNT):
+            patch = base.update_coords(time_min=time.min() + i * span)
+            dascore.write(patch, root / f"f_{i:05d}.h5", "DASDAE")
+        made("dasdae400").touch()
+    return {"dascore": root, "daso3": linked(root, "dasdae400-daso3")}
+
+
+def registry(name: str) -> dict[str, Path]:
+    """A directory of the format's registry files, per library, unindexed."""
+    from dascore.utils.downloader import fetch  # noqa: PLC0415
+
+    key = "formats-" + name.replace(" ", "-")
+    out = {lib: DATA / key / lib for lib in LIBRARIES}
+    if not made(key).exists():
+        shutil.rmtree(DATA / key, ignore_errors=True)
+        for folder in out.values():
+            folder.mkdir(parents=True)
+            for file in REGISTRY[name]:
+                os.link(fetch(file), folder / file)
+        made(key).touch()
+    return out
+
+
+def mixed() -> dict[str, Path]:
+    """Every native format's registry files and 50 DASDAE files, per library."""
+    key = "formats-mixed"
+    out = {lib: DATA / key / lib for lib in LIBRARIES}
+    if not made(key).exists():
+        shutil.rmtree(DATA / key, ignore_errors=True)
+        files = [x for n in REGISTRY for x in registry(n)["dascore"].iterdir()]
+        files += sorted(dasdae()["dascore"].glob("f_*.h5"))[:50]
+        for folder in out.values():
+            folder.mkdir(parents=True)
+            for file in files:
+                os.link(file, folder / file.name)
+        made(key).touch()
+    return out
+
+
+def files(folder: Path) -> list[Path]:
+    """The data files of a directory, in name order."""
+    return sorted(x for x in folder.iterdir() if not x.name.startswith("."))

@@ -38,6 +38,14 @@ REGISTRY = {
     ),
     "OptoDAS": ("opto_das_1.hdf5", "decimated_optodas.hdf5", "opto_das_v7_1.hdf5"),
     "Silixa": ("silixa_h5_1.hdf5", "silixa_h5_ingv_1.h5", "silixa_h5_idas2_1.h5"),
+    "AP Sensing": ("ap_sensing_1.hdf5",),
+    "Neubrex DAS": ("neubrex_das_1.h5",),
+    "Neubrex RFS": ("neubrex_dss_forge.h5", "neubrex_dts_forge.h5"),
+    "GDR": ("gdr_1.h5",),
+    "ODH4": ("optasense_odh4_1.h5",),
+    "Nokia H5": ("nokia_ofdr_downsampled_1.h5",),
+    "H5Simple": ("h5_simple_1.h5", "h5_simple_2.h5"),
+    "DASHDF5": ("PoroTomo_iDAS_1.h5",),
 }
 DASDAE_COUNT, DASDAE_SHAPE = 400, (50, 2000)
 

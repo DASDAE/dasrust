@@ -10,6 +10,7 @@ use super::fill::{Dest, Host, Place, Strided, fill};
 use super::jobs::Task;
 use super::recipe::Recipe;
 use super::source::{Memory, OnChange, Source, Stat};
+use super::validate::validate;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind};
 use crate::values::{DType, IntTy};
@@ -237,4 +238,35 @@ fn memory_bounds_its_windows() {
     );
     let outside = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| memory.at(&[1])));
     assert!(outside.is_err(), "an index past the array is refused");
+}
+
+#[test]
+fn windows_and_shapes_past_a_word_are_refused() {
+    let memory = Memory::new(
+        Arc::new(vec![7u8]),
+        0,
+        vec![1],
+        vec![1],
+        dt("|u1"),
+        "".into(),
+    );
+    let sources: Arc<[Source]> = Arc::from(vec![Source::Memory(memory.unwrap())]);
+    let mut far = Block::empty(vec![2], dt("|u1"), sources.clone(), Arc::from(vec![]));
+    far.push(Member {
+        source: 0,
+        cast: None,
+        out_start: vec![0],
+        out_stop: vec![2],
+        src_axis: vec![0],
+        src_start: vec![i64::MAX],
+        src_extent: vec![1],
+    });
+    assert!(validate(&far).is_err(), "a window's end past an i64");
+    let huge = Block::empty(
+        vec![(1 << 62) + 1, 4],
+        dt("|u1"),
+        sources,
+        Arc::from(vec![]),
+    );
+    assert!(validate(&huge).is_err(), "a size past an i64");
 }

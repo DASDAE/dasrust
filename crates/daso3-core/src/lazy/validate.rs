@@ -12,7 +12,10 @@ pub fn validate(block: &Block) -> Result<()> {
     let shape = &block.shape;
     let ndim = block.ndim() as i64;
     let fail = |msg: String| Err(Error::parameter(msg));
-    if shape.iter().any(|&n| n < 0) {
+    // the output's bytes are counted in a machine word
+    let item = block.dtype.dtype.itemsize() as i64;
+    let bytes = shape.iter().try_fold(item, |a, &n| a.checked_mul(n));
+    if shape.iter().any(|&n| n < 0) || bytes.is_none_or(|b| b > isize::MAX as i64) {
         return fail(format!(
             "A lazy array cannot have shape {}.",
             py_ints(shape)
@@ -70,20 +73,22 @@ fn windows_inside(block: &Block, m: usize) -> bool {
         Source::Memory(memory) => Some(memory.shape()),
         _ => None,
     };
+    // where each window ends; its box lies inside the output, checked first
+    let end = |a: usize| window[a].checked_add(stop[a] - start[a]);
     let stated = (0..block.ndim()).all(|a| {
         if axes[a] >= 0 {
-            window[a] >= 0 && window[a] + (stop[a] - start[a]) <= extent[a]
+            window[a] >= 0 && end(a).is_some_and(|e| e <= extent[a])
         } else {
             window[a] == 0 && extent[a] == 0
         }
     });
-    let held_inside = held.is_none_or(|shape| {
-        (0..shape.len()).all(|s| match axes.iter().position(|&x| x == s as i64) {
-            Some(a) => window[a] + (stop[a] - start[a]) <= shape[s] as i64,
-            None => shape[s] > 0,
-        }) && axes.iter().all(|&x| x < shape.len() as i64)
-    });
-    stated && held_inside
+    stated
+        && held.is_none_or(|shape| {
+            (0..shape.len()).all(|s| match axes.iter().position(|&x| x == s as i64) {
+                Some(a) => end(a).is_some_and(|e| e <= shape[s] as i64),
+                None => shape[s] > 0,
+            }) && axes.iter().all(|&x| x < shape.len() as i64)
+        })
 }
 
 /// The boxes cover the whole output exactly once: as many samples as it
@@ -94,14 +99,15 @@ fn check_cover(block: &Block) -> Result<()> {
         assert!(block.is_empty(), "no box fits an empty array");
         return Ok(());
     }
-    let covered: i64 = (0..block.len())
+    // each box fits the output, whose size fits an i64; their sum may not
+    let covered: i128 = (0..block.len())
         .map(|m| {
             let (start, stop) = (block.out_start(m), block.out_stop(m));
-            start.iter().zip(stop).map(|(a, z)| z - a).product::<i64>()
+            start.iter().zip(stop).map(|(a, z)| z - a).product::<i64>() as i128
         })
         .sum();
-    if covered != size {
-        let why = if covered > size {
+    if covered != size as i128 {
+        let why = if covered > size as i128 {
             "overlap"
         } else {
             "leave a hole, which must be a member"

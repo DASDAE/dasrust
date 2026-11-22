@@ -38,25 +38,27 @@ pub fn token() -> String {
     daso3_core::ids::digest(&[&seed.to_le_bytes()])[..16].to_string()
 }
 
-/// The dimensions a view's selections trim, which its rows' definitions
-/// no longer describe (`_trimmed_dims`).
-pub fn trimmed(view: &View, rel: &Relation) -> HashSet<String> {
+/// The dimensions a state's selections trim, which its rows' definitions
+/// no longer describe (`_trimmed_dims`): read from its residuals, which a
+/// pickle keeps where the view's log is not.
+pub fn trimmed(py: Python<'_>, s: &State, rel: &Relation) -> PyResult<HashSet<String>> {
     let mut out = HashSet::new();
-    for s in &view.spec.log {
-        for (name, _) in &s.coords {
+    for r in s.residuals.bind(py).iter() {
+        for name in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            let name: String = name.extract()?;
             let mut found = false;
-            for c in rel.coords_named(name) {
+            for c in rel.coords_named(&name) {
                 for d in c.dims.iter().flatten() {
                     found = true;
                     out.extend(d.split(',').map(String::from));
                 }
             }
             if !found {
-                out.insert(name.to_string());
+                out.insert(name);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Whether a table transfer of the view loses what it presents: its
@@ -85,7 +87,7 @@ fn part_of(
     state.check(py)?;
     let rel = state.engine(py, |v| v.realized())?;
     if lossy(py, state)? {
-        let dims = trimmed(&state.view, &rel);
+        let dims = trimmed(py, state, &rel)?;
         let cands = state.engine(py, |v| v.ordered())?;
         return Ok((identity(&rel, &cands, &dims, &token()), rel, None));
     }

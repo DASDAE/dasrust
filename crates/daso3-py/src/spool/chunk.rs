@@ -294,7 +294,7 @@ pub fn spool_chunk<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
-    let stale: Vec<String> = trimmed(&s.get().view, &rel).into_iter().collect();
+    let stale: Vec<String> = trimmed(py, s.get(), &rel)?.into_iter().collect();
     // a sample or relative selection resolves against the whole patch,
     // so its runs are not planned apart; a collapse plans its members as
     // their output rows state them
@@ -828,7 +828,7 @@ pub fn spool_concatenate<'py>(
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
-    let stale: std::collections::HashSet<String> = trimmed(&s.get().view, &rel);
+    let stale: std::collections::HashSet<String> = trimmed(py, s.get(), &rel)?;
     let token = token();
     let outputs_rel = derived::concatenated(&rel, &plan, &name, &stale, &token, conflict_kind);
     let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
@@ -1241,7 +1241,7 @@ struct Over {
 /// their labels on `name` their source's own. A plan's output is left out:
 /// it may state a bound an earlier selection left (`with_untrimmed_origins`).
 fn untrimmed(py: Python<'_>, s: &State, rel: &Relation, name: &str) -> PyResult<Vec<bool>> {
-    if s.residuals.bind(py).is_empty() || trimmed(&s.view, rel).contains(name) {
+    if s.residuals.bind(py).is_empty() || trimmed(py, s, rel)?.contains(name) {
         return Ok(vec![false; rel.len()]);
     }
     let plan = |i: usize| rel.rows.source_path.value(i).starts_with(derived::SCHEME);

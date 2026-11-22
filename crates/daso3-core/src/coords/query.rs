@@ -49,7 +49,15 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
             let ticks = match duration {
                 Num::Time(..) => Frac::int(duration.ns_ticks().unwrap_or(0) as i128),
                 other if other.is_int() => Frac::int(other.int_value().unwrap_or(0)),
-                other => float_fraction(other.as_f64())?,
+                other => match float_fraction(other.as_f64()) {
+                    Ok(f) => f,
+                    // a span too small for a fraction is less than a sample,
+                    // one forward or back
+                    Err(_) if other.as_f64().abs() < 1.0 => {
+                        return enforce_length(coord, other.as_f64().signum() as i128, enforce);
+                    }
+                    Err(e) => return Err(e),
+                },
             };
             let ratio = ticks
                 .checked_div(g.step_ticks().abs())

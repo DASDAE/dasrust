@@ -2,4 +2,3 @@
 
 /// The workspace version this engine was built from.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-

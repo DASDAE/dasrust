@@ -10,6 +10,7 @@ use daso3_core::values::NAT;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
+use super::select::stateable_dtype;
 use crate::convert::numpy;
 
 /// The pandas module.
@@ -152,12 +153,6 @@ fn mapped<'py>(
     series.call_method1("map", (mapping,))
 }
 
-/// Whether a dtype has an envelope the index can state.
-fn stateable(dtype: &str) -> bool {
-    let d = dtype.trim_start_matches(['<', '>', '|', '=']);
-    !d.is_empty() && !d.starts_with("bool") && d != "?" && d != "b1"
-}
-
 /// The presented frame of a relation.
 pub fn frame<'py>(
     py: Python<'py>,
@@ -292,7 +287,7 @@ pub fn frame<'py>(
                 .collect();
             if !cheld
                 .iter()
-                .any(|(i, c)| c.dtype.is_valid(*i) && stateable(c.dtype.value(*i)))
+                .any(|(i, c)| c.dtype.is_valid(*i) && stateable_dtype(c.dtype.value(*i)))
             {
                 continue;
             }

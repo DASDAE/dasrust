@@ -66,7 +66,7 @@ impl Names {
 }
 
 /// Whether a coordinate dtype has an envelope a query can meet.
-fn stateable_dtype(dtype: &str) -> bool {
+pub(super) fn stateable_dtype(dtype: &str) -> bool {
     let d = dtype.trim_start_matches(['<', '>', '|', '=']);
     !(d.is_empty() || d.starts_with("bool") || d == "?" || d == "b1")
 }

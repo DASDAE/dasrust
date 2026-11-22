@@ -32,6 +32,26 @@ pub enum Conflict {
     KeepFirst,
 }
 
+impl Conflict {
+    /// A policy by dascore's name for it; any other raises.
+    pub fn named(name: &str) -> Conflict {
+        match name {
+            "drop" => Conflict::Drop,
+            "keep_first" => Conflict::KeepFirst,
+            _ => Conflict::Raise,
+        }
+    }
+
+    /// The policy's name as dascore spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Conflict::Raise => "raise",
+            Conflict::Drop => "drop",
+            Conflict::KeepFirst => "keep_first",
+        }
+    }
+}
+
 /// What `chunk` was asked, past what the bindings resolved.
 pub struct Args<'a> {
     pub name: &'a str,

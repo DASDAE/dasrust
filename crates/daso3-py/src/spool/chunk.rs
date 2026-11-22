@@ -41,15 +41,6 @@ pub struct Planned {
     pub merge: Py<PyDict>,
 }
 
-/// A conflict policy as dascore spells it.
-pub fn conflict_name(conflict: Conflict) -> &'static str {
-    match conflict {
-        Conflict::Raise => "raise",
-        Conflict::Drop => "drop",
-        Conflict::KeepFirst => "keep_first",
-    }
-}
-
 /// A number as numpy reads it, with its strength (NEP 50).
 pub fn num_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
     if value.is_none() {
@@ -307,11 +298,7 @@ pub fn spool_chunk<'py>(
             .is_some_and(|o| o.is_instance(quantity).unwrap_or(false));
     let (kinds, sampling) = config_kinds(py)?;
     let group = group_of(group.as_ref())?;
-    let conflict_kind = match conflict.extract::<String>()?.as_str() {
-        "drop" => Conflict::Drop,
-        "keep_first" => Conflict::KeepFirst,
-        _ => Conflict::Raise,
-    };
+    let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
     // re-chunking the plan's own dimension plans over its members
     let over = over(py, &s, &name)?;
     let collapsing = over.raw;
@@ -830,11 +817,7 @@ pub fn spool_concatenate<'py>(
     };
     let (kinds, _) = config_kinds(py)?;
     let group = group_of(group.as_ref())?;
-    let conflict_kind = match conflict.extract::<String>()?.as_str() {
-        "drop" => Conflict::Drop,
-        "keep_first" => Conflict::KeepFirst,
-        _ => Conflict::Raise,
-    };
+    let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
     let over = over(py, &s, &name)?;
     let collapsing = over.raw;
     let rel = over.rel.clone();
@@ -903,7 +886,7 @@ fn concatenated<'py>(
     patches: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dim = plan.dim.as_str();
-    let conflict = PyString::new(py, conflict_name(plan.conflict));
+    let conflict = PyString::new(py, plan.conflict.name());
     let mut patches: Vec<Bound<'py, PyAny>> = patches
         .into_iter()
         .map(|p| p.call_method0("drop_private_coords"))

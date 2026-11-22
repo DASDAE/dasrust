@@ -41,6 +41,14 @@ REGISTRY = {
     "Silixa": ("silixa_h5_1.hdf5", "silixa_h5_ingv_1.h5", "silixa_h5_idas2_1.h5"),
     "TDMS": ("iDAS005_tdms_example.626.tdms", "sample_tdms_file_v4713.tdms"),
     "SEG-Y": ("conoco_segy_1.sgy", "small_channel_patch.sgy"),
+    "AP Sensing": ("ap_sensing_1.hdf5",),
+    "Neubrex DAS": ("neubrex_das_1.h5",),
+    "Neubrex RFS": ("neubrex_dss_forge.h5", "neubrex_dts_forge.h5"),
+    "GDR": ("gdr_1.h5",),
+    "ODH4": ("optasense_odh4_1.h5",),
+    "Nokia H5": ("nokia_ofdr_downsampled_1.h5",),
+    "H5Simple": ("h5_simple_1.h5", "h5_simple_2.h5"),
+    "DASHDF5": ("PoroTomo_iDAS_1.h5",),
 }
 DASDAE_COUNT, DASDAE_SHAPE = 400, (50, 2000)
 SAC_COUNT, SAC_SAMPLES = 50, 60_000

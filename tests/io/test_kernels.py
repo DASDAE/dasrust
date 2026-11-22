@@ -39,6 +39,14 @@ READERS = {
     ("TDMS", "4713"): "sample_tdms_file_v4713.tdms",
     ("segy", "1.0"): "conoco_segy_1.sgy",
     ("segy", "2.1"): "small_channel_patch.sgy",
+    ("APSensing", "10"): "ap_sensing_1.hdf5",
+    ("NeubrexDAS", "1"): "neubrex_das_1.h5",
+    ("NeubrexRFS", "1"): "neubrex_dss_forge.h5",
+    ("GDR_DAS", "1"): "gdr_1.h5",
+    ("ODH4", "1"): "optasense_odh4_1.h5",
+    ("NokiaOFDRH5", "1"): "nokia_ofdr_downsampled_1.h5",
+    ("H5Simple", "1"): "h5_simple_2.h5",
+    ("DASHDF5", "1.0"): "PoroTomo_iDAS_1.h5",
 }
 
 

@@ -14,7 +14,7 @@ mod dashdf5;
 mod dasvader;
 mod febus;
 mod gdr;
-mod h5simple;
+pub mod h5simple;
 mod netcdf;
 mod neubrex;
 mod nokia;

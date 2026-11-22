@@ -11,7 +11,7 @@ use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
 use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Attrs, Decline, File, Result, declined, read};
+use crate::io::h5::{Attrs, Decline, File, Result, declined};
 use crate::manager::CoordManager;
 use crate::values::{Column, FloatTy, Num, TimeTy};
 
@@ -290,30 +290,6 @@ fn found(file: &File, ctx: &mut Ctx<'_>, variant: Variant) -> Result<Found> {
     })
 }
 
-/// A window of the dataset a key names, or of the variant's own.
-fn keyed_read(
-    file: &File,
-    variant: Variant,
-    key: &str,
-    windows: &[(u64, u64)],
-    dtype: &CoordDType,
-    out: &mut [u8],
-) -> Result<()> {
-    let path = if key.is_empty() {
-        format!("/{}", variant.data())
-    } else {
-        key.to_string()
-    };
-    let data = file
-        .obj(&path)?
-        .ok_or_else(|| Decline::new("no dataset at the key"))?;
-    if dtype_of(&data)? != *dtype {
-        return declined("data of another dtype");
-    }
-    let (ds, info) = data.dataset().ok_or_else(|| Decline::new("a group"))?;
-    read::stored_window(file, ds, info, windows, out)
-}
-
 macro_rules! silixa_kernel {
     ($kind:ident, $static:ident, $name:literal, $version:literal, $variant:expr) => {
         /// A Silixa H5 kernel.
@@ -342,7 +318,8 @@ macro_rules! silixa_kernel {
                 dtype: &CoordDType,
                 out: &mut [u8],
             ) -> Result<()> {
-                keyed_read(file, $variant, key, windows, dtype, out)
+                let default = format!("/{}", $variant.data());
+                super::keyed_window(file, key, &default, windows, dtype, out)
             }
         }
     };

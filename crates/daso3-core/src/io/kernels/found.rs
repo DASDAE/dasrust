@@ -13,6 +13,12 @@ use crate::manager::CoordManager;
 /// declined where the unit does not parse.
 pub type Units<'a> = dyn FnMut(&str) -> Result<Option<Arc<str>>> + 'a;
 
+/// The order Python iterates `set(names) - set(minus[0]) - ...` in, the
+/// first set built from a dict of the names (sized at once) where `dict`
+/// says, else one name at a time. A set of text iterates in an order the
+/// process's hash seed sets, which only the interpreter knows.
+pub type SetOrder<'a> = dyn FnMut(&[String], bool, &[&[&str]]) -> Result<Vec<String>> + 'a;
+
 /// What a read's or scan's `snap` names (`should_snap`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Snap {
@@ -38,8 +44,12 @@ pub struct Ctx<'a> {
     /// `max_index_runs`.
     pub limit: usize,
     pub units: &'a mut Units<'a>,
+    pub sets: &'a mut SetOrder<'a>,
     /// Each snap warning, in order: the coordinate and why its labels stay.
     pub kept: Vec<(String, String)>,
+    /// Whether the shared attrs pass through `drop_unheld_attrs`, which
+    /// warns of each it skips, before `then`.
+    pub held: bool,
 }
 
 /// One attr value as the reader puts it in the dict it validates.
@@ -60,6 +70,9 @@ pub enum Field {
     /// Units text, kept where `parse_units` reads it, else the second
     /// spelling where that reads, else dropped.
     Units(String, Option<String>),
+    /// `dascore.get_quantity(text)`, which raises where the text is not
+    /// units.
+    Quantity(String),
 }
 
 /// The attrs a reader builds: names in the dict's order, the last setting

@@ -5,7 +5,7 @@
 
 use super::found::{Field, Fields};
 use crate::io::detect::py;
-use crate::io::h5::{Attrs, Decline, Result, Value, declined};
+use crate::io::h5::{Attrs, Decline, Elem, Obj, Result, Value, declined, values};
 use crate::values::Num;
 
 /// An attribute, declined where it is missing.
@@ -102,6 +102,47 @@ pub fn value(field: &Field) -> Option<Value> {
 /// white space and the four information separators.
 pub fn py_space(c: char) -> bool {
     c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// `_maybe_unpack(dataset)` of a dataset of one element: the value h5py
+/// reads from it, strings as bytes; declined for any other dataset.
+pub fn unpacked(obj: &Obj) -> Result<Value> {
+    let (ds, info) = obj
+        .dataset()
+        .ok_or_else(|| Decline::new("a group where a value is"))?;
+    if info.shape.iter().product::<u64>() != 1 {
+        return declined("a dataset of other than one value");
+    }
+    if info.shape.is_empty() {
+        return py::scalar_value(obj).map_err(|_| Decline::new("a value not read natively"));
+    }
+    match info.elem {
+        Elem::Num(..) => Ok(Value::Number(super::read_numbers(obj)?.get(0))),
+        Elem::Fixed(n, padding) => match ds.read_raw_bytes()?.get(..n) {
+            Some(b) => Ok(Value::Bytes(values::fixed_bytes(b, padding))),
+            None => declined("a short string"),
+        },
+        Elem::Vlen => match &ds.read_strings()?[..] {
+            [one] => Ok(Value::Bytes(one.clone().into_bytes())),
+            _ => declined("an unread string"),
+        },
+        Elem::Other => declined("a value of a type not read natively"),
+    }
+}
+
+/// Nanoseconds since 1970 of text as `dascore.to_datetime64` reads it: a
+/// trailing `Z` dropped, a UTC offset applied, `YYYY-MM-DD[T ]HH:MM:SS`
+/// with up to nine decimals; None for NaT. Other spellings are declined.
+pub fn datetime64(text: &str) -> Result<Option<i64>> {
+    let t = text.strip_suffix('Z').unwrap_or(text);
+    if t.is_empty() || t.eq_ignore_ascii_case("nat") {
+        return Ok(None);
+    }
+    // numpy reads a zone of its own with a warning, and what it trims
+    if t.contains('Z') || t.trim() != t {
+        return declined("a time spelled otherwise");
+    }
+    timestamp(t).map(Some)
 }
 
 /// Days from 1970-01-01 to a civil date.

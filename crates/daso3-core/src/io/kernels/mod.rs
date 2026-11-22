@@ -1,10 +1,17 @@
 //! The native kernels: formats whose metadata and data the engine reads
 //! itself, and the reader the lazy fill asks for stored members of them.
 
+pub mod ap_sensing;
 pub mod dasdae;
+pub mod dashdf5;
 pub mod febus;
 pub mod found;
+pub mod gdr;
+pub mod h5simple;
 pub mod header;
+pub mod neubrex;
+pub mod nokia;
+pub mod odh4;
 pub mod optodas;
 pub mod prodml;
 pub mod sac;
@@ -21,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
 use crate::coords::string::StringCoord;
-use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined};
+use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
 use crate::manager::CoordManager;
@@ -88,6 +95,10 @@ pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Consta
         .chain(silixa::CONSTANTS)
         .chain(tdms::CONSTANTS)
         .chain(segy::CONSTANTS)
+        .chain(gdr::CONSTANTS)
+        .chain(odh4::CONSTANTS)
+        .chain(h5simple::CONSTANTS)
+        .chain(dashdf5::CONSTANTS)
 }
 
 /// A group's members, as (name, is a group).
@@ -181,8 +192,40 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
         .ok_or_else(|| Decline::new("values not read"))
 }
 
+/// Declined where a patch's coordinates do not shape its stored data, as
+/// dascore's read of it then raises.
+pub fn fits(coords: &CoordManager, data: &Obj) -> Result<()> {
+    let shape = coords.shape()?;
+    let stored = data.info().map(|i| &i.shape[..]).unwrap_or_default();
+    if shape.len() != stored.len() || shape.iter().zip(stored).any(|(a, b)| *a as u64 != *b) {
+        return declined("coordinates of another shape than the data");
+    }
+    Ok(())
+}
+
+/// A window of the dataset a key names, or of `default` where the key is
+/// empty, read as stored (`H5ArrayMixin.read_array`).
+pub fn keyed_window(
+    file: &File,
+    key: &str,
+    default: &str,
+    windows: &[(u64, u64)],
+    dtype: &CoordDType,
+    out: &mut [u8],
+) -> Result<()> {
+    let path = if key.is_empty() { default } else { key };
+    let data = file
+        .obj(path)?
+        .ok_or_else(|| Decline::new("no dataset at the key"))?;
+    if dtype_of(&data)? != *dtype {
+        return declined("data of another dtype");
+    }
+    let (ds, info) = data.dataset().ok_or_else(|| Decline::new("a group"))?;
+    read::stored_window(file, ds, info, windows, out)
+}
+
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 15] = [
+pub const KERNELS: &[&dyn Kernel] = &[
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,
@@ -198,6 +241,14 @@ pub const KERNELS: [&dyn Kernel; 15] = [
     &sac::SAC,
     &tdms::TDMS,
     &segy::SEGY,
+    &ap_sensing::AP_SENSING,
+    &neubrex::NEUBREX_DAS,
+    &neubrex::NEUBREX_RFS,
+    &gdr::GDR,
+    &odh4::ODH4,
+    &nokia::NOKIA_H5,
+    &h5simple::H5SIMPLE,
+    &dashdf5::DASHDF5,
 ];
 
 /// The kernel standing for a dascore format and version.

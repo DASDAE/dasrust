@@ -1304,7 +1304,7 @@ pub fn get_coord_manager<'py>(
     let fill = match (&dims, &shape) {
         (Some(d), Some(s)) if !d.is_empty() && !s.is_empty() => {
             let named = PySet::new(py, coords.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
-            strings(&PySet::new(py, d)?.call_method1("__sub__", (named,))?)?
+            strings(&PySet::new(py, d)?.sub(named)?)?
         }
         _ => vec![],
     };

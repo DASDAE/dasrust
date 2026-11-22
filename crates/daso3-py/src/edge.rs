@@ -279,10 +279,10 @@ pub fn converted_step<'py>(
     given: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let convert = python!(step.py(), "dascore.units", "convert_units")?;
-    let zero = step.call_method1("__mul__", (0,))?;
+    let zero = step.mul(0)?;
     convert
         .call1((step, to, given))?
-        .call_method1("__sub__", (convert.call1((zero, to, given))?,))
+        .sub(convert.call1((zero, to, given))?)
 }
 
 /// The shape `empty(axes)` gives: all, or those axes, zeroed in an array

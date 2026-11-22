@@ -8,6 +8,7 @@ use daso3_core::plan::report::{self, Args, Cell, Labels, Report, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Family;
 use pyo3::prelude::*;
+use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyDict, PyList, PyString};
 
 use super::{State, state};
@@ -370,7 +371,7 @@ fn cell_gaps<'py>(
         &names[2],
         steps(py, &cell.gap_step, &cell.gap_step_ticks, family)?,
     )?;
-    data.set_item("gap_size", high.call_method1("__sub__", (&low,))?)?;
+    data.set_item("gap_size", high.sub(&low)?)?;
     data.set_item(
         "missing",
         np.getattr("asarray")?
@@ -463,7 +464,7 @@ pub fn get_gaps<'py>(
             (names[0].clone(), low.clone()),
             (names[1].clone(), high.clone()),
             (names[2].clone(), frame.get_item(&names[2])?),
-            ("gap_size".into(), high.call_method1("__sub__", (&low,))?),
+            ("gap_size".into(), high.sub(&low)?),
             (
                 "missing".into(),
                 pd.getattr("Series")?
@@ -557,7 +558,7 @@ pub fn get_coverage<'py>(
     if rep.cells.is_empty() {
         let low = frame.get_item(&names[0])?;
         let high = frame.get_item(&names[1])?;
-        let span = high.call_method1("__sub__", (&low,))?;
+        let span = high.sub(&low)?;
         let float = || {
             pd.getattr("Series")?
                 .call((), Some(&[("dtype", "float64")].into_py_dict(py)?))
@@ -586,11 +587,11 @@ pub fn get_coverage<'py>(
         let gaps = cell_gaps(py, &rep, cell, &names, &carried)?;
         let low = scalar(py, cell.low, cell.low_ticks, family, false)?;
         let high = scalar(py, cell.high, cell.high_ticks, family, false)?;
-        let span = high.call_method1("__sub__", (&low,))?;
+        let span = high.sub(&low)?;
         let gap_total = if gaps.len()? > 0 {
             gaps.get_item("gap_size")?.call_method0("sum")?
         } else {
-            span.call_method1("__sub__", (&span,))?
+            span.sub(&span)?
         };
         let kwargs = PyDict::new(py);
         kwargs.set_item("skipna", false)?;
@@ -614,9 +615,7 @@ pub fn get_coverage<'py>(
         rows.append(row)?;
     }
     let out = pd.getattr("DataFrame")?.call1((rows,))?;
-    let covered = out
-        .get_item("span")?
-        .call_method1("__sub__", (out.get_item("gap_total")?,))?;
+    let covered = out.get_item("span")?.sub(out.get_item("gap_total")?)?;
     out.set_item("covered", &covered)?;
     let to_float = python!(py, "dascore.utils.time", "to_float")?;
     let np = numpy(py)?;
@@ -629,7 +628,7 @@ pub fn get_coverage<'py>(
     let total = as_float(out.get_item("span")?)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("out", np.getattr("ones_like")?.call1((&total,))?)?;
-    kwargs.set_item("where", total.call_method1("__ne__", (0,))?)?;
+    kwargs.set_item("where", total.rich_compare(0, CompareOp::Ne)?)?;
     let coverage = np
         .getattr("divide")?
         .call((covered, &total), Some(&kwargs))?;

@@ -168,8 +168,7 @@ impl Coord {
             Indexer::Slice(s) if s == Slice::ALL => slice_out(py, s)?,
             Indexer::Slice(_) => {
                 let (first, last) = (taken.get_item(0)?, taken.get_item(-1)?);
-                py.get_type::<PySlice>()
-                    .call1((first, last.call_method1("__add__", (1,))?))?
+                py.get_type::<PySlice>().call1((first, last.add(1)?))?
             }
             _ => taken,
         };

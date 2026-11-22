@@ -136,7 +136,7 @@ impl<'py> PyHost<'py> {
             {
                 let magnitude: f64 = x.getattr("magnitude")?.extract()?;
                 let bytes: f64 = python!(py, "dascore.units", "get_byte_count")?
-                    .call1((x.call_method0("__abs__")?,))?
+                    .call1((x.abs()?,))?
                     .extract()?;
                 return Ok(Length::Bytes(if magnitude < 0.0 { -bytes } else { bytes }));
             }

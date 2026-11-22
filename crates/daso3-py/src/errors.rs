@@ -54,7 +54,7 @@ fn args<'py>(
             Arg::NumSet(ns) => set(ns.iter().map(|n| num_out(py, *n)).collect())?,
             Arg::CoordDTypes(ds) => set(ds.iter().map(|d| dtype_out(py, d)).collect())?,
             Arg::Difference(first, second) => {
-                PySet::new(py, first)?.call_method1("__sub__", (PySet::new(py, second)?,))?
+                PySet::new(py, first)?.sub(PySet::new(py, second)?)?
             }
             Arg::This => this.cloned().unwrap_or_else(|| text("<coordinate>")),
             Arg::Coord(c) => crate::public::coord_out(py, c.clone())?.into_bound(py),

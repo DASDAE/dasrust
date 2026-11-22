@@ -1,7 +1,8 @@
 """
 The reader ledger's data, under spools.DATA: 400 DASDAE files the writer
-makes, and each native format's registry files, hard linked into a
-directory per format and library.
+makes, 50 SAC files obspy writes (the test data hold none), and each
+native format's registry files, hard linked into a directory per format
+and library.
 """
 
 import os
@@ -38,8 +39,11 @@ REGISTRY = {
     ),
     "OptoDAS": ("opto_das_1.hdf5", "decimated_optodas.hdf5", "opto_das_v7_1.hdf5"),
     "Silixa": ("silixa_h5_1.hdf5", "silixa_h5_ingv_1.h5", "silixa_h5_idas2_1.h5"),
+    "TDMS": ("iDAS005_tdms_example.626.tdms", "sample_tdms_file_v4713.tdms"),
+    "SEG-Y": ("conoco_segy_1.sgy", "small_channel_patch.sgy"),
 }
 DASDAE_COUNT, DASDAE_SHAPE = 400, (50, 2000)
+SAC_COUNT, SAC_SAMPLES = 50, 60_000
 
 
 def dasdae() -> dict[str, Path]:
@@ -59,6 +63,30 @@ def dasdae() -> dict[str, Path]:
             dascore.write(patch, root / f"f_{i:05d}.h5", "DASDAE")
         made("dasdae400").touch()
     return {"dascore": root, "daso3": linked(root, "dasdae400-daso3")}
+
+
+def sac() -> dict[str, Path]:
+    """50 one-trace files of one station's channels, 60,000 samples each."""
+    import numpy as np  # noqa: PLC0415 (made only when a row asks)
+    import obspy  # noqa: PLC0415
+
+    root = DATA / "sac50"
+    if not made("sac50").exists():
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        data = np.sin(np.arange(SAC_SAMPLES, dtype=np.float32) / 50)
+        for i in range(SAC_COUNT):
+            header = {
+                "network": "XX",
+                "station": "S01",
+                "channel": f"H{i:02d}",
+                "sampling_rate": 1000.0,
+                "starttime": obspy.UTCDateTime(2024, 1, 1),
+            }
+            trace = obspy.Trace(data, header=header)
+            trace.write(str(root / f"s_{i:03d}.sac"), format="SAC")
+        made("sac50").touch()
+    return {"dascore": root, "daso3": linked(root, "sac50-daso3")}
 
 
 def registry(name: str) -> dict[str, Path]:

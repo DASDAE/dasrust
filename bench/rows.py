@@ -636,5 +636,6 @@ ROWS = (
         for name, files in formats.REGISTRY.items()
         for row in _reader_rows(name, _registry(name), len(files))
     ),
+    *_reader_rows("SAC", formats.sac, formats.SAC_COUNT),
     _fresh_index("mixed-format directory fresh index", formats.mixed),
 )

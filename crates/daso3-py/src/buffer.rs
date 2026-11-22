@@ -1,48 +1,101 @@
-//! Engine bytes exported to numpy through the buffer protocol: the array
-//! numpy makes reads them in place, with this object as its base keeping
-//! the engine's buffer alive.
+//! Engine bytes and numpy arrays: a read-only array viewing an engine
+//! buffer in place, with an object holding the buffer as its base, and the
+//! layout of an array the engine reads.
 
 use std::ffi::{c_int, c_void};
+use std::ptr;
 
 use daso3_core::values::store::Buffer;
-use pyo3::ffi;
+use numpy::npyffi::{
+    _PyArray_GET_ITEM_DATA, NPY_ARRAY_WRITEABLE, NpyTypes, PY_ARRAY_API, get_type_object,
+};
+use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-/// One engine buffer's bytes, read-only.
+/// One engine buffer, kept alive as the base of the arrays viewing it.
 #[pyclass(frozen, module = "daso3._engine")]
 pub struct Bytes {
-    buffer: Buffer,
+    _held: Buffer,
 }
 
-impl Bytes {
-    pub fn new(buffer: Buffer) -> Bytes {
-        Bytes { buffer }
+/// A read-only array of `descr` over a buffer's bytes, its first element
+/// `offset` bytes in, with this shape and these byte strides; refused
+/// where an element would lie outside the buffer.
+pub fn view<'py>(
+    py: Python<'py>,
+    buffer: &Buffer,
+    descr: Bound<'py, PyArrayDescr>,
+    offset: usize,
+    shape: &[usize],
+    strides: &[isize],
+) -> PyResult<Bound<'py, PyAny>> {
+    let bytes = buffer.bytes();
+    let (low, high) = reach(descr.itemsize(), shape, strides);
+    let inside = offset as isize + low >= 0 && offset as isize + high <= bytes.len() as isize;
+    if !inside && high != low {
+        return Err(PyValueError::new_err(
+            "an engine view reaches past its buffer",
+        ));
     }
-}
-
-#[pymethods]
-impl Bytes {
-    /// # Safety
-    /// `view` is the `Py_buffer` Python asks this object to fill.
-    unsafe fn __getbuffer__(
-        slf: Bound<'_, Self>,
-        view: *mut ffi::Py_buffer,
-        flags: c_int,
-    ) -> PyResult<()> {
-        let bytes = slf.get().buffer.bytes();
-        let (data, len) = (
-            bytes.as_ptr() as *mut c_void,
-            bytes.len() as ffi::Py_ssize_t,
+    let owner = Bound::new(
+        py,
+        Bytes {
+            _held: buffer.clone(),
+        },
+    )?;
+    let mut dims: Vec<isize> = shape.iter().map(|n| *n as isize).collect();
+    let mut steps = strides.to_vec();
+    // SAFETY: the elements lie inside the buffer (checked above), which the
+    // array's base keeps alive and the engine never writes; the array is
+    // made read-only. NewFromDescr takes the descriptor's reference and
+    // SetBaseObject the owner's.
+    unsafe {
+        let data = bytes.as_ptr().wrapping_add(offset) as *mut c_void;
+        let subtype = get_type_object(py, NpyTypes::PyArray_Type);
+        let array = PY_ARRAY_API.PyArray_NewFromDescr(
+            py,
+            subtype,
+            descr.into_dtype_ptr(),
+            dims.len() as c_int,
+            dims.as_mut_ptr(),
+            steps.as_mut_ptr(),
+            data,
+            0,
+            ptr::null_mut(),
         );
-        // SAFETY: Python hands a view to fill; the bytes live as long as this
-        // object, which the view keeps a reference to. A writable view is
-        // refused.
-        let filled = unsafe { ffi::PyBuffer_FillInfo(view, slf.as_ptr(), data, len, 1, flags) };
-        if filled != 0 {
-            return Err(PyErr::fetch(slf.py()));
+        let array = Bound::from_owned_ptr_or_err(py, array)?;
+        if PY_ARRAY_API.PyArray_SetBaseObject(py, array.as_ptr().cast(), owner.into_ptr()) < 0 {
+            return Err(PyErr::fetch(py));
         }
-        Ok(())
+        Ok(array)
     }
+}
+
+/// The byte range an array's elements span from its first: the lowest
+/// start and the highest end.
+pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> (isize, isize) {
+    if shape.contains(&0) {
+        return (0, 0);
+    }
+    let (mut low, mut high) = (0isize, item as isize);
+    for (&n, &s) in shape.iter().zip(strides) {
+        let span = (n as isize - 1) * s;
+        low += span.min(0);
+        high += span.max(0);
+    }
+    (low, high)
+}
+
+/// An array's first element, shape, byte strides and whether it is
+/// writable, as numpy holds them.
+pub fn layout(array: &Bound<'_, PyAny>) -> PyResult<(usize, Vec<usize>, Vec<isize>, bool)> {
+    let array = array.cast::<PyUntypedArray>()?;
+    // SAFETY: the array is numpy's, read while attached.
+    let fields = unsafe { &*_PyArray_GET_ITEM_DATA(array.as_array_ptr()) };
+    let writeable = fields.flags & NPY_ARRAY_WRITEABLE != 0;
+    let (shape, strides) = (array.shape().to_vec(), array.strides().to_vec());
+    Ok((fields.data as usize, shape, strides, writeable))
 }
 
 /// The bytes the engine holds in buffers of its own right now.

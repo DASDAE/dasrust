@@ -11,7 +11,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySlice, PyTuple};
 
 use super::dascore::array_source;
-use super::memory::{Holder, layout_of};
+use super::memory::Holder;
+use crate::buffer::layout;
 use crate::convert::{dtype_out, numpy};
 use crate::errors::to_py;
 
@@ -64,7 +65,7 @@ fn place_array(
     array: &Bound<'_, PyAny>,
     place: &mut Place<'_>,
 ) -> PyResult<()> {
-    let (ptr, shape, strides) = layout_of(array)?;
+    let (ptr, shape, strides, _) = layout(array)?;
     // SAFETY: numpy's layout of an array the caller holds through the call.
     let call = || {
         place(i, unsafe {
@@ -137,7 +138,7 @@ pub fn filled_with<'py>(
     let out = numpy(py)?
         .getattr("empty")?
         .call1((shape, dtype_out(py, recipe.dtype())?))?;
-    let (ptr, _, _) = layout_of(&out)?;
+    let (ptr, _, _, _) = layout(&out)?;
     let len: usize = out.getattr("nbytes")?.extract()?;
     // SAFETY: the new array is C-contiguous, aligned for its dtype, and no
     // one else holds it until the fill returns.

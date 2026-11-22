@@ -7,14 +7,19 @@ use std::sync::Arc;
 use daso3_core::coords::build::Step;
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::error::Error;
+use daso3_core::values::column::owned_buffer;
 use daso3_core::values::store::Held;
-use daso3_core::values::{Column, DType, FloatTy, Frac, IntTy, NAT, Num, Opaque, Store, TimeTy};
+use daso3_core::values::{Column, DType, Frac, Num, Opaque, Store};
+use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
+use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyFloat, PyInt, PySlice, PyTuple};
 
+use crate::buffer::{layout, view};
 use crate::errors::to_py;
 use crate::py::{call_kw, obj};
 
@@ -54,14 +59,12 @@ unsafe impl Held for Holder {
 impl Holder {
     /// Hold a C-contiguous, read-only array.
     fn new(array: &Bound<'_, PyAny>) -> PyResult<Holder> {
-        let object: bool = array.getattr("dtype")?.getattr("hasobject")?.extract()?;
-        let len = if object {
-            0
-        } else {
-            array.getattr("nbytes")?.extract()?
+        let (ptr, shape, _, _) = layout(array)?;
+        let descr = array.cast::<PyUntypedArray>()?.dtype();
+        let len = match descr.has_object() {
+            true => 0,
+            false => shape.iter().product::<usize>() * descr.itemsize(),
         };
-        let interface = array.getattr("__array_interface__")?;
-        let ptr: usize = interface.get_item("data")?.get_item(0)?.extract()?;
         Ok(Holder {
             array: array.clone().unbind(),
             ptr: ptr as *const u8,
@@ -91,11 +94,15 @@ pub fn dtype_in(dtype: &Bound<'_, PyAny>) -> PyResult<CoordDType> {
 
 /// The numpy dtype object of a coordinate dtype.
 pub fn dtype_out<'py>(py: Python<'py>, dtype: &CoordDType) -> PyResult<Bound<'py, PyAny>> {
+    Ok(descr_out(py, dtype)?.into_any())
+}
+
+fn descr_out<'py>(py: Python<'py>, dtype: &CoordDType) -> PyResult<Bound<'py, PyArrayDescr>> {
     let descr = match &dtype.dtype {
         DType::Opaque(o) => o.descr.to_string(),
         other => other.descr(dtype.big_endian),
     };
-    numpy(py)?.getattr("dtype")?.call1((descr,))
+    PyArrayDescr::new(py, descr.as_str())
 }
 
 /// The dtype a store holds its labels in.
@@ -118,10 +125,8 @@ pub fn store_copy(array: &Bound<'_, PyAny>) -> PyResult<Arc<Store>> {
 /// A store borrowing a read-only array, under an id taken on trust, or
 /// copying it where it is not C-contiguous.
 pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> {
-    let flags = array.getattr("flags")?;
-    let c: bool = flags.getattr("c_contiguous")?.extract()?;
-    let writeable: bool = flags.getattr("writeable")?.extract()?;
-    if c && !writeable {
+    let (_, _, _, writeable) = layout(array)?;
+    if array.cast::<PyUntypedArray>()?.is_c_contiguous() && !writeable {
         return store_held(array, Some(id));
     }
     let mut copy = numpy(array.py())?
@@ -157,30 +162,27 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
 }
 
 /// The array a store holds, as numpy has it: a read-only view of the
-/// store's bytes through the engine's exporter, so no Python object can
-/// make them writable or move them; an object array, which the engine
-/// never reads, is the array it holds.
+/// store's bytes, so no Python object can make them writable or move them;
+/// an object array, which the engine never reads, is the array it holds.
 pub fn store_array<'py>(py: Python<'py>, store: &Store) -> PyResult<Bound<'py, PyAny>> {
     if let Some(holder) = store.buffer().as_any().downcast_ref::<Holder>()
         && store.dtype.kind() == 'O'
     {
         return Ok(holder.array.bind(py).clone());
     }
-    let array = buffer_array(py, store.buffer(), &store_dtype(store))?;
-    array.call_method1("reshape", (PyTuple::new(py, &store.shape)?,))
+    let descr = descr_out(py, &store_dtype(store))?;
+    let strides = c_strides(&store.shape, descr.itemsize() as isize);
+    view(py, store.buffer(), descr, 0, &store.shape, &strides)
 }
 
-/// The whole of an engine buffer as a read-only array of `dtype`, its base
-/// the object exporting the buffer.
-fn buffer_array<'py>(
-    py: Python<'py>,
-    buffer: &daso3_core::values::store::Buffer,
-    dtype: &CoordDType,
-) -> PyResult<Bound<'py, PyAny>> {
-    let bytes = Py::new(py, crate::buffer::Bytes::new(buffer.clone()))?;
-    numpy(py)?
-        .getattr("frombuffer")?
-        .call1((bytes, dtype_out(py, dtype)?))
+/// The byte strides of a C-ordered array of this shape whose last axis
+/// steps `last` bytes.
+fn c_strides(shape: &[usize], last: isize) -> Vec<isize> {
+    let mut out = vec![last; shape.len()];
+    for k in (1..shape.len()).rev() {
+        out[k - 1] = out[k] * shape[k] as isize;
+    }
+    out
 }
 
 /// A read-only numpy array of a column, in a coordinate's dtype and order:
@@ -191,15 +193,16 @@ pub fn column_out<'py>(
     dtype: &CoordDType,
     shape: &[usize],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let own = CoordDType::native(column.dtype());
+    let descr = descr_out(py, &CoordDType::native(column.dtype()))?;
     let (buffer, start, stride) = column.layout();
-    let whole = buffer_array(py, buffer, &own)?;
-    let mut array = window_view(py, &whole, start as i64, column.len() as i64, stride as i64)?;
-    if dtype.big_endian && column.dtype() == dtype.dtype && own.dtype.itemsize() > 1 {
+    let item = descr.itemsize();
+    let strides = c_strides(shape, item as isize * stride);
+    let mut array = view(py, buffer, descr, start * item, shape, &strides)?;
+    if dtype.big_endian && column.dtype() == dtype.dtype && item > 1 {
         array = array.call_method1("astype", (dtype_out(py, dtype)?,))?;
         array.getattr("flags")?.setattr("writeable", false)?;
     }
-    array.call_method1("reshape", (PyTuple::new(py, shape)?,))
+    Ok(array)
 }
 
 /// A 1-D array of a column in its own dtype.
@@ -284,27 +287,28 @@ pub fn size_out<'py>(py: Python<'py>, shape: &[usize]) -> PyResult<Bound<'py, Py
 
 /// A Python or numpy number (`_maybe_unpack` reads a 0-d array as its value).
 pub fn num_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
-    let np = numpy(value.py())?;
-    if value.is_instance(&np.getattr("generic")?)? {
-        let item = || value.call_method0("item");
-        return Ok(match dtype_in(&value.getattr("dtype")?)?.dtype {
-            DType::Bool => Num::Bool(value.is_truthy()?),
-            DType::Int(t) => Num::Int(item()?.extract()?, t),
-            DType::Float(t) => Num::Float(value.call_method0("__float__")?.extract()?, t),
-            DType::Time(t) => {
-                let ticks = value
-                    .call_method1("astype", ("int64",))?
-                    .call_method0("item")?;
-                Num::Time(ticks.extract()?, t)
-            }
-            other => {
-                let msg = format!("daso3 cannot compute with {other} scalars");
-                return Err(PyTypeError::new_err(msg));
-            }
-        });
+    let py = value.py();
+    // SAFETY: numpy's scalar base type, read while attached.
+    let generic = unsafe { get_type_object(py, NpyTypes::PyGenericArrType_Type) };
+    if unsafe { ffi::PyObject_TypeCheck(value.as_ptr(), generic) } != 0 {
+        // SAFETY: a numpy scalar states its descriptor.
+        let descr = unsafe { PY_ARRAY_API.PyArray_DescrFromScalar(py, value.as_ptr()) };
+        let descr = unsafe { Bound::from_owned_ptr_or_err(py, descr.cast()) }?;
+        let dtype = dtype_in(&descr)?.dtype;
+        if dtype.num_ty().is_none() {
+            let msg = format!("daso3 cannot compute with {dtype} scalars");
+            return Err(PyTypeError::new_err(msg));
+        }
+        let mut bytes = vec![0u8; dtype.itemsize()];
+        // SAFETY: the bytes hold one item of the scalar's numeric type.
+        unsafe {
+            PY_ARRAY_API.PyArray_ScalarAsCtype(py, value.as_ptr(), bytes.as_mut_ptr().cast())
+        };
+        let column = Column::from_bytes(&dtype, false, &owned_buffer(bytes));
+        return Ok(column.expect("a numeric dtype").get(0));
     }
-    if value.is_instance(&np.getattr("ndarray")?)?
-        && value.getattr("size")?.extract::<usize>()? == 1
+    if let Ok(array) = value.cast::<PyUntypedArray>()
+        && array.len() == 1
     {
         let item = value.get_item(PyTuple::empty(value.py()))?;
         if !item.is(value) {
@@ -361,42 +365,29 @@ pub fn frac_out(py: Python<'_>, value: Frac) -> PyResult<Bound<'_, PyAny>> {
 
 /// A number as the numpy scalar, or Python number, it is.
 pub fn num_out(py: Python<'_>, value: Num) -> PyResult<Bound<'_, PyAny>> {
-    let np = numpy(py)?;
-    match value {
-        Num::Bool(b) => np.getattr("bool_")?.call1((b,)),
-        Num::Int(v, t) => np.getattr(int_name(t))?.call1((v,)),
-        Num::Float(x, FloatTy::F32) => np.getattr("float32")?.call1((x,)),
-        Num::Float(x, FloatTy::F64) => np.getattr("float64")?.call1((x,)),
-        Num::Time(v, t) => {
-            let kind = np.getattr(if t.delta { "timedelta64" } else { "datetime64" })?;
-            let unit = time_unit(t);
-            if v == NAT {
-                kind.call1(("NaT", unit))
-            } else {
-                kind.call1((v, unit))
+    match (value, value.array_bytes()) {
+        (Num::PyInt(v), _) => obj(py, v),
+        (Num::PyFloat(x), _) => obj(py, x),
+        (_, Some((descr, mut bytes))) => {
+            let descr = PyArrayDescr::new(py, descr.as_str())?;
+            // SAFETY: the bytes are one item of the descriptor, which numpy copies.
+            unsafe {
+                let scalar = PY_ARRAY_API.PyArray_Scalar(
+                    py,
+                    bytes.as_mut_ptr().cast(),
+                    descr.as_dtype_ptr(),
+                    std::ptr::null_mut(),
+                );
+                Bound::from_owned_ptr_or_err(py, scalar)
             }
         }
-        Num::PyInt(v) => obj(py, v),
-        Num::PyFloat(x) => obj(py, x),
+        (_, None) => Err(PyTypeError::new_err("a numpy number has bytes")),
     }
 }
 
 /// A number, or None.
 pub fn opt_num_out(py: Python<'_>, value: Option<Num>) -> PyResult<Bound<'_, PyAny>> {
     value.map_or_else(|| Ok(crate::py::none(py)), |v| num_out(py, v))
-}
-
-fn time_unit(t: TimeTy) -> String {
-    let code = t.unit.code();
-    if t.mult == 1 {
-        code.to_string()
-    } else {
-        format!("{}{code}", t.mult)
-    }
-}
-
-fn int_name(t: IntTy) -> String {
-    format!("{}int{}", if t.signed { "" } else { "u" }, t.bits)
 }
 
 /// A step back to Python: a number, a Fraction or the tuple given.

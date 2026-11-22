@@ -9,6 +9,7 @@ use daso3_core::lazy::source::{Memory, Region, Source};
 use pyo3::prelude::*;
 
 use super::sample_dtype;
+use crate::buffer::{layout, reach};
 use crate::errors::to_py;
 
 /// A numpy array a memory source reads in place, kept alive with it: the
@@ -43,30 +44,11 @@ unsafe impl Region for Holder {
     }
 }
 
-/// An array's first element, shape and byte strides, as numpy states them.
-pub(super) fn layout_of(array: &Bound<'_, PyAny>) -> PyResult<(usize, Vec<usize>, Vec<isize>)> {
-    let interface = array.getattr("__array_interface__")?;
-    let ptr: usize = interface.get_item("data")?.get_item(0)?.extract()?;
-    let shape: Vec<usize> = array.getattr("shape")?.extract()?;
-    let strides: Vec<isize> = array.getattr("strides")?.extract()?;
-    Ok((ptr, shape, strides))
-}
-
 /// A memory source reading an array where it lies.
 fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
     let dtype = sample_dtype(&array.getattr("dtype")?)?;
-    let (ptr, shape, strides) = layout_of(array)?;
-    let item = dtype.dtype.itemsize() as isize;
-    let (mut low, mut high) = (0isize, item);
-    if shape.contains(&0) {
-        high = 0;
-    } else {
-        for (&n, &s) in shape.iter().zip(&strides) {
-            let reach = (n as isize - 1) * s;
-            low += reach.min(0);
-            high += reach.max(0);
-        }
-    }
+    let (ptr, shape, strides, _) = layout(array)?;
+    let (low, high) = reach(dtype.dtype.itemsize(), &shape, &strides);
     let holder = Holder {
         array: array.clone().unbind(),
         start: (ptr as isize + low) as *const u8,

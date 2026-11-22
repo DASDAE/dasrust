@@ -13,6 +13,7 @@ use daso3_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use daso3_core::catalog::view::Meta;
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Kind};
+use daso3_core::values::glob::Glob;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
@@ -226,7 +227,8 @@ fn attr_pred(
         if !kinds.iter().any(|k| k == "str") {
             AttrTest::Nothing
         } else {
-            AttrTest::Glob(Arc::from(value.extract::<String>()?))
+            let pattern: String = value.extract()?;
+            AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(&pattern))
         }
     } else {
         let typed = query.getattr("_coerce_scalar")?.call1((value, &kind_set))?;

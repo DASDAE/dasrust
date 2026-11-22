@@ -120,7 +120,7 @@ fn lower_attr(out: &mut Where, pred: &AttrPred, attrs: &[AttrMeta]) {
                 out.add(format!("({})", branches.join(" OR ")), params);
             }
         }
-        AttrTest::Glob(p) => match col(Kind::Str) {
+        AttrTest::Glob(p, _) => match col(Kind::Str) {
             Some(c) => out.add(format!("{c} GLOB ?"), [Param::Text(p.to_string())]),
             None => out.add("FALSE".into(), []),
         },

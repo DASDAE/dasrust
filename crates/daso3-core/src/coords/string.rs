@@ -6,12 +6,15 @@ use std::sync::Arc;
 use crate::coords::identity::STRING_CLASS;
 use crate::error::{Error, Result};
 use crate::ids::{Json, h};
+use crate::values::glob::Glob;
 use crate::values::{DType, Store};
 
-/// A coordinate of unicode labels (numpy `<U{n}`), immutable.
+/// A coordinate of unicode labels (numpy `<U{n}`), immutable. Each label
+/// is its code points, as Python holds the string: a lone surrogate is one
+/// of them, not text to drop.
 pub struct StringCoord {
     pub store: Arc<Store>,
-    values: Vec<String>,
+    values: Vec<Box<[u32]>>,
 }
 
 impl StringCoord {
@@ -22,31 +25,42 @@ impl StringCoord {
         };
         let width = 4 * chars;
         let values = if width == 0 {
-            vec![String::new(); store.size()]
+            vec![Box::default(); store.size()]
         } else {
             store
                 .bytes()
                 .chunks_exact(width)
                 .map(|c| {
-                    let points = c.chunks_exact(4).map(|p| {
-                        let b: [u8; 4] = p.try_into().expect("4 bytes");
-                        if store.big_endian {
-                            u32::from_be_bytes(b)
-                        } else {
-                            u32::from_le_bytes(b)
-                        }
-                    });
+                    let mut points: Vec<u32> = c
+                        .chunks_exact(4)
+                        .map(|p| {
+                            let b: [u8; 4] = p.try_into().expect("4 bytes");
+                            if store.big_endian {
+                                u32::from_be_bytes(b)
+                            } else {
+                                u32::from_le_bytes(b)
+                            }
+                        })
+                        .collect();
                     // numpy strips trailing NULs from a fixed-width string
-                    let text: String = points.filter_map(char::from_u32).collect();
-                    text.trim_end_matches('\0').to_string()
+                    while points.last() == Some(&0) {
+                        points.pop();
+                    }
+                    points.into_boxed_slice()
                 })
                 .collect()
         };
         Ok(StringCoord { store, values })
     }
 
-    pub fn values(&self) -> &[String] {
+    pub fn values(&self) -> &[Box<[u32]>] {
         &self.values
+    }
+
+    /// A label as text, a code point no char can hold replaced.
+    pub fn text(&self, i: usize) -> String {
+        let point = |&p: &u32| char::from_u32(p).unwrap_or(char::REPLACEMENT_CHARACTER);
+        self.values[i].iter().map(point).collect()
     }
 
     pub fn shape(&self) -> &[usize] {
@@ -77,131 +91,26 @@ impl StringCoord {
         self.values.len() > 1 && self.values.windows(2).all(|w| w[0] >= w[1])
     }
 
-    /// The lexicographically least label, None if there are none.
-    pub fn min(&self) -> Option<&str> {
-        self.values.iter().min().map(String::as_str)
+    /// Where the least label lies, in C order, None if there are none.
+    pub fn min(&self) -> Option<usize> {
+        (0..self.values.len()).min_by_key(|&i| &self.values[i])
     }
 
-    pub fn max(&self) -> Option<&str> {
-        self.values.iter().max().map(String::as_str)
+    /// Where the greatest label lies.
+    pub fn max(&self) -> Option<usize> {
+        (0..self.values.len()).max_by_key(|&i| &self.values[i])
     }
 
     /// Which labels equal one of these (`np.isin`).
-    pub fn isin(&self, probes: &[String]) -> Vec<bool> {
-        let wanted: std::collections::HashSet<&str> = probes.iter().map(String::as_str).collect();
-        self.values
-            .iter()
-            .map(|v| wanted.contains(v.as_str()))
-            .collect()
+    pub fn isin(&self, probes: &[Vec<u32>]) -> Vec<bool> {
+        let wanted: std::collections::HashSet<&[u32]> = probes.iter().map(Vec::as_slice).collect();
+        self.values.iter().map(|v| wanted.contains(&**v)).collect()
     }
 
     /// Which labels a glob matches, as SQLite's GLOB matches.
-    pub fn glob(&self, pattern: &str) -> Vec<bool> {
-        let compiled = Glob::parse(pattern);
-        self.values.iter().map(|v| compiled.matches(v)).collect()
-    }
-}
-
-/// One piece of a glob.
-enum Token {
-    Any,
-    One,
-    Char(char),
-    Class {
-        negate: bool,
-        members: Vec<(char, char)>,
-    },
-}
-
-/// A glob as dascore's `glob_to_regex` reads it: `*`, `?` and classes
-/// (`[...]`, `[^...]`, a leading `]` a member, a range's low end a member
-/// too); an unterminated class matches nothing.
-struct Glob {
-    tokens: Option<Vec<Token>>,
-}
-
-impl Glob {
-    fn parse(pattern: &str) -> Glob {
-        let chars: Vec<char> = pattern.chars().collect();
-        let mut tokens = vec![];
-        let mut i = 0;
-        while i < chars.len() {
-            match chars[i] {
-                '*' => tokens.push(Token::Any),
-                '?' => tokens.push(Token::One),
-                '[' => {
-                    let mut end = i + 1;
-                    let negate = chars.get(end) == Some(&'^');
-                    if negate {
-                        end += 1;
-                    }
-                    let leading = chars.get(end) == Some(&']');
-                    if leading {
-                        end += 1;
-                    }
-                    let Some(close) = chars[end..].iter().position(|c| *c == ']').map(|p| p + end)
-                    else {
-                        return Glob { tokens: None };
-                    };
-                    let mut members = vec![];
-                    if leading {
-                        members.push((']', ']'));
-                    }
-                    let body = &chars[end..close];
-                    let mut k = 0;
-                    while k < body.len() {
-                        let low = body[k];
-                        if k + 2 < body.len() && body[k + 1] == '-' {
-                            let high = body[k + 2];
-                            members.push((low, low));
-                            if low <= high {
-                                members.push((low, high));
-                            }
-                            k += 3;
-                            continue;
-                        }
-                        members.push((low, low));
-                        k += 1;
-                    }
-                    tokens.push(Token::Class { negate, members });
-                    i = close;
-                }
-                c => tokens.push(Token::Char(c)),
-            }
-            i += 1;
-        }
-        Glob {
-            tokens: Some(tokens),
-        }
-    }
-
-    fn matches(&self, text: &str) -> bool {
-        let Some(tokens) = &self.tokens else {
-            return false;
-        };
-        let chars: Vec<char> = text.chars().collect();
-        matches_from(tokens, &chars)
-    }
-}
-
-fn matches_from(tokens: &[Token], text: &[char]) -> bool {
-    match tokens.first() {
-        None => text.is_empty(),
-        Some(Token::Any) => (0..=text.len()).any(|k| matches_from(&tokens[1..], &text[k..])),
-        Some(token) => {
-            let Some((c, rest)) = text.split_first() else {
-                return false;
-            };
-            let hit = match token {
-                Token::One => true,
-                Token::Char(x) => x == c,
-                Token::Class { negate, members } => {
-                    members.iter().any(|(a, b)| a <= c && c <= b) != *negate
-                }
-                Token::Any => unreachable!("handled above"),
-            };
-            hit && matches_from(&tokens[1..], rest)
-        }
+    pub fn glob(&self, glob: &Glob) -> Vec<bool> {
+        let matches = |v: &[u32]| glob.matches_points(v.iter().copied());
+        self.values.iter().map(|v| matches(v)).collect()
     }
 }
 
@@ -209,21 +118,28 @@ fn matches_from(tokens: &[Token], text: &[char]) -> bool {
 mod tests {
     use super::*;
 
-    fn glob(pattern: &str, text: &str) -> bool {
-        Glob::parse(pattern).matches(text)
+    /// A coordinate of these labels, each its code points.
+    fn coord(labels: &[&[u32]]) -> StringCoord {
+        let width = labels.iter().map(|l| l.len()).max().unwrap_or(0);
+        let mut bytes = vec![];
+        for label in labels {
+            for k in 0..width {
+                bytes.extend(label.get(k).copied().unwrap_or(0).to_le_bytes());
+            }
+        }
+        let store = Store::new(DType::Str(width), false, vec![labels.len()], bytes);
+        StringCoord::new(Arc::new(store)).unwrap()
     }
 
     #[test]
-    fn globs_match_as_sqlite_does() {
-        assert!(glob("a*", "abc"));
-        assert!(glob("a?c", "abc"));
-        assert!(!glob("a?c", "ac"));
-        assert!(glob("[a-c]x", "bx"));
-        assert!(!glob("[^a-c]x", "bx"));
-        assert!(glob("[]]", "]"));
-        assert!(glob("[z-a]", "z"));
-        assert!(!glob("[z-a]", "m"));
-        assert!(!glob("[abc", "a"));
-        assert!(glob("*", "line\nbreak"));
+    fn lone_surrogates_are_labels() {
+        let (a, lone) = (u32::from('a'), 0xD800);
+        let c = coord(&[&[lone], &[a], &[u32::from('b'), lone]]);
+        assert_eq!(c.values()[0][..], [lone]);
+        assert_eq!((c.min(), c.max()), (Some(1), Some(0)));
+        assert!(!c.sorted());
+        assert_eq!(c.isin(&[vec![lone]]), [true, false, false]);
+        assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
+        assert_eq!(c.text(0), "\u{FFFD}");
     }
 }

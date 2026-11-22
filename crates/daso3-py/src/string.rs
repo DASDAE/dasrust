@@ -7,9 +7,10 @@ use daso3_core::coords::request;
 use daso3_core::coords::string::StringCoord as Engine;
 use daso3_core::error::Error;
 use daso3_core::values::Column;
+use daso3_core::values::glob::Glob;
 use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
 
 use crate::convert::{dtype_out, flat_out, numpy, store_array, store_copy, store_dtype};
 use crate::coord::{
@@ -59,11 +60,8 @@ impl StringCoord {
 
     /// The least or greatest label as numpy's str scalar, or None.
     fn extreme<'py>(&self, py: Python<'py>, upper: bool) -> PyResult<Bound<'py, PyAny>> {
-        let value = self.run(py, |c| {
-            if upper { c.max() } else { c.min() }.map(str::to_string)
-        })?;
-        match value {
-            Some(v) => numpy(py)?.getattr("str_")?.call1((v,)),
+        match self.run(py, |c| if upper { c.max() } else { c.min() })? {
+            Some(i) => self.values(py)?.getattr("flat")?.get_item(i),
             None => Ok(none(py)),
         }
     }
@@ -96,10 +94,17 @@ impl StringCoord {
                 .collect::<PyResult<Vec<bool>>>()?;
             return values.get_item(np.getattr("array")?.call1((found,))?);
         }
-        let pattern = args.extract::<String>().ok();
-        if let Some(pattern) = pattern.filter(|t| t.contains(['*', '?', '['])) {
+        let pattern = match args.cast::<PyString>() {
+            Ok(text) => points(text)?,
+            Err(_) => vec![],
+        };
+        if pattern
+            .iter()
+            .any(|&c| [b'*', b'?', b'['].map(u32::from).contains(&c))
+        {
             // a list of bools, as dascore builds it: no labels make a float array
-            let mask = slf.get().run(py, |c| c.glob(&pattern))?;
+            let glob = Glob::of(&pattern);
+            let mask = slf.get().run(py, |c| c.glob(&glob))?;
             return values.get_item(np.getattr("array")?.call1((mask,))?);
         }
         np.getattr("asarray")?.call1(([args],))
@@ -115,15 +120,26 @@ impl StringCoord {
             .getattr("asarray")?
             .call1((array,))?
             .call_method0("ravel")?;
-        let probes: Vec<String> = flat
+        let probes: Vec<Vec<u32>> = flat
             .try_iter()?
-            .map(|x| Ok(x?.str()?.to_string()))
+            .map(|x| points(&x?.str()?))
             .collect::<PyResult<_>>()?;
         let mask = slf.get().run(py, |c| c.isin(&probes))?;
         let mask = flat_out(py, &Column::bools(mask))?;
         let mask = mask.call_method1("reshape", (PyTuple::new(py, slf.get().inner.shape())?,))?;
         Ok((StringCoord::__getitem__(slf, &mask)?, mask))
     }
+}
+
+/// A Python string's code points, a lone surrogate among them.
+fn points(text: &Bound<'_, PyString>) -> PyResult<Vec<u32>> {
+    if let Ok(s) = text.to_str() {
+        return Ok(s.chars().map(u32::from).collect());
+    }
+    let wide = text.call_method1("encode", ("utf-32-le", "surrogatepass"))?;
+    let bytes = wide.cast::<PyBytes>()?.as_bytes();
+    let point = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
+    Ok(bytes.chunks_exact(4).map(point).collect())
 }
 
 /// The error string coordinates raise for numeric operations.
@@ -619,11 +635,11 @@ impl StringCoord {
         StringCoord::twin(slf)?.call_method0("__rich__")
     }
 
-    fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        Ok(StringCoord::__rich__(slf)?.str()?.to_string())
+    fn __str__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {
+        StringCoord::__rich__(slf)?.str()
     }
 
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+    fn __repr__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {
         StringCoord::__str__(slf)
     }
 

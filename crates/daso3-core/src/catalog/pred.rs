@@ -8,6 +8,7 @@ use arrow_array::Array;
 
 use crate::relation::defs::Bound;
 use crate::relation::{AttrValues, CoordCol, Family, Kind, Relation};
+use crate::values::glob::Glob;
 
 /// A query value, typed as the index types the attr it is compared with.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,8 +34,8 @@ pub enum AttrTest {
     Eq(Typed),
     /// Equal to one of these, each within its kind.
     In(Vec<Typed>),
-    /// A string matching SQLite's GLOB.
-    Glob(Arc<str>),
+    /// A string matching SQLite's GLOB: the pattern, and it compiled.
+    Glob(Arc<str>, Glob),
     /// Within inclusive bounds of one kind.
     Range {
         kind: Kind,
@@ -115,94 +116,6 @@ pub enum Pred {
     Coord(CoordPred),
 }
 
-/// SQLite's GLOB: `*`, `?` and `[...]` classes, case sensitive, whole string.
-pub fn glob(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    glob_at(&p, &t)
-}
-
-fn glob_at(p: &[char], t: &[char]) -> bool {
-    let (mut pi, mut ti) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while ti < t.len() {
-        if pi < p.len() {
-            match p[pi] {
-                '*' => {
-                    star = Some((pi, ti));
-                    pi += 1;
-                    continue;
-                }
-                '?' => {
-                    pi += 1;
-                    ti += 1;
-                    continue;
-                }
-                '[' => {
-                    // a class that never closes matches nothing, as in SQLite
-                    let Some((matched, next)) = class(p, pi, t[ti]) else {
-                        return false;
-                    };
-                    if matched {
-                        pi = next;
-                        ti += 1;
-                        continue;
-                    }
-                }
-                c if c == t[ti] => {
-                    pi += 1;
-                    ti += 1;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        match star {
-            Some((sp, st)) => {
-                pi = sp + 1;
-                ti = st + 1;
-                star = Some((sp, st + 1));
-            }
-            None => return false,
-        }
-    }
-    p[pi..].iter().all(|&c| c == '*')
-}
-
-/// Whether `c` is in the class opening at `p[at]`, and where the class
-/// ends; None where the class never closes. Read as SQLite reads one: a
-/// leading `]` is a member, and `-` ranges from the member before it.
-fn class(p: &[char], at: usize, c: char) -> Option<(bool, usize)> {
-    let mut i = at + 1;
-    let negate = p.get(i) == Some(&'^');
-    if negate {
-        i += 1;
-    }
-    let mut matched = false;
-    if p.get(i) == Some(&']') {
-        matched = c == ']';
-        i += 1;
-    }
-    let mut prior: Option<char> = None;
-    loop {
-        let x = *p.get(i)?;
-        if x == ']' {
-            return Some((matched != negate, i + 1));
-        }
-        let next = p.get(i + 1).copied();
-        if x == '-' && prior.is_some() && next.is_some_and(|n| n != ']') {
-            let high = next.expect("checked above");
-            matched |= prior.is_some_and(|low| low <= c && c <= high);
-            prior = None;
-            i += 2;
-        } else {
-            matched |= x == c;
-            prior = Some(x);
-            i += 1;
-        }
-    }
-}
-
 /// A float compared as SQLite compares REAL values.
 fn num_cmp(a: f64, b: f64) -> std::cmp::Ordering {
     a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
@@ -269,8 +182,8 @@ fn test_one(values: &AttrValues, kind: Kind, i: usize, test: &AttrTest) -> bool 
         AttrTest::In(items) => items
             .iter()
             .any(|t| t.kind == kind && value_in(values, i, &t.value)),
-        AttrTest::Glob(p) => match values {
-            AttrValues::Str(a) if a.is_valid(i) => glob(p, a.value(i)),
+        AttrTest::Glob(_, glob) => match values {
+            AttrValues::Str(a) if a.is_valid(i) => glob.matches(a.value(i)),
             _ => false,
         },
         AttrTest::Range { kind: k, lo, hi } => *k == kind && within(values, i, lo, hi),
@@ -378,30 +291,4 @@ pub fn mask(rel: &Relation, preds: &[Pred]) -> Vec<bool> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::glob;
-
-    #[test]
-    fn glob_matches_sqlite() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        let patterns = [
-            "some*", "a?c", "[a-c]x", "[^a-c]x", "*", "?", "a*b*c", "[]]", "[", "[a-", "*[0-9]",
-            "x[*]y", "ab", "",
-        ];
-        let texts = [
-            "some_tag", "Some_tag", "abc", "bx", "dx", "", "aXbYc", "]", "[", "x*y", "a5", "ab",
-            "é",
-        ];
-        for p in patterns {
-            for t in texts {
-                let sql: bool = conn
-                    .query_row("SELECT ? GLOB ?", [t, p], |r| r.get(0))
-                    .unwrap();
-                assert_eq!(glob(p, t), sql, "{t:?} GLOB {p:?}");
-            }
-        }
-    }
 }

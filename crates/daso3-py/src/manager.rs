@@ -937,11 +937,11 @@ impl Manager {
         Manager::twin(slf)?.call_method0("__rich__")
     }
 
-    fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
-        Ok(Manager::__rich__(slf)?.str()?.to_string())
+    fn __str__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {
+        Manager::__rich__(slf)?.str()
     }
 
-    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+    fn __repr__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {
         Manager::__str__(slf)
     }
 

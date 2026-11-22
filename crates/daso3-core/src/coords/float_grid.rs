@@ -250,7 +250,7 @@ fn nmant_of(x: Num) -> u32 {
 }
 
 /// One interior `linspace` label, in the grid's own float width.
-fn linspace_label(
+pub fn linspace_label(
     width: FloatTy,
     pos: i64,
     first: f64,

@@ -59,11 +59,11 @@ pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord
     }
     let ticks =
         matches!(col.family, Family::Time | Family::Dur) || numeric.is_some_and(DType::is_int);
-    if let (Some([n, d, o, len]), true) = (def.grid(), ticks) {
+    if let (Some(g), true) = (def.grid(), ticks) {
         let range = Range {
-            start: Some(if n < 0 { hi } else { lo }),
-            shape: Some(vec![len as usize]),
-            terms: Some((n as i128, d as i128, o as i128)),
+            start: Some(if g.num < 0 { hi } else { lo }),
+            shape: Some(vec![g.count as usize]),
+            terms: Some((g.num.into(), g.den.into(), g.phase.into())),
             ..Range::default()
         };
         return build::grid_coord(range, units, None).ok().map(Arc::new);

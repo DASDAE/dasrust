@@ -3,65 +3,11 @@
 
 use super::lattice::{Label, Lattice, precision_of};
 use super::numbers::{fmax, fmin, nan_to_num, roundness};
+use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::linspace_label;
 use crate::error::{Error, Kind, Result};
-use crate::values::Frac;
-use crate::values::exact::checked_floor_div;
-use crate::values::exact::{divmod, gcd};
-
-/// An exact grid (`dascore.core.coords.Grid` with a denominator): label
-/// `k` is `origin + (phase + k * num) // den`, normalized as Grid is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Exact {
-    pub origin: i128,
-    pub num: i128,
-    pub den: i128,
-    pub count: i64,
-    pub phase: i128,
-}
-
-impl Exact {
-    pub fn new(origin: i128, num: i128, den: i128, count: i64, phase: i128) -> Exact {
-        let (whole, phase) = divmod(phase, den);
-        let common = gcd(gcd(num, den), phase);
-        Exact {
-            origin: origin + whole,
-            num: num / common,
-            den: den / common,
-            count,
-            phase: phase / common,
-        }
-    }
-
-    /// The run of samples `first, first + stride, ...` (`Grid.sliced`).
-    pub fn sliced(&self, first: i128, stride: i128, count: i64) -> Exact {
-        let (whole, phase) = divmod(self.phase + first * self.num, self.den);
-        Exact::new(
-            self.origin + whole,
-            self.num * stride,
-            self.den,
-            count,
-            phase,
-        )
-    }
-
-    /// The sample index a label tick maps to (`Grid.index_of`).
-    pub fn index_of(&self, tick: i128, forward: bool) -> i128 {
-        let (num, den) = (self.num, self.den);
-        let rel = (tick - self.origin) * den - self.phase;
-        let fl = |a: i128, b: i128| checked_floor_div(a, b).expect("a nonzero step");
-        if forward == (num > 0) {
-            if num > 0 {
-                -fl(-rel, num)
-            } else {
-                fl(rel, num)
-            }
-        } else if num > 0 {
-            -fl(-(rel + den), num) - 1
-        } else {
-            fl(rel + den, num) + 1
-        }
-    }
-}
+use crate::values::exact::gcd;
+use crate::values::{FloatTy, Frac};
 
 /// The kept rows of every stretch, in plan order, as `_fit_grids` reads them.
 pub struct GridRows<'a, T> {
@@ -270,17 +216,18 @@ pub fn fit_grids<T: Label>(
         }
         let origin = begin.signed(sign).as_i128();
         let sign_i = sign as i128;
-        let mut grid = Exact::new(origin, sign_i * fnum, fden, size, 0);
+        let mut grid = ExactGrid::new(origin, sign_i * fnum, fden, size, 0, 0)?;
         if pick == Some(top) && lat.den[top] > 1 && sign > 0 {
             // a stretch on its first row's own fractional grid keeps its phase
-            let own = Exact::new(
+            let own = ExactGrid::new(
                 lat.base_i[top] as i128,
                 lat.stride_i[top] as i128,
                 lat.den[top] as i128,
                 size,
+                0,
                 lat.phase[top] as i128,
-            );
-            grid = own.sliced(own.index_of(origin, true), 1, size);
+            )?;
+            grid = own.sliced(own.index_of(origin, true), 1, size)?;
         }
         grids.push(Grid::Exact(grid));
     }
@@ -315,19 +262,20 @@ impl FloatGrid {
             return start + index as f64 * step;
         }
         let last = (start + step * num as f64) - step;
-        let delta = last - start;
-        let spacing = delta / (num - 1) as f64;
-        let scaled = index as f64;
-        let scaled = if spacing == 0.0 {
-            scaled / (num - 1) as f64 * delta
-        } else {
-            scaled * spacing
-        };
+        let (delta, denom) = (last - start, (num - 1) as f64);
+        let spacing = delta / denom;
         if index == num - 1 {
-            last
-        } else {
-            scaled + start
+            return last;
         }
+        linspace_label(
+            FloatTy::F64,
+            index,
+            start,
+            spacing,
+            delta,
+            denom,
+            spacing == 0.0,
+        )
     }
 }
 
@@ -335,7 +283,7 @@ impl FloatGrid {
 #[derive(Clone, Copy, Debug)]
 pub enum Grid {
     None,
-    Exact(Exact),
+    Exact(ExactGrid),
     Float(FloatGrid),
 }
 
@@ -351,12 +299,4 @@ impl Grid {
     pub fn is_some(&self) -> bool {
         !matches!(self, Grid::None)
     }
-}
-
-/// The label of an exact grid at `index`, as int64 ticks (`Grid.labels`).
-pub fn exact_label(grid: &Exact, index: i64) -> i64 {
-    let (whole, part) = divmod(grid.num, grid.den);
-    let index = index as i128;
-    let ticks = index * whole + checked_floor_div(grid.phase + index * part, grid.den).unwrap_or(0);
-    (grid.origin + ticks) as i64
 }

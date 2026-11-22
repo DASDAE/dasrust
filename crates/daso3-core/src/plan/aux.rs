@@ -13,7 +13,7 @@ use super::chunk::Conflict;
 use super::derived::Stated;
 use crate::catalog::pred::{CoordRange, Span};
 use crate::catalog::replay::{Sel, Selection, replay};
-use crate::relation::defs::{Bound, Def};
+use crate::relation::defs::{Bound, Def, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation};
 
 /// One member of an output, as the description reads it.
@@ -42,7 +42,7 @@ struct Cell {
     step: Option<Bound>,
     key: Option<Arc<str>>,
     units: Option<Arc<str>>,
-    grid: Option<[i64; 4]>,
+    grid: Option<Terms>,
     windowed: bool,
     family: Option<Family>,
 }

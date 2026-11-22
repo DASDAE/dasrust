@@ -11,13 +11,14 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use super::grids::{Grid, GridRows, exact_label, fit_grids};
+use super::grids::{Grid, GridRows, fit_grids};
 use super::intervals::{Refusal, get_intervals};
 use super::lattice::{Label, Lattice};
 use super::numbers::{
     GRID_SNAP_RTOL, np_max, np_min, num_less, num_max, search, t_max, t_min, whole,
 };
 use crate::error::{Error, Kind, Result};
+use crate::relation::defs::Terms;
 use crate::values::Num;
 use crate::values::exact::checked_floor_div;
 
@@ -47,7 +48,7 @@ pub struct Rows<T> {
     pub dtype: Option<Vec<i64>>,
     /// Each row's exact grid `(num, den, phase, count)`, where it states
     /// one (None without the column).
-    pub grid: Option<Vec<Option<[i64; 4]>>>,
+    pub grid: Option<Vec<Option<Terms>>>,
 }
 
 /// How the labels are counted.
@@ -373,7 +374,7 @@ pub struct Plan<T> {
     pub out_piece: Vec<Piece>,
     pub out_dtypes: Vec<Vec<i64>>,
     pub out_adopted: Vec<bool>,
-    pub out_grid: Vec<Option<[i128; 4]>>,
+    pub out_grid: Vec<Option<Terms>>,
     pub m_out: Vec<i64>,
     pub m_row: Vec<usize>,
     pub m_part: Vec<usize>,
@@ -427,9 +428,8 @@ impl<T: Label> Planner<T> {
         let hop = cut.overlap.map_or(Num::PyInt(0), strong);
         let (firsts, ends): (Vec<i64>, Vec<i64>) = match grid {
             Grid::Exact(g) => {
-                let one = exact_label(g, 0);
-                let last = exact_label(g, count - 1);
-                let after = exact_label(g, count);
+                let label = |k: i64| g.tick(k.into()) as i64;
+                let (one, last, after) = (label(0), label(count - 1), label(count));
                 let sign: i64 = if g.num > 0 { 1 } else { -1 };
                 let step = (g.num.abs() / g.den) as i64;
                 let (starts, stops, float) = get_intervals(
@@ -797,7 +797,7 @@ impl<T: Label> Planner<T> {
     /// A grid's label at a position, as a label of the frame's kind.
     fn grid_label(&self, grid: &Grid, index: i64) -> T {
         match grid {
-            Grid::Exact(g) => T::from_i64(exact_label(g, index)),
+            Grid::Exact(g) => T::from_i64(g.tick(index.into()) as i64),
             Grid::Float(g) => T::from_f64(stored(g.label(index), self.kinds.label_f32)),
             Grid::None => unreachable!("a window on a grid"),
         }
@@ -897,7 +897,7 @@ impl<T: Label> Planner<T> {
         if !pending.is_empty() {
             self.fill_pending(&mut slots, &pending, &mut plan)?;
         }
-        self.assemble(slots, &mut plan);
+        self.assemble(slots, &mut plan)?;
         Ok(plan)
     }
 
@@ -972,7 +972,7 @@ impl<T: Label> Planner<T> {
 
     /// The plan's outputs and members from its slots, in partition order,
     /// with each output's piece of its stretch's grid and its carried grid.
-    fn assemble(&self, slots: Vec<Slot<T>>, plan: &mut Plan<T>) {
+    fn assemble(&self, slots: Vec<Slot<T>>, plan: &mut Plan<T>) -> Result<()> {
         let k = &self.kept;
         for slot in slots {
             let base = plan.out_id.len();
@@ -1002,32 +1002,33 @@ impl<T: Label> Planner<T> {
                 plan.out_adopted[base + j] &= self.rows.adopted[row];
             }
         }
-        plan.out_grid = self.carried_grids(plan);
+        plan.out_grid = self.carried_grids(plan)?;
+        Ok(())
     }
 
     /// Each output's exact grid (`_describe_pieces`, then `_carry_grids`):
     /// a fractional stretch grid's slice, or for an output it does not
     /// relabel, the one grid its members' samples lie on.
-    fn carried_grids(&self, plan: &Plan<T>) -> Vec<Option<[i128; 4]>> {
+    fn carried_grids(&self, plan: &Plan<T>) -> Result<Vec<Option<Terms>>> {
         let n = plan.out_id.len();
-        let mut out: Vec<Option<[i128; 4]>> = vec![None; n];
+        let mut out: Vec<Option<Terms>> = vec![None; n];
         for (i, slot) in out.iter_mut().enumerate() {
             if let (Piece::Slice { first, size }, Grid::Exact(g)) =
                 (plan.out_piece[i], &self.grids[plan.out_part[i]])
             {
-                let piece = g.sliced(first as i128, 1, size);
+                let piece = g.sliced(first as i128, 1, size)?;
                 if g.den > 1 && piece.den > 1 {
-                    *slot = Some([piece.num, piece.den, piece.phase, size as i128]);
+                    *slot = Some(Terms::of(&piece, size));
                 }
             }
         }
         let fitted: Vec<bool> = plan.out_piece.iter().map(|&p| p != Piece::Kept).collect();
         let Some(grids) = self.rows.grid.as_ref() else {
-            return out;
+            return Ok(out);
         };
         if fitted.iter().all(|&x| x) || !self.kinds.time {
             // only time labels state a grid `grid_fits` reads
-            return out;
+            return Ok(out);
         }
         let order = &self.parts.order;
         let sources = Sources {
@@ -1045,18 +1046,19 @@ impl<T: Label> Planner<T> {
         let starts: Vec<i128> = plan.out_start.iter().map(|x| x.as_i128()).collect();
         let stops: Vec<i128> = plan.out_stop.iter().map(|x| x.as_i128()).collect();
         let carried = carry_grids(&sources, &members, &plan.out_id, &starts, &stops);
-        out.into_iter()
+        Ok(out
+            .into_iter()
             .zip(carried)
             .zip(&fitted)
             .map(|((own, carried), &fitted)| if fitted { own } else { carried })
-            .collect()
+            .collect())
     }
 }
 
 /// The relation's rows a carried grid is read from, in the order read.
 pub struct Sources {
     pub pid: Vec<i64>,
-    pub grid: Vec<Option<[i64; 4]>>,
+    pub grid: Vec<Option<Terms>>,
     pub low: Vec<i128>,
     pub high: Vec<i128>,
 }
@@ -1083,12 +1085,18 @@ pub fn carry_grids(
     out_id: &[i64],
     starts: &[i128],
     stops: &[i128],
-) -> Vec<Option<[i128; 4]>> {
+) -> Vec<Option<Terms>> {
     let n = out_id.len();
     // source -> (num, den, ideal % |num|, ideal), the last row stating it
     let mut lattice: HashMap<i64, (i128, i128, i128, i128)> = HashMap::new();
     for row in 0..sources.pid.len() {
-        let Some([num, den, phase, count]) = sources.grid[row] else {
+        let Some(Terms {
+            num,
+            den,
+            phase,
+            count,
+        }) = sources.grid[row]
+        else {
             continue;
         };
         let (num, den, phase) = (num as i128, den as i128, phase as i128);
@@ -1141,9 +1149,14 @@ pub fn carry_grids(
                 .filter(|_| kinds[o].len() == 1)?;
             let (num, den, _, ideal) = *l;
             let (k0, k1) = span(l, starts[o], stops[o]);
-            let grid = [num, den, (ideal + k0 * num).rem_euclid(den), k1 - k0 + 1];
+            let count = k1 - k0 + 1;
             // a fill the members do not hold is padded on whole ticks, off the grid
-            (grid[3] == held[o]).then_some(grid)
+            (count == held[o]).then(|| Terms {
+                num: num as i64,
+                den: den as i64,
+                phase: (ideal + k0 * num).rem_euclid(den) as i64,
+                count: count as i64,
+            })
         })
         .collect()
 }

@@ -11,7 +11,7 @@ use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, 
 
 use crate::coords::request::{Summary, summary_coord};
 use crate::ids::digest;
-use crate::relation::defs::{Bound, Def, Defs};
+use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
 use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
 use crate::values::DType;
@@ -29,7 +29,7 @@ pub struct Stated {
     /// A kept identity: the members' `fp:` definition key.
     pub key: Option<Arc<str>>,
     /// An exact grid's `(num, den, phase, len)`, kept with the identity.
-    pub grid: Option<[i64; 4]>,
+    pub grid: Option<Terms>,
 }
 
 /// The dtype a derived row records: its numeric stored dtype, else
@@ -72,7 +72,7 @@ impl Stated {
             .and_then(|k| k.strip_prefix("fp:"))
             .map(String::from);
         let grid = self.grid.filter(|_| data_id.is_some());
-        let len = grid.map(|g| g[3]).or(len);
+        let len = grid.map(|g| g.count).or(len);
         let range_like = step.is_some();
         let data_id = data_id.or_else(|| {
             if !range_like {
@@ -95,7 +95,7 @@ impl Stated {
                 }),
                 dtype: named.clone(),
                 len: len.map(|x| x as usize),
-                terms: grid.map(|g| (g[0] as i128, Some(g[1] as i128), Some(g[2] as i128))),
+                terms: grid.map(|g| (g.num.into(), Some(g.den.into()), Some(g.phase.into()))),
                 units: self.units.clone(),
             };
             summary_coord(&summary).ok()?.data_id().ok()
@@ -128,7 +128,7 @@ impl Stated {
             min: self.lo.clone(),
             max: self.hi.clone(),
             step,
-            terms: grid.map(|g| (g[0], g[1], g[2])),
+            terms: grid.map(|g| (g.num, g.den, g.phase)),
             run_count: None,
             runs: vec![],
         }
@@ -797,11 +797,16 @@ fn restate(
 
 /// Whether an exact grid's first and last labels are the tick bounds given
 /// (`grid_fits`): only times state one.
-fn grid_fits(grid: &[i64; 4], lo: &Bound, hi: &Bound) -> bool {
+fn grid_fits(grid: &Terms, lo: &Bound, hi: &Bound) -> bool {
     let (Bound::Ticks(lo), Bound::Ticks(hi)) = (lo, hi) else {
         return false;
     };
-    let [num, den, phase, count] = *grid;
+    let Terms {
+        num,
+        den,
+        phase,
+        count,
+    } = *grid;
     let (start, end) = if num < 0 { (*hi, *lo) } else { (*lo, *hi) };
     let step = (phase as i128 + (count as i128 - 1) * num as i128).div_euclid(den as i128);
     start as i128 + step == end as i128

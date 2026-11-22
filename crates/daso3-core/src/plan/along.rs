@@ -10,7 +10,7 @@ use arrow_array::Array;
 
 use super::lattice::{Label, Lattice};
 use crate::error::{Error, Kind, Result};
-use crate::relation::defs::RunRow;
+use crate::relation::defs::{RunRow, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::Num;
 
@@ -65,7 +65,7 @@ pub struct Read {
     pub coord_dtype: Vec<Option<Arc<str>>>,
     /// An exact grid's `(num, den, phase, len)`, where the row's
     /// definition states one its envelope cannot.
-    pub grid: Vec<Option<[i64; 4]>>,
+    pub grid: Vec<Option<Terms>>,
     /// The definition's untrimmed first label.
     pub source_lo: Vec<Option<Env>>,
     /// Whether the name is one of the row's dimensions.
@@ -450,14 +450,14 @@ pub fn lattice<T: Label>(
             } else {
                 0
             };
-            if let Some([num, step_den, offset, count]) = read.grid[i]
-                && step_den > 1
+            if let Some(g) = read.grid[i]
+                && g.den > 1
                 && on
             {
                 // a descending grid's first label is its last position's
-                stride[k] = num.abs();
-                den[k] = step_den;
-                phase[k] = (num.min(0) * (count - 1) + offset).rem_euclid(step_den);
+                stride[k] = g.num.abs();
+                den[k] = g.den;
+                phase[k] = (g.num.min(0) * (g.count - 1) + g.phase).rem_euclid(g.den);
             }
         }
         Lattice::new(base, stride, den, phase, width)

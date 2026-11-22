@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::coords::Family;
+use crate::coords::exact_grid::ExactGrid;
 use crate::values::{DType, FloatTy, Num, TimeTy};
 
 /// An envelope end or step, in its family's storage.
@@ -65,12 +66,42 @@ pub struct Def {
     pub runs: Vec<RunRow>,
 }
 
+/// An exact grid's terms as the index states them, its origin left to
+/// the envelope: label `k` is `origin + (phase + k * num) // den`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Terms {
+    pub num: i64,
+    pub den: i64,
+    /// The index's `origin_offset`.
+    pub phase: i64,
+    pub count: i64,
+}
+
+impl Terms {
+    /// The terms of a grid, its count given.
+    pub fn of(grid: &ExactGrid, count: i64) -> Terms {
+        let narrow = |x: i128| x as i64;
+        Terms {
+            num: narrow(grid.num),
+            den: narrow(grid.den),
+            phase: narrow(grid.phase),
+            count,
+        }
+    }
+}
+
 impl Def {
-    /// The exact grid the definition states where its envelope cannot:
-    /// step numerator, denominator, origin offset and length.
-    pub fn grid(&self) -> Option<[i64; 4]> {
+    /// The exact grid the definition states where its envelope cannot.
+    pub fn grid(&self) -> Option<Terms> {
         match (self.terms, self.len) {
-            (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => Some([n, d, o, len]),
+            (Some((num, den, phase)), Some(count)) if den != 1 || phase != 0 || num < 0 => {
+                Some(Terms {
+                    num,
+                    den,
+                    phase,
+                    count,
+                })
+            }
             _ => None,
         }
     }

@@ -10,13 +10,15 @@ use arrow_array::Array;
 use super::along::{self, Item, Read, Units};
 use super::cells::{Key, frame_columns, values};
 use super::error::{Category, Warning};
-use super::grids::{Exact, Grid};
+use super::grids::Grid;
 use super::lattice::Label;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{Tolerances, adopt, cell_labels, group_names};
 use super::seams::{SeamInput, seams};
+use crate::coords::exact_grid::ExactGrid;
 use crate::error::{Arg, Error, Kind, Result, escape};
 use crate::relation::defs::Bound;
+use crate::relation::defs::Terms;
 use crate::relation::{Family, Relation};
 use crate::values::Num;
 use crate::values::exact::rint;
@@ -89,7 +91,7 @@ pub enum Stretch {
     /// The stretch has no grid; the output keeps the labels as recorded.
     Labels,
     Exact {
-        grid: Exact,
+        grid: ExactGrid,
         first: i64,
         size: i64,
         dtype: Arc<str>,
@@ -114,7 +116,7 @@ pub struct Output {
     pub hi: Bound,
     pub step: Option<Bound>,
     /// An exact grid's `(num, den, phase, len)` the envelope cannot state.
-    pub grid: Option<[i64; 4]>,
+    pub grid: Option<Terms>,
     pub stretch: Option<Stretch>,
     pub dtype: Arc<str>,
     /// The stated numeric dtype of the dimension, where every row states one.
@@ -579,8 +581,7 @@ fn plan_as<T: Label>(
         } else {
             step_bound(planner.parts.step[p], time)
         };
-        let mut exact =
-            planned.out_grid[j].map(|g| [g[0] as i64, g[1] as i64, g[2] as i64, g[3] as i64]);
+        let mut exact = planned.out_grid[j];
         let stretch = match (piece, grid) {
             (Piece::Kept, _) => None,
             (Piece::Labels, _) | (Piece::Slice { .. }, Grid::None) => {
@@ -589,19 +590,14 @@ fn plan_as<T: Label>(
                 Some(Stretch::Labels)
             }
             (Piece::Slice { first, size }, Grid::Exact(g)) => {
-                let piece = g.sliced(first as i128, 1, size);
+                let piece = g.sliced(first as i128, 1, size)?;
                 let tick = Frac::new(piece.num, piece.den).round() as i64;
                 step = Some(if time {
                     Bound::Ticks(tick)
                 } else {
                     Bound::Num(tick as f64)
                 });
-                exact = (g.den > 1 && piece.den > 1).then_some([
-                    piece.num as i64,
-                    piece.den as i64,
-                    piece.phase as i64,
-                    size,
-                ]);
+                exact = (g.den > 1 && piece.den > 1).then(|| Terms::of(&piece, size));
                 Some(Stretch::Exact {
                     grid: *g,
                     first,

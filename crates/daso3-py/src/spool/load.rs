@@ -362,7 +362,10 @@ fn row_dict<'py>(
             format!("{name}_step"),
             bound_out(py, step, def.family, true)?,
         )?;
-        let grid = def.grid().map(|g| PyTuple::new(py, g)).transpose()?;
+        let grid = def
+            .grid()
+            .map(|g| PyTuple::new(py, [g.num, g.den, g.phase, g.count]));
+        let grid = grid.transpose()?;
         envelope.set_item(format!("_{name}_grid"), grid)?;
         let dtype = col
             .dtype

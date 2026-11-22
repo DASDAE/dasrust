@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
+use crate::coords::exact_grid::ExactGrid;
 use crate::plan::chunk::{Conflict, Member, Stretch};
-use crate::plan::grids::Exact;
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
@@ -343,7 +343,7 @@ impl Planned {
                     let (origin, num, den, phase) =
                         (wide(&mut r)?, wide(&mut r)?, wide(&mut r)?, wide(&mut r)?);
                     Some(Stretch::Exact {
-                        grid: Exact {
+                        grid: ExactGrid {
                             origin,
                             num,
                             den,
@@ -414,7 +414,7 @@ mod tests {
             restated: vec![false, false],
             stretches: vec![
                 Some(Stretch::Exact {
-                    grid: Exact {
+                    grid: ExactGrid {
                         origin: -(1i128 << 70),
                         num: 3,
                         den: 7,

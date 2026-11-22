@@ -48,3 +48,15 @@ class TestOverflow:
             return days.align_to(dc.core.get_coord(data=np.array([NS])))
 
         assert isinstance(both(align).error, OverflowError)
+
+    def test_spool_envelope(self):
+        """A spool of times nanoseconds cannot hold refuses them, as dascore does."""
+
+        def spooled(dc):
+            time = np.array(["3000-01-01", "3000-01-02"], "M8[D]")
+            coords = {"time": time, "distance": [0, 1]}
+            data = np.zeros((2, 2))
+            patch = dc.Patch(data=data, coords=coords, dims=("time", "distance"))
+            return dc.spool([patch]).get_contents()
+
+        assert both(spooled).error is not None

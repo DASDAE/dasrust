@@ -549,17 +549,21 @@ def _plan_accident(case, done, step) -> bool:
     if any(s[2].get("samples") or s[2].get("relative") for s in selects):
         return True
     joined = any(s[0] == "union" for s in done)
-    timed = [p for p in case["patches"] if "time" in p["dims"]]
+    # the patches the spool may hold, a union's among them
+    held = case["patches"] + [
+        x for s in done if s[0] == "union" for x in spool_case(s[1])["patches"]
+    ]
+    timed = [p for p in held if "time" in p["dims"]]
     if name == "concatenate" and "time" in args:
-        several = joined or len({p["time"][0] for p in timed}) > 1
-        if several and (joined or any(p["runs"] == "time" for p in timed)):
+        several = len({p["time"][0] for p in timed}) > 1
+        if several and any(p["runs"] == "time" for p in timed):
             return True
     dims = set(args)
     if not any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
         return False
-    durations = any(p["time"][0] == "timedelta64[ns]" for p in timed)
+    durations = any(p["time"][0] == "timedelta64[ns]" for p in timed) or joined
     riders = any(p["rider"] for p in timed)
-    return "time" in dims and (durations or riders or joined)
+    return "time" in dims and (durations or riders)
 
 
 def run_spool_chain(dc, case, steps, root=None):

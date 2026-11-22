@@ -654,14 +654,11 @@ fn restate(
         .fed
         .iter()
         .map(|fed| {
-            let mut out: Vec<Option<usize>> = vec![];
-            for f in fed {
-                let id = joined.parents.rows[f.row];
-                if !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-            out
+            let mut seen = HashSet::new();
+            fed.iter()
+                .map(|f| joined.parents.rows[f.row])
+                .filter(|id| seen.insert(*id))
+                .collect()
         })
         .collect();
     let mut defs = Defs::default();

@@ -23,6 +23,7 @@ TIMES = {
     "stepless_numbers": lambda: np.array([0.0, 1.0, 3.0, 4.0, 7.0]),
     "datetimes": lambda: np.datetime64("2024-01-01", "ns") + np.arange(5) * SECOND,
     "no_datetimes": lambda: np.array([], dtype="datetime64[ns]"),
+    "text": lambda: np.array(list("abcde")),
 }
 
 
@@ -76,6 +77,8 @@ class TestKinds:
             ("no_datetimes",),
             ("no_datetimes", "numbers"),
             ("datetimes", "stepless_numbers", None),
+            ("text", "durations"),
+            ("text", "numbers"),
         ],
     )
     def test_contents(self, kinds, selection):
@@ -144,6 +147,22 @@ class TestCollidingAttrs:
     def test_memory(self, steps):
         """A spool of patches in memory."""
         both(lambda dc: steps(_colliding(dc)))
+
+    def test_units_of_a_coordinate_without_an_envelope(self):
+        """A boolean coordinate states no envelope, so an attr named as its
+        units collides with nothing.
+        """
+
+        def run(dc):
+            coords = {"x": np.array([True, False, True])}
+            attrs = {"x_units": "hello", "tag": "a"}
+            patch = dc.Patch(
+                data=np.arange(3.0), coords=coords, dims=("x",), attrs=attrs
+            )
+            spool = dc.spool([patch]).select(tag="a")
+            return list(spool), spool.get_contents()
+
+        both(run)
 
     @pytest.mark.parametrize(
         "steps",
@@ -256,6 +275,26 @@ class TestReplans:
                 **{other: None}
             )
             return getattr(planned, report)(dim)
+
+        both(run)
+
+    def test_concatenated_runs_in_feet(self):
+        """Runs a concatenation joins are in the output's units."""
+
+        def run(dc):
+            runs = [
+                ("m", [np.arange(3.0), np.arange(3.0) + 5]),
+                ("ft", [np.arange(3.0) * 3 + 30, np.arange(3.0) * 3 + 45]),
+            ]
+            patches = []
+            for units, parts in runs:
+                x = _joined(dc, *[dc.get_coord(data=v, units=units) for v in parts])
+                coords = {"x": x, "y": np.arange(2.0)}
+                patches.append(
+                    dc.Patch(data=np.zeros((6, 2)), coords=coords, dims=("x", "y"))
+                )
+            joined = dc.spool(patches).concatenate(x=None)
+            return _shown_out(joined), joined.get_gaps("x")
 
         both(run)
 

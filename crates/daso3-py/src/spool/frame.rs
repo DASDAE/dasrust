@@ -162,7 +162,7 @@ impl Seen {
     }
 
     /// The dtype a column of this kind alone takes; `_coerce`'s, for a part
-    /// of the frame `_kind_parts` gives this kind.
+    /// of the frame `_kind_parts` gives a number or time kind.
     fn typed(self, which: usize) -> Typed {
         match self {
             Seen::Number => Typed::Float,
@@ -282,10 +282,15 @@ fn mapped<'py>(
     for which in 0..3 {
         let base = inferred(rels.cands, name, &families, which);
         // each row's dtype: its part's, or the frame's
+        // a part of text keeps the frame's dtype (`_kind_parts` coerces
+        // only numbers and times)
         let typed: Vec<Typed> = match &parts {
             Some(parts) => parts
                 .iter()
-                .map(|p| p.map_or(base, |s| s.typed(which)))
+                .map(|p| match p {
+                    Some(Seen::Text) | None => base,
+                    Some(s) => s.typed(which),
+                })
                 .collect(),
             None => vec![base; n],
         };
@@ -477,16 +482,20 @@ fn attr_names(rel: &Relation) -> Vec<Arc<str>> {
 /// (`_apply_attr_columns`).
 pub fn collisions(rel: &Relation, cands: &Relation) -> Vec<String> {
     let names = coordinate_names(cands);
+    // only a coordinate the index states an envelope for has columns
     let column = |attr: &str| {
         BASE_COLUMNS.contains(&attr)
-            || names.iter().any(|(name, stateable)| {
-                let envelope = *stateable && !matches!(&**name, "time" | "distance");
-                attr.strip_suffix("_units") == Some(&**name)
-                    || (envelope
-                        && ["_min", "_max", "_step"]
-                            .iter()
-                            .any(|end| attr.strip_suffix(end) == Some(&**name)))
-            })
+            || names
+                .iter()
+                .filter(|(_, stateable)| *stateable)
+                .any(|(name, _)| {
+                    let envelope = !matches!(&**name, "time" | "distance");
+                    attr.strip_suffix("_units") == Some(&**name)
+                        || (envelope
+                            && ["_min", "_max", "_step"]
+                                .iter()
+                                .any(|end| attr.strip_suffix(end) == Some(&**name)))
+                })
     };
     attr_names(rel)
         .into_iter()

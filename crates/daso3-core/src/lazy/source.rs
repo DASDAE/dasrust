@@ -1,6 +1,7 @@
 //! Where a member's samples come from: an array stored in a resource, a
 //! constant, or memory a live array holds.
 
+use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -8,7 +9,6 @@ use std::time::UNIX_EPOCH;
 use super::error::{Error, Result};
 use crate::coords::numeric::CoordDType;
 use crate::values::Num;
-use crate::values::store::Buffer;
 
 /// A file's modification time and size, as `os.stat` gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,15 +65,56 @@ pub struct Constant {
     pub dtype: CoordDType,
 }
 
-/// An array in memory, read in place through its strides.
+/// The memory an array in memory lies in, kept alive by what holds it.
 ///
-/// The buffer is what a live array holds: read-only there, though its
-/// memory may also belong to a writable array elsewhere. A write to it
-/// during a fill gives unspecified values in the output, which is numpy's
-/// own contract for kernels that run without the interpreter.
+/// # Safety
+///
+/// `start` and `size` name the same span on every call for as long as the
+/// value lives, and the span stays allocated. Its bytes may change: another
+/// array sharing the memory may write them during a fill, which then gives
+/// unspecified values in the output (numpy's own contract for kernels that
+/// run without the interpreter). So the engine reads them only through raw
+/// pointers, never as a slice, and a region never becomes a `Column`.
+///
+/// ```compile_fail
+/// struct Mine;
+/// impl daso3_core::lazy::source::Region for Mine {
+///     fn start(&self) -> *const u8 {
+///         std::ptr::null()
+///     }
+///     fn size(&self) -> usize {
+///         0
+///     }
+///     fn as_any(&self) -> &dyn std::any::Any {
+///         self
+///     }
+/// }
+/// ```
+pub unsafe trait Region: Send + Sync + 'static {
+    fn start(&self) -> *const u8;
+    fn size(&self) -> usize;
+    fn as_any(&self) -> &dyn Any;
+}
+
+// SAFETY: a shared Vec neither moves nor changes.
+unsafe impl Region for Vec<u8> {
+    fn start(&self) -> *const u8 {
+        self.as_ptr()
+    }
+
+    fn size(&self) -> usize {
+        self.len()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// An array in memory, read in place through its strides.
 #[derive(Clone)]
 pub struct Memory {
-    buffer: Buffer,
+    region: Arc<dyn Region>,
     offset: usize,
     pub shape: Vec<usize>,
     pub strides: Vec<isize>,
@@ -93,10 +134,10 @@ impl std::fmt::Debug for Memory {
 }
 
 impl Memory {
-    /// The array whose first element is `offset` bytes into `buffer`, with
+    /// The array whose first element is `offset` bytes into `region`, with
     /// these byte strides; refused where an element would fall outside it.
     pub fn new(
-        buffer: Buffer,
+        region: Arc<dyn Region>,
         offset: usize,
         shape: Vec<usize>,
         strides: Vec<isize>,
@@ -115,7 +156,7 @@ impl Memory {
                 low += reach.min(0);
                 high += reach.max(0);
             }
-            low >= 0 && high <= buffer.bytes().len() as i128
+            low >= 0 && high <= region.size() as i128
         };
         if !fits {
             return Err(Error::parameter(
@@ -123,7 +164,7 @@ impl Memory {
             ));
         }
         Ok(Memory {
-            buffer,
+            region,
             offset,
             shape,
             strides,
@@ -132,8 +173,8 @@ impl Memory {
         })
     }
 
-    pub fn buffer(&self) -> &Buffer {
-        &self.buffer
+    pub fn region(&self) -> &dyn Region {
+        &*self.region
     }
 
     /// The address of the element at `index`, which is inside the array.
@@ -142,8 +183,8 @@ impl Memory {
         for (i, s) in index.iter().zip(&self.strides) {
             offset += *i as isize * s;
         }
-        // SAFETY: `new` checked that every element lies in the buffer.
-        unsafe { self.buffer.bytes().as_ptr().offset(offset) }
+        // SAFETY: `new` checked that every element lies in the region.
+        unsafe { self.region.start().offset(offset) }
     }
 }
 

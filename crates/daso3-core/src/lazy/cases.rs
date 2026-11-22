@@ -8,7 +8,6 @@ use super::block::{Block, Member, NEW_AXIS};
 use super::recipe::Recipe;
 use super::source::{Constant, Memory, OnChange, Source, Stored};
 use crate::coords::numeric::CoordDType;
-use crate::values::column::owned_buffer;
 use crate::values::{DType, Num};
 
 /// SplitMix64: seeded, so every failure names its case.
@@ -159,7 +158,7 @@ pub fn memory(dense: &Dense, dtype: &str) -> Memory {
         .iter()
         .map(|&s| (s as usize * item) as isize)
         .collect();
-    Memory::new(owned_buffer(bytes), 0, shape, strides, dtype, "".into()).unwrap()
+    Memory::new(Arc::new(bytes), 0, shape, strides, dtype, "".into()).unwrap()
 }
 
 pub fn stored(path: &str) -> Stored {

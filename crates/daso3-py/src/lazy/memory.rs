@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use daso3_core::lazy::block::{Block, Member};
 use daso3_core::lazy::recipe::Recipe;
-use daso3_core::lazy::source::{Memory, Source};
-use daso3_core::values::store::{Buffer, Held};
+use daso3_core::lazy::source::{Memory, Region, Source};
 use pyo3::prelude::*;
 
 use super::{sample_dtype, to_py};
@@ -15,18 +14,25 @@ use super::{sample_dtype, to_py};
 /// bytes from its lowest element to the end of its highest.
 pub(super) struct Holder {
     pub(super) array: Py<PyAny>,
-    start: usize,
-    len: usize,
+    start: *const u8,
+    size: usize,
 }
 
+// SAFETY: `start` only names memory the array keeps alive; any thread may
+// read it, as `Region` reads it.
+unsafe impl Send for Holder {}
+unsafe impl Sync for Holder {}
+
 // SAFETY: the array keeps its memory alive at its address, and numpy never
-// moves an array's data while a reference is held. A write through another
-// array sharing the memory during a fill gives unspecified values, which is
-// numpy's own contract for kernels that release the interpreter.
-unsafe impl Held for Holder {
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: the span lies inside the array's memory (see `held`).
-        unsafe { std::slice::from_raw_parts(self.start as *const u8, self.len) }
+// moves an array's data while a reference is held; the span lies inside it
+// (`memory_source`).
+unsafe impl Region for Holder {
+    fn start(&self) -> *const u8 {
+        self.start
+    }
+
+    fn size(&self) -> usize {
+        self.size
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -58,15 +64,20 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
             high += reach.max(0);
         }
     }
-    let start = (ptr as isize + low) as usize;
     let holder = Holder {
         array: array.clone().unbind(),
-        start,
-        len: (high - low) as usize,
+        start: (ptr as isize + low) as *const u8,
+        size: (high - low) as usize,
     };
-    let buffer: Buffer = Arc::new(holder);
-    Memory::new(buffer, (-low) as usize, shape, strides, dtype, "".into())
-        .map_err(|e| to_py(array.py(), e))
+    Memory::new(
+        Arc::new(holder),
+        (-low) as usize,
+        shape,
+        strides,
+        dtype,
+        "".into(),
+    )
+    .map_err(|e| to_py(array.py(), e))
 }
 
 /// The recipe of an array in memory: one member reading all of it.

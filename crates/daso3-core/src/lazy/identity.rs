@@ -141,12 +141,12 @@ fn source_name(block: &Block, m: usize) -> (i64, String) {
 fn contents_id(memory: &Memory) -> String {
     let item = memory.dtype.dtype.itemsize();
     let count: usize = memory.shape.iter().product();
-    let mut bytes = Vec::with_capacity(count * item);
+    let mut bytes = vec![0u8; count * item];
     let mut index = vec![0i64; memory.shape.len()];
-    for _ in 0..count {
-        // SAFETY: every index is inside the array, which lies in its buffer.
-        let at = unsafe { std::slice::from_raw_parts(memory.at(&index), item) };
-        bytes.extend_from_slice(at);
+    for k in 0..count {
+        let to = bytes[k * item..].as_mut_ptr();
+        // SAFETY: every index is inside the array, which lies in its region.
+        unsafe { std::ptr::copy_nonoverlapping(memory.at(&index), to, item) };
         for axis in (0..index.len()).rev() {
             index[axis] += 1;
             if index[axis] < memory.shape[axis] as i64 {

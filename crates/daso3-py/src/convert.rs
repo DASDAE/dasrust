@@ -28,16 +28,21 @@ pub fn numpy(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
 /// Read-only numpy bytes a store borrows; the array stays alive with it.
 pub struct Holder {
     pub array: Py<PyAny>,
-    ptr: usize,
+    ptr: *const u8,
     len: usize,
 }
+
+// SAFETY: `ptr` only names read-only memory the array keeps alive, which
+// any thread may read.
+unsafe impl Send for Holder {}
+unsafe impl Sync for Holder {}
 
 // SAFETY: the array is C-contiguous and read-only, and `array` keeps it
 // alive at its address.
 unsafe impl Held for Holder {
     fn bytes(&self) -> &[u8] {
         // The array is C-contiguous, read-only and kept alive by `array`.
-        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -55,10 +60,10 @@ impl Holder {
             array.getattr("nbytes")?.extract()?
         };
         let interface = array.getattr("__array_interface__")?;
-        let ptr = interface.get_item("data")?.get_item(0)?.extract()?;
+        let ptr: usize = interface.get_item("data")?.get_item(0)?.extract()?;
         Ok(Holder {
             array: array.clone().unbind(),
-            ptr,
+            ptr: ptr as *const u8,
             len,
         })
     }

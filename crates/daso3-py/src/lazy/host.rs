@@ -2,8 +2,7 @@
 //! through dascore's readers and converted with numpy, on the calling thread.
 
 use daso3_core::io::kernels::Natives;
-use daso3_core::lazy::error::Error;
-use daso3_core::lazy::fill::{self, Dest, Fail, Host, Readers, Strided};
+use daso3_core::lazy::fill::{self, Dest, Fail, Host, Place, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Source;
@@ -14,19 +13,6 @@ use super::dascore::array_source;
 use super::memory::{Holder, layout_of};
 use super::to_py;
 use crate::convert::{dtype_out, numpy};
-
-/// Something only one thread touches at a time, sent across a detach.
-struct Unchecked<T>(T);
-
-// SAFETY: used only to run a placement with the interpreter released on the
-// thread that made it; the array it reads stays alive across.
-unsafe impl<T> Send for Unchecked<T> {}
-
-impl<T> Unchecked<T> {
-    fn get(self) -> T {
-        self.0
-    }
-}
 
 /// Reads members through dascore: stored arrays by their FiberIO, and
 /// conversions the engine does not make with numpy.
@@ -43,7 +29,7 @@ fn unconverted<'py>(py: Python<'py>, read: &Read<'_>) -> PyResult<Bound<'py, PyA
                 .call1((PyTuple::new(py, shape)?, value, dtype_out(py, &c.dtype)?))
         }
         Source::Memory(memory) => {
-            let holder = memory.buffer().as_any().downcast_ref::<Holder>();
+            let holder = memory.region().as_any().downcast_ref::<Holder>();
             let holder = holder.expect("memory the bindings hold");
             let slices = read
                 .windows
@@ -75,31 +61,22 @@ fn place_array(
     py: Python<'_>,
     i: usize,
     array: &Bound<'_, PyAny>,
-    place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
+    place: &mut Place<'_>,
 ) -> PyResult<()> {
     let (ptr, shape, strides) = layout_of(array)?;
-    let mut call = || {
-        place(
-            i,
-            Strided {
-                ptr: ptr as *const u8,
-                shape: &shape,
-                strides: &strides,
-            },
-        )
+    // SAFETY: numpy's layout of an array the caller holds through the call.
+    let call = || {
+        place(i, unsafe {
+            Strided::new(ptr as *const u8, &shape, &strides)
+        })
     };
-    let call = Unchecked(&mut call);
-    py.detach(move || (call.get())()).map_err(|e| to_py(py, e))
+    py.detach(call).map_err(|e| to_py(py, e))
 }
 
 impl Host for PyHost {
     type Error = PyErr;
 
-    fn read(
-        &mut self,
-        task: &Task<'_>,
-        place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
-    ) -> Result<(), Fail<PyErr>> {
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Fail<PyErr>> {
         Python::attach(|py| {
             let Source::Stored(_) = task.reads[0].source else {
                 let read = &task.reads[0];
@@ -114,11 +91,7 @@ impl Host for PyHost {
 
 /// Read the stored members of one resource through dascore's
 /// `_open_array_reader`, which opens it once.
-fn read_resource(
-    py: Python<'_>,
-    task: &Task<'_>,
-    place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
-) -> PyResult<()> {
+fn read_resource(py: Python<'_>, task: &Task<'_>, place: &mut Place<'_>) -> PyResult<()> {
     let sources = task
         .reads
         .iter()

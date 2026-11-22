@@ -6,23 +6,18 @@ use std::sync::Arc;
 
 use super::block::{Block, Member};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, stored};
-use super::error::{Error, Kind};
-use super::fill::{Dest, Fail, Host, Strided, fill};
+use super::error::Kind;
+use super::fill::{Dest, Fail, Host, Place, Strided, fill};
 use super::jobs::Task;
 use super::recipe::Recipe;
 use super::source::{Memory, OnChange, Source, Stat};
 use crate::coords::numeric::CoordDType;
-use crate::values::column::owned_buffer;
 use crate::values::{DType, IntTy};
 
 impl Host for MapHost {
     type Error = String;
 
-    fn read(
-        &mut self,
-        task: &Task<'_>,
-        place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
-    ) -> Result<(), Fail<String>> {
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Fail<String>> {
         for (i, read) in task.reads.iter().enumerate() {
             let Source::Stored(stored) = read.source else {
                 return Err(Fail::Host("the host reads stored arrays only".into()));
@@ -32,11 +27,8 @@ impl Host for MapHost {
             let window = array.slice(&read.windows);
             let shape: Vec<usize> = window.shape.iter().map(|&n| n as usize).collect();
             let strides: Vec<isize> = window.strides().iter().map(|&s| s as isize * 8).collect();
-            let array = Strided {
-                ptr: window.values.as_ptr().cast(),
-                shape: &shape,
-                strides: &strides,
-            };
+            // SAFETY: the window's values, which live through the call.
+            let array = unsafe { Strided::new(window.values.as_ptr().cast(), &shape, &strides) };
             place(i, array).map_err(Fail::Engine)?;
         }
         Ok(())
@@ -189,15 +181,7 @@ fn dtype_ints_hold_their_bytes() {
         .iter()
         .flat_map(|v| (*v as i16).to_le_bytes())
         .collect();
-    let memory = Memory::new(
-        owned_buffer(bytes),
-        0,
-        vec![3],
-        vec![2],
-        dt("<i2"),
-        "".into(),
-    )
-    .unwrap();
+    let memory = Memory::new(Arc::new(bytes), 0, vec![3], vec![2], dt("<i2"), "".into()).unwrap();
     let mut block = Block::empty(
         vec![3],
         CoordDType::native(DType::Int(IntTy::I8)),

@@ -45,12 +45,39 @@ impl<E> From<Error> for Fail<E> {
 }
 
 /// An array the host read, in the output's dtype: its first sample, and
-/// the shape and byte strides of each source axis.
+/// the shape and byte strides of each source axis. Only `new` makes one,
+/// so a host cannot hand the engine memory it has not vouched for.
+///
+/// ```compile_fail
+/// let array = daso3_core::lazy::fill::Strided {
+///     ptr: std::ptr::null(),
+///     shape: &[1],
+///     strides: &[8],
+/// };
+/// ```
 pub struct Strided<'a> {
-    pub ptr: *const u8,
-    pub shape: &'a [usize],
-    pub strides: &'a [isize],
+    ptr: *const u8,
+    shape: &'a [usize],
+    strides: &'a [isize],
 }
+
+impl<'a> Strided<'a> {
+    /// # Safety
+    /// Every sample `ptr` and the strides address within `shape` is
+    /// readable, initialized and of the output's dtype for as long as the
+    /// value lives.
+    pub unsafe fn new(ptr: *const u8, shape: &'a [usize], strides: &'a [isize]) -> Strided<'a> {
+        Strided {
+            ptr,
+            shape,
+            strides,
+        }
+    }
+}
+
+/// Where the host hands each array it read: its place in the task, and the
+/// array, copied into the output before the call returns.
+pub type Place<'a> = dyn FnMut(usize, Strided<'_>) -> Result<(), Error> + Send + 'a;
 
 /// What reads the members the engine cannot.
 pub trait Host {
@@ -59,11 +86,7 @@ pub trait Host {
     /// Read each member of `task`, converted to the output's dtype, and hand
     /// it to `place` with its place in the task; the array need live only
     /// for that call.
-    fn read(
-        &mut self,
-        task: &Task<'_>,
-        place: &mut dyn FnMut(usize, Strided<'_>) -> Result<(), Error>,
-    ) -> Result<(), Fail<Self::Error>>;
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Fail<Self::Error>>;
 }
 
 /// What reads stored members natively: a kernel's format read on the

@@ -233,8 +233,9 @@ def _shown_out(out):
 
 class TestReplans:
     """A plan's outputs keep the runs their members' coordinates hold off
-    the plan's dimension, and a re-plan of the same dimension cuts its
-    members where their outputs' runs say.
+    the plan's dimension, a re-plan of the same dimension cuts its members
+    where their outputs' runs say, and their riders keep the selections
+    they load under.
     """
 
     @pytest.mark.parametrize("replan", sorted(REPLANS))
@@ -254,6 +255,17 @@ class TestReplans:
                 **{other: None}
             )
             return getattr(planned, report)(dim)
+
+        both(run)
+
+    def test_rider_through_a_replan(self):
+        """A rider selected before two chunks keeps the selection's ends."""
+
+        def run(dc):
+            coords = {"time": np.arange(12.0), "label": ("time", np.arange(12.0))}
+            patch = dc.Patch(data=np.arange(12.0), coords=coords, dims=("time",))
+            spool = dc.spool([patch]).select(label=(2.5, 10.5))
+            return _shown_out(spool.chunk(time=2.5, keep_partial=True).chunk(time=None))
 
         both(run)
 

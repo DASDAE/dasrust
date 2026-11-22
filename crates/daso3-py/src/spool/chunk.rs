@@ -22,7 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, source_runs};
-use super::union::{token, trimmed};
+use super::union::{token, trimmed, trimmed_by};
 use super::{Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
@@ -295,7 +295,7 @@ pub fn spool_chunk<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
-    let stale: Vec<String> = trimmed(py, s.get(), &rel)?.into_iter().collect();
+    let stale: Vec<String> = over.trimmed(py, s.get())?.into_iter().collect();
     // a sample or relative selection resolves against the whole patch,
     // so its runs are not planned apart; a collapse cuts its members at
     // the runs their outputs hold
@@ -845,7 +845,7 @@ pub fn spool_concatenate<'py>(
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
-    let stale: std::collections::HashSet<String> = trimmed(py, s.get(), &rel)?;
+    let stale = over.trimmed(py, s.get())?;
     let token = token();
     let parents = over.parents();
     let outputs_rel = derived::concatenated(
@@ -1266,6 +1266,16 @@ struct Over {
 }
 
 impl Over {
+    /// The dimensions the selections the rows load under trim: a
+    /// collapse's members load under their plan's selections, then the
+    /// view's (`_member_residuals`).
+    fn trimmed(&self, py: Python<'_>, s: &State) -> PyResult<std::collections::HashSet<String>> {
+        match self.raw {
+            true => trimmed_by(self.outer.bind(py), &self.rel),
+            false => trimmed(py, s, &self.rel),
+        }
+    }
+
     /// Where the rows find their coordinates' runs.
     fn parents(&self) -> derived::Parents<'_> {
         derived::Parents {

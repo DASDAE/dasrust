@@ -1,6 +1,7 @@
 //! One grid per stretch (coordinate rule 6, `chunk_plan._fit_grids`), and
 //! the grids' labels as dascore's `Grid` gives them.
 
+use super::error::{Class, Error, Result};
 use super::lattice::{Label, Lattice, precision_of};
 use super::numbers::{floor_div, fmax, fmin, nan_to_num, roundness};
 use crate::coords::stored::limit_denominator;
@@ -83,7 +84,8 @@ pub struct GridRows<'a, T> {
 /// that it spreads the stretch evenly between its end labels. `ticks` says
 /// the labels count ticks (`time` that they are nanoseconds), whatever
 /// `T` the frame holds them in. Returns each partition's grid and whether
-/// it relabels its rows.
+/// it relabels its rows; a stretch too long for int64 to number its
+/// step's denominator refuses as Python's `limit_denominator` does.
 #[allow(clippy::too_many_arguments)]
 pub fn fit_grids<T: Label>(
     rows: &GridRows<'_, T>,
@@ -92,7 +94,7 @@ pub fn fit_grids<T: Label>(
     ticks: bool,
     time: bool,
     max_shift: f64,
-) -> (Vec<Grid>, Vec<bool>) {
+) -> Result<(Vec<Grid>, Vec<bool>)> {
     let n = rows.codes.len();
     let part = |i: usize| rows.codes[i] as usize;
     // the head row of each partition holds its first position
@@ -258,7 +260,7 @@ pub fn fit_grids<T: Label>(
         let size_i = size as i128;
         if fden * size_i >= 1i128 << 62 {
             let f = limit_denominator(Frac::new(fnum, fden), (1i128 << 62) / size_i)
-                .expect("a positive limit");
+                .ok_or_else(|| Error::new(Class::Value, "max_denominator should be at least 1"))?;
             (fnum, fden) = (f.num, f.den);
         }
         if fden > 1 && fnum < 100 * fden {
@@ -292,7 +294,7 @@ pub fn fit_grids<T: Label>(
             sizes[p] > 1 || picked != head_rows[p] as i64 || rows.dropped[head_rows[p]] != 0
         })
         .collect();
-    (grids, relabel)
+    Ok((grids, relabel))
 }
 
 /// A float grid as `Grid` holds a fitted or filled one: labels spaced as

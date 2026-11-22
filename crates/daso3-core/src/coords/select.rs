@@ -72,7 +72,28 @@ fn resolve(
     } else {
         value
     };
-    Ok(Some(time_ns(value)?))
+    let value = time_ns(value)?;
+    meets(coord, value)?;
+    Ok(Some(value))
+}
+
+/// Refuse a time the labels cannot be compared with, as numpy refuses
+/// converting them into a unit past int64; descending labels are first
+/// negated in nanoseconds (`_negate_for_search`), which dascore refuses.
+fn meets(coord: &NumericCoord, value: Num) -> Result<()> {
+    if let (DType::Time(ty), Num::Time(_, other)) = (coord.num_dtype(), value)
+        && (ty.unit, ty.mult) != (other.unit, other.mult)
+    {
+        let ends = [coord.min()?, coord.max()?];
+        let negated = coord.grid().is_none() && coord.reverse_sorted()?;
+        if negated && ends.iter().any(|x| x.ns_ticks().is_none()) {
+            return Err(crate::coords::exact_grid::past_ns("An array element"));
+        }
+        for end in ends {
+            end.try_compare(value)?;
+        }
+    }
+    Ok(())
 }
 
 /// `max() - min()`.
@@ -672,6 +693,7 @@ pub fn relative_values(coord: &NumericCoord, values: &Column) -> Result<Column> 
 /// `select` by an array of values: a mask of the labels it holds.
 pub fn select_values(coord: &NumericCoord, values: &Column) -> Result<Selected> {
     let probes = onto_grid(coord, values)?;
+    coord.labels()?.meets(&probes)?;
     let mask = isin(coord.labels()?, &probes);
     Ok((Chosen::Index, Indexer::Mask(mask)))
 }
@@ -708,6 +730,7 @@ pub fn order_values(
 ) -> Result<Vec<i64>> {
     let labels = coord.labels()?;
     let probes = onto_grid(coord, values)?;
+    labels.meets(&probes)?;
     let held = isin(&probes, labels);
     let missing: Vec<Num> = probes
         .nums()

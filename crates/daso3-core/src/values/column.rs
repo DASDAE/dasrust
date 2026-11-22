@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::dtype::{DType, FloatTy, IntTy, NumTy, TimeTy};
-use super::num::{NAT, Num};
+use super::num::{NAT, Num, NumError, convert_ticks};
 use super::store::{Buffer, Held};
 
 static OWNED: AtomicUsize = AtomicUsize::new(0);
@@ -560,6 +560,24 @@ impl Column {
                 .zip(other.nums())
                 .all(|(x, y)| x.num_eq(y) || (equal_nan && x.is_null() && y.is_null())),
         }
+    }
+
+    /// Refuse, as numpy does, two time columns one of which converts past
+    /// int64 into the unit they are compared in.
+    pub fn meets(&self, other: &Column) -> Result<(), NumError> {
+        let (Column::Time(_, a), Column::Time(_, b)) = (self, other) else {
+            return Ok(());
+        };
+        let common = TimeTy::common(*a, *b, true);
+        for column in [self, other] {
+            if let Column::Time(v, ty) = column
+                && (ty.unit, ty.mult) != (common.unit, common.mult)
+                && v.iter().any(|t| convert_ticks(t, *ty, common).is_none())
+            {
+                return Err(NumError::TimeOverflow);
+            }
+        }
+        Ok(())
     }
 
     /// The values as float64s, as `astype(float)` gives them.

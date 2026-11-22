@@ -180,7 +180,7 @@ mod of_coords {
     fn stored(value: Num, family: Family) -> Option<Bound> {
         match (family, value) {
             (Family::Time | Family::Dur, Num::Time(t, ty)) => {
-                Some(Bound::Ticks(convert_ticks(t, ty, TimeTy::ns(ty.delta))))
+                convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks)
             }
             (Family::Num, v) => {
                 let x = v.as_f64();

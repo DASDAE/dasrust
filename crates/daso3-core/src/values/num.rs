@@ -37,6 +37,8 @@ pub enum NumError {
     Overflow { value: i128, ty: IntTy },
     /// Python's ZeroDivisionError, with its message.
     ZeroDivision(&'static str),
+    /// A time past int64 in the unit numpy converts it to (OverflowError).
+    TimeOverflow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,10 +63,10 @@ impl Op {
 }
 
 /// Ticks of one time type in another: exact where finer, floored where
-/// coarser, as numpy casts them.
-pub fn convert_ticks(ticks: i64, from: TimeTy, to: TimeTy) -> i64 {
+/// coarser, as numpy casts them; None past int64, where numpy raises.
+pub fn convert_ticks(ticks: i64, from: TimeTy, to: TimeTy) -> Option<i64> {
     if ticks == NAT || (from.unit, from.mult) == (to.unit, to.mult) {
-        return ticks;
+        return Some(ticks);
     }
     let (a, b) = match (from.attos(), to.attos()) {
         (Some(a), Some(b)) => (a, b),
@@ -76,9 +78,8 @@ pub fn convert_ticks(ticks: i64, from: TimeTy, to: TimeTy) -> i64 {
         },
     };
     let g = super::exact::gcd(a, b);
-    let (a, b) = (a / g, b / g);
-    let out = floor_div(ticks as i128 * a, b);
-    IntTy::I64.wrap(out) as i64
+    let out = (ticks as i128).checked_mul(a / g)?;
+    i64::try_from(floor_div(out, b / g)).ok()
 }
 
 /// A float to an integer type as numpy's cast does on x86: truncated, with
@@ -192,13 +193,15 @@ impl Num {
     /// A time as nanoseconds; an integer as itself.
     pub fn ns_ticks(self) -> Option<i64> {
         match self {
-            Num::Time(t, ty) => Some(convert_ticks(t, ty, TimeTy::ns(ty.delta))),
+            Num::Time(t, ty) => convert_ticks(t, ty, TimeTy::ns(ty.delta)),
             Num::Int(v, _) | Num::PyInt(v) => i64::try_from(v).ok(),
             _ => None,
         }
     }
 
-    /// The value as `ty`, as `astype` casts it.
+    /// The value as `ty`, as `astype` casts it; a time past int64 in the
+    /// new unit, which numpy refuses, becomes NaT (`Column::meets` refuses
+    /// it first).
     pub fn cast(self, ty: NumTy) -> Num {
         match ty {
             NumTy::Bool => Num::Bool(self.truthy()),
@@ -222,7 +225,7 @@ impl Num {
             ),
             NumTy::Time(t) => Num::Time(
                 match self {
-                    Num::Time(v, from) => convert_ticks(v, from, t),
+                    Num::Time(v, from) => convert_ticks(v, from, t).unwrap_or(NAT),
                     Num::Float(x, _) | Num::PyFloat(x) => {
                         if x.is_nan() {
                             NAT
@@ -296,7 +299,7 @@ impl Num {
             b: other.ty(),
         };
         if self.is_time() || other.is_time() {
-            return self.time_binary(other, op).ok_or_else(refuse);
+            return self.time_binary(other, op)?.ok_or_else(refuse);
         }
         if let (Num::PyInt(a), Num::PyInt(b)) = (self, other) {
             return python_int(a, b, op);
@@ -334,19 +337,19 @@ impl Num {
         })
     }
 
-    fn time_binary(self, other: Num, op: Op) -> Option<Num> {
-        match (self, other) {
+    /// Time arithmetic; None where numpy has no loop for the types.
+    fn time_binary(self, other: Num, op: Op) -> Result<Option<Num>, NumError> {
+        Ok(match (self, other) {
             (Num::Time(a, ta), Num::Time(b, tb)) => {
                 // M - M and m - m are durations; M + m and M - m are datetimes
                 let delta = match op {
                     Op::Add if ta.delta || tb.delta => ta.delta && tb.delta,
-                    Op::Sub if ta.delta && !tb.delta => return None,
+                    Op::Sub if ta.delta && !tb.delta => return Ok(None),
                     Op::Sub => ta.delta || !tb.delta,
                     Op::Div | Op::FloorDiv if ta.delta && tb.delta => true,
-                    _ => return None,
+                    _ => return Ok(None),
                 };
-                let common = TimeTy::common(ta, tb, true);
-                let (x, y) = (convert_ticks(a, ta, common), convert_ticks(b, tb, common));
+                let (x, y, common) = in_common(a, ta, b, tb)?;
                 let null = x == NAT || y == NAT;
                 Some(match op {
                     Op::Div => Num::f64(if null { f64::NAN } else { x as f64 / y as f64 }),
@@ -419,42 +422,49 @@ impl Num {
                 }
             }
             _ => None,
-        }
+        })
     }
 
     /// numpy's comparison of two numbers; None where either is NaN or NaT,
-    /// or numpy cannot compare them.
+    /// numpy cannot compare them, or it refuses a time past int64 in the
+    /// unit both convert to (which `try_compare` raises).
     pub fn compare(self, other: Num) -> Option<Ordering> {
-        match (self, other) {
+        self.try_compare(other).ok().flatten()
+    }
+
+    /// `compare`, refusing a time past int64 in the unit both convert to.
+    pub fn try_compare(self, other: Num) -> Result<Option<Ordering>, NumError> {
+        Ok(match (self, other) {
             (Num::Time(a, ta), Num::Time(b, tb)) => {
-                let common = TimeTy::common(ta, tb, true);
-                let (x, y) = (convert_ticks(a, ta, common), convert_ticks(b, tb, common));
+                let (x, y, _) = in_common(a, ta, b, tb)?;
                 (x != NAT && y != NAT).then(|| x.cmp(&y))
             }
-            (Num::Time(a, _), n) if a != NAT => Some((a as i128).cmp(&n.int_value()?)),
-            (n, Num::Time(b, _)) if b != NAT => Some(n.int_value()?.cmp(&(b as i128))),
+            (Num::Time(a, _), n) if a != NAT => n.int_value().map(|b| (a as i128).cmp(&b)),
+            (n, Num::Time(b, _)) if b != NAT => n.int_value().map(|a| a.cmp(&(b as i128))),
             (Num::Time(..), _) | (_, Num::Time(..)) => None,
             // numpy floats promote to the wider, which holds both exactly
             (Num::Float(x, _), Num::Float(y, _)) => x.partial_cmp(&y),
-            _ => {
-                if let (Some(a), Some(b)) = (self.int_value(), other.int_value()) {
-                    return Some(a.cmp(&b));
-                }
-                if let (Num::PyInt(a), Num::PyFloat(y)) = (self, other) {
-                    return exact_int_float(a, y);
-                }
-                if let (Num::PyFloat(x), Num::PyInt(b)) = (self, other) {
-                    return exact_int_float(b, x).map(Ordering::reverse);
-                }
-                let ty = NumTy::promote(self.ty(), other.ty())?;
-                let ty = if let NumTy::Float(_) = ty {
-                    ty
-                } else {
-                    NumTy::F64
-                };
-                self.cast(ty).as_f64().partial_cmp(&other.cast(ty).as_f64())
-            }
+            _ => self.compare_numbers(other),
+        })
+    }
+
+    fn compare_numbers(self, other: Num) -> Option<Ordering> {
+        if let (Some(a), Some(b)) = (self.int_value(), other.int_value()) {
+            return Some(a.cmp(&b));
         }
+        if let (Num::PyInt(a), Num::PyFloat(y)) = (self, other) {
+            return exact_int_float(a, y);
+        }
+        if let (Num::PyFloat(x), Num::PyInt(b)) = (self, other) {
+            return exact_int_float(b, x).map(Ordering::reverse);
+        }
+        let ty = NumTy::promote(self.ty(), other.ty())?;
+        let ty = if let NumTy::Float(_) = ty {
+            ty
+        } else {
+            NumTy::F64
+        };
+        self.cast(ty).as_f64().partial_cmp(&other.cast(ty).as_f64())
     }
 
     pub fn lt(self, other: Num) -> bool {
@@ -535,6 +545,14 @@ impl std::ops::Neg for Num {
     fn neg(self) -> Num {
         self.negated()
     }
+}
+
+/// Two times in the unit numpy computes them in, refusing one past int64.
+fn in_common(a: i64, ta: TimeTy, b: i64, tb: TimeTy) -> Result<(i64, i64, TimeTy), NumError> {
+    let common = TimeTy::common(ta, tb, true);
+    let x = convert_ticks(a, ta, common).ok_or(NumError::TimeOverflow)?;
+    let y = convert_ticks(b, tb, common).ok_or(NumError::TimeOverflow)?;
+    Ok((x, y, common))
 }
 
 fn int_bytes(value: i128, ty: IntTy) -> Vec<u8> {
@@ -694,9 +712,36 @@ mod tests {
             unit: TimeUnit::Us,
             ..ns
         };
-        assert_eq!(convert_ticks(-1500, ns, us), -2);
-        assert_eq!(convert_ticks(1500, ns, us), 1);
-        assert_eq!(convert_ticks(2, us, ns), 2000);
+        assert_eq!(convert_ticks(-1500, ns, us), Some(-2));
+        assert_eq!(convert_ticks(1500, ns, us), Some(1));
+        assert_eq!(convert_ticks(2, us, ns), Some(2000));
+    }
+
+    #[test]
+    fn finer_units_past_int64_are_refused() {
+        let s = TimeTy {
+            unit: TimeUnit::S,
+            ..TimeTy::ns(false)
+        };
+        let (big, five) = (Num::Time(1 << 62, s), Num::ns(5, false));
+        assert_eq!(convert_ticks(1 << 62, s, TimeTy::ns(false)), None);
+        assert_eq!(
+            convert_ticks(9_223_372_036, s, TimeTy::ns(false)),
+            Some(9_223_372_036_000_000_000)
+        );
+        assert_eq!(big.try_compare(five), Err(NumError::TimeOverflow));
+        assert_eq!(big.compare(five), None);
+        assert_eq!(big.sub(five).unwrap_err(), NumError::TimeOverflow);
+        // a time past i128 in the finer unit is refused, not wrapped
+        let w = TimeTy {
+            unit: TimeUnit::W,
+            ..s
+        };
+        let attos = TimeTy {
+            unit: TimeUnit::As,
+            ..s
+        };
+        assert_eq!(convert_ticks(i64::MAX, w, attos), None);
     }
 
     #[test]

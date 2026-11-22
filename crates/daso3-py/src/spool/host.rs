@@ -4,12 +4,15 @@
 //! keys, and what the walk could not read is reported as dascore reports it.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use daso3_core::error::Result;
+use daso3_core::index::fetch::bounds_of;
 use daso3_core::index::host::{Category, Host, Scan, Unit};
-use daso3_core::index::records::{Attr, Coord, Def, Patch, Run, Source as Record, Value};
+use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value};
 use daso3_core::index::walk::Problem;
-use daso3_core::relation::Kind;
+use daso3_core::relation::defs::{Def, RunRow};
+use daso3_core::relation::{Family, Kind};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -300,63 +303,70 @@ fn flag(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<bool>> {
 }
 
 fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
+    let kind: String = c.getattr("value_kind")?.extract()?;
+    let family = Family::of(&kind, flag(c, "is_relative")?)
+        .ok_or_else(|| PyValueError::new_err(format!("a value kind: {kind}")))?;
+    // the envelope's float, int and text fields, read as the index reads them
+    let float = |name| opt::<f64>(c, name);
+    let int = |name| opt::<i64>(c, name);
+    let text = |name| Ok::<_, PyErr>(opt::<String>(c, name)?.map(Arc::from));
+    let [min, max, step] = bounds_of(
+        family,
+        [
+            float("min_float")?,
+            float("max_float")?,
+            float("step_float")?,
+        ],
+        [int("min_int")?, int("max_int")?, int("step_int")?],
+        [text("min_str")?, text("max_str")?],
+    );
     let runs = c
         .getattr("runs")?
         .try_iter()?
         .map(|r| {
             let r = r?;
             let r = r.cast::<PyTuple>()?;
-            let num = |i: usize| -> PyResult<Option<f64>> {
+            let item = |i: usize| -> PyResult<Option<Bound<'_, PyAny>>> {
                 let x = r.get_item(i)?;
-                if x.is_none() {
-                    Ok(None)
-                } else {
-                    x.extract().map(Some)
-                }
+                Ok((!x.is_none()).then_some(x))
             };
-            let int = |i: usize| -> PyResult<Option<i64>> {
-                let x = r.get_item(i)?;
-                if x.is_none() {
-                    Ok(None)
-                } else {
-                    x.extract().map(Some)
-                }
-            };
-            Ok(Run {
+            let float = |i| item(i)?.map(|x| x.extract::<f64>()).transpose();
+            let int = |i| item(i)?.map(|x| x.extract::<i64>()).transpose();
+            let floats = [float(1)?, float(2)?, float(3)?];
+            let [min, max, step] =
+                bounds_of(family, floats, [int(4)?, int(5)?, int(6)?], [None, None]);
+            Ok(RunRow {
                 count: r.get_item(0)?.extract()?,
-                min_float: num(1)?,
-                max_float: num(2)?,
-                step_float: num(3)?,
-                min_int: int(4)?,
-                max_int: int(5)?,
-                step_int: int(6)?,
+                min,
+                max,
+                step,
             })
         })
         .collect::<PyResult<_>>()?;
+    let terms = match (
+        int("step_numerator")?,
+        int("step_denominator")?,
+        int("origin_offset")?,
+    ) {
+        (Some(n), Some(d), Some(o)) => Some((n, d, o)),
+        _ => None,
+    };
     let dtype: String = c.getattr("dtype")?.extract()?;
     Ok(Coord {
         name: c.getattr("coord_name")?.extract()?,
         dims: c.getattr("coord_dims")?.extract()?,
         dtype: dtype.clone(),
         def: Def {
-            key: c.getattr("def_key")?.extract()?,
-            value_kind: c.getattr("value_kind")?.extract()?,
-            dtype,
-            length: opt(c, "length")?,
-            units: opt(c, "units")?,
-            is_exact: c.getattr("is_exact")?.is_truthy()?,
-            min_float: opt(c, "min_float")?,
-            max_float: opt(c, "max_float")?,
-            step_float: opt(c, "step_float")?,
-            min_int: opt(c, "min_int")?,
-            max_int: opt(c, "max_int")?,
-            step_int: opt(c, "step_int")?,
-            min_str: opt(c, "min_str")?,
-            max_str: opt(c, "max_str")?,
-            is_relative: flag(c, "is_relative")?,
-            step_numerator: opt(c, "step_numerator")?,
-            step_denominator: opt(c, "step_denominator")?,
-            origin_offset: opt(c, "origin_offset")?,
+            key: Arc::from(c.getattr("def_key")?.extract::<String>()?),
+            family,
+            dtype: Some(Arc::from(dtype)),
+            len: opt(c, "length")?,
+            units: text("units")?,
+            exact: c.getattr("is_exact")?.is_truthy()?,
+            min,
+            max,
+            step,
+            terms,
             run_count: opt(c, "run_count")?,
             runs,
         },

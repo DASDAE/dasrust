@@ -10,11 +10,8 @@ use std::path::Path;
 
 use daso3_core::coords::Coord as Held;
 use daso3_core::index::host::Scan;
-use daso3_core::index::records::{
-    Attr, Coord, Def, Patch, Run, Source as Record, Value as AttrValue,
-};
-use daso3_core::relation::Family;
-use daso3_core::relation::defs::{Bound as End, Def as Defined};
+use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
+use daso3_core::relation::defs::Def as Defined;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
@@ -257,7 +254,7 @@ fn patch_record(
             name: entry.name.clone(),
             dims: entry.dims.join(","),
             dtype: def.dtype.as_deref().unwrap_or("").to_string(),
-            def: def_record(&def),
+            def,
         });
     }
     let (attrs, complete, dtypes, defaults) = typed_attrs(py, patch)?;
@@ -287,66 +284,6 @@ fn unstored(py: Python<'_>, path: &str, name: &str, count: i64, limit: usize) ->
     );
     let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 3)
-}
-
-/// A definition as the index records it.
-fn def_record(d: &Defined) -> Def {
-    let int = |b: &Option<End>| match b {
-        Some(End::Ticks(t)) => Some(*t),
-        _ => None,
-    };
-    let float = |b: &Option<End>| match b {
-        Some(End::Num(x)) => Some(*x),
-        _ => None,
-    };
-    let text = |b: &Option<End>| match b {
-        Some(End::Str(s)) => Some(s.to_string()),
-        _ => None,
-    };
-    let (kind, relative) = match d.family {
-        Family::Time => ("time", Some(false)),
-        Family::Dur => ("time", Some(true)),
-        Family::Num => ("num", None),
-        Family::Str => ("str", None),
-    };
-    let (n, den, o) = match d.terms {
-        Some((n, den, o)) => (Some(n), Some(den), Some(o)),
-        None => (None, None, None),
-    };
-    Def {
-        key: d.key.to_string(),
-        value_kind: kind.into(),
-        dtype: d.dtype.as_deref().unwrap_or("").to_string(),
-        length: d.len,
-        units: d.units.as_deref().map(str::to_string),
-        is_exact: d.exact,
-        min_float: float(&d.min),
-        max_float: float(&d.max),
-        step_float: float(&d.step),
-        min_int: int(&d.min),
-        max_int: int(&d.max),
-        step_int: int(&d.step),
-        min_str: text(&d.min),
-        max_str: text(&d.max),
-        is_relative: relative,
-        step_numerator: n,
-        step_denominator: den,
-        origin_offset: o,
-        run_count: d.run_count,
-        runs: d
-            .runs
-            .iter()
-            .map(|r| Run {
-                count: r.count,
-                min_float: float(&r.min),
-                max_float: float(&r.max),
-                step_float: float(&r.step),
-                min_int: int(&r.min),
-                max_int: int(&r.max),
-                step_int: int(&r.step),
-            })
-            .collect(),
-    }
 }
 
 /// A patch's typed attrs, whether they are all it holds, and their dtypes

@@ -227,7 +227,7 @@ const DEF_COLUMNS: &str = "cd.coord_row, cd.def_key, cd.value_kind, cd.dtype, cd
     cd.step_int, cd.min_str, cd.max_str, cd.is_relative, cd.step_numerator, \
     cd.step_denominator, cd.origin_offset, cd.run_count";
 
-fn bounds_of(
+pub fn bounds_of(
     family: Family,
     floats: [Option<f64>; 3],
     ints: [Option<i64>; 3],

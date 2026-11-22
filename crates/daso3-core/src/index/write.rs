@@ -17,7 +17,8 @@ use crate::index::ingest::{Key, UnitPlan};
 use crate::index::names;
 use crate::index::records::{Attr, Coord, Source, Value};
 use crate::index::schema::{self, Store, count_variants_added, quote};
-use crate::relation::Kind;
+use crate::relation::defs::Bound;
+use crate::relation::{Family, Kind};
 
 /// Values per `IN (...)` list, under SQLite's bound-variable cap.
 const IN_BATCH: usize = 5000;
@@ -36,6 +37,17 @@ fn real(x: Option<f64>) -> Sql {
 
 fn text(x: Option<&str>) -> Sql {
     x.map_or(Sql::Null, |s| Sql::Text(s.to_string()))
+}
+
+/// A bound as the float, int and text columns that store it, one of them
+/// set (the inverse of `fetch::bounds_of`).
+fn columns(bound: &Option<Bound>) -> (Option<f64>, Option<i64>, Option<&str>) {
+    match bound {
+        Some(Bound::Num(x)) => (Some(*x), None, None),
+        Some(Bound::Ticks(t)) => (None, Some(*t), None),
+        Some(Bound::Str(s)) => (None, None, Some(s)),
+        None => (None, None, None),
+    }
 }
 
 fn flag(x: Option<bool>) -> Sql {
@@ -316,7 +328,7 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -
                 Sql::Integer(*row),
                 Sql::Text(c.name.clone()),
                 Sql::Text(c.dims.clone()),
-                Sql::Integer(defs[&c.def.key]),
+                Sql::Integer(defs[&*c.def.key]),
                 Sql::Text(c.dtype.clone()),
             ]))?;
         }
@@ -340,7 +352,7 @@ fn coord_defs<'a>(
     let mut needed: Vec<&Coord> = vec![];
     let mut seen: HashSet<&str> = HashSet::new();
     for c in links {
-        if seen.insert(&c.def.key) {
+        if seen.insert(&*c.def.key) {
             needed.push(c);
         }
     }
@@ -349,7 +361,7 @@ fn coord_defs<'a>(
         let marks = vec!["?"; chunk.len()].join(", ");
         let sql = format!("SELECT def_key, coord_row FROM coord_defs WHERE def_key IN ({marks})");
         let mut stmt = conn.prepare(&sql)?;
-        let mut rows = stmt.query(params_from_iter(chunk.iter().map(|c| &c.def.key)))?;
+        let mut rows = stmt.query(params_from_iter(chunk.iter().map(|c| c.def.key.as_ref())))?;
         while let Some(row) = rows.next()? {
             out.insert(row.get(0)?, row.get(1)?);
         }
@@ -358,46 +370,56 @@ fn coord_defs<'a>(
     let mut defs = conn.prepare(&insert_sql("coord_defs", &columns_of("coord_defs")))?;
     let mut runs = conn.prepare(&insert_sql("coord_runs", &columns_of("coord_runs")))?;
     for c in needed {
-        if out.contains_key(&c.def.key) {
+        if out.contains_key(&*c.def.key) {
             continue;
         }
         let d = &c.def;
+        let (kind, relative) = match d.family {
+            Family::Time => ("time", Some(false)),
+            Family::Dur => ("time", Some(true)),
+            Family::Num => ("num", None),
+            Family::Str => ("str", None),
+        };
+        let terms = d.terms.map(|(n, d, o)| [n, d, o]);
+        let [n, den, o] = terms.map_or([None; 3], |t| t.map(Some));
+        let (lo, hi, step) = (columns(&d.min), columns(&d.max), columns(&d.step));
         defs.execute(params_from_iter([
             Sql::Integer(next),
-            Sql::Text(d.key.clone()),
-            Sql::Text(d.value_kind.clone()),
-            Sql::Text(d.dtype.clone()),
-            int(d.length),
+            Sql::Text(d.key.to_string()),
+            Sql::Text(kind.into()),
+            text(Some(d.dtype.as_deref().unwrap_or(""))),
+            int(d.len),
             text(d.units.as_deref()),
-            Sql::Integer(d.is_exact as i64),
-            real(d.min_float),
-            real(d.max_float),
-            real(d.step_float),
-            int(d.min_int),
-            int(d.max_int),
-            int(d.step_int),
-            text(d.min_str.as_deref()),
-            text(d.max_str.as_deref()),
-            flag(d.is_relative),
-            int(d.step_numerator),
-            int(d.step_denominator),
-            int(d.origin_offset),
+            Sql::Integer(d.exact as i64),
+            real(lo.0),
+            real(hi.0),
+            real(step.0),
+            int(lo.1),
+            int(hi.1),
+            int(step.1),
+            text(lo.2),
+            text(hi.2),
+            flag(relative),
+            int(n),
+            int(den),
+            int(o),
             int(d.run_count),
         ]))?;
         for (num, r) in d.runs.iter().enumerate() {
+            let (lo, hi, step) = (columns(&r.min), columns(&r.max), columns(&r.step));
             runs.execute(params_from_iter([
                 Sql::Integer(next),
                 Sql::Integer(num as i64),
                 Sql::Integer(r.count),
-                real(r.min_float),
-                real(r.max_float),
-                real(r.step_float),
-                int(r.min_int),
-                int(r.max_int),
-                int(r.step_int),
+                real(lo.0),
+                real(hi.0),
+                real(step.0),
+                int(lo.1),
+                int(hi.1),
+                int(step.1),
             ]))?;
         }
-        out.insert(d.key.clone(), next);
+        out.insert(d.key.to_string(), next);
         next += 1;
     }
     Ok(out)

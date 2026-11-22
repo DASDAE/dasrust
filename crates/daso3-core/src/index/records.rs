@@ -2,7 +2,8 @@
 //! each patch's typed attrs and coordinate links, each link's definition.
 //! The fields are the index tables' own, so a write is a copy.
 
-use crate::relation::Kind;
+use crate::relation::defs::{Bound, Def};
+use crate::relation::{Family, Kind};
 
 /// One scan unit and its patches.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +54,8 @@ pub struct Attr {
     pub units: Option<String>,
 }
 
-/// A patch's link to a coordinate definition.
+/// A patch's link to a coordinate definition, which the index stores as
+/// its `coord_defs` and `coord_runs` rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Coord {
     pub name: String,
@@ -63,55 +65,19 @@ pub struct Coord {
     pub def: Def,
 }
 
-/// One `coord_defs` row and its runs.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Def {
-    pub key: String,
-    pub value_kind: String,
-    pub dtype: String,
-    pub length: Option<i64>,
-    pub units: Option<String>,
-    pub is_exact: bool,
-    pub min_float: Option<f64>,
-    pub max_float: Option<f64>,
-    pub step_float: Option<f64>,
-    pub min_int: Option<i64>,
-    pub max_int: Option<i64>,
-    pub step_int: Option<i64>,
-    pub min_str: Option<String>,
-    pub max_str: Option<String>,
-    pub is_relative: Option<bool>,
-    pub step_numerator: Option<i64>,
-    pub step_denominator: Option<i64>,
-    pub origin_offset: Option<i64>,
-    pub run_count: Option<i64>,
-    pub runs: Vec<Run>,
-}
-
-/// One `coord_runs` row.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Run {
-    pub count: i64,
-    pub min_float: Option<f64>,
-    pub max_float: Option<f64>,
-    pub step_float: Option<f64>,
-    pub min_int: Option<i64>,
-    pub max_int: Option<i64>,
-    pub step_int: Option<i64>,
-}
-
 impl Patch {
     /// The hot time columns: an absolute `time` coordinate's ends, and its
     /// step where it is one grid.
     pub fn time_envelope(&self) -> [Option<i64>; 3] {
-        let found = self.coords.iter().find(|c| {
-            c.name == "time" && c.def.value_kind == "time" && c.def.is_relative != Some(true)
-        });
-        match found {
-            Some(c) => [
-                c.def.min_int,
-                c.def.max_int,
-                c.def.step_int.filter(|_| c.def.is_exact),
+        let ticks = |b: &Option<Bound>| match b {
+            Some(Bound::Ticks(t)) => Some(*t),
+            _ => None,
+        };
+        match self.coord("time", Family::Time) {
+            Some(d) => [
+                ticks(&d.min),
+                ticks(&d.max),
+                ticks(&d.step).filter(|_| d.exact),
             ],
             None => [None; 3],
         }
@@ -120,18 +86,19 @@ impl Patch {
     /// The hot distance columns, as `time_envelope` for a numeric
     /// `distance`.
     pub fn distance_envelope(&self) -> [Option<f64>; 3] {
-        let found = self
-            .coords
-            .iter()
-            .find(|c| c.name == "distance" && c.def.value_kind == "num");
-        match found {
-            Some(c) => [
-                c.def.min_float,
-                c.def.max_float,
-                c.def.step_float.filter(|_| c.def.is_exact),
-            ],
+        let num = |b: &Option<Bound>| match b {
+            Some(Bound::Num(x)) => Some(*x),
+            _ => None,
+        };
+        match self.coord("distance", Family::Num) {
+            Some(d) => [num(&d.min), num(&d.max), num(&d.step).filter(|_| d.exact)],
             None => [None; 3],
         }
+    }
+
+    fn coord(&self, name: &str, family: Family) -> Option<&Def> {
+        let found = self.coords.iter().find(|c| c.name == name);
+        found.map(|c| &c.def).filter(|d| d.family == family)
     }
 }
 

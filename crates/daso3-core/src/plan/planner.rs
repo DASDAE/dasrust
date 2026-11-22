@@ -16,8 +16,7 @@ use super::grids::{Grid, GridRows, exact_label, fit_grids};
 use super::intervals::{Refusal, get_intervals};
 use super::lattice::{Label, Lattice};
 use super::numbers::{
-    GRID_SNAP_RTOL, Num, floor_div, next_down, np_max, np_min, num_less, num_max, search, t_max,
-    t_min,
+    GRID_SNAP_RTOL, Num, floor_div, np_max, np_min, num_less, num_max, search, t_max, t_min,
 };
 
 /// What the planner reads of the relation, in its row order.
@@ -536,7 +535,7 @@ impl<T: Label> Planner<T> {
             let pad = READ_PAD * width;
             let (lowf, lastf, endf, bumpf) = (low.f(), last.f(), end_t.f(), bump.f());
             let inner = np_min(lowf + pad - bumpf, np_max(lastf, lowf - bumpf));
-            let mut short = next_down(endf - pad - bumpf);
+            let mut short = (endf - pad - bumpf).next_down();
             if lowf < endf - bumpf {
                 short = np_max(short, lowf);
             }

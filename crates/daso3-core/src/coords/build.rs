@@ -965,19 +965,9 @@ pub fn float_allowance(values: &Column, step: f64, dtype: Option<FloatTy>) -> f6
 /// `np.spacing(x)` in a float width, for `x >= 0`.
 pub fn spacing(x: f64, width: FloatTy) -> f64 {
     match width {
-        FloatTy::F64 => {
-            if !x.is_finite() {
-                return f64::NAN;
-            }
-            f64::from_bits(x.to_bits() + 1) - x
-        }
-        FloatTy::F32 => {
-            let y = x as f32;
-            if !y.is_finite() {
-                return f64::NAN;
-            }
-            (f32::from_bits(y.to_bits() + 1) - y) as f64
-        }
+        FloatTy::F64 if x.is_finite() => x.next_up() - x,
+        FloatTy::F32 if (x as f32).is_finite() => ((x as f32).next_up() - x as f32) as f64,
+        _ => f64::NAN,
     }
 }
 

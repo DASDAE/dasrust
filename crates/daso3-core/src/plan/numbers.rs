@@ -28,51 +28,6 @@ pub fn nan_to_num(x: f64) -> f64 {
     }
 }
 
-/// The next float64 up (`np.nextafter(x, inf)` of a finite value).
-pub fn float_up(x: f64) -> f64 {
-    if x.is_nan() || x == f64::INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return f64::from_bits(1);
-    }
-    let bits = x.to_bits();
-    f64::from_bits(if x > 0.0 { bits + 1 } else { bits - 1 })
-}
-
-/// The next float64 down (`np.nextafter(x, -inf)`).
-pub fn float_down(x: f64) -> f64 {
-    -float_up(-x)
-}
-
-/// The next float32 up.
-fn float32_up(x: f32) -> f32 {
-    if x.is_nan() || x == f32::INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return f32::from_bits(1);
-    }
-    let bits = x.to_bits();
-    f32::from_bits(if x > 0.0 { bits + 1 } else { bits - 1 })
-}
-
-/// numpy's `spacing` of a float64 at or above zero.
-pub fn spacing64(x: f64) -> f64 {
-    if !x.is_finite() {
-        return f64::NAN;
-    }
-    float_up(x) - x
-}
-
-/// numpy's `spacing` of a float32 at or above zero.
-pub fn spacing32(x: f32) -> f32 {
-    if !x.is_finite() {
-        return f32::NAN;
-    }
-    float32_up(x) - x
-}
-
 /// numpy's elementwise maximum: NaN wins.
 pub fn np_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
@@ -404,15 +359,6 @@ pub fn np_min(a: f64, b: f64) -> f64 {
         a
     } else {
         b
-    }
-}
-
-/// `np.nextafter(x, -inf)`.
-pub fn next_down(x: f64) -> f64 {
-    if x.is_nan() || x == f64::NEG_INFINITY {
-        x
-    } else {
-        float_down(x)
     }
 }
 

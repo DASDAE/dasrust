@@ -12,8 +12,9 @@ use std::cmp::Ordering;
 use super::error::{Error, Result};
 use super::numbers::{
     GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, floor_div, nan_to_num, np_max,
-    spacing32, spacing64,
 };
+use crate::coords::build::spacing;
+use crate::values::FloatTy;
 
 /// One tick label of a lattice, in Python ints:
 /// `base + (phase - ((phase - (x - base) * den) // stride + before) * stride) // den`.
@@ -153,7 +154,7 @@ impl Label for f64 {
     }
     fn next_up(self) -> Self {
         // numpy's nextafter(x, inf): NaN stays NaN, inf stays inf
-        super::numbers::float_up(self)
+        f64::next_up(self)
     }
     fn bump(own: f64) -> Self {
         2.0 * GRID_SNAP_RTOL * nan_to_num(own)
@@ -353,10 +354,7 @@ pub fn precision_of<T: Label>(ticks: bool, step: f64, narrow: bool, a: T, b: T) 
         return if step >= MIN_FRACTION_TICKS { 1.0 } else { 0.0 };
     }
     let biggest = np_max(a.f().abs(), b.f().abs());
-    let ulp = if narrow {
-        f64::from(spacing32(biggest as f32))
-    } else {
-        spacing64(biggest)
-    };
+    let width = if narrow { FloatTy::F32 } else { FloatTy::F64 };
+    let ulp = spacing(biggest, width);
     np_max(GRID_RTOL * nan_to_num(step), GRID_ULPS * ulp)
 }

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use crate::index::error::Result;
 use crate::index::host::{Category, Host};
 use crate::index::names::{Status, status};
-use crate::manager::py_repr;
+use crate::values::text::py_repr;
 
 /// Hive's NULL partition value, skipped as an empty one is.
 const HIVE_NULL: &str = "__HIVE_DEFAULT_PARTITION__";

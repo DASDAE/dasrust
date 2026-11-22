@@ -9,7 +9,7 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound};
 use crate::err;
-use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, TimeTy};
+use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy};
 
 /// `coord_range(extend)`: the span, extended to the exclusive end.
 pub fn coord_range(coord: &NumericCoord, extend: bool) -> Result<Num> {
@@ -526,14 +526,6 @@ pub fn intersect(a: &Column, b: &Column) -> Column {
         })
         .collect();
     Column::from_nums(&dtype, common).expect("numeric")
-}
-
-/// The nanoseconds a duration in a time type stands for.
-pub fn duration_ns(value: Num) -> Option<i64> {
-    match value {
-        Num::Time(_, t) if t.delta => value.cast(NumTy::Time(TimeTy::ns(true))).ns_ticks(),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

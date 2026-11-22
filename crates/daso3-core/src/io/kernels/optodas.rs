@@ -216,7 +216,7 @@ fn offset(index: i128, step: &Step) -> Result<i64> {
         Step::Frac(f) => f
             .checked_mul(Frac::int(index))
             .and_then(|x| x.checked_mul(Frac::int(1_000_000_000)))
-            .map(stored::round_even),
+            .map(Frac::round),
         _ => None,
     };
     out.and_then(|x| i64::try_from(x).ok())

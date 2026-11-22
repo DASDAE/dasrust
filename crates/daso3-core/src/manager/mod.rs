@@ -12,6 +12,7 @@ pub mod update;
 
 use crate::coords::Coord;
 use crate::coords::error::{Arg, Error, Kind, Result};
+use crate::values::text::{py_ints, py_list, py_tuple};
 use crate::values::{Column, DType, Num};
 
 /// One coordinate: its name, the dimensions it rides and the coordinate.
@@ -273,55 +274,6 @@ fn comparable(a: &DType, b: &DType) -> bool {
         ('m', 'f') | ('f', 'm') => false,
         _ => true,
     }
-}
-
-/// A string as Python's `repr` shows it.
-pub fn py_repr(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\x{:02x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
-}
-
-fn joined<T>(items: &[T], show: impl Fn(&T) -> String) -> String {
-    items.iter().map(show).collect::<Vec<_>>().join(", ")
-}
-
-/// A tuple of strings as Python shows it: `('a',)`, `('a', 'b')`, `()`.
-pub fn py_tuple<S: AsRef<str>>(items: &[S]) -> String {
-    let comma = if items.len() == 1 { "," } else { "" };
-    format!("({}{comma})", joined(items, |s| py_repr(s.as_ref())))
-}
-
-/// A tuple of ints as Python shows it.
-pub fn py_ints(items: &[usize]) -> String {
-    let comma = if items.len() == 1 { "," } else { "" };
-    format!("({}{comma})", joined(items, |n| n.to_string()))
-}
-
-/// A list of strings as Python shows it.
-pub fn py_list<S: AsRef<str>>(items: &[S]) -> String {
-    format!("[{}]", joined(items, |s| py_repr(s.as_ref())))
 }
 
 impl From<&String> for Arg {

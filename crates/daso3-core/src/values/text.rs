@@ -1,0 +1,119 @@
+//! Values as Python spells them in messages: `repr` of a string, tuples
+//! and lists of names or ints, and `%g` floats.
+
+/// A string as Python's `repr` shows it.
+pub fn py_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+fn joined<T>(items: &[T], show: impl Fn(&T) -> String) -> String {
+    items.iter().map(show).collect::<Vec<_>>().join(", ")
+}
+
+/// A tuple of strings as Python shows it: `('a',)`, `('a', 'b')`, `()`.
+pub fn py_tuple<S: AsRef<str>>(items: &[S]) -> String {
+    let comma = if items.len() == 1 { "," } else { "" };
+    format!("({}{comma})", joined(items, |s| py_repr(s.as_ref())))
+}
+
+/// A tuple of ints as Python shows it.
+pub fn py_ints<T: std::fmt::Display>(items: &[T]) -> String {
+    let comma = if items.len() == 1 { "," } else { "" };
+    format!("({}{comma})", joined(items, |n| n.to_string()))
+}
+
+/// A list of strings as Python shows it.
+pub fn py_list<S: AsRef<str>>(items: &[S]) -> String {
+    format!("[{}]", joined(items, |s| py_repr(s.as_ref())))
+}
+
+/// Python's `format(x, ".{digits}g")`.
+pub fn format_g(x: f64, digits: usize) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    let digits = digits.max(1);
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0" } else { "0" }.into();
+    }
+    // the exponent of x once rounded to the digits kept
+    let sci = format!("{:.*e}", digits - 1, x);
+    let (mantissa, exp) = sci.split_once('e').expect("an exponent");
+    let exp: i32 = exp.parse().expect("an integer exponent");
+    let strip = |s: String| -> String {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s
+        }
+    };
+    if exp < -4 || exp >= digits as i32 {
+        let sign = if exp < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", strip(mantissa.to_string()), exp.abs())
+    } else {
+        let decimals = (digits as i32 - 1 - exp).max(0) as usize;
+        strip(format!("{x:.decimals$}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn general_format() {
+        // format(x, ".2g") as Python gives it
+        for (x, text) in [
+            (0.034, "0.034"),
+            (12.3, "12"),
+            (123.0, "1.2e+02"),
+            (0.00001234, "1.2e-05"),
+            (1.0, "1"),
+            (0.5, "0.5"),
+            (99.9, "1e+02"),
+            (f64::NAN, "nan"),
+        ] {
+            assert_eq!(format_g(x, 2), text, "{x}");
+        }
+    }
+
+    #[test]
+    fn reprs_read_as_python_writes_them() {
+        assert_eq!(py_repr("time"), "'time'");
+        assert_eq!(py_repr("it's"), "\"it's\"");
+        assert_eq!(py_repr("a'\"b"), "'a\\'\"b'");
+        assert_eq!(py_repr("x\ny"), "'x\\ny'");
+        assert_eq!(py_tuple(&["a"]), "('a',)");
+        assert_eq!(py_tuple::<&str>(&[]), "()");
+        assert_eq!(py_tuple(&["a", "b"]), "('a', 'b')");
+        assert_eq!(py_ints(&[3]), "(3,)");
+        assert_eq!(py_ints(&[3, 4]), "(3, 4)");
+        assert_eq!(py_list(&["x"]), "['x']");
+    }
+}

@@ -116,6 +116,35 @@ impl Frac {
         self.checked_mul(Frac::new(other.den, other.num))
     }
 
+    /// `Fraction.limit_denominator`: the closest fraction with a
+    /// denominator at most `max`, the smaller denominator on a tie; None
+    /// where `max` is below one, which Python refuses.
+    pub fn limit_denominator(self, max: i128) -> Option<Frac> {
+        if max < 1 {
+            return None;
+        }
+        if self.den <= max {
+            return Some(self);
+        }
+        let (mut p0, mut q0, mut p1, mut q1) = (0i128, 1i128, 1i128, 0i128);
+        let (mut n, mut d) = (self.num, self.den);
+        loop {
+            let a = n.div_euclid(d);
+            let q2 = q0 + a * q1;
+            if q2 > max {
+                break;
+            }
+            (p0, q0, p1, q1) = (p1, q1, p0 + a * p1, q2);
+            (n, d) = (d, n - a * d);
+        }
+        let k = (max - q0).div_euclid(q1);
+        Some(if 2 * d * (q0 + k * q1) <= self.den {
+            Frac::new(p1, q1)
+        } else {
+            Frac::new(p0 + k * p1, q0 + k * q1)
+        })
+    }
+
     pub fn recip(self) -> Frac {
         Frac::new(self.den, self.num)
     }
@@ -266,15 +295,6 @@ pub fn np_round(x: f64, decimals: i32) -> f64 {
     (x * scale).round_ties_even() / scale
 }
 
-/// numpy's `round(x, decimals)` for a float32.
-pub fn np_round_f32(x: f32, decimals: i32) -> f32 {
-    if decimals == 0 {
-        return x.round_ties_even();
-    }
-    let scale = 10f32.powi(decimals);
-    (x * scale).round_ties_even() / scale
-}
-
 /// Python's `round(x, ndigits)` on a float: exactly half to even on the
 /// float's own value, as its correctly rounded decimal conversion does.
 pub fn py_round(x: f64, ndigits: u32) -> f64 {
@@ -329,6 +349,17 @@ mod tests {
         assert_eq!(Frac::new(-5, 2).round(), -2);
         assert!(Frac::new(1, 3) < Frac::new(1, 2));
         assert!(Frac::new(i128::MAX / 3, 7) > Frac::new(i128::MAX / 5, 7));
+    }
+
+    #[test]
+    fn denominators_limit_as_python_does() {
+        // Fraction(3141592653589793, 10**15).limit_denominator(10) == 22/7
+        let pi = Frac::new(3_141_592_653_589_793, 1_000_000_000_000_000);
+        assert_eq!(pi.limit_denominator(10), Some(Frac::new(22, 7)));
+        assert_eq!(pi.limit_denominator(100), Some(Frac::new(311, 99)));
+        let x = Frac::new(4321, 8765);
+        assert_eq!(x.limit_denominator(10_000), Some(x));
+        assert_eq!(x.limit_denominator(0), None);
     }
 
     #[test]

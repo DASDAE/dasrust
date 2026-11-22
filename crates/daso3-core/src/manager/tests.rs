@@ -163,17 +163,3 @@ fn equality_ignores_dimension_order_and_privates() {
     let (fewer, _) = reshape::drop_coords(&cm, &names(&["lat"])).unwrap();
     assert!(!reshape::equals(&cm, &fewer).unwrap());
 }
-
-#[test]
-fn reprs_read_as_python_writes_them() {
-    assert_eq!(py_repr("time"), "'time'");
-    assert_eq!(py_repr("it's"), "\"it's\"");
-    assert_eq!(py_repr("a'\"b"), "'a\\'\"b'");
-    assert_eq!(py_repr("x\ny"), "'x\\ny'");
-    assert_eq!(py_tuple(&["a"]), "('a',)");
-    assert_eq!(py_tuple::<&str>(&[]), "()");
-    assert_eq!(py_tuple(&["a", "b"]), "('a', 'b')");
-    assert_eq!(py_ints(&[3]), "(3,)");
-    assert_eq!(py_ints(&[3, 4]), "(3, 4)");
-    assert_eq!(py_list(&["x"]), "['x']");
-}

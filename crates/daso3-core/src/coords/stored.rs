@@ -13,47 +13,8 @@ use crate::coords::build::Step;
 use crate::coords::error::Result;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::request::{self, Data, Held, Request};
+use crate::values::text::format_g;
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, Store, TimeTy, TimeUnit};
-
-/// Python's `Fraction.limit_denominator`: the closest fraction with a
-/// denominator at most `max`, the smaller denominator on a tie; None where
-/// `max` is below one, which Python refuses.
-pub fn limit_denominator(x: Frac, max: i128) -> Option<Frac> {
-    if max < 1 {
-        return None;
-    }
-    if x.den <= max {
-        return Some(x);
-    }
-    let (mut p0, mut q0, mut p1, mut q1) = (0i128, 1i128, 1i128, 0i128);
-    let (mut n, mut d) = (x.num, x.den);
-    loop {
-        let a = n.div_euclid(d);
-        let q2 = q0 + a * q1;
-        if q2 > max {
-            break;
-        }
-        (p0, q0, p1, q1) = (p1, q1, p0 + a * p1, q2);
-        (n, d) = (d, n - a * d);
-    }
-    let k = (max - q0).div_euclid(q1);
-    Some(if 2 * d * (q0 + k * q1) <= x.den {
-        Frac::new(p1, q1)
-    } else {
-        Frac::new(p0 + k * p1, q0 + k * q1)
-    })
-}
-
-/// Python's `round` of a fraction: to the nearest integer, ties to even.
-pub fn round_even(x: Frac) -> i128 {
-    let (floor, rest) = (x.num.div_euclid(x.den), x.num.rem_euclid(x.den));
-    match (2 * rest).cmp(&x.den) {
-        std::cmp::Ordering::Less => floor,
-        std::cmp::Ordering::Greater => floor + 1,
-        std::cmp::Ordering::Equal if floor % 2 == 0 => floor,
-        std::cmp::Ordering::Equal => floor + 1,
-    }
-}
 
 /// The positions of the labels a grid is checked against, ascending: the
 /// ends, and the quartiles where the grid spans them (`_checked_positions`).
@@ -240,7 +201,7 @@ pub fn exact_fraction(x: f64) -> Option<Option<Frac>> {
     if x == 0.0 {
         return Some(Some(Frac::int(0)));
     }
-    let frac = limit_denominator(exact_of(Num::PyFloat(x))?, 100_000)?;
+    let frac = exact_of(Num::PyFloat(x))?.limit_denominator(100_000)?;
     if frac.num.abs() > 100_000 {
         return Some(None);
     }
@@ -425,38 +386,6 @@ pub fn off_grid(shift: f64, how: &str, max_shift: &str) -> String {
     )
 }
 
-/// Python's `format(x, ".{digits}g")`.
-pub fn format_g(x: f64, digits: usize) -> String {
-    if x.is_nan() {
-        return "nan".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "inf" } else { "-inf" }.into();
-    }
-    let digits = digits.max(1);
-    if x == 0.0 {
-        return if x.is_sign_negative() { "-0" } else { "0" }.into();
-    }
-    // the exponent of x once rounded to the digits kept
-    let sci = format!("{:.*e}", digits - 1, x);
-    let (mantissa, exp) = sci.split_once('e').expect("an exponent");
-    let exp: i32 = exp.parse().expect("an integer exponent");
-    let strip = |s: String| -> String {
-        if s.contains('.') {
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        } else {
-            s
-        }
-    };
-    if exp < -4 || exp >= digits as i32 {
-        let sign = if exp < 0 { '-' } else { '+' };
-        format!("{}e{sign}{:02}", strip(mantissa.to_string()), exp.abs())
-    } else {
-        let decimals = (digits as i32 - 1 - exp).max(0) as usize;
-        strip(format!("{x:.decimals$}"))
-    }
-}
-
 /// Time labels in nanoseconds and floats in float64, as the helper works
 /// them.
 fn widened(values: &Column) -> Option<Column> {
@@ -531,11 +460,9 @@ fn span_step(
         let (a, z) = (tick_of(first)?, tick_of(last)?);
         // numpy's int64 subtraction
         let ticks = (z as i64).wrapping_sub(a as i64) as i128;
-        let exact = limit_denominator(
-            Frac::new(ticks, count as i128 - 1),
-            (1i128 << 62) / ticks.abs().max(1),
-        )?;
-        let whole = round_even(exact);
+        let exact = Frac::new(ticks, count as i128 - 1)
+            .limit_denominator((1i128 << 62) / ticks.abs().max(1))?;
+        let whole = exact.round();
         let off = Frac::int(whole).checked_sub(exact)?.abs();
         let off = off.checked_mul(Frac::int(count as i128 - 1))?;
         if whole != 0 && frac_le(off, resolution.max(0.5))? {
@@ -672,38 +599,6 @@ fn max_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn python_fractions() {
-        // Fraction(3141592653589793, 10**15).limit_denominator(10) == 22/7
-        let pi = Frac::new(3_141_592_653_589_793, 1_000_000_000_000_000);
-        assert_eq!(limit_denominator(pi, 10), Some(Frac::new(22, 7)));
-        assert_eq!(limit_denominator(pi, 100), Some(Frac::new(311, 99)));
-        let x = Frac::new(4321, 8765);
-        assert_eq!(limit_denominator(x, 10_000), Some(x));
-        assert_eq!(limit_denominator(x, 0), None);
-        assert_eq!(round_even(Frac::new(5, 2)), 2);
-        assert_eq!(round_even(Frac::new(7, 2)), 4);
-        assert_eq!(round_even(Frac::new(-5, 2)), -2);
-        assert_eq!(round_even(Frac::new(7, 3)), 2);
-    }
-
-    #[test]
-    fn general_format() {
-        // format(x, ".2g") as Python gives it
-        for (x, text) in [
-            (0.034, "0.034"),
-            (12.3, "12"),
-            (123.0, "1.2e+02"),
-            (0.00001234, "1.2e-05"),
-            (1.0, "1"),
-            (0.5, "0.5"),
-            (99.9, "1e+02"),
-            (f64::NAN, "nan"),
-        ] {
-            assert_eq!(format_g(x, 2), text, "{x}");
-        }
-    }
 
     #[test]
     fn steps_from_rates() {

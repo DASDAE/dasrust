@@ -11,7 +11,7 @@ use crate::coords::run::{Run, fuse};
 use crate::coords::window::Window;
 use crate::err;
 use crate::values::column::{Builder, Native, Values};
-use crate::values::{Column, DType, Frac, Num, NumTy, Store, TimeTy};
+use crate::values::{Column, DType, Frac, Num, NumTy, Store};
 
 /// A dtype with the byte order a coordinate states it in; dascore keeps a
 /// stored array's order (`>f8`) where the dtype comes from the array.
@@ -569,14 +569,6 @@ impl NumericCoord {
         }
         let id = crate::coords::identity::numeric_id(self)?;
         Ok(self.cache.data_id.get_or_init(|| id).clone())
-    }
-
-    /// The time type of a time coordinate.
-    pub fn time_ty(&self) -> Option<TimeTy> {
-        match self.num_dtype() {
-            DType::Time(t) => Some(*t),
-            _ => None,
-        }
     }
 
     /// The number type of the coordinate's scalars.

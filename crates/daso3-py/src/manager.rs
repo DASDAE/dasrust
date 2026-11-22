@@ -195,7 +195,7 @@ impl Manager {
                 "Only 1 dimensional coordinates can be used for selection; {name} has {ndim} \
                  dimensions. Use a mask instead, such as patch.where(cond) with cond built \
                  from patch.get_array({}).",
-                daso3_core::manager::py_repr(name)
+                daso3_core::values::text::py_repr(name)
             );
             return Err(to_py(slf.py(), Error::coord(msg), None));
         }
@@ -981,7 +981,7 @@ impl Manager {
             }
             let template = "Data array has a shape of {} which doesnt match the coordinate \
                             manager shape of {}.";
-            let ints = daso3_core::manager::py_ints;
+            let ints = daso3_core::values::text::py_ints;
             Err(Error::new(
                 Kind::CoordData,
                 template,

@@ -7,6 +7,7 @@ pub mod exact;
 pub mod num;
 pub mod reduce;
 pub mod store;
+pub mod text;
 
 pub use column::Column;
 pub use dtype::{DType, FloatTy, IntTy, NumTy, Opaque, TimeTy, TimeUnit};

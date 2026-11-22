@@ -15,8 +15,8 @@ use std::collections::{HashMap, HashSet};
 use crate::index::error::Result;
 use crate::index::host::{Category, Host};
 use crate::index::records::Attr;
-use crate::manager::py_repr;
 use crate::relation::Kind;
+use crate::values::text::py_repr;
 
 /// An attr column's key.
 pub type Key = (String, Kind);

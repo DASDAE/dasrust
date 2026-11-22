@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::coords::Coord;
 use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::index::Slice;
 use crate::coords::numeric::NumericCoord;
@@ -11,7 +12,8 @@ use crate::coords::query;
 use crate::manager::build::{Form, Input};
 use crate::manager::index::{Item, Key, index_coord};
 use crate::manager::update::{self, Update};
-use crate::manager::{Coord, CoordManager, Entry, py_ints, py_list, py_repr, py_tuple};
+use crate::manager::{CoordManager, Entry};
+use crate::values::text::{py_ints, py_list, py_repr, py_tuple};
 
 /// A manager of these entries with the dims and scalar flag of `cm`.
 fn with_entries(

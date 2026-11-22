@@ -5,14 +5,17 @@ A case is a few stations' patches: dims from (distance, time, channel),
 time held as datetimes of two units, durations, float seconds or integers,
 steps exact and fractional or no step at all, a station now and then
 without time beside the others, distance ascending or descending in metres,
-feet or no units, data of three dtypes, and attrs with tags, missing
-values and one name holding a number in some patches and text in others.
+feet or no units, distance or time now and then in two runs a hole apart,
+a coordinate riding time, data of three dtypes, and attrs with tags,
+missing values and one name holding a number in some patches and text in
+others.
 It is materialized as a memory spool, or as DASDAE files dascore writes
 and indexes, each run reading its own copy. A chain runs 1-6 spool
 operations on it: selections of every attr form, coordinate ranges
 absolute, relative and in samples, unselect, sort, indexing, chunk with
-each of its options, concatenate, union with a second generated spool,
-the gap and coverage reports and map. An update
+each of its options (along distance too, so a re-plan meets metres
+beside feet), selections of the rider, concatenate, union with a second
+generated spool, the gap and coverage reports and map. An update
 chain edits a directory's files between operations (adds, rewrites,
 touches, deletes, renames, folder moves and files no reader reads) and
 updates the root spool after each edit, fully, scoped to the folder
@@ -111,6 +114,11 @@ def spool_case(seed: int) -> dict:
         for index in range(int(rng.integers(1, 6))):
             patches.append(_patch_spec(rng, station, index, family, held))
     where = "directory" if rng.random() < 0.3 else "memory"
+    # runs and riders draw apart, so the cases above stay as they were
+    apart = np.random.default_rng([seed, 3])
+    for spec in patches:
+        spec["runs"] = _pick(apart, [None, None, None, "distance", "time"])
+        spec["rider"] = bool(apart.random() < 0.2)
     return {"patches": patches, "where": where}
 
 
@@ -122,12 +130,16 @@ def build_patch(dc, spec):
     coords = {}
     if "time" in spec["dims"]:
         coords["time"] = _time(rng, family, start, counts["time"])
+        if spec.get("rider"):
+            coords["label"] = ("time", np.arange(counts["time"]) * 2.0 + start)
     if "distance" in spec["dims"]:
         step, units, origin = spec["distance"]
         values = origin + np.arange(counts["distance"]) * step
         coords["distance"] = values
     if "channel" in spec["dims"]:
         coords["channel"] = np.arange(counts["channel"])
+    if (name := spec.get("runs")) in coords:
+        coords[name] = _two_runs(dc, coords[name])
     shape = tuple(counts[d] for d in spec["dims"])
     data = (np.arange(np.prod(shape)).reshape(shape) % 7).astype(spec["dtype"])
     patch = dc.Patch(data=data, coords=coords, dims=spec["dims"], attrs=spec["attrs"])
@@ -135,6 +147,19 @@ def build_patch(dc, spec):
     if "distance" in spec["dims"] and units is not None:
         patch = patch.set_units(distance=units)
     return patch
+
+
+def _two_runs(dc, values):
+    """An even grid as two runs, the second a hole of two steps on; other
+    labels as they are.
+    """
+    steps = np.diff(values)
+    if len(values) < 4 or not (steps == steps[0]).all():
+        return values
+    half = len(values) // 2
+    joined = dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
+    parts = (values[:half], values[half:] + 2 * steps[0])
+    return joined(*[dc.get_coord(data=x) for x in parts])
 
 
 def materialize(case, root: Path) -> Path:
@@ -270,6 +295,19 @@ def s_select_relative(rng, case):
     return ("select", {"time": bounds}, {"relative": True})
 
 
+def s_select_rider(rng, case):
+    """A range on the coordinate riding time."""
+    bounds = _pick(rng, [(None, 6.0), (3.0, None), (2.5, 10.5), (4.0, 4.0)])
+    return ("select", {"label": bounds}, {})
+
+
+def s_chunk_distance(rng, case):
+    """Chunk along distance by a length, so a re-plan meets metres beside feet."""
+    length = _pick(rng, [1.5, 2.0, get_quantity("3 ft")])
+    options = {"keep_partial": True, "on_missing_dim": "drop"}
+    return ("chunk", {"distance": length}, options)
+
+
 def s_unselect(rng, case):
     """An attr selection's complement."""
     stations = sorted({p["attrs"]["station"] for p in case["patches"]})
@@ -393,6 +431,11 @@ def spool_chain(seed: int):
     p = np.asarray(weights, float) / sum(weights)
     count = rng.integers(1, 7)
     steps = [ops[rng.choice(len(ops), p=p)](rng, case) for _ in range(count)]
+    # the rider and distance steps draw apart, so the chains above stay
+    apart = np.random.default_rng([seed, 4])
+    for k in range(len(steps)):
+        if apart.random() < 0.15:
+            steps[k] = _pick(apart, [s_select_rider, s_chunk_distance])(apart, case)
     return case, steps
 
 
@@ -479,24 +522,44 @@ def _step(dc, spool, step, rng, root):
     return _index(spool, args, rng), None
 
 
+def _labels_beside_runs(case) -> bool:
+    """Whether some patch holds time as irregular labels, another in runs."""
+    steps = [np.diff(values) for _, values in _times(case)]
+    irregular = any(len(x) and not (x == x[0]).all() for x in steps)
+    runs = any(p["runs"] == "time" and "time" in p["dims"] for p in case["patches"])
+    return irregular and runs
+
+
 def _plan_accident(case, done, step) -> bool:
     """
-    Whether a plan step meets a plan accident daso3 no longer follows
-    (docs/deviations.md): any plan after a sample or relative selection,
-    and a re-plan along durations.
+    Whether a step meets a plan accident daso3 no longer follows
+    (docs/deviations.md): any plan after a sample or relative selection;
+    a re-plan along durations, or along time where a coordinate rides it;
+    a concatenation along time held in several kinds and in runs; and a
+    sample selection of a plan's outputs where time holds irregular labels
+    beside runs.
     """
-    name, args, _ = step
+    name, args, kwargs = step
+    if name == "select" and kwargs.get("samples"):
+        planned = any(s[0] in ("chunk", "concatenate") for s in done)
+        return planned and _labels_beside_runs(case)
     if name not in ("chunk", "concatenate"):
         return False
     selects = [s for s in done if s[0] == "select"]
     if any(s[2].get("samples") or s[2].get("relative") for s in selects):
         return True
+    joined = any(s[0] == "union" for s in done)
+    timed = [p for p in case["patches"] if "time" in p["dims"]]
+    if name == "concatenate" and "time" in args:
+        several = joined or len({p["time"][0] for p in timed}) > 1
+        if several and (joined or any(p["runs"] == "time" for p in timed)):
+            return True
     dims = set(args)
     if not any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
         return False
-    durations = any(p["time"][0] == "timedelta64[ns]" for p in case["patches"])
-    durations |= any(s[0] == "union" for s in done)
-    return "time" in dims and durations
+    durations = any(p["time"][0] == "timedelta64[ns]" for p in timed)
+    riders = any(p["rider"] for p in timed)
+    return "time" in dims and (durations or riders or joined)
 
 
 def run_spool_chain(dc, case, steps, root=None):

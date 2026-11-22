@@ -103,14 +103,17 @@ Test: `tests/core/test_deviations.py::TestPlanningFamilies`. dascore issue: DASD
 
 ### Re-planned members load as the plain path loads them
 
-Two accidents of dascore's plans, which daso3 no longer follows:
+Five accidents of dascore's plans, which daso3 no longer follows:
 
 - a member loaded under a sample or relative selection is cut to its row's range on every dimension, so a member the selection emptied raises `CoordError` where the patches the spool loads concatenate; daso3 cuts the plan's dimension only;
-- a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration.
+- a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration;
+- a re-plan of a plan's own dimension describes its outputs' riders from members merged with their source rows, both stating `_modified`, so the merged frame holds neither (pandas suffixes them) and a rider the windows cut keeps its source's identity and step; daso3 describes it as cut, stating no step;
+- a concatenation along time held as absolute times beside durations, some of them in runs, raises `TypeError` (`float()` of None, in `_segment_runs`); daso3 concatenates each kind as a spool of it alone would.
+- a sample selection of a plan's outputs where time holds irregular labels beside a grid in runs raises `AttributeError` when the rows are read (`_grid_terms` asks a `Labels` run for its canonical grid); daso3 selects each output's samples.
 
 The spool chains leave the plan steps meeting these accidents out.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640.
+Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first two).
 
 ### Equality compares the data ids rows state
 

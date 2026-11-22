@@ -255,6 +255,14 @@ impl From<NumError> for Error {
                 vec![Arg::Int(value), Arg::DType(DType::Int(ty))],
             ),
             NumError::ZeroDivision(message) => Error::new(Kind::ZeroDivision, message, vec![]),
+            NumError::TimeOverflow => {
+                Error::overflow("Overflow when converting between datetime64 units")
+            }
+            NumError::Wraps { op, ty } => Error::new(
+                Kind::Overflow,
+                "{} overflows {}; daso3.set_integer_wrapping(True) wraps it as numpy does",
+                vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())],
+            ),
         }
     }
 }

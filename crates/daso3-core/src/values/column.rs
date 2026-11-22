@@ -3,6 +3,8 @@
 //! of a shared buffer, so slicing, striding and reversing copy nothing.
 
 use std::any::Any;
+use std::borrow::Cow;
+use std::cmp::Ordering as Order;
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
@@ -10,7 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::dtype::{DType, FloatTy, IntTy, NumTy, TimeTy};
-use super::num::{NAT, Num};
+use num_traits::AsPrimitive;
+
+use super::num::{NAT, Num, NumError, convert_ticks, float_to_int};
 use super::store::{Buffer, Held};
 
 static OWNED: AtomicUsize = AtomicUsize::new(0);
@@ -40,10 +44,22 @@ mod sealed {
 /// }
 /// ```
 pub trait Native:
-    sealed::Primitive + Copy + PartialEq + PartialOrd + Send + Sync + fmt::Debug + 'static
+    sealed::Primitive
+    + Copy
+    + PartialEq
+    + PartialOrd
+    + AsPrimitive<f64>
+    + AsPrimitive<i128>
+    + Send
+    + Sync
+    + fmt::Debug
+    + 'static
 {
     /// The value with its bytes reversed, as a big-endian array holds it.
     fn swapped(self) -> Self;
+
+    /// A total order: for floats, -0 before 0 and NaN by its sign.
+    fn order(self, other: Self) -> Order;
 }
 
 macro_rules! native_ints {
@@ -52,6 +68,10 @@ macro_rules! native_ints {
         impl Native for $t {
             fn swapped(self) -> Self {
                 self.swap_bytes()
+            }
+
+            fn order(self, other: Self) -> Order {
+                self.cmp(&other)
             }
         }
     )*};
@@ -65,11 +85,19 @@ impl Native for f32 {
     fn swapped(self) -> Self {
         f32::from_bits(self.to_bits().swap_bytes())
     }
+
+    fn order(self, other: Self) -> Order {
+        self.total_cmp(&other)
+    }
 }
 
 impl Native for f64 {
     fn swapped(self) -> Self {
         f64::from_bits(self.to_bits().swap_bytes())
+    }
+
+    fn order(self, other: Self) -> Order {
+        self.total_cmp(&other)
     }
 }
 
@@ -238,6 +266,14 @@ impl<T: Native> Values<T> {
         (1..self.len).map(move |i| (base[self.at(i - 1)], base[self.at(i)]))
     }
 
+    /// The values as one slice, copied only where they are strided.
+    pub fn values(&self) -> Cow<'_, [T]> {
+        match self.as_slice() {
+            Some(s) => Cow::Borrowed(s),
+            None => Cow::Owned(self.iter().collect()),
+        }
+    }
+
     pub fn to_vec(&self) -> Vec<T> {
         match self.as_slice() {
             Some(s) => s.to_vec(),
@@ -290,6 +326,63 @@ impl<T: Native> Values<T> {
             len,
         })
     }
+}
+
+/// How every value of a column compares with one bound: as float64s, or
+/// exactly as integers; an open end holds every value, a NaN none, and
+/// otherwise each value compares as a number.
+#[derive(Clone, Copy)]
+enum Key {
+    Float(f64),
+    Int(i128),
+    Open,
+    Never,
+    Each,
+}
+
+impl Key {
+    /// The bound as a float, an open end as `open`.
+    fn float(self, open: f64) -> Option<f64> {
+        match self {
+            Key::Float(b) => Some(b),
+            Key::Open => Some(open),
+            _ => None,
+        }
+    }
+
+    /// The bound as an integer, an open end as `open`.
+    fn int(self, open: i128) -> Option<i128> {
+        match self {
+            Key::Int(b) => Some(b),
+            Key::Open => Some(open),
+            _ => None,
+        }
+    }
+}
+
+/// A test of each value, split across the pool.
+fn spread<T: Native>(values: &[T], test: impl Fn(T) -> bool + Sync) -> Vec<bool> {
+    crate::pool::map(values.len(), |i| test(values[i]))
+}
+
+/// NaN, the one value unequal to itself.
+#[allow(clippy::eq_op)]
+fn unequal_self<T: PartialEq>(x: T) -> bool {
+    x != x
+}
+
+/// Each value of a column as `$t`, as `astype` casts it: `as` wraps an
+/// integer and rounds a float, and a float becomes the integer type `$int`
+/// as numpy's x86 cast gives it.
+macro_rules! cast_as {
+    ($column:expr, $t:ty, $int:expr) => {{
+        let out: Vec<$t> = match ($column, $int) {
+            (Column::F32(v), Some(t)) => v.iter().map(|x| float_to_int(x.into(), t) as $t).collect(),
+            (Column::F64(v), Some(t)) => v.iter().map(|x| float_to_int(x, t) as $t).collect(),
+            (other, _) => each!(other, v => v.iter().map(AsPrimitive::<$t>::as_).collect()),
+        };
+        out
+    }};
 }
 
 /// The labels of an array, flattened, each in its dtype's own width.
@@ -494,33 +587,228 @@ impl Column {
         same!(self, v => v.take(positions))
     }
 
-    /// The numbers cast into a column of `dtype`.
+    /// The numbers cast into a column of `dtype`: each cast as `Num::cast`
+    /// casts it, held in the widest type of its kind, then cast to `dtype`.
     pub fn from_nums(dtype: &DType, values: impl IntoIterator<Item = Num>) -> Option<Column> {
         let values = values.into_iter();
-        let mut out = Builder::new(dtype, values.size_hint().0)?;
-        for value in values {
-            out.push(value);
-        }
-        Some(out.finish())
+        let wide = match dtype.num_ty()? {
+            NumTy::Bool => Column::bools(values.map(Num::truthy).collect()),
+            ty @ NumTy::Int(_) => {
+                let int = |v: Num| v.cast(ty).int_value().unwrap_or(0) as i64;
+                Column::i64s(values.map(int).collect())
+            }
+            ty @ NumTy::Float(_) => Column::f64s(values.map(|v| v.cast(ty).as_f64()).collect()),
+            NumTy::Time(t) => {
+                let ticks = |v: Num| match v.cast(NumTy::Time(t)) {
+                    Num::Time(x, _) => x,
+                    _ => NAT,
+                };
+                Column::times(values.map(ticks).collect(), t)
+            }
+            NumTy::PyInt | NumTy::PyFloat => return None,
+        };
+        wide.cast(dtype)
     }
 
-    /// The column as another numeric dtype (`astype`); the same dtype copies
-    /// nothing.
+    /// The column as another numeric dtype (`astype`), as `Num::cast` casts
+    /// each value; the same dtype copies nothing.
     pub fn cast(&self, dtype: &DType) -> Option<Column> {
         if &self.dtype() == dtype {
             return Some(self.clone());
         }
-        Column::from_nums(dtype, self.nums())
+        let int = |t: IntTy| Some(t);
+        Some(match dtype {
+            DType::Bool => {
+                let truths = each!(self, v => v.iter().map(|x| u8::from(AsPrimitive::<f64>::as_(x) != 0.0)).collect());
+                Column::Bool(Values::owned(truths))
+            }
+            DType::Int(t) => match (t.bits, t.signed) {
+                (8, true) => Column::I8(Values::owned(cast_as!(self, i8, int(*t)))),
+                (16, true) => Column::I16(Values::owned(cast_as!(self, i16, int(*t)))),
+                (32, true) => Column::I32(Values::owned(cast_as!(self, i32, int(*t)))),
+                (64, true) => Column::I64(Values::owned(cast_as!(self, i64, int(*t)))),
+                (8, false) => Column::U8(Values::owned(cast_as!(self, u8, int(*t)))),
+                (16, false) => Column::U16(Values::owned(cast_as!(self, u16, int(*t)))),
+                (32, false) => Column::U32(Values::owned(cast_as!(self, u32, int(*t)))),
+                _ => Column::U64(Values::owned(cast_as!(self, u64, int(*t)))),
+            },
+            DType::Float(FloatTy::F32) => Column::F32(Values::owned(cast_as!(self, f32, None))),
+            DType::Float(FloatTy::F64) => Column::F64(Values::owned(cast_as!(self, f64, None))),
+            DType::Time(to) => {
+                let ticks = match self {
+                    Column::Time(v, from) => v
+                        .iter()
+                        .map(|x| convert_ticks(x, *from, *to).unwrap_or(NAT))
+                        .collect(),
+                    Column::F32(_) | Column::F64(_) => self
+                        .f64_values()
+                        .iter()
+                        .map(|x| {
+                            if x.is_nan() {
+                                NAT
+                            } else {
+                                float_to_int(*x, IntTy::I64) as i64
+                            }
+                        })
+                        .collect(),
+                    other => cast_as!(other, i64, None),
+                };
+                Column::Time(Values::owned(ticks), *to)
+            }
+            DType::Str(_) | DType::Opaque(_) => return None,
+        })
+    }
+
+    /// `cast`, refusing a time past int64 in the new unit, as `astype` does.
+    pub fn try_cast(&self, dtype: &DType) -> Result<Option<Column>, NumError> {
+        if let (Column::Time(v, from), DType::Time(to)) = (self, dtype)
+            && v.iter().any(|x| convert_ticks(x, *from, *to).is_none())
+        {
+            return Err(NumError::TimeOverflow);
+        }
+        Ok(self.cast(dtype))
     }
 
     /// The columns joined, cast to `dtype` (`np.concatenate(..).astype`).
     pub fn concat(dtype: &DType, parts: &[Column]) -> Option<Column> {
-        let total = parts.iter().map(Column::len).sum();
-        let mut out = Builder::new(dtype, total)?;
+        let mut bytes = vec![];
         for part in parts {
-            out.extend(part);
+            bytes.extend_from_slice(part.cast(dtype)?.contiguous().bytes());
         }
-        Some(out.finish())
+        Column::from_bytes(dtype, false, &owned_buffer(bytes))
+    }
+
+    /// Whether each value lies in `[low, high]`, an open end bounding
+    /// nothing, as numpy's `(values >= low) & (values <= high)`.
+    pub fn within(&self, low: Option<Num>, high: Option<Num>) -> Vec<bool> {
+        let n = self.len();
+        let key = |end: Option<Num>| end.map_or(Key::Open, |x| self.key(x));
+        let (lo, hi) = (key(low), key(high));
+        match (lo, hi) {
+            (Key::Never, _) | (_, Key::Never) => return vec![false; n],
+            (Key::Open, Key::Open) => return vec![true; n],
+            _ => {}
+        }
+        // an open end is infinite, so NaN and NaT still fall outside the other
+        if let (Some(a), Some(b)) = (lo.float(f64::NEG_INFINITY), hi.float(f64::INFINITY)) {
+            return each!(self, v => spread(&v.values(), |x| {
+                let x: f64 = x.as_();
+                a <= x && x <= b
+            }));
+        }
+        if let (Some(a), Some(b)) = (lo.int(i128::MIN), hi.int(i128::MAX)) {
+            let inside = move |x: i128| a <= x && x <= b;
+            return match self {
+                Column::Time(v, _) => spread(&v.values(), |x| x != NAT && inside(x.into())),
+                other => each!(other, v => spread(&v.values(), |x| inside(x.as_()))),
+            };
+        }
+        let held = |v: Num| low.is_none_or(|x| v.ge(x)) && high.is_none_or(|x| v.le(x));
+        self.nums().map(held).collect()
+    }
+
+    /// How every value compares with `bound`, as `Num::compare` answers:
+    /// each on its own where time labels are coarser than the bound.
+    fn key(&self, bound: Num) -> Key {
+        let float = matches!(self, Column::F32(_) | Column::F64(_));
+        match (self, bound) {
+            _ if bound.is_null() => Key::Never,
+            (Column::Time(_, ty), Num::Time(b, bt)) => {
+                let common = TimeTy::common(*ty, bt, true);
+                match convert_ticks(b, bt, common) {
+                    Some(b) if (common.unit, common.mult) == (ty.unit, ty.mult) => {
+                        Key::Int(b.into())
+                    }
+                    _ => Key::Each,
+                }
+            }
+            (Column::Time(..), b) => b.int_value().map_or(Key::Never, Key::Int),
+            (_, Num::Time(..)) if float => Key::Never,
+            (_, Num::Time(b, _)) => Key::Int(b.into()),
+            (_, Num::Float(y, _)) if float => Key::Float(y),
+            (_, b) => match (b.int_value(), self.dtype().num_ty()) {
+                (Some(i), _) if !float => Key::Int(i),
+                // both cast to the type numpy promotes them to
+                (_, Some(ty)) => match NumTy::promote(ty, b.ty()) {
+                    Some(ty @ NumTy::Float(_)) => Key::Float(b.cast(ty).as_f64()),
+                    Some(_) => Key::Float(b.cast(NumTy::F64).as_f64()),
+                    None => Key::Never,
+                },
+                _ => Key::Each,
+            },
+        }
+    }
+
+    /// The values sorted as `np.sort` sorts them, NaN and NaT last, and
+    /// -0 before 0.
+    pub fn sorted(&self) -> Column {
+        fn sort<T: Native>(v: &Values<T>, null: fn(T) -> bool) -> Values<T> {
+            let (mut out, nulls): (Vec<T>, Vec<T>) = v.iter().partition(|x| !null(*x));
+            out.sort_unstable_by(|a, b| a.order(*b));
+            out.extend(nulls);
+            Values::owned(out)
+        }
+        match self {
+            Column::Time(v, t) => Column::Time(sort(v, |x| x == NAT), *t),
+            other => same!(other, v => sort(v, unequal_self)),
+        }
+    }
+
+    /// `np.isin(self, probes)`: equality in the promoted type, NaN and NaT
+    /// matching nothing.
+    pub fn isin(&self, probes: &Column) -> Vec<bool> {
+        fn held<T: Native>(
+            labels: &Values<T>,
+            probes: &Values<T>,
+            null: fn(T) -> bool,
+        ) -> Vec<bool> {
+            let mut sorted: Vec<T> = probes.iter().filter(|x| !null(*x)).collect();
+            sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Order::Equal));
+            let base = labels.base();
+            crate::pool::map(labels.len(), |i| {
+                let v = base[labels.at(i)];
+                let order = |p: &T| p.partial_cmp(&v).unwrap_or(Order::Less);
+                !null(v) && sorted.binary_search_by(order).is_ok()
+            })
+        }
+        macro_rules! alike {
+            ($($v:ident),*) => {
+                match (self, probes) {
+                    (Column::Time(a, s), Column::Time(b, t)) if s == t => held(a, b, |x| x == NAT),
+                    $((Column::$v(a), Column::$v(b)) => held(a, b, unequal_self),)*
+                    _ => {
+                        let mut sorted: Vec<Num> = probes.nums().filter(|x| !x.is_null()).collect();
+                        sorted.sort_by(|a, b| a.compare(*b).unwrap_or(Order::Equal));
+                        crate::pool::map(self.len(), |i| {
+                            let v = self.get(i);
+                            let order = |p: &Num| p.compare(v).unwrap_or(Order::Less);
+                            sorted.binary_search_by(order).is_ok()
+                        })
+                    }
+                }
+            };
+        }
+        alike!(Bool, I8, I16, I32, I64, U8, U16, U32, U64, F32, F64)
+    }
+
+    /// `np.nanmin` (`np.nanmax` when `upper`) of a non-empty column; its
+    /// first value where all are null.
+    pub fn nan_extreme(&self, upper: bool) -> Num {
+        fn at<T: Native>(v: &Values<T>, upper: bool, null: fn(T) -> bool) -> Option<usize> {
+            let mut best: Option<(usize, T)> = None;
+            for (i, x) in v.iter().enumerate() {
+                let better = |(_, b): (usize, T)| if upper { x > b } else { x < b };
+                if !null(x) && best.is_none_or(better) {
+                    best = Some((i, x));
+                }
+            }
+            best.map(|(i, _)| i)
+        }
+        let found = match self {
+            Column::Time(v, _) => at(v, upper, |x| x == NAT),
+            other => each!(other, v => at(v, upper, unequal_self)),
+        };
+        self.get(found.unwrap_or(0))
     }
 
     /// The values' native bytes as one buffer, shared where they are contiguous.
@@ -562,12 +850,30 @@ impl Column {
         }
     }
 
-    /// The values as float64s, as `astype(float)` gives them.
-    pub fn f64_values(&self) -> Vec<f64> {
+    /// Refuse, as numpy does, two time columns one of which converts past
+    /// int64 into the unit they are compared in.
+    pub fn meets(&self, other: &Column) -> Result<(), NumError> {
+        let (Column::Time(_, a), Column::Time(_, b)) = (self, other) else {
+            return Ok(());
+        };
+        let common = TimeTy::common(*a, *b, true);
+        for column in [self, other] {
+            if let Column::Time(v, ty) = column
+                && (ty.unit, ty.mult) != (common.unit, common.mult)
+                && v.iter().any(|t| convert_ticks(t, *ty, common).is_none())
+            {
+                return Err(NumError::TimeOverflow);
+            }
+        }
+        Ok(())
+    }
+
+    /// The values as float64s, as `astype(float)` gives them: read in place
+    /// where they are float64s one after another.
+    pub fn f64_values(&self) -> Cow<'_, [f64]> {
         match self {
-            Column::F64(v) => v.to_vec(),
-            Column::F32(v) => v.iter().map(f64::from).collect(),
-            other => other.nums().map(Num::as_f64).collect(),
+            Column::F64(v) => v.values(),
+            other => each!(other, v => Cow::Owned(v.iter().map(AsPrimitive::<f64>::as_).collect())),
         }
     }
 }
@@ -583,98 +889,6 @@ impl fmt::Debug for Column {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Column<{}>", self.dtype())?;
         f.debug_list().entries(self.nums().take(8)).finish()
-    }
-}
-
-/// A column being filled, value by value.
-pub enum Builder {
-    Bool(Vec<u8>),
-    I8(Vec<i8>),
-    I16(Vec<i16>),
-    I32(Vec<i32>),
-    I64(Vec<i64>),
-    U8(Vec<u8>),
-    U16(Vec<u16>),
-    U32(Vec<u32>),
-    U64(Vec<u64>),
-    F32(Vec<f32>),
-    F64(Vec<f64>),
-    Time(Vec<i64>, TimeTy),
-}
-
-impl Builder {
-    /// An empty column of a numeric dtype, with room for `capacity`.
-    pub fn new(dtype: &DType, capacity: usize) -> Option<Builder> {
-        let c = capacity;
-        Some(match dtype {
-            DType::Bool => Builder::Bool(Vec::with_capacity(c)),
-            DType::Int(t) => match (t.bits, t.signed) {
-                (8, true) => Builder::I8(Vec::with_capacity(c)),
-                (16, true) => Builder::I16(Vec::with_capacity(c)),
-                (32, true) => Builder::I32(Vec::with_capacity(c)),
-                (64, true) => Builder::I64(Vec::with_capacity(c)),
-                (8, false) => Builder::U8(Vec::with_capacity(c)),
-                (16, false) => Builder::U16(Vec::with_capacity(c)),
-                (32, false) => Builder::U32(Vec::with_capacity(c)),
-                _ => Builder::U64(Vec::with_capacity(c)),
-            },
-            DType::Float(FloatTy::F32) => Builder::F32(Vec::with_capacity(c)),
-            DType::Float(FloatTy::F64) => Builder::F64(Vec::with_capacity(c)),
-            DType::Time(t) => Builder::Time(Vec::with_capacity(c), *t),
-            _ => return None,
-        })
-    }
-
-    /// Append a number, cast to the column's dtype as `astype` casts.
-    pub fn push(&mut self, value: Num) {
-        // a cast to an integer type wraps into its range, so `as` is exact
-        let int = |t: IntTy| value.cast(NumTy::Int(t)).int_value().unwrap_or(0);
-        let float = |t: FloatTy| value.cast(NumTy::Float(t)).as_f64();
-        match self {
-            Builder::Bool(v) => v.push(value.truthy().into()),
-            Builder::I8(v) => v.push(int(IntTy::I8) as i8),
-            Builder::I16(v) => v.push(int(IntTy::I16) as i16),
-            Builder::I32(v) => v.push(int(IntTy::I32) as i32),
-            Builder::I64(v) => v.push(int(IntTy::I64) as i64),
-            Builder::U8(v) => v.push(int(IntTy::U8) as u8),
-            Builder::U16(v) => v.push(int(IntTy::U16) as u16),
-            Builder::U32(v) => v.push(int(IntTy::U32) as u32),
-            Builder::U64(v) => v.push(int(IntTy::U64) as u64),
-            Builder::F32(v) => v.push(float(FloatTy::F32) as f32),
-            Builder::F64(v) => v.push(float(FloatTy::F64)),
-            Builder::Time(v, t) => v.push(match value.cast(NumTy::Time(*t)) {
-                Num::Time(x, _) => x,
-                _ => unreachable!("a cast to time gives a time"),
-            }),
-        }
-    }
-
-    /// Append a column, copying its values as they are where the types match.
-    pub fn extend(&mut self, part: &Column) {
-        match (&mut *self, part) {
-            (Builder::F64(a), Column::F64(b)) => a.extend(b.iter()),
-            (Builder::F32(a), Column::F32(b)) => a.extend(b.iter()),
-            (Builder::I64(a), Column::I64(b)) => a.extend(b.iter()),
-            (Builder::Time(a, x), Column::Time(b, y)) if x == y => a.extend(b.iter()),
-            _ => part.nums().for_each(|value| self.push(value)),
-        }
-    }
-
-    pub fn finish(self) -> Column {
-        match self {
-            Builder::Bool(v) => Column::Bool(Values::owned(v)),
-            Builder::I8(v) => Column::I8(Values::owned(v)),
-            Builder::I16(v) => Column::I16(Values::owned(v)),
-            Builder::I32(v) => Column::I32(Values::owned(v)),
-            Builder::I64(v) => Column::I64(Values::owned(v)),
-            Builder::U8(v) => Column::U8(Values::owned(v)),
-            Builder::U16(v) => Column::U16(Values::owned(v)),
-            Builder::U32(v) => Column::U32(Values::owned(v)),
-            Builder::U64(v) => Column::U64(Values::owned(v)),
-            Builder::F32(v) => Column::F32(Values::owned(v)),
-            Builder::F64(v) => Column::F64(Values::owned(v)),
-            Builder::Time(v, t) => Column::Time(Values::owned(v), t),
-        }
     }
 }
 
@@ -775,6 +989,97 @@ mod tests {
         let column = Column::f64s(vec![1.5, -1.5, 300.7]);
         let out = column.cast(&DType::Int(IntTy::U8)).unwrap();
         assert_eq!(out.to_bytes(), [1, 255, 44]);
+    }
+
+    /// Columns of every dtype holding edge values.
+    fn every_dtype() -> Vec<Column> {
+        let nums = [0, -1, 300, 1 << 62].map(Num::PyInt);
+        let floats = [1.5, f64::NAN, -0.0, 1e300, -2.5].map(Num::PyFloat);
+        let descrs = [
+            "|b1", "|i1", "<i2", "<i4", "<i8", "|u1", "<u2", "<u4", "<u8", "<f4", "<f8", "<M8[ns]",
+            "<m8[s]", "<M8[D]",
+        ];
+        descrs
+            .iter()
+            .map(|d| {
+                let dtype = DType::parse(d).unwrap().0;
+                Column::from_nums(&dtype, nums.iter().chain(&floats).copied()).unwrap()
+            })
+            .collect()
+    }
+
+    /// Bounds of every kind numpy compares labels with.
+    fn every_bound() -> Vec<Option<Num>> {
+        let day = TimeTy {
+            unit: crate::values::TimeUnit::D,
+            ..TimeTy::ns(false)
+        };
+        let nums = [
+            Num::PyInt(0),
+            Num::PyInt(300),
+            Num::PyInt(1 << 70),
+            Num::PyFloat(1.5),
+            Num::PyFloat(f64::NAN),
+            Num::Float(0.5, FloatTy::F32),
+            Num::f64(-0.0),
+            Num::Int(5, IntTy::I8),
+            Num::Int(u64::MAX as i128, IntTy::U64),
+            Num::Bool(true),
+            Num::ns(5, false),
+            Num::ns(-5, true),
+            Num::Time(1, day),
+            Num::ns(NAT, false),
+        ];
+        nums.into_iter().map(Some).chain([None]).collect()
+    }
+
+    #[test]
+    fn typed_loops_answer_as_numbers_do() {
+        let order = |a: &Num, b: &Num| {
+            let last = a.is_null().cmp(&b.is_null());
+            last.then(a.compare(*b).unwrap_or(Order::Equal))
+        };
+        for column in every_dtype() {
+            for low in every_bound() {
+                for high in every_bound() {
+                    let held = |v: Num| low.is_none_or(|x| v.ge(x)) && high.is_none_or(|x| v.le(x));
+                    let expected: Vec<bool> = column.nums().map(held).collect();
+                    assert_eq!(
+                        column.within(low, high),
+                        expected,
+                        "{column:?} {low:?} {high:?}"
+                    );
+                }
+            }
+            for other in every_dtype() {
+                let dtype = other.dtype();
+                let expected = Column::from_nums(&dtype, column.nums()).unwrap();
+                assert_eq!(
+                    column.cast(&dtype).unwrap(),
+                    expected,
+                    "{column:?} as {dtype}"
+                );
+            }
+            let mut sorted: Vec<Num> = column.nums().collect();
+            sorted.sort_by(order);
+            let typed: Vec<Num> = column.sorted().nums().collect();
+            let alike = |(a, b): (&Num, &Num)| a.num_eq(*b) || (a.is_null() && b.is_null());
+            assert!(sorted.iter().zip(&typed).all(alike), "{column:?}");
+            for upper in [false, true] {
+                let extreme = column.nums().filter(|v| !v.is_null()).reduce(|best, v| {
+                    let better = if upper { v.gt(best) } else { v.lt(best) };
+                    if better { v } else { best }
+                });
+                let expected = extreme.unwrap_or(column.get(0));
+                assert!(column.nan_extreme(upper).same(expected), "{column:?}");
+            }
+            let probes = column.window(1, 2, 4);
+            let expected: Vec<bool> = column
+                .nums()
+                .map(|v| probes.nums().any(|p| p.num_eq(v)))
+                .collect();
+            assert_eq!(column.isin(&probes), expected, "{column:?}");
+        }
     }
 
     #[test]

@@ -88,7 +88,8 @@ fn spans(attrs: &Attrs, channels: u64, dx: f64) -> Result<Vec<Span>> {
         Some(Value::Numbers(store)) if store.shape.len() == 2 && store.shape[1] == 2 => store
             .column()
             .ok_or_else(|| Decline::new("a mask not read"))?
-            .f64_values(),
+            .f64_values()
+            .into_owned(),
         Some(_) => return declined("a mask dascore cannot read"),
     };
     let mut starts = vec![];

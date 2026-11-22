@@ -1,11 +1,9 @@
 """dascore's namespace, with daso3's implementations in place."""
 
 import importlib
-import multiprocessing
 
 import dascore
 
-from daso3 import _engine
 from daso3 import core as core
 from daso3 import examples as examples
 from daso3 import lazy as lazy
@@ -16,6 +14,7 @@ from daso3._engine import native_readers as native_readers
 from daso3._engine import read as read
 from daso3._engine import scan as scan
 from daso3._engine import scan_to_df as scan_to_df
+from daso3._engine import set_integer_wrapping as set_integer_wrapping
 from daso3._engine import set_num_threads as set_num_threads
 from daso3.core import BaseSpool as BaseSpool
 from daso3.core import CoordManager as CoordManager
@@ -32,8 +31,6 @@ from daso3.core import spool as spool
 from daso3.examples import get_example_patch as get_example_patch
 from daso3.examples import get_example_spool as get_example_spool
 from daso3.lazy import LazyArray as LazyArray
-
-_engine.set_worker(multiprocessing.parent_process() is not None)
 
 
 def __getattr__(name: str):

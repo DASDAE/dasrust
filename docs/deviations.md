@@ -28,6 +28,12 @@ A string coordinate keeps a label holding a lone surrogate as Python holds it. A
 
 Test: `tests/core/test_review_r2.py::TestLabels::test_a_spool_envelope_replaces_a_surrogate`.
 
+### Globs read labels as SQLite's GLOB does
+
+A glob selecting string labels (a string coordinate's `select`, a spool's string attrs) is matched by the bundled SQLite's own `sqlite3_strglob`, the matcher the index's SQL `GLOB` runs, so a spool in memory and one on an index file select alike. SQLite reads text as UTF-8 C strings: a label holding a NUL is matched up to the NUL, and a lone surrogate, which a string coordinate keeps as Python does, is matched as U+FFFD. dascore's regex translation (`glob_to_regex`) reads every code point, so `"a*b"` selects `"a\x00b"` there and not here, and `"\ufffd*"` selects `"\ud800"` here and not there.
+
+Test: `tests/core/test_deviations.py::TestGlobs`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -49,6 +55,12 @@ Test: `tests/core/test_deviations.py::TestManager::test_unknown_private_says_so`
 Where dascore fails through Python or numpy rather than on purpose, daso3 fails the same way but not in the same words. An `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError` or `MemoryError` (numpy's ufunc refusals are `TypeError`s, its refused allocations `MemoryError`s) is raised as that builtin class with daso3's own message. numpy's `RuntimeWarning`s (overflow in scalar arithmetic, all-NaN slices) are not issued. A pydantic `ValidationError` holds dascore's error under dascore's title but shows none of the constructor's input. The boundary comparator counts these differences in its ledger instead of failing on them; dascore's own exceptions and warnings still match exactly.
 
 Test: `tests/core/test_deviations.py::TestIncidental`.
+
+### Integer overflow raises
+
+numpy wraps integer and time arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.set_integer_wrapping(True) wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, its labels shifted by `update`, relative selections and time arithmetic. `daso3.set_integer_wrapping(True)` restores numpy's wrapping for the process, which `daso3.set_integer_wrapping(False)` undoes. The spacings a coordinate infers its grid from (`np.diff` of its labels) still wrap, as numpy's do, since they only decide which coordinate the labels make. The boundary comparator runs a call daso3 refused this way again with wrapping set, and compares that with dascore's outcome, counting the refusal in its ledger.
+
+Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
 ## Spool selection
 

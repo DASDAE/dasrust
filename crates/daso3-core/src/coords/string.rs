@@ -150,10 +150,11 @@ impl StringCoord {
 
     /// Which labels a glob matches, as SQLite's GLOB matches.
     pub fn glob(&self, glob: &Glob) -> Vec<bool> {
-        self.values
-            .iter()
-            .map(|v| glob.matches_points(points(v)))
-            .collect()
+        let matched = |v: &[u8]| match std::str::from_utf8(v) {
+            Ok(text) => glob.matches(text),
+            Err(_) => glob.matches_points(points(v)),
+        };
+        crate::pool::map(self.values.len(), |i| matched(&self.values[i]))
     }
 }
 

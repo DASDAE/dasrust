@@ -64,7 +64,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pool::set_num_threads, m)?)?;
     m.add_function(wrap_pyfunction!(pool::get_num_threads, m)?)?;
-    m.add_function(wrap_pyfunction!(pool::set_worker, m)?)?;
+    m.add_function(wrap_pyfunction!(pool::set_integer_wrapping, m)?)?;
     m.add_function(wrap_pyfunction!(string::string_coord, m)?)?;
     m.add_class::<io::switch::NativeReaders>()?;
     m.add_function(wrap_pyfunction!(io::format::get_format, m)?)?;
@@ -80,6 +80,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(view::run_fields, m)?)?;
     m.add_function(wrap_pyfunction!(view::check_fields, m)?)?;
     view::check_fields(m.py(), None)?;
+    pool::note_worker(m.py())?;
     io::eligible::check_pin(m.py())?;
     Ok(())
 }

@@ -5,7 +5,6 @@
 //! parent computes.
 
 use crate::error::{Error, Result};
-use crate::values::column::Builder;
 use crate::values::exact::float_parts;
 use crate::values::{Column, DType, FloatTy, Num, NumTy};
 
@@ -83,13 +82,17 @@ impl FloatGrid {
         let positions = indices
             .iter()
             .map(|i| self.k0.wrapping_add(i.wrapping_mul(self.stride)));
-        let mut out = Builder::new(dtype, indices.len())
-            .ok_or_else(|| Error::coord("A grid needs a numeric dtype."))?;
+        let numbers = |values: Vec<Num>| {
+            Column::from_nums(dtype, values)
+                .ok_or_else(|| Error::coord("A grid needs a numeric dtype."))
+        };
         if total == 1 || dtype.is_time() {
-            for pos in positions {
-                out.push((self.origin + (Num::i64(pos) * self.step)?)?);
-            }
-            return Ok(out.finish());
+            let label = |pos| self.origin + (Num::i64(pos) * self.step)?;
+            return numbers(
+                positions
+                    .map(label)
+                    .collect::<std::result::Result<_, _>>()?,
+            );
         }
         // Match linspace's inferred floating dtype, rounding, and exact endpoint.
         let start = self.origin;
@@ -113,14 +116,12 @@ impl FloatGrid {
                     linspace_label(w, pos, first, spacing, delta, denom, flat)
                 }
             });
-            if *dtype == DType::Float(w) {
-                return Ok(Column::floats(values, w));
-            }
-            for value in values {
-                out.push(Num::Float(value, w));
-            }
-            return Ok(out.finish());
+            let floats = Column::floats(values, w);
+            return floats
+                .cast(dtype)
+                .ok_or_else(|| Error::coord("A grid needs a numeric dtype."));
         }
+        let mut out = vec![];
         for pos in positions {
             let value = if pos == total - 1 {
                 last.cast(where_ty)
@@ -135,7 +136,7 @@ impl FloatGrid {
             };
             out.push(value);
         }
-        Ok(out.finish())
+        numbers(out)
     }
 
     /// The run of the samples `first, first + stride, ...` (count of them).

@@ -277,10 +277,15 @@ impl Coord {
             })?
         };
         let indexer = indexer_out(py, &chosen.1, &coord.shape)?;
-        let out = match chosen.0 {
-            Chosen::Same => Some(slf.clone().into_any().unbind()),
-            Chosen::Empty => Some(Py::new(py, Coord::emptied(slf, None)?)?.into_any()),
-            Chosen::Index => Coord::getitem(slf, &indexer, limit)?,
+        let out = match (chosen.0, &chosen.1) {
+            (Chosen::Same, _) => Some(slf.clone().into_any().unbind()),
+            (Chosen::Empty, _) => Some(Py::new(py, Coord::emptied(slf, None)?)?.into_any()),
+            // the positions a 1-D selection gives, taken as `getitem` takes them
+            (Chosen::Index, Indexer::Positions(p)) if coord.ndim() == 1 && !coord.is_blank() => {
+                let taken = Coord::call(slf, |c| index::take(c, p, limit))?;
+                taken.map(|out| Coord::wrap(slf, out)).transpose()?
+            }
+            (Chosen::Index, _) => Coord::getitem(slf, &indexer, limit)?,
         };
         Ok((out, indexer))
     }
@@ -1011,7 +1016,7 @@ impl Coord {
             Coord::call(slf, |c| query::next_index(c, positions, allow, relative))?
         } else if query.is_instance_of::<PyTuple>() {
             // a percent of the range: relative, resolved by the engine
-            let magnitudes = column_in(&query.get_item(1)?)?.f64_values();
+            let magnitudes = column_in(&query.get_item(1)?)?.f64_values().into_owned();
             Coord::call(slf, |c| {
                 let mut values = vec![];
                 for m in magnitudes {

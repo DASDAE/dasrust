@@ -477,6 +477,7 @@ pub fn align(
     if let Some(found) = grid_overlap(a, b) {
         return Ok(Some(found));
     }
+    a.labels()?.meets(b.labels()?)?;
     let common = intersect(a.labels()?, b.labels()?);
     let first = select::order_values(a, &common, argsort)?;
     let second = select::order_values(b, &common, other_argsort)?;

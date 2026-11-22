@@ -180,7 +180,7 @@ mod of_coords {
     fn stored(value: Num, family: Family) -> Option<Bound> {
         match (family, value) {
             (Family::Time | Family::Dur, Num::Time(t, ty)) => {
-                Some(Bound::Ticks(convert_ticks(t, ty, TimeTy::ns(ty.delta))))
+                convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks)
             }
             (Family::Num, v) => {
                 let x = v.as_f64();
@@ -195,6 +195,13 @@ mod of_coords {
         /// index records it; runs kept up to `limit`.
         pub fn of_numeric(coord: &NumericCoord, limit: usize) -> Result<Def> {
             let s = summary(coord, limit)?;
+            // dascore's summary holds times in nanoseconds (`to_datetime64`)
+            if let Some(past) = [s.min, s.max]
+                .into_iter()
+                .find(|x| x.is_time() && x.ns_ticks().is_none())
+            {
+                return Err(crate::coords::exact_grid::past_ns(past));
+            }
             let dtype = coord.dtype.name();
             let family = match coord.num_dtype() {
                 DType::Time(t) if t.delta => Family::Dur,

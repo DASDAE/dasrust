@@ -49,6 +49,18 @@ def _float32_labels(dc):
     return np.cumsum(rng.random(1_000_000) + 0.5).astype(np.float32)
 
 
+def _unordered(dc):
+    """One million unordered float64 labels, in dc's coordinate."""
+    rng = np.random.default_rng(0)
+    return dc.core.get_coord(data=rng.random(1_000_000))
+
+
+def _jittered(dc):
+    """One million sorted labels, each within 1e-5 of a 0.25 grid."""
+    rng = np.random.default_rng(0)
+    return np.arange(1_000_000) * 0.25 + rng.uniform(-1e-5, 1e-5, 1_000_000)
+
+
 def _grid_coord(dc):
     return dc.core.get_coord(start=0.0, stop=250_000.0, step=0.25)
 
@@ -448,6 +460,16 @@ ROWS = (
         "select on a 1e6 grid",
         call=lambda dc, coord: coord.select((1000.0, 200_000.0)),
         setup=_grid_coord,
+    ),
+    Row(
+        "select on 1e6 unordered floats",
+        call=lambda dc, coord: coord.select((0.2, 0.4)),
+        setup=_unordered,
+    ),
+    Row(
+        "get_coord(snap=True) on 1e6 jittered labels",
+        call=lambda dc, data: dc.core.get_coord(data=data, snap=True),
+        setup=_jittered,
     ),
     Row(
         "align_to of two 1e7 exact grids",

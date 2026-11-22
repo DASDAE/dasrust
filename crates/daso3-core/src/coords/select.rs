@@ -1,7 +1,6 @@
 //! Selecting from a coordinate by value or by sample (`select`, `order`):
 //! the selected coordinate and the indexer the data takes.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::coords::build::float_allowance;
@@ -10,7 +9,6 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
-use crate::values::column::Builder;
 use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
@@ -72,7 +70,37 @@ fn resolve(
     } else {
         value
     };
-    Ok(Some(time_ns(value)?))
+    let value = time_ns(value)?;
+    meets(coord, value)?;
+    Ok(Some(value))
+}
+
+/// Refuse a time the labels cannot be compared with, as numpy refuses
+/// converting them into a unit past int64; descending labels are first
+/// negated in nanoseconds (`_negate_for_search`), which dascore refuses.
+fn meets(coord: &NumericCoord, value: Num) -> Result<()> {
+    if let (DType::Time(ty), Num::Time(_, other)) = (coord.num_dtype(), value)
+        && (ty.unit, ty.mult) != (other.unit, other.mult)
+    {
+        negatable(coord)?;
+        coord.min()?.try_compare(value)?;
+        coord.max()?.try_compare(value)?;
+    }
+    Ok(())
+}
+
+/// Refuse descending stored time labels nanoseconds cannot hold, which
+/// dascore negates in nanoseconds to search (`_negate_for_search`).
+fn negatable(coord: &NumericCoord) -> Result<()> {
+    let coarse = matches!(coord.num_dtype(), DType::Time(t) if (t.unit, t.mult) != (crate::values::TimeUnit::Ns, 1));
+    if coarse && coord.grid().is_none() && coord.reverse_sorted()? {
+        for end in [coord.min()?, coord.max()?] {
+            if end.ns_ticks().is_none() {
+                return Err(crate::coords::exact_grid::past_ns("An array element"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `max() - min()`.
@@ -200,11 +228,7 @@ fn select_mask(
     relative: bool,
 ) -> Result<Selected> {
     let (low, high) = slice_tuple(coord, bounds, relative)?;
-    let values = coord.labels()?;
-    let mask: Vec<bool> = values
-        .nums()
-        .map(|v| low.is_none_or(|x| v.ge(x)) && high.is_none_or(|x| v.le(x)))
-        .collect();
+    let mask = coord.labels()?.within(low, high);
     if !mask.iter().any(|x| *x) {
         return Ok((Chosen::Empty, Indexer::Mask(mask)));
     }
@@ -223,6 +247,7 @@ fn select_mask(
 
 /// The samples inside `[v1, v2]` of one stored run (`_window`).
 fn window(coord: &NumericCoord, v1: Option<Num>, v2: Option<Num>) -> Result<Slice> {
+    negatable(coord)?;
     let values = coord.labels()?;
     let n = values.len();
     let (low, high) = if coord.reverse_sorted()? {
@@ -615,7 +640,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
     let simple = (grid.k0, grid.stride, grid.parent) == (0, 1, None)
         && *dtype == DType::F64
         && !coord.dtype.big_endian;
-    let mut out = Builder::new(&out_dtype, values.len()).expect("numeric");
+    let numbers = |out: Vec<Num>| Ok(Column::from_nums(&out_dtype, out).expect("numeric"));
     if simple && values.len() == 1 {
         let spacing = (last - first) / ((grid.count - 1).max(1) as f64);
         let value = values.get(0).as_f64();
@@ -631,8 +656,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
             index * spacing + first
         };
         let near = 0.0 <= index && index < grid.count as f64 && (label - value).abs() <= slack;
-        out.push(if near { Num::f64(label) } else { values.get(0) });
-        return Ok(out.finish());
+        return numbers(vec![if near { Num::f64(label) } else { values.get(0) }]);
     }
     let indices: Vec<i64> = values
         .nums()
@@ -648,11 +672,11 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
         })
         .collect();
     let labels = grid.labels(&indices, dtype)?;
-    for (label, value) in labels.nums().zip(values.nums()) {
+    let near = |(label, value): (Num, Num)| {
         let near = (label.as_f64() - value.as_f64()).abs() <= slack;
-        out.push(if near { label } else { value });
-    }
-    Ok(out.finish())
+        if near { label } else { value }
+    };
+    numbers(labels.nums().zip(values.nums()).map(near).collect())
 }
 
 /// Values relative to the coordinate's ends (`relative=True`), in a dtype
@@ -672,7 +696,8 @@ pub fn relative_values(coord: &NumericCoord, values: &Column) -> Result<Column> 
 /// `select` by an array of values: a mask of the labels it holds.
 pub fn select_values(coord: &NumericCoord, values: &Column) -> Result<Selected> {
     let probes = onto_grid(coord, values)?;
-    let mask = isin(coord.labels()?, &probes);
+    coord.labels()?.meets(&probes)?;
+    let mask = coord.labels()?.isin(&probes);
     Ok((Chosen::Index, Indexer::Mask(mask)))
 }
 
@@ -687,18 +712,6 @@ pub fn select_samples(coord: &NumericCoord, positions: &[i64]) -> Result<Selecte
     Ok((Chosen::Index, Indexer::Mask(mask)))
 }
 
-/// `np.isin(labels, probes)`: equality in the promoted type, NaN matching nothing.
-pub fn isin(labels: &Column, probes: &Column) -> Vec<bool> {
-    let mut sorted: Vec<Num> = probes.nums().filter(|x| !x.is_null()).collect();
-    sorted.sort_by(|a, b| a.compare(*b).unwrap_or(Ordering::Equal));
-    crate::pool::map(labels.len(), |i| {
-        let v = labels.get(i);
-        sorted
-            .binary_search_by(|p| p.compare(v).unwrap_or(Ordering::Less))
-            .is_ok()
-    })
-}
-
 /// `order` by an array of values: the positions of the labels in that order,
 /// found exactly; the coordinate is `coord[positions]`.
 pub fn order_values(
@@ -708,7 +721,8 @@ pub fn order_values(
 ) -> Result<Vec<i64>> {
     let labels = coord.labels()?;
     let probes = onto_grid(coord, values)?;
-    let held = isin(&probes, labels);
+    labels.meets(&probes)?;
+    let held = probes.isin(labels);
     let missing: Vec<Num> = probes
         .nums()
         .zip(&held)

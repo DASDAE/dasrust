@@ -21,14 +21,34 @@ pub fn owned_bytes() -> usize {
     OWNED.load(Ordering::Relaxed)
 }
 
-/// A number type numpy stores, read in place: every bit pattern is a value.
-pub trait Native: Copy + PartialEq + PartialOrd + Send + Sync + fmt::Debug + 'static {
+mod sealed {
+    /// The primitive number types, which alone are `Native`.
+    pub trait Primitive {}
+}
+
+/// A number type numpy stores, read in place: every bit pattern is a value
+/// and every byte is initialized, as only the primitive numbers promise, so
+/// no other type can be one.
+///
+/// ```compile_fail
+/// #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+/// struct Padded(u8, u32);
+/// impl daso3_core::values::column::Native for Padded {
+///     fn swapped(self) -> Self {
+///         self
+///     }
+/// }
+/// ```
+pub trait Native:
+    sealed::Primitive + Copy + PartialEq + PartialOrd + Send + Sync + fmt::Debug + 'static
+{
     /// The value with its bytes reversed, as a big-endian array holds it.
     fn swapped(self) -> Self;
 }
 
 macro_rules! native_ints {
     ($($t:ty),*) => {$(
+        impl sealed::Primitive for $t {}
         impl Native for $t {
             fn swapped(self) -> Self {
                 self.swap_bytes()
@@ -37,6 +57,9 @@ macro_rules! native_ints {
     )*};
 }
 native_ints!(i8, i16, i32, i64, u8, u16, u32, u64);
+
+impl sealed::Primitive for f32 {}
+impl sealed::Primitive for f64 {}
 
 impl Native for f32 {
     fn swapped(self) -> Self {

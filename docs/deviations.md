@@ -16,6 +16,12 @@ dascore builds `get_coord(shape=(1 << 64,))` and raises Python's OverflowError (
 
 Test: `tests/core/test_review_r2.py::TestShapes::test_a_length_past_an_index`.
 
+### A stride past an i64 is held at its limit
+
+A stored window's stride is an i64. Stepping a one-sample window of stride `1 << 62` by four gives dascore's `Labels` a stride of `1 << 64`, a Python int; daso3 holds it at `2**63 - 1`. The window reads the same sample either way, but the run's `stride` and the coordinate's `data_id` differ.
+
+Test: `tests/core/test_review_r2.py::TestWindows::test_a_stride_past_an_i64_is_held_at_its_limit`.
+
 ### A spool envelope of a lone surrogate replaces it
 
 A string coordinate keeps a label holding a lone surrogate as Python holds it. A memory spool's envelope of it is UTF-8 text, so `get_contents` shows the surrogate as U+FFFD; dascore's memory spool writes the label to SQLite, which refuses it with UnicodeEncodeError.

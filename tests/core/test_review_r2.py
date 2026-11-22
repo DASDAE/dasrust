@@ -81,6 +81,14 @@ class TestWindows:
 
         both(build)
 
+    def test_a_stride_past_an_i64_is_held_at_its_limit(self):
+        """A one-sample window's stride past i64 reads the same (a deviation)."""
+        source = {"k": np.array([2.0])}
+        coord = daso3.core.get_coord(runs=[Labels("k", 1, 0, 1 << 62)], sources=source)
+        stepped = coord[::4]
+        assert stepped.runs[0].stride == np.iinfo(np.int64).max
+        assert list(stepped.values) == [2.0]
+
 
 class TestShapes:
     """Shapes are counted as Python counts them."""

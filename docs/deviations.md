@@ -126,6 +126,12 @@ A stored source states the `(mtime_ns, size_bytes)` its metadata were read under
 
 Test: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`.
 
+### A spool's rows read their data when asked
+
+A spool's row is a patch whose data are a lazy array, read when its data are asked for. dascore's spool reads each row's data as it hands the patch out, unless it reads lazily (`reading_lazily`), so a file whose stored data the coordinates do not shape (an H5Simple file whose `dims` attr names them the other way round) raises `InvalidFiberIOError` at `list(spool)` in dascore and at `patch.data` in daso3, with the message dascore gives when it reads lazily.
+
+Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
+
 ### A lazy array fills once and holds its array read-only
 
 `np.asarray` of daso3's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.

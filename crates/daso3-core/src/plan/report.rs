@@ -11,15 +11,59 @@ use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
 use crate::values::text::{py_float, py_repr};
 
+/// The numpy kind a dimension's envelopes are held in, which decides the
+/// dtype a tolerance or a length is read in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelKind {
+    /// `datetime64[ns]`.
+    Instant,
+    /// `timedelta64[ns]`.
+    Duration,
+    /// `int64`.
+    Int,
+    /// `float64`.
+    Float,
+}
+
+impl LabelKind {
+    /// The kind of a family's envelopes; numbers counted in ticks are ints.
+    pub fn of(family: Family, ticks: bool) -> LabelKind {
+        match family {
+            Family::Time => LabelKind::Instant,
+            Family::Dur => LabelKind::Duration,
+            _ if ticks => LabelKind::Int,
+            _ => LabelKind::Float,
+        }
+    }
+
+    pub fn is_time(self) -> bool {
+        matches!(self, LabelKind::Instant | LabelKind::Duration)
+    }
+
+    /// numpy's name for the kind's dtype.
+    pub fn dtype(self) -> &'static str {
+        match self {
+            LabelKind::Instant => "datetime64[ns]",
+            LabelKind::Duration => "timedelta64[ns]",
+            LabelKind::Int => "int64",
+            LabelKind::Float => "float64",
+        }
+    }
+}
+
 /// What resolves a tolerance in one cell's own units, which needs pint.
 pub trait Tolerances {
     /// Read the tolerance and `max_shift` the caller gave, once the
     /// relation is ready; the seam slack in steps.
     fn begin(&mut self) -> Result<f64>;
-    /// The tolerance for a cell whose envelopes are of numpy kind `kind`
-    /// ('M', 'm', 'f' or 'i') in `units` (None for none, `Some(None)`
-    /// where the frame has no units column at all).
-    fn resolve(&mut self, kind: char, units: Option<Option<&str>>) -> Result<Option<Tolerance>>;
+    /// The tolerance for a cell whose envelopes are of `kind` in `units`
+    /// (None for none, `Some(None)` where the frame has no units column at
+    /// all).
+    fn resolve(
+        &mut self,
+        kind: LabelKind,
+        units: Option<Option<&str>>,
+    ) -> Result<Option<Tolerance>>;
 }
 
 /// How a report groups and judges rows.
@@ -414,11 +458,7 @@ fn judge(
     let family = read.family.expect("a cell holds envelopes");
     let positions: Vec<usize> = sub.iter().map(|&k| items[k].pos).collect();
     let int_ticks = family == Family::Num && along::counts_ticks(read, &positions);
-    let kind = match family {
-        Family::Time => 'M',
-        Family::Dur => 'm',
-        _ => 'f',
-    };
+    let kind = LabelKind::of(family, false);
     let first_units = read.units[items[sub[0]].pos].as_deref();
     let tolerance = tolerances.resolve(kind, Some(first_units))?;
     let ticks = matches!(family, Family::Time | Family::Dur) || int_ticks;

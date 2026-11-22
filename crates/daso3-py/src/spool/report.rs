@@ -4,7 +4,7 @@
 
 use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::Units;
-use daso3_core::plan::report::{self, Args, Cell, Labels, Report, Tolerances};
+use daso3_core::plan::report::{self, Args, Cell, LabelKind, Labels, Report, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Family;
 use pyo3::prelude::*;
@@ -115,18 +115,16 @@ impl<'py> PyTolerances<'py> {
             .extract()
     }
 
-    fn resolved(&mut self, kind: char, units: Option<Option<&str>>) -> PyResult<Option<Tolerance>> {
+    fn resolved(
+        &mut self,
+        kind: LabelKind,
+        units: Option<Option<&str>>,
+    ) -> PyResult<Option<Tolerance>> {
         let py = self.py;
         let Some(gap) = &self.gap else {
             return Ok(None);
         };
-        let dtype = match kind {
-            'M' => "datetime64[ns]",
-            'm' => "timedelta64[ns]",
-            'i' => "int64",
-            _ => "float64",
-        };
-        let dtype = numpy(py)?.getattr("dtype")?.call1((dtype,))?;
+        let dtype = numpy(py)?.getattr("dtype")?.call1((kind.dtype(),))?;
         let units = match units {
             None => py.Ellipsis().into_bound(py),
             Some(None) => py.None().into_bound(py),
@@ -166,7 +164,7 @@ impl Tolerances for PyTolerances<'_> {
 
     fn resolve(
         &mut self,
-        kind: char,
+        kind: LabelKind,
         units: Option<Option<&str>>,
     ) -> PlanResult<Option<Tolerance>> {
         self.resolved(kind, units).map_err(host)

@@ -12,7 +12,7 @@ use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::Units;
 use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo, Stretch};
 use daso3_core::plan::derived;
-use daso3_core::plan::report::Tolerances;
+use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Relation, Resolver};
@@ -105,7 +105,7 @@ impl Tolerances for PyHost<'_> {
 
     fn resolve(
         &mut self,
-        kind: char,
+        kind: LabelKind,
         units: Option<Option<&str>>,
     ) -> PlanResult<Option<Tolerance>> {
         self.tolerances.resolve(kind, units)
@@ -119,7 +119,7 @@ impl<'py> PyHost<'py> {
         let py = x.py();
         let kind = part.kind;
         let quantity = python!(py, "dascore.units", "Quantity")?;
-        let time = kind == 'M' || kind == 'm';
+        let time = kind.is_time();
         if x.is_instance(quantity)? {
             if python!(py, "dascore.units", "is_data_size")?
                 .call1((x,))?
@@ -140,7 +140,7 @@ impl<'py> PyHost<'py> {
                 );
                 return Err(dascore(py, "UnitError", msg));
             }
-            let dtype = numpy(py)?.getattr("dtype")?.call1((dtype_of(kind),))?;
+            let dtype = numpy(py)?.getattr("dtype")?.call1((kind.dtype(),))?;
             let units = match part.units {
                 Some(u) => PyString::new(py, u).into_any(),
                 None => py.None().into_bound(py),
@@ -155,16 +155,6 @@ impl<'py> PyHost<'py> {
             return Ok(Length::Num(coerced(&out, time)?));
         }
         Ok(Length::Num(coerced(x, time)?))
-    }
-}
-
-/// A numpy dtype spelling of a kind.
-fn dtype_of(kind: char) -> &'static str {
-    match kind {
-        'M' => "datetime64[ns]",
-        'm' => "timedelta64[ns]",
-        'i' => "int64",
-        _ => "float64",
     }
 }
 

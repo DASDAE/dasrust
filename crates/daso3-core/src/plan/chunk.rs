@@ -12,7 +12,7 @@ use super::cells::{Key, frame_columns, values};
 use super::grids::Grid;
 use super::lattice::Label;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
-use super::report::{Tolerances, adopt, cell_labels, group_names};
+use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
 use super::seams::{SeamInput, seams};
 use crate::coords::exact_grid::ExactGrid;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
@@ -92,8 +92,8 @@ pub enum Length {
 /// What a partition's length is resolved against.
 pub struct PartInfo<'a> {
     pub units: Option<&'a str>,
-    /// The numpy kind of the frame's envelopes ('M', 'm', 'i' or 'f').
-    pub kind: char,
+    /// The numpy kind of the frame's envelopes.
+    pub kind: LabelKind,
 }
 
 /// What resolves the caller's arguments, which needs Python.
@@ -354,12 +354,7 @@ fn plan_as<T: Label>(
     let codes = cell_labels::<T>(rel, read, items, group, args.sampling_tolerance);
     let (steps, adopted) = adopt(items, &codes);
     let max_shift = Tolerances::begin(host)?;
-    let kind = match family {
-        Family::Time => 'M',
-        Family::Dur => 'm',
-        _ if T::TICKS => 'i',
-        _ => 'f',
-    };
+    let kind = LabelKind::of(family, T::TICKS);
     let n_cells = codes.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
     let mut tolerance = vec![None; n_cells];
     let mut resolved = vec![false; n_cells];
@@ -799,7 +794,7 @@ fn part_cut<T: Label>(
     planner: &Planner<T>,
     items: &[Item],
     part: usize,
-    kind: char,
+    kind: LabelKind,
     host: &mut dyn Host,
     clamped: &mut usize,
 ) -> Result<Cut> {
@@ -817,7 +812,7 @@ fn part_cut<T: Label>(
         kind,
     };
     let (length, overlap) = host.lengths(&info)?;
-    let time = kind == 'M' || kind == 'm';
+    let time = kind.is_time();
     // the partition's smallest step, or its grid's spacing floored to a tick
     let size_step: f64 = match &planner.grids[part] {
         Grid::Exact(g) => (g.num.abs() / g.den) as f64,

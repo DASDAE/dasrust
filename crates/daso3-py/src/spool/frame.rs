@@ -1,14 +1,19 @@
 //! The pandas edge: a relation presented as dascore's `get_contents` frame,
-//! its columns in dascore's order and of dascore's dtypes.
+//! its columns in dascore's order. Outside the base and hot columns, a
+//! column's dtype follows the kind of value it holds in the spool, not the
+//! rows presented (`docs/deviations.md`): a units column holds objects;
+//! another coordinate's envelopes and an attr hold their kind's dtype, or
+//! objects where the spool holds them in several kinds.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow_array::{Array, StringArray};
+use daso3_core::catalog::view::Meta;
 use daso3_core::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation};
 use daso3_core::values::NAT;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyByteArray, PyDict, PyList, PyString};
 
 use super::select::stateable_dtype;
 use crate::convert::numpy;
@@ -18,35 +23,41 @@ fn pandas(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     Ok(py.import("pandas")?.into_any())
 }
 
-/// A numpy array of plain values, copied once.
-fn typed<'py, T: Copy>(py: Python<'py>, values: &[T], dtype: &str) -> PyResult<Bound<'py, PyAny>> {
-    // SAFETY: plain numbers, read as their bytes.
-    let bytes =
-        unsafe { std::slice::from_raw_parts(values.as_ptr() as *const u8, size_of_val(values)) };
-    let bytes = PyBytes::new(py, bytes);
-    numpy(py)?
-        .getattr("frombuffer")?
-        .call1((bytes, dtype))?
-        .call_method0("copy")
+/// A writable numpy array of eight-byte values, each written once into
+/// the buffer it views.
+pub(super) fn written<'py>(
+    py: Python<'py>,
+    values: impl ExactSizeIterator<Item = [u8; 8]>,
+    dtype: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let bytes = PyByteArray::new_with(py, values.len() * 8, |buffer| {
+        for (slot, value) in buffer.chunks_exact_mut(8).zip(values) {
+            slot.copy_from_slice(&value);
+        }
+        Ok(())
+    })?;
+    numpy(py)?.getattr("frombuffer")?.call1((bytes, dtype))
 }
 
 /// A float64 array, NaN for nulls.
-fn floats<'py>(
+pub(super) fn floats<'py>(
     py: Python<'py>,
-    values: impl Iterator<Item = Option<f64>>,
+    values: impl ExactSizeIterator<Item = Option<f64>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let v: Vec<f64> = values.map(|x| x.unwrap_or(f64::NAN)).collect();
-    typed(py, &v, "float64")
+    written(
+        py,
+        values.map(|x| x.unwrap_or(f64::NAN).to_ne_bytes()),
+        "float64",
+    )
 }
 
 /// A datetime64[ns] or timedelta64[ns] array, NaT for nulls.
-fn ticks<'py>(
+pub(super) fn ticks<'py>(
     py: Python<'py>,
-    values: impl Iterator<Item = Option<i64>>,
+    values: impl ExactSizeIterator<Item = Option<i64>>,
     dtype: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let v: Vec<i64> = values.map(|x| x.unwrap_or(NAT)).collect();
-    typed(py, &v, dtype)
+    written(py, values.map(|x| x.unwrap_or(NAT).to_ne_bytes()), dtype)
 }
 
 /// Python strings, one object per distinct text.
@@ -98,8 +109,20 @@ impl<'py> Texts<'py> {
     }
 }
 
+/// A column of these items that pandas keeps as objects.
+fn object_series<'py>(
+    py: Python<'py>,
+    items: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let kwargs = [("dtype", "object")].into_py_dict(py)?;
+    python!(py, "pandas", "Series")?.call((objects(py, items)?,), Some(&kwargs))
+}
+
 /// An object numpy array of these items.
-fn objects<'py>(py: Python<'py>, items: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn objects<'py>(
+    py: Python<'py>,
+    items: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
     let list = PyList::new(py, items)?;
     let np = numpy(py)?;
     let out = np.getattr("empty")?.call1((list.len(), "object"))?;
@@ -107,69 +130,130 @@ fn objects<'py>(py: Python<'py>, items: Vec<Bound<'py, PyAny>>) -> PyResult<Boun
     Ok(out)
 }
 
-/// The rows' values of a family's bound column, as Python objects the way
-/// dascore's relation holds envelopes: floats, Timestamps, Timedeltas, text.
-fn envelope_objects<'py>(
+/// A bound as the Python object a column of several kinds holds: a float,
+/// a Timestamp, a Timedelta or text.
+fn bound_object<'py>(
     py: Python<'py>,
     bounds: &Bounds,
     family: Family,
-    rows: &[usize],
+    i: usize,
     step: bool,
     texts: &mut Texts<'py>,
-) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let ts = python!(py, "pandas", "Timestamp")?;
-    let td = python!(py, "pandas", "Timedelta")?;
-    rows.iter()
-        .map(|&i| {
-            if bounds.is_null(i) {
-                return Ok(py.None().into_bound(py));
-            }
-            Ok(match bounds {
-                Bounds::Num(a) => a.value(i).into_pyobject(py)?.into_any(),
-                Bounds::Ticks(a) if family == Family::Time && !step => ts.call1((a.value(i),))?,
-                Bounds::Ticks(a) => td.call1((a.value(i),))?,
-                Bounds::Str(a) => texts.get(a.value(i)),
-            })
-        })
-        .collect()
-}
-
-/// `patch_row.map({held row: value})`, as dascore pivots a coordinate's
-/// per-row values: the held rows' values inferred as one Series, nulls
-/// elsewhere.
-fn mapped<'py>(
-    py: Python<'py>,
-    n: usize,
-    held: &[usize],
-    values: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let pd = pandas(py)?;
-    let mapping = PyDict::new(py);
-    for (k, v) in held.iter().zip(values) {
-        mapping.set_item(k, v)?;
+    if bounds.is_null(i) {
+        return Ok(py.None().into_bound(py));
     }
-    let rows: Vec<usize> = (0..n).collect();
-    let series = pd.getattr("Series")?.call1((PyList::new(py, rows)?,))?;
-    series.call_method1("map", (mapping,))
+    Ok(match bounds {
+        Bounds::Num(a) => a.value(i).into_pyobject(py)?.into_any(),
+        Bounds::Ticks(a) if family == Family::Time && !step => {
+            python!(py, "pandas", "Timestamp")?.call1((a.value(i),))?
+        }
+        Bounds::Ticks(a) => python!(py, "pandas", "Timedelta")?.call1((a.value(i),))?,
+        Bounds::Str(a) => texts.get(a.value(i)),
+    })
 }
 
-/// The presented frame of a relation.
+/// The families the spool holds a coordinate name in.
+fn families(meta: &Meta, name: &str) -> Vec<Family> {
+    let mut out = vec![];
+    for c in meta.coords.iter().filter(|c| &*c.name == name) {
+        if let Some(f) = Family::of(&c.kind, c.relative)
+            && !out.contains(&f)
+        {
+            out.push(f);
+        }
+    }
+    out
+}
+
+/// A coordinate's min, max and step columns over the rows holding it in
+/// one of `families`: that family's dtype, or objects for several.
+fn envelopes<'py, 'a>(
+    py: Python<'py>,
+    rel: &'a Relation,
+    name: &'a str,
+    families: &[Family],
+    texts: &mut Texts<'py>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let n = rel.len();
+    let holding: Vec<Option<&CoordCol>> = (0..n)
+        .map(|i| {
+            rel.coords_named(name)
+                .find(|c| families.contains(&c.family) && c.held(i))
+        })
+        .collect();
+    let mut out = vec![];
+    for which in 0..3 {
+        let bound = |c: &'a CoordCol| -> &'a Bounds { [&c.lo, &c.hi, &c.step][which] };
+        let column = match families {
+            [Family::Num] => floats(
+                py,
+                holding.iter().enumerate().map(|(i, c)| match c.map(bound) {
+                    Some(Bounds::Num(a)) if a.is_valid(i) => Some(a.value(i)),
+                    _ => None,
+                }),
+            )?,
+            [family @ (Family::Time | Family::Dur)] => {
+                let dtype = if *family == Family::Time && which < 2 {
+                    "datetime64[ns]"
+                } else {
+                    "timedelta64[ns]"
+                };
+                let values = holding.iter().enumerate().map(|(i, c)| match c.map(bound) {
+                    Some(Bounds::Ticks(a)) if a.is_valid(i) => Some(a.value(i)),
+                    _ => None,
+                });
+                ticks(py, values, dtype)?
+            }
+            [Family::Str] => {
+                let values: StringArray = holding
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| match c.map(bound) {
+                        Some(Bounds::Str(a)) if a.is_valid(i) => Some(a.value(i)),
+                        _ => None,
+                    })
+                    .collect();
+                let nan = f64::NAN.into_pyobject(py)?.into_any();
+                text_series(py, texts.column(&values, &nan)?)?
+            }
+            _ => {
+                let items = holding
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| match c {
+                        Some(c) => bound_object(py, bound(c), c.family, i, which == 2, texts),
+                        None => Ok(py.None().into_bound(py)),
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                object_series(py, items)?
+            }
+        };
+        out.push(column);
+    }
+    Ok(out)
+}
+
+/// A column of text as pandas' `str` dtype.
+fn text_series<'py>(py: Python<'py>, values: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    python!(py, "pandas", "Series")?.call((values,), Some(&[("dtype", "str")].into_py_dict(py)?))
+}
+
+/// The presented frame of a relation, the candidates it was kept from
+/// deciding which columns it has, and what the spool holds their dtypes.
 pub fn frame<'py>(
     py: Python<'py>,
     rel: &Relation,
     cands: &Relation,
-    any_units: bool,
+    meta: &Meta,
 ) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
-    // dtypes are decided on the candidates, before the log trims them
     let n = rel.len();
     let nc = cands.len();
     let pd = pandas(py)?;
     let mut texts = Texts::new(py);
     let none = py.None().into_bound(py);
-    let nan = f64::NAN.into_pyobject(py)?.into_any();
     let mut cols: Vec<(String, Bound<'py, PyAny>)> = vec![];
     let r = &rel.rows;
-    let empty_objects = |py: Python<'py>| -> PyResult<Bound<'py, PyAny>> { objects(py, vec![]) };
     for (name, values) in [
         ("source_path", &r.source_path),
         ("source_format", &r.source_format),
@@ -179,15 +263,14 @@ pub fn frame<'py>(
         ("dtype", &r.dtype),
     ] {
         let column = if nc == 0 {
-            empty_objects(py)?
+            objects(py, vec![])?
         } else {
             texts.column(values, &none)?
         };
         cols.push((name.into(), column));
     }
-    let forgot = |i: usize| r.forgot.value(i);
     let sizes: Vec<Option<i64>> = (0..n)
-        .map(|i| (!forgot(i) && r.data_size.is_valid(i)).then(|| r.data_size.value(i)))
+        .map(|i| (!r.forgot.value(i) && r.data_size.is_valid(i)).then(|| r.data_size.value(i)))
         .collect();
     let size_col = if sizes.iter().any(Option::is_none) {
         let values = floats(py, sizes.iter().map(|x| x.map(|v| v as f64)))?;
@@ -195,161 +278,78 @@ pub fn frame<'py>(
             .call1((values,))?
             .call_method1("astype", ("Int64",))?
     } else {
-        let v: Vec<i64> = sizes.iter().map(|x| x.unwrap_or(0)).collect();
-        typed(py, &v, "int64")?
+        written(
+            py,
+            sizes.iter().map(|x| x.unwrap_or(0).to_ne_bytes()),
+            "int64",
+        )?
     };
     cols.push(("data_size".into(), size_col));
     // the hot envelopes: absolute times and numeric distances
-    let time = rel
-        .coords
-        .iter()
-        .find(|c| &*c.name == "time" && c.family == Family::Time);
-    let distance = rel
-        .coords
-        .iter()
-        .find(|c| &*c.name == "distance" && c.family == Family::Num);
-    let tick_col = |c: Option<&CoordCol>, b: fn(&CoordCol) -> &Bounds| -> Vec<Option<i64>> {
-        (0..n)
-            .map(|i| {
-                c.and_then(|c| match b(c) {
-                    Bounds::Ticks(a) if c.held(i) && a.is_valid(i) => Some(a.value(i)),
-                    _ => None,
-                })
-            })
-            .collect()
-    };
-    let float_col = |c: Option<&CoordCol>, b: fn(&CoordCol) -> &Bounds| -> Vec<Option<f64>> {
-        (0..n)
-            .map(|i| {
-                c.and_then(|c| match b(c) {
-                    Bounds::Num(a) if c.held(i) && a.is_valid(i) => Some(a.value(i)),
-                    _ => None,
-                })
-            })
-            .collect()
-    };
-    fn lo(c: &CoordCol) -> &Bounds {
-        &c.lo
-    }
-    fn hi(c: &CoordCol) -> &Bounds {
-        &c.hi
-    }
-    fn step(c: &CoordCol) -> &Bounds {
-        &c.step
-    }
     let mut at: HashMap<String, usize> = HashMap::new();
-    for (name, b, kind) in [
-        ("time_min", lo as fn(&CoordCol) -> &Bounds, "M"),
-        ("time_max", hi, "M"),
-        ("time_step", step, "m"),
-    ] {
-        let dtype = if kind == "M" {
-            "datetime64[ns]"
+    for (name, family) in [("time", Family::Time), ("distance", Family::Num)] {
+        let shown = if nc == 0 && family == Family::Num {
+            vec![written(py, std::iter::empty(), "int64")?; 3]
         } else {
-            "timedelta64[ns]"
+            envelopes(py, rel, name, &[family], &mut texts)?
         };
-        at.insert(name.into(), cols.len());
-        cols.push((
-            name.into(),
-            ticks(py, tick_col(time, b).into_iter(), dtype)?,
-        ));
+        for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
+            at.insert(format!("{name}{suffix}"), cols.len());
+            cols.push((format!("{name}{suffix}"), column));
+        }
     }
-    for (name, b) in [
-        ("distance_min", lo as fn(&CoordCol) -> &Bounds),
-        ("distance_max", hi),
-        ("distance_step", step),
-    ] {
-        at.insert(name.into(), cols.len());
-        let column = if nc == 0 {
-            typed::<i64>(py, &[], "int64")?
-        } else {
-            floats(py, float_col(distance, b).into_iter())?
-        };
-        cols.push((name.into(), column));
-    }
-    // each coordinate the rows hold, by name
+    // each coordinate the candidates hold, by name
     let names: BTreeSet<Arc<str>> = cands
         .coords
         .iter()
         .filter(|c| (0..nc).any(|i| c.held(i)))
         .map(|c| c.name.clone())
         .collect();
-    let mut coord_columns: Vec<String> = vec![];
-    if nc > 0 {
-        for name in &names {
-            let parts: Vec<&CoordCol> = rel.coords_named(name).collect();
-            let held: Vec<(usize, &CoordCol)> = (0..n)
-                .filter_map(|i| parts.iter().find(|c| c.held(i)).map(|c| (i, *c)))
-                .collect();
-            let cparts: Vec<&CoordCol> = cands.coords_named(name).collect();
-            let cheld: Vec<(usize, &CoordCol)> = (0..nc)
-                .filter_map(|i| cparts.iter().find(|c| c.held(i)).map(|c| (i, *c)))
-                .collect();
-            if !cheld
-                .iter()
-                .any(|(i, c)| c.dtype.is_valid(*i) && stateable_dtype(c.dtype.value(*i)))
-            {
-                continue;
+    for name in names.iter().filter(|_| nc > 0) {
+        let stateable = cands.coords_named(name).any(|c| {
+            (0..nc).any(|i| c.held(i) && c.dtype.is_valid(i) && stateable_dtype(c.dtype.value(i)))
+        });
+        if !stateable {
+            continue;
+        }
+        let units: Vec<Bound<'py, PyAny>> = (0..n)
+            .map(|i| {
+                let stated = rel
+                    .coords_named(name)
+                    .find(|c| c.held(i) && c.units.is_valid(i));
+                stated.map_or(none.clone(), |c| texts.get(c.units.value(i)))
+            })
+            .collect();
+        cols.push((format!("{name}_units"), object_series(py, units)?));
+        let hot = match &**name {
+            "time" => Some(Family::Time),
+            "distance" => Some(Family::Num),
+            _ => None,
+        };
+        if let Some(hot) = hot {
+            // the hot columns show the candidates' other families where none
+            // holds the hot one's envelopes, typed as dascore's are
+            let mut others: Vec<Family> = vec![];
+            for c in cands.coords_named(name) {
+                if c.family != hot && (0..nc).any(|i| c.held(i)) && !others.contains(&c.family) {
+                    others.push(c.family);
+                }
             }
-            // units: text where any row states some, else objects
-            let units: Vec<Option<&str>> = held
-                .iter()
-                .map(|(i, c)| c.units.is_valid(*i).then(|| c.units.value(*i)))
-                .collect();
-            let stated = cheld.iter().any(|(i, c)| c.units.is_valid(*i));
-            let column = if stated {
-                let mut all: Vec<Option<&str>> = vec![None; n];
-                for ((i, _), u) in held.iter().zip(&units) {
-                    all[*i] = *u;
+            let shows_hot = cands
+                .coords_named(name)
+                .filter(|c| c.family == hot)
+                .any(|c| (0..nc).any(|i| c.held(i) && !c.lo.is_null(i)));
+            if !shows_hot && !others.is_empty() {
+                let shown = envelopes(py, rel, name, &others, &mut texts)?;
+                for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
+                    cols[at[&format!("{name}{suffix}")]].1 = column;
                 }
-                // text, even where every unit the candidates state is trimmed away
-                let column = texts.column(&StringArray::from(all), &nan)?;
-                pd.getattr("Series")?
-                    .call((column,), Some(&[("dtype", "str")].into_py_dict(py)?))?
-            } else if any_units {
-                floats(py, std::iter::repeat_n(None, n))?
-            } else {
-                let mut items = vec![nan.clone(); n];
-                for (i, _) in &held {
-                    items[*i] = none.clone();
-                }
-                objects(py, items)?
-            };
-            let units_name = format!("{name}_units");
-            coord_columns.push(units_name.clone());
-            cols.push((units_name, column));
-            let hot_name = &**name == "time" || &**name == "distance";
-            if hot_name {
-                let family = if &**name == "time" {
-                    Family::Time
-                } else {
-                    Family::Num
-                };
-                let hot = cands
-                    .coords
-                    .iter()
-                    .find(|c| c.name == *name && c.family == family);
-                let all_null = hot.is_none_or(|c| (0..nc).all(|i| !c.held(i) || c.lo.is_null(i)));
-                if !all_null {
-                    continue;
-                }
-                let replaced = envelopes(py, (n, &held), (nc, &cheld), &mut texts)?;
-                for (suffix, values) in ["_min", "_max", "_step"].iter().zip(replaced) {
-                    let key = format!("{name}{suffix}");
-                    cols[at[&key]].1 = values;
-                }
-                continue;
             }
-            for (suffix, values) in ["_min", "_max", "_step"].iter().zip(envelopes(
-                py,
-                (n, &held),
-                (nc, &cheld),
-                &mut texts,
-            )?) {
-                let key = format!("{name}{suffix}");
-                coord_columns.push(key.clone());
-                cols.push((key, values));
-            }
+            continue;
+        }
+        let shown = envelopes(py, rel, name, &families(meta, name), &mut texts)?;
+        for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
+            cols.push((format!("{name}{suffix}"), column));
         }
     }
     // attrs, an attr named as a column the frame holds left out
@@ -373,29 +373,19 @@ pub fn frame<'py>(
             continue;
         }
         let parts: Vec<_> = rel.attrs_named(name).collect();
-        let cpart = cands.attrs_named(name).next().expect("the same columns");
-        let column =
-            if nc == 0 && !matches!(parts[0].values, AttrValues::Bool(_) | AttrValues::Ticks(_)) {
-                empty_objects(py)?
-            } else if parts.len() == 1 {
-                let held = (0..nc).any(|i| cpart.values.is_valid(i));
-                attr_column(py, &pd, parts[0], rel, held, &mut texts)?
-            } else {
+        let column = match parts.as_slice() {
+            [one] => attr_column(py, &pd, one, rel, &mut texts)?,
+            _ => {
+                let nan = f64::NAN.into_pyobject(py)?.into_any();
                 let items = (0..n)
-                    .map(|i| {
-                        for a in &parts {
-                            if a.values.is_valid(i) {
-                                return attr_object(py, a, i, &mut texts);
-                            }
-                        }
-                        Ok(nan.clone())
+                    .map(|i| match parts.iter().find(|a| a.values.is_valid(i)) {
+                        Some(a) => attr_object(py, a, i, &mut texts),
+                        None => Ok(nan.clone()),
                     })
                     .collect::<PyResult<Vec<_>>>()?;
-                pd.getattr("Series")?.call(
-                    (objects(py, items)?,),
-                    Some(&[("dtype", "object")].into_py_dict(py)?),
-                )?
-            };
+                object_series(py, items)?
+            }
+        };
         cols.push((name.to_string(), column));
     }
     let dict = PyDict::new(py);
@@ -408,18 +398,16 @@ pub fn frame<'py>(
 
 use pyo3::types::IntoPyDict;
 
-/// A single-kind attr column, as dascore's flat relation holds one.
+/// A single-kind attr column, in its kind's dtype.
 fn attr_column<'py>(
     py: Python<'py>,
     pd: &Bound<'py, PyAny>,
     a: &daso3_core::relation::AttrCol,
     rel: &Relation,
-    held: bool,
     texts: &mut Texts<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let n = rel.len();
     Ok(match &a.values {
-        AttrValues::Num(_) if !held => objects(py, vec![py.None().into_bound(py); n])?,
         AttrValues::Num(v) => floats(py, (0..n).map(|i| v.is_valid(i).then(|| v.value(i))))?,
         AttrValues::Ticks(v) => {
             let dtype = if a.kind == Kind::Time {
@@ -431,14 +419,11 @@ fn attr_column<'py>(
         }
         AttrValues::Bool(v) => {
             let items = (0..n)
-                .map(|i| {
-                    if v.is_valid(i) {
-                        pyo3::types::PyBool::new(py, v.value(i))
-                            .to_owned()
-                            .into_any()
-                    } else {
-                        py.None().into_bound(py)
-                    }
+                .map(|i| match v.is_valid(i) {
+                    true => pyo3::types::PyBool::new(py, v.value(i))
+                        .to_owned()
+                        .into_any(),
+                    false => py.None().into_bound(py),
                 })
                 .collect::<Vec<_>>();
             pd.getattr("array")?.call(
@@ -449,7 +434,6 @@ fn attr_column<'py>(
         AttrValues::Str(v) => {
             // missing text is "", unless a trim forgot the row's data id
             let empty = texts.get("");
-            let any = held;
             let items = (0..n)
                 .map(|i| {
                     if &*a.name == "data_id" && rel.rows.forgot.value(i) {
@@ -461,19 +445,12 @@ fn attr_column<'py>(
                     }
                 })
                 .collect::<Vec<_>>();
-            let array = objects(py, items)?;
-            if any {
-                pd.getattr("Series")?
-                    .call((array,), Some(&[("dtype", "str")].into_py_dict(py)?))?
-            } else {
-                pd.getattr("Series")?
-                    .call((array,), Some(&[("dtype", "object")].into_py_dict(py)?))?
-            }
+            text_series(py, objects(py, items)?)?
         }
     })
 }
 
-/// One attr value as dascore's coalesced object column holds it.
+/// One attr value as a column of several kinds holds it.
 fn attr_object<'py>(
     py: Python<'py>,
     a: &daso3_core::relation::AttrCol,
@@ -491,46 +468,4 @@ fn attr_object<'py>(
         }
         AttrValues::Ticks(v) => python!(py, "pandas", "Timedelta")?.call1((v.value(i),))?,
     })
-}
-
-/// The min, max and step columns of a coordinate pivoted from its rows,
-/// each of the dtype its candidates' values give.
-fn envelopes<'py>(
-    py: Python<'py>,
-    (n, held): (usize, &[(usize, &CoordCol)]),
-    (nc, cheld): (usize, &[(usize, &CoordCol)]),
-    texts: &mut Texts<'py>,
-) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let only_num = cheld.iter().all(|(_, c)| c.family == Family::Num);
-    let column = |which: usize, held: &[(usize, &CoordCol)], n: usize, texts: &mut Texts<'py>| {
-        let mut values = vec![];
-        for (i, c) in held {
-            let bounds = [&c.lo, &c.hi, &c.step][which];
-            values.extend(envelope_objects(
-                py,
-                bounds,
-                c.family,
-                &[*i],
-                which == 2,
-                texts,
-            )?);
-        }
-        let rows: Vec<usize> = held.iter().map(|(i, _)| *i).collect();
-        let mut out = mapped(py, n, &rows, values)?;
-        if only_num {
-            out = python!(py, "pandas", "to_numeric")?.call1((out,))?;
-        }
-        Ok::<_, PyErr>(out)
-    };
-    let mut out = vec![];
-    for which in 0..3 {
-        // a trim can blank every value, which keeps the candidates' dtype
-        let mut values = column(which, held, n, texts)?;
-        let dtype = column(which, cheld, nc, texts)?.getattr("dtype")?;
-        if !values.getattr("dtype")?.eq(&dtype)? {
-            values = values.call_method1("astype", (dtype,))?;
-        }
-        out.push(values);
-    }
-    Ok(out)
 }

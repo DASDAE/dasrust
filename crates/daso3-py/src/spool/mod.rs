@@ -228,20 +228,9 @@ impl State {
             return Ok(f.bind(py).clone());
         }
         let rel = self.engine(py, |v| v.realized())?;
-        let any_units = self.engine(py, |v| {
-            let candidates = v.ordered()?;
-            let total = v.base.count(&[], None)?;
-            if candidates.len() * 4 >= total {
-                Ok(v.base.meta()?.coords.iter().any(|c| c.units.is_some()))
-            } else {
-                Ok(candidates
-                    .coords
-                    .iter()
-                    .any(|c| c.units.iter().any(|u| u.is_some())))
-            }
-        })?;
         let cands = self.engine(py, |v| v.ordered())?;
-        let (frame, clobbered) = frame::frame(py, &rel, &cands, any_units)?;
+        let meta = self.engine(py, |v| v.base.meta())?;
+        let (frame, clobbered) = frame::frame(py, &rel, &cands, &meta)?;
         if !clobbered.is_empty() {
             let mut names = clobbered.clone();
             names.sort();

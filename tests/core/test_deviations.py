@@ -305,3 +305,56 @@ class TestReaders:
             "assert daso3._engine.native_counts() == (0, 0)\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+def _twelve(dc):
+    """Twelve patches along x, the last stating x in metres and a station
+    no other states.
+    """
+    patches = [
+        dc.Patch(data=np.zeros(3), coords={"x": np.arange(3)}, dims=("x",))
+        for _ in range(12)
+    ]
+    patches[-1] = patches[-1].set_units(x="m").update_attrs(station="S1", gain=2.0)
+    return dc.spool(patches)
+
+
+class TestContents:
+    """get_contents types a column by its kind, not by the rows selected."""
+
+    @pytest.mark.parametrize("count", [1, 3, 12])
+    def test_units_are_objects(self, count):
+        """A units column holds objects, None where no unit is stated, where
+        dascore's dtype follows how many rows are selected.
+        """
+        units = _twelve(daso3)[:count].get_contents()["x_units"]
+        assert units.dtype == object
+        assert units.tolist() == [None] * min(count, 11) + ["m"] * (count == 12)
+        expected = {1: "object", 3: "float64", 12: "str"}[count]
+        assert str(_twelve(dascore)[:count].get_contents()["x_units"].dtype) == expected
+
+    def test_attrs_keep_their_kind(self):
+        """An attr no selected row states keeps its kind's dtype, where
+        dascore's falls back to objects.
+        """
+        theirs = _twelve(dascore)[:2].get_contents()
+        mine = _twelve(daso3)[:2].get_contents()
+        assert theirs["gain"].dtype == object and theirs["station"].dtype == object
+        assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
+        assert str(mine["station"].dtype) == "str"
+
+    def test_envelopes_keep_their_kind(self):
+        """A coordinate's envelopes beside time and distance are float64
+        for numbers and objects for several kinds, from what the spool holds.
+        """
+
+        def contents(dc):
+            numbers = dc.Patch(data=np.zeros(3), coords={"x": [0, 1, 2]}, dims=("x",))
+            times = numbers.update_coords(x=np.timedelta64(1, "s") * np.arange(3))
+            return dc.spool([numbers, times]).get_contents()
+
+        mine = contents(daso3)
+        assert mine["x_min"].dtype == object
+        assert mine["x_min"].tolist() == [0.0, dascore.to_timedelta64(0)]
+        numbers = daso3.spool([daso3.get_example_patch()]).get_contents()
+        assert numbers["distance_min"].dtype == np.float64

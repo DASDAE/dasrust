@@ -66,6 +66,20 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_float32_envelopes
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_error_at_load`.
 
+## Spools
+
+### `get_contents` types a column by its kind
+
+dascore's frame takes its dtypes from pandas' inference over the rows it fetched, so the same rows can come out in other dtypes: a units column is object `None`, float64 `NaN` or `str` depending on whether a quarter of the patches is selected; an attr no selected row states is object; another coordinate's envelopes take whatever its candidates' values infer. daso3 fixes each column's dtype by the kind of value it holds in the spool, whatever the selection:
+
+- a `{name}_units` column holds objects: the unit text, `None` where none is stated;
+- a coordinate's `_min`, `_max` and `_step` beside time and distance are float64 for numbers, datetime64[ns] for absolute times (timedelta64[ns] for their step), timedelta64[ns] for durations and `str` for text, by the kinds the spool holds it in, or objects where it holds several;
+- an attr is float64, `str`, `boolean`, datetime64[ns] or timedelta64[ns] by its kind whether or not a selected row states it, or objects where the spool holds several kinds.
+
+The base columns, `data_size` and the time and distance envelopes keep dascore's dtypes. The boundary comparator compares such columns by value, nulls alike, and counts the dtype difference.
+
+Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

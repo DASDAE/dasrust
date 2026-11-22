@@ -3,7 +3,7 @@
 //! and channel type; the samples every segment holds), and windows of the
 //! samples, interleaved or in decimated chunks.
 
-use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
+use super::found::{Constant, Ctx, Field, Fields, Found, Make, NameSet, Named, Patch, Payload};
 use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager};
 use crate::coords::build::{self, Range, Step};
@@ -43,10 +43,10 @@ const ATTR_NAMES: &[&str] = &[
     "tag",
 ];
 
-pub const CONSTANTS: &[(&str, Constant)] = &[(
-    "dascore.io.tdms.core._ATTR_NAMES",
-    Constant::Names(ATTR_NAMES),
-)];
+/// The set the reader iterates them from.
+const ATTR_SET: &str = "dascore.io.tdms.core._ATTR_NAMES";
+
+pub const CONSTANTS: &[(&str, Constant)] = &[(ATTR_SET, Constant::Names(ATTR_NAMES))];
 
 /// A segment's lead-in (`<4siiQQ`).
 pub struct LeadIn {
@@ -356,9 +356,9 @@ fn time(info: &Info, samples: u64, ctx: &mut Ctx<'_>) -> Result<crate::coords::C
     )?)
 }
 
-/// The attrs the reader keeps: what it adds, and any property named as
-/// an attr.
-fn fields(info: &Info) -> Result<Fields> {
+/// The attrs the reader keeps, in its set's order: what it adds, and any
+/// property named as an attr.
+fn fields(info: &Info, ctx: &mut Ctx<'_>) -> Result<Fields> {
     let host = match info.prop("SystemInfomation.OS.HostName") {
         None | Some(Prop::None) => None,
         Some(Prop::Text(t)) if t.chars().all(py_space) => None,
@@ -366,12 +366,15 @@ fn fields(info: &Info) -> Result<Fields> {
         Some(_) => return declined("a host name that is not text"),
     };
     let mut out = Fields::default();
-    for name in ATTR_NAMES {
-        let value = match *name {
+    for name in (ctx.sets)(NameSet::Held(ATTR_SET))? {
+        if !ATTR_NAMES.contains(&name.as_str()) {
+            return declined("an attr name the reader keeps that is not known here");
+        }
+        let value = match name.as_str() {
             "data_type" => Some(Prop::Text("strain_rate".into())),
             "data_units" => Some(Prop::Text(String::new())),
             "interrogator.name" => host.clone(),
-            _ => info.prop(name).cloned(),
+            _ => info.prop(&name).cloned(),
         };
         let field = match value {
             None => continue,
@@ -382,7 +385,7 @@ fn fields(info: &Info) -> Result<Fields> {
             Some(Prop::Bool(b)) => Field::Bool(b),
             Some(Prop::Time(_)) => return declined("a time among the attrs"),
         };
-        out.set(name, field);
+        out.set(&name, field);
     }
     Ok(out)
 }
@@ -410,7 +413,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             attrs: Payload {
                 class: ("dascore.core.attrs", "PatchAttrs"),
                 make: Make::FromDict,
-                fields: fields(&info)?,
+                fields: fields(&info, ctx)?,
                 known: false,
             },
             source: Named::Nothing,

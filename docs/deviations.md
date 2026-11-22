@@ -168,9 +168,3 @@ Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.
-
-### TDMS attrs a property names keep one order
-
-dascore's TDMS reader picks the attrs it keeps by iterating a set of names (`_ATTR_NAMES`), so where an attr a TDMS property names (a property called `pulse_width`, say) falls among the others follows the process's string hash seed, and dascore's own `scan_to_df` columns and attrs order differ from run to run. daso3 keeps them in the names' sorted order; the values are dascore's. The test data's TDMS files name no such property.
-
-Test: `tests/io/test_tdms.py::TestDeviations::test_property_attrs_in_one_order`.

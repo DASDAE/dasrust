@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use daso3_core::io::h5::{Decline, File};
 use daso3_core::io::kernels::dasdae::{self, DASDAE};
-use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, Named, Patch, Snap};
+use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, NameSet, Named, Patch, Snap};
 use daso3_core::io::kernels::{self, Kernel};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
@@ -73,25 +73,30 @@ fn spellings(py: Python<'_>) -> impl FnMut(&str) -> Result<Option<Arc<str>>, Dec
     }
 }
 
-/// Python's iteration order of a set of names, less others (`SetOrder`).
-fn set_order(
-    py: Python<'_>,
-    names: &[String],
-    dict: bool,
-    minus: &[&[&str]],
-) -> Result<Vec<String>, Decline> {
+/// Python's iteration order of a set of names (`SetOrder`).
+fn set_order(py: Python<'_>, set: NameSet<'_>) -> Result<Vec<String>, Decline> {
     let run = || -> PyResult<Vec<String>> {
-        let set = python!(py, "builtins", "set")?;
-        let names = PyList::new(py, names)?;
-        let source = if dict {
-            python!(py, "builtins", "dict")?.call_method1("fromkeys", (names,))?
-        } else {
-            names.try_iter()?.into_any()
+        let out = match set {
+            NameSet::Built { names, dict, minus } => {
+                let build = python!(py, "builtins", "set")?;
+                let names = PyList::new(py, names)?;
+                let source = if dict {
+                    python!(py, "builtins", "dict")?.call_method1("fromkeys", (names,))?
+                } else {
+                    names.try_iter()?.into_any()
+                };
+                let mut out = build.call1((source,))?;
+                for m in minus {
+                    let other = build.call1((PyList::new(py, *m)?,))?;
+                    out = out.call_method1("__sub__", (other,))?;
+                }
+                out
+            }
+            NameSet::Held(qualified) => {
+                let (module, name) = qualified.rsplit_once('.').expect("a qualified name");
+                py.import(module)?.getattr(name)?
+            }
         };
-        let mut out = set.call1((source,))?;
-        for m in minus {
-            out = out.call_method1("__sub__", (set.call1((PyList::new(py, *m)?,))?,))?;
-        }
         out.try_iter()?.map(|x| x?.extract()).collect()
     };
     run().map_err(|e| Decline::new(e.to_string()))
@@ -135,8 +140,7 @@ fn found<'py>(
     let config = python!(py, "dascore", "get_config")?.call0()?;
     let max_shift = config.getattr("max_shift")?;
     let mut units = spellings(py);
-    let mut sets =
-        |names: &[String], dict: bool, minus: &[&[&str]]| set_order(py, names, dict, minus);
+    let mut sets = |set: NameSet<'_>| set_order(py, set);
     let mut ctx = Ctx {
         snap,
         max_shift: max_shift.extract()?,

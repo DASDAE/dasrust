@@ -9,12 +9,15 @@ spools, against dascore: native where the kernel reads the file, dascore's
 results where it declines.
 """
 
+import os
 import struct
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 from dascore.utils.downloader import fetch
 
-import daso3
 from boundary import both
 from daso3 import _engine
 from parity import alike, counted, directory
@@ -259,22 +262,40 @@ class TestDetection:
         both(lambda dc: dc.scan(path))
 
 
-class TestDeviations:
-    """Where daso3 deliberately differs from dascore (`docs/deviations.md`)."""
+# Two processes whose hash seeds order dascore's set of attr names apart,
+# each comparing a file's attrs and columns against dascore's.
+SEEDED = """
+import sys
+from boundary import both
+import dascore
+path = sys.argv[1]
+both(lambda dc: (dc.scan_to_df(path), list(dc.scan(path)[0].attrs.model_dump())))
+named = ("interrogator.name", "pulse_width")
+print([c for c in dascore.scan_to_df(path).columns if c in named])
+"""
 
-    def test_property_attrs_in_one_order(self, tmp_path):
-        """An attr a property names is dascore's in value; its place among
-        the attrs follows the names' sorted order, not a set's.
-        """
+
+class TestPropertyAttrs:
+    """An attr a property names falls among the others where dascore's set
+    of names puts it, which the process's hash seed orders.
+    """
+
+    def test_values(self, tmp_path):
+        """The attrs, columns and data, in this process."""
         path = _edited(tmp_path, _renamed("GaugeLength", "pulse_width"))
-
-        def unordered(dc):
-            frame = dc.scan_to_df(path)
-            attrs = dc.scan(path)[0].attrs.model_dump()
-            return frame[sorted(frame.columns)], sorted(attrs.items())
-
-        both(unordered)
+        both(lambda dc: (dc.scan_to_df(path), dc.scan(path)[0].attrs.model_dump()))
         both(lambda dc: [p.data for p in dc.read(path)])
-        columns = list(daso3.scan_to_df(path).columns)
-        named = [c for c in columns if c in ("interrogator.name", "pulse_width")]
-        assert named == ["interrogator.name", "pulse_width"]
+
+    def test_order_follows_the_seed(self, tmp_path):
+        """Under seeds that order the set apart, each process's order."""
+        path = _edited(tmp_path, _renamed("GaugeLength", "pulse_width"))
+        tests = str(Path(__file__).parents[1])
+        orders = set()
+        for seed in ("0", "3"):
+            env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": tests}
+            run = [sys.executable, "-c", SEEDED, str(path)]
+            done = subprocess.run(
+                run, env=env, capture_output=True, text=True, check=True
+            )
+            orders.add(done.stdout.strip().splitlines()[-1])
+        assert len(orders) == 2

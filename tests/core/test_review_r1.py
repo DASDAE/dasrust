@@ -1,8 +1,11 @@
 """Findings of the R reviews, kept as regressions."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pytest
 from dascore.core.coords import concat_coords as dascore_concat
+from dascore.utils.gaps import GapTolerance
 
 import daso3
 from boundary import both
@@ -28,3 +31,28 @@ class TestIndexValues:
     def test_as_numpy_indexes(self, make, indices):
         """In range a label, past the labels numpy's IndexError."""
         both(lambda dc: make(dc)._get_index_values(np.asarray(indices)))
+
+
+class _Unprintable(float):
+    """A chunk length whose text cannot be made."""
+
+    def __str__(self):
+        raise LookupError("no text")
+
+
+def _refuse(*args, **kwargs):
+    raise RuntimeError("the callback refused")
+
+
+class TestCallbackErrors:
+    """A callback's exception reaches the caller as it was raised."""
+
+    def test_before_the_request_is_read_again(self):
+        """A tolerance that raises is raised, not the length's text failing."""
+
+        def chunk(dc):
+            spool = dc.spool([dc.get_example_patch()])
+            with patch.object(GapTolerance, "resolve", _refuse):
+                return spool.chunk(distance=_Unprintable(10), tolerance=1)
+
+        both(chunk)

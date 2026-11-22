@@ -24,7 +24,7 @@ use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, so
 use super::union::{token, trimmed};
 use super::{Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, host, to_py, to_py_with, warn_with};
+use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
 use crate::py::Maybe;
 
 /// A plan's outputs, and what assembles each from its members: the
@@ -349,6 +349,10 @@ pub fn spool_chunk<'py>(
     let plan = match planned {
         Ok(p) => p,
         Err(e) => {
+            // a callback's own exception, before reading the request again
+            if let Some(raised) = deferred(py, &e) {
+                return Err(raised);
+            }
             // the request as the caller gave it, and in seconds
             let seconds = python!(py, "dascore.utils.time", "to_float")?
                 .call1((&value,))

@@ -106,8 +106,9 @@ pub fn host(error: PyErr) -> Error {
     Error::host(Given(std::sync::Arc::new(error)))
 }
 
-/// The exception an error stands for, if a conversion raised one.
-fn deferred(py: Python<'_>, error: &Error) -> Option<PyErr> {
+/// The exception an error stands for, if a conversion or a callback raised
+/// one.
+pub fn deferred(py: Python<'_>, error: &Error) -> Option<PyErr> {
     error.args.iter().find_map(|a| match a {
         Arg::Given(Given(held)) => held.downcast_ref::<PyErr>().map(|e| e.clone_ref(py)),
         _ => None,

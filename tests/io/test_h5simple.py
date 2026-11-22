@@ -151,7 +151,8 @@ class TestEdited:
     def test_two_data_arrays(self, tmp_path):
         """A file with both data arrays is dascore's to refuse."""
         path = edited(tmp_path, ONE, _array("data", np.ones((200, 100))))
-        decoded, _ = counted(lambda: daso3.scan(path))
+        with pytest.warns(UserWarning, match="exactly one data node"):
+            decoded, _ = counted(lambda: daso3.scan(path))
         assert not decoded
 
     @pytest.mark.parametrize("name", REGISTRY)

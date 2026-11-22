@@ -207,7 +207,7 @@ impl Sources<'_, '_> {
             Ok(a) => a,
             Err(_) => {
                 let msg = format!("A run names labels no source holds: {}.", id.repr()?);
-                return Err(to_py(id.py(), Error::coord(msg), None));
+                return Err(to_py(id.py(), Error::coord(msg).validated(), None));
             }
         };
         let store = store_borrow(&array, &key)?;
@@ -236,7 +236,8 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
     };
     let field = |name: &str| run.getattr(name);
     let int = |name: &str| -> PyResult<i64> { field(name)?.extract() };
-    let fail = |e: Error| to_py(py, e, None);
+    // a run is read inside dascore's validator, which wraps its refusals
+    let fail = |e: Error| to_py(py, e.validated(), None);
     if run.is_instance(python!(py, "dascore.core.coords", "Grid")?)? {
         let (den, count, k0) = (int("step_den")?, int("count")?, int("k0")?);
         if den > 0 {

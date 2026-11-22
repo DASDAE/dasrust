@@ -29,22 +29,29 @@ impl Window {
         }
     }
 
-    /// The window of the samples `first, first + stride, ...` within this one.
+    /// The window of the samples `first, first + stride, ...` within this
+    /// one. A stride past an i64 is held at its limit: it only steps a
+    /// window of one sample, where no step is taken.
     pub fn window(&self, first: i64, stride: i64, count: i64) -> Window {
-        let offset = self.offset + first * self.stride;
+        let offset = self
+            .offset
+            .saturating_add(first.saturating_mul(self.stride));
         Window {
             store: self.store.clone(),
             count,
             offset,
-            stride: self.stride * stride,
+            stride: self.stride.saturating_mul(stride),
         }
     }
 
-    /// Refuse a window reading outside its store (`_check_window`).
+    /// Refuse a window reading outside its store (`_check_window`), its
+    /// last sample found without overflow.
     pub fn check(&self) -> Result<()> {
-        let length = self.store.len() as i64;
-        let last = self.offset + (self.count - 1) * self.stride;
-        let inside = 0 <= self.offset.min(last) && self.offset.max(last) < length;
+        let length = self.store.len() as i128;
+        let (offset, count, stride) =
+            (self.offset as i128, self.count as i128, self.stride as i128);
+        let last = offset + (count - 1) * stride;
+        let inside = 0 <= offset.min(last) && offset.max(last) < length;
         if self.count < 0 || self.stride == 0 || (self.count != 0 && !inside) {
             return Err(err!(
                 Coord,
@@ -100,8 +107,39 @@ impl Window {
 
     /// Whether a window reads on from where its predecessor stopped (`_abuts`).
     pub fn abuts(&self, prev: &Window) -> bool {
+        let next = prev.offset as i128 + prev.count as i128 * prev.stride as i128;
         self.store.id() == prev.store.id()
             && self.stride == prev.stride
-            && self.offset == prev.offset + prev.count * prev.stride
+            && self.offset as i128 == next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_past_its_store_is_refused_however_far() {
+        let store = Arc::new(Store::new(
+            DType::Float(crate::values::FloatTy::F64),
+            false,
+            vec![1],
+            vec![0; 8],
+        ));
+        let far = Window {
+            store: store.clone(),
+            count: 5,
+            offset: 0,
+            stride: 1 << 62,
+        };
+        assert!(far.check().is_err());
+        let one = Window {
+            count: 1,
+            ..far.clone()
+        };
+        assert!(one.check().is_ok());
+        let stepped = one.window(0, 4, 1);
+        assert!(stepped.check().is_ok());
+        assert!(!stepped.abuts(&far));
     }
 }

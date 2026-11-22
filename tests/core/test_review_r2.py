@@ -2,6 +2,7 @@
 
 import numpy as np
 import pytest
+from dascore.core.coords import Labels
 
 import daso3
 from boundary import both
@@ -50,3 +51,17 @@ class TestGlobs:
         coord = daso3.get_coord(data=labels)
         out, _ = coord.select("*a" * 20 + "b")
         assert list(out.values) == [labels[1]]
+
+
+class TestWindows:
+    """A stored window's last sample is found without overflow."""
+
+    def test_a_far_stride_is_refused(self):
+        """A window reaching past its one label is dascore's refusal."""
+        source = {"k": np.array([1.0])}
+
+        def build(dc):
+            run = Labels("k", 5, 0, 1 << 62)
+            return dc.core.get_coord(runs=[run], sources=source)
+
+        both(build)

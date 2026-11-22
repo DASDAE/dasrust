@@ -250,8 +250,13 @@ impl<T: Native> Values<T> {
         let start = if count == 0 {
             self.start
         } else {
-            let last = first as isize + (count - 1) as isize * stride;
-            self.inside(usize::try_from(last).expect("a window inside its values"));
+            let last = ((count - 1) as isize)
+                .checked_mul(stride)
+                .and_then(|reach| reach.checked_add(first as isize));
+            self.inside(
+                last.and_then(|x| usize::try_from(x).ok())
+                    .expect("a window inside its values"),
+            );
             self.inside(first)
         };
         Values {

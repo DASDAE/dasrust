@@ -8,7 +8,7 @@ use super::{Kernel, manager, text_coord};
 use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode, exact_fraction};
-use crate::io::bytes::{self, Header as Bytes, Order};
+use crate::io::bytes::{self, Header as Bytes, Order, Value};
 use crate::io::h5::{Decline, File, Result, declined};
 use crate::values::{Column, DType, FloatTy, Frac, Num};
 
@@ -120,16 +120,10 @@ pub fn header(file: &File) -> Result<Option<Header>> {
         return Ok(None);
     }
     let raw = bytes::read(file, 0, HEADER)?;
-    let int = |order: Order, at: usize| -> i32 {
-        Bytes {
-            bytes: raw[INTS + 4 * at..INTS + 4 * at + 4].to_vec(),
-            order,
-        }
-        .get(0)
-    };
+    let version = &raw[INTS + 4 * NVHDR..];
     let Some(order) = [Order::Little, Order::Big]
         .into_iter()
-        .find(|o| matches!(int(*o, NVHDR), 6 | 7))
+        .find(|o| matches!(i32::read(version, *o), 6 | 7))
     else {
         return Ok(None);
     };

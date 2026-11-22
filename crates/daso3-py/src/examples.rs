@@ -4,6 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple, PyType};
 
 use crate::patch::from_dascore;
+use crate::py::Maybe;
 
 /// A dascore patch as daso3's, in a tuple too; anything else as it is.
 fn converted<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -61,18 +62,15 @@ pub fn get_example_patch<'py>(
 /// See <https://dascore.org/api/dascore/examples/get_example_spool.html>.
 #[pyfunction]
 #[pyo3(
-    signature = (example_name=None, **kwargs),
+    signature = (example_name=Maybe::Omitted, **kwargs),
     text_signature = "(example_name='random_das', **kwargs)"
 )]
 pub fn get_example_spool<'py>(
     py: Python<'py>,
-    example_name: Option<Bound<'py, PyAny>>,
+    example_name: Maybe<'py>,
     kwargs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let name = match example_name {
-        Some(name) => name,
-        None => "random_das".into_pyobject(py)?.into_any(),
-    };
+    let name = example_name.or("random_das".into_pyobject(py)?.into_any());
     let examples = py.import("dascore.examples")?;
     let spool = python!(py, "daso3", "spool")?;
     let registry = python!(py, "dascore.utils.downloader", "get_registry_df")?

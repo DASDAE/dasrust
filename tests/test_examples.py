@@ -68,6 +68,10 @@ class TestExampleSpool:
         assert isinstance(daso3.get_example_spool(str(path)), daso3.Spool)
         both(lambda dc: dc.get_example_spool("no_such_example"))
 
+    def test_none_given(self):
+        """A name given as None is not the default: dascore's error."""
+        both(lambda dc: dc.get_example_spool(None, length=1))
+
     def test_examples_module(self):
         """The examples module gives the same function."""
         assert daso3.examples.get_example_spool is daso3.get_example_spool

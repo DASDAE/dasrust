@@ -89,10 +89,11 @@ enum Prop {
 
 /// The microseconds since 1904 `parse_time_stamp` gives: the 2^-64ths and
 /// the seconds added as floats, then made a `timedelta` as Python rounds
-/// one; None where their sum is not positive.
-fn time_stamp(fractions: u64, seconds: i64) -> Option<i128> {
+/// one; None where their sum is not positive, and declined where the
+/// datetime is past Python's (years 1 to 9999), which the reader raises on.
+fn time_stamp(fractions: u64, seconds: i64) -> Result<Option<i128>> {
     if i128::from(fractions) + i128::from(seconds) <= 0 {
-        return None;
+        return Ok(None);
     }
     let x = fractions as f64 * 2f64.powi(-64) + seconds as f64;
     let whole = x.trunc();
@@ -112,7 +113,12 @@ fn time_stamp(fractions: u64, seconds: i64) -> Option<i128> {
             us += rounded as i128;
         }
     }
-    Some(us)
+    let day = 86_400 * 1_000_000;
+    let since = |year| i128::from(days_from_civil(year, 1, 1) - days_from_civil(1904, 1, 1)) * day;
+    if !(since(1)..since(10_000)).contains(&us) {
+        return declined("a time stamp past the datetimes held");
+    }
+    Ok(Some(us))
 }
 
 /// One property: its name and value (`_read_attr`).
@@ -145,7 +151,7 @@ fn property(cur: &mut Cursor<'_>) -> Result<(String, Prop)> {
         0x44 => {
             let fractions = cur.get::<u64>()?;
             let seconds = cur.get::<i64>()?;
-            Prop::Time(time_stamp(fractions, seconds))
+            Prop::Time(time_stamp(fractions, seconds)?)
         }
         // types the reader raises on
         _ => return declined("a property of a type not read"),
@@ -337,13 +343,7 @@ fn time(info: &Info, samples: u64, ctx: &mut Ctx<'_>) -> Result<crate::coords::C
     };
     // the datetime's string, read back by numpy, in nanoseconds since 1970
     let epoch = i128::from(days_from_civil(1904, 1, 1)) * 86_400 * 1_000_000;
-    let us = us + epoch;
-    let max_year = i128::from(days_from_civil(10_000, 1, 1)) * 86_400 * 1_000_000;
-    let min_year = i128::from(days_from_civil(1, 1, 1)) * 86_400 * 1_000_000;
-    if us < min_year || us >= max_year {
-        return declined("a time past the datetimes held");
-    }
-    let ns = i64::try_from(us * 1000)
+    let ns = i64::try_from((us + epoch) * 1000)
         .ok()
         .filter(|ns| *ns != i64::MIN)
         .ok_or_else(|| Decline::new("a time past the times held"))?;
@@ -568,9 +568,11 @@ mod tests {
 
     #[test]
     fn time_stamps_round_as_python() {
-        assert_eq!(time_stamp(0, 0), None);
-        assert_eq!(time_stamp(0, 1), Some(1_000_000));
+        assert_eq!(time_stamp(0, 0), Ok(None));
+        assert_eq!(time_stamp(0, 1), Ok(Some(1_000_000)));
         // half of 2^64 is half a second
-        assert_eq!(time_stamp(1 << 63, 2), Some(2_500_000));
+        assert_eq!(time_stamp(1 << 63, 2), Ok(Some(2_500_000)));
+        // past year 9999, where Python's datetime raises
+        assert!(time_stamp(0, i64::MAX).is_err());
     }
 }

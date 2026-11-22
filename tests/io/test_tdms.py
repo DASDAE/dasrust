@@ -121,6 +121,16 @@ def _no_time(raw):
     return raw
 
 
+def _unused_time_past_range(raw):
+    """CPUTimeStamp, which the reader parses but does not use, past the
+    times Python holds.
+    """
+    props, _ = layout(raw)
+    at = props["CPUTimeStamp"] + 4
+    raw[at : at + 16] = struct.pack("<Qq", 0, 2**63 - 1)
+    return raw
+
+
 def _cut_in_data(raw):
     return raw[: len(raw) - 12_345]
 
@@ -147,6 +157,7 @@ EDITS = {
     "int32": (_int32, False),
     "no_gps_time": (_renamed("GPSTimeStamp", "GPSTimeStaxx"), False),
     "zero_gps_time": (_no_time, False),
+    "unused_time_past_range": (_unused_time_past_range, False),
     "property_with_unit": (_type("PulseWidth[ns]", 0x19), False),
     "unknown_property_type": (_type("PulseWidth[ns]", 0x55), False),
     "no_multiplier": (

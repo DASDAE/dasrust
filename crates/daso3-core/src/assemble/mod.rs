@@ -44,9 +44,11 @@ pub struct Planned {
     /// as dascore's member rows do (`_with_source_range`); None where
     /// the plan's selections withhold it from every row.
     pub ranged: Option<Vec<bool>>,
-    /// Per row: the frame the row came from kept its untrimmed envelope
-    /// along the dimension (`_source_envelopes`).
-    pub enveloped: Vec<bool>,
+    /// Per row: the row states where its source's grid along the
+    /// dimension starts (`_{dim}_source_envelope`): the frame kept its
+    /// untrimmed envelope, a selection left the dimension whole, or the
+    /// plan's selections withhold its range but not its start.
+    pub origins: Vec<bool>,
     /// Per row: its envelope along the dimension is in the units a plan
     /// restated it in, not its source's (`_{dim}_units_source`).
     pub restated: Vec<bool>,
@@ -194,7 +196,7 @@ impl Planned {
         Planned {
             rows: Arc::new(self.rows.take(&rows)),
             ranged: self.ranged.as_deref().map(pick),
-            enveloped: pick(&self.enveloped),
+            origins: pick(&self.origins),
             restated: pick(&self.restated),
             members,
             ..self.clone()
@@ -229,7 +231,7 @@ impl Planned {
         if let Some(r) = &self.ranged {
             flags(&mut w, r);
         }
-        flags(&mut w, &self.enveloped);
+        flags(&mut w, &self.origins);
         flags(&mut w, &self.restated);
         w.u64(self.members.len() as u64);
         for held in &self.members {
@@ -313,7 +315,7 @@ impl Planned {
         } else {
             None
         };
-        let (enveloped, restated) = (flags(&mut r)?, flags(&mut r)?);
+        let (origins, restated) = (flags(&mut r)?, flags(&mut r)?);
         let mut members = vec![];
         for _ in 0..r.len()? {
             let mut held = vec![];
@@ -375,7 +377,7 @@ impl Planned {
         // per row flags, members of those rows, a stretch for each output
         let n = rows.len();
         let flagged = ranged.as_ref().is_none_or(|v| v.len() == n)
-            && enveloped.len() == n
+            && origins.len() == n
             && restated.len() == n;
         let held = members.iter().flatten().all(|m| m.row < n);
         if !r.0.is_empty() || !flagged || !held || stretches.len() != members.len() {
@@ -389,7 +391,7 @@ impl Planned {
             dim,
             raw,
             ranged,
-            enveloped,
+            origins,
             restated,
             stretches,
             members,
@@ -423,7 +425,7 @@ mod tests {
             dim: "distance".into(),
             raw: false,
             ranged: Some(vec![true, false]),
-            enveloped: vec![false, true],
+            origins: vec![false, true],
             restated: vec![false, false],
             stretches: vec![
                 Some(Stretch::Exact {
@@ -482,13 +484,10 @@ mod tests {
         assert_eq!(back.stretches, plan.stretches);
         assert_eq!(back.members[0].len(), 2);
         assert_eq!(back.members[0][0].lo, Bound::Num(2.0));
-        assert_eq!(
-            (&back.ranged, &back.enveloped),
-            (&plan.ranged, &plan.enveloped)
-        );
+        assert_eq!((&back.ranged, &back.origins), (&plan.ranged, &plan.origins));
         assert!(Planned::decode(&plan.encode()[..20]).is_err());
         let broken: [fn(&mut Planned); 5] = [
-            |p| p.enveloped.truncate(1),
+            |p| p.origins.truncate(1),
             |p| p.members[0][0].row = 2,
             |p| p.stretches.truncate(1),
             |p| {

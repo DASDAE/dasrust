@@ -16,6 +16,9 @@ use crate::relation::side::Side;
 use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
 use crate::values::DType;
 
+/// The scheme of a plan's output rows' source paths.
+pub const SCHEME: &str = "plan://";
+
 /// An output coordinate as a plan states it.
 #[derive(Clone, Debug)]
 pub struct Stated {
@@ -216,7 +219,7 @@ pub fn identity(
             out
         })
         .collect();
-    let paths: Vec<String> = (0..n).map(|k| format!("plan://{token}/{k}")).collect();
+    let paths: Vec<String> = (0..n).map(|k| format!("{SCHEME}{token}/{k}")).collect();
     let keys: Vec<String> = (0..n).map(|k| k.to_string()).collect();
     let sizes: Vec<Option<i64>> = (0..n)
         .map(|i| {
@@ -764,7 +767,7 @@ fn restate(
     let attrs = first_seen(attrs, &rel.attrs);
     let paths: Vec<String> = rows
         .iter()
-        .map(|o| format!("plan://{token}/{}", o.id))
+        .map(|o| format!("{SCHEME}{token}/{}", o.id))
         .collect();
     let keys: Vec<String> = rows.iter().map(|o| o.id.to_string()).collect();
     let rows_out = Rows {

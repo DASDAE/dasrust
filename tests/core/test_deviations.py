@@ -407,18 +407,6 @@ def _two_channels(dc, step=0.1):
 class TestPlanAccidents:
     """Re-planned members load as the plain path loads them."""
 
-    def test_rechunk_keeps_the_selection(self):
-        """A re-chunk of a selected memory spool keeps the selected channel,
-        as a directory spool does, where dascore's loads every channel.
-        """
-
-        def channels(dc):
-            spool = _two_channels(dc).select(distance=(0, 0))
-            return [p.shape[0] for p in spool.chunk(time=0.3).chunk(time=None)]
-
-        assert channels(dascore) == [2]
-        assert channels(daso3) == [1]
-
     def test_members_cut_on_the_plan_dimension(self):
         """A member a relative selection emptied concatenates as the patch
         the spool loads does, where dascore cuts it on every dimension and

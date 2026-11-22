@@ -50,15 +50,14 @@ class TestUnionRechunk:
     """A re-chunk of a selected memory union keeps the selection (2)."""
 
     def test_keeps_the_channel(self):
-        """As the same patches in one memory spool do."""
-        ps = _channels(daso3)
-        union = (daso3.spool(ps[:1]) + daso3.spool(ps[1:])).select(distance=(0, 0))
-        live = daso3.spool(ps).select(distance=(0, 0))
-        shapes = [
-            [p.shape for p in s.chunk(time=0.3).chunk(time=None)] for s in (union, live)
-        ]
-        assert shapes[0] == shapes[1]
-        assert {s[0] for s in shapes[0]} == {1}
+        """As the same patches in one memory spool do, in both."""
+
+        def run(dc):
+            ps = _channels(dc)
+            union = (dc.spool(ps[:1]) + dc.spool(ps[1:])).select(distance=(0, 0))
+            return list(union.chunk(time=0.3).chunk(time=None))
+
+        assert [p.shape[0] for p in both(run).value] == [1]
 
 
 class TestPickledContents:

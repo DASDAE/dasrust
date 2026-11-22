@@ -109,20 +109,6 @@ pub fn source<'py>(
     }
 }
 
-/// Whether row `i` loads from a patch held in memory, which no read hint
-/// narrows.
-pub fn in_memory(s: &State, rel: &Relation, i: usize) -> bool {
-    match &s.source {
-        Source::Live(_) => true,
-        Source::Union(u) => {
-            let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
-            let (part, rows) = &u.parts[origin.part];
-            in_memory(part.get(), rows, origin.row)
-        }
-        Source::Plan(_) | Source::Directory(_) => false,
-    }
-}
-
 /// A file row read through dascore's resolver with read hints, lazily
 /// where the reader can; the patch as daso3's.
 fn read<'py>(

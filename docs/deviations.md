@@ -97,15 +97,14 @@ Test: `tests/core/test_deviations.py::TestPlanningFamilies`. dascore issue: DASD
 
 ### Re-planned members load as the plain path loads them
 
-Three accidents of dascore's plans, which daso3 no longer follows:
+Two accidents of dascore's plans, which daso3 no longer follows:
 
-- a re-chunk along a plan's own dimension of a selected spool in memory (a memory spool, or a union of them) loads its members from the live patches, which no read hint narrows, so `spool.select(distance=...).chunk(time=2).chunk(time=None)` returns every channel (a directory spool keeps the selection); daso3 loads such members under the spool's selections off the plan's dimension, as a file's hints keep them;
 - a member loaded under a sample or relative selection is cut to its row's range on every dimension, so a member the selection emptied raises `CoordError` where the patches the spool loads concatenate; daso3 cuts the plan's dimension only;
 - a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration.
 
 The spool chains leave the plan steps meeting these accidents out.
 
-Tests: `tests/core/test_deviations.py::TestPlanAccidents`, `tests/core/test_review_o1.py::TestUnionRechunk`. dascore issues: DASDAE/dascore#1637, DASDAE/dascore#1640.
+Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640.
 
 ### Equality compares the data ids rows state
 

@@ -464,16 +464,11 @@ def _step(dc, spool, step, rng, root):
     return _index(spool, args, rng), None
 
 
-# The coordinates a case's patches hold.
-COORDINATES = {"time", "distance", "channel"}
-
-
 def _plan_accident(case, done, step) -> bool:
     """
     Whether a plan step meets a plan accident daso3 no longer follows
     (docs/deviations.md): any plan after a sample or relative selection,
-    and a re-plan along a dimension of a memory spool selected on another
-    coordinate, or along durations.
+    and a re-plan along durations.
     """
     name, args, _ = step
     if name not in ("chunk", "concatenate"):
@@ -484,10 +479,9 @@ def _plan_accident(case, done, step) -> bool:
     dims = set(args)
     if not any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
         return False
-    off = any((set(s[1]) & COORDINATES) - dims for s in selects)
     durations = any(p["time"][0] == "timedelta64[ns]" for p in case["patches"])
     durations |= any(s[0] == "union" for s in done)
-    return (case["where"] == "memory" and off) or ("time" in dims and durations)
+    return "time" in dims and durations
 
 
 def run_spool_chain(dc, case, steps, root=None):

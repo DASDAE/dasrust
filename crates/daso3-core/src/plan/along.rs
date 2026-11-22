@@ -306,12 +306,21 @@ pub fn normalize_units(
             let lo = units.convert(&lows, u, &target)?;
             let hi = units.convert(&highs, u, &target)?;
             let up = units.convert(&ups, u, &target)?;
+            // where a row's source grid starts is a label, as its minimum is
+            let firsts: Vec<f64> = at
+                .iter()
+                .map(|&i| read.source_lo[i].map_or(f64::NAN, |e| e.lo))
+                .collect();
+            let first = units.convert(&firsts, u, &target)?;
             for (k, &i) in at.iter().enumerate() {
                 if let Some(e) = read.env[i].as_mut() {
                     read.from[i] = Some((u.clone(), *e));
                     e.lo = lo[k];
                     e.hi = hi[k];
                     e.step = up[k] - lo[k];
+                }
+                if let Some(e) = read.source_lo[i].as_mut() {
+                    e.lo = first[k];
                 }
                 // converted labels are floats
                 read.coord_dtype[i] = Some(Arc::from("float64"));
@@ -570,13 +579,21 @@ pub fn items(
             let lows: Vec<f64> = cut.iter().map(|x| x.env.lo).collect();
             let highs: Vec<f64> = cut.iter().map(|x| x.env.hi).collect();
             let ups: Vec<f64> = cut.iter().map(|x| x.env.lo + x.env.step).collect();
+            let firsts: Vec<f64> = cut
+                .iter()
+                .map(|x| x.source.map_or(f64::NAN, |e| e.lo))
+                .collect();
             let lo = units.convert(&lows, from, to)?;
             let hi = units.convert(&highs, from, to)?;
             let up = units.convert(&ups, from, to)?;
+            let first = units.convert(&firsts, from, to)?;
             for (k, x) in cut.iter_mut().enumerate() {
                 x.env.lo = lo[k];
                 x.env.hi = hi[k];
                 x.env.step = up[k] - lo[k];
+                if let Some(e) = x.source.as_mut() {
+                    e.lo = first[k];
+                }
             }
         }
     }

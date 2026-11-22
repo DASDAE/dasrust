@@ -17,15 +17,15 @@ use crate::relation::defs::Bound;
 use crate::relation::{Bounds, Relation};
 
 /// The rows a re-plan of a plan's dimension plans over, and what is known
-/// of each: per row, planning knows its source's first label; the frame
-/// it came from kept its untrimmed envelope; its envelope is in units the
-/// plan restated; and, where the plan tracks it, it keeps its source's
-/// own range.
+/// of each: per row, planning knows its source's first label; it states
+/// where its source's grid starts; its envelope is in units the plan
+/// restated; and, where the plan tracks it, it keeps its source's own
+/// range.
 pub struct Members {
     pub rel: Arc<Relation>,
     pub cands: Arc<Relation>,
     pub sourced: Vec<bool>,
-    pub enveloped: Vec<bool>,
+    pub origins: Vec<bool>,
     pub restated: Vec<bool>,
     pub ranged: Option<Vec<bool>>,
 }
@@ -66,20 +66,20 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
         .collect();
     let from: Vec<usize> = at.iter().map(|&k| picked[k]).collect();
     let restated: Vec<bool> = at.iter().map(|&k| restated[k]).collect();
-    let enveloped: Vec<bool> = from.iter().map(|&i| plan.enveloped[i]).collect();
+    let origins: Vec<bool> = from.iter().map(|&i| plan.origins[i]).collect();
     let ranged: Option<Vec<bool>> = plan
         .ranged
         .as_ref()
         .map(|r| from.iter().map(|&i| r[i]).collect());
     // a source's labels place no window restated in the plan's units
     let sourced = (0..rel.len())
-        .map(|j| !restated[j] && (enveloped[j] || ranged.as_ref().is_some_and(|r| r[j])))
+        .map(|j| !restated[j] && (origins[j] || ranged.as_ref().is_some_and(|r| r[j])))
         .collect();
     Ok(Members {
         rel,
         cands,
         sourced,
-        enveloped,
+        origins,
         restated,
         ranged,
     })

@@ -396,7 +396,7 @@ pub fn spool_chunk<'py>(
             dim: name,
             raw: collapsing,
             ranged: over.ranged,
-            enveloped: over.enveloped,
+            origins: over.origins,
             restated: over.restated,
             stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
             members,
@@ -534,16 +534,7 @@ pub fn load_output<'py>(
         } else {
             super::load::patch(py, parent, &plan.rows, m.row)?
         };
-        // a member in memory loads as it is held, so it takes the selections
-        // its spool made off the plan's dimension, as a file's hints keep them
-        if plan.raw && super::load::in_memory(parent, &plan.rows, m.row) {
-            patch = super::load::exact(py, patch, &off_dim(py, parent, dim)?)?;
-        }
-        let outer = planned.outer.bind(py);
-        if !outer.is_empty() {
-            patch = python!(py, "dascore.io.index.catalog", "apply_exact_residuals")?
-                .call1((patch, outer))?;
-        }
+        patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
         // a member loaded under a sample or relative selection is cut to
         // its row's range on the plan's dimension after
         if local
@@ -661,21 +652,6 @@ pub fn load_output<'py>(
         .collect();
     let merged = merge(py, planned, &patches)?;
     stretched(merged)
-}
-
-/// A spool's selections of the coordinates other than `dim`.
-fn off_dim<'py>(py: Python<'py>, s: &State, dim: &str) -> PyResult<Bound<'py, PyAny>> {
-    let out = PyList::empty(py);
-    for r in s.residuals.bind(py).iter() {
-        let coords = r.get_item(0)?.cast_into::<PyDict>()?.copy()?;
-        if coords.contains(dim)? {
-            coords.del_item(dim)?;
-        }
-        if !coords.is_empty() {
-            out.append((coords, r.get_item(1)?, r.get_item(2)?))?;
-        }
-    }
-    Ok(PyTuple::new(py, out)?.into_any())
 }
 
 /// Members merged along the plan's dimension, as dascore's assembler
@@ -865,7 +841,7 @@ pub fn spool_concatenate<'py>(
             dim: name,
             raw: collapsing,
             ranged: over.ranged,
-            enveloped: over.enveloped,
+            origins: over.origins,
             restated: over.restated,
             stretches: vec![None; plan.outputs.len()],
             members,
@@ -1254,8 +1230,32 @@ struct Over {
     /// Per row of `rel`: planning knows its source's first label.
     sourced: Vec<bool>,
     ranged: Option<Vec<bool>>,
-    enveloped: Vec<bool>,
+    /// Per row of `rel`: as a member, it states where its source's grid
+    /// starts.
+    origins: Vec<bool>,
     restated: Vec<bool>,
+}
+
+/// Per row, whether its first label on `name` still places its samples: a
+/// selection on other dimensions marks the rows it cuts trimmed but leaves
+/// their labels on `name` their source's own. A plan's output is left out:
+/// it may state a bound an earlier selection left (`with_untrimmed_origins`).
+fn untrimmed(py: Python<'_>, s: &State, rel: &Relation, name: &str) -> PyResult<Vec<bool>> {
+    if s.residuals.bind(py).is_empty() || trimmed(&s.view, rel).contains(name) {
+        return Ok(vec![false; rel.len()]);
+    }
+    let plan = |i: usize| rel.rows.source_path.value(i).starts_with(derived::SCHEME);
+    Ok((0..rel.len()).map(|i| !plan(i)).collect())
+}
+
+/// The rows' origins as a plan's members state them: their own, and,
+/// where the plan's selections withhold every row's range, the start of
+/// each row that keeps it (`_with_source_range`).
+fn member_origins(origins: Vec<bool>, ranged: &Option<Vec<bool>>, kept: &[bool]) -> Vec<bool> {
+    match ranged {
+        Some(_) => origins,
+        None => origins.iter().zip(kept).map(|(&o, &k)| o || k).collect(),
+    }
 }
 
 /// Whether every selection is one plain value range on `name`, which a
@@ -1278,14 +1278,17 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
     let rel = s.get().engine(py, |v| v.realized())?;
     let cands = s.get().engine(py, |v| v.ordered())?;
     let enveloped = enveloped(py, s.get(), name)?;
-    let ranged = value_ranges_on(py, s.get().residuals.bind(py), name)?.then(|| {
-        (0..rel.len())
-            .map(|i| !rel.rows.modified.value(i))
-            .collect()
-    });
+    let whole: Vec<bool> = (0..rel.len())
+        .map(|i| !rel.rows.modified.value(i))
+        .collect();
+    let ranged = value_ranges_on(py, s.get().residuals.bind(py), name)?.then(|| whole.clone());
+    let sourced: Vec<bool> = untrimmed(py, s.get(), &rel, name)?
+        .into_iter()
+        .map(|u| enveloped || u)
+        .collect();
     Ok(Over {
-        sourced: vec![enveloped; rel.len()],
-        enveloped: vec![enveloped; rel.len()],
+        origins: member_origins(sourced.clone(), &ranged, &whole),
+        sourced,
         restated: vec![false; rel.len()],
         ranged,
         rel,
@@ -1328,27 +1331,29 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
     let presented = s.engine(py, |v| v.realized())?;
     let m =
         collapse::members(plan, &presented, &s.view.spec.log).map_err(|e| to_py(py, e, None))?;
-    // the members' own ranges, unless the view's selections withhold them
-    let ranged = if value_ranges_on(py, s.residuals.bind(py), name)? {
-        m.ranged.or_else(|| {
-            Some(
-                (0..m.rel.len())
-                    .map(|j| !m.rel.rows.modified.value(j))
-                    .collect(),
-            )
-        })
+    // members load from their sources under the selections the plan's
+    // members took, its parent's or those carried, then the view's
+    // (`_member_residuals`); those withhold the members' own ranges
+    let taken = if plan.raw {
+        planned.outer.bind(py)
     } else {
-        None
+        planned.parent.get().residuals.bind(py)
     };
+    let under = taken.add(s.residuals.bind(py))?.cast_into::<PyTuple>()?;
+    let whole: Vec<bool> = (0..m.rel.len())
+        .map(|j| !m.rel.rows.modified.value(j))
+        .collect();
+    let kept = m.ranged.clone().unwrap_or_else(|| whole.clone());
+    let ranged = value_ranges_on(py, &under, name)?.then_some(kept.clone());
     Ok(Some(Over {
         rel: m.rel,
         cands: m.cands,
         parent: planned.parent.clone_ref(py),
-        outer: s.residuals.clone_ref(py),
+        outer: under.unbind(),
         raw: true,
         sourced: m.sourced,
+        origins: member_origins(m.origins, &ranged, &kept),
         ranged,
-        enveloped: m.enveloped,
         restated: m.restated,
     }))
 }

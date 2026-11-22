@@ -316,7 +316,7 @@ pub fn plan(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn plan_as<T: Label>(
     rel: &Relation,
     read: &Read,
@@ -771,7 +771,7 @@ fn no_segments<T: Label>(
 }
 
 /// One partition's length and overlap, sizes made lengths.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn part_cut<T: Label>(
     rel: &Relation,
     read: &Read,
@@ -845,7 +845,7 @@ fn part_cut<T: Label>(
 
 /// The samples a data size holds along the dimension in one partition
 /// (`_size_to_length`), and whether one sample already exceeded it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn size_samples<T: Label>(
     rel: &Relation,
     read: &Read,

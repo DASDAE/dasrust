@@ -164,7 +164,7 @@ fn arange(start: Num, stop: Num, step: Num, time: bool, reach: Num) -> Result<Ve
 /// `step` and `tail` are None where null; `time` says the numbers are
 /// nanoseconds, which numpy ranges in whole ticks. Returns each window's
 /// start and end, and whether numpy holds them as floats.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn get_intervals(
     start: Num,
     stop: Num,

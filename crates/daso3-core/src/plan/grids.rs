@@ -32,7 +32,6 @@ pub struct GridRows<'a, T> {
 /// `T` the frame holds them in. Returns each partition's grid and whether
 /// it relabels its rows; a stretch too long for int64 to number its
 /// step's denominator refuses as Python's `limit_denominator` does.
-#[allow(clippy::too_many_arguments)]
 pub fn fit_grids<T: Label>(
     rows: &GridRows<'_, T>,
     n_parts: usize,

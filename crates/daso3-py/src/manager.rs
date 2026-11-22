@@ -817,7 +817,7 @@ impl Manager {
     }
 
     #[pyo3(signature = (queries, array=None, *, operation="select", relative=Truth(false), samples=Truth(false), drop=Truth(false), _indexers=None))]
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn _select<'py>(
         slf: &Bound<'py, Self>,
         queries: &Bound<'py, PyAny>,

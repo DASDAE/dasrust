@@ -611,7 +611,6 @@ impl<T: Label> Planner<T> {
 
     /// The members of one partition's windows over its envelopes, for a
     /// partition with no grid (the interval path of `build_chunk_plan`).
-    #[allow(clippy::too_many_arguments)]
     fn interval_slot(
         &self,
         part: usize,

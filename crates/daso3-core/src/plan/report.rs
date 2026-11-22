@@ -402,7 +402,6 @@ fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
 }
 
 /// One cell's seams and envelope.
-#[allow(clippy::too_many_arguments)]
 fn judge(
     read: &Read,
     items: &[Item],

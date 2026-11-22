@@ -205,7 +205,7 @@ impl Host for PyHost<'_> {
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#chunk>.
 #[pyfunction]
 #[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = None, group = None, on_missing_dim = None, max_shift = None, **kwargs))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn spool_chunk<'py>(
     spool: &Bound<'py, PyAny>,
     overlap: Option<Bound<'py, PyAny>>,

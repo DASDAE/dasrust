@@ -43,7 +43,7 @@ pub fn converted<'py>(py: Python<'py>, spool: &Bound<'py, PyAny>) -> PyResult<Bo
 /// See <https://dascore.org/api/dascore/io/core/read.html>.
 #[pyfunction]
 #[pyo3(signature = (path, file_format=None, file_version=None, time=None, distance=None, snap=None, **kwargs))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn read<'py>(
     py: Python<'py>,
     path: Bound<'py, PyAny>,

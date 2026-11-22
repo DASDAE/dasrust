@@ -345,7 +345,7 @@ impl<'py> Scan<'py> {
 /// See <https://dascore.org/api/dascore/io/core/scan.html>.
 #[pyfunction]
 #[pyo3(signature = (path, file_format=None, file_version=None, ext=None, timestamp=None, progress=Maybe::Omitted, snap=None, on_error=Maybe::Omitted))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn scan<'py>(
     py: Python<'py>,
     path: Bound<'py, PyAny>,
@@ -465,7 +465,7 @@ pub fn scan<'py>(
 /// See <https://dascore.org/api/dascore/io/core/scan_to_df.html>.
 #[pyfunction]
 #[pyo3(signature = (path, file_format=None, file_version=None, ext=None, timestamp=None, progress=Maybe::Omitted, exclude=Maybe::Omitted))]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn scan_to_df<'py>(
     py: Python<'py>,
     path: Bound<'py, PyAny>,

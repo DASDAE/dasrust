@@ -309,7 +309,7 @@ impl Lattice {
     /// its value-space lattice for the last label at or below the negated
     /// value. A row whose lattice is unknown counts its own steps from
     /// `first`, or, unless `snap`, answers with the position asked about.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn own_label_at<T: Label>(
         &self,
         offset: &[f64],

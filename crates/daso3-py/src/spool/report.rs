@@ -244,7 +244,6 @@ pub fn source_runs(
 }
 
 /// The report the engine makes over a spool's rows.
-#[allow(clippy::too_many_arguments)]
 fn run<'py>(
     spool: &Bound<'py, PyAny>,
     dim: &str,

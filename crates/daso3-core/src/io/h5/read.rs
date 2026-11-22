@@ -241,10 +241,20 @@ fn chunked(
         let mut raw = vec![0u8; chunk.size as usize];
         file.read_at(&mut raw, chunk.address)
             .map_err(|e| Decline::new(e.to_string()))?;
+        // Bounded one past the chunk's size, as the crate bounds its own
+        // reads: an unbounded inflate reserves and zeroes a thousand times
+        // the stored bytes, and an over-long chunk still fails the check.
         let decoded = if stored.filters.is_empty() {
             raw
         } else {
-            hdf5_reader::filters::apply_pipeline(&raw, &stored.filters, chunk.mask, item, None)?
+            hdf5_reader::filters::apply_pipeline_with_limit(
+                &raw,
+                &stored.filters,
+                chunk.mask,
+                item,
+                None,
+                Some(chunk_bytes + 1),
+            )?
         };
         if decoded.len() != chunk_bytes {
             return Err(Decline::new("a chunk of another size"));

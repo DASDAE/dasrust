@@ -7,20 +7,15 @@
 
 use super::found::{Constant, Ctx, Fields, Found, Make, Named, Patch, Payload, Then};
 use super::header::{self, dayfirst, float_of, int_of, items, text_of};
-use super::{Kernel, layout_of, read_numbers};
+use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Made, Request};
+use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, read};
+use crate::io::h5::{Attrs, Decline, File, Result, declined, read};
 use crate::io::readers::Mirror;
-use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::manager::{Coord, CoordManager};
+use crate::manager::CoordManager;
 use crate::values::{Column, FloatTy, Num, TimeTy};
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 const ATTR_MAP: &[(&str, &str)] = &[
     ("GaugeLength", "gauge_length"),
@@ -104,27 +99,6 @@ fn drop_blank(fields: &mut Fields) -> Result<()> {
     Ok(())
 }
 
-fn made(out: crate::coords::error::Result<Made>) -> Result<Made> {
-    out.map_err(|e| Decline::new(e.to_string()))
-}
-
-fn manager(time: Made, distance: Made, limit: usize) -> Result<CoordManager> {
-    let inputs: Vec<Input> = [("time", time), ("distance", distance)]
-        .into_iter()
-        .map(|(name, made)| Input {
-            name: name.into(),
-            form: Form::Simple,
-            coord: Some(match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            }),
-        })
-        .collect();
-    let dims = vec!["time".into(), "distance".into()];
-    get_coord_manager(&inputs, Some(dims), None, &[], limit)
-        .map_err(|e| Decline::new(e.to_string()))
-}
-
 /// `_read_time_string`: a `DD/MM/YYYY` time with its " (UTC)" removed.
 fn time_string(fields: &Fields, name: &str) -> Result<Option<i64>> {
     let text = text_of(&value(fields, name)?)?;
@@ -143,26 +117,30 @@ fn grid_coords(fields: &Fields, shape: &[u64], ctx: &mut Ctx<'_>) -> Result<Coor
     let [rows, columns] = shape[..] else {
         return declined("data that is not two-dimensional");
     };
-    let time = made(request::get_coord(&Request {
+    let time = request::get_coord(&Request {
         start: Some(Some(Num::Time(start, TimeTy::ns(false)))),
         step: Some(Some(step)),
         shape: Some(Some(vec![rows as usize])),
         limit: ctx.limit,
         ..Request::default()
-    }))?;
+    })?;
     let multiplier = float(fields, "fiber_length_multiplier")?;
     let first = float(fields, "start_distance")?;
     let spacing = float(fields, "spatial_resolution")? * multiplier;
     let units = (ctx.units)("m")?;
-    let distance = made(request::get_coord(&Request {
+    let distance = request::get_coord(&Request {
         start: Some(Some(Num::PyFloat(first))),
         step: Some(Some(Step::Num(Num::PyFloat(spacing)))),
         shape: Some(Some(vec![columns as usize])),
         units: Some(units),
         limit: ctx.limit,
         ..Request::default()
-    }))?;
-    manager(time, distance, ctx.limit)
+    })?;
+    manager(
+        vec![("time", None, time), ("distance", None, distance)],
+        &["time", "distance"],
+        ctx.limit,
+    )
 }
 
 /// The Carina variant's coordinates (`_get_carina_attrs_and_coords`).
@@ -185,13 +163,13 @@ fn carina_coords(
         .and_then(|us| us.checked_mul(1000))
         .ok_or_else(|| Decline::new("a start past range"))?;
     let step = stored::step_from_rate(rate).ok_or_else(|| Decline::new("a rate Python refuses"))?;
-    let time = made(request::get_coord(&Request {
+    let time = request::get_coord(&Request {
         start: Some(Some(Num::Time(start, TimeTy::ns(false)))),
         step: Some(Some(step)),
         shape: Some(Some(vec![rows as usize])),
         limit: ctx.limit,
         ..Request::default()
-    }))?;
+    })?;
     let spacing = float(fields, "spatial_resolution")? * float(fields, "fiber_length_multiplier")?;
     let first = float(fields, "start_distance")?;
     let node = file
@@ -220,7 +198,7 @@ fn carina_coords(
     let physical: Vec<usize> = placed.iter().map(|(_, p)| *p).collect();
     let units = (ctx.units)("m")?;
     let distance = if physical.windows(2).all(|w| w[1] == w[0] + 1) {
-        made(request::get_coord(&Request {
+        request::get_coord(&Request {
             start: Some(Some(Num::Float(
                 first + physical[0] as f64 * spacing,
                 FloatTy::F64,
@@ -230,7 +208,7 @@ fn carina_coords(
             units: Some(units),
             limit: ctx.limit,
             ..Request::default()
-        }))?
+        })?
     } else {
         let values = Column::f64s(
             physical
@@ -255,7 +233,11 @@ fn carina_coords(
         }
         out.coord
     };
-    manager(time, distance, ctx.limit)
+    manager(
+        vec![("time", None, time), ("distance", None, distance)],
+        &["time", "distance"],
+        ctx.limit,
+    )
 }
 
 /// Which variant a kernel reads.
@@ -274,16 +256,6 @@ impl Variant {
             Variant::Idas2 => IDAS2_DATA,
         }
     }
-}
-
-fn dtype_of(obj: &Obj) -> Result<CoordDType> {
-    let Some(Elem::Num(num, big)) = obj.info().map(|i| i.elem) else {
-        return declined("data of a type not read natively");
-    };
-    Ok(CoordDType {
-        dtype: num.dtype(),
-        big_endian: big,
-    })
 }
 
 fn mapped(attrs: &Attrs, map: &[(&str, &str)], unpack: bool) -> Result<Fields> {

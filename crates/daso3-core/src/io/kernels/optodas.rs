@@ -7,22 +7,16 @@ use std::sync::Arc;
 
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, int_of};
-use super::{Kernel, read_numbers};
+use super::{Kernel, manager, read_numbers};
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Made, Request};
+use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::py::scalar_value;
-use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, read, values};
+use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
 use crate::lazy::cast::Plan;
-use crate::manager::Coord;
-use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{DType, FloatTy, Frac, Num, TimeTy};
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 fn obj(file: &File, path: &str) -> Result<Arc<Obj>> {
     file.obj(path)?
@@ -63,8 +57,7 @@ fn strings(file: &File, path: &str) -> Result<Vec<String>> {
     }
     let raw: Vec<Vec<u8>> = match info.elem {
         Elem::Vlen => ds
-            .read_strings()
-            .map_err(|e| Decline::new(e.to_string()))?
+            .read_strings()?
             .into_iter()
             .map(String::into_bytes)
             .collect(),
@@ -140,7 +133,7 @@ fn coords(file: &File, ctx: &mut Ctx<'_>) -> Result<crate::manager::CoordManager
     if units.len() < dims.len() {
         return declined("fewer units than dims");
     }
-    let mut inputs = vec![];
+    let mut coords = vec![];
     for ((dim, unit), range) in dims.iter().zip(&units).zip(&ranges) {
         let step = number(&range.step)?;
         let units = (ctx.units)(unit)?;
@@ -166,8 +159,7 @@ fn coords(file: &File, ctx: &mut Ctx<'_>) -> Result<crate::manager::CoordManager
                 units: Some(units),
                 limit: ctx.limit,
                 ..Request::default()
-            })
-            .map_err(|e| Decline::new(e.to_string()))?
+            })?
         } else {
             let channels = obj(file, "/header/channels")?;
             if channels.info().map(|i| i.shape.len()) != Some(1) {
@@ -200,17 +192,9 @@ fn coords(file: &File, ctx: &mut Ctx<'_>) -> Result<crate::manager::CoordManager
             }
             out.coord
         };
-        inputs.push(Input {
-            name: dim.clone(),
-            form: Form::Simple,
-            coord: Some(match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            }),
-        });
+        coords.push((dim.as_str(), None, made));
     }
-    get_coord_manager(&inputs, Some(dims), None, &[], ctx.limit)
-        .map_err(|e| Decline::new(e.to_string()))
+    manager(coords, &dims, ctx.limit)
 }
 
 /// The time `index` steps from the start, in nanoseconds (`_time_offset`).

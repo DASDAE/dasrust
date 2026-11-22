@@ -16,10 +16,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::coords::numeric::CoordDType;
-use crate::io::h5::{Decline, File, Obj, Result};
+use crate::coords::request::Made;
+use crate::io::h5::{Decline, Elem, File, Obj, Result, declined};
 use crate::io::readers::Mirror;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
+use crate::manager::build::{Form, Input, get_coord_manager};
+use crate::manager::{Coord, CoordManager};
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.
@@ -82,10 +85,67 @@ pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Consta
         .chain(silixa::CONSTANTS)
 }
 
+/// A group's members, as (name, is a group).
+pub fn members(obj: &Obj) -> Result<Vec<(String, bool)>> {
+    match obj.listed()? {
+        Some(m) => Ok(m.to_vec()),
+        None => declined("a dataset where a group belongs"),
+    }
+}
+
+/// A group's member, declined where it has none of the name.
+pub fn child(file: &File, obj: &Obj, name: &str) -> Result<Arc<Obj>> {
+    file.obj(&format!("{}/{name}", obj.path.trim_end_matches('/')))?
+        .ok_or_else(|| Decline::new("a member not found"))
+}
+
+/// The dtype a dataset of numbers is stored as.
+pub fn dtype_of(obj: &Obj) -> Result<CoordDType> {
+    let Some(Elem::Num(num, big)) = obj.info().map(|i| i.elem) else {
+        return declined("data of a type not read natively");
+    };
+    Ok(CoordDType {
+        dtype: num.dtype(),
+        big_endian: big,
+    })
+}
+
+/// A patch's coordinates, each on the dimension it names (on its own name
+/// where none), the dims in order.
+pub fn manager(
+    coords: Vec<(&str, Option<&str>, Made)>,
+    dims: &[impl AsRef<str>],
+    limit: usize,
+) -> Result<CoordManager> {
+    let inputs: Vec<Input> = coords
+        .into_iter()
+        .map(|(name, on, made)| {
+            let coord = match made {
+                Made::Numeric(c) => Coord::Numeric(c),
+                Made::Text(t) => Coord::Text(t),
+            };
+            let form = match on {
+                None => Form::Simple,
+                Some(dim) => Form::Nested {
+                    dims: vec![dim.into()],
+                    shape: coord.shape().to_vec(),
+                },
+            };
+            Input {
+                name: name.into(),
+                form,
+                coord: Some(coord),
+            }
+        })
+        .collect();
+    let dims = dims.iter().map(|d| d.as_ref().to_string()).collect();
+    Ok(get_coord_manager(&inputs, Some(dims), None, &[], limit)?)
+}
+
 /// Every value of a dataset of numbers, in C order.
 pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
     let (ds, info) = obj.dataset().ok_or_else(|| Decline::new("a group"))?;
-    let crate::io::h5::Elem::Num(num, big) = info.elem else {
+    let Elem::Num(num, big) = info.elem else {
         return Err(Decline::new("values of a type not read natively"));
     };
     let shape: Vec<usize> = info.shape.iter().map(|x| *x as usize).collect();

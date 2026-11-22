@@ -20,7 +20,7 @@ use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Data, Held, Made, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read, values};
+use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::manager::{Coord, CoordManager};
@@ -56,10 +56,6 @@ pub struct Group {
 /// The unit string dascore spells a stored unit as, or None for none;
 /// declined where the unit does not parse.
 pub type Units<'a> = dyn FnMut(&str) -> Result<Option<Arc<str>>> + 'a;
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 /// Python's truth of an attribute, as `attrs.get(name, False)` is tested;
 /// an array's is ambiguous and declined.
@@ -230,14 +226,8 @@ fn patch_group(
         });
     }
     let shape: Vec<i64> = info.shape.iter().map(|x| *x as i64).collect();
-    let coords = get_coord_manager(&inputs, Some(dims.clone()), Some(shape), &[], limit)
-        .map_err(|e| Decline::new(e.to_string()))?;
-    let stated: Vec<u64> = coords
-        .shape()
-        .map_err(|e| Decline::new(e.to_string()))?
-        .iter()
-        .map(|x| *x as u64)
-        .collect();
+    let coords = get_coord_manager(&inputs, Some(dims.clone()), Some(shape), &[], limit)?;
+    let stated: Vec<u64> = coords.shape()?.iter().map(|x| *x as u64).collect();
     if stated != info.shape {
         return declined("data and coordinate shapes disagree");
     }
@@ -305,8 +295,7 @@ fn snapped(coord: Made, snap: Snap, is_dim: bool, shift: Shift) -> Result<(Made,
     if snap == Snap::Off || !is_dim || plain || c.evenly_sampled() || c.runs_count() > 1 {
         return Ok((coord, false));
     }
-    let found = stored::snapped(c, shift.max_shift, shift.limit)
-        .map_err(|e| Decline::new(e.to_string()))?;
+    let found = stored::snapped(c, shift.max_shift, shift.limit)?;
     Ok(match found {
         Some((grid, moved)) => (Made::Numeric(grid), moved),
         None => (coord, false),
@@ -359,7 +348,7 @@ fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Made> {
             limit,
             ..Request::default()
         };
-        return made(request::get_coord(&req));
+        return Ok(request::get_coord(&req)?);
     }
     let array = stored_array(node)?;
     // a stated step names the spacing only for a single sample
@@ -391,11 +380,7 @@ fn labels(
         limit,
         ..Request::default()
     };
-    made(request::get_coord(&req))
-}
-
-fn made(out: crate::coords::error::Result<Made>) -> Result<Made> {
-    out.map_err(|e| Decline::new(e.to_string()))
+    Ok(request::get_coord(&req)?)
 }
 
 /// The step an array node declares (`_node_step`).
@@ -543,7 +528,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<M
             ..Range::default()
         };
         let out = build::grid_coord(range, units, Some(cdtype));
-        return out.map(Made::from).map_err(|e| Decline::new(e.to_string()));
+        return Ok(out.map(Made::from)?);
     }
     let origin = if attrs.contains_key("parent_count") {
         number(attrs, "grid_origin")?.cast(ty)
@@ -587,8 +572,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<M
         k0 as i64,
         parent,
         stride as i64,
-    )
-    .map_err(|e| Decline::new(e.to_string()))?;
+    )?;
     let req = Request {
         runs: Some(Some(vec![Run::Float(grid)])),
         dtype: Some(Some(cdtype)),
@@ -596,7 +580,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<M
         limit,
         ..Request::default()
     };
-    made(request::get_coord(&req))
+    Ok(request::get_coord(&req)?)
 }
 
 /// The DASDAE kernel.

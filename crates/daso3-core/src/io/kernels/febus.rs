@@ -11,47 +11,15 @@ use std::sync::Arc;
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, float_of, items, need, text_of};
-use super::{Kernel, read_numbers};
+use super::{Kernel, child, dtype_of, manager, members, read_numbers};
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Data, Held, Made, Request};
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read};
+use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined, read};
 use crate::io::readers::Mirror;
-use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::manager::{Coord, CoordManager};
 use crate::values::reduce::{mean, tukey_fence};
 use crate::values::{Column, FloatTy, Frac, Num, Store, TimeTy};
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
-
-fn members(obj: &Obj) -> Result<Vec<(String, bool)>> {
-    match obj.listed()? {
-        Some(m) => Ok(m.to_vec()),
-        None => declined("a dataset where a group belongs"),
-    }
-}
-
-fn child(file: &File, obj: &Obj, name: &str) -> Result<Arc<Obj>> {
-    file.obj(&format!("{}/{name}", obj.path.trim_end_matches('/')))?
-        .ok_or_else(|| Decline::new("a member not found"))
-}
-
-fn made(out: crate::coords::error::Result<Made>) -> Result<Made> {
-    out.map_err(|e| Decline::new(e.to_string()))
-}
-
-fn dtype_of(obj: &Obj) -> Result<CoordDType> {
-    let Some(Elem::Num(num, big)) = obj.info().map(|i| i.elem) else {
-        return declined("data of a type not read natively");
-    };
-    Ok(CoordDType {
-        dtype: num.dtype(),
-        big_endian: big,
-    })
-}
 
 /// The values of a numeric attribute array (or scalar), in C order;
 /// declined for float32, whose arithmetic numpy keeps in float32.
@@ -75,37 +43,6 @@ fn at(values: &[Num], i: usize) -> Result<Num> {
         .get(i)
         .copied()
         .ok_or_else(|| Decline::new("an index past an attribute's values"))
-}
-
-fn manager(
-    inputs: Vec<(&str, Option<&str>, Made)>,
-    dims: &[&str],
-    limit: usize,
-) -> Result<CoordManager> {
-    let inputs: Vec<Input> = inputs
-        .into_iter()
-        .map(|(name, on, made)| {
-            let coord = match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            };
-            let form = match on {
-                None => Form::Simple,
-                Some(dim) => Form::Nested {
-                    dims: vec![dim.into()],
-                    shape: coord.shape().to_vec(),
-                },
-            };
-            Input {
-                name: name.into(),
-                form,
-                coord: Some(coord),
-            }
-        })
-        .collect();
-    let dims = dims.iter().map(|d| d.to_string()).collect();
-    get_coord_manager(&inputs, Some(dims), None, &[], limit)
-        .map_err(|e| Decline::new(e.to_string()))
 }
 
 // --- A1: the zones of febus 1 and 2
@@ -335,13 +272,13 @@ fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Mad
         return declined("a start time past range");
     }
     let blocks = cube(zone)?[0];
-    made(request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         start: Some(Some(Num::Time(ns as i64, TimeTy::ns(false)))),
         step: Some(Some(rows.step)),
         shape: Some(Some(vec![(rows.count() * blocks) as usize])),
         limit: ctx.limit,
         ..Request::default()
-    }))
+    })?)
 }
 
 /// A zone's distance coordinate (`_get_distance_coord`).
@@ -356,14 +293,14 @@ fn zone_distance(zone: &Zone, ctx: &mut Ctx<'_>) -> Result<Made> {
     }
     let start = first.as_f64() * step.as_f64() + origin.as_f64();
     let units = (ctx.units)("m")?;
-    made(request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         start: Some(Some(Num::Float(start, FloatTy::F64))),
         step: Some(Some(Step::Num(step))),
         shape: Some(Some(vec![cube(zone)?[2] as usize])),
         units: Some(units),
         limit: ctx.limit,
         ..Request::default()
-    }))
+    })?)
 }
 
 const ZONE_ATTRS: &[(&str, &str)] = &[
@@ -614,7 +551,7 @@ fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Mad
         None => None,
     };
     let n = values.len();
-    made(request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         data: Some(Some(Data {
             held: Held::Labels(Arc::new(Store::from_column(&values, vec![n]))),
             units: None,
@@ -623,7 +560,7 @@ fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Mad
         snap: Some(Some(false)),
         limit: ctx.limit,
         ..Request::default()
-    }))
+    })?)
 }
 
 /// The time, distance, temperature and sample span coordinates the G1
@@ -727,14 +664,14 @@ fn g1(file: &File, ctx: &mut Ctx<'_>, mtx: bool) -> Result<Found> {
         };
         let (start, step) = (get("freq_offset_abs")?, get("freq_step")?);
         let units = (ctx.units)("MHz")?;
-        let frequency = made(request::get_coord(&Request {
+        let frequency = request::get_coord(&Request {
             start: Some(Some(Num::PyFloat(start))),
             step: Some(Some(Step::Num(Num::PyFloat(step)))),
             shape: Some(Some(vec![info.shape[2] as usize])),
             units: Some(units),
             limit: ctx.limit,
             ..Request::default()
-        }))?;
+        })?;
         coords = g1_coords(file, ctx)?;
         coords.push(("frequency", None, frequency));
     } else {

@@ -540,7 +540,7 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.core._get_fiber_io_and_req_type" = "f5df42c549424ca992fbae4c46f58a11"
 "dascore.io.core.scan_to_df" = "50b42e65a2466e73962cb54683ee39ae"
 
-["crates/daso3-py/src/io/dasdae.rs::patch_meta"]
+["crates/daso3-py/src/io/meta.rs::dasdae_meta"]
 "dascore.io.dasdae.utils._get_metadata_from_group" = "aa13325588a3966ee4e74a258d21db4c"
 "dascore.io.dasdae.utils._get_attrs_class" = "8069fe4f1fa3fb874ba0b3627baa9915"
 

@@ -29,4 +29,15 @@ impl From<hdf5_reader::error::Error> for Decline {
     }
 }
 
+impl From<crate::coords::error::Error> for Decline {
+    fn from(error: crate::coords::error::Error) -> Decline {
+        Decline(error.to_string())
+    }
+}
+
 pub type Result<T> = std::result::Result<T, Decline>;
+
+/// A decline, as a result.
+pub fn declined<T>(why: impl Into<String>) -> Result<T> {
+    Err(Decline::new(why))
+}

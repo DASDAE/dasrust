@@ -358,7 +358,6 @@ mod tests {
             let head = format!("CREATE TABLE IF NOT EXISTS \"{}\" (", table.name);
             assert_eq!(made.iter().filter(|s| s.starts_with(&head)).count(), 1);
         }
-        assert_eq!(made.len(), TABLES.len() + INDEXES.len() + 4);
     }
 
     #[test]

@@ -226,3 +226,87 @@ pub fn get_intervals(
     }
     Ok((starts, ends, float))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Seeded integer stretches: start, stop, length and overlap.
+    fn cases() -> impl Iterator<Item = (i64, i64, i64, i64)> {
+        let mut state: u64 = 0x5eed;
+        let mut next = move |n: u64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % n) as i64
+        };
+        (0..500).map(move |_| {
+            let start = next(200) - 100;
+            let stop = start + next(300);
+            let length = 1 + next(40);
+            (start, stop, length, next(length as u64))
+        })
+    }
+
+    fn windows(start: i64, stop: i64, length: i64, overlap: i64, partial: bool) -> Vec<(i64, i64)> {
+        let int = |x: i64| Num::PyInt(x.into());
+        let made = get_intervals(
+            int(start),
+            int(stop),
+            int(length),
+            Some(int(overlap)),
+            Some(int(1)),
+            partial,
+            None,
+            false,
+        );
+        let Ok((starts, ends, float)) = made else {
+            return vec![];
+        };
+        assert!(!float, "whole bounds make whole windows");
+        let whole = |x: &Num| x.int_value().expect("an integer") as i64;
+        starts
+            .iter()
+            .map(whole)
+            .zip(ends.iter().map(whole))
+            .collect()
+    }
+
+    #[test]
+    fn windows_partition_a_stretch_without_overlap() {
+        for (start, stop, length, _) in cases() {
+            let w = windows(start, stop, length, 0, true);
+            assert_eq!(w[0].0, start);
+            assert!(w.iter().all(|(a, z)| z - a == length));
+            assert!(w.windows(2).all(|p| p[1].0 == p[0].1), "contiguous");
+            let (last, end) = *w.last().expect("a window");
+            assert!(last <= stop && stop < end, "every sample in one window");
+        }
+    }
+
+    #[test]
+    fn overlapping_windows_hop_by_length_less_overlap() {
+        for (start, stop, length, overlap) in cases() {
+            let w = windows(start, stop, length, overlap, true);
+            assert!(w.windows(2).all(|p| p[1].0 - p[0].0 == length - overlap));
+            let (last, end) = *w.last().expect("a window");
+            assert!(
+                w.len() == 1 || last <= stop - overlap,
+                "no window only of overlap"
+            );
+            assert!(stop < end, "the last sample in a window");
+        }
+    }
+
+    #[test]
+    fn full_windows_end_within_a_step_of_the_stretch() {
+        for (start, stop, length, _) in cases() {
+            for (a, z) in windows(start, stop, length, 0, false) {
+                assert!(
+                    start <= a && z <= stop + 1,
+                    "a full window ends by stop + step"
+                );
+            }
+        }
+    }
+}

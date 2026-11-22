@@ -114,8 +114,9 @@ impl LazyArray {
         let (Some(&first), Some(&last)) = (values.first(), values.last()) else {
             return Ok(Some((0, 0)));
         };
-        let consecutive = values.windows(2).all(|w| w[1] == w[0] + 1);
-        Ok((consecutive && 0 <= first && last < n).then_some((first, last + 1)))
+        let consecutive = values.windows(2).all(|w| w[0].checked_add(1) == Some(w[1]));
+        let inside = 0 <= first && first <= last && last < n;
+        Ok((consecutive && inside).then(|| (first, last + 1)))
     }
 
     /// The step-1 slices a key gives, or None for any other key.

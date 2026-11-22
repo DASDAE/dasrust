@@ -5,7 +5,8 @@ import pytest
 from dascore.core.coords import Labels
 
 import daso3
-from boundary import both
+from boundary import assert_same, both, run
+from daso3.lazy.array import LazyArray
 
 LONE = "\ud800"
 
@@ -86,6 +87,21 @@ class TestShapes:
         """A length no index holds is refused, not wrapped to zero."""
         with pytest.raises(OverflowError, match="index-sized"):
             daso3.get_coord(shape=(1 << 64,))
+
+
+class TestLazyRuns:
+    """An index array that is no run of positions is numpy's to read."""
+
+    @pytest.mark.parametrize(
+        "positions", [[np.iinfo(np.int64).max, np.iinfo(np.int64).min], [3, 2], [1]]
+    )
+    def test_as_numpy_indexes(self, positions):
+        """Extreme or reversed positions raise or read as numpy's do."""
+        data = np.arange(4.0)
+        key = np.array(positions)
+        expected = run(lambda: data[key])
+        actual = run(lambda: np.asarray(LazyArray(data)[key]))
+        assert_same(expected, actual, provenance=False)
 
 
 class TestRestore:

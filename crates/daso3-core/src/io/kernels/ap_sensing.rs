@@ -82,7 +82,14 @@ fn distance(file: &File, columns: u64, ctx: &mut Ctx<'_>) -> Result<crate::coord
     }
     let (first, last) = (number(unpacked(&start)?)?, number(unpacked(&stop)?)?);
     let numpy = |e| Decline::new(format!("{e:?}"));
-    let step = ((last - first).map_err(numpy)? / Num::PyInt(columns as i128)).map_err(numpy)?;
+    let span = (last - first).map_err(numpy)?;
+    // numpy warns of an integer span that wraps, and raises under errstate
+    if let (Some(a), Some(z), Some(d)) = (first.int_value(), last.int_value(), span.int_value())
+        && d != z - a
+    {
+        return declined("positions whose span wraps");
+    }
+    let step = (span / Num::PyInt(columns as i128)).map_err(numpy)?;
     let units = (ctx.units)(&units)?;
     Ok(build::sampled(
         first,

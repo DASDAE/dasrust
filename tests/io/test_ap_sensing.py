@@ -53,6 +53,21 @@ EDITS = {
         ],
         True,
     ),
+    "int16_positions": (
+        [
+            replace("DAQ/PositionStart", np.array([100], "i2")),
+            replace("DAQ/PositionEnd", np.array([5000], "i2")),
+        ],
+        True,
+    ),
+    # numpy's int16 subtraction wraps, with a RuntimeWarning
+    "positions_wrap": (
+        [
+            replace("DAQ/PositionStart", np.array([-30000], "i2")),
+            replace("DAQ/PositionEnd", np.array([30000], "i2")),
+        ],
+        False,
+    ),
     "fixed_serial": (
         [replace("Interrogator/SerialNumber", np.array([b"DE5"], "S3"))],
         True,
@@ -85,6 +100,14 @@ class TestEdited:
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert bool(decoded) is native, edit
         alike(path, native=native)
+
+    def test_wrapping_span_under_errstate(self, tmp_path):
+        """Positions whose span wraps raise under numpy's errstate, as in
+        dascore.
+        """
+        path = edited(tmp_path, NAME, *EDITS["positions_wrap"][0])
+        with np.errstate(over="raise"):
+            both(lambda dc: dc.read(path))
 
     def test_truncated(self, tmp_path):
         """A file cut short is dascore's to read."""

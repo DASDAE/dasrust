@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use pyo3::prelude::*;
 
 use super::{spool_of, state, with_ids};
+use crate::convert::numpy;
 use crate::errors::dascore;
 use daso3_core::pool::locked;
 
@@ -30,13 +31,9 @@ pub struct Split {
     left: Mutex<Left>,
 }
 
-/// `ceil(x)` as numpy's gives it, as a whole count.
-fn ceil(x: f64) -> usize {
-    x.ceil() as usize
-}
-
 impl Split {
-    /// The windows over the spool's rows, checked as dascore checks them.
+    /// The windows over the spool's rows, their step found as dascore's is,
+    /// its failures and its zero for an infinite count among them.
     fn start(&self, py: Python<'_>) -> PyResult<Left> {
         let given = match (&self.size, &self.count) {
             (Some(x), None) | (None, Some(x)) => x.bind(py),
@@ -49,17 +46,24 @@ impl Split {
             let msg = format!("Spool.split requires a positive size or count, got {given}.");
             return Err(dascore(py, "ParameterError", msg));
         }
-        let value: f64 = given.extract()?;
+        // `int(np.ceil(x))`; a step past every row takes them all
+        let ceil = |x: Bound<'_, PyAny>| -> PyResult<usize> {
+            let ceiled = numpy(py)?.getattr("ceil")?.call1((x,))?;
+            let whole = python!(py, "builtins", "int")?.call1((ceiled,))?;
+            Ok(whole.extract().unwrap_or(usize::MAX))
+        };
+        let step_of = |length: usize| match self.count {
+            Some(_) => ceil(length.into_pyobject(py)?.div(given)?),
+            None => ceil(given.clone()),
+        };
         let spool = self.spool.bind(py);
+        step_of(spool.len()?)?;
         if spool.len()? == 0 {
             return Ok(Left::Done);
         }
         let s = state(spool)?;
         let ids = s.get().engine(py, |v| v.ordered_ids())?;
-        let step = match self.count {
-            Some(_) => ceil(ids.len() as f64 / value),
-            None => ceil(value),
-        };
+        let step = step_of(ids.len())?;
         Ok(Left::Windows { ids, step, at: 0 })
     }
 }
@@ -82,7 +86,7 @@ impl Split {
             let mut left = locked(&self.left);
             match &mut *left {
                 Left::Windows { ids, step, at } if *at < ids.len() => {
-                    let end = (*at + *step).min(ids.len());
+                    let end = at.saturating_add(*step).min(ids.len());
                     let picked = ids[*at..end].to_vec();
                     *at = end;
                     picked

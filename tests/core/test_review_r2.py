@@ -1,5 +1,7 @@
 """Findings of the second R reviews, kept as regressions."""
 
+import itertools
+
 import numpy as np
 import pytest
 from dascore.core.coords import Labels
@@ -87,6 +89,29 @@ class TestShapes:
         """A length no index holds is refused, not wrapped to zero."""
         with pytest.raises(OverflowError, match="index-sized"):
             daso3.get_coord(shape=(1 << 64,))
+
+
+class TestSplit:
+    """A split's step is found as dascore finds it."""
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"size": float("nan")},
+            {"size": float("inf")},
+            {"count": float("nan")},
+            {"count": float("inf")},
+            {"size": 1e300},
+        ],
+    )
+    def test_non_finite_arguments(self, kwargs):
+        """NaN and infinity fail or give empty spools as dascore's do."""
+
+        def split(dc):
+            spool = dc.spool([dc.get_example_patch()])
+            return [len(s) for s in itertools.islice(spool.split(**kwargs), 3)]
+
+        both(split)
 
 
 class TestLazyRuns:

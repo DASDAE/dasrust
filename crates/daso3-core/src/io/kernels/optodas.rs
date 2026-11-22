@@ -328,10 +328,26 @@ fn scaled_read(
     let count = windows.iter().map(|(a, z)| z - a).product::<u64>() as usize;
     let mut raw = vec![0u8; count * stored.dtype.itemsize()];
     read::window(file, ds, info, windows, &mut raw)?;
-    let from = CoordDType::native(stored.dtype);
-    let Some(cast) = Plan::new(&from, None, dtype) else {
+    scaled(&raw, &CoordDType::native(stored.dtype), dtype, scale, out)
+}
+
+/// `raw`'s samples of `from` as `dtype`, `astype` then times the scale in
+/// that dtype, into `out`, which holds exactly as many.
+fn scaled(
+    raw: &[u8],
+    from: &CoordDType,
+    dtype: &CoordDType,
+    scale: f64,
+    out: &mut [u8],
+) -> Result<()> {
+    let Some(cast) = Plan::new(from, None, dtype) else {
         return declined("data numpy converts otherwise");
     };
+    let count = raw.len() / cast.from_size();
+    if count * cast.from_size() != raw.len() || Some(out.len()) != count.checked_mul(cast.to_size())
+    {
+        return declined("a buffer of another size");
+    }
     // SAFETY: `raw` holds `count` samples of `from`, `out` as many of `dtype`.
     unsafe {
         let (step, size) = (cast.from_size() as isize, cast.to_size() as isize);
@@ -427,3 +443,29 @@ pub const MIRRORS: &[Mirror] = &[
     Mirror::function("dascore.utils.time._seconds_to_ns"),
     Mirror::function("dascore.utils.time._float_to_timedelta64"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::IntTy;
+
+    #[test]
+    fn scaled_into_exactly_its_buffer() {
+        let int16 = CoordDType::native(DType::Int(IntTy::I16));
+        let float32 = CoordDType::native(DType::Float(FloatTy::F32));
+        let raw: Vec<u8> = [1i16, -2, 3].iter().flat_map(|x| x.to_ne_bytes()).collect();
+        let mut out = vec![0u8; 12];
+        scaled(&raw, &int16, &float32, 0.5, &mut out).unwrap();
+        let got: Vec<f32> = out
+            .chunks_exact(4)
+            .map(|c| f32::from_ne_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(got, [0.5, -1.0, 1.5]);
+        // a buffer of another size is declined, nothing written
+        for len in [8, 16] {
+            let mut other = vec![7u8; len];
+            assert!(scaled(&raw, &int16, &float32, 0.5, &mut other).is_err());
+            assert!(other.iter().all(|x| *x == 7));
+        }
+    }
+}

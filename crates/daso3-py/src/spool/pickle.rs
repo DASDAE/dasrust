@@ -167,7 +167,11 @@ fn relation(bytes: &Bound<'_, PyAny>) -> PyResult<daso3_core::relation::Relation
 /// Whether what each row names by its id less one is something its source
 /// holds.
 fn named(rel: &daso3_core::relation::Relation, holds: impl Fn(usize) -> bool) -> bool {
-    let row = |&id: &i64| usize::try_from(id - 1).is_ok_and(&holds);
+    let row = |&id: &i64| {
+        id.checked_sub(1)
+            .and_then(|k| usize::try_from(k).ok())
+            .is_some_and(&holds)
+    };
     rel.rows.patch_row.values().iter().all(row)
 }
 

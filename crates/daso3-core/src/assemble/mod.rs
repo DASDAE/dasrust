@@ -15,6 +15,7 @@ use crate::plan::chunk::{Conflict, Member, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
+use crate::values::exact::gcd;
 use crate::values::tolerance::READ_PAD;
 
 /// How a plan's outputs are assembled.
@@ -345,13 +346,18 @@ impl Planned {
                         (wide(&mut r)?, wide(&mut r)?, wide(&mut r)?, wide(&mut r)?);
                     let count = r.i64()?;
                     // a grid as `ExactGrid::new` leaves one, or no grid
-                    let grid = (den > 0)
-                        .then(|| ExactGrid::new(origin, num, den, count, 0, phase).ok())
-                        .flatten()
-                        .filter(|g| (g.origin, g.num, g.den, g.phase) == (origin, num, den, phase))
-                        .ok_or(Malformed)?;
+                    let normal = den > 0 && (0..den).contains(&phase) && count >= 0;
+                    if !normal || gcd(gcd(num, den), phase) != 1 {
+                        return Err(Malformed);
+                    }
                     Some(Stretch::Exact {
-                        grid,
+                        grid: ExactGrid {
+                            origin,
+                            num,
+                            den,
+                            count,
+                            phase,
+                        },
                         first: r.i64()?,
                         size: r.i64()?,
                         dtype: Arc::from(r.str()?),
@@ -467,13 +473,18 @@ mod tests {
             (&plan.ranged, &plan.enveloped)
         );
         assert!(Planned::decode(&plan.encode()[..20]).is_err());
-        let broken: [fn(&mut Planned); 4] = [
+        let broken: [fn(&mut Planned); 5] = [
             |p| p.enveloped.truncate(1),
             |p| p.members[0][0].row = 2,
             |p| p.stretches.truncate(1),
             |p| {
                 if let Some(Stretch::Exact { grid, .. }) = &mut p.stretches[0] {
                     grid.phase = 9;
+                }
+            },
+            |p| {
+                if let Some(Stretch::Exact { grid, .. }) = &mut p.stretches[0] {
+                    (grid.origin, grid.phase) = (i128::MAX, grid.den);
                 }
             },
         ];

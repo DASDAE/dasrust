@@ -8,6 +8,7 @@ pub mod found;
 pub mod gdr;
 pub mod header;
 pub mod neubrex;
+pub mod nokia;
 pub mod odh4;
 pub mod optodas;
 pub mod prodml;
@@ -198,6 +199,7 @@ pub const KERNELS: &[&dyn Kernel] = &[
     &neubrex::NEUBREX_RFS,
     &gdr::GDR,
     &odh4::ODH4,
+    &nokia::NOKIA_H5,
 ];
 
 /// The kernel standing for a dascore format and version.

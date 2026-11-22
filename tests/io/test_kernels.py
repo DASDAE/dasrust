@@ -41,6 +41,7 @@ READERS = {
     ("NeubrexRFS", "1"): "neubrex_dss_forge.h5",
     ("GDR_DAS", "1"): "gdr_1.h5",
     ("ODH4", "1"): "optasense_odh4_1.h5",
+    ("NokiaOFDRH5", "1"): "nokia_ofdr_downsampled_1.h5",
 }
 
 

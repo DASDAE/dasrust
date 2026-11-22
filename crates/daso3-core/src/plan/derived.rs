@@ -14,7 +14,7 @@ use crate::ids::digest;
 use crate::relation::defs::{Bound, Def, Defs};
 use crate::relation::side::Side;
 use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
-use crate::values::{DType, FloatTy, Num, TimeTy};
+use crate::values::DType;
 
 /// An output coordinate as a plan states it.
 #[derive(Clone, Debug)]
@@ -30,21 +30,6 @@ pub struct Stated {
     pub key: Option<Arc<str>>,
     /// An exact grid's `(num, den, phase, len)`, kept with the identity.
     pub grid: Option<[i64; 4]>,
-}
-
-/// A bound as a summary's number, cast as `CoordSummary` casts it.
-fn number(b: &Bound, family: Family, dtype: &Option<DType>, step: bool) -> Option<Num> {
-    Some(match (b, family) {
-        (Bound::Ticks(t), Family::Time | Family::Dur) => {
-            Num::Time(*t, TimeTy::ns(step || family == Family::Dur))
-        }
-        (Bound::Num(x), Family::Num) => match dtype {
-            Some(DType::Int(ty)) if !step => Num::Int(*x as i128, *ty),
-            Some(DType::Float(FloatTy::F32)) => Num::Float(FloatTy::F32.round(*x), FloatTy::F32),
-            _ => Num::f64(*x),
-        },
-        _ => return None,
-    })
 }
 
 /// The dtype a derived row records: its numeric stored dtype, else
@@ -95,11 +80,19 @@ impl Stated {
             }
             let summary = Summary {
                 range_like,
-                min: number(self.lo.as_ref()?, self.family, &named, false)?,
-                max: number(self.hi.as_ref()?, self.family, &named, false)?,
-                step: step
-                    .as_ref()
-                    .and_then(|s| number(s, self.family, &named, true)),
+                min: self
+                    .lo
+                    .as_ref()?
+                    .number(self.family, named.as_ref(), false)?,
+                max: self
+                    .hi
+                    .as_ref()?
+                    .number(self.family, named.as_ref(), false)?,
+                // an integer coordinate's step stays a float
+                step: step.as_ref().and_then(|s| {
+                    let named = named.as_ref().filter(|d| !matches!(d, DType::Int(_)));
+                    s.number(self.family, named, true)
+                }),
                 dtype: named.clone(),
                 len: len.map(|x| x as usize),
                 terms: grid.map(|g| (g[0] as i128, Some(g[1] as i128), Some(g[2] as i128))),

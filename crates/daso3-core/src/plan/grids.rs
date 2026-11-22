@@ -2,9 +2,10 @@
 //! the grids' labels as dascore's `Grid` gives them.
 
 use super::lattice::{Label, Lattice, precision_of};
-use super::numbers::{
-    divmod, floor_div, fmax, fmin, gcd, limit_denominator, nan_to_num, roundness,
-};
+use super::numbers::{floor_div, fmax, fmin, nan_to_num, roundness};
+use crate::coords::stored::limit_denominator;
+use crate::values::Frac;
+use crate::values::exact::{divmod, gcd};
 
 /// An exact grid (`dascore.core.coords.Grid` with a denominator): label
 /// `k` is `origin + (phase + k * num) // den`, normalized as Grid is.
@@ -256,7 +257,9 @@ pub fn fit_grids<T: Label>(
         }
         let size_i = size as i128;
         if fden * size_i >= 1i128 << 62 {
-            (fnum, fden) = limit_denominator(fnum, fden, (1i128 << 62) / size_i);
+            let f = limit_denominator(Frac::new(fnum, fden), (1i128 << 62) / size_i)
+                .expect("a positive limit");
+            (fnum, fden) = (f.num, f.den);
         }
         if fden > 1 && fnum < 100 * fden {
             grids.push(Grid::None); // no grid states it on its ticks

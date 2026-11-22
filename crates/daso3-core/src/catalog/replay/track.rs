@@ -117,11 +117,7 @@ impl Tracker {
         let riders = source.coords.iter().any(|c| {
             (0..n).any(|r| c.held(r) && c.dims.is_valid(r) && c.dims.value(r) != &*c.name)
         });
-        let grids = source
-            .defs
-            .items
-            .iter()
-            .any(|d| super::rebuild::grid(d).is_some());
+        let grids = source.defs.items.iter().any(|d| d.grid().is_some());
         let mut dims: HashMap<Arc<str>, Vec<Option<Arc<str>>>> = HashMap::new();
         if riders || grids {
             let mut seen: HashMap<&str, Arc<str>> = HashMap::new();
@@ -196,7 +192,7 @@ impl Tracker {
             let several = cell.as_deref().is_some_and(|d| d.contains(','));
             let c = self.column(state, name, r).expect("a kind is a column's");
             let col = &self.source.coords[c];
-            let exact = super::rebuild::grid(self.source.defs.get(col.def.value(r))).is_some();
+            let exact = self.source.defs.get(col.def.value(r)).grid().is_some();
             if shared || several || exact {
                 watched.push(kind);
             }

@@ -12,13 +12,14 @@ use super::cells::{Key, frame_columns, values};
 use super::error::{Category, Class, Error, Result, Warning};
 use super::grids::{Exact, Grid};
 use super::lattice::Label;
-use super::numbers::{Num, rint};
+use super::numbers::Num;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{Tolerances, adopt, cell_labels, group_names};
 use super::seams::{SeamInput, seams};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
-use crate::values::DType;
+use crate::values::exact::rint;
+use crate::values::{DType, Frac};
 
 /// How conflicting attrs within an output are settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,7 +583,7 @@ fn plan_as<T: Label>(
             }
             (Piece::Slice { first, size }, Grid::Exact(g)) => {
                 let piece = g.sliced(first as i128, 1, size);
-                let tick = round_fraction(piece.num, piece.den) as i64;
+                let tick = Frac::new(piece.num, piece.den).round() as i64;
                 step = Some(if time {
                     Bound::Ticks(tick)
                 } else {
@@ -681,11 +682,6 @@ fn plain(x: Length) -> Num {
         Length::Num(n) => n,
         Length::Bytes(b) => Num::F(b),
     }
-}
-
-/// Python's `round` of a fraction: to the nearest, ties to even.
-fn round_fraction(num: i128, den: i128) -> i128 {
-    super::numbers::round_fraction(num, den)
 }
 
 /// The dtype members of these dtypes assemble into, "" where none is

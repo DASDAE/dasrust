@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::coords::Family;
+use crate::values::{DType, FloatTy, Num, TimeTy};
 
 /// An envelope end or step, in its family's storage.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +15,26 @@ pub enum Bound {
     Num(f64),
     Ticks(i64),
     Str(Arc<str>),
+}
+
+impl Bound {
+    /// The bound as a number of a coordinate's family: ticks as
+    /// nanoseconds, a number cast to the stored numeric dtype given.
+    pub fn number(&self, family: Family, dtype: Option<&DType>, step: bool) -> Option<Num> {
+        Some(match (self, family) {
+            (Bound::Ticks(t), Family::Time | Family::Dur) => {
+                Num::Time(*t, TimeTy::ns(step || family == Family::Dur))
+            }
+            (Bound::Num(x), Family::Num) => match dtype {
+                Some(DType::Int(ty)) => Num::Int(*x as i128, *ty),
+                Some(DType::Float(FloatTy::F32)) => {
+                    Num::Float(FloatTy::F32.round(*x), FloatTy::F32)
+                }
+                _ => Num::f64(*x),
+            },
+            _ => return None,
+        })
+    }
 }
 
 /// One run of a definition of several.

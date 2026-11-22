@@ -13,38 +13,13 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::relation::defs::{Bound, Def};
 use crate::relation::{CoordCol, Family};
-use crate::values::{DType, FloatTy, Num, NumTy, TimeTy};
+use crate::values::{DType, Num, NumTy};
 
 /// A def's envelope ends and step, as the frame states them: no step
 /// unless the coordinate is one grid.
 fn stated(def: &Def) -> Option<(&Bound, &Bound, &Bound)> {
     let step = def.step.as_ref().filter(|_| def.exact)?;
     Some((def.min.as_ref()?, def.max.as_ref()?, step))
-}
-
-/// A bound as a number of the coordinate's family; integers and floats of
-/// a stored numeric dtype are cast to it.
-fn number(b: &Bound, family: Family, dtype: Option<&DType>, step: bool) -> Option<Num> {
-    Some(match (b, family) {
-        (Bound::Ticks(t), Family::Time | Family::Dur) => {
-            Num::Time(*t, TimeTy::ns(step || family == Family::Dur))
-        }
-        (Bound::Num(x), Family::Num) => match dtype {
-            Some(DType::Int(ty)) => Num::Int(*x as i128, *ty),
-            Some(DType::Float(FloatTy::F32)) => Num::Float(FloatTy::F32.round(*x), FloatTy::F32),
-            _ => Num::f64(*x),
-        },
-        _ => return None,
-    })
-}
-
-/// The exact grid's terms the frame states for a def: only where its
-/// envelope cannot restate them.
-pub fn grid(def: &Def) -> Option<(i64, i64, i64, i64)> {
-    match (def.terms, def.len) {
-        (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => Some((n, d, o, len)),
-        _ => None,
-    }
 }
 
 /// A row's stored dtype and units.
@@ -75,16 +50,16 @@ pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord
         }
     }
     let (lo, hi, step) = (
-        number(lo, col.family, numeric, false)?,
-        number(hi, col.family, numeric, false)?,
-        number(step, col.family, numeric, true)?,
+        lo.number(col.family, numeric, false)?,
+        hi.number(col.family, numeric, false)?,
+        step.number(col.family, numeric, true)?,
     );
     if !step.truthy() {
         return None;
     }
     let ticks =
         matches!(col.family, Family::Time | Family::Dur) || numeric.is_some_and(DType::is_int);
-    if let (Some((n, d, o, len)), true) = (grid(def), ticks) {
+    if let (Some([n, d, o, len]), true) = (def.grid(), ticks) {
         let range = Range {
             start: Some(if n < 0 { hi } else { lo }),
             shape: Some(vec![len as usize]),
@@ -114,9 +89,9 @@ pub fn held_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoor
     let (lo, hi, step) = stated(def)?;
     let (_, units) = stored(col, i);
     let (lo, hi, step) = (
-        number(lo, col.family, None, false)?,
-        number(hi, col.family, None, false)?,
-        number(step, col.family, None, true)?,
+        lo.number(col.family, None, false)?,
+        hi.number(col.family, None, false)?,
+        step.number(col.family, None, true)?,
     );
     if !step.truthy() {
         return None;

@@ -4,7 +4,8 @@
 
 use super::error::Result;
 use super::lattice::{Label, Lattice, precision};
-use super::numbers::{GRID_RTOL, nan_to_num, np_max, rint};
+use super::numbers::{GRID_RTOL, nan_to_num, np_max};
+use crate::values::exact::rint;
 
 /// One cell's resolved `tolerance` (`GapTolerance` in its own units).
 #[derive(Clone, Copy, Debug, PartialEq)]

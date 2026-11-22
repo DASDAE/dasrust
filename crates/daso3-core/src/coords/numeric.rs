@@ -10,7 +10,7 @@ use crate::coords::run::{Run, fuse};
 use crate::coords::window::Window;
 use crate::err;
 use crate::error::{Error, Kind, Result};
-use crate::values::column::{Builder, Native, Values};
+use crate::values::column::{Native, Values};
 use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, Num, NumTy, Store};
 
@@ -400,8 +400,7 @@ impl NumericCoord {
             return grid.grid_labels(&wrapped, self.num_dtype());
         }
         let offsets = self.offsets();
-        let mut out = Builder::new(self.num_dtype(), wrapped.len())
-            .ok_or_else(|| opaque(self.num_dtype()))?;
+        let mut out = vec![];
         for i in &wrapped {
             // one still before the first run reads the last, as numpy's -1 does
             let which = offsets.partition_point(|o| *o as i64 <= *i);
@@ -409,7 +408,7 @@ impl NumericCoord {
             let local = *i - offsets[which] as i64;
             out.push(self.run_labels(&self.runs[which], Some(&[local]))?.get(0));
         }
-        Ok(out.finish())
+        Column::from_nums(self.num_dtype(), out).ok_or_else(|| opaque(self.num_dtype()))
     }
 
     /// The first and last label of a run (`_run_edges`).

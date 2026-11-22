@@ -587,14 +587,27 @@ impl Column {
         same!(self, v => v.take(positions))
     }
 
-    /// The numbers cast into a column of `dtype`.
+    /// The numbers cast into a column of `dtype`: each cast as `Num::cast`
+    /// casts it, held in the widest type of its kind, then cast to `dtype`.
     pub fn from_nums(dtype: &DType, values: impl IntoIterator<Item = Num>) -> Option<Column> {
         let values = values.into_iter();
-        let mut out = Builder::new(dtype, values.size_hint().0)?;
-        for value in values {
-            out.push(value);
-        }
-        Some(out.finish())
+        let wide = match dtype.num_ty()? {
+            NumTy::Bool => Column::bools(values.map(Num::truthy).collect()),
+            ty @ NumTy::Int(_) => {
+                let int = |v: Num| v.cast(ty).int_value().unwrap_or(0) as i64;
+                Column::i64s(values.map(int).collect())
+            }
+            ty @ NumTy::Float(_) => Column::f64s(values.map(|v| v.cast(ty).as_f64()).collect()),
+            NumTy::Time(t) => {
+                let ticks = |v: Num| match v.cast(NumTy::Time(t)) {
+                    Num::Time(x, _) => x,
+                    _ => NAT,
+                };
+                Column::times(values.map(ticks).collect(), t)
+            }
+            NumTy::PyInt | NumTy::PyFloat => return None,
+        };
+        wide.cast(dtype)
     }
 
     /// The column as another numeric dtype (`astype`), as `Num::cast` casts
@@ -866,87 +879,6 @@ impl fmt::Debug for Column {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Column<{}>", self.dtype())?;
         f.debug_list().entries(self.nums().take(8)).finish()
-    }
-}
-
-/// A column being filled, value by value.
-pub enum Builder {
-    Bool(Vec<u8>),
-    I8(Vec<i8>),
-    I16(Vec<i16>),
-    I32(Vec<i32>),
-    I64(Vec<i64>),
-    U8(Vec<u8>),
-    U16(Vec<u16>),
-    U32(Vec<u32>),
-    U64(Vec<u64>),
-    F32(Vec<f32>),
-    F64(Vec<f64>),
-    Time(Vec<i64>, TimeTy),
-}
-
-impl Builder {
-    /// An empty column of a numeric dtype, with room for `capacity`.
-    pub fn new(dtype: &DType, capacity: usize) -> Option<Builder> {
-        let c = capacity;
-        Some(match dtype {
-            DType::Bool => Builder::Bool(Vec::with_capacity(c)),
-            DType::Int(t) => match (t.bits, t.signed) {
-                (8, true) => Builder::I8(Vec::with_capacity(c)),
-                (16, true) => Builder::I16(Vec::with_capacity(c)),
-                (32, true) => Builder::I32(Vec::with_capacity(c)),
-                (64, true) => Builder::I64(Vec::with_capacity(c)),
-                (8, false) => Builder::U8(Vec::with_capacity(c)),
-                (16, false) => Builder::U16(Vec::with_capacity(c)),
-                (32, false) => Builder::U32(Vec::with_capacity(c)),
-                _ => Builder::U64(Vec::with_capacity(c)),
-            },
-            DType::Float(FloatTy::F32) => Builder::F32(Vec::with_capacity(c)),
-            DType::Float(FloatTy::F64) => Builder::F64(Vec::with_capacity(c)),
-            DType::Time(t) => Builder::Time(Vec::with_capacity(c), *t),
-            _ => return None,
-        })
-    }
-
-    /// Append a number, cast to the column's dtype as `astype` casts.
-    pub fn push(&mut self, value: Num) {
-        // a cast to an integer type wraps into its range, so `as` is exact
-        let int = |t: IntTy| value.cast(NumTy::Int(t)).int_value().unwrap_or(0);
-        let float = |t: FloatTy| value.cast(NumTy::Float(t)).as_f64();
-        match self {
-            Builder::Bool(v) => v.push(value.truthy().into()),
-            Builder::I8(v) => v.push(int(IntTy::I8) as i8),
-            Builder::I16(v) => v.push(int(IntTy::I16) as i16),
-            Builder::I32(v) => v.push(int(IntTy::I32) as i32),
-            Builder::I64(v) => v.push(int(IntTy::I64) as i64),
-            Builder::U8(v) => v.push(int(IntTy::U8) as u8),
-            Builder::U16(v) => v.push(int(IntTy::U16) as u16),
-            Builder::U32(v) => v.push(int(IntTy::U32) as u32),
-            Builder::U64(v) => v.push(int(IntTy::U64) as u64),
-            Builder::F32(v) => v.push(float(FloatTy::F32) as f32),
-            Builder::F64(v) => v.push(float(FloatTy::F64)),
-            Builder::Time(v, t) => v.push(match value.cast(NumTy::Time(*t)) {
-                Num::Time(x, _) => x,
-                _ => unreachable!("a cast to time gives a time"),
-            }),
-        }
-    }
-
-    pub fn finish(self) -> Column {
-        match self {
-            Builder::Bool(v) => Column::Bool(Values::owned(v)),
-            Builder::I8(v) => Column::I8(Values::owned(v)),
-            Builder::I16(v) => Column::I16(Values::owned(v)),
-            Builder::I32(v) => Column::I32(Values::owned(v)),
-            Builder::I64(v) => Column::I64(Values::owned(v)),
-            Builder::U8(v) => Column::U8(Values::owned(v)),
-            Builder::U16(v) => Column::U16(Values::owned(v)),
-            Builder::U32(v) => Column::U32(Values::owned(v)),
-            Builder::U64(v) => Column::U64(Values::owned(v)),
-            Builder::F32(v) => Column::F32(Values::owned(v)),
-            Builder::F64(v) => Column::F64(Values::owned(v)),
-            Builder::Time(v, t) => Column::Time(Values::owned(v), t),
-        }
     }
 }
 

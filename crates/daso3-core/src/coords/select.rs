@@ -9,7 +9,6 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
-use crate::values::column::Builder;
 use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
@@ -631,7 +630,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
     let simple = (grid.k0, grid.stride, grid.parent) == (0, 1, None)
         && *dtype == DType::F64
         && !coord.dtype.big_endian;
-    let mut out = Builder::new(&out_dtype, values.len()).expect("numeric");
+    let numbers = |out: Vec<Num>| Ok(Column::from_nums(&out_dtype, out).expect("numeric"));
     if simple && values.len() == 1 {
         let spacing = (last - first) / ((grid.count - 1).max(1) as f64);
         let value = values.get(0).as_f64();
@@ -647,8 +646,7 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
             index * spacing + first
         };
         let near = 0.0 <= index && index < grid.count as f64 && (label - value).abs() <= slack;
-        out.push(if near { Num::f64(label) } else { values.get(0) });
-        return Ok(out.finish());
+        return numbers(vec![if near { Num::f64(label) } else { values.get(0) }]);
     }
     let indices: Vec<i64> = values
         .nums()
@@ -664,11 +662,11 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
         })
         .collect();
     let labels = grid.labels(&indices, dtype)?;
-    for (label, value) in labels.nums().zip(values.nums()) {
+    let near = |(label, value): (Num, Num)| {
         let near = (label.as_f64() - value.as_f64()).abs() <= slack;
-        out.push(if near { label } else { value });
-    }
-    Ok(out.finish())
+        if near { label } else { value }
+    };
+    numbers(labels.nums().zip(values.nums()).map(near).collect())
 }
 
 /// Values relative to the coordinate's ends (`relative=True`), in a dtype

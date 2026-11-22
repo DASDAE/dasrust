@@ -5,7 +5,6 @@
 
 use crate::err;
 use crate::error::{Error, Result};
-use crate::values::column::Builder;
 use crate::values::exact::{divmod, floor_div, gcd};
 use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, IntTy, Num, TimeTy};
@@ -187,25 +186,15 @@ impl ExactGrid {
 /// one; the floor of a floor is the floor, so a grid found in microseconds
 /// keeps every microsecond label.
 pub fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Column> {
-    let column = match dtype {
+    let wrapped = ticks.map(|t| IntTy::I64.wrap(t) as i64).collect();
+    let ticks = match dtype {
         DType::Time(t) if t.unit != crate::values::TimeUnit::Ns => {
-            let ns = TimeTy::ns(t.delta);
-            let mut out = Builder::new(dtype, 0).expect("time is numeric");
-            for tick in ticks {
-                out.push(Num::Time(IntTy::I64.wrap(tick) as i64, ns));
-            }
-            out.finish()
+            Column::times(wrapped, TimeTy::ns(t.delta))
         }
-        other => {
-            let mut out = Builder::new(other, 0)
-                .ok_or_else(|| Error::coord("An exact grid needs a numeric dtype."))?;
-            for tick in ticks {
-                out.push(Num::Int(IntTy::I64.wrap(tick), IntTy::I64));
-            }
-            out.finish()
-        }
+        _ => Column::i64s(wrapped),
     };
-    Ok(column)
+    let msg = "An exact grid needs a numeric dtype.";
+    ticks.cast(dtype).ok_or_else(|| Error::coord(msg))
 }
 
 /// A time in nanoseconds, refusing one a nanosecond time cannot represent

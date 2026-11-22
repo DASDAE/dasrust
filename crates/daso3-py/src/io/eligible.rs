@@ -361,7 +361,9 @@ fn compiled<'py>(
         let source = python!(py, "inspect", "getsource")?.call1((&found,));
         let file = python!(py, "inspect", "getsourcefile")?.call1((&found,));
         if let (Ok(source), Ok(file)) = (source, file) {
-            let top = python!(py, "builtins", "compile")?.call1((source, file, "exec"))?;
+            // compiled with no flags of the calling frame: a caller under
+            // `from __future__ import annotations` would make other code
+            let top = python!(py, "builtins", "compile")?.call1((source, file, "exec", 0, true))?;
             let code_type = python!(py, "types", "CodeType")?;
             let mut todo = vec![top];
             while let Some(code) = todo.pop() {

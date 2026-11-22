@@ -6,6 +6,8 @@ through dascore, with one warning, until they are again.
 
 import contextlib
 import importlib
+import subprocess
+import sys
 import warnings
 
 import dascore as dc
@@ -99,3 +101,18 @@ class TestEligible:
             )
         assert (decoded, read) == (0, 0)
         assert dc.get_format(path) == reader
+
+    def test_judged_under_future_annotations(self):
+        """
+        A reader first judged from code under `from __future__ import
+        annotations` is still dascore's own: its module's source is compiled
+        without the caller's flags.
+        """
+        code = (
+            "from __future__ import annotations\n"
+            "import warnings, daso3\n"
+            "warnings.simplefilter('error')\n"
+            f"daso3.read({str(fetch(READERS[('Silixa_H5', '1')]))!r})\n"
+            "assert all(daso3._engine.native_counts()), daso3._engine.native_counts()\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)

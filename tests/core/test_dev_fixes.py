@@ -7,8 +7,10 @@ samples on, which following them showed.
 
 import re
 
+import dascore
 import numpy as np
 import pytest
+from dascore.utils.array_api import reading_lazily
 
 from boundary import both
 
@@ -59,3 +61,24 @@ class TestBigEndianTimes:
         """Labels holding 128, NaT's bytes read natively, keep their grid."""
         data = np.asarray(values).astype(f">{dtype}")
         both(lambda dc: dc.get_coord(data=data))
+
+
+class TestBigEndianData:
+    """Data stored big-endian read lazily as they read into memory."""
+
+    def test_lazy_reads(self, tmp_path):
+        """Read lazily, and made lazy."""
+        data = np.arange(12.0).reshape(3, 4).astype(">f8")
+        coords = {"distance": np.arange(3.0), "time": np.arange(4.0)}
+        path = tmp_path / "big_endian.h5"
+        patch = dascore.Patch(data=data, coords=coords, dims=tuple(coords))
+        dascore.write(patch, path, "DASDAE")
+
+        def run(dc):
+            eager = dc.read(path)[0]
+            with reading_lazily("numpy"):
+                read = dc.read(path)[0]
+            made = eager.set_backend("lazy")
+            return [(x.dtype, x.attrs.data_id, x.load()) for x in (read, made)]
+
+        both(run)

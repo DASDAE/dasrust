@@ -142,18 +142,11 @@ fn read<'py>(
             resolver.call_method("resolve", (row,), Some(trim))
         })
     };
-    // what cannot be read lazily is read in memory, as dascore's spool reads
-    // it; dascore's lazy read also refuses stored data of another byte order
-    let refusals = PyTuple::new(
-        py,
-        [
-            python!(py, "dascore.exceptions", "LazyOperationError")?,
-            python!(py, "dascore.exceptions", "InvalidFiberIOError")?,
-        ],
-    )?;
+    // what cannot be read lazily is read in memory, as dascore's spool reads it
+    let refused = python!(py, "dascore.exceptions", "LazyOperationError")?;
     let read_patch = match read(true) {
         Ok(p) => p,
-        Err(e) if e.value(py).is_instance(&refusals)? => read(false)?,
+        Err(e) if e.value(py).is_instance(refused)? => read(false)?,
         Err(e) => return Err(e),
     };
     daso3_patch(py, &read_patch)

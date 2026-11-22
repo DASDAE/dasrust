@@ -49,7 +49,7 @@ pub enum Arg {
     /// The coordinate the failing call was made on, printed as its repr.
     This,
     /// Another coordinate, printed as its repr.
-    Coord(crate::coords::request::Made),
+    Coord(crate::coords::Coord),
     /// An array, printed as numpy prints it.
     Column(crate::values::Column),
     /// A value the bindings hold, by position among the call's inputs.

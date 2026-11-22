@@ -3,14 +3,11 @@
 
 use std::sync::Arc;
 
-use daso3_core::coords::request::Made;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use crate::convert::numpy;
-use crate::coord::Coord;
-use crate::py::{obj, time_like};
-use crate::string::StringCoord;
+use crate::py::{none, obj, time_like};
 
 /// The unit string a units argument names, spelled as dascore spells it.
 pub fn units(value: &Bound<'_, PyAny>) -> PyResult<Option<Arc<str>>> {
@@ -44,30 +41,6 @@ pub fn dtype<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny
         .getattr("dtype")?
         .call1((value,))
         .map(Some)
-}
-
-/// The engine coordinate of a daso3 or dascore coordinate, else None.
-pub fn coordinate(value: &Bound<'_, PyAny>) -> PyResult<Option<Made>> {
-    if let Some(made) = crate::request::made_in(value) {
-        return Ok(Some(made));
-    }
-    let base = python!(value.py(), "dascore.core.coords", "BaseCoord")?;
-    if value.is_instance(base)? {
-        return Ok(crate::request::made_in(&crate::view::from_dascore(value)?));
-    }
-    Ok(None)
-}
-
-/// The public daso3 coordinate of a daso3 or dascore coordinate, else None.
-pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if value.cast::<Coord>().is_ok() || value.cast::<StringCoord>().is_ok() {
-        return Ok(Some(value.clone()));
-    }
-    let base = python!(value.py(), "dascore.core.coords", "BaseCoord")?;
-    if value.is_instance(base)? {
-        return crate::view::from_dascore(value).map(Some);
-    }
-    Ok(None)
 }
 
 /// Text labels as dascore normalizes them, unicode.
@@ -157,7 +130,7 @@ pub fn changed<'py>(
             "units" => coord.getattr("unit_str")?,
             "step" => coord.getattr("step")?,
             "shape" => coord.getattr("shape")?,
-            _ => py.None().into_bound(py),
+            _ => none(py),
         };
         if !close.call1((&value, stated))?.is_truthy()? {
             out.set_item(key, value)?;
@@ -191,7 +164,7 @@ pub fn bound<'py>(
                 .call1((&value,))?
                 .is_truthy()?);
     if null {
-        return Ok(py.None().into_bound(py));
+        return Ok(none(py));
     }
     if relative {
         if time_like(&coord.getattr("dtype")?)? {
@@ -300,33 +273,6 @@ pub fn reduced<'py>(
     numpy(py)?.getattr("atleast_1d")?.call1((out,)).map(Some)
 }
 
-/// One run's values converted as `_converted_run` converts them: a grid's
-/// first label, and its step as a difference, so an affine offset cancels.
-pub fn converted<'py>(
-    piece: &Bound<'py, PyAny>,
-    to: &Bound<'py, PyAny>,
-    given: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = piece.py();
-    let convert = python!(py, "dascore.units", "convert_units")?;
-    let tag = piece.get_item(0)?;
-    let mut out = vec![tag.clone()];
-    if tag.extract::<String>()? == "grid" {
-        out.push(convert.call1((piece.get_item(1)?, to, given))?);
-        out.push(converted_step(&piece.get_item(2)?, to, given)?);
-    } else {
-        for value in piece.try_iter()?.skip(1) {
-            let value = value?;
-            out.push(if value.is_none() {
-                value
-            } else {
-                convert.call1((value, to, given))?
-            });
-        }
-    }
-    Ok(PyTuple::new(py, out)?.into_any())
-}
-
 /// A step converted as a difference, so an affine offset cancels.
 pub fn converted_step<'py>(
     step: &Bound<'py, PyAny>,
@@ -353,7 +299,7 @@ pub fn emptied(coord: &Bound<'_, PyAny>, axes: &Bound<'_, PyAny>) -> PyResult<Ve
         return Err(pyo3::exceptions::PyAssertionError::new_err(()));
     }
     let out = np.getattr("array")?.call1((shape,))?;
-    for axis in crate::managed::iterate(axes)? {
+    for axis in crate::py::iterate(axes)? {
         out.set_item(axis, 0)?;
     }
     out.call_method0("tolist")?.extract()

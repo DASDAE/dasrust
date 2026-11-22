@@ -12,14 +12,15 @@ use std::sync::Arc;
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, float_of, items, need, text_of};
 use super::{Kernel, read_numbers};
+use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Data, Held, Made, Request};
+use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read};
 use crate::io::readers::Mirror;
+use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::manager::{Coord, CoordManager};
 use crate::values::reduce::{mean, tukey_fence};
 use crate::values::{Column, FloatTy, Frac, Num, Store, TimeTy};
 
@@ -39,7 +40,7 @@ fn child(file: &File, obj: &Obj, name: &str) -> Result<Arc<Obj>> {
         .ok_or_else(|| Decline::new("a member not found"))
 }
 
-fn made(out: crate::coords::error::Result<Made>) -> Result<Made> {
+fn made(out: crate::coords::error::Result<Coord>) -> Result<Coord> {
     out.map_err(|e| Decline::new(e.to_string()))
 }
 
@@ -78,17 +79,14 @@ fn at(values: &[Num], i: usize) -> Result<Num> {
 }
 
 fn manager(
-    inputs: Vec<(&str, Option<&str>, Made)>,
+    inputs: Vec<(&str, Option<&str>, Coord)>,
     dims: &[&str],
     limit: usize,
 ) -> Result<CoordManager> {
     let inputs: Vec<Input> = inputs
         .into_iter()
         .map(|(name, on, made)| {
-            let coord = match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            };
+            let coord = made;
             let form = match on {
                 None => Form::Simple,
                 Some(dim) => Form::Nested {
@@ -315,7 +313,7 @@ fn zone_rows(file: &File, zone: &Zone) -> Result<Rows> {
 }
 
 /// A zone's time coordinate (`_get_time_coord`).
-fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Made> {
+fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Coord> {
     let time = child(file, &zone.source, "time")?;
     let values = read_numbers(&time)?;
     if values.is_empty() {
@@ -345,7 +343,7 @@ fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Mad
 }
 
 /// A zone's distance coordinate (`_get_distance_coord`).
-fn zone_distance(zone: &Zone, ctx: &mut Ctx<'_>) -> Result<Made> {
+fn zone_distance(zone: &Zone, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let attrs = &zone.zone.attrs;
     let step = at(&numbers(attrs, "Spacing")?, 0)?;
     let origin = at(&numbers(attrs, "Origin")?, 0)?;
@@ -584,7 +582,7 @@ fn snapped(
     decode: Decode,
     units: Option<&str>,
     ctx: &mut Ctx<'_>,
-) -> Result<Made> {
+) -> Result<Coord> {
     let units = match units {
         Some(u) => (ctx.units)(u)?,
         None => None,
@@ -608,7 +606,7 @@ fn snapped(
 }
 
 /// `get_coord(data=values, units=units, snap=False)`.
-fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Made> {
+fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let units = match units {
         Some(u) => (ctx.units)(u)?,
         None => None,
@@ -631,7 +629,7 @@ fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Mad
 fn g1_coords(
     file: &File,
     ctx: &mut Ctx<'_>,
-) -> Result<Vec<(&'static str, Option<&'static str>, Made)>> {
+) -> Result<Vec<(&'static str, Option<&'static str>, Coord)>> {
     let get = |name: &str| -> Result<Arc<Obj>> {
         file.obj(&format!("/{name}"))?
             .ok_or_else(|| Decline::new(format!("no {name}")))

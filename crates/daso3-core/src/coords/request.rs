@@ -11,36 +11,8 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::{CoordDType, NumericCoord};
 use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
-use crate::coords::{change, concat};
+use crate::coords::{Coord, change, concat};
 use crate::values::{DType, Frac, Num, NumTy, Store, TimeTy};
-
-/// A coordinate of either class.
-#[derive(Clone)]
-pub enum Made {
-    Numeric(Arc<NumericCoord>),
-    Text(Arc<StringCoord>),
-}
-
-impl std::fmt::Debug for Made {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Made::Numeric(c) => c.fmt(f),
-            Made::Text(t) => write!(f, "StringCoord{:?}", t.shape()),
-        }
-    }
-}
-
-impl From<NumericCoord> for Made {
-    fn from(coord: NumericCoord) -> Made {
-        Made::Numeric(Arc::new(coord))
-    }
-}
-
-impl From<Arc<NumericCoord>> for Made {
-    fn from(coord: Arc<NumericCoord>) -> Made {
-        Made::Numeric(coord)
-    }
-}
 
 /// What `data=` or `values=` held.
 #[derive(Clone)]
@@ -48,7 +20,7 @@ pub enum Held {
     /// An int: a blank of that length.
     Length(usize),
     /// A coordinate, which is the answer itself.
-    Coord(Made),
+    Coord(Coord),
     /// An array: text labels make a string coordinate, numbers a numeric one.
     Labels(Arc<Store>),
 }
@@ -63,7 +35,7 @@ pub struct Data {
 /// One input of `concat_coords`.
 #[derive(Clone)]
 pub enum Item {
-    Coord(Made),
+    Coord(Coord),
     /// Not a coordinate: the repr of its type.
     Other(String),
 }
@@ -214,12 +186,12 @@ fn stated(step: Option<Step>) -> Option<Step> {
 }
 
 /// `get_coord`. Each branch reads only the arguments it uses.
-pub fn get_coord(req: &Request) -> Result<Made> {
+pub fn get_coord(req: &Request) -> Result<Coord> {
     if let Some(items) = req.get("segments", &req.segments)? {
         return segmented(req, items);
     }
     if let Some(runs) = req.get("runs", &req.runs)? {
-        return build::from_runs(runs, req.dtype()?, req.units()?, req.step()?).map(Made::from);
+        return build::from_runs(runs, req.dtype()?, req.units()?, req.step()?).map(Coord::from);
     }
     if req.states("data", &req.data) && req.states("values", &req.values) {
         return Err(Error::coord(
@@ -234,7 +206,7 @@ pub fn get_coord(req: &Request) -> Result<Made> {
         if let Some(shape) = req.get("shape", &req.shape)? {
             let (start, stop) = req.bounds()?;
             let range = Range::new(start, stop, req.step()?, None);
-            return build::from_shape(shape, range, req.units()?, req.dtype()?).map(Made::from);
+            return build::from_shape(shape, range, req.units()?, req.dtype()?).map(Coord::from);
         }
         let (start, stop) = req.limits()?;
         let step = req.step()?;
@@ -243,7 +215,7 @@ pub fn get_coord(req: &Request) -> Result<Made> {
             return Err(Error::coord(msg));
         }
         let range = Range::new(start, stop, step, None);
-        return build::range_coord(&range, req.units()?, None).map(Made::from);
+        return build::range_coord(&range, req.units()?, None).map(Coord::from);
     };
     if let Held::Coord(made) = data.held {
         return Ok(made);
@@ -253,7 +225,7 @@ pub fn get_coord(req: &Request) -> Result<Made> {
         Held::Length(n) => {
             let (start, stop) = req.limits()?;
             NumericCoord::blank(vec![n], start, stop, req.step()?, units, req.dtype()?)
-                .map(Made::from)
+                .map(Coord::from)
         }
         Held::Coord(_) => unreachable!("a coordinate is returned above"),
         Held::Labels(store) if matches!(store.dtype, DType::Str(_)) => {
@@ -263,7 +235,7 @@ pub fn get_coord(req: &Request) -> Result<Made> {
             if stated(req.step()?).is_some() {
                 return Err(string_refusal("range operations"));
             }
-            Ok(Made::Text(Arc::new(StringCoord::new(store)?)))
+            Ok(Coord::Text(Arc::new(StringCoord::new(store)?)))
         }
         Held::Labels(store) => {
             let snap = if req.get("snap", &req.snap)? == Some(true) {
@@ -277,7 +249,7 @@ pub fn get_coord(req: &Request) -> Result<Made> {
             } else {
                 None
             };
-            build::from_data(store, req.step()?, snap, units, dtype, req.limit).map(Made::from)
+            build::from_data(store, req.step()?, snap, units, dtype, req.limit).map(Coord::from)
         }
     }
 }
@@ -288,7 +260,7 @@ fn string_refusal(operation: &str) -> Error {
 
 /// `get_coord(segments=...)`: their concatenation, refused where a stated
 /// step contradicts a segment's.
-fn segmented(req: &Request, items: Vec<Item>) -> Result<Made> {
+fn segmented(req: &Request, items: Vec<Item>) -> Result<Coord> {
     let values = [("data", &req.data), ("values", &req.values)].map(|(n, x)| req.states(n, x));
     let bounds = [
         ("start", &req.start),
@@ -340,7 +312,7 @@ fn segment_steps(out: &NumericCoord) -> Result<Vec<Num>> {
 
 /// A `Fraction` step against the segments' steps, compared as Python
 /// compares a fraction with a number.
-fn fraction_contradicts(out: Arc<NumericCoord>, f: Frac) -> Result<Made> {
+fn fraction_contradicts(out: Arc<NumericCoord>, f: Frac) -> Result<Coord> {
     let f = Frac::new(f.num.abs(), f.den);
     let steps = segment_steps(&out)?;
     let equal = |s: &Num| match s.int_value() {
@@ -366,13 +338,13 @@ pub fn concat_items(items: Vec<Item>) -> Result<Arc<NumericCoord>> {
                 let template = "concat_coords requires coordinates, got {}.";
                 return Err(Error::new(Kind::Coord, template, vec![Arg::Str(kind)]));
             }
-            Item::Coord(Made::Numeric(c)) if c.degenerate() => {}
-            Item::Coord(Made::Text(c)) if c.degenerate() => {}
-            Item::Coord(Made::Text(_)) => {
+            Item::Coord(Coord::Numeric(c)) if c.degenerate() => {}
+            Item::Coord(Coord::Text(c)) if c.degenerate() => {}
+            Item::Coord(Coord::Text(_)) => {
                 let msg = "concat_coords only supports numeric, monotonic coordinates, got <class 'dascore.core.coords.CoordString'>.";
                 return Err(Error::coord(msg));
             }
-            Item::Coord(Made::Numeric(c)) => parts.push(c),
+            Item::Coord(Coord::Numeric(c)) => parts.push(c),
         }
     }
     concat::concat(&parts)
@@ -380,7 +352,7 @@ pub fn concat_items(items: Vec<Item>) -> Result<Arc<NumericCoord>> {
 
 /// `NumericCoord.new(**kwargs)`: the coordinate rebuilt from what it
 /// states with `kw` laid over it; its runs are kept unless the labels change.
-pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Made> {
+pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Coord> {
     let units = match &kw.units {
         Some(_) => kw.units()?,
         None => coord.units.clone(),
@@ -429,7 +401,7 @@ pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Made> {
     match kw.given()[..] {
         [] => return Ok(coord.clone().into()),
         ["units"] if kw.same_units => return Ok(coord.clone().into()),
-        ["units"] => return change::with_units(coord, units).map(Made::from),
+        ["units"] => return change::with_units(coord, units).map(Coord::from),
         _ => {}
     }
     let mut info = base;
@@ -477,12 +449,12 @@ pub fn new(coord: &Arc<NumericCoord>, kw: &Request) -> Result<Made> {
         terms: Some(terms),
     };
     let kind = coord.is_time().then(|| coord.dtype.clone());
-    build::grid_coord(range, spec.units()?, kind).map(Made::from)
+    build::grid_coord(range, spec.units()?, kind).map(Coord::from)
 }
 
 /// `update_limits(min, max, step, **kwargs)`, its bounds (in `limits`) in
 /// the coordinate's kind: a blank takes only a new step.
-pub fn update_limits(coord: &Arc<NumericCoord>, limits: &Request, kw: &Request) -> Result<Made> {
+pub fn update_limits(coord: &Arc<NumericCoord>, limits: &Request, kw: &Request) -> Result<Coord> {
     if coord.is_blank() {
         let mut kw = kw.clone();
         if limits.states("step", &limits.step) {
@@ -506,7 +478,7 @@ pub fn update_limits(coord: &Arc<NumericCoord>, limits: &Request, kw: &Request) 
 /// `update(**kwargs)`, where `changed` holds the arguments the edge found
 /// to differ from the coordinate (`all_close` against its dump): a blank
 /// goes to `new` with them all. Units are converted afterwards, by the edge.
-pub fn update(coord: &Arc<NumericCoord>, all: &Request, changed: &Request) -> Result<Made> {
+pub fn update(coord: &Arc<NumericCoord>, all: &Request, changed: &Request) -> Result<Coord> {
     if coord.is_blank() {
         return new(coord, all);
     }
@@ -642,7 +614,7 @@ pub enum Reduce {
 }
 
 /// `reduce_coord(dim_reduce)`.
-pub fn reduce(coord: &Arc<NumericCoord>, how: Reduce, limit: usize) -> Result<Option<Made>> {
+pub fn reduce(coord: &Arc<NumericCoord>, how: Reduce, limit: usize) -> Result<Option<Coord>> {
     match how {
         Reduce::Squeeze => Ok(None),
         Reduce::Empty if coord.len()? == 1 => Ok(Some(coord.clone().into())),
@@ -664,10 +636,10 @@ pub fn reduce(coord: &Arc<NumericCoord>, how: Reduce, limit: usize) -> Result<Op
 }
 
 /// `reduce_coord(dim_reduce)` of a string coordinate.
-pub fn reduce_text(coord: &Arc<StringCoord>, how: Reduce, limit: usize) -> Result<Option<Made>> {
+pub fn reduce_text(coord: &Arc<StringCoord>, how: Reduce, limit: usize) -> Result<Option<Coord>> {
     match how {
         Reduce::Squeeze => Ok(None),
-        Reduce::Empty if coord.shape().first() == Some(&1) => Ok(Some(Made::Text(coord.clone()))),
+        Reduce::Empty if coord.shape().first() == Some(&1) => Ok(Some(Coord::Text(coord.clone()))),
         Reduce::Empty => {
             let dtype = CoordDType {
                 dtype: coord.store.dtype.clone(),

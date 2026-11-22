@@ -5,13 +5,17 @@ use std::any::Any;
 use std::sync::Arc;
 
 use daso3_core::coords::build::Step;
+use daso3_core::coords::error::Error;
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::values::store::Held;
 use daso3_core::values::{Column, DType, FloatTy, Frac, IntTy, NAT, Num, Opaque, Store, TimeTy};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PySlice, PyTuple};
+use pyo3::types::{PyBool, PyFloat, PyInt, PySlice, PyTuple};
+
+use crate::errors::to_py;
+use crate::py::{call_kw, obj};
 
 static NUMPY: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
@@ -44,20 +48,14 @@ unsafe impl Held for Holder {
 impl Holder {
     /// Hold a C-contiguous, read-only array.
     fn new(array: &Bound<'_, PyAny>) -> PyResult<Holder> {
-        let object = array
-            .getattr("dtype")?
-            .getattr("hasobject")?
-            .extract::<bool>()?;
+        let object: bool = array.getattr("dtype")?.getattr("hasobject")?.extract()?;
         let len = if object {
             0
         } else {
-            array.getattr("nbytes")?.extract::<usize>()?
+            array.getattr("nbytes")?.extract()?
         };
         let interface = array.getattr("__array_interface__")?;
-        let ptr = interface
-            .get_item("data")?
-            .get_item(0)?
-            .extract::<usize>()?;
+        let ptr = interface.get_item("data")?.get_item(0)?.extract()?;
         Ok(Holder {
             array: array.clone().unbind(),
             ptr,
@@ -73,9 +71,8 @@ pub fn dtype_in(dtype: &Bound<'_, PyAny>) -> PyResult<CoordDType> {
         return Ok(CoordDType { dtype, big_endian });
     }
     if !dtype.getattr("names")?.is_none() {
-        return Err(PyTypeError::new_err(
-            "daso3 coordinates do not hold record arrays.",
-        ));
+        let msg = "daso3 coordinates do not hold record arrays.";
+        return Err(PyTypeError::new_err(msg));
     }
     let opaque = Opaque {
         descr: descr.into(),
@@ -95,13 +92,19 @@ pub fn dtype_out<'py>(py: Python<'py>, dtype: &CoordDType) -> PyResult<Bound<'py
     numpy(py)?.getattr("dtype")?.call1((descr,))
 }
 
+/// The dtype a store holds its labels in.
+pub fn store_dtype(store: &Store) -> CoordDType {
+    CoordDType {
+        dtype: store.dtype.clone(),
+        big_endian: store.big_endian,
+    }
+}
+
 /// A store of a copy of this array, as dascore's `_store` copies.
 pub fn store_copy(array: &Bound<'_, PyAny>) -> PyResult<Arc<Store>> {
-    let np = numpy(array.py())?;
-    let kwargs = PyDict::new(array.py());
-    kwargs.set_item("copy", true)?;
-    kwargs.set_item("order", "C")?;
-    let copy = np.getattr("array")?.call((array,), Some(&kwargs))?;
+    let py = array.py();
+    let kwargs = [("copy", obj(py, true)?), ("order", obj(py, "C")?)];
+    let copy = call_kw(&numpy(py)?.getattr("array")?, (array,), &kwargs)?;
     copy.getattr("flags")?.setattr("writeable", false)?;
     store_held(&copy, None)
 }
@@ -110,18 +113,17 @@ pub fn store_copy(array: &Bound<'_, PyAny>) -> PyResult<Arc<Store>> {
 /// copying it where it is not C-contiguous.
 pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> {
     let flags = array.getattr("flags")?;
-    let c = flags.getattr("c_contiguous")?.extract::<bool>()?;
-    let readonly = !flags.getattr("writeable")?.extract::<bool>()?;
-    if c && readonly {
+    let c: bool = flags.getattr("c_contiguous")?.extract()?;
+    let writeable: bool = flags.getattr("writeable")?.extract()?;
+    if c && !writeable {
         return store_held(array, Some(id));
     }
-    let np = numpy(array.py())?;
-    let copy = np.getattr("ascontiguousarray")?.call1((array,))?;
-    let copy = if copy.is(array) {
-        copy.call_method0("copy")?
-    } else {
-        copy
-    };
+    let mut copy = numpy(array.py())?
+        .getattr("ascontiguousarray")?
+        .call1((array,))?;
+    if copy.is(array) {
+        copy = copy.call_method0("copy")?;
+    }
     copy.getattr("flags")?.setattr("writeable", false)?;
     store_held(&copy, Some(id))
 }
@@ -134,10 +136,7 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
         (Some(id), _) => Some(id.to_string()),
         // an object array has no hash, so it is named by identity
         (None, 'O') => Some(
-            array
-                .py()
-                .import("uuid")?
-                .getattr("uuid4")?
+            python!(array.py(), "uuid", "uuid4")?
                 .call0()?
                 .getattr("hex")?
                 .extract()?,
@@ -161,11 +160,7 @@ pub fn store_array<'py>(py: Python<'py>, store: &Store) -> PyResult<Bound<'py, P
             return Ok(holder.array.bind(py).clone());
         }
     }
-    let dtype = CoordDType {
-        dtype: store.dtype.clone(),
-        big_endian: store.big_endian,
-    };
-    let array = buffer_array(py, store.buffer(), &dtype)?;
+    let array = buffer_array(py, store.buffer(), &store_dtype(store))?;
     array.call_method1("reshape", (PyTuple::new(py, &store.shape)?,))
 }
 
@@ -201,6 +196,21 @@ pub fn column_out<'py>(
     array.call_method1("reshape", (PyTuple::new(py, shape)?,))
 }
 
+/// A 1-D array of a column in its own dtype.
+pub fn flat_out<'py>(py: Python<'py>, column: &Column) -> PyResult<Bound<'py, PyAny>> {
+    column_out(
+        py,
+        column,
+        &CoordDType::native(column.dtype()),
+        &[column.len()],
+    )
+}
+
+/// A 1-D int64 array of positions.
+pub fn ints_out(py: Python<'_>, positions: Vec<i64>) -> PyResult<Bound<'_, PyAny>> {
+    flat_out(py, &Column::i64s(positions))
+}
+
 /// `values[offset:stop:stride]`, a view of a stored array.
 pub fn window_view<'py>(
     py: Python<'py>,
@@ -209,34 +219,67 @@ pub fn window_view<'py>(
     count: i64,
     stride: i64,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let stop = offset + count * stride;
-    let stop = if stop >= 0 { Some(stop) } else { None };
-    let start = offset.into_pyobject(py)?.into_any();
-    let stop = stop.into_pyobject(py)?;
-    let slice = py.get_type::<PySlice>().call1((start, stop, stride))?;
-    array.get_item(slice)
+    let stop = Some(offset + count * stride).filter(|s| *s >= 0);
+    array.get_item(py.get_type::<PySlice>().call1((offset, stop, stride))?)
+}
+
+/// Numbers, as a column of their own dtype (at least 1-D).
+pub fn column_in(values: &Bound<'_, PyAny>) -> PyResult<Column> {
+    let values = numpy(values.py())?
+        .getattr("atleast_1d")?
+        .call1((values,))?;
+    let store = store_copy(&values)?;
+    let column = store.column().cloned();
+    column.ok_or_else(|| PyTypeError::new_err("the values to query by are numbers"))
+}
+
+/// Integer positions, flattened, as int64.
+pub fn positions_in(positions: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
+    let ints = positions
+        .call_method1("astype", ("int64",))?
+        .call_method0("ravel")?;
+    match column_in(&ints)? {
+        Column::I64(v) => Ok(v.to_vec()),
+        _ => Err(PyValueError::new_err("an int64 array reads as int64")),
+    }
+}
+
+/// A shape: a sequence of non-negative lengths.
+pub fn shape_in(shape: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
+    let items: Vec<Bound<'_, PyAny>> = shape.try_iter()?.collect::<PyResult<_>>()?;
+    let mut out = vec![];
+    for item in &items {
+        let bad = item.is_instance_of::<PyBool>();
+        match item.extract::<i128>() {
+            Ok(value) if !bad && value >= 0 => out.push(value as usize),
+            _ => {
+                let shown = PyTuple::new(shape.py(), &items)?.repr()?;
+                let msg = format!("A shape holds non-negative integers, not {shown}.");
+                return Err(to_py(shape.py(), Error::coord(msg), None));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A Python or numpy number (`_maybe_unpack` reads a 0-d array as its value).
 pub fn num_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
     let np = numpy(value.py())?;
     if value.is_instance(&np.getattr("generic")?)? {
-        let dtype = dtype_in(&value.getattr("dtype")?)?.dtype;
-        return Ok(match dtype {
+        let item = || value.call_method0("item");
+        return Ok(match dtype_in(&value.getattr("dtype")?)?.dtype {
             DType::Bool => Num::Bool(value.is_truthy()?),
-            DType::Int(t) => Num::Int(value.call_method0("item")?.extract()?, t),
+            DType::Int(t) => Num::Int(item()?.extract()?, t),
             DType::Float(t) => Num::Float(value.call_method0("__float__")?.extract()?, t),
-            DType::Time(t) => Num::Time(
-                value
+            DType::Time(t) => {
+                let ticks = value
                     .call_method1("astype", ("int64",))?
-                    .call_method0("item")?
-                    .extract()?,
-                t,
-            ),
+                    .call_method0("item")?;
+                Num::Time(ticks.extract()?, t)
+            }
             other => {
-                return Err(PyTypeError::new_err(format!(
-                    "daso3 cannot compute with {other} scalars"
-                )));
+                let msg = format!("daso3 cannot compute with {other} scalars");
+                return Err(PyTypeError::new_err(msg));
             }
         });
     }
@@ -276,38 +319,51 @@ pub fn step_in(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Step>> {
     let Some(value) = value.filter(|v| !v.is_none()) else {
         return Ok(None);
     };
-    let fractions = value.py().import("fractions")?.getattr("Fraction")?;
-    if value.is_instance_of::<PyTuple>() {
-        let f = fractions.call1(value.cast::<PyTuple>()?)?;
-        if let (Ok(a), Ok(b)) = (
-            value.get_item(0)?.extract::<i128>(),
-            value.get_item(1)?.extract::<i128>(),
-        ) {
-            let _ = f;
+    let fraction = python!(value.py(), "fractions", "Fraction")?;
+    if let Ok(pair) = value.cast::<PyTuple>() {
+        // Fraction(*pair) refuses what is no fraction, as dascore's does
+        fraction.call1(pair)?;
+        if let (Ok(a), Ok(b)) = (pair.get_item(0)?.extract(), pair.get_item(1)?.extract()) {
             return Ok(Some(Step::Pair(a, b)));
         }
     }
-    let fraction = if value.is_instance(&fractions)? {
-        Some(value.clone())
-    } else {
-        None
-    };
-    match fraction {
-        Some(f) => {
-            let (num, den) = (
-                f.getattr("numerator")?.extract()?,
-                f.getattr("denominator")?.extract()?,
-            );
-            Ok(Some(Step::Frac(Frac::new(num, den))))
-        }
-        None => num_in(value).map(|n| Some(Step::Num(n))),
+    if value.is_instance(fraction)? {
+        let (num, den) = (value.getattr("numerator")?, value.getattr("denominator")?);
+        return Ok(Some(Step::Frac(Frac::new(num.extract()?, den.extract()?))));
     }
+    num_in(value).map(|n| Some(Step::Num(n)))
 }
 
 /// A Python `Fraction`.
-pub fn frac_out(py: Python<'_>, value: Frac) -> PyResult<Py<PyAny>> {
-    let fraction = py.import("fractions")?.getattr("Fraction")?;
-    Ok(fraction.call1((value.num, value.den))?.unbind())
+pub fn frac_out(py: Python<'_>, value: Frac) -> PyResult<Bound<'_, PyAny>> {
+    python!(py, "fractions", "Fraction")?.call1((value.num, value.den))
+}
+
+/// A number as the numpy scalar, or Python number, it is.
+pub fn num_out(py: Python<'_>, value: Num) -> PyResult<Bound<'_, PyAny>> {
+    let np = numpy(py)?;
+    match value {
+        Num::Bool(b) => np.getattr("bool_")?.call1((b,)),
+        Num::Int(v, t) => np.getattr(int_name(t))?.call1((v,)),
+        Num::Float(x, FloatTy::F32) => np.getattr("float32")?.call1((x,)),
+        Num::Float(x, FloatTy::F64) => np.getattr("float64")?.call1((x,)),
+        Num::Time(v, t) => {
+            let kind = np.getattr(if t.delta { "timedelta64" } else { "datetime64" })?;
+            let unit = time_unit(t);
+            if v == NAT {
+                kind.call1(("NaT", unit))
+            } else {
+                kind.call1((v, unit))
+            }
+        }
+        Num::PyInt(v) => obj(py, v),
+        Num::PyFloat(x) => obj(py, x),
+    }
+}
+
+/// A number, or None.
+pub fn opt_num_out(py: Python<'_>, value: Option<Num>) -> PyResult<Bound<'_, PyAny>> {
+    value.map_or_else(|| Ok(crate::py::none(py)), |v| num_out(py, v))
 }
 
 fn time_unit(t: TimeTy) -> String {
@@ -319,38 +375,15 @@ fn time_unit(t: TimeTy) -> String {
     }
 }
 
-/// A number as the numpy scalar, or Python number, it is.
-pub fn num_out(py: Python<'_>, value: Num) -> PyResult<Py<PyAny>> {
-    let np = numpy(py)?;
-    let out = match value {
-        Num::Bool(b) => np.getattr("bool_")?.call1((b,))?,
-        Num::Int(v, t) => np.getattr(int_name(t))?.call1((v,))?,
-        Num::Float(x, FloatTy::F32) => np.getattr("float32")?.call1((x,))?,
-        Num::Float(x, FloatTy::F64) => np.getattr("float64")?.call1((x,))?,
-        Num::Time(v, t) => {
-            let kind = if t.delta { "timedelta64" } else { "datetime64" };
-            let unit = time_unit(t);
-            if v == NAT {
-                np.getattr(kind)?.call1(("NaT", unit))?
-            } else {
-                np.getattr(kind)?.call1((v, unit))?
-            }
-        }
-        Num::PyInt(v) => v.into_pyobject(py)?.into_any(),
-        Num::PyFloat(x) => x.into_pyobject(py)?.into_any(),
-    };
-    Ok(out.unbind())
-}
-
 fn int_name(t: IntTy) -> String {
     format!("{}int{}", if t.signed { "" } else { "u" }, t.bits)
 }
 
 /// A step back to Python: a number, a Fraction or the tuple given.
-pub fn step_out(py: Python<'_>, step: Step) -> PyResult<Py<PyAny>> {
+pub fn step_out(py: Python<'_>, step: Step) -> PyResult<Bound<'_, PyAny>> {
     match step {
         Step::Num(n) => num_out(py, n),
         Step::Frac(f) => frac_out(py, f),
-        Step::Pair(a, b) => Ok((a, b).into_pyobject(py)?.into_any().unbind()),
+        Step::Pair(a, b) => obj(py, (a, b)),
     }
 }

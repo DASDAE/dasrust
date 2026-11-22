@@ -3,19 +3,23 @@
 use std::sync::Arc;
 
 use daso3_core::coords::error::Error;
-use daso3_core::coords::numeric::CoordDType;
-use daso3_core::coords::request::{self, Reduce};
+use daso3_core::coords::index::Slice;
+use daso3_core::coords::request;
 use daso3_core::coords::string::StringCoord as Engine;
-use daso3_core::values::{Column, DType, Num};
-use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError};
+use daso3_core::values::Column;
+use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
-use crate::convert::{column_out, dtype_out, num_out, numpy, store_array, store_copy};
-use crate::coord::{Coord, base_method, get_coord_with, index_coord};
+use crate::convert::{dtype_out, flat_out, numpy, store_array, store_copy, store_dtype};
+use crate::coord::{
+    Coord, base_method, degenerate_out, get_coord_with, index_coord, not_equal, reduce_in,
+    simplest, summary_out, unhashable,
+};
 use crate::edge;
 use crate::errors::{engine, to_py};
-use crate::py::{Maybe, Truth, call_kw, max_index_runs, obj};
+use crate::public::coord_out;
+use crate::py::{Maybe, Truth, max_index_runs, none, obj, slice_all, slice_out};
 use crate::twin::Twin;
 use crate::view;
 
@@ -38,8 +42,7 @@ impl StringCoord {
     /// A coordinate of a copy of these `<U` labels.
     pub fn of(values: &Bound<'_, PyAny>) -> PyResult<StringCoord> {
         let store = store_copy(values)?;
-        let samples = store.size();
-        let inner = engine(values.py(), None, samples, || Engine::new(store))?;
+        let inner = engine(values.py(), None, store.size(), || Engine::new(store))?;
         Ok(StringCoord::wrap(Arc::new(inner)))
     }
 
@@ -54,21 +57,15 @@ impl StringCoord {
         engine(py, None, inner.store.size(), || Ok(f(inner)))
     }
 
-    fn extreme(&self, py: Python<'_>, value: Option<&str>) -> PyResult<Py<PyAny>> {
+    /// The least or greatest label as numpy's str scalar, or None.
+    fn extreme<'py>(&self, py: Python<'py>, upper: bool) -> PyResult<Bound<'py, PyAny>> {
+        let value = self.run(py, |c| {
+            if upper { c.max() } else { c.min() }.map(str::to_string)
+        })?;
         match value {
-            Some(v) => Ok(numpy(py)?.getattr("str_")?.call1((v,))?.unbind()),
-            None => Ok(py.None()),
+            Some(v) => numpy(py)?.getattr("str_")?.call1((v,)),
+            None => Ok(none(py)),
         }
-    }
-
-    fn mask<'py>(&self, py: Python<'py>, mask: Vec<bool>) -> PyResult<Bound<'py, PyAny>> {
-        let shape = self.inner.shape().to_vec();
-        column_out(
-            py,
-            &Column::bools(mask),
-            &CoordDType::native(DType::Bool),
-            &shape,
-        )
     }
 
     /// dascore's generic `BaseCoord` method of this name, on this coordinate.
@@ -114,15 +111,17 @@ impl StringCoord {
         array: &Bound<'py, PyAny>,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
         let py = slf.py();
-        let probes: Vec<String> = numpy(py)?
+        let flat = numpy(py)?
             .getattr("asarray")?
             .call1((array,))?
-            .call_method0("ravel")?
+            .call_method0("ravel")?;
+        let probes: Vec<String> = flat
             .try_iter()?
             .map(|x| Ok(x?.str()?.to_string()))
             .collect::<PyResult<_>>()?;
         let mask = slf.get().run(py, |c| c.isin(&probes))?;
-        let mask = slf.get().mask(py, mask)?;
+        let mask = flat_out(py, &Column::bools(mask))?;
+        let mask = mask.call_method1("reshape", (PyTuple::new(py, slf.get().inner.shape())?,))?;
         Ok((StringCoord::__getitem__(slf, &mask)?, mask))
     }
 }
@@ -178,7 +177,7 @@ impl StringCoord {
         let py = slf.py();
         if !GENERIC.contains(&name) {
             let msg = format!("'CoordString' object has no attribute '{name}'");
-            return Err(pyo3::exceptions::PyAttributeError::new_err(msg));
+            return Err(PyAttributeError::new_err(msg));
         }
         let method = python!(py, "dascore.core.coords", "BaseCoord")?.getattr(name)?;
         python!(py, "types", "MethodType")?.call1((method, slf))
@@ -205,12 +204,7 @@ impl StringCoord {
     /// The labels' dtype.
     #[getter]
     fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let store = &self.inner.store;
-        let dtype = CoordDType {
-            dtype: store.dtype.clone(),
-            big_endian: store.big_endian,
-        };
-        dtype_out(py, &dtype)
+        dtype_out(py, &store_dtype(&self.inner.store))
     }
 
     /// The number of dimensions.
@@ -245,12 +239,8 @@ impl StringCoord {
 
     /// Whether the coordinate is empty or 0-d.
     #[getter]
-    fn degenerate(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let shape = self.inner.shape();
-        if shape.is_empty() {
-            return Ok(obj(py, true)?.unbind());
-        }
-        num_out(py, Num::Bool(shape.iter().product::<usize>() == 0))
+    fn degenerate<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        degenerate_out(py, self.inner.shape())
     }
 
     /// None: text has no units.
@@ -290,15 +280,13 @@ impl StringCoord {
     }
 
     /// The least label as numpy's str scalar, or None.
-    fn min(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let value = self.run(py, |c| c.min().map(str::to_string))?;
-        self.extreme(py, value.as_deref())
+    fn min<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.extreme(py, false)
     }
 
     /// The greatest label as numpy's str scalar, or None.
-    fn max(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let value = self.run(py, |c| c.max().map(str::to_string))?;
-        self.extreme(py, value.as_deref())
+    fn max<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.extreme(py, true)
     }
 
     fn __len__(&self) -> PyResult<usize> {
@@ -326,25 +314,21 @@ impl StringCoord {
         relative: Truth,
         samples: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
-        let relative = relative.0;
-        let samples = samples.0;
         let py = slf.py();
-        if relative {
+        if relative.0 {
             return Err(refused(py, "relative selection"));
         }
         if args.is_none() {
-            let all = py.get_type::<PySlice>().call1((py.None(), py.None()))?;
-            return Ok((slf.clone().unbind().into_any(), all));
+            return Ok((slf.clone().into_any().unbind(), slice_all(py)?));
         }
-        let array = args.is_instance(numpy(py)?.getattr("ndarray")?.as_any())?;
-        if !(array || samples) {
-            let wanted = StringCoord::matching(slf, args)?;
-            return StringCoord::by_values(slf, &wanted);
+        let array = args.is_instance(&numpy(py)?.getattr("ndarray")?)?;
+        if !(array || samples.0) {
+            return StringCoord::by_values(slf, &StringCoord::matching(slf, args)?);
         }
         let given = PyTuple::new(py, [args])?;
         let out = if array {
             let kwargs = PyDict::new(py);
-            kwargs.set_item("samples", samples)?;
+            kwargs.set_item("samples", samples.0)?;
             StringCoord::base(slf, "_select_by_array", &given, Some(&kwargs))?
         } else {
             StringCoord::base(slf, "_select_by_samples", &given, None)?
@@ -390,19 +374,13 @@ impl StringCoord {
     #[pyo3(signature = (dim_reduce=Maybe::Omitted))]
     fn reduce_coord(slf: &Bound<'_, Self>, dim_reduce: Maybe<'_>) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
-        let dim_reduce = &dim_reduce.or(obj(py, "empty")?);
-        let how = match edge::reduced(slf.as_any(), dim_reduce)? {
-            Some(values) => Reduce::Values(store_copy(&values)?),
-            None if dim_reduce.extract::<String>().is_ok_and(|x| x == "empty") => Reduce::Empty,
-            None => Reduce::Squeeze,
-        };
+        let how = reduce_in(slf.as_any(), dim_reduce)?;
         let limit = max_index_runs(py)?;
         let inner = &slf.get().inner;
         let made = engine(py, None, inner.store.size(), || {
             request::reduce_text(inner, how, limit)
         })?;
-        made.map(|m| crate::request::made_out(py, None, m))
-            .transpose()
+        made.map(|m| coord_out(py, m)).transpose()
     }
 
     /// The coordinate's summary.
@@ -412,11 +390,10 @@ impl StringCoord {
         let py = slf.py();
         let dims = dims.or(PyTuple::empty(py).into_any());
         let summary = StringCoord::base(slf, "to_summary", &PyTuple::new(py, [dims])?, None)?;
-        let fields = python!(py, "builtins", "dict")?.call1((summary,))?;
-        python!(py, "daso3.core._summary", "CoordSummary")?.call_method(
-            "model_construct",
-            (),
-            Some(fields.cast::<PyDict>()?),
+        summary_out(
+            python!(py, "builtins", "dict")?
+                .call1((summary,))?
+                .cast::<PyDict>()?,
         )
     }
 
@@ -426,10 +403,12 @@ impl StringCoord {
 
     #[pyo3(signature = (value, forward=Truth(true)))]
     fn _get_index(&self, py: Python<'_>, value: &Bound<'_, PyAny>, forward: Truth) -> PyResult<()> {
-        let forward = forward.0;
         let _ = (value, forward);
-        let msg = "CoordString does not support indexing by value.";
-        Err(to_py(py, Error::coord(msg), None))
+        Err(to_py(
+            py,
+            Error::coord("CoordString does not support indexing by value."),
+            None,
+        ))
     }
 
     /// The labels sorted, and the indexer that sorts them.
@@ -439,13 +418,18 @@ impl StringCoord {
         slf: &Bound<'py, Self>,
         reverse: Truth,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
-        let reverse = reverse.0;
         let py = slf.py();
-        let argsort = numpy(py)?.getattr("argsort")?;
-        let mut inds = argsort.call1((slf.get().values(py)?,))?;
-        if reverse {
-            let back = py.get_type::<PySlice>().call1((py.None(), py.None(), -1))?;
-            inds = inds.get_item(back)?;
+        let mut inds = numpy(py)?
+            .getattr("argsort")?
+            .call1((slf.get().values(py)?,))?;
+        if reverse.0 {
+            inds = inds.get_item(slice_out(
+                py,
+                Slice {
+                    step: Some(-1),
+                    ..Slice::ALL
+                },
+            )?)?;
         }
         Ok((StringCoord::__getitem__(slf, &inds)?, inds))
     }
@@ -453,7 +437,6 @@ impl StringCoord {
     /// String coordinates do not support range calculations.
     #[pyo3(signature = (extend=Truth(true)))]
     fn coord_range(&self, py: Python<'_>, extend: Truth) -> PyResult<()> {
-        let extend = extend.0;
         let _ = extend;
         Err(refused(py, "range operations"))
     }
@@ -478,14 +461,14 @@ impl StringCoord {
         if given || other {
             return Err(refused(slf.py(), "limit updates"));
         }
-        Ok(slf.clone().unbind().into_any())
+        Ok(slf.clone().into_any().unbind())
     }
 
     /// String coordinates cannot be converted between units.
     fn convert_units(slf: &Bound<'_, Self>, units: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        if edge::units_match(&py.None().into_bound(py), units)? {
-            return Ok(slf.clone().unbind().into_any());
+        if edge::units_match(&none(py), units)? {
+            return Ok(slf.clone().into_any().unbind());
         }
         Err(refused(py, "unit conversion"))
     }
@@ -497,13 +480,7 @@ impl StringCoord {
 
     /// Simplify the units, of which there are none.
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        let factored = call_kw(
-            python!(py, "dascore.units", "get_factor_and_unit")?,
-            (py.None(),),
-            &[("simplify", obj(py, true)?)],
-        )?;
-        StringCoord::convert_units(slf, &factored.get_item(1)?)
+        StringCoord::convert_units(slf, &simplest(slf.py(), &none(slf.py()))?)
     }
 
     /// String coordinates have no grid to snap to.
@@ -514,9 +491,8 @@ impl StringCoord {
         max_shift: Option<&Bound<'_, PyAny>>,
         warn: Truth,
     ) -> Py<PyAny> {
-        let warn = warn.0;
         let _ = (step, max_shift, warn);
-        slf.clone().unbind().into_any()
+        slf.clone().into_any().unbind()
     }
 
     /// Not implemented for string coordinates.
@@ -543,24 +519,21 @@ impl StringCoord {
                 "shape" => this.shape(py)?.into_any(),
                 "dtype" => this.dtype(py)?,
                 "values" => this.values(py)?,
-                _ => py.None().into_bound(py),
+                _ => none(py),
             };
             if !close.call1((&value, stated))?.is_truthy()? {
                 fields.set_item(key, value)?;
             }
         }
         let units = fields.get_item("units")?;
-        for key in ["units", "dtype"] {
+        let values = fields.get_item("values")?;
+        for key in ["units", "dtype", "values"] {
             if fields.contains(key)? {
                 fields.del_item(key)?;
             }
         }
         let mut out = slf.clone().into_any();
-        if !fields.is_empty() {
-            let values = fields.get_item("values")?;
-            if values.is_some() {
-                fields.del_item("values")?;
-            }
+        if !fields.is_empty() || values.is_some() {
             out = out.call_method("update_limits", (), Some(&fields))?;
             if let Some(values) = values.filter(|v| !v.is_none()) {
                 let kwargs = PyDict::new(py);
@@ -603,12 +576,10 @@ impl StringCoord {
         axes: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let none = py.None().into_bound(py);
-        let shape = edge::emptied(slf.as_any(), axes.unwrap_or(&none))?;
-        let dtype = slf.get().dtype(py)?;
+        let shape = edge::emptied(slf.as_any(), axes.unwrap_or(&none(py)))?;
         let data = numpy(py)?
             .getattr("empty")?
-            .call1((PyTuple::new(py, shape)?, dtype))?;
+            .call1((PyTuple::new(py, shape)?, slf.get().dtype(py)?))?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", data)?;
         get_coord_with(&kwargs)
@@ -618,11 +589,7 @@ impl StringCoord {
         let py = slf.py();
         let theirs = other.is_instance(python!(py, "dascore.core.coords", "CoordString")?)?;
         if other.cast::<StringCoord>().is_err() && !theirs {
-            let mapping = other.is_instance(python!(py, "collections.abc", "Mapping")?)?;
-            if other.cast::<Coord>().is_ok() || mapping {
-                return Ok(obj(py, false)?.unbind());
-            }
-            return Ok(py.NotImplemented());
+            return not_equal(other, other.cast::<Coord>().is_ok());
         }
         let this = slf.get();
         let equal = this.dtype(py)?.eq(other.getattr("dtype")?)?
@@ -634,9 +601,7 @@ impl StringCoord {
     }
 
     fn __hash__(&self) -> PyResult<isize> {
-        Err(PyTypeError::new_err(
-            "Coordinates are not hashable; use `data_id` for stable IDs.",
-        ))
+        Err(unhashable())
     }
 
     #[pyo3(signature = (dtype=None, copy=None))]

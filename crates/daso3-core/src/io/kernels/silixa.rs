@@ -8,14 +8,15 @@
 use super::found::{Constant, Ctx, Fields, Found, Make, Named, Patch, Payload, Then};
 use super::header::{self, dayfirst, float_of, int_of, items, text_of};
 use super::{Kernel, layout_of, read_numbers};
+use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Made, Request};
+use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, read};
 use crate::io::readers::Mirror;
+use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::manager::{Coord, CoordManager};
 use crate::values::{Column, FloatTy, Num, TimeTy};
 
 fn declined<T>(why: impl Into<String>) -> Result<T> {
@@ -104,20 +105,17 @@ fn drop_blank(fields: &mut Fields) -> Result<()> {
     Ok(())
 }
 
-fn made(out: crate::coords::error::Result<Made>) -> Result<Made> {
+fn made(out: crate::coords::error::Result<Coord>) -> Result<Coord> {
     out.map_err(|e| Decline::new(e.to_string()))
 }
 
-fn manager(time: Made, distance: Made, limit: usize) -> Result<CoordManager> {
+fn manager(time: Coord, distance: Coord, limit: usize) -> Result<CoordManager> {
     let inputs: Vec<Input> = [("time", time), ("distance", distance)]
         .into_iter()
         .map(|(name, made)| Input {
             name: name.into(),
             form: Form::Simple,
-            coord: Some(match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            }),
+            coord: Some(made),
         })
         .collect();
     let dims = vec!["time".into(), "distance".into()];

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
 use daso3_core::catalog::view::Memory;
+use daso3_core::coords::Coord;
 use daso3_core::index::ingest;
 use daso3_core::index::names::{RESERVED, SKIPPED, sanitize};
 use daso3_core::index::records::{Attr, Value};
-use daso3_core::manager::Coord;
 use daso3_core::relation::defs::{Def, Defs};
 use daso3_core::relation::side::Side;
 use daso3_core::relation::{

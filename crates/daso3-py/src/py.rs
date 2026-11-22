@@ -1,4 +1,5 @@
-//! Python objects the bindings call: dascore's helpers, numpy, pint.
+//! Python objects the bindings call (dascore's helpers, numpy, pint), and
+//! the small Python values they build and read.
 
 /// The Python object `module.name`, imported once per call site.
 macro_rules! python {
@@ -8,10 +9,11 @@ macro_rules! python {
     }};
 }
 
+use daso3_core::coords::index::Slice;
 use pyo3::IntoPyObjectExt;
 use pyo3::call::PyCallArgs;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyInt, PySlice, PyTuple};
 
 /// `func(*args, **kwargs)` with keywords given as pairs.
 pub fn call_kw<'py>(
@@ -31,6 +33,11 @@ pub fn obj<'py, T: IntoPyObject<'py>>(py: Python<'py>, value: T) -> PyResult<Bou
     value.into_bound_py_any(py)
 }
 
+/// None.
+pub fn none(py: Python<'_>) -> Bound<'_, PyAny> {
+    py.None().into_bound(py)
+}
+
 /// dascore's `max_index_runs` setting.
 pub fn max_index_runs(py: Python<'_>) -> PyResult<usize> {
     python!(py, "dascore", "get_config")?
@@ -44,6 +51,65 @@ pub fn time_like(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     python!(value.py(), "dascore.utils.time", "dtype_time_like")?
         .call1((value,))?
         .is_truthy()
+}
+
+/// Whether a value is an int, Python's or numpy's.
+pub fn is_int(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let integer = python!(value.py(), "numpy", "integer")?;
+    Ok(value.is_instance_of::<PyInt>() || value.is_instance(integer)?)
+}
+
+/// dascore's `iterate`: None as nothing, a string as one, else its items.
+pub fn iterate<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    python!(value.py(), "dascore.utils.misc", "iterate")?
+        .call1((value,))?
+        .try_iter()?
+        .collect()
+}
+
+/// Names from an iterable.
+pub fn strings(value: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    value.try_iter()?.map(|x| x?.extract()).collect()
+}
+
+/// A Python slice of an engine one.
+pub fn slice_out(py: Python<'_>, s: Slice) -> PyResult<Bound<'_, PyAny>> {
+    py.get_type::<PySlice>().call1((s.start, s.stop, s.step))
+}
+
+/// `slice(None)`.
+pub fn slice_all(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    slice_out(py, Slice::ALL)
+}
+
+/// A Python slice's ends as positions (`operator.index` of each): None is
+/// open, and `...` too where `dots`.
+pub fn slice_in(value: &Bound<'_, PyAny>, dots: bool) -> PyResult<Slice> {
+    let end = |name: &str| -> PyResult<Option<i64>> {
+        let x = value.getattr(name)?;
+        if x.is_none() || (dots && x.is(value.py().Ellipsis())) {
+            return Ok(None);
+        }
+        let index = python!(value.py(), "operator", "index")?;
+        index.call1((x,))?.extract().map(Some)
+    };
+    Ok(Slice {
+        start: end("start")?,
+        stop: end("stop")?,
+        step: end("step")?,
+    })
+}
+
+/// The key indexing one axis of `ndim` by `key`, and every other whole.
+pub fn along<'py>(
+    py: Python<'py>,
+    ndim: usize,
+    axis: usize,
+    key: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let all = slice_all(py)?;
+    let parts = (0..ndim).map(|i| if i == axis { key.clone() } else { all.clone() });
+    PyTuple::new(py, parts)
 }
 
 /// A flag read as Python reads one: by its truth.

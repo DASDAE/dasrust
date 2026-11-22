@@ -14,7 +14,7 @@ use crate::convert::{num_out, numpy};
 pub fn value_out<'py>(py: Python<'py>, v: &Value) -> PyResult<Option<Bound<'py, PyAny>>> {
     let np = numpy(py)?;
     Ok(Some(match v {
-        Value::Number(x) => num_out(py, *x)?.into_bound(py),
+        Value::Number(x) => num_out(py, *x)?,
         Value::Numbers {
             num,
             big,

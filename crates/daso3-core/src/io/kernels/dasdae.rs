@@ -14,16 +14,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Kernel;
+use crate::coords::Coord;
 use crate::coords::build::{self, Range, Step};
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Data, Held, Made, Request};
+use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read, values};
 use crate::io::readers::Mirror;
+use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::manager::{Coord, CoordManager};
 use crate::values::{DType, Num, NumTy, Store, TimeTy};
 
 const SEPARATE: &str = "__attrs_coords_separate__";
@@ -216,10 +217,6 @@ fn patch_group(
         if snapped {
             moved.push(name.clone());
         }
-        let coord = match coord {
-            Made::Numeric(c) => Coord::Numeric(c),
-            Made::Text(t) => Coord::Text(t),
-        };
         inputs.push(Input {
             name,
             form: Form::Nested {
@@ -297,8 +294,8 @@ pub struct Shift {
 /// `_read_coord`'s snap: one list of a dim's one-dimensional numeric labels
 /// comes back on the grid spanning them where every label is near it,
 /// under the default snap; with whether that moved any label.
-fn snapped(coord: Made, snap: Snap, is_dim: bool, shift: Shift) -> Result<(Made, bool)> {
-    let Made::Numeric(c) = &coord else {
+fn snapped(coord: Coord, snap: Snap, is_dim: bool, shift: Shift) -> Result<(Coord, bool)> {
+    let Coord::Numeric(c) = &coord else {
         return Ok((coord, false));
     };
     let plain = c.ndim() != 1 || c.len().unwrap_or(0) < 2;
@@ -308,7 +305,7 @@ fn snapped(coord: Made, snap: Snap, is_dim: bool, shift: Shift) -> Result<(Made,
     let found = stored::snapped(c, shift.max_shift, shift.limit)
         .map_err(|e| Decline::new(e.to_string()))?;
     Ok(match found {
-        Some((grid, moved)) => (Made::Numeric(grid), moved),
+        Some((grid, moved)) => (Coord::Numeric(grid), moved),
         None => (coord, false),
     })
 }
@@ -326,7 +323,7 @@ fn units_of(attrs: &Attrs, units: &mut Units<'_>) -> Result<Option<Arc<str>>> {
 }
 
 /// `_read_stored_coord` of a node.
-fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Made> {
+fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> {
     let attrs = &node.attrs;
     let units = units_of(attrs, units)?;
     let object_type = text(attrs, "object_type", Some(""))?;
@@ -374,7 +371,7 @@ fn labels(
     units: Option<Arc<str>>,
     step: Option<Num>,
     limit: usize,
-) -> Result<Made> {
+) -> Result<Coord> {
     let one_d = array.ndim() == 1;
     let req = Request {
         data: Some(Some(Data {
@@ -394,7 +391,7 @@ fn labels(
     made(request::get_coord(&req))
 }
 
-fn made(out: crate::coords::error::Result<Made>) -> Result<Made> {
+fn made(out: crate::coords::error::Result<Coord>) -> Result<Coord> {
     out.map_err(|e| Decline::new(e.to_string()))
 }
 
@@ -518,7 +515,7 @@ fn text_array(node: &Obj, shape: Vec<usize>) -> Result<Arc<Store>> {
 }
 
 /// `read_grid_fields`: a version 2 range from its stored description.
-fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<Made> {
+fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<Coord> {
     let name = text(attrs, "dtype", None)?;
     let Some(dtype) = DType::named(&name) else {
         return declined("a range of a dtype not read natively");
@@ -543,7 +540,9 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<M
             ..Range::default()
         };
         let out = build::grid_coord(range, units, Some(cdtype));
-        return out.map(Made::from).map_err(|e| Decline::new(e.to_string()));
+        return out
+            .map(Coord::from)
+            .map_err(|e| Decline::new(e.to_string()));
     }
     let origin = if attrs.contains_key("parent_count") {
         number(attrs, "grid_origin")?.cast(ty)

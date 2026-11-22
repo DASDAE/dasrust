@@ -12,15 +12,16 @@ use std::sync::Arc;
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload, Then};
 use super::header::{self, float_of, int_of, items, need, str_of, text_of, timestamp};
 use super::{Kernel, layout_of};
+use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::index::{self, Slice};
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Made, Request};
+use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read, values};
 use crate::io::readers::Mirror;
+use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::manager::{Coord, CoordManager};
 use crate::values::{Column, Num, Store, TimeTy, TimeUnit};
 
 fn declined<T>(why: impl Into<String>) -> Result<T> {
@@ -324,7 +325,7 @@ fn base_attrs(file: &File, acq: &Obj) -> Result<(Fields, Vec<Then>)> {
 }
 
 /// The distance coordinate of the acquisition (`_get_distance_coord`).
-fn distance(acq: &Obj, ctx: &mut Ctx<'_>) -> Result<Made> {
+fn distance(acq: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let attrs = &acq.attrs;
     let step = float_of(need(attrs, "SpatialSamplingInterval")?)?;
     let count = int_of(need(attrs, "NumberOfLoci")?)?;
@@ -419,7 +420,7 @@ fn time_unit(obj: &Obj) -> Result<TimeUnit> {
 }
 
 /// A node's time coordinate (`_get_time_coord`).
-fn time(file: &File, node: &Obj, ctx: &mut Ctx<'_>) -> Result<Made> {
+fn time(file: &File, node: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let names: Vec<String> = members(node)?
         .into_iter()
         .map(|(n, _)| n)
@@ -526,16 +527,13 @@ fn power(text: &str) -> String {
     out
 }
 
-fn manager(coords: Vec<(&str, Made)>, dims: Vec<String>, limit: usize) -> Result<CoordManager> {
+fn manager(coords: Vec<(&str, Coord)>, dims: Vec<String>, limit: usize) -> Result<CoordManager> {
     let inputs: Vec<Input> = coords
         .into_iter()
         .map(|(name, made)| Input {
             name: name.into(),
             form: Form::Simple,
-            coord: Some(match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            }),
+            coord: Some(made),
         })
         .collect();
     get_coord_manager(&inputs, Some(dims), None, &[], limit)
@@ -624,8 +622,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
 }
 
 /// `coord[a:b]` with Python's slice bounds.
-fn slice(coord: &Made, a: i128, b: i128) -> Result<Made> {
-    let Made::Numeric(c) = coord else {
+fn slice(coord: &Coord, a: i128, b: i128) -> Result<Coord> {
+    let Coord::Numeric(c) = coord else {
         return declined("a distance of text");
     };
     let (a, b) = (i64::try_from(a), i64::try_from(b));
@@ -634,7 +632,7 @@ fn slice(coord: &Made, a: i128, b: i128) -> Result<Made> {
     };
     let out =
         index::sliced(c, Slice::new(Some(a), Some(b))).map_err(|e| Decline::new(e.to_string()))?;
-    Ok(Made::Numeric(out))
+    Ok(Coord::Numeric(out))
 }
 
 /// The dataset a key names (`_get_data_node`): the node of that name, or

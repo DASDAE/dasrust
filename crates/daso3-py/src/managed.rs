@@ -1,137 +1,47 @@
 //! A manager's Python inputs as the engine reads them: coordinate inputs,
-//! `{dim}_{attr}` keys, positional keys, and the public coordinates the
-//! engine's entries stand for.
+//! `{dim}_{attr}` keys and positional keys.
 
-use std::sync::Arc;
-
-use daso3_core::coords::index::Slice;
-use daso3_core::coords::request::{Made, Request};
-use daso3_core::manager::Coord;
+use daso3_core::coords::request::Request;
 use daso3_core::manager::build::{Form, Input};
 use daso3_core::manager::index::Key;
 use daso3_core::manager::update::{Attr, Limit, Update};
-use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PySet, PySlice, PyTuple};
+use pyo3::types::{PyDict, PyInt, PyMapping, PySet, PySlice, PyTuple};
 
 use crate::convert::numpy;
-use crate::coord::{Coord as PyCoord, get_coord_with};
-use crate::edge;
-use crate::request::{made_in, request_in};
-use crate::string::StringCoord;
-
-/// The manager's coordinate enum of an engine coordinate.
-pub fn coord_of(made: Made) -> Coord {
-    match made {
-        Made::Numeric(c) => Coord::Numeric(c),
-        Made::Text(t) => Coord::Text(t),
-    }
-}
-
-/// The public object of a manager's coordinate, made new.
-pub fn engine_object(py: Python<'_>, coord: &Coord) -> PyResult<Py<PyAny>> {
-    Ok(match coord {
-        Coord::Numeric(c) => Py::new(py, PyCoord::new(c.clone()))?.into_any(),
-        Coord::Text(t) => Py::new(py, StringCoord::wrap(t.clone()))?.into_any(),
-    })
-}
-
-/// Where a coordinate's engine value lives, which names it among others.
-fn address(coord: &Coord) -> usize {
-    match coord {
-        Coord::Numeric(c) => Arc::as_ptr(c) as *const () as usize,
-        Coord::Text(t) => Arc::as_ptr(t) as *const () as usize,
-    }
-}
-
-/// Public coordinate objects already made, by their engine value, so a
-/// coordinate given in comes back as the same object.
-#[derive(Default)]
-pub struct Known(Vec<(usize, Py<PyAny>)>);
-
-impl Known {
-    /// A manager's own coordinates.
-    pub fn of(
-        py: Python<'_>,
-        entries: &[daso3_core::manager::Entry],
-        coords: &[Py<PyAny>],
-    ) -> Known {
-        let items = entries
-            .iter()
-            .zip(coords)
-            .map(|(e, c)| (address(&e.coord), c.clone_ref(py)))
-            .collect();
-        Known(items)
-    }
-
-    pub fn extend(&mut self, other: Known) {
-        self.0.extend(other.0);
-    }
-
-    /// Note a public coordinate given from Python, and read it.
-    pub fn add(&mut self, value: &Bound<'_, PyAny>) -> PyResult<Coord> {
-        let Some(made) = made_in(value) else {
-            let name = value.get_type().name()?;
-            return Err(PyTypeError::new_err(format!("{name} is not a coordinate")));
-        };
-        let coord = coord_of(made);
-        self.0.push((address(&coord), value.clone().unbind()));
-        Ok(coord)
-    }
-
-    /// The public object of an engine value: one already made, else new.
-    pub fn public(&self, py: Python<'_>, coord: &Coord) -> PyResult<Py<PyAny>> {
-        let at = address(coord);
-        match self.0.iter().find(|(a, _)| *a == at) {
-            Some((_, object)) => Ok(object.clone_ref(py)),
-            None => engine_object(py, coord),
-        }
-    }
-}
+use crate::coord::{Coord, get_coord_with};
+use crate::public::{Known, public};
+use crate::py::{is_int, iterate, slice_in};
+use crate::request::request_in;
 
 /// What `_get_coord` reads a value as: a coordinate (dascore's converted),
 /// a dump or mapping of `get_coord` arguments, or data.
 pub fn coordinate<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(public) = edge::public(value)? {
+    if let Some(public) = public(value)? {
         return Ok(public);
     }
     let py = value.py();
     let mut value = value.clone();
     if value.hasattr("model_dump")? {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("exclude_defaults", true)?;
-        value = value.call_method("model_dump", (), Some(&kwargs))?;
+        let kwargs = [("exclude_defaults", crate::py::obj(py, true)?)];
+        value = crate::py::call_kw(&value.getattr("model_dump")?, (), &kwargs)?;
     }
     let kwargs = PyDict::new(py);
-    if let Ok(mapping) = value.cast::<pyo3::types::PyMapping>() {
-        kwargs.update(mapping)?;
-    } else {
-        kwargs.set_item("data", value)?;
+    match value.cast::<PyMapping>() {
+        Ok(mapping) => kwargs.update(mapping)?,
+        Err(_) => kwargs.set_item("data", value)?,
     }
     get_coord_with(&kwargs)
-}
-
-/// dascore's `iterate`: None as nothing, a string as one, else its items.
-pub fn iterate<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    python!(value.py(), "dascore.utils.misc", "iterate")?
-        .call1((value,))?
-        .try_iter()?
-        .collect()
-}
-
-/// Names from an iterable.
-pub fn strings(value: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
-    value.try_iter()?.map(|x| x?.extract()).collect()
 }
 
 /// One coordinate input: `name: value` or `name: (dims, value)`.
 pub fn input(name: String, value: &Bound<'_, PyAny>, known: &mut Known) -> PyResult<Input> {
     let Ok(pair) = value.cast::<PyTuple>() else {
-        let coord = known.add(&coordinate(value)?)?;
+        let coord = Some(known.add(&coordinate(value)?)?);
         return Ok(Input {
             name,
             form: Form::Simple,
-            coord: Some(coord),
+            coord,
         });
     };
     if pair.len() != 2 {
@@ -156,12 +66,11 @@ pub fn input(name: String, value: &Bound<'_, PyAny>, known: &mut Known) -> PyRes
             named.push(dim.extract()?);
         }
     }
-    let coord = known.add(&coordinate(&given)?)?;
-    let form = Form::Nested { dims: named, shape };
+    let coord = Some(known.add(&coordinate(&given)?)?);
     Ok(Input {
         name,
-        form,
-        coord: Some(coord),
+        form: Form::Nested { dims: named, shape },
+        coord,
     })
 }
 
@@ -181,8 +90,8 @@ fn limit<'py>(
     if let Some(beside) = kwargs.get_item(target)? {
         if let Ok(pair) = beside.cast::<PyTuple>() {
             if pair.len() == 2 {
-                if let Some(public) = edge::public(&pair.get_item(1)?)? {
-                    coord = public;
+                if let Some(found) = public(&pair.get_item(1)?)? {
+                    coord = found;
                 }
             }
         }
@@ -195,7 +104,7 @@ fn limit<'py>(
         _ => Attr::Max,
     };
     let target = target.to_string();
-    if coord.cast::<PyCoord>().is_err() {
+    if coord.cast::<Coord>().is_err() {
         let changed = if value.is_none() {
             Request::default()
         } else {
@@ -208,7 +117,7 @@ fn limit<'py>(
             changed,
         });
     }
-    let changed = edge::changed(&coord, &given)?;
+    let changed = crate::edge::changed(&coord, &given)?;
     Ok(Limit {
         target,
         attr: attr_of,
@@ -260,44 +169,18 @@ pub fn update(
     })
 }
 
-/// A Python slice's ends, as positions.
-fn slice_in(value: &Bound<'_, PyAny>) -> PyResult<Slice> {
-    let end = |name: &str| -> PyResult<Option<i64>> {
-        let x = value.getattr(name)?;
-        if x.is_none() {
-            return Ok(None);
-        }
-        Ok(Some(
-            python!(value.py(), "operator", "index")?
-                .call1((x,))?
-                .extract()?,
-        ))
-    };
-    Ok(Slice {
-        start: end("start")?,
-        stop: end("stop")?,
-        step: end("step")?,
-    })
-}
-
 /// A key `positional_indexer` normalized: a slice, an int or positions.
 pub fn key_in(value: &Bound<'_, PyAny>) -> PyResult<Key> {
     if value.is_instance_of::<PySlice>() {
-        return Ok(Key::Slice(slice_in(value)?));
+        return Ok(Key::Slice(slice_in(value, false)?));
     }
-    let np = numpy(value.py())?;
-    if crate::request::is_int(value)? {
+    if is_int(value)? {
         let index = python!(value.py(), "operator", "index")?;
         return Ok(Key::Int(index.call1((value,))?.extract()?));
     }
-    let array = np
-        .getattr("asarray")?
-        .call1((value,))?
-        .call_method1("astype", ("int64",))?;
-    Ok(Key::Positions(
-        array
-            .call_method0("ravel")?
-            .call_method0("tolist")?
-            .extract()?,
-    ))
+    let array = numpy(value.py())?.getattr("asarray")?.call1((value,))?;
+    let flat = array
+        .call_method1("astype", ("int64",))?
+        .call_method0("ravel")?;
+    Ok(Key::Positions(flat.call_method0("tolist")?.extract()?))
 }

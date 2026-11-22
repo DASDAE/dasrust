@@ -231,7 +231,7 @@ pub fn source_runs(
     rel: &daso3_core::relation::Relation,
     name: &str,
 ) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
-    use daso3_core::manager::Coord;
+    use daso3_core::coords::Coord;
     let mut local = false;
     for r in s.residuals.bind(py).iter() {
         local |= r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()?;

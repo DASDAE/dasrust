@@ -8,11 +8,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use daso3_core::coords::Coord as Held;
 use daso3_core::index::host::Scan;
 use daso3_core::index::records::{
     Attr, Coord, Def, Patch, Run, Source as Record, Value as AttrValue,
 };
-use daso3_core::manager::Coord as Held;
 use daso3_core::relation::Family;
 use daso3_core::relation::defs::{Bound as End, Def as Defined};
 use pyo3::prelude::*;

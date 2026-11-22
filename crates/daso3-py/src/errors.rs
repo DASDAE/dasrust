@@ -41,7 +41,7 @@ fn args<'py>(
     let mut out: Vec<Bound<'py, PyAny>> = vec![];
     for arg in args {
         out.push(match arg {
-            Arg::Num(n) => num_out(py, *n)?.into_bound(py),
+            Arg::Num(n) => num_out(py, *n)?,
             Arg::Int(i) => i.into_pyobject(py)?.into_any(),
             Arg::Float(f) => f.into_pyobject(py)?.into_any(),
             Arg::Str(s) => PyString::new(py, s).into_any(),
@@ -74,10 +74,7 @@ fn args<'py>(
                 Some(obj) => obj.clone(),
                 None => PyString::new(py, "<coordinate>").into_any(),
             },
-            Arg::Coord(c) => {
-                let coord = crate::managed::coord_of(c.clone());
-                crate::managed::engine_object(py, &coord)?.into_bound(py)
-            }
+            Arg::Coord(c) => crate::public::coord_out(py, c.clone())?.into_bound(py),
             Arg::Given(_) => PyString::new(py, "").into_any(),
             Arg::Input(i) => inputs
                 .get(*i)

@@ -8,10 +8,11 @@
 
 use std::sync::Arc;
 
+use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::error::Result;
 use crate::coords::numeric::NumericCoord;
-use crate::coords::request::{self, Data, Held, Made, Request};
+use crate::coords::request::{self, Data, Held, Request};
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, Store, TimeTy, TimeUnit};
 
 /// Python's `Fraction.limit_denominator`: the closest fraction with a
@@ -102,7 +103,7 @@ pub fn snapped(
             "max_denominator should be at least 1",
         ));
     };
-    let Made::Numeric(out) = found.coord else {
+    let Coord::Numeric(out) = found.coord else {
         return Ok(None);
     };
     if !out.evenly_sampled() {
@@ -281,7 +282,7 @@ pub fn step_from_interval(seconds: f64) -> Option<Step> {
 /// and why the labels were kept as stored where snapping them was asked
 /// for (the warning's "the stored {name} labels {kept}").
 pub struct Labelled {
-    pub coord: Made,
+    pub coord: Coord,
     pub kept: Option<String>,
 }
 

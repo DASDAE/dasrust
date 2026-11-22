@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::index::Key;
 use super::*;
 use crate::coords::index::Slice;
+use crate::coords::numeric::NumericCoord;
 use crate::values::{DType, Store};
 
 fn ints(values: &[i64]) -> Coord {

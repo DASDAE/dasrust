@@ -6,13 +6,13 @@
 use super::found::{Ctx, Found, Make, Named, Patch, Payload};
 use super::header::{items, need, str_of};
 use super::{Kernel, read_numbers};
+use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Made, Request};
+use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, read};
 use crate::io::readers::Mirror;
-use crate::manager::Coord;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{Column, DType, FloatTy, Num};
 
@@ -88,7 +88,7 @@ fn times(file: &File, node: &Obj) -> Result<Column> {
 }
 
 /// The distance coordinate (`_get_distance_coord`).
-fn distance(file: &File, ctx: &mut Ctx<'_>) -> Result<Made> {
+fn distance(file: &File, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let root = file.root()?;
     let number = |name: &str| -> Result<Num> {
         match need(&root.attrs, name)? {
@@ -142,10 +142,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         .map(|(name, made)| Input {
             name: name.into(),
             form: Form::Simple,
-            coord: Some(match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            }),
+            coord: Some(made),
         })
         .collect();
     let dims = vec!["time".into(), "distance".into()];

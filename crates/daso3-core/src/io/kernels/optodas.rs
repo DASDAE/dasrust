@@ -10,13 +10,12 @@ use super::header::{self, int_of};
 use super::{Kernel, read_numbers};
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Made, Request};
+use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::py::scalar_value;
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, read, values};
 use crate::io::readers::Mirror;
 use crate::lazy::cast::Plan;
-use crate::manager::Coord;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{DType, FloatTy, Frac, Num, TimeTy};
 
@@ -203,10 +202,7 @@ fn coords(file: &File, ctx: &mut Ctx<'_>) -> Result<crate::manager::CoordManager
         inputs.push(Input {
             name: dim.clone(),
             form: Form::Simple,
-            coord: Some(match made {
-                Made::Numeric(c) => Coord::Numeric(c),
-                Made::Text(t) => Coord::Text(t),
-            }),
+            coord: Some(made),
         });
     }
     get_coord_manager(&inputs, Some(dims), None, &[], ctx.limit)

@@ -2,21 +2,22 @@
 
 use std::sync::Arc;
 
+use daso3_core::coords::Coord;
 use daso3_core::coords::error::{Error, Kind, Result as CoreResult};
 use daso3_core::manager::build;
 use daso3_core::manager::index::Key;
 use daso3_core::manager::update::{self, Update};
-use daso3_core::manager::{Coord, CoordManager, Entry, reshape, select};
-use pyo3::exceptions::PyAttributeError;
+use daso3_core::manager::{CoordManager, Entry, reshape, select};
+use pyo3::exceptions::{PyAttributeError, PyStopIteration};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PySet, PySlice, PyTuple};
+use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::convert::numpy;
-use crate::edge;
-use crate::errors::engine_with;
-use crate::managed::{self, Known, iterate, key_in, strings};
-use crate::py::{Truth, max_index_runs, obj};
+use crate::errors::{engine_with, to_py};
+use crate::managed::{self, key_in};
+use crate::public::{Known, public};
+use crate::py::{Truth, along, iterate, max_index_runs, none, obj, slice_all, strings};
 use crate::twin::Twin;
 use crate::view;
 
@@ -29,12 +30,6 @@ pub struct Manager {
     coord_map: PyOnceLock<Py<PyAny>>,
     dim_map: PyOnceLock<Py<PyAny>>,
     twin: Twin,
-}
-
-/// How many labels a manager holds, which decides whether a call on it
-/// runs detached.
-fn samples(cm: &CoordManager) -> usize {
-    cm.entries.iter().map(|e| e.coord.size()).sum()
 }
 
 fn frozen<'py>(dict: Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
@@ -58,6 +53,18 @@ fn indexed<'py>(key: &Bound<'py, PyAny>, array: &Bound<'py, PyAny>) -> PyResult<
     python!(key.py(), "dascore.utils.misc", "_apply_union_indexers")?.call1((key, array))
 }
 
+/// A mapping's `(name, coordinate)` items, each a daso3 coordinate (a
+/// dascore one converted) or None, noted in `known`.
+fn coords_in(map: &Bound<'_, PyAny>, known: &mut Known) -> PyResult<Vec<(String, Coord)>> {
+    let mut out = vec![];
+    for item in map.call_method0("items")?.try_iter()? {
+        let (name, coord): (String, Bound<'_, PyAny>) = item?.extract()?;
+        let found = public(&coord)?.unwrap_or_else(|| none(map.py()));
+        out.push((name, known.add(&found)?));
+    }
+    Ok(out)
+}
+
 /// A missing step as a typed null, as `PatchAttrs.flat_dump` writes one.
 fn typed_step<'py>(
     step: Bound<'py, PyAny>,
@@ -68,17 +75,17 @@ fn typed_step<'py>(
         return Ok(step);
     }
     let np = numpy(py)?;
-    let time = start.is_instance(np.getattr("datetime64")?.as_any())?
-        || start.is_instance(np.getattr("timedelta64")?.as_any())?;
-    if time {
+    if start.is_instance(&np.getattr("datetime64")?)?
+        || start.is_instance(&np.getattr("timedelta64")?)?
+    {
         return np.getattr("timedelta64")?.call1(("NaT", "ns"));
     }
-    let float = start.is_instance_of::<pyo3::types::PyFloat>()
-        || start.is_instance(np.getattr("floating")?.as_any())?;
-    if float {
+    if start.is_instance_of::<pyo3::types::PyFloat>()
+        || start.is_instance(&np.getattr("floating")?)?
+    {
         return np.getattr("nan");
     }
-    Ok(py.None().into_bound(py))
+    Ok(none(py))
 }
 
 /// Values by name: a group's coordinates, or its dimensions' keys.
@@ -91,6 +98,17 @@ struct How {
     relative: bool,
     samples: bool,
     drop: bool,
+}
+
+impl How {
+    fn of(operation: &'static str, relative: Truth, samples: Truth) -> How {
+        How {
+            operation,
+            relative: relative.0,
+            samples: samples.0,
+            drop: false,
+        }
+    }
 }
 
 impl Manager {
@@ -123,9 +141,15 @@ impl Manager {
         if Arc::ptr_eq(&out, &slf.get().inner) {
             return Ok(slf.clone().unbind());
         }
-        let py = slf.py();
-        let this = slf.get();
-        known.extend(Known::of(py, &this.inner.entries, &this.coords));
+        let (py, this) = (slf.py(), slf.get());
+        known.extend(Known::of(
+            py,
+            this.inner
+                .entries
+                .iter()
+                .map(|e| &e.coord)
+                .zip(&this.coords),
+        ));
         Py::new(py, Manager::made(py, out, &known)?)
     }
 
@@ -136,7 +160,8 @@ impl Manager {
         f: impl FnOnce(&Arc<CoordManager>) -> CoreResult<T> + Send,
     ) -> PyResult<T> {
         let cm = &slf.get().inner;
-        engine_with(slf.py(), None, inputs, samples(cm), || f(cm))
+        let samples = cm.entries.iter().map(|e| e.coord.size()).sum();
+        engine_with(slf.py(), None, inputs, samples, || f(cm))
     }
 
     /// A reshaping call, its result this manager where unchanged.
@@ -148,7 +173,8 @@ impl Manager {
         Manager::result(slf, out, Known::default())
     }
 
-    fn named(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
+    /// The public coordinate of a name.
+    fn named<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
         Manager::call(slf, &[], |cm| cm.coord(name).map(|_| ()))?;
         let this = slf.get();
         let at = this
@@ -157,11 +183,11 @@ impl Manager {
             .iter()
             .position(|e| e.name == name)
             .expect("held");
-        Ok(this.coords[at].clone_ref(slf.py()))
+        Ok(this.coords[at].bind(slf.py()).clone())
     }
 
     /// A coordinate a query asks, refused unless 1-D (`_ensure_1d_coord`).
-    fn queried(slf: &Bound<'_, Self>, name: &str) -> PyResult<Py<PyAny>> {
+    fn queried<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
         let out = Manager::named(slf, name)?;
         let ndim = slf.get().inner.coord(name).map(Coord::ndim).unwrap_or(1);
         if ndim != 1 {
@@ -171,8 +197,7 @@ impl Manager {
                  from patch.get_array({}).",
                 daso3_core::manager::py_repr(name)
             );
-            let class = python!(slf.py(), "dascore.exceptions", "CoordError")?;
-            return Err(PyErr::from_value(class.call1((msg,))?));
+            return Err(to_py(slf.py(), Error::coord(msg), None));
         }
         Ok(out)
     }
@@ -185,13 +210,18 @@ impl Manager {
     ) -> PyResult<Py<Manager>> {
         let py = slf.py();
         let mut known = Known::default();
-        let coord_map = Manager::coord_map(slf.get(), py)?.into_bound(py);
-        let dims = Manager::dims(slf.get(), py)?;
+        let coord_map = slf.get().coord_map(py)?.into_bound(py);
+        let dims = slf.get().dims(py)?;
         let change: Update =
             managed::update(&coord_map, &dims, &kwargs_or(py, kwargs), grid, &mut known)?;
         let limit = max_index_runs(py)?;
         let out = Manager::call(slf, &[], |cm| update::update(cm, change, limit))?;
         Manager::result(slf, out, known)
+    }
+
+    /// The length of a dimension.
+    fn length(slf: &Bound<'_, Self>, dim: &str) -> PyResult<usize> {
+        Manager::call(slf, &[], |cm| cm.coord(dim)?.length())
     }
 
     /// A group's selected coordinates and the positional key of each dimension.
@@ -213,16 +243,11 @@ impl Manager {
             kwargs.set_item("relative", how.relative)?;
             kwargs.set_item("samples", how.samples)?;
             for name in group {
-                let coord = Manager::queried(slf, name)?.into_bound(py);
+                let coord = Manager::queried(slf, name)?;
                 let query = queries.get_item(name)?.expect("a query");
                 let out = coord.call_method(how.operation, (query,), Some(&kwargs))?;
                 chosen.push((name.clone(), out.get_item(0)?));
-                let dims = &slf
-                    .get()
-                    .inner
-                    .require(name)
-                    .map_err(|e| crate::errors::to_py(py, e, None))?
-                    .dims;
+                let dims = Manager::call(slf, &[], |cm| Ok(cm.require(name)?.dims.clone()))?;
                 if let Some(dim) = dims.first() {
                     raw.push((dim.clone(), out.get_item(1)?));
                 }
@@ -231,13 +256,7 @@ impl Manager {
         let positional = python!(py, "dascore.utils.indexing", "positional_indexer")?;
         let mut keys = vec![];
         for (dim, value) in raw {
-            let size = slf
-                .get()
-                .inner
-                .coord(&dim)
-                .map_err(|e| crate::errors::to_py(py, e, None))?
-                .length()
-                .map_err(|e| crate::errors::to_py(py, e, None))?;
+            let size = Manager::length(slf, &dim)?;
             keys.push((dim, positional.call1((value, size))?));
         }
         Ok((chosen, keys))
@@ -264,14 +283,11 @@ impl Manager {
             select::groups(&slf.get().inner, &names)
         };
         let original = slf.get().inner.clone();
-        let sizes = original
-            .shape()
-            .map_err(|e| crate::errors::to_py(py, e, None))?;
+        let sizes = Manager::call(slf, &[], |cm| cm.shape())?;
         let compose = python!(py, "dascore.utils.indexing", "compose_indexers")?;
-        let all = py.get_type::<PySlice>().call1((py.None(), py.None()))?;
+        let all = slice_all(py)?;
         let limit = max_index_runs(py)?;
-        let mut cm = slf.clone();
-        let mut array = array;
+        let (mut cm, mut array) = (slf.clone(), array);
         for group in groups.into_iter().filter(|g| !g.is_empty()) {
             let (chosen, keys) = Manager::resolved(&cm, queries, &group, &how)?;
             if let Some(indexers) = indexers {
@@ -311,26 +327,37 @@ impl Manager {
         Ok((cm.unbind(), array))
     }
 
-    /// `set_units` or `convert_units` of the coordinates named.
-    fn units(
-        slf: &Bound<'_, Self>,
-        kwargs: Option<&Bound<'_, PyDict>>,
-        method: &str,
+    /// Each coordinate named replaced by `change` of it, where that gives
+    /// another object.
+    fn replaced<'py, T>(
+        slf: &Bound<'py, Self>,
+        targets: Vec<(String, T)>,
+        change: impl Fn(&T, &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>,
     ) -> PyResult<Py<Manager>> {
-        let py = slf.py();
-        let kwargs = kwargs_or(py, kwargs);
-        let names = strings(kwargs.keys().as_any())?;
         let mut known = Known::default();
         let mut new = vec![];
-        for (name, key) in reshape::unit_targets(&slf.get().inner, &names) {
-            let coord = Manager::named(slf, &name)?.into_bound(py);
-            let out = coord.call_method1(method, (kwargs.get_item(&key)?.expect("a unit"),))?;
+        for (name, target) in targets {
+            let coord = Manager::named(slf, &name)?;
+            let out = change(&target, &coord)?;
             if !out.is(&coord) {
                 new.push((name, known.add(&out)?));
             }
         }
         let out = Manager::call(slf, &[], |cm| reshape::replaced(cm, new))?;
         Manager::result(slf, out, known)
+    }
+
+    /// `set_units` or `convert_units` of the coordinates named.
+    fn units(
+        slf: &Bound<'_, Self>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+        method: &str,
+    ) -> PyResult<Py<Manager>> {
+        let kwargs = kwargs_or(slf.py(), kwargs);
+        let targets = reshape::unit_targets(&slf.get().inner, &strings(kwargs.keys().as_any())?);
+        Manager::replaced(slf, targets, |key, coord| {
+            coord.call_method1(method, (kwargs.get_item(key)?.expect("a unit"),))
+        })
     }
 
     /// The dascore manager holding these coordinates' twins, not validated
@@ -344,10 +371,10 @@ impl Manager {
                 coords.set_item(&entry.name, view::twin_of(coord.bind(py))?)?;
             }
             let kwargs = [
-                ("dims", Manager::dims(this, py)?.into_any()),
+                ("dims", this.dims(py)?.into_any()),
                 ("scalar", obj(py, this.inner.scalar)?),
                 ("coord_map", frozen(coords)?),
-                ("dim_map", Manager::dim_map(this, py)?.into_bound(py)),
+                ("dim_map", this.dim_map(py)?.into_bound(py)),
             ];
             let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
             crate::py::call_kw(&class.getattr("model_construct")?, (), &kwargs)
@@ -381,10 +408,11 @@ impl Manager {
         let mut entries = vec![];
         for item in coord_map.call_method0("items")?.try_iter()? {
             let (name, coord): (String, Bound<'_, PyAny>) = item?.extract()?;
-            let public = edge::public(&coord)?.unwrap_or_else(|| py.None().into_bound(py));
+            let found = public(&coord)?.unwrap_or_else(|| none(py));
+            let dims = strings(&dim_map.get_item(&name)?)?;
             entries.push(Entry {
-                dims: strings(&dim_map.get_item(&name)?)?,
-                coord: known.add(&public)?,
+                dims,
+                coord: known.add(&found)?,
                 name,
             });
         }
@@ -411,8 +439,7 @@ impl Manager {
     /// The data's shape.
     #[getter]
     fn shape<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
-        let shape = Manager::call(slf, &[], |cm| cm.shape())?;
-        PyTuple::new(slf.py(), shape)
+        PyTuple::new(slf.py(), Manager::call(slf, &[], |cm| cm.shape())?)
     }
 
     /// The data's size.
@@ -473,30 +500,27 @@ impl Manager {
         frozen(dict)
     }
 
-    fn __getitem__(slf: &Bound<'_, Self>, item: &str) -> PyResult<Py<PyAny>> {
+    fn __getitem__<'py>(slf: &Bound<'py, Self>, item: &str) -> PyResult<Bound<'py, PyAny>> {
         Manager::named(slf, item)
     }
 
-    fn __getattr__(slf: &Bound<'_, Self>, item: &str) -> PyResult<Py<PyAny>> {
-        match Manager::named(slf, item) {
-            Ok(out) => Ok(out),
-            Err(e) => {
-                let message = if item.starts_with('_') {
-                    format!("dascore private `{item}` is not provided by daso3")
-                } else {
-                    e.value(slf.py()).str()?.to_string()
-                };
-                Err(PyAttributeError::new_err(message))
-            }
-        }
+    fn __getattr__<'py>(slf: &Bound<'py, Self>, item: &str) -> PyResult<Bound<'py, PyAny>> {
+        Manager::named(slf, item).map_err(|e| {
+            let message = match item.starts_with('_') {
+                true => format!("dascore private `{item}` is not provided by daso3"),
+                false => e.value(slf.py()).to_string(),
+            };
+            PyAttributeError::new_err(message)
+        })
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.coord_map(py)?
+        Ok(self
+            .coord_map(py)?
             .bind(py)
             .call_method0("items")?
-            .try_iter()
-            .map(Bound::into_any)
+            .try_iter()?
+            .into_any())
     }
 
     /// `(name, (dims, coord))` of each coordinate, which dascore's own
@@ -505,9 +529,9 @@ impl Manager {
         self.get_coord_tuple_map(py)?.call_method0("items")
     }
 
-    fn __contains__(&self, key: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let name = key.extract::<String>();
-        Ok(name.is_ok_and(|n| self.inner.entries.iter().any(|e| e.name == n)))
+    fn __contains__(&self, key: &Bound<'_, PyAny>) -> bool {
+        key.extract::<String>()
+            .is_ok_and(|n| self.inner.entries.iter().any(|e| e.name == n))
     }
 
     /// The manager with these coordinates updated.
@@ -555,48 +579,29 @@ impl Manager {
         array: Option<Bound<'py, PyAny>>,
         reverse: Truth,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
-        let reverse = reverse.0;
         let py = slf.py();
-        let array = array.unwrap_or_else(|| py.None().into_bound(py));
-        let given = if coords.is_empty() {
-            None
-        } else {
-            Some(coords)
-        };
-        let names = Manager::call(slf, &[], |cm| reshape::sort_plan(cm, given, reverse))?;
+        let mut array = array.unwrap_or_else(|| none(py));
+        let given = (!coords.is_empty()).then_some(coords);
+        let names = Manager::call(slf, &[], |cm| reshape::sort_plan(cm, given, reverse.0))?;
         if names.is_empty() {
             return Ok((slf.clone().unbind(), array));
         }
         let kwargs = PyDict::new(py);
-        kwargs.set_item("reverse", reverse)?;
+        kwargs.set_item("reverse", reverse.0)?;
         let mut known = Known::default();
-        let mut sorts = vec![];
-        let mut indexers = vec![];
+        let (mut sorts, mut indexers) = (vec![], vec![]);
         for name in names {
-            let out = Manager::named(slf, &name)?.into_bound(py).call_method(
-                "sort",
-                (),
-                Some(&kwargs),
-            )?;
+            let out = Manager::named(slf, &name)?.call_method("sort", (), Some(&kwargs))?;
             let indexer = out.get_item(1)?;
             sorts.push((name, known.add(&out.get_item(0)?)?, key_in(&indexer)?));
             indexers.push(indexer);
         }
         let limit = max_index_runs(py)?;
         let (out, axes) = Manager::call(slf, &[], |cm| reshape::sorted(cm, sorts, limit))?;
-        let mut array = array;
         let ndim = slf.get().inner.dims.len();
-        let all = py.get_type::<PySlice>().call1((py.None(), py.None()))?;
         for (indexer, axis) in indexers.into_iter().zip(axes) {
             if !array.is_none() {
-                let key = (0..ndim).map(|i| {
-                    if i == axis {
-                        indexer.clone()
-                    } else {
-                        all.clone()
-                    }
-                });
-                array = array.get_item(PyTuple::new(py, key)?)?;
+                array = array.get_item(along(py, ndim, axis, &indexer)?)?;
             }
         }
         Ok((Manager::result(slf, out, known)?, array))
@@ -613,14 +618,13 @@ impl Manager {
         step: Option<Bound<'py, PyAny>>,
         max_shift: Option<Bound<'py, PyAny>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
-        let reverse = reverse.0;
         let py = slf.py();
         let names = if coords.is_empty() {
             slf.get().inner.dims.clone()
         } else {
             coords
         };
-        let (cm, array) = Manager::sort(slf, names.clone(), array, Truth(reverse))?;
+        let (cm, array) = Manager::sort(slf, names.clone(), array, reverse)?;
         let cm = cm.into_bound(py);
         let kwargs = PyDict::new(py);
         kwargs.set_item("step", step)?;
@@ -629,11 +633,7 @@ impl Manager {
         let mut known = Known::default();
         let mut snapped = vec![];
         for name in names {
-            let out = Manager::named(&cm, &name)?.into_bound(py).call_method(
-                "snap",
-                (),
-                Some(&kwargs),
-            )?;
+            let out = Manager::named(&cm, &name)?.call_method("snap", (), Some(&kwargs))?;
             snapped.push((name, known.add(&out)?));
         }
         let limit = max_index_runs(py)?;
@@ -651,23 +651,14 @@ impl Manager {
         dim_map: Option<&Bound<'_, PyAny>>,
         kwargs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Py<Manager>> {
-        let py = slf.py();
         let this = slf.get().inner.clone();
         let scalar = match kwargs.map(|k| k.get_item("scalar")).transpose()?.flatten() {
             Some(s) => s.is_truthy()?,
             None => this.scalar,
         };
         let mut known = Known::default();
-        let coords: Vec<(String, Coord)> = match coord_map.filter(|c| !c.is_none()) {
-            Some(map) => {
-                let mut out = vec![];
-                for item in map.call_method0("items")?.try_iter()? {
-                    let (name, coord): (String, Bound<'_, PyAny>) = item?.extract()?;
-                    let public = edge::public(&coord)?.unwrap_or_else(|| py.None().into_bound(py));
-                    out.push((name, known.add(&public)?));
-                }
-                out
-            }
+        let coords = match coord_map.filter(|c| !c.is_none()) {
+            Some(map) => coords_in(map, &mut known)?,
             None => this
                 .entries
                 .iter()
@@ -676,12 +667,12 @@ impl Manager {
         };
         let dims_of: Vec<(String, Vec<String>)> = match dim_map.filter(|d| !d.is_none()) {
             Some(map) => {
-                let mut out = vec![];
-                for item in map.call_method0("items")?.try_iter()? {
+                let items = map.call_method0("items")?;
+                let pair = |item: PyResult<Bound<'_, PyAny>>| {
                     let (name, on): (String, Bound<'_, PyAny>) = item?.extract()?;
-                    out.push((name, strings(&on)?));
-                }
-                out
+                    Ok((name, strings(&on)?))
+                };
+                items.try_iter()?.map(pair).collect::<PyResult<_>>()?
             }
             None => this
                 .entries
@@ -694,17 +685,17 @@ impl Manager {
             None => this.dims.clone(),
         };
         let out = Manager::call(slf, &[], |_| {
-            let entries = coords
-                .into_iter()
-                .map(|(name, coord)| {
-                    let dims = dims_of
-                        .iter()
-                        .find(|(n, _)| *n == name)
-                        .map(|(_, d)| d.clone())
-                        .ok_or_else(|| Error::new(Kind::Key, "{}", vec![name.as_str().into()]))?;
-                    Ok(Entry { name, dims, coord })
-                })
-                .collect::<CoreResult<Vec<_>>>()?;
+            let mut entries = vec![];
+            for (name, coord) in coords {
+                let on = dims_of.iter().find(|(n, _)| *n == name);
+                let on =
+                    on.ok_or_else(|| Error::new(Kind::Key, "{}", vec![name.as_str().into()]))?;
+                entries.push(Entry {
+                    dims: on.1.clone(),
+                    name,
+                    coord,
+                });
+            }
             CoordManager::new(dims, entries, scalar).map(Arc::new)
         })?;
         Manager::result(slf, out, known)
@@ -719,7 +710,7 @@ impl Manager {
         array: Option<Bound<'py, PyAny>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
         let py = slf.py();
-        let array = array.unwrap_or_else(|| py.None().into_bound(py));
+        let array = array.unwrap_or_else(|| none(py));
         // the names in the order Python's set gives them, as dascore reads them
         let set = PySet::empty(py)?;
         for coord in coords.iter() {
@@ -732,16 +723,14 @@ impl Manager {
         let array = match flags {
             Some(flags) => {
                 let slice = py.get_type::<PySlice>();
-                let parts = flags
-                    .iter()
-                    .map(|empty| {
-                        if *empty {
-                            slice.call1((0, 0))
-                        } else {
-                            slice.call1((py.None(), py.None()))
-                        }
-                    })
-                    .collect::<PyResult<Vec<_>>>()?;
+                let empty = |e: &bool| {
+                    if *e {
+                        slice.call1((0, 0))
+                    } else {
+                        slice_all(py)
+                    }
+                };
+                let parts = flags.iter().map(empty).collect::<PyResult<Vec<_>>>()?;
                 indexed(PyTuple::new(py, parts)?.as_any(), &array)?
             }
             None => array,
@@ -798,17 +787,15 @@ impl Manager {
         samples: Truth,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
-        let relative = relative.0;
-        let samples = samples.0;
         let py = slf.py();
-        let how = How {
-            operation: "select",
-            relative,
-            samples,
-            drop: false,
-        };
-        let array = array.unwrap_or_else(|| py.None().into_bound(py));
-        Manager::selected(slf, &kwargs_or(py, kwargs), array, how, None)
+        let how = How::of("select", relative, samples);
+        Manager::selected(
+            slf,
+            &kwargs_or(py, kwargs),
+            array.unwrap_or_else(|| none(py)),
+            how,
+            None,
+        )
     }
 
     /// Select on coordinates: the manager and each dimension's positional
@@ -821,18 +808,11 @@ impl Manager {
         samples: Truth,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyDict>)> {
-        let relative = relative.0;
-        let samples = samples.0;
         let py = slf.py();
         let indexers = PyDict::new(py);
-        let how = How {
-            operation: "select",
-            relative,
-            samples,
-            drop: false,
-        };
-        let none = py.None().into_bound(py);
-        let (cm, _) = Manager::selected(slf, &kwargs_or(py, kwargs), none, how, Some(&indexers))?;
+        let how = How::of("select", relative, samples);
+        let (cm, _) =
+            Manager::selected(slf, &kwargs_or(py, kwargs), none(py), how, Some(&indexers))?;
         Ok((cm, indexers))
     }
 
@@ -848,9 +828,6 @@ impl Manager {
         drop: Truth,
         _indexers: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
-        let relative = relative.0;
-        let samples = samples.0;
-        let drop = drop.0;
         let py = slf.py();
         let operation = match operation {
             "isel" => "isel",
@@ -858,16 +835,19 @@ impl Manager {
             _ => "select",
         };
         let how = How {
-            operation,
-            relative,
-            samples,
-            drop,
+            drop: drop.0,
+            ..How::of(operation, relative, samples)
         };
         let queries = python!(py, "builtins", "dict")?
             .call1((queries,))?
             .cast_into::<PyDict>()?;
-        let array = array.unwrap_or_else(|| py.None().into_bound(py));
-        Manager::selected(slf, &queries, array, how, _indexers)
+        Manager::selected(
+            slf,
+            &queries,
+            array.unwrap_or_else(|| none(py)),
+            how,
+            _indexers,
+        )
     }
 
     /// Index dimensions by position, reducing scalar-indexed axes.
@@ -881,25 +861,28 @@ impl Manager {
         missing_dims: &str,
         indexers_kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
-        let drop = drop.0;
         let py = slf.py();
-        let requested = python!(py, "dascore.utils.indexing", "get_indexers")?.call1((
+        let get = python!(py, "dascore.utils.indexing", "get_indexers")?;
+        let requested = get.call1((
             indexers,
             kwargs_or(py, indexers_kwargs),
-            Manager::dims(slf.get(), py)?,
+            slf.get().dims(py)?,
             missing_dims,
         ))?;
         let requested = python!(py, "builtins", "dict")?
             .call1((requested,))?
             .cast_into::<PyDict>()?;
         let how = How {
-            operation: "isel",
-            relative: false,
-            samples: false,
-            drop,
+            drop: drop.0,
+            ..How::of("isel", Truth(false), Truth(false))
         };
-        let array = array.unwrap_or_else(|| py.None().into_bound(py));
-        Manager::selected(slf, &requested, array, how, None)
+        Manager::selected(
+            slf,
+            &requested,
+            array.unwrap_or_else(|| none(py)),
+            how,
+            None,
+        )
     }
 
     /// Order coordinates by values: the manager and the data with it.
@@ -912,17 +895,15 @@ impl Manager {
         samples: Truth,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
-        let relative = relative.0;
-        let samples = samples.0;
         let py = slf.py();
-        let how = How {
-            operation: "order",
-            relative,
-            samples,
-            drop: false,
-        };
-        let array = array.unwrap_or_else(|| py.None().into_bound(py));
-        Manager::selected(slf, &kwargs_or(py, kwargs), array, how, None)
+        let how = How::of("order", relative, samples);
+        Manager::selected(
+            slf,
+            &kwargs_or(py, kwargs),
+            array.unwrap_or_else(|| none(py)),
+            how,
+            None,
+        )
     }
 
     /// The manager made broadcastable to a shape.
@@ -933,7 +914,6 @@ impl Manager {
         shape: &Bound<'_, PyAny>,
         drop_coords: Truth,
     ) -> PyResult<Py<Manager>> {
-        let drop_coords = drop_coords.0;
         let py = slf.py();
         let target: Vec<usize> = numpy(py)?
             .getattr("broadcast_shapes")?
@@ -941,7 +921,7 @@ impl Manager {
             .extract()?;
         let limit = max_index_runs(py)?;
         Manager::reshaped(slf, |cm| {
-            reshape::broadcast(cm, &target, drop_coords, limit)
+            reshape::broadcast(cm, &target, drop_coords.0, limit)
         })
     }
 
@@ -989,10 +969,9 @@ impl Manager {
         data: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let data = if data.is_none() {
-            numpy(py)?.getattr("asarray")?.call1((PyList::empty(py),))?
-        } else {
-            data.clone()
+        let data = match data.is_none() {
+            true => numpy(py)?.getattr("asarray")?.call1((PyList::empty(py),))?,
+            false => data.clone(),
         };
         let shape: Vec<usize> = data.getattr("shape")?.extract()?;
         Manager::call(slf, &[], |cm| {
@@ -1002,11 +981,12 @@ impl Manager {
             }
             let template = "Data array has a shape of {} which doesnt match the coordinate \
                             manager shape of {}.";
-            let args = vec![
-                daso3_core::manager::py_ints(&shape).into(),
-                daso3_core::manager::py_ints(&own).into(),
-            ];
-            Err(Error::new(Kind::CoordData, template, args))
+            let ints = daso3_core::manager::py_ints;
+            Err(Error::new(
+                Kind::CoordData,
+                template,
+                vec![ints(&shape).into(), ints(&own).into()],
+            ))
         })?;
         Ok(data)
     }
@@ -1027,9 +1007,10 @@ impl Manager {
 
     fn _get_coord_dims_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let items = self.inner.entries.iter().map(|e| {
-            let mut parts = vec![e.name.clone()];
-            parts.extend(e.dims.iter().cloned());
-            PyTuple::new(py, parts)
+            PyTuple::new(
+                py,
+                std::iter::once(&e.name).chain(&e.dims).collect::<Vec<_>>(),
+            )
         });
         PyTuple::new(py, items.collect::<PyResult<Vec<_>>>()?)
     }
@@ -1057,29 +1038,25 @@ impl Manager {
     /// The manager with every coordinate's units simplified.
     #[doc = doc_url!("simplify_units")]
     fn simplify_units(slf: &Bound<'_, Self>) -> PyResult<Py<Manager>> {
-        let py = slf.py();
-        let mut known = Known::default();
-        let mut new = vec![];
-        for (entry, coord) in slf.get().inner.entries.iter().zip(&slf.get().coords) {
-            let coord = coord.bind(py);
-            let out = coord.call_method0("simplify_units")?;
-            if !out.is(coord) {
-                new.push((entry.name.clone(), known.add(&out)?));
-            }
-        }
-        let out = Manager::call(slf, &[], |cm| reshape::replaced(cm, new))?;
-        Manager::result(slf, out, known)
+        let names = slf
+            .get()
+            .inner
+            .entries
+            .iter()
+            .map(|e| (e.name.clone(), ()))
+            .collect();
+        Manager::replaced(slf, names, |_, coord| coord.call_method0("simplify_units"))
     }
 
     /// The manager with its dimensions in this order (`...` for the rest).
     #[doc = doc_url!("transpose")]
     #[pyo3(signature = (*dims))]
     fn transpose(slf: &Bound<'_, Self>, dims: &Bound<'_, PyTuple>) -> PyResult<Py<Manager>> {
-        let py = slf.py();
+        let rest = slf.py().Ellipsis();
         let given = dims
             .iter()
             .map(|d| {
-                if d.is(py.Ellipsis()) {
+                if d.is(&rest) {
                     Ok(None)
                 } else {
                     d.extract().map(Some)
@@ -1140,24 +1117,15 @@ impl Manager {
         let (dim, value) = kwargs
             .iter()
             .next()
-            .ok_or_else(|| pyo3::exceptions::PyStopIteration::new_err(()))?;
+            .ok_or_else(|| PyStopIteration::new_err(()))?;
         let dim: String = dim.extract()?;
         let slice = py.get_type::<PySlice>();
-        let steps = out
-            .get()
-            .inner
-            .dims
+        let dims = out.get().inner.dims.clone();
+        let step = |d: &String| if *d == dim { value.clone() } else { none(py) };
+        let steps = dims
             .iter()
-            .map(|d| {
-                let step = if *d == dim {
-                    value.clone()
-                } else {
-                    py.None().into_bound(py)
-                };
-                slice.call1((py.None(), py.None(), step))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok((out, PyTuple::new(py, steps)?))
+            .map(|d| slice.call1((py.None(), py.None(), step(d))));
+        Ok((out, PyTuple::new(py, steps.collect::<PyResult<Vec<_>>>()?)?))
     }
 
     /// The coordinate names.
@@ -1171,25 +1139,19 @@ impl Manager {
     fn to_summary_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         for (entry, coord) in self.inner.entries.iter().zip(&self.coords) {
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("dims", PyTuple::new(py, &entry.dims)?)?;
-            out.set_item(
-                &entry.name,
-                coord
-                    .bind(py)
-                    .call_method("to_summary", (), Some(&kwargs))?,
-            )?;
+            let kwargs = [("dims", PyTuple::new(py, &entry.dims)?.into_any())];
+            let summary = crate::py::call_kw(&coord.bind(py).getattr("to_summary")?, (), &kwargs)?;
+            out.set_item(&entry.name, summary)?;
         }
         Ok(out)
     }
 
     fn _get_dim_summary<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
-        let py = slf.py();
         let dims = &slf.get().inner.dims;
-        let info = PyDict::new(py);
+        let info = PyDict::new(slf.py());
         info.set_item("dims", dims.join(","))?;
         for dim in dims {
-            let coord = Manager::named(slf, dim)?.into_bound(py);
+            let coord = Manager::named(slf, dim)?;
             let start = coord.call_method0("min")?;
             info.set_item(format!("{dim}_min"), &start)?;
             info.set_item(format!("{dim}_max"), coord.call_method0("max")?)?;
@@ -1203,32 +1165,26 @@ impl Manager {
 
     /// One coordinate.
     #[doc = doc_url!("get_coord")]
-    fn get_coord(slf: &Bound<'_, Self>, coord_name: &str) -> PyResult<Py<PyAny>> {
+    fn get_coord<'py>(slf: &Bound<'py, Self>, coord_name: &str) -> PyResult<Bound<'py, PyAny>> {
         Manager::named(slf, coord_name)
     }
 
     /// A coordinate's least label.
     #[doc = doc_url!("min")]
     fn min<'py>(slf: &Bound<'py, Self>, coord_name: &str) -> PyResult<Bound<'py, PyAny>> {
-        Manager::named(slf, coord_name)?
-            .into_bound(slf.py())
-            .call_method0("min")
+        Manager::named(slf, coord_name)?.call_method0("min")
     }
 
     /// A coordinate's greatest label.
     #[doc = doc_url!("max")]
     fn max<'py>(slf: &Bound<'py, Self>, coord_name: &str) -> PyResult<Bound<'py, PyAny>> {
-        Manager::named(slf, coord_name)?
-            .into_bound(slf.py())
-            .call_method0("max")
+        Manager::named(slf, coord_name)?.call_method0("max")
     }
 
     /// A coordinate's step.
     #[doc = doc_url!("step")]
     fn step<'py>(slf: &Bound<'py, Self>, coord_name: &str) -> PyResult<Bound<'py, PyAny>> {
-        Manager::named(slf, coord_name)?
-            .into_bound(slf.py())
-            .getattr("step")
+        Manager::named(slf, coord_name)?.getattr("step")
     }
 
     /// A coordinate's labels, as an array.
@@ -1241,17 +1197,13 @@ impl Manager {
     /// A coordinate's size.
     #[doc = doc_url!("coord_size")]
     fn coord_size<'py>(slf: &Bound<'py, Self>, coord_name: &str) -> PyResult<Bound<'py, PyAny>> {
-        Manager::named(slf, coord_name)?
-            .into_bound(slf.py())
-            .getattr("size")
+        Manager::named(slf, coord_name)?.getattr("size")
     }
 
     /// A coordinate's range as one scalar.
     #[doc = doc_url!("coord_range")]
     fn coord_range<'py>(slf: &Bound<'py, Self>, coord_name: &str) -> PyResult<Bound<'py, PyAny>> {
-        Manager::named(slf, coord_name)?
-            .into_bound(slf.py())
-            .call_method0("coord_range")
+        Manager::named(slf, coord_name)?.call_method0("coord_range")
     }
 
     /// The manager with these coordinates flipped.
@@ -1267,14 +1219,14 @@ impl Manager {
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
         let this = slf.get();
-        let class = py.import("daso3._engine")?.getattr("CoordManager")?;
+        let engine = py.import("daso3._engine")?;
         let kwargs = PyDict::new(py);
-        kwargs.set_item("dims", Manager::dims(this, py)?)?;
-        kwargs.set_item("coord_map", Manager::coord_map(this, py)?)?;
-        kwargs.set_item("dim_map", Manager::dim_map(this, py)?)?;
+        kwargs.set_item("dims", this.dims(py)?)?;
+        kwargs.set_item("coord_map", this.coord_map(py)?)?;
+        kwargs.set_item("dim_map", this.dim_map(py)?)?;
         kwargs.set_item("scalar", this.inner.scalar)?;
-        let rebuild = py.import("daso3._engine")?.getattr("manager_new")?;
-        Ok((rebuild, PyTuple::new(py, [class, kwargs.into_any()])?))
+        let state = [engine.getattr("CoordManager")?, kwargs.into_any()];
+        Ok((engine.getattr("manager_new")?, PyTuple::new(py, state)?))
     }
 }
 
@@ -1297,14 +1249,12 @@ fn manager_of<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Mana
     if !value.is_instance(python!(py, "dascore.core.coordmanager", "CoordManager")?)? {
         return Ok(None);
     }
-    let kwargs = [
-        ("dims", value.getattr("dims")?),
-        ("coord_map", value.getattr("coord_map")?),
-        ("dim_map", value.getattr("dim_map")?),
-        ("scalar", value.getattr("scalar")?),
-    ];
-    let cls = py.get_type::<Manager>();
-    let out = crate::py::call_kw(cls.as_any(), (), &kwargs)?;
+    let names = ["dims", "coord_map", "dim_map", "scalar"];
+    let kwargs = names
+        .map(|n| value.getattr(n).map(|v| (n, v)))
+        .into_iter()
+        .collect::<PyResult<Vec<_>>>()?;
+    let out = crate::py::call_kw(py.get_type::<Manager>().as_any(), (), &kwargs)?;
     Ok(Some(out.cast_into()?))
 }
 
@@ -1326,14 +1276,14 @@ pub fn get_coord_manager<'py>(
         .filter(|s| !s.is_none())
         .map(|s| s.extract())
         .transpose()?;
-    let coords = coords.unwrap_or_else(|| py.None().into_bound(py));
+    let coords = coords.unwrap_or_else(|| none(py));
     if let Some(manager) = manager_of(&coords)? {
         return Manager::reshaped(&manager, |cm| build::renamed(cm, dims, shape));
     }
     let names = coords.is_instance(python!(py, "collections.abc", "Mapping")?)?
         && coords
             .try_iter()?
-            .all(|k| k.is_ok_and(|k| k.is_instance_of::<pyo3::types::PyString>()));
+            .all(|k| k.is_ok_and(|k| k.is_instance_of::<PyString>()));
     let dims = if dims.is_none() && !names {
         Some(vec![])
     } else {
@@ -1353,14 +1303,8 @@ pub fn get_coord_manager<'py>(
     // the dimensions no coordinate names, in the order Python's set gives them
     let fill = match (&dims, &shape) {
         (Some(d), Some(s)) if !d.is_empty() && !s.is_empty() => {
-            let missing = PySet::new(py, d)?.call_method1(
-                "__sub__",
-                (PySet::new(
-                    py,
-                    coords.try_iter()?.collect::<PyResult<Vec<_>>>()?,
-                )?,),
-            )?;
-            strings(&missing)?
+            let named = PySet::new(py, coords.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+            strings(&PySet::new(py, d)?.call_method1("__sub__", (named,))?)?
         }
         _ => vec![],
     };

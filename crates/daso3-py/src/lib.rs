@@ -16,6 +16,7 @@ mod lazy;
 mod manager;
 mod patch;
 mod pool;
+mod public;
 mod request;
 mod spool;
 mod string;

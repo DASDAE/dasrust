@@ -107,7 +107,7 @@ pub fn check_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyRes
 fn run_out<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
     let none = || py.None().into_bound(py);
     let int = |x: i128| crate::py::obj(py, x);
-    let n = |x: Num| num_out(py, x).map(|o| o.into_bound(py));
+    let n = |x: Num| num_out(py, x);
     let (class, fields, values): (_, &[&str], Vec<Bound<'py, PyAny>>) = match run {
         Run::Exact(g) => (
             python!(py, "dascore.core.coords", "Grid")?,
@@ -263,7 +263,7 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
     }
     if run.is_instance(python!(py, "dascore.core.coords", "Blank")?)? {
         return Ok(Run::Blank(Blank::new(
-            crate::coord::shape_in(&field("shape")?)?,
+            crate::convert::shape_in(&field("shape")?)?,
             opt_num(Some(&field("start")?))?,
             opt_num(Some(&field("stop")?))?,
         )));

@@ -10,11 +10,8 @@ pub mod select;
 mod tests;
 pub mod update;
 
-use std::sync::Arc;
-
+use crate::coords::Coord;
 use crate::coords::error::{Arg, Error, Kind, Result};
-use crate::coords::numeric::NumericCoord;
-pub use crate::coords::request::Made as Coord;
 use crate::values::{Column, DType, Num};
 
 /// One coordinate: its name, the dimensions it rides and the coordinate.
@@ -37,91 +34,6 @@ pub struct CoordManager {
 
 /// What the manager's validator raises, as pydantic wraps it.
 pub const MODEL: &str = "CoordManager";
-
-impl Coord {
-    pub fn shape(&self) -> &[usize] {
-        match self {
-            Coord::Numeric(c) => &c.shape,
-            Coord::Text(t) => t.shape(),
-        }
-    }
-
-    pub fn ndim(&self) -> usize {
-        self.shape().len()
-    }
-
-    pub fn size(&self) -> usize {
-        self.shape().iter().product()
-    }
-
-    /// `len(coord)`: the first axis, which a 0-d coordinate lacks.
-    pub fn length(&self) -> Result<usize> {
-        self.shape()
-            .first()
-            .copied()
-            .ok_or_else(|| Error::new(Kind::Type, "len() of unsized object", vec![]))
-    }
-
-    pub fn numeric(&self) -> Option<&Arc<NumericCoord>> {
-        match self {
-            Coord::Numeric(c) => Some(c),
-            Coord::Text(_) => None,
-        }
-    }
-
-    /// A blank (dascore's `_partial`).
-    pub fn partial(&self) -> bool {
-        self.numeric().is_some_and(|c| c.is_blank())
-    }
-
-    pub fn evenly_sampled(&self) -> bool {
-        self.numeric().is_some_and(|c| c.evenly_sampled())
-    }
-
-    pub fn sorted(&self) -> Result<bool> {
-        match self {
-            Coord::Numeric(c) => c.sorted(),
-            Coord::Text(t) => Ok(t.sorted()),
-        }
-    }
-
-    pub fn reverse_sorted(&self) -> Result<bool> {
-        match self {
-            Coord::Numeric(c) => c.reverse_sorted(),
-            Coord::Text(t) => Ok(t.reverse_sorted()),
-        }
-    }
-
-    pub fn units(&self) -> Option<&Arc<str>> {
-        self.numeric().and_then(|c| c.units.as_ref())
-    }
-
-    /// The same coordinate object, not merely an equal one.
-    pub fn same(&self, other: &Coord) -> bool {
-        match (self, other) {
-            (Coord::Numeric(a), Coord::Numeric(b)) => Arc::ptr_eq(a, b),
-            (Coord::Text(a), Coord::Text(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-
-    /// The numeric labels, flattened in C order.
-    pub fn labels(&self) -> Result<&Column> {
-        match self {
-            Coord::Numeric(c) => c.labels(),
-            Coord::Text(_) => Err(Error::new(
-                Kind::Type,
-                "string labels are not numbers",
-                vec![],
-            )),
-        }
-    }
-
-    /// The least label, as `coord.min()` gives it; None for text.
-    pub fn min(&self) -> Result<Option<Num>> {
-        self.numeric().map(|c| c.min()).transpose()
-    }
-}
 
 impl CoordManager {
     /// A manager of these parts, validated as dascore's constructor

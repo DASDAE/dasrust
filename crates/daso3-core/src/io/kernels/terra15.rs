@@ -7,9 +7,8 @@ use super::found::{Ctx, Found, Make, Named, Patch, Payload};
 use super::header::{items, need, str_of};
 use super::{Kernel, child, dtype_of, manager, read_numbers};
 use crate::coords::Coord;
-use crate::coords::build::Step;
+use crate::coords::build::{self, Range, Step};
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined, read};
 use crate::io::readers::Mirror;
@@ -95,14 +94,13 @@ fn distance(file: &File, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let (a, d) = (start.as_f64(), step.as_f64());
     let stop = a + (count.as_f64() - 1.0) * d;
     let units = (ctx.units)("m")?;
-    Ok(request::get_coord(&Request {
-        start: Some(Some(Num::Float(a, FloatTy::F64))),
-        stop: Some(Some(Num::Float(stop + d, FloatTy::F64))),
-        step: Some(Some(Step::Num(Num::Float(d, FloatTy::F64)))),
-        units: Some(units),
-        limit: ctx.limit,
-        ..Request::default()
-    })?)
+    let range = Range::new(
+        Some(Num::Float(a, FloatTy::F64)),
+        Some(Num::Float(stop + d, FloatTy::F64)),
+        Some(Step::Num(Num::Float(d, FloatTy::F64))),
+        None,
+    );
+    Ok(build::range_coord(&range, units, None)?.into())
 }
 
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {

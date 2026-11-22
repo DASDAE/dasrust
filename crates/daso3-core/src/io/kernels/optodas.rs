@@ -8,9 +8,8 @@ use std::sync::Arc;
 use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, int_of};
 use super::{Kernel, manager, read_numbers};
-use crate::coords::build::Step;
+use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::py::scalar_value;
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, declined, read, values};
@@ -153,14 +152,7 @@ fn coords(file: &File, ctx: &mut Ctx<'_>) -> Result<crate::manager::CoordManager
                 .ok_or_else(|| Decline::new("a start past range"))?;
             let count =
                 usize::try_from(last - first + 1).map_err(|_| Decline::new("no samples"))?;
-            request::get_coord(&Request {
-                start: Some(Some(Num::Time(start, TimeTy::ns(false)))),
-                step: Some(Some(step)),
-                shape: Some(Some(vec![count])),
-                units: Some(units),
-                limit: ctx.limit,
-                ..Request::default()
-            })?
+            build::sampled(Num::Time(start, TimeTy::ns(false)), step, count, units)?
         } else {
             let channels = obj(file, "/header/channels")?;
             if channels.info().map(|i| i.shape.len()) != Some(1) {

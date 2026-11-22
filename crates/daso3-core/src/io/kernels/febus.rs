@@ -13,14 +13,13 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::header::{self, float_of, items, need, text_of};
 use super::{Kernel, child, dtype_of, manager, members, read_numbers};
 use crate::coords::Coord;
-use crate::coords::build::Step;
+use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined, read};
 use crate::io::readers::Mirror;
 use crate::values::reduce::{mean, tukey_fence};
-use crate::values::{Column, FloatTy, Frac, Num, Store, TimeTy};
+use crate::values::{Column, FloatTy, Frac, Num, TimeTy};
 
 /// The values of a numeric attribute array (or scalar), in C order;
 /// declined for float32, whose arithmetic numpy keeps in float32.
@@ -253,7 +252,7 @@ fn zone_rows(file: &File, zone: &Zone) -> Result<Rows> {
 }
 
 /// A zone's time coordinate (`_get_time_coord`).
-fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Coord> {
+fn zone_time(file: &File, zone: &Zone, rows: &Rows) -> Result<Coord> {
     let time = child(file, &zone.source, "time")?;
     let values = read_numbers(&time)?;
     if values.is_empty() {
@@ -273,13 +272,13 @@ fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Coo
         return declined("a start time past range");
     }
     let blocks = cube(zone)?[0];
-    Ok(request::get_coord(&Request {
-        start: Some(Some(Num::Time(ns as i64, TimeTy::ns(false)))),
-        step: Some(Some(rows.step)),
-        shape: Some(Some(vec![(rows.count() * blocks) as usize])),
-        limit: ctx.limit,
-        ..Request::default()
-    })?)
+    let count = (rows.count() * blocks) as usize;
+    Ok(build::sampled(
+        Num::Time(ns as i64, TimeTy::ns(false)),
+        rows.step,
+        count,
+        None,
+    )?)
 }
 
 /// A zone's distance coordinate (`_get_distance_coord`).
@@ -294,14 +293,13 @@ fn zone_distance(zone: &Zone, ctx: &mut Ctx<'_>) -> Result<Coord> {
     }
     let start = first.as_f64() * step.as_f64() + origin.as_f64();
     let units = (ctx.units)("m")?;
-    Ok(request::get_coord(&Request {
-        start: Some(Some(Num::Float(start, FloatTy::F64))),
-        step: Some(Some(Step::Num(step))),
-        shape: Some(Some(vec![cube(zone)?[2] as usize])),
-        units: Some(units),
-        limit: ctx.limit,
-        ..Request::default()
-    })?)
+    let count = cube(zone)?[2] as usize;
+    Ok(build::sampled(
+        Num::Float(start, FloatTy::F64),
+        Step::Num(step),
+        count,
+        units,
+    )?)
 }
 
 const ZONE_ATTRS: &[(&str, &str)] = &[
@@ -358,7 +356,7 @@ fn a1(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     for zone in zones(file)? {
         let fields = zone_attrs(&zone)?;
         let rows = zone_rows(file, &zone)?;
-        let time = zone_time(file, &zone, &rows, ctx)?;
+        let time = zone_time(file, &zone, &rows)?;
         let distance = zone_distance(&zone, ctx)?;
         let coords = manager(
             vec![("time", None, time), ("distance", None, distance)],
@@ -551,17 +549,7 @@ fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Coo
         Some(u) => (ctx.units)(u)?,
         None => None,
     };
-    let n = values.len();
-    Ok(request::get_coord(&Request {
-        data: Some(Some(Data {
-            held: Held::Labels(Arc::new(Store::from_column(&values, vec![n]))),
-            units: None,
-        })),
-        units: Some(units),
-        snap: Some(Some(false)),
-        limit: ctx.limit,
-        ..Request::default()
-    })?)
+    Ok(build::labelled(&values, units, ctx.limit)?)
 }
 
 /// The time, distance, temperature and sample span coordinates the G1
@@ -665,14 +653,8 @@ fn g1(file: &File, ctx: &mut Ctx<'_>, mtx: bool) -> Result<Found> {
         };
         let (start, step) = (get("freq_offset_abs")?, get("freq_step")?);
         let units = (ctx.units)("MHz")?;
-        let frequency = request::get_coord(&Request {
-            start: Some(Some(Num::PyFloat(start))),
-            step: Some(Some(Step::Num(Num::PyFloat(step)))),
-            shape: Some(Some(vec![info.shape[2] as usize])),
-            units: Some(units),
-            limit: ctx.limit,
-            ..Request::default()
-        })?;
+        let spaced = Step::Num(Num::PyFloat(step));
+        let frequency = build::sampled(Num::PyFloat(start), spaced, info.shape[2] as usize, units)?;
         coords = g1_coords(file, ctx)?;
         coords.push(("frequency", None, frequency));
     } else {

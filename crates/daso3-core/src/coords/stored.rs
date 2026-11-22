@@ -9,13 +9,12 @@
 use std::sync::Arc;
 
 use crate::coords::Coord;
-use crate::coords::build::Step;
+use crate::coords::build::{self, Step};
 use crate::coords::numeric::NumericCoord;
-use crate::coords::request::{self, Data, Held, Request};
 use crate::error::Result;
 use crate::values::text::format_g;
 use crate::values::tolerance::NS_PER_S;
-use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, Store, TimeTy, TimeUnit};
+use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, TimeTy, TimeUnit};
 
 /// The positions of the labels a grid is checked against, ascending: the
 /// ends, and the quartiles where the grid spans them (`_checked_positions`).
@@ -282,14 +281,7 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
     );
     let exact = |kept: Option<String>| -> Option<Labelled> {
         let values = ask.decode.apply(&labels.take(&firsts))?;
-        let req = Request {
-            data: Some(Some(data_of(&values))),
-            units: Some(ask.units.clone()),
-            snap: Some(Some(false)),
-            limit: ask.limit,
-            ..Request::default()
-        };
-        let coord = request::get_coord(&req).ok()?;
+        let coord = build::labelled(&values, ask.units.clone(), ask.limit).ok()?;
         Some(Labelled { coord, kept })
     };
     if !(ask.snap && snappable && count > 0) {
@@ -320,14 +312,7 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
         None if kept.is_none() => {
             let start = values.get(0);
             if count == 1 {
-                let req = Request {
-                    data: Some(Some(data_of(&values))),
-                    step: Some(None),
-                    units: Some(ask.units.clone()),
-                    limit: ask.limit,
-                    ..Request::default()
-                };
-                let coord = request::get_coord(&req).ok()?;
+                let coord = build::labelled(&values, ask.units.clone(), ask.limit).ok()?;
                 return Some(Labelled { coord, kept: None });
             }
             if start.is_null() || last.is_null() {
@@ -365,15 +350,7 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
     if kept.is_some() {
         return exact(kept);
     }
-    let req = Request {
-        start: Some(Some(start)),
-        step: Some(Some(step)),
-        shape: Some(Some(vec![count])),
-        units: Some(ask.units.clone()),
-        limit: ask.limit,
-        ..Request::default()
-    };
-    let coord = request::get_coord(&req).ok()?;
+    let coord = build::sampled(start, step, count, ask.units.clone()).ok()?;
     Some(Labelled { coord, kept: None })
 }
 
@@ -403,13 +380,6 @@ fn widened(values: &Column) -> Option<Column> {
         }
         DType::Float(_) => Some(Column::f64s(values.f64_values())),
         _ => Some(values.clone()),
-    }
-}
-
-fn data_of(values: &Column) -> Data {
-    Data {
-        held: Held::Labels(Arc::new(Store::from_column(values, vec![values.len()]))),
-        units: None,
     }
 }
 

@@ -13,10 +13,9 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::header::{self, float_of, int_of, items, need, str_of, text_of, timestamp};
 use super::{Kernel, child, dtype_of, layout_of, manager, members};
 use crate::coords::Coord;
-use crate::coords::build::Step;
+use crate::coords::build::{self, Step};
 use crate::coords::index::{self, Slice};
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
@@ -305,15 +304,12 @@ fn distance(acq: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
     };
     let units = (ctx.units)(&unit)?;
     let count = usize::try_from(count).map_err(|_| Decline::new("a negative count"))?;
-    let req = Request {
-        start: Some(Some(Num::PyFloat(start))),
-        step: Some(Some(Step::Num(Num::PyFloat(step)))),
-        shape: Some(Some(vec![count])),
-        units: Some(units),
-        limit: ctx.limit,
-        ..Request::default()
-    };
-    Ok(request::get_coord(&req)?)
+    Ok(build::sampled(
+        Num::PyFloat(start),
+        Step::Num(Num::PyFloat(step)),
+        count,
+        units,
+    )?)
 }
 
 /// A time array's first sample.
@@ -661,25 +657,14 @@ fn flat(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let rate = float_of(&header::unpack(need(attrs, "OutputDataRate")?))?;
     let step = stored::step_from_rate(rate).ok_or_else(|| Decline::new("a rate Python refuses"))?;
     let seconds = (ctx.units)("s")?;
-    let time = request::get_coord(&Request {
-        start: Some(Some(Num::Time(start, TimeTy::ns(false)))),
-        step: Some(Some(step)),
-        shape: Some(Some(vec![info.shape[0] as usize])),
-        units: Some(seconds),
-        limit: ctx.limit,
-        ..Request::default()
-    })?;
+    let start = Num::Time(start, TimeTy::ns(false));
+    let time = build::sampled(start, step, info.shape[0] as usize, seconds)?;
     let spacing = float_of(need(attrs, "SpatialResolution")?)?
         * float_of(need(attrs, "FibreLengthMultiplier")?)?;
     let metres = (ctx.units)("m")?;
-    let distance = request::get_coord(&Request {
-        start: Some(Some(Num::PyFloat(float_of(need(attrs, "StartDistance")?)?))),
-        step: Some(Some(Step::Num(Num::PyFloat(spacing)))),
-        shape: Some(Some(vec![info.shape[1] as usize])),
-        units: Some(metres),
-        limit: ctx.limit,
-        ..Request::default()
-    })?;
+    let first = Num::PyFloat(float_of(need(attrs, "StartDistance")?)?);
+    let spaced = Step::Num(Num::PyFloat(spacing));
+    let distance = build::sampled(first, spaced, info.shape[1] as usize, metres)?;
     let coords = manager(
         vec![("time", None, time), ("distance", None, distance)],
         &["time", "distance"],

@@ -372,6 +372,29 @@ pub fn range_coord(
     )
 }
 
+/// `count` samples from `start` by `step`: `get_coord(start=, step=,
+/// shape=(count,))`, as readers build their evenly sampled coordinates.
+pub fn sampled(
+    start: Num,
+    step: Step,
+    count: usize,
+    units: Option<Arc<str>>,
+) -> Result<crate::coords::Coord> {
+    let range = Range::new(Some(start), None, Some(step), None);
+    from_shape(vec![count], range, units, None).map(Into::into)
+}
+
+/// 1-D numeric labels read exactly: `get_coord(data=values, units=units,
+/// snap=False)`, as readers build their stored coordinates.
+pub fn labelled(
+    values: &Column,
+    units: Option<Arc<str>>,
+    limit: usize,
+) -> Result<crate::coords::Coord> {
+    let store = Arc::new(Store::from_column(values, vec![values.len()]));
+    from_data(store, None, Snap::Exact, units, None, limit).map(Into::into)
+}
+
 /// A coordinate from a shape and what else is stated, as `get_coord`
 /// reads it with no data: a range where a 1-D shape and two of start,
 /// stop and step state one, else a blank.

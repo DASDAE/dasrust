@@ -8,9 +8,8 @@
 use super::found::{Constant, Ctx, Fields, Found, Make, Named, Patch, Payload, Then};
 use super::header::{self, dayfirst, float_of, int_of, items, text_of};
 use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
-use crate::coords::build::Step;
+use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
-use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Result, declined, read};
 use crate::io::readers::Mirror;
@@ -117,25 +116,18 @@ fn grid_coords(fields: &Fields, shape: &[u64], ctx: &mut Ctx<'_>) -> Result<Coor
     let [rows, columns] = shape[..] else {
         return declined("data that is not two-dimensional");
     };
-    let time = request::get_coord(&Request {
-        start: Some(Some(Num::Time(start, TimeTy::ns(false)))),
-        step: Some(Some(step)),
-        shape: Some(Some(vec![rows as usize])),
-        limit: ctx.limit,
-        ..Request::default()
-    })?;
+    let time = build::sampled(
+        Num::Time(start, TimeTy::ns(false)),
+        step,
+        rows as usize,
+        None,
+    )?;
     let multiplier = float(fields, "fiber_length_multiplier")?;
     let first = float(fields, "start_distance")?;
     let spacing = float(fields, "spatial_resolution")? * multiplier;
     let units = (ctx.units)("m")?;
-    let distance = request::get_coord(&Request {
-        start: Some(Some(Num::PyFloat(first))),
-        step: Some(Some(Step::Num(Num::PyFloat(spacing)))),
-        shape: Some(Some(vec![columns as usize])),
-        units: Some(units),
-        limit: ctx.limit,
-        ..Request::default()
-    })?;
+    let spaced = Step::Num(Num::PyFloat(spacing));
+    let distance = build::sampled(Num::PyFloat(first), spaced, columns as usize, units)?;
     manager(
         vec![("time", None, time), ("distance", None, distance)],
         &["time", "distance"],
@@ -163,13 +155,12 @@ fn carina_coords(
         .and_then(|us| us.checked_mul(1000))
         .ok_or_else(|| Decline::new("a start past range"))?;
     let step = stored::step_from_rate(rate).ok_or_else(|| Decline::new("a rate Python refuses"))?;
-    let time = request::get_coord(&Request {
-        start: Some(Some(Num::Time(start, TimeTy::ns(false)))),
-        step: Some(Some(step)),
-        shape: Some(Some(vec![rows as usize])),
-        limit: ctx.limit,
-        ..Request::default()
-    })?;
+    let time = build::sampled(
+        Num::Time(start, TimeTy::ns(false)),
+        step,
+        rows as usize,
+        None,
+    )?;
     let spacing = float(fields, "spatial_resolution")? * float(fields, "fiber_length_multiplier")?;
     let first = float(fields, "start_distance")?;
     let node = file
@@ -198,17 +189,9 @@ fn carina_coords(
     let physical: Vec<usize> = placed.iter().map(|(_, p)| *p).collect();
     let units = (ctx.units)("m")?;
     let distance = if physical.windows(2).all(|w| w[1] == w[0] + 1) {
-        request::get_coord(&Request {
-            start: Some(Some(Num::Float(
-                first + physical[0] as f64 * spacing,
-                FloatTy::F64,
-            ))),
-            step: Some(Some(Step::Num(Num::PyFloat(spacing)))),
-            shape: Some(Some(vec![columns as usize])),
-            units: Some(units),
-            limit: ctx.limit,
-            ..Request::default()
-        })?
+        let start = Num::Float(first + physical[0] as f64 * spacing, FloatTy::F64);
+        let spaced = Step::Num(Num::PyFloat(spacing));
+        build::sampled(start, spaced, columns as usize, units)?
     } else {
         let values = Column::f64s(
             physical

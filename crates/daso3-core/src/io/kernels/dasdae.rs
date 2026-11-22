@@ -317,7 +317,7 @@ fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> 
     let units = units_of(attrs, units)?;
     let object_type = text(attrs, "object_type", Some(""))?;
     if object_type == RANGE && attrs.contains_key("start") {
-        return grid_fields(attrs, units, limit);
+        return grid_fields(attrs, units);
     }
     let step = node_step(attrs)?;
     let shape = &node
@@ -337,15 +337,8 @@ fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> 
         let count = Num::PyInt(shape[0] as i128);
         let stop = (step * count).and_then(|span| start + span);
         let stop = stop.map_err(|_| Decline::new("a range's stop overflows"))?;
-        let req = Request {
-            start: Some(Some(start)),
-            stop: Some(Some(stop)),
-            step: Some(Some(Step::Num(step))),
-            units: Some(units),
-            limit,
-            ..Request::default()
-        };
-        return Ok(request::get_coord(&req)?);
+        let range = Range::new(Some(start), Some(stop), Some(Step::Num(step)), None);
+        return Ok(build::range_coord(&range, units, None)?.into());
     }
     let array = stored_array(node)?;
     // a stated step names the spacing only for a single sample
@@ -504,7 +497,7 @@ fn text_array(node: &Obj, shape: Vec<usize>) -> Result<Arc<Store>> {
 }
 
 /// `read_grid_fields`: a version 2 range from its stored description.
-fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<Coord> {
+fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>) -> Result<Coord> {
     let name = text(attrs, "dtype", None)?;
     let Some(dtype) = DType::named(&name) else {
         return declined("a range of a dtype not read natively");
@@ -574,14 +567,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<C
         parent,
         stride as i64,
     )?;
-    let req = Request {
-        runs: Some(Some(vec![Run::Float(grid)])),
-        dtype: Some(Some(cdtype)),
-        units: Some(units),
-        limit,
-        ..Request::default()
-    };
-    Ok(request::get_coord(&req)?)
+    Ok(build::from_runs(vec![Run::Float(grid)], Some(cdtype), units, None)?.into())
 }
 
 /// The DASDAE kernel.

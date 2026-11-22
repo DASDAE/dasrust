@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use daso3_core::coords::index::Slice;
 use daso3_core::coords::request;
-use daso3_core::coords::string::StringCoord as Engine;
+use daso3_core::coords::string::{StringCoord as Engine, encoded};
 use daso3_core::error::Error;
 use daso3_core::values::Column;
 use daso3_core::values::glob::Glob;
@@ -120,9 +120,9 @@ impl StringCoord {
             .getattr("asarray")?
             .call1((array,))?
             .call_method0("ravel")?;
-        let probes: Vec<Vec<u32>> = flat
+        let probes: Vec<Vec<u8>> = flat
             .try_iter()?
-            .map(|x| points(&x?.str()?))
+            .map(|x| label(&x?.str()?))
             .collect::<PyResult<_>>()?;
         let mask = slf.get().run(py, |c| c.isin(&probes))?;
         let mask = flat_out(py, &Column::bools(mask))?;
@@ -140,6 +140,14 @@ fn points(text: &Bound<'_, PyString>) -> PyResult<Vec<u32>> {
     let bytes = wide.cast::<PyBytes>()?.as_bytes();
     let point = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
     Ok(bytes.chunks_exact(4).map(point).collect())
+}
+
+/// A Python string as a label is held: its UTF-8, a lone surrogate's too.
+fn label(text: &Bound<'_, PyString>) -> PyResult<Vec<u8>> {
+    match text.to_str() {
+        Ok(s) => Ok(s.as_bytes().to_vec()),
+        Err(_) => Ok(encoded(points(text)?)),
+    }
 }
 
 /// The error string coordinates raise for numeric operations.

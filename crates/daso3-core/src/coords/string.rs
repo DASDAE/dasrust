@@ -10,11 +10,53 @@ use crate::values::glob::Glob;
 use crate::values::{DType, Store};
 
 /// A coordinate of unicode labels (numpy `<U{n}`), immutable. Each label
-/// is its code points, as Python holds the string: a lone surrogate is one
-/// of them, not text to drop.
+/// is its code points as Python holds them, a lone surrogate among them,
+/// written as UTF-8 writes any code point: valid text is its UTF-8, and
+/// byte order is code point order.
 pub struct StringCoord {
     pub store: Arc<Store>,
-    values: Vec<Box<[u32]>>,
+    values: Vec<Box<[u8]>>,
+}
+
+/// Code points as UTF-8 writes each, beyond the scalar values too: a lone
+/// surrogate as its three bytes, a point past U+10FFFF in the longer forms.
+pub fn encoded(points: impl IntoIterator<Item = u32>) -> Vec<u8> {
+    let mut out = vec![];
+    for c in points {
+        if c < 0x80 {
+            out.push(c as u8);
+            continue;
+        }
+        // the bytes a point takes: each holds six of its bits, less the lead's
+        let n = [0x800, 0x1_0000, 0x20_0000, 0x400_0000, 0x8000_0000]
+            .iter()
+            .position(|&limit| c < limit)
+            .map_or(7, |k| k + 2);
+        let lead = (0xFF00u16 >> n) as u8 | (u64::from(c) >> (6 * (n - 1))) as u8;
+        out.push(lead);
+        out.extend(
+            (0..n - 1)
+                .rev()
+                .map(|k| 0x80 | ((c >> (6 * k)) & 0x3F) as u8),
+        );
+    }
+    out
+}
+
+/// The code points `encoded` wrote.
+fn points(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let lead = *bytes.get(at)?;
+        // a lead byte's ones count its bytes, the rest are its value's
+        let n = lead.leading_ones().max(1) as usize;
+        let mut c = u32::from(lead & if n == 1 { 0x7F } else { 0x7F >> n });
+        for &b in &bytes[at + 1..at + n] {
+            c = c << 6 | u32::from(b & 0x3F);
+        }
+        at += n;
+        Some(c)
+    })
 }
 
 impl StringCoord {
@@ -31,36 +73,34 @@ impl StringCoord {
                 .bytes()
                 .chunks_exact(width)
                 .map(|c| {
-                    let mut points: Vec<u32> = c
-                        .chunks_exact(4)
-                        .map(|p| {
-                            let b: [u8; 4] = p.try_into().expect("4 bytes");
-                            if store.big_endian {
-                                u32::from_be_bytes(b)
-                            } else {
-                                u32::from_le_bytes(b)
-                            }
-                        })
-                        .collect();
+                    let points = c.chunks_exact(4).map(|p| {
+                        let b: [u8; 4] = p.try_into().expect("4 bytes");
+                        if store.big_endian {
+                            u32::from_be_bytes(b)
+                        } else {
+                            u32::from_le_bytes(b)
+                        }
+                    });
+                    let mut label = encoded(points);
                     // numpy strips trailing NULs from a fixed-width string
-                    while points.last() == Some(&0) {
-                        points.pop();
+                    while label.last() == Some(&0) {
+                        label.pop();
                     }
-                    points.into_boxed_slice()
+                    label.into_boxed_slice()
                 })
                 .collect()
         };
         Ok(StringCoord { store, values })
     }
 
-    pub fn values(&self) -> &[Box<[u32]>] {
+    pub fn values(&self) -> &[Box<[u8]>] {
         &self.values
     }
 
     /// A label as text, a code point no char can hold replaced.
     pub fn text(&self, i: usize) -> String {
-        let point = |&p: &u32| char::from_u32(p).unwrap_or(char::REPLACEMENT_CHARACTER);
-        self.values[i].iter().map(point).collect()
+        let point = |p: u32| char::from_u32(p).unwrap_or(char::REPLACEMENT_CHARACTER);
+        points(&self.values[i]).map(point).collect()
     }
 
     pub fn shape(&self) -> &[usize] {
@@ -101,16 +141,19 @@ impl StringCoord {
         (0..self.values.len()).max_by_key(|&i| &self.values[i])
     }
 
-    /// Which labels equal one of these (`np.isin`).
-    pub fn isin(&self, probes: &[Vec<u32>]) -> Vec<bool> {
-        let wanted: std::collections::HashSet<&[u32]> = probes.iter().map(Vec::as_slice).collect();
+    /// Which labels equal one of these (`np.isin`), each as `encoded`
+    /// writes it.
+    pub fn isin(&self, probes: &[Vec<u8>]) -> Vec<bool> {
+        let wanted: std::collections::HashSet<&[u8]> = probes.iter().map(Vec::as_slice).collect();
         self.values.iter().map(|v| wanted.contains(&**v)).collect()
     }
 
     /// Which labels a glob matches, as SQLite's GLOB matches.
     pub fn glob(&self, glob: &Glob) -> Vec<bool> {
-        let matches = |v: &[u32]| glob.matches_points(v.iter().copied());
-        self.values.iter().map(|v| matches(v)).collect()
+        self.values
+            .iter()
+            .map(|v| glob.matches_points(points(v)))
+            .collect()
     }
 }
 
@@ -135,11 +178,31 @@ mod tests {
     fn lone_surrogates_are_labels() {
         let (a, lone) = (u32::from('a'), 0xD800);
         let c = coord(&[&[lone], &[a], &[u32::from('b'), lone]]);
-        assert_eq!(c.values()[0][..], [lone]);
+        assert_eq!(c.values()[0][..], [0xED, 0xA0, 0x80]);
         assert_eq!((c.min(), c.max()), (Some(1), Some(0)));
         assert!(!c.sorted());
-        assert_eq!(c.isin(&[vec![lone]]), [true, false, false]);
+        assert_eq!(c.isin(&[encoded([lone])]), [true, false, false]);
         assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
         assert_eq!(c.text(0), "\u{FFFD}");
+    }
+
+    #[test]
+    fn every_code_point_round_trips_in_order() {
+        let mut points: Vec<u32> = (0..0x2_0000).step_by(7).collect();
+        points.extend([0xD800, 0xDFFF, 0x10_FFFF, 0x11_0000, 0x7FFF_FFFF, u32::MAX]);
+        points.sort_unstable();
+        let labels: Vec<Vec<u8>> = points.iter().map(|&p| encoded([p])).collect();
+        assert!(
+            labels.windows(2).all(|w| w[0] < w[1]),
+            "byte order is point order"
+        );
+        for (label, &p) in labels.iter().zip(&points) {
+            assert_eq!(points_of(label), [p]);
+        }
+        assert_eq!(encoded("aé€😀".chars().map(u32::from)), "aé€😀".as_bytes());
+    }
+
+    fn points_of(bytes: &[u8]) -> Vec<u32> {
+        points(bytes).collect()
     }
 }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::io::h5::File;
+use daso3_core::io::kernels::Natives;
 use daso3_core::lazy::block::Block;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{OnChange, Source, Stored};
@@ -313,8 +314,8 @@ fn native_read<'py>(
     }
     // every window of the read, filled at once, or each left to fill later
     // where it is one window of the stored array
-    let natives = natives(py)?;
-    natives.hold(file.clone());
+    // the kernels, judged only where a window fills now
+    let mut kernels: Option<Natives> = None;
     let np = crate::convert::numpy(py)?;
     let mut recipes = vec![];
     for (patch, _, narrowed, windows, _, _, key) in &selected {
@@ -340,7 +341,15 @@ fn native_read<'py>(
         arrays.push(if lazy {
             LazyArray::lazy(py, recipe)?.into_bound(py)
         } else {
-            crate::lazy::filled_with(py, &recipe, &natives)?
+            let readers = match kernels {
+                Some(ref n) => n,
+                None => {
+                    let found = natives(py)?;
+                    found.hold(file.clone());
+                    kernels.insert(found)
+                }
+            };
+            crate::lazy::filled_with(py, &recipe, readers)?
         });
     }
     let apply = python!(py, "dascore.utils.misc", "_apply_union_indexers")?;

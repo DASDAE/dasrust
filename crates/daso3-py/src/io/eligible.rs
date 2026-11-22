@@ -201,7 +201,12 @@ fn lookup<'py>(py: Python<'py>, name: &str) -> PyResult<Option<Bound<'py, PyAny>
     let Some((module, path)) = split(py, name)? else {
         return Ok(None);
     };
-    let mut obj = py.import(&module)?.into_any();
+    // the module as imported, without the import machinery's own cost
+    let loaded = python!(py, "sys", "modules")?.get_item(&module).ok();
+    let mut obj = match loaded {
+        Some(found) => found,
+        None => py.import(&module)?.into_any(),
+    };
     for part in path.split('.') {
         match obj.getattr(part) {
             Ok(next) => obj = next,
@@ -255,10 +260,12 @@ fn is_caster(func: &Bound<'_, PyAny>) -> PyResult<bool> {
     let Ok(code) = func.getattr("__code__") else {
         return Ok(false);
     };
-    let qualname: String = code.getattr("co_qualname")?.extract()?;
+    let caster = pyo3::intern!(func.py(), "_type_caster.<locals>._wrapper");
+    if !code.getattr("co_qualname")?.eq(caster)? {
+        return Ok(false);
+    }
     let file: String = code.getattr("co_filename")?.extract()?;
-    let ours = std::path::Path::new(&file).ends_with("dascore/io/core.py");
-    Ok(qualname == "_type_caster.<locals>._wrapper" && ours)
+    Ok(std::path::Path::new(&file).ends_with("dascore/io/core.py"))
 }
 
 /// A qualified name as (module, qualified name inside it).

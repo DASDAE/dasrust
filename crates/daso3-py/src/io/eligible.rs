@@ -140,6 +140,9 @@ fn judged(cls: &Bound<'_, pyo3::types::PyType>, extra: &[Mirror]) -> PyResult<Ve
         let code = func.getattr("__code__").map_or(0, |c| c.as_ptr() as usize);
         ids.extend([obj.as_ptr() as usize, code]);
     }
+    // and the class bound at its name, so a rebinding is judged again
+    let bound = lookup(py, &qualified)?;
+    ids.push(bound.map_or(0, |b| b.as_ptr() as usize));
     let key = (cls.as_ptr() as usize, extra.as_ptr() as usize, extra.len());
     if let Some(seen) = cached(key, &ids) {
         return Ok(seen);

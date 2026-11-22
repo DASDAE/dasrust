@@ -116,3 +116,19 @@ class TestEligible:
             "assert all(daso3._engine.native_counts()), daso3._engine.native_counts()\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+    def test_rebound_class(self, monkeypatch):
+        """
+        A reader's class rebound at its name is no longer the one dascore's
+        module defines, though judged before; bound again, it is.
+        """
+        path = fetch(READERS[("Silixa_H5", "1")])
+        daso3.read(path)
+        core = importlib.import_module("dascore.io.silixah5.core")
+        monkeypatch.setattr(core, "SilixaH5V1", object())
+        assert _engine.native_format(path, "Silixa_H5", "1") is None
+        monkeypatch.undo()
+        assert tuple(_engine.native_format(path, "Silixa_H5", "1")) == (
+            "Silixa_H5",
+            "1",
+        )

@@ -12,7 +12,6 @@ use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::Units;
 use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo, Stretch};
 use daso3_core::plan::derived;
-use daso3_core::plan::error::Category;
 use daso3_core::plan::report::Tolerances;
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::defs::Bound as End;
@@ -25,7 +24,7 @@ use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, so
 use super::union::{token, trimmed};
 use super::{Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, host, to_py, to_py_with};
+use crate::errors::{dascore, host, to_py, to_py_with, warn_with};
 use crate::py::Maybe;
 
 /// A plan's outputs, and what assembles each from its members: the
@@ -387,12 +386,7 @@ pub fn spool_chunk<'py>(
         }
     };
     for w in &plan.warnings {
-        let message = w.message.replace("{value}", &value.str()?.to_string());
-        let category = match w.category {
-            Category::Deprecation => py.get_type::<pyo3::exceptions::PyDeprecationWarning>(),
-            _ => py.get_type::<pyo3::exceptions::PyUserWarning>(),
-        };
-        PyErr::warn(py, &category, &std::ffi::CString::new(message)?, 2)?;
+        warn_with(py, w, &[value.str()?.into_any()])?;
     }
     let token = token();
     let stale: std::collections::HashSet<String> = stale.into_iter().collect();
@@ -865,9 +859,7 @@ pub fn spool_concatenate<'py>(
     };
     let plan = planned.map_err(|e| to_py(py, e, None))?;
     for w in &plan.warnings {
-        let category = python!(py, "dascore.warnings", "DASCoreWarning")?;
-        let category = category.cast::<pyo3::types::PyType>()?;
-        PyErr::warn(py, category, &std::ffi::CString::new(w.message.clone())?, 2)?;
+        warn_with(py, w, &[])?;
     }
     let stale: std::collections::HashSet<String> = trimmed(&s.get().view, &rel);
     let token = token();

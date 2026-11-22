@@ -11,9 +11,8 @@ use arrow_array::Array;
 use super::along::{self, Units};
 use super::cells::{Key, frame_columns, ngroup, values};
 use super::chunk::{Conflict, Member};
-use super::error::{Category, Warning};
 use super::report::group_names;
-use crate::error::{Error, Kind, Result};
+use crate::error::{Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::{Bound, RunRow};
 use crate::relation::{Family, Relation};
 use crate::values::text::py_repr;
@@ -170,13 +169,14 @@ pub fn plan(
     if has_envelope && along.iter().all(|&x| x) && present.iter().all(|&i| !states(rel, &read, i)) {
         out.warnings.push(Warning {
             category: Category::DasCore,
-            message: format!(
+            template: escape(&format!(
                 "Concatenating along {}, for which no patch holds values: the result's \
                  coordinate is all missing. This follows reducing the dimension with the default \
                  dim_reduce='empty'; reduce with dim_reduce='min' (or another reducer) to keep a \
                  label per patch.",
                 py_repr(name)
-            ),
+            )),
+            args: vec![],
         });
     }
     if has_envelope {

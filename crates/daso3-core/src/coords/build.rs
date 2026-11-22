@@ -11,7 +11,7 @@ use crate::coords::numeric::{CoordDType, NumericCoord, strictly_monotonic};
 use crate::coords::query::is_close;
 use crate::coords::run::Run;
 use crate::err;
-use crate::error::{Error, Kind, Result, Warning, WarningKind, warn};
+use crate::error::{Category, Error, Kind, Result, Warning, warn};
 use crate::values::column::{Builder, Native, Values};
 use crate::values::exact::py_round;
 use crate::values::tolerance::NS_PER_S;
@@ -857,7 +857,7 @@ pub fn too_many_segments(count: usize, limit: usize) -> bool {
     let msg = "These labels would make {} segments, more than dascore.config.max_index_runs ({}), so they are kept as one list with no step: fill_gaps, split_gaps, get_gaps and the refusal of several segments no longer see those gaps. Raise dascore.config.max_index_runs to keep them as segments.";
     let args = vec![count.into(), limit.into()];
     warn(Warning {
-        kind: WarningKind::DasCore,
+        category: Category::DasCore,
         template: msg.into(),
         args,
     });

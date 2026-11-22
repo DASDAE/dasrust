@@ -342,7 +342,7 @@ pub fn snap(
     if warn && moved > 1.0 {
         let msg = "Snapping moved labels by up to {:.3g} steps; a gap in them is spread over the grid. Use fill_gaps to keep it.";
         crate::error::warn(crate::error::Warning {
-            kind: crate::error::WarningKind::User,
+            category: crate::error::Category::User,
             template: msg.into(),
             args: vec![moved.into()],
         });

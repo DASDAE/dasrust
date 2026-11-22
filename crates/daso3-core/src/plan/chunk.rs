@@ -9,14 +9,13 @@ use arrow_array::Array;
 
 use super::along::{self, Item, Read, Units};
 use super::cells::{Key, frame_columns, values};
-use super::error::{Category, Warning};
 use super::grids::Grid;
 use super::lattice::Label;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{Tolerances, adopt, cell_labels, group_names};
 use super::seams::{SeamInput, seams};
 use crate::coords::exact_grid::ExactGrid;
-use crate::error::{Arg, Error, Kind, Result, escape};
+use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
 use crate::relation::defs::Terms;
 use crate::relation::{Family, Relation};
@@ -666,15 +665,17 @@ fn plan_as<T: Label>(
         }
     }
     if out.clamped > 0 {
+        // the request as the caller gave it
         out.warnings.push(Warning {
             category: Category::User,
-            message: format!(
-                "A single sample along {} is larger than the requested size of {{value}} in {} \
+            template: format!(
+                "A single sample along {} is larger than the requested size of {{}} in {} \
                  partition(s), so those patches contain one sample each and exceed the request. \
                  Chunk another dimension first to make them smaller.",
-                py_repr(name),
+                escape(&py_repr(name)),
                 out.clamped
             ),
+            args: vec![Arg::Input(0)],
         });
     }
     Ok(out)

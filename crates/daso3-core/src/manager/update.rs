@@ -9,7 +9,7 @@ use crate::coords::build::{self, Snap};
 use crate::coords::index::stored;
 use crate::coords::request::{self, Request};
 use crate::coords::{change, numeric::NumericCoord};
-use crate::error::{self, Error, Kind, Result, Warning, WarningKind};
+use crate::error::{self, Category, Error, Kind, Result, Warning};
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, coord_dim_map, get_coord_manager};
 use crate::manager::reshape::drop_coords;
@@ -58,7 +58,7 @@ pub fn warn_dropped(dim: &str, names: &[String], action: &str) {
     let mut names = names.to_vec();
     names.sort();
     error::warn(Warning {
-        kind: WarningKind::DasCore,
+        category: Category::DasCore,
         template: "{} dimension {} dropped associated coordinates: {}.".to_string(),
         args: vec![action.into(), py_repr(dim).into(), names.join(", ").into()],
     });

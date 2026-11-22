@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::error::Result;
+use crate::error::{Category, Result};
 use crate::index::records::Source;
 use crate::index::walk::Problem;
 
@@ -19,14 +19,6 @@ pub enum Unit {
     /// A unit whose members cannot be measured: left out, as a file whose
     /// stat fails is.
     Unmeasured,
-}
-
-/// A warning's class.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Category {
-    User,
-    /// dascore's `DASCoreWarning`.
-    Dascore,
 }
 
 /// One unit to scan: its relative path, its absolute path and its stats.

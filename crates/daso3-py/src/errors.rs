@@ -1,14 +1,14 @@
 //! Engine errors raised as dascore's exception classes, and engine warnings
 //! issued as dascore issues them.
 
-use daso3_core::error::{Arg, Error, Given, Kind, WarningKind, take_warnings};
+use daso3_core::error::{Arg, Category, Error, Given, Kind, Warning, take_warnings};
 use pyo3::exceptions::{
     PyAssertionError, PyIndexError, PyKeyError, PyMemoryError, PyNotImplementedError, PyOSError,
     PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PySet, PyString, PyTuple};
+use pyo3::types::{PyDict, PySet, PyString, PyTuple, PyType};
 
 use crate::convert::{dtype_out, num_out};
 use crate::py::obj;
@@ -189,6 +189,23 @@ fn validation_error(py: Python<'_>, inner: PyErr, model: &str) -> PyResult<PyErr
     Ok(PyErr::from_value(out))
 }
 
+/// The Python class a warning is issued as.
+pub fn category(py: Python<'_>, category: Category) -> PyResult<Bound<'_, PyType>> {
+    let class = match category {
+        Category::User => py.get_type::<pyo3::exceptions::PyUserWarning>().into_any(),
+        Category::DasCore => python!(py, "dascore.warnings", "DASCoreWarning")?.clone(),
+    };
+    Ok(class.cast_into::<PyType>()?)
+}
+
+/// Issue a warning from the caller's frame, its message formatted with
+/// the call's own arguments.
+pub fn warn_with(py: Python<'_>, warning: &Warning, inputs: &[Bound<'_, PyAny>]) -> PyResult<()> {
+    let message = format(py, &warning.template, &warning.args, None, inputs)?;
+    let class = category(py, warning.category)?;
+    PyErr::warn(py, &class, &std::ffi::CString::new(message)?, 2)
+}
+
 /// Issue the warnings an engine call held, in order.
 pub fn issue_warnings(py: Python<'_>, this: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
     let held = take_warnings();
@@ -197,10 +214,7 @@ pub fn issue_warnings(py: Python<'_>, this: Option<&Bound<'_, PyAny>>) -> PyResu
     }
     let warn = py.import("warnings")?.getattr("warn")?;
     for w in held {
-        let category = match w.kind {
-            WarningKind::DasCore => py.import("dascore.warnings")?.getattr("DASCoreWarning")?,
-            WarningKind::User => py.get_type::<pyo3::exceptions::PyUserWarning>().into_any(),
-        };
+        let category = category(py, w.category)?;
         let message = format(py, &w.template, &w.args, this, &[])?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("skip_file_prefixes", prefixes(py)?)?;

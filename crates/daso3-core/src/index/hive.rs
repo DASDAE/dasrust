@@ -7,8 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::error::Category;
 use crate::error::Result;
-use crate::index::host::{Category, Host};
+use crate::index::host::Host;
 use crate::index::names::{Status, status};
 use crate::values::text::py_repr;
 

@@ -259,17 +259,17 @@ impl From<NumError> for Error {
     }
 }
 
-/// A warning's category.
+/// A warning's class: Python's `UserWarning` or dascore's `DASCoreWarning`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WarningKind {
-    DasCore,
+pub enum Category {
     User,
+    DasCore,
 }
 
-/// A warning to issue once the call returns.
+/// A warning, as a class and a message to format.
 #[derive(Clone, Debug)]
 pub struct Warning {
-    pub kind: WarningKind,
+    pub category: Category,
     pub template: String,
     pub args: Vec<Arg>,
 }

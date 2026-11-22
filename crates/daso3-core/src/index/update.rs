@@ -6,10 +6,11 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
+use crate::error::Category;
 use crate::error::{Error, Kind, Result};
 use crate::index::base::{Directory, Standing};
 use crate::index::hive::Rules;
-use crate::index::host::{Category, Host, Scan};
+use crate::index::host::{Host, Scan};
 use crate::index::ingest::plan_units;
 use crate::index::records::Source;
 use crate::index::sync::{self, Stored};
@@ -183,7 +184,7 @@ fn warn_legacy(dir: &Directory, host: &mut dyn Host) -> Result<()> {
             dir.root.display(),
             dir.path().display()
         );
-        host.warn(Category::Dascore, &msg)?;
+        host.warn(Category::DasCore, &msg)?;
     }
     Ok(())
 }

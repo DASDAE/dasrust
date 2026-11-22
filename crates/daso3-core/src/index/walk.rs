@@ -511,7 +511,8 @@ pub fn walk(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::host::{Category, Scan};
+    use crate::error::Category;
+    use crate::index::host::Scan;
     use crate::index::records::Source;
 
     /// A host whose format check calls `units/` directories units.

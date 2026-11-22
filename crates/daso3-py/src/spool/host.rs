@@ -6,9 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use daso3_core::error::Result;
+use daso3_core::error::{Category, Result};
 use daso3_core::index::fetch::bounds_of;
-use daso3_core::index::host::{Category, Host, Scan, Unit};
+use daso3_core::index::host::{Host, Scan, Unit};
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value};
 use daso3_core::index::walk::Problem;
 use daso3_core::relation::defs::{Def, RunRow};
@@ -185,11 +185,7 @@ impl Host for PyHost<'_> {
     fn warn(&mut self, category: Category, message: &str) -> Result<()> {
         let py = self.py;
         let out = (|| -> PyResult<()> {
-            let class = match category {
-                Category::User => py.get_type::<pyo3::exceptions::PyUserWarning>().into_any(),
-                Category::Dascore => python!(py, "dascore.warnings", "DASCoreWarning")?.clone(),
-            };
-            let class = class.cast_into::<pyo3::types::PyType>()?;
+            let class = crate::errors::category(py, category)?;
             PyErr::warn(py, &class, &std::ffi::CString::new(message)?, 2)
         })();
         out.map_err(host)

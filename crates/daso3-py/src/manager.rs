@@ -175,8 +175,11 @@ impl Manager {
 
     /// The public coordinate of a name.
     fn named<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        Manager::call(slf, &[], |cm| cm.coord(name).map(|_| ()))?;
         let this = slf.get();
+        // a lookup, which neither warns nor works long enough to detach
+        this.inner
+            .coord(name)
+            .map_err(|e| to_py(slf.py(), e, None))?;
         let at = this
             .inner
             .entries

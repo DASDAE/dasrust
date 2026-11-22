@@ -24,4 +24,4 @@ cargo test
 maturin develop --release --skip-install
 ruff check python tests bench scripts
 ruff format --check python tests bench scripts
-pytest tests -n 3 "$@"
+pytest tests -n 3 -o tmp_path_retention_policy=failed "$@"

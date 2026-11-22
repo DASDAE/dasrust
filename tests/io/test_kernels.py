@@ -42,6 +42,7 @@ READERS = {
     ("GDR_DAS", "1"): "gdr_1.h5",
     ("ODH4", "1"): "optasense_odh4_1.h5",
     ("NokiaOFDRH5", "1"): "nokia_ofdr_downsampled_1.h5",
+    ("H5Simple", "1"): "h5_simple_2.h5",
 }
 
 

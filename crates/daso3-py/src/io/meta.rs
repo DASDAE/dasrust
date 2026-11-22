@@ -14,7 +14,7 @@ use daso3_core::io::kernels::dasdae::{self, DASDAE};
 use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, Named, Patch, Snap};
 use daso3_core::io::kernels::{self, Kernel};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use super::h5::value_out;
 use crate::manager::Manager;
@@ -73,6 +73,30 @@ fn spellings(py: Python<'_>) -> impl FnMut(&str) -> Result<Option<Arc<str>>, Dec
     }
 }
 
+/// Python's iteration order of a set of names, less others (`SetOrder`).
+fn set_order(
+    py: Python<'_>,
+    names: &[String],
+    dict: bool,
+    minus: &[&[&str]],
+) -> Result<Vec<String>, Decline> {
+    let run = || -> PyResult<Vec<String>> {
+        let set = python!(py, "builtins", "set")?;
+        let names = PyList::new(py, names)?;
+        let source = if dict {
+            python!(py, "builtins", "dict")?.call_method1("fromkeys", (names,))?
+        } else {
+            names.try_iter()?.into_any()
+        };
+        let mut out = set.call1((source,))?;
+        for m in minus {
+            out = out.call_method1("__sub__", (set.call1((PyList::new(py, *m)?,))?,))?;
+        }
+        out.try_iter()?.map(|x| x?.extract()).collect()
+    };
+    run().map_err(|e| Decline::new(e.to_string()))
+}
+
 /// The warnings `f` gives, held: its result and each warning's category
 /// and message.
 type Held<'py, T> = (T, Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>);
@@ -111,24 +135,32 @@ fn found<'py>(
     let config = python!(py, "dascore", "get_config")?.call0()?;
     let max_shift = config.getattr("max_shift")?;
     let mut units = spellings(py);
+    let mut sets =
+        |names: &[String], dict: bool, minus: &[&[&str]]| set_order(py, names, dict, minus);
     let mut ctx = Ctx {
         snap,
         max_shift: max_shift.extract()?,
         max_shift_text: max_shift.str()?.to_string(),
         limit: crate::py::max_index_runs(py)?,
         units: &mut units,
+        sets: &mut sets,
         kept: vec![],
+        held: false,
     };
     // attached: units are dascore's to spell
     let Ok(found) = kernels::found(kernel, file, &mut ctx) else {
         return Ok(None);
     };
-    let kept = std::mem::take(&mut ctx.kept);
+    let (kept, held) = (std::mem::take(&mut ctx.kept), ctx.held);
     let place = file.path.to_string_lossy().to_string();
     let made = holding(py, || {
-        let Some(shared) = dict_of(py, &found.shared)? else {
+        let Some(mut shared) = dict_of(py, &found.shared)? else {
             return Ok(None);
         };
+        if held {
+            let drop = python!(py, "dascore.core.attrs", "drop_unheld_attrs")?;
+            shared = drop.call1((shared,))?.cast_into::<PyDict>()?;
+        }
         let convert = python!(py, "dascore.io.utils", "convert_attr_units")?;
         for then in &found.then {
             let kwargs = PyDict::new(py);

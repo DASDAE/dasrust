@@ -1,10 +1,11 @@
-//! numpy's and Python's arithmetic on the planner's numbers: numpy's
-//! scalar kinds and their promotion (NEP 50), its NaN rules, Python's
-//! integer floor division, and exact fractions.
+//! numpy's and Python's arithmetic as the planner reads it, on the engine's
+//! numbers (`values::Num`, NEP 50 kinds and all): numpy's NaN rules, its
+//! `x * 0`, true division that never refuses, and searching.
 
 use std::cmp::Ordering;
 
 use super::lattice::Label;
+use crate::values::{FloatTy, Num, NumTy};
 
 /// Slack, in steps, so an edge a float rounding short of a label holds it.
 pub const GRID_SNAP_RTOL: f64 = 1e-9;
@@ -36,16 +37,6 @@ pub fn np_max(a: f64, b: f64) -> f64 {
         a
     } else {
         b
-    }
-}
-
-/// `a // b` as Python floors it; None on a zero divisor or overflow.
-pub fn floor_div(a: i128, b: i128) -> Option<i128> {
-    let q = a.checked_div(b)?;
-    if a % b != 0 && ((a < 0) != (b < 0)) {
-        q.checked_sub(1)
-    } else {
-        Some(q)
     }
 }
 
@@ -86,208 +77,37 @@ pub fn fmin(a: f64, b: f64) -> f64 {
     }
 }
 
-/// A number as numpy holds it, with its strength: numpy scalars (int64,
-/// float64, float32) are strong, and Python's ints and floats weak, taking
-/// the kind of the numpy scalar they meet (NEP 50).
-#[derive(Clone, Copy, Debug)]
-pub enum Num {
-    I(i64),
-    F(f64),
-    F32(f32),
-    /// A Python int.
-    WI(i64),
-    /// A Python float.
-    WF(f64),
+/// `x * 0`: numpy's zero of a number's kind, which a NaN or an infinity
+/// keeps as NaN.
+pub fn zero(x: Num) -> Num {
+    (x * Num::PyInt(0)).expect("a plain number times zero")
 }
 
-/// The kind numpy computes a pair of numbers in.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind {
-    WeakInt,
-    Int,
-    WeakFloat,
-    F32,
-    Float,
-}
-
-impl Kind {
-    pub fn ints(self) -> bool {
-        matches!(self, Kind::Int | Kind::WeakInt)
-    }
-
-    pub fn promote(a: Kind, b: Kind) -> Kind {
-        let any = |k: Kind| a == k || b == k;
-        if a.ints() && b.ints() {
-            if any(Kind::Int) {
-                Kind::Int
-            } else {
-                Kind::WeakInt
-            }
-        } else if any(Kind::Float) {
-            Kind::Float
-        } else if any(Kind::F32) {
-            // a float32 meeting an int64 is computed in float64
-            if any(Kind::Int) {
-                Kind::Float
-            } else {
-                Kind::F32
-            }
-        } else if any(Kind::Int) {
-            Kind::Float
-        } else {
-            Kind::WeakFloat
-        }
+/// `a / b`, true division as numpy makes it (in float32 where both are,
+/// else float64), which never refuses a zero divisor.
+pub fn ratio(a: Num, b: Num) -> f64 {
+    match NumTy::promote(a.ty(), b.ty()) {
+        Some(NumTy::Float(FloatTy::F32)) => f64::from(a.as_f64() as f32 / b.as_f64() as f32),
+        _ => a.as_f64() / b.as_f64(),
     }
 }
 
-#[allow(clippy::should_implement_trait)]
-impl Num {
-    pub fn f(self) -> f64 {
-        match self {
-            Num::I(x) | Num::WI(x) => x as f64,
-            Num::F(x) | Num::WF(x) => x,
-            Num::F32(x) => f64::from(x),
-        }
-    }
+/// The number as `int()` reads it: an integer as itself, a float
+/// truncated.
+pub fn whole(x: Num) -> i64 {
+    x.int_value().map_or(x.as_f64() as i64, |v| v as i64)
+}
 
-    pub fn i(self) -> i64 {
-        match self {
-            Num::I(x) | Num::WI(x) => x,
-            _ => self.f() as i64,
-        }
-    }
-
-    pub fn kind(self) -> Kind {
-        match self {
-            Num::I(_) => Kind::Int,
-            Num::WI(_) => Kind::WeakInt,
-            Num::F(_) => Kind::Float,
-            Num::WF(_) => Kind::WeakFloat,
-            Num::F32(_) => Kind::F32,
-        }
-    }
-
-    /// `isinstance(self, float)`: a Python float or a numpy float64.
-    pub fn is_float(self) -> bool {
-        matches!(self, Num::F(_) | Num::WF(_))
-    }
-
-    pub fn is_nan(self) -> bool {
-        self.f().is_nan()
-    }
-
-    pub fn bin(
-        self,
-        other: Num,
-        int: fn(i64, i64) -> i64,
-        float: fn(f64, f64) -> f64,
-        single: fn(f32, f32) -> f32,
-    ) -> Num {
-        let kind = Kind::promote(self.kind(), other.kind());
-        match kind {
-            Kind::Int => Num::I(int(self.i(), other.i())),
-            Kind::WeakInt => Num::WI(int(self.i(), other.i())),
-            Kind::Float => Num::F(float(self.f(), other.f())),
-            Kind::WeakFloat => Num::WF(float(self.f(), other.f())),
-            Kind::F32 => Num::F32(single(self.f() as f32, other.f() as f32)),
-        }
-    }
-
-    pub fn add(self, other: Num) -> Num {
-        self.bin(other, i64::wrapping_add, |a, b| a + b, |a, b| a + b)
-    }
-
-    pub fn sub(self, other: Num) -> Num {
-        self.bin(other, i64::wrapping_sub, |a, b| a - b, |a, b| a - b)
-    }
-
-    pub fn mul(self, other: Num) -> Num {
-        self.bin(other, i64::wrapping_mul, |a, b| a * b, |a, b| a * b)
-    }
-
-    /// `self / other`: true division (ints divide as float64).
-    pub fn div(self, other: Num) -> f64 {
-        match Kind::promote(self.kind(), other.kind()) {
-            Kind::F32 => f64::from((self.f() as f32) / (other.f() as f32)),
-            _ => self.f() / other.f(),
-        }
-    }
-
-    /// `self * 0`, numpy's zero of the same kind.
-    pub fn zero(self) -> Num {
-        self.mul(Num::WI(0))
-    }
-
-    pub fn cmp(self, other: Num) -> Option<Ordering> {
-        match Kind::promote(self.kind(), other.kind()) {
-            Kind::Int | Kind::WeakInt => Some(self.i().cmp(&other.i())),
-            Kind::F32 => (self.f() as f32).partial_cmp(&(other.f() as f32)),
-            _ => self.f().partial_cmp(&other.f()),
-        }
-    }
-
-    pub fn lt(self, other: Num) -> bool {
-        self.cmp(other) == Some(Ordering::Less)
-    }
-
-    pub fn le(self, other: Num) -> bool {
-        matches!(self.cmp(other), Some(Ordering::Less | Ordering::Equal))
-    }
-
-    pub fn gt(self, other: Num) -> bool {
-        self.cmp(other) == Some(Ordering::Greater)
-    }
-
-    pub fn ge(self, other: Num) -> bool {
-        matches!(self.cmp(other), Some(Ordering::Greater | Ordering::Equal))
-    }
-
-    pub fn eq(self, other: Num) -> bool {
-        self.cmp(other) == Some(Ordering::Equal)
-    }
-
-    /// `bool(self)`: zero is false, NaN true.
-    pub fn truthy(self) -> bool {
-        match self {
-            Num::I(x) | Num::WI(x) => x != 0,
-            _ => self.f() != 0.0,
-        }
-    }
-
-    /// The number as Python's `abs` gives it.
-    pub fn abs(self) -> Num {
-        match self {
-            Num::I(x) => Num::I(x.wrapping_abs()),
-            Num::WI(x) => Num::WI(x.wrapping_abs()),
-            Num::F(x) => Num::F(x.abs()),
-            Num::WF(x) => Num::WF(x.abs()),
-            Num::F32(x) => Num::F32(x.abs()),
-        }
-    }
-
-    /// A label of kind `T` as a number, float32 if the frame stores them so.
-    pub fn of<T: Label>(x: T) -> Num {
-        if T::TICKS {
-            Num::I(x.as_i128() as i64)
-        } else {
-            Num::F(x.f())
-        }
-    }
-
-    /// The number as a label of kind `T` (a float truncated to a tick).
-    pub fn to<T: Label>(self) -> T {
-        match self {
-            Num::I(v) | Num::WI(v) => T::from_i64(v),
-            _ => T::from_f64(self.f()),
-        }
-    }
+/// `isinstance(x, float)`: a Python float or a float64, not a float32.
+pub fn is_python_float(x: Num) -> bool {
+    matches!(x, Num::PyFloat(_) | Num::Float(_, FloatTy::F64))
 }
 
 /// numpy's ordering of numbers: NaN last.
 pub fn num_less(a: Num, b: Num) -> bool {
-    match a.cmp(b) {
+    match a.compare(b) {
         Some(o) => o == Ordering::Less,
-        None => !a.f().is_nan() && b.f().is_nan(),
+        None => !a.is_null() && b.is_null(),
     }
 }
 
@@ -310,42 +130,15 @@ pub fn search<A: Copy>(array: &[A], key: A, right: bool, less: impl Fn(A, A) -> 
     lo
 }
 
-/// A float's exact ratio (`float.as_integer_ratio`), where i128 holds it.
-pub fn float_ratio(x: f64) -> Option<(i128, i128)> {
-    if !x.is_finite() {
-        return None;
-    }
-    if x == 0.0 {
-        return Some((0, 1));
-    }
-    let bits = x.to_bits();
-    let sign: i128 = if bits >> 63 == 1 { -1 } else { 1 };
-    let exponent = ((bits >> 52) & 0x7ff) as i64;
-    let fraction = (bits & ((1u64 << 52) - 1)) as i128;
-    let (mut mantissa, mut exp) = if exponent == 0 {
-        (fraction, -1074i64)
-    } else {
-        (fraction | (1i128 << 52), exponent - 1075)
-    };
-    while mantissa % 2 == 0 && exp < 0 {
-        mantissa /= 2;
-        exp += 1;
-    }
-    if exp >= 0 {
-        return (exp <= 60).then(|| (sign * (mantissa << exp), 1));
-    }
-    (-exp <= 120).then(|| (sign * mantissa, 1i128 << (-exp)))
-}
-
 /// `np.maximum` of a label and a number, numpy's kind promotion and NaN.
 pub fn num_max<T: Label>(a: T, b: Num) -> Num {
-    let a = Num::of(a);
-    if a.is_nan() || b.is_nan() {
-        return Num::F(f64::NAN);
+    let a = a.num();
+    if a.is_null() || b.is_null() {
+        return Num::f64(f64::NAN);
     }
     let pick = if a.lt(b) { b } else { a };
-    if a.is_float() || b.is_float() {
-        Num::F(pick.f())
+    if is_python_float(a) || is_python_float(b) {
+        Num::f64(pick.as_f64())
     } else {
         pick
     }

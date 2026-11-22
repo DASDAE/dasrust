@@ -13,11 +13,11 @@ use daso3_core::plan::along::Units;
 use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo, Stretch};
 use daso3_core::plan::derived;
 use daso3_core::plan::error::Category;
-use daso3_core::plan::numbers::Num;
 use daso3_core::plan::report::Tolerances;
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Relation, Resolver};
+use daso3_core::values::Num;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
@@ -57,12 +57,13 @@ pub fn num_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
         return Ok(None);
     }
     if value.is_exact_instance_of::<PyFloat>() {
-        return Ok(Some(Num::WF(value.extract()?)));
+        return Ok(Some(Num::PyFloat(value.extract()?)));
     }
+    // a Python int past int64 is read as the float it rounds to
     if value.is_exact_instance_of::<PyInt>() {
         return Ok(Some(match value.extract::<i64>() {
-            Ok(v) => Num::WI(v),
-            Err(_) => Num::WF(value.extract::<f64>()?),
+            Ok(v) => Num::PyInt(v.into()),
+            Err(_) => Num::PyFloat(value.extract::<f64>()?),
         }));
     }
     let np = numpy(value.py())?;
@@ -73,18 +74,18 @@ pub fn num_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
             .call_method1("astype", ("m8[ns]",))?
             .call_method1("astype", ("int64",))?
             .extract::<i64>()?;
-        return Ok(Some(Num::I(ns)));
+        return Ok(Some(Num::i64(ns)));
     }
     let name = value.get_type().name()?.to_string();
     if name == "float32" {
-        return Ok(Some(Num::F32(value.extract::<f64>()? as f32)));
+        return Ok(Some(Num::f32(value.extract::<f64>()? as f32)));
     }
     if !value.is_instance_of::<PyFloat>()
         && let Ok(v) = value.extract::<i64>()
     {
-        return Ok(Some(Num::I(v)));
+        return Ok(Some(Num::i64(v)));
     }
-    Ok(Some(Num::F(value.extract::<f64>()?)))
+    Ok(Some(Num::f64(value.extract::<f64>()?)))
 }
 
 /// The caller's arguments, resolved for the engine.

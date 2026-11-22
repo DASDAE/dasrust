@@ -9,10 +9,10 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::lattice::{Label, Lattice};
-use super::numbers::Num;
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::RunRow;
 use crate::relation::{Bounds, Family, Relation};
+use crate::values::Num;
 
 /// What converts units, which only pint knows.
 pub trait Units {
@@ -405,8 +405,8 @@ pub fn ends<T: Label>(e: &Env) -> (T, T) {
 /// A row's step as the frame's number: ticks for times, a float else.
 pub fn step_num(e: &Env) -> Option<Num> {
     match e.ticks {
-        Some((_, _, s)) => s.map(Num::I),
-        None => (!e.step.is_nan()).then_some(Num::F(e.step)),
+        Some((_, _, s)) => s.map(Num::i64),
+        None => (!e.step.is_nan()).then_some(Num::f64(e.step)),
     }
 }
 

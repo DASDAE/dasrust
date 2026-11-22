@@ -25,7 +25,7 @@ pub enum Num {
 }
 
 /// Why numpy would refuse an operation.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NumError {
     /// No loop for these types (numpy's UFuncTypeError, a TypeError).
     Types {
@@ -101,6 +101,10 @@ impl Num {
 
     pub fn f64(value: f64) -> Num {
         Num::Float(value, FloatTy::F64)
+    }
+
+    pub fn f32(value: f32) -> Num {
+        Num::Float(f64::from(value), FloatTy::F32)
     }
 
     pub fn ns(ticks: i64, delta: bool) -> Num {
@@ -265,10 +269,11 @@ impl Num {
     }
 
     pub fn abs(self) -> Num {
-        if self.compare(self.zero()) == Some(Ordering::Less) {
-            -self
-        } else {
-            self
+        match self {
+            Num::Float(x, t) => Num::Float(x.abs(), t),
+            Num::PyFloat(x) => Num::PyFloat(x.abs()),
+            _ if self.compare(self.zero()) == Some(Ordering::Less) => -self,
+            _ => self,
         }
     }
 
@@ -432,6 +437,8 @@ impl Num {
             (n, Num::Time(b, _)) => (b != NAT)
                 .then_some(())
                 .and_then(|_| Some(n.int_value()?.cmp(&(b as i128)))),
+            // numpy floats promote to the wider, which holds both exactly
+            (Num::Float(x, _), Num::Float(y, _)) => x.partial_cmp(&y),
             _ => {
                 if let (Some(a), Some(b)) = (self.int_value(), other.int_value()) {
                     return Some(a.cmp(&b));

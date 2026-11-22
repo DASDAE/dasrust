@@ -3,14 +3,20 @@
 
 use std::cmp::Ordering;
 
-/// Floor division, as Python's `//` on ints.
-pub fn floor_div(a: i128, b: i128) -> i128 {
-    let q = a / b;
-    if (a % b != 0) && ((a < 0) != (b < 0)) {
-        q - 1
+/// Floor division, as Python's `//` on ints; None for a zero divisor,
+/// which Python refuses, or a quotient past i128.
+pub fn checked_floor_div(a: i128, b: i128) -> Option<i128> {
+    let q = a.checked_div(b)?;
+    if a % b != 0 && ((a < 0) != (b < 0)) {
+        q.checked_sub(1)
     } else {
-        q
+        Some(q)
     }
+}
+
+/// Floor division by a divisor known to be nonzero.
+pub fn floor_div(a: i128, b: i128) -> i128 {
+    checked_floor_div(a, b).expect("a nonzero divisor")
 }
 
 /// Python's `divmod` on ints.

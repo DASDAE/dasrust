@@ -2,9 +2,10 @@
 //! the grids' labels as dascore's `Grid` gives them.
 
 use super::lattice::{Label, Lattice, precision_of};
-use super::numbers::{floor_div, fmax, fmin, nan_to_num, roundness};
+use super::numbers::{fmax, fmin, nan_to_num, roundness};
 use crate::error::{Error, Kind, Result};
 use crate::values::Frac;
+use crate::values::exact::checked_floor_div;
 use crate::values::exact::{divmod, gcd};
 
 /// An exact grid (`dascore.core.coords.Grid` with a denominator): label
@@ -47,7 +48,7 @@ impl Exact {
     pub fn index_of(&self, tick: i128, forward: bool) -> i128 {
         let (num, den) = (self.num, self.den);
         let rel = (tick - self.origin) * den - self.phase;
-        let fl = |a: i128, b: i128| floor_div(a, b).expect("a nonzero step");
+        let fl = |a: i128, b: i128| checked_floor_div(a, b).expect("a nonzero step");
         if forward == (num > 0) {
             if num > 0 {
                 -fl(-rel, num)
@@ -356,6 +357,6 @@ impl Grid {
 pub fn exact_label(grid: &Exact, index: i64) -> i64 {
     let (whole, part) = divmod(grid.num, grid.den);
     let index = index as i128;
-    let ticks = index * whole + floor_div(grid.phase + index * part, grid.den).unwrap_or(0);
+    let ticks = index * whole + checked_floor_div(grid.phase + index * part, grid.den).unwrap_or(0);
     (grid.origin + ticks) as i64
 }

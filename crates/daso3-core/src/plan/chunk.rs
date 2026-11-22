@@ -12,13 +12,13 @@ use super::cells::{Key, frame_columns, values};
 use super::error::{Category, Warning};
 use super::grids::{Exact, Grid};
 use super::lattice::Label;
-use super::numbers::Num;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{Tolerances, adopt, cell_labels, group_names};
 use super::seams::{SeamInput, seams};
 use crate::error::{Arg, Error, Kind, Result, escape};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
+use crate::values::Num;
 use crate::values::exact::rint;
 use crate::values::{DType, Frac};
 
@@ -223,24 +223,24 @@ fn bound<T: Label>(x: T, time: bool) -> Bound {
 /// A step as the frame's value.
 fn step_bound(x: Option<Num>, time: bool) -> Option<Bound> {
     let x = x?;
-    if x.is_nan() {
+    if x.is_null() {
         return None;
     }
     Some(if time {
-        Bound::Ticks(x.f() as i64)
+        Bound::Ticks(x.as_f64() as i64)
     } else {
-        Bound::Num(x.f())
+        Bound::Num(x.as_f64())
     })
 }
 
 /// numpy's `str` of a duration or a number, as an error message shows it.
 fn shown(x: Num, time: bool) -> String {
     if time {
-        format!("{} nanoseconds", x.f() as i64)
+        format!("{} nanoseconds", x.as_f64() as i64)
     } else {
-        match x {
-            Num::I(v) | Num::WI(v) => v.to_string(),
-            _ => super::report::python_float(x.f()),
+        match x.int_value() {
+            Some(v) => v.to_string(),
+            None => super::report::python_float(x.as_f64()),
         }
     }
 }
@@ -382,7 +382,13 @@ fn plan_as<T: Label>(
     out.tolerance_spread =
         (0..n).any(|k| judged.by_tolerance[k] && judged.keep[k] && judged.seam[k] > 1.5 + 1e-9);
     *spread = out.tolerance_spread;
-    let as_num = |x: f64| if time { Num::I(x as i64) } else { Num::F(x) };
+    let as_num = |x: f64| {
+        if time {
+            Num::i64(x as i64)
+        } else {
+            Num::f64(x)
+        }
+    };
     let dtype_names: Vec<Option<Arc<str>>> = positions
         .iter()
         .map(|&i| {
@@ -497,7 +503,7 @@ fn plan_as<T: Label>(
         }
         while cuts.len() < n_parts {
             cuts.push(Cut {
-                length: Num::I(1),
+                length: Num::i64(1),
                 overlap: None,
             });
         }
@@ -681,7 +687,7 @@ fn plan_as<T: Label>(
 fn plain(x: Length) -> Num {
     match x {
         Length::Num(n) => n,
-        Length::Bytes(b) => Num::F(b),
+        Length::Bytes(b) => Num::f64(b),
     }
 }
 
@@ -736,7 +742,7 @@ fn no_segments<T: Label>(
     let mut best: Option<(usize, f64)> = None;
     for p in 0..n_parts {
         let span = planner.parts.high[p].minus(planner.parts.low[p]).f()
-            + planner.parts.step[p].map_or(f64::NAN, |s| s.abs().f());
+            + planner.parts.step[p].map_or(f64::NAN, |s| s.abs().as_f64());
         if best.is_none_or(|(_, b)| span > b || (b.is_nan() && !span.is_nan())) {
             best = Some((p, span));
         }
@@ -747,7 +753,7 @@ fn no_segments<T: Label>(
     let longest = if time {
         format!("{} s", super::report::python_float(longest / 1e9))
     } else {
-        let int = planner.parts.step[p].is_some_and(|s| matches!(s, Num::I(_) | Num::WI(_)));
+        let int = planner.parts.step[p].is_some_and(Num::is_int);
         let text = if int && T::TICKS {
             (longest as i64).to_string()
         } else {
@@ -801,7 +807,7 @@ fn part_cut<T: Label>(
         Grid::None => rows
             .iter()
             .filter_map(|&k| planner.rows.step[k])
-            .map(|s| s.f().abs())
+            .map(|s| s.as_f64().abs())
             .fold(f64::NAN, f64::min),
     };
     let mut resolve = |x: Length, is_overlap: bool| -> Result<Num> {
@@ -827,9 +833,9 @@ fn part_cut<T: Label>(
         }
         let length = samples as f64 * size_step * sign;
         Ok(if time {
-            Num::I(length as i64)
+            Num::i64(length as i64)
         } else {
-            Num::F(length)
+            Num::f64(length)
         })
     };
     let length = resolve(length, false)?;
@@ -961,7 +967,7 @@ fn packing<T: Label>(planner: &Planner<T>, rows: &[usize], time: bool, step_floa
         .collect();
     let steps: Vec<f64> = order
         .iter()
-        .map(|&k| r.step[k].map_or(f64::NAN, |s| s.f().abs() / scale))
+        .map(|&k| r.step[k].map_or(f64::NAN, |s| s.as_f64().abs() / scale))
         .collect();
     let m = order.len();
     let mut best = f64::NAN;

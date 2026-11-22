@@ -10,11 +10,12 @@
 use std::cmp::Ordering;
 
 use super::numbers::{
-    GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, floor_div, nan_to_num, np_max,
+    GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, nan_to_num, np_max,
 };
 use crate::coords::build::spacing;
 use crate::error::{Error, Result};
-use crate::values::FloatTy;
+use crate::values::exact::checked_floor_div;
+use crate::values::{FloatTy, Num};
 
 /// One tick label of a lattice, in Python ints:
 /// `base + (phase - ((phase - (x - base) * den) // stride + before) * stride) // den`.
@@ -29,9 +30,9 @@ fn tick_label(x: i64, base: i64, stride: i64, den: i64, phase: i64, before: bool
         phase as i128,
     );
     let inner = phase.checked_sub((x - base).checked_mul(den)?)?;
-    let k = floor_div(inner, stride)?.checked_add(i128::from(before))?;
+    let k = checked_floor_div(inner, stride)?.checked_add(i128::from(before))?;
     let num = phase.checked_sub(k.checked_mul(stride)?)?;
-    let found = base.checked_add(floor_div(num, den)?)?;
+    let found = base.checked_add(checked_floor_div(num, den)?)?;
     i64::try_from(found).ok()
 }
 
@@ -80,6 +81,23 @@ pub trait Label: Copy + PartialOrd + Send + Sync + Default + std::fmt::Debug + '
     fn from_f64(v: f64) -> Self;
     /// Whether the label is NaN.
     fn is_nan(self) -> bool;
+
+    /// The label as a number: an int64 tick, or a float64.
+    fn num(self) -> Num {
+        if Self::TICKS {
+            Num::i64(self.as_i128() as i64)
+        } else {
+            Num::f64(self.f())
+        }
+    }
+
+    /// A number as a label (a float truncated to a tick).
+    fn from_num(x: Num) -> Self {
+        match x.int_value() {
+            Some(v) => Self::from_i64(v as i64),
+            None => Self::from_f64(x.as_f64()),
+        }
+    }
 }
 
 impl Label for i64 {

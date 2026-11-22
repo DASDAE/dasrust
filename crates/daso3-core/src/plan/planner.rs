@@ -15,9 +15,11 @@ use super::grids::{Grid, GridRows, exact_label, fit_grids};
 use super::intervals::{Refusal, get_intervals};
 use super::lattice::{Label, Lattice};
 use super::numbers::{
-    GRID_SNAP_RTOL, Num, floor_div, np_max, np_min, num_less, num_max, search, t_max, t_min,
+    GRID_SNAP_RTOL, np_max, np_min, num_less, num_max, search, t_max, t_min, whole,
 };
 use crate::error::{Error, Kind, Result};
+use crate::values::Num;
+use crate::values::exact::checked_floor_div;
 
 /// What the planner reads of the relation, in its row order.
 pub struct Rows<T> {
@@ -111,7 +113,7 @@ fn step_order(a: Option<Num>, b: Option<Num>) -> Ordering {
         (None, None) => Ordering::Equal,
         (None, _) => Ordering::Greater,
         (_, None) => Ordering::Less,
-        (Some(x), Some(y)) => x.cmp(y).unwrap_or(Ordering::Equal),
+        (Some(x), Some(y)) => x.compare(y).unwrap_or(Ordering::Equal),
     }
 }
 
@@ -299,9 +301,9 @@ impl<T: Label> Planner<T> {
     /// A label of the frame as the number numpy reads it.
     fn num(&self, x: T) -> Num {
         if self.kinds.frame_f32 {
-            Num::F32(x.f() as f32)
+            Num::f32(x.f() as f32)
         } else {
-            Num::of(x)
+            x.num()
         }
     }
 
@@ -418,11 +420,11 @@ impl<T: Label> Planner<T> {
         let count = grid.count();
         // `_numbers(np.asarray(...))`: numpy int64 or float64 scalars
         let strong = |x: Num| match x {
-            Num::I(_) | Num::WI(_) => Num::I(x.i()),
-            _ => Num::F(x.f()),
+            Num::Int(..) | Num::PyInt(_) => Num::i64(whole(x)),
+            _ => Num::f64(x.as_f64()),
         };
         let length = strong(cut.length);
-        let hop = cut.overlap.map_or(Num::WI(0), strong);
+        let hop = cut.overlap.map_or(Num::PyInt(0), strong);
         let (firsts, ends): (Vec<i64>, Vec<i64>) = match grid {
             Grid::Exact(g) => {
                 let one = exact_label(g, 0);
@@ -431,21 +433,21 @@ impl<T: Label> Planner<T> {
                 let sign: i64 = if g.num > 0 { 1 } else { -1 };
                 let step = (g.num.abs() / g.den) as i64;
                 let (starts, stops, float) = get_intervals(
-                    Num::WI(0),
-                    Num::WI(sign * (last - one)),
+                    Num::PyInt(0),
+                    Num::PyInt((sign * (last - one)).into()),
                     length,
                     Some(hop),
-                    Some(Num::WI(step)),
+                    Some(Num::PyInt(step.into())),
                     keep,
-                    Some(Num::WI(sign * (after - last))),
+                    Some(Num::PyInt((sign * (after - last)).into())),
                     false,
                 )?;
                 // an integer label is in a window from the first tick at or past its edge
                 let index = |x: Num| -> i64 {
                     let whole = if float {
-                        x.f().ceil() as i64
+                        x.as_f64().ceil() as i64
                     } else {
-                        x.to::<i64>()
+                        i64::from_num(x)
                     };
                     let edge = one as i128 + sign as i128 * whole as i128;
                     g.index_of(edge, true) as i64
@@ -459,16 +461,16 @@ impl<T: Label> Planner<T> {
                 let step = g.step.abs();
                 let span = (count - 1) as f64 * step;
                 let (starts, stops, _) = get_intervals(
-                    Num::WF(0.0),
-                    Num::F(span),
+                    Num::PyFloat(0.0),
+                    Num::f64(span),
                     length,
                     Some(hop),
-                    Some(Num::F(step)),
+                    Some(Num::f64(step)),
                     keep,
                     None,
                     false,
                 )?;
-                let at = |x: Num| (x.f() / step - 1e-9).ceil() as i64;
+                let at = |x: Num| (x.as_f64() / step - 1e-9).ceil() as i64;
                 (
                     starts.iter().map(|&x| at(x)).collect(),
                     stops.iter().map(|&x| at(x)).collect(),
@@ -499,11 +501,11 @@ impl<T: Label> Planner<T> {
         let tick = |x: Num| -> T {
             if T::TICKS {
                 match x {
-                    Num::I(v) | Num::WI(v) => T::from_i64(v),
-                    _ => T::from_f64(x.f().ceil()),
+                    Num::Int(v, _) | Num::PyInt(v) => T::from_i64(v as i64),
+                    _ => T::from_f64(x.as_f64().ceil()),
                 }
             } else {
-                T::from_f64(x.f())
+                T::from_f64(x.as_f64())
             }
         };
         let (low, end_t) = (tick(inside), tick(end));
@@ -516,13 +518,13 @@ impl<T: Label> Planner<T> {
         let at_last = T::lattice(last.plus(bump), lat, k, true)?;
         let at_end = T::lattice(end_t, lat, k, true)?;
         let top = t_min(at_last, at_end);
-        let eq = |a: Num, b: Option<T>| b.is_some_and(|b| a.eq(Num::of(b)));
+        let eq = |a: Num, b: Option<T>| b.is_some_and(|b| a.num_eq(b.num()));
         let mut lo = if eq(inside, self.kept.own_min[k]) {
             low
         } else {
             on_grid
         };
-        let mut hi = if at_last < at_end && eq(Num::of(last), self.kept.own_max[k]) {
+        let mut hi = if at_last < at_end && eq(last.num(), self.kept.own_max[k]) {
             last
         } else {
             top
@@ -539,12 +541,8 @@ impl<T: Label> Planner<T> {
             if lowf < endf - bumpf {
                 short = np_max(short, lowf);
             }
-            let lo_f = if Num::of(first).lt(start) {
-                inner
-            } else {
-                lowf
-            };
-            let hi_f = if Num::of(last).lt(end) { lastf } else { short };
+            let lo_f = if first.num().lt(start) { inner } else { lowf };
+            let hi_f = if last.num().lt(end) { lastf } else { short };
             lo = T::from_f64(lo_f);
             hi = T::from_f64(hi_f);
         }
@@ -565,15 +563,15 @@ impl<T: Label> Planner<T> {
         let k = &self.kept;
         let m = k.rows.len();
         let mut plain = vec![false; m];
-        let mut edge = vec![Num::I(0); m];
+        let mut edge = vec![Num::i64(0); m];
         for i in 0..m {
             let (lo, hi) = (self.rows.lo[k.rows[i]], self.rows.hi[k.rows[i]]);
             let own = |a: T, b: Option<T>| b.is_some_and(|b| same(a, b));
             plain[i] = k.lat.stride_f[i] == 0.0 || (own(lo, k.own_min[i]) && own(hi, k.own_max[i]));
             edge[i] = if T::TICKS {
-                Num::of(hi)
+                hi.num()
             } else {
-                Num::F(hi.f() + 2.0 * GRID_SNAP_RTOL * k.lat.width[i])
+                Num::f64(hi.f() + 2.0 * GRID_SNAP_RTOL * k.lat.width[i])
             };
         }
         Plain {
@@ -625,8 +623,8 @@ impl<T: Label> Planner<T> {
     ) -> Result<Slot<T>> {
         let k = &self.kept;
         let (a, b) = (k.offsets[part], k.offsets[part + 1]);
-        let s1: Vec<Num> = (a..b).map(|i| Num::of(self.rows.lo[k.rows[i]])).collect();
-        let s2: Vec<Num> = (a..b).map(|i| Num::of(self.rows.hi[k.rows[i]])).collect();
+        let s1: Vec<Num> = (a..b).map(|i| self.rows.lo[k.rows[i]].num()).collect();
+        let s2: Vec<Num> = (a..b).map(|i| self.rows.hi[k.rows[i]].num()).collect();
         let last_row = s1.len() as i64 - 1;
         let mut pairs: Vec<(usize, usize)> = vec![];
         for w in 0..starts.len() {
@@ -645,9 +643,7 @@ impl<T: Label> Planner<T> {
         let mut hi: Vec<T> = vec![];
         if regular {
             let whole = pairs.iter().all(|&(w, src)| {
-                plain.plain[src]
-                    && starts[w].le(Num::of(lo_of(src)))
-                    && plain.edge[src].lt(stops[w])
+                plain.plain[src] && starts[w].le(lo_of(src).num()) && plain.edge[src].lt(stops[w])
             });
             for &(w, src) in &pairs {
                 if whole {
@@ -662,8 +658,8 @@ impl<T: Label> Planner<T> {
             }
         } else {
             for &(w, src) in &pairs {
-                lo.push(t_max(lo_of(src), starts[w].to::<T>()));
-                hi.push(t_min(hi_of(src), stops[w].to::<T>()));
+                lo.push(t_max(lo_of(src), T::from_num(starts[w])));
+                hi.push(t_min(hi_of(src), T::from_num(stops[w])));
             }
         }
         // a member whose window holds none of its samples drops (#1008)
@@ -699,7 +695,7 @@ impl<T: Label> Planner<T> {
                 }
                 (s, e)
             } else {
-                (starts[w].to::<T>(), stops[w].to::<T>())
+                (T::from_num(starts[w]), T::from_num(stops[w]))
             };
             slot.starts.push(start);
             slot.stops.push(stop);
@@ -1098,7 +1094,7 @@ pub fn carry_grids(
         let (num, den, phase) = (num as i128, den as i128, phase as i128);
         let (lo, hi) = (sources.low[row], sources.high[row]);
         let (start, end) = if num < 0 { (hi, lo) } else { (lo, hi) };
-        let Some(step) = floor_div(phase + (count as i128 - 1) * num, den) else {
+        let Some(step) = checked_floor_div(phase + (count as i128 - 1) * num, den) else {
             continue;
         };
         if start + step == end {
@@ -1112,7 +1108,7 @@ pub fn carry_grids(
     let span = |l: &(i128, i128, i128, i128), low: i128, high: i128| -> (i128, i128) {
         let (num, den, _, ideal) = *l;
         let (top, bottom) = ((high + 1) * den - ideal, low * den - ideal);
-        let fl = |a: i128, b: i128| floor_div(a, b).unwrap_or(0);
+        let fl = |a: i128, b: i128| checked_floor_div(a, b).unwrap_or(0);
         if num > 0 {
             (-fl(-bottom, num), -fl(-top, num) - 1)
         } else {

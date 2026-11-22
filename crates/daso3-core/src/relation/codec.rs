@@ -17,64 +17,64 @@ use super::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Rows}
 #[derive(Debug)]
 pub struct Malformed;
 
-type Read<T> = Result<T, Malformed>;
+pub(crate) type Read<T> = Result<T, Malformed>;
 
-struct W(Vec<u8>);
+pub(crate) struct W(pub Vec<u8>);
 
 impl W {
-    fn u64(&mut self, x: u64) {
+    pub(crate) fn u64(&mut self, x: u64) {
         self.0.extend_from_slice(&x.to_le_bytes());
     }
-    fn i64(&mut self, x: i64) {
+    pub(crate) fn i64(&mut self, x: i64) {
         self.0.extend_from_slice(&x.to_le_bytes());
     }
-    fn f64(&mut self, x: f64) {
+    pub(crate) fn f64(&mut self, x: f64) {
         self.0.extend_from_slice(&x.to_le_bytes());
     }
-    fn u8(&mut self, x: u8) {
+    pub(crate) fn u8(&mut self, x: u8) {
         self.0.push(x);
     }
-    fn str(&mut self, s: &str) {
+    pub(crate) fn str(&mut self, s: &str) {
         self.u64(s.len() as u64);
         self.0.extend_from_slice(s.as_bytes());
     }
-    fn opt_str(&mut self, s: Option<&str>) {
+    pub(crate) fn opt_str(&mut self, s: Option<&str>) {
         self.u8(u8::from(s.is_some()));
         if let Some(s) = s {
             self.str(s);
         }
     }
-    fn opt_i64(&mut self, x: Option<i64>) {
+    pub(crate) fn opt_i64(&mut self, x: Option<i64>) {
         self.u8(u8::from(x.is_some()));
         if let Some(x) = x {
             self.i64(x);
         }
     }
-    fn valid(&mut self, a: &dyn Array) {
+    pub(crate) fn valid(&mut self, a: &dyn Array) {
         self.u64(a.len() as u64);
         for i in 0..a.len() {
             self.u8(u8::from(a.is_valid(i)));
         }
     }
-    fn ints(&mut self, a: &Int64Array) {
+    pub(crate) fn ints(&mut self, a: &Int64Array) {
         self.valid(a);
         for i in 0..a.len() {
             self.i64(if a.is_valid(i) { a.value(i) } else { 0 });
         }
     }
-    fn floats(&mut self, a: &Float64Array) {
+    pub(crate) fn floats(&mut self, a: &Float64Array) {
         self.valid(a);
         for i in 0..a.len() {
             self.f64(if a.is_valid(i) { a.value(i) } else { 0.0 });
         }
     }
-    fn bools(&mut self, a: &BooleanArray) {
+    pub(crate) fn bools(&mut self, a: &BooleanArray) {
         self.valid(a);
         for i in 0..a.len() {
             self.u8(u8::from(a.is_valid(i) && a.value(i)));
         }
     }
-    fn codes(&mut self, a: &UInt32Array) {
+    pub(crate) fn codes(&mut self, a: &UInt32Array) {
         self.valid(a);
         for i in 0..a.len() {
             self.u64(if a.is_valid(i) {
@@ -84,13 +84,13 @@ impl W {
             });
         }
     }
-    fn strs(&mut self, a: &StringArray) {
+    pub(crate) fn strs(&mut self, a: &StringArray) {
         self.valid(a);
         for i in 0..a.len() {
             self.str(if a.is_valid(i) { a.value(i) } else { "" });
         }
     }
-    fn bound(&mut self, b: &Option<Bound>) {
+    pub(crate) fn bound(&mut self, b: &Option<Bound>) {
         match b {
             None => self.u8(0),
             Some(Bound::Num(x)) => {
@@ -107,7 +107,7 @@ impl W {
             }
         }
     }
-    fn bounds(&mut self, b: &Bounds) {
+    pub(crate) fn bounds(&mut self, b: &Bounds) {
         match b {
             Bounds::Num(a) => {
                 self.u8(0);
@@ -125,10 +125,10 @@ impl W {
     }
 }
 
-struct R<'a>(&'a [u8]);
+pub(crate) struct R<'a>(pub &'a [u8]);
 
 impl R<'_> {
-    fn take(&mut self, n: usize) -> Read<&[u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Read<&[u8]> {
         if self.0.len() < n {
             return Err(Malformed);
         }
@@ -136,50 +136,50 @@ impl R<'_> {
         self.0 = b;
         Ok(a)
     }
-    fn u64(&mut self) -> Read<u64> {
+    pub(crate) fn u64(&mut self) -> Read<u64> {
         Ok(u64::from_le_bytes(
             self.take(8)?.try_into().map_err(|_| Malformed)?,
         ))
     }
-    fn i64(&mut self) -> Read<i64> {
+    pub(crate) fn i64(&mut self) -> Read<i64> {
         Ok(i64::from_le_bytes(
             self.take(8)?.try_into().map_err(|_| Malformed)?,
         ))
     }
-    fn f64(&mut self) -> Read<f64> {
+    pub(crate) fn f64(&mut self) -> Read<f64> {
         Ok(f64::from_le_bytes(
             self.take(8)?.try_into().map_err(|_| Malformed)?,
         ))
     }
-    fn u8(&mut self) -> Read<u8> {
+    pub(crate) fn u8(&mut self) -> Read<u8> {
         Ok(self.take(1)?[0])
     }
-    fn len(&mut self) -> Read<usize> {
+    pub(crate) fn len(&mut self) -> Read<usize> {
         usize::try_from(self.u64()?).map_err(|_| Malformed)
     }
-    fn str(&mut self) -> Read<String> {
+    pub(crate) fn str(&mut self) -> Read<String> {
         let n = self.len()?;
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Malformed)
     }
-    fn opt_str(&mut self) -> Read<Option<Arc<str>>> {
+    pub(crate) fn opt_str(&mut self) -> Read<Option<Arc<str>>> {
         Ok(if self.u8()? == 1 {
             Some(Arc::from(self.str()?))
         } else {
             None
         })
     }
-    fn opt_i64(&mut self) -> Read<Option<i64>> {
+    pub(crate) fn opt_i64(&mut self) -> Read<Option<i64>> {
         Ok(if self.u8()? == 1 {
             Some(self.i64()?)
         } else {
             None
         })
     }
-    fn valid(&mut self) -> Read<Vec<bool>> {
+    pub(crate) fn valid(&mut self) -> Read<Vec<bool>> {
         let n = self.len()?;
         Ok(self.take(n)?.iter().map(|&x| x == 1).collect())
     }
-    fn ints(&mut self) -> Read<Int64Array> {
+    pub(crate) fn ints(&mut self) -> Read<Int64Array> {
         let valid = self.valid()?;
         let mut out = vec![];
         for v in valid {
@@ -188,7 +188,7 @@ impl R<'_> {
         }
         Ok(Int64Array::from(out))
     }
-    fn floats(&mut self) -> Read<Float64Array> {
+    pub(crate) fn floats(&mut self) -> Read<Float64Array> {
         let valid = self.valid()?;
         let mut out = vec![];
         for v in valid {
@@ -197,7 +197,7 @@ impl R<'_> {
         }
         Ok(Float64Array::from(out))
     }
-    fn bools(&mut self) -> Read<BooleanArray> {
+    pub(crate) fn bools(&mut self) -> Read<BooleanArray> {
         let valid = self.valid()?;
         let mut out = vec![];
         for v in valid {
@@ -206,7 +206,7 @@ impl R<'_> {
         }
         Ok(BooleanArray::from(out))
     }
-    fn codes(&mut self) -> Read<UInt32Array> {
+    pub(crate) fn codes(&mut self) -> Read<UInt32Array> {
         let valid = self.valid()?;
         let mut out = vec![];
         for v in valid {
@@ -215,7 +215,7 @@ impl R<'_> {
         }
         Ok(UInt32Array::from(out))
     }
-    fn strs(&mut self) -> Read<StringArray> {
+    pub(crate) fn strs(&mut self) -> Read<StringArray> {
         let valid = self.valid()?;
         let mut out = vec![];
         for v in valid {
@@ -224,7 +224,7 @@ impl R<'_> {
         }
         Ok(StringArray::from(out))
     }
-    fn bound(&mut self) -> Read<Option<Bound>> {
+    pub(crate) fn bound(&mut self) -> Read<Option<Bound>> {
         Ok(match self.u8()? {
             0 => None,
             1 => Some(Bound::Num(self.f64()?)),
@@ -233,7 +233,7 @@ impl R<'_> {
             _ => return Err(Malformed),
         })
     }
-    fn bounds(&mut self) -> Read<Bounds> {
+    pub(crate) fn bounds(&mut self) -> Read<Bounds> {
         Ok(match self.u8()? {
             0 => Bounds::Num(self.floats()?),
             1 => Bounds::Ticks(self.ints()?),
@@ -544,11 +544,12 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    #[test]
-    fn round_trip_keeps_rows_defs_and_side() {
+    /// Two rows: a file row holding a distance coordinate and a hive
+    /// attr, and a memory row holding neither.
+    pub(crate) fn sample() -> Relation {
         let mut defs = Defs::default();
         let def = Def {
             key: Arc::from("fp:abc"),
@@ -605,13 +606,18 @@ mod tests {
             units: None,
             values: AttrValues::Str(StringArray::from(vec![Some("a"), None])),
         }];
-        let rel = Relation {
+        Relation {
             rows,
             coords: vec![col],
             attrs,
             defs: Arc::new(defs),
             side: Arc::new(side),
-        };
+        }
+    }
+
+    #[test]
+    fn round_trip_keeps_rows_defs_and_side() {
+        let rel = sample();
         let back = decode(&encode(&rel)).expect("decodes");
         assert_eq!(back.len(), 2);
         assert_eq!(back.rows.source_path.value(1), "memorypatch://x");

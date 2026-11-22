@@ -6,14 +6,15 @@
 
 use std::sync::Arc;
 
+use daso3_core::assemble::{self, Mode, collapse};
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::along::Units;
 use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo, Stretch};
+use daso3_core::plan::derived;
 use daso3_core::plan::error::{Category, Result as PlanResult};
 use daso3_core::plan::numbers::Num;
 use daso3_core::plan::report::Tolerances;
 use daso3_core::plan::seams::Tolerance;
-use daso3_core::plan::{collapse, derived};
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Relation, Resolver};
 use pyo3::prelude::*;
@@ -27,46 +28,27 @@ use super::{Source, State, dascore_error, spool_of, state};
 use crate::convert::numpy;
 use crate::py::Maybe;
 
-/// How a plan's outputs are assembled.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
-    /// Members laid end to end, labelled on their stretch's grid.
-    Chunk,
-    /// Members joined as dascore's `concatenate_planned` joins them.
-    Concat,
-}
-
-/// A plan's outputs, and what assembles each from its members.
+/// A plan's outputs, and what assembles each from its members: the
+/// engine's plan, the spool its members load through, and what the merge
+/// of them takes from Python.
 pub struct Planned {
-    pub mode: Mode,
-    /// Rows per output, for a concatenation.
-    pub count: Option<usize>,
+    pub plan: assemble::Planned,
     /// The spool the plan was made over, whose rows the members are.
     pub parent: Py<State>,
     /// Selections a member takes once its parent loads it: a collapsed
     /// plan's own view's.
     pub outer: Py<PyTuple>,
-    /// A collapsed plan, whose members load from their sources without
-    /// the parent's selections, which their windows already state.
-    pub raw: bool,
-    /// Per row: the row keeps its source's own range along the dimension,
-    /// as dascore's member rows do (`_with_source_range`); None where
-    /// the plan's selections withhold it from every row.
-    pub ranged: Option<Vec<bool>>,
-    /// Per row: the frame the row came from kept its untrimmed envelope
-    /// along the dimension (`_source_envelopes`).
-    pub enveloped: Vec<bool>,
-    /// Per row: its envelope along the dimension is in the units a plan
-    /// restated it in, not its source's (`_{dim}_units_source`).
-    pub restated: Vec<bool>,
-    pub rows: Arc<Relation>,
-    pub dim: String,
-    pub conflict: Py<PyAny>,
+    /// The merge's options, for a chunk.
     pub merge: Py<PyDict>,
-    /// Each output's slice of its stretch's grid, for a chunk.
-    pub stretches: Vec<Option<Stretch>>,
-    /// Each output's members, in plan order.
-    pub members: Vec<Vec<Member>>,
+}
+
+/// A conflict policy as dascore spells it.
+pub fn conflict_name(conflict: Conflict) -> &'static str {
+    match conflict {
+        Conflict::Raise => "raise",
+        Conflict::Drop => "drop",
+        Conflict::KeepFirst => "keep_first",
+    }
 }
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -456,20 +438,22 @@ pub fn spool_chunk<'py>(
     merge_kwargs.set_item("tolerance", host.tolerances.gap.as_ref())?;
     merge_kwargs.set_item("max_shift", max_shift)?;
     let source = Planned {
-        mode: Mode::Chunk,
-        count: None,
+        plan: assemble::Planned {
+            mode: Mode::Chunk,
+            count: None,
+            conflict: conflict_kind,
+            rows: rel,
+            dim: name,
+            raw: collapsing,
+            ranged: over.ranged,
+            enveloped: over.enveloped,
+            restated: over.restated,
+            stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
+            members,
+        },
         parent: over.parent,
         outer: over.outer,
-        raw: collapsing,
-        ranged: over.ranged,
-        enveloped: over.enveloped,
-        restated: over.restated,
-        rows: rel,
-        dim: name,
-        conflict: conflict.unbind(),
         merge: merge_kwargs.unbind(),
-        stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
-        members,
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
@@ -574,23 +558,31 @@ pub fn load_output<'py>(
     planned: &Planned,
     output: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dim = &planned.dim;
+    let plan = &planned.plan;
+    let dim = &plan.dim;
     let parent = planned.parent.get();
-    let members = &planned.members[output];
+    let members = &plan.members[output];
     let quantity = python!(py, "dascore.units", "get_quantity")?;
-    let local = !planned.raw && parent.local(py)?;
+    let local = !plan.raw && parent.local(py)?;
     let mut patches = vec![];
     for m in members {
-        let time = match &m.lo {
-            End::Ticks(_) => Some(is_time(&planned.rows, dim, m.row)),
-            _ => None,
+        let time = plan.time(m);
+        let window = match plan.window(m) {
+            Some((lo, hi)) => Some((value_of(py, &lo, time)?, value_of(py, &hi, time)?)),
+            None => None,
         };
-        let window = window(py, m, time)?;
-        let trims = trims(py, planned, m, window.as_ref(), time)?;
-        let mut patch = if planned.raw {
-            super::load::source(py, parent, &planned.rows, m.row, Some(&trims))?
+        let trims = PyDict::new(py);
+        for t in plan.trims(m) {
+            let end = |b: Option<End>| match b {
+                Some(b) => value_of(py, &b, t.time),
+                None => Ok(py.None().into_bound(py)),
+            };
+            trims.set_item(&t.dim, PyList::new(py, [end(t.lo)?, end(t.hi)?])?)?;
+        }
+        let mut patch = if plan.raw {
+            super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?
         } else {
-            super::load::patch(py, parent, &planned.rows, m.row)?
+            super::load::patch(py, parent, &plan.rows, m.row)?
         };
         let outer = planned.outer.bind(py);
         if !outer.is_empty() {
@@ -659,7 +651,7 @@ pub fn load_output<'py>(
             // a file read the plan's window leaves empty is no patch
             let axis: usize = patch.call_method1("get_axis", (dim,))?.extract()?;
             let length: usize = patch.getattr("shape")?.get_item(axis)?.extract()?;
-            let file = planned.rows.rows.resolver.value(m.row) == Resolver::File as u8;
+            let file = plan.rows.rows.resolver.value(m.row) == Resolver::File as u8;
             if length == 0 && file {
                 let msg = "No patch remained after applying load filters; the requested range \
                            may have trimmed it to nothing.";
@@ -668,8 +660,8 @@ pub fn load_output<'py>(
         }
         patches.push(patch);
     }
-    if planned.mode == Mode::Concat {
-        return concatenated(py, planned, patches);
+    if plan.mode == Mode::Concat {
+        return concatenated(py, plan, patches);
     }
     // members merge into the first data units any states (`plan_data_units`)
     let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
@@ -691,7 +683,7 @@ pub fn load_output<'py>(
         }
     }
     let row = PyDict::new(py);
-    if let Some(s) = &planned.stretches[output] {
+    if let Some(s) = &plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
     // relabelling is part of the merge the plan named, not another operation
@@ -713,116 +705,13 @@ pub fn load_output<'py>(
         return stretched(patches.remove(0));
     }
     // members in the output coordinate's order
-    let descending = members.iter().all(|m| {
-        matches!(m.step, Some(End::Num(x)) if x < 0.0)
-            || matches!(m.step, Some(End::Ticks(x)) if x < 0)
-    });
-    let mut order: Vec<usize> = (0..members.len()).collect();
-    let key = |m: &Member| match m.lo {
-        End::Num(x) => x,
-        End::Ticks(t) => t as f64,
-        End::Str(_) => 0.0,
-    };
-    order.sort_by(|&a, &b| {
-        let (x, y) = (key(&members[a]), key(&members[b]));
-        let o = x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal);
-        if descending { o.reverse() } else { o }
-    });
-    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|&k| patches[k].clone()).collect();
+    let patches: Vec<Bound<'py, PyAny>> = plan
+        .order(output)
+        .iter()
+        .map(|&k| patches[k].clone())
+        .collect();
     let merged = merge(py, planned, &patches)?;
     stretched(merged)
-}
-
-/// A member's window as a load trims it, where its row was cut: a float
-/// bound known only to rounding widened by a tenth of a step
-/// (`_row_bounds`).
-#[allow(clippy::type_complexity)]
-fn window<'py>(
-    py: Python<'py>,
-    m: &Member,
-    time: Option<bool>,
-) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
-    if !m.modified {
-        return Ok(None);
-    }
-    let pad = match (&m.lo, &m.step) {
-        (End::Num(_), Some(End::Num(s))) if !s.is_nan() => s.abs() * READ_PAD,
-        _ => 0.0,
-    };
-    let widened = |b: &End, by: f64| match b {
-        End::Num(x) => End::Num(x + by),
-        other => other.clone(),
-    };
-    Ok(Some((
-        value_of(py, &widened(&m.lo, -pad), time)?,
-        value_of(py, &widened(&m.hi, pad), time)?,
-    )))
-}
-
-/// The share of a step a float window is widened by (`_READ_PAD`).
-const READ_PAD: f64 = 0.1;
-
-/// A member's ranges along each of its row's dimensions where the row
-/// was cut, the plan's own its window unless the source spells its units
-/// otherwise (`PlanResolver._load_member`): a collapsed plan's member is
-/// read with them as hints, and one loaded under a sample or relative
-/// selection is trimmed to them after.
-fn trims<'py>(
-    py: Python<'py>,
-    planned: &Planned,
-    m: &Member,
-    window: Option<&(Bound<'py, PyAny>, Bound<'py, PyAny>)>,
-    time: Option<bool>,
-) -> PyResult<Bound<'py, PyDict>> {
-    use arrow_array::Array;
-    let out = PyDict::new(py);
-    let cut =
-        m.modified || (planned.mode == Mode::Concat && planned.rows.rows.modified.value(m.row));
-    if !cut {
-        return Ok(out);
-    }
-    let rel = &planned.rows;
-    let i = m.row;
-    let dims = if rel.rows.dims.is_valid(i) {
-        rel.rows.dims.value(i)
-    } else {
-        ""
-    };
-    for dim in dims.split(',').filter(|d| !d.is_empty()) {
-        if dim == planned.dim {
-            let Some((lo, hi)) = window else {
-                continue;
-            };
-            let own = rel
-                .coords_named(dim)
-                .find(|c| c.held(i))
-                .and_then(|c| c.units.is_valid(i).then(|| c.units.value(i).to_string()));
-            let same = m.units.is_none() || own.as_deref() == m.units.as_deref();
-            if same && !planned.restated[i] {
-                out.set_item(dim, PyList::new(py, [lo, hi])?)?;
-            }
-            continue;
-        }
-        let Some(c) = rel.coords_named(dim).find(|c| c.held(i)) else {
-            continue;
-        };
-        let family_time = Some(c.family == daso3_core::relation::Family::Time);
-        let ends = [c.lo.get(i), c.hi.get(i)]
-            .iter()
-            .map(|b| match b {
-                Some(b) => value_of(py, b, family_time.or(time)),
-                None => Ok(py.None().into_bound(py)),
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        out.set_item(dim, PyList::new(py, ends)?)?;
-    }
-    Ok(out)
-}
-
-/// Whether a row's ticks along a plan dimension are absolute times.
-fn is_time(rel: &Relation, dim: &str, row: usize) -> bool {
-    rel.coords_named(dim)
-        .any(|c| c.held(row) && c.family == daso3_core::relation::Family::Time)
 }
 
 /// Members merged along the plan's dimension, as dascore's assembler
@@ -834,7 +723,7 @@ fn merge<'py>(
     planned: &Planned,
     patches: &[Bound<'py, PyAny>],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dim = planned.dim.as_str();
+    let dim = planned.plan.dim.as_str();
     let mut target: Option<Bound<'py, PyAny>> = None;
     let mut aligned = vec![];
     let dims: Bound<'py, PyAny> = patches[0].getattr("dims")?;
@@ -1018,20 +907,22 @@ pub fn spool_concatenate<'py>(
     let outputs_rel = derived::concatenated(&rel, &plan, &name, &stale, &token, conflict_kind);
     let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
     let source = Planned {
-        mode: Mode::Concat,
-        count,
+        plan: assemble::Planned {
+            mode: Mode::Concat,
+            count,
+            conflict: conflict_kind,
+            rows: rel,
+            dim: name,
+            raw: collapsing,
+            ranged: over.ranged,
+            enveloped: over.enveloped,
+            restated: over.restated,
+            stretches: vec![None; plan.outputs.len()],
+            members,
+        },
         parent: over.parent,
         outer: over.outer,
-        raw: collapsing,
-        ranged: over.ranged,
-        enveloped: over.enveloped,
-        restated: over.restated,
-        rows: rel,
-        dim: name,
-        conflict: conflict.unbind(),
         merge: PyDict::new(py).unbind(),
-        stretches: vec![None; plan.outputs.len()],
-        members,
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
@@ -1049,11 +940,11 @@ pub fn spool_concatenate<'py>(
 /// sample per member) and the data laid end to end.
 fn concatenated<'py>(
     py: Python<'py>,
-    planned: &Planned,
+    plan: &assemble::Planned,
     patches: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dim = planned.dim.as_str();
-    let conflict = planned.conflict.bind(py);
+    let dim = plan.dim.as_str();
+    let conflict = PyString::new(py, conflict_name(plan.conflict));
     let mut patches: Vec<Bound<'py, PyAny>> = patches
         .into_iter()
         .map(|p| p.call_method0("drop_private_coords"))
@@ -1149,7 +1040,7 @@ fn concatenated<'py>(
         )
     };
     let kwargs = PyDict::new(py);
-    kwargs.set_item("conflict", conflict)?;
+    kwargs.set_item("conflict", &conflict)?;
     let mut attrs = python!(py, "dascore.utils.attrs", "combine_patch_attrs")?
         .call((attrs_of(&patches)?,), Some(&kwargs))?;
     // data units: the first any member states, the rest converted
@@ -1181,8 +1072,8 @@ fn concatenated<'py>(
         attrs = attrs.call_method("update", (), Some(&update))?;
     }
     let arguments = PyDict::new(py);
-    arguments.set_item("arguments", ((dim, planned.count),))?;
-    arguments.set_item("conflict", conflict)?;
+    arguments.set_item("arguments", ((dim, plan.count),))?;
+    arguments.set_item("conflict", &conflict)?;
     let operation =
         python!(py, "dascore.utils.identity", "operation_id")?.call1(("Concatenate", arguments))?;
     let first = patches[0].clone();
@@ -1461,86 +1352,38 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
 /// them (`collapse_working_df`). With them, the spool they load through
 /// and the view's selections, which each member then takes.
 fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
-    let Source::Plan(plan) = &s.source else {
+    let Source::Plan(planned) = &s.source else {
         return Ok(None);
     };
+    let plan = &planned.plan;
     if plan.dim != name {
         return Ok(None);
     }
     // a concatenation that dropped or picked among conflicting attrs has
     // members still holding them all, so it plans over its outputs
-    let lossy = plan.mode == Mode::Concat && plan.conflict.bind(py).extract::<String>()? != "raise";
-    if lossy {
+    if plan.mode == Mode::Concat && plan.conflict != Conflict::Raise {
         return Ok(None);
     }
     // members load under sample or relative selections, the view's or
     // those the plan's members take, which bare member rows would drop
-    let parent = plan.parent.get().residuals.bind(py);
-    for r in [s.residuals.bind(py), plan.outer.bind(py), parent]
-        .into_iter()
-        .flat_map(|x| x.iter())
-    {
+    let outer = planned.outer.bind(py);
+    for r in outer.iter() {
         if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
             return Ok(None);
         }
     }
+    if s.local(py)? || planned.parent.get().local(py)? {
+        return Ok(None);
+    }
     let presented = s.engine(py, |v| v.realized())?;
-    let present: std::collections::HashSet<i64> =
-        presented.rows.patch_row.values().iter().copied().collect();
-    // the members in plan order, whatever order the view presents
-    let mut picked: Vec<usize> = vec![];
-    let mut windows: Vec<&Member> = vec![];
-    for (output, held) in plan.members.iter().enumerate() {
-        if !present.contains(&(output as i64 + 1)) {
-            continue;
-        }
-        for m in held {
-            picked.push(m.row);
-            windows.push(m);
-        }
-    }
-    let mut members = plan.rows.take(&picked);
-    let mut restated: Vec<bool> = picked.iter().map(|&i| plan.restated[i]).collect();
-    if plan.mode == Mode::Chunk {
-        let (rows, moved) = collapse::trimmed(members, name, &windows);
-        members = rows;
-        restated.iter_mut().zip(moved).for_each(|(r, m)| *r |= m);
-    }
-    // a frame of members is ordered as it stands, which says where each
-    // row the selections keep came from
-    members.rows.ordinal = arrow_array::Int64Array::from_iter_values(0..members.len() as i64);
-    let base = Arc::new(Memory::of(members));
-    let view = View::new(
-        base,
-        Spec {
-            log: s.view.spec.log.clone(),
-            ..Spec::default()
-        },
-    );
-    let rel = view.realized().map_err(|e| super::index_error(py, e))?;
-    let cands = view.ordered().map_err(|e| super::index_error(py, e))?;
-    let from: Vec<usize> = (0..rel.len())
-        .map(|j| picked[rel.rows.ordinal.value(j) as usize])
-        .collect();
-    let at: Vec<usize> = (0..rel.len())
-        .map(|j| rel.rows.ordinal.value(j) as usize)
-        .collect();
-    let restated: Vec<bool> = at.iter().map(|&k| restated[k]).collect();
-    let enveloped: Vec<bool> = from.iter().map(|&i| plan.enveloped[i]).collect();
-    let carried: Option<Vec<bool>> = plan
-        .ranged
-        .as_ref()
-        .map(|r| from.iter().map(|&i| r[i]).collect());
-    // a source's labels place no window restated in the plan's units
-    let sourced = (0..rel.len())
-        .map(|j| !restated[j] && (enveloped[j] || carried.as_ref().is_some_and(|r| r[j])))
-        .collect();
+    let m = collapse::members(plan, &presented, &s.view.spec.log)
+        .map_err(|e| super::index_error(py, e))?;
     // the members' own ranges, unless the view's selections withhold them
     let ranged = if value_ranges_on(py, s.residuals.bind(py), name)? {
-        carried.or_else(|| {
+        m.ranged.or_else(|| {
             Some(
-                (0..rel.len())
-                    .map(|j| !rel.rows.modified.value(j))
+                (0..m.rel.len())
+                    .map(|j| !m.rel.rows.modified.value(j))
                     .collect(),
             )
         })
@@ -1548,15 +1391,15 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         None
     };
     Ok(Some(Over {
-        rel,
-        cands,
-        parent: plan.parent.clone_ref(py),
+        rel: m.rel,
+        cands: m.cands,
+        parent: planned.parent.clone_ref(py),
         outer: s.residuals.clone_ref(py),
         raw: true,
-        sourced,
+        sourced: m.sourced,
         ranged,
-        enveloped,
-        restated,
+        enveloped: m.enveloped,
+        restated: m.restated,
     }))
 }
 

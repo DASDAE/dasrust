@@ -407,11 +407,9 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
 "dascore.utils.patch._concatenate_group" = "7e7a9ab48dcd4c28d5448d0dd33f3d2c"
 "dascore.core.spool.Spool._plan_frames" = "e08908fa6dff559636b9ab39469251a7"
-"dascore.io.index.planned.PlanResolver._load_member" = "45049b9e344ed93444b134e8dc5d49f0"
 "dascore.io.index.planned._trim_loaded_member" = "009885170ffaaac99cb13e8be505212a"
 "dascore.io.index.planned._with_source_range" = "41a2154f4a039e4fdf386ba6242ced72"
 "dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
-"dascore.utils.patch_assembly._row_bounds" = "bb2c06bf19447b1ffc09ee978281199f"
 "dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
 "dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
 "dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
@@ -735,7 +733,11 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.io.index.planned._trim_to_member_windows" = "f253d54177cc3b1a0dbc51e73a4a0ff8"
 "dascore.io.index.planned._extrema" = "7d12050a13d341bf61b9820e69ffb6ed"
 
-["crates/daso3-core/src/plan/collapse.rs"]
+["crates/daso3-core/src/assemble/mod.rs"]
+"dascore.io.index.planned.PlanResolver._load_member" = "45049b9e344ed93444b134e8dc5d49f0"
+"dascore.utils.patch_assembly._row_bounds" = "bb2c06bf19447b1ffc09ee978281199f"
+
+["crates/daso3-core/src/assemble/collapse.rs"]
 "dascore.io.index.planned.collapse_working_df" = "076de924c4aa2bbcbf70dbdea0d8a121"
 "dascore.io.index.planned.derived_catalog" = "649393a2fc64318aa6d5eb2ae25c5b6d"
 

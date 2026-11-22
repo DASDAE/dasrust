@@ -1,5 +1,6 @@
 //! The daso3 engine: logic with no Python in it.
 
+pub mod assemble;
 pub mod catalog;
 pub mod coords;
 pub mod ids;

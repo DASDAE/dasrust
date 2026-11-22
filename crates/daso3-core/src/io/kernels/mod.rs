@@ -3,6 +3,7 @@
 
 pub mod ap_sensing;
 pub mod dasdae;
+pub mod dashdf5;
 pub mod febus;
 pub mod found;
 pub mod gdr;
@@ -90,6 +91,7 @@ pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Consta
         .chain(gdr::CONSTANTS)
         .chain(odh4::CONSTANTS)
         .chain(h5simple::CONSTANTS)
+        .chain(dashdf5::CONSTANTS)
 }
 
 /// A group's members, as (name, is a group).
@@ -214,6 +216,7 @@ pub const KERNELS: &[&dyn Kernel] = &[
     &odh4::ODH4,
     &nokia::NOKIA_H5,
     &h5simple::H5SIMPLE,
+    &dashdf5::DASHDF5,
 ];
 
 /// The kernel standing for a dascore format and version.

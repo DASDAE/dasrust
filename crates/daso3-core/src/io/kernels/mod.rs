@@ -1,6 +1,7 @@
 //! The native kernels: formats whose metadata and data the engine reads
 //! itself, and the reader the lazy fill asks for stored members of them.
 
+pub mod ap_sensing;
 pub mod dasdae;
 pub mod febus;
 pub mod found;
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
-use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined};
+use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
 use crate::manager::CoordManager;
@@ -152,8 +153,29 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
         .ok_or_else(|| Decline::new("values not read"))
 }
 
+/// A window of the dataset a key names, or of `default` where the key is
+/// empty, read as stored (`H5ArrayMixin.read_array`).
+pub fn keyed_window(
+    file: &File,
+    key: &str,
+    default: &str,
+    windows: &[(u64, u64)],
+    dtype: &CoordDType,
+    out: &mut [u8],
+) -> Result<()> {
+    let path = if key.is_empty() { default } else { key };
+    let data = file
+        .obj(path)?
+        .ok_or_else(|| Decline::new("no dataset at the key"))?;
+    if dtype_of(&data)? != *dtype {
+        return declined("data of another dtype");
+    }
+    let (ds, info) = data.dataset().ok_or_else(|| Decline::new("a group"))?;
+    read::stored_window(file, ds, info, windows, out)
+}
+
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 12] = [
+pub const KERNELS: &[&dyn Kernel] = &[
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,
@@ -166,6 +188,7 @@ pub const KERNELS: [&dyn Kernel; 12] = [
     &silixa::SILIXA_H5,
     &silixa::SILIXA_CARINA,
     &silixa::SILIXA_IDAS2,
+    &ap_sensing::AP_SENSING,
 ];
 
 /// The kernel standing for a dascore format and version.

@@ -36,6 +36,7 @@ READERS = {
     ("Silixa_H5", "1"): "silixa_h5_1.hdf5",
     ("Silixa_H5", "2"): "silixa_h5_ingv_1.h5",
     ("Silixa_H5", "3"): "silixa_h5_idas2_1.h5",
+    ("APSensing", "10"): "ap_sensing_1.hdf5",
 }
 
 

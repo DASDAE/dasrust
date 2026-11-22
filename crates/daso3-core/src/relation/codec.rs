@@ -56,39 +56,28 @@ impl W {
             self.u8(u8::from(a.is_valid(i)));
         }
     }
-    pub(crate) fn ints(&mut self, a: &Int64Array) {
+    /// A column: its validity, then one value a row, `one` given the row
+    /// where it is valid.
+    fn column<A: Array>(&mut self, a: &A, mut one: impl FnMut(&mut Self, Option<usize>)) {
         self.valid(a);
         for i in 0..a.len() {
-            self.i64(if a.is_valid(i) { a.value(i) } else { 0 });
+            one(self, a.is_valid(i).then_some(i));
         }
+    }
+    pub(crate) fn ints(&mut self, a: &Int64Array) {
+        self.column(a, |w, i| w.i64(i.map_or(0, |i| a.value(i))));
     }
     pub(crate) fn floats(&mut self, a: &Float64Array) {
-        self.valid(a);
-        for i in 0..a.len() {
-            self.f64(if a.is_valid(i) { a.value(i) } else { 0.0 });
-        }
+        self.column(a, |w, i| w.f64(i.map_or(0.0, |i| a.value(i))));
     }
     pub(crate) fn bools(&mut self, a: &BooleanArray) {
-        self.valid(a);
-        for i in 0..a.len() {
-            self.u8(u8::from(a.is_valid(i) && a.value(i)));
-        }
+        self.column(a, |w, i| w.u8(u8::from(i.is_some_and(|i| a.value(i)))));
     }
     pub(crate) fn codes(&mut self, a: &UInt32Array) {
-        self.valid(a);
-        for i in 0..a.len() {
-            self.u64(if a.is_valid(i) {
-                u64::from(a.value(i))
-            } else {
-                0
-            });
-        }
+        self.column(a, |w, i| w.u64(i.map_or(0, |i| u64::from(a.value(i)))));
     }
     pub(crate) fn strs(&mut self, a: &StringArray) {
-        self.valid(a);
-        for i in 0..a.len() {
-            self.str(if a.is_valid(i) { a.value(i) } else { "" });
-        }
+        self.column(a, |w, i| w.str(i.map_or("", |i| a.value(i))));
     }
     pub(crate) fn bound(&mut self, b: &Option<Bound>) {
         match b {
@@ -179,50 +168,33 @@ impl R<'_> {
         let n = self.len()?;
         Ok(self.take(n)?.iter().map(|&x| x == 1).collect())
     }
-    pub(crate) fn ints(&mut self) -> Read<Int64Array> {
+    /// A column: its validity, then one value a row, null where invalid.
+    fn column<T, A: From<Vec<Option<T>>>>(
+        &mut self,
+        mut one: impl FnMut(&mut Self) -> Read<T>,
+    ) -> Read<A> {
         let valid = self.valid()?;
-        let mut out = vec![];
+        let mut out = Vec::with_capacity(valid.len());
         for v in valid {
-            let x = self.i64()?;
+            let x = one(self)?;
             out.push(v.then_some(x));
         }
-        Ok(Int64Array::from(out))
+        Ok(A::from(out))
+    }
+    pub(crate) fn ints(&mut self) -> Read<Int64Array> {
+        self.column(Self::i64)
     }
     pub(crate) fn floats(&mut self) -> Read<Float64Array> {
-        let valid = self.valid()?;
-        let mut out = vec![];
-        for v in valid {
-            let x = self.f64()?;
-            out.push(v.then_some(x));
-        }
-        Ok(Float64Array::from(out))
+        self.column(Self::f64)
     }
     pub(crate) fn bools(&mut self) -> Read<BooleanArray> {
-        let valid = self.valid()?;
-        let mut out = vec![];
-        for v in valid {
-            let x = self.u8()? == 1;
-            out.push(v.then_some(x));
-        }
-        Ok(BooleanArray::from(out))
+        self.column(|r| Ok(r.u8()? == 1))
     }
     pub(crate) fn codes(&mut self) -> Read<UInt32Array> {
-        let valid = self.valid()?;
-        let mut out = vec![];
-        for v in valid {
-            let x = u32::try_from(self.u64()?).map_err(|_| Malformed)?;
-            out.push(v.then_some(x));
-        }
-        Ok(UInt32Array::from(out))
+        self.column(|r| u32::try_from(r.u64()?).map_err(|_| Malformed))
     }
     pub(crate) fn strs(&mut self) -> Read<StringArray> {
-        let valid = self.valid()?;
-        let mut out = vec![];
-        for v in valid {
-            let x = self.str()?;
-            out.push(v.then_some(x));
-        }
-        Ok(StringArray::from(out))
+        self.column(Self::str)
     }
     pub(crate) fn bound(&mut self) -> Read<Option<Bound>> {
         Ok(match self.u8()? {

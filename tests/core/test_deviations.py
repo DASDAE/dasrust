@@ -307,6 +307,48 @@ class TestReaders:
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+def _station(dc, scale=1.0):
+    """Two patches along float time, their data scaled."""
+    return dc.spool(
+        [
+            dc.Patch(
+                data=np.arange(6.0) * scale,
+                coords={"time": np.arange(6) * 0.1 + start},
+                dims=("time",),
+                attrs={"station": "S1"},
+            )
+            for start in (0.0, 1.0)
+        ]
+    )
+
+
+class TestSpoolEquality:
+    """Spool equality compares the data ids rows state."""
+
+    def test_different_data_differ(self):
+        """Spools over different data with equal metadata are equal in dascore
+        and differ in daso3.
+        """
+        assert _station(dascore) == _station(dascore, 2.0)
+        assert _station(daso3) != _station(daso3, 2.0)
+        spool = _station(daso3)
+        assert spool == daso3.spool(list(spool))
+        # a patch made in memory draws its data id afresh
+        assert _station(dascore) == _station(dascore)
+        assert _station(daso3) != _station(daso3)
+
+    def test_trimmed_views_compare_as_in_dascore(self):
+        """A trimmed view's rows state no data ids, so two of one spool are
+        equal, in both.
+        """
+
+        def compared(dc):
+            spool = _station(dc)
+            return spool.select(time=(0.2, 1.3)) == spool.select(time=(0.2, 1.3))
+
+        assert both(compared).value is True
+
+
 def _twelve(dc):
     """Twelve patches along x, the last stating x in metres and a station
     no other states.

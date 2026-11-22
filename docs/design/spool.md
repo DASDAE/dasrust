@@ -395,7 +395,7 @@ Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`,
 5. **Duplicates.** Duplicate int positions collapse (`spool[[0, 0]]` holds one patch), while explicit-window `select` keeps duplicates.
 6. **`len` vs iteration.** `len` can exceed what iteration yields (#583 skip).
 7. **Contents vs loaded patches.** An inexact coordinate selected twice keeps the first selection's envelope ("left to the patch"), so `get_contents` can state a wider range than the patches load.
-8. **Equality ignores ids.** Spool `==` drops `origin_id`, `data_id` and def keys, so spools over different data with equal metadata compare equal.
+8. **Equality ignores ids.** Spool `==` drops `origin_id`, `data_id` and def keys, so spools over different data with equal metadata compare equal. No longer followed for `data_id` (Derrick, 2026-11-22; `docs/deviations.md`).
 9. **`group=` vs config names.** Explicit `group=` names must exist, but config's `patch_kind_attrs` names are ignored where absent: the same name can raise or not depending on how it was given.
 10. **float32 double selection.** A trim applied as a read hint and then again at load can drop a sample on float32 coordinates (seen on dev in September). To verify at the pin; daso3 applies each selection once, so a match needs a deliberate repeat.
 

@@ -2,7 +2,8 @@
 //! each through the part it came from; a part whose view a table transfer
 //! would lose (a selection log, a sort, an order its index does not keep)
 //! enters as a plan of its presented rows. Equality compares the
-//! presented rows with identity and provenance left out.
+//! presented rows with provenance left out, and the data ids of rows that
+//! both state one.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use daso3_core::catalog::union::{Origin, Part, union};
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::derived::identity;
-use daso3_core::relation::Relation;
+use daso3_core::relation::{AttrValues, Relation};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -163,8 +164,8 @@ const NOT_COMPARED: [&str; 7] = [
 
 /// What a spool's equality compares (dascore's `_eq_state`): its presented
 /// rows, with the hive pairs and each coordinate's dims beside them, and
-/// identity and provenance left out, columns sorted.
-fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+/// identity and provenance left out, columns sorted; and its rows.
+fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Arc<Relation>)> {
     let py = spool.py();
     let s = state(spool)?;
     let frame = s.get().frame(py)?.call_method0("copy")?;
@@ -204,7 +205,24 @@ fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let out = frame.call_method("drop", (), Some(&kwargs))?;
     let columns = out.getattr("columns")?;
     let sorted = python!(py, "builtins", "sorted")?.call1((columns,))?;
-    out.get_item(sorted)
+    Ok((out.get_item(sorted)?, rel))
+}
+
+/// Each row's data id, where it states one: a plan output, or a row a
+/// trim made it untrue for, states none.
+fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
+    use arrow_array::Array;
+    let ids = rel.attrs_named("data_id").find_map(|a| match &a.values {
+        AttrValues::Str(v) => Some(v),
+        _ => None,
+    });
+    (0..rel.len())
+        .map(|i| {
+            let v = ids?;
+            let stated = v.is_valid(i) && !v.value(i).is_empty() && !rel.rows.forgot.value(i);
+            stated.then(|| v.value(i))
+        })
+        .collect()
 }
 
 /// Python values as an object array.
@@ -237,7 +255,15 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
         d.set_item("rows", x)?;
         Ok(d)
     };
-    let a = wrap(eq_state(spool)?)?;
-    let b = wrap(eq_state(other)?)?;
-    check.call1((a, b))?.is_truthy()
+    let (a, mine) = eq_state(spool)?;
+    let (b, theirs) = eq_state(other)?;
+    if !check.call1((wrap(a)?, wrap(b)?))?.is_truthy()? {
+        return Ok(false);
+    }
+    // rows over different data differ where both state their data
+    let differ = data_ids(&mine)
+        .into_iter()
+        .zip(data_ids(&theirs))
+        .any(|pair| matches!(pair, (Some(x), Some(y)) if x != y));
+    Ok(!differ)
 }

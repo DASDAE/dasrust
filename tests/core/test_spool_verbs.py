@@ -235,7 +235,12 @@ class TestEquality:
 
     def test_equal(self):
         """Spools of the same rows are equal, of others not."""
-        both(lambda dc: [_gappy(dc) == _gappy(dc), _gappy(dc) == _gappy(dc)[:2]])
+
+        def compared(dc):
+            spool = _gappy(dc)
+            return [spool == dc.spool(list(spool)), spool == spool[:2]]
+
+        both(compared)
 
     def test_selections(self):
         """A trim is part of what is compared."""
@@ -451,17 +456,6 @@ class TestConcatenate:
 
 class TestOddities:
     """spool.md section 8's oddities these verbs show, as dascore shows them."""
-
-    def test_equality_ignores_ids(self):
-        """Spools over different data with equal metadata compare equal (8)."""
-
-        def compared(dc):
-            a = _joined(dc)
-            b = dc.spool([p.new(data=p.data * 2) for p in _joined(dc)])
-            ids = [next(iter(x)).attrs.data_id for x in (a, b)]
-            return a == b, ids[0] == ids[1]
-
-        both(compared)
 
     def test_split_wording(self):
         """The split refusal names spool_count and spool_size (4)."""

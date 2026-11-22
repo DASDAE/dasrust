@@ -96,6 +96,12 @@ Three accidents of dascore's plans, which daso3 no longer follows:
 
 Tests: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issues: DASDAE/dascore#1637, DASDAE/dascore#1640.
 
+### Equality compares the data ids rows state
+
+dascore's `==` leaves out `data_id` with the provenance columns, so two spools over different data with equal metadata compare equal. daso3 compares what dascore compares, then each pair of rows that both state a data id by it. A row stating none (a plan output, a row a selection cut) compares as in dascore, so a trimmed view still equals a spool of the patches it loads. A patch made in memory draws its data id afresh, so two spools of equal patches made separately in memory differ, where a spool of the same patch objects, or its pickle, is equal.
+
+Test: `tests/core/test_deviations.py::TestSpoolEquality`. dascore issue: DASDAE/dascore#1642.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

@@ -8,6 +8,7 @@ through one SQLite, and the files are read by a third.
 
 import hashlib
 import json
+import multiprocessing
 import pickle
 import shutil
 import sqlite3
@@ -37,6 +38,13 @@ def _dump(path: Path, whole=True) -> dict:
     return json.loads(out.stdout)
 
 
+# Each dascore run is a process of its own, forked from a server that has
+# only imported dascore: it starts as a new interpreter would, its import
+# already paid.
+_FORKS = multiprocessing.get_context("forkserver")
+_FORKS.set_forkserver_preload(["dascore"])
+
+
 def _dascore(path: Path, then: str = "") -> pd.DataFrame:
     """The contents of dascore's spool of a directory, read in its own process."""
     frame = path.parent / f"{path.name}.contents.pkl"
@@ -46,7 +54,10 @@ def _dascore(path: Path, then: str = "") -> pd.DataFrame:
         f"{then}\n"
         f"pickle.dump(spool.get_contents(), open({str(frame)!r}, 'wb'))\n"
     )
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True)
+    run = _FORKS.Process(target=exec, args=(code, {}))
+    run.start()
+    run.join()
+    assert run.exitcode == 0, f"dascore's run failed:\n{code}"
     with open(frame, "rb") as file:
         return pickle.load(file)
 

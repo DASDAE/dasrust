@@ -281,6 +281,33 @@ def _along(dc, time, **coords):
 class TestFoundByTheChains:
     """Differences the widened spool chains found beside the gaps."""
 
+    def test_union_of_a_trimmed_rider(self):
+        """A rider of a dimension a selection trims states no step once a
+        union bakes the selection in.
+        """
+
+        def run(dc):
+            ridden = _along(dc, np.arange(5.0), label=np.arange(5.0) * 2)
+            spool = dc.spool([ridden, _along(dc, np.arange(5.0) + 10)])
+            selected = spool.select(time=(1, None), samples=True)
+            joined = selected + dc.spool([_along(dc, np.arange(5.0) + 20)])
+            return _shown_out(joined)
+
+        both(run)
+
+    def test_union_of_integers_selected_relative(self):
+        """An integer coordinate a relative selection cut off its samples
+        states its ends as integers once a union bakes the selection in.
+        """
+
+        def run(dc):
+            numbers = [np.arange(3), np.arange(5) * 0.25 + 1]
+            spool = dc.spool([_along(dc, t) for t in numbers])
+            selected = spool.select(time=(-0.003, None), relative=True)
+            return _shown_out(selected + dc.spool([_along(dc, np.arange(4.0) + 9)]))
+
+        both(run)
+
     @pytest.mark.parametrize("tolerance", [None, 1, 3])
     def test_runs_joined_by_tolerance(self, tolerance):
         """A patch whose runs a tolerance joins loads once, as a whole."""

@@ -103,20 +103,21 @@ impl Stated {
             };
             summary_coord(&summary).ok()?.data_id().ok()
         });
+        // an integer coordinate's envelope is its dtype's, cut toward zero
+        // (`CoordSummary`)
+        let integral = |b: &Option<Bound>| match b {
+            Some(Bound::Num(x)) if named.as_ref().is_some_and(DType::is_int) => {
+                Some(Bound::Num(x.trunc()))
+            }
+            other => other.clone(),
+        };
+        let (lo, hi) = (integral(&self.lo), integral(&self.hi));
         let key = match &data_id {
             Some(id) => format!("fp:{id}"),
             None => {
                 let text = format!(
                     "{:?}",
-                    (
-                        &dtype,
-                        &self.units,
-                        &self.lo,
-                        &self.hi,
-                        &step,
-                        len,
-                        self.family
-                    )
+                    (&dtype, &self.units, &lo, &hi, &step, len, self.family)
                 );
                 format!("sum:{}", digest(&[text.as_bytes()]))
             }
@@ -128,8 +129,8 @@ impl Stated {
             len,
             units: self.units.clone(),
             exact: range_like,
-            min: self.lo.clone(),
-            max: self.hi.clone(),
+            min: lo,
+            max: hi,
             step,
             terms: grid.map(|g| (g.num, g.den, g.phase)),
             run_count: None,
@@ -221,13 +222,17 @@ pub fn identity(
                 }
                 continue;
             }
+            // a coordinate off the row's dimensions, on one a selection
+            // trims, keeps no step (`_aux_coord_info`)
+            let rides = rel.rows.dims.is_valid(i)
+                && !rel.rows.dims.value(i).split(',').any(|d| d == &*c.name);
             let stated = Stated {
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
                 units,
                 lo: c.lo.get(i),
                 hi: c.hi.get(i),
-                step: c.step.get(i),
+                step: c.step.get(i).filter(|_| !(rides && stale)),
                 key,
                 grid: (!stale).then(|| def.grid()).flatten(),
             };

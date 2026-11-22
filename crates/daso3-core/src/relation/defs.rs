@@ -160,10 +160,6 @@ impl Defs {
         &self.items[code as usize]
     }
 
-    pub fn by_key(&self, key: &str) -> Option<u32> {
-        self.codes.get(key).copied()
-    }
-
     /// Whether any definition holds several runs.
     pub fn holds_runs(&self) -> bool {
         self.items.iter().any(|d| d.run_count.unwrap_or(0) > 1)

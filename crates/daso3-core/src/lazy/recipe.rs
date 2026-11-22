@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use super::block::{Block, Member, NEW_AXIS};
 use super::error::{Error, Kind, Result};
 use super::identity;
+use super::source::Source;
 use crate::coords::numeric::CoordDType;
 
 /// One output axis of a view: an axis of the base, or one inserted, of
@@ -97,6 +98,12 @@ impl Recipe {
 
     pub fn dtype(&self) -> &CoordDType {
         &self.base.block.dtype
+    }
+
+    /// Whether any member is a stored array, which a fill reads from a file.
+    pub fn reads_files(&self) -> bool {
+        let sources = &self.base.block.sources;
+        sources.iter().any(|s| matches!(s, Source::Stored(_)))
     }
 
     /// The samples `spans` select on the leading axes, each a `(start,

@@ -1,6 +1,7 @@
 //! The host of a fill: what the engine cannot read or convert itself, read
 //! through dascore's readers and converted with numpy, on the calling thread.
 
+use daso3_core::io::kernels::Natives;
 use daso3_core::lazy::error::Error;
 use daso3_core::lazy::fill::{self, Dest, Fail, Host, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
@@ -154,6 +155,10 @@ fn read_resource(
 /// Fill a new array with what a recipe describes, read-only once full;
 /// stored members of a native kernel's formats read by the engine.
 pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'py, PyAny>> {
+    // judging the kernels takes a while, and only files need them
+    if !recipe.reads_files() {
+        return filled_with(py, recipe, &Natives::default());
+    }
     let natives = crate::io::natives(py)?;
     filled_with(py, recipe, &natives)
 }

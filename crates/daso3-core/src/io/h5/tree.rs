@@ -10,8 +10,8 @@ use hdf5_reader::messages::HdfMessage;
 use hdf5_reader::messages::link::LinkTarget;
 use hdf5_reader::{Dataset, Datatype};
 
+use super::File;
 use super::layout::{self, Stored};
-use super::open::File;
 use super::values::{self, Attrs, Elem};
 use super::{Decline, Result};
 use crate::lazy::source::Layout;
@@ -119,7 +119,7 @@ struct Flags {
 }
 
 fn flags(file: &File, address: u64) -> Result<Flags> {
-    let header = file.h5.get_or_parse_header(address)?;
+    let header = file.hdf5()?.get_or_parse_header(address)?;
     let undefined = file.undefined();
     let mut out = Flags {
         links: None,
@@ -171,7 +171,7 @@ impl File {
             return Ok(Some(found.clone()));
         }
         let made = if path == "/" {
-            self.make_group(self.h5.root_group()?, path.clone())?
+            self.make_group(self.hdf5()?.root_group()?, path.clone())?
         } else {
             let cut = path.rfind('/').unwrap_or(0);
             let (parent, name) = (&path[..cut.max(1)], &path[cut + 1..]);

@@ -1,6 +1,7 @@
 //! The built-in dascore readers the engine stands in for: each class, and
 //! what the engine does for it (runs its detector, or rules it out for a
-//! file starting with the HDF5 signature). A reader is the engine's when its
+//! file starting with the HDF5 signature and leaves it to dascore for any
+//! other). A reader is the engine's when its
 //! class is one of these and the installed dascore is the pinned commit.
 
 use super::detect::Detector;
@@ -61,8 +62,8 @@ const BUILTINS: &[(&str, Role)] = {
         ("dascore.io.febus.core.FebusT1V1", Detect(FebusT1)),
         ("dascore.io.gdr.core.GDR_V1", Detect(Gdr)),
         ("dascore.io.h5simple.core.H5Simple", Detect(H5Simple)),
-        ("dascore.io.mseed.core.MSeedV2", RuledOut),
-        ("dascore.io.mseed.core.MSeedV3", RuledOut),
+        ("dascore.io.mseed.core.MSeedV2", Detect(Mseed)),
+        ("dascore.io.mseed.core.MSeedV3", Detect(Mseed)),
         ("dascore.io.netcdf.core.NetCDF3V1", RuledOut),
         ("dascore.io.netcdf.core.NetCDFNoCF", Detect(NetcdfNoCf)),
         ("dascore.io.netcdf.core.NetCDFCFV18", Detect(NetcdfCf)),
@@ -84,11 +85,11 @@ const BUILTINS: &[(&str, Role)] = {
         ("dascore.io.rsf.core.RSFV1", RuledOut),
         ("dascore.io.sac.core.SacV6", Detect(Sac)),
         ("dascore.io.sac.core.SacV7", Detect(Sac)),
-        ("dascore.io.segy.core.SegyV0_0", RuledOut),
-        ("dascore.io.segy.core.SegyV0_100", RuledOut),
-        ("dascore.io.segy.core.SegyV1_0", RuledOut),
-        ("dascore.io.segy.core.SegyV2_0", RuledOut),
-        ("dascore.io.segy.core.SegyV2_1", RuledOut),
+        ("dascore.io.segy.core.SegyV0_0", Detect(Segy)),
+        ("dascore.io.segy.core.SegyV0_100", Detect(Segy)),
+        ("dascore.io.segy.core.SegyV1_0", Detect(Segy)),
+        ("dascore.io.segy.core.SegyV2_0", Detect(Segy)),
+        ("dascore.io.segy.core.SegyV2_1", Detect(Segy)),
         ("dascore.io.sentek.core.SentekV5", RuledOut),
         ("dascore.io.silixah5.core.SilixaH5V1", Detect(SilixaH5)),
         ("dascore.io.silixah5.core.SilixaH5V2", Detect(SilixaCarina)),
@@ -96,7 +97,7 @@ const BUILTINS: &[(&str, Role)] = {
         ("dascore.io.sintela.core.SintelaBinaryV3", RuledOut),
         ("dascore.io.sintela.core.SintelaProtobufV1", RuledOut),
         ("dascore.io.sr4731.core.SR4731V200", RuledOut),
-        ("dascore.io.tdms.core.TDMSFormatterV4713", RuledOut),
+        ("dascore.io.tdms.core.TDMSFormatterV4713", Detect(Tdms)),
         (
             "dascore.io.terra15.core.Terra15FormatterV4",
             Detect(Terra15),

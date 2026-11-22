@@ -1,0 +1,98 @@
+//! The detectors of formats that are not HDF5, each reading the bytes its
+//! dascore reader reads: TDMS's lead-in (`_get_version_str`), SEG-Y's
+//! binary header (`_parse_binary_header`) and MiniSEED's fixed header
+//! (`_detect_format`).
+
+use super::{Answer, D};
+use crate::io::bytes;
+use crate::io::h5::File;
+use crate::io::kernels::{segy, tdms};
+
+/// The first `len` bytes of a file, or fewer where it is shorter.
+fn head(file: &File, len: usize) -> D<Vec<u8>> {
+    let len = len.min(usize::try_from(file.stat.size).unwrap_or(len));
+    bytes::read(file, 0, len).map_err(|why| Answer::Ask(why.0))
+}
+
+/// TDMS: the version a TDMS lead-in states.
+pub fn tdms(file: &File) -> D<Answer> {
+    let head = head(file, tdms::LEAD_IN)?;
+    Ok(match tdms::lead_in(&head) {
+        Some(lead) if &lead.tag == b"TDSm" => Answer::Claim(lead.version.to_string()),
+        _ => Answer::No,
+    })
+}
+
+/// SEG-Y: the revision its binary header states.
+pub fn segy(file: &File) -> D<Answer> {
+    match segy::binary_header(file) {
+        Ok(Some(found)) => Ok(Answer::Claim(found.version)),
+        Ok(None) => Ok(Answer::No),
+        Err(why) => Err(Answer::Ask(why.0)),
+    }
+}
+
+const SEED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+/// `_is_seed_code`: not blank, and only SEED characters (and spaces).
+fn seed_code(value: &[u8], space: bool) -> bool {
+    let allowed = |c: &u8| SEED.contains(c) || (space && *c == b' ');
+    value.iter().any(|c| !c.is_ascii_whitespace()) && value.iter().all(allowed)
+}
+
+/// `_detect_mseed_v2_header`.
+fn mseed_v2(h: &[u8]) -> bool {
+    if h.len() < 48 || !h[..6].iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    if !b"DRQM".contains(&h[6]) || !matches!(h[7], 0 | 32) || !seed_code(&h[8..13], true) {
+        return false;
+    }
+    let mut channel = &h[15..18];
+    while let [rest @ .., b' '] = channel {
+        channel = rest;
+    }
+    if !channel.is_empty() && !seed_code(channel, false) {
+        return false;
+    }
+    if !seed_code(&h[18..20], true) {
+        return false;
+    }
+    let u16_at = |at: usize| u16::from_be_bytes([h[at], h[at + 1]]);
+    let (year, day) = (u16_at(20), u16_at(22));
+    let (hour, minute, second) = (h[24], h[25], h[26]);
+    let (fraction, samples) = (u16_at(28), u16_at(30));
+    let (data, blockette) = (u16_at(44), u16_at(46));
+    let time = (1900..=2600).contains(&year)
+        && (1..=366).contains(&day)
+        && hour <= 23
+        && minute <= 59
+        && second <= 60
+        && fraction <= 9_999;
+    time && data >= 48 && (blockette == 0 || blockette >= 48) && samples > 0
+}
+
+/// MiniSEED: version 3 by its marker, version 2 by a plausible fixed header.
+pub fn mseed(file: &File) -> D<Answer> {
+    let head = head(file, 48)?;
+    Ok(if head.starts_with(b"MS\x03") {
+        Answer::Claim("3".into())
+    } else if mseed_v2(&head) {
+        Answer::Claim("2".into())
+    } else {
+        Answer::No
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_codes() {
+        assert!(seed_code(b"AB 1 ", true));
+        assert!(!seed_code(b"   ", true));
+        assert!(!seed_code(b"ab", true));
+        assert!(!seed_code(b"A B", false));
+    }
+}

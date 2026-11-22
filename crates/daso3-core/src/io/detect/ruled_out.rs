@@ -1,21 +1,18 @@
-//! The built-in readers of other kinds of files: each checks a magic or
-//! text at offset 0 that the HDF5 signature there contradicts (SEG-Y
-//! refuses the signature itself), so none claims an HDF5 file.
+//! The built-in readers of other kinds of files without a detector here:
+//! each checks a magic or text at offset 0 that the HDF5 signature there
+//! contradicts, so none claims an HDF5 file.
 
-pub const RULED_OUT: [&str; 15] = [
+pub const RULED_OUT: [&str; 12] = [
     "DASARROW",
     "FEBUS_G1_CSV",
-    "MSEED",
     "NETCDF3",
     "NOKIAOFDR",
     "PICKLE",
     "RSF",
-    "SEGY",
     "SENTEK",
     "SINTELA_BINARY",
     "SINTELA_PROTOBUF",
     "SR4731",
-    "TDMS",
     "WAV",
     "WITSML",
 ];

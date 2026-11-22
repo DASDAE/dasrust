@@ -36,6 +36,9 @@ READERS = {
     ("Silixa_H5", "1"): "silixa_h5_1.hdf5",
     ("Silixa_H5", "2"): "silixa_h5_ingv_1.h5",
     ("Silixa_H5", "3"): "silixa_h5_idas2_1.h5",
+    ("TDMS", "4713"): "sample_tdms_file_v4713.tdms",
+    ("segy", "1.0"): "conoco_segy_1.sgy",
+    ("segy", "2.1"): "small_channel_patch.sgy",
 }
 
 
@@ -49,11 +52,11 @@ class TestConstants:
 
     @pytest.mark.parametrize("name", [n for n, _ in _engine.kernel_constants()])
     def test_constant(self, name):
-        """A dict's items in order, or a sequence's members."""
+        """A dict's items in order (as text), or a sequence's members."""
         held = dict(_engine.kernel_constants())[name]
         stated = _value(name)
         if isinstance(stated, dict):
-            assert [list(x) for x in stated.items()] == held
+            assert [[str(k), str(v)] for k, v in stated.items()] == held
         elif isinstance(stated, str):
             assert [[stated]] == held
         else:

@@ -157,6 +157,8 @@ pub trait Kernel: Sync {
 | `prodml` | PRODML 2.0, 2.1 (Sintela ONYX is PRODML), PRODML_FLAT 1 | native |
 | `febus` | febus 1, 2; febus_bsl_h5 1; febus_mtx_h5 1; febus_t1 1 | native |
 | `terra15` | TERRA15 4, 5, 6 | native |
+| `sac`, `tdms`, `segy` (D6b, on `io/bytes.rs`) | SAC 6, 7; TDMS 4713; segy 0.0, 0.100, 1.0, 2.0, 2.1 | native; layouts read by rules not reproduced decline |
+| byte detector only | MSEED 2, 3 | dascore's FiberIO |
 | detectors only | ai4eps, ap_sensing, asdf, dashdf5, dasvader, gdr, h5simple, neubrex_das, neubrex_rfs, nokia_h5, odh4, optodas 7–11, puniu, silixa_h5 1–3, uptech, xdas, netcdf_cf, netcdf_nocf (29 detectors in all) | dascore's FiberIO |
 
 OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. The dascore functions a kernel stands for (the detector, `get_version`, the scan and read methods and the helpers they call) are listed in the mirror manifest under the kernel's module, with their source hashes at the pin, as the work order for a pin move (`.agents/agents.md`); the engine does not read them. A kernel's `PatchMeta` holds:
@@ -173,9 +175,9 @@ dascore decides the order, and the engine only answers steps of it.
 1. The edge asks dascore for the readers in detection order: `FiberIO.manager.yield_fiberio(format, version, extension, fiber_io_hint, input_type)` (`dascore.io.core._FiberIOManager.yield_fiberio`). That covers format and version hints, the previous file's reader as a hint unless `after` or a `before` forbids it, extension preference, catch-alls last, newest version first, then name, then `before`/`after` moves and plugins.
 2. Each reader becomes a step:
    - `Native(kernel)`: a built-in dascore class the registry stands for, the class dascore's module defines at its name, while the installed dascore is the pinned commit (checked once at import, from dascore's version; off the pin every format goes through FiberIO, with one warning at import). Methods replaced on a built-in are not followed (Derrick, 2026-11-22; `docs/deviations.md`); a plugin or a subclass is `Python`.
-   - `RuledOut`: a built-in reader whose check at offset 0 contradicts the HDF5 signature. These are DASARROW, FEBUS_G1_CSV, MSEED, NETCDF3, NOKIAOFDR, PICKLE, RSF, SEGY, SENTEK, SINTELA_BINARY, SINTELA_PROTOBUF, SR4731, TDMS, WAV and WITSML; P6a checked them over 42 HDF5 files under 15 extensions, 13,230 calls, with no claim.
+   - `RuledOut`: a built-in reader whose check at offset 0 contradicts the HDF5 signature, and which has no detector here. These are DASARROW, FEBUS_G1_CSV, NETCDF3, NOKIAOFDR, PICKLE, RSF, SENTEK, SINTELA_BINARY, SINTELA_PROTOBUF, SR4731, WAV and WITSML; P6a checked them (with MSEED, SEGY and TDMS, which D6b gave detectors) over 42 HDF5 files under 15 extensions, 13,230 calls, with no claim. On a file that is not HDF5 a ruled-out step is dascore's.
    - `Python` otherwise.
-3. The engine opens the file (it must have the HDF5 signature at offset 0) and walks the steps. A `Claim` answers. `No` and `RuledOut` move on. `Ask` or a `Python` step before any claim makes the whole call dascore's `get_format`, so its errors and warnings are dascore's. A file that is not HDF5 goes to dascore from the start.
+3. The engine opens the file and walks the steps. A file is HDF5 where the signature is at offset 0, and not HDF5 where libhdf5 finds it nowhere (offset 0, then each power of two from 512); one holding it past a userblock goes to dascore from the start. A `Claim` answers. `No` moves on, as does `RuledOut` on an HDF5 file. `Ask`, a `Python` step, or a `RuledOut` step on a file that is not HDF5, before any claim makes the whole call dascore's `get_format`, so its errors and warnings are dascore's. On a file that is not HDF5 the HDF5 detectors say no (h5py cannot open it, which detection reads as no) and the byte detectors (SAC, TDMS, SEG-Y, MiniSEED) read its bytes.
 4. Step lists are cached per `(format, version, extension, hint, input_type)` within a call or scan.
 
 Each detector reads only what its Python detector reads and answers as it would, including the cases where the Python detector raises (that is a `No`). It reproduces `str()` of numpy values, `unbyte`, one-element unpacking, and `float()` of plain decimal text. It answers `Ask` for:
@@ -247,8 +249,9 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 daso3-core/src/lazy/   source.rs, block.rs (members as columns), recipe.rs (view, slice, transpose, squeeze/expand),
                        join.rs (concat; stack, rechunk to come), validate.rs, coalesce.rs, identity.rs, cast.rs,
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
-daso3-core/src/io/     h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, one file per format),
-                       kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs), scan.rs, read.rs, ids.rs
+daso3-core/src/io/     file.rs (a file opened natively, HDF5 or bytes), bytes.rs (typed headers and sample blocks),
+                       h5/ (open.rs, tree.rs, values.rs, layout.rs, read.rs), detect/ (steps.rs, ruled_out.rs, binary.rs,
+                       one file per format), kernels/ (dasdae.rs, prodml.rs, febus.rs, terra15.rs, sac.rs, tdms.rs, segy.rs, ...)
 daso3-py/src/          lazy/ (array.rs: LazyArray; memory.rs: borrowed sources; dascore.rs: dascore's recipes, sources and
                        lazy arrays read off their frames; host.rs: the fill's host), patch.rs (the data property, Lazily),
                        io.rs (Host bridge, payload validation cache)

@@ -8,7 +8,7 @@ pub mod read;
 pub mod tree;
 pub mod values;
 
-pub use open::File;
+pub use crate::io::file::File;
 pub use tree::{DsInfo, Kind, Obj};
 pub use values::{Attrs, Elem, Value};
 

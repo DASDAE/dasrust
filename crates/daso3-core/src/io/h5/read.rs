@@ -6,8 +6,8 @@
 
 use hdf5_reader::messages::layout::DataLayout;
 
+use super::File;
 use super::layout::{self, Chunk};
-use super::open::File;
 use super::tree::DsInfo;
 use super::values::Elem;
 use super::{Decline, Result, bytes_of};

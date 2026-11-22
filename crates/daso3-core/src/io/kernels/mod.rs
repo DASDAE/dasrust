@@ -7,7 +7,10 @@ pub mod found;
 pub mod header;
 pub mod optodas;
 pub mod prodml;
+pub mod sac;
+pub mod segy;
 pub mod silixa;
+pub mod tdms;
 pub mod terra15;
 
 use std::collections::HashMap;
@@ -17,12 +20,14 @@ use std::sync::{Arc, Mutex};
 
 use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
+use crate::coords::string::StringCoord;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined};
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::pool::locked;
+use crate::values::{DType, Store};
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.
@@ -81,6 +86,8 @@ pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Consta
         .iter()
         .chain(febus::CONSTANTS)
         .chain(silixa::CONSTANTS)
+        .chain(tdms::CONSTANTS)
+        .chain(segy::CONSTANTS)
 }
 
 /// A group's members, as (name, is a group).
@@ -137,6 +144,28 @@ pub fn manager(
     Ok(get_coord_manager(&inputs, Some(dims), None, &[], limit)?)
 }
 
+/// Text labels as numpy holds a tuple of them (`<U{n}`, at least one
+/// character wide), as a coordinate.
+pub fn text_coord(labels: &[String]) -> Result<Coord> {
+    let width = labels
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let mut bytes = Vec::with_capacity(labels.len() * width * 4);
+    for label in labels {
+        let mut count = 0;
+        for c in label.chars() {
+            bytes.extend_from_slice(&u32::from(c).to_le_bytes());
+            count += 1;
+        }
+        bytes.extend(std::iter::repeat_n(0u8, (width - count) * 4));
+    }
+    let store = Store::new(DType::Str(width), false, vec![labels.len()], bytes);
+    Ok(Coord::Text(Arc::new(StringCoord::new(Arc::new(store))?)))
+}
+
 /// Every value of a dataset of numbers, in C order.
 pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
     let (ds, info) = obj.dataset().ok_or_else(|| Decline::new("a group"))?;
@@ -145,7 +174,7 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
     };
     let shape = h5::sizes(&info.shape)?;
     h5::bytes_of(&info.shape, num.size())?;
-    let store = crate::values::Store::new(num.dtype(), big, shape, ds.read_raw_bytes()?);
+    let store = Store::new(num.dtype(), big, shape, ds.read_raw_bytes()?);
     store
         .column()
         .cloned()
@@ -153,7 +182,7 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
 }
 
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 12] = [
+pub const KERNELS: [&dyn Kernel; 15] = [
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,
@@ -166,6 +195,9 @@ pub const KERNELS: [&dyn Kernel; 12] = [
     &silixa::SILIXA_H5,
     &silixa::SILIXA_CARINA,
     &silixa::SILIXA_IDAS2,
+    &sac::SAC,
+    &tdms::TDMS,
+    &segy::SEGY,
 ];
 
 /// The kernel standing for a dascore format and version.
@@ -204,7 +236,7 @@ impl Natives {
         if let Some(found) = locked(&self.files).get(path) {
             return Ok(found.clone());
         }
-        let opened = Arc::new(File::open(path)?.ok_or_else(|| Decline::new("not HDF5"))?);
+        let opened = Arc::new(File::open(path)?.ok_or_else(|| Decline::new("dascore's to open"))?);
         let mut files = locked(&self.files);
         Ok(files.entry(path.to_path_buf()).or_insert(opened).clone())
     }

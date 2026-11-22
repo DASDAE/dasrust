@@ -16,7 +16,7 @@ pub enum Step {
         detector: Detector,
     },
     /// A built-in reader of another kind of file, which never claims one
-    /// starting with the HDF5 signature.
+    /// starting with the HDF5 signature; dascore's to try on any other.
     RuledOut,
     /// Any other reader: dascore's to try.
     Python,
@@ -33,8 +33,9 @@ pub enum Found {
     Dascore(String),
 }
 
-/// Walk the steps over a file: the first claim answers; an ask or a
-/// Python step before it makes the call dascore's.
+/// Walk the steps over a file: the first claim answers; an ask, a Python
+/// step, or a ruled-out step over a file that is not HDF5, before it makes
+/// the call dascore's.
 pub fn walk(file: &File, steps: &[Step]) -> Found {
     for step in steps {
         match step {
@@ -47,7 +48,8 @@ pub fn walk(file: &File, steps: &[Step]) -> Found {
                 Answer::No => {}
                 Answer::Ask(why) => return Found::Dascore(why),
             },
-            Step::RuledOut => {}
+            Step::RuledOut if file.is_hdf5() => {}
+            Step::RuledOut => return Found::Dascore("a reader of other files".into()),
             Step::Python => return Found::Dascore("a reader the engine does not judge".into()),
         }
     }

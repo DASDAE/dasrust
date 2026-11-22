@@ -7,7 +7,8 @@ use hdf5_reader::messages::filter_pipeline::FilterDescription;
 use hdf5_reader::messages::layout::{ChunkIndexing, DataLayout};
 use hdf5_reader::{Dataset, btree_v1, chunk_index, extensible_array, fixed_array};
 
-use super::open::{File, MAX_LAYOUT_CHUNKS};
+use super::File;
+use super::open::MAX_LAYOUT_CHUNKS;
 use super::tree::DsInfo;
 use super::values::Elem;
 use crate::lazy::source::Layout;
@@ -23,7 +24,7 @@ pub struct Stored {
 
 /// The layout a dataset's header states; None where it states none.
 pub fn stored(file: &File, address: u64) -> Option<Stored> {
-    let header = file.h5.get_or_parse_header(address).ok()?;
+    let header = file.hdf5().ok()?.get_or_parse_header(address).ok()?;
     let (mut layout, mut filters, mut external) = (None, vec![], false);
     for message in &header.messages {
         match message {
@@ -65,8 +66,9 @@ pub fn chunks(file: &File, ds: &Dataset, stored: &Stored) -> Option<Vec<Chunk>> 
     if *address == file.undefined() {
         return Some(vec![]);
     }
-    let storage = file.h5.storage();
-    let sb = file.h5.superblock();
+    let h5 = file.hdf5().ok()?;
+    let storage = h5.storage();
+    let sb = h5.superblock();
     let (os, ls) = (sb.offset_size, sb.length_size);
     let shape = ds.shape();
     let ndim = shape.len();

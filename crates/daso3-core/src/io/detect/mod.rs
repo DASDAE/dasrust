@@ -1,12 +1,14 @@
-//! The HDF5 formats' detectors: each answers as its dascore reader's
+//! The formats' detectors: each answers as its dascore reader's
 //! `get_version` judges a file, reading only what that reads. A detector
 //! claims a version, says no (where the Python detector returns None or
 //! raises, which detection reads as no), or asks: the file is the Python
-//! detector's to judge, where it reads something this does not decide.
+//! detector's to judge, where it reads something this does not decide. An
+//! HDF5 format's detector says no to a file h5py cannot open.
 
 mod ai4eps;
 mod ap_sensing;
 mod asdf;
+mod binary;
 mod dasdae;
 mod dashdf5;
 mod dasvader;
@@ -63,6 +65,7 @@ pub enum Detector {
     FebusT1,
     Gdr,
     H5Simple,
+    Mseed,
     NetcdfCf,
     NetcdfNoCf,
     NeubrexDas,
@@ -74,9 +77,11 @@ pub enum Detector {
     ProdmlFlat,
     Puniu,
     Sac,
+    Segy,
     SilixaH5,
     SilixaCarina,
     SilixaIdas2,
+    Tdms,
     Terra15,
     Uptech,
     Xdas,
@@ -84,7 +89,7 @@ pub enum Detector {
 
 impl Detector {
     /// Every detector.
-    pub const ALL: [Detector; 29] = [
+    pub const ALL: [Detector; 32] = [
         Detector::Ai4eps,
         Detector::ApSensing,
         Detector::Asdf,
@@ -97,6 +102,7 @@ impl Detector {
         Detector::FebusT1,
         Detector::Gdr,
         Detector::H5Simple,
+        Detector::Mseed,
         Detector::NetcdfCf,
         Detector::NetcdfNoCf,
         Detector::NeubrexDas,
@@ -108,9 +114,11 @@ impl Detector {
         Detector::ProdmlFlat,
         Detector::Puniu,
         Detector::Sac,
+        Detector::Segy,
         Detector::SilixaH5,
         Detector::SilixaCarina,
         Detector::SilixaIdas2,
+        Detector::Tdms,
         Detector::Terra15,
         Detector::Uptech,
         Detector::Xdas,
@@ -119,6 +127,9 @@ impl Detector {
     /// The answer for a file of the reader of version `version` (the
     /// version a reader answering its own claims).
     pub fn answer(self, file: &File, version: &str) -> Answer {
+        if !file.is_hdf5() && !self.reads_bytes() {
+            return Answer::No;
+        }
         let out = match self {
             Detector::Ai4eps => ai4eps::detect(file, version),
             Detector::ApSensing => ap_sensing::detect(file),
@@ -132,6 +143,7 @@ impl Detector {
             Detector::FebusT1 => febus::t1(file, version),
             Detector::Gdr => gdr::detect(file),
             Detector::H5Simple => h5simple::detect(file, version),
+            Detector::Mseed => binary::mseed(file),
             Detector::NetcdfCf => netcdf::cf(file),
             Detector::NetcdfNoCf | Detector::Xdas => netcdf::marked(file),
             Detector::NeubrexDas => neubrex::das(file, version),
@@ -143,15 +155,26 @@ impl Detector {
             Detector::ProdmlFlat => prodml::flat(file, version),
             Detector::Puniu => puniu::detect(file, version),
             Detector::Sac => sac::detect(file),
+            Detector::Segy => binary::segy(file),
             Detector::SilixaH5 => silixa::h5(file, version),
             Detector::SilixaCarina => silixa::carina(file, version),
             Detector::SilixaIdas2 => silixa::idas2(file, version),
+            Detector::Tdms => binary::tdms(file),
             Detector::Terra15 => terra15::detect(file),
             Detector::Uptech => uptech::detect(file, version),
         };
         match out {
             Ok(x) | Err(x) => x,
         }
+    }
+
+    /// Whether the detector reads a file's bytes rather than its HDF5
+    /// structure.
+    pub fn reads_bytes(self) -> bool {
+        matches!(
+            self,
+            Detector::Mseed | Detector::Sac | Detector::Segy | Detector::Tdms
+        )
     }
 
     /// The names a detector checks, for the test that holds them to the

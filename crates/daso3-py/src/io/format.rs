@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use daso3_core::io::detect::steps::{Found, Step};
+use daso3_core::io::detect::steps::{Found, walk};
 use daso3_core::io::h5::File;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -33,7 +33,8 @@ pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     Ok(local.is_file().then_some(local))
 }
 
-/// A file opened natively, or None where it is not HDF5 or declined.
+/// A file opened natively, or None where it is dascore's to open: an HDF5
+/// file past a userblock or declined, or one that cannot be opened.
 pub fn open(py: Python<'_>, local: &std::path::Path) -> Option<Arc<File>> {
     py.detach(|| File::open(local)).ok().flatten().map(Arc::new)
 }
@@ -79,11 +80,7 @@ pub fn detect<'py>(
             return Ok(Detected::Dascore);
         };
         let step = eligible::step(&io)?;
-        let found = match &step {
-            Step::Python => return Ok(Detected::Dascore),
-            Step::RuledOut => continue,
-            Step::Native { .. } => py.detach(|| daso3_core::io::detect::steps::walk(file, &[step])),
-        };
+        let found = py.detach(|| walk(file, std::slice::from_ref(&step)));
         match found {
             Found::Format(name, version) => return Ok(Detected::Format(name, version)),
             Found::Unknown => continue,

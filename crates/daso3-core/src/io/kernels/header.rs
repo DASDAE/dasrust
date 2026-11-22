@@ -98,8 +98,14 @@ pub fn value(field: &Field) -> Option<Value> {
     }
 }
 
+/// Whether Python's `str.isspace` holds for a character: Unicode's
+/// white space and the four information separators.
+pub fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
 /// Days from 1970-01-01 to a civil date.
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;

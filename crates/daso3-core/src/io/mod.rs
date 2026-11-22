@@ -1,7 +1,10 @@
-//! Native readers: HDF5 read without the C library, the formats' detectors,
-//! and the kernels that read a format's metadata and data.
+//! Native readers: HDF5 read without the C library, other formats' bytes,
+//! the formats' detectors, and the kernels that read a format's metadata
+//! and data.
 
+pub mod bytes;
 pub mod detect;
+pub mod file;
 pub mod h5;
 pub mod kernels;
 pub mod readers;

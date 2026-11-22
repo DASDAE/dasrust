@@ -451,7 +451,7 @@ class TestFiles:
     @pytest.mark.parametrize("version", [5, 6, 7])
     def test_sac_header(self, tmp_path, version):
         """An HDF5 file whose free bytes hold a SAC header of a version SAC
-        reads is dascore's to judge (it claims SAC); of another, unknown.
+        reads is claimed as SAC, as dascore claims it; of another, unknown.
         """
         path = tmp_path / "sac.h5"
         with h5py.File(path, "w", libver="earliest") as h5:
@@ -466,7 +466,7 @@ class TestFiles:
             raw[at : at + 4] = struct.pack("<i", value)
         path.write_bytes(bytes(raw))
         native = _engine.native_format(path)
-        assert native == ("unknown" if version == 5 else None)
+        assert native == ("unknown" if version == 5 else ("SAC", str(version)))
         _same_as_dascore(path)
 
     def test_missing(self, tmp_path):

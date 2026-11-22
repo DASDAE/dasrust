@@ -114,11 +114,7 @@ pub fn attempt<'py>(
             Detected::Dascore => return Ok(given()),
         }
     };
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
-    let kw = PyDict::new(py);
-    kw.set_item("format", &format)?;
-    kw.set_item("version", &version)?;
-    let io = manager.call_method("get_fiberio", (), Some(&kw))?;
+    let io = super::fiberio(py, &format, &version)?;
     if !kernel_io(&io)? {
         return Ok(Attempt::Dascore(format, version));
     }

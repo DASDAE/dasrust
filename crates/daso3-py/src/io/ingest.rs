@@ -101,11 +101,7 @@ fn native_unit(
     let Detected::Format(format, version) = detect(py, &file, &local, &none, &none, hint)? else {
         return Ok(None);
     };
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
-    let kw = PyDict::new(py);
-    kw.set_item("format", &format)?;
-    kw.set_item("version", &version)?;
-    let io = manager.call_method("get_fiberio", (), Some(&kw))?;
+    let io = super::fiberio(py, &format, &version)?;
     if !io.getattr("fallback")?.is_truthy()? {
         hint.set_item(io.getattr("input_type")?, &io)?;
     }
@@ -140,11 +136,7 @@ pub fn file_record(
     if !super::switch::enabled(py)? {
         return Ok(None);
     }
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
-    let kw = PyDict::new(py);
-    kw.set_item("format", format)?;
-    kw.set_item("version", version)?;
-    let io = manager.call_method("get_fiberio", (), Some(&kw))?;
+    let io = super::fiberio(py, format, version)?;
     if !kernel_io(&io)? {
         return Ok(None);
     }

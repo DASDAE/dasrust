@@ -15,6 +15,19 @@ use daso3_core::io::kernels::{self, Natives};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+/// dascore's reader of a format and version (`FiberIO.manager.get_fiberio`).
+pub fn fiberio<'py>(
+    py: Python<'py>,
+    format: impl IntoPyObject<'py>,
+    version: impl IntoPyObject<'py>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let kw = PyDict::new(py);
+    kw.set_item("format", format)?;
+    kw.set_item("version", version)?;
+    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    manager.call_method("get_fiberio", (), Some(&kw))
+}
+
 /// Whether a dascore reader is one a native kernel reads: a built-in whose
 /// detection and reading code are dascore's own.
 pub fn kernel_io(io: &Bound<'_, PyAny>) -> PyResult<bool> {
@@ -36,15 +49,10 @@ pub fn natives(py: Python<'_>) -> PyResult<Natives> {
     if !switch::enabled(py)? {
         return Ok(Natives::default());
     }
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
     let mut formats = vec![];
     for kernel in kernels::KERNELS {
         for (format, version) in kernel.stands_for() {
-            let kw = PyDict::new(py);
-            kw.set_item("format", *format)?;
-            kw.set_item("version", *version)?;
-            let io = manager.call_method("get_fiberio", (), Some(&kw))?;
-            if kernel_io(&io)? {
+            if kernel_io(&fiberio(py, *format, *version)?)? {
                 formats.push((format.to_uppercase(), version.to_string()));
             }
         }

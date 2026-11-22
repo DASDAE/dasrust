@@ -233,12 +233,8 @@ pub fn file_spool<'py>(
     });
     // each source read under the decode its format gives by default
     let snaps = PyDict::new(py);
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
     for record in &records {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("format", &record.format)?;
-        kwargs.set_item("version", &record.version)?;
-        let io = manager.call_method("get_fiberio", (), Some(&kwargs))?;
+        let io = crate::io::fiberio(py, &record.format, &record.version)?;
         let snap = python!(py, "dascore.io.core", "_resolve_snap")?.call1((io, py.None()))?;
         snaps.set_item(&record.path, snap)?;
     }
@@ -287,12 +283,7 @@ pub fn spool_update<'py>(
         return Ok(spool.clone());
     };
     if let Some((file, format, version)) = &dir.file {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("format", format)?;
-        kwargs.set_item("version", version)?;
-        let io = python!(py, "dascore.io.core", "FiberIO")?
-            .getattr("manager")?
-            .call_method("get_fiberio", (), Some(&kwargs))?;
+        let io = crate::io::fiberio(py, format, version)?;
         if let Some(index) = io.getattr_opt("index")? {
             index.call1((file,))?;
         }

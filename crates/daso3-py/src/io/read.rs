@@ -380,6 +380,12 @@ fn native_read<'py>(
             .and_then(|m| m.call_method1("to_patch", (data,)));
         ctx.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
         let made = made?;
+        // a patch read to fill later keeps where its file is from anywhere
+        let narrowed = if later {
+            narrowed.call_method0("anchored")?
+        } else {
+            narrowed
+        };
         made.setattr("_source", &narrowed)?;
         out.append(made)?;
     }
@@ -403,8 +409,10 @@ fn stored<'py>(
     } else {
         windows.iter().map(|w| w.1).collect()
     };
+    // the file wherever the process is when the data are read
+    let path = std::fs::canonicalize(&file.path).unwrap_or_else(|_| file.path.clone());
     let stored = Stored {
-        path: file.path.to_string_lossy().as_ref().into(),
+        path: path.to_string_lossy().as_ref().into(),
         format: reader.0.extract::<String>()?.as_str().into(),
         version: reader.1.extract::<String>()?.as_str().into(),
         key: key.into(),

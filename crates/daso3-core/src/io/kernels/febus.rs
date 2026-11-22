@@ -21,7 +21,7 @@ use crate::io::readers::Mirror;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::manager::{Coord, CoordManager};
 use crate::values::reduce::{mean, tukey_fence};
-use crate::values::{Column, Frac, Num, Store, TimeTy};
+use crate::values::{Column, FloatTy, Frac, Num, Store, TimeTy};
 
 fn declined<T>(why: impl Into<String>) -> Result<T> {
     Err(Decline::new(why))
@@ -53,13 +53,21 @@ fn dtype_of(obj: &Obj) -> Result<CoordDType> {
     })
 }
 
-/// The values of a numeric attribute array (or scalar), in C order.
+/// The values of a numeric attribute array (or scalar), in C order;
+/// declined for float32, whose arithmetic numpy keeps in float32.
 fn numbers(attrs: &Attrs, name: &str) -> Result<Vec<Num>> {
-    match need(attrs, name)? {
-        Value::Numbers { values, .. } => Ok(values.clone()),
-        Value::Number(x) => Ok(vec![*x]),
-        _ => declined(format!("attribute {name} holds no numbers")),
+    let values = match need(attrs, name)? {
+        Value::Numbers { values, .. } => values.clone(),
+        Value::Number(x) => vec![*x],
+        _ => return declined(format!("attribute {name} holds no numbers")),
+    };
+    if values
+        .iter()
+        .any(|x| matches!(x, Num::Float(_, FloatTy::F32)))
+    {
+        return declined(format!("attribute {name} holds float32"));
     }
+    Ok(values)
 }
 
 fn at(values: &[Num], i: usize) -> Result<Num> {
@@ -192,8 +200,8 @@ fn seconds(x: f64) -> Result<Step> {
 fn block_time(file: &File, zone: &Zone) -> Result<f64> {
     let rate = match zone.zone.attrs.get("BlockRate") {
         None => 0.0,
-        Some(v) => match header::unpack(v) {
-            Value::Number(x) => x.as_f64() / 1000.0,
+        Some(_) => match numbers(&zone.zone.attrs, "BlockRate")?[..] {
+            [x] => x.as_f64() / 1000.0,
             _ => return declined("a block rate of several values"),
         },
     };
@@ -211,8 +219,8 @@ fn block_time(file: &File, zone: &Zone) -> Result<f64> {
     }
     let values = read_numbers(&time)?;
     let times: Vec<f64> = (0..values.len()).map(|i| values.get(i).as_f64()).collect();
-    if !matches!(values.dtype(), crate::values::DType::Float(_)) {
-        return declined("times that are not floats");
+    if values.dtype() != crate::values::DType::Float(FloatTy::F64) {
+        return declined("times that are not float64");
     }
     let spans: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
     let (lo, hi) = tukey_fence(&spans).ok_or_else(|| Decline::new("no spans to fence"))?;
@@ -248,13 +256,12 @@ fn zone_rows(file: &File, zone: &Zone) -> Result<Rows> {
     let block_time = block_time(file, zone)?;
     let extents = numbers(attrs, "Extent")?;
     let spacing = numbers(attrs, "Spacing")?;
-    let overlap = match attrs.get("Overlap").or(attrs.get("BlockOverlap")) {
+    let named = ["Overlap", "BlockOverlap"]
+        .into_iter()
+        .find(|n| attrs.contains_key(*n));
+    let overlap = match named {
         None => 100.0,
-        Some(v) => match v {
-            Value::Numbers { values, .. } => at(values, 0)?.as_f64(),
-            Value::Number(x) => x.as_f64(),
-            _ => return declined("an overlap that is not a number"),
-        },
+        Some(name) => at(&numbers(attrs, name)?, 0)?.as_f64(),
     };
     let shape = cube(zone)?;
     let (block_pad, dt, step) = if attrs.contains_key("Version") {
@@ -314,6 +321,9 @@ fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Mad
     if values.is_empty() {
         return declined("an empty time vector");
     }
+    if values.dtype() != crate::values::DType::Float(FloatTy::F64) {
+        return declined("times that are not float64");
+    }
     let t0 = values.get(0).as_f64();
     let offset = at(&numbers(&zone.zone.attrs, "Origin")?, 1)?.as_f64() / 1000.0;
     if offset.is_nan() || offset > 0.0 {
@@ -347,7 +357,7 @@ fn zone_distance(zone: &Zone, ctx: &mut Ctx<'_>) -> Result<Made> {
     let start = first.as_f64() * step.as_f64() + origin.as_f64();
     let units = (ctx.units)("m")?;
     made(request::get_coord(&Request {
-        start: Some(Some(Num::Float(start, crate::values::FloatTy::F64))),
+        start: Some(Some(Num::Float(start, FloatTy::F64))),
         step: Some(Some(Step::Num(step))),
         shape: Some(Some(vec![cube(zone)?[2] as usize])),
         units: Some(units),
@@ -633,13 +643,9 @@ fn g1_coords(
     if starts.len() != ends.len() {
         return declined("start and end times of other shapes");
     }
-    if !matches!(
-        starts.dtype(),
-        crate::values::DType::Float(crate::values::FloatTy::F64)
-    ) || !matches!(
-        ends.dtype(),
-        crate::values::DType::Float(crate::values::FloatTy::F64)
-    ) {
+    if !matches!(starts.dtype(), crate::values::DType::Float(FloatTy::F64))
+        || !matches!(ends.dtype(), crate::values::DType::Float(FloatTy::F64))
+    {
         return declined("times that are not float64");
     }
     let time = snapped(&starts, "time", Decode::Seconds, None, ctx)?;

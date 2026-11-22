@@ -188,7 +188,12 @@ pub fn timestamp(text: &str) -> Result<i64> {
             if zh.len() != 2 || zm.len() != 2 {
                 return Err(bad());
             }
-            sign * (num(zh)? * 3600 + num(zm)? * 60)
+            let (zh, zm) = (num(zh)?, num(zm)?);
+            // pandas refuses an offset of a day or more
+            if zh >= 24 || zm >= 60 {
+                return Err(bad());
+            }
+            sign * (zh * 3600 + zm * 60)
         }
     };
     let seconds = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s - offset;
@@ -233,6 +238,7 @@ mod tests {
             1_677_712_707_215_600_000
         );
         assert_eq!(timestamp("1970-01-01T01:00:00+01:00").unwrap(), 0);
+        assert!(timestamp("2024-01-01T00:00:00+25:00").is_err());
         assert_eq!(timestamp("1970-01-01 00:00:01.5").unwrap(), 1_500_000_000);
         assert!(timestamp("01/02/2020 00:00:00").is_err());
         assert!(timestamp("2020-02-30T00:00:00").is_err());

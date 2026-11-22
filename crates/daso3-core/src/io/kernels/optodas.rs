@@ -173,8 +173,14 @@ fn coords(file: &File, ctx: &mut Ctx<'_>) -> Result<crate::manager::CoordManager
                 return declined("channels that are not one-dimensional");
             }
             let labels = read_numbers(&channels)?;
+            // numpy keeps narrow ints times a float32 in float32
+            let narrow = matches!(labels.dtype(), DType::Int(t) if t.bits <= 16);
+            let float32 = matches!(step, Num::Float(_, FloatTy::F32));
             if !matches!(labels.dtype(), DType::Int(_)) || !matches!(step, Num::Float(..)) {
                 return declined("channels or a step of other types");
+            }
+            if narrow && float32 {
+                return declined("channels scaled in float32");
             }
             let ask = Ask {
                 snap: ctx.snap.names(dim),

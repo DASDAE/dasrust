@@ -474,16 +474,11 @@ fn cells(
         };
         by_min.then_with(|| stated[a].cmp(&stated[b]))
     });
-    // each row's untrimmed first label, as its item states it
-    let mut sources = read.clone();
-    for item in &items {
-        sources.source_lo[item.pos] = item.source;
-    }
     let mut out = vec![];
     for (group_id, &c) in order.iter().enumerate() {
         let sub: Vec<usize> = members[c].clone();
         out.push(judge(
-            &sources,
+            read,
             &items,
             &sub,
             &steps,
@@ -602,7 +597,8 @@ fn judge_as<T: Label>(
     let cell_steps: Vec<f64> = sub.iter().map(|&k| steps[k]).collect();
     let known: Vec<bool> = sub.iter().map(|&k| !items[k].modified).collect();
     let positions: Vec<usize> = sub.iter().map(|&k| items[k].pos).collect();
-    let lattice = along::lattice::<T>(read, &positions, &low, &cell_steps, &known, true);
+    let firsts: Vec<_> = sub.iter().map(|&k| items[k].source).collect();
+    let lattice = along::lattice::<T>(read, &positions, &low, &cell_steps, &known, &firsts);
     let patch_row: Vec<i64> = vec![0; m];
     let narrow: Vec<bool> = positions
         .iter()

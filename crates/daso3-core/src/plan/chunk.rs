@@ -453,12 +453,9 @@ fn plan_as<T: Label>(
     let low: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).0).collect();
     let high: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).1).collect();
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
-    let mut sources = read.clone();
-    for item in items {
-        sources.source_lo[item.pos] = item.source;
-    }
     let known: Vec<bool> = items.iter().map(|x| !x.modified).collect();
-    let lattice = along::lattice::<T>(&sources, &positions, &low, &steps, &known, true);
+    let firsts: Vec<_> = items.iter().map(|x| x.source).collect();
+    let lattice = along::lattice::<T>(read, &positions, &low, &steps, &known, &firsts);
     let narrow: Vec<bool> = positions
         .iter()
         .map(|&i| read.coord_dtype[i].as_deref() == Some("float32"))

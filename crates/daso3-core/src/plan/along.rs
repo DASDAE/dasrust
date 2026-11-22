@@ -364,18 +364,18 @@ pub fn step_num(e: &Env) -> Option<Num> {
 }
 
 /// Each row's sample lattice (`_sample_lattices`): its source's first label
-/// and step where known (a whole row, or one whose untrimmed envelope the
-/// frame keeps), a zero stride else; an exact fractional grid's terms.
+/// and step where known (a whole row, or one stating where its source's
+/// grid starts), a zero stride else; an exact fractional grid's terms.
 /// `steps` are the rows' steps as planned (lone samples adopted), and
-/// `enveloped` says the frame keeps the untrimmed envelopes, as it does
-/// for a coordinate a reader can be told of (`_source_envelopes`).
+/// `firsts` each row's source start where it states one: a segment its
+/// run's, so two segments of one relation row keep their own.
 pub fn lattice<T: Label>(
     read: &Read,
     rows: &[usize],
     lows: &[T],
     steps: &[f64],
     known: &[bool],
-    enveloped: bool,
+    firsts: &[Option<Env>],
 ) -> Lattice {
     let m = rows.len();
     // an unknown step is none: its width is zero
@@ -383,7 +383,6 @@ pub fn lattice<T: Label>(
         .iter()
         .map(|x| if x.is_nan() { 0.0 } else { x.abs() })
         .collect();
-    let source = |i: usize| if enveloped { read.source_lo[i] } else { None };
     if T::TICKS {
         let mut base = vec![0i64; m];
         let mut stride = vec![0i64; m];
@@ -391,7 +390,7 @@ pub fn lattice<T: Label>(
         let mut phase = vec![0i64; m];
         for k in 0..m {
             let i = rows[k];
-            let (b, on) = match (known[k], source(i)) {
+            let (b, on) = match (known[k], firsts[k]) {
                 (true, _) => (lows[k].as_i128() as i64, true),
                 (false, Some(s)) => (ends::<i64>(&s).0, true),
                 (false, None) => (lows[k].as_i128() as i64, false),
@@ -418,8 +417,7 @@ pub fn lattice<T: Label>(
         let mut base = vec![0f64; m];
         let mut stride = vec![0f64; m];
         for k in 0..m {
-            let i = rows[k];
-            let (b, on) = match (known[k], source(i)) {
+            let (b, on) = match (known[k], firsts[k]) {
                 (true, _) => (lows[k].f(), true),
                 (false, Some(s)) => (s.lo, true),
                 (false, None) => (lows[k].f(), false),

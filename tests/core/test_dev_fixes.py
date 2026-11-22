@@ -147,3 +147,24 @@ class TestTwoKinds:
             return _shown(dc.spool(patches).select(time=(1, None), samples=True))
 
         both(run)
+
+
+class TestSegmentStarts:
+    """Each run of a coordinate places its own samples in a plan."""
+
+    @pytest.mark.parametrize("gap", [10.5, 10.25])
+    @pytest.mark.parametrize("length", [1.5, 2.5])
+    def test_runs_off_each_others_grid(self, gap, length):
+        """Two runs of one patch, the second off the first's grid."""
+
+        def run(dc):
+            joined = dc.core.coords.concat_coords if dc is dascore else dc.concat_coords
+            runs = [np.arange(4.0), np.arange(4.0) + gap]
+            x = joined(*[dc.get_coord(data=v) for v in runs])
+            spool = dc.spool(
+                [dc.Patch(data=np.arange(8.0), coords={"x": x}, dims=("x",))]
+            )
+            chunked = spool.chunk(x=length, keep_partial=True)
+            return _shown(chunked), spool.get_gaps("x"), spool.get_coverage("x")
+
+        both(run)

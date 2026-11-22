@@ -600,7 +600,9 @@ fn promote_error(dtypes: &[DType]) -> Error {
     Error::new(
         Kind::Type,
         "The DType of these labels could not be promoted: {}",
-        vec![crate::coords::error::Arg::DTypeSet(dtypes.to_vec())],
+        vec![crate::coords::error::Arg::CoordDTypes(
+            dtypes.iter().cloned().map(CoordDType::native).collect(),
+        )],
     )
 }
 

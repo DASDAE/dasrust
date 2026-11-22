@@ -11,6 +11,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use crate::convert::{dtype_out, num_out};
+use crate::py::obj;
 use daso3_core::coords::numeric::CoordDType;
 
 static PREFIXES: PyOnceLock<Py<PyTuple>> = PyOnceLock::new();
@@ -38,51 +39,28 @@ fn args<'py>(
     this: Option<&Bound<'py, PyAny>>,
     inputs: &[Bound<'py, PyAny>],
 ) -> PyResult<Bound<'py, PyTuple>> {
+    let set = |items: PyResult<Vec<Bound<'py, PyAny>>>| {
+        Ok::<_, PyErr>(PySet::new(py, items?)?.into_any())
+    };
+    let text = |s: &str| PyString::new(py, s).into_any();
     let mut out: Vec<Bound<'py, PyAny>> = vec![];
     for arg in args {
         out.push(match arg {
             Arg::Num(n) => num_out(py, *n)?,
-            Arg::Int(i) => i.into_pyobject(py)?.into_any(),
-            Arg::Float(f) => f.into_pyobject(py)?.into_any(),
-            Arg::Str(s) => PyString::new(py, s).into_any(),
+            Arg::Int(i) => obj(py, i)?,
+            Arg::Float(f) => obj(py, f)?,
+            Arg::Str(s) => text(s),
             Arg::DType(d) => dtype_out(py, &CoordDType::native(d.clone()))?,
-            Arg::DTypeSet(ds) => {
-                let items = ds
-                    .iter()
-                    .map(|d| dtype_out(py, &CoordDType::native(d.clone())))
-                    .collect::<PyResult<Vec<_>>>()?;
-                PySet::new(py, items)?.into_any()
-            }
-            Arg::NumSet(ns) => {
-                let items = ns
-                    .iter()
-                    .map(|n| num_out(py, *n))
-                    .collect::<PyResult<Vec<_>>>()?;
-                PySet::new(py, items)?.into_any()
-            }
+            Arg::NumSet(ns) => set(ns.iter().map(|n| num_out(py, *n)).collect())?,
+            Arg::CoordDTypes(ds) => set(ds.iter().map(|d| dtype_out(py, d)).collect())?,
             Arg::Difference(first, second) => {
                 PySet::new(py, first)?.call_method1("__sub__", (PySet::new(py, second)?,))?
             }
-            Arg::CoordDTypes(ds) => {
-                let items = ds
-                    .iter()
-                    .map(|d| dtype_out(py, d))
-                    .collect::<PyResult<Vec<_>>>()?;
-                PySet::new(py, items)?.into_any()
-            }
-            Arg::This => match this {
-                Some(obj) => obj.clone(),
-                None => PyString::new(py, "<coordinate>").into_any(),
-            },
+            Arg::This => this.cloned().unwrap_or_else(|| text("<coordinate>")),
             Arg::Coord(c) => crate::public::coord_out(py, c.clone())?.into_bound(py),
-            Arg::Given(_) => PyString::new(py, "").into_any(),
-            Arg::Input(i) => inputs
-                .get(*i)
-                .cloned()
-                .unwrap_or_else(|| PyString::new(py, "?").into_any()),
-            Arg::Column(c) => {
-                crate::convert::column_out(py, c, &CoordDType::native(c.dtype()), &[c.len()])?
-            }
+            Arg::Given(_) => text(""),
+            Arg::Input(i) => inputs.get(*i).cloned().unwrap_or_else(|| text("?")),
+            Arg::Column(c) => crate::convert::flat_out(py, c)?,
         });
     }
     PyTuple::new(py, out)

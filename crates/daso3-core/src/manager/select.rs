@@ -2,10 +2,11 @@
 //! once per group, and a group's answers applied to the coordinates riding
 //! each dimension (`CoordManager._select`).
 
+use crate::coords::Coord;
 use crate::coords::error::{Arg, Error, Kind, Result};
+use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, coord_dim_map};
 use crate::manager::index::{Key, apply_indexers};
-use crate::manager::{Coord, CoordManager};
 
 /// `_check_multiple_relative`: relative or sample queries refuse two
 /// coordinates of one dimension. The message shows the queries, the call's

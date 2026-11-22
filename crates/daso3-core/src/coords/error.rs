@@ -37,14 +37,12 @@ pub enum Arg {
     Str(String),
     /// The dtype, printed as `str(dtype)` (`repr` with `{!r}`).
     DType(DType),
-    /// Several dtypes, printed as the Python set of them.
-    DTypeSet(Vec<DType>),
     /// Several numbers, printed as the Python set of them.
     NumSet(Vec<Num>),
     /// The names in the first list and not the second, printed as Python's
     /// `set(first) - set(second)`, in the order it iterates them.
     Difference(Vec<String>, Vec<String>),
-    /// Several coordinate dtypes, byte order kept, printed as a set.
+    /// Several dtypes, byte order kept, printed as the Python set of them.
     CoordDTypes(Vec<crate::coords::numeric::CoordDType>),
     /// The coordinate the failing call was made on, printed as its repr.
     This,

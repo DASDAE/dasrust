@@ -49,7 +49,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **K Kernels.** After D6, as its own phase. Rust kernels for the gate subset, registered for the `daso3` backend through dascore's `dascore.kernels` entry points. Each replaces a bridge kernel only when measured faster than dascore's numpy kernel.
 - **T2 Second reflect pass.** After D6 and before K (Derrick, 2026-11-22): prefer well-established crates over hand-written code (arrow-rs compute for casts, arithmetic, comparison and temporal values; `num-rational`; `rust-numpy` for array interop; others the survey in `.scratch/V-values.md` finds), accepting reasonable behaviour changes that buy speed, correctness or fewer lines, each logged as a deviation.
 - **G Planner rewrite.** After K: the planner and selection replay stop following dascore's pandas frame column by column (estimated 1,500–3,000 lines fewer), keeping results at the boundary.
-- **D5 Packaging.** Wheels for Linux, macOS, Windows, free-threaded Python and Pyodide, plus CI.
+- **D5 Packaging.** Python 3.13 and later (Derrick, 2026-11-22; SPEC 0): one stable-ABI wheel (`abi3-py313`) per platform (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x86_64), free-threaded wheels for 3.14t only, and a Pyodide wheel; an sdist carrying the pin manifest; the full suite on Linux and a smoke test on every other wheel; PyPI trusted publishing.
 - **S Scale pass.** Runs at 1M and 10M patches, and fixes for what they show.
 
 ## Measures

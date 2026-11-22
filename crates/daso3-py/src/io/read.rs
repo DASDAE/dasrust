@@ -9,7 +9,6 @@ use std::sync::Arc;
 use daso3_core::coords::numeric::CoordDType;
 use daso3_core::io::h5::File;
 use daso3_core::io::kernels::Natives;
-use daso3_core::lazy::block::Block;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{OnChange, Source, Stored};
 use pyo3::prelude::*;
@@ -429,19 +428,11 @@ fn stored<'py>(
         stat: Some(file.stat),
         on_change: OnChange::Refuse,
     };
-    let ndim = shape.len();
-    let mut block = Block::empty(
-        shape.clone(),
-        dtype,
-        Arc::from(vec![Source::Stored(stored)]),
-        Arc::from(vec![]),
-    );
-    block.source = vec![0];
-    block.cast = vec![None];
-    block.out_start = vec![0; ndim];
-    block.out_stop = shape;
-    block.src_axis = (0..ndim as i64).collect();
-    block.src_start = windows.iter().map(|w| w.0).collect();
-    block.src_extent = extent;
-    Ok(Recipe::new(block))
+    let starts = windows.iter().map(|w| w.0).collect();
+    Ok(Recipe::of_source(
+        Source::Stored(stored),
+        shape,
+        starts,
+        extent,
+    ))
 }

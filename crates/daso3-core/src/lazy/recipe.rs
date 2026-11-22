@@ -55,6 +55,33 @@ impl Recipe {
         }
     }
 
+    /// One source read in order into an output of `shape`: its window from
+    /// `starts`, in a source `extent` long along each axis.
+    pub fn of_source(
+        source: Source,
+        shape: Vec<i64>,
+        starts: Vec<i64>,
+        extent: Vec<i64>,
+    ) -> Recipe {
+        let ndim = shape.len();
+        let mut block = Block::empty(
+            shape.clone(),
+            source.dtype().clone(),
+            Arc::from(vec![source]),
+            Arc::from(vec![]),
+        );
+        block.push(Member {
+            source: 0,
+            cast: None,
+            out_start: vec![0; ndim],
+            out_stop: shape,
+            src_axis: (0..ndim as i64).collect(),
+            src_start: starts,
+            src_extent: extent,
+        });
+        Recipe::new(block)
+    }
+
     /// The array a block describes whose first `shown` axes are the
     /// output's; the rest, each of length 1, are squeezed.
     pub fn shown(block: Block, shown: usize) -> Recipe {

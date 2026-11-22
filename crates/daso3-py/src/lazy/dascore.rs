@@ -244,21 +244,13 @@ fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
         stat,
         on_change: OnChange::Refuse,
     };
-    let ndim = shape.len();
-    let mut block = Block::empty(
-        shape.clone(),
-        dtype,
-        Arc::from(vec![Source::Stored(stored)]),
-        Arc::from(vec![]),
-    );
-    block.source = vec![0];
-    block.cast = vec![None];
-    block.out_start = vec![0; ndim];
-    block.out_stop = shape;
-    block.src_axis = (0..ndim as i64).collect();
-    block.src_start = windows.iter().map(|w| w.0).collect();
-    block.src_extent = extent;
-    Ok(Some(Recipe::new(block)))
+    let starts = windows.iter().map(|w| w.0).collect();
+    Ok(Some(Recipe::of_source(
+        Source::Stored(stored),
+        shape,
+        starts,
+        extent,
+    )))
 }
 
 /// dascore's `ArraySource` for what one member reads.

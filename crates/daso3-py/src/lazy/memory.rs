@@ -3,7 +3,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use daso3_core::lazy::block::{Block, Member};
+use daso3_core::lazy::block::Block;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{Memory, Region, Source};
 use pyo3::prelude::*;
@@ -87,24 +87,22 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
 pub(super) fn memory_recipe(array: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let memory = memory_source(array)?;
     let shape: Vec<i64> = memory.shape().iter().map(|&n| n as i64).collect();
-    let ndim = shape.len();
-    let dtype = memory.dtype().clone();
-    let mut block = Block::empty(
-        shape.clone(),
-        dtype,
-        Arc::from(vec![Source::Memory(memory)]),
-        Arc::from(vec![]),
-    );
-    if shape.iter().all(|&n| n > 0) {
-        block.push(Member {
-            source: 0,
-            cast: None,
-            out_start: vec![0; ndim],
-            out_stop: shape.clone(),
-            src_axis: (0..ndim as i64).collect(),
-            src_start: vec![0; ndim],
-            src_extent: shape,
-        });
+    if shape.contains(&0) {
+        // no box fits an empty array
+        let dtype = memory.dtype().clone();
+        let sources = Arc::from(vec![Source::Memory(memory)]);
+        return Ok(Recipe::new(Block::empty(
+            shape,
+            dtype,
+            sources,
+            Arc::from(vec![]),
+        )));
     }
-    Ok(Recipe::new(block))
+    let starts = vec![0; shape.len()];
+    Ok(Recipe::of_source(
+        Source::Memory(memory),
+        shape.clone(),
+        starts,
+        shape,
+    ))
 }

@@ -174,7 +174,8 @@ impl R<'_> {
         mut one: impl FnMut(&mut Self) -> Read<T>,
     ) -> Read<A> {
         let valid = self.valid()?;
-        let mut out = Vec::with_capacity(valid.len());
+        // grown as values are read, so bytes that stop short fail small
+        let mut out = vec![];
         for v in valid {
             let x = one(self)?;
             out.push(v.then_some(x));

@@ -340,10 +340,10 @@ fn coord_range(
     // the units of the bounds that carry some
     let mut query_units: Vec<String> = vec![];
     for t in &typed {
-        if let Some(u) = t.getattr("units")?.extract::<Option<String>>()? {
-            if !query_units.contains(&u) {
-                query_units.push(u);
-            }
+        if let Some(u) = t.getattr("units")?.extract::<Option<String>>()?
+            && !query_units.contains(&u)
+        {
+            query_units.push(u);
         }
     }
     if query_units.is_empty() {

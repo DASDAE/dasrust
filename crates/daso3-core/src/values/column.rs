@@ -152,7 +152,7 @@ impl<T: Native> Values<T> {
     fn borrowed(buffer: &Buffer) -> Option<Values<T>> {
         let bytes = buffer.bytes();
         let aligned = bytes.as_ptr().align_offset(align_of::<T>()) == 0;
-        if !aligned || bytes.len() % size_of::<T>() != 0 {
+        if !aligned || !bytes.len().is_multiple_of(size_of::<T>()) {
             return None;
         }
         Some(Values {
@@ -187,7 +187,7 @@ impl<T: Native> Values<T> {
         let bytes = self.buffer.bytes();
         let aligned = bytes.as_ptr().align_offset(align_of::<T>()) == 0;
         assert!(
-            aligned && bytes.len() % size_of::<T>() == 0,
+            aligned && bytes.len().is_multiple_of(size_of::<T>()),
             "a held buffer changed under its values"
         );
         // SAFETY: the bytes are aligned and whole for T (checked above), the

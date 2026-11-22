@@ -61,15 +61,15 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
     } else {
         let mut duration = (high - low)?;
         let step = if duration.is_timedelta() {
-            if let (Num::Time(_, t), true) = (duration, low.is_datetime()) {
-                if matches!(t.unit, TimeUnit::Y | TimeUnit::M) {
-                    let days = NumTy::Time(TimeTy {
-                        delta: false,
-                        unit: TimeUnit::D,
-                        mult: 1,
-                    });
-                    duration = (high.cast(days) - low.cast(days))?;
-                }
+            if let (Num::Time(_, t), true) = (duration, low.is_datetime())
+                && matches!(t.unit, TimeUnit::Y | TimeUnit::M)
+            {
+                let days = NumTy::Time(TimeTy {
+                    delta: false,
+                    unit: TimeUnit::D,
+                    mult: 1,
+                });
+                duration = (high.cast(days) - low.cast(days))?;
             }
             let ns = duration
                 .cast(NumTy::Time(TimeTy::ns(true)))
@@ -333,11 +333,11 @@ pub fn snap(
     }
     let values = coord.labels()?;
     let moved = shift(&out, values, &coord.shape, step.or(out.step))?;
-    if let Some(most) = max_shift {
-        if Num::PyFloat(moved).gt(most) {
-            let msg = "Snapping would move labels by up to {:.3g} steps, more than max_shift ({}).";
-            return Err(crate::err!(Coord, msg, moved, most));
-        }
+    if let Some(most) = max_shift
+        && Num::PyFloat(moved).gt(most)
+    {
+        let msg = "Snapping would move labels by up to {:.3g} steps, more than max_shift ({}).";
+        return Err(crate::err!(Coord, msg, moved, most));
     }
     if warn && moved > 1.0 {
         let msg = "Snapping moved labels by up to {:.3g} steps; a gap in them is spread over the grid. Use fill_gaps to keep it.";

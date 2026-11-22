@@ -131,16 +131,16 @@ impl NumericCoord {
                     return Err(Error::coord(msg));
                 }
                 let mut dtypes: Vec<DType> = stored.iter().map(|w| w.store.dtype.clone()).collect();
-                if dtypes.is_empty() {
-                    if let Some(b) = &blank {
-                        let known = [b.start, b.stop, step];
-                        dtypes = known
-                            .iter()
-                            .flatten()
-                            .map(|x| x.dtype())
-                            .filter(DType::is_time)
-                            .collect();
-                    }
+                if dtypes.is_empty()
+                    && let Some(b) = &blank
+                {
+                    let known = [b.start, b.stop, step];
+                    dtypes = known
+                        .iter()
+                        .flatten()
+                        .map(|x| x.dtype())
+                        .filter(DType::is_time)
+                        .collect();
                 }
                 if dtypes.is_empty() {
                     dtypes.push(DType::F64);
@@ -643,10 +643,10 @@ pub fn strictly_monotonic(values: &Column) -> bool {
     fn either<T: Native>(v: &Values<T>) -> bool {
         v.pairs().all(|(a, b)| b > a) || v.pairs().all(|(a, b)| a > b)
     }
-    if let Column::Time(v, _) = values {
-        if v.iter().any(|x| x == crate::values::NAT) {
-            return false;
-        }
+    if let Column::Time(v, _) = values
+        && v.iter().any(|x| x == crate::values::NAT)
+    {
+        return false;
     }
     crate::values::column::each!(values, v => either(v))
 }

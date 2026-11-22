@@ -61,16 +61,16 @@ impl<'py> Scan<'py> {
         if format.is_truthy()? && version.is_truthy()? {
             return given(format, version).map(Some);
         }
-        if let Some(local) = local_file(candidate)? {
-            if let Some(file) = open(py, &local) {
-                match detect(py, &file, &local, format, version, &self.hint)? {
-                    Detected::Format(f, v) => {
-                        let (f, v) = (f.into_pyobject(py)?, v.into_pyobject(py)?);
-                        return given(f.as_any(), v.as_any()).map(Some);
-                    }
-                    Detected::Unknown => return Ok(None),
-                    Detected::Dascore => {}
+        if let Some(local) = local_file(candidate)?
+            && let Some(file) = open(py, &local)
+        {
+            match detect(py, &file, &local, format, version, &self.hint)? {
+                Detected::Format(f, v) => {
+                    let (f, v) = (f.into_pyobject(py)?, v.into_pyobject(py)?);
+                    return given(f.as_any(), v.as_any()).map(Some);
                 }
+                Detected::Unknown => return Ok(None),
+                Detected::Dascore => {}
             }
         }
         let kw = PyDict::new(py);
@@ -443,10 +443,10 @@ pub fn scan<'py>(
         Ok(())
     };
     if let Err(e) = crate::py::within(&scope, |_| run()) {
-        if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
-            if let Ok(stop) = progress.getattr("stop") {
-                stop.call0()?;
-            }
+        if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py)
+            && let Ok(stop) = progress.getattr("stop")
+        {
+            stop.call0()?;
         }
         return Err(e);
     }

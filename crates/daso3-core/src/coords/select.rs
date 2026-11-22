@@ -126,11 +126,11 @@ pub fn select_range(
         return select_mask(coord, bounds, relative);
     }
     let (v1, v2) = slice_tuple(coord, bounds, relative)?;
-    if let (Some(a), Some(b)) = (v1, v2) {
-        if a.gt(b) {
-            // crossed relative bounds name no interval at all
-            return Ok((Chosen::Empty, Indexer::Slice(Slice::new(Some(0), Some(0)))));
-        }
+    if let (Some(a), Some(b)) = (v1, v2)
+        && a.gt(b)
+    {
+        // crossed relative bounds name no interval at all
+        return Ok((Chosen::Empty, Indexer::Slice(Slice::new(Some(0), Some(0)))));
     }
     let out = if coord.grid().is_some() {
         let sorted = coord.sorted()?;

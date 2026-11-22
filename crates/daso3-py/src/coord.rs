@@ -1489,10 +1489,10 @@ pub fn get_coord_with<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, P
     }
     let req = request_in(&given, None, false)?;
     let made = engine(py, None, samples_of(&req), || request::get_coord(&req))?;
-    if let Some(data) = given.get_item("data")? {
-        if engine_of(&data).is_some_and(|c| c.same(&made)) {
-            return Ok(data);
-        }
+    if let Some(data) = given.get_item("data")?
+        && engine_of(&data).is_some_and(|c| c.same(&made))
+    {
+        return Ok(data);
     }
     Ok(coord_out(py, made)?.into_bound(py))
 }

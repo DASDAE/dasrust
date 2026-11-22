@@ -47,10 +47,10 @@ pub fn step(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Step> {
     let cls = io.get_type();
     let mut verdict = judged(&cls, extra)?;
     // a method set on the instance is the one dascore calls
-    if matches!(verdict, Verdict::Detect(_) | Verdict::RuledOut) {
-        if let Some(name) = shadowed(io, extra)? {
-            verdict = Verdict::Changed(name);
-        }
+    if matches!(verdict, Verdict::Detect(_) | Verdict::RuledOut)
+        && let Some(name) = shadowed(io, extra)?
+    {
+        verdict = Verdict::Changed(name);
     }
     Ok(match verdict {
         Verdict::Detect(detector) => Step::Native {
@@ -80,10 +80,10 @@ fn shadowed(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Option<&'static
     );
     let listed = readers::builtin(&qualified).map_or(&[][..], |b| b.mirrors);
     for mirror in std::iter::once(&GET_FORMAT).chain(listed).chain(extra) {
-        if let Some(attr) = mirror.attr() {
-            if own.contains(attr)? {
-                return Ok(Some(mirror.name()));
-            }
+        if let Some(attr) = mirror.attr()
+            && own.contains(attr)?
+        {
+            return Ok(Some(mirror.name()));
         }
     }
     Ok(None)

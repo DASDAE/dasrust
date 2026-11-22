@@ -229,16 +229,17 @@ pub fn take(
         return Ok(None);
     }
     let diffs: Vec<i64> = positions.windows(2).map(|w| w[1] - w[0]).collect();
-    if let Some(&first) = diffs.first() {
-        if first != 0 && diffs.iter().all(|d| *d == first) {
-            // positions one stride apart are that stride, as a slice states it
-            let span = Span {
-                start: positions[0],
-                stop: positions[positions.len() - 1] + first.signum(),
-                step: first,
-            };
-            return slice_runs(coord, span).map(Some);
-        }
+    if let Some(&first) = diffs.first()
+        && first != 0
+        && diffs.iter().all(|d| *d == first)
+    {
+        // positions one stride apart are that stride, as a slice states it
+        let span = Span {
+            start: positions[0],
+            stop: positions[positions.len() - 1] + first.signum(),
+            step: first,
+        };
+        return slice_runs(coord, span).map(Some);
     }
     let stride = if diffs.iter().all(|d| *d > 0) {
         1

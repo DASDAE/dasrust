@@ -87,14 +87,12 @@ fn limit<'py>(
         .rsplit_once('_')
         .expect("a limit key holds an underscore");
     let mut coord = coord_map.call_method1("get", (target,))?;
-    if let Some(beside) = kwargs.get_item(target)? {
-        if let Ok(pair) = beside.cast::<PyTuple>() {
-            if pair.len() == 2 {
-                if let Some(found) = public(&pair.get_item(1)?)? {
-                    coord = found;
-                }
-            }
-        }
+    if let Some(beside) = kwargs.get_item(target)?
+        && let Ok(pair) = beside.cast::<PyTuple>()
+        && pair.len() == 2
+        && let Some(found) = public(&pair.get_item(1)?)?
+    {
+        coord = found;
     }
     let given = PyDict::new(py);
     given.set_item(attr, value)?;

@@ -245,26 +245,27 @@ fn rider(
         Key::Positions(p) => !p.is_empty(),
         Key::Int(_) => false,
     };
-    if let (Coord::Numeric(c), true) = (coord, ordered) {
-        if c.ndim() == 1 && !c.is_blank() {
-            let out = match first {
-                Key::Slice(s) => index::sliced(c, *s)?,
-                Key::Positions(p) => index::take(c, p, limit)?
-                    .ok_or_else(|| Error::new(Kind::Index, "positions in range", vec![]))?,
-                Key::Int(_) => unreachable!("an int is not ordered"),
-            };
-            if out.size() > 0 {
-                return Ok(Some(Coord::Numeric(out)));
-            }
-            let store = Store::new(
-                c.dtype.dtype.clone(),
-                c.dtype.big_endian,
-                out.shape.clone(),
-                vec![],
-            );
-            let empty = NumericCoord::from_labels(Arc::new(store), c.units.clone())?;
-            return Ok(Some(Coord::Numeric(Arc::new(empty))));
+    if let (Coord::Numeric(c), true) = (coord, ordered)
+        && c.ndim() == 1
+        && !c.is_blank()
+    {
+        let out = match first {
+            Key::Slice(s) => index::sliced(c, *s)?,
+            Key::Positions(p) => index::take(c, p, limit)?
+                .ok_or_else(|| Error::new(Kind::Index, "positions in range", vec![]))?,
+            Key::Int(_) => unreachable!("an int is not ordered"),
+        };
+        if out.size() > 0 {
+            return Ok(Some(Coord::Numeric(out)));
         }
+        let store = Store::new(
+            c.dtype.dtype.clone(),
+            c.dtype.big_endian,
+            out.shape.clone(),
+            vec![],
+        );
+        let empty = NumericCoord::from_labels(Arc::new(store), c.units.clone())?;
+        return Ok(Some(Coord::Numeric(Arc::new(empty))));
     }
     if let (Coord::Numeric(c), true) = (coord, coord.partial()) {
         let (shape, _) = blank_shape(c, &Item::Tuple(keys.to_vec()))?;

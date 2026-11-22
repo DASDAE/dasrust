@@ -123,10 +123,10 @@ pub fn exact_dtype(range: &Range) -> Result<Option<DType>> {
             // without a step the spacing comes from the span and count, and an
             // uneven division makes floats, as it always has
             let length = range.length().unwrap_or(0) as i128;
-            if let (Some(a), Some(b), true) = (start, stop, length != 0) {
-                if (to_tick(b)? - to_tick(a)?).rem_euclid(length) != 0 {
-                    return Ok(None);
-                }
+            if let (Some(a), Some(b), true) = (start, stop, length != 0)
+                && (to_tick(b)? - to_tick(a)?).rem_euclid(length) != 0
+            {
+                return Ok(None);
             }
             Num::PyInt(1)
         }
@@ -262,16 +262,16 @@ fn round_ratio(numerator: Num, denominator: Num, digits: u32) -> Result<f64> {
 /// object to Python, which `float` refuses.
 pub fn py_float(value: Num) -> Result<f64> {
     use crate::values::TimeUnit;
-    if let Num::Time(_, t) = value {
-        if t.attos().is_none_or(|a| a > 1_000_000_000) {
-            let kind = match (t.delta, t.unit) {
-                (true, _) => "datetime.timedelta",
-                (false, TimeUnit::Y | TimeUnit::M | TimeUnit::W | TimeUnit::D) => "datetime.date",
-                _ => "datetime.datetime",
-            };
-            let msg = "float() argument must be a string or a real number, not '{}'";
-            return Err(err!(Type, msg, kind));
-        }
+    if let Num::Time(_, t) = value
+        && t.attos().is_none_or(|a| a > 1_000_000_000)
+    {
+        let kind = match (t.delta, t.unit) {
+            (true, _) => "datetime.timedelta",
+            (false, TimeUnit::Y | TimeUnit::M | TimeUnit::W | TimeUnit::D) => "datetime.date",
+            _ => "datetime.datetime",
+        };
+        let msg = "float() argument must be a string or a real number, not '{}'";
+        return Err(err!(Type, msg, kind));
     }
     Ok(value.as_f64())
 }
@@ -449,28 +449,29 @@ pub fn grid_coord(
     units: Option<Arc<str>>,
     dtype: Option<CoordDType>,
 ) -> Result<NumericCoord> {
-    if let Some(shape) = &range.shape {
-        if shape.len() != 1 || shape[0] == 0 {
-            // no range holds it: a blank
-            let shape = shape.clone();
-            let spec = Range {
-                terms: None,
-                ..range
-            };
-            return from_shape(shape, spec, units, None);
-        }
+    if let Some(shape) = &range.shape
+        && (shape.len() != 1 || shape[0] == 0)
+    {
+        // no range holds it: a blank
+        let shape = shape.clone();
+        let spec = Range {
+            terms: None,
+            ..range
+        };
+        return from_shape(shape, spec, units, None);
     }
     let (num, den, mut offset) = range.terms.expect("a grid coord states its terms");
-    if let Some(d) = &dtype {
-        if d.dtype.is_time() && d.dtype.tick_scale() != Some(1) {
-            let (whole, rest) = crate::values::exact::divmod(offset, den);
-            offset = rest;
-            let start = range
-                .start
-                .ok_or_else(|| Error::assertion("a grid coord states its start"))?;
-            let ns = start.cast(NumTy::Time(TimeTy::ns(start.is_timedelta())));
-            range.start = Some((ns + Num::ns(whole as i64, true))?);
-        }
+    if let Some(d) = &dtype
+        && d.dtype.is_time()
+        && d.dtype.tick_scale() != Some(1)
+    {
+        let (whole, rest) = crate::values::exact::divmod(offset, den);
+        offset = rest;
+        let start = range
+            .start
+            .ok_or_else(|| Error::assertion("a grid coord states its start"))?;
+        let ns = start.cast(NumTy::Time(TimeTy::ns(start.is_timedelta())));
+        range.start = Some((ns + Num::ns(whole as i64, true))?);
     }
     range.terms = Some((num, den, offset));
     range_coord(&range, units, dtype)
@@ -762,10 +763,10 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
         }
         last = Some((grid, labels));
     }
-    if let Some((grid, labels)) = last {
-        if within_allowance(&grid, labels.as_ref(), values, dtype)? {
-            return Ok(vec![grid]);
-        }
+    if let Some((grid, labels)) = last
+        && within_allowance(&grid, labels.as_ref(), values, dtype)?
+    {
+        return Ok(vec![grid]);
     }
     Ok(stored())
 }
@@ -907,10 +908,10 @@ fn holds(grid: &Run, labels: Option<&Column>, values: &Column, dtype: &DType) ->
     let Some(labels) = labels else {
         return false;
     };
-    if let Run::Exact(g) = grid {
-        if g.check(dtype).is_err() {
-            return false;
-        }
+    if let Run::Exact(g) = grid
+        && g.check(dtype).is_err()
+    {
+        return false;
     }
     labels.array_equal(values, false)
 }

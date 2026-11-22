@@ -34,6 +34,7 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 ```bash
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
+cargo +1.89 check --workspace --all-targets   # the declared rust-version, where installed
 cargo test
 maturin develop --release --skip-install   # rebuilds daso3/_engine in place
 ruff check python tests bench

@@ -245,10 +245,10 @@ impl Num {
 
     /// The value as an operand computed in `ty`: a Python int must fit.
     fn operand(self, ty: NumTy) -> Result<Num, NumError> {
-        if let (Num::PyInt(v), NumTy::Int(t)) = (self, ty) {
-            if !t.holds(v) {
-                return Err(NumError::Overflow { value: v, ty: t });
-            }
+        if let (Num::PyInt(v), NumTy::Int(t)) = (self, ty)
+            && !t.holds(v)
+        {
+            return Err(NumError::Overflow { value: v, ty: t });
         }
         Ok(self.cast(ty))
     }

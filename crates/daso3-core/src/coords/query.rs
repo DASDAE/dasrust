@@ -281,17 +281,18 @@ fn out_of_bounds_indices(coord: &NumericCoord, values: &Column) -> Result<Vec<i6
 /// split (`NumericCoord.__eq__`): fields first, then labels compared with
 /// `np.isclose`.
 pub fn equal(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
-    if let (Some(x), Some(y)) = (a.grid(), b.grid()) {
-        if !same_run(x, y) && a.shape == b.shape {
-            let n = a.len()? as i64;
-            let ends = [0, n - 1];
-            let (p, q) = (
-                x.grid_labels(&ends, a.num_dtype())?,
-                y.grid_labels(&ends, a.num_dtype())?,
-            );
-            if !p.array_equal(&q, false) {
-                return Ok(false);
-            }
+    if let (Some(x), Some(y)) = (a.grid(), b.grid())
+        && !same_run(x, y)
+        && a.shape == b.shape
+    {
+        let n = a.len()? as i64;
+        let ends = [0, n - 1];
+        let (p, q) = (
+            x.grid_labels(&ends, a.num_dtype())?,
+            y.grid_labels(&ends, a.num_dtype())?,
+        );
+        if !p.array_equal(&q, false) {
+            return Ok(false);
         }
     }
     let base = a.units == b.units && a.shape == b.shape && a.dtype == b.dtype;

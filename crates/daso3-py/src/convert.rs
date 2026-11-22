@@ -161,10 +161,10 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
 /// make them writable or move them; an object array, which the engine
 /// never reads, is the array it holds.
 pub fn store_array<'py>(py: Python<'py>, store: &Store) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(holder) = store.buffer().as_any().downcast_ref::<Holder>() {
-        if store.dtype.kind() == 'O' {
-            return Ok(holder.array.bind(py).clone());
-        }
+    if let Some(holder) = store.buffer().as_any().downcast_ref::<Holder>()
+        && store.dtype.kind() == 'O'
+    {
+        return Ok(holder.array.bind(py).clone());
     }
     let array = buffer_array(py, store.buffer(), &store_dtype(store))?;
     array.call_method1("reshape", (PyTuple::new(py, &store.shape)?,))

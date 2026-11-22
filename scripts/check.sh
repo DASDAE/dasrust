@@ -13,6 +13,13 @@ unset CONDA_PREFIX
 
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
+# the declared minimum Rust, where that toolchain is installed
+msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+if rustup run "$msrv" rustc --version >/dev/null 2>&1; then
+    cargo "+$msrv" check --workspace --all-targets
+else
+    echo "Rust $msrv is not installed; the minimum is not checked." >&2
+fi
 cargo test
 maturin develop --release --skip-install
 ruff check python tests bench scripts

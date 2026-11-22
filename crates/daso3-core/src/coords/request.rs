@@ -301,10 +301,10 @@ fn segmented(req: &Request, items: Vec<Item>) -> Result<Coord> {
 fn segment_steps(out: &NumericCoord) -> Result<Vec<Num>> {
     let mut steps: Vec<Num> = vec![];
     for part in out.segments()? {
-        if let Some(s) = part.step.filter(|s| !s.is_null()) {
-            if !steps.iter().any(|x| x.num_eq(s.abs())) {
-                steps.push(s.abs());
-            }
+        if let Some(s) = part.step.filter(|s| !s.is_null())
+            && !steps.iter().any(|x| x.num_eq(s.abs()))
+        {
+            steps.push(s.abs());
         }
     }
     Ok(steps)

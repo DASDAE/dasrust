@@ -70,11 +70,11 @@ pub fn labels<'py>(
     let np = numpy(py)?;
     let mut data = data.clone();
     let tz = python!(py, "pandas", "DatetimeTZDtype")?;
-    if let Ok(dtype) = data.getattr("dtype") {
-        if dtype.is_instance(tz)? {
-            let index = python!(py, "pandas", "DatetimeIndex")?.call1((&data,))?;
-            data = python!(py, "dascore.utils.time", "to_datetime64")?.call1((index,))?;
-        }
+    if let Ok(dtype) = data.getattr("dtype")
+        && dtype.is_instance(tz)?
+    {
+        let index = python!(py, "pandas", "DatetimeIndex")?.call1((&data,))?;
+        data = python!(py, "dascore.utils.time", "to_datetime64")?.call1((index,))?;
     }
     let array = data.is_instance(np.getattr("ndarray")?.as_any())?;
     let unsnapped = snap.is_some_and(|s| s.is(pyo3::types::PyBool::new(py, false)));

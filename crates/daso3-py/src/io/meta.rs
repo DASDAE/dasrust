@@ -192,10 +192,10 @@ fn fill<'py>(py: Python<'py>, out: &Bound<'py, PyDict>, fields: &Fields) -> PyRe
             Field::Texts(t) => PyTuple::new(py, t)?.into_any(),
             Field::Units(text, other) => {
                 let mut found = parse.call1((text,))?;
-                if !found.is_truthy()? {
-                    if let Some(other) = other {
-                        found = parse.call1((other,))?;
-                    }
+                if !found.is_truthy()?
+                    && let Some(other) = other
+                {
+                    found = parse.call1((other,))?;
                 }
                 if found.is_none() {
                     if out.contains(name)? {

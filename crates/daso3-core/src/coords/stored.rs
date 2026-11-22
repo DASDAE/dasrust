@@ -293,10 +293,10 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
     let resolution = resolution_of(&stored, ask.decode)?;
     let time = matches!(values.dtype(), DType::Time(_));
     let mut kept = None;
-    if let DType::Int(IntTy::U64) = values.dtype() {
-        if (0..values.len()).any(|i| values.get(i).int_value().unwrap_or(0) > i64::MAX as i128) {
-            kept = Some("exceed what int64 holds".to_string());
-        }
+    if let DType::Int(IntTy::U64) = values.dtype()
+        && (0..values.len()).any(|i| values.get(i).int_value().unwrap_or(0) > i64::MAX as i128)
+    {
+        kept = Some("exceed what int64 holds".to_string());
     }
     let int = matches!(values.dtype(), DType::Int(_));
     // integers are worked in int64, as numpy's astype gives them
@@ -510,10 +510,10 @@ fn step_ticks(step: &Step, time: bool, int: bool) -> Option<Ticks> {
 
 /// `Fraction(x)` of a number.
 fn exact_of(x: Num) -> Option<Frac> {
-    if let Some(v) = x.int_value() {
-        if !matches!(x, Num::Float(..) | Num::PyFloat(_)) {
-            return Some(Frac::int(v));
-        }
+    if let Some(v) = x.int_value()
+        && !matches!(x, Num::Float(..) | Num::PyFloat(_))
+    {
+        return Some(Frac::int(v));
     }
     let f = x.as_f64();
     if !f.is_finite() {

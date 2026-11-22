@@ -659,6 +659,16 @@ impl Column {
         })
     }
 
+    /// `cast`, refusing a time past int64 in the new unit, as `astype` does.
+    pub fn try_cast(&self, dtype: &DType) -> Result<Option<Column>, NumError> {
+        if let (Column::Time(v, from), DType::Time(to)) = (self, dtype)
+            && v.iter().any(|x| convert_ticks(x, *from, *to).is_none())
+        {
+            return Err(NumError::TimeOverflow);
+        }
+        Ok(self.cast(dtype))
+    }
+
     /// The columns joined, cast to `dtype` (`np.concatenate(..).astype`).
     pub fn concat(dtype: &DType, parts: &[Column]) -> Option<Column> {
         let mut bytes = vec![];

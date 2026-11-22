@@ -395,12 +395,12 @@ impl Num {
                 let scalar_int = n.int_value();
                 match (op, scalar_int) {
                     (Op::Add | Op::Sub, Some(v)) if time_first || op == Op::Add => {
-                        let v = IntTy::I64.wrap(v) as i64;
+                        let v = int64(v)?;
                         let value = if a == NAT { NAT } else { ticks(a, v, op, t)? };
                         Some(Num::Time(value, t))
                     }
                     (Op::Mul, Some(v)) if t.delta => {
-                        let v = IntTy::I64.wrap(v) as i64;
+                        let v = int64(v)?;
                         Some(Num::Time(
                             if a == NAT { NAT } else { ticks(a, v, op, t)? },
                             t,
@@ -408,26 +408,29 @@ impl Num {
                     }
                     (Op::Mul, None) if t.delta => {
                         let product = a as f64 * n.as_f64();
-                        Some(Num::Time(
-                            if a == NAT || product.is_nan() {
-                                NAT
-                            } else {
-                                product as i64
-                            },
-                            t,
-                        ))
+                        let value = if a == NAT {
+                            NAT
+                        } else {
+                            float_ticks(product, op, t)?
+                        };
+                        Some(Num::Time(value, t))
                     }
                     (Op::Div, Some(v)) if t.delta && time_first => {
-                        let v = IntTy::I64.wrap(v) as i64;
+                        let v = int64(v)?;
                         Some(Num::Time(if a == NAT || v == 0 { NAT } else { a / v }, t))
                     }
                     (Op::Div, None) if t.delta && time_first => {
                         let quotient = a as f64 / n.as_f64();
-                        let bad = a == NAT || !quotient.is_finite();
-                        Some(Num::Time(if bad { NAT } else { quotient as i64 }, t))
+                        let bad = a == NAT || quotient.is_infinite();
+                        let value = if bad {
+                            NAT
+                        } else {
+                            float_ticks(quotient, op, t)?
+                        };
+                        Some(Num::Time(value, t))
                     }
                     (Op::FloorDiv, Some(v)) if t.delta && time_first => {
-                        let v = IntTy::I64.wrap(v) as i64;
+                        let v = int64(v)?;
                         let value = if a == NAT || v == 0 {
                             NAT
                         } else {
@@ -564,6 +567,23 @@ impl std::ops::Neg for Num {
     }
 }
 
+/// An integer a time computes with, which int64 must hold.
+fn int64(value: i128) -> Result<i64, NumError> {
+    let ty = IntTy::I64;
+    i64::try_from(value).map_err(|_| NumError::Overflow { value, ty })
+}
+
+/// Ticks of a float result: NaN is NaT, and one past int64 is refused, or
+/// NaT as numpy gives it where wrapping is set.
+fn float_ticks(x: f64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0;
+    if x.is_nan() {
+        return Ok(NAT);
+    }
+    let fits = (-LIMIT..LIMIT).contains(&x).then_some(x as i64);
+    fitted(fits, NAT, op, NumTy::Time(ty))
+}
+
 /// Ticks added, subtracted or multiplied, past int64 refused or wrapped.
 fn ticks(x: i64, y: i64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
     let (exact, wrapped) = match op {
@@ -698,6 +718,24 @@ mod tests {
     }
 
     #[test]
+    fn time_operands_and_float_results_past_int64_are_refused() {
+        let huge = Num::ns(1, true).mul(Num::PyInt(1 << 64));
+        assert!(matches!(huge, Err(NumError::Overflow { .. })));
+        assert!(matches!(
+            Num::ns(1, false).add(Num::PyInt(1 << 64)),
+            Err(NumError::Overflow { .. })
+        ));
+        let far = Num::ns(1 << 62, true).mul(Num::PyFloat(4.0));
+        assert!(matches!(far, Err(NumError::Wraps { op: "multiply", .. })));
+        let far = Num::ns(1 << 62, true).div(Num::PyFloat(0.25));
+        assert!(matches!(far, Err(NumError::Wraps { op: "divide", .. })));
+        assert!(matches!(
+            Num::ns(7, true).mul(Num::PyFloat(1.5)),
+            Ok(Num::Time(10, _))
+        ));
+    }
+
+    #[test]
     fn overflow_refused_unless_wrapping() {
         let past = || Num::Int(127, IntTy::I8).add(Num::Int(1, IntTy::I8));
         let ty = NumTy::Int(IntTy::I8);
@@ -712,6 +750,8 @@ mod tests {
             Num::ns(i64::MAX, false).add(Num::ns(1, true)),
             Ok(Num::Time(NAT, _))
         ));
+        let far = Num::ns(1 << 62, true).mul(Num::PyFloat(4.0));
+        assert!(matches!(far, Ok(Num::Time(NAT, _))));
         set_wrapping(before);
     }
 

@@ -82,13 +82,22 @@ fn meets(coord: &NumericCoord, value: Num) -> Result<()> {
     if let (DType::Time(ty), Num::Time(_, other)) = (coord.num_dtype(), value)
         && (ty.unit, ty.mult) != (other.unit, other.mult)
     {
-        let ends = [coord.min()?, coord.max()?];
-        let negated = coord.grid().is_none() && coord.reverse_sorted()?;
-        if negated && ends.iter().any(|x| x.ns_ticks().is_none()) {
-            return Err(crate::coords::exact_grid::past_ns("An array element"));
-        }
-        for end in ends {
-            end.try_compare(value)?;
+        negatable(coord)?;
+        coord.min()?.try_compare(value)?;
+        coord.max()?.try_compare(value)?;
+    }
+    Ok(())
+}
+
+/// Refuse descending stored time labels nanoseconds cannot hold, which
+/// dascore negates in nanoseconds to search (`_negate_for_search`).
+fn negatable(coord: &NumericCoord) -> Result<()> {
+    let coarse = matches!(coord.num_dtype(), DType::Time(t) if (t.unit, t.mult) != (crate::values::TimeUnit::Ns, 1));
+    if coarse && coord.grid().is_none() && coord.reverse_sorted()? {
+        for end in [coord.min()?, coord.max()?] {
+            if end.ns_ticks().is_none() {
+                return Err(crate::coords::exact_grid::past_ns("An array element"));
+            }
         }
     }
     Ok(())
@@ -238,6 +247,7 @@ fn select_mask(
 
 /// The samples inside `[v1, v2]` of one stored run (`_window`).
 fn window(coord: &NumericCoord, v1: Option<Num>, v2: Option<Num>) -> Result<Slice> {
+    negatable(coord)?;
     let values = coord.labels()?;
     let n = values.len();
     let (low, high) = if coord.reverse_sorted()? {

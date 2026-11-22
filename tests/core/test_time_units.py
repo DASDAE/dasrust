@@ -23,6 +23,7 @@ CALLS = {
     "values": (UNORDERED, lambda c: c.select(np.array([NS]))),
     "order": (DAYS, lambda c: c.order(np.array([NS]))),
     "next_index": (DAYS, lambda c: c.get_next_index(NS)),
+    "descending_open": (DAYS[::-1], lambda c: c.select((None, None))),
     "within_range": (
         np.array(["2000-01-01", "2001-01-01"], "M8[D]"),
         lambda c: c.select((NS, None)),
@@ -60,3 +61,13 @@ class TestOverflow:
             return dc.spool([patch]).get_contents()
 
         assert both(spooled).error is not None
+
+    def test_labels_cast_to_a_finer_unit(self):
+        """Stored labels read in a finer unit refuse what it cannot hold."""
+
+        def cast(dc):
+            coord = dc.core.get_coord(data=SECONDS[[0, 1, 0]], snap=False)
+            ns = np.dtype("M8[ns]")
+            return dc.core.get_coord(runs=coord.runs, sources=coord.sources, dtype=ns)
+
+        assert isinstance(both(lambda dc: cast(dc).values).error, OverflowError)

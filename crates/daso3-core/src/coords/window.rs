@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::err;
 use crate::error::Result;
-use crate::values::{Column, DType, Store};
+use crate::values::{Column, DType, NumError, Store};
 
 #[derive(Clone, Debug)]
 pub struct Window {
@@ -82,9 +82,12 @@ impl Window {
 
     /// The labels, flattened in C order, as `dtype` (`_source`): a view of
     /// the store where the dtype is its own and the rows are evenly apart.
-    /// None for a store the engine cannot read.
-    pub fn values(&self, dtype: &DType) -> Option<Column> {
-        let column = self.store.column()?;
+    /// None for a store the engine cannot read; a time past int64 in
+    /// `dtype`'s unit is refused, as `astype` refuses it.
+    pub fn values(&self, dtype: &DType) -> std::result::Result<Option<Column>, NumError> {
+        let Some(column) = self.store.column() else {
+            return Ok(None);
+        };
         let row = self.store.shape.iter().skip(1).product::<usize>().max(1);
         let (offset, count) = (self.offset as usize, self.count as usize);
         let out = if self.store.ndim() == 0 || self.is_whole() {
@@ -102,7 +105,7 @@ impl Window {
                 .collect();
             column.take(&positions)
         };
-        out.cast(dtype)
+        out.try_cast(dtype)
     }
 
     /// Whether a window reads on from where its predecessor stopped (`_abuts`).

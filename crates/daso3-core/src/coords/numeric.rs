@@ -339,7 +339,7 @@ impl NumericCoord {
         let dtype = &self.dtype.dtype;
         match run {
             Run::Labels(w) => {
-                let values = w.values(dtype).ok_or_else(|| opaque(dtype))?;
+                let values = w.values(dtype)?.ok_or_else(|| opaque(dtype))?;
                 Ok(match indices {
                     None => values,
                     Some(idx) => values.take(&positions(idx, values.len())?),

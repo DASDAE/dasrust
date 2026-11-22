@@ -150,6 +150,8 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
     let mut attr_values: HashMap<(String, Kind), Vec<Option<Typed>>> = HashMap::new();
     let mut planned: Vec<Attr> = vec![];
     let mut fill = (vec![], vec![], vec![], vec![], vec![]);
+    // patches mostly share a few dtype objects, each named once
+    let mut dtype_names: Vec<(Bound<'_, PyAny>, String)> = vec![];
     for (row, (path, p)) in order.iter().enumerate() {
         let source = p.getattr("_source")?;
         let key: String = if source.is_none() {
@@ -161,10 +163,18 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
         };
         let dims: Vec<String> = p.getattr("dims")?.extract()?;
         let shape: Vec<i64> = p.getattr("shape")?.extract()?;
-        let dtype: String = python!(py, "builtins", "str")?
-            .call1((python!(py, "dascore.utils.array_api", "_as_numpy_dtype")?
-                .call1((p.getattr("dtype")?,))?,))?
-            .extract()?;
+        let given = p.getattr("dtype")?;
+        let dtype = match dtype_names.iter().find(|(d, _)| d.is(&given)) {
+            Some((_, name)) => name.clone(),
+            None => {
+                let name: String = python!(py, "builtins", "str")?
+                    .call1((python!(py, "dascore.utils.array_api", "_as_numpy_dtype")?
+                        .call1((&given,))?,))?
+                    .extract()?;
+                dtype_names.push((given, name.clone()));
+                name
+            }
+        };
         fill.0.push(Some(path.clone()));
         fill.1.push(Some(key));
         fill.2.push(Some(dims.join(",")));

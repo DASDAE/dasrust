@@ -66,6 +66,31 @@ pub fn volume(start: &[i64], stop: &[i64]) -> i64 {
     start.iter().zip(stop).map(|(a, z)| z - a).product()
 }
 
+/// Call `f` with the index of the first sample of each row (the last
+/// axis) of the box `[start, stop)`, in C order; nothing for an empty box.
+pub fn for_rows(start: &[i64], stop: &[i64], mut f: impl FnMut(&[i64])) {
+    if volume(start, stop) == 0 {
+        return;
+    }
+    let outer = start.len().saturating_sub(1);
+    let mut index = start.to_vec();
+    loop {
+        f(&index);
+        let mut axis = outer;
+        loop {
+            if axis == 0 {
+                return;
+            }
+            axis -= 1;
+            index[axis] += 1;
+            if index[axis] < stop[axis] {
+                break;
+            }
+            index[axis] = start[axis];
+        }
+    }
+}
+
 fn native(block: &Block, m: usize, readers: &dyn Readers) -> Option<Native> {
     let (via, out) = (block.cast_of(m), &block.dtype);
     match block.source_of(m) {

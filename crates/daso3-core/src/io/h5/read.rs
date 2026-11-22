@@ -11,6 +11,7 @@ use super::open::File;
 use super::tree::DsInfo;
 use super::values::Elem;
 use super::{Decline, Result, bytes_of};
+use crate::lazy::jobs::for_rows;
 use hdf5_reader::Dataset;
 
 /// The item size and byte order of a dataset this reads.
@@ -46,38 +47,17 @@ pub fn copy_region(
         out
     };
     let (ss, ds) = (strides(src_shape), strides(dst_shape));
-    let run = if n == 0 {
-        item
-    } else {
-        count[n - 1] as usize * item
-    };
-    let outer = n.saturating_sub(1);
-    let mut index = vec![0u64; outer];
-    loop {
-        let mut s = if n == 0 {
-            0
-        } else {
-            from[n - 1] as usize * item
-        };
-        let mut d = if n == 0 { 0 } else { to[n - 1] as usize * item };
-        for (a, k) in index.iter().enumerate() {
-            s += (from[a] + k) as usize * ss[a];
-            d += (to[a] + k) as usize * ds[a];
+    let run = count.last().map_or(1, |&c| c as usize) * item;
+    // each row of the box, the last axis's samples one run of bytes
+    let lengths: Vec<i64> = count.iter().map(|&c| c as i64).collect();
+    for_rows(&vec![0; n], &lengths, |index| {
+        let (mut s, mut d) = (0, 0);
+        for (a, &k) in index.iter().enumerate() {
+            s += (from[a] + k as u64) as usize * ss[a];
+            d += (to[a] + k as u64) as usize * ds[a];
         }
         dst[d..d + run].copy_from_slice(&src[s..s + run]);
-        let mut a = outer;
-        loop {
-            if a == 0 {
-                return;
-            }
-            a -= 1;
-            index[a] += 1;
-            if index[a] < count[a] {
-                break;
-            }
-            index[a] = 0;
-        }
-    }
+    });
 }
 
 /// Swap each sample of `item` bytes in place.

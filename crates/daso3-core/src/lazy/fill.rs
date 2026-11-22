@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::block::Block;
 use super::cast::Plan;
 use super::coalesce::coalesce;
-use super::jobs::{self, Native, Piece, Task, volume};
+use super::jobs::{self, Native, Piece, Task, for_rows};
 use super::recipe::Recipe;
 use super::source::{OnChange, Source, Stored, stat_of};
 use super::validate::validate;
@@ -361,7 +361,7 @@ unsafe fn fill_piece(
         }
         Native::Fill(sample) => {
             let pattern: Vec<u8> = sample.repeat(row_length(piece));
-            for_rows(piece, |index| {
+            for_rows(&piece.start, &piece.stop, |index| {
                 let at = layout.offset(index);
                 // SAFETY: a row of the piece, inside the output.
                 unsafe {
@@ -401,31 +401,6 @@ fn row_length(piece: &Piece) -> usize {
     }
 }
 
-/// Call `f` with the output index of the first sample of each row (the
-/// last axis) of a piece.
-fn for_rows(piece: &Piece, mut f: impl FnMut(&[i64])) {
-    if volume(&piece.start, &piece.stop) == 0 {
-        return;
-    }
-    let outer = piece.start.len().saturating_sub(1);
-    let mut index = piece.start.clone();
-    loop {
-        f(&index);
-        let mut axis = outer;
-        loop {
-            if axis == 0 {
-                return;
-            }
-            axis -= 1;
-            index[axis] += 1;
-            if index[axis] < piece.stop[axis] {
-                break;
-            }
-            index[axis] = piece.start[axis];
-        }
-    }
-}
-
 /// Copy a strided array of the piece's lengths into the piece's place:
 /// byte for byte, or through a conversion plan.
 ///
@@ -446,7 +421,7 @@ unsafe fn copy_box(
         0 => (0, item as isize),
         _ => (strides[n - 1], layout.strides[n - 1]),
     };
-    for_rows(piece, |index| {
+    for_rows(&piece.start, &piece.stop, |index| {
         let from: isize = (0..n)
             .map(|a| (index[a] - piece.start[a]) as isize * strides[a])
             .sum();

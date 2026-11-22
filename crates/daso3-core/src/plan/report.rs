@@ -125,6 +125,45 @@ pub struct Report {
     pub cells: Vec<Cell>,
 }
 
+impl Cell {
+    /// How many gaps it opens.
+    pub fn gap_count(&self) -> usize {
+        self.missing.len()
+    }
+
+    /// The size of its `k`th gap, in ticks where its numbers are.
+    pub fn gap_size(&self, k: usize) -> (Option<i64>, f64) {
+        match (&self.gap_min, &self.gap_max) {
+            (Labels::Ticks(a), Labels::Ticks(b)) => {
+                let size = b[k].wrapping_sub(a[k]);
+                (Some(size), size as f64)
+            }
+            (Labels::Floats(a), Labels::Floats(b)) => (None, b[k] - a[k]),
+            _ => unreachable!("a cell's ends are of one kind"),
+        }
+    }
+
+    /// Its gaps' total size in ticks, where its numbers are ticks.
+    pub fn tick_total(&self) -> Option<i64> {
+        if !matches!(self.gap_min, Labels::Ticks(_)) {
+            return None;
+        }
+        (0..self.gap_count()).try_fold(0i64, |sum, k| Some(sum.wrapping_add(self.gap_size(k).0?)))
+    }
+}
+
+impl Report {
+    /// Each gap as the gap frame orders them, by cell then lower edge: its
+    /// cell and its place there.
+    pub fn gaps(&self) -> Vec<(usize, usize)> {
+        let mut out = vec![];
+        for (c, cell) in self.cells.iter().enumerate() {
+            out.extend((0..cell.gap_count()).map(|k| (c, k)));
+        }
+        out
+    }
+}
+
 /// The group names a plan or report partitions by: given names must be
 /// frame columns; the config's are kept where they are (`_resolve_group_attrs`).
 pub fn group_names(

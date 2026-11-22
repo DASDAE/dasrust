@@ -6,7 +6,8 @@ use std::sync::Mutex;
 
 use pyo3::prelude::*;
 
-use super::{dascore_error, spool_of, state, with_ids};
+use super::{spool_of, state, with_ids};
+use crate::errors::dascore;
 
 /// What a split has left to give.
 enum Left {
@@ -40,12 +41,12 @@ impl Split {
             (Some(x), None) | (None, Some(x)) => x.bind(py),
             _ => {
                 let msg = "Spool.split requires either spool_count or spool_size.";
-                return Err(dascore_error(py, "ParameterError", msg));
+                return Err(dascore(py, "ParameterError", msg));
             }
         };
         if given.le(0)? {
             let msg = format!("Spool.split requires a positive size or count, got {given}.");
-            return Err(dascore_error(py, "ParameterError", msg));
+            return Err(dascore(py, "ParameterError", msg));
         }
         let value: f64 = given.extract()?;
         let spool = self.spool.bind(py);

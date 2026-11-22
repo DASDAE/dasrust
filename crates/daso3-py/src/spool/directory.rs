@@ -16,7 +16,8 @@ use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::host::{PyHost, record};
-use super::{Source, State, dascore_error, index_error, spool_of, state};
+use super::{Source, State, index_error, spool_of, state};
+use crate::errors::dascore;
 use crate::py::Maybe;
 
 /// dascore's `max_shift` setting.
@@ -272,7 +273,7 @@ pub fn spool_update<'py>(
     let s = state(spool)?;
     let s = s.get();
     if derived(&s.view.spec) {
-        return Err(dascore_error(
+        return Err(dascore(
             py,
             "InvalidSpoolError",
             "update() is only allowed on a root spool; this spool is the result of an \

@@ -10,8 +10,9 @@ use daso3_core::relation::Family;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
-use super::{State, dascore_error, state};
+use super::{State, state};
 use crate::convert::numpy;
+use crate::errors::dascore;
 
 /// A planning error as dascore raises it, the caller's arguments filled in.
 pub fn plan_error(py: Python<'_>, e: Error, args: &[(&str, &Bound<'_, PyAny>)]) -> PyErr {
@@ -21,11 +22,11 @@ pub fn plan_error(py: Python<'_>, e: Error, args: &[(&str, &Bound<'_, PyAny>)]) 
         message = message.replace(&format!("{{{key}}}"), &shown);
     }
     match e.class {
-        Class::Parameter => dascore_error(py, "ParameterError", message),
-        Class::Chunk => dascore_error(py, "ChunkError", message),
-        Class::Unit => dascore_error(py, "UnitError", message),
-        Class::InvalidSpoolQuery => dascore_error(py, "InvalidSpoolQueryError", message),
-        Class::CoordMerge => dascore_error(py, "CoordMergeError", message),
+        Class::Parameter => dascore(py, "ParameterError", message),
+        Class::Chunk => dascore(py, "ChunkError", message),
+        Class::Unit => dascore(py, "UnitError", message),
+        Class::InvalidSpoolQuery => dascore(py, "InvalidSpoolQueryError", message),
+        Class::CoordMerge => dascore(py, "CoordMergeError", message),
         Class::Value => pyo3::exceptions::PyValueError::new_err(message),
         Class::Type => pyo3::exceptions::PyTypeError::new_err(message),
         Class::Overflow => pyo3::exceptions::PyOverflowError::new_err(message),

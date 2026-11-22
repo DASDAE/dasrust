@@ -379,16 +379,14 @@ fn native_read<'py>(
             ),
             Some(&kw),
         )?;
-        let ctx = context.call0()?;
-        ctx.call_method0("__enter__")?;
-        let kw = PyDict::new(py);
-        kw.set_item("coords", &coords)?;
-        kw.set_item("attrs", attrs)?;
-        let made = patch
-            .call_method("update", (), Some(&kw))
-            .and_then(|m| m.call_method1("to_patch", (data,)));
-        ctx.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-        let made = made?;
+        let made = crate::py::within(&context.call0()?, |_| {
+            let kw = PyDict::new(py);
+            kw.set_item("coords", &coords)?;
+            kw.set_item("attrs", attrs)?;
+            patch
+                .call_method("update", (), Some(&kw))?
+                .call_method1("to_patch", (data,))
+        })?;
         // a patch read to fill later keeps where its file is from anywhere
         let narrowed = if later {
             narrowed.call_method0("anchored")?

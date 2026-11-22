@@ -92,16 +92,9 @@ impl<'py> Scan<'py> {
         let py = self.py;
         let resource_manager = python!(py, "dascore.utils.io", "IOResourceManager")?;
         let manager = resource_manager.call1((candidate,))?;
-        manager.call_method0("__enter__")?;
-        let out = self.within(&manager, candidate, format, version);
-        let none = py.None();
-        match &out {
-            Ok(()) => manager.call_method1("__exit__", (&none, &none, &none))?,
-            Err(e) => {
-                manager.call_method1("__exit__", (e.get_type(py), e.value(py), e.traceback(py)))?
-            }
-        };
-        out
+        crate::py::within(&manager, |_| {
+            self.within(&manager, candidate, format, version)
+        })
     }
 
     fn within(
@@ -396,7 +389,6 @@ pub fn scan<'py>(
     let core = py.import("dascore.io.core")?;
     let scope =
         python!(py, "dascore.utils.remote_io", "remote_cache_scope")?.call1(("metadata",))?;
-    scope.call_method0("__enter__")?;
     let mut state = Scan {
         py,
         core: core.clone(),
@@ -450,10 +442,7 @@ pub fn scan<'py>(
         }
         Ok(())
     };
-    let out = run();
-    let none = py.None();
-    scope.call_method1("__exit__", (&none, &none, &none))?;
-    if let Err(e) = out {
+    if let Err(e) = crate::py::within(&scope, |_| run()) {
         if e.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
             if let Ok(stop) = progress.getattr("stop") {
                 stop.call0()?;

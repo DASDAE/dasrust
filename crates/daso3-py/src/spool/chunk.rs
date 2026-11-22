@@ -24,8 +24,9 @@ use super::report::{
     PyTolerances, PyUnits, config_kinds, enveloped, group_of, plan_error, source_runs,
 };
 use super::union::{token, trimmed};
-use super::{Source, State, dascore_error, spool_of, state};
+use super::{Source, State, spool_of, state};
 use crate::convert::numpy;
+use crate::errors::dascore;
 use crate::py::Maybe;
 
 /// A plan's outputs, and what assembles each from its members: the
@@ -148,7 +149,7 @@ impl<'py> PyHost<'py> {
                     PyString::new(py, &self.name).repr()?,
                     x.str()?
                 );
-                return Err(dascore_error(py, "UnitError", msg));
+                return Err(dascore(py, "UnitError", msg));
             }
             let dtype = numpy(py)?.getattr("dtype")?.call1((dtype_of(kind),))?;
             let units = match part.units {
@@ -237,7 +238,7 @@ pub fn spool_chunk<'py>(
     python!(py, "dascore.core.spool", "_warn_snap_coords")?
         .call1((snap_coords.or(unset.clone()),))?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
-    let param = |m: String| dascore_error(py, "ParameterError", m);
+    let param = |m: String| dascore(py, "ParameterError", m);
     if kwargs.contains("on_incomplete")? {
         return Err(param(
             "chunk's on_incomplete was removed with its explicit windows; drop it, and pass \
@@ -655,7 +656,7 @@ pub fn load_output<'py>(
             if length == 0 && file {
                 let msg = "No patch remained after applying load filters; the requested range \
                            may have trimmed it to nothing.";
-                return Err(dascore_error(py, "MissingPatchError", msg));
+                return Err(dascore(py, "MissingPatchError", msg));
             }
         }
         patches.push(patch);
@@ -822,7 +823,7 @@ pub fn spool_concatenate<'py>(
     let s = state(spool)?;
     s.get().check(py)?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
-    let param = |m: String| dascore_error(py, "ParameterError", m);
+    let param = |m: String| dascore(py, "ParameterError", m);
     if kwargs.len() != 1 {
         let keys = python!(py, "builtins", "sorted")?.call1((&kwargs,))?;
         return Err(param(format!(
@@ -1029,7 +1030,7 @@ fn concatenated<'py>(
             PyString::new(py, dim).repr()?,
             listed.repr()?
         );
-        return Err(dascore_error(py, "CoordMergeError", msg));
+        return Err(dascore(py, "CoordMergeError", msg));
     }
     let attrs_of = |ps: &[Bound<'py, PyAny>]| -> PyResult<Bound<'py, PyList>> {
         PyList::new(
@@ -1224,7 +1225,7 @@ fn unjoinable(py: Python<'_>, e: PyErr, dim: &str, name: &str) -> PyErr {
             .unwrap_or_default(),
         e.value(py)
     );
-    dascore_error(py, "CoordMergeError", msg)
+    dascore(py, "CoordMergeError", msg)
 }
 
 /// The members' coordinates of the dimension joined: in order, each its

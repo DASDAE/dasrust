@@ -27,28 +27,18 @@ use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValue
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
+use crate::errors::dascore;
+
 pub use memory::Live;
 pub use pickle::spool_restore;
 pub use split::Split;
 
-/// A dascore exception, by class name, with a message.
-pub fn dascore_error(py: Python<'_>, class: &str, msg: impl Into<String>) -> PyErr {
-    match py
-        .import("dascore.exceptions")
-        .and_then(|m| m.getattr(class))
-        .and_then(|c| c.call1((msg.into(),)))
-    {
-        Ok(e) => PyErr::from_value(e),
-        Err(e) => e,
-    }
-}
-
 /// An index failure as dascore raises it.
 pub fn index_error(py: Python<'_>, e: IndexError) -> PyErr {
     match e {
-        IndexError::Invalid(m) => dascore_error(py, "InvalidIndexError", m),
-        IndexError::Version(m) => dascore_error(py, "InvalidIndexVersionError", m),
-        IndexError::Sqlite(m) | IndexError::Decode(m) => dascore_error(py, "InvalidIndexError", m),
+        IndexError::Invalid(m) => dascore(py, "InvalidIndexError", m),
+        IndexError::Version(m) => dascore(py, "InvalidIndexVersionError", m),
+        IndexError::Sqlite(m) | IndexError::Decode(m) => dascore(py, "InvalidIndexError", m),
         IndexError::Type(m) => PyTypeError::new_err(m),
         IndexError::Value(m) => PyValueError::new_err(m),
         IndexError::Host => PyValueError::new_err("the index update stopped"),
@@ -305,7 +295,7 @@ fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
             spool.setattr(pyo3::intern!(py, "_state"), &fresh)?;
             Ok(fresh)
         }
-        None => Err(dascore_error(
+        None => Err(dascore(
             py,
             "InvalidSpoolError",
             format!(
@@ -528,11 +518,7 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
                 None => {
                     let msg =
                         python!(py, "dascore.core.spool", "_spool_input_message")?.call1((d,))?;
-                    return Err(dascore_error(
-                        py,
-                        "InvalidSpoolError",
-                        msg.extract::<String>()?,
-                    ));
+                    return Err(dascore(py, "InvalidSpoolError", msg.extract::<String>()?));
                 }
             }
         }
@@ -730,7 +716,7 @@ fn selector_array<'py>(
     let pd = py.import("pandas")?;
     let types = pd.getattr("api")?.getattr("types")?;
     let series = pd.getattr("Series")?;
-    let param = |m: String| dascore_error(py, "ParameterError", m);
+    let param = |m: String| dascore(py, "ParameterError", m);
     let array = if item.is_instance(&series)?
         && types
             .call_method1("is_integer_dtype", (item,))?
@@ -827,7 +813,7 @@ pub fn spool<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let cls = python!(py, "daso3.core.spool", "Spool")?;
     let Some(obj) = obj.filter(|o| !o.is_none()) else {
-        return Err(dascore_error(
+        return Err(dascore(
             py,
             "ParameterError",
             "spool needs a data source, an index, or both.",
@@ -864,7 +850,7 @@ pub fn spool<'py>(
         if given.call_method0("exists")?.is_truthy()? {
             return directory::file_spool(cls, &given);
         }
-        return Err(dascore_error(
+        return Err(dascore(
             py,
             "InvalidSpoolError",
             format!(

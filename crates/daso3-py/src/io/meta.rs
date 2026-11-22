@@ -82,10 +82,11 @@ fn holding<'py, T>(py: Python<'py>, f: impl FnOnce() -> PyResult<T>) -> PyResult
     let kwargs = PyDict::new(py);
     kwargs.set_item("record", true)?;
     let catcher = warnings.call_method("catch_warnings", (), Some(&kwargs))?;
-    let caught = catcher.call_method0("__enter__")?;
-    warnings.call_method1("simplefilter", ("always",))?;
-    let out = f();
-    catcher.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+    // the result is held through the exit, so the warnings are read either way
+    let (out, caught) = crate::py::within(&catcher, |caught| {
+        warnings.call_method1("simplefilter", ("always",))?;
+        Ok((f(), caught.clone()))
+    })?;
     let held = caught
         .try_iter()?
         .map(|w| {

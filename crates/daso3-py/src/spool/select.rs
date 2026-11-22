@@ -17,7 +17,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
 use super::report::{convert, convertible};
-use super::{State, dascore_error, spool_of, state};
+use super::{State, spool_of, state};
+use crate::errors::dascore;
 
 /// The names a base's selectors resolve against.
 pub struct Names {
@@ -114,7 +115,7 @@ fn attr_pred(
     } else {
         if rows.is_empty() {
             let msg = format!("'{name}' is not an attribute of any patch in this spool.");
-            return Err(dascore_error(py, "InvalidSpoolQueryError", msg));
+            return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
         let units = rows
             .iter()
@@ -318,7 +319,7 @@ fn coord_range(
         return Err(pyo3::exceptions::PyKeyError::new_err("bool"));
     }
     let family = family_of(&kind).ok_or_else(|| {
-        dascore_error(
+        dascore(
             py,
             "InvalidSpoolQueryError",
             format!(
@@ -368,7 +369,7 @@ fn coord_range(
     compatible.sort();
     if compatible.is_empty() && !stored.contains(&None) {
         let msg = format!("Coordinate '{name}' has no units compatible with '{first}'.");
-        return Err(dascore_error(py, "UnitError", msg));
+        return Err(dascore(py, "UnitError", msg));
     }
     // each side's bound with the units it carries, in (lo, hi) order
     let mut sides: Vec<(bool, Bound<'_, PyAny>, Option<String>)> = vec![];
@@ -465,7 +466,7 @@ pub fn spool_select<'py>(
                 "samples=True selections are coordinate-only; got attrs [{}].",
                 shown.join(", ")
             );
-            return Err(dascore_error(py, "InvalidSpoolQueryError", msg));
+            return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
         let mut sel = vec![];
         for (k, v) in coords.iter() {
@@ -518,7 +519,7 @@ pub fn spool_select<'py>(
             if !kinds.is_empty() && kinds.iter().all(|k| *k == "str") {
                 let msg =
                     format!("String coordinate '{name}' does not support relative selection.");
-                return Err(dascore_error(py, "InvalidSpoolQueryError", msg));
+                return Err(dascore(py, "InvalidSpoolQueryError", msg));
             }
             let not_str = kinds.contains(&"str");
             let units = relative_units(py, &names, &name, &v)?;
@@ -641,7 +642,7 @@ fn relative_units(
     }
     if compatible.is_empty() && !stored.contains(&None) {
         let msg = format!("Coordinate '{name}' has no units compatible with '{first}'.");
-        return Err(dascore_error(py, "UnitError", msg));
+        return Err(dascore(py, "UnitError", msg));
     }
     compatible.sort();
     Ok(Some(compatible))
@@ -718,7 +719,7 @@ pub fn spool_unselect<'py>(
     let py = spool.py();
     if samples || relative {
         let msg = "Spool.unselect does not support samples or relative selections.";
-        return Err(dascore_error(py, "ParameterError", msg));
+        return Err(dascore(py, "ParameterError", msg));
     }
     let s = state(spool)?;
     let names = Names::of(py, s.get())?;
@@ -745,7 +746,7 @@ pub fn spool_unselect<'py>(
              fiber are different -- removing one of those chooses channels.",
             shown.join(", ")
         );
-        return Err(dascore_error(py, "InvalidSpoolQueryError", msg));
+        return Err(dascore(py, "InvalidSpoolQueryError", msg));
     }
     let stated = PyDict::new(py);
     for (k, v) in attrs.iter() {
@@ -771,7 +772,7 @@ pub fn spool_unselect<'py>(
              could mean the whole spool (the complement of selecting all of it) or none of \
              it, so it says neither."
         );
-        return Err(dascore_error(py, "ParameterError", msg));
+        return Err(dascore(py, "ParameterError", msg));
     }
     let select_kwargs = PyDict::new(py);
     select_kwargs.set_item("_attrs", &stated)?;

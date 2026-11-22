@@ -9,7 +9,9 @@ use daso3_core::relation::{Family, Relation};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::{Source, State, dascore_error};
+use super::{Source, State};
+use crate::errors::dascore;
+use crate::py::within;
 
 /// Whether an error is dascore's `MissingPatchError`.
 pub fn missing(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
@@ -99,7 +101,7 @@ pub fn source<'py>(
                          the row came from a reopened index). In-memory patches only persist by \
                          writing them to files."
                     );
-                    Err(dascore_error(py, "MissingPatchError", msg))
+                    Err(dascore(py, "MissingPatchError", msg))
                 }
             }
         }
@@ -128,10 +130,9 @@ fn read<'py>(
         let backend: Option<&str> = lazy.then_some("numpy");
         let context =
             python!(py, "dascore.utils.array_api", "reading_lazily")?.call1((backend,))?;
-        context.call_method0("__enter__")?;
-        let out = resolver.call_method("resolve", (row,), Some(trim));
-        context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-        out
+        within(&context, |_| {
+            resolver.call_method("resolve", (row,), Some(trim))
+        })
     };
     // what cannot be read lazily is read in memory, as dascore's spool reads
     // it; dascore's lazy read also refuses stored data of another byte order
@@ -191,14 +192,14 @@ fn native<'py>(
     let kwargs = PyDict::new(py);
     kwargs.set_item("max_shift", shift)?;
     let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
-    context.call_method0("__enter__")?;
-    let (format, version) = (
-        format.into_pyobject(py)?.into_any(),
-        version.into_pyobject(py)?.into_any(),
-    );
-    let out = crate::io::read::attempt(py, &path, &format, &version, &all, true);
-    context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-    let crate::io::read::Attempt::Read(spool) = out? else {
+    let out = within(&context, |_| {
+        let (format, version) = (
+            format.into_pyobject(py)?.into_any(),
+            version.into_pyobject(py)?.into_any(),
+        );
+        crate::io::read::attempt(py, &path, &format, &version, &all, true)
+    })?;
+    let crate::io::read::Attempt::Read(spool) = out else {
         return Ok(None);
     };
     let patch = python!(py, "dascore.io.core", "_resolve_read_spool")?.call1((spool, &key))?;
@@ -253,10 +254,9 @@ fn daso3_patch<'py>(py: Python<'py>, read: &Bound<'py, PyAny>) -> PyResult<Bound
 pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
     let py = kwargs.py();
     let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
-    context.call_method0("__enter__")?;
-    let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs));
-    context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-    out
+    within(&context, |_| {
+        python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs))
+    })
 }
 
 /// The reader hints and the exact selections of a row, as dascore's

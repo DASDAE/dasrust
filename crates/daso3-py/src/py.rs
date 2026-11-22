@@ -112,6 +112,28 @@ pub fn along<'py>(
     PyTuple::new(py, parts)
 }
 
+/// `with context as entered: body(entered)`, for a context that never
+/// suppresses an exception: it exits with the body's exception, which is
+/// raised again.
+pub fn within<'py, T>(
+    context: &Bound<'py, PyAny>,
+    body: impl FnOnce(&Bound<'py, PyAny>) -> PyResult<T>,
+) -> PyResult<T> {
+    let py = context.py();
+    let entered = context.call_method0("__enter__")?;
+    match body(&entered) {
+        Ok(out) => {
+            context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+            Ok(out)
+        }
+        Err(error) => {
+            let (kind, value) = (error.get_type(py), error.value(py));
+            context.call_method1("__exit__", (kind, value, error.traceback(py)))?;
+            Err(error)
+        }
+    }
+}
+
 /// A flag read as Python reads one: by its truth.
 pub struct Truth(pub bool);
 

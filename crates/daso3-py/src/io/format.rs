@@ -97,8 +97,7 @@ pub fn detect<'py>(
 pub fn unknown(path: &Bound<'_, PyAny>) -> PyResult<PyErr> {
     let py = path.py();
     let msg = format!("Could not determine file format of {}", path.str()?);
-    let class = python!(py, "dascore.exceptions", "UnknownFiberFormatError")?;
-    Ok(PyErr::from_value(class.call1((msg,))?))
+    Ok(crate::errors::dascore(py, "UnknownFiberFormatError", msg))
 }
 
 /// The file's format and version, as dascore's `get_format` gives them.

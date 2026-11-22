@@ -5,7 +5,8 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString};
 
-use super::{dascore_error, state};
+use super::state;
+use crate::errors::dascore;
 use crate::py::Maybe;
 
 /// Yield patches in order while a background thread loads ahead.
@@ -22,7 +23,7 @@ pub fn spool_iterate<'py>(
     let integral = python!(py, "numbers", "Integral")?;
     if window.is_instance_of::<PyBool>() || !window.is_instance(integral)? || window.lt(0)? {
         let msg = "max_in_flight must be a non-negative integer.";
-        return Err(dascore_error(py, "ParameterError", msg));
+        return Err(dascore(py, "ParameterError", msg));
     }
     let window = python!(py, "builtins", "int")?.call1((window,))?;
     python!(py, "dascore.utils.concurrency", "_prefetch")?.call1((spool, window))
@@ -54,7 +55,7 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
                 format.call1((needed,))?,
                 format.call1((available,))?
             );
-            return Err(dascore_error(py, "InsufficientMemoryError", msg));
+            return Err(dascore(py, "InsufficientMemoryError", msg));
         }
     }
     let patches = PyList::empty(py);

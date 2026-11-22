@@ -131,25 +131,13 @@ fn read_resource(
     let open = py
         .import("dascore.io.core")?
         .getattr("_open_array_reader")?;
-    let context = open.call1((&sources[0],))?;
-    let load = context.call_method0("__enter__")?;
-    let mut run = || -> PyResult<()> {
+    crate::py::within(&open.call1((&sources[0],))?, |load| {
         for (i, (read, source)) in task.reads.iter().zip(&sources).enumerate() {
             let array = converted(load.call1((source,))?, read)?;
             place_array(py, i, &array, place)?;
         }
         Ok(())
-    };
-    match run() {
-        Ok(()) => context
-            .call_method1("__exit__", (py.None(), py.None(), py.None()))
-            .map(|_| ()),
-        Err(error) => {
-            let (kind, value) = (error.get_type(py), error.value(py));
-            context.call_method1("__exit__", (kind, value, error.traceback(py)))?;
-            Err(error)
-        }
-    }
+    })
 }
 
 /// Fill a new array with what a recipe describes, read-only once full;

@@ -87,8 +87,7 @@ impl<'py> PyHost<'py> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("max_shift", self.max_shift)?;
         let context = config.call((), Some(&kwargs))?;
-        context.call_method0("__enter__")?;
-        let out = match &self.client {
+        crate::py::within(&context, |_| match &self.client {
             // the files a native kernel reads become records natively
             None => crate::io::ingest::records(py, root, units, &|paths| {
                 let kwargs = PyDict::new(py);
@@ -98,10 +97,7 @@ impl<'py> PyHost<'py> {
                 python!(py, "dascore", "scan")?.call((paths,), Some(&kwargs))
             }),
             Some(client) => self.client_scanned(root, units, client),
-        };
-        let none = py.None();
-        context.call_method1("__exit__", (&none, &none, &none))?;
-        out
+        })
     }
 
     fn client_scanned(

@@ -341,14 +341,7 @@ impl NumericCoord {
                 let values = w.values(dtype).ok_or_else(|| opaque(dtype))?;
                 Ok(match indices {
                     None => values,
-                    Some(idx) => {
-                        let n = values.len() as i64;
-                        let at: Vec<usize> = idx
-                            .iter()
-                            .map(|i| if *i < 0 { i + n } else { *i } as usize)
-                            .collect();
-                        values.take(&at)
-                    }
+                    Some(idx) => values.take(&positions(idx, values.len())?),
                 })
             }
             Run::Blank(_) => unreachable!("a blank has no labels"),
@@ -390,7 +383,8 @@ impl NumericCoord {
     }
 
     /// The labels at these sample indices, negative ones from the end,
-    /// evaluating only those (`_get_index_values`).
+    /// evaluating only those (`_get_index_values`). A grid extrapolates; an
+    /// index past the labels read is refused as numpy refuses it.
     pub fn index_values(&self, indices: &[i64]) -> Result<Column> {
         let n = self.len()? as i64;
         let wrapped: Vec<i64> = indices
@@ -402,14 +396,15 @@ impl NumericCoord {
         }
         if self.runs.len() == 1 {
             let values = self.labels()?;
-            let at: Vec<usize> = wrapped.iter().map(|i| *i as usize).collect();
-            return Ok(values.take(&at));
+            return Ok(values.take(&positions(indices, values.len())?));
         }
         let offsets = self.offsets();
         let mut out = Builder::new(self.num_dtype(), wrapped.len())
             .ok_or_else(|| opaque(self.num_dtype()))?;
         for i in &wrapped {
-            let which = offsets.partition_point(|o| *o as i64 <= *i) - 1;
+            // one still before the first run reads the last, as numpy's -1 does
+            let which = offsets.partition_point(|o| *o as i64 <= *i);
+            let which = which.checked_sub(1).unwrap_or(offsets.len() - 1);
             let local = *i - offsets[which] as i64;
             out.push(self.run_labels(&self.runs[which], Some(&[local]))?.get(0));
         }
@@ -604,6 +599,25 @@ fn promote_error(dtypes: &[DType]) -> Error {
             dtypes.iter().cloned().map(CoordDType::native).collect(),
         )],
     )
+}
+
+/// The positions of indices into `len` labels, negative ones from the end;
+/// one outside `-len..len` is refused as numpy refuses it.
+fn positions(indices: &[i64], len: usize) -> Result<Vec<usize>> {
+    let n = len as i64;
+    let at = |i: i64| usize::try_from(if i < 0 { i + n } else { i }).ok();
+    let refused = |i| {
+        err!(
+            Index,
+            "index {} is out of bounds for axis 0 with size {}",
+            i,
+            len
+        )
+    };
+    indices
+        .iter()
+        .map(|&i| at(i).filter(|a| *a < len).ok_or_else(|| refused(i)))
+        .collect()
 }
 
 /// Refuse `count` labels of `dtype` where the system cannot hold them with

@@ -176,6 +176,17 @@ impl<T: Native> Values<T> {
         (self.start as isize + index as isize * self.stride) as usize
     }
 
+    /// Where a position inside the window lies in the buffer; a shared
+    /// buffer holds other windows' values, so one past this window is a bug.
+    fn inside(&self, index: usize) -> usize {
+        assert!(
+            index < self.len,
+            "position {index} past {} values",
+            self.len
+        );
+        self.at(index)
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }
@@ -185,7 +196,7 @@ impl<T: Native> Values<T> {
     }
 
     pub fn get(&self, index: usize) -> T {
-        self.base()[self.at(index)]
+        self.base()[self.inside(index)]
     }
 
     /// The values as a slice, where they sit one after another.
@@ -213,13 +224,16 @@ impl<T: Native> Values<T> {
 
     /// The values `first, first + stride, ...`, count of them, copying nothing.
     fn window(&self, first: usize, stride: isize, count: usize) -> Values<T> {
+        let start = if count == 0 {
+            self.start
+        } else {
+            let last = first as isize + (count - 1) as isize * stride;
+            self.inside(usize::try_from(last).expect("a window inside its values"));
+            self.inside(first)
+        };
         Values {
             buffer: self.buffer.clone(),
-            start: if count == 0 {
-                self.start
-            } else {
-                self.at(first)
-            },
+            start,
             stride: self.stride * stride,
             len: count,
             kind: PhantomData,
@@ -228,7 +242,7 @@ impl<T: Native> Values<T> {
 
     fn take(&self, positions: &[usize]) -> Values<T> {
         let base = self.base();
-        Values::owned(positions.iter().map(|i| base[self.at(*i)]).collect())
+        Values::owned(positions.iter().map(|i| base[self.inside(*i)]).collect())
     }
 
     /// The values' bytes as one buffer: shared where they are contiguous.
@@ -660,6 +674,20 @@ mod tests {
         });
         let column = Column::from_bytes(&DType::I64, false, &held).unwrap();
         column.get(0);
+    }
+
+    #[test]
+    #[should_panic(expected = "position 2 past 2 values")]
+    fn a_window_reads_only_its_own_values() {
+        let whole = Column::i64s(vec![1, 2, 3, 4]);
+        whole.window(1, 1, 2).get(2);
+    }
+
+    #[test]
+    #[should_panic(expected = "position 2 past 2 values")]
+    fn a_window_takes_only_its_own_values() {
+        let whole = Column::i64s(vec![1, 2, 3, 4]);
+        whole.window(0, 1, 2).take(&[0, 2]);
     }
 
     #[test]

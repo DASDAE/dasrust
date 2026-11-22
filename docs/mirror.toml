@@ -345,6 +345,7 @@ dascore = "2acc27c4dc392f96cca9b4d14a15e8b2609c9cfd"
 
 ["crates/daso3-core/src/plan/chunk.rs"]
 "dascore.utils.chunk_plan.build_chunk_plan" = "278be1c9a1522e5ce6204b997278aa0d"
+"dascore.utils.chunk_plan.coalesce_runs" = "30e8124e48ff0fde4ccc38a8ed985de9"
 "dascore.utils.chunk_plan._resolve_group_attrs" = "f72dab0992259766aae5f8605ae6f9bc"
 "dascore.utils.chunk_plan._size_to_length" = "f90679ee55939beeb9124e4ddb7b7477"
 "dascore.utils.chunk_plan._slab_samples" = "f31c9814fcc0925bcd87d241bb1cf259"
@@ -373,6 +374,7 @@ dascore = "2acc27c4dc392f96cca9b4d14a15e8b2609c9cfd"
 "dascore.io.index.planned.stale_def_keys" = "aa1dde454d589a9dd3989afa95f8d9d8"
 "dascore.io.index.planned._whole_member_sizes" = "fcd73d9939d993c89d8f4a6db04b5e0f"
 "dascore.core.spool.Spool._materialize_lossy" = "2e97429267d75ab130ba974a816a4b45"
+"dascore.io.index.planned._with_parent_runs" = "caaaecaf3714726c11058ae696195ebf"
 
 ["crates/daso3-core/src/catalog/union.rs"]
 "dascore.io.index.catalog.PatchCatalog.union" = "c9494b154c00fd680a43dfb097287731"

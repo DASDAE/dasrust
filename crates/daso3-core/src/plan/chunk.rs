@@ -176,6 +176,25 @@ pub struct Plan {
     pub clamped: usize,
 }
 
+impl Plan {
+    /// The plan with each output's consecutive members cut from one row's
+    /// runs read as one member spanning them (`coalesce_runs`).
+    pub fn coalesced(mut self) -> Plan {
+        let mut out: Vec<Member> = Vec::with_capacity(self.members.len());
+        for m in self.members.drain(..) {
+            match out.last_mut() {
+                Some(last) if last.output == m.output && last.row == m.row => {
+                    last.lo = super::concat::min_bound(&last.lo, &m.lo);
+                    last.hi = super::concat::max_bound(&last.hi, &m.hi);
+                }
+                _ => out.push(m),
+            }
+        }
+        self.members = out;
+        self
+    }
+}
+
 /// The frame columns `conflict` polices: the public ones but the source
 /// columns, the lineage ids and the chunked dimension's own envelope.
 pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {

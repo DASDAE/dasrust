@@ -1,11 +1,13 @@
 """
 Spool behaviours found apart from the chains, each against dascore: how
 the contents type the envelopes of a coordinate held in several kinds,
-and where the attrs named as a contents column are warned of.
+where the attrs named as a contents column are warned of, and what a
+re-plan keeps of its members' runs and riders.
 """
 
 import pickle
 
+import dascore
 import numpy as np
 import pytest
 
@@ -165,3 +167,127 @@ class TestCollidingAttrs:
         """A spool of a file whose root states `time_units`."""
         path = edited(tmp_path, "h5_simple_2.h5", set_attr("/", "time_units", "s"))
         both(lambda dc: steps(dc.spool(path)))
+
+
+def _joined(dc, *coords):
+    """Coordinates laid end to end, each a run of the result."""
+    concat = dc.core.coords.concat_coords if dc is dascore else dc.concat_coords
+    return concat(*coords)
+
+
+def _replanned(dc, kind):
+    """Patches whose distance or time holds runs, beside plain ones."""
+    out = []
+    if "metres" in kind:
+        distance = dc.get_coord(data=np.arange(6.0), units="m")
+        coords = {"distance": distance, "time": np.arange(2.0)}
+        out.append(dc.Patch(data=np.zeros((6, 2)), coords=coords, dims=tuple(coords)))
+    if "feet" in kind:
+        runs = [np.arange(3.0) * 3 + 20.4, np.arange(3.0) * 3 + 32.4]
+        distance = _joined(dc, *[dc.get_coord(data=x, units="ft") for x in runs])
+        coords = {"distance": distance, "time": np.arange(2.0)}
+        out.append(dc.Patch(data=np.ones((6, 2)), coords=coords, dims=tuple(coords)))
+    if "time" in kind:
+        runs = [np.arange(4.0), np.arange(4.0) + 10.5]
+        time = _joined(dc, *[dc.get_coord(data=x) for x in runs])
+        coords = {"distance": np.array([0.0, 1.0]), "time": time}
+        if "rider" in kind:
+            coords["label"] = ("time", np.arange(8.0) * 2)
+        data = np.arange(16.0).reshape(2, 8)
+        out.append(dc.Patch(data=data, coords=coords, dims=("distance", "time")))
+    return out
+
+
+REPLANS = {
+    "distance_twice": lambda s: s.chunk(distance=2, keep_partial=True).chunk(
+        distance=None
+    ),
+    "distance_then_time": lambda s: s.chunk(distance=None).chunk(
+        time=2.5, keep_partial=True
+    ),
+    "time_then_distance": lambda s: s.chunk(time=None).chunk(
+        distance=1.5, keep_partial=True
+    ),
+    "time_twice": lambda s: s.chunk(time=2.5, keep_partial=True).chunk(time=None),
+    "time_thrice": lambda s: (
+        s.chunk(time=2.5, keep_partial=True)
+        .chunk(time=3, keep_partial=True)
+        .chunk(time=None)
+    ),
+    "distance_twice_merged": lambda s: s.chunk(distance=None).chunk(distance=None),
+    "selected_between": lambda s: (
+        s.chunk(distance=None).select(time=(2, 12)).chunk(time=2, keep_partial=True)
+    ),
+    "union_between": lambda s: (
+        (s + s).chunk(distance=None).chunk(time=2, keep_partial=True)
+    ),
+}
+
+
+def _shown_out(out):
+    """What a re-plan shows: its rows and patches, or the report it gave."""
+    if not hasattr(out, "get_contents"):
+        return out
+    return len(out), out.get_contents(), list(out)
+
+
+class TestReplans:
+    """A plan's outputs keep the runs their members' coordinates hold off
+    the plan's dimension, and a re-plan of the same dimension cuts its
+    members where their outputs' runs say.
+    """
+
+    @pytest.mark.parametrize("replan", sorted(REPLANS))
+    @pytest.mark.parametrize("kind", ["metres+feet", "time", "metres+feet+time"])
+    def test_replanned(self, kind, replan):
+        """Each re-plan of patches whose coordinates hold runs."""
+        both(lambda dc: _shown_out(REPLANS[replan](dc.spool(_replanned(dc, kind)))))
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    @pytest.mark.parametrize("report", ["get_gaps", "get_coverage"])
+    def test_reports_on_outputs(self, dim, report):
+        """A report on the outputs of a plan of the other dimension."""
+        other = "distance" if dim == "time" else "time"
+
+        def run(dc):
+            planned = dc.spool(_replanned(dc, "metres+feet+time")).chunk(
+                **{other: None}
+            )
+            return getattr(planned, report)(dim)
+
+        both(run)
+
+
+def _along(dc, time, **coords):
+    """A patch of one distance along these times, with riders of time."""
+    riding = {name: ("time", values) for name, values in coords.items()}
+    data = np.zeros((1, len(time)))
+    coords = {"distance": [0.0], "time": time, **riding}
+    return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+
+class TestFoundByTheChains:
+    """Differences the widened spool chains found beside the gaps."""
+
+    @pytest.mark.parametrize("tolerance", [None, 1, 3])
+    def test_runs_joined_by_tolerance(self, tolerance):
+        """A patch whose runs a tolerance joins loads once, as a whole."""
+
+        def run(dc):
+            time = _joined(dc, *[dc.get_coord(data=np.arange(3) + x) for x in (10, 15)])
+            patch = _along(dc, time)
+            return _shown_out(dc.spool([patch]).chunk(time=None, tolerance=tolerance))
+
+        both(run)
+
+    def test_chunked_then_concatenated(self):
+        """A chunk's outputs of a patch in runs, concatenated one by one,
+        each a segment of its output as a run.
+        """
+
+        def run(dc):
+            spool = dc.spool(_replanned(dc, "time"))
+            chunked = spool.chunk(time=2, keep_partial=True)
+            return _shown_out(chunked.concatenate(time=1))
+
+        both(run)

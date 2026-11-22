@@ -4,6 +4,7 @@
 //! the spool it came from, trimmed to its slice, and the members laid end
 //! to end with the engine's lazy join, labelled on their stretch's grid.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::assemble::{self, Mode, collapse};
@@ -14,7 +15,7 @@ use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartIn
 use daso3_core::plan::derived;
 use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
-use daso3_core::relation::defs::Bound as End;
+use daso3_core::relation::defs::{Bound as End, RunRow};
 use daso3_core::relation::{Relation, Resolver};
 use daso3_core::values::Num;
 use pyo3::prelude::*;
@@ -296,11 +297,13 @@ pub fn spool_chunk<'py>(
     let cands = over.cands.clone();
     let stale: Vec<String> = trimmed(py, s.get(), &rel)?.into_iter().collect();
     // a sample or relative selection resolves against the whole patch,
-    // so its runs are not planned apart; a collapse plans its members as
-    // their output rows state them
+    // so its runs are not planned apart; a collapse cuts its members at
+    // the runs their outputs hold
     let local = s.get().local(py)?;
-    let runs = if collapsing || local {
+    let runs = if local {
         Default::default()
+    } else if collapsing {
+        over.index_runs(&name)
     } else {
         source_runs(py, s.get(), &rel, &name)?
     };
@@ -347,7 +350,7 @@ pub fn spool_chunk<'py>(
         warn_spread(py, &host, &name)?;
     }
     let plan = match planned {
-        Ok(p) => p,
+        Ok(p) => p.coalesced(),
         Err(e) => {
             // a callback's own exception, before reading the request again
             if let Some(raised) = deferred(py, &e) {
@@ -371,9 +374,17 @@ pub fn spool_chunk<'py>(
     }
     let token = token();
     let stale: std::collections::HashSet<String> = stale.into_iter().collect();
-    let outputs_rel = derived::chunked(&rel, &plan, &name, &stale, &token, conflict_kind);
+    let parents = over.parents();
+    let outputs_rel = derived::chunked(
+        (&rel, &parents),
+        &plan,
+        &name,
+        &stale,
+        &token,
+        conflict_kind,
+    );
     let mut members: Vec<Vec<Member>> = vec![vec![]; plan.outputs.len()];
-    let index: std::collections::HashMap<i64, usize> = plan
+    let index: HashMap<i64, usize> = plan
         .outputs
         .iter()
         .enumerate()
@@ -806,12 +817,18 @@ pub fn spool_concatenate<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
+    // a collapse's members join as segments of their outputs' runs
+    let runs = match collapsing {
+        true => over.index_runs(&name),
+        false => HashMap::new(),
+    };
     let args = concat::Args {
         name: &name,
         count,
         conflict: conflict_kind,
         group: group.as_deref(),
         kind_names: &kinds,
+        runs: &runs,
     };
     let mut units = PyUnits { py };
     let planned = if collapsing {
@@ -830,7 +847,15 @@ pub fn spool_concatenate<'py>(
     }
     let stale: std::collections::HashSet<String> = trimmed(py, s.get(), &rel)?;
     let token = token();
-    let outputs_rel = derived::concatenated(&rel, &plan, &name, &stale, &token, conflict_kind);
+    let parents = over.parents();
+    let outputs_rel = derived::concatenated(
+        (&rel, &parents),
+        &plan,
+        &name,
+        &stale,
+        &token,
+        conflict_kind,
+    );
     let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
     let source = Planned {
         plan: assemble::Planned {
@@ -1234,6 +1259,35 @@ struct Over {
     /// starts.
     origins: Vec<bool>,
     restated: Vec<bool>,
+    /// The relation holding each row's runs, and its row there
+    /// (`_index_row`): a collapse's members' are their outputs'.
+    index: Arc<Relation>,
+    index_rows: Vec<Option<usize>>,
+}
+
+impl Over {
+    /// Where the rows find their coordinates' runs.
+    fn parents(&self) -> derived::Parents<'_> {
+        derived::Parents {
+            rel: &self.index,
+            rows: self.index_rows.clone(),
+        }
+    }
+
+    /// The runs of `name` each row is cut at, as its index row holds them;
+    /// none where it holds fewer than two.
+    fn index_runs(&self, name: &str) -> HashMap<usize, Vec<RunRow>> {
+        let index = &self.index;
+        (0..self.rel.len())
+            .map(|j| {
+                let held = self.index_rows[j].and_then(|k| {
+                    let c = index.coords_named(name).find(|c| c.held(k))?;
+                    Some(index.defs.get(c.def.value(k)).runs.clone())
+                });
+                (j, held.unwrap_or_default())
+            })
+            .collect()
+    }
 }
 
 /// Per row, whether its first label on `name` still places its samples: a
@@ -1291,6 +1345,8 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
         sourced,
         restated: vec![false; rel.len()],
         ranged,
+        index: rel.clone(),
+        index_rows: (0..rel.len()).map(Some).collect(),
         rel,
         cands,
         parent: s.clone().unbind(),
@@ -1345,7 +1401,16 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         .collect();
     let kept = m.ranged.clone().unwrap_or_else(|| whole.clone());
     let ranged = value_ranges_on(py, &under, name)?.then_some(kept.clone());
+    // each member's runs are its output's
+    let at = presented.positions();
+    let index_rows = m
+        .outputs
+        .iter()
+        .map(|&o| at.get(&(o as i64 + 1)).copied())
+        .collect();
     Ok(Some(Over {
+        index: presented,
+        index_rows,
         rel: m.rel,
         cands: m.cands,
         parent: planned.parent.clone_ref(py),

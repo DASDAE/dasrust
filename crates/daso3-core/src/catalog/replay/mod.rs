@@ -109,6 +109,21 @@ impl Selection {
 /// No rows to replay on present `time` as absolute times, which a range of
 /// durations cannot be compared with, as dascore's frame refuses it.
 pub fn replay(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result<Relation> {
+    replayed(rel, candidates, log, true)
+}
+
+/// The selections replayed as a re-plan's members take their view's
+/// (`collapse_working_df`): their envelopes not narrowed to their runs.
+pub fn unclipped(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result<Relation> {
+    replayed(rel, candidates, log, false)
+}
+
+fn replayed(
+    rel: Relation,
+    candidates: &Relation,
+    log: &[Selection],
+    clip: bool,
+) -> Result<Relation> {
     let durations = log.iter().flat_map(|s| &s.coords).any(|(name, sel)| {
         &**name == "time" && matches!(sel, Sel::Range(r) if r.family == Family::Dur)
     });
@@ -144,7 +159,9 @@ pub fn replay(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result
         }
         tracker.trim(&mut state, selection, true);
     }
-    runs::clip(&mut state, log);
+    if clip {
+        runs::clip(&mut state, log);
+    }
     Ok(state.finish(log))
 }
 

@@ -11,9 +11,9 @@
 use std::collections::HashMap;
 
 use super::block::{Block, NEW_AXIS};
-use super::error::{Error, Result};
 use super::source::{Memory, Source};
 use crate::coords::numeric::CoordDType;
+use crate::error::{Error, Result};
 use crate::ids::{Json, h, hash_array, raw_digest};
 use crate::values::{DType, Num};
 

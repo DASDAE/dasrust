@@ -4,7 +4,7 @@
 //! samples through `k0` and `stride`, so every label stays the one the
 //! parent computes.
 
-use crate::coords::error::{Error, Result};
+use crate::error::{Error, Result};
 use crate::values::column::Builder;
 use crate::values::exact::float_parts;
 use crate::values::{Column, DType, FloatTy, Num, NumTy};

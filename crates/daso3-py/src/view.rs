@@ -10,12 +10,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::coords::blank::Blank;
-use daso3_core::coords::error::Error;
 use daso3_core::coords::exact_grid::ExactGrid;
 use daso3_core::coords::float_grid::FloatGrid;
 use daso3_core::coords::numeric::NumericCoord;
 use daso3_core::coords::run::Run;
 use daso3_core::coords::window::Window;
+use daso3_core::error::Error;
 use daso3_core::values::{Num, Store};
 use pyo3::exceptions::{PyImportError, PyTypeError};
 use pyo3::prelude::*;

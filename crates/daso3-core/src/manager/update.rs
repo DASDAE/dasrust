@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use crate::coords::Coord;
 use crate::coords::build::{self, Snap};
-use crate::coords::error::{self, Error, Kind, Result, Warning, WarningKind};
 use crate::coords::index::stored;
 use crate::coords::request::{self, Request};
 use crate::coords::{change, numeric::NumericCoord};
+use crate::error::{self, Error, Kind, Result, Warning, WarningKind};
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, coord_dim_map, get_coord_manager};
 use crate::manager::reshape::drop_coords;

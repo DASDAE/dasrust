@@ -2,9 +2,9 @@
 //! where each row of a cell continues the rows before it, where overlaps
 //! trim, and the stretches the rows form.
 
-use super::error::Result;
 use super::lattice::{Label, Lattice, precision};
 use super::numbers::{GRID_RTOL, nan_to_num, np_max};
+use crate::error::Result;
 use crate::values::exact::rint;
 
 /// One cell's resolved `tolerance` (`GapTolerance` in its own units).

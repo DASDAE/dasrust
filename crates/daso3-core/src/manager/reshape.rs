@@ -5,10 +5,10 @@
 use std::sync::Arc;
 
 use crate::coords::Coord;
-use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::index::Slice;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::query;
+use crate::error::{Arg, Error, Kind, Result};
 use crate::manager::build::{Form, Input};
 use crate::manager::index::{Item, Key, index_coord};
 use crate::manager::update::{self, Update};

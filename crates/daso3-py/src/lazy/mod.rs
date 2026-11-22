@@ -11,29 +11,10 @@ pub use array::{LazyArray, lazy_concat, lazy_filled, lazy_reads};
 pub use host::filled_with;
 
 use daso3_core::coords::numeric::CoordDType;
-use daso3_core::lazy::error::{Error, Kind};
-use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 
-use crate::convert::{dtype_in, numpy};
-use crate::errors::dascore;
-
-/// A lazy array error as the class dascore or numpy raises.
-fn to_py(py: Python<'_>, error: Error) -> PyErr {
-    match error.kind {
-        Kind::Parameter => dascore(py, "ParameterError", error.message),
-        Kind::Patch => dascore(py, "PatchError", error.message),
-        Kind::Value => PyValueError::new_err(error.message),
-        Kind::Os => PyOSError::new_err(error.message),
-        Kind::Axis => match numpy(py)
-            .and_then(|np| np.getattr("exceptions")?.getattr("AxisError"))
-            .and_then(|class| class.call1((error.message,)))
-        {
-            Ok(exc) => PyErr::from_value(exc),
-            Err(e) => e,
-        },
-    }
-}
+use crate::convert::dtype_in;
 
 /// A dtype a lazy array holds: any but objects, whose samples are
 /// references the engine does not own.

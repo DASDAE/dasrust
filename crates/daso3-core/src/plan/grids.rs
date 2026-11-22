@@ -1,9 +1,9 @@
 //! One grid per stretch (coordinate rule 6, `chunk_plan._fit_grids`), and
 //! the grids' labels as dascore's `Grid` gives them.
 
-use super::error::{Class, Error, Result};
 use super::lattice::{Label, Lattice, precision_of};
 use super::numbers::{floor_div, fmax, fmin, nan_to_num, roundness};
+use crate::error::{Error, Kind, Result};
 use crate::values::Frac;
 use crate::values::exact::{divmod, gcd};
 
@@ -260,7 +260,7 @@ pub fn fit_grids<T: Label>(
         if fden * size_i >= 1i128 << 62 {
             let f = Frac::new(fnum, fden)
                 .limit_denominator((1i128 << 62) / size_i)
-                .ok_or_else(|| Error::new(Class::Value, "max_denominator should be at least 1"))?;
+                .ok_or_else(|| Error::text(Kind::Value, "max_denominator should be at least 1"))?;
             (fnum, fden) = (f.num, f.den);
         }
         if fden > 1 && fnum < 100 * fden {

@@ -6,12 +6,12 @@
 use std::sync::Arc;
 
 use crate::coords::build::{self, Range, Snap, Step};
-use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::index::{self, Slice};
 use crate::coords::numeric::{CoordDType, NumericCoord};
 use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
 use crate::coords::{Coord, change, concat};
+use crate::error::{Arg, Error, Kind, Result};
 use crate::values::{DType, Frac, Num, NumTy, Store, TimeTy};
 
 /// What `data=` or `values=` held.

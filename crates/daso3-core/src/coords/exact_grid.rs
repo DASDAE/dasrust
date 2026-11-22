@@ -3,8 +3,8 @@
 //! any fraction of a tick. Label `k` is `origin + floor((phase + k*num) / den)`,
 //! the floor of its ideal position, so a 1024 Hz grid never drifts.
 
-use crate::coords::error::{Error, Result};
 use crate::err;
+use crate::error::{Error, Result};
 use crate::values::column::Builder;
 use crate::values::exact::{divmod, floor_div, gcd};
 use crate::values::{Column, DType, Frac, IntTy, Num, TimeTy};
@@ -213,7 +213,7 @@ fn ns_of(ticks: i64, ty: TimeTy, value: Num) -> Result<i128> {
     let wide = ty.attos().map(|a| ticks as i128 * a / 1_000_000_000);
     match wide {
         Some(ns) if ticks != crate::values::NAT && !IntTy::I64.holds(ns) => Err(Error::new(
-            crate::coords::error::Kind::TimeOverflow,
+            crate::error::Kind::TimeOverflow,
             "{} is outside the range a nanosecond time can represent (about 1677-09-21 to 2262-04-11, or 292 years as a duration).",
             vec![value.into()],
         )),

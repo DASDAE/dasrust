@@ -8,8 +8,8 @@ use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
 use rusqlite::types::ValueRef;
 
+use crate::error::{self, Error, Result};
 use crate::index::conn::Conn;
-use crate::index::error::{Error, Result};
 use crate::index::meta::AttrMeta;
 use crate::index::query::{FROM, SOURCE_PATH, Where};
 use crate::index::schema::quote;
@@ -24,8 +24,11 @@ fn text(v: ValueRef<'_>) -> Result<Option<Arc<str>>> {
         ValueRef::Null => Ok(None),
         ValueRef::Text(b) => std::str::from_utf8(b)
             .map(|s| Some(Arc::from(s)))
-            .map_err(|e| Error::Decode(e.to_string())),
-        other => Err(Error::Decode(format!("expected text, got {other:?}"))),
+            .map_err(|e| Error::text(error::Kind::InvalidIndex, e.to_string())),
+        other => Err(Error::text(
+            error::Kind::InvalidIndex,
+            format!("expected text, got {other:?}"),
+        )),
     }
 }
 
@@ -34,7 +37,10 @@ fn int(v: ValueRef<'_>) -> Result<Option<i64>> {
         ValueRef::Null => Ok(None),
         ValueRef::Integer(x) => Ok(Some(x)),
         ValueRef::Real(x) => Ok(Some(x as i64)),
-        other => Err(Error::Decode(format!("expected an integer, got {other:?}"))),
+        other => Err(Error::text(
+            error::Kind::InvalidIndex,
+            format!("expected an integer, got {other:?}"),
+        )),
     }
 }
 
@@ -43,7 +49,10 @@ fn real(v: ValueRef<'_>) -> Result<Option<f64>> {
         ValueRef::Null => Ok(None),
         ValueRef::Real(x) => Ok(Some(x)),
         ValueRef::Integer(x) => Ok(Some(x as f64)),
-        other => Err(Error::Decode(format!("expected a real, got {other:?}"))),
+        other => Err(Error::text(
+            error::Kind::InvalidIndex,
+            format!("expected a real, got {other:?}"),
+        )),
     }
 }
 
@@ -240,8 +249,12 @@ fn def_from(row: &rusqlite::Row<'_>, at: usize) -> Result<(i64, Def)> {
     let coord_row = int(g(0)?)?.unwrap_or(0);
     let kind = text(g(2)?)?.unwrap_or_else(|| "num".into());
     let relative = int(g(15)?)?.map(|x| x != 0);
-    let family = Family::of(&kind, relative)
-        .ok_or_else(|| Error::Decode(format!("unknown value kind {kind}")))?;
+    let family = Family::of(&kind, relative).ok_or_else(|| {
+        Error::text(
+            error::Kind::InvalidIndex,
+            format!("unknown value kind {kind}"),
+        )
+    })?;
     let floats = [real(g(7)?)?, real(g(8)?)?, real(g(9)?)?];
     let ints = [int(g(10)?)?, int(g(11)?)?, int(g(12)?)?];
     let texts = [text(g(13)?)?, text(g(14)?)?];

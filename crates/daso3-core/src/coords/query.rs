@@ -4,11 +4,11 @@
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound};
 use crate::err;
+use crate::error::{Arg, Error, Kind, Result};
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy};
 
 /// `coord_range(extend)`: the span, extended to the exclusive end.

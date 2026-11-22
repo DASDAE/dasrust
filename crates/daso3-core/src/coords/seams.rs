@@ -2,9 +2,9 @@
 //! its segments as run records.
 
 use crate::coords::build::{diffs, median};
-use crate::coords::error::Result;
 use crate::coords::numeric::{NumericCoord, nan_extreme};
 use crate::coords::run::Run;
+use crate::error::Result;
 use crate::values::{Column, FloatTy, Num};
 
 /// One discontinuity: the first index after it, the labels either side,

@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use daso3_core::coords::Coord as Engine;
-use daso3_core::coords::error::{Arg, Error, Kind};
 use daso3_core::coords::index::{self, Slice};
 use daso3_core::coords::numeric::NumericCoord;
 use daso3_core::coords::request::{self, Reduce, Sorted};
 use daso3_core::coords::select::{self, Bound as End, Chosen, Indexer};
 use daso3_core::coords::{change, query, seams, units};
+use daso3_core::error::{Arg, Error, Kind};
 use daso3_core::values::{Column, Num};
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
@@ -75,7 +75,7 @@ impl Coord {
     /// An engine call on this coordinate (see `engine`).
     fn call<T: Send>(
         slf: &Bound<'_, Self>,
-        f: impl FnOnce(&Arc<NumericCoord>) -> daso3_core::coords::error::Result<T> + Send,
+        f: impl FnOnce(&Arc<NumericCoord>) -> daso3_core::error::Result<T> + Send,
     ) -> PyResult<T> {
         let coord = &slf.get().inner;
         engine(slf.py(), Some(slf.as_any()), coord.size(), || f(coord))

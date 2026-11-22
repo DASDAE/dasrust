@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use daso3_core::coords::error::Error;
 use daso3_core::coords::index::Slice;
 use daso3_core::coords::request;
 use daso3_core::coords::string::StringCoord as Engine;
+use daso3_core::error::Error;
 use daso3_core::values::Column;
 use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
 use pyo3::prelude::*;

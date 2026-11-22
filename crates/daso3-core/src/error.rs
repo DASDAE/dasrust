@@ -1,6 +1,9 @@
-//! Errors and warnings as dascore raises and issues them. A message is a
-//! Python format template and its arguments, so the bindings format each
-//! number as numpy prints it and each coordinate as its repr.
+//! The engine's errors and warnings, as dascore raises and issues them. A
+//! message is a Python format template and its arguments, so the bindings
+//! format each number as numpy prints it, each coordinate as its repr and
+//! each of the caller's arguments as Python shows it. An error may instead
+//! carry the exception a caller's callback raised, which the bindings raise
+//! as it was.
 
 use std::fmt;
 
@@ -9,12 +12,21 @@ use crate::values::{DType, Num, NumError};
 /// The class an error is raised as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// dascore's exceptions, by their names less `Error`.
     Coord,
     Parameter,
     TimeOverflow,
     CoordSort,
     CoordData,
+    CoordMerge,
     PatchBroadcast,
+    Patch,
+    Chunk,
+    Unit,
+    InvalidSpoolQuery,
+    InvalidIndex,
+    InvalidIndexVersion,
+    /// Python's and numpy's.
     Value,
     Index,
     Type,
@@ -26,6 +38,9 @@ pub enum Kind {
     Key,
     /// An allocation the system refused, as numpy reports one.
     Memory,
+    Os,
+    /// numpy's `AxisError`.
+    Axis,
 }
 
 /// One argument a message is formatted with.
@@ -52,13 +67,12 @@ pub enum Arg {
     Column(crate::values::Column),
     /// A value the bindings hold, by position among the call's inputs.
     Input(usize),
-    /// An exception the bindings met converting an argument, which they
-    /// raise as it was in place of this error.
+    /// An exception the bindings met converting an argument, or a caller's
+    /// callback raised, which they raise as it was in place of this error.
     Given(Given),
 }
 
-/// What the bindings hold for an argument they could not convert; the core
-/// only carries it.
+/// An exception the bindings hold; the core only carries it.
 #[derive(Clone)]
 pub struct Given(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
 
@@ -156,21 +170,43 @@ impl Error {
         self
     }
 
-    /// A `CoordError` with a fixed message.
+    /// An error with a fixed message.
+    pub fn text(kind: Kind, message: impl Into<String>) -> Error {
+        Error::new(kind, escape(&message.into()), vec![])
+    }
+
+    /// The exception a caller's callback raised, carried to the bindings.
+    pub fn host(given: Given) -> Error {
+        Error::new(Kind::Value, "", vec![Arg::Given(given)])
+    }
+
     pub fn coord(message: impl Into<String>) -> Error {
-        Error::new(Kind::Coord, escape(&message.into()), vec![])
+        Error::text(Kind::Coord, message)
     }
 
     pub fn parameter(message: impl Into<String>) -> Error {
-        Error::new(Kind::Parameter, escape(&message.into()), vec![])
+        Error::text(Kind::Parameter, message)
     }
 
     pub fn value(message: impl Into<String>) -> Error {
-        Error::new(Kind::Value, escape(&message.into()), vec![])
+        Error::text(Kind::Value, message)
     }
 
     pub fn assertion(message: impl Into<String>) -> Error {
-        Error::new(Kind::Assertion, escape(&message.into()), vec![])
+        Error::text(Kind::Assertion, message)
+    }
+
+    pub fn chunk(message: impl Into<String>) -> Error {
+        Error::text(Kind::Chunk, message)
+    }
+
+    pub fn overflow(message: impl Into<String>) -> Error {
+        Error::text(Kind::Overflow, message)
+    }
+
+    /// The message of an error with no arguments.
+    pub fn message(&self) -> String {
+        self.template.replace("{{", "{").replace("}}", "}")
     }
 }
 
@@ -183,10 +219,10 @@ pub fn escape(text: &str) -> String {
 #[macro_export]
 macro_rules! err {
     ($kind:ident, $template:expr $(, $arg:expr)* $(,)?) => {
-        $crate::coords::error::Error::new(
-            $crate::coords::error::Kind::$kind,
+        $crate::error::Error::new(
+            $crate::error::Kind::$kind,
             $template,
-            vec![$($crate::coords::error::Arg::from($arg)),*],
+            vec![$($crate::error::Arg::from($arg)),*],
         )
     };
 }

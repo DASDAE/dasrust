@@ -24,7 +24,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::index::error::Result;
+use crate::error::Result;
 use crate::index::host::{Host, Unit};
 
 /// Why the walk left an entry out.

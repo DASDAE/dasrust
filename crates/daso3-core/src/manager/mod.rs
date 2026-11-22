@@ -11,7 +11,7 @@ mod tests;
 pub mod update;
 
 use crate::coords::Coord;
-use crate::coords::error::{Arg, Error, Kind, Result};
+use crate::error::{Arg, Error, Kind, Result};
 use crate::values::text::{py_ints, py_list, py_tuple};
 use crate::values::{Column, DType, Num};
 

@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::error::{Class, Error, Result};
 use super::lattice::{Label, Lattice};
 use super::numbers::Num;
+use crate::error::{Error, Kind, Result};
 use crate::relation::defs::RunRow;
 use crate::relation::{Bounds, Family, Relation};
 
@@ -83,8 +83,8 @@ pub struct Read {
 pub fn read(rel: &Relation, cands: &Relation, name: &str) -> Result<Read> {
     let families = shown(cands, name);
     if families.len() > 1 {
-        return Err(Error::new(
-            Class::Type,
+        return Err(Error::text(
+            Kind::Type,
             "float() argument must be a string or a real number, not 'Timedelta'",
         ));
     }

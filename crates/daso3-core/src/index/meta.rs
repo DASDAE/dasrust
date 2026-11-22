@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
+use crate::error::Result;
 use crate::index::conn::Conn;
-use crate::index::error::Result;
 
 /// One `attr_meta` row.
 #[derive(Clone, Debug, PartialEq)]

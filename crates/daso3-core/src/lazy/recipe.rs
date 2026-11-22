@@ -6,10 +6,10 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use super::block::{Block, Member, NEW_AXIS};
-use super::error::{Error, Kind, Result};
 use super::identity;
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
+use crate::error::{Error, Kind, Result};
 
 /// One output axis of a view: an axis of the base, or one inserted, of
 /// length 1 or (sliced away) 0.
@@ -148,7 +148,7 @@ impl Recipe {
     pub fn transpose(&self, order: &[i64]) -> Result<Recipe> {
         let ndim = self.ndim() as i64;
         if order.len() != self.ndim() {
-            return Err(Error::new(Kind::Value, "axes don't match array"));
+            return Err(Error::text(Kind::Value, "axes don't match array"));
         }
         let mut seen = vec![false; self.ndim()];
         let mut axes = Vec::with_capacity(order.len());
@@ -156,10 +156,10 @@ impl Recipe {
             let at = if axis < 0 { axis + ndim } else { axis };
             if !(0..ndim).contains(&at) {
                 let msg = format!("axis {axis} is out of bounds for array of dimension {ndim}");
-                return Err(Error::new(Kind::Axis, msg));
+                return Err(Error::text(Kind::Axis, msg));
             }
             if std::mem::replace(&mut seen[at as usize], true) {
-                return Err(Error::new(Kind::Value, "repeated axis in transpose"));
+                return Err(Error::text(Kind::Value, "repeated axis in transpose"));
             }
             axes.push(self.axes[at as usize]);
         }
@@ -170,7 +170,7 @@ impl Recipe {
     pub fn squeeze(&self, axis: usize) -> Result<Recipe> {
         if axis >= self.ndim() || self.length(self.axes[axis]) != 1 {
             let msg = "cannot select an axis to squeeze out which has size not equal to one";
-            return Err(Error::new(Kind::Value, msg));
+            return Err(Error::text(Kind::Value, msg));
         }
         let mut axes = self.axes.clone();
         axes.remove(axis);
@@ -193,10 +193,10 @@ impl Recipe {
                     if !(0..ndim).contains(&at) {
                         let msg =
                             format!("axis {axis} is out of bounds for array of dimension {ndim}");
-                        return Err(Error::new(Kind::Axis, msg));
+                        return Err(Error::text(Kind::Axis, msg));
                     }
                     if out.contains(&(at as usize)) {
-                        return Err(Error::new(Kind::Value, "duplicate value in 'axis'"));
+                        return Err(Error::text(Kind::Value, "duplicate value in 'axis'"));
                     }
                     out.push(at as usize);
                 }

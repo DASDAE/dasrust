@@ -5,8 +5,8 @@ use std::any::Any;
 use std::sync::Arc;
 
 use daso3_core::coords::build::Step;
-use daso3_core::coords::error::Error;
 use daso3_core::coords::numeric::CoordDType;
+use daso3_core::error::Error;
 use daso3_core::values::store::Held;
 use daso3_core::values::{Column, DType, FloatTy, Frac, IntTy, NAT, Num, Opaque, Store, TimeTy};
 use pyo3::exceptions::{PyTypeError, PyValueError};

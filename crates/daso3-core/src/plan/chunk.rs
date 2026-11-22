@@ -9,13 +9,14 @@ use arrow_array::Array;
 
 use super::along::{self, Item, Read, Units};
 use super::cells::{Key, frame_columns, values};
-use super::error::{Category, Class, Error, Result, Warning};
+use super::error::{Category, Warning};
 use super::grids::{Exact, Grid};
 use super::lattice::Label;
 use super::numbers::Num;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{Tolerances, adopt, cell_labels, group_names};
 use super::seams::{SeamInput, seams};
+use crate::error::{Arg, Error, Kind, Result, escape};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
 use crate::values::exact::rint;
@@ -536,8 +537,8 @@ fn plan_as<T: Label>(
         args.conflict == Conflict::KeepFirst,
     );
     if let Some((_, c)) = raising {
-        return Err(Error::new(
-            Class::CoordMerge,
+        return Err(Error::text(
+            Kind::CoordMerge,
             format!(
                 "Cannot merge on dim {name} because {} holds conflicting values. Consider \
                  using the `conflict` argument to loosen this restriction.",
@@ -720,11 +721,13 @@ fn no_segments<T: Label>(
             },
         );
         let least = least.map_or_else(|| "nan".to_string(), |x| shown(x, time));
-        return Error::chunk(format!(
-            "Could not chunk. The requested chunk length {{value}} is shorter than the sample \
-             step along {} ({least}). Use a larger chunk length.",
-            along::py_repr(name)
-        ));
+        let template = format!(
+            "Could not chunk. The requested chunk length {{}} is shorter than the sample step \
+             along {} ({}). Use a larger chunk length.",
+            escape(&along::py_repr(name)),
+            escape(&least)
+        );
+        return Error::new(Kind::Chunk, template, vec![Arg::Input(0)]);
     }
     if args.merge || args.data_size {
         return Error::chunk("Could not chunk. No segments with sufficient length found.");
@@ -752,14 +755,16 @@ fn no_segments<T: Label>(
         };
         format!("{text} {unit}").trim().to_string()
     };
-    let requested = if time { "{seconds} s" } else { "{value}" };
-    Error::chunk(format!(
-        "Could not chunk. The longest contiguous segment along {} is {longest}, shorter than \
-         the requested chunk value of {requested}. Use a smaller chunk value, a larger \
-         tolerance to join segments separated by gaps, or keep_partial=True to keep the short \
-         segments.",
-        along::py_repr(name)
-    ))
+    // the request as the caller gave it, or in seconds along time
+    let (requested, given) = if time { ("{} s", 1) } else { ("{}", 0) };
+    let template = format!(
+        "Could not chunk. The longest contiguous segment along {} is {}, shorter than the \
+         requested chunk value of {requested}. Use a smaller chunk value, a larger tolerance to \
+         join segments separated by gaps, or keep_partial=True to keep the short segments.",
+        escape(&along::py_repr(name)),
+        escape(&longest)
+    );
+    Error::new(Kind::Chunk, template, vec![Arg::Input(given)])
 }
 
 /// One partition's length and overlap, sizes made lengths.

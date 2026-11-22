@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 
-use crate::index::error::{Error, Result};
+use crate::error::{Error, Kind, Result};
 use crate::index::schema::{self, INDEX_VERSION, TABLES, WHAT_IS_THIS};
 
 /// What a new index records beside its schema.
@@ -103,11 +103,14 @@ impl Conn {
     /// Check an existing index before anything reads or writes it.
     fn validate(&self, tables: &[String]) -> Result<()> {
         let incomplete = |missing: Vec<String>| {
-            Error::Invalid(format!(
-                "Existing spool index is incomplete; missing tables {}. \
+            Error::text(
+                Kind::InvalidIndex,
+                format!(
+                    "Existing spool index is incomplete; missing tables {}. \
                  Delete it and rebuild the index.",
-                py_list(&missing)
-            ))
+                    py_list(&missing)
+                ),
+            )
         };
         let absent = |have: &[String]| -> Vec<String> {
             let mut out: Vec<String> = TABLES
@@ -129,7 +132,7 @@ impl Conn {
             .collect::<rusqlite::Result<_>>()?;
         if rows.len() != 1 || rows[0].0.as_deref() != Some(WHAT_IS_THIS) {
             let msg = "File is not a valid DASCore spool index; delete it and rebuild.";
-            return Err(Error::Invalid(msg.into()));
+            return Err(Error::text(Kind::InvalidIndex, msg));
         }
         let version = rows[0].1.unwrap_or(0);
         if version > INDEX_VERSION {
@@ -139,16 +142,19 @@ impl Conn {
                  DASCore, or give this version its own index."
             );
             return Err(if self.read_only {
-                Error::Version(msg)
+                Error::text(Kind::InvalidIndexVersion, msg)
             } else {
-                Error::Invalid(msg)
+                Error::text(Kind::InvalidIndex, msg)
             });
         }
         if version != INDEX_VERSION {
-            return Err(Error::Version(format!(
-                "Spool index version {version} is incompatible with supported version \
+            return Err(Error::text(
+                Kind::InvalidIndexVersion,
+                format!(
+                    "Spool index version {version} is incompatible with supported version \
                  {INDEX_VERSION}; delete it and rebuild."
-            )));
+                ),
+            ));
         }
         let missing = absent(tables);
         if !missing.is_empty() {
@@ -167,10 +173,13 @@ impl Conn {
             .collect();
         missing.sort();
         if !missing.is_empty() {
-            return Err(Error::Invalid(format!(
-                "Spool index is missing triggers {}; delete it and rebuild.",
-                py_list(&missing)
-            )));
+            return Err(Error::text(
+                Kind::InvalidIndex,
+                format!(
+                    "Spool index is missing triggers {}; delete it and rebuild.",
+                    py_list(&missing)
+                ),
+            ));
         }
         for table in TABLES {
             let have = self.columns(table.name)?;
@@ -182,11 +191,14 @@ impl Conn {
                 .collect();
             absent.sort();
             if !absent.is_empty() {
-                return Err(Error::Invalid(format!(
-                    "Spool index table '{}' is missing columns {}; delete it and rebuild.",
-                    table.name,
-                    py_list(&absent)
-                )));
+                return Err(Error::text(
+                    Kind::InvalidIndex,
+                    format!(
+                        "Spool index table '{}' is missing columns {}; delete it and rebuild.",
+                        table.name,
+                        py_list(&absent)
+                    ),
+                ));
             }
         }
         let have = self.columns("attrs")?;
@@ -198,10 +210,13 @@ impl Conn {
         absent.sort();
         absent.dedup();
         if !absent.is_empty() {
-            return Err(Error::Invalid(format!(
-                "Spool index attrs table is missing dynamic columns {}; delete it and rebuild.",
-                py_list(&absent)
-            )));
+            return Err(Error::text(
+                Kind::InvalidIndex,
+                format!(
+                    "Spool index attrs table is missing dynamic columns {}; delete it and rebuild.",
+                    py_list(&absent)
+                ),
+            ));
         }
         Ok(())
     }

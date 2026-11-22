@@ -11,13 +11,13 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use super::error::{Error, Result};
 use super::grids::{Grid, GridRows, exact_label, fit_grids};
 use super::intervals::{Refusal, get_intervals};
 use super::lattice::{Label, Lattice};
 use super::numbers::{
     GRID_SNAP_RTOL, Num, floor_div, np_max, np_min, num_less, num_max, search, t_max, t_min,
 };
+use crate::error::{Error, Kind, Result};
 
 /// What the planner reads of the relation, in its row order.
 pub struct Rows<T> {
@@ -230,8 +230,8 @@ impl<T: Label> Planner<T> {
             }
         }
         if lat.den.len() != counted || own.0.len() != counted || own.1.len() != counted {
-            return Err(Error::new(
-                super::error::Class::Value,
+            return Err(Error::text(
+                Kind::Value,
                 "a lattice row per kept row is needed",
             ));
         }

@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use crate::coords::blank::Blank;
 use crate::coords::build::{Range, Step, range_coord};
-use crate::coords::error::{Error, Result};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::err;
+use crate::error::{Error, Result};
 use crate::values::{Column, DType, Frac, Num, NumTy, TimeTy, TimeUnit};
 
 /// Refuse a length that is not a non-negative integer (`_validate_new_length`).
@@ -37,11 +37,7 @@ pub fn change_length(coord: &Arc<NumericCoord>, length: i128) -> Result<Arc<Nume
     }
     let Some(grid) = coord.grid() else {
         let msg = "Coordinate type <class 'dascore.core.coords.NumericCoord'> does not implement change_length";
-        return Err(Error::new(
-            crate::coords::error::Kind::NotImplemented,
-            msg,
-            vec![],
-        ));
+        return Err(Error::new(crate::error::Kind::NotImplemented, msg, vec![]));
     };
     let length = valid_length(length)?;
     if coord.len()? as i64 == length {
@@ -344,8 +340,8 @@ pub fn snap(
     }
     if warn && moved > 1.0 {
         let msg = "Snapping moved labels by up to {:.3g} steps; a gap in them is spread over the grid. Use fill_gaps to keep it.";
-        crate::coords::error::warn(crate::coords::error::Warning {
-            kind: crate::coords::error::WarningKind::User,
+        crate::error::warn(crate::error::Warning {
+            kind: crate::error::WarningKind::User,
             template: msg.into(),
             args: vec![moved.into()],
         });

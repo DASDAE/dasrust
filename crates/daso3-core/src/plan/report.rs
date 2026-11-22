@@ -5,9 +5,9 @@
 
 use super::along::{self, Item, Read, Units};
 use super::cells::{Key, cell_codes_of, ngroup, structure, values};
-use super::error::{Error, Result};
 use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
+use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
 
 /// What resolves a tolerance in one cell's own units, which needs pint.
@@ -92,8 +92,8 @@ pub fn group_names(
             let missing: Vec<&String> = given.iter().filter(|x| !columns.contains(x)).collect();
             if !missing.is_empty() {
                 let listed: Vec<String> = missing.iter().map(|x| along::py_repr(x)).collect();
-                return Err(Error::new(
-                    super::error::Class::InvalidSpoolQuery,
+                return Err(Error::text(
+                    Kind::InvalidSpoolQuery,
                     format!(
                         "group attribute(s) [{}] do not exist on any patch in the spool.",
                         listed.join(", ")
@@ -247,9 +247,8 @@ pub fn report(
         )));
     }
     let Some(raise) = args.raise_missing else {
-        return Err(Error::parameter(
-            "on_missing_dim must be 'raise' or 'drop', got {on_missing_dim}",
-        ));
+        let template = "on_missing_dim must be 'raise' or 'drop', got {!r}";
+        return Err(Error::new(Kind::Parameter, template, vec![Arg::Input(0)]));
     };
     let present: Vec<usize> = (0..rel.len())
         .filter(|&i| !rel.rows.emptied.value(i))

@@ -1,9 +1,9 @@
 //! Engine errors raised as dascore's exception classes, and engine warnings
 //! issued as dascore issues them.
 
-use daso3_core::coords::error::{Arg, Error, Given, Kind, WarningKind, take_warnings};
+use daso3_core::error::{Arg, Error, Given, Kind, WarningKind, take_warnings};
 use pyo3::exceptions::{
-    PyAssertionError, PyIndexError, PyKeyError, PyMemoryError, PyNotImplementedError,
+    PyAssertionError, PyIndexError, PyKeyError, PyMemoryError, PyNotImplementedError, PyOSError,
     PyOverflowError, PyTypeError, PyValueError, PyZeroDivisionError,
 };
 use pyo3::prelude::*;
@@ -101,6 +101,11 @@ pub fn defer(error: PyErr) -> Arg {
     Arg::Given(Given(std::sync::Arc::new(error)))
 }
 
+/// An exception a callback the engine made raised, carried back through it.
+pub fn host(error: PyErr) -> Error {
+    Error::host(Given(std::sync::Arc::new(error)))
+}
+
 /// The exception an error stands for, if a conversion raised one.
 fn deferred(py: Python<'_>, error: &Error) -> Option<PyErr> {
     error.args.iter().find_map(|a| match a {
@@ -130,8 +135,24 @@ pub fn to_py_with<'py>(
         Kind::Parameter => dascore("ParameterError"),
         Kind::CoordSort => dascore("CoordSortError"),
         Kind::CoordData => dascore("CoordDataError"),
+        Kind::CoordMerge => dascore("CoordMergeError"),
         Kind::PatchBroadcast => dascore("PatchBroadcastError"),
+        Kind::Patch => dascore("PatchError"),
         Kind::TimeOverflow => dascore("TimeOverflowError"),
+        Kind::Chunk => dascore("ChunkError"),
+        Kind::Unit => dascore("UnitError"),
+        Kind::InvalidSpoolQuery => dascore("InvalidSpoolQueryError"),
+        Kind::InvalidIndex => dascore("InvalidIndexError"),
+        Kind::InvalidIndexVersion => dascore("InvalidIndexVersionError"),
+        Kind::Os => PyOSError::new_err(message),
+        Kind::Axis => match crate::convert::numpy(py).and_then(|np| {
+            np.getattr("exceptions")?
+                .getattr("AxisError")?
+                .call1((message,))
+        }) {
+            Ok(exc) => PyErr::from_value(exc),
+            Err(e) => e,
+        },
         Kind::Value => PyValueError::new_err(message),
         Kind::Index => PyIndexError::new_err(message),
         Kind::Type => PyTypeError::new_err(message),
@@ -198,7 +219,7 @@ pub fn engine<T: Send>(
     py: Python<'_>,
     this: Option<&Bound<'_, PyAny>>,
     samples: usize,
-    call: impl FnOnce() -> daso3_core::coords::error::Result<T> + Send,
+    call: impl FnOnce() -> daso3_core::error::Result<T> + Send,
 ) -> PyResult<T> {
     engine_with(py, this, &[], samples, call)
 }
@@ -209,7 +230,7 @@ pub fn engine_with<'py, T: Send>(
     this: Option<&Bound<'py, PyAny>>,
     inputs: &[Bound<'py, PyAny>],
     samples: usize,
-    call: impl FnOnce() -> daso3_core::coords::error::Result<T> + Send,
+    call: impl FnOnce() -> daso3_core::error::Result<T> + Send,
 ) -> PyResult<T> {
     let out = if samples >= DETACHED {
         py.detach(call)

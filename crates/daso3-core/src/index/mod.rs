@@ -4,7 +4,6 @@
 
 pub mod base;
 pub mod conn;
-pub mod error;
 pub mod fetch;
 pub mod hive;
 pub mod host;
@@ -19,3 +18,10 @@ pub mod sync;
 pub mod update;
 pub mod walk;
 pub mod write;
+
+impl From<rusqlite::Error> for crate::error::Error {
+    /// SQLite's own failure, raised as dascore's `InvalidIndexError`.
+    fn from(e: rusqlite::Error) -> crate::error::Error {
+        crate::error::Error::text(crate::error::Kind::InvalidIndex, e.to_string())
+    }
+}

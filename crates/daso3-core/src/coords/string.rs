@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use crate::coords::error::{Error, Result};
 use crate::coords::identity::STRING_CLASS;
+use crate::error::{Error, Result};
 use crate::ids::{Json, h};
 use crate::values::{DType, Store};
 

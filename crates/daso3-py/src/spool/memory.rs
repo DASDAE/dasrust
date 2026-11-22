@@ -217,8 +217,8 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
     }
     // values whose units do not convert to their column's stay out of it
     let mut host = super::host::PyHost::new(py, 0.0);
-    let plan =
-        ingest::plan_units(&planned, &HashMap::new(), &mut host).map_err(|e| host.error(e))?;
+    let plan = ingest::plan_units(&planned, &HashMap::new(), &mut host)
+        .map_err(|e| crate::errors::to_py(py, e, None))?;
     for (k, values) in attr_values.iter_mut() {
         for v in values.iter_mut() {
             if let Some(Typed::Num(_, Some(u))) = v

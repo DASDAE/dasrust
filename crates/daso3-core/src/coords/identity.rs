@@ -3,9 +3,9 @@
 //! run's terms, scalars as dtype-conformed `hash_array` tokens.
 
 use crate::coords::build::Step;
-use crate::coords::error::{Error, Kind, Result};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
+use crate::error::{Error, Kind, Result};
 use crate::ids::{Json, h, hash_array};
 use crate::values::{DType, Num, NumTy, TimeTy};
 

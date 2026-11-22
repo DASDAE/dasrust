@@ -5,11 +5,11 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::coords::build::float_allowance;
-use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
+use crate::error::{Arg, Error, Kind, Result};
 use crate::values::column::Builder;
 use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy};
 

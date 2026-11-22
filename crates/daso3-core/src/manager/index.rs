@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use crate::coords::Coord;
 use crate::coords::build::{self, Range, Snap};
-use crate::coords::error::{Error, Kind, Result};
 use crate::coords::index::{self, Slice, Span, stored_shaped};
 use crate::coords::numeric::{CoordDType, NumericCoord};
 use crate::coords::string::StringCoord;
+use crate::error::{Error, Kind, Result};
 use crate::manager::{CoordManager, Entry};
 use crate::values::{DType, Store};
 

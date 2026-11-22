@@ -9,11 +9,11 @@
 
 use std::cmp::Ordering;
 
-use super::error::{Error, Result};
 use super::numbers::{
     GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, floor_div, nan_to_num, np_max,
 };
 use crate::coords::build::spacing;
+use crate::error::{Error, Result};
 use crate::values::FloatTy;
 
 /// One tick label of a lattice, in Python ints:

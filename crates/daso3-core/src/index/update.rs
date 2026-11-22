@@ -6,9 +6,9 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
+use crate::error::{Error, Kind, Result};
 use crate::ids::json::float_repr;
 use crate::index::base::{Directory, Standing};
-use crate::index::error::{Error, Result};
 use crate::index::hive::Rules;
 use crate::index::host::{Category, Host, Scan};
 use crate::index::ingest::plan_units;
@@ -105,19 +105,20 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
     for (path, one) in paths {
         let full = absolute(&base, path);
         let Ok(rel) = full.strip_prefix(&base) else {
-            return Err(Error::Value(format!(
-                "{one} is not inside the spool directory {}",
-                root.display()
-            )));
+            return Err(Error::text(
+                Kind::Value,
+                format!("{one} is not inside the spool directory {}", root.display()),
+            ));
         };
         let parts: Vec<String> = rel
             .components()
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         if parts.iter().any(|p| p.starts_with('.')) {
-            return Err(Error::Value(format!(
-                "{one} is hidden, and the index skips hidden paths"
-            )));
+            return Err(Error::text(
+                Kind::Value,
+                format!("{one} is hidden, and the index skips hidden paths"),
+            ));
         }
         // the folders holding it, deepest first, then the root
         let mut parents: Vec<String> = (1..parts.len())
@@ -128,9 +129,10 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
             parents.push(".".into());
         }
         if let Some(source) = parents.iter().find(|p| held.contains(p.as_str())) {
-            return Err(Error::Value(format!(
-                "{one} is inside the indexed source {source}; name that"
-            )));
+            return Err(Error::text(
+                Kind::Value,
+                format!("{one} is inside the indexed source {source}; name that"),
+            ));
         }
         out.push(if parts.is_empty() {
             ".".to_string()
@@ -306,7 +308,7 @@ mod tests {
         let paths = [given("a/b"), given("/data/spool/c/../d"), given(".")];
         assert_eq!(scopes(root, &paths, &stored).unwrap(), ["a/b", "d", "."]);
         let refused = |p: &str| match scopes(root, &[given(p)], &stored) {
-            Err(Error::Value(m)) => m,
+            Err(e) if e.kind == Kind::Value => e.message(),
             other => panic!("{other:?}"),
         };
         assert_eq!(

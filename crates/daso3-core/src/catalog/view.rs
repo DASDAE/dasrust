@@ -15,7 +15,7 @@ use arrow_array::Array;
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::pred::{Pred, mask, patterns};
 use crate::catalog::replay::{Sel, Selection, replay};
-use crate::index::error::Result;
+use crate::error::Result;
 use crate::index::meta::{AttrMeta, CoordMeta};
 use crate::index::names::sanitize;
 use crate::relation::{Family, Relation};

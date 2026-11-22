@@ -4,7 +4,6 @@
 pub mod block;
 pub mod cast;
 pub mod coalesce;
-pub mod error;
 pub mod fill;
 pub mod identity;
 pub mod jobs;

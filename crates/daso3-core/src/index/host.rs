@@ -1,11 +1,11 @@
 //! What an index update asks of its caller: the parts that are Python's
 //! until the engine reads every format itself. Each call comes from the
-//! calling thread. A call that fails keeps its own error and answers
-//! `Error::Host`, which the update passes up unchanged.
+//! calling thread. A call that fails answers its own exception as an
+//! `Error::host`, which the update passes up unchanged.
 
 use std::path::{Path, PathBuf};
 
-use crate::index::error::Result;
+use crate::error::Result;
 use crate::index::records::Source;
 use crate::index::walk::Problem;
 

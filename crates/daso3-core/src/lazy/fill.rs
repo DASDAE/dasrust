@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::block::Block;
 use super::cast::Plan;
 use super::coalesce::coalesce;
-use super::error::{Error, Kind};
 use super::jobs::{self, Native, Piece, Task, volume};
 use super::recipe::Recipe;
 use super::source::{OnChange, Source, Stored, stat_of};
 use super::validate::validate;
+use crate::error::{Error, Kind};
 use crate::pool;
 
 static READS: AtomicUsize = AtomicUsize::new(0);
@@ -30,19 +30,6 @@ pub fn reads() -> usize {
 
 /// Native work below this many bytes runs on the calling thread.
 const INLINE_BYTES: i64 = 1 << 20;
-
-/// Why a fill failed: the engine refused, or the host raised.
-#[derive(Debug)]
-pub enum Fail<E> {
-    Engine(Error),
-    Host(E),
-}
-
-impl<E> From<Error> for Fail<E> {
-    fn from(error: Error) -> Fail<E> {
-        Fail::Engine(error)
-    }
-}
 
 /// An array the host read, in the output's dtype: its first sample, and
 /// the shape and byte strides of each source axis. Only `new` makes one,
@@ -79,14 +66,13 @@ impl<'a> Strided<'a> {
 /// array, copied into the output before the call returns.
 pub type Place<'a> = dyn FnMut(usize, Strided<'_>) -> Result<(), Error> + Send + 'a;
 
-/// What reads the members the engine cannot.
+/// What reads the members the engine cannot; what it raises, it carries in
+/// an `Error::host`.
 pub trait Host {
-    type Error: Send;
-
     /// Read each member of `task`, converted to the output's dtype, and hand
     /// it to `place` with its place in the task; the array need live only
     /// for that call.
-    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Fail<Self::Error>>;
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error>;
 }
 
 /// What reads stored members natively: a kernel's format read on the
@@ -176,13 +162,13 @@ pub fn prepare(recipe: &Recipe) -> Result<Prepared<'_>, Error> {
 }
 
 /// Fill `dest` with the array `recipe` describes.
-pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), Error> {
     prepare(recipe)?.run(dest, host)
 }
 
 impl Prepared<'_> {
     /// Fill `dest`, which holds the recipe's array, C-ordered.
-    pub fn run<H: Host>(&self, dest: &Dest, host: &mut H) -> Result<(), Fail<H::Error>> {
+    pub fn run<H: Host>(&self, dest: &Dest, host: &mut H) -> Result<(), Error> {
         self.run_with(dest, host, &NoReaders)
     }
 
@@ -192,7 +178,7 @@ impl Prepared<'_> {
         dest: &Dest,
         host: &mut H,
         readers: &dyn Readers,
-    ) -> Result<(), Fail<H::Error>> {
+    ) -> Result<(), Error> {
         let block: &Block = &self.block;
         let expected = block.size() as usize * block.dtype.dtype.itemsize();
         assert_eq!(dest.len, expected, "the output holds the recipe's array");
@@ -209,7 +195,7 @@ impl Prepared<'_> {
                 }
             }
         };
-        let serve_all = |host: &mut H| -> Result<(), Fail<H::Error>> {
+        let serve_all = |host: &mut H| -> Result<(), Error> {
             for task in &work.tasks {
                 serve(block, task, dest, &layout, host)?;
             }
@@ -260,7 +246,7 @@ fn check_stats(block: &Block) -> Result<(), Error> {
                 "{} changed after the patch was read from it; read the patch again.",
                 stored.path
             );
-            return Err(Error::new(Kind::Patch, msg));
+            return Err(Error::text(Kind::Patch, msg));
         }
     }
     Ok(())
@@ -273,7 +259,7 @@ fn serve<H: Host>(
     dest: &Dest,
     layout: &Layout,
     host: &mut H,
-) -> Result<(), Fail<H::Error>> {
+) -> Result<(), Error> {
     let stored = task
         .reads
         .iter()
@@ -288,7 +274,7 @@ fn serve<H: Host>(
                 "A reader gave an array of shape {:?} for a window of {:?}.",
                 array.shape, lengths
             );
-            return Err(Error::new(Kind::Value, msg));
+            return Err(Error::text(Kind::Value, msg));
         }
         let m = read.member;
         let strides = out_strides(block.src_axis(m), array.strides);

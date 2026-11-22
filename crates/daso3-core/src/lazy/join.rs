@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use super::block::{Block, Member, NEW_AXIS};
-use super::error::{Error, Result, py_tuple};
 use super::recipe::Recipe;
 use crate::coords::numeric::CoordDType;
+use crate::error::{Error, Result};
+use crate::values::text::py_ints;
 
 /// The arrays laid end to end along `axis`, which may count from the end;
 /// they agree on every other axis. The output's dtype is `dtype`, numpy's
@@ -35,7 +36,7 @@ pub fn concat(recipes: &[&Recipe], axis: i64, dtype: Option<CoordDType>) -> Resu
     let at = at as usize;
     let shapes: Vec<Vec<i64>> = recipes.iter().map(|r| r.shape()).collect();
     if (0..ndim).any(|a| a != at && shapes.iter().any(|s| s[a] != shapes[0][a])) {
-        let listed: Vec<String> = shapes.iter().map(|s| py_tuple(s)).collect();
+        let listed: Vec<String> = shapes.iter().map(|s| py_ints(s)).collect();
         let msg = format!(
             "Arrays with shapes [{}] cannot be joined on axis {at}.",
             listed.join(", ")

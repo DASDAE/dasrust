@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use super::block::{Block, Member};
 use super::cases::{Case, Rng, case, dt, evaluate, step};
-use super::error::{Error, Kind};
 use super::source::{Constant, Source};
 use super::validate::validate;
+use crate::error::Kind;
 use crate::values::Num;
 
 #[test]
@@ -61,7 +61,7 @@ fn ids_do_not_depend_on_the_path_taken() {
 fn refusal(block: Block) -> String {
     let error = validate(&block).expect_err("a refusal");
     assert_eq!(error.kind, Kind::Parameter);
-    error.message
+    error.message()
 }
 
 /// Two constant members of a 1-d output of 4: `[a, b)` and `[c, d)`.
@@ -181,23 +181,23 @@ fn joins_refuse_what_does_not_line_up() {
     let other = recipe.expand(0);
     let error = super::join::concat(&[&recipe, &other], 0, None).unwrap_err();
     assert!(
-        error.message.ends_with("dimensions cannot be combined."),
+        error.message().ends_with("dimensions cannot be combined."),
         "{}",
-        error.message
+        error.message()
     );
     let error = super::join::concat(&[&recipe], 9, None).unwrap_err();
     assert!(
-        error.message.starts_with("Axis 9 is outside"),
+        error.message().starts_with("Axis 9 is outside"),
         "{}",
-        error.message
+        error.message()
     );
     let longer = super::join::concat(&[&recipe, &recipe], 0, None).unwrap();
     if recipe.ndim() > 1 {
         let error = super::join::concat(&[&recipe, &longer], 1, None).unwrap_err();
         assert!(
-            error.message.contains("cannot be joined on axis 1"),
+            error.message().contains("cannot be joined on axis 1"),
             "{}",
-            error.message
+            error.message()
         );
     }
 }
@@ -207,18 +207,21 @@ fn numpy_refusals_of_transpose_and_squeeze() {
     let Case { recipe, .. } = case(7);
     let ndim = recipe.ndim() as i64;
     let error = recipe.transpose(&vec![0; recipe.ndim() + 1]).unwrap_err();
-    assert_eq!(error, Error::new(Kind::Value, "axes don't match array"));
+    assert_eq!(
+        (error.kind, error.message()),
+        (Kind::Value, "axes don't match array".into())
+    );
     let mut far: Vec<i64> = (0..ndim).collect();
     far[0] = ndim;
     let error = recipe.transpose(&far).unwrap_err();
     assert_eq!(error.kind, Kind::Axis);
     assert_eq!(
-        error.message,
+        error.message(),
         format!("axis {ndim} is out of bounds for array of dimension {ndim}")
     );
     if ndim > 1 {
         let error = recipe.transpose(&vec![0; ndim as usize]).unwrap_err();
-        assert_eq!(error.message, "repeated axis in transpose");
+        assert_eq!(error.message(), "repeated axis in transpose");
     }
     let long = recipe.shape().iter().position(|&n| n != 1);
     if let Some(axis) = long {
@@ -245,9 +248,11 @@ fn squeezing_named_axes_as_numpy() {
             let one = recipe.squeezed(Some(&[axis as i64 - ndim])).unwrap();
             assert_eq!(one.shape(), dense.squeeze(axis).shape, "seed {seed}");
             let twice = recipe.squeezed(Some(&[axis as i64, axis as i64 - ndim]));
+            let twice = twice.unwrap_err();
+            let duplicate = "duplicate value in 'axis'";
             assert_eq!(
-                twice.unwrap_err(),
-                Error::new(Kind::Value, "duplicate value in 'axis'")
+                (twice.kind, twice.message()),
+                (Kind::Value, duplicate.into())
             );
         }
         let far = recipe.squeezed(Some(&[ndim])).unwrap_err();

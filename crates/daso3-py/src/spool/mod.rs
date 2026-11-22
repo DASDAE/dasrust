@@ -22,28 +22,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use daso3_core::catalog::order::Order;
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
-use daso3_core::index::error::Error as IndexError;
 use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
-use crate::errors::dascore;
+use crate::errors::{dascore, to_py};
 
 pub use memory::Live;
 pub use pickle::spool_restore;
 pub use split::Split;
-
-/// An index failure as dascore raises it.
-pub fn index_error(py: Python<'_>, e: IndexError) -> PyErr {
-    match e {
-        IndexError::Invalid(m) => dascore(py, "InvalidIndexError", m),
-        IndexError::Version(m) => dascore(py, "InvalidIndexVersionError", m),
-        IndexError::Sqlite(m) | IndexError::Decode(m) => dascore(py, "InvalidIndexError", m),
-        IndexError::Type(m) => PyTypeError::new_err(m),
-        IndexError::Value(m) => PyValueError::new_err(m),
-        IndexError::Host => PyValueError::new_err("the index update stopped"),
-    }
-}
 
 /// What a spool's rows load from.
 #[derive(Clone)]
@@ -121,7 +108,7 @@ impl State {
         if let Some(r) = self.resolver.get() {
             return Ok(r.bind(py).clone());
         }
-        let max_shift = dir.metadata().map_err(|e| index_error(py, e))?.max_shift;
+        let max_shift = dir.metadata().map_err(|e| to_py(py, e, None))?.max_shift;
         let kwargs = PyDict::new(py);
         kwargs.set_item("root", &dir.root)?;
         kwargs.set_item("max_shift", max_shift)?;
@@ -147,14 +134,14 @@ impl State {
     fn engine<T>(
         &self,
         py: Python<'_>,
-        f: impl FnOnce(&View) -> Result<T, IndexError> + Send,
+        f: impl FnOnce(&View) -> daso3_core::error::Result<T> + Send,
     ) -> PyResult<T>
     where
         T: Send,
     {
         self.ensure(py)?;
         let view = self.view.clone();
-        py.detach(move || f(&view)).map_err(|e| index_error(py, e))
+        py.detach(move || f(&view)).map_err(|e| to_py(py, e, None))
     }
 
     /// A directory's index brought up to date where its first update
@@ -183,7 +170,7 @@ impl State {
                 let dir = dir.clone();
                 let name = name.to_string();
                 py.detach(move || dir.distinct_texts(&name))
-                    .map_err(|e| index_error(py, e))
+                    .map_err(|e| to_py(py, e, None))
             }
             Source::Live(_) | Source::Union(_) | Source::Plan(_) => {
                 let rel = self.engine(py, |v| v.base.candidates(&[], None))?;

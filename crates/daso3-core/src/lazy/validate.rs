@@ -4,7 +4,8 @@
 //! canonical order, and every output sample in exactly one box.
 
 use super::block::{Block, NEW_AXIS};
-use super::error::{Error, Result, py_tuple};
+use crate::error::{Error, Result};
+use crate::values::text::py_ints;
 
 pub fn validate(block: &Block) -> Result<()> {
     let shape = &block.shape;
@@ -13,7 +14,7 @@ pub fn validate(block: &Block) -> Result<()> {
     if shape.iter().any(|&n| n < 0) {
         return fail(format!(
             "A lazy array cannot have shape {}.",
-            py_tuple(shape)
+            py_ints(shape)
         ));
     }
     let outside = (0..block.len()).any(|m| {
@@ -23,7 +24,7 @@ pub fn validate(block: &Block) -> Result<()> {
     if outside {
         return fail(format!(
             "Some boxes are empty or fall outside an array of {}.",
-            py_tuple(shape)
+            py_ints(shape)
         ));
     }
     if let Some(&bad) = block.src_axis.iter().find(|&&s| s >= ndim || s < NEW_AXIS) {

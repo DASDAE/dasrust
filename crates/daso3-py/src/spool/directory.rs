@@ -16,8 +16,8 @@ use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::host::{PyHost, record};
-use super::{Source, State, index_error, spool_of, state};
-use crate::errors::dascore;
+use super::{Source, State, spool_of, state};
+use crate::errors::{dascore, to_py};
 use crate::py::Maybe;
 
 /// dascore's `max_shift` setting.
@@ -76,9 +76,9 @@ pub fn directory_spool<'py>(cls: &Bound<'py, PyAny>, root: PathBuf) -> PyResult<
     };
     let dir = py
         .detach(|| Directory::open(&root, &path, false, &fresh))
-        .map_err(|e| index_error(py, e))?;
+        .map_err(|e| to_py(py, e, None))?;
     let mut host = PyHost::new(py, shift);
-    update::check_decode(&dir, &mut host).map_err(|e| host.error(e))?;
+    update::check_decode(&dir, &mut host).map_err(|e| to_py(py, e, None))?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
@@ -104,7 +104,7 @@ pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<bool> {
         .lock_py_attached(py)
         .unwrap_or_else(|e| e.into_inner());
     let mut host = PyHost::new(py, dir.decode.1);
-    update::ensure_updated(dir, &mut host).map_err(|e| host.error(e))
+    update::ensure_updated(dir, &mut host).map_err(|e| to_py(py, e, None))
 }
 
 /// The scopes an update names: each path, and how its object shows it.
@@ -207,10 +207,12 @@ pub fn file_spool<'py>(
     };
     let root = local.parent().map_or_else(PathBuf::new, Path::to_path_buf);
     let mut dir = Directory::open(&root, Path::new(":memory:"), false, &fresh)
-        .map_err(|e| index_error(py, e))?;
+        .map_err(|e| to_py(py, e, None))?;
     dir.file = Some((local.clone(), format.clone(), version.clone()));
     let mut host = PyHost::new(py, shift);
-    let stored = dir.read(write::stored_units).map_err(|e| host.error(e))?;
+    let stored = dir
+        .read(write::stored_units)
+        .map_err(|e| to_py(py, e, None))?;
     let plan = ingest::plan_units(
         records
             .iter()
@@ -219,12 +221,12 @@ pub fn file_spool<'py>(
         &stored,
         &mut host,
     )
-    .map_err(|e| host.error(e))?;
+    .map_err(|e| to_py(py, e, None))?;
     dir.write(|c| {
         write::write(c, &records, &plan, 0)?;
         order::renumber(c).map(|_| ())
     })
-    .map_err(|e| host.error(e))?;
+    .map_err(|e| to_py(py, e, None))?;
     dir.set_standing(Standing {
         initial_done: true,
         reset: false,
@@ -323,7 +325,7 @@ pub fn spool_update<'py>(
         retry: retry_unreadable,
         ext: None,
     };
-    update::update(dir, &opts, &mut host).map_err(|e| host.error(e))?;
+    update::update(dir, &opts, &mut host).map_err(|e| to_py(py, e, None))?;
     let view = View::new(s.view.base.clone(), Spec::default());
     let fresh = State::new(view, s.source.clone(), PyTuple::empty(py).unbind());
     let _ = s

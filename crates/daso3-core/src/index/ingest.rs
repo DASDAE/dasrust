@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::index::error::Result;
+use crate::error::Result;
 use crate::index::host::{Category, Host};
 use crate::index::records::Attr;
 use crate::relation::Kind;

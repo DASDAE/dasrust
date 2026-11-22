@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
 use crate::catalog::view::Base;
+use crate::error::{Error, Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
-use crate::index::error::Result;
 use crate::index::fetch::fetch;
 use crate::index::meta::{AttrMeta, CoordMeta, Meta};
 use crate::index::query::{FROM, Where, lower};
@@ -46,9 +46,9 @@ impl Directory {
     /// cleared, unless it is read-only.
     pub fn open(root: &Path, path: &Path, read_only: bool, fresh: &Fresh<'_>) -> Result<Directory> {
         let conn = match Conn::open(path, read_only, fresh) {
-            Err(crate::index::error::Error::Version(_)) if !read_only => {
+            Err(e) if e.kind == Kind::InvalidIndexVersion && !read_only => {
                 std::fs::remove_file(path).map_err(|e| {
-                    crate::index::error::Error::Sqlite(format!("{}: {e}", path.display()))
+                    Error::text(Kind::InvalidIndex, format!("{}: {e}", path.display()))
                 })?;
                 let mut conn = Conn::open(path, read_only, fresh)?;
                 conn.transaction(crate::index::write::clear)?;

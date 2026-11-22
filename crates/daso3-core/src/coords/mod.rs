@@ -5,7 +5,6 @@ pub mod blank;
 pub mod build;
 pub mod change;
 pub mod concat;
-pub mod error;
 pub mod exact_grid;
 pub mod float_grid;
 pub mod identity;
@@ -24,9 +23,9 @@ pub mod window;
 
 use std::sync::Arc;
 
-use crate::coords::error::{Error, Kind, Result};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::string::StringCoord;
+use crate::error::{Error, Kind, Result};
 use crate::values::{Column, Num};
 
 /// A coordinate of either class.

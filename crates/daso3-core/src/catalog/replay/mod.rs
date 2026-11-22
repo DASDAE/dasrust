@@ -25,7 +25,7 @@ use std::sync::Arc;
 use arrow_array::BooleanArray;
 
 use crate::catalog::pred::CoordRange;
-use crate::index::error::{Error, Result};
+use crate::error::{Error, Kind, Result};
 use crate::relation::{CoordCol, Family, Relation};
 
 pub use rebuild::row_coord;
@@ -113,7 +113,7 @@ pub fn replay(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result
     });
     if rel.is_empty() && durations {
         let msg = "float() argument must be a string or a real number, not 'datetime.timedelta'";
-        return Err(Error::Type(msg.into()));
+        return Err(Error::text(Kind::Type, msg));
     }
     let mut state = State::new(rel, candidates);
     let mut tracker = track::Tracker::new(&state);

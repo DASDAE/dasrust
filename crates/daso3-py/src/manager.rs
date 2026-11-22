@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use daso3_core::coords::Coord;
-use daso3_core::coords::error::{Error, Kind, Result as CoreResult};
+use daso3_core::error::{Error, Kind, Result as CoreResult};
 use daso3_core::manager::build;
 use daso3_core::manager::index::Key;
 use daso3_core::manager::update::{self, Update};

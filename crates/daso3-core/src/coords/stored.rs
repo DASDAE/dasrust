@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use crate::coords::Coord;
 use crate::coords::build::Step;
-use crate::coords::error::Result;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::request::{self, Data, Held, Request};
+use crate::error::Result;
 use crate::values::text::format_g;
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, Store, TimeTy, TimeUnit};
 
@@ -60,7 +60,7 @@ pub fn snapped(
         limit,
     };
     let Some(found) = stored_coord(values, &ask) else {
-        return Err(crate::coords::error::Error::value(
+        return Err(crate::error::Error::value(
             "max_denominator should be at least 1",
         ));
     };

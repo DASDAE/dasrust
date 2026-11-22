@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::coords::numeric::CoordDType;
+use daso3_core::error::Error;
 use daso3_core::lazy::block::Block;
-use daso3_core::lazy::error::{Error, Kind};
 use daso3_core::lazy::jobs::Read;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{Constant, Layout, OnChange, Source, Stat, Stored};
@@ -14,8 +14,9 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySlice, PyTuple};
 
-use super::{sample_dtype, to_py};
+use super::sample_dtype;
 use crate::convert::{dtype_out, num_in, numpy};
+use crate::errors::to_py;
 
 /// The columns of dascore's recipe frame that place a member, one row per
 /// member and output axis (`dascore.lazy.block.AXIS_FIELDS`).
@@ -38,7 +39,7 @@ fn dascore_recipe<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> 
     if data.is_instance(python!(py, "dascore.lazy.array", "LazyArray")?)? {
         if data.getattr("chain")?.len()? > 0 {
             let msg = "daso3 holds lazy arrays with no operations pending.";
-            return Err(to_py(py, Error::new(Kind::Parameter, msg)));
+            return Err(to_py(py, Error::parameter(msg), None));
         }
         return data.getattr("recipe");
     }

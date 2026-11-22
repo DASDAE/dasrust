@@ -11,8 +11,9 @@ use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PyList, PySlice, PyTuple, P
 use super::dascore::recipe_of;
 use super::host::filled;
 use super::memory::memory_recipe;
-use super::{sample_dtype, to_py};
+use super::sample_dtype;
 use crate::convert::{dtype_out, numpy};
+use crate::errors::to_py;
 
 /// An array described by a recipe, read only when its data are asked for,
 /// then held: dascore's `LazyArray` with numpy's protocol.
@@ -226,7 +227,7 @@ impl LazyArray {
         self.recipe
             .data_id()
             .map(|id| id.to_string())
-            .map_err(|e| to_py(py, e))
+            .map_err(|e| to_py(py, e, None))
     }
 
     fn __len__(&self) -> PyResult<usize> {
@@ -276,7 +277,10 @@ impl LazyArray {
         }
         match self.axes(axes) {
             Some(order) => {
-                let recipe = self.recipe.transpose(&order).map_err(|e| to_py(py, e))?;
+                let recipe = self
+                    .recipe
+                    .transpose(&order)
+                    .map_err(|e| to_py(py, e, None))?;
                 Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
             }
             None => Ok(self.data(py)?.call_method1("transpose", axes)?.unbind()),
@@ -299,7 +303,7 @@ impl LazyArray {
         match LazyArray::squeeze_axes(axis).filter(|_| !zero_d) {
             Some(axes) => {
                 let recipe = self.recipe.squeezed(axes.as_deref());
-                LazyArray::lazy(py, recipe.map_err(|e| to_py(py, e))?)
+                LazyArray::lazy(py, recipe.map_err(|e| to_py(py, e, None))?)
             }
             None => numpy_does(self.data(py)?),
         }
@@ -455,7 +459,7 @@ pub fn lazy_concat(
     };
     daso3_core::lazy::join::concat(&recipes, axis, promoted)
         .map(LazyArray::of)
-        .map_err(|e| to_py(py, e))
+        .map_err(|e| to_py(py, e, None))
 }
 
 /// How many stored members fills have read so far.

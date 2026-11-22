@@ -1,8 +1,8 @@
 //! Half-open windows over a range (`dascore.utils.chunk.get_intervals`),
 //! with numpy's `arange` arithmetic.
 
-use super::error::{Class, Error};
 use super::numbers::{GRID_SNAP_RTOL, Num, num_less, search};
+use crate::error::{Error, Kind};
 
 /// Why `get_intervals` made no windows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,23 +32,23 @@ impl Refusal {
 
     /// The error dascore or numpy raises for it.
     pub fn error(self) -> Error {
-        let (class, message) = match self {
+        let (kind, message) = match self {
             Refusal::Overlap => (
-                Class::Parameter,
+                Kind::Parameter,
                 "Cant chunk when overlap is greater than or equal to chunk size".to_string(),
             ),
             Refusal::ShortStep => (
-                Class::Chunk,
+                Kind::Chunk,
                 "Cant chunk when chunk length is shorter than one sample step.".to_string(),
             ),
             Refusal::Short => (
-                Class::Chunk,
+                Kind::Chunk,
                 "Cant chunk when data interval is less than chunk size. ".to_string(),
             ),
-            Refusal::Arange => (Class::Value, "arange: cannot compute length".to_string()),
-            Refusal::TooLong => (Class::Value, "Maximum allowed size exceeded".to_string()),
+            Refusal::Arange => (Kind::Value, "arange: cannot compute length".to_string()),
+            Refusal::TooLong => (Kind::Value, "Maximum allowed size exceeded".to_string()),
             Refusal::TooBig => (
-                Class::Value,
+                Kind::Value,
                 "array is too big; `arr.size * arr.dtype.itemsize` is larger than the maximum \
                  possible size."
                     .to_string(),
@@ -56,14 +56,14 @@ impl Refusal {
             Refusal::Memory(length, float) => {
                 let dtype = if float { "float64" } else { "int64" };
                 (
-                    Class::Memory,
+                    Kind::Memory,
                     format!(
                         "Unable to allocate an array with shape ({length},) and data type {dtype}"
                     ),
                 )
             }
         };
-        Error::new(class, message)
+        Error::text(kind, message)
     }
 }
 

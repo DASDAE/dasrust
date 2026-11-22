@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use rusqlite::Connection;
 
-use crate::index::error::Result;
+use crate::error::Result;
 
 /// Where a source sorts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]

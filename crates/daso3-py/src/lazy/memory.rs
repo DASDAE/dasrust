@@ -8,7 +8,8 @@ use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{Memory, Region, Source};
 use pyo3::prelude::*;
 
-use super::{sample_dtype, to_py};
+use super::sample_dtype;
+use crate::errors::to_py;
 
 /// A numpy array a memory source reads in place, kept alive with it: the
 /// bytes from its lowest element to the end of its highest.
@@ -77,7 +78,7 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
         dtype,
         "".into(),
     )
-    .map_err(|e| to_py(array.py(), e))
+    .map_err(|e| to_py(array.py(), e, None))
 }
 
 /// The recipe of an array in memory: one member reading all of it.

@@ -1,8 +1,9 @@
 //! The host of a fill: what the engine cannot read or convert itself, read
 //! through dascore's readers and converted with numpy, on the calling thread.
 
+use daso3_core::error::Error;
 use daso3_core::io::kernels::Natives;
-use daso3_core::lazy::fill::{self, Dest, Fail, Host, Place, Readers, Strided};
+use daso3_core::lazy::fill::{self, Dest, Host, Place, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Source;
@@ -11,8 +12,8 @@ use pyo3::types::{PyDict, PySlice, PyTuple};
 
 use super::dascore::array_source;
 use super::memory::{Holder, layout_of};
-use super::to_py;
 use crate::convert::{dtype_out, numpy};
+use crate::errors::to_py;
 
 /// Reads members through dascore: stored arrays by their FiberIO, and
 /// conversions the engine does not make with numpy.
@@ -70,13 +71,11 @@ fn place_array(
             Strided::new(ptr as *const u8, &shape, &strides)
         })
     };
-    py.detach(call).map_err(|e| to_py(py, e))
+    py.detach(call).map_err(|e| to_py(py, e, None))
 }
 
 impl Host for PyHost {
-    type Error = PyErr;
-
-    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Fail<PyErr>> {
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error> {
         Python::attach(|py| {
             let Source::Stored(_) = task.reads[0].source else {
                 let read = &task.reads[0];
@@ -85,7 +84,7 @@ impl Host for PyHost {
             };
             read_resource(py, task, place)
         })
-        .map_err(Fail::Host)
+        .map_err(crate::errors::host)
     }
 }
 
@@ -133,7 +132,7 @@ pub fn filled_with<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let prepared = py
         .detach(|| fill::prepare(recipe))
-        .map_err(|e| to_py(py, e))?;
+        .map_err(|e| to_py(py, e, None))?;
     let shape = PyTuple::new(py, recipe.shape())?;
     let out = numpy(py)?
         .getattr("empty")?
@@ -143,12 +142,8 @@ pub fn filled_with<'py>(
     // SAFETY: the new array is C-contiguous, aligned for its dtype, and no
     // one else holds it until the fill returns.
     let dest = unsafe { Dest::new(ptr as *mut u8, len) };
-    let result = py.detach(|| prepared.run_with(&dest, &mut PyHost, readers));
-    match result {
-        Ok(()) => {}
-        Err(Fail::Engine(e)) => return Err(to_py(py, e)),
-        Err(Fail::Host(e)) => return Err(e),
-    }
+    py.detach(|| prepared.run_with(&dest, &mut PyHost, readers))
+        .map_err(|e| to_py(py, e, None))?;
     out.getattr("flags")?.setattr("writeable", false)?;
     Ok(out)
 }

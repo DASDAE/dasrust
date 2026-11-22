@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, params_from_iter};
 
+use crate::error::Result;
 use crate::ids::json::Json;
-use crate::index::error::Result;
 use crate::index::ingest::{Key, UnitPlan};
 use crate::index::names;
 use crate::index::records::{Attr, Coord, Source, Value};

@@ -2,8 +2,8 @@
 //! dascore's frames, with pandas inferring each column's dtype from the
 //! same values dascore's frames are built of.
 
+use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::Units;
-use daso3_core::plan::error::{Class, Error, Result as PlanResult};
 use daso3_core::plan::report::{self, Args, Cell, Labels, Report, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Family;
@@ -12,39 +12,11 @@ use pyo3::types::{PyDict, PyList, PyString};
 
 use super::{State, state};
 use crate::convert::numpy;
-use crate::errors::dascore;
-
-/// A planning error as dascore raises it, the caller's arguments filled in.
-pub fn plan_error(py: Python<'_>, e: Error, args: &[(&str, &Bound<'_, PyAny>)]) -> PyErr {
-    let mut message = e.message;
-    for (key, value) in args {
-        let shown = value.repr().map(|r| r.to_string()).unwrap_or_default();
-        message = message.replace(&format!("{{{key}}}"), &shown);
-    }
-    match e.class {
-        Class::Parameter => dascore(py, "ParameterError", message),
-        Class::Chunk => dascore(py, "ChunkError", message),
-        Class::Unit => dascore(py, "UnitError", message),
-        Class::InvalidSpoolQuery => dascore(py, "InvalidSpoolQueryError", message),
-        Class::CoordMerge => dascore(py, "CoordMergeError", message),
-        Class::Value => pyo3::exceptions::PyValueError::new_err(message),
-        Class::Type => pyo3::exceptions::PyTypeError::new_err(message),
-        Class::Overflow => pyo3::exceptions::PyOverflowError::new_err(message),
-        Class::ZeroDivision => pyo3::exceptions::PyZeroDivisionError::new_err(message),
-        Class::Memory => pyo3::exceptions::PyMemoryError::new_err(message),
-    }
-}
-
-/// The error a host call left, carried through the engine.
-fn held(failed: &mut Option<PyErr>, e: PyErr) -> Error {
-    *failed = Some(e);
-    Error::new(Class::Value, "the caller failed")
-}
+use crate::errors::{host, to_py_with};
 
 /// pint's unit conversions, through dascore.
 pub struct PyUnits<'py> {
     pub py: Python<'py>,
-    pub failed: Option<PyErr>,
 }
 
 impl Units for PyUnits<'_> {
@@ -57,7 +29,7 @@ impl Units for PyUnits<'_> {
                 .str()?
                 .extract()
         };
-        run().map_err(|e| held(&mut self.failed, e))
+        run().map_err(host)
     }
 
     fn convert(&mut self, values: &[f64], from: &str, to: &str) -> PlanResult<Vec<f64>> {
@@ -70,7 +42,7 @@ impl Units for PyUnits<'_> {
                 .call_method0("tolist")?
                 .extract()
         };
-        run().map_err(|e| held(&mut self.failed, e))
+        run().map_err(host)
     }
 }
 
@@ -108,7 +80,6 @@ pub struct PyTolerances<'py> {
     pub given: Option<Bound<'py, PyAny>>,
     pub max_shift: Option<Bound<'py, PyAny>>,
     pub gap: Option<Bound<'py, PyAny>>,
-    pub failed: Option<PyErr>,
 }
 
 impl<'py> PyTolerances<'py> {
@@ -124,7 +95,6 @@ impl<'py> PyTolerances<'py> {
             given: given.filter(|x| !x.is_none()),
             max_shift,
             gap: None,
-            failed: None,
         }
     }
 
@@ -190,7 +160,7 @@ impl<'py> PyTolerances<'py> {
 
 impl Tolerances for PyTolerances<'_> {
     fn begin(&mut self) -> PlanResult<f64> {
-        self.read().map_err(|e| held(&mut self.failed, e))
+        self.read().map_err(host)
     }
 
     fn resolve(
@@ -198,8 +168,7 @@ impl Tolerances for PyTolerances<'_> {
         kind: char,
         units: Option<Option<&str>>,
     ) -> PlanResult<Option<Tolerance>> {
-        self.resolved(kind, units)
-            .map_err(|e| held(&mut self.failed, e))
+        self.resolved(kind, units).map_err(host)
     }
 }
 
@@ -305,18 +274,10 @@ fn run<'py>(
         enveloped: enveloped(py, s.get(), dim)?,
         runs: &source_runs(py, s.get(), &rel, dim)?,
     };
-    let mut units = PyUnits { py, failed: None };
+    let mut units = PyUnits { py };
     let mut tolerances = PyTolerances::new(py, dim, tolerance, max_shift);
-    let out = report::report(&rel, &cands, &args, &mut units, &mut tolerances);
-    let out = match out {
-        Ok(x) => x,
-        Err(e) => {
-            if let Some(e) = units.failed.or(tolerances.failed) {
-                return Err(e);
-            }
-            return Err(plan_error(py, e, &[("on_missing_dim", on_missing_dim)]));
-        }
-    };
+    let out = report::report(&rel, &cands, &args, &mut units, &mut tolerances)
+        .map_err(|e| to_py_with(py, e, None, std::slice::from_ref(on_missing_dim)))?;
     Ok((s, out))
 }
 

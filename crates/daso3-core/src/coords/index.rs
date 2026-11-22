@@ -7,11 +7,11 @@ use crate::coords::blank::Blank;
 use crate::coords::build::{
     self, Range, Snap, Step, diffs, grid_holds, range_run, too_many_segments,
 };
-use crate::coords::error::{Error, Result};
 use crate::coords::numeric::{CoordDType, NumericCoord};
 use crate::coords::run::Run;
 use crate::coords::window::Window;
 use crate::err;
+use crate::error::{Error, Result};
 use crate::values::{Column, Num, Store};
 
 /// A Python `range`: `start, start + step, ...` short of `stop`.
@@ -100,9 +100,9 @@ pub fn label_at(coord: &NumericCoord, item: i128) -> Result<Num> {
     let n = coord.len()? as i128;
     if item >= n || item < -n {
         return Err(Error::new(
-            crate::coords::error::Kind::Index,
+            crate::error::Kind::Index,
             "{} exceeds coord length of {}",
-            vec![item.into(), crate::coords::error::Arg::This],
+            vec![item.into(), crate::error::Arg::This],
         ));
     }
     Ok(coord.index_values(&[item as i64])?.get(0))

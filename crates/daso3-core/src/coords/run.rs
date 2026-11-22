@@ -1,10 +1,10 @@
 //! Runs: the pieces a numeric coordinate holds, and how neighbours fuse.
 
 use crate::coords::blank::Blank;
-use crate::coords::error::Result;
 use crate::coords::exact_grid::ExactGrid;
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::window::Window;
+use crate::error::Result;
 use crate::values::{Column, DType, Num};
 
 #[derive(Clone, Debug)]

@@ -13,7 +13,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::index::error::Result;
+use crate::error::Result;
 use crate::index::hive::Rules;
 use crate::index::host::Host;
 use crate::index::walk::{Entry, Listing};

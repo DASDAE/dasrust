@@ -116,10 +116,10 @@ impl Defs {
 
 mod of_coords {
     use super::*;
-    use crate::coords::error::Result;
     use crate::coords::numeric::NumericCoord;
     use crate::coords::string::StringCoord;
     use crate::coords::summary::summary;
+    use crate::error::Result;
     use crate::values::num::convert_ticks;
     use crate::values::{DType, Num, TimeTy};
 

@@ -29,8 +29,8 @@ impl From<hdf5_reader::error::Error> for Decline {
     }
 }
 
-impl From<crate::coords::error::Error> for Decline {
-    fn from(error: crate::coords::error::Error) -> Decline {
+impl From<crate::error::Error> for Decline {
+    fn from(error: crate::error::Error) -> Decline {
         Decline(error.to_string())
     }
 }

@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use daso3_core::assemble::{self, Mode, collapse};
 use daso3_core::catalog::view::{Memory, Spec, View};
+use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::Units;
 use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo, Stretch};
 use daso3_core::plan::derived;
-use daso3_core::plan::error::{Category, Result as PlanResult};
+use daso3_core::plan::error::Category;
 use daso3_core::plan::numbers::Num;
 use daso3_core::plan::report::Tolerances;
 use daso3_core::plan::seams::Tolerance;
@@ -20,13 +21,11 @@ use daso3_core::relation::{Relation, Resolver};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
-use super::report::{
-    PyTolerances, PyUnits, config_kinds, enveloped, group_of, plan_error, source_runs,
-};
+use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, source_runs};
 use super::union::{token, trimmed};
 use super::{Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::dascore;
+use crate::errors::{dascore, host, to_py, to_py_with};
 use crate::py::Maybe;
 
 /// A plan's outputs, and what assembles each from its members: the
@@ -96,7 +95,6 @@ struct PyHost<'py> {
     name: String,
     value: Option<Bound<'py, PyAny>>,
     overlap: Option<Bound<'py, PyAny>>,
-    failed: Option<PyErr>,
 }
 
 impl Units for PyHost<'_> {
@@ -193,25 +191,11 @@ fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
 
 impl Host for PyHost<'_> {
     fn lengths(&mut self, part: &PartInfo<'_>) -> PlanResult<(Length, Option<Length>)> {
-        let held = |e: PyErr, failed: &mut Option<PyErr>| {
-            *failed = Some(e);
-            daso3_core::plan::error::Error::new(
-                daso3_core::plan::error::Class::Value,
-                "the caller failed",
-            )
-        };
         let value = self.value.clone().expect("a length");
-        let length = self
-            .length(&value, part)
-            .map_err(|e| held(e, &mut self.failed))?;
-        let overlap = match self.overlap.clone() {
-            Some(o) => Some(
-                self.length(&o, part)
-                    .map_err(|e| held(e, &mut self.failed))?,
-            ),
-            None => None,
-        };
-        Ok((length, overlap))
+        let length = self.length(&value, part).map_err(host)?;
+        let overlap = self.overlap.clone();
+        let overlap = overlap.map(|o| self.length(&o, part)).transpose();
+        Ok((length, overlap.map_err(host)?))
     }
 }
 
@@ -363,13 +347,12 @@ pub fn spool_chunk<'py>(
         trimmed: &stale,
     };
     let mut host = PyHost {
-        units: PyUnits { py, failed: None },
+        units: PyUnits { py },
         tolerances,
         max_shift,
         name: name.clone(),
         value: (!merge).then(|| value.clone()),
         overlap: overlap.clone().filter(|o| !o.is_none()),
-        failed: None,
     };
     let mut spread = false;
     let planned = if collapsing {
@@ -389,27 +372,17 @@ pub fn spool_chunk<'py>(
     let plan = match planned {
         Ok(p) => p,
         Err(e) => {
-            if let Some(e) = host
-                .failed
-                .take()
-                .or(host.units.failed.take())
-                .or(host.tolerances.failed.take())
-            {
-                return Err(e);
-            }
+            // the request as the caller gave it, and in seconds
             let seconds = python!(py, "dascore.utils.time", "to_float")?
                 .call1((&value,))
                 .ok()
                 .map(|x| x.str().map(|s| s.to_string()).unwrap_or_default())
                 .unwrap_or_default();
-            let seconds = PyString::new(py, &seconds);
-            let shown = value.str()?;
-            let mut e = e;
-            e.message = e
-                .message
-                .replace("{value}", &shown.to_string())
-                .replace("{seconds}", &seconds.to_string());
-            return Err(plan_error(py, e, &[]));
+            let inputs = [
+                value.str()?.into_any(),
+                PyString::new(py, &seconds).into_any(),
+            ];
+            return Err(to_py_with(py, e, None, &inputs));
         }
     };
     for w in &plan.warnings {
@@ -878,7 +851,7 @@ pub fn spool_concatenate<'py>(
         group: group.as_deref(),
         kind_names: &kinds,
     };
-    let mut units = PyUnits { py, failed: None };
+    let mut units = PyUnits { py };
     let planned = if collapsing {
         concat::plan(
             &collapse::numbered(&rel),
@@ -889,15 +862,7 @@ pub fn spool_concatenate<'py>(
     } else {
         concat::plan(&rel, &cands, &args, &mut units)
     };
-    let plan = match planned {
-        Ok(p) => p,
-        Err(e) => {
-            if let Some(e) = units.failed.take() {
-                return Err(e);
-            }
-            return Err(plan_error(py, e, &[]));
-        }
-    };
+    let plan = planned.map_err(|e| to_py(py, e, None))?;
     for w in &plan.warnings {
         let category = python!(py, "dascore.warnings", "DASCoreWarning")?;
         let category = category.cast::<pyo3::types::PyType>()?;
@@ -1377,8 +1342,8 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         return Ok(None);
     }
     let presented = s.engine(py, |v| v.realized())?;
-    let m = collapse::members(plan, &presented, &s.view.spec.log)
-        .map_err(|e| super::index_error(py, e))?;
+    let m =
+        collapse::members(plan, &presented, &s.view.spec.log).map_err(|e| to_py(py, e, None))?;
     // the members' own ranges, unless the view's selections withhold them
     let ranged = if value_ranges_on(py, s.residuals.bind(py), name)? {
         m.ranged.or_else(|| {

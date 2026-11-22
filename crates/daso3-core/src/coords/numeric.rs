@@ -6,10 +6,10 @@ use std::sync::{Arc, OnceLock};
 
 use crate::coords::blank::Blank;
 use crate::coords::build::Step;
-use crate::coords::error::{Error, Kind, Result};
 use crate::coords::run::{Run, fuse};
 use crate::coords::window::Window;
 use crate::err;
+use crate::error::{Error, Kind, Result};
 use crate::values::column::{Builder, Native, Values};
 use crate::values::{Column, DType, Frac, Num, NumTy, Store};
 
@@ -595,7 +595,7 @@ fn promote_error(dtypes: &[DType]) -> Error {
     Error::new(
         Kind::Type,
         "The DType of these labels could not be promoted: {}",
-        vec![crate::coords::error::Arg::CoordDTypes(
+        vec![crate::error::Arg::CoordDTypes(
             dtypes.iter().cloned().map(CoordDType::native).collect(),
         )],
     )

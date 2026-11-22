@@ -5,12 +5,12 @@
 use std::sync::Arc;
 
 use crate::coords::change;
-use crate::coords::error::{Error, Kind, Result, Warning, WarningKind, warn};
 use crate::coords::exact_grid::{ExactGrid, to_tick};
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::numeric::{CoordDType, NumericCoord, strictly_monotonic};
 use crate::coords::run::Run;
 use crate::err;
+use crate::error::{Error, Kind, Result, Warning, WarningKind, warn};
 use crate::values::column::{Builder, Native, Values};
 use crate::values::exact::py_round;
 use crate::values::{Column, DType, FloatTy, Frac, Num, NumTy, Store, TimeTy};
@@ -1266,7 +1266,7 @@ mod tests {
         let capped = exact_coord(&store(labels.clone()), &labels, step, None, 1).unwrap();
         assert_eq!(capped.runs_count(), 1);
         assert!(!capped.evenly_sampled());
-        assert_eq!(crate::coords::error::take_warnings().len(), 1);
+        assert_eq!(crate::error::take_warnings().len(), 1);
     }
 
     #[test]

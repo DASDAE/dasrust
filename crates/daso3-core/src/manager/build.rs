@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use crate::coords::Coord;
 use crate::coords::build::{self, Snap};
-use crate::coords::error::{Arg, Error, Kind, Result};
 use crate::coords::index::stored_shaped;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
+use crate::error::{Arg, Error, Kind, Result};
 use crate::manager::{CoordManager, Entry, reshape};
 use crate::values::text::py_tuple;
 

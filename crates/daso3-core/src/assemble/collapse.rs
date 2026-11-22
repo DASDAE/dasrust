@@ -11,7 +11,7 @@ use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray};
 use super::{Mode, Planned};
 use crate::catalog::replay::Selection;
 use crate::catalog::view::{Memory, Spec, View};
-use crate::index::error::Result;
+use crate::error::Result;
 use crate::plan::chunk::Member;
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, Relation};

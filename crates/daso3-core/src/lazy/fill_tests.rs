@@ -6,21 +6,19 @@ use std::sync::Arc;
 
 use super::block::{Block, Member};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, stored};
-use super::error::Kind;
-use super::fill::{Dest, Fail, Host, Place, Strided, fill};
+use super::fill::{Dest, Host, Place, Strided, fill};
 use super::jobs::Task;
 use super::recipe::Recipe;
 use super::source::{Memory, OnChange, Source, Stat};
 use crate::coords::numeric::CoordDType;
+use crate::error::{Error, Kind};
 use crate::values::{DType, IntTy};
 
 impl Host for MapHost {
-    type Error = String;
-
-    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Fail<String>> {
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error> {
         for (i, read) in task.reads.iter().enumerate() {
             let Source::Stored(stored) = read.source else {
-                return Err(Fail::Host("the host reads stored arrays only".into()));
+                return Err(Error::value("the host reads stored arrays only"));
             };
             self.reads += 1;
             let array = &self.arrays[&*stored.path];
@@ -29,13 +27,13 @@ impl Host for MapHost {
             let strides: Vec<isize> = window.strides().iter().map(|&s| s as isize * 8).collect();
             // SAFETY: the window's values, which live through the call.
             let array = unsafe { Strided::new(window.values.as_ptr().cast(), &shape, &strides) };
-            place(i, array).map_err(Fail::Engine)?;
+            place(i, array)?;
         }
         Ok(())
     }
 }
 
-fn filled(recipe: &Recipe, host: &mut MapHost) -> Result<Dense, Fail<String>> {
+fn filled(recipe: &Recipe, host: &mut MapHost) -> Result<Dense, Error> {
     let shape = recipe.shape();
     let count: i64 = shape.iter().product();
     let mut values = vec![0i64; count as usize];
@@ -134,9 +132,9 @@ fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
     host.arrays
         .insert(path_text.clone(), Dense::build(vec![2], |i| i[0]));
     match filled(&recipe_for(OnChange::Refuse), &mut host) {
-        Err(Fail::Engine(e)) => {
+        Err(e) => {
             assert_eq!(e.kind, Kind::Patch);
-            assert!(e.message.contains("changed after the patch was read"));
+            assert!(e.message().contains("changed after the patch was read"));
         }
         other => panic!("expected a refusal, got {:?}", other.map(|d| d.values)),
     }

@@ -11,8 +11,9 @@ use arrow_array::Array;
 use super::along::{self, Units};
 use super::cells::{Key, frame_columns, ngroup, values};
 use super::chunk::{Conflict, Member};
-use super::error::{Category, Class, Error, Result, Warning};
+use super::error::{Category, Warning};
 use super::report::group_names;
+use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow};
 use crate::relation::{Family, Relation};
 
@@ -342,8 +343,8 @@ pub fn plan(
         args.conflict == Conflict::KeepFirst,
     );
     if let Some((_, c)) = raising {
-        return Err(Error::new(
-            Class::CoordMerge,
+        return Err(Error::text(
+            Kind::CoordMerge,
             format!(
                 "Cannot merge on dim {name} because {} holds conflicting values. Consider \
                  using the `conflict` argument to loosen this restriction.",

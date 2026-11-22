@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use daso3_core::index::error::Error as IndexError;
+use daso3_core::error::Result;
 use daso3_core::index::host::{Category, Host, Scan, Unit};
 use daso3_core::index::records::{Attr, Coord, Def, Patch, Run, Source as Record, Value};
 use daso3_core::index::walk::Problem;
@@ -14,7 +14,7 @@ use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use super::index_error;
+use crate::errors::host;
 
 /// The update's caller side, in Python.
 pub struct PyHost<'py> {
@@ -25,8 +25,6 @@ pub struct PyHost<'py> {
     /// The executor scanning batches, if the caller gave one.
     pub client: Option<Bound<'py, PyAny>>,
     max_shift: f64,
-    /// The error a call met, which the update hands back.
-    failed: Option<PyErr>,
 }
 
 impl<'py> PyHost<'py> {
@@ -37,27 +35,6 @@ impl<'py> PyHost<'py> {
             progress: py.None().into_bound(py),
             client: None,
             max_shift,
-            failed: None,
-        }
-    }
-
-    fn keep<T>(&mut self, out: PyResult<T>) -> Result<T, IndexError> {
-        out.map_err(|e| {
-            self.failed = Some(e);
-            IndexError::Host
-        })
-    }
-
-    /// An engine failure as Python raises it, the host's own where it had
-    /// one.
-    pub fn error(&mut self, e: IndexError) -> PyErr {
-        match e {
-            IndexError::Host => self
-                .failed
-                .take()
-                .unwrap_or_else(|| PyValueError::new_err("the update stopped")),
-            IndexError::Value(m) => PyValueError::new_err(m),
-            other => index_error(self.py, other),
         }
     }
 
@@ -171,12 +148,12 @@ impl<'py> PyHost<'py> {
 }
 
 impl Host for PyHost<'_> {
-    fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>, IndexError> {
-        let out = dirs.iter().map(|d| self.unit(d)).collect();
-        self.keep(out)
+    fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+        let out: PyResult<Vec<Unit>> = dirs.iter().map(|d| self.unit(d)).collect();
+        out.map_err(host)
     }
 
-    fn key_problem(&mut self, value: &str) -> Result<Option<String>, IndexError> {
+    fn key_problem(&mut self, value: &str) -> Result<Option<String>> {
         let py = self.py;
         let out = (|| -> PyResult<Option<String>> {
             let refused = python!(py, "dascore.exceptions", "InvalidInventoryError")?;
@@ -188,21 +165,21 @@ impl Host for PyHost<'_> {
                 Err(e) => Err(e),
             }
         })();
-        self.keep(out)
+        out.map_err(host)
     }
 
-    fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool, IndexError> {
+    fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool> {
         let py = self.py;
         let out = super::report::convertible(py, to, from);
-        self.keep(out)
+        out.map_err(host)
     }
 
-    fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Record>, IndexError> {
+    fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Record>> {
         let out = self.scanned(root, units);
-        self.keep(out)
+        out.map_err(host)
     }
 
-    fn warn(&mut self, category: Category, message: &str) -> Result<(), IndexError> {
+    fn warn(&mut self, category: Category, message: &str) -> Result<()> {
         let py = self.py;
         let out = (|| -> PyResult<()> {
             let class = match category {
@@ -212,17 +189,17 @@ impl Host for PyHost<'_> {
             let class = class.cast_into::<pyo3::types::PyType>()?;
             PyErr::warn(py, &class, &std::ffi::CString::new(message)?, 2)
         })();
-        self.keep(out)
+        out.map_err(host)
     }
 
-    fn report(&mut self, problem: &Problem, path: &Path) -> Result<(), IndexError> {
+    fn report(&mut self, problem: &Problem, path: &Path) -> Result<()> {
         let out = self.reported(problem, path);
-        self.keep(out)
+        out.map_err(host)
     }
 
-    fn interrupted(&mut self) -> Result<(), IndexError> {
+    fn interrupted(&mut self) -> Result<()> {
         let out = self.py.check_signals();
-        self.keep(out)
+        out.map_err(host)
     }
 }
 

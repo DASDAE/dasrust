@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use crate::coords::error::Result;
 use crate::err;
+use crate::error::Result;
 use crate::values::{Column, DType, Store};
 
 #[derive(Clone, Debug)]

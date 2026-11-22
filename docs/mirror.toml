@@ -415,6 +415,7 @@ dascore = "2acc27c4dc392f96cca9b4d14a15e8b2609c9cfd"
 "dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
 "dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
 "dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
+"dascore.io.index.planned._member_residuals" = "c3d7db17e06531a1a41b30dd85987d29"
 
 ["crates/daso3-core/src/io/h5/layout.rs"]
 "dascore.utils.hdf5.stored_byte_layout" = "c4e29a871c74a6f350fff5a78a4161f1"
@@ -992,3 +993,12 @@ dascore = "2acc27c4dc392f96cca9b4d14a15e8b2609c9cfd"
 "dascore.io.utils.windows_to_slices" = "081250e32cacab6da7864530e6daf0a1"
 "dascore.utils.time._array_to_datetime64" = "0fbca30b3153491e113a1336385f2084"
 "dascore.utils.time._float_array_to_ns" = "e12b9d531d6d077605838724532a1b26"
+
+["crates/daso3-py/src/spool/frame.rs"]
+"dascore.io.index.backend.SQLiteIndexBackend._pivot_coords" = "30742f3e96acb6df2096cd8db93bb8fa"
+"dascore.io.index.backend.SQLiteIndexBackend._add_envelope_objects" = "982b3bb909654c318be9cda5e329dc4f"
+"dascore.io.index.backend.SQLiteIndexBackend._apply_attr_columns" = "ce63e3b3bd5f4550a8c58d6a4a6804be"
+"dascore.utils.chunk_plan._kind_parts" = "85b8ca8d4d686db5ff2a8fa9ed57b121"
+
+["crates/daso3-py/src/spool/mod.rs::read_rows"]
+"dascore.io.index.catalog.PatchCatalog._cold_live_values" = "58bf9d96399f8c6b2759c628435011ce"

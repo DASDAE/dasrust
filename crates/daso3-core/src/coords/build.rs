@@ -14,6 +14,8 @@ use crate::err;
 use crate::error::{Error, Kind, Result, Warning, WarningKind, warn};
 use crate::values::column::{Builder, Native, Values};
 use crate::values::exact::py_round;
+use crate::values::tolerance::NS_PER_S;
+use crate::values::tolerance::{GRID_RTOL, GRID_ULPS};
 use crate::values::{Column, DType, FloatTy, Frac, Num, NumTy, Store, TimeTy};
 
 /// A step as get_coord takes it: a number, or an exact fraction, given as
@@ -151,8 +153,7 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
     ) {
         (Some(Step::Frac(f)), _) => {
             let f = if dtype.is_time() {
-                f.checked_mul(Frac::int(1_000_000_000))
-                    .ok_or_else(too_big)?
+                f.checked_mul(Frac::int(NS_PER_S)).ok_or_else(too_big)?
             } else {
                 f
             };
@@ -495,7 +496,7 @@ pub fn from_runs(
 fn same_step(step: Num, other: Num) -> bool {
     if step.is_float() && !other.is_null() {
         let (a, b) = (step.as_f64(), other.cast(NumTy::PyFloat).as_f64());
-        return (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
+        return (a - b).abs() <= GRID_RTOL * a.abs().max(b.abs());
     }
     step.num_eq(other)
 }
@@ -627,7 +628,7 @@ fn declared_step(step: Step, dtype: &DType) -> Result<Num> {
                 return Err(err!(Coord, msg, frac_text(f)));
             }
             if dtype.is_time() {
-                Num::ns((f.num * 1_000_000_000) as i64, true)
+                Num::ns((f.num * NS_PER_S) as i64, true)
             } else {
                 Num::PyInt(f.num)
             }
@@ -954,8 +955,8 @@ pub fn float_allowance(values: &Column, step: f64, dtype: Option<FloatTy>) -> f6
         .nums()
         .map(|x| x.as_f64().abs())
         .fold(f64::NEG_INFINITY, f64::max);
-    let ulps = 4.0 * spacing(largest, dtype);
-    (1e-6 * step.abs()).max(ulps)
+    let ulps = GRID_ULPS * spacing(largest, dtype);
+    (GRID_RTOL * step.abs()).max(ulps)
 }
 
 /// `np.spacing(x)` in a float width, for `x >= 0`.

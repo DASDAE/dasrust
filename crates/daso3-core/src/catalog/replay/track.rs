@@ -25,11 +25,8 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::relation::defs::Bound;
 use crate::relation::{CoordCol, Family, Relation};
+use crate::values::tolerance::{GRID_RTOL, GRID_ULPS, READ_PAD};
 use crate::values::{DType, FloatTy, Num};
-
-const READ_PAD: f64 = 0.1;
-const GRID_RTOL: f64 = 1e-6;
-const GRID_ULPS: f64 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {

@@ -16,6 +16,7 @@ use crate::io::detect::py::scalar_value;
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
 use crate::lazy::cast::Plan;
+use crate::values::tolerance::NS_PER_S;
 use crate::values::{DType, FloatTy, Frac, Num, TimeTy};
 
 fn obj(file: &File, path: &str) -> Result<Arc<Obj>> {
@@ -203,7 +204,7 @@ fn offset(index: i128, step: &Step) -> Result<i64> {
         Step::Num(Num::Time(ns, _)) => (*ns as i128).checked_mul(index),
         Step::Frac(f) => f
             .checked_mul(Frac::int(index))
-            .and_then(|x| x.checked_mul(Frac::int(1_000_000_000)))
+            .and_then(|x| x.checked_mul(Frac::int(NS_PER_S)))
             .map(Frac::round),
         _ => None,
     };

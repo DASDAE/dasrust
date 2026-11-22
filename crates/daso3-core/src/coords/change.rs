@@ -8,6 +8,7 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::err;
 use crate::error::{Error, Result};
+use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, Num, NumTy, TimeTy, TimeUnit};
 
 /// Refuse a length that is not a non-negative integer (`_validate_new_length`).
@@ -54,7 +55,7 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
     let mut step = if n == 1 {
         // one in the coordinate's own units: a second for time
         match coord.num_dtype() {
-            DType::Time(_) => Num::ns(1_000_000_000, true),
+            DType::Time(_) => Num::ns(NS_PER_S as i64, true),
             _ => Num::PyInt(1),
         }
     } else {

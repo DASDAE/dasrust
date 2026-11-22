@@ -14,13 +14,12 @@ use std::collections::HashMap;
 use super::grids::{Grid, GridRows, fit_grids};
 use super::intervals::{Refusal, get_intervals};
 use super::lattice::{Label, Lattice};
-use super::numbers::{
-    GRID_SNAP_RTOL, np_max, np_min, num_less, num_max, search, t_max, t_min, whole,
-};
+use super::numbers::{np_max, np_min, num_less, num_max, search, t_max, t_min, whole};
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::Terms;
 use crate::values::Num;
 use crate::values::exact::checked_floor_div;
+use crate::values::tolerance::{GRID_SNAP_RTOL, READ_PAD};
 
 /// What the planner reads of the relation, in its row order.
 pub struct Rows<T> {
@@ -405,9 +404,6 @@ struct Slot<T> {
     pieces: Vec<Piece>,
     dtypes: Vec<Vec<i64>>,
 }
-
-/// Steps a read widens a float bound by (`dascore.utils.chunk._READ_PAD`).
-const READ_PAD: f64 = 0.1;
 
 impl<T: Label> Planner<T> {
     /// The first and last position of each window on a stretch's grid

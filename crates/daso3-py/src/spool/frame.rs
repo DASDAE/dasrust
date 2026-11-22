@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, StringArray};
 use daso3_core::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation};
+use daso3_core::values::NAT;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
@@ -27,8 +28,6 @@ fn typed<'py, T: Copy>(py: Python<'py>, values: &[T], dtype: &str) -> PyResult<B
         .call1((bytes, dtype))?
         .call_method0("copy")
 }
-
-const NAT: i64 = i64::MIN;
 
 /// A float64 array, NaN for nulls.
 fn floats<'py>(

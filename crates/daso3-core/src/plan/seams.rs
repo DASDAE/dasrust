@@ -3,9 +3,10 @@
 //! trim, and the stretches the rows form.
 
 use super::lattice::{Label, Lattice, precision};
-use super::numbers::{GRID_RTOL, nan_to_num, np_max};
+use super::numbers::{nan_to_num, np_max};
 use crate::error::Result;
 use crate::values::exact::rint;
+use crate::values::tolerance::GRID_RTOL;
 
 /// One cell's resolved `tolerance` (`GapTolerance` in its own units).
 #[derive(Clone, Copy, Debug, PartialEq)]

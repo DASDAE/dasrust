@@ -1,8 +1,9 @@
 //! Half-open windows over a range (`dascore.utils.chunk.get_intervals`),
 //! with numpy's `arange` arithmetic.
 
-use super::numbers::{GRID_SNAP_RTOL, is_python_float, num_less, ratio, search, whole, zero};
+use super::numbers::{is_python_float, num_less, ratio, search, whole, zero};
 use crate::error::{Error, Kind};
+use crate::values::tolerance::GRID_SNAP_RTOL;
 use crate::values::{Num, NumError};
 
 /// Why `get_intervals` made no windows.

@@ -11,6 +11,7 @@ use crate::coords::window::Window;
 use crate::err;
 use crate::error::{Error, Kind, Result};
 use crate::values::column::{Builder, Native, Values};
+use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, Num, NumTy, Store};
 
 /// A dtype with the byte order a coordinate states it in; dascore keeps a
@@ -540,7 +541,7 @@ impl NumericCoord {
         match self.step {
             Some(step) if !step.is_null() => match step {
                 Num::Time(..) if step.is_timedelta() => {
-                    Some(Frac::new(step.ns_ticks()? as i128, 1_000_000_000))
+                    Some(Frac::new(step.ns_ticks()? as i128, NS_PER_S))
                 }
                 Num::Int(v, _) | Num::PyInt(v) => Some(Frac::int(v)),
                 _ => None,

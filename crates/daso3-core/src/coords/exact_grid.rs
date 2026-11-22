@@ -7,6 +7,7 @@ use crate::err;
 use crate::error::{Error, Result};
 use crate::values::column::Builder;
 use crate::values::exact::{divmod, floor_div, gcd};
+use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, IntTy, Num, TimeTy};
 
 /// One exact grid, normalized as `Grid.__post_init__` normalizes it:
@@ -130,7 +131,7 @@ impl ExactGrid {
 
     /// The exact spacing in coordinate units, seconds for time.
     pub fn step_exact(&self, dtype: &DType) -> Frac {
-        let scale = if dtype.is_time() { 1_000_000_000 } else { 1 };
+        let scale = if dtype.is_time() { NS_PER_S } else { 1 };
         Frac::new(self.num, self.den * scale)
     }
 

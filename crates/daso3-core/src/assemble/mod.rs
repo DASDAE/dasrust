@@ -15,6 +15,7 @@ use crate::plan::chunk::{Conflict, Member, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
+use crate::values::tolerance::READ_PAD;
 
 /// How a plan's outputs are assembled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,9 +25,6 @@ pub enum Mode {
     /// Members joined as dascore's `concatenate_planned` joins them.
     Concat,
 }
-
-/// The share of a step a float window is widened by (`_READ_PAD`).
-const READ_PAD: f64 = 0.1;
 
 /// A plan's outputs, and what assembles each from its members.
 #[derive(Clone)]

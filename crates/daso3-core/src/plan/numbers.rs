@@ -7,15 +7,6 @@ use std::cmp::Ordering;
 use super::lattice::Label;
 use crate::values::{FloatTy, Num, NumTy};
 
-/// Slack, in steps, so an edge a float rounding short of a label holds it.
-pub const GRID_SNAP_RTOL: f64 = 1e-9;
-/// The float allowance's relative part (`dascore.core.coords._GRID_RTOL`).
-pub const GRID_RTOL: f64 = 1e-6;
-/// The float allowance's ulps (`_GRID_ULPS`).
-pub const GRID_ULPS: f64 = 4.0;
-/// The smallest fractional tick step (`_MIN_FRACTION_TICKS`).
-pub const MIN_FRACTION_TICKS: f64 = 100.0;
-
 /// numpy's `nan_to_num` of one value.
 pub fn nan_to_num(x: f64) -> f64 {
     if x.is_nan() {

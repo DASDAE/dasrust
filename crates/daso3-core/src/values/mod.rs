@@ -8,6 +8,7 @@ pub mod num;
 pub mod reduce;
 pub mod store;
 pub mod text;
+pub mod tolerance;
 
 pub use column::Column;
 pub use dtype::{DType, FloatTy, IntTy, NumTy, Opaque, TimeTy, TimeUnit};

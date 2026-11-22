@@ -14,6 +14,7 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::request::{self, Data, Held, Request};
 use crate::error::Result;
 use crate::values::text::format_g;
+use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, Store, TimeTy, TimeUnit};
 
 /// The positions of the labels a grid is checked against, ascending: the
@@ -477,10 +478,9 @@ fn span_step(
         Spanned::Whole(w) if time => Some(Step::Num(Num::Time(w as i64, TimeTy::ns(true)))),
         Spanned::Whole(w) => Some(Step::Num(Num::PyInt(w))),
         Spanned::Exact(f) if f.num == 0 => None,
-        Spanned::Exact(f) if time => Some(Step::Frac(Frac::new(
-            f.num,
-            f.den.checked_mul(1_000_000_000)?,
-        ))),
+        Spanned::Exact(f) if time => {
+            Some(Step::Frac(Frac::new(f.num, f.den.checked_mul(NS_PER_S)?)))
+        }
         Spanned::Exact(f) => Some(Step::Frac(f)),
         Spanned::Float(x) if x == 0.0 || x.is_nan() => {
             if x == 0.0 {
@@ -528,10 +528,10 @@ fn step_ticks(step: &Step, time: bool, int: bool) -> Option<Ticks> {
             let ns = Num::Time(*v, *t).cast(NumTy::Time(TimeTy::ns(true)));
             Ticks::Exact(Frac::int(tick_of(ns)?))
         }
-        Step::Frac(f) if time => Ticks::Exact(f.checked_mul(Frac::int(1_000_000_000))?),
+        Step::Frac(f) if time => Ticks::Exact(f.checked_mul(Frac::int(NS_PER_S))?),
         Step::Frac(f) if int => Ticks::Exact(*f),
         Step::Frac(f) => Ticks::Float(f.to_f64()),
-        Step::Num(x) if time => Ticks::Exact(exact_of(*x)?.checked_mul(Frac::int(1_000_000_000))?),
+        Step::Num(x) if time => Ticks::Exact(exact_of(*x)?.checked_mul(Frac::int(NS_PER_S))?),
         Step::Num(x) if int => Ticks::Exact(exact_of(*x)?),
         Step::Num(x) => Ticks::Float(x.as_f64()),
         Step::Pair(..) => return None,

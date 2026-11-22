@@ -263,6 +263,7 @@ dependencies = [
  "flate2",
  "hdf5-reader",
  "libc",
+ "num-traits",
  "rayon",
  "rusqlite",
  "serde_json",

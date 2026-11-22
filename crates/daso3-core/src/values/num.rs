@@ -84,7 +84,7 @@ pub fn convert_ticks(ticks: i64, from: TimeTy, to: TimeTy) -> Option<i64> {
 
 /// A float to an integer type as numpy's cast does on x86: truncated, with
 /// NaN and out-of-range values first becoming int64's minimum.
-fn float_to_int(x: f64, ty: IntTy) -> i128 {
+pub(crate) fn float_to_int(x: f64, ty: IntTy) -> i128 {
     const LIMIT: f64 = 9_223_372_036_854_775_808.0;
     if !(-LIMIT..LIMIT).contains(&x) {
         if !ty.signed && ty.bits == 64 && (0.0..2.0 * LIMIT).contains(&x) {

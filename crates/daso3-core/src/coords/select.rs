@@ -1,7 +1,6 @@
 //! Selecting from a coordinate by value or by sample (`select`, `order`):
 //! the selected coordinate and the indexer the data takes.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 
 use crate::coords::build::float_allowance;
@@ -221,11 +220,7 @@ fn select_mask(
     relative: bool,
 ) -> Result<Selected> {
     let (low, high) = slice_tuple(coord, bounds, relative)?;
-    let values = coord.labels()?;
-    let mask: Vec<bool> = values
-        .nums()
-        .map(|v| low.is_none_or(|x| v.ge(x)) && high.is_none_or(|x| v.le(x)))
-        .collect();
+    let mask = coord.labels()?.within(low, high);
     if !mask.iter().any(|x| *x) {
         return Ok((Chosen::Empty, Indexer::Mask(mask)));
     }
@@ -694,7 +689,7 @@ pub fn relative_values(coord: &NumericCoord, values: &Column) -> Result<Column> 
 pub fn select_values(coord: &NumericCoord, values: &Column) -> Result<Selected> {
     let probes = onto_grid(coord, values)?;
     coord.labels()?.meets(&probes)?;
-    let mask = isin(coord.labels()?, &probes);
+    let mask = coord.labels()?.isin(&probes);
     Ok((Chosen::Index, Indexer::Mask(mask)))
 }
 
@@ -709,18 +704,6 @@ pub fn select_samples(coord: &NumericCoord, positions: &[i64]) -> Result<Selecte
     Ok((Chosen::Index, Indexer::Mask(mask)))
 }
 
-/// `np.isin(labels, probes)`: equality in the promoted type, NaN matching nothing.
-pub fn isin(labels: &Column, probes: &Column) -> Vec<bool> {
-    let mut sorted: Vec<Num> = probes.nums().filter(|x| !x.is_null()).collect();
-    sorted.sort_by(|a, b| a.compare(*b).unwrap_or(Ordering::Equal));
-    crate::pool::map(labels.len(), |i| {
-        let v = labels.get(i);
-        sorted
-            .binary_search_by(|p| p.compare(v).unwrap_or(Ordering::Less))
-            .is_ok()
-    })
-}
-
 /// `order` by an array of values: the positions of the labels in that order,
 /// found exactly; the coordinate is `coord[positions]`.
 pub fn order_values(
@@ -731,7 +714,7 @@ pub fn order_values(
     let labels = coord.labels()?;
     let probes = onto_grid(coord, values)?;
     labels.meets(&probes)?;
-    let held = isin(&probes, labels);
+    let held = probes.isin(labels);
     let missing: Vec<Num> = probes
         .nums()
         .zip(&held)

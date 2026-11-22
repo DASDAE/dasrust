@@ -384,7 +384,7 @@ fn widened(values: &Column) -> Option<Column> {
                 .collect::<Option<Vec<i64>>>()?;
             Some(Column::times(out, ns))
         }
-        DType::Float(_) => Some(Column::f64s(values.f64_values())),
+        DType::Float(_) => Some(Column::f64s(values.f64_values().into_owned())),
         _ => Some(values.clone()),
     }
 }

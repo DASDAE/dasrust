@@ -2,7 +2,7 @@
 //! its segments as run records.
 
 use crate::coords::build::{diffs, median};
-use crate::coords::numeric::{NumericCoord, nan_extreme};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::Result;
 use crate::values::{Column, FloatTy, Num};
@@ -130,8 +130,8 @@ pub fn run_records(coord: &NumericCoord) -> Result<Vec<Record>> {
         };
         out.push((
             run.len(),
-            nan_extreme(&ends, false),
-            nan_extreme(&ends, true),
+            ends.nan_extreme(false),
+            ends.nan_extreme(true),
             step,
         ));
     }

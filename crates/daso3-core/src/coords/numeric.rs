@@ -387,6 +387,10 @@ impl NumericCoord {
     /// evaluating only those (`_get_index_values`). A grid extrapolates; an
     /// index past the labels read is refused as numpy refuses it.
     pub fn index_values(&self, indices: &[i64]) -> Result<Column> {
+        if self.grid().is_none() && self.runs.len() == 1 {
+            let values = self.labels()?;
+            return Ok(values.take(&positions(indices, values.len())?));
+        }
         let n = self.len()? as i64;
         let wrapped: Vec<i64> = indices
             .iter()
@@ -394,10 +398,6 @@ impl NumericCoord {
             .collect();
         if let Some(grid) = self.grid() {
             return grid.grid_labels(&wrapped, self.num_dtype());
-        }
-        if self.runs.len() == 1 {
-            let values = self.labels()?;
-            return Ok(values.take(&positions(indices, values.len())?));
         }
         let offsets = self.offsets();
         let mut out = Builder::new(self.num_dtype(), wrapped.len())
@@ -431,8 +431,8 @@ impl NumericCoord {
             } else {
                 let values = self.run_labels(run, None)?;
                 if !values.is_empty() {
-                    out.push(nan_extreme(&values, false));
-                    out.push(nan_extreme(&values, true));
+                    out.push(values.nan_extreme(false));
+                    out.push(values.nan_extreme(true));
                 }
             }
         }
@@ -450,7 +450,7 @@ impl NumericCoord {
         }
         let column =
             Column::from_nums(self.num_dtype(), bounds).ok_or_else(|| opaque(self.num_dtype()))?;
-        Ok(nan_extreme(&column, upper))
+        Ok(column.nan_extreme(upper))
     }
 
     /// The least label (`min()`), cached.
@@ -649,20 +649,4 @@ pub fn strictly_monotonic(values: &Column) -> bool {
         return false;
     }
     crate::values::column::each!(values, v => either(v))
-}
-
-/// `np.nanmin`/`np.nanmax` of a non-empty column; a null where all are.
-pub fn nan_extreme(values: &Column, upper: bool) -> Num {
-    let mut best: Option<Num> = None;
-    for v in values.nums() {
-        if v.is_null() {
-            continue;
-        }
-        best = Some(match best {
-            None => v,
-            Some(b) if (upper && v.gt(b)) || (!upper && v.lt(b)) => v,
-            Some(b) => b,
-        });
-    }
-    best.unwrap_or_else(|| values.get(0))
 }

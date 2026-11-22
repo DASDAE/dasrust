@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use num_traits::AsPrimitive;
+
 use crate::coords::change;
 use crate::coords::exact_grid::{ExactGrid, to_tick};
 use crate::coords::float_grid::FloatGrid;
@@ -12,7 +14,7 @@ use crate::coords::query::is_close;
 use crate::coords::run::Run;
 use crate::err;
 use crate::error::{Category, Error, Kind, Result, Warning, warn};
-use crate::values::column::{Builder, Native, Values};
+use crate::values::column::{Native, Values, each};
 use crate::values::exact::py_round;
 use crate::values::tolerance::NS_PER_S;
 use crate::values::tolerance::{GRID_RTOL, GRID_ULPS};
@@ -730,7 +732,7 @@ fn labels_to_runs(store: &Arc<Store>, values: &Column) -> Result<Vec<Run>> {
         }
     }
     let n = values.len();
-    let mut steps = vec![diffs(values)?.get(0)];
+    let mut steps = vec![diffs(&values.window(0, 1, 2))?.get(0)];
     if dtype.is_float() {
         steps.push(((values.get(n - 1) - values.get(0))? / Num::PyInt(n as i128 - 1))?);
     }
@@ -946,11 +948,11 @@ fn within_allowance(
 pub fn max_abs_diff(a: &Column, b: &Column) -> f64 {
     let both32 = matches!((a, b), (Column::F32(_), Column::F32(_)));
     let mut worst = f64::NEG_INFINITY;
-    for (x, y) in a.nums().zip(b.nums()) {
+    for (&x, &y) in a.f64_values().iter().zip(b.f64_values().iter()) {
         let d = if both32 {
-            ((x.as_f64() as f32) - (y.as_f64() as f32)).abs() as f64
+            ((x as f32) - (y as f32)).abs() as f64
         } else {
-            (x.as_f64() - y.as_f64()).abs()
+            (x - y).abs()
         };
         if d.is_nan() {
             return f64::NAN;
@@ -970,8 +972,9 @@ pub fn float_allowance(values: &Column, step: f64, dtype: Option<FloatTy>) -> f6
         _ => FloatTy::F64,
     });
     let largest = values
-        .nums()
-        .map(|x| x.as_f64().abs())
+        .f64_values()
+        .iter()
+        .map(|x| x.abs())
         .fold(f64::NEG_INFINITY, f64::max);
     let ulps = GRID_ULPS * spacing(largest, dtype);
     (GRID_RTOL * step.abs()).max(ulps)
@@ -1085,32 +1088,17 @@ fn start_stop_step(store: &Arc<Store>, values: &Column) -> Result<Option<(Num, N
     if store.ndim() > 1 || !strictly_monotonic(values) {
         return Ok(None);
     }
-    let n = values.len();
-    let deltas = match values {
-        Column::U8(_) | Column::U16(_) | Column::U32(_) | Column::U64(_) => diffs(values)?,
-        Column::Bool(_) => return Ok(None),
-        _ => {
-            let mut out = Builder::new(&diffs(values)?.dtype(), n - 1).expect("numeric");
-            for i in 1..n {
-                out.push((values.get(i) - values.get(i - 1))?);
-            }
-            out.finish()
-        }
-    };
-    let mut sorted: Vec<Num> = deltas.nums().collect();
-    sorted.sort_by(|a, b| a.compare(*b).unwrap_or(std::cmp::Ordering::Equal));
-    let mut unique: Vec<Num> = vec![];
-    for d in &sorted {
-        if unique.last().is_none_or(|u: &Num| !u.num_eq(*d)) {
-            unique.push(*d);
-        }
+    if let Column::Bool(_) = values {
+        return Ok(None);
     }
-    let uniform = sorted[0].num_eq(sorted[sorted.len() - 1]);
-    if !(uniform || diffs_close_enough(&unique)) {
+    let n = values.len();
+    let sorted = diffs(values)?.sorted();
+    let uniform = sorted.get(0).num_eq(sorted.get(n - 2));
+    if !(uniform || diffs_close_enough(&sorted)) {
         return Ok(None);
     }
     let first = values.get(0);
-    let step = sorted[sorted.len() / 2];
+    let step = sorted.get((n - 1) / 2);
     let last = if first.is_time() || first.is_int() {
         (first + (Num::PyInt(n as i128 - 1) * step)?)?
     } else {
@@ -1119,39 +1107,47 @@ fn start_stop_step(store: &Arc<Store>, values: &Column) -> Result<Option<(Num, N
     Ok(Some((first, (last + step)?, step, uniform)))
 }
 
-/// `all_diffs_close_enough`: every spacing within 0.1% of the median.
-fn diffs_close_enough(diffs: &[Num]) -> bool {
-    let as_float = |d: &Num| {
-        if d.is_time() {
-            d.cast(NumTy::I64).as_f64()
-        } else {
-            d.as_f64()
+/// `all_diffs_close_enough`: every distinct spacing (of sorted ones) within
+/// 0.1% of their median.
+fn diffs_close_enough(sorted: &Column) -> bool {
+    fn distinct<T: Native + AsPrimitive<f64>>(v: &Values<T>, null: fn(T) -> bool) -> Vec<f64> {
+        let mut out = vec![];
+        let mut last = None;
+        for x in v.iter().filter(|x| !null(*x)) {
+            if last != Some(x) {
+                out.push(x.as_());
+                last = Some(x);
+            }
         }
-    };
-    let floats: Vec<f64> = diffs
-        .iter()
-        .filter(|d| !d.is_null())
-        .map(as_float)
-        .collect();
-    if floats.is_empty() {
-        return false;
+        out
     }
-    let med = median(&floats);
+    let floats = match sorted {
+        Column::Time(v, _) => distinct(v, |x| x == crate::values::NAT),
+        other => each!(other, v => distinct(v, |x| AsPrimitive::<f64>::as_(x).is_nan())),
+    };
+    let Some(med) = median_sorted(&floats) else {
+        return false;
+    };
     floats
         .iter()
         .all(|d| (d - med).abs() <= 1e-8 + 0.001 * med.abs())
+}
+
+/// `np.median` of sorted floats; None for none.
+fn median_sorted(v: &[f64]) -> Option<f64> {
+    let n = v.len();
+    match n {
+        0 => None,
+        _ if n % 2 == 1 => Some(v[n / 2]),
+        _ => Some((v[n / 2 - 1] + v[n / 2]) / 2.0),
+    }
 }
 
 /// `np.median` of floats.
 pub fn median(values: &[f64]) -> f64 {
     let mut v = values.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    }
+    median_sorted(&v).unwrap_or(f64::NAN)
 }
 
 /// The released snap, or the exact coordinate where the snap's median

@@ -131,6 +131,8 @@ pub enum Decode {
     Seconds,
     /// Epoch seconds as `(values * 1e9).astype("datetime64[ns]")`.
     Nanos,
+    /// Epoch seconds once divided, as `dascore.to_datetime64(values / d)`.
+    SecondsOver(f64),
     /// Each label times a float (`labels * step`).
     Times(f64),
 }
@@ -158,12 +160,16 @@ impl Decode {
                 };
                 Some(Column::times(ticks, ty))
             }
-            Decode::Seconds | Decode::Nanos => {
+            Decode::Seconds | Decode::Nanos | Decode::SecondsOver(_) => {
                 if dtype != DType::Float(FloatTy::F64) {
                     return None;
                 }
                 let mut out = Vec::with_capacity(n);
                 for x in nums().map(Num::as_f64) {
+                    let x = match self {
+                        Decode::SecondsOver(d) => x / d,
+                        _ => x,
+                    };
                     if !x.is_finite() {
                         // to_datetime64 reads non-finite seconds as NaT
                         if self == Decode::Nanos {
@@ -173,8 +179,8 @@ impl Decode {
                         continue;
                     }
                     let ns = match self {
-                        Decode::Seconds => (x * 1e9).round_ties_even(),
-                        _ => (x * 1e9).trunc(),
+                        Decode::Nanos => (x * 1e9).trunc(),
+                        _ => (x * 1e9).round_ties_even(),
                     };
                     if ns.abs() >= 2f64.powi(63) {
                         return None;

@@ -60,6 +60,9 @@ pub enum Field {
     /// Units text, kept where `parse_units` reads it, else the second
     /// spelling where that reads, else dropped.
     Units(String, Option<String>),
+    /// `dascore.get_quantity(text)`, which raises where the text is not
+    /// units.
+    Quantity(String),
 }
 
 /// The attrs a reader builds: names in the dict's order, the last setting

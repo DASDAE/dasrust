@@ -175,6 +175,7 @@ fn fill<'py>(py: Python<'py>, out: &Bound<'py, PyDict>, fields: &Fields) -> PyRe
     let unbyte = python!(py, "dascore.utils.misc", "unbyte")?;
     let unpack = python!(py, "dascore.utils.misc", "_maybe_unpack")?;
     let parse = python!(py, "dascore.io.utils", "parse_units")?;
+    let quantity = python!(py, "dascore.units", "get_quantity")?;
     for (name, field) in &fields.0 {
         let value = match field {
             Field::Attr(v, unpacked) => {
@@ -190,6 +191,7 @@ fn fill<'py>(py: Python<'py>, out: &Bound<'py, PyDict>, fields: &Fields) -> PyRe
             Field::Bool(x) => pyo3::types::PyBool::new(py, *x).to_owned().into_any(),
             Field::None => py.None().into_bound(py),
             Field::Texts(t) => PyTuple::new(py, t)?.into_any(),
+            Field::Quantity(t) => quantity.call1((t,))?,
             Field::Units(text, other) => {
                 let mut found = parse.call1((text,))?;
                 if !found.is_truthy()?

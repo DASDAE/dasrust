@@ -6,6 +6,7 @@ pub mod dasdae;
 pub mod febus;
 pub mod found;
 pub mod header;
+pub mod neubrex;
 pub mod optodas;
 pub mod prodml;
 pub mod silixa;
@@ -189,6 +190,8 @@ pub const KERNELS: &[&dyn Kernel] = &[
     &silixa::SILIXA_CARINA,
     &silixa::SILIXA_IDAS2,
     &ap_sensing::AP_SENSING,
+    &neubrex::NEUBREX_DAS,
+    &neubrex::NEUBREX_RFS,
 ];
 
 /// The kernel standing for a dascore format and version.

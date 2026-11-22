@@ -52,6 +52,16 @@ pub struct Store {
     column: OnceLock<Option<Column>>,
 }
 
+/// The elements a shape holds, `usize::MAX` for more than can be counted:
+/// a shape of blank labels may be larger than memory.
+pub fn elements(shape: &[usize]) -> usize {
+    if shape.contains(&0) {
+        return 0;
+    }
+    let product = shape.iter().try_fold(1usize, |a, &n| a.checked_mul(n));
+    product.unwrap_or(usize::MAX)
+}
+
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Store")
@@ -142,7 +152,7 @@ impl Store {
 
     /// Elements in all, over every axis.
     pub fn size(&self) -> usize {
-        self.shape.iter().product()
+        elements(&self.shape)
     }
 
     pub fn bytes(&self) -> &[u8] {

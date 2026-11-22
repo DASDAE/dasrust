@@ -9,7 +9,8 @@ use daso3_core::coords::numeric::CoordDType;
 use daso3_core::error::Error;
 use daso3_core::values::store::Held;
 use daso3_core::values::{Column, DType, FloatTy, Frac, IntTy, NAT, Num, Opaque, Store, TimeTy};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyFloat, PyInt, PySlice, PyTuple};
@@ -249,14 +250,20 @@ pub fn positions_in(positions: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
     }
 }
 
-/// A shape: a sequence of non-negative lengths.
+/// A shape: a sequence of non-negative lengths, each one an index holds.
 pub fn shape_in(shape: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
     let items: Vec<Bound<'_, PyAny>> = shape.try_iter()?.collect::<PyResult<_>>()?;
     let mut out = vec![];
     for item in &items {
         let bad = item.is_instance_of::<PyBool>();
         match item.extract::<i128>() {
-            Ok(value) if !bad && value >= 0 => out.push(value as usize),
+            Ok(value) if !bad && value >= 0 => match usize::try_from(value) {
+                Ok(n) => out.push(n),
+                Err(_) => {
+                    let msg = "cannot fit 'int' into an index-sized integer";
+                    return Err(PyOverflowError::new_err(msg));
+                }
+            },
             _ => {
                 let shown = PyTuple::new(shape.py(), &items)?.repr()?;
                 let msg = format!("A shape holds non-negative integers, not {shown}.");
@@ -265,6 +272,14 @@ pub fn shape_in(shape: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
         }
     }
     Ok(out)
+}
+
+/// The elements a shape holds, as Python counts them, past any machine size.
+pub fn size_out<'py>(py: Python<'py>, shape: &[usize]) -> PyResult<Bound<'py, PyAny>> {
+    match daso3_core::values::store::elements(shape) {
+        usize::MAX => python!(py, "math", "prod")?.call1((PyTuple::new(py, shape)?,)),
+        n => n.into_bound_py_any(py),
+    }
 }
 
 /// A Python or numpy number (`_maybe_unpack` reads a 0-d array as its value).

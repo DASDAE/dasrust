@@ -447,8 +447,8 @@ impl Manager {
 
     /// The data's size.
     #[getter]
-    fn size(slf: &Bound<'_, Self>) -> PyResult<usize> {
-        Ok(Manager::call(slf, &[], |cm| cm.shape())?.iter().product())
+    fn size<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        crate::convert::size_out(slf.py(), &Manager::call(slf, &[], |cm| cm.shape())?)
     }
 
     /// The number of dimensions.

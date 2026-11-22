@@ -509,8 +509,8 @@ impl Coord {
 
     /// The number of labels.
     #[getter]
-    fn size(&self) -> usize {
-        self.inner.size()
+    fn size<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        crate::convert::size_out(py, &self.inner.shape)
     }
 
     /// Whether the coordinate is one grid.

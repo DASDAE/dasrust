@@ -231,8 +231,8 @@ impl StringCoord {
 
     /// The number of labels.
     #[getter]
-    fn size(&self) -> usize {
-        self.inner.shape().iter().product()
+    fn size<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        crate::convert::size_out(py, self.inner.shape())
     }
 
     /// The id of the labels.

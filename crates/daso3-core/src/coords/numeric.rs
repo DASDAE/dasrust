@@ -287,7 +287,7 @@ impl NumericCoord {
     }
 
     pub fn size(&self) -> usize {
-        self.shape.iter().product()
+        crate::values::store::elements(&self.shape)
     }
 
     /// `len(coord)`: the first axis; a 0-d coordinate has none.

@@ -65,3 +65,24 @@ class TestWindows:
             return dc.core.get_coord(runs=[run], sources=source)
 
         both(build)
+
+
+class TestShapes:
+    """Shapes are counted as Python counts them."""
+
+    @pytest.mark.parametrize(
+        "shape", [(1 << 32, 1 << 32), (1 << 62, 4), (3, 0, 1 << 62)]
+    )
+    def test_sizes_past_a_machine_word(self, shape):
+        """A blank coordinate's size is its whole count."""
+        both(
+            lambda dc: (
+                dc.get_coord(shape=shape).size,
+                dc.get_coord(shape=shape).degenerate,
+            )
+        )
+
+    def test_a_length_past_an_index(self):
+        """A length no index holds is refused, not wrapped to zero."""
+        with pytest.raises(OverflowError, match="index-sized"):
+            daso3.get_coord(shape=(1 << 64,))

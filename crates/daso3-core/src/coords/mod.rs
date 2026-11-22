@@ -69,7 +69,7 @@ impl Coord {
     }
 
     pub fn size(&self) -> usize {
-        self.shape().iter().product()
+        crate::values::store::elements(self.shape())
     }
 
     /// `len(coord)`: the first axis, which a 0-d coordinate lacks.

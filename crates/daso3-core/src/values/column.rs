@@ -262,7 +262,8 @@ impl<T: Native> Values<T> {
         Values {
             buffer: self.buffer.clone(),
             start,
-            stride: self.stride * stride,
+            // past an isize the stride only steps a window of one value
+            stride: self.stride.saturating_mul(stride),
             len: count,
             kind: PhantomData,
         }
@@ -783,6 +784,9 @@ mod tests {
         assert!(Arc::ptr_eq(out.layout().0, column.layout().0));
         assert_eq!(out, Column::i64s(vec![4, 2, 0]));
         assert_eq!(out.window(1, -1, 2), Column::i64s(vec![2, 4]));
+        // a one-value window's stride steps nothing, however far it reaches
+        let far = Column::i64s(vec![7]).window(0, 1 << 62, 1).window(0, 4, 1);
+        assert_eq!(far, Column::i64s(vec![7]));
     }
 
     #[test]

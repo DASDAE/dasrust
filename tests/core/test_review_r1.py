@@ -56,3 +56,21 @@ class TestCallbackErrors:
                 return spool.chunk(distance=_Unprintable(10), tolerance=1)
 
         both(chunk)
+
+    def test_a_swallowed_callback_error_stays_swallowed(self):
+        """A partition's unit refusal the plan passes over leaves the conflict."""
+
+        def chunk(dc):
+            patches = [
+                dc.Patch(
+                    data=np.arange(5.0),
+                    coords={"x": np.arange(start, start + 5.0)},
+                    dims=("x",),
+                )
+                .set_units(x=unit)
+                .update_attrs(tag=tag)
+                for start, unit, tag in [(0, "m", "a"), (5, "m", "b"), (20, "s", "c")]
+            ]
+            return dc.spool(patches).chunk(x=dc.get_quantity("3 m"), group=())
+
+        both(chunk)

@@ -78,9 +78,11 @@ class TestMvp:
         """A patch-core name is daso3's, or the patch chains verify it."""
         assert _own(daso3.Patch, name) or name in {*PATCH_BY_NAME, *PROPERTIES}
 
-    @pytest.mark.parametrize("name", ["Patch", "PatchMeta", "get_example_patch"])
+    @pytest.mark.parametrize(
+        "name", ["Patch", "PatchMeta", "get_example_patch", "get_example_spool"]
+    )
     def test_patch_top_level(self, name):
-        """The patch classes and the example patch are daso3's own."""
+        """The patch classes and the examples are daso3's own."""
         assert getattr(daso3, name).__module__.startswith("daso3")
 
     @pytest.mark.parametrize("qualified", RUNS)

@@ -755,3 +755,7 @@ dascore = "2acc27c4dc392f96cca9b4d14a15e8b2609c9cfd"
 "dascore.lazy.columns._Sources" = "73a9b9479297e5fd8f943c7a2c134a65"
 "dascore.lazy.columns._Column" = "d5eb6df6e94250e0b02657024ab43aee"
 "dascore.lazy.columns._Strings.at" = "f02004f8bcb873a9b951e5e6793078d3"
+
+["crates/daso3-py/src/examples.rs::get_example_spool"]
+"dascore.examples.get_example_spool" = "58640d220ace1c0351efd6643797089d"
+"dascore.examples.random_directory_spool" = "ae25b553eafb0c75939285a4c1b1aaac"

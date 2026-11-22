@@ -54,6 +54,81 @@ pub fn get_example_patch<'py>(
     from_dascore(&found.call(args, kwargs)?)
 }
 
+/// Load one of dascore's example spools, as a daso3 spool: a registry file
+/// or another existing path spooled by daso3, a memory spool's patches
+/// converted, and a directory example's files indexed by daso3.
+///
+/// See <https://dascore.org/api/dascore/examples/get_example_spool.html>.
+#[pyfunction]
+#[pyo3(
+    signature = (example_name=None, **kwargs),
+    text_signature = "(example_name='random_das', **kwargs)"
+)]
+pub fn get_example_spool<'py>(
+    py: Python<'py>,
+    example_name: Option<Bound<'py, PyAny>>,
+    kwargs: Option<Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let name = match example_name {
+        Some(name) => name,
+        None => "random_das".into_pyobject(py)?.into_any(),
+    };
+    let examples = py.import("dascore.examples")?;
+    let spool = python!(py, "daso3", "spool")?;
+    let registry = python!(py, "dascore.utils.downloader", "get_registry_df")?
+        .call0()?
+        .get_item("name")?
+        .getattr("values")?;
+    if registry.contains(&name)? {
+        let cache = python!(py, "dascore", "get_config")?
+            .call0()?
+            .getattr("downloader_cache_dir")?
+            .str()?;
+        let path = examples.getattr("_fetch_cached")?.call1((&name, cache))?;
+        let format = python!(py, "daso3", "get_format")?.call1((&path,))?;
+        if format.get_item(0)?.ne("DASDAE")? {
+            return spool.call1((path,));
+        }
+        // a registry file's legacy pickles are trusted, its hash checked again
+        let fetched = examples
+            .getattr("get_fetcher")?
+            .call0()?
+            .call_method1("fetch", (&name,))?;
+        let path = python!(py, "pathlib", "Path")?.call1((fetched,))?;
+        let allow = PyDict::new(py);
+        allow.set_item("allow_dasdae_format_unpickle", true)?;
+        let context = python!(py, "dascore", "config_context")?.call((), Some(&allow))?;
+        return crate::py::within(&context, |_| {
+            spool.call1((python!(py, "daso3", "read")?.call1((path,))?,))
+        });
+    }
+    let spools = examples.getattr("EXAMPLE_SPOOLS")?;
+    if !spools.contains(&name)? {
+        let path = python!(py, "pathlib", "Path")?.call1((&name,))?;
+        if path.call_method0("exists")?.is_truthy()? {
+            return spool.call1((&name,));
+        }
+        // dascore's error for a name it does not know
+        let dascore = python!(py, "dascore.examples", "get_example_spool")?;
+        return dascore.call((&name,), kwargs.as_ref());
+    }
+    let function = spools.get_item(&name)?;
+    if function.is(examples.getattr("random_directory_spool")?) {
+        // the directory is indexed by daso3 alone
+        let kwargs = kwargs.unwrap_or_else(|| PyDict::new(py));
+        let path = kwargs.get_item("path")?;
+        if path.is_some() {
+            kwargs.del_item("path")?;
+        }
+        let made = examples.getattr("random_spool")?.call((), Some(&kwargs))?;
+        let path = examples
+            .getattr("spool_to_directory")?
+            .call1((made, path))?;
+        return spool.call1((path,));
+    }
+    crate::io::read::converted(py, &function.call((), kwargs.as_ref())?)
+}
+
 /// A name of dascore's examples: a function gives daso3 patches, anything
 /// else is dascore's own.
 #[pyfunction]

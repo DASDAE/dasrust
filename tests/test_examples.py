@@ -1,6 +1,8 @@
 """dascore's examples through daso3 give daso3 patches."""
 
 import dascore
+import pytest
+from dascore.utils.downloader import fetch
 
 import daso3
 from boundary import both
@@ -20,3 +22,52 @@ class TestExamples:
     def test_other_names(self):
         """What is not a function is dascore's own."""
         assert daso3.examples.EXAMPLE_PATCHES is dascore.examples.EXAMPLE_PATCHES
+
+
+class TestExampleSpool:
+    """get_example_spool gives daso3's spool, equal to dascore's."""
+
+    @pytest.mark.parametrize("name", ["random_das", "diverse_das", "sparse_dss"])
+    def test_memory(self, name):
+        """A memory example's patches, converted."""
+        spool = both(lambda dc: dc.get_example_spool(name)).value
+        assert isinstance(spool, daso3.BaseSpool)
+        assert all(isinstance(p, daso3.Patch) for p in spool)
+
+    def test_default_and_kwargs(self):
+        """The default example, and kwargs passed to it."""
+        both(lambda dc: dc.get_example_spool())
+        both(lambda dc: dc.get_example_spool("random_das", length=2, time_gap=1))
+
+    def test_directory(self, tmp_path):
+        """A directory example, written and then indexed by daso3 alone."""
+        made = iter(range(10))
+
+        def spooled(dc):
+            # a directory each run: the comparer reruns dascore for random ids
+            path = tmp_path / str(next(made))
+            path.mkdir()
+            spool = dc.get_example_spool("random_directory_das", path=path, length=2)
+            return len(spool), spool.get_contents(), list(spool)
+
+        both(spooled)
+        assert isinstance(daso3.get_example_spool("random_directory_das"), daso3.Spool)
+
+    @pytest.mark.parametrize(
+        "name", ["terra15_das_1_trimmed.hdf5", "example_dasdae_event_1.h5"]
+    )
+    def test_registry(self, name):
+        """A registry file is spooled; a DASDAE one read first, pickles allowed."""
+        spool = both(lambda dc: list(dc.get_example_spool(name))).value
+        assert spool and all(isinstance(p, daso3.Patch) for p in spool)
+
+    def test_path_and_unknown(self, tmp_path):
+        """Any other existing path is spooled; an unknown name is refused."""
+        path = fetch("terra15_das_1_trimmed.hdf5")
+        both(lambda dc: list(dc.get_example_spool(str(path))))
+        assert isinstance(daso3.get_example_spool(str(path)), daso3.Spool)
+        both(lambda dc: dc.get_example_spool("no_such_example"))
+
+    def test_examples_module(self):
+        """The examples module gives the same function."""
+        assert daso3.examples.get_example_spool is daso3.get_example_spool

@@ -73,12 +73,21 @@ class TestIncidental:
 
     def test_no_numpy_warnings_or_validator_input(self):
         """Where dascore warns of overflow and shows its input, daso3 does neither."""
-        made = run(_int8_overflow, daso3)
+        before = daso3.set_integer_wrapping(True)
+        try:
+            made = run(_int8_overflow, daso3)
+        finally:
+            daso3.set_integer_wrapping(before)
         assert isinstance(made.error, ValidationError) and not made.warnings
         assert "exceeds the int8 range" in str(made.error)
         take_ledger()
         both(_int8_overflow)
-        assert take_ledger() == {"RuntimeWarning": 1, "ValidationError input": 1}
+        counted = take_ledger()
+        assert counted == {
+            "RuntimeWarning": 1,
+            "ValidationError input": 1,
+            "integer overflow": 1,
+        }
 
 
 def _report(path, on_error="warn"):
@@ -465,3 +474,33 @@ class TestGlobs:
         for dc, want in ((daso3, matched), (dascore, not matched)):
             _, indexer = dc.get_coord(data=data).select(pattern)
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
+
+
+def _shifted_past_int8(dc):
+    """int8 labels moved past int8 by `update(min=...)`."""
+    coord = dc.core.get_coord(data=np.array([1, 5, 120], np.int8))
+    return coord.update(min=np.int8(100)).values
+
+
+class TestIntegerOverflow:
+    """Integer overflow raises where numpy wraps."""
+
+    def test_refused_where_numpy_wraps(self):
+        """The labels wrap in dascore; daso3 refuses, and wraps alike when set to."""
+        with pytest.raises(OverflowError, match="set_integer_wrapping"):
+            _shifted_past_int8(daso3)
+        assert _shifted_past_int8(dascore)[-1] < 0
+        before = daso3.set_integer_wrapping(True)
+        try:
+            assert not before
+            np.testing.assert_array_equal(
+                _shifted_past_int8(daso3), _shifted_past_int8(dascore)
+            )
+        finally:
+            daso3.set_integer_wrapping(before)
+
+    def test_compared_wrapping(self):
+        """The comparator compares a refusal with dascore's wrap, counted."""
+        take_ledger()
+        both(_shifted_past_int8)
+        assert take_ledger()["integer overflow"] == 1

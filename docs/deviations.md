@@ -56,6 +56,12 @@ Where dascore fails through Python or numpy rather than on purpose, daso3 fails 
 
 Test: `tests/core/test_deviations.py::TestIncidental`.
 
+### Integer overflow raises
+
+numpy wraps integer and time arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.set_integer_wrapping(True) wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, its labels shifted by `update`, relative selections and time arithmetic. `daso3.set_integer_wrapping(True)` restores numpy's wrapping for the process, which `daso3.set_integer_wrapping(False)` undoes. The spacings a coordinate infers its grid from (`np.diff` of its labels) still wrap, as numpy's do, since they only decide which coordinate the labels make. The boundary comparator runs a call daso3 refused this way again with wrapping set, and compares that with dascore's outcome, counting the refusal in its ledger.
+
+Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
+
 ## Spool selection
 
 ### A rider's ends are rounded only where its labels are floats

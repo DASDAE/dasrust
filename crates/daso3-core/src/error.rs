@@ -258,6 +258,11 @@ impl From<NumError> for Error {
             NumError::TimeOverflow => {
                 Error::overflow("Overflow when converting between datetime64 units")
             }
+            NumError::Wraps { op, ty } => Error::new(
+                Kind::Overflow,
+                "{} overflows {}; daso3.set_integer_wrapping(True) wraps it as numpy does",
+                vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())],
+            ),
         }
     }
 }

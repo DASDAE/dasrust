@@ -140,9 +140,32 @@ def both(fn: Callable, *args, **kwargs) -> Outcome:
     """Run fn(dc, ...) with dc as dascore and as daso3; compare the outcomes."""
     __tracebackhide__ = True
     expected = run(fn, dascore, *args, **kwargs)
-    actual = run(fn, daso3, *args, **kwargs)
+    actual = wrapped(run(fn, daso3, *args, **kwargs), fn, *args, **kwargs)
     assert_same(expected, actual, lambda: run(fn, dascore, *args, **kwargs))
     return actual
+
+
+def wrapped(outcome: Outcome, fn: Callable, *args, **kwargs) -> Outcome:
+    """
+    daso3's outcome, or where daso3 refused an integer overflow numpy wraps
+    (docs/deviations.md), raised or kept among its results, its outcome run
+    again wrapping, counted.
+    """
+    if not (_refused(outcome.error) or _refused(outcome.value)):
+        return outcome
+    LEDGER["integer overflow"] += 1
+    before = daso3.set_integer_wrapping(True)
+    try:
+        return run(fn, daso3, *args, **kwargs)
+    finally:
+        daso3.set_integer_wrapping(before)
+
+
+def _refused(obj) -> bool:
+    """Whether obj is, or holds, daso3's refusal of an integer overflow."""
+    if isinstance(obj, list | tuple):
+        return any(_refused(x) for x in obj)
+    return isinstance(obj, OverflowError) and "set_integer_wrapping" in str(obj)
 
 
 def take_ledger() -> Counter[str]:

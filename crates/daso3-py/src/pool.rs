@@ -27,9 +27,18 @@ pub fn get_num_threads() -> usize {
     pool::threads()
 }
 
-/// Say whether this process is a worker, which runs one engine thread by
-/// default.
+/// Note whether this process is a multiprocessing worker, which runs one
+/// engine thread by default.
+pub fn note_worker(py: Python<'_>) -> PyResult<()> {
+    let parent = python!(py, "multiprocessing", "parent_process")?.call0()?;
+    pool::set_worker(!parent.is_none());
+    Ok(())
+}
+
+/// Set whether integer and time arithmetic wraps past its type as numpy's
+/// does, instead of raising OverflowError (daso3's default); the setting
+/// before.
 #[pyfunction]
-pub fn set_worker(worker: bool) {
-    pool::set_worker(worker);
+pub fn set_integer_wrapping(enabled: bool) -> bool {
+    daso3_core::values::num::set_wrapping(enabled)
 }

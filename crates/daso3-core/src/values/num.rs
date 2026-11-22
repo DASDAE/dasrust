@@ -3,12 +3,31 @@
 //! scalars are strong, Python ints and floats weak).
 
 use std::cmp::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use super::dtype::{DType, FloatTy, IntTy, NumTy, TimeTy, TimeUnit};
 use super::exact::{floor_div, int_ratio_to_f64};
 
 /// The integer numpy stores NaT as.
 pub const NAT: i64 = i64::MIN;
+
+static WRAPPING: AtomicBool = AtomicBool::new(false);
+
+/// Set whether integer and time arithmetic wraps past its type, as
+/// numpy's does, instead of refusing; the setting before.
+pub fn set_wrapping(wrap: bool) -> bool {
+    WRAPPING.swap(wrap, Atomic::Relaxed)
+}
+
+/// The exact result where it fits, else the wrapped one where wrapping is
+/// set, else the overflow refused.
+fn fitted<T>(exact: Option<T>, wrapped: T, op: Op, ty: NumTy) -> Result<T, NumError> {
+    match exact {
+        Some(x) => Ok(x),
+        None if WRAPPING.load(Atomic::Relaxed) => Ok(wrapped),
+        None => Err(NumError::Wraps { op: op.name(), ty }),
+    }
+}
 
 /// One number, typed as numpy or Python types it.
 #[derive(Clone, Copy, Debug)]
@@ -39,6 +58,8 @@ pub enum NumError {
     ZeroDivision(&'static str),
     /// A time past int64 in the unit numpy converts it to (OverflowError).
     TimeOverflow,
+    /// A result past its integer or time type, which numpy wraps.
+    Wraps { op: &'static str, ty: NumTy },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -313,15 +334,16 @@ impl Num {
         let (a, b) = (self.operand(ty)?, other.operand(ty)?);
         Ok(match (a, b) {
             (Num::Int(x, t), Num::Int(y, _)) => {
-                let exact = match op {
-                    Op::Add => x + y,
-                    Op::Sub => x - y,
-                    Op::Mul => x.wrapping_mul(y),
-                    Op::FloorDiv if y == 0 => 0,
-                    Op::FloorDiv => floor_div(x, y),
+                let (exact, wrapped) = match op {
+                    Op::Add => (x.checked_add(y), x.wrapping_add(y)),
+                    Op::Sub => (x.checked_sub(y), x.wrapping_sub(y)),
+                    Op::Mul => (x.checked_mul(y), x.wrapping_mul(y)),
+                    Op::FloorDiv if y == 0 => (Some(0), 0),
+                    Op::FloorDiv => (Some(floor_div(x, y)), floor_div(x, y)),
                     Op::Div => unreachable!("integer division is computed in floats"),
                 };
-                Num::Int(t.wrap(exact), t)
+                let exact = exact.filter(|v| t.holds(*v));
+                Num::Int(fitted(exact, t.wrap(wrapped), op, NumTy::Int(t))?, t)
             }
             (Num::Float(x, FloatTy::F32), Num::Float(y, _)) => {
                 Num::Float(f64::from(float_op(x as f32, y as f32, op)), FloatTy::F32)
@@ -359,14 +381,12 @@ impl Num {
                         floor_div(x as i128, y as i128) as i64
                     }),
                     _ => {
-                        let value = if null {
-                            NAT
-                        } else if op == Op::Add {
-                            x.wrapping_add(y)
-                        } else {
-                            x.wrapping_sub(y)
+                        let ty = common.with_delta(delta);
+                        let value = match null {
+                            true => NAT,
+                            false => ticks(x, y, op, ty)?,
                         };
-                        Num::Time(value, common.with_delta(delta))
+                        Num::Time(value, ty)
                     }
                 })
             }
@@ -374,20 +394,17 @@ impl Num {
                 let time_first = self.is_time();
                 let scalar_int = n.int_value();
                 match (op, scalar_int) {
-                    (Op::Add, Some(v)) | (Op::Sub, Some(v)) if time_first || op == Op::Add => {
+                    (Op::Add | Op::Sub, Some(v)) if time_first || op == Op::Add => {
                         let v = IntTy::I64.wrap(v) as i64;
-                        let value = if a == NAT {
-                            NAT
-                        } else if op == Op::Add {
-                            a.wrapping_add(v)
-                        } else {
-                            a.wrapping_sub(v)
-                        };
+                        let value = if a == NAT { NAT } else { ticks(a, v, op, t)? };
                         Some(Num::Time(value, t))
                     }
                     (Op::Mul, Some(v)) if t.delta => {
                         let v = IntTy::I64.wrap(v) as i64;
-                        Some(Num::Time(if a == NAT { NAT } else { a.wrapping_mul(v) }, t))
+                        Some(Num::Time(
+                            if a == NAT { NAT } else { ticks(a, v, op, t)? },
+                            t,
+                        ))
                     }
                     (Op::Mul, None) if t.delta => {
                         let product = a as f64 * n.as_f64();
@@ -547,6 +564,16 @@ impl std::ops::Neg for Num {
     }
 }
 
+/// Ticks added, subtracted or multiplied, past int64 refused or wrapped.
+fn ticks(x: i64, y: i64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
+    let (exact, wrapped) = match op {
+        Op::Add => (x.checked_add(y), x.wrapping_add(y)),
+        Op::Sub => (x.checked_sub(y), x.wrapping_sub(y)),
+        _ => (x.checked_mul(y), x.wrapping_mul(y)),
+    };
+    fitted(exact, wrapped, op, NumTy::Time(ty))
+}
+
 /// Two times in the unit numpy computes them in, refusing one past int64.
 fn in_common(a: i64, ta: TimeTy, b: i64, tb: TimeTy) -> Result<(i64, i64, TimeTy), NumError> {
     let common = TimeTy::common(ta, tb, true);
@@ -671,13 +698,21 @@ mod tests {
     }
 
     #[test]
-    fn integers_wrap() {
-        let out = Num::Int(127, IntTy::I8)
-            .add(Num::Int(1, IntTy::I8))
-            .unwrap();
-        assert!(matches!(out, Num::Int(-128, _)));
+    fn overflow_refused_unless_wrapping() {
+        let past = || Num::Int(127, IntTy::I8).add(Num::Int(1, IntTy::I8));
+        let ty = NumTy::Int(IntTy::I8);
+        assert_eq!(past().unwrap_err(), NumError::Wraps { op: "add", ty });
+        let late = Num::ns(i64::MAX, false).add(Num::ns(1, true));
+        assert!(matches!(late, Err(NumError::Wraps { op: "add", .. })));
+        let before = set_wrapping(true);
+        assert!(matches!(past().unwrap(), Num::Int(-128, _)));
         let out = Num::Int(0, IntTy::U8).sub(Num::Int(1, IntTy::U8)).unwrap();
         assert!(matches!(out, Num::Int(255, _)));
+        assert!(matches!(
+            Num::ns(i64::MAX, false).add(Num::ns(1, true)),
+            Ok(Num::Time(NAT, _))
+        ));
+        set_wrapping(before);
     }
 
     #[test]

@@ -47,13 +47,28 @@ pub type Selected = (Chosen, Indexer);
 /// percent and relative values resolve against the coordinate, and times
 /// are held in nanoseconds.
 pub fn compatible(coord: &NumericCoord, bound: Bound, relative: bool) -> Result<Option<Num>> {
+    resolve(coord, bound, relative, true)
+}
+
+/// `_get_compatible_value(value, relative=True, from_end=False)`: a
+/// negative value reaches before the start instead of back from the end.
+pub fn compatible_from_start(coord: &NumericCoord, bound: Bound) -> Result<Option<Num>> {
+    resolve(coord, bound, true, false)
+}
+
+fn resolve(
+    coord: &NumericCoord,
+    bound: Bound,
+    relative: bool,
+    from_end: bool,
+) -> Result<Option<Num>> {
     let (value, relative) = match bound {
         Bound::Open => return Ok(None),
         Bound::Value(v) => (v, relative),
         Bound::Percent(p) => ((Num::PyFloat(p / 100.0) * coord_span(coord)?)?, true),
     };
     let value = if relative {
-        relative_value(coord, value)?
+        relative_value(coord, value, from_end)?
     } else {
         value
     };
@@ -65,14 +80,15 @@ fn coord_span(coord: &NumericCoord) -> Result<Num> {
     Ok((coord.max()? - coord.min()?)?)
 }
 
-/// `min + v` for a value of positive sign, `max + v` otherwise.
-fn relative_value(coord: &NumericCoord, value: Num) -> Result<Num> {
+/// `min + v` for a value of positive sign, `max + v` otherwise; always
+/// `min + v` when not counted from the end.
+fn relative_value(coord: &NumericCoord, value: Num, from_end: bool) -> Result<Num> {
     let value = if coord.is_time() && !value.is_time() {
         seconds(value)?
     } else {
         value
     };
-    let anchor = if value.ge(value.zero()) || value.is_null() {
+    let anchor = if !from_end || value.ge(value.zero()) || value.is_null() {
         coord.min()?
     } else {
         coord.max()?

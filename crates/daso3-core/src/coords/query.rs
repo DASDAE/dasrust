@@ -37,10 +37,11 @@ pub fn coord_range(coord: &NumericCoord, extend: bool) -> Result<Num> {
     Ok(span)
 }
 
-/// `get_sample_count(value, samples=False)`: how many samples a value spans.
+/// `get_sample_count(value, samples=False)`: how many samples a value spans,
+/// rounded away from zero, so a negative value counts backward.
 pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result<i128> {
     check_counted(coord)?;
-    let compat = select::compatible(coord, value, true)?
+    let compat = select::compatible_from_start(coord, value)?
         .ok_or_else(|| err!(Type, "unsupported operand type(s) for -: 'NoneType'"))?;
     let duration = (compat - coord.min()?)?;
     let count = match coord.grid() {
@@ -53,7 +54,11 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
             let ratio = ticks
                 .checked_div(g.step_ticks().abs())
                 .ok_or_else(|| Error::coord("a zero step counts no samples"))?;
-            ratio.ceil()
+            if ratio < Frac::int(0) {
+                ratio.floor()
+            } else {
+                ratio.ceil()
+            }
         }
         _ => {
             let step = coord.step.ok_or_else(|| Error::coord("no step"))?;
@@ -78,7 +83,7 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
             if !x.is_finite() {
                 return Err(err!(Overflow, "cannot convert float infinity to integer"));
             }
-            x.ceil() as i128
+            (if x < 0.0 { x.floor() } else { x.ceil() }) as i128
         }
     };
     enforce_length(coord, count, enforce)

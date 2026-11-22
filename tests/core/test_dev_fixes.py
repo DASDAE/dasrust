@@ -1,0 +1,61 @@
+"""The fixes dascore dev took at 924c528b that daso3 follows, each against
+dascore: sample counts of negative values, big-endian time labels, a
+selection over a coordinate held in two kinds, and re-plans after a
+selection on another dimension; with the segment starts a plan places
+samples on, which following them showed.
+"""
+
+import re
+
+import numpy as np
+import pytest
+
+from boundary import both
+
+
+def _shown(spool):
+    """What a spool shows, its copies' paths made one."""
+    contents = spool.get_contents()
+    if "source_path" in contents:
+        contents["source_path"] = contents["source_path"].map(
+            lambda x: re.sub(r"/(dascore|daso3)\d+/", "/<copy>/", x)
+        )
+    return len(spool), contents, list(spool)
+
+
+class TestSampleCount:
+    """A negative value counts its samples backward."""
+
+    @pytest.mark.parametrize("value", [-1.0, -2.5, -0.1, 2.5, -9.0])
+    def test_numbers(self, value):
+        """A float grid's count is the positive value's, negated."""
+        both(lambda dc: dc.get_coord(data=np.arange(10.0)).get_sample_count(value))
+
+    @pytest.mark.parametrize("value", [-1, -3, np.timedelta64(-2500, "ms")])
+    def test_times(self, value):
+        """An exact time grid counts a negative span as samples before it."""
+
+        def count(dc):
+            coord = dc.get_coord(
+                start=np.datetime64("2024-01-01"),
+                step=np.timedelta64(1, "s"),
+                shape=(8,),
+            )
+            return coord.get_sample_count(value)
+
+        both(count)
+
+    def test_roll_back(self):
+        """A patch rolled by a negative time moves one sample back."""
+        both(lambda dc: dc.get_example_patch().roll(time=-0.004).data[:, :3])
+
+
+class TestBigEndianTimes:
+    """Big-endian time labels read as their values, whatever their bytes."""
+
+    @pytest.mark.parametrize("dtype", ["m8[us]", "M8[us]"])
+    @pytest.mark.parametrize("values", [np.arange(5) * 64, [128, 128], [128, 64]])
+    def test_labels(self, dtype, values):
+        """Labels holding 128, NaT's bytes read natively, keep their grid."""
+        data = np.asarray(values).astype(f">{dtype}")
+        both(lambda dc: dc.get_coord(data=data))

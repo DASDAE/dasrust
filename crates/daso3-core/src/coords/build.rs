@@ -578,11 +578,11 @@ pub fn from_data(
     } else {
         one_d && strictly_monotonic(values)
     };
-    let nulls = pd_isnull(&store, values);
-    if monotonic && one_d && !nulls.iter().any(|x| *x) {
+    let null = nulls(values);
+    if monotonic && one_d && !null.iter().any(|x| *x) {
         return exact_coord(&store, values, None, units, limit).map(Arc::new);
     }
-    if !monotonic && nulls.iter().all(|x| *x) {
+    if !monotonic && null.iter().all(|x| *x) {
         // the values say nothing, but their type still does
         let dtype = dtype.or_else(|| {
             matches!(store.dtype.kind(), 'f' | 'm' | 'M').then(|| CoordDType {
@@ -596,15 +596,9 @@ pub fn from_data(
     NumericCoord::from_labels(store, units).map(Arc::new)
 }
 
-/// `pd.isnull` of an array: pandas reads a time array's bytes as native
-/// int64, so a big-endian one has NaT wherever its swapped bytes are.
-pub fn pd_isnull(store: &Store, values: &Column) -> Vec<bool> {
-    if store.dtype.is_time() && store.big_endian {
-        let bytes = store.bytes().chunks_exact(8);
-        return bytes
-            .map(|c| i64::from_le_bytes(c.try_into().expect("8 bytes")) == crate::values::NAT)
-            .collect();
-    }
+/// Which labels are null: NaN, or NaT for times (`np.isnat`, in any byte
+/// order).
+fn nulls(values: &Column) -> Vec<bool> {
     match values {
         Column::F64(v) => v.iter().map(f64::is_nan).collect(),
         Column::F32(v) => v.iter().map(f32::is_nan).collect(),

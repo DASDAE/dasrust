@@ -23,18 +23,24 @@ impl Order {
 
 /// `len` bytes of a file at `at`, declined where the file ends first.
 pub fn read(file: &File, at: u64, len: usize) -> Result<Vec<u8>> {
-    let end = at.checked_add(len as u64);
-    if end.is_none_or(|end| end > file.stat.size) {
-        return declined("a read past the end of the file");
-    }
     let mut out = Vec::new();
     if out.try_reserve_exact(len).is_err() {
         return declined("a read too large to hold");
     }
     out.resize(len, 0);
-    file.read_at(&mut out, at)
-        .map_err(|e| Decline::new(e.to_string()))?;
+    read_into(file, at, &mut out)?;
     Ok(out)
+}
+
+/// A file's bytes at `at` into all of `out`, declined where the file ends
+/// first.
+pub fn read_into(file: &File, at: u64, out: &mut [u8]) -> Result<()> {
+    let end = at.checked_add(out.len() as u64);
+    if end.is_none_or(|end| end > file.stat.size) {
+        return declined("a read past the end of the file");
+    }
+    file.read_at(out, at)
+        .map_err(|e| Decline::new(e.to_string()))
 }
 
 /// A fixed-size value read from bytes in a byte order.

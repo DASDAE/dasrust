@@ -334,9 +334,8 @@ impl Kernel for Sac {
         if count == 0 {
             return Ok(());
         }
-        let mut samples = bytes::read(file, HEADER as u64 + 4 * t0, out.len())?;
-        bytes::to_native(&mut samples, 4, header.order);
-        out.copy_from_slice(&samples);
+        bytes::read_into(file, HEADER as u64 + 4 * t0, out)?;
+        bytes::to_native(out, 4, header.order);
         Ok(())
     }
 }

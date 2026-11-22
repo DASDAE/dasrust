@@ -446,8 +446,16 @@ fn segment_rows(
     let to = &mut out[at as usize * width * item..];
     let per_row = (channels * item) as u64;
     if !info.decimated {
-        // interleaved: a C-order block of every channel per sample
-        let held = bytes::read(file, raw + low * per_row, rows * channels * item)?;
+        // interleaved: a C-order block of every channel per sample, read
+        // in place where the window takes whole rows
+        let at = raw + low * per_row;
+        if dst.cols == channels {
+            let place = to
+                .get_mut(..rows * channels * item)
+                .ok_or_else(|| Decline::new("a block past its buffer"))?;
+            return bytes::read_into(file, at, place);
+        }
+        let held = bytes::read(file, at, rows * channels * item)?;
         let src = Block::rows_of(rows, dst.cols);
         let src = Block {
             row_stride: channels,

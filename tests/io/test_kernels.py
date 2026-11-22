@@ -39,6 +39,7 @@ READERS = {
     ("APSensing", "10"): "ap_sensing_1.hdf5",
     ("NeubrexDAS", "1"): "neubrex_das_1.h5",
     ("NeubrexRFS", "1"): "neubrex_dss_forge.h5",
+    ("GDR_DAS", "1"): "gdr_1.h5",
 }
 
 

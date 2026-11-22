@@ -5,6 +5,7 @@ pub mod ap_sensing;
 pub mod dasdae;
 pub mod febus;
 pub mod found;
+pub mod gdr;
 pub mod header;
 pub mod neubrex;
 pub mod optodas;
@@ -83,6 +84,7 @@ pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Consta
         .iter()
         .chain(febus::CONSTANTS)
         .chain(silixa::CONSTANTS)
+        .chain(gdr::CONSTANTS)
 }
 
 /// A group's members, as (name, is a group).
@@ -192,6 +194,7 @@ pub const KERNELS: &[&dyn Kernel] = &[
     &ap_sensing::AP_SENSING,
     &neubrex::NEUBREX_DAS,
     &neubrex::NEUBREX_RFS,
+    &gdr::GDR,
 ];
 
 /// The kernel standing for a dascore format and version.

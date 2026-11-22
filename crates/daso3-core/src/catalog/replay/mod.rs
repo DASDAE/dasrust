@@ -273,6 +273,7 @@ impl State {
             .map(|i| all || self.rel.rows.modified.value(i) || self.rel.rows.forgot.value(i))
             .collect();
         self.rel.rows.forgot = BooleanArray::from(forgot);
+        self.rel.rows.emptied = BooleanArray::from(self.emptied);
         self.rel
     }
 }

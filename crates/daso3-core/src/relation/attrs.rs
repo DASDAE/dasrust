@@ -80,6 +80,16 @@ pub struct AttrCol {
 }
 
 impl AttrCol {
+    /// How many rows it holds.
+    pub fn values_len(&self) -> usize {
+        match &self.values {
+            AttrValues::Num(a) => a.len(),
+            AttrValues::Str(a) => a.len(),
+            AttrValues::Bool(a) => a.len(),
+            AttrValues::Ticks(a) => a.len(),
+        }
+    }
+
     pub fn take(&self, i: &UInt32Array) -> AttrCol {
         AttrCol {
             name: self.name.clone(),

@@ -179,6 +179,7 @@ pub fn fetch(conn: &Conn, cond: &Where, attrs: &[AttrMeta]) -> Result<Relation> 
         data_size: ints(fill.data_size),
         modified: BooleanArray::from(vec![false; n]),
         forgot: BooleanArray::from(vec![false; n]),
+        emptied: BooleanArray::from(vec![false; n]),
         attrs_complete: BooleanArray::from(fill.attrs_complete),
     };
     let mut rel = Relation {

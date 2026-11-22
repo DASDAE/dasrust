@@ -1,0 +1,566 @@
+//! Gap and coverage reports (`chunk_plan.build_gap_frame`,
+//! `build_coverage_frame`): the rows a spool presents, cut into the cells
+//! `chunk` would plan, each cell's seams judged as `chunk` judges them; a
+//! gap is each seam that opens a stretch.
+
+use super::along::{self, Item, Read, Units};
+use super::cells::{Key, cell_codes_of, ngroup, structure, values};
+use super::error::{Error, Result};
+use super::lattice::Label;
+use super::seams::{GAP, SeamInput, Tolerance, seams};
+use crate::relation::{Family, Relation};
+
+/// What resolves a tolerance in one cell's own units, which needs pint.
+pub trait Tolerances {
+    /// Read the tolerance and `max_shift` the caller gave, once the
+    /// relation is ready; the seam slack in steps.
+    fn begin(&mut self) -> Result<f64>;
+    /// The tolerance for a cell whose envelopes are of numpy kind `kind`
+    /// ('M', 'm', 'f' or 'i') in `units` (None for none, `Some(None)`
+    /// where the frame has no units column at all).
+    fn resolve(&mut self, kind: char, units: Option<Option<&str>>) -> Result<Option<Tolerance>>;
+}
+
+/// How a report groups and judges rows.
+pub struct Args<'a> {
+    pub name: &'a str,
+    /// The group names given, or None for the config's kind names.
+    pub group: Option<&'a [String]>,
+    pub kind_names: &'a [String],
+    pub sampling_tolerance: f64,
+    /// `on_missing_dim` is "raise"; None where it is neither policy.
+    pub raise_missing: Option<bool>,
+    /// The frame keeps the dimension's untrimmed envelopes.
+    pub enveloped: bool,
+    /// Runs read from the sources of rows whose definitions the index
+    /// stores without them, by row.
+    pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
+}
+
+/// A report's numbers in a cell: whole ticks, or floats.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Labels {
+    Ticks(Vec<i64>),
+    Floats(Vec<f64>),
+}
+
+/// One cell of a report.
+#[derive(Clone, Debug)]
+pub struct Cell {
+    pub group_id: i64,
+    /// Its rows, as relation positions in the frame's order.
+    pub rows: Vec<usize>,
+    /// Its labels count integers in ticks, which a float frame holds.
+    pub int_ticks: bool,
+    pub gap_min: Labels,
+    pub gap_max: Labels,
+    /// The step of the row opening each gap: ticks, or a float.
+    pub gap_step: Vec<f64>,
+    pub gap_step_ticks: Vec<Option<i64>>,
+    pub missing: Vec<f64>,
+    /// The cell's envelope as the frame states it, and its middle step.
+    pub low: f64,
+    pub high: f64,
+    pub low_ticks: Option<i64>,
+    pub high_ticks: Option<i64>,
+    pub step: f64,
+    pub step_ticks: Option<i64>,
+}
+
+/// A report over a relation.
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub family: Option<Family>,
+    /// The columns each gap row carries, as the frame names them.
+    pub carried: Vec<String>,
+    /// Each relation row's units of the dimension, re-spelled one per
+    /// dimensionality.
+    pub units: Vec<Option<std::sync::Arc<str>>>,
+    pub cells: Vec<Cell>,
+}
+
+/// The group names a plan or report partitions by: given names must be
+/// frame columns; the config's are kept where they are (`_resolve_group_attrs`).
+pub fn group_names(
+    group: Option<&[String]>,
+    kind: &[String],
+    columns: &[String],
+) -> Result<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    match group {
+        Some(given) => {
+            let missing: Vec<&String> = given.iter().filter(|x| !columns.contains(x)).collect();
+            if !missing.is_empty() {
+                let listed: Vec<String> = missing.iter().map(|x| along::py_repr(x)).collect();
+                return Err(Error::new(
+                    super::error::Class::InvalidSpoolQuery,
+                    format!(
+                        "group attribute(s) [{}] do not exist on any patch in the spool.",
+                        listed.join(", ")
+                    ),
+                ));
+            }
+            for x in given {
+                if !out.contains(x) {
+                    out.push(x.clone());
+                }
+            }
+        }
+        None => {
+            for x in kind.iter().filter(|x| columns.contains(x)) {
+                if !out.contains(x) {
+                    out.push(x.clone());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The planner's rows with their steps, lone samples planned at their
+/// cell's step (`_adopt_lone_steps`): each item's step, and whether it was
+/// adopted.
+pub fn adopt(items: &[Item], cells: &[i64]) -> (Vec<f64>, Vec<bool>) {
+    let mut steps: Vec<f64> = items.iter().map(|x| x.env.step).collect();
+    let mut adopted = vec![false; items.len()];
+    if !steps.iter().any(|x| x.is_nan()) {
+        return (steps, adopted);
+    }
+    let n = cells.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
+    let mut stated: Vec<Vec<f64>> = vec![vec![]; n];
+    for (k, &c) in cells.iter().enumerate() {
+        if !steps[k].is_nan() {
+            stated[c as usize].push(steps[k]);
+        }
+    }
+    let median: Vec<f64> = stated
+        .into_iter()
+        .map(|mut v| {
+            if v.is_empty() {
+                return f64::NAN;
+            }
+            v.sort_by(|a, b| a.order(*b));
+            let m = v.len();
+            if m % 2 == 1 {
+                v[m / 2]
+            } else {
+                (v[m / 2 - 1] + v[m / 2]) / 2.0
+            }
+        })
+        .collect();
+    for (k, &c) in cells.iter().enumerate() {
+        if steps[k].is_nan() && !median[c as usize].is_nan() {
+            steps[k] = median[c as usize];
+            adopted[k] = true;
+        }
+    }
+    (steps, adopted)
+}
+
+/// Each item's cell label, as dense codes in order of first appearance:
+/// its kind, structure and sampling (`_cell_labels`).
+pub fn cell_labels<T: Label>(
+    rel: &Relation,
+    read: &Read,
+    items: &[Item],
+    group: &[String],
+    sampling_tolerance: f64,
+) -> Vec<i64> {
+    let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
+    let group_values: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g)).collect();
+    let kinds: Vec<Vec<Key>> = positions
+        .iter()
+        .map(|&i| group_values.iter().map(|v| v[i].clone()).collect())
+        .collect();
+    let kind = ngroup(&kinds);
+    let mut keys = structure(rel, read, &positions);
+    for (k, key) in keys.iter_mut().enumerate() {
+        key.insert(0, Key::Ticks(kind[k], false));
+    }
+    let base = ngroup(&keys);
+    let step: Vec<f64> = items.iter().map(|x| to_float(read, x.env.step)).collect();
+    let start: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).0).collect();
+    let stop: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).1).collect();
+    cell_codes_of(&base, &step, &start, &stop, sampling_tolerance)
+}
+
+/// A step as dascore's `to_float` gives it: seconds for times.
+fn to_float(read: &Read, step: f64) -> f64 {
+    match read.family {
+        Some(Family::Time | Family::Dur) => step / 1e9,
+        _ => step,
+    }
+}
+
+/// The relation's gaps and coverage along a dimension, by cell.
+pub fn report(
+    rel: &Relation,
+    cands: &Relation,
+    args: &Args<'_>,
+    units: &mut dyn Units,
+    tolerances: &mut dyn Tolerances,
+) -> Result<Report> {
+    let columns = super::cells::frame_columns(rel, cands);
+    let group = group_names(args.group, args.kind_names, &columns)?;
+    let name = args.name;
+    if !columns.iter().any(|x| *x == format!("{name}_min")) {
+        let dims = dims_of_columns(&columns);
+        let missing: Vec<String> = ["_max", "_min", "_step"]
+            .iter()
+            .map(|e| along::py_repr(&format!("{name}{e}")))
+            .collect();
+        return Err(Error::parameter(format!(
+            "Cannot report on {}: no [{}] in the relation. Valid dimensions or columns are {}.",
+            along::py_repr(name),
+            missing.join(", "),
+            dims
+        )));
+    }
+    let emitted = [
+        "span",
+        "gap_total",
+        "gap_size",
+        "covered",
+        "coverage",
+        "missing",
+        "group_id",
+    ];
+    let mut collide: Vec<String> = group
+        .iter()
+        .filter(|g| {
+            emitted.contains(&g.as_str())
+                || [
+                    format!("{name}_min"),
+                    format!("{name}_max"),
+                    format!("{name}_step"),
+                ]
+                .contains(g)
+        })
+        .cloned()
+        .collect();
+    collide.sort();
+    if !collide.is_empty() {
+        let listed: Vec<String> = collide.iter().map(|x| along::py_repr(x)).collect();
+        return Err(Error::parameter(format!(
+            "Cannot group a report by [{}]: the name(s) collide with the columns the report emits.",
+            listed.join(", ")
+        )));
+    }
+    let Some(raise) = args.raise_missing else {
+        return Err(Error::parameter(
+            "on_missing_dim must be 'raise' or 'drop', got {on_missing_dim}",
+        ));
+    };
+    let present: Vec<usize> = (0..rel.len())
+        .filter(|&i| !rel.rows.emptied.value(i))
+        .collect();
+    let mut read = along::read(rel, cands, name)?;
+    along::normalize_units(rel, &mut read, &present, units)?;
+    let rows = along::usable(rel, &read, &present, raise, "dimension", "gap reporting")?;
+    let mut carried: Vec<String> = group
+        .iter()
+        .filter(|g| columns.contains(g))
+        .cloned()
+        .collect();
+    // the frame has a units column for a coordinate some row holds
+    let held = cands
+        .coords_named(name)
+        .any(|c| (0..cands.len()).any(|i| c.held(i)));
+    let mut extras = vec!["dims".to_string()];
+    if held {
+        extras.push(format!("{name}_units"));
+    }
+    for extra in extras {
+        if !carried.contains(&extra) {
+            carried.push(extra);
+        }
+    }
+    let max_shift = tolerances.begin()?;
+    let cutting = along::Cutting {
+        cut: true,
+        modified: false,
+        read: args.runs,
+    };
+    let sourced = vec![args.enveloped; rel.len()];
+    let items = along::items(rel, &read, &rows, &sourced, &cutting, units)?;
+    let mut out = Report {
+        family: read.family,
+        carried,
+        units: read.units.clone(),
+        cells: vec![],
+    };
+    if items.is_empty() {
+        return Ok(out);
+    }
+    let ticks = matches!(read.family, Some(Family::Time | Family::Dur));
+    let codes = if ticks {
+        cell_labels::<i64>(rel, &read, &items, &group, args.sampling_tolerance)
+    } else {
+        cell_labels::<f64>(rel, &read, &items, &group, args.sampling_tolerance)
+    };
+    let (steps, _) = adopt(&items, &codes);
+    // cells by their least envelope, then what they state
+    let n_cells = codes.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
+    let mut members: Vec<Vec<usize>> = vec![vec![]; n_cells];
+    for (k, &c) in codes.iter().enumerate() {
+        members[c as usize].push(k);
+    }
+    let stated: Vec<Vec<String>> = members
+        .iter()
+        .map(|m| stated_text(rel, &read, &out.carried, items[m[0]].pos))
+        .collect();
+    // times compare in ticks, which a float would round
+    let least = |m: &Vec<usize>| -> (Option<i64>, f64) {
+        let ticks = m
+            .iter()
+            .filter_map(|&k| items[k].env.ticks.map(|t| t.0))
+            .min();
+        let float = m.iter().map(|&k| items[k].env.lo).fold(f64::NAN, f64::min);
+        (ticks, float)
+    };
+    let mins: Vec<(Option<i64>, f64)> = members.iter().map(least).collect();
+    let mut order: Vec<usize> = (0..n_cells).collect();
+    order.sort_by(|&a, &b| {
+        let by_min = match (mins[a].0, mins[b].0) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            _ => mins[a].1.order(mins[b].1),
+        };
+        by_min.then_with(|| stated[a].cmp(&stated[b]))
+    });
+    for (group_id, &c) in order.iter().enumerate() {
+        let sub: Vec<usize> = members[c].clone();
+        let cell = judge(
+            &read,
+            &items,
+            &sub,
+            &steps,
+            max_shift,
+            tolerances,
+            group_id as i64,
+        )?;
+        out.cells.push(cell);
+    }
+    Ok(out)
+}
+
+/// The dimension names a frame's columns state (`get_dim_names_from_columns`).
+fn dims_of_columns(columns: &[String]) -> String {
+    let mut names: Vec<String> = columns
+        .iter()
+        .filter_map(|c| c.strip_suffix("_min"))
+        .filter(|c| columns.contains(&format!("{c}_max")))
+        .map(along::py_repr)
+        .collect();
+    names.sort();
+    names.dedup();
+    format!("[{}]", names.join(", "))
+}
+
+/// The carried values of a row as `str` gives them of the frame's
+/// cells, which order cells sharing a least envelope.
+fn stated_text(rel: &Relation, read: &Read, carried: &[String], i: usize) -> Vec<String> {
+    carried
+        .iter()
+        .map(|c| {
+            if *c == format!("{}_units", read.name) {
+                return read.units[i].as_deref().unwrap_or("nan").to_string();
+            }
+            shown_text(rel, c, i)
+        })
+        .collect()
+}
+
+/// A frame cell as `str` gives it: missing text is "", a missing number
+/// NaN, as the frame holds them.
+fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
+    use crate::relation::AttrValues;
+    use arrow_array::Array;
+    let r = &rel.rows;
+    if name == "dims" {
+        return if r.dims.is_valid(i) {
+            r.dims.value(i).to_string()
+        } else {
+            "None".into()
+        };
+    }
+    let parts: Vec<_> = rel.attrs_named(name).collect();
+    for a in &parts {
+        if a.values.is_valid(i) {
+            return match &a.values {
+                AttrValues::Str(v) => v.value(i).to_string(),
+                AttrValues::Num(v) => python_float(v.value(i)),
+                AttrValues::Bool(v) => if v.value(i) { "True" } else { "False" }.into(),
+                AttrValues::Ticks(v) => v.value(i).to_string(),
+            };
+        }
+    }
+    match parts.as_slice() {
+        [one] if matches!(one.values, AttrValues::Str(_)) => String::new(),
+        [one] if matches!(one.values, AttrValues::Bool(_)) => "<NA>".into(),
+        _ => "nan".into(),
+    }
+}
+
+/// A float as Python's `repr` spells it.
+pub fn python_float(x: f64) -> String {
+    if x.is_nan() {
+        return "nan".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "inf" } else { "-inf" }.into();
+    }
+    let plain = format!("{x:?}");
+    if x != 0.0 && (x.abs() >= 1e16 || x.abs() < 1e-4) {
+        let e = format!("{x:e}");
+        let (m, exp) = e.split_once('e').expect("an exponent");
+        let exp: i32 = exp.parse().expect("an integer");
+        let sign = if exp < 0 { '-' } else { '+' };
+        return format!("{m}e{sign}{:02}", exp.abs());
+    }
+    plain
+}
+
+/// One cell's seams and envelope.
+#[allow(clippy::too_many_arguments)]
+fn judge(
+    read: &Read,
+    items: &[Item],
+    sub: &[usize],
+    steps: &[f64],
+    max_shift: f64,
+    tolerances: &mut dyn Tolerances,
+    group_id: i64,
+) -> Result<Cell> {
+    let family = read.family.expect("a cell holds envelopes");
+    let positions: Vec<usize> = sub.iter().map(|&k| items[k].pos).collect();
+    let int_ticks = family == Family::Num && along::counts_ticks(read, &positions);
+    let kind = match family {
+        Family::Time => 'M',
+        Family::Dur => 'm',
+        _ => 'f',
+    };
+    let first_units = read.units[items[sub[0]].pos].as_deref();
+    let tolerance = tolerances.resolve(kind, Some(first_units))?;
+    let ticks = matches!(family, Family::Time | Family::Dur) || int_ticks;
+    let mut cell = if ticks {
+        judge_as::<i64>(read, items, sub, steps, max_shift, tolerance)?
+    } else {
+        judge_as::<f64>(read, items, sub, steps, max_shift, tolerance)?
+    };
+    cell.group_id = group_id;
+    cell.int_ticks = int_ticks;
+    cell.rows = positions;
+    Ok(cell)
+}
+
+fn judge_as<T: Label>(
+    read: &Read,
+    items: &[Item],
+    sub: &[usize],
+    steps: &[f64],
+    max_shift: f64,
+    tolerance: Option<Tolerance>,
+) -> Result<Cell> {
+    let m = sub.len();
+    let low: Vec<T> = sub
+        .iter()
+        .map(|&k| along::ends::<T>(&items[k].env).0)
+        .collect();
+    let high: Vec<T> = sub
+        .iter()
+        .map(|&k| along::ends::<T>(&items[k].env).1)
+        .collect();
+    let cell_steps: Vec<f64> = sub.iter().map(|&k| steps[k]).collect();
+    let known: Vec<bool> = sub.iter().map(|&k| !items[k].modified).collect();
+    let positions: Vec<usize> = sub.iter().map(|&k| items[k].pos).collect();
+    let mut sources = read.clone();
+    for (j, &k) in sub.iter().enumerate() {
+        sources.source_lo[positions[j]] = items[k].source;
+    }
+    let lattice = along::lattice::<T>(&sources, &positions, &low, &cell_steps, &known, true);
+    let patch_row: Vec<i64> = vec![0; m];
+    let narrow: Vec<bool> = positions
+        .iter()
+        .map(|&i| read.coord_dtype[i].as_deref() == Some("float32"))
+        .collect();
+    let descending: Vec<bool> = cell_steps.iter().map(|&s| s < 0.0).collect();
+    let input = SeamInput {
+        cells: &vec![0; m],
+        low: &low,
+        high: &high,
+        descending: &descending,
+        patch_row: &patch_row,
+        narrow: &narrow,
+        lattice: &lattice,
+        tolerance: &[tolerance],
+        max_shift,
+    };
+    let judged = seams(&input)?;
+    // the gaps a kept row opens, by their lower edge
+    let mut opened: Vec<usize> = (0..m)
+        .filter(|&j| judged.joined[j] == GAP && judged.keep[j])
+        .collect();
+    opened.sort_by(|&a, &b| judged.gap_min[a].order(judged.gap_min[b]));
+    let as_labels = |v: Vec<T>| -> Labels {
+        if T::TICKS {
+            Labels::Ticks(v.iter().map(|x| x.as_i128() as i64).collect())
+        } else {
+            Labels::Floats(v.iter().map(|x| x.f()).collect())
+        }
+    };
+    let row_step = |j: usize| -> (f64, Option<i64>) {
+        let s = cell_steps[j];
+        let t = items[sub[j]]
+            .env
+            .ticks
+            .map(|_| s)
+            .filter(|x| !x.is_nan())
+            .map(|x| x as i64);
+        (s, t)
+    };
+    let gap_min = as_labels(opened.iter().map(|&j| judged.gap_min[j]).collect());
+    let gap_max = as_labels(opened.iter().map(|&j| judged.gap_max[j]).collect());
+    let gap_step: Vec<f64> = opened.iter().map(|&j| row_step(j).0).collect();
+    let gap_step_ticks: Vec<Option<i64>> = opened.iter().map(|&j| row_step(j).1).collect();
+    let missing: Vec<f64> = opened.iter().map(|&j| judged.missing[j]).collect();
+    // the cell's envelope, in the frame's own values
+    let lows: Vec<f64> = sub.iter().map(|&k| items[k].env.lo).collect();
+    let highs: Vec<f64> = sub.iter().map(|&k| items[k].env.hi).collect();
+    let low_ticks = sub
+        .iter()
+        .filter_map(|&k| items[k].env.ticks.map(|t| t.0))
+        .min();
+    let high_ticks = sub
+        .iter()
+        .filter_map(|&k| items[k].env.ticks.map(|t| t.1))
+        .max();
+    let mut sorted = cell_steps.clone();
+    sorted.sort_by(|a, b| a.order(*b));
+    let middle = sorted[(sorted.len() - 1) / 2];
+    let step_ticks = items[sub[0]]
+        .env
+        .ticks
+        .and_then(|_| (!middle.is_nan()).then_some(middle as i64));
+    Ok(Cell {
+        group_id: 0,
+        rows: vec![],
+        int_ticks: false,
+        gap_min,
+        gap_max,
+        gap_step,
+        gap_step_ticks,
+        missing,
+        low: lows
+            .iter()
+            .copied()
+            .fold(f64::NAN, |a, b| if a.is_nan() || b < a { b } else { a }),
+        high: highs
+            .iter()
+            .copied()
+            .fold(f64::NAN, |a, b| if a.is_nan() || b > a { b } else { a }),
+        low_ticks,
+        high_ticks,
+        step: middle,
+        step_ticks,
+    })
+}

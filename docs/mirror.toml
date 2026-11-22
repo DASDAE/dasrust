@@ -300,6 +300,122 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 ["crates/daso3-py/src/spool/load.rs::row_dict"]
 "dascore.io.index.catalog._source_envelopes" = "94cf88d9f7fd758b91e9cc7fdef374a9"
 
+["crates/daso3-core/src/plan/along.rs"]
+"dascore.utils.chunk_plan._prepare_relation" = "72b0f1d00e69a5d5cdc2fd2fc6beea71"
+"dascore.utils.chunk_plan._normalize_chunk_units" = "80640a5bf081f007e9e832a0d0ae7939"
+"dascore.utils.chunk_plan._integer_ticks" = "4f27956b852bf065927473e284d44fae"
+"dascore.utils.chunk_plan._sample_lattices" = "a6ecb09f592c3296d6f2d816862d8640"
+"dascore.utils.chunk_plan.with_runs" = "b27139ef2a86bdcfeb934f7bd9cac78c"
+"dascore.core.spool.Spool._with_runs" = "61867069d52c6dd5f5dbc6b2fcaec542"
+"dascore.utils.chunk_plan._stretches" = "fb251f08963bf7519e47420788a302a0"
+
+["crates/daso3-core/src/plan/cells.rs"]
+"dascore.utils.chunk_plan._cell_labels" = "229eb44694008433dfd0d3a1ac252c54"
+"dascore.utils.chunk_plan._sampling_group" = "5fe8d6197698d84623c249d1e3ed21a6"
+"dascore.utils.chunk_plan._kind_codes" = "99d6997129804a97a78d19fbf554b87a"
+"dascore.utils.chunk_plan._cell_columns" = "af5af7979fcedcc30205143a3055b937"
+"dascore.utils.chunk_plan._inside_stated" = "522a12bd742381b9f5b05d8a547c5b00"
+"dascore.utils.chunk_plan._mark_riders" = "70ea745762c4f7aaefeeb0a2f6700417"
+
+["crates/daso3-core/src/plan/seams.rs"]
+"dascore.utils.chunk_plan._cell_seams" = "105932927b86bdd1b083683af1d0b3f5"
+"dascore.utils.chunk_plan._tolerance_joins" = "9a631bf11669db7b046e18cd202b7920"
+
+["crates/daso3-core/src/plan/lattice.rs"]
+"dascore.utils.chunk_plan._lattice_label" = "d0986a11129841435ce7964e97e40763"
+"dascore.utils.chunk_plan._own_label_at" = "068294b4d98777d58da93a26872b3718"
+"dascore.utils.chunk_plan._precision" = "e23f239ddda24540b923e62b67821622"
+"dascore.utils.chunk_plan._own_steps" = "2458158edd33f742361de1ddd1536cba"
+
+["crates/daso3-core/src/plan/grids.rs"]
+"dascore.utils.chunk_plan._fit_grids" = "7af7f8acc08da2c5a4f6a63d7f7c6749"
+"dascore.utils.chunk_plan._stated_steps" = "540358b6975b42493420956f0bb8fc40"
+"dascore.utils.chunk_plan._roundness" = "89fd838b11991f9c0ccdc7efdbff165d"
+
+["crates/daso3-core/src/plan/intervals.rs"]
+"dascore.utils.chunk.get_intervals" = "7dba6a80ed8d4d9c500ec5f96d9a9137"
+
+["crates/daso3-core/src/plan/planner.rs"]
+"dascore.utils.chunk_plan._partition_frames" = "fd33c951c231d2ae3f702ac5001e2eca"
+"dascore.utils.chunk_plan._grid_windows" = "b9102c20979f11c4badb86528a8b2fad"
+"dascore.utils.chunk_plan._grid_members" = "b15edf1f34372709ffb9c3551ea63560"
+"dascore.utils.chunk_plan._member_samples" = "91e7f0a972521bd8a1cc8566d4a44fb4"
+"dascore.utils.chunk_plan._describe_pieces" = "2ffcca34378126cd47fe971499184e0f"
+"dascore.utils.chunk_plan._carry_grids" = "2edda1b78a189cfc01bf631e4a08a615"
+
+["crates/daso3-core/src/plan/chunk.rs"]
+"dascore.utils.chunk_plan.build_chunk_plan" = "278be1c9a1522e5ce6204b997278aa0d"
+"dascore.utils.chunk_plan._resolve_group_attrs" = "f72dab0992259766aae5f8605ae6f9bc"
+"dascore.utils.chunk_plan._size_to_length" = "f90679ee55939beeb9124e4ddb7b7477"
+"dascore.utils.chunk_plan._slab_samples" = "f31c9814fcc0925bcd87d241bb1cf259"
+"dascore.utils.chunk_plan._packing_factor" = "3994f57327eb1525103a3e4f7a56646d"
+"dascore.utils.chunk_plan._combined_dtype" = "882a6e48e6d3517235206ef6680c1d49"
+
+["crates/daso3-core/src/plan/police.rs"]
+"dascore.utils.chunk_plan._carried_columns" = "3184c212d9fcda2ba760ae6b50992916"
+
+["crates/daso3-core/src/plan/concat.rs"]
+"dascore.utils.chunk_plan.build_concat_plan" = "c89d186100fd74774fda7592774f4afb"
+"dascore.utils.chunk_plan._concatenated_steps" = "e6471ef89a87d2a2b6d7c092136f5a14"
+"dascore.utils.chunk_plan._member_key_digests" = "359013a16e426df394966f91c9f91c86"
+"dascore.io.index.planned._segment_runs" = "665ce0f153473ba99f47e542a5b5c12d"
+
+["crates/daso3-core/src/plan/report.rs"]
+"dascore.utils.chunk_plan.build_gap_frame" = "2f675f17671659ae731fea03da5b34f5"
+"dascore.utils.chunk_plan.build_coverage_frame" = "01dfb6a48574b3efb2e7be9151dfad3a"
+"dascore.utils.chunk_plan._cell_gaps" = "0f7810075fdc13caab8bbf423cfc00aa"
+"dascore.utils.chunk_plan._adopt_lone_steps" = "977c64e9d162095a6b1e9b287e0cd586"
+"dascore.utils.chunk_plan._report_dim_columns" = "371b0b5e465ed5e225fcc72e4b5de329"
+
+["crates/daso3-core/src/plan/derived.rs"]
+"dascore.io.index.planned._output_records" = "bb254c6fb0c38dee5c3deab7620254d9"
+"dascore.io.index.planned._coord_record_from_row" = "1826f070192e2f0b5aaec9f17fea8de9"
+"dascore.io.index.planned.stale_def_keys" = "aa1dde454d589a9dd3989afa95f8d9d8"
+"dascore.io.index.planned._whole_member_sizes" = "fcd73d9939d993c89d8f4a6db04b5e0f"
+"dascore.core.spool.Spool._materialize_lossy" = "2e97429267d75ab130ba974a816a4b45"
+
+["crates/daso3-core/src/catalog/union.rs"]
+"dascore.io.index.catalog.PatchCatalog.union" = "c9494b154c00fd680a43dfb097287731"
+"dascore.io.index.catalog._merge_source_records" = "43e0bcf005fea12601906d4260d7b539"
+"dascore.io.index.catalog._absolutize_record" = "ea37b76ab6d2e44bd264f0563bdf3900"
+
+["crates/daso3-core/src/catalog/size.rs"]
+"dascore.core.spool._bytes_to_load" = "bddd0226294cf83439772b16d4ba4909"
+"dascore.core.spool._estimated_samples" = "7697b0f9f549828c7069e1d8d2e66d81"
+"dascore.core.spool._dim_counts" = "080bd316b495a1b99e441b237149a095"
+
+["crates/daso3-py/src/spool/union.rs"]
+"dascore.io.index.catalog.PatchCatalog.transfer_is_lossy" = "d462d722d7d4719d01daaef6ec29438f"
+"dascore.core.spool.Spool._eq_state" = "634ab5e14f4ba82a2fce49e00f4a5df6"
+"dascore.core.spool.Spool.__eq__" = "db1afa2314ee3bed870e66d4bb4ec0d3"
+
+["crates/daso3-py/src/spool/split.rs"]
+"dascore.core.spool.Spool.split" = "e142021aff2b33c29885548719ab75a7"
+
+["crates/daso3-py/src/spool/iterate.rs"]
+"dascore.core.spool.Spool.iterate" = "b730cc602199465e2a19a410da28f36a"
+"dascore.core.spool.Spool.load" = "bd27182caf0219cf70a88a6f09da3241"
+
+["crates/daso3-py/src/spool/chunk.rs"]
+"dascore.core.spool.Spool.chunk" = "e9916c9e627aadde03d6fa28f9322024"
+"dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
+"dascore.io.index.planned.PlanResolver.resolve" = "f7615f442c78d1121d5c9c54bb5a3dc1"
+"dascore.io.index.planned.PlanResolver._in_plan_units" = "3ef3467120a929fa6129252954595944"
+"dascore.io.index.planned.collapse_working_df" = "076de924c4aa2bbcbf70dbdea0d8a121"
+"dascore.utils.patch_assembly.PatchAssembler._load_trimmed_patch" = "ccc8d8101a0fe3b7abf07f7798c5b44d"
+"dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "858d98716188fa6cb96de243a43c5b30"
+"dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
+"dascore.utils.patch._concatenate_group" = "7e7a9ab48dcd4c28d5448d0dd33f3d2c"
+"dascore.core.spool.Spool._plan_frames" = "e08908fa6dff559636b9ab39469251a7"
+"dascore.io.index.planned.PlanResolver._load_member" = "45049b9e344ed93444b134e8dc5d49f0"
+"dascore.io.index.planned._trim_loaded_member" = "009885170ffaaac99cb13e8be505212a"
+"dascore.io.index.planned._with_source_range" = "41a2154f4a039e4fdf386ba6242ced72"
+"dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
+"dascore.utils.patch_assembly._row_bounds" = "bb2c06bf19447b1ffc09ee978281199f"
+"dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
+"dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
+"dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
+
 ["crates/daso3-core/src/io/h5/layout.rs"]
 "dascore.utils.hdf5.stored_byte_layout" = "c4e29a871c74a6f350fff5a78a4161f1"
 
@@ -613,3 +729,17 @@ dascore = "fbaf8732d41ec367b6a8192d03340e0b4f865d73"
 "dascore.utils.time._float_to_timedelta64" = "7d3869ef8e8363131d2288df40906b93"
 "dascore.utils.time._pandas_timestamp" = "acfb773362259213391ab1ec327e468d"
 "dascore.utils.time.to_exact_fraction" = "94a24be5b5797887239cd57d1aa12ac6"
+
+["crates/daso3-core/src/plan/aux.rs"]
+"dascore.io.index.planned._aux_coord_info" = "fff5fba7fbb2a4e239c9c8fa8c54788f"
+"dascore.io.index.planned._trim_to_member_windows" = "f253d54177cc3b1a0dbc51e73a4a0ff8"
+"dascore.io.index.planned._extrema" = "7d12050a13d341bf61b9820e69ffb6ed"
+
+["crates/daso3-core/src/plan/collapse.rs"]
+"dascore.io.index.planned.collapse_working_df" = "076de924c4aa2bbcbf70dbdea0d8a121"
+"dascore.io.index.planned.derived_catalog" = "649393a2fc64318aa6d5eb2ae25c5b6d"
+
+["crates/daso3-py/src/spool/load.rs"]
+"dascore.io.index.catalog.PatchCatalog.resolve_row" = "d20cdffca24a81e812032621d705703c"
+"dascore.io.index.catalog.PatchCatalog._samples_as_values" = "5e2a825d0f6c03d70179d8d9eabeb2b1"
+"dascore.io.index.catalog.CompositeResolver.resolve" = "7b8ac3d5efd09a6596240d6d358464cc"

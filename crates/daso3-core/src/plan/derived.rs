@@ -1,0 +1,833 @@
+//! A plan's outputs as a relation (`planned._output_records` through an
+//! index): each output row's coordinates restated from its envelopes, a
+//! definition's identity kept only where it still describes the values,
+//! and the rows sourced as `plan://<token>/<output>`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use arrow_array::types::UInt8Type;
+use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, UInt32Array};
+
+use crate::coords::request::{Summary, summary_coord};
+use crate::ids::digest;
+use crate::relation::defs::{Bound, Def, Defs};
+use crate::relation::side::Side;
+use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
+use crate::values::{DType, FloatTy, Num, TimeTy};
+
+/// An output coordinate as a plan states it.
+#[derive(Clone, Debug)]
+pub struct Stated {
+    pub family: Family,
+    /// The dtype the members store it in, where they state a numeric one.
+    pub dtype: Option<Arc<str>>,
+    pub units: Option<Arc<str>>,
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
+    pub step: Option<Bound>,
+    /// A kept identity: the members' `fp:` definition key.
+    pub key: Option<Arc<str>>,
+    /// An exact grid's `(num, den, phase, len)`, kept with the identity.
+    pub grid: Option<[i64; 4]>,
+}
+
+/// A bound as a summary's number, cast as `CoordSummary` casts it.
+fn number(b: &Bound, family: Family, dtype: &Option<DType>, step: bool) -> Option<Num> {
+    Some(match (b, family) {
+        (Bound::Ticks(t), Family::Time | Family::Dur) => {
+            Num::Time(*t, TimeTy::ns(step || family == Family::Dur))
+        }
+        (Bound::Num(x), Family::Num) => match dtype {
+            Some(DType::Int(ty)) if !step => Num::Int(*x as i128, *ty),
+            Some(DType::Float(FloatTy::F32)) => Num::Float(FloatTy::F32.round(*x), FloatTy::F32),
+            _ => Num::f64(*x),
+        },
+        _ => return None,
+    })
+}
+
+/// The dtype a derived row records: its numeric stored dtype, else
+/// float64; times in nanoseconds (`_numeric_dtype_str`).
+fn recorded_dtype(s: &Stated) -> Arc<str> {
+    match s.family {
+        Family::Time => Arc::from("datetime64[ns]"),
+        Family::Dur => Arc::from("timedelta64[ns]"),
+        Family::Str => Arc::from("str"),
+        Family::Num => match s.dtype.as_deref().and_then(DType::named) {
+            Some(d) if d.is_int() || d.is_float() => s.dtype.clone().expect("named"),
+            _ => Arc::from("float64"),
+        },
+    }
+}
+
+impl Stated {
+    /// The definition the output's index row would hold for it.
+    pub fn def(&self) -> Def {
+        let dtype = recorded_dtype(self);
+        let named = DType::named(&dtype);
+        let step = self.step.clone().filter(|b| match b {
+            Bound::Num(x) => *x != 0.0 && !x.is_nan(),
+            Bound::Ticks(x) => *x != 0,
+            Bound::Str(_) => false,
+        });
+        // a range rebuilds every value
+        let len = match (&self.lo, &self.hi, &step) {
+            (Some(Bound::Num(a)), Some(Bound::Num(b)), Some(Bound::Num(s))) => {
+                Some(((b - a) / s).abs().round_ties_even() as i64 + 1)
+            }
+            (Some(Bound::Ticks(a)), Some(Bound::Ticks(b)), Some(Bound::Ticks(s))) => {
+                Some((((b - a) as f64) / (*s as f64)).abs().round_ties_even() as i64 + 1)
+            }
+            _ => None,
+        };
+        let data_id = self
+            .key
+            .as_deref()
+            .and_then(|k| k.strip_prefix("fp:"))
+            .map(String::from);
+        let grid = self.grid.filter(|_| data_id.is_some());
+        let len = grid.map(|g| g[3]).or(len);
+        let range_like = step.is_some();
+        let data_id = data_id.or_else(|| {
+            if !range_like {
+                return None;
+            }
+            let summary = Summary {
+                range_like,
+                min: number(self.lo.as_ref()?, self.family, &named, false)?,
+                max: number(self.hi.as_ref()?, self.family, &named, false)?,
+                step: step
+                    .as_ref()
+                    .and_then(|s| number(s, self.family, &named, true)),
+                dtype: named.clone(),
+                len: len.map(|x| x as usize),
+                terms: grid.map(|g| (g[0] as i128, Some(g[1] as i128), Some(g[2] as i128))),
+                units: self.units.clone(),
+            };
+            summary_coord(&summary).ok()?.data_id().ok()
+        });
+        let key = match &data_id {
+            Some(id) => format!("fp:{id}"),
+            None => {
+                let text = format!(
+                    "{:?}",
+                    (
+                        &dtype,
+                        &self.units,
+                        &self.lo,
+                        &self.hi,
+                        &step,
+                        len,
+                        self.family
+                    )
+                );
+                format!("sum:{}", digest(&[text.as_bytes()]))
+            }
+        };
+        Def {
+            key: Arc::from(key),
+            family: self.family,
+            dtype: Some(dtype),
+            len,
+            units: self.units.clone(),
+            exact: range_like,
+            min: self.lo.clone(),
+            max: self.hi.clone(),
+            step,
+            terms: grid.map(|g| (g[0], g[1], g[2])),
+            run_count: None,
+            runs: vec![],
+        }
+    }
+}
+
+/// The rows of a relation restated as a plan's identity outputs (dascore's
+/// `_materialize_lossy`): each presented row one output, its envelopes its
+/// own as the frame shows them (a family the frame does not show states
+/// none), its definitions' identities dropped on the dimensions `trimmed`.
+/// `cands` are the rows the frame's families are decided on.
+pub fn identity(
+    rel: &Relation,
+    cands: &Relation,
+    trimmed: &HashSet<String>,
+    token: &str,
+) -> Relation {
+    let n = rel.len();
+    let mut defs = Defs::default();
+    let mut coords: Vec<CoordCol> = vec![];
+    for c in &rel.coords {
+        let shown = crate::plan::along::shown(cands, &c.name).contains(&c.family);
+        let mut codes: Vec<Option<u32>> = vec![None; n];
+        let mut bare: Vec<Option<u32>> = vec![None; n];
+        for i in (0..n).filter(|&i| c.held(i)) {
+            let def = rel.defs.get(c.def.value(i));
+            let dims = if c.dims.is_valid(i) {
+                c.dims.value(i)
+            } else {
+                ""
+            };
+            let stale = dims.split(',').any(|d| trimmed.contains(d));
+            let key = (!stale).then(|| def.key.clone());
+            let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
+            // a coordinate without values, or one a selection emptied:
+            // its identity and units only where it has a value identity
+            if !shown || (bound(&c.lo, i).is_none() && bound(&c.hi, i).is_none()) {
+                if let Some(def) = Stated::bare(key, units) {
+                    bare[i] = Some(defs.code(def));
+                }
+                continue;
+            }
+            let stated = Stated {
+                family: c.family,
+                dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
+                units,
+                lo: bound(&c.lo, i),
+                hi: bound(&c.hi, i),
+                step: bound(&c.step, i),
+                key,
+                grid: (!stale).then(|| grid_of(def)).flatten(),
+            };
+            codes[i] = Some(defs.code(stated.def()));
+        }
+        if codes.iter().any(Option::is_some) {
+            let mut out = c.clone();
+            out.def = UInt32Array::from(codes);
+            coords.push(out);
+        }
+        if bare.iter().any(Option::is_some) {
+            let mut out = c.clone();
+            out.family = Family::Num;
+            out.def = UInt32Array::from(bare);
+            out.dtype = StringArray::from(vec![Some("float64"); n]);
+            coords.push(out);
+        }
+    }
+    // a name's columns of one family become one
+    coords = merge_families(coords);
+    let defs = Arc::new(defs);
+    let coords = coords
+        .into_iter()
+        .map(|c| {
+            let def = c.def.clone();
+            let mut out = CoordCol::of_defs(
+                c.name.clone(),
+                c.family,
+                def.iter().collect(),
+                c.dims.iter().map(|x| x.map(Arc::from)).collect(),
+                c.dtype.iter().map(|x| x.map(Arc::from)).collect(),
+                &defs,
+            );
+            // the stored dtype each row states stays the members'
+            out.dtype = c.dtype.clone();
+            out
+        })
+        .collect();
+    let paths: Vec<String> = (0..n).map(|k| format!("plan://{token}/{k}")).collect();
+    let keys: Vec<String> = (0..n).map(|k| k.to_string()).collect();
+    let sizes: Vec<Option<i64>> = (0..n)
+        .map(|i| {
+            let r = &rel.rows;
+            (r.data_size.is_valid(i) && !r.forgot.value(i)).then(|| r.data_size.value(i))
+        })
+        .collect();
+    let rows = Rows {
+        patch_row: Int64Array::from_iter_values(1..=n as i64),
+        resolver: PrimitiveArray::<UInt8Type>::from(vec![Resolver::Plan as u8; n]),
+        ordinal: Int64Array::from_iter_values(0..n as i64),
+        source_path: StringArray::from_iter_values(paths.iter()),
+        source_format: StringArray::from(vec!["plan"; n]),
+        source_version: StringArray::from(vec![""; n]),
+        source_patch_key: StringArray::from_iter_values(keys.iter()),
+        mtime_ns: Int64Array::from(vec![None; n]),
+        size_bytes: Int64Array::from(vec![None; n]),
+        dims: rel.rows.dims.clone(),
+        dtype: rel.rows.dtype.clone(),
+        data_size: Int64Array::from(sizes),
+        modified: BooleanArray::from(vec![false; n]),
+        forgot: BooleanArray::from(vec![false; n]),
+        emptied: BooleanArray::from(vec![false; n]),
+        attrs_complete: BooleanArray::from(vec![false; n]),
+    };
+    // a plan's outputs state no lineage of their own
+    let held: Vec<crate::relation::AttrCol> = rel
+        .attrs
+        .iter()
+        .filter(|a| !matches!(&*a.name, "origin_id" | "data_id"))
+        .cloned()
+        .collect();
+    let attrs = first_seen(held, &rel.attrs);
+    Relation {
+        rows,
+        coords,
+        attrs,
+        defs,
+        side: Arc::new(Side::default()),
+    }
+}
+
+impl Stated {
+    /// The definition of a coordinate the members hold without values
+    /// that can be stated: its identity where it has one, its units.
+    pub fn held(key: Option<Arc<str>>, units: Option<Arc<str>>) -> Def {
+        Stated::bare(key, units.clone()).unwrap_or_else(|| {
+            let text = format!("{:?}", ("float64", &units));
+            Def {
+                key: Arc::from(format!("sum:{}", digest(&[text.as_bytes()]))),
+                family: Family::Num,
+                dtype: Some(Arc::from("float64")),
+                len: None,
+                units,
+                exact: false,
+                min: None,
+                max: None,
+                step: None,
+                terms: None,
+                run_count: None,
+                runs: vec![],
+            }
+        })
+    }
+
+    /// The definition of a coordinate the rows hold without values, which
+    /// only a value identity states.
+    fn bare(key: Option<Arc<str>>, units: Option<Arc<str>>) -> Option<Def> {
+        // a join's digest identifies as a value identity does
+        let key = match key {
+            Some(k) if k.starts_with("cat:") => Arc::from(format!("fp:{}", &k[4..])),
+            Some(k) if k.starts_with("fp:") => k,
+            _ => return None,
+        };
+        Some(Def {
+            key,
+            family: Family::Num,
+            dtype: Some(Arc::from("float64")),
+            len: None,
+            units,
+            exact: false,
+            min: None,
+            max: None,
+            step: None,
+            terms: None,
+            run_count: None,
+            runs: vec![],
+        })
+    }
+}
+
+/// Columns of one name and family joined, each row held by one of them.
+fn merge_families(cols: Vec<CoordCol>) -> Vec<CoordCol> {
+    let mut out: Vec<CoordCol> = vec![];
+    for c in cols {
+        match out
+            .iter_mut()
+            .find(|x| x.name == c.name && x.family == c.family)
+        {
+            Some(x) => {
+                let def: Vec<Option<u32>> = (0..c.def.len())
+                    .map(|i| {
+                        if c.held(i) {
+                            Some(c.def.value(i))
+                        } else {
+                            x.def.iter().nth(i).flatten()
+                        }
+                    })
+                    .collect();
+                let dims: Vec<Option<String>> = (0..c.def.len())
+                    .map(|i| {
+                        let pick = if c.held(i) { &c.dims } else { &x.dims };
+                        pick.is_valid(i).then(|| pick.value(i).to_string())
+                    })
+                    .collect();
+                let dtype: Vec<Option<String>> = (0..c.def.len())
+                    .map(|i| {
+                        let pick = if c.held(i) { &c.dtype } else { &x.dtype };
+                        pick.is_valid(i).then(|| pick.value(i).to_string())
+                    })
+                    .collect();
+                x.def = UInt32Array::from(def);
+                x.dims = StringArray::from(dims);
+                x.dtype = StringArray::from(dtype);
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// Attr columns in the order an index of the rows' records adds them:
+/// each row's attrs in the frame's order, a name's kinds one frame column,
+/// so a column comes in at the first row holding it.
+/// `frame` holds the attr columns the frame's names are ordered by.
+fn first_seen(
+    cols: Vec<crate::relation::AttrCol>,
+    frame: &[crate::relation::AttrCol],
+) -> Vec<crate::relation::AttrCol> {
+    let mut names: Vec<Arc<str>> = vec![];
+    for c in frame {
+        if !names.contains(&c.name) {
+            names.push(c.name.clone());
+        }
+    }
+    let first = |c: &crate::relation::AttrCol| {
+        (0..c.values_len())
+            .find(|&i| c.values.is_valid(i))
+            .unwrap_or(usize::MAX)
+    };
+    let mut keyed: Vec<(usize, usize, usize, crate::relation::AttrCol)> = cols
+        .into_iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let name = names.iter().position(|n| *n == c.name).expect("listed");
+            (first(&c), name, k, c)
+        })
+        .collect();
+    keyed.sort_by_key(|(row, name, k, _)| (*row, *name, *k));
+    keyed.into_iter().map(|(_, _, _, c)| c).collect()
+}
+
+/// A row's bound in a family's column.
+fn bound(b: &crate::relation::Bounds, i: usize) -> Option<Bound> {
+    use crate::relation::Bounds;
+    match b {
+        Bounds::Num(a) => a.is_valid(i).then(|| Bound::Num(a.value(i))),
+        Bounds::Ticks(a) => a.is_valid(i).then(|| Bound::Ticks(a.value(i))),
+        Bounds::Str(a) => a.is_valid(i).then(|| Bound::Str(Arc::from(a.value(i)))),
+    }
+}
+
+/// The exact grid a definition states where its envelope cannot.
+pub fn grid_of(def: &Def) -> Option<[i64; 4]> {
+    match (def.terms, def.len) {
+        (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => Some([n, d, o, len]),
+        _ => None,
+    }
+}
+
+/// One output row as a plan states it, for restating as a relation row.
+pub struct Row<'a> {
+    pub id: i64,
+    /// The relation row its other dimensions and attrs are carried from.
+    pub first: usize,
+    pub dims: Option<Arc<str>>,
+    /// The planned dimension's definition, where the output holds it.
+    pub planned: Option<Def>,
+    /// Which policed columns it carries.
+    pub carried: &'a [bool],
+    pub dtype: Arc<str>,
+    pub size: Option<i64>,
+}
+
+/// A chunk plan's outputs as a relation: each output's planned dimension
+/// restated from its envelope and grid, its other dimensions and attrs
+/// carried from its partition's first row (`_output_records`).
+pub fn chunked(
+    rel: &Relation,
+    plan: &crate::plan::chunk::Plan,
+    name: &str,
+    trimmed: &HashSet<String>,
+    token: &str,
+    conflict: crate::plan::chunk::Conflict,
+) -> Relation {
+    let family = plan.family.unwrap_or(Family::Num);
+    let rows: Vec<Row<'_>> = plan
+        .outputs
+        .iter()
+        .map(|o| {
+            let fits = o.grid.filter(|g| grid_fits(g, &o.lo, &o.hi));
+            let stated = Stated {
+                family,
+                dtype: o.coord_dtype.clone(),
+                units: o.units.clone(),
+                lo: Some(o.lo.clone()),
+                hi: Some(o.hi.clone()),
+                step: o.step.clone(),
+                key: None,
+                grid: fits,
+            };
+            let d = &rel.rows.dims;
+            Row {
+                id: o.id,
+                first: o.first,
+                dims: d.is_valid(o.first).then(|| Arc::from(d.value(o.first))),
+                planned: Some(stated.def()),
+                carried: &o.carried,
+                dtype: o.dtype.clone(),
+                size: o.size,
+            }
+        })
+        .collect();
+    let at: std::collections::HashMap<i64, usize> = plan
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(j, o)| (o.id, j))
+        .collect();
+    let mut fed: Vec<Vec<crate::plan::aux::Fed>> = plan.outputs.iter().map(|_| vec![]).collect();
+    for m in &plan.members {
+        fed[at[&m.output]].push(fed_of(m, m.modified));
+    }
+    let joined = Joined {
+        fed,
+        concat: false,
+        conflict,
+        data_units: None,
+    };
+    restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+}
+
+/// A member as the description of its output reads it.
+fn fed_of(m: &crate::plan::chunk::Member, modified: bool) -> crate::plan::aux::Fed {
+    crate::plan::aux::Fed {
+        row: m.row,
+        window: m.modified.then(|| (m.lo.clone(), m.hi.clone())),
+        units: m.units.clone(),
+        modified,
+    }
+}
+
+/// A concat plan's outputs as a relation: the joined dimension stated from
+/// its members' envelope and segments, a new one by its length alone.
+pub fn concatenated(
+    rel: &Relation,
+    plan: &crate::plan::concat::Plan,
+    name: &str,
+    trimmed: &HashSet<String>,
+    token: &str,
+    conflict: crate::plan::chunk::Conflict,
+) -> Relation {
+    let rows: Vec<Row<'_>> = plan
+        .outputs
+        .iter()
+        .map(|o| {
+            let planned = if o.new_dim {
+                let length = o.rows.len();
+                let blank = crate::coords::build::from_shape(
+                    vec![length],
+                    crate::coords::build::Range::default(),
+                    None,
+                    None,
+                );
+                let key = blank
+                    .ok()
+                    .and_then(|c| c.data_id().ok())
+                    .map(|id| Arc::from(format!("fp:{id}")));
+                Stated::bare(key, None)
+            } else if o.lo.is_none() {
+                Stated::bare(o.key.clone(), o.units.clone())
+            } else {
+                let stated = Stated {
+                    family: o.family.unwrap_or(Family::Num),
+                    dtype: None,
+                    units: o.units.clone(),
+                    lo: o.lo.clone(),
+                    hi: o.hi.clone(),
+                    step: o.step.clone(),
+                    key: None,
+                    grid: None,
+                };
+                let mut def = stated.def();
+                if !o.runs.is_empty() {
+                    def.exact = false;
+                    def.step = None;
+                    def.terms = None;
+                    def.run_count = Some(o.runs.len() as i64);
+                    def.runs = o.runs.clone();
+                    def.key = Arc::from(format!(
+                        "sum:{}",
+                        digest(&[
+                            format!("{:?}", (&def.min, &def.max, &def.runs, &def.units)).as_bytes()
+                        ])
+                    ));
+                }
+                Some(def)
+            };
+            let size = match o.rows.as_slice() {
+                [one] => {
+                    let r = &rel.rows;
+                    (r.data_size.is_valid(*one) && !r.forgot.value(*one) && !r.modified.value(*one))
+                        .then(|| r.data_size.value(*one))
+                }
+                _ => None,
+            };
+            Row {
+                id: o.id,
+                first: o.first,
+                dims: o.dims.clone(),
+                planned,
+                carried: &o.carried,
+                dtype: o.dtype.clone(),
+                size,
+            }
+        })
+        .collect();
+    let fed = plan
+        .outputs
+        .iter()
+        .map(|o| {
+            o.members
+                .iter()
+                .map(|m| fed_of(m, m.modified || rel.rows.modified.value(m.row)))
+                .collect()
+        })
+        .collect();
+    // the first data units any member states (`build_concat_plan`)
+    let units = crate::plan::cells::values(rel, "data_units");
+    let data_units: Vec<Option<Arc<str>>> = plan
+        .outputs
+        .iter()
+        .map(|o| {
+            o.rows.iter().find_map(|&i| match &units[i] {
+                crate::plan::cells::Key::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+        })
+        .collect();
+    let joined = Joined {
+        fed,
+        concat: true,
+        conflict,
+        data_units: data_units.iter().any(Option::is_some).then_some(data_units),
+    };
+    restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+}
+
+/// How a plan joined its members, for describing what they hold off
+/// their dimensions.
+struct Joined {
+    /// Each output's members.
+    fed: Vec<Vec<crate::plan::aux::Fed>>,
+    concat: bool,
+    conflict: crate::plan::chunk::Conflict,
+    /// Each output's data units, where the plan restates them.
+    data_units: Option<Vec<Option<Arc<str>>>>,
+}
+
+/// Output rows as a relation: the planned dimension's definitions given,
+/// the others and the attrs carried from each row's first relation row,
+/// the coordinates off their dimensions described from their members.
+fn restate(
+    rel: &Relation,
+    policed: &[String],
+    rows: &[Row<'_>],
+    name: &str,
+    trimmed: &HashSet<String>,
+    token: &str,
+    joined: Joined,
+) -> Relation {
+    use crate::relation::{AttrCol, AttrValues};
+    let n = rows.len();
+    let mut defs = Defs::default();
+    // per coordinate name and family: each output's definition, dims, dtype
+    type Fill = (
+        Vec<Option<u32>>,
+        Vec<Option<Arc<str>>>,
+        Vec<Option<Arc<str>>>,
+    );
+    let mut fills: Vec<((Arc<str>, Family), Fill)> = vec![];
+    let mut put =
+        |key: (Arc<str>, Family), j: usize, code: u32, dims: Arc<str>, dtype: Option<Arc<str>>| {
+            let at = match fills.iter().position(|(k, _)| *k == key) {
+                Some(p) => p,
+                None => {
+                    fills.push((key, (vec![None; n], vec![None; n], vec![None; n])));
+                    fills.len() - 1
+                }
+            };
+            let f = &mut fills[at].1;
+            f.0[j] = Some(code);
+            f.1[j] = Some(dims);
+            f.2[j] = dtype;
+        };
+    let carried = |o: &Row<'_>, column: &str| {
+        policed
+            .iter()
+            .position(|c| c == column)
+            .is_some_and(|c| o.carried[c])
+    };
+    for (j, o) in rows.iter().enumerate() {
+        let i = o.first;
+        let dims = o.dims.as_deref().unwrap_or("");
+        for dim in dims.split(',').filter(|d| !d.is_empty()) {
+            if dim == name {
+                if let Some(def) = &o.planned {
+                    let dtype = def.dtype.clone();
+                    let family = def.family;
+                    put(
+                        (Arc::from(name), family),
+                        j,
+                        defs.code(def.clone()),
+                        Arc::from(name),
+                        dtype,
+                    );
+                }
+                continue;
+            }
+            let shown = crate::plan::along::shown(rel, dim);
+            let Some(c) = rel.coords_named(dim).find(|c| c.held(i)) else {
+                continue;
+            };
+            let def = rel.defs.get(c.def.value(i));
+            let cdims = if c.dims.is_valid(i) {
+                c.dims.value(i)
+            } else {
+                dim
+            };
+            let stale = cdims.split(',').any(|d| trimmed.contains(d));
+            if !shown.contains(&c.family) {
+                let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
+                if let Some(bare) = Stated::bare((!stale).then(|| def.key.clone()), units) {
+                    let dtype = Some(Arc::from("float64"));
+                    put(
+                        (c.name.clone(), Family::Num),
+                        j,
+                        defs.code(bare),
+                        Arc::from(cdims),
+                        dtype,
+                    );
+                }
+                continue;
+            }
+            let keep = |e: &str| carried(o, &format!("{dim}{e}"));
+            let stated = Stated {
+                family: c.family,
+                dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
+                units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
+                lo: keep("_min").then(|| bound(&c.lo, i)).flatten(),
+                hi: keep("_max").then(|| bound(&c.hi, i)).flatten(),
+                step: keep("_step").then(|| bound(&c.step, i)).flatten(),
+                key: (!stale).then(|| def.key.clone()),
+                grid: (!stale).then(|| grid_of(def)).flatten(),
+            };
+            if stated.lo.is_none() && stated.hi.is_none() {
+                // no values stated: its identity alone, where it has one
+                if let Some(bare) = Stated::bare(stated.key, stated.units) {
+                    let dtype = Some(Arc::from("float64"));
+                    let code = defs.code(bare);
+                    put(
+                        (c.name.clone(), Family::Num),
+                        j,
+                        code,
+                        Arc::from(cdims),
+                        dtype,
+                    );
+                }
+                continue;
+            }
+            let code = defs.code(stated.def());
+            let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
+            put((c.name.clone(), c.family), j, code, Arc::from(cdims), dtype);
+        }
+    }
+    let outputs: Vec<(Option<Arc<str>>, Vec<crate::plan::aux::Fed>)> = rows
+        .iter()
+        .map(|o| o.dims.clone())
+        .zip(joined.fed)
+        .collect();
+    let held = crate::plan::aux::aux(rel, &outputs, name, trimmed, joined.concat, joined.conflict);
+    for (j, held) in held.into_iter().enumerate() {
+        for h in held {
+            let dtype = h.def.dtype.clone();
+            let code = defs.code(h.def);
+            put((h.name, h.family), j, code, h.dims, dtype);
+        }
+    }
+    let defs = Arc::new(defs);
+    fills.sort_by(|a, b| a.0.cmp(&b.0));
+    let coords = fills
+        .into_iter()
+        .map(|((cname, fam), (def, dims, dtype))| {
+            let mut col = CoordCol::of_defs(cname, fam, def, dims, dtype.clone(), &defs);
+            col.dtype = StringArray::from(dtype.iter().map(|d| d.as_deref()).collect::<Vec<_>>());
+            col
+        })
+        .collect();
+    // the attrs each output carries, from its first row
+    let mut attrs: Vec<AttrCol> = vec![];
+    for a in rel
+        .attrs
+        .iter()
+        .filter(|a| !matches!(&*a.name, "origin_id" | "data_id"))
+    {
+        let held: Vec<bool> = rows
+            .iter()
+            .map(|o| carried(o, &a.name) && a.values.is_valid(o.first))
+            .collect();
+        if !held.iter().any(|&x| x) {
+            continue;
+        }
+        let firsts = UInt32Array::from_iter_values(rows.iter().map(|o| o.first as u32));
+        let picked = a.take(&firsts);
+        let values = match picked.values {
+            AttrValues::Num(v) => {
+                AttrValues::Num((0..n).map(|k| held[k].then(|| v.value(k))).collect())
+            }
+            AttrValues::Str(v) => AttrValues::Str(
+                (0..n)
+                    .map(|k| held[k].then(|| v.value(k).to_string()))
+                    .collect(),
+            ),
+            AttrValues::Bool(v) => {
+                AttrValues::Bool((0..n).map(|k| held[k].then(|| v.value(k))).collect())
+            }
+            AttrValues::Ticks(v) => {
+                AttrValues::Ticks((0..n).map(|k| held[k].then(|| v.value(k))).collect())
+            }
+        };
+        attrs.push(AttrCol { values, ..picked });
+    }
+    if let Some(units) = joined.data_units {
+        // a concatenation converts its members to the first data units
+        // any states, which its row states too
+        attrs.retain(|a| &*a.name != "data_units");
+        attrs.push(AttrCol {
+            name: Arc::from("data_units"),
+            kind: crate::relation::Kind::Str,
+            units: None,
+            values: AttrValues::Str(units.iter().map(|x| x.as_deref()).collect()),
+        });
+    }
+    let attrs = first_seen(attrs, &rel.attrs);
+    let paths: Vec<String> = rows
+        .iter()
+        .map(|o| format!("plan://{token}/{}", o.id))
+        .collect();
+    let keys: Vec<String> = rows.iter().map(|o| o.id.to_string()).collect();
+    let rows_out = Rows {
+        patch_row: Int64Array::from_iter_values(1..=n as i64),
+        resolver: PrimitiveArray::<UInt8Type>::from(vec![Resolver::Plan as u8; n]),
+        ordinal: Int64Array::from_iter_values(0..n as i64),
+        source_path: StringArray::from_iter_values(paths.iter()),
+        source_format: StringArray::from(vec!["plan"; n]),
+        source_version: StringArray::from(vec![""; n]),
+        source_patch_key: StringArray::from_iter_values(keys.iter()),
+        mtime_ns: Int64Array::from(vec![None; n]),
+        size_bytes: Int64Array::from(vec![None; n]),
+        dims: StringArray::from_iter(rows.iter().map(|o| o.dims.as_deref())),
+        dtype: StringArray::from_iter_values(rows.iter().map(|o| o.dtype.to_string())),
+        data_size: Int64Array::from(rows.iter().map(|o| o.size).collect::<Vec<_>>()),
+        modified: BooleanArray::from(vec![false; n]),
+        forgot: BooleanArray::from(vec![false; n]),
+        emptied: BooleanArray::from(vec![false; n]),
+        attrs_complete: BooleanArray::from(vec![false; n]),
+    };
+    Relation {
+        rows: rows_out,
+        coords,
+        attrs,
+        defs,
+        side: Arc::new(Side::default()),
+    }
+}
+
+/// Whether an exact grid's first and last labels are the tick bounds given
+/// (`grid_fits`): only times state one.
+fn grid_fits(grid: &[i64; 4], lo: &Bound, hi: &Bound) -> bool {
+    let (Bound::Ticks(lo), Bound::Ticks(hi)) = (lo, hi) else {
+        return false;
+    };
+    let [num, den, phase, count] = *grid;
+    let (start, end) = if num < 0 { (*hi, *lo) } else { (*lo, *hi) };
+    let step = (phase as i128 + (count as i128 - 1) * num as i128).div_euclid(den as i128);
+    start as i128 + step == end as i128
+}

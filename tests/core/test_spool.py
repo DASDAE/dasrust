@@ -101,8 +101,8 @@ class TestSurface:
     def test_stub_names_the_verb(self):
         """A verb daso3 does not make says so."""
         spool = daso3.spool(daso3.get_example_patch())
-        with pytest.raises(NotImplementedError, match="chunk"):
-            spool.chunk(time=10)
+        with pytest.raises(NotImplementedError, match="fill_gaps"):
+            spool.fill_gaps(time=10)
 
     def test_isinstance(self):
         """The class passes dascore's isinstance checks."""

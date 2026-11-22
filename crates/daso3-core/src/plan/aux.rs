@@ -1,0 +1,352 @@
+//! The coordinates a plan's outputs hold off their dimensions, described
+//! from their members (`planned._aux_coord_info`): each envelope the
+//! members' joined, cut to the samples each member's window keeps, an
+//! identity only where the values provably survive assembly.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use arrow_array::Array;
+
+use super::along::shown;
+use super::chunk::Conflict;
+use super::derived::Stated;
+use crate::catalog::pred::{CoordRange, Span};
+use crate::catalog::replay::{Sel, Selection, replay};
+use crate::relation::defs::{Bound, Def};
+use crate::relation::{Bounds, CoordCol, Family, Relation};
+
+/// One member of an output, as the description reads it.
+pub struct Fed {
+    pub row: usize,
+    /// Its window along the plan's dimension, where its row was cut.
+    pub window: Option<(Bound, Bound)>,
+    /// The units the window is stated in.
+    pub units: Option<Arc<str>>,
+    pub modified: bool,
+}
+
+/// A coordinate an output holds off its dimensions.
+pub struct Held {
+    pub name: Arc<str>,
+    pub family: Family,
+    pub dims: Arc<str>,
+    pub def: Def,
+}
+
+/// What one member states of a coordinate.
+#[derive(Clone, Default)]
+struct Cell {
+    lo: Option<Bound>,
+    hi: Option<Bound>,
+    step: Option<Bound>,
+    key: Option<Arc<str>>,
+    units: Option<Arc<str>>,
+    grid: Option<[i64; 4]>,
+    windowed: bool,
+    family: Option<Family>,
+}
+
+fn bound(b: &Bounds, i: usize) -> Option<Bound> {
+    match b {
+        Bounds::Num(a) => (a.is_valid(i) && !a.value(i).is_nan()).then(|| Bound::Num(a.value(i))),
+        Bounds::Ticks(a) => a.is_valid(i).then(|| Bound::Ticks(a.value(i))),
+        Bounds::Str(a) => a.is_valid(i).then(|| Bound::Str(Arc::from(a.value(i)))),
+    }
+}
+
+/// The lesser (or greater) of two bounds of one kind; None where they do
+/// not compare.
+fn extreme(a: Option<Bound>, b: Option<Bound>, least: bool) -> Option<Option<Bound>> {
+    use std::cmp::Ordering;
+    let (Some(x), Some(y)) = (&a, &b) else {
+        return Some(a.or(b));
+    };
+    let order = match (x, y) {
+        (Bound::Num(x), Bound::Num(y)) => x.partial_cmp(y)?,
+        (Bound::Ticks(x), Bound::Ticks(y)) => x.cmp(y),
+        (Bound::Str(x), Bound::Str(y)) => x.cmp(y),
+        _ => return None,
+    };
+    let first = if least {
+        order != Ordering::Greater
+    } else {
+        order != Ordering::Less
+    };
+    Some(Some(if first { x.clone() } else { y.clone() }))
+}
+
+/// The distinct values a set of cells states, nulls left out.
+fn distinct<T: PartialEq + Clone>(values: impl Iterator<Item = Option<T>>) -> Vec<T> {
+    let mut out: Vec<T> = vec![];
+    for v in values.flatten() {
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The coordinate's column of a shown family holding row `i`.
+fn column<'a>(
+    rel: &'a Relation,
+    families: &[Family],
+    name: &'a str,
+    i: usize,
+) -> Option<&'a CoordCol> {
+    rel.coords_named(name)
+        .find(|c| c.held(i) && families.contains(&c.family))
+}
+
+/// What row `i` states of a coordinate, cut to the samples a window on
+/// the plan's dimension keeps where the coordinate rides it: the row
+/// replayed through a selection of the window (`_trim_to_member_windows`).
+fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<&str>) -> Cell {
+    let i = fed.row;
+    let Some(c) = column(rel, families, name, i) else {
+        return Cell::default();
+    };
+    let def = rel.defs.get(c.def.value(i));
+    let mut out = Cell {
+        lo: bound(&c.lo, i),
+        hi: bound(&c.hi, i),
+        step: bound(&c.step, i).filter(|s| !matches!(s, Bound::Num(x) if *x == 0.0)),
+        key: Some(def.key.clone()),
+        units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
+        grid: super::derived::grid_of(def),
+        windowed: false,
+        family: Some(c.family),
+    };
+    let (Some(dim), Some((lo, hi))) = (cut, &fed.window) else {
+        return out;
+    };
+    if out.lo.is_none() {
+        return out;
+    }
+    let Some(family) = rel.coords_named(dim).find(|d| d.held(i)).map(|d| d.family) else {
+        return out;
+    };
+    let selection = Selection {
+        coords: vec![(
+            Arc::from(dim),
+            Sel::Range(CoordRange {
+                family,
+                native: Span {
+                    lo: Some(lo.clone()),
+                    hi: Some(hi.clone()),
+                },
+                by_unit: None,
+            }),
+        )],
+        samples: false,
+        relative: false,
+    };
+    let one = rel.take(&[i]);
+    let Ok(trimmed) = replay(one.clone(), &one, &[selection]) else {
+        return out;
+    };
+    if let Some(t) = trimmed
+        .coords_named(name)
+        .find(|x| x.held(0) && x.family == c.family)
+    {
+        let (lo, hi) = (bound(&t.lo, 0), bound(&t.hi, 0));
+        out.windowed = lo != out.lo || hi != out.hi;
+        out.lo = lo;
+        out.hi = hi;
+    }
+    out
+}
+
+/// The step a rider joined end to end along a concatenation keeps: one
+/// shared step, each member continuing the one before exactly.
+fn joined_step(cells: &[Cell]) -> Option<Bound> {
+    let step = cells.first()?.step.clone()?;
+    for c in cells {
+        if c.step.as_ref() != Some(&step) {
+            return None;
+        }
+    }
+    for w in cells.windows(2) {
+        let follows = match (&w[0].hi, &w[0].lo, &w[1].lo, &w[1].hi, &step) {
+            (
+                Some(Bound::Ticks(ahi)),
+                Some(Bound::Ticks(alo)),
+                Some(Bound::Ticks(blo)),
+                Some(Bound::Ticks(bhi)),
+                Bound::Ticks(s),
+            ) => {
+                if *s >= 0 {
+                    *blo == ahi + s
+                } else {
+                    *bhi == alo + s
+                }
+            }
+            (
+                Some(Bound::Num(ahi)),
+                Some(Bound::Num(alo)),
+                Some(Bound::Num(blo)),
+                Some(Bound::Num(bhi)),
+                Bound::Num(s),
+            ) => {
+                if *s >= 0.0 {
+                    *blo == ahi + s
+                } else {
+                    *bhi == alo + s
+                }
+            }
+            _ => false,
+        };
+        if !follows {
+            return None;
+        }
+    }
+    Some(step)
+}
+
+/// The coordinates each output holds off its dimensions. `outputs` gives
+/// each output's dimensions and members; `dim` is the plan's dimension,
+/// `trimmed` the dimensions the parent's selections trim.
+pub fn aux(
+    rel: &Relation,
+    outputs: &[(Option<Arc<str>>, Vec<Fed>)],
+    dim: &str,
+    trimmed: &HashSet<String>,
+    concat: bool,
+    conflict: Conflict,
+) -> Vec<Vec<Held>> {
+    let mut out: Vec<Vec<Held>> = outputs.iter().map(|_| vec![]).collect();
+    let mut names: Vec<Arc<str>> = vec![];
+    for c in &rel.coords {
+        // a private coordinate is no catalog's to state
+        if &*c.name != dim && !c.name.starts_with('_') && !names.contains(&c.name) {
+            names.push(c.name.clone());
+        }
+    }
+    for name in names {
+        let families = shown(rel, &name);
+        // its dims as the parent first states them (`coord_dims_map`)
+        let Some(dims) = (0..rel.len()).find_map(|i| {
+            rel.coords_named(&name).find(|c| c.held(i)).map(|c| {
+                Arc::<str>::from(if c.dims.is_valid(i) {
+                    c.dims.value(i)
+                } else {
+                    ""
+                })
+            })
+        }) else {
+            continue;
+        };
+        let rides = dims.split(',').any(|d| d == dim);
+        let stale = dims.split(',').any(|d| trimmed.contains(d));
+        // windows cut a rider unless the parent's selections already cut
+        // its rows along the plan's dimension
+        let cut = (rides && !trimmed.contains(dim)).then_some(dim);
+        for (j, (out_dims, fed)) in outputs.iter().enumerate() {
+            let is_dim = out_dims
+                .as_deref()
+                .is_some_and(|d| d.split(',').any(|x| x == &*name));
+            if is_dim || fed.is_empty() {
+                continue;
+            }
+            let cells: Vec<Cell> = fed
+                .iter()
+                .map(|f| {
+                    // the window places a rider's samples only where the
+                    // source states the dimension in the window's units
+                    let same = f.units.is_none() || {
+                        let own = rel
+                            .coords_named(dim)
+                            .find(|d| d.held(f.row))
+                            .and_then(|d| rel.defs.get(d.def.value(f.row)).units.clone());
+                        own.is_none() || own.as_deref() == f.units.as_deref()
+                    };
+                    cell(rel, &families, &name, f, cut.filter(|_| same))
+                })
+                .collect();
+            let held = |c: &Cell| c.lo.is_some() || c.key.is_some();
+            if !cells.iter().any(held) {
+                continue;
+            }
+            let fold = |least: bool, pick: fn(&Cell) -> Option<Bound>| {
+                cells
+                    .iter()
+                    .try_fold(None, |acc, c| extreme(acc, pick(c), least))
+                    .flatten()
+            };
+            let mut lo = fold(true, |c| c.lo.clone());
+            let mut hi = fold(false, |c| c.hi.clone());
+            let single = fed.len() == 1;
+            let modified = fed.iter().any(|f| f.modified);
+            let all_null = lo.is_none() && hi.is_none();
+            let keys = distinct(cells.iter().map(|c| c.key.clone()));
+            let windowed = cells.iter().any(|c| c.windowed);
+            let mut keep = keys.len() == 1 && !stale && !windowed;
+            if rides {
+                keep &= (single && !modified) || all_null;
+            }
+            let steps = distinct(cells.iter().map(|c| c.step.clone()));
+            let mut step = if rides && concat {
+                joined_step(&cells)
+            } else {
+                (keep && steps.len() == 1).then(|| steps[0].clone())
+            };
+            let units = distinct(cells.iter().map(|c| c.units.clone()));
+            let mut unit = (units.len() == 1).then(|| units[0].clone());
+            if units.len() > 1 {
+                // spellings of one coordinate share no envelope
+                lo = None;
+                hi = None;
+                step = None;
+            }
+            if conflict != Conflict::Raise && !concat {
+                let lacking = !cells.iter().all(held);
+                let ends = |c: &Cell| (c.lo.clone(), c.hi.clone(), c.key.clone(), c.units.clone());
+                let differs = cells.iter().any(|c| ends(c) != ends(&cells[0]));
+                let settled = if rides { lacking } else { lacking || differs };
+                if settled {
+                    let gone = !held(&cells[0]) || conflict == Conflict::Drop || rides;
+                    if gone {
+                        continue;
+                    }
+                    lo = cells[0].lo.clone();
+                    hi = cells[0].hi.clone();
+                    keep = false;
+                    step = None;
+                    unit = cells[0].units.clone();
+                }
+            }
+            let key = keep
+                .then(|| cells.iter().find_map(|c| c.key.clone()))
+                .flatten();
+            let grid = keep.then(|| cells.iter().find_map(|c| c.grid)).flatten();
+            // the family the stated values are of, output by output
+            let family = cells
+                .iter()
+                .find(|c| c.lo.is_some() || c.hi.is_some())
+                .and_then(|c| c.family)
+                .unwrap_or(Family::Num);
+            let def = if lo.is_none() && hi.is_none() {
+                Stated::held(key, unit)
+            } else {
+                Stated {
+                    family,
+                    dtype: None,
+                    units: unit,
+                    lo,
+                    hi,
+                    step,
+                    key,
+                    grid,
+                }
+                .def()
+            };
+            out[j].push(Held {
+                name: name.clone(),
+                family: def.family,
+                dims: dims.clone(),
+                def,
+            });
+        }
+    }
+    out
+}

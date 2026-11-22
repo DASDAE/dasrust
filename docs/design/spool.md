@@ -240,7 +240,8 @@ A plan is `Plan { token, mode: chunk | concat | identity, dim, members, outputs,
 - `members` is a table of `output_id`, parent row reference, per-dim trims, `_modified`, the stretch slice (`_c_stretch`) and the source range.
 - `outputs` is a relation in §1's schema, with its own defs table and `_resolver = plan`, so select, sort, chunk, gaps and union on a chunked spool are the ordinary operations.
 - The plan holds a reference to its parent base and the parent view's log. Nested plans are rows whose resolver is another plan.
-- Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, with `_modified` carried (dascore's #832 fix).
+- Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, in plan order, with `_modified` carried (dascore's #832 fix). A collapsed plan's members load from their sources without the selections made before the first plan, a file read with the row's ranges as hints (`PlanResolver._load_member`); a row whose source spells the dimension in other units takes the plan's (`plan/collapse.rs`).
+- Outputs state the coordinates they hold off their dimensions from their members (`plan/aux.rs`, `_aux_coord_info`): envelopes joined, a rider's cut to each member's window, an identity only where the values survive assembly.
 
 Planned catalogs, computed at first use, cover `fill_gaps` (`_PendingFill`). They are outside the MVP; the `Plan` type leaves room for one.
 

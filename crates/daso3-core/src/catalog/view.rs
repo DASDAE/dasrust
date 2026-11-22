@@ -10,18 +10,22 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use arrow_array::Array;
+
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::pred::{Pred, mask, patterns};
 use crate::catalog::replay::{Sel, Selection, replay};
 use crate::index::error::Result;
-use crate::relation::Relation;
+use crate::index::meta::{AttrMeta, CoordMeta};
+use crate::index::names::sanitize;
+use crate::relation::{Family, Relation};
 
 /// What a base holds: each attr's kinds and units, each coordinate's
 /// variants, as the index's `attr_meta` and `coord_variants` state them.
 #[derive(Clone, Debug, Default)]
 pub struct Meta {
-    pub attrs: Vec<crate::index::meta::AttrMeta>,
-    pub coords: Vec<crate::index::meta::CoordMeta>,
+    pub attrs: Vec<AttrMeta>,
+    pub coords: Vec<CoordMeta>,
 }
 
 /// Where a view's rows come from.
@@ -244,6 +248,17 @@ pub struct Memory {
     pub meta: Meta,
 }
 
+impl Memory {
+    /// A base of these rows, its metadata as an index of them would list it.
+    pub fn of(relation: Relation) -> Memory {
+        Memory {
+            variants: variants_of(&relation),
+            meta: meta_of(&relation),
+            relation,
+        }
+    }
+}
+
 impl Base for Memory {
     fn meta(&self) -> Result<Meta> {
         Ok(self.meta.clone())
@@ -275,4 +290,77 @@ impl Base for Memory {
     fn holds_runs(&self) -> Result<bool> {
         Ok(self.relation.defs.holds_runs())
     }
+}
+
+/// What a sort needs to know of a relation's coordinates.
+pub fn variants_of(rel: &Relation) -> Variants {
+    let mut kinds: Vec<(Arc<str>, Vec<&'static str>)> = vec![];
+    let mut time_elsewhere = false;
+    for c in &rel.coords {
+        let kind: &'static str = match c.family {
+            Family::Num => "num",
+            Family::Str => "str",
+            Family::Time | Family::Dur => "time",
+        };
+        if &*c.name == "time" && c.family != Family::Time {
+            time_elsewhere = true;
+        }
+        match kinds.iter_mut().find(|(n, _)| *n == c.name) {
+            Some((_, k)) => {
+                if !k.contains(&kind) {
+                    k.push(kind);
+                    k.sort();
+                }
+            }
+            None => kinds.push((c.name.clone(), vec![kind])),
+        }
+    }
+    Variants {
+        kinds,
+        time_elsewhere,
+    }
+}
+
+/// The attrs and coordinate variants a relation holds, as an index of it
+/// would list them.
+pub fn meta_of(rel: &Relation) -> Meta {
+    let attrs = rel
+        .attrs
+        .iter()
+        .map(|a| AttrMeta {
+            name: a.name.clone(),
+            kind: Arc::from(a.kind.name()),
+            column: Arc::from(format!("{}__{}", sanitize(&a.name), a.kind.name())),
+            units: a.units.clone(),
+        })
+        .collect();
+    let mut coords: Vec<CoordMeta> = vec![];
+    for c in &rel.coords {
+        let relative = match c.family {
+            Family::Time => Some(false),
+            Family::Dur => Some(true),
+            _ => None,
+        };
+        for i in 0..rel.len() {
+            if !c.held(i) {
+                continue;
+            }
+            let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
+            let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
+            let one = CoordMeta {
+                name: c.name.clone(),
+                kind: Arc::from(c.family.kind()),
+                units,
+                relative,
+                dtype,
+            };
+            if !coords.contains(&one) {
+                coords.push(one);
+            }
+        }
+    }
+    coords.sort_by(|a, b| {
+        (&a.name, &a.kind, &a.units, a.relative).cmp(&(&b.name, &b.kind, &b.units, b.relative))
+    });
+    Meta { attrs, coords }
 }

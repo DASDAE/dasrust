@@ -1,0 +1,704 @@
+//! `concatenate` over a relation (`chunk_plan.build_concat_plan`): rows
+//! partitioned as `chunk` partitions them, by kind, dims, the other
+//! dimensions' identities and how the dimension is spelled, then laid in
+//! the order of the dimension and bundled by a count. No gap test, no
+//! overlap trimmed, no grid fitted.
+
+use std::sync::Arc;
+
+use arrow_array::Array;
+
+use super::along::{self, Units};
+use super::cells::{Key, frame_columns, ngroup, values};
+use super::chunk::{Conflict, Member};
+use super::error::{Category, Class, Error, Result, Warning};
+use super::report::group_names;
+use crate::relation::defs::{Bound, RunRow};
+use crate::relation::{Family, Relation};
+
+/// What `concatenate` was asked.
+pub struct Args<'a> {
+    pub name: &'a str,
+    /// Rows per output; None for a whole partition.
+    pub count: Option<usize>,
+    pub conflict: Conflict,
+    pub group: Option<&'a [String]>,
+    pub kind_names: &'a [String],
+}
+
+/// One output of a concat plan.
+#[derive(Clone, Debug)]
+pub struct Output {
+    pub id: i64,
+    /// The family its rows hold the dimension in.
+    pub family: Option<Family>,
+    /// The relation row its carried columns are read from.
+    pub first: usize,
+    pub dims: Option<Arc<str>>,
+    /// The dimension is one the members lack.
+    pub new_dim: bool,
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
+    pub step: Option<Bound>,
+    pub units: Option<Arc<str>>,
+    pub dtype: Arc<str>,
+    pub carried: Vec<bool>,
+    /// Its members.
+    pub rows: Vec<usize>,
+    /// Each member's window: the row's envelope, which a row a selection
+    /// or an earlier plan cut keeps (`_modified`).
+    pub members: Vec<Member>,
+    /// The joined coordinate's segments, where it has more than one.
+    pub runs: Vec<RunRow>,
+    /// The identity of a dimension its members hold without values: a
+    /// lone member's own, or a digest of those it joins.
+    pub key: Option<Arc<str>>,
+}
+
+/// A concat plan.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub family: Option<Family>,
+    pub policed: Vec<String>,
+    pub outputs: Vec<Output>,
+    pub warnings: Vec<Warning>,
+}
+
+/// Refuse a new dimension whose envelope columns attrs already name on a
+/// row holding no coordinate of it, which they would then describe.
+fn collision(rel: &Relation, name: &str, rows: &[usize]) -> Result<()> {
+    if rel
+        .coords_named(name)
+        .any(|c| rows.iter().any(|&i| c.held(i)))
+    {
+        // the coordinate's own columns stand in the frame, the attrs left out
+        return Ok(());
+    }
+    let named: Vec<String> = ["_min", "_max", "_step", "_units"]
+        .iter()
+        .map(|e| format!("{name}{e}"))
+        .filter(|x| rel.attrs_named(x).next().is_some())
+        .collect();
+    let states = |column: &str, i: usize| {
+        let cols: Vec<_> = rel.attrs_named(column).collect();
+        // a text attr shows its missing values as ""
+        cols.iter().all(|a| a.kind == crate::relation::Kind::Str)
+            || cols.iter().any(|a| match &a.values {
+                crate::relation::AttrValues::Num(v) => v.is_valid(i) && !v.value(i).is_nan(),
+                other => other.is_valid(i),
+            })
+    };
+    if rows.iter().any(|&i| named.iter().any(|c| states(c, i))) {
+        let listed: Vec<String> = named.iter().map(|x| along::py_repr(x)).collect();
+        return Err(Error::parameter(format!(
+            "Cannot concatenate along the new dimension {}: the attributes [{}] would \
+             describe it. Rename them first.",
+            along::py_repr(name),
+            listed.join(", ")
+        )));
+    }
+    Ok(())
+}
+
+/// A row's text labels' first and last along the dimension, where it
+/// holds the dimension as text.
+fn text_ends(rel: &Relation, read: &along::Read, i: usize) -> Option<(Arc<str>, Arc<str>)> {
+    use crate::relation::Bounds;
+    let col = rel.coords_named(&read.name).find(|c| {
+        c.held(i) && c.family == Family::Str && read.row_family[i] == Some(Family::Str)
+    })?;
+    match (&col.lo, &col.hi) {
+        (Bounds::Str(lo), Bounds::Str(hi)) if lo.is_valid(i) => Some((
+            Arc::from(lo.value(i)),
+            Arc::from(if hi.is_valid(i) {
+                hi.value(i)
+            } else {
+                lo.value(i)
+            }),
+        )),
+        _ => None,
+    }
+}
+
+/// Whether a row states values along the dimension.
+fn states(rel: &Relation, read: &along::Read, i: usize) -> bool {
+    read.env[i].is_some() || text_ends(rel, read, i).is_some()
+}
+
+/// A row's value family along the dimension: "" where it states none.
+fn family_text(rel: &Relation, read: &along::Read, i: usize) -> &'static str {
+    if !states(rel, read, i) {
+        return "";
+    }
+    match read.row_family[i] {
+        Some(Family::Time) => "datetime",
+        Some(Family::Dur) => "timedelta",
+        Some(Family::Str) => "text",
+        _ => "number",
+    }
+}
+
+/// The plan `concatenate` makes of a relation.
+pub fn plan(
+    rel: &Relation,
+    cands: &Relation,
+    args: &Args<'_>,
+    units: &mut dyn Units,
+) -> Result<Plan> {
+    let name = args.name;
+    let columns = frame_columns(rel, cands);
+    let group = group_names(args.group, args.kind_names, &columns)?;
+    let present: Vec<usize> = (0..rel.len())
+        .filter(|&i| !rel.rows.emptied.value(i))
+        .collect();
+    let mut read = along::read_each(rel, cands, name)?;
+    let mut out = Plan {
+        family: read.family,
+        policed: vec![],
+        outputs: vec![],
+        warnings: vec![],
+    };
+    out.policed = super::chunk::policed(rel, cands, name);
+    if present.is_empty() {
+        return Ok(out);
+    }
+    collision(rel, name, &present)?;
+    let has_envelope = columns.contains(&format!("{name}_min"));
+    let along: Vec<bool> = present.iter().map(|&i| read.is_dim[i]).collect();
+    if has_envelope && along.iter().all(|&x| x) && present.iter().all(|&i| !states(rel, &read, i)) {
+        out.warnings.push(Warning {
+            category: Category::DasCore,
+            message: format!(
+                "Concatenating along {}, for which no patch holds values: the result's \
+                 coordinate is all missing. This follows reducing the dimension with the default \
+                 dim_reduce='empty'; reduce with dim_reduce='min' (or another reducer) to keep a \
+                 label per patch.",
+                along::py_repr(name)
+            ),
+        });
+    }
+    if has_envelope {
+        along::normalize_units(rel, &mut read, &present, units)?;
+    }
+    // how each row spells the dimension: its units and value family
+    let spelling: Vec<String> = present
+        .iter()
+        .zip(&along)
+        .map(|(&i, &on)| {
+            if !on {
+                return "|".to_string();
+            }
+            let unit = match (&read.units[i], states(rel, &read, i)) {
+                (_, false) if has_envelope => String::new(),
+                (Some(u), _) if !u.is_empty() => u.to_string(),
+                _ => "unitless".to_string(),
+            };
+            format!("{unit}|{}", family_text(rel, &read, i))
+        })
+        .collect();
+    let kinds: Vec<Vec<Key>> = {
+        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g)).collect();
+        present
+            .iter()
+            .map(|&i| groups.iter().map(|v| v[i].clone()).collect())
+            .collect()
+    };
+    let kind = ngroup(&kinds);
+    let mut keys = super::cells::structure_of(rel, name, &present);
+    for (k, key) in keys.iter_mut().enumerate() {
+        key.insert(0, Key::Ticks(kind[k], false));
+    }
+    let base = ngroup(&keys);
+    // a row stating no spelling follows the one its base's stated rows share
+    let n = present.len();
+    let mut spelled = spelling.clone();
+    let stated = |s: &str| !s.trim_matches('|').is_empty();
+    let groups = base.iter().map(|&b| b + 1).max().unwrap_or(0) as usize;
+    let mut distinct: Vec<Vec<&str>> = vec![vec![]; groups];
+    for k in 0..n {
+        if stated(&spelling[k]) && !distinct[base[k] as usize].contains(&spelling[k].as_str()) {
+            distinct[base[k] as usize].push(&spelling[k]);
+        }
+    }
+    for k in 0..n {
+        if !stated(&spelling[k]) && distinct[base[k] as usize].len() == 1 {
+            spelled[k] = distinct[base[k] as usize][0].to_string();
+        }
+    }
+    let labels = ngroup(
+        &(0..n)
+            .map(|k| {
+                vec![
+                    Key::Ticks(base[k], false),
+                    Key::Str(Arc::from(spelled[k].as_str())),
+                ]
+            })
+            .collect::<Vec<_>>(),
+    );
+    // rows in the order of the dimension within each partition
+    let mut within = vec![0f64; n];
+    if has_envelope {
+        let mut first_of =
+            vec![usize::MAX; labels.iter().map(|&l| l + 1).max().unwrap_or(0) as usize];
+        for (k, &l) in labels.iter().enumerate() {
+            let slot = &mut first_of[l as usize];
+            if *slot == usize::MAX {
+                *slot = k;
+            }
+        }
+        let start = rank(&read, &present, true);
+        let stop = rank(&read, &present, false);
+        for k in 0..n {
+            let head = present[first_of[labels[k] as usize]];
+            let step = read.env[head].map_or(f64::NAN, |e| e.step);
+            let direction = if step.is_nan() || step == 0.0 {
+                f64::NAN
+            } else {
+                step.signum()
+            };
+            let w = if direction < 0.0 { -stop[k] } else { start[k] };
+            within[k] = if direction.is_nan() || !along[k] {
+                0.0
+            } else if w.is_nan() {
+                f64::INFINITY
+            } else {
+                w
+            };
+        }
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    perm.sort_by(|&a, &b| {
+        labels[a]
+            .cmp(&labels[b])
+            .then(
+                within[a]
+                    .partial_cmp(&within[b])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(a.cmp(&b))
+    });
+    // bundled by the count, outputs in order of first appearance
+    let mut position = std::collections::HashMap::new();
+    let mut codes = vec![0i64; n];
+    let mut seen: Vec<(i64, usize)> = vec![];
+    for (j, &k) in perm.iter().enumerate() {
+        let p = labels[k];
+        let at = position.entry(p).or_insert(0usize);
+        let run = args.count.map_or(0, |c| *at / c);
+        *at += 1;
+        let key = (p, run);
+        codes[j] = match seen.iter().position(|x| *x == key) {
+            Some(c) => c as i64,
+            None => {
+                seen.push(key);
+                seen.len() as i64 - 1
+            }
+        };
+    }
+    let n_out = seen.len();
+    let rows_of: Vec<Vec<usize>> = (0..n_out)
+        .map(|o| {
+            perm.iter()
+                .zip(&codes)
+                .filter(|(_, c)| **c as usize == o)
+                .map(|(&k, _)| present[k])
+                .collect()
+        })
+        .collect();
+    // police the carried columns: a coordinate's envelope only where it is a dimension
+    let police_codes: Vec<Vec<i64>> = out
+        .policed
+        .iter()
+        .map(|c| {
+            let v = super::chunk::column_values(rel, c, name);
+            let blank = super::chunk::coordinate_of(c).filter(|x| *x != name);
+            let keys: Vec<Vec<Key>> = perm
+                .iter()
+                .map(|&k| {
+                    let i = present[k];
+                    let on = blank.is_none_or(|x| {
+                        rel.rows.dims.is_valid(i)
+                            && rel.rows.dims.value(i).split(',').any(|d| d == x)
+                    });
+                    vec![if on { v[i].clone() } else { Key::Missing }]
+                })
+                .collect();
+            ngroup(&keys)
+        })
+        .collect();
+    let row_part: Vec<usize> = codes.iter().map(|&c| c as usize).collect();
+    let owned: Vec<Vec<bool>> = rows_of
+        .iter()
+        .map(|rows| super::chunk::owned(rel, &out.policed, rows[0], name))
+        .collect();
+    let active = vec![true; n_out];
+    let (raising, keeps) = super::police::police(
+        &row_part,
+        n_out,
+        &active,
+        &police_codes,
+        &owned,
+        args.conflict == Conflict::Raise,
+        args.conflict == Conflict::KeepFirst,
+    );
+    if let Some((_, c)) = raising {
+        return Err(Error::new(
+            Class::CoordMerge,
+            format!(
+                "Cannot merge on dim {name} because {} holds conflicting values. Consider \
+                 using the `conflict` argument to loosen this restriction.",
+                out.policed[c]
+            ),
+        ));
+    }
+    let data_units = values(rel, "data_units");
+    for (o, rows) in rows_of.iter().enumerate() {
+        let first = rows[0];
+        let dims = rel
+            .rows
+            .dims
+            .is_valid(first)
+            .then(|| rel.rows.dims.value(first).to_string());
+        let new_dim = dims
+            .as_deref()
+            .is_some_and(|d| !d.split(',').any(|x| x == name));
+        let held: Vec<along::Env> = rows.iter().filter_map(|&i| read.env[i]).collect();
+        let (mut lo, mut hi) = (None, None);
+        let text: Vec<Option<(Arc<str>, Arc<str>)>> =
+            rows.iter().map(|&i| text_ends(rel, &read, i)).collect();
+        if text.iter().any(Option::is_some) {
+            // labels have no missing value, so a member stating none
+            // leaves the output's envelope undecided
+            if has_envelope && text.iter().all(Option::is_some) {
+                let ends = text.iter().flatten();
+                lo = ends.clone().map(|e| e.0.clone()).min().map(Bound::Str);
+                hi = ends.map(|e| e.1.clone()).max().map(Bound::Str);
+            }
+        } else if has_envelope && !held.is_empty() {
+            lo = Some(extreme(&held, true));
+            hi = Some(extreme(&held, false));
+        }
+        let units = rows
+            .iter()
+            .find_map(|&i| read.units[i].clone().filter(|u| !u.is_empty()));
+        let mut step = if has_envelope {
+            concatenated_step(&read, rows)
+        } else {
+            None
+        };
+        let dims = if new_dim {
+            lo = None;
+            hi = None;
+            step = None;
+            dims.map(|d| {
+                let mut parts: Vec<&str> = d.split(',').filter(|x| !x.is_empty()).collect();
+                parts.push(name);
+                Arc::from(parts.join(","))
+            })
+        } else {
+            dims.map(|d| Arc::from(d.as_str()))
+        };
+        let names: Vec<Arc<str>> = rows
+            .iter()
+            .map(|&i| {
+                let d = &rel.rows.dtype;
+                Arc::from(if d.is_valid(i) { d.value(i) } else { "" })
+            })
+            .collect();
+        let uniform = names.iter().all(|x| *x == names[0]);
+        let mut dtype = if uniform {
+            names[0].clone()
+        } else {
+            super::chunk::combined(&names)
+        };
+        // members converted to one spelling of their data units float
+        if args.conflict != Conflict::Raise && !dtype.is_empty() {
+            let mut stated: Vec<&Key> = vec![];
+            for &i in rows {
+                let k = &data_units[i];
+                if *k != Key::Missing && !stated.contains(&k) {
+                    stated.push(k);
+                }
+            }
+            if stated.len() > 1 {
+                dtype = super::chunk::combined(&[dtype, Arc::from("float64")]);
+            }
+        }
+        let runs = if has_envelope && !new_dim {
+            segments(rel, &read, rows)
+        } else {
+            vec![]
+        };
+        let key = if !new_dim && lo.is_none() {
+            member_key(rel, name, rows)
+        } else {
+            None
+        };
+        let members = rows
+            .iter()
+            .map(|&i| member(rel, &read, o as i64, i))
+            .collect();
+        out.outputs.push(Output {
+            id: o as i64,
+            family: rows.iter().find_map(|&i| read.row_family[i]),
+            first,
+            dims,
+            new_dim,
+            lo,
+            hi,
+            step,
+            units,
+            dtype,
+            carried: (0..out.policed.len()).map(|c| keeps[c][o]).collect(),
+            rows: rows.clone(),
+            members,
+            runs,
+            key,
+        });
+    }
+    Ok(out)
+}
+
+/// A row as a member: loaded whole, unless a selection or an earlier plan
+/// cut it, when it keeps its envelope along the dimension.
+fn member(rel: &Relation, read: &along::Read, output: i64, i: usize) -> Member {
+    let cut = read.is_dim[i] && rel.rows.modified.value(i);
+    // text labels keep their first and last, which a load then selects
+    if let Some((lo, hi)) = text_ends(rel, read, i).filter(|_| cut) {
+        return Member {
+            output,
+            row: i,
+            lo: Bound::Str(lo),
+            hi: Bound::Str(hi),
+            step: None,
+            modified: true,
+            units: read.units[i].clone(),
+        };
+    }
+    let env = read.env[i].filter(|_| cut);
+    let (lo, hi, step) = match env.map(|e| (e, e.ticks)) {
+        Some((_, Some((lo, hi, step)))) => {
+            (Bound::Ticks(lo), Bound::Ticks(hi), step.map(Bound::Ticks))
+        }
+        Some((e, None)) => (
+            Bound::Num(e.lo),
+            Bound::Num(e.hi),
+            (!e.step.is_nan()).then_some(Bound::Num(e.step)),
+        ),
+        None => (Bound::Num(0.0), Bound::Num(0.0), None),
+    };
+    Member {
+        output,
+        row: i,
+        lo,
+        hi,
+        step,
+        modified: env.is_some(),
+        units: read.units[i].clone(),
+    }
+}
+
+/// Dense ranks of the rows' starts (or stops) along the dimension.
+fn rank(read: &along::Read, rows: &[usize], start: bool) -> Vec<f64> {
+    let values: Vec<Option<(i128, f64)>> = rows
+        .iter()
+        .map(|&i| {
+            read.env[i].map(|e| match e.ticks {
+                Some((lo, hi, _)) => (if start { lo } else { hi } as i128, 0.0),
+                None => (0, if start { e.lo } else { e.hi }),
+            })
+        })
+        .collect();
+    let mut distinct: Vec<(i128, f64)> = values.iter().flatten().copied().collect();
+    distinct.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    distinct.dedup();
+    values
+        .iter()
+        .map(|v| match v {
+            None => f64::NAN,
+            Some(x) => (distinct.iter().position(|d| d == x).expect("listed") + 1) as f64,
+        })
+        .collect()
+}
+
+/// The least start or greatest stop of an output's envelopes.
+fn extreme(held: &[along::Env], least: bool) -> Bound {
+    if let Some((lo, hi, _)) = held[0].ticks {
+        let pick = held
+            .iter()
+            .filter_map(|e| e.ticks)
+            .map(|t| if least { t.0 } else { t.1 })
+            .fold(if least { lo } else { hi }, |a, b| {
+                if least { a.min(b) } else { a.max(b) }
+            });
+        return Bound::Ticks(pick);
+    }
+    let pick = held
+        .iter()
+        .map(|e| if least { e.lo } else { e.hi })
+        .fold(f64::NAN, |a, b| {
+            if a.is_nan() || (least && b < a) || (!least && b > a) {
+                b
+            } else {
+                a
+            }
+        });
+    Bound::Num(pick)
+}
+
+/// The step of an output's joined coordinate, where it stays even: one
+/// shared step, each member one step past the one before
+/// (`_concatenated_steps`).
+fn concatenated_step(read: &along::Read, rows: &[usize]) -> Option<Bound> {
+    let envs: Vec<along::Env> = rows.iter().map(|&i| read.env[i]).collect::<Option<_>>()?;
+    let first = envs[0];
+    if envs.iter().any(|e| e.step.is_nan() || e.step != first.step) {
+        return None;
+    }
+    for w in envs.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let follows = match (a.ticks, b.ticks) {
+            (Some((alo, ahi, Some(s))), Some((blo, bhi, _))) => {
+                if s >= 0 {
+                    blo == ahi + s
+                } else {
+                    bhi == alo + s
+                }
+            }
+            _ => {
+                if first.step >= 0.0 {
+                    b.lo == a.hi + a.step
+                } else {
+                    b.hi == a.lo + a.step
+                }
+            }
+        };
+        if !follows {
+            return None;
+        }
+    }
+    Some(match first.ticks {
+        Some((_, _, Some(s))) => Bound::Ticks(s),
+        _ => Bound::Num(first.step),
+    })
+}
+
+/// The segments a concatenation's coordinate holds: each member's runs,
+/// or the member as one run, joined where one continues the run before
+/// exactly (`_segment_runs`); none unless there are several.
+fn segments(rel: &Relation, read: &along::Read, rows: &[usize]) -> Vec<RunRow> {
+    let mut out: Vec<RunRow> = vec![];
+    for &i in rows {
+        let col = rel
+            .coords_named(&read.name)
+            .find(|c| c.held(i) && Some(c.family) == read.row_family[i]);
+        if let Some(c) = col {
+            let def = rel.defs.get(c.def.value(i));
+            if def.runs.len() > 1 {
+                out.extend(def.runs.iter().cloned());
+                continue;
+            }
+        }
+        let Some(e) = read.env[i] else { return vec![] };
+        if e.step.is_nan() {
+            return vec![];
+        }
+        let (low, high, step) = match e.ticks {
+            Some((lo, hi, Some(s))) => (Bound::Ticks(lo), Bound::Ticks(hi), Bound::Ticks(s)),
+            _ => (Bound::Num(e.lo), Bound::Num(e.hi), Bound::Num(e.step)),
+        };
+        let seconds = |b: &Bound| match b {
+            Bound::Ticks(t) => *t as f64,
+            Bound::Num(x) => *x,
+            Bound::Str(_) => f64::NAN,
+        };
+        let mut count =
+            ((seconds(&high) - seconds(&low)) / seconds(&step).abs()).round_ties_even() as i64 + 1;
+        let (mut low, mut high) = (low, high);
+        if let Some(prev) = out.last()
+            && prev.step.as_ref() == Some(&step)
+        {
+            let (pmin, pmax) = (prev.min.clone(), prev.max.clone());
+            let continues = match (&low, &high, &pmin, &pmax, &step) {
+                (
+                    Bound::Ticks(l),
+                    Bound::Ticks(h),
+                    Some(Bound::Ticks(a)),
+                    Some(Bound::Ticks(b)),
+                    Bound::Ticks(s),
+                ) => {
+                    if *s > 0 {
+                        l - b == *s
+                    } else {
+                        h - a == *s
+                    }
+                }
+                (
+                    Bound::Num(l),
+                    Bound::Num(h),
+                    Some(Bound::Num(a)),
+                    Some(Bound::Num(b)),
+                    Bound::Num(s),
+                ) => {
+                    if *s > 0.0 {
+                        l - b == *s
+                    } else {
+                        h - a == *s
+                    }
+                }
+                _ => false,
+            };
+            if continues {
+                let prev = out.pop().expect("a run");
+                count += prev.count;
+                low = min_bound(&low, prev.min.as_ref().expect("a min"));
+                high = max_bound(&high, prev.max.as_ref().expect("a max"));
+            }
+        }
+        out.push(RunRow {
+            count,
+            min: Some(low),
+            max: Some(high),
+            step: Some(step),
+        });
+    }
+    if out.len() < 2 { vec![] } else { out }
+}
+
+fn min_bound(a: &Bound, b: &Bound) -> Bound {
+    match (a, b) {
+        (Bound::Ticks(x), Bound::Ticks(y)) => Bound::Ticks((*x).min(*y)),
+        (Bound::Num(x), Bound::Num(y)) => Bound::Num(x.min(*y)),
+        _ => a.clone(),
+    }
+}
+
+fn max_bound(a: &Bound, b: &Bound) -> Bound {
+    match (a, b) {
+        (Bound::Ticks(x), Bound::Ticks(y)) => Bound::Ticks((*x).max(*y)),
+        (Bound::Num(x), Bound::Num(y)) => Bound::Num(x.max(*y)),
+        _ => a.clone(),
+    }
+}
+
+/// The identity an output's value-less dimension takes from its members:
+/// a lone member's own, a digest of several (`_member_key_digests`).
+fn member_key(rel: &Relation, name: &str, rows: &[usize]) -> Option<Arc<str>> {
+    let keys: Vec<Arc<str>> = rows
+        .iter()
+        .map(|&i| {
+            rel.coords_named(name)
+                .find(|c| c.held(i))
+                .map(|c| rel.defs.get(c.def.value(i)).key.clone())
+        })
+        .collect::<Option<_>>()?;
+    if let [one] = keys.as_slice() {
+        return Some(one.clone());
+    }
+    let spelled: Vec<&str> = keys.iter().map(|k| &**k).collect();
+    let digest = crate::ids::digest(&[spelled.join(",").as_bytes()]);
+    Some(Arc::from(format!("cat:{digest}")))
+}

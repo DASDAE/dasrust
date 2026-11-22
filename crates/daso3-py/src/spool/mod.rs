@@ -3,12 +3,18 @@
 //! define is a stub refusing the verb, so a verb dascore adds later
 //! arrives closed rather than running dascore's catalog code.
 
+pub mod chunk;
 mod directory;
 mod frame;
 pub(crate) mod host;
+mod iterate;
 mod load;
 mod memory;
+mod pickle;
+mod report;
 mod select;
+mod split;
+mod union;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -22,6 +28,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 pub use memory::Live;
+pub use pickle::spool_restore;
+pub use split::Split;
 
 /// A dascore exception, by class name, with a message.
 pub fn dascore_error(py: Python<'_>, class: &str, msg: impl Into<String>) -> PyErr {
@@ -52,6 +60,8 @@ pub fn index_error(py: Python<'_>, e: IndexError) -> PyErr {
 pub enum Source {
     Directory(Arc<Directory>),
     Live(Arc<Live>),
+    Union(Arc<union::Union>),
+    Plan(Arc<chunk::Planned>),
 }
 
 /// One spool's state: its view, what loads its rows, and the selections
@@ -78,7 +88,7 @@ pub struct State {
 fn revision_of(source: &Source) -> u64 {
     match source {
         Source::Directory(dir) => dir.revision(),
-        Source::Live(_) => 0,
+        Source::Live(_) | Source::Union(_) | Source::Plan(_) => 0,
     }
 }
 
@@ -174,7 +184,7 @@ impl State {
                 py.detach(move || dir.distinct_texts(&name))
                     .map_err(|e| index_error(py, e))
             }
-            Source::Live(_) => {
+            Source::Live(_) | Source::Union(_) | Source::Plan(_) => {
                 let rel = self.engine(py, |v| v.base.candidates(&[], None))?;
                 let mut out: Vec<String> = vec![];
                 let mut push = |a: &arrow_array::StringArray| {
@@ -195,6 +205,32 @@ impl State {
                 Ok(out)
             }
         }
+    }
+
+    /// The live patches whose arrays are not in memory yet, by path.
+    pub fn lazy_live(&self, py: Python<'_>) -> PyResult<std::collections::HashSet<String>> {
+        let mut out = std::collections::HashSet::new();
+        let live = match &self.source {
+            Source::Live(live) => live,
+            // a union holds its operands' live patches
+            Source::Union(u) => {
+                for (part, _) in &u.parts {
+                    out.extend(part.get().lazy_live(py)?);
+                }
+                return Ok(out);
+            }
+            _ => return Ok(out),
+        };
+        let is_lazy = python!(py, "dascore.core.patch", "_is_lazy")?;
+        for (path, patch) in &live.patches {
+            if is_lazy
+                .call1((patch.bind(py).getattr("_data")?,))?
+                .is_truthy()?
+            {
+                out.insert(path.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// The presented frame, built once.
@@ -379,11 +415,49 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
             "update",
             wrap_pyfunction!(directory::spool_update, py)?.into_any(),
         ),
+        (
+            "split",
+            wrap_pyfunction!(split::spool_split, py)?.into_any(),
+        ),
+        (
+            "iterate",
+            wrap_pyfunction!(iterate::spool_iterate, py)?.into_any(),
+        ),
+        (
+            "load",
+            wrap_pyfunction!(iterate::spool_load, py)?.into_any(),
+        ),
+        ("map", wrap_pyfunction!(iterate::spool_map, py)?.into_any()),
+        (
+            "get_gaps",
+            wrap_pyfunction!(report::get_gaps, py)?.into_any(),
+        ),
+        (
+            "chunk",
+            wrap_pyfunction!(chunk::spool_chunk, py)?.into_any(),
+        ),
+        (
+            "concatenate",
+            wrap_pyfunction!(chunk::spool_concatenate, py)?.into_any(),
+        ),
+        (
+            "__add__",
+            wrap_pyfunction!(union::spool_add, py)?.into_any(),
+        ),
+        ("__eq__", wrap_pyfunction!(union::spool_eq, py)?.into_any()),
+        (
+            "__reduce__",
+            wrap_pyfunction!(pickle::spool_reduce, py)?.into_any(),
+        ),
+        (
+            "get_coverage",
+            wrap_pyfunction!(report::get_coverage, py)?.into_any(),
+        ),
     ])
 }
 
 /// The dunder methods dascore's class defines that daso3 refuses for now.
-const REFUSED_DUNDERS: &[&str] = &["__add__", "__eq__", "__getstate__", "__reduce__"];
+const REFUSED_DUNDERS: &[&str] = &["__getstate__"];
 
 /// Make `daso3.Spool`, a subclass of dascore's.
 #[pyfunction]
@@ -413,6 +487,10 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         )?;
     }
     ns.set_item("__hash__", py.None())?;
+    // dascore's function, which reads only the spool's contents
+    let names = python!(py, "dascore.utils.patch", "get_patch_names")?;
+    ns.set_item("get_patch_names", names)?;
+    defined.push("get_patch_names");
     let names: Vec<String> = python!(py, "builtins", "dir")?.call1((base,))?.extract()?;
     let builtins_callable = python!(py, "builtins", "callable")?;
     for name in names {
@@ -572,6 +650,11 @@ impl Patches {
         slf
     }
 
+    /// Stop early: no further patch is read.
+    fn close(&self) {
+        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = self.rows.len();
+    }
+
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         loop {
             let index = {
@@ -583,7 +666,7 @@ impl Patches {
             if index >= self.rows.len() {
                 return Ok(None);
             }
-            match load::patch(py, self.state.get(), &self.rows, index) {
+            match load::presented(py, self.state.get(), &self.rows, index) {
                 Ok(p) => return Ok(Some(p.unbind())),
                 Err(e) if e.is_instance_of::<PyIndexError>(py) && load::missing(py, &e)? => {
                     let msg = format!(
@@ -653,7 +736,7 @@ fn spool_getitem<'py>(
     if at < 0 || at >= rel.len() as i64 {
         return Err(out_of_bounds());
     }
-    load::patch(py, s.get(), &rel, at as usize)
+    load::presented(py, s.get(), &rel, at as usize)
 }
 
 /// A spec keeping these ids, in this order, over the state's own.

@@ -6,8 +6,8 @@ exist on daso3's class, defined by daso3 rather than inherited from
 dascore. Run methods belong to dascore's dataclasses, which daso3's view
 builds, so they are checked on the runs a coordinate gives. A patch-core
 name daso3 inherits from dascore must be an operation of the patch chains
-(or a property they compare), which verify it at the boundary. Later
-phases add the spool lines.
+(or a property they compare), which verify it at the boundary. Each
+spool verb and protocol name is daso3's own and no stub.
 """
 
 import re
@@ -93,3 +93,19 @@ class TestMvp:
         }
         run = coords[kind].runs[0]
         assert type(run).__name__ == kind and hasattr(run, name)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            *_line("Methods: `select`"),
+            "__len__",
+            "__iter__",
+            "__getitem__",
+            "__add__",
+        ],
+    )
+    def test_spool_verb(self, name):
+        """A spool verb is daso3's own, and works rather than refusing."""
+        verb = vars(daso3.Spool).get(name)
+        assert verb is not None, name
+        assert type(verb).__name__ != "Stub", name

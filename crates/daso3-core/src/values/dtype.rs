@@ -347,6 +347,38 @@ impl NumTy {
     }
 }
 
+/// A plain number type: the numpy dtypes h5py maps numbers to, and those
+/// the engine converts samples between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Prim {
+    Bool,
+    Int(IntTy),
+    Float(FloatTy),
+}
+
+impl Prim {
+    pub fn of(dtype: &DType) -> Option<Prim> {
+        Some(match dtype {
+            DType::Bool => Prim::Bool,
+            DType::Int(t) => Prim::Int(*t),
+            DType::Float(t) => Prim::Float(*t),
+            _ => return None,
+        })
+    }
+
+    pub fn size(self) -> usize {
+        self.dtype().itemsize()
+    }
+
+    pub fn dtype(self) -> DType {
+        match self {
+            Prim::Bool => DType::Bool,
+            Prim::Int(t) => DType::Int(t),
+            Prim::Float(t) => DType::Float(t),
+        }
+    }
+}
+
 impl DType {
     pub const I64: DType = DType::Int(IntTy::I64);
     pub const F64: DType = DType::Float(FloatTy::F64);

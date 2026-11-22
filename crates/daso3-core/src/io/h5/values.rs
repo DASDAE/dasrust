@@ -9,45 +9,18 @@ use std::collections::BTreeMap;
 
 use hdf5_reader::{Attribute, ByteOrder, Datatype, StringPadding, StringSize, VarLenKind};
 
-use crate::values::{DType, FloatTy, IntTy, Num};
+use crate::values::{FloatTy, IntTy, Num, Prim};
 
 /// What a dataset or attribute holds, as h5py reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Elem {
     /// Numbers of a numpy dtype, stored big-endian or not.
-    Num(Num0, bool),
+    Num(Prim, bool),
     /// Fixed-length strings of this many bytes (numpy `S`).
     Fixed(usize, StringPadding),
     /// Variable-length strings.
     Vlen,
     Other,
-}
-
-/// A numeric element type: the numpy dtypes h5py maps numbers to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Num0 {
-    Bool,
-    Int(IntTy),
-    Float(FloatTy),
-}
-
-impl Num0 {
-    pub fn size(self) -> usize {
-        match self {
-            Num0::Bool => 1,
-            Num0::Int(t) => t.bits as usize / 8,
-            Num0::Float(FloatTy::F32) => 4,
-            Num0::Float(FloatTy::F64) => 8,
-        }
-    }
-
-    pub fn dtype(self) -> DType {
-        match self {
-            Num0::Bool => DType::Bool,
-            Num0::Int(t) => DType::Int(t),
-            Num0::Float(t) => DType::Float(t),
-        }
-    }
 }
 
 impl Elem {
@@ -76,21 +49,7 @@ impl Elem {
     /// numpy's `dtype.str` of what h5py reads, where this says.
     pub fn descr(self) -> Option<String> {
         Some(match self {
-            Elem::Num(Num0::Bool, _) => "|b1".into(),
-            Elem::Num(num, big) => {
-                let code = match num {
-                    Num0::Int(t) => format!("{}{}", if t.signed { 'i' } else { 'u' }, t.bits / 8),
-                    Num0::Float(FloatTy::F32) => "f4".into(),
-                    Num0::Float(FloatTy::F64) => "f8".into(),
-                    Num0::Bool => unreachable!("bools are spelled above"),
-                };
-                let mark = match (num.size(), big) {
-                    (1, _) => '|',
-                    (_, false) => '<',
-                    (_, true) => '>',
-                };
-                format!("{mark}{code}")
-            }
+            Elem::Num(num, big) => num.dtype().descr(big),
             Elem::Fixed(n, _) => format!("|S{n}"),
             Elem::Vlen | Elem::Other => return None,
         })
@@ -104,7 +63,7 @@ pub enum Value {
     Number(Num),
     /// A numpy array of numbers, flattened in C order, with its shape.
     Numbers {
-        num: Num0,
+        num: Prim,
         big: bool,
         values: Vec<Num>,
         shape: Vec<u64>,
@@ -159,7 +118,7 @@ impl Value {
 
 /// The numpy type h5py reads an HDF5 number type as, with its byte order;
 /// h5py writes a bool as an int8 enum of FALSE = 0 and TRUE = 1.
-pub fn num_of(dt: &Datatype) -> Option<(Num0, ByteOrder)> {
+pub fn num_of(dt: &Datatype) -> Option<(Prim, ByteOrder)> {
     Some(match dt {
         Datatype::FixedPoint {
             size,
@@ -174,16 +133,16 @@ pub fn num_of(dt: &Datatype) -> Option<(Num0, ByteOrder)> {
                 bits,
                 signed: *signed,
             };
-            (Num0::Int(ty), *byte_order)
+            (Prim::Int(ty), *byte_order)
         }
         Datatype::FloatingPoint { size, byte_order } => match size {
-            4 => (Num0::Float(FloatTy::F32), *byte_order),
-            8 => (Num0::Float(FloatTy::F64), *byte_order),
+            4 => (Prim::Float(FloatTy::F32), *byte_order),
+            8 => (Prim::Float(FloatTy::F64), *byte_order),
             _ => return None,
         },
         Datatype::Enum { base, members } => {
             let (num, order) = num_of(base)?;
-            let bool_like = num == Num0::Int(IntTy::I8)
+            let bool_like = num == Prim::Int(IntTy::I8)
                 && members.len() == 2
                 && members.iter().all(|m| {
                     (m.name == "FALSE" && m.value == [0]) || (m.name == "TRUE" && m.value == [1])
@@ -191,14 +150,14 @@ pub fn num_of(dt: &Datatype) -> Option<(Num0, ByteOrder)> {
             if !bool_like {
                 return None;
             }
-            (Num0::Bool, order)
+            (Prim::Bool, order)
         }
         _ => return None,
     })
 }
 
 /// One stored element as a number.
-fn element(raw: &[u8], num: Num0, big: bool) -> Num {
+fn element(raw: &[u8], num: Prim, big: bool) -> Num {
     let size = num.size();
     let mut b = [0u8; 8];
     if big {
@@ -210,19 +169,19 @@ fn element(raw: &[u8], num: Num0, big: bool) -> Num {
     }
     let u = u64::from_le_bytes(b);
     match num {
-        Num0::Bool => Num::Bool(u != 0),
-        Num0::Int(t) if t.signed => {
+        Prim::Bool => Num::Bool(u != 0),
+        Prim::Int(t) if t.signed => {
             let shift = 64 - t.bits as u32;
             Num::Int((((u << shift) as i64) >> shift) as i128, t)
         }
-        Num0::Int(t) => Num::Int(u as i128, t),
-        Num0::Float(FloatTy::F32) => Num::Float(f32::from_bits(u as u32) as f64, FloatTy::F32),
-        Num0::Float(FloatTy::F64) => Num::Float(f64::from_bits(u), FloatTy::F64),
+        Prim::Int(t) => Num::Int(u as i128, t),
+        Prim::Float(FloatTy::F32) => Num::Float(f32::from_bits(u as u32) as f64, FloatTy::F32),
+        Prim::Float(FloatTy::F64) => Num::Float(f64::from_bits(u), FloatTy::F64),
     }
 }
 
 /// Numbers decoded from their stored bytes.
-pub fn decode(raw: &[u8], num: Num0, big: bool) -> Vec<Num> {
+pub fn decode(raw: &[u8], num: Prim, big: bool) -> Vec<Num> {
     raw.chunks_exact(num.size())
         .map(|c| element(c, num, big))
         .collect()
@@ -303,7 +262,7 @@ pub fn value(a: &Attribute) -> Value {
                     signed: false,
                 };
                 let big = byte_order == ByteOrder::BigEndian;
-                numbers(a, Num0::Int(ty), big, scalar, count)
+                numbers(a, Prim::Int(ty), big, scalar, count)
             }
             _ => Value::Unsupported,
         },
@@ -311,7 +270,7 @@ pub fn value(a: &Attribute) -> Value {
 }
 
 /// An attribute's numbers: one scalar, or an array.
-fn numbers(a: &Attribute, num: Num0, big: bool, scalar: bool, count: u64) -> Value {
+fn numbers(a: &Attribute, num: Prim, big: bool, scalar: bool, count: u64) -> Value {
     if a.raw_data.len() != count as usize * num.size() {
         return Value::Unsupported;
     }
@@ -427,7 +386,7 @@ mod tests {
 
     #[test]
     fn numbers() {
-        let i16 = Num0::Int(IntTy::I16);
+        let i16 = Prim::Int(IntTy::I16);
         assert!(matches!(
             decode(&[0xff, 0xfe], i16, false)[0],
             Num::Int(-257, _)
@@ -436,10 +395,10 @@ mod tests {
             decode(&[0xff, 0xfe], i16, true)[0],
             Num::Int(-2, _)
         ));
-        let u8 = Num0::Int(IntTy::U8);
+        let u8 = Prim::Int(IntTy::U8);
         assert!(matches!(decode(&[200], u8, false)[0], Num::Int(200, _)));
         assert_eq!(
-            Elem::Num(Num0::Float(FloatTy::F64), true).descr().unwrap(),
+            Elem::Num(Prim::Float(FloatTy::F64), true).descr().unwrap(),
             ">f8"
         );
     }

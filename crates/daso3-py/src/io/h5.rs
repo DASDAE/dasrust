@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 
-use daso3_core::io::h5::{Decline, Elem, File, Kind, Num0, Value, read};
+use daso3_core::io::h5::{Decline, Elem, File, Kind, Value, read};
+use daso3_core::values::Prim;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
@@ -117,7 +118,7 @@ pub fn h5_dump<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyAny
                 let numeric = matches!(info.elem, Elem::Num(..));
                 entry.set_item(
                     "numeric",
-                    numeric && info.elem != Elem::Num(Num0::Bool, false),
+                    numeric && info.elem != Elem::Num(Prim::Bool, false),
                 )?;
                 let chunks = info
                     .chunks

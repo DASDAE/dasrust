@@ -10,7 +10,7 @@ pub mod values;
 
 pub use open::File;
 pub use tree::{DsInfo, Kind, Obj};
-pub use values::{Attrs, Elem, Num0, Value};
+pub use values::{Attrs, Elem, Value};
 
 /// Why the engine does not read part of a file as h5py does. Declining is
 /// a normal answer: the file goes to dascore's reader whole.

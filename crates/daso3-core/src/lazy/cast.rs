@@ -3,7 +3,7 @@
 //! treat every sample alike, so abutting windows may be read as one.
 
 use crate::coords::numeric::CoordDType;
-use crate::values::{DType, FloatTy, IntTy, Num};
+use crate::values::{FloatTy, Num, Prim};
 
 /// Whether a conversion treats every sample alike however many it sees:
 /// numeric kinds, and `np.can_cast(from, to, "same_kind")`.
@@ -19,34 +19,11 @@ pub fn smooth(from: &CoordDType, to: &CoordDType) -> bool {
     }
 }
 
-/// A number type the engine converts between, read in native byte order
-/// or swapped from big-endian.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Prim {
-    Bool,
-    Int(IntTy),
-    Float(FloatTy),
-}
-
-impl Prim {
-    pub fn of(dtype: &CoordDType) -> Option<(Prim, bool)> {
-        let prim = match dtype.dtype {
-            DType::Bool => Prim::Bool,
-            DType::Int(t) => Prim::Int(t),
-            DType::Float(t) => Prim::Float(t),
-            _ => return None,
-        };
-        Some((prim, dtype.big_endian && dtype.dtype.itemsize() > 1))
-    }
-
-    fn itemsize(self) -> usize {
-        match self {
-            Prim::Bool => 1,
-            Prim::Int(t) => t.bits as usize / 8,
-            Prim::Float(FloatTy::F32) => 4,
-            Prim::Float(FloatTy::F64) => 8,
-        }
-    }
+/// A dtype as the number type the engine converts, and whether it is read
+/// swapped from big-endian.
+fn prim_of(dtype: &CoordDType) -> Option<(Prim, bool)> {
+    let prim = Prim::of(&dtype.dtype)?;
+    Some((prim, dtype.big_endian && dtype.dtype.itemsize() > 1))
 }
 
 /// One sample on its way between types.
@@ -69,11 +46,11 @@ impl Plan {
     /// The conversion from `from` through `via` (where given) to `to`, or
     /// None where numpy must make it. Identical dtypes need none.
     pub fn new(from: &CoordDType, via: Option<&CoordDType>, to: &CoordDType) -> Option<Plan> {
-        let start = Prim::of(from)?;
+        let start = prim_of(from)?;
         let mut steps = vec![];
         let mut at = start.0;
         for next in via.into_iter().chain([to]) {
-            let (prim, big) = Prim::of(next)?;
+            let (prim, big) = prim_of(next)?;
             if big || !step_is_native(at, prim) {
                 return None;
             }
@@ -84,13 +61,11 @@ impl Plan {
     }
 
     pub fn from_size(&self) -> usize {
-        self.from.0.itemsize()
+        self.from.0.size()
     }
 
     pub fn to_size(&self) -> usize {
-        self.steps
-            .last()
-            .map_or(self.from.0.itemsize(), |p| p.itemsize())
+        self.steps.last().map_or(self.from.0.size(), |p| p.size())
     }
 
     /// Convert `n` samples `src_stride` bytes apart into `dst`, `dst_stride`
@@ -314,6 +289,7 @@ pub fn constant_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::values::DType;
 
     fn dt(text: &str) -> CoordDType {
         let (dtype, big_endian) = DType::parse(text).unwrap();

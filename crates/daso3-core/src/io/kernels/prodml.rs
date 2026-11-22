@@ -11,22 +11,17 @@ use std::sync::Arc;
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload, Then};
 use super::header::{self, float_of, int_of, items, need, str_of, text_of, timestamp};
-use super::{Kernel, layout_of};
+use super::{Kernel, child, dtype_of, layout_of, manager, members};
 use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::index::{self, Slice};
 use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read, values};
+use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
 use crate::manager::CoordManager;
-use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{Column, Num, Store, TimeTy, TimeUnit};
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 const ROOT_ATTRS: &[(&str, &str)] = &[
     ("PulseWidth", "pulse_width"),
@@ -154,19 +149,6 @@ struct Node {
     parent: Arc<Obj>,
 }
 
-/// A group's members as h5py lists them, declined for a dataset.
-fn members(obj: &Obj) -> Result<Vec<(String, bool)>> {
-    match obj.listed()? {
-        Some(m) => Ok(m.to_vec()),
-        None => declined("a dataset where a group belongs"),
-    }
-}
-
-fn child(file: &File, obj: &Obj, name: &str) -> Result<Arc<Obj>> {
-    file.obj(&format!("{}/{name}", obj.path.trim_end_matches('/')))?
-        .ok_or_else(|| Decline::new("a member not found"))
-}
-
 /// The data nodes in the order dascore's reader yields them
 /// (`_yield_data_nodes`): frequency band data first, then raw nodes.
 fn data_nodes(file: &File) -> Result<Vec<Node>> {
@@ -226,22 +208,6 @@ fn node_dataset(file: &File, node: &Node) -> Result<Arc<Obj>> {
         [one] => child(file, &node.node, one),
         _ => declined("not one data array in a raw node"),
     }
-}
-
-/// `str` of a dataset's dtype, and its dtype.
-fn dtype_of(obj: &Obj) -> Result<(CoordDType, String)> {
-    let Some(info) = obj.info() else {
-        return declined("a group where data belongs");
-    };
-    let Elem::Num(num, big) = info.elem else {
-        return declined("data of a type not read natively");
-    };
-    let dtype = CoordDType {
-        dtype: num.dtype(),
-        big_endian: big,
-    };
-    let name = dtype.name();
-    Ok((dtype, name))
 }
 
 /// The dims a node states (`_get_node_dims`, `_get_dims_from_attrs`).
@@ -347,7 +313,7 @@ fn distance(acq: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
         limit: ctx.limit,
         ..Request::default()
     };
-    request::get_coord(&req).map_err(|e| Decline::new(e.to_string()))
+    Ok(request::get_coord(&req)?)
 }
 
 /// A time array's first sample.
@@ -527,26 +493,8 @@ fn power(text: &str) -> String {
     out
 }
 
-fn manager(coords: Vec<(&str, Coord)>, dims: Vec<String>, limit: usize) -> Result<CoordManager> {
-    let inputs: Vec<Input> = coords
-        .into_iter()
-        .map(|(name, made)| Input {
-            name: name.into(),
-            form: Form::Simple,
-            coord: Some(made),
-        })
-        .collect();
-    get_coord_manager(&inputs, Some(dims), None, &[], limit)
-        .map_err(|e| Decline::new(e.to_string()))
-}
-
 fn shape_of(coords: &CoordManager) -> Result<Vec<u64>> {
-    Ok(coords
-        .shape()
-        .map_err(|e| Decline::new(e.to_string()))?
-        .iter()
-        .map(|x| *x as u64)
-        .collect())
+    Ok(coords.shape()?.iter().map(|x| *x as u64).collect())
 }
 
 /// Each node's patch, as `_yield_prodml_attrs_coords` and `get_metadata`
@@ -561,7 +509,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     for node in data_nodes(file)? {
         let mut fields = Fields::default();
         let data = node_dataset(file, &node)?;
-        let (_, dtype) = dtype_of(&data)?;
+        let dtype = dtype_of(&data)?.name();
         let (time, distance, class, make) = if node.raw {
             let time = time(file, &node.node, ctx)?;
             fields.extend(data_unit_and_type(&node.node.attrs)?);
@@ -594,8 +542,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         };
         let dims = node_dims(file, &node)?;
         let coords = manager(
-            vec![("time", time), ("distance", distance)],
-            dims,
+            vec![("time", None, time), ("distance", None, distance)],
+            &dims,
             ctx.limit,
         )?;
         let info = data.info().expect("a dataset");
@@ -630,8 +578,7 @@ fn slice(coord: &Coord, a: i128, b: i128) -> Result<Coord> {
     let (Ok(a), Ok(b)) = (a, b) else {
         return declined("a slice out of range");
     };
-    let out =
-        index::sliced(c, Slice::new(Some(a), Some(b))).map_err(|e| Decline::new(e.to_string()))?;
+    let out = index::sliced(c, Slice::new(Some(a), Some(b)))?;
     Ok(Coord::Numeric(out))
 }
 
@@ -659,7 +606,7 @@ fn stored_window(
     out: &mut [u8],
 ) -> Result<()> {
     let (ds, info) = data.dataset().ok_or_else(|| Decline::new("a group"))?;
-    let (stored, _) = dtype_of(data)?;
+    let stored = dtype_of(data)?;
     if stored != *dtype {
         return declined("data of another dtype");
     }
@@ -721,8 +668,7 @@ fn flat(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         units: Some(seconds),
         limit: ctx.limit,
         ..Request::default()
-    })
-    .map_err(|e| Decline::new(e.to_string()))?;
+    })?;
     let spacing = float_of(need(attrs, "SpatialResolution")?)?
         * float_of(need(attrs, "FibreLengthMultiplier")?)?;
     let metres = (ctx.units)("m")?;
@@ -733,11 +679,10 @@ fn flat(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         units: Some(metres),
         limit: ctx.limit,
         ..Request::default()
-    })
-    .map_err(|e| Decline::new(e.to_string()))?;
+    })?;
     let coords = manager(
-        vec![("time", time), ("distance", distance)],
-        vec!["time".into(), "distance".into()],
+        vec![("time", None, time), ("distance", None, distance)],
+        &["time", "distance"],
         ctx.limit,
     )?;
     let mut fields = Fields::default();
@@ -750,7 +695,7 @@ fn flat(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         Field::Float(float_of(need(attrs, "AmpScaling")?)?),
     );
     fields.extend(data_unit_and_type(attrs)?);
-    let (_, dtype) = dtype_of(&data)?;
+    let dtype = dtype_of(&data)?.name();
     Ok(Found {
         patches: vec![Patch {
             coords,
@@ -811,77 +756,62 @@ impl Kernel for ProdmlFlat {
 
 /// The dascore definitions the PRODML kernel stands for.
 pub const MIRRORS: &[Mirror] = &[
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.prodml.core.ProdMLV2_0.get_metadata",
-    ),
-    Mirror::attr("read_array", "dascore.io.prodml.core.ProdMLV2_0.read_array"),
-    Mirror::attr("_prepare_read", "dascore.io.core.FiberIO._prepare_read"),
-    Mirror::attr(
-        "_prepare_array_reader",
-        "dascore.io.core.FiberIO._prepare_array_reader",
-    ),
-    Mirror::attr("scan", "dascore.io.core.FiberIO.scan"),
-    Mirror::attr("read", "dascore.io.core.FiberIO.read"),
-    Mirror::function("dascore.io.prodml.utils._get_root_attrs"),
-    Mirror::function("dascore.io.prodml.utils._get_custom_attrs"),
-    Mirror::function("dascore.io.prodml.utils._get_distance_coord"),
-    Mirror::function("dascore.io.prodml.utils._part_time"),
-    Mirror::function("dascore.io.prodml.utils._time_unit"),
-    Mirror::function("dascore.io.prodml.utils._get_time_coord"),
-    Mirror::function("dascore.io.prodml.utils._yield_data_nodes"),
-    Mirror::function("dascore.io.prodml.utils._get_data_unit_and_type"),
-    Mirror::function("dascore.io.prodml.utils._get_node_dims"),
-    Mirror::function("dascore.io.prodml.utils._get_data_node"),
-    Mirror::function("dascore.io.prodml.utils._node_dataset"),
-    Mirror::function("dascore.io.prodml.utils._get_raw_node_attr_coords"),
-    Mirror::function("dascore.io.prodml.utils._get_processed_node_attr_coords"),
-    Mirror::function("dascore.io.prodml.utils._get_raw_data"),
-    Mirror::function("dascore.io.prodml.utils._get_fbe_data"),
-    Mirror::function("dascore.io.prodml.utils._yield_prodml_attrs_coords"),
-    Mirror::function("dascore.io.prodml.utils._get_dims_from_attrs"),
-    Mirror::function("dascore.io.core._dataset_source"),
-    Mirror::function("dascore.io.utils.stored_coord"),
-    Mirror::function("dascore.io.utils.step_from_rate"),
-    Mirror::function("dascore.io.utils.should_snap"),
-    Mirror::function("dascore.io.utils.resolve_keyed_source"),
-    Mirror::function("dascore.io.utils.slice_dataset"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.utils.misc.maybe_get_items"),
-    Mirror::function("dascore.utils.time.to_exact_fraction"),
-    Mirror::function("dascore.utils.time._pandas_timestamp"),
-    Mirror::function("dascore.utils.time._float_to_timedelta64"),
+    Mirror("dascore.io.prodml.core.ProdMLV2_0.get_metadata"),
+    Mirror("dascore.io.prodml.core.ProdMLV2_0.read_array"),
+    Mirror("dascore.io.core.FiberIO._prepare_read"),
+    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
+    Mirror("dascore.io.core.FiberIO.scan"),
+    Mirror("dascore.io.core.FiberIO.read"),
+    Mirror("dascore.io.prodml.utils._get_root_attrs"),
+    Mirror("dascore.io.prodml.utils._get_custom_attrs"),
+    Mirror("dascore.io.prodml.utils._get_distance_coord"),
+    Mirror("dascore.io.prodml.utils._part_time"),
+    Mirror("dascore.io.prodml.utils._time_unit"),
+    Mirror("dascore.io.prodml.utils._get_time_coord"),
+    Mirror("dascore.io.prodml.utils._yield_data_nodes"),
+    Mirror("dascore.io.prodml.utils._get_data_unit_and_type"),
+    Mirror("dascore.io.prodml.utils._get_node_dims"),
+    Mirror("dascore.io.prodml.utils._get_data_node"),
+    Mirror("dascore.io.prodml.utils._node_dataset"),
+    Mirror("dascore.io.prodml.utils._get_raw_node_attr_coords"),
+    Mirror("dascore.io.prodml.utils._get_processed_node_attr_coords"),
+    Mirror("dascore.io.prodml.utils._get_raw_data"),
+    Mirror("dascore.io.prodml.utils._get_fbe_data"),
+    Mirror("dascore.io.prodml.utils._yield_prodml_attrs_coords"),
+    Mirror("dascore.io.prodml.utils._get_dims_from_attrs"),
+    Mirror("dascore.io.core._dataset_source"),
+    Mirror("dascore.io.utils.stored_coord"),
+    Mirror("dascore.io.utils.step_from_rate"),
+    Mirror("dascore.io.utils.should_snap"),
+    Mirror("dascore.io.utils.resolve_keyed_source"),
+    Mirror("dascore.io.utils.slice_dataset"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.utils.misc.maybe_get_items"),
+    Mirror("dascore.utils.time.to_exact_fraction"),
+    Mirror("dascore.utils.time._pandas_timestamp"),
+    Mirror("dascore.utils.time._float_to_timedelta64"),
 ];
 
 /// The dascore definitions the PRODML_FLAT kernel stands for.
 pub const FLAT_MIRRORS: &[Mirror] = &[
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.prodml.core.ProdMLFlatV1.get_metadata",
-    ),
-    Mirror::attr("read_array", "dascore.io.core.H5ArrayMixin.read_array"),
-    Mirror::attr(
-        "_dataset_meta",
-        "dascore.io.core.H5ArrayMixin._dataset_meta",
-    ),
-    Mirror::attr("_prepare_read", "dascore.io.core.FiberIO._prepare_read"),
-    Mirror::attr(
-        "_prepare_array_reader",
-        "dascore.io.core.FiberIO._prepare_array_reader",
-    ),
-    Mirror::attr("scan", "dascore.io.core.FiberIO.scan"),
-    Mirror::attr("read", "dascore.io.core.FiberIO.read"),
-    Mirror::function("dascore.io.prodml.utils._get_flat_metadata"),
-    Mirror::function("dascore.io.prodml.utils._part_time"),
-    Mirror::function("dascore.io.prodml.utils._get_data_unit_and_type"),
-    Mirror::function("dascore.io.core._dataset_source"),
-    Mirror::function("dascore.io.utils.step_from_rate"),
-    Mirror::function("dascore.io.utils.slice_dataset"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.utils.misc.maybe_get_items"),
-    Mirror::function("dascore.utils.time.to_exact_fraction"),
-    Mirror::function("dascore.utils.time._pandas_timestamp"),
-    Mirror::function("dascore.utils.time._float_to_timedelta64"),
+    Mirror("dascore.io.prodml.core.ProdMLFlatV1.get_metadata"),
+    Mirror("dascore.io.core.H5ArrayMixin.read_array"),
+    Mirror("dascore.io.core.H5ArrayMixin._dataset_meta"),
+    Mirror("dascore.io.core.FiberIO._prepare_read"),
+    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
+    Mirror("dascore.io.core.FiberIO.scan"),
+    Mirror("dascore.io.core.FiberIO.read"),
+    Mirror("dascore.io.prodml.utils._get_flat_metadata"),
+    Mirror("dascore.io.prodml.utils._part_time"),
+    Mirror("dascore.io.prodml.utils._get_data_unit_and_type"),
+    Mirror("dascore.io.core._dataset_source"),
+    Mirror("dascore.io.utils.step_from_rate"),
+    Mirror("dascore.io.utils.slice_dataset"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.utils.misc.maybe_get_items"),
+    Mirror("dascore.utils.time.to_exact_fraction"),
+    Mirror("dascore.utils.time._pandas_timestamp"),
+    Mirror("dascore.utils.time._float_to_timedelta64"),
 ];
 
 #[cfg(test)]

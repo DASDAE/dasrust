@@ -77,15 +77,6 @@ pub struct Read {
     pub from: Vec<Option<(Arc<str>, Env)>>,
 }
 
-/// The exact grid a definition states where its envelope cannot, as the
-/// frame's `_{name}_grid` holds it.
-fn grid_of(def: &crate::relation::Def) -> Option<[i64; 4]> {
-    match (def.terms, def.len) {
-        (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => Some([n, d, o, len]),
-        _ => None,
-    }
-}
-
 /// Read a name's envelopes off the rows, in the family the candidates
 /// show; a frame mixing families shows objects, which planning refuses as
 /// dascore's arithmetic on them does.
@@ -148,7 +139,7 @@ fn read_shown(rel: &Relation, name: &str, families: &[Family]) -> Result<Read> {
             }
             out.row_family[i] = Some(col.family);
             let def = rel.defs.get(col.def.value(i));
-            out.grid[i] = grid_of(def);
+            out.grid[i] = def.grid();
             out.env[i] = envelope(&col.lo, &col.hi, &col.step, i);
             out.source_lo[i] = source(def);
         }

@@ -5,20 +5,15 @@
 
 use super::found::{Ctx, Found, Make, Named, Patch, Payload};
 use super::header::{items, need, str_of};
-use super::{Kernel, read_numbers};
+use super::{Kernel, child, dtype_of, manager, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, read};
+use crate::io::h5::{Decline, File, Obj, Result, Value, declined, read};
 use crate::io::readers::Mirror;
-use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{Column, DType, FloatTy, Num};
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 const ROOT_ATTRS: &[(&str, &str)] = &[
     ("data_product", "data_type"),
@@ -50,15 +45,11 @@ fn data_node(file: &File) -> Result<std::sync::Arc<Obj>> {
     file.obj(&path)?.ok_or_else(|| Decline::new("no data node"))
 }
 
-fn child(file: &File, node: &Obj, name: &str) -> Result<Option<std::sync::Arc<Obj>>> {
-    file.obj(&format!("{}/{name}", node.path))
-}
-
 /// The times: GPS where the node has them, else POSIX (`_get_time_node`).
 fn time_node(file: &File, node: &Obj) -> Result<std::sync::Arc<Obj>> {
-    match child(file, node, "gps_time")? {
+    match file.obj(&format!("{}/gps_time", node.path))? {
         Some(t) => Ok(t),
-        None => child(file, node, "posix_time")?.ok_or_else(|| Decline::new("no times")),
+        None => child(file, node, "posix_time"),
     }
 }
 
@@ -104,15 +95,14 @@ fn distance(file: &File, ctx: &mut Ctx<'_>) -> Result<Coord> {
     let (a, d) = (start.as_f64(), step.as_f64());
     let stop = a + (count.as_f64() - 1.0) * d;
     let units = (ctx.units)("m")?;
-    request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         start: Some(Some(Num::Float(a, FloatTy::F64))),
         stop: Some(Some(Num::Float(stop + d, FloatTy::F64))),
         step: Some(Some(Step::Num(Num::Float(d, FloatTy::F64)))),
         units: Some(units),
         limit: ctx.limit,
         ..Request::default()
-    })
-    .map_err(|e| Decline::new(e.to_string()))
+    })?)
 }
 
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
@@ -137,18 +127,12 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         ctx.kept.push(("time".into(), kept));
     }
     let distance = distance(file, ctx)?;
-    let inputs: Vec<Input> = [("time", time.coord), ("distance", distance)]
-        .into_iter()
-        .map(|(name, made)| Input {
-            name: name.into(),
-            form: Form::Simple,
-            coord: Some(made),
-        })
-        .collect();
-    let dims = vec!["time".into(), "distance".into()];
-    let coords = get_coord_manager(&inputs, Some(dims), None, &[], ctx.limit)
-        .map_err(|e| Decline::new(e.to_string()))?;
-    let data = child(file, &node, "data")?.ok_or_else(|| Decline::new("no data"))?;
+    let coords = manager(
+        vec![("time", None, time.coord), ("distance", None, distance)],
+        &["time", "distance"],
+        ctx.limit,
+    )?;
+    let data = child(file, &node, "data")?;
     Ok(Found {
         patches: vec![Patch {
             coords,
@@ -162,16 +146,6 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             source: Named::Nothing,
         }],
         ..Found::default()
-    })
-}
-
-fn dtype_of(obj: &Obj) -> Result<CoordDType> {
-    let Some(Elem::Num(num, big)) = obj.info().map(|i| i.elem) else {
-        return declined("data of a type not read natively");
-    };
-    Ok(CoordDType {
-        dtype: num.dtype(),
-        big_endian: big,
     })
 }
 
@@ -207,7 +181,7 @@ impl Kernel for Terra15 {
         out: &mut [u8],
     ) -> Result<()> {
         let node = data_node(file)?;
-        let data = child(file, &node, "data")?.ok_or_else(|| Decline::new("no data"))?;
+        let data = child(file, &node, "data")?;
         if dtype_of(&data)? != *dtype {
             return declined("data of another dtype");
         }
@@ -223,32 +197,23 @@ impl Kernel for Terra15 {
 
 /// The dascore definitions the kernel stands for.
 pub const MIRRORS: &[Mirror] = &[
-    Mirror::attr("_prepare_read", "dascore.io.core.FiberIO._prepare_read"),
-    Mirror::attr(
-        "_prepare_array_reader",
-        "dascore.io.core.FiberIO._prepare_array_reader",
-    ),
-    Mirror::attr("scan", "dascore.io.core.FiberIO.scan"),
-    Mirror::attr("read", "dascore.io.core.FiberIO.read"),
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.terra15.core.Terra15FormatterV4.get_metadata",
-    ),
-    Mirror::attr(
-        "read_array",
-        "dascore.io.terra15.core.Terra15FormatterV4.read_array",
-    ),
-    Mirror::function("dascore.io.terra15.utils._get_time_node"),
-    Mirror::function("dascore.io.terra15.utils._get_written_count"),
-    Mirror::function("dascore.io.terra15.utils._get_version_data_node"),
-    Mirror::function("dascore.io.terra15.utils._scan_terra15"),
-    Mirror::function("dascore.io.terra15.utils._get_default_attrs"),
-    Mirror::function("dascore.io.terra15.utils._get_time_coord"),
-    Mirror::function("dascore.io.terra15.utils._get_distance_coord"),
-    Mirror::function("dascore.io.utils.stored_coord"),
-    Mirror::function("dascore.io.utils.slice_dataset"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.utils.misc.maybe_get_items"),
-    Mirror::function("dascore.utils.time._array_to_datetime64"),
-    Mirror::function("dascore.utils.time._float_array_to_ns"),
+    Mirror("dascore.io.core.FiberIO._prepare_read"),
+    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
+    Mirror("dascore.io.core.FiberIO.scan"),
+    Mirror("dascore.io.core.FiberIO.read"),
+    Mirror("dascore.io.terra15.core.Terra15FormatterV4.get_metadata"),
+    Mirror("dascore.io.terra15.core.Terra15FormatterV4.read_array"),
+    Mirror("dascore.io.terra15.utils._get_time_node"),
+    Mirror("dascore.io.terra15.utils._get_written_count"),
+    Mirror("dascore.io.terra15.utils._get_version_data_node"),
+    Mirror("dascore.io.terra15.utils._scan_terra15"),
+    Mirror("dascore.io.terra15.utils._get_default_attrs"),
+    Mirror("dascore.io.terra15.utils._get_time_coord"),
+    Mirror("dascore.io.terra15.utils._get_distance_coord"),
+    Mirror("dascore.io.utils.stored_coord"),
+    Mirror("dascore.io.utils.slice_dataset"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.utils.misc.maybe_get_items"),
+    Mirror("dascore.utils.time._array_to_datetime64"),
+    Mirror("dascore.utils.time._float_array_to_ns"),
 ];

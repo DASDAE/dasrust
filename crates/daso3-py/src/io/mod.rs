@@ -1,8 +1,7 @@
 //! The native readers' bindings: HDF5 values as h5py gives them, whether a
 //! dascore reader is the engine's to stand in for, the native-reader
-//! switch, the DASDAE kernel's patches, and the IO functions.
+//! switch, the kernels' patches as `PatchMeta`, and the IO functions.
 
-pub mod dasdae;
 pub mod eligible;
 pub mod format;
 pub mod h5;

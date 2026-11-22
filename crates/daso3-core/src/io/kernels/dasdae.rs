@@ -21,7 +21,7 @@ use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read, values};
+use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::io::readers::Mirror;
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
@@ -57,10 +57,6 @@ pub struct Group {
 /// The unit string dascore spells a stored unit as, or None for none;
 /// declined where the unit does not parse.
 pub type Units<'a> = dyn FnMut(&str) -> Result<Option<Arc<str>>> + 'a;
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 /// Python's truth of an attribute, as `attrs.get(name, False)` is tested;
 /// an array's is ambiguous and declined.
@@ -227,14 +223,8 @@ fn patch_group(
         });
     }
     let shape: Vec<i64> = info.shape.iter().map(|x| *x as i64).collect();
-    let coords = get_coord_manager(&inputs, Some(dims.clone()), Some(shape), &[], limit)
-        .map_err(|e| Decline::new(e.to_string()))?;
-    let stated: Vec<u64> = coords
-        .shape()
-        .map_err(|e| Decline::new(e.to_string()))?
-        .iter()
-        .map(|x| *x as u64)
-        .collect();
+    let coords = get_coord_manager(&inputs, Some(dims.clone()), Some(shape), &[], limit)?;
+    let stated: Vec<u64> = coords.shape()?.iter().map(|x| *x as u64).collect();
     if stated != info.shape {
         return declined("data and coordinate shapes disagree");
     }
@@ -302,8 +292,7 @@ fn snapped(coord: Coord, snap: Snap, is_dim: bool, shift: Shift) -> Result<(Coor
     if snap == Snap::Off || !is_dim || plain || c.evenly_sampled() || c.runs_count() > 1 {
         return Ok((coord, false));
     }
-    let found = stored::snapped(c, shift.max_shift, shift.limit)
-        .map_err(|e| Decline::new(e.to_string()))?;
+    let found = stored::snapped(c, shift.max_shift, shift.limit)?;
     Ok(match found {
         Some((grid, moved)) => (Coord::Numeric(grid), moved),
         None => (coord, false),
@@ -356,7 +345,7 @@ fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> 
             limit,
             ..Request::default()
         };
-        return made(request::get_coord(&req));
+        return Ok(request::get_coord(&req)?);
     }
     let array = stored_array(node)?;
     // a stated step names the spacing only for a single sample
@@ -388,11 +377,7 @@ fn labels(
         limit,
         ..Request::default()
     };
-    made(request::get_coord(&req))
-}
-
-fn made(out: crate::coords::error::Result<Coord>) -> Result<Coord> {
-    out.map_err(|e| Decline::new(e.to_string()))
+    Ok(request::get_coord(&req)?)
 }
 
 /// The step an array node declares (`_node_step`).
@@ -540,9 +525,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<C
             ..Range::default()
         };
         let out = build::grid_coord(range, units, Some(cdtype));
-        return out
-            .map(Coord::from)
-            .map_err(|e| Decline::new(e.to_string()));
+        return Ok(out.map(Coord::from)?);
     }
     let origin = if attrs.contains_key("parent_count") {
         number(attrs, "grid_origin")?.cast(ty)
@@ -586,8 +569,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<C
         k0 as i64,
         parent,
         stride as i64,
-    )
-    .map_err(|e| Decline::new(e.to_string()))?;
+    )?;
     let req = Request {
         runs: Some(Some(vec![Run::Float(grid)])),
         dtype: Some(Some(cdtype)),
@@ -595,7 +577,7 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>, limit: usize) -> Result<C
         limit,
         ..Request::default()
     };
-    made(request::get_coord(&req))
+    Ok(request::get_coord(&req)?)
 }
 
 /// The DASDAE kernel.
@@ -662,36 +644,27 @@ impl Kernel for Dasdae {
 
 /// The dascore definitions the kernel stands for.
 pub const MIRRORS: &[Mirror] = &[
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.dasdae.core.DASDAEV1.get_metadata",
-    ),
-    Mirror::attr("read_array", "dascore.io.dasdae.core.DASDAEV1.read_array"),
-    Mirror::attr(
-        "_prepare_array_reader",
-        "dascore.io.dasdae.core.DASDAEV1._prepare_array_reader",
-    ),
-    Mirror::attr(
-        "_prepare_read",
-        "dascore.io.dasdae.core.DASDAEV1._prepare_read",
-    ),
-    Mirror::attr("scan", "dascore.io.core.FiberIO.scan"),
-    Mirror::attr("read", "dascore.io.core.FiberIO.read"),
-    Mirror::function("dascore.io.dasdae.utils._get_contents_from_patch_groups_generic"),
-    Mirror::function("dascore.io.dasdae.utils._get_metadata_from_group"),
-    Mirror::function("dascore.io.dasdae.utils._get_coords"),
-    Mirror::function("dascore.io.dasdae.utils._get_dims"),
-    Mirror::function("dascore.io.dasdae.utils._read_coord"),
-    Mirror::function("dascore.io.dasdae.utils._read_stored_coord"),
-    Mirror::function("dascore.io.dasdae.utils.read_grid_fields"),
-    Mirror::function("dascore.io.dasdae.utils._node_step"),
-    Mirror::function("dascore.io.dasdae.utils._read_array"),
-    Mirror::function("dascore.io.dasdae.utils._read_array_sample"),
-    Mirror::function("dascore.io.dasdae.utils._is_legacy_file"),
-    Mirror::function("dascore.io.dasdae.utils._is_legacy_group"),
-    Mirror::function("dascore.io.dasdae.utils._get_patch_group"),
-    Mirror::function("dascore.io.utils.slice_dataset"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.io.utils.resolve_keyed_source"),
-    Mirror::function("dascore.utils.array.convert_bytes_to_strings"),
+    Mirror("dascore.io.dasdae.core.DASDAEV1.get_metadata"),
+    Mirror("dascore.io.dasdae.core.DASDAEV1.read_array"),
+    Mirror("dascore.io.dasdae.core.DASDAEV1._prepare_array_reader"),
+    Mirror("dascore.io.dasdae.core.DASDAEV1._prepare_read"),
+    Mirror("dascore.io.core.FiberIO.scan"),
+    Mirror("dascore.io.core.FiberIO.read"),
+    Mirror("dascore.io.dasdae.utils._get_contents_from_patch_groups_generic"),
+    Mirror("dascore.io.dasdae.utils._get_metadata_from_group"),
+    Mirror("dascore.io.dasdae.utils._get_coords"),
+    Mirror("dascore.io.dasdae.utils._get_dims"),
+    Mirror("dascore.io.dasdae.utils._read_coord"),
+    Mirror("dascore.io.dasdae.utils._read_stored_coord"),
+    Mirror("dascore.io.dasdae.utils.read_grid_fields"),
+    Mirror("dascore.io.dasdae.utils._node_step"),
+    Mirror("dascore.io.dasdae.utils._read_array"),
+    Mirror("dascore.io.dasdae.utils._read_array_sample"),
+    Mirror("dascore.io.dasdae.utils._is_legacy_file"),
+    Mirror("dascore.io.dasdae.utils._is_legacy_group"),
+    Mirror("dascore.io.dasdae.utils._get_patch_group"),
+    Mirror("dascore.io.utils.slice_dataset"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.io.utils.resolve_keyed_source"),
+    Mirror("dascore.utils.array.convert_bytes_to_strings"),
 ];

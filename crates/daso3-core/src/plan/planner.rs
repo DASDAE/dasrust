@@ -289,7 +289,7 @@ impl<T: Label> Planner<T> {
             relabel: vec![],
             mod_after,
         };
-        planner.fit_grids(max_shift);
+        planner.fit_grids(max_shift)?;
         Ok(planner)
     }
 
@@ -311,7 +311,7 @@ impl<T: Label> Planner<T> {
     }
 
     /// Each stretch's grid (`_fit_grids`).
-    fn fit_grids(&mut self, max_shift: f64) {
+    fn fit_grids(&mut self, max_shift: f64) -> Result<()> {
         let codes: Vec<i64> = self.kept.codes.iter().map(|&c| c as i64).collect();
         let own = self.kept_of(&self.rows.own);
         let narrow = self.kept_of(&self.rows.narrow);
@@ -336,9 +336,10 @@ impl<T: Label> Planner<T> {
             self.kinds.label_ticks,
             self.kinds.label_time,
             max_shift,
-        );
+        )?;
         self.grids = grids;
         self.relabel = relabel;
+        Ok(())
     }
 }
 

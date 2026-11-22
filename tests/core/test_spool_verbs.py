@@ -770,3 +770,21 @@ class TestCounterpartD3c:
             return _shown(dc.spool([patch]).chunk(x=None))
 
         both(run_it)
+
+
+class TestReviewT2:
+    """The T2 counterpart review's accepted finding, against dascore."""
+
+    def test_stretch_too_long_to_number(self):
+        """A stretch longer than int64 numbers its step refuses (finding 3)."""
+        n = 2**62 + 1024
+
+        def run_it(dc):
+            time = dc.get_coord(
+                start=np.datetime64(0, "ns"), step=np.timedelta64(1, "ns"), shape=(n,)
+            )
+            data = np.broadcast_to(np.array(0, dtype="uint8"), (n,))
+            patch = dc.Patch(data=data, coords={"time": time}, dims=("time",))
+            return dc.spool([patch]).chunk(time=None)
+
+        both(run_it)

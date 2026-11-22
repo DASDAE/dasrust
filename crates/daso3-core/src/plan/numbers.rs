@@ -94,50 +94,6 @@ pub fn floor_div(a: i128, b: i128) -> Option<i128> {
     }
 }
 
-/// numpy's `rint`: to the nearest, ties to even.
-pub fn rint(x: f64) -> f64 {
-    x.round_ties_even()
-}
-
-/// Python's `math.gcd` of ints.
-pub fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a as i128
-}
-
-/// Python's `divmod` of ints: floor quotient, remainder of the divisor's sign.
-pub fn divmod(a: i128, b: i128) -> (i128, i128) {
-    let q = floor_div(a, b).expect("a nonzero divisor");
-    (q, a - q * b)
-}
-/// The closest fraction to `num / den` with a denominator at most `limit`
-/// (Python's `Fraction.limit_denominator`); `den` is positive.
-pub fn limit_denominator(num: i128, den: i128, limit: i128) -> (i128, i128) {
-    if den <= limit {
-        return (num, den);
-    }
-    let (mut p0, mut q0, mut p1, mut q1) = (0i128, 1i128, 1i128, 0i128);
-    let (mut n, mut d) = (num, den);
-    loop {
-        let a = floor_div(n, d).expect("a nonzero denominator");
-        let q2 = q0 + a * q1;
-        if q2 > limit {
-            break;
-        }
-        (p0, q0, p1, q1) = (p1, q1, p0 + a * p1, q2);
-        (n, d) = (d, n - a * d);
-    }
-    let k = floor_div(limit - q0, q1).expect("a nonzero denominator");
-    if 2 * d * (q0 + k * q1) <= den {
-        (p1, q1)
-    } else {
-        (p0 + k * p1, q0 + k * q1)
-    }
-}
-
 /// Fewest significant digits in a step or in its rate; 99 for neither
 /// (`chunk_plan._roundness`, from the same twelve-digit spelling).
 pub fn roundness(step: f64) -> i64 {
@@ -397,17 +353,6 @@ pub fn search<A: Copy>(array: &[A], key: A, right: bool, less: impl Fn(A, A) -> 
         }
     }
     lo
-}
-
-/// Python's `round` of a fraction: to the nearest, ties to even.
-pub fn round_fraction(num: i128, den: i128) -> i128 {
-    let (q, r) = divmod(num, den);
-    match (2 * r).cmp(&den.abs()) {
-        Ordering::Less => q,
-        Ordering::Greater => q + 1,
-        Ordering::Equal if q % 2 == 0 => q,
-        Ordering::Equal => q + 1,
-    }
 }
 
 /// A float's exact ratio (`float.as_integer_ratio`), where i128 holds it.

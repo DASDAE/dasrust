@@ -16,6 +16,7 @@ use daso3_core::relation::{Family, Kind};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
+use super::report::{convert, convertible};
 use super::{State, dascore_error, spool_of, state};
 
 /// The names a base's selectors resolve against.
@@ -251,7 +252,6 @@ fn attr_pred(
 /// stored kinds: candidacy as SQL converts them, and the replay as the
 /// loaded patch will.
 struct Range {
-    family: Family,
     candidacy: CoordRange,
     replay: CoordRange,
 }
@@ -292,38 +292,6 @@ fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Optio
         }
     }
     Ok(out)
-}
-
-fn convertible(py: Python<'_>, to: &str, from: &str) -> PyResult<bool> {
-    let units = py.import("dascore.units")?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("to_units", to)?;
-    kwargs.set_item("from_units", from)?;
-    match units.getattr("convert_units")?.call((1.0,), Some(&kwargs)) {
-        Ok(_) => Ok(true),
-        Err(e)
-            if e.is_instance(
-                py,
-                &python!(py, "dascore.exceptions", "UnitError")?
-                    .cast::<pyo3::types::PyType>()?
-                    .clone(),
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-fn convert(py: Python<'_>, value: &Bound<'_, PyAny>, to: &str, from: &str) -> PyResult<Py<PyAny>> {
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("to_units", to)?;
-    kwargs.set_item("from_units", from)?;
-    Ok(py
-        .import("dascore.units")?
-        .getattr("convert_units")?
-        .call((value,), Some(&kwargs))?
-        .unbind())
 }
 
 fn coord_range(
@@ -382,7 +350,6 @@ fn coord_range(
             by_unit: None,
         };
         return Ok(Range {
-            family,
             candidacy: range.clone(),
             replay: range,
         });
@@ -417,10 +384,10 @@ fn coord_range(
         let mut span = Span { lo: None, hi: None };
         for (is_lo, b, units) in &sides {
             let v = match units {
-                None => b.clone().unbind(),
+                None => b.clone(),
                 Some(u) => convert(py, b, unit, u)?,
             };
-            let v = bound_of(family, v.bind(py))?;
+            let v = bound_of(family, &v)?;
             if *is_lo {
                 span.lo = v;
             } else {
@@ -457,11 +424,7 @@ fn coord_range(
             by_unit: Some(by_unit),
         }
     };
-    Ok(Range {
-        family,
-        candidacy,
-        replay,
-    })
+    Ok(Range { candidacy, replay })
 }
 
 /// Select as dascore's `Spool.select` does, without an inventory.
@@ -607,7 +570,6 @@ pub fn spool_select<'py>(
                 name: Arc::from(name.as_str()),
                 test: CoordTest::Overlap(range.candidacy),
             }));
-            let _ = range.family;
             sel.push((Arc::from(name.as_str()), Sel::Range(range.replay)));
             let numeric = names
                 .meta
@@ -887,10 +849,10 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
         let mag = magnitude.into_pyobject(py)?.into_any();
         let ticks = convert(py, &mag, "s", &units)
             .ok()
-            .and_then(|s| seconds_ticks(py, s.bind(py)));
+            .and_then(|s| seconds_ticks(py, &s));
         let mut by_unit = vec![];
         for u in stored.iter().flatten() {
-            if let Ok(m) = convert(py, &mag, u, &units).and_then(|m| m.extract::<f64>(py)) {
+            if let Ok(m) = convert(py, &mag, u, &units).and_then(|m| m.extract::<f64>()) {
                 by_unit.push((Arc::from(u.as_str()), m));
             }
         }

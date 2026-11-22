@@ -8,7 +8,7 @@ use daso3_core::plan::report::{self, Args, Cell, Labels, Report, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Family;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString};
 
 use super::{State, dascore_error, state};
 use crate::convert::numpy;
@@ -62,21 +62,41 @@ impl Units for PyUnits<'_> {
     fn convert(&mut self, values: &[f64], from: &str, to: &str) -> PlanResult<Vec<f64>> {
         let py = self.py;
         let run = || -> PyResult<Vec<f64>> {
-            let array = numpy(py)?
-                .getattr("asarray")?
-                .call1((PyList::new(py, values)?, "float64"))?;
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("to_units", to)?;
-            kwargs.set_item("from_units", from)?;
-            let out =
-                python!(py, "dascore.units", "convert_units")?.call((array,), Some(&kwargs))?;
-            numpy(py)?
-                .getattr("asarray")?
-                .call1((out, "float64"))?
+            let asarray = numpy(py)?.getattr("asarray")?;
+            let array = asarray.call1((PyList::new(py, values)?, "float64"))?;
+            asarray
+                .call1((convert(py, &array, to, from)?, "float64"))?
                 .call_method0("tolist")?
                 .extract()
         };
         run().map_err(|e| held(&mut self.failed, e))
+    }
+}
+
+/// A value in other units, converted by dascore.
+pub fn convert<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+    to: &str,
+    from: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("to_units", to)?;
+    kwargs.set_item("from_units", from)?;
+    python!(py, "dascore.units", "convert_units")?.call((value,), Some(&kwargs))
+}
+
+/// Whether dascore converts `from` to `to`.
+pub fn convertible(py: Python<'_>, to: &str, from: &str) -> PyResult<bool> {
+    match convert(py, &1.0f64.into_pyobject(py)?.into_any(), to, from) {
+        Ok(_) => Ok(true),
+        Err(e)
+            if e.value(py)
+                .is_instance(python!(py, "dascore.exceptions", "UnitError")?)? =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -107,7 +127,8 @@ impl<'py> PyTolerances<'py> {
         }
     }
 
-    fn read(&mut self) -> PyResult<f64> {
+    /// The tolerance as dascore reads it, and the resolved `max_shift`.
+    pub fn read(&mut self) -> PyResult<f64> {
         let py = self.py;
         if let Some(given) = &self.given {
             let kwargs = PyDict::new(py);
@@ -232,10 +253,7 @@ pub fn source_runs(
     name: &str,
 ) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
     use daso3_core::coords::Coord;
-    let mut local = false;
-    for r in s.residuals.bind(py).iter() {
-        local |= r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()?;
-    }
+    let local = s.local(py)?;
     let mut out = std::collections::HashMap::new();
     for i in daso3_core::plan::along::unread_runs(rel, name, local) {
         let patch = match super::load::patch(py, s, rel, i) {
@@ -343,7 +361,6 @@ fn steps<'py>(
 /// The frame column a report carries, its units re-spelled where planning
 /// re-spelled them.
 fn carried_column<'py>(
-    py: Python<'py>,
     frame: &Bound<'py, PyAny>,
     rep: &Report,
     name: &str,
@@ -355,16 +372,13 @@ fn carried_column<'py>(
     }
     let series = series.call_method0("copy")?;
     let values: Vec<Option<String>> = series.call_method0("tolist")?.extract().unwrap_or_default();
-    let mut changed = false;
     for (i, u) in rep.units.iter().enumerate() {
         if let Some(u) = u
             && values.get(i).and_then(|x| x.as_deref()) != Some(&**u)
         {
             series.getattr("iloc")?.set_item(i, &**u)?;
-            changed = true;
         }
     }
-    let _ = (changed, py);
     Ok(series)
 }
 
@@ -464,7 +478,7 @@ pub fn get_gaps<'py>(
     let carried: Vec<(String, Bound<'py, PyAny>)> = rep
         .carried
         .iter()
-        .map(|c| Ok((c.clone(), carried_column(py, &frame, &rep, &dim, c)?)))
+        .map(|c| Ok((c.clone(), carried_column(&frame, &rep, &dim, c)?)))
         .collect::<PyResult<_>>()?;
     let mut columns: Vec<String> = names.to_vec();
     columns.extend(["gap_size", "missing", "group_id"].map(String::from));
@@ -562,7 +576,7 @@ pub fn get_coverage<'py>(
     let carried: Vec<(String, Bound<'py, PyAny>)> = rep
         .carried
         .iter()
-        .map(|c| Ok((c.clone(), carried_column(py, &frame, &rep, &dim, c)?)))
+        .map(|c| Ok((c.clone(), carried_column(&frame, &rep, &dim, c)?)))
         .collect::<PyResult<_>>()?;
     let mut columns: Vec<String> = names.to_vec();
     columns.extend(
@@ -661,7 +675,6 @@ pub fn get_coverage<'py>(
     out.set_item("coverage", coverage)?;
     let reset = PyDict::new(py);
     reset.set_item("drop", true)?;
-    let _ = PyTuple::empty(py);
     out.get_item(columns_list)?
         .call_method("reset_index", (), Some(&reset))
 }

@@ -51,18 +51,6 @@ impl Ends {
     }
 }
 
-/// Row `i`'s value of a bound column, None where null.
-pub fn get(b: &Bounds, i: usize) -> Option<Bound> {
-    if b.is_null(i) {
-        return None;
-    }
-    Some(match b {
-        Bounds::Num(a) => Bound::Num(a.value(i)),
-        Bounds::Ticks(a) => Bound::Ticks(a.value(i)),
-        Bounds::Str(a) => Bound::Str(a.value(i).into()),
-    })
-}
-
 /// Every presented column's ends, keyed by the row's position before any
 /// selection.
 pub struct Snapshot {
@@ -79,7 +67,7 @@ impl Snapshot {
             }
             for i in 0..state.len() {
                 if col.held(i) {
-                    ends.insert((c, state.at[i]), (get(&col.lo, i), get(&col.hi, i)));
+                    ends.insert((c, state.at[i]), (col.lo.get(i), col.hi.get(i)));
                 }
             }
         }

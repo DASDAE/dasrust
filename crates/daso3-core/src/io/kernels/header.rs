@@ -5,12 +5,8 @@
 
 use super::found::{Field, Fields};
 use crate::io::detect::py;
-use crate::io::h5::{Attrs, Decline, Result, Value};
+use crate::io::h5::{Attrs, Decline, Result, Value, declined};
 use crate::values::Num;
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
 
 /// An attribute, declined where it is missing.
 pub fn need<'a>(attrs: &'a Attrs, name: &str) -> Result<&'a Value> {

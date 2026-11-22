@@ -11,48 +11,16 @@ use std::sync::Arc;
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, float_of, items, need, text_of};
-use super::{Kernel, read_numbers};
+use super::{Kernel, child, dtype_of, manager, members, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build::Step;
 use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, read};
+use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined, read};
 use crate::io::readers::Mirror;
-use crate::manager::CoordManager;
-use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::reduce::{mean, tukey_fence};
 use crate::values::{Column, FloatTy, Frac, Num, Store, TimeTy};
-
-fn declined<T>(why: impl Into<String>) -> Result<T> {
-    Err(Decline::new(why))
-}
-
-fn members(obj: &Obj) -> Result<Vec<(String, bool)>> {
-    match obj.listed()? {
-        Some(m) => Ok(m.to_vec()),
-        None => declined("a dataset where a group belongs"),
-    }
-}
-
-fn child(file: &File, obj: &Obj, name: &str) -> Result<Arc<Obj>> {
-    file.obj(&format!("{}/{name}", obj.path.trim_end_matches('/')))?
-        .ok_or_else(|| Decline::new("a member not found"))
-}
-
-fn made(out: crate::coords::error::Result<Coord>) -> Result<Coord> {
-    out.map_err(|e| Decline::new(e.to_string()))
-}
-
-fn dtype_of(obj: &Obj) -> Result<CoordDType> {
-    let Some(Elem::Num(num, big)) = obj.info().map(|i| i.elem) else {
-        return declined("data of a type not read natively");
-    };
-    Ok(CoordDType {
-        dtype: num.dtype(),
-        big_endian: big,
-    })
-}
 
 /// The values of a numeric attribute array (or scalar), in C order;
 /// declined for float32, whose arithmetic numpy keeps in float32.
@@ -76,34 +44,6 @@ fn at(values: &[Num], i: usize) -> Result<Num> {
         .get(i)
         .copied()
         .ok_or_else(|| Decline::new("an index past an attribute's values"))
-}
-
-fn manager(
-    inputs: Vec<(&str, Option<&str>, Coord)>,
-    dims: &[&str],
-    limit: usize,
-) -> Result<CoordManager> {
-    let inputs: Vec<Input> = inputs
-        .into_iter()
-        .map(|(name, on, made)| {
-            let coord = made;
-            let form = match on {
-                None => Form::Simple,
-                Some(dim) => Form::Nested {
-                    dims: vec![dim.into()],
-                    shape: coord.shape().to_vec(),
-                },
-            };
-            Input {
-                name: name.into(),
-                form,
-                coord: Some(coord),
-            }
-        })
-        .collect();
-    let dims = dims.iter().map(|d| d.to_string()).collect();
-    get_coord_manager(&inputs, Some(dims), None, &[], limit)
-        .map_err(|e| Decline::new(e.to_string()))
 }
 
 // --- A1: the zones of febus 1 and 2
@@ -333,13 +273,13 @@ fn zone_time(file: &File, zone: &Zone, rows: &Rows, ctx: &Ctx<'_>) -> Result<Coo
         return declined("a start time past range");
     }
     let blocks = cube(zone)?[0];
-    made(request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         start: Some(Some(Num::Time(ns as i64, TimeTy::ns(false)))),
         step: Some(Some(rows.step)),
         shape: Some(Some(vec![(rows.count() * blocks) as usize])),
         limit: ctx.limit,
         ..Request::default()
-    }))
+    })?)
 }
 
 /// A zone's distance coordinate (`_get_distance_coord`).
@@ -354,14 +294,14 @@ fn zone_distance(zone: &Zone, ctx: &mut Ctx<'_>) -> Result<Coord> {
     }
     let start = first.as_f64() * step.as_f64() + origin.as_f64();
     let units = (ctx.units)("m")?;
-    made(request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         start: Some(Some(Num::Float(start, FloatTy::F64))),
         step: Some(Some(Step::Num(step))),
         shape: Some(Some(vec![cube(zone)?[2] as usize])),
         units: Some(units),
         limit: ctx.limit,
         ..Request::default()
-    }))
+    })?)
 }
 
 const ZONE_ATTRS: &[(&str, &str)] = &[
@@ -612,7 +552,7 @@ fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Coo
         None => None,
     };
     let n = values.len();
-    made(request::get_coord(&Request {
+    Ok(request::get_coord(&Request {
         data: Some(Some(Data {
             held: Held::Labels(Arc::new(Store::from_column(&values, vec![n]))),
             units: None,
@@ -621,7 +561,7 @@ fn exactly(values: Column, units: Option<&str>, ctx: &mut Ctx<'_>) -> Result<Coo
         snap: Some(Some(false)),
         limit: ctx.limit,
         ..Request::default()
-    }))
+    })?)
 }
 
 /// The time, distance, temperature and sample span coordinates the G1
@@ -725,14 +665,14 @@ fn g1(file: &File, ctx: &mut Ctx<'_>, mtx: bool) -> Result<Found> {
         };
         let (start, step) = (get("freq_offset_abs")?, get("freq_step")?);
         let units = (ctx.units)("MHz")?;
-        let frequency = made(request::get_coord(&Request {
+        let frequency = request::get_coord(&Request {
             start: Some(Some(Num::PyFloat(start))),
             step: Some(Some(Step::Num(Num::PyFloat(step)))),
             shape: Some(Some(vec![info.shape[2] as usize])),
             units: Some(units),
             limit: ctx.limit,
             ..Request::default()
-        }))?;
+        })?;
         coords = g1_coords(file, ctx)?;
         coords.push(("frequency", None, frequency));
     } else {
@@ -970,13 +910,10 @@ pub const CONSTANTS: &[(&str, Constant)] = &[
 ];
 
 const FIBER_IO: &[Mirror] = &[
-    Mirror::attr("_prepare_read", "dascore.io.core.FiberIO._prepare_read"),
-    Mirror::attr(
-        "_prepare_array_reader",
-        "dascore.io.core.FiberIO._prepare_array_reader",
-    ),
-    Mirror::attr("scan", "dascore.io.core.FiberIO.scan"),
-    Mirror::attr("read", "dascore.io.core.FiberIO.read"),
+    Mirror("dascore.io.core.FiberIO._prepare_read"),
+    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
+    Mirror("dascore.io.core.FiberIO.scan"),
+    Mirror("dascore.io.core.FiberIO.read"),
 ];
 
 /// The dascore definitions the A1 kernel stands for.
@@ -985,43 +922,43 @@ pub const A1_MIRRORS: &[Mirror] = &[
     FIBER_IO[1],
     FIBER_IO[2],
     FIBER_IO[3],
-    Mirror::attr("get_metadata", "dascore.io.febus.core.Febus2.get_metadata"),
-    Mirror::attr("read_array", "dascore.io.febus.core.Febus2.read_array"),
-    Mirror::function("dascore.io.febus.a1utils._get_zone_time"),
-    Mirror::function("dascore.io.febus.a1utils._step_from_ms"),
-    Mirror::function("dascore.io.febus.a1utils._get_block_time"),
-    Mirror::function("dascore.io.febus.a1utils._flatten_febus_info"),
-    Mirror::function("dascore.io.febus.a1utils._get_febus_attrs"),
-    Mirror::function("dascore.io.febus.a1utils._get_time_coord"),
-    Mirror::function("dascore.io.febus.a1utils._get_distance_coord"),
-    Mirror::function("dascore.io.febus.a1utils._get_febus_coord_manager"),
-    Mirror::function("dascore.io.febus.a1utils._yield_attrs_coords"),
-    Mirror::function("dascore.io.febus.a1utils._get_source_patch_key"),
-    Mirror::function("dascore.io.febus.a1utils._read_febus_array"),
-    Mirror::function("dascore.io.utils.drop_blank_attrs"),
-    Mirror::function("dascore.io.utils.step_from_rate"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.io.utils.resolve_keyed_source"),
-    Mirror::function("dascore.utils.misc.maybe_get_items"),
-    Mirror::function("dascore.utils.misc._maybe_unpack"),
-    Mirror::function("dascore.utils.misc.tukey_fence"),
-    Mirror::function("dascore.utils.time.to_exact_fraction"),
-    Mirror::function("dascore.utils.time._seconds_to_ns"),
-    Mirror::function("dascore.utils.time._float_to_timedelta64"),
+    Mirror("dascore.io.febus.core.Febus2.get_metadata"),
+    Mirror("dascore.io.febus.core.Febus2.read_array"),
+    Mirror("dascore.io.febus.a1utils._get_zone_time"),
+    Mirror("dascore.io.febus.a1utils._step_from_ms"),
+    Mirror("dascore.io.febus.a1utils._get_block_time"),
+    Mirror("dascore.io.febus.a1utils._flatten_febus_info"),
+    Mirror("dascore.io.febus.a1utils._get_febus_attrs"),
+    Mirror("dascore.io.febus.a1utils._get_time_coord"),
+    Mirror("dascore.io.febus.a1utils._get_distance_coord"),
+    Mirror("dascore.io.febus.a1utils._get_febus_coord_manager"),
+    Mirror("dascore.io.febus.a1utils._yield_attrs_coords"),
+    Mirror("dascore.io.febus.a1utils._get_source_patch_key"),
+    Mirror("dascore.io.febus.a1utils._read_febus_array"),
+    Mirror("dascore.io.utils.drop_blank_attrs"),
+    Mirror("dascore.io.utils.step_from_rate"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.io.utils.resolve_keyed_source"),
+    Mirror("dascore.utils.misc.maybe_get_items"),
+    Mirror("dascore.utils.misc._maybe_unpack"),
+    Mirror("dascore.utils.misc.tukey_fence"),
+    Mirror("dascore.utils.time.to_exact_fraction"),
+    Mirror("dascore.utils.time._seconds_to_ns"),
+    Mirror("dascore.utils.time._float_to_timedelta64"),
 ];
 
 /// The dascore definitions the G1 kernels share.
 const G1_SHARED: &[Mirror] = &[
-    Mirror::function("dascore.io.febus.g1utils._get_g1_h5_mapped_attrs"),
-    Mirror::function("dascore.io.febus.g1utils._get_g1_h5_base_coords"),
-    Mirror::function("dascore.io.utils.stored_coord"),
-    Mirror::function("dascore.io.utils.slice_dataset"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.utils.misc.maybe_get_items"),
-    Mirror::function("dascore.utils.misc._maybe_unpack"),
-    Mirror::function("dascore.utils.time._array_to_datetime64"),
-    Mirror::function("dascore.utils.time._array_to_timedelta64"),
-    Mirror::function("dascore.utils.time._float_array_to_ns"),
+    Mirror("dascore.io.febus.g1utils._get_g1_h5_mapped_attrs"),
+    Mirror("dascore.io.febus.g1utils._get_g1_h5_base_coords"),
+    Mirror("dascore.io.utils.stored_coord"),
+    Mirror("dascore.io.utils.slice_dataset"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.utils.misc.maybe_get_items"),
+    Mirror("dascore.utils.misc._maybe_unpack"),
+    Mirror("dascore.utils.time._array_to_datetime64"),
+    Mirror("dascore.utils.time._array_to_timedelta64"),
+    Mirror("dascore.utils.time._float_array_to_ns"),
 ];
 
 /// The dascore definitions the BSL kernel stands for.
@@ -1040,16 +977,10 @@ pub const BSL_MIRRORS: &[Mirror] = &[
     G1_SHARED[7],
     G1_SHARED[8],
     G1_SHARED[9],
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.febus.core.FebusBSLH5V1.get_metadata",
-    ),
-    Mirror::attr(
-        "read_array",
-        "dascore.io.febus.core.FebusBSLH5V1.read_array",
-    ),
-    Mirror::function("dascore.io.febus.g1utils._get_bsl_coords"),
-    Mirror::function("dascore.io.febus.g1utils._get_bsl_attrs"),
+    Mirror("dascore.io.febus.core.FebusBSLH5V1.get_metadata"),
+    Mirror("dascore.io.febus.core.FebusBSLH5V1.read_array"),
+    Mirror("dascore.io.febus.g1utils._get_bsl_coords"),
+    Mirror("dascore.io.febus.g1utils._get_bsl_attrs"),
 ];
 
 /// The dascore definitions the MTX kernel stands for.
@@ -1068,17 +999,11 @@ pub const MTX_MIRRORS: &[Mirror] = &[
     G1_SHARED[7],
     G1_SHARED[8],
     G1_SHARED[9],
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.febus.core.FebusMTXH5V1.get_metadata",
-    ),
-    Mirror::attr(
-        "read_array",
-        "dascore.io.febus.core.FebusMTXH5V1.read_array",
-    ),
-    Mirror::function("dascore.io.febus.g1utils._get_mtx_attrs"),
-    Mirror::function("dascore.io.febus.g1utils._get_mtx_frequency"),
-    Mirror::function("dascore.io.febus.g1utils._get_mtx_coords"),
+    Mirror("dascore.io.febus.core.FebusMTXH5V1.get_metadata"),
+    Mirror("dascore.io.febus.core.FebusMTXH5V1.read_array"),
+    Mirror("dascore.io.febus.g1utils._get_mtx_attrs"),
+    Mirror("dascore.io.febus.g1utils._get_mtx_frequency"),
+    Mirror("dascore.io.febus.g1utils._get_mtx_coords"),
 ];
 
 /// The dascore definitions the T1 kernel stands for.
@@ -1087,20 +1012,17 @@ pub const T1_MIRRORS: &[Mirror] = &[
     FIBER_IO[1],
     FIBER_IO[2],
     FIBER_IO[3],
-    Mirror::attr(
-        "get_metadata",
-        "dascore.io.febus.core.FebusT1V1.get_metadata",
-    ),
-    Mirror::attr("read_array", "dascore.io.febus.core.FebusT1V1.read_array"),
-    Mirror::function("dascore.io.febus.t1utils._get_distance_coord"),
-    Mirror::function("dascore.io.febus.t1utils._get_time_coord"),
-    Mirror::function("dascore.io.febus.t1utils._seconds"),
-    Mirror::function("dascore.io.febus.t1utils._get_coords"),
-    Mirror::function("dascore.io.febus.t1utils._get_t1_attrs"),
-    Mirror::function("dascore.io.febus.t1utils._scan_t1"),
-    Mirror::function("dascore.io.utils.drop_blank_attrs"),
-    Mirror::function("dascore.io.utils.stored_coord"),
-    Mirror::function("dascore.io.utils.slice_dataset"),
-    Mirror::function("dascore.io.utils.windows_to_slices"),
-    Mirror::function("dascore.utils.misc.maybe_get_items"),
+    Mirror("dascore.io.febus.core.FebusT1V1.get_metadata"),
+    Mirror("dascore.io.febus.core.FebusT1V1.read_array"),
+    Mirror("dascore.io.febus.t1utils._get_distance_coord"),
+    Mirror("dascore.io.febus.t1utils._get_time_coord"),
+    Mirror("dascore.io.febus.t1utils._seconds"),
+    Mirror("dascore.io.febus.t1utils._get_coords"),
+    Mirror("dascore.io.febus.t1utils._get_t1_attrs"),
+    Mirror("dascore.io.febus.t1utils._scan_t1"),
+    Mirror("dascore.io.utils.drop_blank_attrs"),
+    Mirror("dascore.io.utils.stored_coord"),
+    Mirror("dascore.io.utils.slice_dataset"),
+    Mirror("dascore.io.utils.windows_to_slices"),
+    Mirror("dascore.utils.misc.maybe_get_items"),
 ];

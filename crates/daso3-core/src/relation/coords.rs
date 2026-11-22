@@ -66,6 +66,39 @@ impl Bounds {
             Bounds::Str(a) => a.is_null(i),
         }
     }
+
+    /// Row `i`'s value, None where null.
+    pub fn get(&self, i: usize) -> Option<Bound> {
+        if self.is_null(i) {
+            return None;
+        }
+        Some(match self {
+            Bounds::Num(a) => Bound::Num(a.value(i)),
+            Bounds::Ticks(a) => Bound::Ticks(a.value(i)),
+            Bounds::Str(a) => Bound::Str(a.value(i).into()),
+        })
+    }
+
+    /// A family's column of values, null where a value is of another.
+    pub fn of(family: Family, values: impl IntoIterator<Item = Option<Bound>>) -> Bounds {
+        let values = values.into_iter();
+        match family {
+            Family::Num => Bounds::Num(Float64Array::from_iter(values.map(|b| match b {
+                Some(Bound::Num(x)) => Some(x),
+                _ => None,
+            }))),
+            Family::Time | Family::Dur => {
+                Bounds::Ticks(Int64Array::from_iter(values.map(|b| match b {
+                    Some(Bound::Ticks(x)) => Some(x),
+                    _ => None,
+                })))
+            }
+            Family::Str => Bounds::Str(StringArray::from_iter(values.map(|b| match b {
+                Some(Bound::Str(x)) => Some(x.to_string()),
+                _ => None,
+            }))),
+        }
+    }
 }
 
 /// One coordinate name in one family.
@@ -131,24 +164,8 @@ impl CoordCol {
         defs: &Defs,
     ) -> CoordCol {
         let held: Vec<Option<&Def>> = def.iter().map(|c| c.map(|c| defs.get(c))).collect();
-        let bound = |pick: &dyn Fn(&Def) -> Option<Bound>| -> Bounds {
-            let values = held.iter().map(|d| d.and_then(pick));
-            match family {
-                Family::Num => Bounds::Num(Float64Array::from_iter(values.map(|b| match b {
-                    Some(Bound::Num(x)) => Some(x),
-                    _ => None,
-                }))),
-                Family::Time | Family::Dur => {
-                    Bounds::Ticks(Int64Array::from_iter(values.map(|b| match b {
-                        Some(Bound::Ticks(x)) => Some(x),
-                        _ => None,
-                    })))
-                }
-                Family::Str => Bounds::Str(StringArray::from_iter(values.map(|b| match b {
-                    Some(Bound::Str(x)) => Some(x.to_string()),
-                    _ => None,
-                }))),
-            }
+        let bound = |pick: &dyn Fn(&Def) -> Option<Bound>| {
+            Bounds::of(family, held.iter().map(|d| d.and_then(pick)))
         };
         let term = |i: usize| {
             ints(

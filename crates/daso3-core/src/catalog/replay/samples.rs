@@ -3,7 +3,7 @@
 //! is known to keep where they are followed. It never drops a row; a row
 //! it empties states no envelope and is marked empty.
 
-use super::ends::{Ends, get};
+use super::ends::Ends;
 use super::track::Tracker;
 use super::{Sel, State};
 use crate::relation::defs::Bound;
@@ -84,7 +84,7 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
         let (mut los, mut his, mut steps) =
             (Ends::of(&col.lo), Ends::of(&col.hi), Ends::of(&col.step));
         for i in (0..n).filter(|&i| col.held(i)) {
-            let ends = (get(&col.lo, i), get(&col.hi, i), get(&col.step, i));
+            let ends = (col.lo.get(i), col.hi.get(i), col.step.get(i));
             let (new, old) = match ends {
                 _ if lost[i] => continue,
                 (Some(Bound::Num(lo)), Some(Bound::Num(hi)), Some(Bound::Num(step))) => {

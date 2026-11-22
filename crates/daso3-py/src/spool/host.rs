@@ -197,17 +197,7 @@ impl Host for PyHost<'_> {
 
     fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool, IndexError> {
         let py = self.py;
-        let out = (|| -> PyResult<bool> {
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("to_units", to)?;
-            kwargs.set_item("from_units", from)?;
-            let refused = python!(py, "dascore.exceptions", "UnitError")?;
-            match python!(py, "dascore.units", "convert_units")?.call((1.0,), Some(&kwargs)) {
-                Ok(_) => Ok(true),
-                Err(e) if e.value(py).is_instance(refused)? => Ok(false),
-                Err(e) => Err(e),
-            }
-        })();
+        let out = super::report::convertible(py, to, from);
         self.keep(out)
     }
 

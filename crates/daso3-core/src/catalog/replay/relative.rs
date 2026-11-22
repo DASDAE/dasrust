@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::ends::{Ends, get};
+use super::ends::Ends;
 use super::rebuild::{extremes, row_coord, select};
 use super::{Amount, Rel, Sel, Selection, State, named};
 use crate::relation::defs::Bound;
@@ -278,7 +278,7 @@ pub fn replay(state: &mut State, selection: &Selection, uncertain: &Uncertain) {
             let units = col.units.is_valid(i).then(|| col.units.value(i));
             let doubt = blind.is_some_and(|b| b.contains(&state.at[i]));
             let how = (units, doubt);
-            match (get(&col.lo, i), get(&col.hi, i)) {
+            match (col.lo.get(i), col.hi.get(i)) {
                 (Some(Bound::Num(min)), Some(Bound::Num(max))) if narrow => {
                     let (min, max) = (min as f32, max as f32);
                     let tiny = |l: f32, r: f32| {

@@ -182,7 +182,7 @@ pub fn union(parts: &[Part<'_>]) -> (Relation, Vec<Origin>) {
         let (rel, i) = at(o);
         side.insert(k as i64 + 1, rel.side.get(rel.rows.patch_row.value(i)));
     }
-    let coords = coords_of(parts, &origins, &remap, &defs);
+    let coords = coords_of(parts, &origins, &remap);
     let attrs = attrs_of(parts, &origins);
     let rel = Relation {
         rows: out_rows,
@@ -195,12 +195,7 @@ pub fn union(parts: &[Part<'_>]) -> (Relation, Vec<Origin>) {
 }
 
 /// The coordinate columns of a name and family, unified across parts.
-fn coords_of(
-    parts: &[Part<'_>],
-    origins: &[Origin],
-    remap: &[Vec<u32>],
-    defs: &Defs,
-) -> Vec<CoordCol> {
+fn coords_of(parts: &[Part<'_>], origins: &[Origin], remap: &[Vec<u32>]) -> Vec<CoordCol> {
     let mut keys: Vec<(Arc<str>, Family)> = vec![];
     for o in origins {
         for c in &parts[o.part].rel.coords {
@@ -234,31 +229,12 @@ fn coords_of(
                         .map(|h| h.and_then(|(c, i, _)| f(c).is_valid(i).then(|| f(c).value(i)))),
                 )
             };
-            let bounds = |f: fn(&CoordCol) -> &Bounds| -> Bounds {
-                match family {
-                    Family::Num => Bounds::Num(Float64Array::from_iter(held.iter().map(|h| {
-                        h.and_then(|(c, i, _)| match f(c) {
-                            Bounds::Num(a) => a.is_valid(i).then(|| a.value(i)),
-                            _ => None,
-                        })
-                    }))),
-                    Family::Time | Family::Dur => {
-                        Bounds::Ticks(Int64Array::from_iter(held.iter().map(|h| {
-                            h.and_then(|(c, i, _)| match f(c) {
-                                Bounds::Ticks(a) => a.is_valid(i).then(|| a.value(i)),
-                                _ => None,
-                            })
-                        })))
-                    }
-                    Family::Str => Bounds::Str(StringArray::from_iter(held.iter().map(|h| {
-                        h.and_then(|(c, i, _)| match f(c) {
-                            Bounds::Str(a) => a.is_valid(i).then(|| a.value(i).to_string()),
-                            _ => None,
-                        })
-                    }))),
-                }
+            let bounds = |f: fn(&CoordCol) -> &Bounds| {
+                Bounds::of(
+                    family,
+                    held.iter().map(|h| h.and_then(|(c, i, _)| f(c).get(i))),
+                )
             };
-            let _ = defs;
             CoordCol {
                 name: name.clone(),
                 family,

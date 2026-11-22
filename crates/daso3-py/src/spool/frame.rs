@@ -144,13 +144,11 @@ fn mapped<'py>(
     values: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let pd = pandas(py)?;
-    let keys = PyList::new(py, held)?;
     let mapping = PyDict::new(py);
     for (k, v) in held.iter().zip(values) {
         mapping.set_item(k, v)?;
     }
     let rows: Vec<usize> = (0..n).collect();
-    let _ = keys;
     let series = pd.getattr("Series")?.call1((PyList::new(py, rows)?,))?;
     series.call_method1("map", (mapping,))
 }
@@ -328,7 +326,6 @@ pub fn frame<'py>(
             cols.push((units_name, column));
             let hot_name = &**name == "time" || &**name == "distance";
             if hot_name {
-                let column = format!("{name}_min");
                 let family = if &**name == "time" {
                     Family::Time
                 } else {
@@ -342,19 +339,16 @@ pub fn frame<'py>(
                 if !all_null {
                     continue;
                 }
-                let rows: Vec<usize> = held.iter().map(|(i, _)| *i).collect();
-                let replaced = envelopes(py, (n, &rows, &held), (nc, &cheld), &mut texts)?;
+                let replaced = envelopes(py, (n, &held), (nc, &cheld), &mut texts)?;
                 for (suffix, values) in ["_min", "_max", "_step"].iter().zip(replaced) {
                     let key = format!("{name}{suffix}");
                     cols[at[&key]].1 = values;
                 }
-                let _ = column;
                 continue;
             }
-            let rows: Vec<usize> = held.iter().map(|(i, _)| *i).collect();
             for (suffix, values) in ["_min", "_max", "_step"].iter().zip(envelopes(
                 py,
-                (n, &rows, &held),
+                (n, &held),
                 (nc, &cheld),
                 &mut texts,
             )?) {
@@ -509,7 +503,7 @@ fn attr_object<'py>(
 /// each of the dtype its candidates' values give.
 fn envelopes<'py>(
     py: Python<'py>,
-    (n, rows, held): (usize, &[usize], &[(usize, &CoordCol)]),
+    (n, held): (usize, &[(usize, &CoordCol)]),
     (nc, cheld): (usize, &[(usize, &CoordCol)]),
     texts: &mut Texts<'py>,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
@@ -534,7 +528,6 @@ fn envelopes<'py>(
         }
         Ok::<_, PyErr>(out)
     };
-    let _ = rows;
     let mut out = vec![];
     for which in 0..3 {
         // a trim can blank every value, which keeps the candidates' dtype

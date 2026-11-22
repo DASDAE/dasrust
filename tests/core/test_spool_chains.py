@@ -14,13 +14,13 @@ from core.spool_cases import (
 class TestSpoolChains:
     """Every seeded spool chain gives the same results, errors and warnings."""
 
-    def test_seeded(self, seed, tmp_path):
+    def test_seeded(self, spool_seed, tmp_path):
         """One spool case and up to six spool operations, through both."""
-        case, steps = spool_chain(seed)
+        case, steps = spool_chain(spool_seed)
         both(run_spool_chain, case, steps, tmp_path)
 
 
-# Seeds of the update chains, as many as the default run's tenth.
+# Seeds of the update chains, a fifth of the default spool chains.
 UPDATE_SEEDS = range(200)
 
 

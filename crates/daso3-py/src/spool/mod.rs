@@ -106,6 +106,17 @@ impl State {
         }
     }
 
+    /// Whether a selection is by samples or relative, which resolves
+    /// against each whole patch.
+    pub fn local(&self, py: Python<'_>) -> PyResult<bool> {
+        for r in self.residuals.bind(py).iter() {
+            if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The failure a selector left for the rows, raised now.
     pub fn check(&self, py: Python<'_>) -> PyResult<()> {
         match &self.failed {
@@ -390,70 +401,33 @@ fn method<'py>(py: Python<'py>, func: Bound<'py, PyAny>) -> PyResult<Bound<'py, 
 
 /// The verbs daso3 defines, by name.
 fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
-    Ok(vec![
-        ("__init__", wrap_pyfunction!(spool_init, py)?.into_any()),
-        ("__len__", wrap_pyfunction!(spool_len, py)?.into_any()),
-        ("__iter__", wrap_pyfunction!(spool_iter, py)?.into_any()),
-        (
-            "__getitem__",
-            wrap_pyfunction!(spool_getitem, py)?.into_any(),
-        ),
-        (
-            "get_contents",
-            wrap_pyfunction!(get_contents, py)?.into_any(),
-        ),
-        (
-            "select",
-            wrap_pyfunction!(select::spool_select, py)?.into_any(),
-        ),
-        (
-            "unselect",
-            wrap_pyfunction!(select::spool_unselect, py)?.into_any(),
-        ),
-        ("sort", wrap_pyfunction!(spool_sort, py)?.into_any()),
-        (
-            "update",
-            wrap_pyfunction!(directory::spool_update, py)?.into_any(),
-        ),
-        (
-            "split",
-            wrap_pyfunction!(split::spool_split, py)?.into_any(),
-        ),
-        (
-            "iterate",
-            wrap_pyfunction!(iterate::spool_iterate, py)?.into_any(),
-        ),
-        (
-            "load",
-            wrap_pyfunction!(iterate::spool_load, py)?.into_any(),
-        ),
-        ("map", wrap_pyfunction!(iterate::spool_map, py)?.into_any()),
-        (
-            "get_gaps",
-            wrap_pyfunction!(report::get_gaps, py)?.into_any(),
-        ),
-        (
-            "chunk",
-            wrap_pyfunction!(chunk::spool_chunk, py)?.into_any(),
-        ),
-        (
-            "concatenate",
-            wrap_pyfunction!(chunk::spool_concatenate, py)?.into_any(),
-        ),
-        (
-            "__add__",
-            wrap_pyfunction!(union::spool_add, py)?.into_any(),
-        ),
-        ("__eq__", wrap_pyfunction!(union::spool_eq, py)?.into_any()),
-        (
-            "__reduce__",
-            wrap_pyfunction!(pickle::spool_reduce, py)?.into_any(),
-        ),
-        (
-            "get_coverage",
-            wrap_pyfunction!(report::get_coverage, py)?.into_any(),
-        ),
-    ])
+    macro_rules! verbs {
+        ($($name:literal: $func:path,)*) => {
+            Ok(vec![$(($name, wrap_pyfunction!($func, py)?.into_any()),)*])
+        };
+    }
+    verbs! {
+        "__init__": spool_init,
+        "__len__": spool_len,
+        "__iter__": spool_iter,
+        "__getitem__": spool_getitem,
+        "get_contents": get_contents,
+        "select": select::spool_select,
+        "unselect": select::spool_unselect,
+        "sort": spool_sort,
+        "update": directory::spool_update,
+        "split": split::spool_split,
+        "iterate": iterate::spool_iterate,
+        "load": iterate::spool_load,
+        "map": iterate::spool_map,
+        "get_gaps": report::get_gaps,
+        "chunk": chunk::spool_chunk,
+        "concatenate": chunk::spool_concatenate,
+        "__add__": union::spool_add,
+        "__eq__": union::spool_eq,
+        "__reduce__": pickle::spool_reduce,
+        "get_coverage": report::get_coverage,
+    }
 }
 
 /// The dunder methods dascore's class defines that daso3 refuses for now.
@@ -533,10 +507,9 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     let state = match data.filter(|d| !d.is_none()) {
         None => memory_state(py, vec![])?,
         Some(d) if d.is_instance(spool_cls)? => {
-            let other = state(d)?;
+            state(d)?;
             let dict = d.getattr("__dict__")?;
             spool.getattr("__dict__")?.call_method1("update", (dict,))?;
-            let _ = other;
             return Ok(());
         }
         Some(d) if d.is_instance(patch_cls)? => memory_state(py, vec![d.clone()])?,

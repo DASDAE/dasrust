@@ -240,7 +240,7 @@ A plan is `Plan { token, mode: chunk | concat | identity, dim, members, outputs,
 - `members` is a table of `output_id`, parent row reference, per-dim trims, `_modified`, the stretch slice (`_c_stretch`) and the source range.
 - `outputs` is a relation in §1's schema, with its own defs table and `_resolver = plan`, so select, sort, chunk, gaps and union on a chunked spool are the ordinary operations.
 - The plan holds a reference to its parent base and the parent view's log. Nested plans are rows whose resolver is another plan.
-- Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, in plan order, with `_modified` carried (dascore's #832 fix). A collapsed plan's members load from their sources without the selections made before the first plan, a file read with the row's ranges as hints (`PlanResolver._load_member`); a row whose source spells the dimension in other units takes the plan's (`plan/collapse.rs`).
+- Collapse (re-chunking the same dim) reads `members` restricted to the presented outputs, in plan order, with `_modified` carried (dascore's #832 fix). A collapsed plan's members load from their sources without the selections made before the first plan, a file read with the row's ranges as hints (`PlanResolver._load_member`); a row whose source spells the dimension in other units takes the plan's (`assemble/collapse.rs`).
 - Outputs state the coordinates they hold off their dimensions from their members (`plan/aux.rs`, `_aux_coord_info`): envelopes joined, a rider's cut to each member's window, an identity only where the values survive assembly.
 
 Planned catalogs, computed at first use, cover `fill_gaps` (`_PendingFill`). They are outside the MVP; the `Plan` type leaves room for one.
@@ -302,7 +302,7 @@ relation/   schema.rs (columns, families, kinds), defs.rs (the defs table), side
 catalog/    view.rs (batches, keyset paging), names.rs, pred.rs (evaluation), replay.rs (classify, cut exact grids on columns, the rest through coords::select), order.rs (sort keys), resolve.rs (row and side table → load request)
 index/      conn.rs, raw.rs, schema.rs (DDL and triggers), meta.rs, query.rs (candidate SQL, exact or superset per predicate), fetch.rs (rows → batches, defs, side table), records.rs, ingest.rs, write.rs, order.rs, walk.rs, sync.rs, hive.rs
 plan/       seams.rs, cells.rs, grids.rs, intervals.rs, chunk.rs, concat.rs, police.rs, report.rs, derived.rs
-assemble/   output.rs, members.rs
+assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, its pickle), collapse.rs (the members a re-plan plans over)
 error.rs    kinds with message text; warnings collected per call
 ```
 
@@ -372,7 +372,7 @@ Compared at every step, in the comparator's two tiers (coordinates.md §6):
 - `==` against a second realization;
 - errors and warnings.
 
-Volume: 2,000 chains by default at `-n 3`, a `--deep` mark for 50k, and every failing seed kept as a regression case. The earlier `compare_plan.py` reached 8,276 records over 220 seeds; the default run matches that.
+Volume: 1,000 chains by default at `-n 3` and 2,000 under `--deep` (they are most of the suite's time), and every failing seed kept as a regression case. The earlier `compare_plan.py` reached 8,276 records over 220 seeds; the default run matches that.
 
 Literal tests pin each oddity in §8 and every deviation in `docs/deviations.md`. A test asserts that `daso3.Spool` inherits no public callable from `dascore.Spool` (§3.11). Rust-side invariants:
 

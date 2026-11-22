@@ -1,0 +1,466 @@
+//! A plan's outputs as a spool keeps them, to assemble when a row loads
+//! (spool.md §4): the rows the plan was made over, each output's members
+//! and its slice of its stretch's grid; the window and trims each member
+//! is read with, and the order members join in. The bindings read each
+//! member and merge them; what to read and in what order is decided here.
+
+pub mod collapse;
+
+use std::sync::Arc;
+
+use arrow_array::Array;
+
+use crate::plan::chunk::{Conflict, Member, Stretch};
+use crate::plan::grids::Exact;
+use crate::relation::codec::{self, Malformed, R, Read, W};
+use crate::relation::defs::Bound;
+use crate::relation::{Family, Relation};
+
+/// How a plan's outputs are assembled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Members laid end to end, labelled on their stretch's grid.
+    Chunk,
+    /// Members joined as dascore's `concatenate_planned` joins them.
+    Concat,
+}
+
+/// The share of a step a float window is widened by (`_READ_PAD`).
+const READ_PAD: f64 = 0.1;
+
+/// A plan's outputs, and what assembles each from its members.
+#[derive(Clone)]
+pub struct Planned {
+    pub mode: Mode,
+    /// Rows per output, for a concatenation.
+    pub count: Option<usize>,
+    pub conflict: Conflict,
+    /// The rows the members are, of the spool the plan was made over.
+    pub rows: Arc<Relation>,
+    pub dim: String,
+    /// A collapsed plan, whose members load from their sources without
+    /// the parent's selections, which their windows already state.
+    pub raw: bool,
+    /// Per row: the row keeps its source's own range along the dimension,
+    /// as dascore's member rows do (`_with_source_range`); None where
+    /// the plan's selections withhold it from every row.
+    pub ranged: Option<Vec<bool>>,
+    /// Per row: the frame the row came from kept its untrimmed envelope
+    /// along the dimension (`_source_envelopes`).
+    pub enveloped: Vec<bool>,
+    /// Per row: its envelope along the dimension is in the units a plan
+    /// restated it in, not its source's (`_{dim}_units_source`).
+    pub restated: Vec<bool>,
+    /// Each output's slice of its stretch's grid, for a chunk.
+    pub stretches: Vec<Option<Stretch>>,
+    /// Each output's members, in plan order.
+    pub members: Vec<Vec<Member>>,
+}
+
+/// A member's range along one of its row's dimensions, as a read takes it
+/// for a hint or a load trims to: its ends, and whether ticks are
+/// absolute times (None for numbers and text).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trim {
+    pub dim: String,
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
+    pub time: Option<bool>,
+}
+
+impl Planned {
+    /// Whether a member's ticks along the dimension are absolute times;
+    /// None where its ends are not ticks.
+    pub fn time(&self, m: &Member) -> Option<bool> {
+        matches!(m.lo, Bound::Ticks(_)).then(|| {
+            self.rows
+                .coords_named(&self.dim)
+                .any(|c| c.held(m.row) && c.family == Family::Time)
+        })
+    }
+
+    /// A member's window as a load trims it, where its row was cut: a float
+    /// bound known only to rounding widened by a tenth of a step
+    /// (`_row_bounds`).
+    pub fn window(&self, m: &Member) -> Option<(Bound, Bound)> {
+        if !m.modified {
+            return None;
+        }
+        let pad = match (&m.lo, &m.step) {
+            (Bound::Num(_), Some(Bound::Num(s))) if !s.is_nan() => s.abs() * READ_PAD,
+            _ => 0.0,
+        };
+        let widened = |b: &Bound, by: f64| match b {
+            Bound::Num(x) => Bound::Num(x + by),
+            other => other.clone(),
+        };
+        Some((widened(&m.lo, -pad), widened(&m.hi, pad)))
+    }
+
+    /// A member's ranges along each of its row's dimensions where the row
+    /// was cut, the plan's own its window unless the source spells its units
+    /// otherwise (`PlanResolver._load_member`): a collapsed plan's member is
+    /// read with them as hints, and one loaded under a sample or relative
+    /// selection is trimmed to them after.
+    pub fn trims(&self, m: &Member) -> Vec<Trim> {
+        let (rel, i) = (&self.rows, m.row);
+        let cut = m.modified || (self.mode == Mode::Concat && rel.rows.modified.value(i));
+        if !cut || !rel.rows.dims.is_valid(i) {
+            return vec![];
+        }
+        let mut out = vec![];
+        for dim in rel.rows.dims.value(i).split(',').filter(|d| !d.is_empty()) {
+            let held = rel.coords_named(dim).find(|c| c.held(i));
+            if dim == self.dim {
+                let Some((lo, hi)) = self.window(m) else {
+                    continue;
+                };
+                let own = held.and_then(|c| c.units.is_valid(i).then(|| c.units.value(i)));
+                let same = m.units.is_none() || own == m.units.as_deref();
+                if same && !self.restated[i] {
+                    let time = self.time(m);
+                    out.push(Trim {
+                        dim: dim.into(),
+                        lo: Some(lo),
+                        hi: Some(hi),
+                        time,
+                    });
+                }
+                continue;
+            }
+            let Some(c) = held else {
+                continue;
+            };
+            out.push(Trim {
+                dim: dim.into(),
+                lo: c.lo.get(i),
+                hi: c.hi.get(i),
+                time: Some(c.family == Family::Time),
+            });
+        }
+        out
+    }
+
+    /// An output's members in the order its coordinate runs: by their
+    /// first labels, descending where every member steps down.
+    pub fn order(&self, output: usize) -> Vec<usize> {
+        let members = &self.members[output];
+        let descending = members.iter().all(|m| {
+            matches!(m.step, Some(Bound::Num(x)) if x < 0.0)
+                || matches!(m.step, Some(Bound::Ticks(x)) if x < 0)
+        });
+        let key = |m: &Member| match m.lo {
+            Bound::Num(x) => x,
+            Bound::Ticks(t) => t as f64,
+            Bound::Str(_) => 0.0,
+        };
+        let mut order: Vec<usize> = (0..members.len()).collect();
+        order.sort_by(|&a, &b| {
+            let o = key(&members[a])
+                .partial_cmp(&key(&members[b]))
+                .unwrap_or(std::cmp::Ordering::Equal);
+            if descending { o.reverse() } else { o }
+        });
+        order
+    }
+
+    /// The plan with only these outputs' members and the rows they draw
+    /// on, renumbered, as a pickle of a view presenting those outputs holds
+    /// it; the other outputs keep their places, empty.
+    pub fn kept(&self, outputs: &std::collections::HashSet<usize>) -> Planned {
+        let mut rows: Vec<usize> = self
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(o, _)| outputs.contains(o))
+            .flat_map(|(_, held)| held.iter().map(|m| m.row))
+            .collect();
+        rows.sort_unstable();
+        rows.dedup();
+        let at: std::collections::HashMap<usize, usize> =
+            rows.iter().enumerate().map(|(k, &i)| (i, k)).collect();
+        let pick = |v: &[bool]| rows.iter().map(|&i| v[i]).collect::<Vec<_>>();
+        let members = self
+            .members
+            .iter()
+            .enumerate()
+            .map(|(o, held)| {
+                held.iter()
+                    .filter(|_| outputs.contains(&o))
+                    .map(|m| Member {
+                        row: at[&m.row],
+                        ..m.clone()
+                    })
+                    .collect()
+            })
+            .collect();
+        Planned {
+            rows: Arc::new(self.rows.take(&rows)),
+            ranged: self.ranged.as_deref().map(pick),
+            enveloped: pick(&self.enveloped),
+            restated: pick(&self.restated),
+            members,
+            ..self.clone()
+        }
+    }
+}
+
+/// A plan as bytes and back, for pickling a spool of its outputs.
+impl Planned {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = W(vec![]);
+        let rows = codec::encode(&self.rows);
+        w.u64(rows.len() as u64);
+        w.0.extend(rows);
+        w.str(&self.dim);
+        w.u8(match self.mode {
+            Mode::Chunk => 0,
+            Mode::Concat => 1,
+        });
+        w.opt_i64(self.count.map(|c| c as i64));
+        w.u8(match self.conflict {
+            Conflict::Raise => 0,
+            Conflict::Drop => 1,
+            Conflict::KeepFirst => 2,
+        });
+        w.u8(u8::from(self.raw));
+        let flags = |w: &mut W, v: &[bool]| {
+            w.u64(v.len() as u64);
+            v.iter().for_each(|&x| w.u8(u8::from(x)));
+        };
+        w.u8(u8::from(self.ranged.is_some()));
+        if let Some(r) = &self.ranged {
+            flags(&mut w, r);
+        }
+        flags(&mut w, &self.enveloped);
+        flags(&mut w, &self.restated);
+        w.u64(self.members.len() as u64);
+        for held in &self.members {
+            w.u64(held.len() as u64);
+            for m in held {
+                w.i64(m.output);
+                w.u64(m.row as u64);
+                w.bound(&Some(m.lo.clone()));
+                w.bound(&Some(m.hi.clone()));
+                w.bound(&m.step);
+                w.u8(u8::from(m.modified));
+                w.opt_str(m.units.as_deref());
+            }
+        }
+        let wide = |w: &mut W, x: i128| w.0.extend_from_slice(&x.to_le_bytes());
+        w.u64(self.stretches.len() as u64);
+        for s in &self.stretches {
+            match s {
+                None => w.u8(0),
+                Some(Stretch::Labels) => w.u8(1),
+                Some(Stretch::Exact {
+                    grid,
+                    first,
+                    size,
+                    dtype,
+                }) => {
+                    w.u8(2);
+                    for x in [grid.origin, grid.num, grid.den, grid.phase] {
+                        wide(&mut w, x);
+                    }
+                    w.i64(grid.count);
+                    w.i64(*first);
+                    w.i64(*size);
+                    w.str(dtype);
+                }
+                Some(Stretch::Float {
+                    origin,
+                    step,
+                    count,
+                    first,
+                    size,
+                    dtype,
+                }) => {
+                    w.u8(3);
+                    w.f64(*origin);
+                    w.f64(*step);
+                    w.i64(*count);
+                    w.i64(*first);
+                    w.i64(*size);
+                    w.str(dtype);
+                }
+            }
+        }
+        w.0
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Planned, Malformed> {
+        let mut r = R(bytes);
+        let n = r.len()?;
+        let rows = Arc::new(codec::decode(r.take(n)?)?);
+        let dim = r.str()?;
+        let mode = match r.u8()? {
+            0 => Mode::Chunk,
+            _ => Mode::Concat,
+        };
+        let count = r.opt_i64()?.map(|c| c as usize);
+        let conflict = match r.u8()? {
+            0 => Conflict::Raise,
+            1 => Conflict::Drop,
+            _ => Conflict::KeepFirst,
+        };
+        let raw = r.u8()? == 1;
+        let flags = |r: &mut R<'_>| -> Read<Vec<bool>> {
+            (0..r.len()?).map(|_| Ok(r.u8()? == 1)).collect()
+        };
+        let ranged = if r.u8()? == 1 {
+            Some(flags(&mut r)?)
+        } else {
+            None
+        };
+        let (enveloped, restated) = (flags(&mut r)?, flags(&mut r)?);
+        let mut members = vec![];
+        for _ in 0..r.len()? {
+            let mut held = vec![];
+            for _ in 0..r.len()? {
+                held.push(Member {
+                    output: r.i64()?,
+                    row: r.len()?,
+                    lo: r.bound()?.ok_or(Malformed)?,
+                    hi: r.bound()?.ok_or(Malformed)?,
+                    step: r.bound()?,
+                    modified: r.u8()? == 1,
+                    units: r.opt_str()?,
+                });
+            }
+            members.push(held);
+        }
+        let wide = |r: &mut R<'_>| -> Read<i128> {
+            let bytes = r.take(16)?.try_into().map_err(|_| Malformed)?;
+            Ok(i128::from_le_bytes(bytes))
+        };
+        let mut stretches = vec![];
+        for _ in 0..r.len()? {
+            stretches.push(match r.u8()? {
+                0 => None,
+                1 => Some(Stretch::Labels),
+                2 => {
+                    let (origin, num, den, phase) =
+                        (wide(&mut r)?, wide(&mut r)?, wide(&mut r)?, wide(&mut r)?);
+                    Some(Stretch::Exact {
+                        grid: Exact {
+                            origin,
+                            num,
+                            den,
+                            count: r.i64()?,
+                            phase,
+                        },
+                        first: r.i64()?,
+                        size: r.i64()?,
+                        dtype: Arc::from(r.str()?),
+                    })
+                }
+                _ => Some(Stretch::Float {
+                    origin: r.f64()?,
+                    step: r.f64()?,
+                    count: r.i64()?,
+                    first: r.i64()?,
+                    size: r.i64()?,
+                    dtype: Arc::from(r.str()?),
+                }),
+            });
+        }
+        if !r.0.is_empty() {
+            return Err(Malformed);
+        }
+        Ok(Planned {
+            mode,
+            count,
+            conflict,
+            rows,
+            dim,
+            raw,
+            ranged,
+            enveloped,
+            restated,
+            stretches,
+            members,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relation::codec::tests::sample;
+
+    fn member(row: usize, lo: f64, hi: f64, modified: bool) -> Member {
+        Member {
+            output: 1,
+            row,
+            lo: Bound::Num(lo),
+            hi: Bound::Num(hi),
+            step: Some(Bound::Num(1.0)),
+            modified,
+            units: Some(Arc::from("m")),
+        }
+    }
+
+    fn planned() -> Planned {
+        Planned {
+            mode: Mode::Chunk,
+            count: None,
+            conflict: Conflict::KeepFirst,
+            rows: Arc::new(sample()),
+            dim: "distance".into(),
+            raw: false,
+            ranged: Some(vec![true, false]),
+            enveloped: vec![false, true],
+            restated: vec![false, false],
+            stretches: vec![
+                Some(Stretch::Exact {
+                    grid: Exact {
+                        origin: -(1i128 << 70),
+                        num: 3,
+                        den: 7,
+                        count: 9,
+                        phase: 2,
+                    },
+                    first: 1,
+                    size: 4,
+                    dtype: Arc::from("datetime64[ns]"),
+                }),
+                Some(Stretch::Labels),
+            ],
+            members: vec![
+                vec![member(0, 2.0, 1.0, true), member(1, 0.0, 1.0, false)],
+                vec![],
+            ],
+        }
+    }
+
+    #[test]
+    fn a_cut_member_reads_its_padded_window() {
+        let plan = planned();
+        let cut = &plan.members[0][0];
+        assert_eq!(plan.window(cut), Some((Bound::Num(1.9), Bound::Num(1.1))));
+        assert_eq!(plan.window(&plan.members[0][1]), None);
+        let trims = plan.trims(cut);
+        assert_eq!(trims.len(), 1);
+        assert_eq!((trims[0].dim.as_str(), trims[0].time), ("distance", None));
+        assert_eq!(plan.order(0), vec![1, 0]);
+    }
+
+    #[test]
+    fn a_plan_round_trips_and_keeps_only_what_is_asked() {
+        let plan = planned();
+        let back = Planned::decode(&plan.encode()).expect("decodes");
+        assert_eq!(back.stretches, plan.stretches);
+        assert_eq!(back.members[0].len(), 2);
+        assert_eq!(back.members[0][0].lo, Bound::Num(2.0));
+        assert_eq!(
+            (&back.ranged, &back.enveloped),
+            (&plan.ranged, &plan.enveloped)
+        );
+        assert!(Planned::decode(&plan.encode()[..20]).is_err());
+        let kept = plan.kept(&[0].into_iter().collect());
+        assert_eq!(kept.rows.len(), 2);
+        let none = plan.kept(&[1].into_iter().collect());
+        assert_eq!((none.rows.len(), none.members[0].len()), (0, 0));
+    }
+}

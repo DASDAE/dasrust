@@ -4,7 +4,7 @@
 //! are applied to the patch after, as dascore applies them.
 
 use arrow_array::Array;
-use daso3_core::relation::defs::{Bound as End, Def};
+use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Relation};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -240,14 +240,21 @@ fn daso3_patch<'py>(py: Python<'py>, read: &Bound<'py, PyAny>) -> PyResult<Bound
         source.call_method0("anchored")?
     };
     let array = python!(py, "daso3._engine", "LazyArray")?.call1((input,))?;
-    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
-    context.call_method0("__enter__")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", array)?;
     kwargs.set_item("coords", read.getattr("coords")?)?;
     kwargs.set_item("attrs", read.getattr("attrs")?)?;
     kwargs.set_item("source", read.getattr("_source")?)?;
-    let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(&kwargs));
+    new_patch(&kwargs)
+}
+
+/// A daso3 patch made inside an operation's body, which leaves its ids
+/// alone (`operation_context`).
+pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    let py = kwargs.py();
+    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
+    context.call_method0("__enter__")?;
+    let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs));
     context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
     out
 }
@@ -355,7 +362,8 @@ fn row_dict<'py>(
             format!("{name}_step"),
             bound_out(py, step, def.family, true)?,
         )?;
-        envelope.set_item(format!("_{name}_grid"), grid(py, def)?)?;
+        let grid = def.grid().map(|g| PyTuple::new(py, g)).transpose()?;
+        envelope.set_item(format!("_{name}_grid"), grid)?;
         let dtype = col
             .dtype
             .is_valid(i)
@@ -365,16 +373,6 @@ fn row_dict<'py>(
         row.set_item(format!("_{name}_source_envelope"), envelope)?;
     }
     Ok(row)
-}
-
-/// The exact grid a definition states where its envelope cannot.
-fn grid<'py>(py: Python<'py>, def: &Def) -> PyResult<Bound<'py, PyAny>> {
-    match (def.terms, def.len) {
-        (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => {
-            Ok(PyTuple::new(py, [n, d, o, len])?.into_any())
-        }
-        _ => Ok(py.None().into_bound(py)),
-    }
 }
 
 /// An envelope value as dascore's relation holds it.

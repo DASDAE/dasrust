@@ -5,6 +5,7 @@
 
 use arrow_array::Array;
 use daso3_core::catalog::replay::hints::{self, Hint};
+use daso3_core::catalog::replay::{Sel, Selection};
 use daso3_core::relation::Relation;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -105,6 +106,20 @@ pub fn source<'py>(
             let none = PyDict::new(py);
             read(py, &resolver, &row, hints.unwrap_or(&none))
         }
+    }
+}
+
+/// Whether row `i` loads from a patch held in memory, which no read hint
+/// narrows.
+pub fn in_memory(s: &State, rel: &Relation, i: usize) -> bool {
+    match &s.source {
+        Source::Live(_) => true,
+        Source::Union(u) => {
+            let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
+            let (part, rows) = &u.parts[origin.part];
+            in_memory(part.get(), rows, origin.row)
+        }
+        Source::Plan(_) | Source::Directory(_) => false,
     }
 }
 
@@ -263,25 +278,37 @@ fn hints<'py>(
     i: usize,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyAny>)> {
     let residuals = s.residuals.bind(py);
-    let log = &s.view.spec.log;
-    // a bare range: a tuple whose bounds have no units (`_is_reader_hintable`)
-    let mut bare = vec![];
+    // the selections as the residuals state them, which an unpickled view
+    // keeps without its log; and whether each value is a bare range, a
+    // tuple whose bounds have no units (`_is_reader_hintable`)
+    let (mut log, mut bare) = (vec![], vec![]);
     for r in residuals.iter() {
-        let mut found = vec![];
-        for v in r.get_item(0)?.cast_into::<PyDict>()?.values() {
-            let tuple = v.is_instance_of::<PyTuple>();
+        let samples = r.get_item(1)?.is_truthy()?;
+        let (mut coords, mut flags) = (vec![], vec![]);
+        for (k, v) in r.get_item(0)?.cast_into::<PyDict>()?.iter() {
+            let sel = if samples {
+                super::select::sample_sel(py, &v)?
+            } else {
+                Sel::Opaque
+            };
+            coords.push((std::sync::Arc::from(k.extract::<String>()?.as_str()), sel));
             let mut units = false;
-            if tuple {
+            if v.is_instance_of::<PyTuple>() {
                 for b in v.try_iter()? {
                     units |= b?.hasattr("units")?;
                 }
             }
-            found.push(tuple && !units);
+            flags.push(v.is_instance_of::<PyTuple>() && !units);
         }
-        bare.push(found);
+        log.push(Selection {
+            coords,
+            samples,
+            relative: r.get_item(2)?.is_truthy()?,
+        });
+        bare.push(flags);
     }
     let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let found = hints::hints(log, &bare, rel, i, envelopes);
+    let found = hints::hints(&log, &bare, rel, i, envelopes);
     // each restated range's first and last labels, and half a step
     let picked = |coord: &std::sync::Arc<daso3_core::coords::numeric::NumericCoord>| {
         let coord = Bound::new(py, crate::coord::Coord::new(coord.clone()))?;

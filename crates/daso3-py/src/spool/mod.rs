@@ -229,8 +229,7 @@ impl State {
         }
         let rel = self.engine(py, |v| v.realized())?;
         let cands = self.engine(py, |v| v.ordered())?;
-        let meta = self.engine(py, |v| v.base.meta())?;
-        let (frame, clobbered) = frame::frame(py, &rel, &cands, &meta)?;
+        let (frame, clobbered) = frame::frame(py, &rel, &cands)?;
         if !clobbered.is_empty() {
             let mut names = clobbered.clone();
             names.sort();

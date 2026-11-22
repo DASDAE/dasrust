@@ -385,22 +385,6 @@ class TestContents:
         assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
         assert str(mine["station"].dtype) == "str"
 
-    def test_envelopes_keep_their_kind(self):
-        """A coordinate's envelopes beside time and distance are float64
-        for numbers and objects for several kinds, from what the spool holds.
-        """
-
-        def contents(dc):
-            numbers = dc.Patch(data=np.zeros(3), coords={"x": [0, 1, 2]}, dims=("x",))
-            times = numbers.update_coords(x=np.timedelta64(1, "s") * np.arange(3))
-            return dc.spool([numbers, times]).get_contents()
-
-        mine = contents(daso3)
-        assert mine["x_min"].dtype == object
-        assert mine["x_min"].tolist() == [0.0, dascore.to_timedelta64(0)]
-        numbers = daso3.spool([daso3.get_example_patch()]).get_contents()
-        assert numbers["distance_min"].dtype == np.float64
-
 
 def _along_time(dc, time):
     """A patch of five samples along these times."""
@@ -501,3 +485,21 @@ class TestPlanAccidents:
         out = [p.shape for p in selected(daso3).concatenate(rank=None)]
         loaded = daso3.spool(list(selected(daso3))).concatenate(rank=None)
         assert out == [p.shape for p in loaded] == [(2, 0, 1)]
+
+
+class TestPlanSamples:
+    """A plan row's sample range restated on its untrimmed coordinate."""
+
+    def test_at_the_dtype_edge(self):
+        """An int8 coordinate ending at 127: dascore's rebuild wraps and
+        refuses; daso3's selects.
+        """
+
+        def selected(dc):
+            x = np.array([125, 126, 127], dtype="int8")
+            p = dc.Patch(data=np.zeros(3), coords={"x": x}, dims=("x",))
+            return dc.spool([p]).chunk(x=None).select(x=(0, 2), samples=True)[0]
+
+        with pytest.raises(dascore.exceptions.CoordError):
+            selected(dascore)
+        assert selected(daso3).get_array("x").tolist() == [125, 126]

@@ -47,7 +47,8 @@ pub fn step(io: &Bound<'_, PyAny>) -> PyResult<Step> {
 }
 
 /// A reader class's role: a built-in's, the class dascore's module defines
-/// at its name; None for any other class, and for every class off the pin.
+/// at its name when first met; None for any other class, and for every
+/// class off the pin.
 fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
     if !PINNED.get().copied().unwrap_or(false) {
         return Ok(None);

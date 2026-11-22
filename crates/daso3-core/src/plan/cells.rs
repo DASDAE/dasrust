@@ -240,17 +240,27 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
 }
 
 /// A coordinate envelope column's values as group keys, each row's in its
-/// own family; None for a column of no coordinate. A coordinate riding
-/// `riding` is joined along it member by member, so there its keys only
-/// say it is held and on which dimensions (`_mark_riders`).
-pub fn envelope_values(rel: &Relation, column: &str, riding: Option<&str>) -> Option<Vec<Key>> {
+/// own family, or `framed` in the families the frame shows; None for a
+/// column of no coordinate. A coordinate riding `riding` is joined along it
+/// member by member, so there its keys only say it is held and on which
+/// dimensions (`_mark_riders`).
+pub fn envelope_values(
+    rel: &Relation,
+    column: &str,
+    riding: Option<&str>,
+    framed: bool,
+) -> Option<Vec<Key>> {
     let (name, end) = ["_min", "_max", "_step"]
         .iter()
         .find_map(|e| column.strip_suffix(e).map(|n| (n, *e)))?;
     rel.coords_named(name).next()?;
     let n = rel.len();
     let mut out = vec![Key::Missing; n];
-    for col in rel.coords_named(name) {
+    let shown = framed.then(|| rel.shown(name));
+    let columns = rel
+        .coords_named(name)
+        .filter(|c| shown.as_ref().is_none_or(|s| s.contains(&c.family)));
+    for col in columns {
         let b = match end {
             "_min" => &col.lo,
             "_max" => &col.hi,
@@ -279,8 +289,9 @@ pub fn envelope_values(rel: &Relation, column: &str, riding: Option<&str>) -> Op
     Some(out)
 }
 
-/// Each relation row's value of a frame column, as a group key.
-pub fn values(rel: &Relation, name: &str) -> Vec<Key> {
+/// Each relation row's value of a frame column, as a group key; envelopes
+/// `framed` as `envelope_values` reads them.
+pub fn values(rel: &Relation, name: &str, framed: bool) -> Vec<Key> {
     let n = rel.len();
     let r = &rel.rows;
     let text = |a: &arrow_array::StringArray| -> Vec<Key> {
@@ -297,7 +308,7 @@ pub fn values(rel: &Relation, name: &str) -> Vec<Key> {
         _ => {}
     }
     if rel.attrs_named(name).next().is_none()
-        && let Some(out) = envelope_values(rel, name, None)
+        && let Some(out) = envelope_values(rel, name, None, framed)
     {
         return out;
     }

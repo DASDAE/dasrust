@@ -252,7 +252,7 @@ pub fn cell_labels<T: Label>(
     sampling_tolerance: f64,
 ) -> Vec<i64> {
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
-    let group_values: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g)).collect();
+    let group_values: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, false)).collect();
     let kinds: Vec<Vec<Key>> = positions
         .iter()
         .map(|&i| group_values.iter().map(|v| v[i].clone()).collect())

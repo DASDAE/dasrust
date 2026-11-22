@@ -199,7 +199,7 @@ pub fn plan(
         })
         .collect();
     let kinds: Vec<Vec<Key>> = {
-        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g)).collect();
+        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, true)).collect();
         present
             .iter()
             .map(|&i| groups.iter().map(|v| v[i].clone()).collect())
@@ -307,7 +307,7 @@ pub fn plan(
         .policed
         .iter()
         .map(|c| {
-            let v = super::chunk::column_values(rel, c, name);
+            let v = super::chunk::column_values(rel, c, name, true);
             let blank = super::chunk::coordinate_of(c).filter(|x| *x != name);
             let keys: Vec<Vec<Key>> = perm
                 .iter()
@@ -348,7 +348,7 @@ pub fn plan(
             ),
         ));
     }
-    let data_units = values(rel, "data_units");
+    let data_units = values(rel, "data_units", true);
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];
         let dims = rel

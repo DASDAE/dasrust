@@ -411,22 +411,22 @@ fn names_of(dim: &str) -> [String; 3] {
     ]
 }
 
-/// The columns a report's rows carry, each taken once at those rows.
+/// The columns a report's rows carry, each taken once at those rows as the
+/// values dascore's frames are built of, a gap frame's as a numpy array, a
+/// coverage frame's as scalars, which pandas infers a dtype from.
 fn carried_at<'py>(
     py: Python<'py>,
     carried: &[(String, Bound<'py, PyAny>)],
     rows: &[usize],
+    scalars: bool,
 ) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
     let at = PyList::new(py, rows)?;
-    let reset = [("drop", true)].into_py_dict(py)?;
+    let out = if scalars { "tolist" } else { "to_numpy" };
     carried
         .iter()
         .map(|(name, series)| {
             let taken = series.getattr("iloc")?.get_item(&at)?;
-            Ok((
-                name.clone(),
-                taken.call_method("reset_index", (), Some(&reset))?,
-            ))
+            Ok((name.clone(), taken.call_method0(out)?))
         })
         .collect()
 }
@@ -520,7 +520,7 @@ pub fn get_gaps<'py>(
             frame::written(py, groups.into_iter(), "int64")?,
         ),
     ];
-    out.extend(carried_at(py, &carried, &first)?);
+    out.extend(carried_at(py, &carried, &first, false)?);
     table(py, out)
 }
 
@@ -590,7 +590,21 @@ pub fn get_coverage<'py>(
         let span = match (low, high) {
             (Value::Float(a), Value::Float(b)) => Value::Float(b - a),
             (Value::Instant(a) | Value::Duration(a), Value::Instant(b) | Value::Duration(b)) => {
-                Value::Duration(a.zip(b).map(|(a, b)| b.wrapping_sub(a)))
+                match a.zip(b) {
+                    Some((a, b)) => Value::Duration(Some(match b.checked_sub(a) {
+                        Some(t) => t,
+                        // past pandas' range its subtraction refuses, as dascore's does
+                        None => {
+                            let class = match cell.family {
+                                Family::Time => python!(py, "pandas", "Timestamp")?,
+                                _ => python!(py, "pandas", "Timedelta")?,
+                            };
+                            let (a, b) = (class.call1((a,))?, class.call1((b,))?);
+                            b.sub(a)?.getattr("value")?.extract()?
+                        }
+                    })),
+                    None => Value::Duration(None),
+                }
             }
             _ => unreachable!("a cell's ends are of one family"),
         };
@@ -656,6 +670,6 @@ pub fn get_coverage<'py>(
             frame::written(py, groups.into_iter(), "int64")?,
         ),
     ];
-    out.extend(carried_at(py, &carried, &first)?);
+    out.extend(carried_at(py, &carried, &first, true)?);
     table(py, out)
 }

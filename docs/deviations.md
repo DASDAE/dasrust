@@ -60,6 +60,12 @@ Where every row holds a coordinate as float32, dascore's frame presents its `_mi
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_float32_envelopes_present_as_float64`.
 
+### A plan row's sample range at an integer dtype's edge restates
+
+A sample range on a plan's rows is restated as values on the row's untrimmed coordinate. Where that coordinate's last label is its dtype's largest, dascore rebuilds it with a stop one step past, which wraps, and raises `CoordError` ("Sign of step must match sign of stop - start"); daso3 rebuilds it without the overflow and selects the samples.
+
+Test: `tests/core/test_deviations.py::TestPlanSamples`.
+
 ### A non-integer sample range raises when a patch loads
 
 `select(x=(0.5, 2), samples=True)` raises `ParameterError` when a patch loads, in both. Followed by a relative selection of the same coordinate, dascore raises it already at `len` and `get_contents`, where its replay reselects the coordinate; daso3 raises it at load.
@@ -70,13 +76,12 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 
 ### `get_contents` types a column by its kind
 
-dascore's frame takes its dtypes from pandas' inference over the rows it fetched, so the same rows can come out in other dtypes: a units column is object `None`, float64 `NaN` or `str` depending on whether a quarter of the patches is selected; an attr no selected row states is object; another coordinate's envelopes take whatever its candidates' values infer. daso3 fixes each column's dtype by the kind of value it holds in the spool, whatever the selection:
+dascore's frame takes its dtypes from pandas' inference over the rows it fetched, so the same rows can come out in other dtypes: a units column is object `None`, float64 `NaN` or `str` depending on whether a quarter of the patches is selected, and an attr no selected row states is object. daso3 fixes these columns' dtypes by the kind of value they hold, whatever the selection:
 
 - a `{name}_units` column holds objects: the unit text, `None` where none is stated;
-- a coordinate's `_min`, `_max` and `_step` beside time and distance are float64 for numbers, datetime64[ns] for absolute times (timedelta64[ns] for their step), timedelta64[ns] for durations and `str` for text, by the kinds the spool holds it in, or objects where it holds several;
-- an attr is float64, `str`, `boolean`, datetime64[ns] or timedelta64[ns] by its kind whether or not a selected row states it, or objects where the spool holds several kinds.
+- an attr is float64, `str`, `boolean`, datetime64[ns] or timedelta64[ns] by its kind whether or not a selected row states it, or objects where the spool holds it in several kinds.
 
-The base columns, `data_size` and the time and distance envelopes keep dascore's dtypes. The boundary comparator compares such columns by value, nulls alike, and counts the dtype difference.
+Every other column keeps dascore's dtype: the envelopes of a coordinate are built from the families the presented rows hold it in, which gives the dtypes dascore infers. The boundary comparator compares the columns of contents and reports outside the base, size, time, distance and report columns by value, nulls alike, and counts a dtype difference.
 
 Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
 
@@ -90,15 +95,17 @@ Test: `tests/core/test_deviations.py::TestPlanningFamilies`. dascore issue: DASD
 
 Three accidents of dascore's plans, which daso3 no longer follows:
 
-- a re-chunk along a plan's own dimension of a selected memory spool loads its members from the live patches, which no read hint narrows, so `spool.select(distance=...).chunk(time=2).chunk(time=None)` returns every channel (a directory spool keeps the selection); daso3 loads such members under the spool's selections off the plan's dimension, as a file's hints keep them;
+- a re-chunk along a plan's own dimension of a selected spool in memory (a memory spool, or a union of them) loads its members from the live patches, which no read hint narrows, so `spool.select(distance=...).chunk(time=2).chunk(time=None)` returns every channel (a directory spool keeps the selection); daso3 loads such members under the spool's selections off the plan's dimension, as a file's hints keep them;
 - a member loaded under a sample or relative selection is cut to its row's range on every dimension, so a member the selection emptied raises `CoordError` where the patches the spool loads concatenate; daso3 cuts the plan's dimension only;
 - a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration.
 
-Tests: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issues: DASDAE/dascore#1637, DASDAE/dascore#1640.
+The spool chains leave the plan steps meeting these accidents out.
+
+Tests: `tests/core/test_deviations.py::TestPlanAccidents`, `tests/core/test_review_o1.py::TestUnionRechunk`. dascore issues: DASDAE/dascore#1637, DASDAE/dascore#1640.
 
 ### Equality compares the data ids rows state
 
-dascore's `==` leaves out `data_id` with the provenance columns, so two spools over different data with equal metadata compare equal. daso3 compares what dascore compares, then each pair of rows that both state a data id by it. A row stating none (a plan output, a row a selection cut) compares as in dascore, so a trimmed view still equals a spool of the patches it loads. A patch made in memory draws its data id afresh, so two spools of equal patches made separately in memory differ, where a spool of the same patch objects, or its pickle, is equal.
+dascore's `==` leaves out `data_id` with the provenance columns, so two spools over different data with equal metadata compare equal. daso3 compares what dascore compares, then each pair of rows that both state a data id by it. A row stating none (a plan output, a row a selection cut) compares as in dascore, so two trimmed views of one spool are still equal. A patch made in memory draws its data id afresh, so two spools of equal patches made separately in memory differ, where a spool of the same patch objects, or its pickle, is equal.
 
 Test: `tests/core/test_deviations.py::TestSpoolEquality`. dascore issue: DASDAE/dascore#1642.
 
@@ -139,7 +146,7 @@ Test: `tests/core/test_deviations.py::TestWalk`.
 
 ### A built-in reader's replaced methods are not followed
 
-dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defines at its name) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
+dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when daso3 first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
 
 Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
 

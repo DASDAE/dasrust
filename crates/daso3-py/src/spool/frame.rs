@@ -1,15 +1,14 @@
 //! The pandas edge: a relation presented as dascore's `get_contents` frame,
 //! its columns in dascore's order. Outside the base and hot columns, a
-//! column's dtype follows the kind of value it holds in the spool, not the
-//! rows presented (`docs/deviations.md`): a units column holds objects;
-//! another coordinate's envelopes and an attr hold their kind's dtype, or
-//! objects where the spool holds them in several kinds.
+//! column's dtype follows the kind of value it holds, not pandas' inference
+//! (`docs/deviations.md`): a units column holds objects; another
+//! coordinate's envelopes and an attr hold their kind's dtype, or objects
+//! where they are held in several kinds.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use arrow_array::{Array, StringArray};
-use daso3_core::catalog::view::Meta;
 use daso3_core::relation::{AttrValues, Bounds, CoordCol, Family, Kind, Relation};
 use daso3_core::values::NAT;
 use pyo3::prelude::*;
@@ -153,14 +152,12 @@ fn bound_object<'py>(
     })
 }
 
-/// The families the spool holds a coordinate name in.
-fn families(meta: &Meta, name: &str) -> Vec<Family> {
+/// The families some row holds a coordinate name in.
+fn families(rel: &Relation, name: &str) -> Vec<Family> {
     let mut out = vec![];
-    for c in meta.coords.iter().filter(|c| &*c.name == name) {
-        if let Some(f) = Family::of(&c.kind, c.relative)
-            && !out.contains(&f)
-        {
-            out.push(f);
+    for c in rel.coords_named(name) {
+        if (0..rel.len()).any(|i| c.held(i)) && !out.contains(&c.family) {
+            out.push(c.family);
         }
     }
     out
@@ -240,12 +237,11 @@ fn text_series<'py>(py: Python<'py>, values: Bound<'py, PyAny>) -> PyResult<Boun
 }
 
 /// The presented frame of a relation, the candidates it was kept from
-/// deciding which columns it has, and what the spool holds their dtypes.
+/// deciding which columns it has.
 pub fn frame<'py>(
     py: Python<'py>,
     rel: &Relation,
     cands: &Relation,
-    meta: &Meta,
 ) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
     let n = rel.len();
     let nc = cands.len();
@@ -347,7 +343,12 @@ pub fn frame<'py>(
             }
             continue;
         }
-        let shown = envelopes(py, rel, name, &families(meta, name), &mut texts)?;
+        // the families the presented rows hold, else the candidates'
+        let mut held = families(rel, name);
+        if held.is_empty() {
+            held = families(cands, name);
+        }
+        let shown = envelopes(py, rel, name, &held, &mut texts)?;
         for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
             cols.push((format!("{name}{suffix}"), column));
         }

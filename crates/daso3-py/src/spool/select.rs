@@ -649,7 +649,7 @@ fn relative_units(
 }
 
 /// A sample selector as the envelopes follow it.
-fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
+pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
     let is_range = python!(py, "dascore.utils.misc", "is_range")?
         .call1((value,))?
         .is_truthy()?;

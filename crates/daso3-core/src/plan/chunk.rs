@@ -202,8 +202,9 @@ pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
 
 /// A frame column's values as group keys, as policing along `dim` reads
 /// them: an envelope's, an attr's, a base column's.
-pub fn column_values(rel: &Relation, column: &str, dim: &str) -> Vec<Key> {
-    super::cells::envelope_values(rel, column, Some(dim)).unwrap_or_else(|| values(rel, column))
+pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> Vec<Key> {
+    super::cells::envelope_values(rel, column, Some(dim), framed)
+        .unwrap_or_else(|| values(rel, column, framed))
 }
 
 /// The coordinate an envelope column belongs to.
@@ -618,7 +619,7 @@ fn plan_as<T: Label>(
     let column_keys: Vec<Vec<Key>> = policed
         .iter()
         .map(|c| {
-            let v = column_values(rel, c, name);
+            let v = column_values(rel, c, name, false);
             positions.iter().map(|&i| v[i].clone()).collect()
         })
         .collect();

@@ -546,7 +546,7 @@ pub fn concatenated(
         })
         .collect();
     // the first data units any member states (`build_concat_plan`)
-    let units = crate::plan::cells::values(rel, "data_units");
+    let units = crate::plan::cells::values(rel, "data_units", false);
     let data_units: Vec<Option<Arc<str>>> = plan
         .outputs
         .iter()

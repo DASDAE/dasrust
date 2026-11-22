@@ -536,7 +536,7 @@ pub fn load_output<'py>(
         };
         // a member in memory loads as it is held, so it takes the selections
         // its spool made off the plan's dimension, as a file's hints keep them
-        if plan.raw && matches!(parent.source, Source::Live(_)) {
+        if plan.raw && super::load::in_memory(parent, &plan.rows, m.row) {
             patch = super::load::exact(py, patch, &off_dim(py, parent, dim)?)?;
         }
         let outer = planned.outer.bind(py);

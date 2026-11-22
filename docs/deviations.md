@@ -10,6 +10,18 @@ dascore builds `get_coord(data=np.empty((), dtype))`, which keeps the 0-d array'
 
 Test: `tests/core/test_deviations.py::TestEmpty::test_scalar_coord_empties_to_a_blank`.
 
+### A length past a machine word is refused when built
+
+dascore builds `get_coord(shape=(1 << 64,))` and raises Python's OverflowError ("cannot fit 'int' into an index-sized integer") only at `len()`. daso3 holds lengths in machine words and raises that error when the coordinate is built. A size past a word is still counted exactly, as dascore's `math.prod` counts it.
+
+Test: `tests/core/test_review_r2.py::TestShapes::test_a_length_past_an_index`.
+
+### A spool envelope of a lone surrogate replaces it
+
+A string coordinate keeps a label holding a lone surrogate as Python holds it. A memory spool's envelope of it is UTF-8 text, so `get_contents` shows the surrogate as U+FFFD; dascore's memory spool writes the label to SQLite, which refuses it with UnicodeEncodeError.
+
+Test: `tests/core/test_review_r2.py::TestLabels::test_a_spool_envelope_replaces_a_surrogate`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager

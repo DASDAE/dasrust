@@ -38,6 +38,16 @@ class TestLabels:
         """Extremes, order, globs and membership keep the surrogate."""
         both(lambda dc: call(_surrogates(dc)))
 
+    def test_a_spool_envelope_replaces_a_surrogate(self):
+        """A memory spool's text envelope shows it as U+FFFD (a deviation)."""
+        patch = daso3.Patch(
+            data=np.zeros((3, 2)),
+            coords={"station": np.array([LONE, "a", "b"]), "time": np.arange(2.0)},
+            dims=("station", "time"),
+        )
+        contents = daso3.spool([patch]).get_contents()
+        assert contents["station_max"].iloc[0] == "\ufffd"
+
 
 class TestGlobs:
     """A glob matches without recursion or blowup, daso3 alone: dascore's

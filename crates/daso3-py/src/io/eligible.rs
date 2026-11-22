@@ -15,9 +15,11 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
-/// Each class judged so far, by address: the identities of what was judged
-/// and the verdict.
-static JUDGED: Mutex<Vec<(usize, Vec<usize>, Verdict)>> = Mutex::new(Vec::new());
+/// Each class judged so far, by its address and the extra mirrors it was
+/// judged with (detection judges a class with none, a kernel with its own):
+/// the identities of what was judged and the verdict.
+static JUDGED: Mutex<Vec<(Key, Vec<usize>, Verdict)>> = Mutex::new(Vec::new());
+type Key = (usize, usize, usize);
 /// The formats warned of.
 static WARNED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 /// Each module's definitions: qualified name -> (hash, first line, def line).
@@ -138,7 +140,7 @@ fn judged(cls: &Bound<'_, pyo3::types::PyType>, extra: &[Mirror]) -> PyResult<Ve
         let code = func.getattr("__code__").map_or(0, |c| c.as_ptr() as usize);
         ids.extend([obj.as_ptr() as usize, code]);
     }
-    let key = cls.as_ptr() as usize;
+    let key = (cls.as_ptr() as usize, extra.as_ptr() as usize, extra.len());
     if let Some(seen) = cached(key, &ids) {
         return Ok(seen);
     }
@@ -166,7 +168,7 @@ fn judged(cls: &Bound<'_, pyo3::types::PyType>, extra: &[Mirror]) -> PyResult<Ve
     Ok(verdict)
 }
 
-fn cached(key: usize, ids: &[usize]) -> Option<Verdict> {
+fn cached(key: Key, ids: &[usize]) -> Option<Verdict> {
     let judged = JUDGED.lock().unwrap_or_else(|e| e.into_inner());
     judged
         .iter()

@@ -364,8 +364,14 @@ pub fn spool_chunk<'py>(
     let rel = over.rel.clone();
     let cands = over.cands.clone();
     let stale: Vec<String> = trimmed(&s.get().view, &rel).into_iter().collect();
-    // a collapse plans its members as their output rows state them
-    let runs = if collapsing {
+    // a sample or relative selection resolves against the whole patch,
+    // so its runs are not planned apart; a collapse plans its members as
+    // their output rows state them
+    let mut local = false;
+    for r in s.get().residuals.bind(py).iter() {
+        local |= r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()?;
+    }
+    let runs = if collapsing || local {
         Default::default()
     } else {
         source_runs(py, s.get(), &rel, &name)?
@@ -381,6 +387,7 @@ pub fn spool_chunk<'py>(
         raise_missing: on_missing_dim.extract::<String>()? == "raise",
         sourced: &over.sourced,
         runs: &runs,
+        cut: !local,
         per_partition,
         data_size: value.is_instance(quantity)?
             && python!(py, "dascore.units", "is_data_size")?

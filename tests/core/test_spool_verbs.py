@@ -644,11 +644,14 @@ class TestPlanAccidents:
             )
         )
 
-    def test_samples_on_a_plan_select_by_value(self):
-        """A sample range on a plan's outputs selects their values."""
+    def test_samples_on_a_plan_select_by_value(self, tmp_path):
+        """A sample range on a plan's outputs selects their values (ids)."""
+        case = {**spool_case(11), "where": "directory"}
         both(
             lambda dc: _shown(
-                _joined(dc).chunk(time=None).select(time=(1, -1), samples=True)
+                build_spool(dc, case, tmp_path)
+                .chunk(time=None)
+                .select(time=(1, -1), samples=True)
             )
         )
 
@@ -661,5 +664,109 @@ class TestPlanAccidents:
         def run_it(dc):
             spool = _gappy(dc).select(time=(1, 1), relative=True)
             return _shown(spool.concatenate(rank=None))
+
+        both(run_it)
+
+
+def _segmented(dc, runs, units=None):
+    """A patch along x whose coordinate holds these runs of labels."""
+    joined = dc.core.coords.concat_coords if dc is dascore else dc.concat_coords
+    coord = joined(*[dc.get_coord(data=np.asarray(x, dtype=float)) for x in runs])
+    patch = dc.Patch(
+        data=np.arange(float(len(coord))), coords={"x": coord}, dims=("x",)
+    )
+    return patch if units is None else patch.set_units(x=units)
+
+
+class TestCounterpartD3c:
+    """The D3c counterpart review's accepted findings, each against dascore."""
+
+    def test_source_runs_in_other_units(self):
+        """Runs read from a source cut its row in its own units (1)."""
+
+        def run_it(dc):
+            with dascore.config.config_context(max_index_runs=1):
+                spool = dc.spool(
+                    [
+                        _segmented(dc, ([0, 1, 2], [10, 11, 12]), "m"),
+                        _segmented(
+                            dc, ([0.02, 0.021, 0.022], [0.03, 0.031, 0.032]), "km"
+                        ),
+                    ]
+                )
+                return _shown(spool.chunk(x=None)), spool.get_gaps("x")
+
+        both(run_it)
+
+    def test_collapse_keeps_a_union_part_selection(self):
+        """A union part's selection holds under a collapse (2)."""
+
+        def run_it(dc):
+            a, b = (
+                dc.spool([dc.Patch(data=np.arange(10.0), coords={"x": x}, dims=("x",))])
+                for x in (np.arange(10), np.arange(10, 20))
+            )
+            spool = (a.select(x=(2, 5)) + b).concatenate(x=None)
+            return _shown(spool.concatenate(x=None))
+
+        both(run_it)
+
+    def test_rider_kinds_per_output(self):
+        """A rider's time kind is each output's own (3)."""
+
+        def run_it(dc):
+            second = np.timedelta64(1, "s")
+            starts = (np.datetime64("2024-01-01"), np.timedelta64(0, "s"))
+            patches = [
+                dc.Patch(
+                    data=np.arange(4.0),
+                    coords={
+                        "x": np.arange(4.0),
+                        "aux": ("x", start + np.arange(4) * second),
+                    },
+                    dims=("x",),
+                    attrs={"station": f"S{k}"},
+                )
+                for k, start in enumerate(starts)
+            ]
+            spool = dc.spool(patches).chunk(x=None, group="station")
+            return _shown(spool), len(spool.select(aux=(second, 2 * second)))
+
+        both(run_it)
+
+    @pytest.mark.parametrize(
+        "selection",
+        [{"x": (1, 8), "samples": True}, {"x": (1, -1), "relative": True}],
+    )
+    def test_patch_local_selections_plan_whole_patches(self, selection):
+        """A sample or relative selection plans its patch uncut (4)."""
+
+        def run_it(dc):
+            with dascore.config.config_context(max_index_runs=1):
+                patch = _segmented(dc, ([0, 1, 2], [10, 11, 12], [20, 21, 22]))
+                return _shown(dc.spool([patch]).select(**selection).chunk(x=None))
+
+        both(run_it)
+
+    def test_text_members_keep_their_trim(self):
+        """A text member a selection cut keeps its trim at a collapse (5)."""
+
+        def run_it(dc):
+            x = np.array(["a", "b", "c", "d"])
+            patch = dc.Patch(data=np.arange(4.0), coords={"x": x}, dims=("x",))
+            spool = dc.spool([patch]).select(x=("b", "c")).concatenate(x=None)
+            return _shown(spool.concatenate(x=None))
+
+        both(run_it)
+
+    def test_private_coordinates_stay_out(self):
+        """A plan's contents state no private coordinate (6)."""
+
+        def run_it(dc):
+            x = np.arange(5)
+            patch = dc.Patch(
+                data=np.arange(5.0), coords={"x": x, "_aux": ("x", x + 1)}, dims=("x",)
+            )
+            return _shown(dc.spool([patch]).chunk(x=None))
 
         both(run_it)

@@ -462,7 +462,20 @@ pub fn plan(
 /// A row as a member: loaded whole, unless a selection or an earlier plan
 /// cut it, when it keeps its envelope along the dimension.
 fn member(rel: &Relation, read: &along::Read, output: i64, i: usize) -> Member {
-    let env = read.env[i].filter(|_| read.is_dim[i] && rel.rows.modified.value(i));
+    let cut = read.is_dim[i] && rel.rows.modified.value(i);
+    // text labels keep their first and last, which a load then selects
+    if let Some((lo, hi)) = text_ends(rel, read, i).filter(|_| cut) {
+        return Member {
+            output,
+            row: i,
+            lo: Bound::Str(lo),
+            hi: Bound::Str(hi),
+            step: None,
+            modified: true,
+            units: read.units[i].clone(),
+        };
+    }
+    let env = read.env[i].filter(|_| cut);
     let (lo, hi, step) = match env.map(|e| (e, e.ticks)) {
         Some((_, Some((lo, hi, step)))) => {
             (Bound::Ticks(lo), Bound::Ticks(hi), step.map(Bound::Ticks))

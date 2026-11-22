@@ -73,6 +73,8 @@ pub struct Read {
     /// Each row's own family, where the frame shows several in one
     /// column of objects.
     pub row_family: Vec<Option<Family>>,
+    /// The spelling and envelope a row's units were normalized from.
+    pub from: Vec<Option<(Arc<str>, Env)>>,
 }
 
 /// The exact grid a definition states where its envelope cannot, as the
@@ -118,6 +120,7 @@ fn read_shown(rel: &Relation, name: &str, families: &[Family]) -> Result<Read> {
         coord_dtype: vec![None; n],
         grid: vec![None; n],
         source_lo: vec![None; n],
+        from: vec![None; n],
         is_dim: (0..n)
             .map(|i| {
                 rel.rows.dims.is_valid(i) && rel.rows.dims.value(i).split(',').any(|d| d == name)
@@ -361,6 +364,7 @@ pub fn normalize_units(
             let up = units.convert(&ups, u, &target)?;
             for (k, &i) in at.iter().enumerate() {
                 if let Some(e) = read.env[i].as_mut() {
+                    read.from[i] = Some((u.clone(), *e));
                     e.lo = lo[k];
                     e.hi = hi[k];
                     e.step = up[k] - lo[k];
@@ -495,36 +499,48 @@ pub struct Item {
     pub modified: bool,
 }
 
+/// How the rows to plan are cut at their runs.
+pub struct Cutting<'a> {
+    /// Whether rows are cut at all.
+    pub cut: bool,
+    /// Segments load as selections of their patch.
+    pub modified: bool,
+    /// The runs read from the sources of rows whose definitions the
+    /// index stores without them, by row.
+    pub read: &'a HashMap<usize, Vec<RunRow>>,
+}
+
 /// The rows to plan, each cut at the holes between its definition's runs:
 /// a segment is the row with the run's envelope and step, clipped to the
 /// row's own envelope, and a row none of whose segments survive the clip
 /// lies in a hole and goes. Whole rows come first, in order, then the
-/// segments; `cut_modified` marks segments to load as selections.
-/// `sourced` says, per relation row, the frame keeps its source's
-/// untrimmed first label; `read_runs` gives the runs read from the
-/// sources of rows whose definitions the index stores without them.
+/// segments. `sourced` says, per relation row, the frame keeps its
+/// source's untrimmed first label.
 pub fn items(
     rel: &Relation,
     read: &Read,
     rows: &[usize],
     sourced: &[bool],
-    cut_modified: bool,
-    read_runs: &HashMap<usize, Vec<RunRow>>,
-) -> Vec<Item> {
+    cutting: &Cutting<'_>,
+    units: &mut dyn Units,
+) -> Result<Vec<Item>> {
     use crate::relation::defs::Bound;
     let mut whole = vec![];
     let mut segments = vec![];
     let family = read.family;
     for &i in rows {
         let Some(env) = read.env[i] else { continue };
+        let first_segment = segments.len();
         let modified = rel.rows.modified.value(i);
         let source = if sourced[i] { read.source_lo[i] } else { None };
         let col = rel
             .coords_named(&read.name)
             .find(|c| c.held(i) && Some(c.family) == family);
-        let runs = read_runs
+        let runs = cutting
+            .read
             .get(&i)
-            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
+            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs))
+            .filter(|_| cutting.cut);
         let Some(runs) = runs.filter(|r| r.len() >= 2) else {
             whole.push(Item {
                 pos: i,
@@ -534,6 +550,9 @@ pub fn items(
             });
             continue;
         };
+        // runs are cut in the row's own units, then normalized as the row
+        // was (`with_runs` runs before `_normalize_chunk_units`)
+        let env = read.from[i].as_ref().map_or(env, |f| f.1);
         for run in runs.iter() {
             let (min, max) = match (&run.min, &run.max) {
                 (Some(a), Some(b)) => (a, b),
@@ -601,12 +620,26 @@ pub fn items(
                 pos: i,
                 env: seg,
                 source: first,
-                modified: modified || cut_modified,
+                modified: modified || cutting.modified,
             });
+        }
+        if let (Some((from, _)), Some(to)) = (&read.from[i], &read.units[i]) {
+            let cut = &mut segments[first_segment..];
+            let lows: Vec<f64> = cut.iter().map(|x| x.env.lo).collect();
+            let highs: Vec<f64> = cut.iter().map(|x| x.env.hi).collect();
+            let ups: Vec<f64> = cut.iter().map(|x| x.env.lo + x.env.step).collect();
+            let lo = units.convert(&lows, from, to)?;
+            let hi = units.convert(&highs, from, to)?;
+            let up = units.convert(&ups, from, to)?;
+            for (k, x) in cut.iter_mut().enumerate() {
+                x.env.lo = lo[k];
+                x.env.hi = hi[k];
+                x.env.step = up[k] - lo[k];
+            }
         }
     }
     whole.extend(segments);
-    whole
+    Ok(whole)
 }
 
 /// The rows whose coordinate `name` holds runs the planner must read from

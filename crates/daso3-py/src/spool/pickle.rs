@@ -120,9 +120,11 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
             // only the parts' rows the presented rows name
             let mut origins: Vec<(usize, usize)> =
                 u.origins.iter().map(|o| (o.part, o.row)).collect();
-            let named: Vec<usize> = (0..rel.len())
+            let mut named: Vec<usize> = (0..rel.len())
                 .map(|i| (rel.rows.patch_row.value(i) - 1) as usize)
                 .collect();
+            named.sort_unstable();
+            named.dedup();
             let parts = PyList::empty(py);
             for (p, (part, part_rows)) in u.parts.iter().enumerate() {
                 let mut kept: Vec<usize> = named

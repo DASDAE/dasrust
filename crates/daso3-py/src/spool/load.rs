@@ -78,7 +78,9 @@ pub fn source<'py>(
             let row = rel.rows.patch_row.value(i);
             let origin = u.origins[(row - 1) as usize];
             let (part, rows) = &u.parts[origin.part];
-            if hints.is_some() {
+            // a part with selections loads under them, as its identity
+            // plan does; any other is its sources' rows
+            if hints.is_some() && part.get().residuals.bind(py).is_empty() {
                 return source(py, part.get(), rows, origin.row, hints);
             }
             patch(py, part.get(), rows, origin.row)

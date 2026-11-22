@@ -44,6 +44,7 @@ struct Cell {
     units: Option<Arc<str>>,
     grid: Option<[i64; 4]>,
     windowed: bool,
+    family: Option<Family>,
 }
 
 fn bound(b: &Bounds, i: usize) -> Option<Bound> {
@@ -114,6 +115,7 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
         units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
         grid: super::derived::grid_of(def),
         windowed: false,
+        family: Some(c.family),
     };
     let (Some(dim), Some((lo, hi))) = (cut, &fed.window) else {
         return out;
@@ -215,7 +217,8 @@ pub fn aux(
     let mut out: Vec<Vec<Held>> = outputs.iter().map(|_| vec![]).collect();
     let mut names: Vec<Arc<str>> = vec![];
     for c in &rel.coords {
-        if &*c.name != dim && !names.contains(&c.name) {
+        // a private coordinate is no catalog's to state
+        if &*c.name != dim && !c.name.starts_with('_') && !names.contains(&c.name) {
             names.push(c.name.clone());
         }
     }
@@ -316,15 +319,12 @@ pub fn aux(
                 .then(|| cells.iter().find_map(|c| c.key.clone()))
                 .flatten();
             let grid = keep.then(|| cells.iter().find_map(|c| c.grid)).flatten();
-            let family = match lo.as_ref().or(hi.as_ref()) {
-                Some(Bound::Ticks(_)) => families
-                    .iter()
-                    .copied()
-                    .find(|f| matches!(f, Family::Time | Family::Dur))
-                    .unwrap_or(Family::Time),
-                Some(Bound::Str(_)) => Family::Str,
-                _ => Family::Num,
-            };
+            // the family the stated values are of, output by output
+            let family = cells
+                .iter()
+                .find(|c| c.lo.is_some() || c.hi.is_some())
+                .and_then(|c| c.family)
+                .unwrap_or(Family::Num);
             let def = if lo.is_none() && hi.is_none() {
                 Stated::held(key, unit)
             } else {

@@ -534,27 +534,26 @@ pub fn load_output<'py>(
         } else {
             super::load::patch(py, parent, &plan.rows, m.row)?
         };
+        // a member in memory loads as it is held, so it takes the selections
+        // its spool made off the plan's dimension, as a file's hints keep them
+        if plan.raw && matches!(parent.source, Source::Live(_)) {
+            patch = super::load::exact(py, patch, &off_dim(py, parent, dim)?)?;
+        }
         let outer = planned.outer.bind(py);
         if !outer.is_empty() {
             patch = python!(py, "dascore.io.index.catalog", "apply_exact_residuals")?
                 .call1((patch, outer))?;
         }
         // a member loaded under a sample or relative selection is cut to
-        // its row's ranges after (`_trim_loaded_member`)
-        if local && !trims.is_empty() {
-            let dims = patch.getattr("dims")?;
+        // its row's range on the plan's dimension after
+        if local
+            && let Some(range) = trims.get_item(dim)?
+            && patch.getattr("dims")?.contains(dim)?
+        {
             let ranges = PyDict::new(py);
-            for (k, v) in trims.iter() {
-                if dims.contains(&k)? {
-                    ranges.set_item(
-                        k,
-                        PyTuple::new(py, v.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
-                    )?;
-                }
-            }
-            if !ranges.is_empty() {
-                patch = patch.call_method("select", (), Some(&ranges))?;
-            }
+            let ends = range.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+            ranges.set_item(dim, PyTuple::new(py, ends)?)?;
+            patch = patch.call_method("select", (), Some(&ranges))?;
         }
         // the member in the unit the plan states
         if let Some(units) = &m.units {
@@ -585,9 +584,9 @@ pub fn load_output<'py>(
                 .getattr("coord_map")?
                 .contains(dim)?
         {
-            // a number in the plan's units, a duration among them (numpy
-            // counts it an integer), is a quantity (`_as_plan_units`)
-            let numeric = matches!(m.lo, End::Num(_)) || time == Some(false);
+            // a number in the plan's units is a quantity; a duration selects
+            // as itself
+            let numeric = matches!(m.lo, End::Num(_));
             let (lo, hi) = match &m.units {
                 Some(u) if numeric && !u.is_empty() => {
                     let q = quantity.call1((&**u,))?;
@@ -662,6 +661,21 @@ pub fn load_output<'py>(
         .collect();
     let merged = merge(py, planned, &patches)?;
     stretched(merged)
+}
+
+/// A spool's selections of the coordinates other than `dim`.
+fn off_dim<'py>(py: Python<'py>, s: &State, dim: &str) -> PyResult<Bound<'py, PyAny>> {
+    let out = PyList::empty(py);
+    for r in s.residuals.bind(py).iter() {
+        let coords = r.get_item(0)?.cast_into::<PyDict>()?.copy()?;
+        if coords.contains(dim)? {
+            coords.del_item(dim)?;
+        }
+        if !coords.is_empty() {
+            out.append((coords, r.get_item(1)?, r.get_item(2)?))?;
+        }
+    }
+    Ok(PyTuple::new(py, out)?.into_any())
 }
 
 /// Members merged along the plan's dimension, as dascore's assembler

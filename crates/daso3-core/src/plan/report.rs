@@ -93,6 +93,8 @@ pub enum Labels {
 #[derive(Clone, Debug)]
 pub struct Cell {
     pub group_id: i64,
+    /// The family its rows hold the dimension in.
+    pub family: Family,
     /// Its rows, as relation positions in the frame's order.
     pub rows: Vec<usize>,
     /// Its labels count integers in ticks, which a float frame holds.
@@ -115,7 +117,6 @@ pub struct Cell {
 /// A report over a relation.
 #[derive(Clone, Debug)]
 pub struct Report {
-    pub family: Option<Family>,
     /// The columns each gap row carries, as the frame names them.
     pub carried: Vec<String>,
     /// Each relation row's units of the dimension, re-spelled one per
@@ -298,9 +299,36 @@ pub fn report(
     let present: Vec<usize> = (0..rel.len())
         .filter(|&i| !rel.rows.emptied.value(i))
         .collect();
-    let mut read = along::read(rel, cands, name)?;
-    along::normalize_units(rel, &mut read, &present, units)?;
-    let rows = along::usable(rel, &read, &present, raise, "dimension", "gap reporting")?;
+    // each family's rows report as a spool of their own, the rows lacking
+    // the dimension with the first
+    let families = rel.families(name, &present);
+    let mut passes = vec![];
+    for (k, family) in families.iter().enumerate() {
+        let rows: Vec<usize> = present
+            .iter()
+            .copied()
+            .filter(|&i| match rel.coords_named(name).find(|c| c.held(i)) {
+                Some(c) => c.family == *family,
+                None => k == 0,
+            })
+            .collect();
+        passes.push((along::read(rel, name, std::slice::from_ref(family)), rows));
+    }
+    if passes.is_empty() {
+        passes.push((along::read(rel, name, &[]), present));
+    }
+    let mut usable = vec![];
+    for (read, rows) in &mut passes {
+        along::normalize_units(rel, read, rows, units)?;
+        usable.push(along::usable(
+            rel,
+            read,
+            rows,
+            raise,
+            "dimension",
+            "gap reporting",
+        )?);
+    }
     let mut carried: Vec<String> = group
         .iter()
         .filter(|g| columns.contains(g))
@@ -320,27 +348,63 @@ pub fn report(
         }
     }
     let max_shift = tolerances.begin()?;
+    let mut out = Report {
+        carried,
+        units: passes[0].0.units.clone(),
+        cells: vec![],
+    };
+    for ((read, rows), kept) in passes.iter().zip(&usable) {
+        for &i in rows {
+            out.units[i] = read.units[i].clone();
+        }
+        let from = out.cells.len() as i64;
+        let at = Pass {
+            group: &group,
+            carried: &out.carried,
+            max_shift,
+        };
+        let cells = cells(rel, read, kept, &at, args, units, tolerances)?;
+        out.cells.extend(cells.into_iter().map(|c| Cell {
+            group_id: c.group_id + from,
+            ..c
+        }));
+    }
+    Ok(out)
+}
+
+/// What the cells of each family share.
+struct Pass<'a> {
+    group: &'a [String],
+    carried: &'a [String],
+    max_shift: f64,
+}
+
+/// The cells of rows holding the dimension in one family, numbered from 0.
+fn cells(
+    rel: &Relation,
+    read: &Read,
+    rows: &[usize],
+    at: &Pass<'_>,
+    args: &Args<'_>,
+    units: &mut dyn Units,
+    tolerances: &mut dyn Tolerances,
+) -> Result<Vec<Cell>> {
+    let group = at.group;
     let cutting = along::Cutting {
         cut: true,
         modified: false,
         read: args.runs,
     };
     let sourced = vec![args.enveloped; rel.len()];
-    let items = along::items(rel, &read, &rows, &sourced, &cutting, units)?;
-    let mut out = Report {
-        family: read.family,
-        carried,
-        units: read.units.clone(),
-        cells: vec![],
-    };
+    let items = along::items(rel, read, rows, &sourced, &cutting, units)?;
     if items.is_empty() {
-        return Ok(out);
+        return Ok(vec![]);
     }
     let ticks = matches!(read.family, Some(Family::Time | Family::Dur));
     let codes = if ticks {
-        cell_labels::<i64>(rel, &read, &items, &group, args.sampling_tolerance)
+        cell_labels::<i64>(rel, read, &items, group, args.sampling_tolerance)
     } else {
-        cell_labels::<f64>(rel, &read, &items, &group, args.sampling_tolerance)
+        cell_labels::<f64>(rel, read, &items, group, args.sampling_tolerance)
     };
     let (steps, _) = adopt(&items, &codes);
     // cells by their least envelope, then what they state
@@ -351,7 +415,7 @@ pub fn report(
     }
     let stated: Vec<Vec<String>> = members
         .iter()
-        .map(|m| stated_text(rel, &read, &out.carried, items[m[0]].pos))
+        .map(|m| stated_text(rel, read, at.carried, items[m[0]].pos))
         .collect();
     // times compare in ticks, which a float would round
     let least = |m: &Vec<usize>| -> (Option<i64>, f64) {
@@ -371,18 +435,18 @@ pub fn report(
         };
         by_min.then_with(|| stated[a].cmp(&stated[b]))
     });
+    let mut out = vec![];
     for (group_id, &c) in order.iter().enumerate() {
         let sub: Vec<usize> = members[c].clone();
-        let cell = judge(
-            &read,
+        out.push(judge(
+            read,
             &items,
             &sub,
             &steps,
-            max_shift,
+            at.max_shift,
             tolerances,
             group_id as i64,
-        )?;
-        out.cells.push(cell);
+        )?);
     }
     Ok(out)
 }
@@ -468,6 +532,7 @@ fn judge(
         judge_as::<f64>(read, items, sub, steps, max_shift, tolerance)?
     };
     cell.group_id = group_id;
+    cell.family = family;
     cell.int_ticks = int_ticks;
     cell.rows = positions;
     Ok(cell)
@@ -563,6 +628,7 @@ fn judge_as<T: Label>(
         .and_then(|_| (!middle.is_nan()).then_some(middle as i64));
     Ok(Cell {
         group_id: 0,
+        family: Family::Num,
         rows: vec![],
         int_ticks: false,
         gap_min,

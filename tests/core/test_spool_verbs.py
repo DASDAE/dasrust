@@ -636,14 +636,6 @@ def _riders(dc):
 class TestPlanAccidents:
     """dascore behaviours of its call structure the plans match, for now."""
 
-    def test_collapse_reloads_members_unselected(self):
-        """A re-chunk loads members without the selections before the plan."""
-        both(
-            lambda dc: _shown(
-                _joined(dc).select(distance=(0, 0)).chunk(time=0.3).chunk(time=None)
-            )
-        )
-
     def test_samples_on_a_plan_select_by_value(self, tmp_path):
         """A sample range on a plan's outputs selects their values (ids)."""
         case = {**spool_case(11), "where": "directory"}
@@ -654,18 +646,6 @@ class TestPlanAccidents:
                 .select(time=(1, -1), samples=True)
             )
         )
-
-    def test_relative_members_cut_on_every_dimension(self):
-        """
-        Members loaded under a relative selection are cut on each of their
-        row's dims: an emptied one refuses a value range.
-        """
-
-        def run_it(dc):
-            spool = _gappy(dc).select(time=(1, 1), relative=True)
-            return _shown(spool.concatenate(rank=None))
-
-        both(run_it)
 
 
 def _segmented(dc, runs, units=None):

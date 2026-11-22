@@ -80,6 +80,22 @@ The base columns, `data_size` and the time and distance envelopes keep dascore's
 
 Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
 
+### Planning reads each row in its own family
+
+dascore plans `chunk`, `get_gaps` and `get_coverage` over its frame's columns: where absolute times sit beside float times, the float rows show no envelopes and "lack the chunk dimension" (`chunk` raises, the reports leave them out without a word); where durations sit beside numbers, the steps column holds both and the planners raise `TypeError: float() argument must be a string or a real number, not 'Timedelta'`. daso3 plans each family's rows as a spool of their own would plan them, rows lacking the dimension going with the first family's, and gives the outputs, gaps and coverage rows family by family, in order of each family's first row. `chunk` raises that nothing was fed only where no family feeds an output. Selection, materializing a view and `concatenate` still read the families dascore's frame shows. The spool chains leave planning on such spools out.
+
+Test: `tests/core/test_deviations.py::TestPlanningFamilies`. dascore issue: DASDAE/dascore#1639.
+
+### Re-planned members load as the plain path loads them
+
+Three accidents of dascore's plans, which daso3 no longer follows:
+
+- a re-chunk along a plan's own dimension of a selected memory spool loads its members from the live patches, which no read hint narrows, so `spool.select(distance=...).chunk(time=2).chunk(time=None)` returns every channel (a directory spool keeps the selection); daso3 loads such members under the spool's selections off the plan's dimension, as a file's hints keep them;
+- a member loaded under a sample or relative selection is cut to its row's range on every dimension, so a member the selection emptied raises `CoordError` where the patches the spool loads concatenate; daso3 cuts the plan's dimension only;
+- a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration.
+
+Tests: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issues: DASDAE/dascore#1637, DASDAE/dascore#1640.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

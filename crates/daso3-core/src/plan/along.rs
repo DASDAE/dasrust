@@ -1,6 +1,6 @@
 //! A relation read along one dimension, as the planner reads dascore's
-//! frame: each row's envelope in the family the frame shows, its step,
-//! units, stored dtype and exact grid, and its untrimmed first label
+//! frame: each row's envelope in its own family, its step, units, stored
+//! dtype and exact grid, and its untrimmed first label
 //! (`chunk_plan._prepare_relation`, `_integer_ticks`, `_sample_lattices`).
 
 use std::collections::HashMap;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::lattice::{Label, Lattice};
-use crate::error::{Error, Kind, Result};
+use crate::error::{Error, Result};
 use crate::relation::defs::{RunRow, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::Num;
@@ -21,27 +21,6 @@ pub trait Units {
     fn base(&mut self, unit: &str) -> Result<String>;
     /// Values converted from one unit to another.
     fn convert(&mut self, values: &[f64], from: &str, to: &str) -> Result<Vec<f64>>;
-}
-
-/// The family the frame shows a coordinate name's envelopes in, by the
-/// candidates: `time` and `distance` show their hot family alone where any
-/// row holds it, and leave other rows empty.
-pub fn shown(cands: &Relation, name: &str) -> Vec<Family> {
-    let mut families: Vec<Family> = vec![];
-    for col in cands.coords_named(name) {
-        if (0..cands.len()).any(|i| col.held(i)) && !families.contains(&col.family) {
-            families.push(col.family);
-        }
-    }
-    let hot = match name {
-        "time" => Some(Family::Time),
-        "distance" => Some(Family::Num),
-        _ => None,
-    };
-    match hot.filter(|h| families.contains(h)) {
-        Some(h) => vec![h],
-        None => families,
-    }
 }
 
 /// One row's envelope as the frame shows it.
@@ -78,27 +57,9 @@ pub struct Read {
     pub from: Vec<Option<(Arc<str>, Env)>>,
 }
 
-/// Read a name's envelopes off the rows, in the family the candidates
-/// show; a frame mixing families shows objects, which planning refuses as
-/// dascore's arithmetic on them does.
-pub fn read(rel: &Relation, cands: &Relation, name: &str) -> Result<Read> {
-    let families = shown(cands, name);
-    if families.len() > 1 {
-        return Err(Error::text(
-            Kind::Type,
-            "float() argument must be a string or a real number, not 'Timedelta'",
-        ));
-    }
-    read_shown(rel, name, &families)
-}
-
-/// Read a name's envelopes off the rows, each in its own family where the
-/// frame shows several (a column of objects).
-pub fn read_each(rel: &Relation, cands: &Relation, name: &str) -> Result<Read> {
-    read_shown(rel, name, &shown(cands, name))
-}
-
-fn read_shown(rel: &Relation, name: &str, families: &[Family]) -> Result<Read> {
+/// Read a name's envelopes off the rows holding it in one of `families`,
+/// each in its own family.
+pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
     let family = match families {
         [one] => Some(*one),
         _ => None,
@@ -121,7 +82,7 @@ fn read_shown(rel: &Relation, name: &str, families: &[Family]) -> Result<Read> {
         row_family: vec![None; n],
     };
     if families.is_empty() {
-        return Ok(out);
+        return out;
     }
     for col in rel.coords_named(name) {
         for i in 0..n {
@@ -145,7 +106,7 @@ fn read_shown(rel: &Relation, name: &str, families: &[Family]) -> Result<Read> {
             out.source_lo[i] = source(def);
         }
     }
-    Ok(out)
+    out
 }
 
 /// A row's envelope from its columns; None where the frame shows NaN.

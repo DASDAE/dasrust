@@ -214,7 +214,7 @@ fn native<'py>(
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.
-fn exact<'py>(
+pub fn exact<'py>(
     py: Python<'py>,
     patch: Bound<'py, PyAny>,
     residuals: &Bound<'py, PyAny>,

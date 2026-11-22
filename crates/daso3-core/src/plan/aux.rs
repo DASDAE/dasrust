@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::along::shown;
 use super::chunk::Conflict;
 use super::derived::Stated;
 use crate::catalog::pred::{CoordRange, Span};
@@ -221,7 +220,7 @@ pub fn aux(
         }
     }
     for name in names {
-        let families = shown(rel, &name);
+        let families = rel.shown(&name);
         // its dims as the parent first states them (`coord_dims_map`)
         let Some(dims) = (0..rel.len()).find_map(|i| {
             rel.coords_named(&name).find(|c| c.held(i)).map(|c| {

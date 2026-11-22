@@ -14,7 +14,7 @@ import pytest
 from pydantic_core import ValidationError
 
 import daso3
-from boundary import both, run, take_ledger
+from boundary import assert_same, both, run, take_ledger
 
 
 class TestEmpty:
@@ -358,3 +358,104 @@ class TestContents:
         assert mine["x_min"].tolist() == [0.0, dascore.to_timedelta64(0)]
         numbers = daso3.spool([daso3.get_example_patch()]).get_contents()
         assert numbers["distance_min"].dtype == np.float64
+
+
+def _along_time(dc, time):
+    """A patch of five samples along these times."""
+    return dc.Patch(data=np.zeros(5), coords={"time": time}, dims=("time",))
+
+
+def _mixed(dc, durations=False):
+    """Two float-time patches a gap apart, beside absolute times or
+    durations.
+    """
+    second = np.timedelta64(1, "s")
+    other = np.arange(5) * second
+    if not durations:
+        other = np.datetime64("2024-01-01") + other
+    floats = [_along_time(dc, np.arange(5.0) + start) for start in (0.0, 10.0)]
+    return dc.spool([_along_time(dc, other), *floats])
+
+
+class TestPlanningFamilies:
+    """chunk, get_gaps and get_coverage read each row in its own family."""
+
+    @pytest.mark.parametrize("durations", [False, True])
+    def test_chunk_plans_each_family(self, durations):
+        """Where dascore raises, each family's rows chunk as a spool of their
+        own would.
+        """
+        with pytest.raises((dascore.exceptions.ChunkError, TypeError)):
+            _mixed(dascore, durations).chunk(time=None)
+        mixed = _mixed(daso3, durations)
+        out = list(mixed.chunk(time=None))
+        alone = list(daso3.spool(list(mixed)[1:]).chunk(time=None))
+        assert len(out) == 1 + len(alone)
+        for mine, theirs in zip(out[1:], alone, strict=True):
+            assert_same(run(lambda p=theirs: p.coords), run(lambda p=mine: p.coords))
+            np.testing.assert_array_equal(mine.data, theirs.data)
+
+    def test_reports_cover_each_family(self):
+        """The float rows' gap and coverage, which dascore leaves out, as
+        for those rows alone.
+        """
+        assert len(_mixed(dascore).get_gaps()) == 0
+        gaps = _mixed(daso3).get_gaps()
+        alone = daso3.spool(list(_mixed(daso3))[1:]).get_gaps()
+        assert len(gaps) == 1
+        assert gaps["time_min"].tolist() == alone["time_min"].tolist()
+        assert len(_mixed(dascore).get_coverage()) == 1
+        assert len(_mixed(daso3).get_coverage()) == 2
+
+    def test_durations_beside_numbers_report(self):
+        """Where dascore raises dascore's float() TypeError, daso3 reports."""
+        with pytest.raises(TypeError, match="Timedelta"):
+            _mixed(dascore, durations=True).get_gaps()
+        assert len(_mixed(daso3, durations=True).get_gaps()) == 1
+        assert len(_mixed(daso3, durations=True).get_coverage()) == 2
+
+
+def _two_channels(dc, step=0.1):
+    """Patches of two channels along float time, end to end."""
+    return dc.spool(
+        [
+            dc.Patch(
+                data=np.ones((2, 6)) * k,
+                coords={"distance": [0.0, 1.0], "time": (np.arange(6) + k * 6) * step},
+                dims=("distance", "time"),
+            )
+            for k in range(3)
+        ]
+    )
+
+
+class TestPlanAccidents:
+    """Re-planned members load as the plain path loads them."""
+
+    def test_rechunk_keeps_the_selection(self):
+        """A re-chunk of a selected memory spool keeps the selected channel,
+        as a directory spool does, where dascore's loads every channel.
+        """
+
+        def channels(dc):
+            spool = _two_channels(dc).select(distance=(0, 0))
+            return [p.shape[0] for p in spool.chunk(time=0.3).chunk(time=None)]
+
+        assert channels(dascore) == [2]
+        assert channels(daso3) == [1]
+
+    def test_members_cut_on_the_plan_dimension(self):
+        """A member a relative selection emptied concatenates as the patch
+        the spool loads does, where dascore cuts it on every dimension and
+        raises.
+        """
+
+        def selected(dc):
+            patch = _two_channels(dc, 2.0)[0]
+            return dc.spool([patch]).select(time=(1, 1), relative=True)
+
+        with pytest.raises(dascore.exceptions.CoordError):
+            list(selected(dascore).concatenate(rank=None))
+        out = [p.shape for p in selected(daso3).concatenate(rank=None)]
+        loaded = daso3.spool(list(selected(daso3))).concatenate(rank=None)
+        assert out == [p.shape for p in loaded] == [(2, 0, 1)]

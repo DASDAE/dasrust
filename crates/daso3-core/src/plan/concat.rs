@@ -152,7 +152,7 @@ pub fn plan(
     let present: Vec<usize> = (0..rel.len())
         .filter(|&i| !rel.rows.emptied.value(i))
         .collect();
-    let mut read = along::read_each(rel, cands, name)?;
+    let mut read = along::read(rel, name, &cands.shown(name));
     let mut out = Plan {
         family: read.family,
         policed: vec![],

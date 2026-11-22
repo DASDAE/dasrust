@@ -345,12 +345,11 @@ fn carried_column<'py>(
 /// One cell's gaps, as `_cell_gaps` frames them.
 fn cell_gaps<'py>(
     py: Python<'py>,
-    rep: &Report,
     cell: &Cell,
     names: &[String; 3],
     carried: &[(String, Bound<'py, PyAny>)],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let family = rep.family.expect("a cell holds envelopes");
+    let family = cell.family;
     let np = numpy(py)?;
     let low = labels(py, &cell.gap_min, family)?;
     let high = labels(py, &cell.gap_max, family)?;
@@ -450,7 +449,7 @@ pub fn get_gaps<'py>(
             Labels::Floats(v) => v.len(),
         };
         if gaps > 0 {
-            frames.push(cell_gaps(py, &rep, cell, &names, &carried)?);
+            frames.push(cell_gaps(py, cell, &names, &carried)?);
         }
     }
     let columns_list = PyList::new(py, &columns)?;
@@ -579,10 +578,10 @@ pub fn get_coverage<'py>(
         parts.extend(carried);
         return empty(py, &parts)?.get_item(columns_list);
     }
-    let family = rep.family.expect("cells hold envelopes");
     let rows = PyList::empty(py);
     for cell in &rep.cells {
-        let gaps = cell_gaps(py, &rep, cell, &names, &carried)?;
+        let family = cell.family;
+        let gaps = cell_gaps(py, cell, &names, &carried)?;
         let low = scalar(py, cell.low, cell.low_ticks, family, false)?;
         let high = scalar(py, cell.high, cell.high_ticks, family, false)?;
         let span = high.sub(&low)?;
@@ -617,10 +616,20 @@ pub fn get_coverage<'py>(
     out.set_item("covered", &covered)?;
     let to_float = python!(py, "dascore.utils.time", "to_float")?;
     let np = numpy(py)?;
+    // seconds of durations, the floats as they are; a column of several
+    // families one value at a time
     let as_float = |x: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
         let kwargs = [("dtype", "float64")].into_py_dict(py)?;
-        np.getattr("asarray")?
-            .call((to_float.call1((x,))?,), Some(&kwargs))
+        let floats = if x.getattr("dtype")?.getattr("kind")?.eq("O")? {
+            let each = x
+                .try_iter()?
+                .map(|v| to_float.call1((v?,)))
+                .collect::<PyResult<Vec<_>>>()?;
+            PyList::new(py, each)?.into_any()
+        } else {
+            to_float.call1((x,))?
+        };
+        np.getattr("asarray")?.call((floats,), Some(&kwargs))
     };
     let covered = as_float(out.get_item("covered")?)?;
     let total = as_float(out.get_item("span")?)?;

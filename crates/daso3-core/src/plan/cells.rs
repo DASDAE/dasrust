@@ -239,8 +239,8 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
     out
 }
 
-/// A coordinate envelope column's values as group keys, as the frame
-/// shows them; None for a column of no coordinate. A coordinate riding
+/// A coordinate envelope column's values as group keys, each row's in its
+/// own family; None for a column of no coordinate. A coordinate riding
 /// `riding` is joined along it member by member, so there its keys only
 /// say it is held and on which dimensions (`_mark_riders`).
 pub fn envelope_values(rel: &Relation, column: &str, riding: Option<&str>) -> Option<Vec<Key>> {
@@ -250,8 +250,7 @@ pub fn envelope_values(rel: &Relation, column: &str, riding: Option<&str>) -> Op
     rel.coords_named(name).next()?;
     let n = rel.len();
     let mut out = vec![Key::Missing; n];
-    let shown = super::along::shown(rel, name);
-    for col in rel.coords_named(name).filter(|c| shown.contains(&c.family)) {
+    for col in rel.coords_named(name) {
         let b = match end {
             "_min" => &col.lo,
             "_max" => &col.hi,

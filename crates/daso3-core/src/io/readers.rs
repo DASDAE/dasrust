@@ -1219,20 +1219,72 @@ pub const HASHES: &[(&str, &str)] = &[
         "b6e4cc07e54fb5092f59376dcf2a50e4",
     ),
     (
+        "dascore.io.silixah5.core.SilixaH5V1.get_metadata",
+        "481986732f22d78edec03a8b82e457c3",
+    ),
+    (
         "dascore.io.silixah5.core.SilixaH5V1.get_version",
         "fa9395c5f03e6afdfbd4bed47cad9df2",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_attr",
+        "05add181428d3be007f2500000f04ebd",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_attr_dict",
+        "38ba106d5c03cc79718373102f36a522",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_carina_attr",
+        "c96d770ac2b6375b3aee40b6bf4fd9f3",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_carina_attrs_and_coords",
+        "887455786ba46b6289c5163360ca2b0b",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_carina_distance_coord",
+        "dd1f4a47c3203fd1b17defd2443ab54c",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_carina_time_coord",
+        "5e0fb392f0b41fdff578a92cd6dff3f1",
     ),
     (
         "dascore.io.silixah5.utils._get_carina_version_string",
         "2809a0d446e038114b7279fb1a598cda",
     ),
     (
+        "dascore.io.silixah5.utils._get_coords",
+        "509f98ee89d90608cfed7795d9117014",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_distance_coord",
+        "ec78c8a204e3b3f5d2f6fbb8f0d96628",
+    ),
+    (
+        "dascore.io.silixah5.utils._get_idas2_attr",
+        "a228401d0ae867e4b7e147ea449e0dd2",
+    ),
+    (
         "dascore.io.silixah5.utils._get_idas2_version_string",
         "a1f03d7403a7090f68f10c98f2f3f09e",
     ),
     (
+        "dascore.io.silixah5.utils._get_time_coord",
+        "a19ff72726e3efc48329e507233ae260",
+    ),
+    (
         "dascore.io.silixah5.utils._get_version_string",
         "0998bb714eab699bf58e770d457e18aa",
+    ),
+    (
+        "dascore.io.silixah5.utils._read_time_string",
+        "50dc000c17473aff24cd3326914f4b2a",
+    ),
+    (
+        "dascore.io.silixah5.utils._validate_attrs",
+        "086119185002e31b829ef9abd5beaf33",
     ),
     (
         "dascore.io.sintela.core.SintelaBinaryV3.get_version",

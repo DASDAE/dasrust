@@ -33,6 +33,9 @@ READERS = {
     ("TERRA15", "6"): "terra15_v6_test_file.hdf5",
     ("OptoDAS", "7"): "opto_das_v7_1.hdf5",
     ("OptoDAS", "8"): "opto_das_1.hdf5",
+    ("Silixa_H5", "1"): "silixa_h5_1.hdf5",
+    ("Silixa_H5", "2"): "silixa_h5_ingv_1.h5",
+    ("Silixa_H5", "3"): "silixa_h5_idas2_1.h5",
 }
 
 

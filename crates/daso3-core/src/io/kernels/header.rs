@@ -198,6 +198,29 @@ pub fn timestamp(text: &str) -> Result<i64> {
         .ok_or_else(|| Decline::new("a time out of range"))
 }
 
+/// Nanoseconds since 1970 of a time `pd.to_datetime(text, dayfirst=True)`
+/// reads as `DD/MM/YYYY HH:MM:SS` with up to nine decimals; None for NaT
+/// (empty text). Other spellings are declined.
+pub fn dayfirst(text: &str) -> Result<Option<i64>> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let bad = || Decline::new("a time spelled otherwise");
+    let (date, clock) = text.split_once(' ').ok_or_else(bad)?;
+    if clock.contains(['Z', '+', '-', ' ']) {
+        return Err(bad());
+    }
+    let parts: Vec<&str> = date.split('/').collect();
+    let [d, m, y] = parts[..] else {
+        return Err(bad());
+    };
+    if d.len() != 2 || m.len() != 2 || y.len() != 4 {
+        return Err(bad());
+    }
+    let iso = format!("{y}-{m}-{d}T{clock}");
+    timestamp(&iso).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,5 +236,11 @@ mod tests {
         assert_eq!(timestamp("1970-01-01 00:00:01.5").unwrap(), 1_500_000_000);
         assert!(timestamp("01/02/2020 00:00:00").is_err());
         assert!(timestamp("2020-02-30T00:00:00").is_err());
+        assert_eq!(
+            dayfirst("01/02/1970 00:00:00.5").unwrap(),
+            Some(31 * 86_400 * 1_000_000_000 + 500_000_000)
+        );
+        assert_eq!(dayfirst("").unwrap(), None);
+        assert!(dayfirst("1970-01-01 00:00:00").is_err());
     }
 }

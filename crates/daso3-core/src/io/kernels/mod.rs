@@ -7,6 +7,7 @@ pub mod found;
 pub mod header;
 pub mod optodas;
 pub mod prodml;
+pub mod silixa;
 pub mod terra15;
 
 use std::collections::HashMap;
@@ -75,7 +76,10 @@ pub fn layout_of(obj: &Obj) -> Option<(Layout, Vec<u64>)> {
 
 /// Every dascore constant the kernels hold copies of.
 pub fn constants() -> impl Iterator<Item = &'static (&'static str, found::Constant)> {
-    prodml::CONSTANTS.iter().chain(febus::CONSTANTS)
+    prodml::CONSTANTS
+        .iter()
+        .chain(febus::CONSTANTS)
+        .chain(silixa::CONSTANTS)
 }
 
 /// Every value of a dataset of numbers, in C order.
@@ -93,7 +97,7 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
 }
 
 /// Every kernel.
-pub const KERNELS: [&dyn Kernel; 9] = [
+pub const KERNELS: [&dyn Kernel; 12] = [
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,
@@ -103,6 +107,9 @@ pub const KERNELS: [&dyn Kernel; 9] = [
     &febus::FEBUS_T1,
     &terra15::TERRA15,
     &optodas::OPTODAS,
+    &silixa::SILIXA_H5,
+    &silixa::SILIXA_CARINA,
+    &silixa::SILIXA_IDAS2,
 ];
 
 /// The kernel standing for a dascore format and version.

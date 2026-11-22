@@ -3,6 +3,8 @@
 //! `str()` of them, and `maybe_get_items`. What reads otherwise in Python
 //! (an array where a number is read, other spellings) is declined.
 
+use chrono::{NaiveDate, NaiveTime};
+
 use super::found::{Field, Fields};
 use crate::io::detect::py;
 use crate::io::h5::{Attrs, Decline, Elem, Obj, Result, Value, declined, values};
@@ -158,91 +160,73 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// Nanoseconds since 1970 of an ISO 8601 time `pd.Timestamp` reads, in UTC
 /// where it states an offset (`tz_convert(None)`): `YYYY-MM-DD`, then `T`
-/// or a space, `HH:MM:SS` with up to nine decimals, then `Z` or `±HH:MM`
-/// or nothing. Other spellings are declined.
+/// or a space, `HH:MM:SS` with up to nine decimals, then `Z`, `±HH:MM`,
+/// `±HHMM`, `±HH` or nothing. Other spellings are declined, among them the
+/// leap second `23:59:60`, which pandas refuses.
 pub fn timestamp(text: &str) -> Result<i64> {
     let bad = || Decline::new("a time spelled otherwise");
     let t = text.trim();
-    let num = |s: &str| -> Result<i64> {
-        if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(bad());
+    let digits = |at: usize, n: usize| -> Result<u32> {
+        let field = t
+            .get(at..at + n)
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()));
+        field.and_then(|s| s.parse().ok()).ok_or_else(bad)
+    };
+    let b = t.as_bytes();
+    let marks = [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')];
+    if b.len() < 19 || !matches!(b[10], b'T' | b' ') || marks.iter().any(|(i, m)| b[*i] != *m) {
+        return Err(bad());
+    }
+    let (y, mo, d) = (digits(0, 4)?, digits(5, 2)?, digits(8, 2)?);
+    let (h, mi, s) = (digits(11, 2)?, digits(14, 2)?, digits(17, 2)?);
+    let rest = &t[19..];
+    let (nanos, zone) = match rest.strip_prefix('.') {
+        Some(r) => {
+            let n = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
+            if !(1..=9).contains(&n) {
+                return Err(bad());
+            }
+            (
+                r[..n].parse::<u32>().map_err(|_| bad())? * 10u32.pow(9 - n as u32),
+                &r[n..],
+            )
         }
-        s.parse().map_err(|_| bad())
-    };
-    let (date, rest) = t.split_at_checked(10).ok_or_else(bad)?;
-    let parts: Vec<&str> = date.split('-').collect();
-    let [y, mo, d] = parts[..] else {
-        return Err(bad());
-    };
-    if y.len() != 4 || mo.len() != 2 || d.len() != 2 {
-        return Err(bad());
-    }
-    let (y, mo, d) = (num(y)?, num(mo)?, num(d)?);
-    let days_in = [
-        31,
-        28 + (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) as i64,
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if !(1..=12).contains(&mo) || d < 1 || d > days_in[(mo - 1) as usize] {
-        return Err(bad());
-    }
-    let rest = rest.strip_prefix(['T', ' ']).ok_or_else(bad)?;
-    let (clock, zone) = match rest.find(['Z', '+', '-']) {
-        Some(at) => rest.split_at(at),
-        None => (rest, ""),
-    };
-    let (hms, fraction) = clock.split_once('.').unwrap_or((clock, ""));
-    let fields: Vec<&str> = hms.split(':').collect();
-    let [h, mi, s] = fields[..] else {
-        return Err(bad());
-    };
-    if h.len() != 2 || mi.len() != 2 || s.len() != 2 || fraction.len() > 9 {
-        return Err(bad());
-    }
-    let (h, mi, s) = (num(h)?, num(mi)?, num(s)?);
-    if h > 23 || mi > 59 || s > 59 {
-        return Err(bad());
-    }
-    let nanos = if fraction.is_empty() && !clock.contains('.') {
-        0
-    } else {
-        num(fraction)? * 10i64.pow(9 - fraction.len() as u32)
+        None => (0, rest),
     };
     let offset = match zone {
         "" | "Z" => 0,
         z => {
-            let sign = if z.starts_with('-') { -1 } else { 1 };
-            let body = &z[1..];
-            let (zh, zm) = match body.split_once(':') {
-                Some((a, b)) => (a, b),
-                None if body.len() == 4 => body.split_at(2),
-                None if body.len() == 2 => (body, "00"),
-                None => return Err(bad()),
+            let sign = match z.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return Err(bad()),
             };
-            if zh.len() != 2 || zm.len() != 2 {
-                return Err(bad());
+            let body = &z[1..];
+            let (zh, zm) = match body.len() {
+                5 if body.as_bytes()[2] == b':' => (&body[..2], &body[3..]),
+                4 => body.split_at(2),
+                2 => (body, "00"),
+                _ => return Err(bad()),
+            };
+            let field = |f: &str| {
+                f.bytes()
+                    .all(|b| b.is_ascii_digit())
+                    .then(|| f.parse::<i64>().ok())
+                    .flatten()
+            };
+            match (field(zh), field(zm)) {
+                // pandas refuses an offset of a day or more
+                (Some(zh), Some(zm)) if zh < 24 && zm < 60 => sign * (zh * 3600 + zm * 60),
+                _ => return Err(bad()),
             }
-            let (zh, zm) = (num(zh)?, num(zm)?);
-            // pandas refuses an offset of a day or more
-            if zh >= 24 || zm >= 60 {
-                return Err(bad());
-            }
-            sign * (zh * 3600 + zm * 60)
         }
     };
-    let seconds = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s - offset;
-    seconds
-        .checked_mul(1_000_000_000)
-        .and_then(|x| x.checked_add(nanos))
+    let date = NaiveDate::from_ymd_opt(y as i32, mo, d).ok_or_else(bad)?;
+    let time = NaiveTime::from_hms_nano_opt(h, mi, s, nanos).ok_or_else(bad)?;
+    date.and_time(time)
+        .and_utc()
+        .timestamp_nanos_opt()
+        .and_then(|x| x.checked_sub(offset * 1_000_000_000))
         .ok_or_else(|| Decline::new("a time out of range"))
 }
 
@@ -285,6 +269,31 @@ mod tests {
         assert_eq!(timestamp("1970-01-01 00:00:01.5").unwrap(), 1_500_000_000);
         assert!(timestamp("01/02/2020 00:00:00").is_err());
         assert!(timestamp("2020-02-30T00:00:00").is_err());
+        // pandas' readings of these, and its refusals
+        assert_eq!(
+            timestamp("2020-02-29T12:00:00.5+0530").unwrap(),
+            1_582_957_800_500_000_000
+        );
+        assert_eq!(
+            timestamp("2020-02-29 12:00:00-05").unwrap(),
+            1_582_995_600_000_000_000
+        );
+        assert_eq!(timestamp("1969-12-31T23:59:59.999999999Z").unwrap(), -1);
+        for refused in [
+            "2020-01-01T23:59:60",
+            "2020-01-01T24:00:00",
+            "2021-02-29T00:00:00",
+        ] {
+            assert!(timestamp(refused).is_err(), "{refused}");
+        }
+        // spellings declined to dascore's reader
+        for declined in [
+            "2020-01-01T00:00:00.",
+            "2020-01-01T00:00:00z",
+            "2020-1-01T00:00:00",
+        ] {
+            assert!(timestamp(declined).is_err(), "{declined}");
+        }
         assert_eq!(
             dayfirst("01/02/1970 00:00:00.5").unwrap(),
             Some(31 * 86_400 * 1_000_000_000 + 500_000_000)

@@ -7,6 +7,8 @@
 //! sample formats, extended sample counts, header fields past their signed
 //! range) are declined.
 
+use chrono::{NaiveDate, NaiveTime};
+
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager};
@@ -332,16 +334,12 @@ fn text_start(text: &[u8], start: i64) -> Result<i64> {
     let (year, month, day) = (num(&date[..4]), num(&date[5..7]), num(&date[8..10]));
     let (hour, minute, second) = (num(&clock[..2]), num(&clock[3..5]), num(&clock[6..8]));
     let fraction = &clock[9..];
-    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+    let date = NaiveDate::from_ymd_opt(year as i32, month as u32, day as u32);
+    let clock = NaiveTime::from_hms_opt(hour as u32, minute as u32, second as u32);
+    let (Some(date), Some(clock)) = (date, clock) else {
         return declined("a time stamp numpy may not read");
-    }
-    let days_in = days_from_civil(year + (month == 12) as i64, month % 12 + 1, 1)
-        - days_from_civil(year, month, 1);
-    if !(1..=days_in).contains(&day) {
-        return declined("a time stamp numpy may not read");
-    }
-    let seconds = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
-    let whole = i128::from(seconds) * 1_000_000_000;
+    };
+    let whole = i128::from(date.and_time(clock).and_utc().timestamp()) * 1_000_000_000;
     let ns = whole + i128::from(num(fraction) * 10i64.pow(9 - fraction.len() as u32));
     let (Ok(whole), Ok(ns)) = (i64::try_from(whole), i64::try_from(ns)) else {
         return declined("a time stamp past the times held");

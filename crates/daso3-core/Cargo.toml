@@ -14,6 +14,7 @@ arrow-buffer = "60.1"
 arrow-schema = "60.1"
 arrow-select = "60.1"
 blake2 = "0.10.6"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # HDF5 read without the C library: lock-free, read-only.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hdf5-reader = { version = "0.13.0", default-features = false }

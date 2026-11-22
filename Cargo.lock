@@ -260,6 +260,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "blake2",
+ "chrono",
  "flate2",
  "hdf5-reader",
  "libc",

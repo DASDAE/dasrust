@@ -172,6 +172,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         &dims,
         ctx.limit,
     )?;
+    super::fits(&coords, &data)?;
     Ok(Found {
         shared,
         then,

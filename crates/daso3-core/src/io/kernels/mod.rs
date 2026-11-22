@@ -159,6 +159,17 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
         .ok_or_else(|| Decline::new("values not read"))
 }
 
+/// Declined where a patch's coordinates do not shape its stored data, as
+/// dascore's read of it then raises.
+pub fn fits(coords: &CoordManager, data: &Obj) -> Result<()> {
+    let shape = coords.shape()?;
+    let stored = data.info().map(|i| &i.shape[..]).unwrap_or_default();
+    if shape.len() != stored.len() || shape.iter().zip(stored).any(|(a, b)| *a as u64 != *b) {
+        return declined("coordinates of another shape than the data");
+    }
+    Ok(())
+}
+
 /// A window of the dataset a key names, or of `default` where the key is
 /// empty, read as stored (`H5ArrayMixin.read_array`).
 pub fn keyed_window(

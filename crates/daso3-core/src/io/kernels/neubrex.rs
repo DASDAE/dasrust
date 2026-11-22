@@ -167,14 +167,12 @@ fn rfs(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         Some(_) => return declined("a unit that is not text"),
     };
     let distance = stored(&depth, "distance", Decode::Same, units, ctx)?;
-    if shape(&data)? != (time.shape()[0] as u64, distance.shape()[0] as u64) {
-        return declined("data of another shape than its coordinates");
-    }
     let coords = manager(
         vec![("time", None, time), ("distance", None, distance)],
         &["time", "distance"],
         ctx.limit,
     )?;
+    super::fits(&coords, &data)?;
     let mut shared = items(&data.attrs, RFS_MAP, &[])?;
     // `str.replace` of the label: bytes refuse it
     let Value::Text(label) = need(&data.attrs, "DataUnitLabel")? else {

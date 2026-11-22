@@ -55,6 +55,10 @@ EDITS = {
     "other_dims": ([set_attr(DATA, "DasDimensions", _strings("time", "x"))], False),
     "dims_text": ([set_attr(DATA, "DasDimensions", "time,locus")], False),
     "jittered": ([_jittered], True),
+    "short_times": (
+        [lambda h5: replace(TIMES, h5[TIMES][()][:-1])(h5)],
+        False,
+    ),
     "float_times": (
         [lambda h5: replace(TIMES, h5[TIMES][()].astype(np.float64))(h5)],
         False,

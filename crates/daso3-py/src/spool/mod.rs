@@ -106,6 +106,17 @@ impl State {
         }
     }
 
+    /// Whether a selection is by samples or relative, which resolves
+    /// against each whole patch.
+    pub fn local(&self, py: Python<'_>) -> PyResult<bool> {
+        for r in self.residuals.bind(py).iter() {
+            if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The failure a selector left for the rows, raised now.
     pub fn check(&self, py: Python<'_>) -> PyResult<()> {
         match &self.failed {
@@ -533,10 +544,9 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     let state = match data.filter(|d| !d.is_none()) {
         None => memory_state(py, vec![])?,
         Some(d) if d.is_instance(spool_cls)? => {
-            let other = state(d)?;
+            state(d)?;
             let dict = d.getattr("__dict__")?;
             spool.getattr("__dict__")?.call_method1("update", (dict,))?;
-            let _ = other;
             return Ok(());
         }
         Some(d) if d.is_instance(patch_cls)? => memory_state(py, vec![d.clone()])?,

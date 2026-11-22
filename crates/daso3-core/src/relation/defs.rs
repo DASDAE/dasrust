@@ -45,6 +45,15 @@ pub struct Def {
 }
 
 impl Def {
+    /// The exact grid the definition states where its envelope cannot:
+    /// step numerator, denominator, origin offset and length.
+    pub fn grid(&self) -> Option<[i64; 4]> {
+        match (self.terms, self.len) {
+            (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => Some([n, d, o, len]),
+            _ => None,
+        }
+    }
+
     /// The coordinate's data id, where the key names its values.
     pub fn data_id(&self) -> Option<&str> {
         self.key.strip_prefix("fp:")

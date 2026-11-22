@@ -5,7 +5,7 @@
 
 use std::cmp::Ordering;
 
-use super::ends::{Ends, get};
+use super::ends::Ends;
 use super::{Sel, Selection, State};
 use crate::relation::defs::Bound;
 
@@ -55,7 +55,7 @@ pub fn clip(state: &mut State, log: &[Selection]) {
             let (mut los, mut his) = (Ends::of(&col.lo), Ends::of(&col.hi));
             for i in (0..n).filter(|&i| col.held(i)) {
                 let def = state.rel.defs.get(col.def.value(i));
-                let (Some(lo), Some(hi)) = (get(&col.lo, i), get(&col.hi, i)) else {
+                let (Some(lo), Some(hi)) = (col.lo.get(i), col.hi.get(i)) else {
                     continue;
                 };
                 if def.runs.len() < 2 {

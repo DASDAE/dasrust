@@ -172,7 +172,7 @@ pub fn identity(
             let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
             // a coordinate without values, or one a selection emptied:
             // its identity and units only where it has a value identity
-            if !shown || (bound(&c.lo, i).is_none() && bound(&c.hi, i).is_none()) {
+            if !shown || (c.lo.get(i).is_none() && c.hi.get(i).is_none()) {
                 if let Some(def) = Stated::bare(key, units) {
                     bare[i] = Some(defs.code(def));
                 }
@@ -182,11 +182,11 @@ pub fn identity(
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
                 units,
-                lo: bound(&c.lo, i),
-                hi: bound(&c.hi, i),
-                step: bound(&c.step, i),
+                lo: c.lo.get(i),
+                hi: c.hi.get(i),
+                step: c.step.get(i),
                 key,
-                grid: (!stale).then(|| grid_of(def)).flatten(),
+                grid: (!stale).then(|| def.grid()).flatten(),
             };
             codes[i] = Some(defs.code(stated.def()));
         }
@@ -384,24 +384,6 @@ fn first_seen(
         .collect();
     keyed.sort_by_key(|(row, name, k, _)| (*row, *name, *k));
     keyed.into_iter().map(|(_, _, _, c)| c).collect()
-}
-
-/// A row's bound in a family's column.
-fn bound(b: &crate::relation::Bounds, i: usize) -> Option<Bound> {
-    use crate::relation::Bounds;
-    match b {
-        Bounds::Num(a) => a.is_valid(i).then(|| Bound::Num(a.value(i))),
-        Bounds::Ticks(a) => a.is_valid(i).then(|| Bound::Ticks(a.value(i))),
-        Bounds::Str(a) => a.is_valid(i).then(|| Bound::Str(Arc::from(a.value(i)))),
-    }
-}
-
-/// The exact grid a definition states where its envelope cannot.
-pub fn grid_of(def: &Def) -> Option<[i64; 4]> {
-    match (def.terms, def.len) {
-        (Some((n, d, o)), Some(len)) if d != 1 || o != 0 || n < 0 => Some([n, d, o, len]),
-        _ => None,
-    }
 }
 
 /// One output row as a plan states it, for restating as a relation row.
@@ -693,11 +675,11 @@ fn restate(
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
                 units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
-                lo: keep("_min").then(|| bound(&c.lo, i)).flatten(),
-                hi: keep("_max").then(|| bound(&c.hi, i)).flatten(),
-                step: keep("_step").then(|| bound(&c.step, i)).flatten(),
+                lo: keep("_min").then(|| c.lo.get(i)).flatten(),
+                hi: keep("_max").then(|| c.hi.get(i)).flatten(),
+                step: keep("_step").then(|| c.step.get(i)).flatten(),
                 key: (!stale).then(|| def.key.clone()),
-                grid: (!stale).then(|| grid_of(def)).flatten(),
+                grid: (!stale).then(|| def.grid()).flatten(),
             };
             if stated.lo.is_none() && stated.hi.is_none() {
                 // no values stated: its identity alone, where it has one

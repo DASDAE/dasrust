@@ -292,21 +292,8 @@ pub fn spool_chunk<'py>(
     }
     let conflict = conflict.unwrap_or_else(|| PyString::new(py, "raise").into_any());
     python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
-    let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift.clone());
-    let max_shift: f64 = {
-        let given = tolerances.given.clone();
-        if let Some(given) = &given {
-            let kw = PyDict::new(py);
-            kw.set_item("seam", true)?;
-            let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?
-                .getattr("from_user")?
-                .call((given, &name), Some(&kw))?;
-            tolerances.gap = Some(gap);
-        }
-        python!(py, "dascore.utils.chunk_plan", "resolve_max_shift")?
-            .call1((max_shift.clone(),))?
-            .extract()?
-    };
+    let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift);
+    let max_shift = tolerances.read()?;
     let value = if value.is(py.Ellipsis()) {
         py.None().into_bound(py)
     } else {
@@ -367,10 +354,7 @@ pub fn spool_chunk<'py>(
     // a sample or relative selection resolves against the whole patch,
     // so its runs are not planned apart; a collapse plans its members as
     // their output rows state them
-    let mut local = false;
-    for r in s.get().residuals.bind(py).iter() {
-        local |= r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()?;
-    }
+    let local = s.get().local(py)?;
     let runs = if collapsing || local {
         Default::default()
     } else {
@@ -594,12 +578,7 @@ pub fn load_output<'py>(
     let parent = planned.parent.get();
     let members = &planned.members[output];
     let quantity = python!(py, "dascore.units", "get_quantity")?;
-    let mut local = false;
-    if !planned.raw {
-        for r in parent.residuals.bind(py).iter() {
-            local |= r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()?;
-        }
-    }
+    let local = !planned.raw && parent.local(py)?;
     let mut patches = vec![];
     for m in members {
         let time = match &m.lo {
@@ -723,16 +702,12 @@ pub fn load_output<'py>(
         if grid.is(&coords) {
             return Ok(patch);
         }
-        let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
-        context.call_method0("__enter__")?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", patch.getattr("data")?)?;
         kwargs.set_item("coords", grid)?;
         kwargs.set_item("attrs", patch.getattr("attrs")?)?;
         kwargs.set_item("dims", patch.getattr("dims")?)?;
-        let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(&kwargs));
-        context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-        out
+        super::load::new_patch(&kwargs)
     };
     if patches.len() == 1 {
         return stretched(patches.remove(0));
@@ -831,15 +806,8 @@ fn trims<'py>(
         let Some(c) = rel.coords_named(dim).find(|c| c.held(i)) else {
             continue;
         };
-        let bound = |b: &daso3_core::relation::Bounds| match b {
-            daso3_core::relation::Bounds::Num(a) => a.is_valid(i).then(|| End::Num(a.value(i))),
-            daso3_core::relation::Bounds::Ticks(a) => a.is_valid(i).then(|| End::Ticks(a.value(i))),
-            daso3_core::relation::Bounds::Str(a) => {
-                a.is_valid(i).then(|| End::Str(Arc::from(a.value(i))))
-            }
-        };
         let family_time = Some(c.family == daso3_core::relation::Family::Time);
-        let ends = [bound(&c.lo), bound(&c.hi)]
+        let ends = [c.lo.get(i), c.hi.get(i)]
             .iter()
             .map(|b| match b {
                 Some(b) => value_of(py, b, family_time.or(time)),
@@ -908,16 +876,12 @@ fn merge<'py>(
     let merged_attrs = python!(py, "dascore.utils.attrs", "combine_patch_attrs")?
         .call((PyList::new(py, &attrs)?,), Some(&attr_kwargs))?;
     let manager = python!(py, "daso3._engine", "get_coord_manager")?.call1((merged_coords,))?;
-    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
-    context.call_method0("__enter__")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", joined)?;
     kwargs.set_item("coords", manager)?;
     kwargs.set_item("attrs", merged_attrs)?;
     kwargs.set_item("dims", python!(py, "builtins", "list")?.call1((dims,))?)?;
-    let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(&kwargs));
-    context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-    out
+    super::load::new_patch(&kwargs)
 }
 
 /// The members' coordinates merged along `dim`, as dascore's
@@ -1293,16 +1257,12 @@ fn concatenated<'py>(
     let attrs = python!(py, "dascore.utils.patch", "_maybe_add_history_str")?
         .call1((attrs, "concatenate"))?;
     let attrs = python!(py, "dascore.utils.identity", "stamp")?.call1((attrs, all, operation))?;
-    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
-    context.call_method0("__enter__")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", data)?;
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("dims", dims)?;
-    let out = python!(py, "daso3.core.patch", "Patch")?.call((), Some(&kwargs));
-    context.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-    out
+    super::load::new_patch(&kwargs)
 }
 
 /// The coordinates riding the dimension, each joined along it as its

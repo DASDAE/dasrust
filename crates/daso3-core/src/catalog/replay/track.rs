@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::ends::{Ends, Snapshot, get};
+use super::ends::{Ends, Snapshot};
 use super::rebuild::{extremes, held_coord, relative_end};
 use super::relative::Uncertain;
 use super::{Sel, Selection, State};
@@ -407,7 +407,7 @@ impl Tracker {
                     continue;
                 };
                 let col = &state.rel.coords[c];
-                let (lo, hi) = (get(&col.lo, i), get(&col.hi, i));
+                let (lo, hi) = (col.lo.get(i), col.hi.get(i));
                 let Some((old_lo, old_hi)) = before.get(c, r) else {
                     continue;
                 };
@@ -490,7 +490,7 @@ impl Tracker {
 
     fn step(&self, state: &State, name: &str, r: usize) -> Option<f64> {
         let c = self.column(state, name, r)?;
-        match get(&self.source.coords[c].step, r)? {
+        match self.source.coords[c].step.get(r)? {
             Bound::Num(x) => Some(x),
             _ => None,
         }
@@ -536,7 +536,7 @@ impl Tracker {
         let c = self.column(state, name, r)?;
         let col: &CoordCol = &self.source.coords[c];
         let step = self.step(state, name, r).unwrap_or(f64::NAN);
-        let (Some(Bound::Num(smin)), Some(Bound::Num(smax))) = (get(&col.lo, r), get(&col.hi, r))
+        let (Some(Bound::Num(smin)), Some(Bound::Num(smax))) = (col.lo.get(r), col.hi.get(r))
         else {
             return None;
         };
@@ -648,7 +648,7 @@ impl Tracker {
                     };
                     if is_named {
                         let col = &state.rel.coords[c];
-                        if let (Some(a), Some(b)) = (get(&col.lo, i), get(&col.hi, i)) {
+                        if let (Some(a), Some(b)) = (col.lo.get(i), col.hi.get(i)) {
                             lo = bound_max(lo, a);
                             hi = bound_min(hi, b);
                         }

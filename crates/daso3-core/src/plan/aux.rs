@@ -47,12 +47,10 @@ struct Cell {
     family: Option<Family>,
 }
 
+/// Row `i`'s bound, NaN read as none.
 fn bound(b: &Bounds, i: usize) -> Option<Bound> {
-    match b {
-        Bounds::Num(a) => (a.is_valid(i) && !a.value(i).is_nan()).then(|| Bound::Num(a.value(i))),
-        Bounds::Ticks(a) => a.is_valid(i).then(|| Bound::Ticks(a.value(i))),
-        Bounds::Str(a) => a.is_valid(i).then(|| Bound::Str(Arc::from(a.value(i)))),
-    }
+    b.get(i)
+        .filter(|x| !matches!(x, Bound::Num(v) if v.is_nan()))
 }
 
 /// The lesser (or greater) of two bounds of one kind; None where they do
@@ -113,7 +111,7 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
         step: bound(&c.step, i).filter(|s| !matches!(s, Bound::Num(x) if *x == 0.0)),
         key: Some(def.key.clone()),
         units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
-        grid: super::derived::grid_of(def),
+        grid: def.grid(),
         windowed: false,
         family: Some(c.family),
     };

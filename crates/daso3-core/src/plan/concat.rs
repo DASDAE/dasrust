@@ -298,15 +298,10 @@ pub fn plan(
         };
     }
     let n_out = seen.len();
-    let rows_of: Vec<Vec<usize>> = (0..n_out)
-        .map(|o| {
-            perm.iter()
-                .zip(&codes)
-                .filter(|(_, c)| **c as usize == o)
-                .map(|(&k, _)| present[k])
-                .collect()
-        })
-        .collect();
+    let mut rows_of: Vec<Vec<usize>> = vec![vec![]; n_out];
+    for (&k, &c) in perm.iter().zip(&codes) {
+        rows_of[c as usize].push(present[k]);
+    }
     // police the carried columns: a coordinate's envelope only where it is a dimension
     let police_codes: Vec<Vec<i64>> = out
         .policed

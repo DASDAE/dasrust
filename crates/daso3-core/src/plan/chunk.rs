@@ -756,9 +756,12 @@ fn plan_as<T: Label>(
         });
     }
     // an output of one whole member states its size
+    let mut held: std::collections::HashMap<i64, (usize, &Member)> = Default::default();
+    for m in &out.members {
+        held.entry(m.output).or_insert((0, m)).0 += 1;
+    }
     for o in out.outputs.iter_mut() {
-        let held: Vec<&Member> = out.members.iter().filter(|m| m.output == o.id).collect();
-        if let [one] = held.as_slice()
+        if let Some(&(1, one)) = held.get(&o.id)
             && !one.modified
         {
             let r = &rel.rows;

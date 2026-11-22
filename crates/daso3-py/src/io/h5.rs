@@ -8,7 +8,7 @@ use daso3_core::values::Prim;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
-use crate::convert::{num_out, numpy};
+use crate::convert::{num_out, numpy, store_array};
 
 /// A value as h5py gives it: a numpy scalar or array, numpy bytes, or text;
 /// None for one this does not map.
@@ -16,21 +16,8 @@ pub fn value_out<'py>(py: Python<'py>, v: &Value) -> PyResult<Option<Bound<'py, 
     let np = numpy(py)?;
     Ok(Some(match v {
         Value::Number(x) => num_out(py, *x)?,
-        Value::Numbers {
-            num,
-            big,
-            values,
-            shape,
-        } => {
-            let items = values
-                .iter()
-                .map(|x| num_out(py, *x))
-                .collect::<PyResult<Vec<_>>>()?;
-            let descr = Elem::Num(*num, *big).descr().expect("numbers have a dtype");
-            np.getattr("array")?
-                .call1((PyList::new(py, items)?, descr))?
-                .call_method1("reshape", (PyTuple::new(py, shape)?,))?
-        }
+        // a writable copy, as h5py reads one
+        Value::Numbers(store) => store_array(py, store)?.call_method0("copy")?,
         Value::Bytes(b) => np.getattr("bytes_")?.call1((PyBytes::new(py, b),))?,
         Value::Text(s) => s.into_pyobject(py)?.into_any(),
         Value::Strings {

@@ -23,7 +23,7 @@ pub fn detect(file: &File, version: &str) -> D<Answer> {
         let same = match &v {
             Value::Text(_) | Value::Bytes(_) | Value::Number(..) => text_is(&v, "h5simple")?,
             // compared elementwise, then judged: ambiguous, or false
-            Value::Numbers { .. } | Value::Strings { .. } => return Ok(Answer::No),
+            Value::Numbers(_) | Value::Strings { .. } => return Ok(Answer::No),
             Value::Unsupported => return ask("a format of a type not read natively"),
         };
         if !same {

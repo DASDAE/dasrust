@@ -19,7 +19,7 @@ pub fn detect(file: &File) -> D<Answer> {
             .map(|x| String::from_utf8_lossy(x).into_owned())
             .collect(),
         // bytes elements raise on str.startswith; numbers have none
-        Some(Value::Strings { vlen: false, .. } | Value::Numbers { .. }) => {
+        Some(Value::Strings { vlen: false, .. } | Value::Numbers(_)) => {
             return Ok(Answer::No);
         }
         Some(Value::Unsupported) => return ask("conventions of a type not read natively"),

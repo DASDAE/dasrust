@@ -41,7 +41,7 @@ pub fn detect(file: &File, version: &str) -> D<Answer> {
             Ok(s) => parse_float(&s)?,
             Err(_) => return Ok(Answer::No),
         },
-        Value::Numbers { .. } | Value::Strings { .. } => return Ok(Answer::No),
+        Value::Numbers(_) | Value::Strings { .. } => return Ok(Answer::No),
         Value::Unsupported => return ask("a version of a type not read natively"),
     };
     if stated != 1.0 {

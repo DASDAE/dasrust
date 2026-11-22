@@ -83,7 +83,10 @@ pub fn str_unbyte(v: &Value) -> D<String> {
 /// `_maybe_unpack(x)`: a one-element array's element.
 pub fn unpack(v: &Value) -> Value {
     match v {
-        Value::Numbers { values, .. } if values.len() == 1 => Value::Number(values[0]),
+        Value::Numbers(store) if store.size() == 1 => match store.column() {
+            Some(column) => Value::Number(column.get(0)),
+            None => v.clone(),
+        },
         Value::Strings {
             vlen, items, shape, ..
         } if items.len() == 1 && shape.iter().product::<u64>() == 1 => {

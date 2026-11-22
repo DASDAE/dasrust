@@ -6,10 +6,11 @@
 //! `Unsupported`, which a reader turns into declining the file.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hdf5_reader::{Attribute, ByteOrder, Datatype, StringPadding, StringSize, VarLenKind};
 
-use crate::values::{FloatTy, IntTy, Num, Prim};
+use crate::values::{FloatTy, IntTy, Num, Prim, Store};
 
 /// What a dataset or attribute holds, as h5py reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,13 +62,9 @@ impl Elem {
 pub enum Value {
     /// A numpy scalar.
     Number(Num),
-    /// A numpy array of numbers, flattened in C order, with its shape.
-    Numbers {
-        num: Prim,
-        big: bool,
-        values: Vec<Num>,
-        shape: Vec<u64>,
-    },
+    /// A numpy array of numbers, held as stored: its dtype, byte order and
+    /// shape.
+    Numbers(Arc<Store>),
     /// A fixed-length string: numpy bytes, as numpy trims them.
     Bytes(Vec<u8>),
     /// A variable-length string: text.
@@ -274,16 +271,17 @@ fn numbers(a: &Attribute, num: Prim, big: bool, scalar: bool, count: u64) -> Val
     if a.raw_data.len() != count as usize * num.size() {
         return Value::Unsupported;
     }
-    let mut values = decode(&a.raw_data, num, big);
     if scalar {
-        return Value::Number(values.remove(0));
+        return Value::Number(element(&a.raw_data, num, big));
     }
-    Value::Numbers {
-        num,
-        big,
-        values,
-        shape: a.shape.clone(),
+    let mut bytes = a.raw_data.clone();
+    if num == Prim::Bool {
+        // h5py's bool enum reads any nonzero as True
+        bytes.iter_mut().for_each(|b| *b = u8::from(*b != 0));
     }
+    let shape = a.shape.iter().map(|&n| n as usize).collect();
+    let big = big && num.size() > 1;
+    Value::Numbers(Arc::new(Store::new(num.dtype(), big, shape, bytes)))
 }
 
 /// Whether a stored datatype's numbers are the standard encoding numpy's

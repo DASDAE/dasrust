@@ -25,7 +25,10 @@ use crate::values::{Column, FloatTy, Frac, Num, TimeTy};
 /// declined for float32, whose arithmetic numpy keeps in float32.
 fn numbers(attrs: &Attrs, name: &str) -> Result<Vec<Num>> {
     let values = match need(attrs, name)? {
-        Value::Numbers { values, .. } => values.clone(),
+        Value::Numbers(store) => match store.column() {
+            Some(column) => column.nums().collect(),
+            None => return declined(format!("attribute {name} holds no numbers")),
+        },
         Value::Number(x) => vec![*x],
         _ => return declined(format!("attribute {name} holds no numbers")),
     };

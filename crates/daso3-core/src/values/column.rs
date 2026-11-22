@@ -427,9 +427,23 @@ impl Column {
         }
     }
 
-    /// Every value as a number.
-    pub fn nums(&self) -> impl Iterator<Item = Num> + '_ {
-        (0..self.len()).map(|i| self.get(i))
+    /// Every value as a number, the column matched once.
+    pub fn nums(&self) -> Box<dyn Iterator<Item = Num> + '_> {
+        let int = |t: IntTy| move |v: i128| Num::Int(v, t);
+        match self {
+            Column::Bool(v) => Box::new(v.iter().map(|x| Num::Bool(x != 0))),
+            Column::I8(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::I8))),
+            Column::I16(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::I16))),
+            Column::I32(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::I32))),
+            Column::I64(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::I64))),
+            Column::U8(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::U8))),
+            Column::U16(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::U16))),
+            Column::U32(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::U32))),
+            Column::U64(v) => Box::new(v.iter().map(i128::from).map(int(IntTy::U64))),
+            Column::F32(v) => Box::new(v.iter().map(|x| Num::Float(x.into(), FloatTy::F32))),
+            Column::F64(v) => Box::new(v.iter().map(|x| Num::Float(x, FloatTy::F64))),
+            Column::Time(v, t) => Box::new(v.iter().map(move |x| Num::Time(x, *t))),
+        }
     }
 
     /// The first value, or a zero of the dtype for an empty column.

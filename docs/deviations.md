@@ -89,6 +89,12 @@ Every other column keeps dascore's dtype: the envelopes of a coordinate are buil
 
 Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
 
+### A stepless number beside durations states no step after a selection
+
+The contents type a coordinate held in several kinds as dascore's frame does: each column by the values its rows give it, and after a selection each kind's rows in their own dtype. Where durations with a step sit beside numbers without one, the step column holds durations and NaT, so dascore's per-kind replay turns the numbers' NaT into an integer: after a sample or relative selection, their `time_step` shows -9223372036854775808. daso3 shows NaN, the numbers' null; the patches agree.
+
+Test: `tests/core/test_deviations.py::TestContents::test_stepless_numbers_beside_durations`.
+
 ### Planning reads each row in its own family
 
 dascore plans `chunk`, `get_gaps` and `get_coverage` over its frame's columns: where absolute times sit beside float times, the float rows show no envelopes and "lack the chunk dimension" (`chunk` raises, the reports leave them out without a word); where durations sit beside numbers, the steps column holds both and the planners raise `TypeError: float() argument must be a string or a real number, not 'Timedelta'`. daso3 plans each family's rows as a spool of their own would plan them, rows lacking the dimension going with the first family's, and gives the outputs, gaps and coverage rows family by family, in order of each family's first row. `chunk` raises that nothing was fed only where no family feeds an output. Selection, materializing a view and `concatenate` still read the families dascore's frame shows. The spool chains leave planning on such spools out.

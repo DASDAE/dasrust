@@ -343,6 +343,31 @@ class TestContents:
         assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
         assert str(mine["station"].dtype) == "str"
 
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"time": (1, None), "samples": True},
+            {"time": (1, None), "relative": True},
+        ],
+    )
+    def test_stepless_numbers_beside_durations(self, kwargs):
+        """After a sample or relative selection, stepless numbers beside
+        durations state no step, where dascore shows NaT's integer.
+        """
+
+        def selected(dc):
+            times = [np.arange(5) * np.timedelta64(1, "s"), np.array([0.0, 1, 3, 4, 7])]
+            patches = [
+                dc.Patch(data=np.zeros(5), coords={"time": t}, dims=("time",))
+                for t in times
+            ]
+            return dc.spool(patches).select(**kwargs)
+
+        theirs, mine = selected(dascore), selected(daso3)
+        assert theirs.get_contents()["time_step"].iloc[1] == np.iinfo(np.int64).min
+        assert np.isnan(mine.get_contents()["time_step"].iloc[1])
+        both(lambda dc: list(selected(dc)))
+
 
 def _along_time(dc, time):
     """A patch of five samples along these times."""

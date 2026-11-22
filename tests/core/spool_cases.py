@@ -3,7 +3,8 @@ Seeded spool cases, and chains of spool operations on them.
 
 A case is a few stations' patches: dims from (distance, time, channel),
 time held as datetimes of two units, durations, float seconds or integers,
-steps exact and fractional, distance ascending or descending in metres,
+steps exact and fractional or no step at all, a station now and then
+without time beside the others, distance ascending or descending in metres,
 feet or no units, data of three dtypes, and attrs with tags, missing
 values and one name holding a number in some patches and text in others.
 It is materialized as a memory spool, or as DASDAE files dascore writes
@@ -29,11 +30,12 @@ from dascore.units import get_quantity
 from dascore.utils.gaps import GapTolerance
 
 TIMES = ["datetime64[ns]", "datetime64[us]", "timedelta64[ns]", "float", "int"]
+# a step of 0 draws irregular labels
 STEPS = {
     "datetime64[ns]": [np.timedelta64(1, "ms"), np.timedelta64(976562, "ns"), 0],
     "datetime64[us]": [np.timedelta64(1000, "us"), np.timedelta64(250, "us")],
-    "timedelta64[ns]": [np.timedelta64(1, "ms"), np.timedelta64(10, "ms")],
-    "float": [0.1, 1 / 3, 0.25],
+    "timedelta64[ns]": [np.timedelta64(1, "ms"), np.timedelta64(10, "ms"), 0],
+    "float": [0.1, 1 / 3, 0.25, 0],
     "int": [3, 1],
 }
 START = np.datetime64("2024-01-02T00:00:00", "ns")
@@ -46,13 +48,19 @@ def _pick(rng, options):
 def _time(rng, family, start, count):
     """A time coordinate of a family: an exact grid, or irregular labels."""
     step = _pick(rng, STEPS[family])
+    irregular = family != "int" and isinstance(step, int)
+    offsets = np.cumsum(rng.integers(1, 5, count)) if irregular else None
     if family.startswith("datetime"):
         unit = family[len("datetime64[") : -1]
-        if isinstance(step, int):  # irregular labels
-            offsets = np.cumsum(rng.integers(1, 5, count)) * np.timedelta64(1, "ms")
+        if irregular:
+            offsets = offsets * np.timedelta64(1, "ms")
             return (START + offsets + start * np.timedelta64(1, "s")).astype(family)
         begin = (START + start * np.timedelta64(1, "s")).astype(family)
         return begin + np.arange(count) * step.astype(f"m8[{unit}]")
+    if irregular and family.startswith("timedelta"):
+        return start * np.timedelta64(1, "s") + offsets * np.timedelta64(1, "ms")
+    if irregular:
+        return start + offsets * 0.1
     if family.startswith("timedelta"):
         return start * np.timedelta64(1, "s") + np.arange(count) * step
     if family == "float":
@@ -97,8 +105,11 @@ def spool_case(seed: int) -> dict:
     patches = []
     for station in range(stations):
         family = _pick(rng, TIMES) if mixed or station == 0 else patches[0]["time"][0]
+        held = dims
+        if mixed and station and rng.random() < 0.3:
+            held = tuple(d for d in dims if d != "time") or ("distance",)
         for index in range(int(rng.integers(1, 6))):
-            patches.append(_patch_spec(rng, station, index, family, dims))
+            patches.append(_patch_spec(rng, station, index, family, held))
     where = "directory" if rng.random() < 0.3 else "memory"
     return {"patches": patches, "where": where}
 
@@ -108,7 +119,9 @@ def build_patch(dc, spec):
     rng = np.random.default_rng(spec["time"][2])
     counts = spec["counts"]
     family, start, _ = spec["time"]
-    coords = {"time": _time(rng, family, start, counts["time"])}
+    coords = {}
+    if "time" in spec["dims"]:
+        coords["time"] = _time(rng, family, start, counts["time"])
     if "distance" in spec["dims"]:
         step, units, origin = spec["distance"]
         values = origin + np.arange(counts["distance"]) * step
@@ -180,6 +193,8 @@ def _times(case):
     """The time labels a case's patches hold, and their family."""
     rng_values = []
     for spec in case["patches"]:
+        if "time" not in spec["dims"]:
+            continue
         rng = np.random.default_rng(spec["time"][2])
         values = _time(rng, spec["time"][0], spec["time"][1], spec["counts"]["time"])
         rng_values.append((spec["time"][0], values))

@@ -144,7 +144,6 @@ The earlier engine measured the native fill at 0.10 s of a 0.26 s 200-file merge
 ```rust
 pub trait Kernel: Sync {
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];  // dascore (format, version) pairs
-    fn mirrors(&self) -> &'static [Mirror];                         // dascore functions replaced, with source hashes at the pin
     fn detect(&self, file: &H5File) -> Answer;                       // Claim(version) | No | Ask
     fn metadata(&self, file: &H5File, ctx: &ReadCtx) -> Result<Vec<PatchMeta>, Decline>;
     fn jobs(&self, file: &H5File, key: &str, windows: &[(u64, u64)], dtype: DType)
@@ -160,7 +159,7 @@ pub trait Kernel: Sync {
 | `terra15` | TERRA15 4, 5, 6 | native |
 | detectors only | ai4eps, ap_sensing, asdf, dashdf5, dasvader, gdr, h5simple, neubrex_das, neubrex_rfs, nokia_h5, odh4, optodas 7–11, puniu, silixa_h5 1–3, uptech, xdas, netcdf_cf, netcdf_nocf (29 detectors in all) | dascore's FiberIO |
 
-OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. Each kernel declares, through `mirrors`, the dascore functions it stands for: the detector (`get_format`), `get_version`, `_version_check`, the scan and read methods (`read_array` among them) and the helpers they call, each with its source hash at the pin, as the mirror manifest records them (`.agents/agents.md`). A kernel's `PatchMeta` holds:
+OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. The dascore functions a kernel stands for (the detector, `get_version`, the scan and read methods and the helpers they call) are listed in the mirror manifest under the kernel's module, with their source hashes at the pin, as the work order for a pin move (`.agents/agents.md`); the engine does not read them. A kernel's `PatchMeta` holds:
 
 - dims and coordinates, built with the D1 core, including the reader snap helper (`dascore.io.utils.stored_coord`, rule 3, `step_from_rate`, `step_from_interval`), which D1 must add as `coords/stored.rs`;
 - an attrs payload: the attrs class's import path, which of its constructors the reader calls (`from_dict`, `model_validate` or the class itself), and typed field values;
@@ -173,7 +172,7 @@ dascore decides the order, and the engine only answers steps of it.
 
 1. The edge asks dascore for the readers in detection order: `FiberIO.manager.yield_fiberio(format, version, extension, fiber_io_hint, input_type)` (`dascore.io.core._FiberIOManager.yield_fiberio`). That covers format and version hints, the previous file's reader as a hint unless `after` or a `before` forbids it, extension preference, catch-alls last, newest version first, then name, then `before`/`after` moves and plugins.
 2. Each reader becomes a step:
-   - `Native(kernel)`: a built-in dascore class the registry stands for, where every method the kernel replaces (§5.1) is dascore's own function, unwrapped, with the source hash the kernel declares. Classification hashes the installed functions once per process and compares them with the kernel's. A plugin, a subclass replacing a method, a monkeypatched method, a method wrapped with `functools.wraps` (a wrapped `read_array` included), or a reader dascore changed since the pin fails it. A built-in format that fails goes through FiberIO for detection, scan and read, with one warning per format per process naming it.
+   - `Native(kernel)`: a built-in dascore class the registry stands for, the class dascore's module defines at its name, while the installed dascore is the pinned commit (checked once at import, from dascore's version; off the pin every format goes through FiberIO, with one warning at import). Methods replaced on a built-in are not followed (Derrick, 2026-11-22; `docs/deviations.md`); a plugin or a subclass is `Python`.
    - `RuledOut`: a built-in reader whose check at offset 0 contradicts the HDF5 signature. These are DASARROW, FEBUS_G1_CSV, MSEED, NETCDF3, NOKIAOFDR, PICKLE, RSF, SEGY, SENTEK, SINTELA_BINARY, SINTELA_PROTOBUF, SR4731, TDMS, WAV and WITSML; P6a checked them over 42 HDF5 files under 15 extensions, 13,230 calls, with no claim.
    - `Python` otherwise.
 3. The engine opens the file (it must have the HDF5 signature at offset 0) and walks the steps. A `Claim` answers. `No` and `RuledOut` move on. `Ask` or a `Python` step before any claim makes the whole call dascore's `get_format`, so its errors and warnings are dascore's. A file that is not HDF5 goes to dascore from the start.
@@ -280,9 +279,9 @@ Every case runs through `boundary.both` (dascore vs daso3) and, for native forma
 
 - Every registry HDF5 file under the extensions "", .h5, .hdf5, .nc, .xyz: native answer equals dascore's, and every non-netCDF file is answered natively under some order.
 - Near misses generated from the small files' skeletons: one checked name removed, version attrs of 11 types, format markers of 4 types, rank-checked datasets of other ranks, two formats' markers merged.
-- Order: a plugin reader ahead (→ dascore), a subclass replacing `get_version` (→ dascore), a `functools.wraps`-wrapped detector, the previous file's hint, `before`/`after`.
+- Order: a plugin reader ahead (→ dascore), a class posing as a built-in (→ dascore), the previous file's hint, `before`/`after`.
 - Ordered choice in scans: ambiguous consecutive files (two formats claiming one file, after a file of each), and the same transitions across a 64-file batch boundary.
-- Eligibility: a built-in reader with a replaced or `functools.wraps`-wrapped `read_array`, scan or metadata method, and one whose source hash differs from the kernel's, read through FiberIO with one warning per format.
+- Eligibility: a built-in reader with replaced metadata and array methods still read natively; off the pin, every format through FiberIO.
 - Files: not HDF5, userblock, truncated, wrong extension.
 
 **Scans**
@@ -374,5 +373,5 @@ Each row records the engine's thread count (§4.1).
 - A filled lazy array answers slices, transposes, squeezes and expands as numpy views of its cache; only an unfilled one composes on the recipe (§3.1, §3.2).
 - Fill jobs are runs of stored chunks; gzip and shuffle chunks are read with `pread` and inflated on the pool (§4.1).
 - One engine pool, sized by a daso3 setting or an environment variable, with a conservative default in worker processes; ledger rows record the thread count (§4.1, §4.4, §9).
-- Kernels declare the dascore functions they replace with source hashes; a mismatch, or any replaced method that is not dascore's own, sends the format through FiberIO with one warning per format per process (§5.1, §5.2).
+- A built-in reader is native by its class and the pin, checked once at import; replaced methods are not followed (§5.1, §5.2).
 - Scans compute detector answers in parallel, choose readers in walk order with the updated hint, then dispatch metadata work (§5.3).

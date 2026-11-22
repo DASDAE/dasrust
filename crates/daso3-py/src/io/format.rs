@@ -78,7 +78,7 @@ pub fn detect<'py>(
         let Ok(io) = io else {
             return Ok(Detected::Dascore);
         };
-        let step = eligible::step(&io, &[])?;
+        let step = eligible::step(&io)?;
         let found = match &step {
             Step::Python => return Ok(Detected::Dascore),
             Step::RuledOut => continue,

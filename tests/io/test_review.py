@@ -73,32 +73,6 @@ class TestReview:
         path = _save(tmp_path / "jitter.h5", values)
         both(lambda dc: dc.read(path)[0].get_coord("x"))
 
-    def test_instance_override(self, tmp_path):
-        """A method set on the reader instance is dascore's to run."""
-        path = _save(tmp_path / "instance.h5", np.arange(3))
-        reader = FiberIO.manager.get_fiberio(format="DASDAE", version="2")
-        reader.read = lambda *args, **kwargs: dc.spool([])
-        try:
-            assert len(daso3.read(path, "DASDAE", "2")) == 0
-        finally:
-            del reader.read
-
-    def test_code_replaced(self, tmp_path):
-        """A detector whose code was replaced in place is dascore's to run."""
-        path = _save(tmp_path / "code.h5", np.arange(3))
-        reader = FiberIO.manager.get_fiberio(format="DASDAE", version="2")
-        func = type(reader).get_version.func
-        original = func.__code__
-        consts = tuple(
-            "__missing__" if x == "__format__" else x for x in original.co_consts
-        )
-        func.__code__ = original.replace(co_consts=consts)
-        try:
-            both(lambda dc: dc.get_format(path, "DASDAE", "2"))
-        finally:
-            func.__code__ = original
-        assert tuple(daso3.get_format(path, "DASDAE", "2")) == ("DASDAE", "2")
-
     def test_unknown_version_in_an_update(self, tmp_path):
         """A file of a version no reader knows is skipped as dascore skips it."""
         folder = tmp_path / "archive"

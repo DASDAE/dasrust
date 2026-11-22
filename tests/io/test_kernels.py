@@ -1,14 +1,12 @@
 """
 What every native kernel shares: the dascore constants it holds copies of
-equal dascore's, and a reader whose methods are not dascore's own goes
-through dascore, with one warning, until they are again.
+equal dascore's, and a built-in reader is read natively whatever replaces
+its methods, unless native readers are off.
 """
 
-import contextlib
 import importlib
 import subprocess
 import sys
-import warnings
 
 import dascore as dc
 import pytest
@@ -16,7 +14,7 @@ from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 
 import daso3
-from boundary import both
+from boundary import assert_same, run
 from daso3 import _engine
 from parity import counted
 
@@ -62,33 +60,30 @@ class TestConstants:
             assert sorted(stated) == sorted(x[0] for x in held)
 
 
-class TestEligible:
-    """A reader whose methods are not dascore's own is dascore's to run."""
+class TestBuiltin:
+    """A built-in reader is the engine's whatever replaces its methods; off the
+    pin, or with native readers off, every format is dascore's.
+    """
 
-    @pytest.mark.parametrize("method", ["get_metadata", "read_array"])
     @pytest.mark.parametrize("reader", sorted(READERS))
-    def test_replaced(self, monkeypatch, reader, method):
-        """Replaced, the reader's files read through dascore; restored,
-        natively again.
+    def test_replaced_not_followed(self, monkeypatch, reader):
+        """Methods replaced on a reader's class are not run: the kernel reads
+        the file as dascore's own methods do.
         """
         path = fetch(READERS[reader])
-        # dascore caches each reader's default snap from its signature
-        daso3.read(path)
-        io = FiberIO.manager.get_fiberio(format=reader[0], version=reader[1])
-        cls = type(io)
-        original = getattr(cls, method)
+        expected = run(lambda: list(dc.read(path)))
+        cls = type(FiberIO.manager.get_fiberio(format=reader[0], version=reader[1]))
 
         def replaced(self, *args, **kwargs):
-            return original(self, *args, **kwargs)
+            raise AssertionError("a replaced method ran")
 
-        monkeypatch.setattr(cls, method, replaced)
-        with warnings.catch_warnings(record=True), contextlib.suppress(Exception):
-            warnings.simplefilter("always")
-            daso3.read(path)
-        decoded, read = counted(lambda: both(lambda dc: dc.read(path)))
-        assert (decoded, read) == (0, 0)
-        monkeypatch.undo()
-        decoded, read = counted(lambda: daso3.read(path))
+        for method in ("get_metadata", "read_array"):
+            monkeypatch.setattr(cls, method, replaced)
+        found = []
+        decoded, read = counted(
+            lambda: found.append(run(lambda: list(daso3.read(path))))
+        )
+        assert_same(expected, found[0])
         assert decoded and read
 
     @pytest.mark.parametrize("reader", sorted(READERS))
@@ -102,33 +97,13 @@ class TestEligible:
         assert (decoded, read) == (0, 0)
         assert dc.get_format(path) == reader
 
-    def test_judged_under_future_annotations(self):
-        """
-        A reader first judged from code under `from __future__ import
-        annotations` is still dascore's own: its module's source is compiled
-        without the caller's flags.
-        """
+    def test_fresh_process(self):
+        """A fresh process at the pin warns of nothing and reads natively."""
         code = (
-            "from __future__ import annotations\n"
-            "import warnings, daso3\n"
+            "import warnings\n"
             "warnings.simplefilter('error')\n"
+            "import daso3\n"
             f"daso3.read({str(fetch(READERS[('Silixa_H5', '1')]))!r})\n"
             "assert all(daso3._engine.native_counts()), daso3._engine.native_counts()\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
-
-    def test_rebound_class(self, monkeypatch):
-        """
-        A reader's class rebound at its name is no longer the one dascore's
-        module defines, though judged before; bound again, it is.
-        """
-        path = fetch(READERS[("Silixa_H5", "1")])
-        daso3.read(path)
-        core = importlib.import_module("dascore.io.silixah5.core")
-        monkeypatch.setattr(core, "SilixaH5V1", object())
-        assert _engine.native_format(path, "Silixa_H5", "1") is None
-        monkeypatch.undo()
-        assert tuple(_engine.native_format(path, "Silixa_H5", "1")) == (
-            "Silixa_H5",
-            "1",
-        )

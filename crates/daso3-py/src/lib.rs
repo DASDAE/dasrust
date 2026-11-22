@@ -73,12 +73,12 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(io::scan::scan_to_df, m)?)?;
     m.add_function(wrap_pyfunction!(io::format::native_format, m)?)?;
     m.add_function(wrap_pyfunction!(io::format::detector_names, m)?)?;
-    m.add_function(wrap_pyfunction!(io::eligible::mirror_hashes, m)?)?;
     m.add_function(wrap_pyfunction!(io::kernel_constants, m)?)?;
     m.add_function(wrap_pyfunction!(io::h5::h5_dump, m)?)?;
     m.add_function(wrap_pyfunction!(io::h5::h5_window, m)?)?;
     m.add_function(wrap_pyfunction!(view::run_fields, m)?)?;
     m.add_function(wrap_pyfunction!(view::check_fields, m)?)?;
     view::check_fields(m.py(), None)?;
+    io::eligible::check_pin(m.py())?;
     Ok(())
 }

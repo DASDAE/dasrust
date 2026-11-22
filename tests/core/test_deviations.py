@@ -2,6 +2,8 @@
 
 import gc
 import os
+import subprocess
+import sys
 import warnings
 from fractions import Fraction
 from types import SimpleNamespace
@@ -256,3 +258,50 @@ class TestSpoolSelection:
         assert len(out) == 1
         with pytest.raises(dascore.exceptions.ParameterError, match="integers"):
             list(out)
+
+
+@pytest.fixture
+def dasdae_file(tmp_path):
+    """A DASDAE file, read once by dascore so its reader's default snap is
+    cached from dascore's own signature.
+    """
+    path = tmp_path / "x.h5"
+    dascore.write(dascore.get_example_patch(), path, "DASDAE")
+    dascore.read(path)
+    return path
+
+
+class TestReaders:
+    """A built-in reader is the engine's by its class and the pin."""
+
+    def test_replaced_method_not_followed(self, dasdae_file, monkeypatch):
+        """A method replaced on a built-in reader runs in dascore; daso3 reads
+        natively, unless native readers are off.
+        """
+        io = dascore.io.core.FiberIO.manager.get_fiberio(format="DASDAE", version="2")
+
+        def get_metadata(self, *args, **kwargs):
+            raise RuntimeError("replaced")
+
+        monkeypatch.setattr(type(io), "get_metadata", get_metadata)
+        with pytest.raises(RuntimeError, match="replaced"):
+            dascore.read(dasdae_file)
+        assert len(daso3.read(dasdae_file)) == 1
+        with daso3.native_readers(False), pytest.raises(RuntimeError):
+            daso3.read(dasdae_file)
+
+    def test_off_the_pin(self, dasdae_file):
+        """With another dascore installed, daso3 warns at import and reads
+        every format through dascore.
+        """
+        code = (
+            "import warnings, dascore\n"
+            "dascore.__version__ = '0.1.27'\n"
+            "with warnings.catch_warnings(record=True) as caught:\n"
+            "    warnings.simplefilter('always')\n"
+            "    import daso3\n"
+            "assert any('not the commit' in str(w.message) for w in caught)\n"
+            f"daso3.read({str(dasdae_file)!r})\n"
+            "assert daso3._engine.native_counts() == (0, 0)\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)

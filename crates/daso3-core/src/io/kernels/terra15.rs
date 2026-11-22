@@ -12,7 +12,6 @@ use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined, read};
-use crate::io::readers::Mirror;
 use crate::values::{Column, DType, FloatTy, Num};
 
 const ROOT_ATTRS: &[(&str, &str)] = &[
@@ -163,10 +162,6 @@ impl Kernel for Terra15 {
         &[("TERRA15", "4"), ("TERRA15", "5"), ("TERRA15", "6")]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         found(file, ctx)
     }
@@ -194,26 +189,3 @@ impl Kernel for Terra15 {
         read::stored_window(file, ds, info, windows, out)
     }
 }
-
-/// The dascore definitions the kernel stands for.
-pub const MIRRORS: &[Mirror] = &[
-    Mirror("dascore.io.core.FiberIO._prepare_read"),
-    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
-    Mirror("dascore.io.core.FiberIO.scan"),
-    Mirror("dascore.io.core.FiberIO.read"),
-    Mirror("dascore.io.terra15.core.Terra15FormatterV4.get_metadata"),
-    Mirror("dascore.io.terra15.core.Terra15FormatterV4.read_array"),
-    Mirror("dascore.io.terra15.utils._get_time_node"),
-    Mirror("dascore.io.terra15.utils._get_written_count"),
-    Mirror("dascore.io.terra15.utils._get_version_data_node"),
-    Mirror("dascore.io.terra15.utils._scan_terra15"),
-    Mirror("dascore.io.terra15.utils._get_default_attrs"),
-    Mirror("dascore.io.terra15.utils._get_time_coord"),
-    Mirror("dascore.io.terra15.utils._get_distance_coord"),
-    Mirror("dascore.io.utils.stored_coord"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.utils.misc.maybe_get_items"),
-    Mirror("dascore.utils.time._array_to_datetime64"),
-    Mirror("dascore.utils.time._float_array_to_ns"),
-];

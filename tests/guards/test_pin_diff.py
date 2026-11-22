@@ -1,8 +1,10 @@
 """scripts/pin_diff.py names what changed, was renamed or vanished."""
 
 import importlib.util
+import tomllib
 from pathlib import Path
 
+import dascore
 import pytest
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "pin_diff.py"
@@ -53,6 +55,12 @@ def _tree(root: Path, text: str) -> "pin_diff.Tree":
     return pin_diff.Tree(str(root), None)
 
 
+@pytest.fixture
+def manifest():
+    """The mirror manifest."""
+    return tomllib.loads(pin_diff.MANIFEST.read_text())
+
+
 class TestPinDiff:
     """A work order from two trees."""
 
@@ -86,13 +94,19 @@ class TestPinDiff:
             "stale     dascore.mod.kept: the manifest's hash is not OLD's (x.rs)"
         ]
 
-    def test_manifest_holds_the_pin(self):
-        """Every name the manifest mirrors has its hash at the pin."""
-        import tomllib  # noqa: PLC0415 (only this test reads the manifest)
-
-        manifest = tomllib.loads(pin_diff.MANIFEST.read_text())
-        pinned = Path(__file__).parents[2] / ".scratch" / "dascore-fbaf8732"
-        if not pinned.exists():
-            pytest.skip("the pinned dascore source is not here")
-        tree = pin_diff.Tree(str(pinned), None)
+    def test_installed_is_the_pin(self, manifest):
+        """Every name the manifest mirrors hashes as the installed dascore's
+        source does.
+        """
+        installed = Path(dascore.__file__).parents[1]
+        tree = pin_diff.Tree(str(installed), None)
         assert pin_diff.diff(tree, tree, manifest) == []
+
+    def test_pins_agree(self, manifest):
+        """The manifest's pin is the commit pyproject installs."""
+        project = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
+        project = project["project"]
+        wanted = [project["dependencies"], *project["optional-dependencies"].values()]
+        named = [x for group in wanted for x in group if x.startswith("dascore")]
+        assert named
+        assert all(x.endswith(f"@{manifest['pin']['dascore']}") for x in named)

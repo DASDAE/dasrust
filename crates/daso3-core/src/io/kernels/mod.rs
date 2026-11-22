@@ -18,7 +18,6 @@ use std::sync::{Arc, Mutex};
 use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined};
-use crate::io::readers::Mirror;
 use crate::lazy::fill::Readers;
 use crate::lazy::source::{Layout, Stored};
 use crate::manager::CoordManager;
@@ -32,8 +31,6 @@ pub trait Kernel: Sync {
     fn name(&self) -> &'static str;
     /// The dascore (format, version) pairs the kernel stands for.
     fn stands_for(&self) -> &'static [(&'static str, &'static str)];
-    /// The dascore definitions it replaces, beyond detection's.
-    fn mirrors(&self) -> &'static [Mirror];
     /// The patches of a file, as the reader's `get_metadata` describes them;
     /// DASDAE's own groups are decoded by `dasdae::metadata`.
     fn found(&self, _file: &File, _ctx: &mut Ctx<'_>) -> Result<Found> {

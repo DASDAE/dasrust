@@ -101,11 +101,11 @@ Test: `tests/core/test_deviations.py::TestWalk`.
 
 ## Readers
 
-### A changed built-in reader warns once
+### A built-in reader's replaced methods are not followed
 
-daso3 stands in for a built-in dascore reader only while every definition behind it (its class, detector, metadata and array methods and their helpers) is dascore's own at the pin, matched by source hash. One that is not (monkeypatched, wrapped, subclassed in place, or changed by a newer dascore) is read through dascore's FiberIO, as dascore reads it, with one `UserWarning` per format per process saying so; dascore gives no such warning.
+dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defines at its name) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
 
-Tests: `tests/io/test_detect.py::TestOrder::test_changed_detector`, `tests/io/test_dasdae.py::TestEligible::test_replaced`.
+Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
 
 ### A file mid-write is read as it is on disk
 

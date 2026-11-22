@@ -14,7 +14,6 @@ use crate::coords::request::{self, Request};
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::py::scalar_value;
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, declined, read, values};
-use crate::io::readers::Mirror;
 use crate::lazy::cast::Plan;
 use crate::values::tolerance::NS_PER_S;
 use crate::values::{DType, FloatTy, Frac, Num, TimeTy};
@@ -376,10 +375,6 @@ impl Kernel for OptoDas {
         ]
     }
 
-    fn mirrors(&self) -> &'static [Mirror] {
-        MIRRORS
-    }
-
     fn found(&self, file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         found(file, ctx)
     }
@@ -395,33 +390,6 @@ impl Kernel for OptoDas {
         scaled_read(file, windows, dtype, out)
     }
 }
-
-/// The dascore definitions the kernel stands for.
-pub const MIRRORS: &[Mirror] = &[
-    Mirror("dascore.io.core.FiberIO._prepare_read"),
-    Mirror("dascore.io.core.FiberIO._prepare_array_reader"),
-    Mirror("dascore.io.core.FiberIO.scan"),
-    Mirror("dascore.io.core.FiberIO.read"),
-    Mirror("dascore.io.optodas.core.OptoDASV8.get_metadata"),
-    Mirror("dascore.io.optodas.core.OptoDASV8.read_array"),
-    Mirror("dascore.io.optodas.utils._scalar"),
-    Mirror("dascore.io.optodas.utils._time_offset"),
-    Mirror("dascore.io.optodas.utils._get_dimensions"),
-    Mirror("dascore.io.optodas.utils._get_coord_manager"),
-    Mirror("dascore.io.optodas.utils._get_attr_dict"),
-    Mirror("dascore.io.optodas.utils._get_opto_das_attrs"),
-    Mirror("dascore.io.optodas.utils._get_data_scale"),
-    Mirror("dascore.io.optodas.utils._get_data_dtype"),
-    Mirror("dascore.io.optodas.utils._apply_data_scale"),
-    Mirror("dascore.io.utils.step_from_interval"),
-    Mirror("dascore.io.utils.stored_coord"),
-    Mirror("dascore.io.utils.slice_dataset"),
-    Mirror("dascore.io.utils.windows_to_slices"),
-    Mirror("dascore.utils.misc._maybe_unpack"),
-    Mirror("dascore.utils.time.to_exact_fraction"),
-    Mirror("dascore.utils.time._seconds_to_ns"),
-    Mirror("dascore.utils.time._float_to_timedelta64"),
-];
 
 #[cfg(test)]
 mod tests {

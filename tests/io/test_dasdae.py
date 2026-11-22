@@ -9,16 +9,13 @@ registry's DASDAE files, all written by PyTables, and the layouts the
 kernel declines go to dascore's reader whole, with dascore's results.
 """
 
-import contextlib
 import shutil
-import warnings
 from fractions import Fraction
 
 import dascore as dc
 import h5py
 import numpy as np
 import pytest
-from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 
 import daso3
@@ -356,31 +353,8 @@ class TestDeclined:
         assert not decoded
 
 
-class TestEligible:
-    """A changed reader is read through dascore, with one warning."""
-
-    @pytest.mark.parametrize("method", ["get_metadata", "read_array"])
-    def test_replaced(self, tmp_path, monkeypatch, method):
-        """A replaced metadata or array method is dascore's to run."""
-        path = _write(tmp_path, "example", "2")
-        # dascore caches each reader's default snap from its method's signature
-        daso3.read(path)
-        cls = type(FiberIO.manager.get_fiberio(format="DASDAE", version="2"))
-        original = getattr(cls, method)
-
-        def replaced(self, *args, **kwargs):
-            return original(self, *args, **kwargs)
-
-        monkeypatch.setattr(cls, method, replaced)
-        # the format's one warning, if this process has not given it yet
-        with warnings.catch_warnings(record=True), contextlib.suppress(Exception):
-            warnings.simplefilter("always")
-            daso3.read(path)
-        decoded, read = _native(lambda: both(lambda dc: dc.read(path)))
-        assert (decoded, read) == (0, 0)
-        monkeypatch.undo()
-        decoded, read = _native(lambda: daso3.read(path))
-        assert decoded and read
+class TestSwitch:
+    """Native readers off."""
 
     def test_switch(self, tmp_path):
         """With native readers off nothing is read natively."""

@@ -230,25 +230,22 @@ def s_select_distance(rng, case):
 
 
 def s_select_samples(rng, case):
-    """
-    A sample range on time. Where durations and numbers share `time`,
-    dascore's frame refuses it (a deviation), so such a case selects a tag.
-    """
+    """A sample range on time."""
     lo = _pick(rng, [None, 0, 1, 2, -2])
     hi = _pick(rng, [None, 2, 4, -1])
-    families = {p["time"][0] for p in case["patches"]}
-    if "timedelta64[ns]" in families and families & {"float", "int"}:
-        return ("select", {"tag": "a"}, {})
     return ("select", {"time": (lo, hi)}, {"samples": True})
 
 
 def s_select_relative(rng, case):
-    """A relative range on time, in the family every patch's time is of."""
+    """
+    A relative range on time, in the family every patch's time is of, or
+    in seconds where they hold several.
+    """
     families = {p["time"][0] for p in case["patches"]}
-    if len(families) > 1:
-        return ("select", {"tag": "a"}, {})
-    family = families.pop()
-    if family in ("float",):
+    family = families.pop() if len(families) == 1 else "mixed"
+    if family == "mixed":
+        bounds = _pick(rng, [(0.001, 0.004), (None, 0.002), (-0.003, None)])
+    elif family in ("float",):
         bounds = _pick(rng, [(0.1, 0.5), (None, 0.3), (-0.3, None)])
     elif family == "int":
         bounds = _pick(rng, [(3, 9), (None, 6)])
@@ -431,9 +428,8 @@ def _other(dc, seed, root):
 def _mixed_times(spool) -> bool:
     """
     Whether the spool's rows hold time in several kinds, as a union can
-    make them, where sample and relative selections, and planning, deviate
-    from dascore's: an object column, or absolute times with rows the frame
-    shows none for.
+    make them, where planning deviates from dascore's: an object column, or
+    absolute times with rows the frame shows none for.
     """
     contents = spool.get_contents()
     if "time_min" not in contents:
@@ -446,8 +442,6 @@ def _step(dc, spool, step, rng, root):
     """One chain step: the spool it leaves, and any report it makes."""
     name, args, kwargs = step
     if name == "select":
-        if (kwargs.get("samples") or kwargs.get("relative")) and _mixed_times(spool):
-            return spool.select(tag="a"), None
         return spool.select(**args, **kwargs), None
     if name == "unselect":
         return spool.unselect(**args), None

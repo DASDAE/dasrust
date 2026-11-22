@@ -82,3 +82,68 @@ class TestBigEndianData:
             return [(x.dtype, x.attrs.data_id, x.load()) for x in (read, made)]
 
         both(run)
+
+
+def _two_kinds(dc, rider):
+    """Patches timed in durations, numbers, then durations again, with a
+    coordinate riding time where asked.
+    """
+    durations = np.arange(5) * np.timedelta64(1, "s")
+    patches = []
+    for time in (durations, np.arange(5.0), durations + np.timedelta64(10, "s")):
+        coords = {"time": time}
+        if rider:
+            coords["label"] = ("time", np.arange(5.0))
+        patches.append(dc.Patch(data=np.zeros(5), coords=coords, dims=("time",)))
+    return dc.spool(patches)
+
+
+class TestTwoKinds:
+    """A selection over durations beside numbers replays each kind apart."""
+
+    @pytest.mark.parametrize("rider", [False, True])
+    @pytest.mark.parametrize(
+        "selections",
+        [
+            [{"time": (1, None), "samples": True}],
+            [{"time": (-2, None), "samples": True}],
+            [{"time": (2, 2), "samples": True}],
+            [{"time": (1, None), "relative": True}],
+            [{"time": (None, -1), "relative": True}],
+            [{"time": (np.inf, None), "relative": True}],
+            [
+                {"time": (1, None), "relative": True},
+                {"time": (1, None), "samples": True},
+            ],
+            [
+                {"time": (1, None), "samples": True},
+                {"time": (1, None), "relative": True},
+            ],
+        ],
+    )
+    def test_selected(self, rider, selections):
+        """Contents and patches of each selection chain."""
+
+        def run(dc):
+            spool = _two_kinds(dc, rider)
+            for kwargs in selections:
+                spool = spool.select(**kwargs)
+            return _shown(spool)
+
+        both(run)
+
+    def test_durations_running_down(self):
+        """Durations running down, an exact grid, beside floats running down."""
+
+        def run(dc):
+            times = [
+                np.arange(4, -1, -1) * np.timedelta64(1, "ns"),
+                np.arange(4.0, -1, -1),
+            ]
+            patches = [
+                dc.Patch(data=np.zeros(5), coords={"time": t}, dims=("time",))
+                for t in times
+            ]
+            return _shown(dc.spool(patches).select(time=(1, None), samples=True))
+
+        both(run)

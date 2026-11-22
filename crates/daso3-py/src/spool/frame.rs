@@ -130,17 +130,22 @@ pub(super) fn objects<'py>(
 }
 
 /// A bound as the Python object a column of several kinds holds: a float,
-/// a Timestamp, a Timedelta or text.
+/// a Timestamp, a Timedelta or text. After a selection, which replays each
+/// kind apart, a row's missing bound is its kind's null (`_kind_parts`).
 fn bound_object<'py>(
     py: Python<'py>,
     bounds: &Bounds,
-    family: Family,
+    (family, replayed): (Family, bool),
     i: usize,
     step: bool,
     texts: &mut Texts<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     if bounds.is_null(i) {
-        return Ok(py.None().into_bound(py));
+        return match (replayed, family) {
+            (true, Family::Num) => Ok(f64::NAN.into_pyobject(py)?.into_any()),
+            (true, Family::Time | Family::Dur) => Ok(python!(py, "pandas", "NaT")?.clone()),
+            _ => Ok(py.None().into_bound(py)),
+        };
     }
     Ok(match bounds {
         Bounds::Num(a) => a.value(i).into_pyobject(py)?.into_any(),
@@ -150,6 +155,28 @@ fn bound_object<'py>(
         Bounds::Ticks(a) => python!(py, "pandas", "Timedelta")?.call1((a.value(i),))?,
         Bounds::Str(a) => texts.get(a.value(i)),
     })
+}
+
+/// Of several `kinds` the candidates hold a name in, those the presented
+/// rows hold, or the first candidate's where no row is presented.
+fn presented_kinds(rel: &Relation, cands: &Relation, name: &str, kinds: &[Family]) -> Vec<Family> {
+    if kinds.len() < 2 {
+        return kinds.to_vec();
+    }
+    let held: Vec<Family> = families(rel, name)
+        .into_iter()
+        .filter(|f| kinds.contains(f))
+        .collect();
+    if !held.is_empty() {
+        return held;
+    }
+    let first = (0..cands.len()).find_map(|i| {
+        cands
+            .coords_named(name)
+            .find(|c| c.held(i) && kinds.contains(&c.family))
+            .map(|c| c.family)
+    });
+    first.map_or_else(|| kinds.to_vec(), |f| vec![f])
 }
 
 /// The families some row holds a coordinate name in.
@@ -167,7 +194,7 @@ fn families(rel: &Relation, name: &str) -> Vec<Family> {
 /// one of `families`: that family's dtype, or objects for several.
 fn envelopes<'py, 'a>(
     py: Python<'py>,
-    rel: &'a Relation,
+    (rel, replayed): (&'a Relation, bool),
     name: &'a str,
     families: &[Family],
     texts: &mut Texts<'py>,
@@ -219,7 +246,10 @@ fn envelopes<'py, 'a>(
                     .iter()
                     .enumerate()
                     .map(|(i, c)| match c {
-                        Some(c) => bound_object(py, bound(c), c.family, i, which == 2, texts),
+                        Some(c) => {
+                            let kind = (c.family, replayed);
+                            bound_object(py, bound(c), kind, i, which == 2, texts)
+                        }
                         None => Ok(py.None().into_bound(py)),
                     })
                     .collect::<PyResult<Vec<_>>>()?;
@@ -237,11 +267,13 @@ fn text_series<'py>(py: Python<'py>, values: Bound<'py, PyAny>) -> PyResult<Boun
 }
 
 /// The presented frame of a relation, the candidates it was kept from
-/// deciding which columns it has.
+/// deciding which columns it has; `replayed` where selections were
+/// replayed onto the rows.
 pub fn frame<'py>(
     py: Python<'py>,
     rel: &Relation,
     cands: &Relation,
+    replayed: bool,
 ) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
     let n = rel.len();
     let nc = cands.len();
@@ -287,7 +319,7 @@ pub fn frame<'py>(
         let shown = if nc == 0 && family == Family::Num {
             vec![written(py, std::iter::empty(), "int64")?; 3]
         } else {
-            envelopes(py, rel, name, &[family], &mut texts)?
+            envelopes(py, (rel, replayed), name, &[family], &mut texts)?
         };
         for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
             at.insert(format!("{name}{suffix}"), cols.len());
@@ -336,7 +368,10 @@ pub fn frame<'py>(
                 .filter(|c| c.family == hot)
                 .any(|c| (0..nc).any(|i| c.held(i) && !c.lo.is_null(i)));
             if !shows_hot && !others.is_empty() {
-                let shown = envelopes(py, rel, name, &others, &mut texts)?;
+                // kinds a selection's replay left no presented row of fall
+                // away, as a spool of the others alone shows (`_kind_parts`)
+                let kept = presented_kinds(rel, cands, name, &others);
+                let shown = envelopes(py, (rel, replayed), name, &kept, &mut texts)?;
                 for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
                     cols[at[&format!("{name}{suffix}")]].1 = column;
                 }
@@ -348,7 +383,7 @@ pub fn frame<'py>(
         if held.is_empty() {
             held = families(cands, name);
         }
-        let shown = envelopes(py, rel, name, &held, &mut texts)?;
+        let shown = envelopes(py, (rel, replayed), name, &held, &mut texts)?;
         for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
             cols.push((format!("{name}{suffix}"), column));
         }

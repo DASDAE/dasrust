@@ -243,7 +243,8 @@ impl State {
         }
         let rel = self.engine(py, |v| v.realized())?;
         let cands = self.engine(py, |v| v.ordered())?;
-        let (frame, clobbered) = frame::frame(py, &rel, &cands)?;
+        let replayed = !self.residuals.bind(py).is_empty();
+        let (frame, clobbered) = frame::frame(py, &rel, &cands, replayed)?;
         if !clobbered.is_empty() {
             let mut names = clobbered.clone();
             names.sort();

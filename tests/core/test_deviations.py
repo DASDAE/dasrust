@@ -160,59 +160,8 @@ class TestWalk:
         assert out["dascore"].value <= 1
 
 
-def _times(dc, *times):
-    """One patch of zeros along `time` per set of labels."""
-    return [
-        dc.Patch(data=np.zeros(len(t)), coords={"time": t}, dims=("time",))
-        for t in times
-    ]
-
-
-DURATIONS = np.arange(5) * np.timedelta64(1, "s")
-SECONDS = np.arange(5.0)
-ENDS = ["time_min", "time_max", "data_size"]
-
-
-def _each_alone(patches, **select):
-    """The rows dascore gives each patch in a spool of its own."""
-    rows = []
-    for patch in patches:
-        frame = dascore.spool([patch]).select(**select).get_contents()
-        rows += frame[ENDS].to_dict("records")
-    return rows
-
-
 class TestSpoolSelection:
-    """Selections replayed per row where dascore's frame mixes them."""
-
-    @pytest.mark.parametrize(
-        "times",
-        [
-            (DURATIONS, SECONDS),
-            # durations running down state an exact grid, which floats do not
-            (np.arange(4, -1, -1) * np.timedelta64(1, "ns"), SECONDS[::-1]),
-        ],
-    )
-    def test_samples_count_each_family(self, times):
-        """A sample range over durations and numbers counts each in its own."""
-        select = {"time": (1, None), "samples": True}
-        mixed = dascore.spool(_times(dascore, *times)).select(**select)
-        with pytest.raises(TypeError, match="not 'Timedelta'"):
-            mixed.get_contents()
-        out = daso3.spool(_times(daso3, *times)).select(**select)
-        rows = out.get_contents()[ENDS].to_dict("records")
-        assert rows == _each_alone(_times(dascore, *times), **select)
-
-    @pytest.mark.parametrize("offset", [1, np.inf])
-    def test_relative_offsets_resolve_per_family(self, offset):
-        """A relative offset resolves on durations beside numbers, inf as open."""
-        select = {"time": (offset, None), "relative": True}
-        mixed = dascore.spool(_times(dascore, DURATIONS, SECONDS)).select(**select)
-        alone = _each_alone(_times(dascore, DURATIONS, SECONDS), **select)
-        assert mixed.get_contents()[ENDS].to_dict("records")[0] != alone[0]
-        out = daso3.spool(_times(daso3, DURATIONS, SECONDS)).select(**select)
-        rows = out.get_contents()[ENDS].to_dict("records")
-        assert [str(x) for x in rows] == [str(x) for x in alone]
+    """Selections replayed onto a spool's rows where daso3 differs."""
 
     def test_rider_rounding_per_row(self):
         """An integer rider's ends are its labels beside a float rider."""

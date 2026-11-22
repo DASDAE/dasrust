@@ -79,9 +79,9 @@ fn shadowed(io: &Bound<'_, PyAny>, extra: &[Mirror]) -> PyResult<Option<&'static
     );
     let listed = readers::builtin(&qualified).map_or(&[][..], |b| b.mirrors);
     for mirror in std::iter::once(&GET_FORMAT).chain(listed).chain(extra) {
-        if let Some(attr) = mirror.attr {
+        if let Some(attr) = mirror.attr() {
             if own.contains(attr)? {
-                return Ok(Some(mirror.name));
+                return Ok(Some(mirror.name()));
             }
         }
     }
@@ -160,7 +160,7 @@ fn judged(cls: &Bound<'_, pyo3::types::PyType>, extra: &[Mirror]) -> PyResult<Ve
                 None => false,
             };
             if !ok {
-                verdict = Verdict::Changed(mirror.name);
+                verdict = Verdict::Changed(mirror.name());
                 break;
             }
         }
@@ -193,9 +193,9 @@ fn resolve<'py>(
     cls: &Bound<'py, pyo3::types::PyType>,
     mirror: &Mirror,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    match mirror.attr {
+    match mirror.attr() {
         Some(attr) => Ok(cls.getattr(attr).ok()),
-        None => lookup(cls.py(), mirror.name),
+        None => lookup(cls.py(), mirror.name()),
     }
 }
 
@@ -231,7 +231,7 @@ fn unchanged(py: Python<'_>, obj: &Bound<'_, PyAny>, mirror: &Mirror) -> PyResul
         return Ok(false);
     }
     let code = func.getattr("__code__")?;
-    let Some((module, qualname)) = split(py, mirror.name)? else {
+    let Some((module, qualname)) = split(py, mirror.name())? else {
         return Ok(false);
     };
     if code.getattr("co_qualname")?.extract::<String>()? != qualname {
@@ -247,7 +247,7 @@ fn unchanged(py: Python<'_>, obj: &Bound<'_, PyAny>, mirror: &Mirror) -> PyResul
     };
     let (digest, first, def): (String, u32, u32) = found.extract()?;
     let line: u32 = code.getattr("co_firstlineno")?.extract()?;
-    let expected = readers::hash(mirror.name).unwrap_or("");
+    let expected = readers::hash(mirror.name()).unwrap_or("");
     if digest != expected || line < first || line > def {
         return Ok(false);
     }
@@ -407,19 +407,25 @@ fn digest(py: Python<'_>, node: &Bound<'_, PyAny>) -> PyResult<String> {
     blake.call_method0("hexdigest")?.extract()
 }
 
-/// For the tests: each mirrored name's hash at the pin, as the engine
-/// holds it, and as installed (None where it is missing).
+/// For the tests: each name a reader mirrors, its hash at the pin as the
+/// engine holds it, and as installed (None where it is missing).
 #[pyfunction]
 pub fn mirror_hashes(py: Python<'_>) -> PyResult<HashMap<String, (String, Option<String>)>> {
+    let builtins = readers::BUILTINS.iter().flat_map(|b| b.mirrors);
+    let kernels = daso3_core::io::kernels::KERNELS
+        .iter()
+        .flat_map(|k| k.mirrors());
     let mut out = HashMap::new();
-    for (name, expected) in readers::HASHES {
+    for mirror in std::iter::once(&GET_FORMAT).chain(builtins).chain(kernels) {
+        let name = mirror.name();
         let found = match split(py, name)? {
             Some((module, qualname)) => definition(py, &module, &qualname)?
                 .map(|d| d.get_item(0)?.extract::<String>())
                 .transpose()?,
             None => None,
         };
-        out.insert(name.to_string(), (expected.to_string(), found));
+        let expected = readers::hash(name).unwrap_or_default().to_string();
+        out.insert(name.to_string(), (expected, found));
     }
     Ok(out)
 }

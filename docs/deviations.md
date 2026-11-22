@@ -89,6 +89,12 @@ Every other column keeps dascore's dtype: the envelopes of a coordinate are buil
 
 Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
 
+### A stepless number beside durations states no step after a selection
+
+The contents type a coordinate held in several kinds as dascore's frame does: each column by the values its rows give it, and after a selection each kind's rows in their own dtype. Where durations with a step sit beside numbers without one, the step column holds durations and NaT, so dascore's per-kind replay turns the numbers' NaT into an integer: after a sample or relative selection, their `time_step` shows -9223372036854775808. daso3 shows NaN, the numbers' null; the patches agree.
+
+Test: `tests/core/test_deviations.py::TestContents::test_stepless_numbers_beside_durations`.
+
 ### Planning reads each row in its own family
 
 dascore plans `chunk`, `get_gaps` and `get_coverage` over its frame's columns: where absolute times sit beside float times, the float rows show no envelopes and "lack the chunk dimension" (`chunk` raises, the reports leave them out without a word); where durations sit beside numbers, the steps column holds both and the planners raise `TypeError: float() argument must be a string or a real number, not 'Timedelta'`. daso3 plans each family's rows as a spool of their own would plan them, rows lacking the dimension going with the first family's, and gives the outputs, gaps and coverage rows family by family, in order of each family's first row. `chunk` raises that nothing was fed only where no family feeds an output. Selection, materializing a view and `concatenate` still read the families dascore's frame shows. The spool chains leave planning on such spools out.
@@ -97,14 +103,17 @@ Test: `tests/core/test_deviations.py::TestPlanningFamilies`. dascore issue: DASD
 
 ### Re-planned members load as the plain path loads them
 
-Two accidents of dascore's plans, which daso3 no longer follows:
+Five accidents of dascore's plans, which daso3 no longer follows:
 
 - a member loaded under a sample or relative selection is cut to its row's range on every dimension, so a member the selection emptied raises `CoordError` where the patches the spool loads concatenate; daso3 cuts the plan's dimension only;
-- a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration.
+- a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration;
+- a re-plan of a plan's own dimension describes its outputs' riders from members merged with their source rows, both stating `_modified`, so the merged frame holds neither (pandas suffixes them) and a rider the windows cut keeps its source's identity and step; daso3 describes it as cut, stating no step;
+- a concatenation along time held as absolute times beside durations, some of them in runs, raises `TypeError` (`float()` of None, in `_segment_runs`); daso3 concatenates each kind as a spool of it alone would.
+- a sample selection of a plan's outputs where time holds irregular labels beside a grid in runs raises `AttributeError` when the rows are read (`_grid_terms` asks a `Labels` run for its canonical grid); daso3 selects each output's samples.
 
 The spool chains leave the plan steps meeting these accidents out.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640.
+Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first two).
 
 ### Equality compares the data ids rows state
 
@@ -119,6 +128,12 @@ Test: `tests/core/test_deviations.py::TestSpoolEquality`. dascore issue: DASDAE/
 A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does.
 
 Test: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`.
+
+### A spool's rows read their data when asked
+
+A spool's row is a patch whose data are a lazy array, read when its data are asked for. dascore's spool reads each row's data as it hands the patch out, unless it reads lazily (`reading_lazily`), so a file whose stored data the coordinates do not shape (an H5Simple file whose `dims` attr names them the other way round) raises `InvalidFiberIOError` at `list(spool)` in dascore and at `patch.data` in daso3, with the message dascore gives when it reads lazily.
+
+Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
 ### A lazy array fills once and holds its array read-only
 
@@ -162,9 +177,3 @@ Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.
-
-### TDMS attrs a property names keep one order
-
-dascore's TDMS reader picks the attrs it keeps by iterating a set of names (`_ATTR_NAMES`), so where an attr a TDMS property names (a property called `pulse_width`, say) falls among the others follows the process's string hash seed, and dascore's own `scan_to_df` columns and attrs order differ from run to run. daso3 keeps them in the names' sorted order; the values are dascore's. The test data's TDMS files name no such property.
-
-Test: `tests/io/test_tdms.py::TestDeviations::test_property_attrs_in_one_order`.

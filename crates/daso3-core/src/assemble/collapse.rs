@@ -9,7 +9,7 @@ use std::sync::Arc;
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray};
 
 use super::{Mode, Planned};
-use crate::catalog::replay::Selection;
+use crate::catalog::replay::{Selection, unclipped};
 use crate::catalog::view::{Memory, Spec, View};
 use crate::error::Result;
 use crate::plan::chunk::Member;
@@ -28,6 +28,8 @@ pub struct Members {
     pub origins: Vec<bool>,
     pub restated: Vec<bool>,
     pub ranged: Option<Vec<bool>>,
+    /// Each row's output in the plan, which states its runs.
+    pub outputs: Vec<usize>,
 }
 
 /// The members of the outputs `presented` holds, in plan order, each
@@ -36,6 +38,7 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
     let present: HashSet<i64> = presented.rows.patch_row.values().iter().copied().collect();
     let mut picked: Vec<usize> = vec![];
     let mut windows: Vec<&Member> = vec![];
+    let mut outputs: Vec<usize> = vec![];
     for (output, held) in plan.members.iter().enumerate() {
         if !present.contains(&(output as i64 + 1)) {
             continue;
@@ -43,6 +46,7 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
         for m in held {
             picked.push(m.row);
             windows.push(m);
+            outputs.push(output);
         }
     }
     let mut members = plan.rows.take(&picked);
@@ -55,12 +59,12 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
     // a frame of members is ordered as it stands, which says where each
     // row the selections keep came from
     members.rows.ordinal = Int64Array::from_iter_values(0..members.len() as i64);
-    let spec = Spec {
-        log: log.to_vec(),
-        ..Spec::default()
+    let view = View::new(Arc::new(Memory::of(members)), Spec::default());
+    let cands = view.ordered()?;
+    let rel = match log {
+        [] => cands.clone(),
+        _ => Arc::new(unclipped((*cands).clone(), &cands, log)?),
     };
-    let view = View::new(Arc::new(Memory::of(members)), spec);
-    let (rel, cands) = (view.realized()?, view.ordered()?);
     let at: Vec<usize> = (0..rel.len())
         .map(|j| rel.rows.ordinal.value(j) as usize)
         .collect();
@@ -76,6 +80,7 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
         .map(|j| !restated[j] && (origins[j] || ranged.as_ref().is_some_and(|r| r[j])))
         .collect();
     Ok(Members {
+        outputs: at.iter().map(|&k| outputs[k]).collect(),
         rel,
         cands,
         sourced,
@@ -86,11 +91,10 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
 }
 
 /// The member rows `rows` (one per member, in member order) with the
-/// dimension's envelope each window and marked where a window cut it. A
-/// row whose source spells the dimension in other units than the plan
-/// states the window in takes the plan's units and the window's step;
-/// which rows did is returned, as their source's labels no longer place
-/// the window.
+/// dimension's envelope and step each window's and marked where a window
+/// cut it. A row whose source spells the dimension in other units than
+/// the plan states the window in takes the plan's units; which rows did
+/// is returned, as their source's labels no longer place the window.
 pub fn trimmed(mut rel: Relation, name: &str, windows: &[&Member]) -> (Relation, Vec<bool>) {
     let n = rel.len();
     let modified: Vec<bool> = (0..n)
@@ -131,24 +135,8 @@ pub fn trimmed(mut rel: Relation, name: &str, windows: &[&Member]) -> (Relation,
             .collect();
         let lo = pick(&col.lo, |m| Some(&m.lo));
         let hi = pick(&col.hi, |m| Some(&m.hi));
-        let step = if moved.iter().any(|&x| x) {
-            let steps = pick(&col.step, |m| m.step.as_ref());
-            // a step only the moved rows take from their windows
-            match (&col.step, steps) {
-                (Bounds::Num(a), Bounds::Num(b)) => {
-                    Bounds::Num(Float64Array::from_iter((0..n).map(|k| {
-                        if moved[k] {
-                            b.is_valid(k).then(|| b.value(k))
-                        } else {
-                            a.is_valid(k).then(|| a.value(k))
-                        }
-                    })))
-                }
-                (_, other) => other,
-            }
-        } else {
-            col.step.clone()
-        };
+        // a segment of a row's runs keeps its run's step
+        let step = pick(&col.step, |m| m.step.as_ref());
         let units: StringArray = (0..n)
             .map(|k| {
                 if moved[k] {

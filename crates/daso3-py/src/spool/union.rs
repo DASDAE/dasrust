@@ -42,8 +42,13 @@ pub fn token() -> String {
 /// no longer describe (`_trimmed_dims`): read from its residuals, which a
 /// pickle keeps where the view's log is not.
 pub fn trimmed(py: Python<'_>, s: &State, rel: &Relation) -> PyResult<HashSet<String>> {
+    trimmed_by(s.residuals.bind(py), rel)
+}
+
+/// The dimensions these selections trim on the rows.
+pub fn trimmed_by(residuals: &Bound<'_, PyTuple>, rel: &Relation) -> PyResult<HashSet<String>> {
     let mut out = HashSet::new();
-    for r in s.residuals.bind(py).iter() {
+    for r in residuals.iter() {
         for name in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
             let name: String = name.extract()?;
             let mut found = false;
@@ -85,8 +90,13 @@ fn part_of(
 ) -> PyResult<(Relation, Arc<Relation>, Option<String>)> {
     let state = s.get();
     state.check(py)?;
-    let rel = state.engine(py, |v| v.realized())?;
-    if lossy(py, state)? {
+    // a view, or a spool baked into one, moves the rows its frame presents
+    let lossy = lossy(py, state)?;
+    let rel = match state.is_view() || lossy {
+        false => state.engine(py, |v| v.realized())?,
+        true => state.framed_rows(py)?,
+    };
+    if lossy {
         let dims = trimmed(py, state, &rel)?;
         let cands = state.engine(py, |v| v.ordered())?;
         return Ok((identity(&rel, &cands, &dims, &token()), rel, None));

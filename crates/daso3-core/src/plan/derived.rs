@@ -103,20 +103,21 @@ impl Stated {
             };
             summary_coord(&summary).ok()?.data_id().ok()
         });
+        // an integer coordinate's envelope is its dtype's, cut toward zero
+        // (`CoordSummary`)
+        let integral = |b: &Option<Bound>| match b {
+            Some(Bound::Num(x)) if named.as_ref().is_some_and(DType::is_int) => {
+                Some(Bound::Num(x.trunc()))
+            }
+            other => other.clone(),
+        };
+        let (lo, hi) = (integral(&self.lo), integral(&self.hi));
         let key = match &data_id {
             Some(id) => format!("fp:{id}"),
             None => {
                 let text = format!(
                     "{:?}",
-                    (
-                        &dtype,
-                        &self.units,
-                        &self.lo,
-                        &self.hi,
-                        &step,
-                        len,
-                        self.family
-                    )
+                    (&dtype, &self.units, &lo, &hi, &step, len, self.family)
                 );
                 format!("sum:{}", digest(&[text.as_bytes()]))
             }
@@ -128,12 +129,59 @@ impl Stated {
             len,
             units: self.units.clone(),
             exact: range_like,
-            min: self.lo.clone(),
-            max: self.hi.clone(),
+            min: lo,
+            max: hi,
             step,
             terms: grid.map(|g| (g.num, g.den, g.phase)),
             run_count: None,
             runs: vec![],
+        }
+    }
+}
+
+/// Where a plan's rows find the runs their coordinates hold
+/// (`_with_parent_runs`): the relation holding them and, per planned row,
+/// its row there; a re-plan's members find them in the outputs they were
+/// members of.
+pub struct Parents<'a> {
+    pub rel: &'a Relation,
+    pub rows: Vec<Option<usize>>,
+}
+
+impl Parents<'_> {
+    /// A definition an output states off the plan's dimension, given the
+    /// runs its members' coordinate holds in their parent: an output of
+    /// one parent row, or one whose coordinate kept its identity, holds
+    /// the first's runs.
+    fn carried(
+        &self,
+        def: Def,
+        name: &str,
+        dims: &str,
+        plan_dim: &str,
+        ids: &[Option<usize>],
+    ) -> Def {
+        let several = ids.len() > 1 && !def.key.starts_with("fp:");
+        let Some(Some(first)) = ids.first() else {
+            return def;
+        };
+        if several || dims.split(',').any(|d| d == plan_dim) {
+            return def;
+        }
+        let held = self.rel.coords_named(name).find(|c| c.held(*first));
+        let Some(parent) = held.map(|c| self.rel.defs.get(c.def.value(*first))) else {
+            return def;
+        };
+        if parent.run_count.unwrap_or(1) < 2
+            || (parent.family, &parent.units) != (def.family, &def.units)
+        {
+            return def;
+        }
+        Def {
+            step: parent.step.clone(),
+            run_count: parent.run_count,
+            runs: parent.runs.clone(),
+            ..def
         }
     }
 }
@@ -174,13 +222,17 @@ pub fn identity(
                 }
                 continue;
             }
+            // a coordinate off the row's dimensions, on one a selection
+            // trims, keeps no step (`_aux_coord_info`)
+            let rides = rel.rows.dims.is_valid(i)
+                && !rel.rows.dims.value(i).split(',').any(|d| d == &*c.name);
             let stated = Stated {
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
                 units,
                 lo: c.lo.get(i),
                 hi: c.hi.get(i),
-                step: c.step.get(i),
+                step: c.step.get(i).filter(|_| !(rides && stale)),
                 key,
                 grid: (!stale).then(|| def.grid()).flatten(),
             };
@@ -400,7 +452,7 @@ pub struct Row<'a> {
 /// restated from its envelope and grid, its other dimensions and attrs
 /// carried from its partition's first row (`_output_records`).
 pub fn chunked(
-    rel: &Relation,
+    (rel, parents): (&Relation, &Parents<'_>),
     plan: &crate::plan::chunk::Plan,
     name: &str,
     trimmed: &HashSet<String>,
@@ -449,6 +501,7 @@ pub fn chunked(
         concat: false,
         conflict,
         data_units: None,
+        parents,
     };
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
 }
@@ -466,7 +519,7 @@ fn fed_of(m: &crate::plan::chunk::Member, modified: bool) -> crate::plan::aux::F
 /// A concat plan's outputs as a relation: the joined dimension stated from
 /// its members' envelope and segments, a new one by its length alone.
 pub fn concatenated(
-    rel: &Relation,
+    (rel, parents): (&Relation, &Parents<'_>),
     plan: &crate::plan::concat::Plan,
     name: &str,
     trimmed: &HashSet<String>,
@@ -565,19 +618,21 @@ pub fn concatenated(
         concat: true,
         conflict,
         data_units: data_units.iter().any(Option::is_some).then_some(data_units),
+        parents,
     };
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
 }
 
 /// How a plan joined its members, for describing what they hold off
 /// their dimensions.
-struct Joined {
+struct Joined<'a> {
     /// Each output's members.
     fed: Vec<Vec<crate::plan::aux::Fed>>,
     concat: bool,
     conflict: crate::plan::chunk::Conflict,
     /// Each output's data units, where the plan restates them.
     data_units: Option<Vec<Option<Arc<str>>>>,
+    parents: &'a Parents<'a>,
 }
 
 /// Output rows as a relation: the planned dimension's definitions given,
@@ -590,10 +645,22 @@ fn restate(
     name: &str,
     trimmed: &HashSet<String>,
     token: &str,
-    joined: Joined,
+    joined: Joined<'_>,
 ) -> Relation {
     use crate::relation::{AttrCol, AttrValues};
     let n = rows.len();
+    // each output's members' parent rows, in member order
+    let ids: Vec<Vec<Option<usize>>> = joined
+        .fed
+        .iter()
+        .map(|fed| {
+            let mut seen = HashSet::new();
+            fed.iter()
+                .map(|f| joined.parents.rows[f.row])
+                .filter(|id| seen.insert(*id))
+                .collect()
+        })
+        .collect();
     let mut defs = Defs::default();
     // per coordinate name and family: each output's definition, dims, dtype
     type Fill = (
@@ -691,7 +758,10 @@ fn restate(
                 }
                 continue;
             }
-            let code = defs.code(stated.def());
+            let def = joined
+                .parents
+                .carried(stated.def(), dim, cdims, name, &ids[j]);
+            let code = defs.code(def);
             let dtype = c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i)));
             put((c.name.clone(), c.family), j, code, Arc::from(cdims), dtype);
         }
@@ -705,7 +775,10 @@ fn restate(
     for (j, held) in held.into_iter().enumerate() {
         for h in held {
             let dtype = h.def.dtype.clone();
-            let code = defs.code(h.def);
+            let def = joined
+                .parents
+                .carried(h.def, &h.name, &h.dims, name, &ids[j]);
+            let code = defs.code(def);
             put((h.name, h.family), j, code, h.dims, dtype);
         }
     }

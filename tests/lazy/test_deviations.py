@@ -10,8 +10,12 @@ from dascore.core.source import ArraySource
 from dascore.exceptions import PatchError
 from dascore.lazy.array import LazyArray as DascoreLazyArray
 from dascore.lazy.recipe import Recipe
+from dascore.utils.array_api import reading_lazily
 
+import daso3
+from boundary import both
 from daso3.lazy.array import LazyArray
+from h5edits import edited, set_attr
 
 
 @pytest.fixture()
@@ -64,3 +68,28 @@ class TestPickling:
             pickle.dumps(DascoreLazyArray(recipe))
         back = pickle.loads(pickle.dumps(LazyArray(recipe)))
         assert np.array_equal(np.asarray(back), np.full((4, 3), 2.0))
+
+
+class TestRowsReadLazily:
+    """A spool's rows read their data lazily."""
+
+    def test_unshaped_data_raise_when_read(self, tmp_path):
+        """A file whose coordinates do not shape its data: dascore's spool
+        raises as it hands out the row, daso3's as its data are read, as
+        dascore's does when it reads lazily.
+        """
+        path = edited(
+            tmp_path, "h5_simple_2.h5", set_attr("/", "dims", "time,distance")
+        )
+        with pytest.raises(dascore.exceptions.InvalidFiberIOError):
+            list(dascore.spool(path))
+        (patch,) = list(daso3.spool(path))
+
+        def data(dc):
+            with reading_lazily("numpy"):
+                (patch,) = list(dc.spool(path))
+            return np.asarray(patch.data)
+
+        both(data)
+        with pytest.raises(dascore.exceptions.InvalidFiberIOError):
+            np.asarray(patch.data)

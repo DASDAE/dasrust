@@ -11,11 +11,13 @@ from types import SimpleNamespace
 import dascore
 import numpy as np
 import pytest
+from dascore.units import get_quantity
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
 
 import daso3
 from boundary import assert_same, both, run, take_ledger
+from core.spool_cases import build_patch, spool_case
 
 
 class TestEmpty:
@@ -343,6 +345,31 @@ class TestContents:
         assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
         assert str(mine["station"].dtype) == "str"
 
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"time": (1, None), "samples": True},
+            {"time": (1, None), "relative": True},
+        ],
+    )
+    def test_stepless_numbers_beside_durations(self, kwargs):
+        """After a sample or relative selection, stepless numbers beside
+        durations state no step, where dascore shows NaT's integer.
+        """
+
+        def selected(dc):
+            times = [np.arange(5) * np.timedelta64(1, "s"), np.array([0.0, 1, 3, 4, 7])]
+            patches = [
+                dc.Patch(data=np.zeros(5), coords={"time": t}, dims=("time",))
+                for t in times
+            ]
+            return dc.spool(patches).select(**kwargs)
+
+        theirs, mine = selected(dascore), selected(daso3)
+        assert theirs.get_contents()["time_step"].iloc[1] == np.iinfo(np.int64).min
+        assert np.isnan(mine.get_contents()["time_step"].iloc[1])
+        both(lambda dc: list(selected(dc)))
+
 
 def _along_time(dc, time):
     """A patch of five samples along these times."""
@@ -431,6 +458,69 @@ class TestPlanAccidents:
         out = [p.shape for p in selected(daso3).concatenate(rank=None)]
         loaded = daso3.spool(list(selected(daso3))).concatenate(rank=None)
         assert out == [p.shape for p in loaded] == [(2, 0, 1)]
+
+    def test_rider_of_a_replanned_dimension(self):
+        """A rider of time, re-chunked along time after a concatenation,
+        states the step its windows leave it, where dascore keeps the
+        untrimmed rider's.
+        """
+
+        def replanned(dc):
+            concat = (
+                dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
+            )
+            runs = [dc.get_coord(data=np.arange(4.0) + x) for x in (0, 10.5)]
+            coords = {"time": concat(*runs), "label": ("time", np.arange(8.0) * 2)}
+            patch = dc.Patch(data=np.arange(8.0), coords=coords, dims=("time",))
+            spool = dc.spool([patch]).concatenate(time=None)
+            return spool.chunk(time=2, keep_partial=True)
+
+        theirs, mine = replanned(dascore), replanned(daso3)
+        assert (theirs.get_contents()["label_step"] == 2.0).all()
+        assert mine.get_contents()["label_step"].isna().all()
+        both(lambda dc: list(replanned(dc)))
+
+    def test_concatenation_of_kinds_in_runs(self):
+        """Time held as absolute times and durations, some in runs,
+        concatenates each kind as a spool of it alone would, where dascore
+        raises TypeError.
+        """
+        specs = spool_case(442)["patches"]
+        with pytest.raises(TypeError):
+            dascore.spool([build_patch(dascore, x) for x in specs]).concatenate(
+                time=None
+            )
+        patches = [build_patch(daso3, x) for x in specs]
+        kinds = ("datetime", "timedelta")
+        alone = [
+            [
+                p
+                for p, x in zip(patches, specs, strict=True)
+                if x["time"][0].startswith(k)
+            ]
+            for k in kinds
+        ]
+        joined = [p for k in alone for p in daso3.spool(k).concatenate(time=None)]
+        mine = list(daso3.spool(patches).concatenate(time=None))
+        assert_same(run(lambda: joined), run(lambda: mine))
+
+    def test_samples_of_labels_beside_runs(self):
+        """A sample selection of a chunk's outputs, where time holds
+        irregular labels beside a grid in runs, selects each output's
+        samples, where dascore raises AttributeError.
+        """
+        specs = spool_case(631)["patches"][:2]
+
+        def selected(dc):
+            spool = dc.spool([build_patch(dc, x) for x in specs])
+            chunked = spool.chunk(time=get_quantity("2 ms"), keep_partial=True)
+            return chunked, chunked.select(time=(-2, None), samples=True)
+
+        with pytest.raises(AttributeError):
+            selected(dascore)[1].get_contents()
+        chunked, mine = selected(daso3)
+        each = [p.select(time=(-2, None), samples=True) for p in chunked]
+        assert_same(run(lambda: each), run(lambda: list(mine)))
 
 
 class TestPlanSamples:

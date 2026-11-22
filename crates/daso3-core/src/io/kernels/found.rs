@@ -13,11 +13,24 @@ use crate::manager::CoordManager;
 /// declined where the unit does not parse.
 pub type Units<'a> = dyn FnMut(&str) -> Result<Option<Arc<str>>> + 'a;
 
-/// The order Python iterates `set(names) - set(minus[0]) - ...` in, the
-/// first set built from a dict of the names (sized at once) where `dict`
-/// says, else one name at a time. A set of text iterates in an order the
-/// process's hash seed sets, which only the interpreter knows.
-pub type SetOrder<'a> = dyn FnMut(&[String], bool, &[&[&str]]) -> Result<Vec<String>> + 'a;
+/// A set of names a reader iterates. A set of text iterates in an order
+/// the process's hash seed sets, and how the set was built, which only the
+/// interpreter knows.
+pub enum NameSet<'a> {
+    /// `set(names) - set(minus[0]) - ...`, the first set built from a dict
+    /// of the names (sized at once) where `dict` says, else one name at a
+    /// time.
+    Built {
+        names: &'a [String],
+        dict: bool,
+        minus: &'a [&'a [&'a str]],
+    },
+    /// A set dascore holds, by its qualified name.
+    Held(&'a str),
+}
+
+/// The order Python iterates a set of names in.
+pub type SetOrder<'a> = dyn FnMut(NameSet<'_>) -> Result<Vec<String>> + 'a;
 
 /// What a read's or scan's `snap` names (`should_snap`).
 #[derive(Clone, Debug, PartialEq)]

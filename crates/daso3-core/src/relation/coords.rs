@@ -68,6 +68,16 @@ impl Bounds {
         }
     }
 
+    /// Whether row `i` states nothing: null, or a NaN or NaT a frame reads
+    /// as null.
+    pub fn is_blank(&self, i: usize) -> bool {
+        match self {
+            Bounds::Num(a) => a.is_null(i) || a.value(i).is_nan(),
+            Bounds::Ticks(a) => a.is_null(i) || a.value(i) == crate::values::NAT,
+            Bounds::Str(a) => a.is_null(i),
+        }
+    }
+
     /// Row `i`'s value against a bound of its family; none where null,
     /// NaN or of another family.
     pub fn cmp_at(&self, i: usize, b: &Bound) -> Option<Ordering> {

@@ -4,6 +4,7 @@
 //! the spool it came from, trimmed to its slice, and the members laid end
 //! to end with the engine's lazy join, labelled on their stretch's grid.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::assemble::{self, Mode, collapse};
@@ -14,14 +15,14 @@ use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartIn
 use daso3_core::plan::derived;
 use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
-use daso3_core::relation::defs::Bound as End;
+use daso3_core::relation::defs::{Bound as End, RunRow};
 use daso3_core::relation::{Relation, Resolver};
 use daso3_core::values::Num;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, source_runs};
-use super::union::{token, trimmed};
+use super::union::{token, trimmed, trimmed_by};
 use super::{Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
@@ -294,13 +295,15 @@ pub fn spool_chunk<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
-    let stale: Vec<String> = trimmed(py, s.get(), &rel)?.into_iter().collect();
+    let stale: Vec<String> = over.trimmed(py, s.get())?.into_iter().collect();
     // a sample or relative selection resolves against the whole patch,
-    // so its runs are not planned apart; a collapse plans its members as
-    // their output rows state them
+    // so its runs are not planned apart; a collapse cuts its members at
+    // the runs their outputs hold
     let local = s.get().local(py)?;
-    let runs = if collapsing || local {
+    let runs = if local {
         Default::default()
+    } else if collapsing {
+        over.index_runs(&name)
     } else {
         source_runs(py, s.get(), &rel, &name)?
     };
@@ -347,7 +350,7 @@ pub fn spool_chunk<'py>(
         warn_spread(py, &host, &name)?;
     }
     let plan = match planned {
-        Ok(p) => p,
+        Ok(p) => p.coalesced(),
         Err(e) => {
             // a callback's own exception, before reading the request again
             if let Some(raised) = deferred(py, &e) {
@@ -371,9 +374,17 @@ pub fn spool_chunk<'py>(
     }
     let token = token();
     let stale: std::collections::HashSet<String> = stale.into_iter().collect();
-    let outputs_rel = derived::chunked(&rel, &plan, &name, &stale, &token, conflict_kind);
+    let parents = over.parents();
+    let outputs_rel = derived::chunked(
+        (&rel, &parents),
+        &plan,
+        &name,
+        &stale,
+        &token,
+        conflict_kind,
+    );
     let mut members: Vec<Vec<Member>> = vec![vec![]; plan.outputs.len()];
-    let index: std::collections::HashMap<i64, usize> = plan
+    let index: HashMap<i64, usize> = plan
         .outputs
         .iter()
         .enumerate()
@@ -587,12 +598,16 @@ pub fn load_output<'py>(
             };
             let kwargs = PyDict::new(py);
             kwargs.set_item(dim, PyTuple::new(py, [lo, hi])?)?;
-            patch = patch.call_method("select", (), Some(&kwargs))?;
-            // a file read the plan's window leaves empty is no patch
             let axis: usize = patch.call_method1("get_axis", (dim,))?.extract()?;
-            let length: usize = patch.getattr("shape")?.get_item(axis)?.extract()?;
+            let length = |p: &Bound<'py, PyAny>| -> PyResult<usize> {
+                p.getattr("shape")?.get_item(axis)?.extract()
+            };
+            let before = length(&patch)?;
+            patch = patch.call_method("select", (), Some(&kwargs))?;
+            // a file read the plan's window leaves empty is no patch; one
+            // its selections emptied is an empty patch
             let file = plan.rows.rows.resolver.value(m.row) == Resolver::File as u8;
-            if length == 0 && file {
+            if before > 0 && length(&patch)? == 0 && file {
                 let msg = "No patch remained after applying load filters; the requested range \
                            may have trimmed it to nothing.";
                 return Err(dascore(py, "MissingPatchError", msg));
@@ -806,12 +821,18 @@ pub fn spool_concatenate<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
+    // a collapse's members join as segments of their outputs' runs
+    let runs = match collapsing {
+        true => over.index_runs(&name),
+        false => HashMap::new(),
+    };
     let args = concat::Args {
         name: &name,
         count,
         conflict: conflict_kind,
         group: group.as_deref(),
         kind_names: &kinds,
+        runs: &runs,
     };
     let mut units = PyUnits { py };
     let planned = if collapsing {
@@ -828,9 +849,17 @@ pub fn spool_concatenate<'py>(
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
-    let stale: std::collections::HashSet<String> = trimmed(py, s.get(), &rel)?;
+    let stale = over.trimmed(py, s.get())?;
     let token = token();
-    let outputs_rel = derived::concatenated(&rel, &plan, &name, &stale, &token, conflict_kind);
+    let parents = over.parents();
+    let outputs_rel = derived::concatenated(
+        (&rel, &parents),
+        &plan,
+        &name,
+        &stale,
+        &token,
+        conflict_kind,
+    );
     let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
     let source = Planned {
         plan: assemble::Planned {
@@ -1234,6 +1263,45 @@ struct Over {
     /// starts.
     origins: Vec<bool>,
     restated: Vec<bool>,
+    /// The relation holding each row's runs, and its row there
+    /// (`_index_row`): a collapse's members' are their outputs'.
+    index: Arc<Relation>,
+    index_rows: Vec<Option<usize>>,
+}
+
+impl Over {
+    /// The dimensions the selections the rows load under trim: a
+    /// collapse's members load under their plan's selections, then the
+    /// view's (`_member_residuals`).
+    fn trimmed(&self, py: Python<'_>, s: &State) -> PyResult<std::collections::HashSet<String>> {
+        match self.raw {
+            true => trimmed_by(self.outer.bind(py), &self.rel),
+            false => trimmed(py, s, &self.rel),
+        }
+    }
+
+    /// Where the rows find their coordinates' runs.
+    fn parents(&self) -> derived::Parents<'_> {
+        derived::Parents {
+            rel: &self.index,
+            rows: self.index_rows.clone(),
+        }
+    }
+
+    /// The runs of `name` each row is cut at, as its index row holds them;
+    /// none where it holds fewer than two.
+    fn index_runs(&self, name: &str) -> HashMap<usize, Vec<RunRow>> {
+        let index = &self.index;
+        (0..self.rel.len())
+            .map(|j| {
+                let held = self.index_rows[j].and_then(|k| {
+                    let c = index.coords_named(name).find(|c| c.held(k))?;
+                    Some(index.defs.get(c.def.value(k)).runs.clone())
+                });
+                (j, held.unwrap_or_default())
+            })
+            .collect()
+    }
 }
 
 /// Per row, whether its first label on `name` still places its samples: a
@@ -1275,7 +1343,7 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
     if let Some(c) = collapse(py, s.get(), name)? {
         return Ok(c);
     }
-    let rel = s.get().engine(py, |v| v.realized())?;
+    let rel = s.get().framed_rows(py)?;
     let cands = s.get().engine(py, |v| v.ordered())?;
     let enveloped = enveloped(py, s.get(), name)?;
     let whole: Vec<bool> = (0..rel.len())
@@ -1291,6 +1359,8 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
         sourced,
         restated: vec![false; rel.len()],
         ranged,
+        index: rel.clone(),
+        index_rows: (0..rel.len()).map(Some).collect(),
         rel,
         cands,
         parent: s.clone().unbind(),
@@ -1345,7 +1415,16 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         .collect();
     let kept = m.ranged.clone().unwrap_or_else(|| whole.clone());
     let ranged = value_ranges_on(py, &under, name)?.then_some(kept.clone());
+    // each member's runs are its output's
+    let at = presented.positions();
+    let index_rows = m
+        .outputs
+        .iter()
+        .map(|&o| at.get(&(o as i64 + 1)).copied())
+        .collect();
     Ok(Some(Over {
+        index: presented,
+        index_rows,
         rel: m.rel,
         cands: m.cands,
         parent: planned.parent.clone_ref(py),

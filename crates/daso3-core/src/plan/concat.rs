@@ -4,6 +4,7 @@
 //! the order of the dimension and bundled by a count. No gap test, no
 //! overlap trimmed, no grid fitted.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::Array;
@@ -25,6 +26,9 @@ pub struct Args<'a> {
     pub conflict: Conflict,
     pub group: Option<&'a [String]>,
     pub kind_names: &'a [String],
+    /// The runs rows hold apart from their definitions, by row: a
+    /// re-plan's members hold their outputs'.
+    pub runs: &'a HashMap<usize, Vec<RunRow>>,
 }
 
 /// One output of a concat plan.
@@ -144,7 +148,7 @@ pub fn plan(
     rel: &Relation,
     cands: &Relation,
     args: &Args<'_>,
-    units: &mut dyn Units,
+    host: &mut dyn Units,
 ) -> Result<Plan> {
     let name = args.name;
     let columns = frame_columns(rel, cands);
@@ -180,7 +184,7 @@ pub fn plan(
         });
     }
     if has_envelope {
-        along::normalize_units(rel, &mut read, &present, units)?;
+        along::normalize_units(rel, &mut read, &present, host)?;
     }
     // how each row spells the dimension: its units and value family
     let spelling: Vec<String> = present
@@ -280,7 +284,7 @@ pub fn plan(
             .then(a.cmp(&b))
     });
     // bundled by the count, outputs in order of first appearance
-    let mut position = std::collections::HashMap::new();
+    let mut position = HashMap::new();
     let mut codes = vec![0i64; n];
     let mut seen: Vec<(i64, usize)> = vec![];
     for (j, &k) in perm.iter().enumerate() {
@@ -422,7 +426,7 @@ pub fn plan(
             }
         }
         let runs = if has_envelope && !new_dim {
-            segments(rel, &read, rows)
+            segments(rel, &read, rows, args.runs, host)?
         } else {
             vec![]
         };
@@ -584,24 +588,40 @@ fn concatenated_step(read: &along::Read, rows: &[usize]) -> Option<Bound> {
 }
 
 /// The segments a concatenation's coordinate holds: each member's runs,
-/// or the member as one run, joined where one continues the run before
-/// exactly (`_segment_runs`); none unless there are several.
-fn segments(rel: &Relation, read: &along::Read, rows: &[usize]) -> Vec<RunRow> {
+/// in the output's units, or the member as one run, joined where one
+/// continues the run before exactly (`_segment_runs`); none unless there
+/// are several.
+fn segments(
+    rel: &Relation,
+    read: &along::Read,
+    rows: &[usize],
+    held: &HashMap<usize, Vec<RunRow>>,
+    units: &mut dyn Units,
+) -> Result<Vec<RunRow>> {
     let mut out: Vec<RunRow> = vec![];
     for &i in rows {
         let col = rel
             .coords_named(&read.name)
             .find(|c| c.held(i) && Some(c.family) == read.row_family[i]);
-        if let Some(c) = col {
-            let def = rel.defs.get(c.def.value(i));
-            if def.runs.len() > 1 {
-                out.extend(def.runs.iter().cloned());
-                continue;
+        let runs = held
+            .get(&i)
+            .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
+        if let Some(runs) = runs.filter(|r| r.len() > 1) {
+            match (&read.from[i], &read.units[i]) {
+                (Some((from, _)), Some(to)) => {
+                    for run in runs {
+                        out.push(converted(run, from, to, units)?);
+                    }
+                }
+                _ => out.extend(runs.iter().cloned()),
             }
+            continue;
         }
-        let Some(e) = read.env[i] else { return vec![] };
+        let Some(e) = read.env[i] else {
+            return Ok(vec![]);
+        };
         if e.step.is_nan() {
-            return vec![];
+            return Ok(vec![]);
         }
         let (low, high, step) = match e.ticks {
             Some((lo, hi, Some(s))) => (Bound::Ticks(lo), Bound::Ticks(hi), Bound::Ticks(s)),
@@ -662,10 +682,30 @@ fn segments(rel: &Relation, read: &along::Read, rows: &[usize]) -> Vec<RunRow> {
             step: Some(step),
         });
     }
-    if out.len() < 2 { vec![] } else { out }
+    Ok(if out.len() < 2 { vec![] } else { out })
 }
 
-fn min_bound(a: &Bound, b: &Bound) -> Bound {
+/// A number run in other units: its ends converted, its step the
+/// distance its first two labels convert to.
+fn converted(run: &RunRow, from: &str, to: &str, units: &mut dyn Units) -> Result<RunRow> {
+    let (Some(Bound::Num(lo)), Some(Bound::Num(hi))) = (&run.min, &run.max) else {
+        return Ok(run.clone());
+    };
+    let up = match &run.step {
+        Some(Bound::Num(s)) => lo + s,
+        _ => f64::NAN,
+    };
+    let x = units.convert(&[*lo, *hi, up], from, to)?;
+    let step = matches!(run.step, Some(Bound::Num(_))).then(|| Bound::Num(x[2] - x[0]));
+    Ok(RunRow {
+        count: run.count,
+        min: Some(Bound::Num(x[0])),
+        max: Some(Bound::Num(x[1])),
+        step,
+    })
+}
+
+pub(super) fn min_bound(a: &Bound, b: &Bound) -> Bound {
     match (a, b) {
         (Bound::Ticks(x), Bound::Ticks(y)) => Bound::Ticks((*x).min(*y)),
         (Bound::Num(x), Bound::Num(y)) => Bound::Num(x.min(*y)),
@@ -673,7 +713,7 @@ fn min_bound(a: &Bound, b: &Bound) -> Bound {
     }
 }
 
-fn max_bound(a: &Bound, b: &Bound) -> Bound {
+pub(super) fn max_bound(a: &Bound, b: &Bound) -> Bound {
     match (a, b) {
         (Bound::Ticks(x), Bound::Ticks(y)) => Bound::Ticks((*x).max(*y)),
         (Bound::Num(x), Bound::Num(y)) => Bound::Num(x.max(*y)),

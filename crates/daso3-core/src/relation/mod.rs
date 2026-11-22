@@ -146,25 +146,34 @@ impl Relation {
 
     /// The families the presented frame shows a name's envelopes in, by
     /// these rows (a view's candidates): `time` and `distance` show their
-    /// hot family alone where any row holds it, every other row empty.
-    /// Materializing and replaying a view follow the frame; planning reads
-    /// each row in its own family.
+    /// hot family alone where any row states its envelope in it, every
+    /// other row empty. Materializing and replaying a view follow the
+    /// frame; planning reads each row in its own family.
     pub fn shown(&self, name: &str) -> Vec<Family> {
+        if let Some(h) = self.hot(name) {
+            return vec![h];
+        }
         let mut families: Vec<Family> = vec![];
         for col in self.coords_named(name) {
             if (0..self.len()).any(|i| col.held(i)) && !families.contains(&col.family) {
                 families.push(col.family);
             }
         }
+        families
+    }
+
+    /// The hot family of `time` or `distance` where some row states its
+    /// envelope in it, as the index's patch table holds it.
+    pub fn hot(&self, name: &str) -> Option<Family> {
         let hot = match name {
-            "time" => Some(Family::Time),
-            "distance" => Some(Family::Num),
-            _ => None,
+            "time" => Family::Time,
+            "distance" => Family::Num,
+            _ => return None,
         };
-        match hot.filter(|h| families.contains(h)) {
-            Some(h) => vec![h],
-            None => families,
-        }
+        self.coords_named(name)
+            .filter(|c| c.family == hot)
+            .any(|c| (0..self.len()).any(|i| c.held(i) && !c.lo.is_blank(i)))
+            .then_some(hot)
     }
 
     /// The families rows hold a name in, in order of the first row of each.

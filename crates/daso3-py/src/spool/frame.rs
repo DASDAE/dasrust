@@ -129,54 +129,247 @@ pub(super) fn objects<'py>(
     Ok(out)
 }
 
-/// A bound as the Python object a column of several kinds holds: a float,
-/// a Timestamp, a Timedelta or text. After a selection, which replays each
-/// kind apart, a row's missing bound is its kind's null (`_kind_parts`).
-fn bound_object<'py>(
+/// How dascore's frame types an envelope column: as pandas types the
+/// values its rows map to (`Series.map` of a dict, `pd.to_numeric` where
+/// every row holds numbers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Typed {
+    Float,
+    Datetime,
+    Timedelta,
+    Text,
+    Objects,
+}
+
+/// A value's kind as dascore reads one (`_value_family`): an absolute
+/// time's step is a duration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    Number,
+    Datetime,
+    Timedelta,
+    Text,
+}
+
+impl Seen {
+    fn of(family: Family, which: usize) -> Seen {
+        match family {
+            Family::Num => Seen::Number,
+            Family::Time if which < 2 => Seen::Datetime,
+            Family::Time | Family::Dur => Seen::Timedelta,
+            Family::Str => Seen::Text,
+        }
+    }
+
+    /// The dtype a column of this kind alone takes; `_coerce`'s, for a part
+    /// of the frame `_kind_parts` gives a number or time kind.
+    fn typed(self, which: usize) -> Typed {
+        match self {
+            Seen::Number => Typed::Float,
+            Seen::Datetime if which < 2 => Typed::Datetime,
+            Seen::Datetime | Seen::Timedelta => Typed::Timedelta,
+            Seen::Text => Typed::Text,
+        }
+    }
+}
+
+/// The min, max or step of a column.
+fn bound(c: &CoordCol, which: usize) -> &Bounds {
+    [&c.lo, &c.hi, &c.step][which]
+}
+
+/// The column holding row `i`'s coordinate in one of `families`.
+fn holder<'a>(
+    rel: &'a Relation,
+    name: &'a str,
+    families: &[Family],
+    i: usize,
+) -> Option<&'a CoordCol> {
+    rel.coords_named(name)
+        .find(|c| families.contains(&c.family) && c.held(i))
+}
+
+/// The kinds of the values rows give a column, in order.
+fn seen(rel: &Relation, name: &str, families: &[Family], which: usize) -> Vec<Seen> {
+    let mut out = vec![];
+    for i in 0..rel.len() {
+        if let Some(c) = holder(rel, name, families, i)
+            && !bound(c, which).is_blank(i)
+            && !out.contains(&Seen::of(c.family, which))
+        {
+            out.push(Seen::of(c.family, which));
+        }
+    }
+    out
+}
+
+/// How the index's rows type a column: numbers where every row holding
+/// the coordinate holds numbers, else the one kind its values hold, or
+/// objects for several or none.
+fn inferred(rel: &Relation, name: &str, families: &[Family], which: usize) -> Typed {
+    let held: Vec<Family> = (0..rel.len())
+        .filter_map(|i| holder(rel, name, families, i).map(|c| c.family))
+        .collect();
+    if !held.is_empty() && held.iter().all(|f| *f == Family::Num) {
+        return Typed::Float;
+    }
+    match seen(rel, name, families, which).as_slice() {
+        [one] => one.typed(which),
+        _ => Typed::Objects,
+    }
+}
+
+/// The frame a coordinate's columns are built from: the rows presented,
+/// the index's rows (which type the columns), those its patterns kept
+/// (which a replay splits), and whether selections were replayed.
+pub struct Rels<'a> {
+    pub rel: &'a Relation,
+    pub cands: &'a Relation,
+    pub matched: &'a Relation,
+    pub replayed: bool,
+}
+
+/// Each presented row's part where a replay splits the frame by kind
+/// (`_kind_parts`): the kind of the first value the row's envelope
+/// states before the replay, None for none. None where no column of the
+/// matched rows holds objects of several kinds, which is not split.
+fn parts(rels: &Rels<'_>, name: &str, families: &[Family]) -> Option<Vec<Option<Seen>>> {
+    let mixed = (0..3).any(|which| {
+        inferred(rels.cands, name, families, which) == Typed::Objects
+            && seen(rels.matched, name, families, which).len() > 1
+    });
+    if !rels.replayed || !mixed {
+        return None;
+    }
+    let at = rels.cands.positions();
+    let first = |rel: &Relation, k: usize| {
+        let c = holder(rel, name, families, k)?;
+        (0..3)
+            .find(|&which| !bound(c, which).is_blank(k))
+            .map(|which| Seen::of(c.family, which))
+    };
+    let mut out: Vec<Option<Seen>> = (0..rels.rel.len())
+        .map(|i| {
+            let k = *at.get(&rels.rel.rows.patch_row.value(i))?;
+            first(rels.cands, k)
+        })
+        .collect();
+    if out.is_empty() && !rels.matched.is_empty() {
+        // no row left: the frame keeps the first part's dtypes
+        out.push(first(rels.matched, 0));
+    }
+    Some(out)
+}
+
+/// A coordinate's min, max and step columns as dascore's frame maps them
+/// from the index's rows (`_pivot_coords`): each typed by the values the
+/// index's rows give it, then, after a replay that split the rows by
+/// kind, each part in its kind's dtype and the parts joined.
+fn mapped<'py>(
+    py: Python<'py>,
+    rels: &Rels<'_>,
+    name: &str,
+    texts: &mut Texts<'py>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let families = families(rels.cands, name);
+    let rel = rels.rel;
+    let n = rel.len();
+    let holding: Vec<Option<&CoordCol>> = (0..n).map(|i| holder(rel, name, &families, i)).collect();
+    let parts = parts(rels, name, &families);
+    let nan = f64::NAN.into_pyobject(py)?.into_any();
+    let nat = python!(py, "pandas", "NaT")?.clone();
+    let mut out = vec![];
+    for which in 0..3 {
+        let base = inferred(rels.cands, name, &families, which);
+        // each row's dtype: its part's, or the frame's
+        // a part of text keeps the frame's dtype (`_kind_parts` coerces
+        // only numbers and times)
+        let typed: Vec<Typed> = match &parts {
+            Some(parts) => parts
+                .iter()
+                .map(|p| match p {
+                    Some(Seen::Text) | None => base,
+                    Some(s) => s.typed(which),
+                })
+                .collect(),
+            None => vec![base; n],
+        };
+        let column = match typed.first().copied().unwrap_or(base) {
+            t if typed.iter().any(|x| *x != t) => Typed::Objects,
+            t => t,
+        };
+        let at = |i: usize| {
+            holding[i]
+                .filter(|c| !bound(c, which).is_blank(i))
+                .map(|c| (c, bound(c, which)))
+        };
+        let shown = match column {
+            Typed::Float => floats(
+                py,
+                (0..n).map(|i| match at(i) {
+                    Some((_, Bounds::Num(a))) => Some(a.value(i)),
+                    _ => None,
+                }),
+            )?,
+            Typed::Datetime | Typed::Timedelta => {
+                let dtype = if column == Typed::Datetime {
+                    "datetime64[ns]"
+                } else {
+                    "timedelta64[ns]"
+                };
+                let values = (0..n).map(|i| match at(i) {
+                    Some((_, Bounds::Ticks(a))) => Some(a.value(i)),
+                    _ => None,
+                });
+                ticks(py, values, dtype)?
+            }
+            Typed::Text => {
+                let values: StringArray = (0..n)
+                    .map(|i| match at(i) {
+                        Some((_, Bounds::Str(a))) => Some(a.value(i)),
+                        _ => None,
+                    })
+                    .collect();
+                text_series(py, texts.column(&values, &nan)?)?
+            }
+            Typed::Objects => {
+                let items = (0..n)
+                    .map(|i| match at(i) {
+                        Some((c, b)) => value_object(py, b, c.family, i, which, texts),
+                        // a part's null, and objects' own: None where held
+                        None => Ok(match typed[i] {
+                            Typed::Datetime | Typed::Timedelta => nat.clone(),
+                            Typed::Objects if holding[i].is_some() => py.None().into_bound(py),
+                            _ => nan.clone(),
+                        }),
+                    })
+                    .collect::<PyResult<Vec<_>>>()?;
+                object_series(py, items)?
+            }
+        };
+        out.push(shown);
+    }
+    Ok(out)
+}
+
+/// A bound as the Python object a column of objects holds: a float, a
+/// Timestamp, a Timedelta or text.
+fn value_object<'py>(
     py: Python<'py>,
     bounds: &Bounds,
-    (family, replayed): (Family, bool),
+    family: Family,
     i: usize,
-    step: bool,
+    which: usize,
     texts: &mut Texts<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if bounds.is_null(i) {
-        return match (replayed, family) {
-            (true, Family::Num) => Ok(f64::NAN.into_pyobject(py)?.into_any()),
-            (true, Family::Time | Family::Dur) => Ok(python!(py, "pandas", "NaT")?.clone()),
-            _ => Ok(py.None().into_bound(py)),
-        };
-    }
     Ok(match bounds {
         Bounds::Num(a) => a.value(i).into_pyobject(py)?.into_any(),
-        Bounds::Ticks(a) if family == Family::Time && !step => {
+        Bounds::Ticks(a) if Seen::of(family, which) == Seen::Datetime => {
             python!(py, "pandas", "Timestamp")?.call1((a.value(i),))?
         }
         Bounds::Ticks(a) => python!(py, "pandas", "Timedelta")?.call1((a.value(i),))?,
         Bounds::Str(a) => texts.get(a.value(i)),
     })
-}
-
-/// Of several `kinds` the candidates hold a name in, those the presented
-/// rows hold, or the first candidate's where no row is presented.
-fn presented_kinds(rel: &Relation, cands: &Relation, name: &str, kinds: &[Family]) -> Vec<Family> {
-    if kinds.len() < 2 {
-        return kinds.to_vec();
-    }
-    let held: Vec<Family> = families(rel, name)
-        .into_iter()
-        .filter(|f| kinds.contains(f))
-        .collect();
-    if !held.is_empty() {
-        return held;
-    }
-    let first = (0..cands.len()).find_map(|i| {
-        cands
-            .coords_named(name)
-            .find(|c| c.held(i) && kinds.contains(&c.family))
-            .map(|c| c.family)
-    });
-    first.map_or_else(|| kinds.to_vec(), |f| vec![f])
 }
 
 /// The families some row holds a coordinate name in.
@@ -190,70 +383,38 @@ fn families(rel: &Relation, name: &str) -> Vec<Family> {
     out
 }
 
-/// A coordinate's min, max and step columns over the rows holding it in
-/// one of `families`: that family's dtype, or objects for several.
-fn envelopes<'py, 'a>(
+/// A hot coordinate's min, max and step columns as the index's patch
+/// table holds them: the rows holding it in `family`, in its dtype.
+fn cached<'py>(
     py: Python<'py>,
-    (rel, replayed): (&'a Relation, bool),
-    name: &'a str,
-    families: &[Family],
-    texts: &mut Texts<'py>,
+    rel: &Relation,
+    name: &str,
+    family: Family,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let n = rel.len();
-    let holding: Vec<Option<&CoordCol>> = (0..n)
-        .map(|i| {
-            rel.coords_named(name)
-                .find(|c| families.contains(&c.family) && c.held(i))
-        })
-        .collect();
+    let holding: Vec<Option<&CoordCol>> = (0..n).map(|i| holder(rel, name, &[family], i)).collect();
     let mut out = vec![];
     for which in 0..3 {
-        let bound = |c: &'a CoordCol| -> &'a Bounds { [&c.lo, &c.hi, &c.step][which] };
-        let column = match families {
-            [Family::Num] => floats(
+        let at = |i: usize| holding[i].map(|c| bound(c, which));
+        let column = match family {
+            Family::Num => floats(
                 py,
-                holding.iter().enumerate().map(|(i, c)| match c.map(bound) {
+                (0..n).map(|i| match at(i) {
                     Some(Bounds::Num(a)) if a.is_valid(i) => Some(a.value(i)),
                     _ => None,
                 }),
             )?,
-            [family @ (Family::Time | Family::Dur)] => {
-                let dtype = if *family == Family::Time && which < 2 {
+            _ => {
+                let dtype = if which < 2 {
                     "datetime64[ns]"
                 } else {
                     "timedelta64[ns]"
                 };
-                let values = holding.iter().enumerate().map(|(i, c)| match c.map(bound) {
+                let values = (0..n).map(|i| match at(i) {
                     Some(Bounds::Ticks(a)) if a.is_valid(i) => Some(a.value(i)),
                     _ => None,
                 });
                 ticks(py, values, dtype)?
-            }
-            [Family::Str] => {
-                let values: StringArray = holding
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| match c.map(bound) {
-                        Some(Bounds::Str(a)) if a.is_valid(i) => Some(a.value(i)),
-                        _ => None,
-                    })
-                    .collect();
-                let nan = f64::NAN.into_pyobject(py)?.into_any();
-                text_series(py, texts.column(&values, &nan)?)?
-            }
-            _ => {
-                let items = holding
-                    .iter()
-                    .enumerate()
-                    .map(|(i, c)| match c {
-                        Some(c) => {
-                            let kind = (c.family, replayed);
-                            bound_object(py, bound(c), kind, i, which == 2, texts)
-                        }
-                        None => Ok(py.None().into_bound(py)),
-                    })
-                    .collect::<PyResult<Vec<_>>>()?;
-                object_series(py, items)?
             }
         };
         out.push(column);
@@ -266,15 +427,87 @@ fn text_series<'py>(py: Python<'py>, values: Bound<'py, PyAny>) -> PyResult<Boun
     python!(py, "pandas", "Series")?.call((values,), Some(&[("dtype", "str")].into_py_dict(py)?))
 }
 
+/// The columns every frame has, before its coordinates'.
+const BASE_COLUMNS: [&str; 13] = [
+    "source_path",
+    "source_format",
+    "source_version",
+    "source_patch_key",
+    "dims",
+    "dtype",
+    "data_size",
+    "time_min",
+    "time_max",
+    "time_step",
+    "distance_min",
+    "distance_max",
+    "distance_step",
+];
+
+/// The coordinate names the candidates hold, sorted, and whether the
+/// index states each one's envelope (a dtype it states).
+fn coordinate_names(cands: &Relation) -> Vec<(Arc<str>, bool)> {
+    let nc = cands.len();
+    let names: BTreeSet<Arc<str>> = cands
+        .coords
+        .iter()
+        .filter(|c| (0..nc).any(|i| c.held(i)))
+        .map(|c| c.name.clone())
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let stateable = cands.coords_named(&name).any(|c| {
+                (0..nc)
+                    .any(|i| c.held(i) && c.dtype.is_valid(i) && stateable_dtype(c.dtype.value(i)))
+            });
+            (name, stateable)
+        })
+        .collect()
+}
+
+/// The attr names the rows hold, in order.
+fn attr_names(rel: &Relation) -> Vec<Arc<str>> {
+    let mut out: Vec<Arc<str>> = vec![];
+    for a in &rel.attrs {
+        if !out.contains(&a.name) {
+            out.push(a.name.clone());
+        }
+    }
+    out
+}
+
+/// The attrs the presented frame leaves out, each named as one of its
+/// columns or as a coordinate's units, in the rows' order
+/// (`_apply_attr_columns`).
+pub fn collisions(rel: &Relation, cands: &Relation) -> Vec<String> {
+    let names = coordinate_names(cands);
+    // only a coordinate the index states an envelope for has columns
+    let column = |attr: &str| {
+        BASE_COLUMNS.contains(&attr)
+            || names
+                .iter()
+                .filter(|(_, stateable)| *stateable)
+                .any(|(name, _)| {
+                    let envelope = !matches!(&**name, "time" | "distance");
+                    attr.strip_suffix("_units") == Some(&**name)
+                        || (envelope
+                            && ["_min", "_max", "_step"]
+                                .iter()
+                                .any(|end| attr.strip_suffix(end) == Some(&**name)))
+                })
+    };
+    attr_names(rel)
+        .into_iter()
+        .filter(|a| column(a))
+        .map(|a| a.to_string())
+        .collect()
+}
+
 /// The presented frame of a relation, the candidates it was kept from
-/// deciding which columns it has; `replayed` where selections were
-/// replayed onto the rows.
-pub fn frame<'py>(
-    py: Python<'py>,
-    rel: &Relation,
-    cands: &Relation,
-    replayed: bool,
-) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
+/// deciding which columns it has and how they are typed.
+pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
+    let (rel, cands) = (rels.rel, rels.cands);
     let n = rel.len();
     let nc = cands.len();
     let pd = pandas(py)?;
@@ -319,24 +552,14 @@ pub fn frame<'py>(
         let shown = if nc == 0 && family == Family::Num {
             vec![written(py, std::iter::empty(), "int64")?; 3]
         } else {
-            envelopes(py, (rel, replayed), name, &[family], &mut texts)?
+            cached(py, rel, name, family)?
         };
         for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
             at.insert(format!("{name}{suffix}"), cols.len());
             cols.push((format!("{name}{suffix}"), column));
         }
     }
-    // each coordinate the candidates hold, by name
-    let names: BTreeSet<Arc<str>> = cands
-        .coords
-        .iter()
-        .filter(|c| (0..nc).any(|i| c.held(i)))
-        .map(|c| c.name.clone())
-        .collect();
-    for name in names.iter().filter(|_| nc > 0) {
-        let stateable = cands.coords_named(name).any(|c| {
-            (0..nc).any(|i| c.held(i) && c.dtype.is_valid(i) && stateable_dtype(c.dtype.value(i)))
-        });
+    for (name, stateable) in &coordinate_names(cands) {
         if !stateable {
             continue;
         }
@@ -349,66 +572,27 @@ pub fn frame<'py>(
             })
             .collect();
         cols.push((format!("{name}_units"), object_series(py, units)?));
-        let hot = match &**name {
-            "time" => Some(Family::Time),
-            "distance" => Some(Family::Num),
-            _ => None,
-        };
-        if let Some(hot) = hot {
-            // the hot columns show the candidates' other families where none
-            // holds the hot one's envelopes, typed as dascore's are
-            let mut others: Vec<Family> = vec![];
-            for c in cands.coords_named(name) {
-                if c.family != hot && (0..nc).any(|i| c.held(i)) && !others.contains(&c.family) {
-                    others.push(c.family);
-                }
-            }
-            let shows_hot = cands
-                .coords_named(name)
-                .filter(|c| c.family == hot)
-                .any(|c| (0..nc).any(|i| c.held(i) && !c.lo.is_null(i)));
-            if !shows_hot && !others.is_empty() {
-                // kinds a selection's replay left no presented row of fall
-                // away, as a spool of the others alone shows (`_kind_parts`)
-                let kept = presented_kinds(rel, cands, name, &others);
-                let shown = envelopes(py, (rel, replayed), name, &kept, &mut texts)?;
-                for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
-                    cols[at[&format!("{name}{suffix}")]].1 = column;
-                }
-            }
+        // the hot columns are mapped only where no candidate states the hot
+        // family's envelope
+        if cands.hot(name).is_some() {
             continue;
         }
-        // the families the presented rows hold, else the candidates'
-        let mut held = families(rel, name);
-        if held.is_empty() {
-            held = families(cands, name);
-        }
-        let shown = envelopes(py, (rel, replayed), name, &held, &mut texts)?;
+        let shown = mapped(py, rels, name, &mut texts)?;
         for (suffix, column) in ["_min", "_max", "_step"].iter().zip(shown) {
-            cols.push((format!("{name}{suffix}"), column));
+            let column_name = format!("{name}{suffix}");
+            match at.get(&column_name) {
+                Some(&k) => cols[k].1 = column,
+                None => cols.push((column_name, column)),
+            }
         }
     }
     // attrs, an attr named as a column the frame holds left out
-    let taken: std::collections::HashSet<String> = cols.iter().map(|(k, _)| k.clone()).collect();
-    let collides = |name: &str| {
-        taken.contains(name)
-            || name
-                .strip_suffix("_units")
-                .is_some_and(|c| names.iter().any(|x| &**x == c) && nc > 0)
-    };
-    let mut clobbered = vec![];
-    let mut seen: Vec<Arc<str>> = vec![];
-    for a in &rel.attrs {
-        if !seen.contains(&a.name) {
-            seen.push(a.name.clone());
-        }
-    }
-    for name in &seen {
-        if collides(name) {
-            clobbered.push(name.to_string());
+    let clobbered = collisions(rel, cands);
+    for name in attr_names(rel) {
+        if clobbered.iter().any(|c| **c == *name) {
             continue;
         }
-        let parts: Vec<_> = rel.attrs_named(name).collect();
+        let parts: Vec<_> = rel.attrs_named(&name).collect();
         let column = match parts.as_slice() {
             [one] => attr_column(py, &pd, one, rel, &mut texts)?,
             _ => {

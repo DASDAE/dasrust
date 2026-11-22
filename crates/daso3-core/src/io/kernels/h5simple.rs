@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
+use super::found::{Constant, Ctx, Field, Fields, Found, Make, NameSet, Named, Patch, Payload};
 use super::header::unpack;
 use super::{Kernel, child, dtype_of, layout_of, manager, members, read_numbers};
 use crate::coords::Coord;
@@ -61,7 +61,11 @@ fn relative(v: &Value) -> bool {
 fn attrs(root: &Obj, ctx: &mut Ctx<'_>) -> Result<(Fields, Option<Value>)> {
     let stated = root.listed_attrs()?;
     let names: Vec<String> = stated.keys().cloned().collect();
-    let order = (ctx.sets)(&names, false, &[&skipped()])?;
+    let order = (ctx.sets)(NameSet::Built {
+        names: &names,
+        dict: false,
+        minus: &[&skipped()],
+    })?;
     let mut out = Fields::default();
     let mut dims = None;
     for name in order {
@@ -233,7 +237,11 @@ fn nodes(file: &File, ctx: &mut Ctx<'_>) -> Result<Nodes> {
     let (data_name, data) = one(&DATA)?;
     let (time_name, time) = one(&TIME)?;
     let names: Vec<String> = arrays.iter().map(|(n, _)| n.clone()).collect();
-    let order = (ctx.sets)(&names, true, &[&[&data_name], &[&time_name]])?;
+    let order = (ctx.sets)(NameSet::Built {
+        names: &names,
+        dict: true,
+        minus: &[&[&data_name], &[&time_name]],
+    })?;
     let others = order
         .into_iter()
         .map(|name| {

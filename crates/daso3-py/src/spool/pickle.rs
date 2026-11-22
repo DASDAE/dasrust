@@ -40,6 +40,10 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                 .into_any()
         }
         Source::Live(live) => {
+            // a view of patches keeps those its frame presents
+            if s.is_view() {
+                s.framed_rows(py)?;
+            }
             let held = PyDict::new(py);
             for i in 0..rel.len() {
                 let path = rel.rows.source_path.value(i);

@@ -2,29 +2,11 @@
 //! (`adjust_segments`): a row lacking the coordinate stands, one outside
 //! the range drops, and one a bound cuts keeps what lies inside.
 
+use std::cmp::Ordering;
+
 use super::State;
 use super::ends::Ends;
 use crate::catalog::pred::{CoordRange, overlaps};
-use crate::relation::Bounds;
-use crate::relation::defs::Bound;
-
-fn less(col: &Bounds, i: usize, b: &Bound) -> bool {
-    match (col, b) {
-        (Bounds::Num(a), Bound::Num(x)) => a.value(i) < *x,
-        (Bounds::Ticks(a), Bound::Ticks(x)) => a.value(i) < *x,
-        (Bounds::Str(a), Bound::Str(x)) => a.value(i) < &**x,
-        _ => false,
-    }
-}
-
-fn more(col: &Bounds, i: usize, b: &Bound) -> bool {
-    match (col, b) {
-        (Bounds::Num(a), Bound::Num(x)) => a.value(i) > *x,
-        (Bounds::Ticks(a), Bound::Ticks(x)) => a.value(i) > *x,
-        (Bounds::Str(a), Bound::Str(x)) => a.value(i) > &**x,
-        _ => false,
-    }
-}
 
 pub fn replay(state: &mut State, name: &str, range: &CoordRange) {
     use arrow_array::Array;
@@ -50,13 +32,13 @@ pub fn replay(state: &mut State, name: &str, range: &CoordRange) {
                 }
             };
             if let Some(b) = &span.lo
-                && less(&col.lo, i, b)
+                && col.lo.cmp_at(i, b) == Some(Ordering::Less)
             {
                 lo.set(i, b);
                 modified[i] = true;
             }
             if let Some(b) = &span.hi
-                && more(&col.hi, i, b)
+                && col.hi.cmp_at(i, b) == Some(Ordering::Greater)
             {
                 hi.set(i, b);
                 modified[i] = true;

@@ -9,31 +9,6 @@ use super::ends::Ends;
 use super::{Sel, Selection, State};
 use crate::relation::defs::Bound;
 
-fn cmp(a: &Bound, b: &Bound) -> Option<Ordering> {
-    match (a, b) {
-        (Bound::Num(x), Bound::Num(y)) => x.partial_cmp(y),
-        (Bound::Ticks(x), Bound::Ticks(y)) => Some(x.cmp(y)),
-        (Bound::Str(x), Bound::Str(y)) => Some(x.cmp(y)),
-        _ => None,
-    }
-}
-
-fn greater(a: Bound, b: Bound) -> Bound {
-    if cmp(&a, &b) == Some(Ordering::Less) {
-        b
-    } else {
-        a
-    }
-}
-
-fn lesser(a: Bound, b: Bound) -> Bound {
-    if cmp(&a, &b) == Some(Ordering::Greater) {
-        b
-    } else {
-        a
-    }
-}
-
 /// Clip every row to the runs of each coordinate a value range trims.
 pub fn clip(state: &mut State, log: &[Selection]) {
     let mut names: Vec<&str> = vec![];
@@ -65,9 +40,9 @@ pub fn clip(state: &mut State, log: &[Selection]) {
                     .runs
                     .iter()
                     .filter_map(|run| {
-                        let low = greater(run.min.clone()?, lo.clone());
-                        let high = lesser(run.max.clone()?, hi.clone());
-                        (cmp(&low, &high) != Some(Ordering::Greater)).then_some((low, high))
+                        let low = run.min.clone()?.max(lo.clone());
+                        let high = run.max.clone()?.min(hi.clone());
+                        (low.partial_cmp(&high) != Some(Ordering::Greater)).then_some((low, high))
                     })
                     .collect();
                 let Some(first) = reached.first() else {
@@ -76,10 +51,10 @@ pub fn clip(state: &mut State, log: &[Selection]) {
                 };
                 let low = reached
                     .iter()
-                    .fold(first.0.clone(), |a, (b, _)| lesser(a, b.clone()));
+                    .fold(first.0.clone(), |a, (b, _)| a.min(b.clone()));
                 let high = reached
                     .iter()
-                    .fold(first.1.clone(), |a, (_, b)| greater(a, b.clone()));
+                    .fold(first.1.clone(), |a, (_, b)| a.max(b.clone()));
                 los.set(i, &low);
                 his.set(i, &high);
             }

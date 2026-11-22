@@ -1,6 +1,7 @@
 //! Coordinate envelope columns: one per coordinate name and value family,
 //! null where a row lacks that coordinate in that family.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray, UInt32Array};
@@ -64,6 +65,20 @@ impl Bounds {
             Bounds::Num(a) => a.is_null(i),
             Bounds::Ticks(a) => a.is_null(i),
             Bounds::Str(a) => a.is_null(i),
+        }
+    }
+
+    /// Row `i`'s value against a bound of its family; none where null,
+    /// NaN or of another family.
+    pub fn cmp_at(&self, i: usize, b: &Bound) -> Option<Ordering> {
+        if self.is_null(i) {
+            return None;
+        }
+        match (self, b) {
+            (Bounds::Num(a), Bound::Num(x)) => a.value(i).partial_cmp(x),
+            (Bounds::Ticks(a), Bound::Ticks(x)) => Some(a.value(i).cmp(x)),
+            (Bounds::Str(a), Bound::Str(x)) => Some(a.value(i).cmp(&**x)),
+            _ => None,
         }
     }
 

@@ -3,6 +3,7 @@
 //! A trim overrides a row's envelope and keeps its definition, so the
 //! untrimmed envelope is the definition's.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -35,6 +36,30 @@ impl Bound {
             },
             _ => return None,
         })
+    }
+}
+
+impl PartialOrd for Bound {
+    /// Bounds of one family by value; none for two families, or a NaN.
+    fn partial_cmp(&self, other: &Bound) -> Option<Ordering> {
+        match (self, other) {
+            (Bound::Num(x), Bound::Num(y)) => x.partial_cmp(y),
+            (Bound::Ticks(x), Bound::Ticks(y)) => Some(x.cmp(y)),
+            (Bound::Str(x), Bound::Str(y)) => Some(x.cmp(y)),
+            _ => None,
+        }
+    }
+}
+
+impl Bound {
+    /// The greater bound; this one where they do not compare.
+    pub fn max(self, other: Bound) -> Bound {
+        if self < other { other } else { self }
+    }
+
+    /// The lesser bound; this one where they do not compare.
+    pub fn min(self, other: Bound) -> Bound {
+        if self > other { other } else { self }
     }
 }
 

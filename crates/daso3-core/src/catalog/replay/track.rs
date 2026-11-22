@@ -645,10 +645,10 @@ impl Tracker {
                     if is_named {
                         let col = &state.rel.coords[c];
                         if let (Some(a), Some(b)) = (col.lo.get(i), col.hi.get(i)) {
-                            lo = bound_max(lo, a);
-                            hi = bound_min(hi, b);
+                            lo = lo.max(a);
+                            hi = hi.min(b);
                         }
-                        if !bound_le(&lo, &hi) {
+                        if lo > hi {
                             continue;
                         }
                     }
@@ -761,7 +761,7 @@ fn relative_span(
                 return (1, 0, 1, 0);
             };
             if let (Some(a), Some(b)) = (&low, &high)
-                && bound_lt(b, a)
+                && b < a
             {
                 return (1, 0, 1, 0);
             }
@@ -800,26 +800,6 @@ fn resolved(
         }))
     };
     Some((end(lo)?, end(hi)?))
-}
-
-fn bound_lt(a: &Bound, b: &Bound) -> bool {
-    match (a, b) {
-        (Bound::Num(x), Bound::Num(y)) => x < y,
-        (Bound::Ticks(x), Bound::Ticks(y)) => x < y,
-        _ => false,
-    }
-}
-
-fn bound_le(a: &Bound, b: &Bound) -> bool {
-    !bound_lt(b, a)
-}
-
-fn bound_max(a: Bound, b: Bound) -> Bound {
-    if bound_lt(&a, &b) { b } else { a }
-}
-
-fn bound_min(a: Bound, b: Bound) -> Bound {
-    if bound_lt(&b, &a) { b } else { a }
 }
 
 #[cfg(test)]

@@ -111,7 +111,7 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
             };
             // a row whose samples are followed ends on the ones it keeps
             let (a, b) = followed.get(&state.at[i]).cloned().unwrap_or(new);
-            if !(le(&a, &b) && le(&a, &old.1) && le(&old.0, &b)) {
+            if !(a <= b && a <= old.1 && old.0 <= b) {
                 los.clear(i);
                 his.clear(i);
                 steps.clear(i);
@@ -125,14 +125,6 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
         col.lo = los.finish();
         col.hi = his.finish();
         col.step = steps.finish();
-    }
-}
-
-fn le(a: &Bound, b: &Bound) -> bool {
-    match (a, b) {
-        (Bound::Num(x), Bound::Num(y)) => x <= y,
-        (Bound::Ticks(x), Bound::Ticks(y)) => x <= y,
-        _ => false,
     }
 }
 

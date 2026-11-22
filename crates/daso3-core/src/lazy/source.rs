@@ -70,11 +70,11 @@ pub struct Constant {
 /// # Safety
 ///
 /// `start` and `size` name the same span on every call for as long as the
-/// value lives, and the span stays allocated. Its bytes may change: another
-/// array sharing the memory may write them during a fill, which then gives
-/// unspecified values in the output (numpy's own contract for kernels that
-/// run without the interpreter). So the engine reads them only through raw
-/// pointers, never as a slice, and a region never becomes a `Column`.
+/// value lives, the span stays allocated and initialized, and nothing
+/// writes it while a fill reads it: a write racing a read is undefined.
+/// Between fills its bytes may change (another array sharing the memory),
+/// so the engine reads them only through raw pointers, never as a slice,
+/// and a region never becomes a `Column`.
 ///
 /// ```compile_fail
 /// struct Mine;
@@ -111,14 +111,15 @@ unsafe impl Region for Vec<u8> {
     }
 }
 
-/// An array in memory, read in place through its strides.
+/// An array in memory, read in place through its strides. Its layout is
+/// fixed once `new` has checked it, since unsafe reads rely on it.
 #[derive(Clone)]
 pub struct Memory {
     region: Arc<dyn Region>,
     offset: usize,
-    pub shape: Vec<usize>,
-    pub strides: Vec<isize>,
-    pub dtype: CoordDType,
+    shape: Vec<usize>,
+    strides: Vec<isize>,
+    dtype: CoordDType,
     /// The array's id; empty names it by its contents.
     pub origin_id: Arc<str>,
 }
@@ -177,13 +178,37 @@ impl Memory {
         &*self.region
     }
 
-    /// The address of the element at `index`, which is inside the array.
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    pub fn strides(&self) -> &[isize] {
+        &self.strides
+    }
+
+    pub fn dtype(&self) -> &CoordDType {
+        &self.dtype
+    }
+
+    /// The address of the element at `index`; an index outside the array
+    /// is a bug, refused before any address is made.
     pub fn at(&self, index: &[i64]) -> *const u8 {
+        let inside = index.len() == self.shape.len()
+            && index
+                .iter()
+                .zip(&self.shape)
+                .all(|(&i, &n)| (0..n as i64).contains(&i));
+        assert!(
+            inside,
+            "index {index:?} outside an array of {:?}",
+            self.shape
+        );
         let mut offset = self.offset as isize;
         for (i, s) in index.iter().zip(&self.strides) {
             offset += *i as isize * s;
         }
-        // SAFETY: `new` checked that every element lies in the region.
+        // SAFETY: `new` checked that every element lies in the region, and
+        // the index names an element.
         unsafe { self.region.start().offset(offset) }
     }
 }
@@ -201,7 +226,7 @@ impl Source {
         match self {
             Source::Stored(s) => &s.dtype,
             Source::Constant(c) => &c.dtype,
-            Source::Memory(m) => &m.dtype,
+            Source::Memory(m) => m.dtype(),
         }
     }
 

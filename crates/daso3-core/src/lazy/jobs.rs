@@ -95,8 +95,8 @@ fn native(block: &Block, m: usize, readers: &dyn Readers) -> Option<Native> {
     let (via, out) = (block.cast_of(m), &block.dtype);
     match block.source_of(m) {
         Source::Constant(c) => constant_bytes(c.value, &c.dtype, via, out).map(Native::Fill),
-        Source::Memory(memory) if via.is_none() && memory.dtype == *out => Some(Native::Copy),
-        Source::Memory(memory) => Plan::new(&memory.dtype, via, out).map(Native::Convert),
+        Source::Memory(memory) if via.is_none() && *memory.dtype() == *out => Some(Native::Copy),
+        Source::Memory(memory) => Plan::new(memory.dtype(), via, out).map(Native::Convert),
         Source::Stored(stored) if readers.claims(stored) => {
             // a native read gives the samples as stored
             if via.is_none() && stored.dtype == *out {

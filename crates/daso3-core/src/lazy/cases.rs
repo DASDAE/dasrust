@@ -367,7 +367,7 @@ pub fn evaluate(block: &Block, host: &MapHost) -> Dense {
                 let ptr = memory.at(&at);
                 // SAFETY: the index is inside the array.
                 unsafe {
-                    match memory.dtype.dtype.itemsize() {
+                    match memory.dtype().dtype.itemsize() {
                         8 => ptr.cast::<i64>().read_unaligned(),
                         _ => ptr.cast::<i32>().read_unaligned() as i64,
                     }

@@ -4,6 +4,7 @@
 //! canonical order, and every output sample in exactly one box.
 
 use super::block::{Block, NEW_AXIS};
+use super::source::Source;
 use crate::error::{Error, Result};
 use crate::values::text::py_ints;
 
@@ -59,16 +60,30 @@ fn repeats(axes: &[i64]) -> bool {
     stored.windows(2).any(|w| w[0] == w[1])
 }
 
+/// Each window inside the extent the member states, and inside the array
+/// itself where that is in memory, which is read in place: every axis of
+/// it a window reads or one it has a sample along.
 fn windows_inside(block: &Block, m: usize) -> bool {
     let (start, stop) = (block.out_start(m), block.out_stop(m));
     let (axes, window, extent) = (block.src_axis(m), block.src_start(m), block.src_extent(m));
-    (0..block.ndim()).all(|a| {
+    let held = match block.source_of(m) {
+        Source::Memory(memory) => Some(memory.shape()),
+        _ => None,
+    };
+    let stated = (0..block.ndim()).all(|a| {
         if axes[a] >= 0 {
             window[a] >= 0 && window[a] + (stop[a] - start[a]) <= extent[a]
         } else {
             window[a] == 0 && extent[a] == 0
         }
-    })
+    });
+    let held_inside = held.is_none_or(|shape| {
+        (0..shape.len()).all(|s| match axes.iter().position(|&x| x == s as i64) {
+            Some(a) => window[a] + (stop[a] - start[a]) <= shape[s] as i64,
+            None => shape[s] > 0,
+        }) && axes.iter().all(|&x| x < shape.len() as i64)
+    });
+    stated && held_inside
 }
 
 /// The boxes cover the whole output exactly once: as many samples as it

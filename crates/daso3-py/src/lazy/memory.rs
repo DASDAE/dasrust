@@ -26,7 +26,9 @@ unsafe impl Sync for Holder {}
 
 // SAFETY: the array keeps its memory alive at its address, and numpy never
 // moves an array's data while a reference is held; the span lies inside it
-// (`memory_source`).
+// (`memory_source`). That nothing writes it during a fill is the caller's,
+// as for numpy's own kernels that run without the interpreter: daso3 does
+// not copy the array to exclude a writer on another thread.
 unsafe impl Region for Holder {
     fn start(&self) -> *const u8 {
         self.start
@@ -84,9 +86,9 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
 /// The recipe of an array in memory: one member reading all of it.
 pub(super) fn memory_recipe(array: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let memory = memory_source(array)?;
-    let shape: Vec<i64> = memory.shape.iter().map(|&n| n as i64).collect();
+    let shape: Vec<i64> = memory.shape().iter().map(|&n| n as i64).collect();
     let ndim = shape.len();
-    let dtype = memory.dtype.clone();
+    let dtype = memory.dtype().clone();
     let mut block = Block::empty(
         shape.clone(),
         dtype,

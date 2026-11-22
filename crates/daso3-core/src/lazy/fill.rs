@@ -382,13 +382,13 @@ unsafe fn fill_piece(
         unreachable!("only memory is copied")
     };
     let (axes, out, window) = (block.src_axis(m), block.out_start(m), block.src_start(m));
-    let mut index = vec![0i64; memory.shape.len()];
+    let mut index = vec![0i64; memory.shape().len()];
     for a in 0..block.ndim() {
         if let Ok(s) = usize::try_from(axes[a]) {
             index[s] = window[a] + piece.start[a] - out[a];
         }
     }
-    let strides = out_strides(axes, &memory.strides);
+    let strides = out_strides(axes, memory.strides());
     // SAFETY: the window is inside the array, the piece inside the output.
     unsafe { copy_box(piece, memory.at(&index), &strides, plan, dest, layout) };
     true

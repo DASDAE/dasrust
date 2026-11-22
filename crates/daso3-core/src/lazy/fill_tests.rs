@@ -200,3 +200,41 @@ fn dtype_ints_hold_their_bytes() {
     fill(&Recipe::new(block), &dest, &mut MapHost::default()).unwrap();
     assert_eq!(out, [44, 127, 5]);
 }
+
+#[test]
+fn memory_bounds_its_windows() {
+    // One byte in memory, which a member claiming two must not reach.
+    let memory = Memory::new(
+        Arc::new(vec![7u8]),
+        0,
+        vec![1],
+        vec![1],
+        dt("|u1"),
+        "".into(),
+    );
+    let memory = memory.unwrap();
+    let mut block = Block::empty(
+        vec![2],
+        dt("|u1"),
+        Arc::from(vec![Source::Memory(memory.clone())]),
+        Arc::from(vec![]),
+    );
+    block.push(Member {
+        source: 0,
+        cast: None,
+        out_start: vec![0],
+        out_stop: vec![2],
+        src_axis: vec![0],
+        src_start: vec![0],
+        src_extent: vec![2],
+    });
+    let mut out = [0u8; 2];
+    let dest = unsafe { Dest::new(out.as_mut_ptr(), 2) };
+    let error = fill(&Recipe::new(block), &dest, &mut MapHost::default()).unwrap_err();
+    assert_eq!(
+        error.message(),
+        "Some windows fall outside the source they read."
+    );
+    let outside = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| memory.at(&[1])));
+    assert!(outside.is_err(), "an index past the array is refused");
+}

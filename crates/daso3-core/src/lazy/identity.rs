@@ -139,24 +139,24 @@ fn source_name(block: &Block, m: usize) -> (i64, String) {
 
 /// `hash_array` of an array in memory: its C-order bytes.
 fn contents_id(memory: &Memory) -> String {
-    let item = memory.dtype.dtype.itemsize();
-    let count: usize = memory.shape.iter().product();
+    let item = memory.dtype().dtype.itemsize();
+    let count: usize = memory.shape().iter().product();
     let mut bytes = vec![0u8; count * item];
-    let mut index = vec![0i64; memory.shape.len()];
+    let mut index = vec![0i64; memory.shape().len()];
     for k in 0..count {
         let to = bytes[k * item..].as_mut_ptr();
         // SAFETY: every index is inside the array, which lies in its region.
         unsafe { std::ptr::copy_nonoverlapping(memory.at(&index), to, item) };
         for axis in (0..index.len()).rev() {
             index[axis] += 1;
-            if index[axis] < memory.shape[axis] as i64 {
+            if index[axis] < memory.shape()[axis] as i64 {
                 break;
             }
             index[axis] = 0;
         }
     }
-    let descr = Json::Str(dtype_text(&memory.dtype));
-    hash_array(descr, &memory.shape, &bytes)
+    let descr = Json::Str(dtype_text(memory.dtype()));
+    hash_array(descr, memory.shape(), &bytes)
 }
 
 /// The id of each distinct source, sorted, and which each member reads.

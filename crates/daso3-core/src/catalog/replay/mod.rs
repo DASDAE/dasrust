@@ -13,6 +13,7 @@
 
 mod absolute;
 mod ends;
+pub mod hints;
 mod rebuild;
 mod relative;
 mod runs;

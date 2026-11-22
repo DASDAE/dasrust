@@ -4,10 +4,10 @@
 //! are applied to the patch after, as dascore applies them.
 
 use arrow_array::Array;
-use daso3_core::relation::defs::Bound as End;
-use daso3_core::relation::{Family, Relation};
+use daso3_core::catalog::replay::hints::{self, Hint};
+use daso3_core::relation::Relation;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::{Source, State};
 use crate::errors::dascore;
@@ -32,11 +32,7 @@ pub fn presented<'py>(
     if !matches!(s.source, Source::Plan(_)) || residuals.is_empty() {
         return patch(py, s, rel, i);
     }
-    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let row = row_dict(py, rel, i, residuals, envelopes)?;
-    let catalog = py.import("dascore.io.index.catalog")?;
-    let none = py.None().into_bound(py);
-    let (_, exact_residuals) = hints(py, &catalog, &none, residuals, &row)?;
+    let (_, exact_residuals) = hints(py, s, rel, i)?;
     exact(py, source(py, s, rel, i, None)?, &exact_residuals)
 }
 
@@ -52,14 +48,12 @@ pub fn patch<'py>(
     let Source::Directory(dir) = &s.source else {
         return exact(py, source(py, s, rel, i, None)?, residuals);
     };
-    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let row = row_dict(py, rel, i, residuals, envelopes)?;
-    let catalog = py.import("dascore.io.index.catalog")?;
+    let row = row_dict(py, rel, i)?;
     let resolver = s.resolver(py, dir)?;
     let (trim, exact_residuals) = if residuals.is_empty() {
         (PyDict::new(py), residuals.clone().into_any())
     } else {
-        hints(py, &catalog, &resolver, residuals, &row)?
+        hints(py, s, rel, i)?
     };
     let patch = read(py, &resolver, &row, &trim)?;
     exact(py, patch, &exact_residuals)
@@ -106,8 +100,7 @@ pub fn source<'py>(
             }
         }
         Source::Directory(dir) => {
-            let empty = PyTuple::empty(py);
-            let row = row_dict(py, rel, i, &empty, false)?;
+            let row = row_dict(py, rel, i)?;
             let resolver = s.resolver(py, dir)?;
             let none = PyDict::new(py);
             read(py, &resolver, &row, hints.unwrap_or(&none))
@@ -260,63 +253,82 @@ pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>
 }
 
 /// The reader hints and the exact selections of a row, as dascore's
-/// `PatchCatalog.resolve_row` derives them.
+/// `PatchCatalog.resolve_row` derives them: the engine's hints, with each
+/// sample range it restates widened by half a step for the reader and
+/// selected exactly by its first and last labels.
 fn hints<'py>(
     py: Python<'py>,
-    catalog: &Bound<'py, PyModule>,
-    resolver: &Bound<'py, PyAny>,
-    residuals: &Bound<'py, PyTuple>,
-    row: &Bound<'py, PyDict>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyAny>)> {
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("resolver", resolver)?;
-    kwargs.set_item("residuals", residuals)?;
-    let stub = catalog.getattr("PatchCatalog")?.call((), Some(&kwargs))?;
-    let out = stub.call_method1("_samples_as_values", (row,))?;
-    let (hints, exact) = (out.get_item(0)?, out.get_item(1)?);
-    let hintable = catalog.getattr("_is_reader_hintable")?;
-    let trim = PyDict::new(py);
-    let mut local: Vec<Bound<'py, PyAny>> = vec![];
-    for h in hints.try_iter()? {
-        let h = h?;
-        let coords = h.get_item(0)?.cast_into::<PyDict>()?;
-        if h.get_item(1)?.is_truthy()? || h.get_item(2)?.is_truthy()? {
-            local.extend(coords.keys());
+    let residuals = s.residuals.bind(py);
+    let log = &s.view.spec.log;
+    // a bare range: a tuple whose bounds have no units (`_is_reader_hintable`)
+    let mut bare = vec![];
+    for r in residuals.iter() {
+        let mut found = vec![];
+        for v in r.get_item(0)?.cast_into::<PyDict>()?.values() {
+            let tuple = v.is_instance_of::<PyTuple>();
+            let mut units = false;
+            if tuple {
+                for b in v.try_iter()? {
+                    units |= b?.hasattr("units")?;
+                }
+            }
+            found.push(tuple && !units);
+        }
+        bare.push(found);
+    }
+    let envelopes = s.engine(py, |v| v.tells_envelopes())?;
+    let found = hints::hints(log, &bare, rel, i, envelopes);
+    // each restated range's first and last labels, and half a step
+    let picked = |coord: &std::sync::Arc<daso3_core::coords::numeric::NumericCoord>| {
+        let coord = Bound::new(py, crate::coord::Coord::new(coord.clone()))?;
+        let half = python!(py, "builtins", "abs")?
+            .call1((coord.getattr("step")?,))?
+            .div(2)?;
+        let (lo, hi) = (coord.call_method0("min")?, coord.call_method0("max")?);
+        PyResult::Ok((lo, hi, half))
+    };
+    let exact_residuals = PyList::empty(py);
+    let mut widened: Vec<Bound<'py, PyDict>> = vec![];
+    let no = false.into_pyobject(py)?.to_owned();
+    for (r, restated) in residuals.iter().zip(&found.restated) {
+        let (hint, values) = (PyDict::new(py), PyDict::new(py));
+        for (name, coord) in restated {
+            let (lo, hi, half) = picked(coord)?;
+            hint.set_item(&**name, (lo.sub(&half)?, hi.add(&half)?))?;
+            values.set_item(&**name, (lo, hi))?;
+        }
+        widened.push(hint);
+        if values.is_empty() {
+            exact_residuals.append(&r)?;
             continue;
         }
-        for (k, v) in coords.iter() {
-            let owned = local.iter().any(|x| x.eq(&k).unwrap_or(false));
-            if !owned && hintable.call1((&v,))?.is_truthy()? {
-                trim.set_item(k, v)?;
-            }
+        exact_residuals.append((values, &no, &no))?;
+        let rest = r.get_item(0)?.cast_into::<PyDict>()?.copy()?;
+        for (name, _) in restated {
+            rest.del_item(&**name)?;
+        }
+        if !rest.is_empty() {
+            exact_residuals.append((rest, r.get_item(1)?, r.get_item(2)?))?;
         }
     }
-    for name in &local {
-        if trim.contains(name)? {
-            trim.del_item(name)?;
-        }
+    let trim = PyDict::new(py);
+    for (name, hint) in &found.trim {
+        let value = match *hint {
+            Hint::Given(k) => residuals.get_item(k)?.get_item(0)?.get_item(&**name)?,
+            Hint::Restated(k) => widened[k].get_item(&**name)?.expect("a restated range"),
+        };
+        trim.set_item(&**name, value)?;
     }
-    let names = python!(py, "builtins", "set")?.call1((trim.keys(),))?;
-    let coords = stub.call_method1("_source_coords", (row, names))?;
-    let kept = PyDict::new(py);
-    for (k, v) in trim.iter() {
-        if coords.contains(&k)? {
-            kept.set_item(k, v)?;
-        }
-    }
-    Ok((kept, exact))
+    Ok((trim, PyTuple::new(py, exact_residuals)?.into_any()))
 }
 
 /// The row as dascore's relation holds it, as far as a read needs: the
-/// source, its key and hive attrs, and the untrimmed envelopes of the
-/// coordinates the selections name.
-fn row_dict<'py>(
-    py: Python<'py>,
-    rel: &Relation,
-    i: usize,
-    residuals: &Bound<'py, PyTuple>,
-    envelopes: bool,
-) -> PyResult<Bound<'py, PyDict>> {
+/// source, its key and hive attrs.
+fn row_dict<'py>(py: Python<'py>, rel: &Relation, i: usize) -> PyResult<Bound<'py, PyDict>> {
     let r = &rel.rows;
     let row = PyDict::new(py);
     let text = |a: &arrow_array::StringArray| a.is_valid(i).then(|| a.value(i).to_string());
@@ -326,72 +338,5 @@ fn row_dict<'py>(
     row.set_item("source_patch_key", text(&r.source_patch_key))?;
     let side = rel.side.get(r.patch_row.value(i));
     row.set_item("_path_attrs", side.path_attrs.as_deref())?;
-    if residuals.is_empty() || !envelopes {
-        return Ok(row);
-    }
-    let mut named: Vec<String> = vec![];
-    for res in residuals.iter() {
-        for k in res.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            let k: String = k.extract()?;
-            if !named.contains(&k) {
-                named.push(k);
-            }
-        }
-    }
-    for name in named {
-        let Some(col) = rel.coords_named(&name).find(|c| c.held(i)) else {
-            continue;
-        };
-        let def = rel.defs.get(col.def.value(i));
-        let units = col
-            .units
-            .is_valid(i)
-            .then(|| col.units.value(i).to_string());
-        row.set_item(format!("_{name}_units"), &units)?;
-        let envelope = PyDict::new(py);
-        envelope.set_item(
-            format!("{name}_min"),
-            bound_out(py, def.min.as_ref(), def.family, false)?,
-        )?;
-        envelope.set_item(
-            format!("{name}_max"),
-            bound_out(py, def.max.as_ref(), def.family, false)?,
-        )?;
-        let step = if def.exact { def.step.as_ref() } else { None };
-        envelope.set_item(
-            format!("{name}_step"),
-            bound_out(py, step, def.family, true)?,
-        )?;
-        let grid = def
-            .grid()
-            .map(|g| PyTuple::new(py, [g.num, g.den, g.phase, g.count]));
-        let grid = grid.transpose()?;
-        envelope.set_item(format!("_{name}_grid"), grid)?;
-        let dtype = col
-            .dtype
-            .is_valid(i)
-            .then(|| col.dtype.value(i).to_string());
-        envelope.set_item(format!("_{name}_coord_dtype"), dtype)?;
-        envelope.set_item(format!("_{name}_units"), &units)?;
-        row.set_item(format!("_{name}_source_envelope"), envelope)?;
-    }
     Ok(row)
-}
-
-/// An envelope value as dascore's relation holds it.
-fn bound_out<'py>(
-    py: Python<'py>,
-    b: Option<&End>,
-    family: Family,
-    step: bool,
-) -> PyResult<Bound<'py, PyAny>> {
-    Ok(match b {
-        None => py.None().into_bound(py),
-        Some(End::Num(x)) => x.into_pyobject(py)?.into_any(),
-        Some(End::Str(s)) => s.as_ref().into_pyobject(py)?.into_any(),
-        Some(End::Ticks(t)) if family == Family::Time && !step => {
-            python!(py, "pandas", "Timestamp")?.call1((*t,))?
-        }
-        Some(End::Ticks(t)) => python!(py, "pandas", "Timedelta")?.call1((*t,))?,
-    })
 }

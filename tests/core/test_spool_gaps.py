@@ -6,6 +6,7 @@ re-plan keeps of its members' runs and riders.
 """
 
 import pickle
+import shutil
 
 import dascore
 import numpy as np
@@ -328,5 +329,27 @@ class TestFoundByTheChains:
             spool = dc.spool(_replanned(dc, "time"))
             chunked = spool.chunk(time=2, keep_partial=True)
             return _shown_out(chunked.concatenate(time=1))
+
+        both(run)
+
+    def test_member_its_selections_emptied(self, tmp_path):
+        """A file's member a rider selection empties merges as an empty
+        patch, where its window keeps samples.
+        """
+        source = tmp_path / "source"
+        source.mkdir()
+        coords = {
+            "time": np.array([1.0, 1.3, 2.0, 2.8]),
+            "label": ("time", np.arange(4.0) * 2 + 1),
+        }
+        patch = dascore.Patch(data=np.zeros(4), coords=coords, dims=("time",))
+        dascore.write(patch, source / "p.h5", "DASDAE")
+        dascore.spool(source).update(progress=None)
+
+        def run(dc):
+            folder = tmp_path / dc.__name__
+            shutil.copytree(source, folder)
+            spool = dc.spool(folder).select(label=(4.0, 4.0))
+            return [p.shape for p in spool.chunk(time=None)]
 
         both(run)

@@ -598,12 +598,16 @@ pub fn load_output<'py>(
             };
             let kwargs = PyDict::new(py);
             kwargs.set_item(dim, PyTuple::new(py, [lo, hi])?)?;
-            patch = patch.call_method("select", (), Some(&kwargs))?;
-            // a file read the plan's window leaves empty is no patch
             let axis: usize = patch.call_method1("get_axis", (dim,))?.extract()?;
-            let length: usize = patch.getattr("shape")?.get_item(axis)?.extract()?;
+            let length = |p: &Bound<'py, PyAny>| -> PyResult<usize> {
+                p.getattr("shape")?.get_item(axis)?.extract()
+            };
+            let before = length(&patch)?;
+            patch = patch.call_method("select", (), Some(&kwargs))?;
+            // a file read the plan's window leaves empty is no patch; one
+            // its selections emptied is an empty patch
             let file = plan.rows.rows.resolver.value(m.row) == Resolver::File as u8;
-            if length == 0 && file {
+            if before > 0 && length(&patch)? == 0 && file {
                 let msg = "No patch remained after applying load filters; the requested range \
                            may have trimmed it to nothing.";
                 return Err(dascore(py, "MissingPatchError", msg));

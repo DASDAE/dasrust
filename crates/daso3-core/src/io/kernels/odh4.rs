@@ -119,7 +119,11 @@ fn coords(attrs: &Attrs, shape: &[u64], ctx: &mut Ctx<'_>) -> Result<CoordManage
         channels as usize,
         metres,
     )?;
-    let first = i64::try_from(first).map_err(|_| Decline::new("channels past int64"))?;
+    // numpy's `arange` of these Python ints is int64 only where both ends fit
+    let first = i64::try_from(first)
+        .ok()
+        .filter(|f| f.checked_add(channels as i64).is_some())
+        .ok_or_else(|| Decline::new("channel numbers past int64"))?;
     let numbers = (0..channels as i64).map(|i| first + i).collect();
     let channel = build::labelled(&Column::i64s(numbers), None, ctx.limit)?;
     manager(

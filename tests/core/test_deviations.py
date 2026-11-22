@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import dascore
 import numpy as np
 import pytest
+from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
 
 import daso3
@@ -238,6 +239,14 @@ class TestReaders:
         assert len(daso3.read(dasdae_file)) == 1
         with daso3.native_readers(False), pytest.raises(RuntimeError):
             daso3.read(dasdae_file)
+
+    def test_dashdf5_dim_map_order(self):
+        """A DASHDF5 manager's dim map iterates in its coordinates' order."""
+        path = fetch("PoroTomo_iDAS_1.h5")
+        expected, actual = (lib.read(path)[0].coords for lib in (dascore, daso3))
+        assert list(expected.dim_map) == ["time", "trace", "channel", "x", "y", "z"]
+        assert list(actual.dim_map) == list(actual.coord_map)
+        assert dict(expected.dim_map) == dict(actual.dim_map)
 
     def test_off_the_pin(self, dasdae_file):
         """With another dascore installed, daso3 warns at import and reads

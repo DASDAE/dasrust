@@ -45,6 +45,8 @@ EDITS = {
     "rate_int": ([_data("new_fs", np.int64(8))], True),
     "gauge_float": ([_data("gauge", np.float64(128.0))], True),
     "start_text": ([_data("stream.proc_start", "1763598751.27")], False),
+    # dascore's spacing divides by it: ZeroDivisionError
+    "gamma_zero": ([_data("gamma", np.float64(0.0))], False),
     "chunked": ([rechunk("data", chunks=(64, 64), compression="gzip")], True),
 }
 

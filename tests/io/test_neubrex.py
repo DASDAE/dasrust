@@ -10,11 +10,14 @@ label as bytes, a file cut short), through `get_format`, `scan`,
 reads the file, dascore's results where it declines.
 """
 
+import dascore
 import numpy as np
 import pytest
+from dascore.units import _str_to_quant
 from dascore.utils.downloader import fetch
 
-from boundary import both
+import daso3
+from boundary import assert_same, both, run
 from h5edits import edited, replace, set_attr, truncated
 from parity import alike, counted, directory
 
@@ -70,11 +73,10 @@ EDITS = {
         [set_attr("Acoustic", "StartStopPositionUnit", "not a unit")],
         False,
     ),
-    # decoded, then refused where dascore's reader raises
     "odd_data_units": (
         DAS,
         [set_attr("Acoustic", "DataPhysicalUnit", "not-a-unit")],
-        True,
+        False,
     ),
     "gauge_cm": (DAS, [set_attr("Acoustic", "GaugeLengthUnit", "cm")], True),
     "gauge_seconds": (DAS, [set_attr("Acoustic", "GaugeLengthUnit", "s")], True),
@@ -119,6 +121,25 @@ class TestEdited:
         assert bool(decoded) is native, edit
         alike(path, native=native)
         both(lambda dc: dc.read(path, snap=True))
+
+    def test_unit_warning_when_declined(self, tmp_path):
+        """Data units whose parse warns, in a file dascore then refuses: the
+        warning is given once, as dascore's own read gives it, though the
+        parse is cached for the read dascore makes of the declined file.
+        """
+        path = edited(
+            tmp_path,
+            DAS,
+            set_attr("Acoustic", "DataPhysicalUnit", "m (3)"),
+            set_attr("Acoustic", "PhaseToStrainConversion(MicroStrainPerRadian)", "x"),
+        )
+
+        def cold(dc):
+            _str_to_quant.cache_clear()
+            return dc.scan(path)
+
+        actual = run(cold, daso3)
+        assert_same(run(cold, dascore), actual)
 
     @pytest.mark.parametrize("name", REGISTRY)
     def test_truncated(self, tmp_path, name):

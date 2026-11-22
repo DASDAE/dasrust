@@ -153,6 +153,12 @@ dascore reads with whatever methods a built-in reader holds, including ones a us
 
 Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
 
+### A DASHDF5 manager's dim map iterates as its coordinates do
+
+dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, time, x, y, z and a `dim_map` written time, trace, channel, x, y, z, and keeps the two orders apart until a change rebuilds it, so `list(patch.coords.dim_map)` of a read or spool row starts with time. daso3's manager holds one order for both, so its `dim_map` iterates channel first. The mappings are equal; only their iteration order differs.
+
+Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

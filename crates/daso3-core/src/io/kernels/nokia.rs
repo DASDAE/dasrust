@@ -29,6 +29,9 @@ fn number(attrs: &Attrs, name: &str) -> Result<f64> {
 /// The channel spacing in m (`_get_dx`).
 fn spacing(attrs: &Attrs) -> Result<f64> {
     let (gauge, gamma) = (number(attrs, "gauge")?, number(attrs, "gamma")?);
+    if gamma == 0.0 {
+        return declined("a division Python refuses");
+    }
     Ok(gauge * (0.25 / 16_777_216.0) / gamma * (SPEED_OF_LIGHT / 2.0 / 1.45) * 4e-9)
 }
 
@@ -90,6 +93,9 @@ fn spans(attrs: &Attrs, channels: u64, dx: f64) -> Result<Vec<Span>> {
     };
     let mut starts = vec![];
     let mut counts = vec![];
+    if dx == 0.0 && !pairs.is_empty() {
+        return declined("a division Python refuses");
+    }
     for pair in pairs.chunks_exact(2) {
         let first = (pair[0] / dx).trunc();
         let last = (pair[1] / dx).trunc();

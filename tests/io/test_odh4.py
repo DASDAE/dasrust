@@ -52,6 +52,14 @@ EDITS = {
         True,
     ),
     "channel_text": ([_root("channel_start", "500")], True),
+    # numpy's arange of channel numbers past int64 is not int64
+    "channels_past_int64": (
+        [
+            _root("channel_start", np.int64(2**63 - 10)),
+            _root("channel_end", np.uint64(2**63 + 22)),
+        ],
+        False,
+    ),
     "gauge_text": ([_root("GL m", "16.5")], True),
     "chunked": ([rechunk("raw_data", chunks=(8, 256), compression="gzip")], True),
 }

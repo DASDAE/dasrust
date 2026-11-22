@@ -63,6 +63,12 @@ EDITS = {
     "units_parse": (TWO, [_root("units", "m/s")], True),
     "units_prose": (TWO, [_root("units", "same as input")], True),
     "data_units": (TWO, [_root("data_units", "strain")], True),
+    # units dascore never parses beside data units, which would warn
+    "units_beside_data_units": (
+        TWO,
+        [_root("units", "m (1e-7)"), _root("data_units", "strain")],
+        True,
+    ),
     "data_units_prose": (TWO, [_root("data_units", "same as input DAS")], False),
     "cf_times": (TWO, [set_attr("time", "units", "seconds since 2020-01-01")], False),
     "seconds_times": (TWO, [set_attr("time", "units", "s")], True),

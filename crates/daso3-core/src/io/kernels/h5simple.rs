@@ -81,11 +81,10 @@ fn attrs(root: &Obj, ctx: &mut Ctx<'_>) -> Result<(Fields, Option<Value>)> {
         if matches!(units, Value::Numbers(_) | Value::Strings { .. }) {
             return declined("units an array");
         }
-        let parsed = match text(&units) {
-            Some(t) => !t.is_empty() && (ctx.units)(&t).is_ok(),
-            None => false,
-        };
-        if out.get("data_units").is_none() && parsed {
+        // parsed only where no data units are stated, as `and` reads it
+        let parsed = out.get("data_units").is_none()
+            && text(&units).is_some_and(|t| !t.is_empty() && (ctx.units)(&t).is_ok());
+        if parsed {
             let moved = out.remove("units").expect("units are set");
             out.set("data_units", moved);
         }

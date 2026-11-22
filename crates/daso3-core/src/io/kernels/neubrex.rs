@@ -110,7 +110,7 @@ fn das(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let coords = das_coords(&data, ctx)?;
     let mut shared = items(&data.attrs, DAS_MAP, &[])?;
     let units = text_of(need(&data.attrs, "DataPhysicalUnit")?)?;
-    shared.set("data_units", Field::Quantity(units.replace('-', "")));
+    shared.set("data_units", quantity(&units.replace('-', ""), ctx)?);
     let then = vec![Then {
         name: "gauge_length",
         to: "m",
@@ -178,13 +178,21 @@ fn rfs(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let Value::Text(label) = need(&data.attrs, "DataUnitLabel")? else {
         return declined("a unit label that is not text");
     };
-    shared.set("data_units", Field::Quantity(label.replace('-', "")));
+    shared.set("data_units", quantity(&label.replace('-', ""), ctx)?);
     let class = ("dascore.io.neubrex.core", "NeubrexRFSPatchAttrs");
     Ok(Found {
         shared,
         then: vec![],
         patches: vec![patch(&data, coords, class)?],
     })
+}
+
+/// `get_quantity(text)`, parsed here first: its warnings are given at once
+/// (a parse dascore caches warns only the first time), and text it refuses
+/// declines the file.
+fn quantity(text: &str, ctx: &mut Ctx<'_>) -> Result<Field> {
+    (ctx.units)(text)?;
+    Ok(Field::Quantity(text.into()))
 }
 
 /// The one patch of a file, its data the dataset itself (`_dataset_meta`).

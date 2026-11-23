@@ -26,6 +26,30 @@ pub fn patch<'py>(
     key: &str,
     max_shift: f64,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let configured: f64 = python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("max_shift")?
+        .extract()?;
+    if configured == max_shift {
+        return read(py, (path, shown), reader, key, max_shift);
+    }
+    // the whole read, its validators included, as the resolver reads it
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("max_shift", max_shift)?;
+    let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
+    crate::py::within(&context, |_| {
+        read(py, (path, shown), reader, key, max_shift)
+    })
+}
+
+/// `patch`, read under the config in force.
+fn read<'py>(
+    py: Python<'py>,
+    (path, shown): (&Path, &str),
+    reader: (&str, &str),
+    key: &str,
+    max_shift: f64,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let Ok(io) = fiberio(py, reader.0, reader.1) else {
         return Ok(None);
     };
@@ -35,21 +59,10 @@ pub fn patch<'py>(
     let Some(file) = super::format::open(py, path) else {
         return Ok(None);
     };
-    let config = python!(py, "dascore", "get_config")?.call0()?;
-    let ids_kept = config.getattr("patch_provenance")?.extract::<String>()? != "disabled";
-    let configured: f64 = config.getattr("max_shift")?.extract()?;
     let snap = eligible::default_snap(&io)?;
     let keys = (!key.is_empty()).then(|| HashSet::from([key.to_string()]));
     let mut cache = meta::Cache::default();
-    let mut found = || meta::found(py, &mut cache, reader, &file, keys.as_ref(), &snap);
-    let found = if configured == max_shift {
-        found()?
-    } else {
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("max_shift", max_shift)?;
-        let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
-        crate::py::within(&context, |_| found())?
-    };
+    let found = meta::found(py, &mut cache, reader, &file, keys.as_ref(), &snap)?;
     let Some((mut patches, held)) = found else {
         return Ok(None);
     };
@@ -67,21 +80,12 @@ pub fn patch<'py>(
     if !ingest::snaps(&patches[index], &snap)? {
         return Ok(None);
     }
-    // every patch validates, as the metadata dascore is given; the names
-    // a read stamps over are left out, as it drops them
+    // every patch validates, as the metadata dascore is given do
     let validated = holding(py, || {
-        patches
+        let made = patches
             .iter()
-            .map(|p| {
-                let payload = p.payload.copy()?;
-                for name in [meta::STORED_ORIGIN_ID, meta::SNAPPED_DIMS] {
-                    if payload.contains(name)? {
-                        payload.del_item(name)?;
-                    }
-                }
-                meta::made(&p.class, p.make, &payload)
-            })
-            .collect::<PyResult<Vec<_>>>()
+            .map(|p| meta::made(&p.class, p.make, &p.payload));
+        made.collect::<PyResult<Vec<_>>>()
     });
     let Ok((mut validated, warned)) = validated else {
         return Ok(None);
@@ -95,21 +99,52 @@ pub fn patch<'py>(
         io.getattr("name")?.extract::<String>()?,
         io.getattr("version")?.extract::<String>()?,
     );
-    let mut data_id = String::new();
-    if ids_kept {
-        let stated = match patch.stored.is_empty() {
-            true => String::new(),
-            false => attrs.getattr("data_id")?.str()?.to_string(),
+    let ids_kept = python!(py, "dascore.utils.identity", "ids_enabled")?
+        .call0()?
+        .is_truthy()?;
+    let stored = !patch.stored.is_empty();
+    let ids = match ids_kept {
+        true => {
+            let stated = match stored {
+                true => attrs.getattr("data_id")?.str()?.to_string(),
+                false => String::new(),
+            };
+            let at = (index, &ingest::snap_names(&snap)?, max_shift);
+            let ids = ingest::ids(&file, (&reader.0, &reader.1), &patch, &stated, at);
+            let update = PyDict::new(py);
+            update.set_item("origin_id", &ids.origin_id)?;
+            update.set_item("data_id", &ids.data_id)?;
+            Some((ids.data_id, update))
+        }
+        false => None,
+    };
+    // the attrs as `_stamp_source_ids` and then `_selected_read_attrs` make
+    // them, each validation run as there: ids a file states validated with
+    // the rest and derived ones copied in, the stamped names dropped, and
+    // the whole array's ids validated again as the window read
+    if let Some((_, update)) = &ids {
+        attrs = match stored {
+            true => attrs.call_method("update", (), Some(update))?,
+            false => {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("update", update)?;
+                attrs.call_method("model_copy", (), Some(&kwargs))?
+            }
         };
-        let at = (index, &ingest::snap_names(&snap)?, max_shift);
-        let ids = ingest::ids(&file, (&reader.0, &reader.1), &patch, &stated, at);
-        let update = PyDict::new(py);
-        update.set_item("origin_id", &ids.origin_id)?;
-        update.set_item("data_id", &ids.data_id)?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("update", update)?;
-        attrs = attrs.call_method("model_copy", (), Some(&kwargs))?;
-        data_id = ids.data_id;
+    }
+    let mut stamped = vec![];
+    for name in [meta::STORED_ORIGIN_ID, meta::SNAPPED_DIMS] {
+        if attrs.hasattr(name)? {
+            stamped.push(name);
+        }
+    }
+    if !stamped.is_empty() {
+        attrs = attrs.call_method1("drop", PyTuple::new(py, stamped)?)?;
+    }
+    let mut data_id = String::new();
+    if let Some((id, update)) = ids {
+        attrs = attrs.call_method("update", (), Some(&update))?;
+        data_id = id;
     }
     let shape: Vec<i64> = patch
         .coords

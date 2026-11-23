@@ -6,6 +6,7 @@ dascore's read of the row gives (native readers off), its source included.
 """
 
 import shutil
+import warnings
 from dataclasses import asdict
 
 import dascore
@@ -14,6 +15,7 @@ import pytest
 from dascore.io.core import FiberIO
 from dascore.io.index.catalog import FileResolver
 from dascore.utils.downloader import fetch
+from pydantic import ConfigDict, model_validator
 
 import daso3
 from boundary import assert_same, run
@@ -21,6 +23,25 @@ from h5edits import edited
 from parity import NATIVE_FILES
 
 NOKIA = "nokia_ofdr_downsampled_1.h5"
+
+
+class WatchedAttrs(dascore.PatchAttrs):
+    """Attrs whose validator warns, and names the data id and the
+    max_shift it was validated with.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _watched(cls, data):
+        warnings.warn("validated", UserWarning, stacklevel=2)
+        shift = dascore.get_config().max_shift
+        return {**data, "tag": f"{data.get('data_id', '')}|{shift}"}
+
+
+class StrictAttrs(dascore.PatchAttrs):
+    """Attrs refusing every extra."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 def _two_spans(h5):
@@ -123,6 +144,43 @@ class TestNativeRows:
         shutil.copy(fetch(NOKIA), folder / "n.h5")
         spool = daso3.spool(folder).update(progress=None)
         shutil.copy(edited(tmp_path, NOKIA, _two_spans), folder / "n.h5")
+        expected = _rows(spool, native=False)
+        assert expected.error is not None
+        assert_same(expected, _rows(spool, native=True))
+
+    @pytest.mark.filterwarnings("ignore:validated:UserWarning")
+    def test_attrs_validators(self, tmp_path, monkeypatch):
+        """An attrs class's validators run as often as in dascore's read,
+        under its config, and see the ids it stamps: a DASDAE file stating
+        its ids, its times snapped under the spool's max_shift.
+        """
+        patch = dascore.get_example_patch()
+        time = patch.get_coord("time")
+        times = time.values.copy()
+        times[5] += time.step / 4
+        attrs = WatchedAttrs(**patch.attrs.model_dump())
+        watched = patch.update_coords(time=times).update(attrs=attrs)
+        dascore.write(watched, tmp_path / "watched.h5", "DASDAE")
+        with dascore.config_context(max_shift=0.3):
+            spool = daso3.spool(tmp_path).update(progress=None)
+        expected = _rows(spool, native=False)
+        _natively(monkeypatch)
+        actual = _rows(spool, native=True)
+        assert expected.value[0][0].attrs.tag.endswith("|0.3")
+        assert_same(expected, actual)
+
+    def test_file_refusing_extras_since(self, tmp_path):
+        """A row whose file now holds attrs of a class refusing extras is
+        refused, as dascore's read refuses the names it stamps over.
+        """
+        folder = tmp_path / "folder"
+        folder.mkdir()
+        patch = dascore.get_example_patch()
+        dascore.write(patch, folder / "p.h5", "DASDAE")
+        spool = daso3.spool(folder).update(progress=None)
+        strict = patch.update(attrs=StrictAttrs(tag="strict"))
+        dascore.write(strict, tmp_path / "strict.h5", "DASDAE")
+        shutil.copy(tmp_path / "strict.h5", folder / "p.h5")
         expected = _rows(spool, native=False)
         assert expected.error is not None
         assert_same(expected, _rows(spool, native=True))

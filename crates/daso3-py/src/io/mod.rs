@@ -10,6 +10,7 @@ pub mod ingest;
 pub mod meta;
 pub mod provider;
 pub mod read;
+pub mod row;
 pub mod scan;
 pub mod switch;
 

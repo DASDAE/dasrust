@@ -203,7 +203,9 @@ An index update is the engine's alone, file by file with no Python call per file
 
 ### 5.4 Reads
 
-`dc.read` is dascore's `read`, the format and version found natively first, run under the `Readers` hook: dascore selects, filters, stamps and checks, and the engine gives the metadata and fills each window `FiberIO.read` asks for. A spool row is read the same way through dascore's `FileResolver`, lazily: its patch stays lazy until `.data` (§3.2), the fill reading the stored array natively.
+`dc.read` is dascore's `read`, the format and version found natively first, run under the `Readers` hook: dascore selects, filters, stamps and checks, and the engine gives the metadata and fills each window `FiberIO.read` asks for.
+
+A spool row of a file a kernel reads is read natively (`io/row.rs`) where no trim is passed down, or its key is positional (whose read is the whole source): as `FileResolver.resolve` reads it, the row's path against the root, under the recorded format, version and key and the directory's decode. The metadata are the update's (`meta::found`); every patch of the file validates by its class, as the metadata dascore is given do, and the key must pick exactly one. Its attrs take the ids the update stamps (`ingest::ids`) by a `model_copy`; for a stored origin id `_stamp_source_ids` validates again instead, which gives equal values, since the class's validation is idempotent. Its source is the one `_stamp_source_ids` describes, anchored, and its data a lazy array of that source. Hive path attrs then override. The Python left per row is the validation and the patch object (`model_copy`, `ArraySource`, the `Patch` constructor in `operation_context`). Rows with trims, and files the kernel declines, go through dascore's `FileResolver` under the hook.
 
 ### 5.5 Declines
 
@@ -231,7 +233,7 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 
 ## 6. The FiberIO bridge
 
-dascore's `Readers` hook (`dascore.core.provider`, on the hooks branch) is where dascore asks another package before its own readers: `get_format(manager, format, version, hint)` for a resource's format, `prepare_read(fiber_io, manager, snap, keys)` for what `FiberIO._prepare_read` gives (the metadata and a loader of the arrays), `default_snap(cls)` for a reader class's default snap, and `reads(fiber_io, manager)`, whether they read a file themselves, so a scan does not open it first; None leaves each to dascore. `reading_with(readers)` makes them active for a block. `daso3-py/src/io/provider.rs` gives the engine's answers for the built-ins it stands for, and `read`, `scan`, `scan_to_df` and spool reads run dascore's functions under it. `write` converts the spool to dascore objects once and calls dascore's writer. Native readers can be switched off for a block with `daso3.native_readers(False)`, a context manager over a ContextVar, for parity tests and as an escape hatch.
+dascore's `Readers` hook (`dascore.core.provider`, on the hooks branch) is where dascore asks another package before its own readers: `get_format(manager, format, version, hint)` for a resource's format, `prepare_read(fiber_io, manager, snap, keys)` for what `FiberIO._prepare_read` gives (the metadata and a loader of the arrays), `default_snap(cls)` for a reader class's default snap, and `reads(fiber_io, manager)`, whether they read a file themselves, so a scan does not open it first; None leaves each to dascore. `reading_with(readers)` makes them active for a block. `daso3-py/src/io/provider.rs` gives the engine's answers for the built-ins it stands for, and `read`, `scan`, `scan_to_df` and the spool rows not read natively (§5.4) run dascore's functions under it. `write` converts the spool to dascore objects once and calls dascore's writer. Native readers can be switched off for a block with `daso3.native_readers(False)`, a context manager over a ContextVar, for parity tests and as an escape hatch.
 
 ## 7. Module layout
 

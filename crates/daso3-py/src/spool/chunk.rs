@@ -669,7 +669,7 @@ pub fn load_output<'py>(
         kwargs.set_item("coords", grid)?;
         kwargs.set_item("attrs", placed.get_item(1)?)?;
         kwargs.set_item("dims", patch.getattr("dims")?)?;
-        super::load::new_patch(&kwargs)
+        crate::patch::new_patch(&kwargs)
     };
     if patches.len() == 1 {
         return stretched(patches.remove(0));
@@ -876,7 +876,7 @@ fn merge<'py>(
     kwargs.set_item("coords", manager)?;
     kwargs.set_item("attrs", merged_attrs)?;
     kwargs.set_item("dims", python!(py, "builtins", "list")?.call1((dims,))?)?;
-    super::load::new_patch(&kwargs)
+    crate::patch::new_patch(&kwargs)
 }
 
 /// The members' coordinates merged along `dim`, as dascore's
@@ -1259,7 +1259,7 @@ fn concatenated<'py>(
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("dims", dims)?;
-    super::load::new_patch(&kwargs)
+    crate::patch::new_patch(&kwargs)
 }
 
 /// The coordinates riding the dimension, each joined along it as its

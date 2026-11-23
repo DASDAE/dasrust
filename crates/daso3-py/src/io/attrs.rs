@@ -182,11 +182,7 @@ impl Classes {
             .iter()
             .map(|p| {
                 let one = || -> PyResult<Bound<'py, PyDict>> {
-                    let made = match make {
-                        Make::Call => cls.call((), Some(p))?,
-                        Make::FromDict | Make::Dict => cls.call_method1("from_dict", (p,))?,
-                        Make::Validate => cls.call_method1("model_validate", (p,))?,
-                    };
+                    let made = super::meta::made(cls, make, p)?;
                     Ok(made.call_method0("model_dump")?.cast_into::<PyDict>()?)
                 };
                 Ok(holding(py, one).ok())

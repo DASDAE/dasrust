@@ -226,15 +226,23 @@ pub fn metadata<'py>(
     Ok(Some(out))
 }
 
+/// A payload validated by its class the reader's way; a plain dict is
+/// `PatchAttrs`', as `PatchMeta` takes it.
+pub fn made<'py>(
+    cls: &Bound<'py, PyAny>,
+    make: Make,
+    payload: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match make {
+        Make::Call => cls.call((), Some(payload)),
+        Make::FromDict | Make::Dict => cls.call_method1("from_dict", (payload,)),
+        Make::Validate => cls.call_method1("model_validate", (payload,)),
+    }
+}
+
 /// One patch's `PatchMeta`, its payload validated the reader's way.
 fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<Bound<'py, PyAny>> {
-    let (cls, payload) = (&patch.class, patch.payload);
-    let attrs = match patch.make {
-        Make::Call => cls.call((), Some(&payload))?,
-        Make::FromDict => cls.call_method1("from_dict", (payload,))?,
-        Make::Validate => cls.call_method1("model_validate", (payload,))?,
-        Make::Dict => payload.into_any(),
-    };
+    let attrs = made(&patch.class, patch.make, &patch.payload)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("coords", Manager::from_core(py, patch.coords)?)?;
@@ -496,6 +504,10 @@ fn attr_value<'py>(
 
 const ATTR_PREFIX: &str = "_attrs_";
 const TYPE_PREFIX: &str = "_attr_type_";
+/// The attrs a DASDAE payload states its stored origin id and snapped dims
+/// in, which a read's stamp drops.
+pub const STORED_ORIGIN_ID: &str = "_stored_origin_id";
+pub const SNAPPED_DIMS: &str = "_snapped_dims";
 
 /// How a read or scan's `snap` reads for the DASDAE kernel, None where
 /// declined.
@@ -570,10 +582,10 @@ fn dasdae_group<'py>(
         info.set_item(key, decoded)?;
     }
     let snapped = group.snapped.clone();
-    info.set_item("_snapped_dims", snapped.join(","))?;
+    info.set_item(SNAPPED_DIMS, snapped.join(","))?;
     let stored = match info.get_item("origin_id")? {
         Some(s) if s.is_truthy()? => {
-            info.set_item("_stored_origin_id", &s)?;
+            info.set_item(STORED_ORIGIN_ID, &s)?;
             s.str()?.to_string()
         }
         _ => String::new(),

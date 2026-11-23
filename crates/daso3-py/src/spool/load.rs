@@ -1,11 +1,15 @@
 //! A row into a patch: a live row is the patch the registry holds, a file
-//! row is read through dascore's reader, its metadata only, and becomes a
-//! daso3 patch whose data are read when asked for. The view's selections
-//! are applied to the patch after, as dascore applies them.
+//! row is read natively where a kernel reads it, else through dascore's
+//! reader, its metadata only, and becomes a daso3 patch whose data are read
+//! when asked for. The view's selections are applied to the patch after,
+//! as dascore applies them.
+
+use std::path::PathBuf;
 
 use arrow_array::Array;
 use daso3_core::catalog::replay::hints::{self, Hint};
 use daso3_core::catalog::replay::{Sel, Selection};
+use daso3_core::index::base::Directory;
 use daso3_core::relation::Relation;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -49,14 +53,12 @@ pub fn patch<'py>(
     let Source::Directory(dir) = &s.source else {
         return exact(py, source(py, s, rel, i, None)?, residuals);
     };
-    let row = row_dict(py, rel, i)?;
-    let resolver = s.resolver(py, dir)?;
     let (trim, exact_residuals) = if residuals.is_empty() {
         (PyDict::new(py), residuals.clone().into_any())
     } else {
         hints(py, s, rel, i)?
     };
-    let patch = read(py, &resolver, &row, &trim)?;
+    let patch = read(py, s, dir, rel, i, &trim)?;
     exact(py, patch, &exact_residuals)
 }
 
@@ -101,30 +103,36 @@ pub fn source<'py>(
             }
         }
         Source::Directory(dir) => {
-            let row = row_dict(py, rel, i)?;
-            let resolver = s.resolver(py, dir)?;
             let none = PyDict::new(py);
-            read(py, &resolver, &row, hints.unwrap_or(&none))
+            read(py, s, dir, rel, i, hints.unwrap_or(&none))
         }
     }
 }
 
-/// A file row read through dascore's resolver with read hints, lazily
-/// where the reader can, the engine reading the formats its kernels read;
-/// the patch as daso3's.
+/// A file row read with read hints: natively where a kernel reads it and
+/// nothing trims it, else through dascore's resolver, lazily where the
+/// reader can, the engine reading the formats its kernels read; the patch
+/// as daso3's.
 fn read<'py>(
     py: Python<'py>,
-    resolver: &Bound<'py, PyAny>,
-    row: &Bound<'py, PyDict>,
+    s: &State,
+    dir: &Directory,
+    rel: &Relation,
+    i: usize,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    if let Some(patch) = native(py, dir, rel, i, trim)? {
+        return Ok(patch);
+    }
+    let row = row_dict(py, rel, i)?;
+    let resolver = s.resolver(py, dir)?;
     let read = |lazy: bool| -> PyResult<Bound<'py, PyAny>> {
         let backend: Option<&str> = lazy.then_some("numpy");
         let context =
             python!(py, "dascore.utils.array_api", "reading_lazily")?.call1((backend,))?;
         within(&context, |_| {
             crate::io::provider::natively(py, || {
-                resolver.call_method("resolve", (row,), Some(trim))
+                resolver.call_method("resolve", (&row,), Some(trim))
             })
         })
     };
@@ -136,6 +144,62 @@ fn read<'py>(
         Err(e) => return Err(e),
     };
     daso3_patch(py, &read_patch)
+}
+
+/// A file row's patch read natively, as `FileResolver.resolve` reads it
+/// (the recorded format, version and key, the directory's decode), where a
+/// kernel reads the file and no trim is passed down (a positional key reads
+/// its whole source); None where it is dascore's to read.
+fn native<'py>(
+    py: Python<'py>,
+    dir: &Directory,
+    rel: &Relation,
+    i: usize,
+    trim: &Bound<'py, PyDict>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let r = &rel.rows;
+    fn text(a: &arrow_array::StringArray, i: usize) -> Option<&str> {
+        a.is_valid(i).then(|| a.value(i))
+    }
+    let (Some(stored), Some(format), Some(version)) = (
+        text(&r.source_path, i),
+        text(&r.source_format, i),
+        text(&r.source_version, i),
+    ) else {
+        return Ok(None);
+    };
+    let key = text(&r.source_patch_key, i).unwrap_or("");
+    let positional = !key.is_empty() && key.chars().all(|c| c.is_ascii_digit());
+    let plain = !format.is_empty() && !version.is_empty() && !stored.contains("://");
+    if !plain || !(trim.is_empty() || positional) || dir.decode.0 != "null" {
+        return Ok(None);
+    }
+    if !crate::io::switch::enabled(py)? {
+        return Ok(None);
+    }
+    // the stored path against the root, as `resolve_against_root` joins
+    // it; a spool of one file names it as given
+    let path: PathBuf = match stored {
+        _ if dir.file.is_some() => stored.into(),
+        "." => dir.root.clone(),
+        _ => dir.root.join(stored).components().collect(),
+    };
+    let shown = path.to_string_lossy();
+    let read = crate::io::row::patch(py, (&path, &shown), (format, version), key, dir.decode.1)?;
+    let Some(patch) = read else {
+        return Ok(None);
+    };
+    // hive path attrs override what the file recorded
+    let side = rel.side.get(r.patch_row.value(i));
+    Ok(Some(
+        match side.path_attrs.as_deref().filter(|a| !a.is_empty()) {
+            Some(attrs) => {
+                let attrs = python!(py, "json", "loads")?.call1((attrs,))?;
+                patch.call_method("update_attrs", (), Some(attrs.cast::<PyDict>()?))?
+            }
+            None => patch,
+        },
+    ))
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.
@@ -171,17 +235,7 @@ fn daso3_patch<'py>(py: Python<'py>, read: &Bound<'py, PyAny>) -> PyResult<Bound
     kwargs.set_item("coords", read.getattr("coords")?)?;
     kwargs.set_item("attrs", read.getattr("attrs")?)?;
     kwargs.set_item("source", read.getattr("_source")?)?;
-    new_patch(&kwargs)
-}
-
-/// A daso3 patch made inside an operation's body, which leaves its ids
-/// alone (`operation_context`).
-pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-    let py = kwargs.py();
-    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
-    within(&context, |_| {
-        python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs))
-    })
+    crate::patch::new_patch(&kwargs)
 }
 
 /// The reader hints and the exact selections of a row, as dascore's

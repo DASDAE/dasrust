@@ -125,3 +125,13 @@ pub fn from_dascore<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
     out.setattr("_source", patch.getattr("_source")?)?;
     Ok(out)
 }
+
+/// A daso3 patch made inside an operation's body, which leaves its ids
+/// alone (`operation_context`).
+pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    let py = kwargs.py();
+    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
+    crate::py::within(&context, |_| {
+        python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs))
+    })
+}

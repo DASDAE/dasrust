@@ -26,6 +26,7 @@ from dascore.utils.downloader import fetch
 import daso3
 from boundary import Outcome, assert_same
 from core.spool_cases import EDITS, build_patch, edit, spool_case
+from parity import NATIVE_FILES
 
 DUMP = Path(__file__).parent / "index_dump.py"
 
@@ -127,34 +128,13 @@ class TestFreshIndex:
         """A file of each format a kernel reads, indexed by each library in
         turn, since its ids name its path: equal tables, ids included.
         """
-        for name in _NATIVE_FILES:
+        for name in NATIVE_FILES:
             (tmp_path / name).hardlink_to(fetch(name))
         _dascore(tmp_path)
         theirs = _dump(tmp_path)
         (tmp_path / INDEX).unlink()
         len(daso3.spool(tmp_path))
         assert _dump(tmp_path) == theirs
-
-
-# A registry file of each format a native kernel reads.
-_NATIVE_FILES = (
-    "prodml_2.0.h5",
-    "prodml_2.1.h5",
-    "febus_1.h5",
-    "terra15_das_1_trimmed.hdf5",
-    "opto_das_1.hdf5",
-    "silixa_h5_1.hdf5",
-    "ap_sensing_1.hdf5",
-    "neubrex_das_1.h5",
-    "neubrex_dts_forge.h5",
-    "gdr_1.h5",
-    "optasense_odh4_1.h5",
-    "nokia_ofdr_downsampled_1.h5",
-    "h5_simple_1.h5",
-    "PoroTomo_iDAS_1.h5",
-    "sample_tdms_file_v4713.tdms",
-    "small_channel_patch.sgy",
-)
 
 
 class TestOpenTheOther:

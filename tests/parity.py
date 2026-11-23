@@ -9,6 +9,26 @@ import shutil
 from boundary import both
 from daso3 import _engine
 
+# A registry file of each format a native kernel reads.
+NATIVE_FILES = (
+    "prodml_2.0.h5",
+    "prodml_2.1.h5",
+    "febus_1.h5",
+    "terra15_das_1_trimmed.hdf5",
+    "opto_das_1.hdf5",
+    "silixa_h5_1.hdf5",
+    "ap_sensing_1.hdf5",
+    "neubrex_das_1.h5",
+    "neubrex_dts_forge.h5",
+    "gdr_1.h5",
+    "optasense_odh4_1.h5",
+    "nokia_ofdr_downsampled_1.h5",
+    "h5_simple_1.h5",
+    "PoroTomo_iDAS_1.h5",
+    "sample_tdms_file_v4713.tdms",
+    "small_channel_patch.sgy",
+)
+
 
 def counted(call):
     """Run call; how many files kernels decoded and windows they read."""

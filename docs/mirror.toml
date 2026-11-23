@@ -577,6 +577,18 @@ dascore = "c71acc0a90192c6cb03c878c5472409216e6daf5"
 "dascore.core.provider.Readers" = "db3599a81ad9336d94ca2c171651132a"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
 
+["crates/daso3-py/src/io/row.rs"]
+"dascore.io.core.FiberIO.read" = "532f0b3dd4d9dff900baccf2e93155e7"
+"dascore.io.core._stamp_source_ids" = "9e3b33dfe46a1ea4f9c394354a67b61a"
+"dascore.io.core._resolve_read_spool" = "ca1fb02ef1d445f2ff7319b8b119446e"
+"dascore.core.source.ArraySource.describe" = "c96eda0f35003d30cfdbdfd1ff396c81"
+"dascore.core.source.ArraySource.anchored" = "239db6574bbe22b5e04a7f0f87611a16"
+
+["crates/daso3-py/src/spool/load.rs::native"]
+"dascore.io.index.catalog.FileResolver.resolve" = "d0b7d8cdb5d4be3dd6ef9ad7962974e9"
+"dascore.io.index.catalog.FileResolver._read" = "6891c571bf529c7f81521b9c0457a678"
+"dascore.io.index.catalog.resolve_against_root" = "e30c0bdee6f12d932450f5fe7f0fc8d2"
+
 ["crates/daso3-py/src/io/ingest.rs::records"]
 "dascore.io.index.ingest.summaries_to_records" = "5f8ab4bf3cff9712a9d21e920f6d4084"
 "dascore.io.index.ingest.patch_record" = "d5a572ec603c0ee1a921db038b206703"

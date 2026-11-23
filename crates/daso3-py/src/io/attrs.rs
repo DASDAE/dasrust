@@ -54,6 +54,21 @@ pub fn give(py: Python<'_>, held: &Warnings) -> PyResult<()> {
 /// A payload's validated dump, and the warnings validating it gave.
 pub type Validated<'py> = (Bound<'py, PyDict>, Warnings);
 
+/// `TypeAdapter(list[cls])`, the validator and serializer of lists of an
+/// attrs class, made once per class for the process.
+pub fn adapter<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    static MADE: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    let py = cls.py();
+    let made = MADE.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = made.get_item(cls)? {
+        return Ok(found);
+    }
+    let listed = python!(py, "builtins", "list")?.get_item(cls)?;
+    let adapter = python!(py, "pydantic", "TypeAdapter")?.call1((listed,))?;
+    made.set_item(cls, &adapter)?;
+    Ok(adapter)
+}
+
 /// An attrs class: its validator of lists, and the defaults it declares
 /// beyond `PatchAttrs`'.
 struct Class {
@@ -95,8 +110,7 @@ impl Classes {
             return Ok(&self.known[at]);
         }
         let py = cls.py();
-        let listed = python!(py, "builtins", "list")?.get_item(cls)?;
-        let adapter = python!(py, "pydantic", "TypeAdapter")?.call1((listed,))?;
+        let adapter = adapter(cls)?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("call_default_factory", true)?;
         let mut defaults = vec![];
@@ -259,6 +273,37 @@ impl Classes {
         let defaults = class.restated.clone().filter(|_| complete);
         Ok((out, complete, dtypes, defaults))
     }
+}
+
+/// A list of dumps as dicts.
+fn dumped<'py>(dumps: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    dumps
+        .try_iter()?
+        .map(|d| Ok(d?.cast_into::<PyDict>()?))
+        .collect()
+}
+
+/// Whether a class dumps itself as `PatchAttrs` does, so dumping a list of
+/// them gives each one's `model_dump()`.
+fn plain_dump(cls: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = cls.py();
+    let base = python!(py, "dascore.core.attrs", "PatchAttrs")?;
+    Ok(cls.getattr("model_dump")?.is(base.getattr("model_dump")?))
+}
+
+/// Instances' dumps (`model_dump()` each), in one call for a class which
+/// dumps itself as `PatchAttrs` does.
+pub fn dumps<'py>(
+    cls: &Bound<'py, PyAny>,
+    items: &[Bound<'py, PyAny>],
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    if plain_dump(cls)? {
+        return dumped(&adapter(cls)?.call_method1("dump_python", (items,))?);
+    }
+    items
+        .iter()
+        .map(|x| Ok(x.call_method0("model_dump")?.cast_into::<PyDict>()?))
+        .collect()
 }
 
 /// `_json_exact`: whether JSON hands back the same value of the same type.

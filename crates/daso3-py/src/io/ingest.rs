@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use daso3_core::coords::Coord as Held;
+use daso3_core::ids::read::{Origin, SnapNames, read_operation, stamp};
 use daso3_core::index::host::Scan;
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
 use daso3_core::relation::defs::Def as Defined;
@@ -109,7 +110,7 @@ fn native_unit(
         return Ok(None);
     }
     let shown = posix(&unit.abs);
-    let Some(patches) = patches(py, path.as_any(), &file, &io, limit, &shown)? else {
+    let Some(patches) = patches(py, &file, &io, limit, &shown)? else {
         return Ok(None);
     };
     Ok(Some(Record {
@@ -148,7 +149,7 @@ pub fn file_record(
         .call1((reload,))?
         .extract()?;
     let limit = crate::py::max_index_runs(py)?;
-    let Some(patches) = patches(py, path, &file, &io, limit, &shown)? else {
+    let Some(patches) = patches(py, &file, &io, limit, &shown)? else {
         return Ok(None);
     };
     Ok(Some(Record {
@@ -166,40 +167,40 @@ pub fn file_record(
 /// scan stamps them; None where the kernel declines it or it holds none.
 fn patches(
     py: Python<'_>,
-    path: &Bound<'_, PyAny>,
     file: &std::sync::Arc<daso3_core::io::h5::File>,
     io: &Bound<'_, PyAny>,
     limit: usize,
     shown: &str,
 ) -> PyResult<Option<Vec<Patch>>> {
-    let none = py.None().into_bound(py);
     let core = py.import("dascore.io.core")?;
-    let identity = core.getattr("source_identity")?.call1((path,))?;
     let snap = super::eligible::default_snap(io)?;
     let Some(members) = meta::metadata(py, io, file, None, &snap)? else {
         return Ok(None);
     };
     core.getattr("_check_snap_names")?
         .call1((PyList::new(py, &members)?, &snap, io))?;
-    let kw = PyDict::new(py);
-    kw.set_item("describe", true)?;
-    kw.set_item("snap", &none)?;
-    kw.set_item("default_snap", super::eligible::default_snap(io)?)?;
-    kw.set_item("identity", identity)?;
-    let stamped = core.getattr("_stamp_source_ids")?.call(
-        (
-            PyList::new(py, members)?,
-            io.getattr("name")?,
-            io.getattr("version")?,
-            path,
-        ),
-        Some(&kw),
-    )?;
-    let stamped: Vec<Bound<'_, PyAny>> = stamped.try_iter()?.collect::<PyResult<_>>()?;
-    let count = stamped.len();
+    let (format, version): (String, String) = (
+        io.getattr("name")?.extract()?,
+        io.getattr("version")?.extract()?,
+    );
+    let stamping = Stamping::new(py)?;
+    let canonical = file.canonical();
+    let count = members.len();
     let mut patches = vec![];
-    for (num, patch) in stamped.iter().enumerate() {
+    for (num, patch) in members.iter().enumerate() {
         let mut made = patch_record(py, patch, limit, shown)?;
+        if stamping.enabled {
+            let origin = Origin {
+                format: &format,
+                version: &version,
+                path: &canonical,
+                key: &made.key,
+                ordinal: num,
+                size_bytes: Some(file.stat.size as i64),
+                mtime_ns: Some(file.stat.mtime_ns),
+            };
+            stamping.stamp(&patch.getattr("attrs")?, &origin, &mut made.attrs)?;
+        }
         if count == 1 && !made.key.is_empty() && !made.key.starts_with('/') {
             made.key = String::new();
         } else if made.key.is_empty() && count > 1 {
@@ -210,6 +211,63 @@ fn patches(
     Ok((!patches.is_empty()).then_some(patches))
 }
 
+/// What a read stamps its patches' ids under, read once.
+struct Stamping {
+    /// Whether ids are kept (`ids_enabled`).
+    enabled: bool,
+    max_shift: f64,
+}
+
+impl Stamping {
+    fn new(py: Python<'_>) -> PyResult<Stamping> {
+        let config = python!(py, "dascore", "get_config")?.call0()?;
+        let provenance: String = config.getattr("patch_provenance")?.extract()?;
+        Ok(Stamping {
+            enabled: provenance != "disabled",
+            max_shift: config.getattr("max_shift")?.extract()?,
+        })
+    }
+
+    /// A patch's typed ids set as `_stamp_source_ids` stamps them, from its
+    /// origin and what its attrs say: an origin id the file stores and the
+    /// data id beside it, and the dimensions it was snapped on. An update
+    /// reads under each format's default snap, so only a file's own record
+    /// of what was snapped derives a data id.
+    fn stamp(
+        &self,
+        attrs: &Bound<'_, PyAny>,
+        origin: &Origin<'_>,
+        typed: &mut [Attr],
+    ) -> PyResult<()> {
+        let text = |name: &str| -> PyResult<Option<String>> {
+            match attrs.getattr_opt(name)? {
+                Some(v) if v.is_truthy()? => Ok(Some(v.str()?.to_string())),
+                _ => Ok(None),
+            }
+        };
+        let stored = text("_stored_origin_id")?.unwrap_or_default();
+        let stated = text("data_id")?.unwrap_or_default();
+        let decode = match attrs.getattr_opt("_snapped_dims")? {
+            Some(s) => read_operation(
+                &SnapNames::listed(&s.extract::<String>()?),
+                &SnapNames::of([]),
+                self.max_shift,
+            ),
+            None => None,
+        };
+        let ids = stamp(origin, &stored, &stated, decode.as_deref());
+        for attr in typed.iter_mut() {
+            let id = match attr.name.as_str() {
+                "origin_id" => &ids.origin_id,
+                "data_id" => &ids.data_id,
+                _ => continue,
+            };
+            attr.value = AttrValue::Str(id.clone());
+        }
+        Ok(())
+    }
+}
+
 /// One patch's record (`patch_record`), from its metadata.
 fn patch_record(
     py: Python<'_>,
@@ -217,12 +275,21 @@ fn patch_record(
     limit: usize,
     path: &str,
 ) -> PyResult<Patch> {
-    let source = patch.getattr("_source")?;
-    let key = python!(py, "dascore.core.summary", "normalize_source_patch_key")?
-        .call1((source.getattr("key")?,))?
-        .extract()?;
     let dims: Vec<String> = patch.getattr("dims")?.extract()?;
     let shape: Vec<i64> = patch.getattr("shape")?.extract()?;
+    let source = patch.getattr("_source")?;
+    let (mut key, mut data_offsets, mut data_chunk_rows) = (String::new(), None, None);
+    if !source.is_none() {
+        key = source.getattr("key")?.extract()?;
+        // byte offsets are kept only where they describe the whole stored array
+        let offsets: Vec<i64> = source.getattr("offsets")?.extract()?;
+        let extent: Vec<i64> = source.getattr("extent")?.extract()?;
+        if !offsets.is_empty() && extent == shape {
+            let text: Vec<String> = offsets.iter().map(i64::to_string).collect();
+            let rows: i64 = source.getattr("chunk_rows")?.extract()?;
+            (data_offsets, data_chunk_rows) = (Some(text.join(" ")), (rows != 0).then_some(rows));
+        }
+    }
     let dtype: String = python!(py, "builtins", "str")?
         .call1((patch.getattr("dtype")?,))?
         .extract()?;
@@ -257,8 +324,8 @@ fn patch_record(
         attrs_complete: complete,
         attr_dtypes: dtypes,
         attr_defaults: defaults,
-        data_offsets: None,
-        data_chunk_rows: None,
+        data_offsets,
+        data_chunk_rows,
     })
 }
 

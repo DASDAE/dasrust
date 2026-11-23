@@ -555,6 +555,18 @@ dascore = "7764a70c8efa5ae7de4df75553d4df67524e48b0"
 "dascore.io.utils._checked_positions" = "c3dfb2493e5adb4eb3598ff6b6a298fe"
 "dascore.io.dasdae.utils._read_coord" = "53d1a948bdb2497dcf940b617ee0dbfd"
 
+["crates/daso3-core/src/ids/read.rs"]
+"dascore.io.core._stamp_source_ids" = "9e3b33dfe46a1ea4f9c394354a67b61a"
+"dascore.utils.identity.origin_id_for" = "3fb7d89b5f18db07b082cf87e41c49a6"
+"dascore.utils.identity.derive" = "df39e46b476e817046e80ae95a32e855"
+"dascore.utils.identity.operation_id" = "2b04eae0988cd4f01ed5f5e84c401040"
+"dascore.utils.identity.read_operation_id" = "8517ef6caf1a9e3f01c5a4fd3cf92df7"
+"dascore.utils.identity._snap_names" = "d7edc5416aa807545187bfad55a094dc"
+
+["crates/daso3-core/src/io/file.rs::canonical"]
+"dascore.io.core._canonical_path" = "364f7c4b43575643ec3697cae022a157"
+"dascore.io.core.source_identity" = "170b1c5b5cfd3362bee22c295b0e7f02"
+
 ["crates/daso3-py/src/io/ingest.rs::records"]
 "dascore.io.index.ingest.summaries_to_records" = "5f8ab4bf3cff9712a9d21e920f6d4084"
 "dascore.io.index.ingest.patch_record" = "d5a572ec603c0ee1a921db038b206703"

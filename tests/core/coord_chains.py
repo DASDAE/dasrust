@@ -312,6 +312,12 @@ def next_params(rng, coord):
             "samples": True,
             **flags,
         }
+    step = coord.step
+    if step is not None and len(coord) == 1 and not bool(step != step * 0):
+        # dascore divides by a zero step indexing one sample by value: an
+        # absolute value asks an int for an array (TypeError), a relative one
+        # casts 0/0 to int64's least value (reported); by samples it answers
+        return {"value": 0, "samples": True, **flags}
     if flags["relative"]:
         return {"value": _offset(rng, coord), **flags}
     value = _value(rng, coord)
@@ -326,11 +332,6 @@ def next_params(rng, coord):
         value = None
     if value is None or value is ...:
         value = _labels(coord)[:2] if len(_labels(coord)) else 0
-    step = coord.step
-    if step is not None and len(coord) == 1 and not bool(step != step * 0):
-        # dascore asks an int for an array indexing one sample of a zero
-        # step by value, raising TypeError (reported); by samples it answers
-        return {"value": 0, "samples": True, **flags}
     return {"value": value, **flags}
 
 

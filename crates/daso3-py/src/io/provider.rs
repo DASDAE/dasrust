@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use daso3_core::coords::numeric::CoordDType;
+use daso3_core::io::detect::steps::{Found, walk};
 use daso3_core::io::h5::File;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{OnChange, Source, Stored};
@@ -29,25 +30,14 @@ static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
 
 type Opened = (Py<PyAny>, Option<PathBuf>, Option<Arc<File>>);
 
-/// The local file a resource manager holds: its source's path, or the
-/// path of the file its source opened (h5py's `filename`, a file
-/// object's `name`).
+/// The local file a resource manager holds a path of; None for an open
+/// resource, which is dascore's to read as it is.
 fn path_of(manager: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     let py = manager.py();
     let source = manager.getattr("source")?;
     let source =
         python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((source,))?;
-    if let Some(local) = local_file(&source)? {
-        return Ok(Some(local));
-    }
-    for name in ["filename", "name"] {
-        if let Some(path) = source.getattr_opt(name)?
-            && let Some(local) = local_file(&path)?
-        {
-            return Ok(Some(local));
-        }
-    }
-    Ok(None)
+    local_file(&source)
 }
 
 /// The file a manager holds, opened natively once for every question
@@ -69,7 +59,10 @@ fn file_of(manager: &Bound<'_, PyAny>) -> PyResult<Option<Arc<File>>> {
         (None, Some(local)) => open(py, local),
         (None, None) => None,
     };
-    *locked(&OPENED) = Some((manager.clone().unbind(), path, file.clone()));
+    // what it replaces is dropped with the lock released: dropping a manager
+    // runs Python, which may read again
+    let replaced = locked(&OPENED).replace((manager.clone().unbind(), path, file.clone()));
+    drop(replaced);
     Ok(file)
 }
 
@@ -102,7 +95,8 @@ fn reader_format<'py>(
             // taken while dascore is asked, so no lock is held over Python
             let mut orders = locked(&ORDERS).take().unwrap_or_default();
             let found = orders.detect(py, &file, &path, &hint);
-            *locked(&ORDERS) = Some(orders);
+            let replaced = locked(&ORDERS).replace(orders);
+            drop(replaced);
             found?
         }
         (format, version) => detect(
@@ -119,6 +113,22 @@ fn reader_format<'py>(
         Detected::Unknown => Err(unknown(&manager.getattr("source")?)?),
         Detected::Dascore => Ok(None),
     }
+}
+
+/// Whether the engine reads what a manager holds as this reader would:
+/// the reader's kernel is the engine's and its detector claims the file.
+#[pyfunction]
+fn reader_reads(fiber_io: &Bound<'_, PyAny>, manager: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = fiber_io.py();
+    if !kernel_io(fiber_io)? {
+        return Ok(false);
+    }
+    let Some(file) = file_of(manager)? else {
+        return Ok(false);
+    };
+    let step = eligible::step(fiber_io)?;
+    let found = py.detach(|| walk(&file, std::slice::from_ref(&step)));
+    Ok(matches!(found, Found::Format(..)))
 }
 
 /// What `FiberIO._prepare_read` gives for a file a kernel reads: its
@@ -256,8 +266,9 @@ fn readers(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         let format = wrap_pyfunction!(reader_format, py)?;
         let prepare = wrap_pyfunction!(reader_prepare, py)?;
         let snap = wrap_pyfunction!(reader_default_snap, py)?;
+        let reads = wrap_pyfunction!(reader_reads, py)?;
         Ok(python!(py, "dascore.core.provider", "Readers")?
-            .call1((format, prepare, snap))?
+            .call1((format, prepare, snap, reads))?
             .unbind())
     })?;
     Ok(made.bind(py))
@@ -272,7 +283,7 @@ pub fn natively<'py, T>(py: Python<'py>, body: impl FnOnce() -> PyResult<T>) -> 
     let context = python!(py, "dascore.core.provider", "reading_with")?.call1((readers(py)?,))?;
     let out = crate::py::within(&context, |_| body());
     // nothing is held past the reads asked of it
-    *locked(&OPENED) = None;
-    *locked(&ORDERS) = None;
+    let (opened, orders) = (locked(&OPENED).take(), locked(&ORDERS).take());
+    drop((opened, orders));
     out
 }

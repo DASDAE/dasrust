@@ -15,7 +15,7 @@ use daso3_core::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use daso3_core::index::host::Scan;
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
 use daso3_core::io::h5::File;
-use daso3_core::io::kernels::found::Named;
+use daso3_core::io::kernels::found::{Make, Named};
 use daso3_core::relation::defs::Def as Defined;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
@@ -122,8 +122,9 @@ struct Reader<'py> {
     input_type: Bound<'py, PyAny>,
 }
 
-/// An attrs class, and the payloads of it, as (unit, patch).
-type Group<'py> = (Bound<'py, PyAny>, Vec<(usize, usize)>);
+/// An attrs class, the way it is made, and the payloads of it, as (unit,
+/// patch).
+type Group<'py> = (Bound<'py, PyAny>, Make, Vec<(usize, usize)>);
 
 /// One unit a kernel read, its attrs payloads not validated yet.
 struct Unit<'py> {
@@ -131,6 +132,8 @@ struct Unit<'py> {
     file: Arc<File>,
     patches: Vec<meta::Found<'py>>,
     held: Warnings,
+    /// What the format's default snap names.
+    snap: SnapNames,
 }
 
 /// An update's native reads: what they ask Python, asked once.
@@ -243,6 +246,7 @@ impl<'py> Ingest<'py> {
             file,
             patches,
             held,
+            snap: snap_names(&snap)?,
         }))
     }
 
@@ -253,23 +257,31 @@ impl<'py> Ingest<'py> {
         let mut by_class: Vec<Group<'py>> = vec![];
         for (u, unit) in units.iter().enumerate() {
             for (p, patch) in unit.iter().flat_map(|x| x.patches.iter().enumerate()) {
-                match by_class.iter_mut().find(|(c, _)| c.is(&patch.class)) {
-                    Some((_, at)) => at.push((u, p)),
-                    None => by_class.push((patch.class.clone(), vec![(u, p)])),
+                let same = |(c, m, _): &&mut Group<'py>| c.is(&patch.class) && *m == patch.make;
+                match by_class.iter_mut().find(same) {
+                    Some((_, _, at)) => at.push((u, p)),
+                    None => by_class.push((patch.class.clone(), patch.make, vec![(u, p)])),
                 }
             }
         }
         let mut dumps: HashMap<(usize, usize), (Bound<'py, PyDict>, Warnings)> = HashMap::new();
-        for (class, at) in &by_class {
-            let payloads: Vec<_> = at
+        for (class, make, at) in &by_class {
+            // a unit another class's payload failed in is dascore's already
+            let live: Vec<(usize, usize)> = at
+                .iter()
+                .copied()
+                .filter(|(u, _)| units[*u].is_some())
+                .collect();
+            let payloads: Vec<_> = live
                 .iter()
                 .map(|(u, p)| {
-                    units[*u].as_ref().expect("read").patches[*p]
+                    units[*u].as_ref().expect("live").patches[*p]
                         .payload
                         .clone()
                 })
                 .collect();
-            for (place, dump) in at.iter().zip(self.classes.validate(class, &payloads)?) {
+            let validated = self.classes.validate(class, *make, &payloads)?;
+            for (place, dump) in live.iter().zip(validated) {
                 match dump {
                     Some(d) => {
                         dumps.insert(*place, d);
@@ -287,11 +299,11 @@ impl<'py> Ingest<'py> {
             };
             give(self.py, &unit.held)?;
             let count = unit.patches.len();
-            let mut record = unit.record;
+            let mut record = unit.record.clone();
             for (p, patch) in unit.patches.iter().enumerate() {
                 let (dump, held) = dumps.remove(&(u, p)).expect("validated");
                 give(self.py, &held)?;
-                let made = self.patch(&record, &unit.file, patch, &dump, p, count)?;
+                let made = self.patch(&record, &unit, patch, &dump, p, count)?;
                 record.patches.push(made);
             }
             out.push(Some(record));
@@ -304,7 +316,7 @@ impl<'py> Ingest<'py> {
     fn patch(
         &mut self,
         record: &Record,
-        file: &File,
+        unit: &Unit<'py>,
         patch: &meta::Found<'py>,
         dump: &Bound<'py, PyDict>,
         ordinal: usize,
@@ -352,7 +364,7 @@ impl<'py> Ingest<'py> {
             });
         }
         let ids = if self.ids {
-            Some(self.ids_of(record, file, patch, dump, &key, ordinal)?)
+            Some(self.ids_of(record, unit, patch, dump, &key, ordinal)?)
         } else {
             None
         };
@@ -381,13 +393,13 @@ impl<'py> Ingest<'py> {
     }
 
     /// A patch's ids as `_stamp_source_ids` stamps them: an origin id its
-    /// file stores and the data id stated beside it win; a decode its file
-    /// records derives the data id. An update reads under each format's
-    /// default snap, so nothing else does.
+    /// file stores and the data id stated beside it win; the decode derives
+    /// the data id: the one its file records it was snapped under, else the
+    /// format's default snap under a `max_shift` not the default.
     fn ids_of(
         &self,
         record: &Record,
-        file: &File,
+        unit: &Unit<'py>,
         patch: &meta::Found<'py>,
         dump: &Bound<'py, PyDict>,
         key: &str,
@@ -397,10 +409,14 @@ impl<'py> Ingest<'py> {
             Some(v) if v.is_truthy()? => v.str()?.to_string(),
             _ => String::new(),
         };
-        let decode = patch.snapped.as_ref().and_then(|names| {
-            let names = names.iter().filter(|x| !x.is_empty()).cloned();
-            read_operation(&SnapNames::of(names), &SnapNames::of([]), self.max_shift)
-        });
+        let decode = match &patch.snapped {
+            Some(names) => {
+                let names = names.iter().filter(|x| !x.is_empty()).cloned();
+                read_operation(&SnapNames::of(names), &SnapNames::of([]), self.max_shift)
+            }
+            None => read_operation(&unit.snap, &unit.snap, self.max_shift),
+        };
+        let file = &unit.file;
         let origin = Origin {
             format: &record.format,
             version: &record.version,
@@ -412,6 +428,20 @@ impl<'py> Ingest<'py> {
         };
         Ok(stamp(&origin, &patch.stored, &stated, decode.as_deref()))
     }
+}
+
+/// What a snap option names (`_snap_names`).
+fn snap_names(snap: &Bound<'_, PyAny>) -> PyResult<SnapNames> {
+    if snap.is_none() || snap.is_instance_of::<pyo3::types::PyBool>() && snap.is_truthy()? {
+        return Ok(SnapNames::All);
+    }
+    if snap.is_instance_of::<pyo3::types::PyBool>() {
+        return Ok(SnapNames::of([]));
+    }
+    Ok(match snap.cast::<PyString>() {
+        Ok(name) => SnapNames::of([name.to_string()]),
+        Err(_) => SnapNames::of(snap.extract::<Vec<String>>()?),
+    })
 }
 
 /// Whether every name a snap gives is a dimension of the patch holding

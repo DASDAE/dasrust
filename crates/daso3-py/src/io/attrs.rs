@@ -8,9 +8,10 @@ use daso3_core::ids::Json;
 use daso3_core::ids::read::Ids;
 use daso3_core::index::names::{Status, status};
 use daso3_core::index::records::{Attr, Value};
+use daso3_core::io::kernels::found::Make;
 use daso3_core::relation::Kind;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
 /// The warnings a Python call gave, held: each one's category and message.
 pub type Warnings = Vec<(Py<PyAny>, Py<PyAny>)>;
@@ -150,41 +151,45 @@ impl Classes {
         Ok(self.known.last().expect("just pushed"))
     }
 
-    /// Payloads of one class validated as the class validates each, in one
-    /// call where all of them validate, else one by one: each one's dump,
-    /// or None where it does not validate, and the warnings validating it
-    /// gave.
+    /// Payloads of one class validated as the reader validates each (`make`)
+    /// and dumped: in one call where the class makes and dumps itself as
+    /// pydantic's models do and all of them validate, else one by one. Each
+    /// one's dump, or None where it does not validate, and the warnings
+    /// validating it gave.
     pub fn validate<'py>(
         &mut self,
         cls: &Bound<'py, PyAny>,
+        make: Make,
         payloads: &[Bound<'py, PyDict>],
     ) -> PyResult<Vec<Option<Validated<'py>>>> {
         let py = cls.py();
         let adapter = self.class(cls)?.adapter.bind(py).clone();
-        let validated = |items: Bound<'py, PyList>| -> PyResult<Vec<Bound<'py, PyDict>>> {
-            let models = adapter.call_method1("validate_python", (items,))?;
-            let dumps = adapter.call_method1("dump_python", (models,))?;
-            dumps
-                .try_iter()?
-                .map(|d| Ok(d?.cast_into::<PyDict>()?))
-                .collect()
-        };
-        let all = PyList::new(py, payloads)?;
-        if let Ok((dumps, held)) = holding(py, || validated(all)) {
-            let mut out: Vec<_> = dumps.into_iter().map(|d| Some((d, vec![]))).collect();
-            // the warnings all of them gave, held with the first
-            if let Some(Some((_, first))) = out.first_mut() {
-                *first = held;
+        if plain(cls, make)? && plain_dump(cls)? {
+            let validated = || -> PyResult<Vec<Bound<'py, PyDict>>> {
+                let models = adapter.call_method1("validate_python", (payloads,))?;
+                dumped(&adapter.call_method1("dump_python", (models,))?)
+            };
+            if let Ok((dumps, held)) = holding(py, validated) {
+                let mut out: Vec<_> = dumps.into_iter().map(|d| Some((d, vec![]))).collect();
+                // the warnings all of them gave, held with the first
+                if let Some(Some((_, first))) = out.first_mut() {
+                    *first = held;
+                }
+                return Ok(out);
             }
-            return Ok(out);
         }
         payloads
             .iter()
             .map(|p| {
-                let one = PyList::new(py, [p])?;
-                Ok(holding(py, || validated(one))
-                    .ok()
-                    .map(|(mut d, held)| (d.remove(0), held)))
+                let one = || -> PyResult<Bound<'py, PyDict>> {
+                    let made = match make {
+                        Make::Call => cls.call((), Some(p))?,
+                        Make::FromDict | Make::Dict => cls.call_method1("from_dict", (p,))?,
+                        Make::Validate => cls.call_method1("model_validate", (p,))?,
+                    };
+                    Ok(made.call_method0("model_dump")?.cast_into::<PyDict>()?)
+                };
+                Ok(holding(py, one).ok())
             })
             .collect()
     }
@@ -281,6 +286,27 @@ fn dumped<'py>(dumps: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         .try_iter()?
         .map(|d| Ok(d?.cast_into::<PyDict>()?))
         .collect()
+}
+
+/// Whether a class makes itself the `make` way as `PatchAttrs` does, so
+/// validating its payloads as a list runs the same validators.
+fn plain(cls: &Bound<'_, PyAny>, make: Make) -> PyResult<bool> {
+    let py = cls.py();
+    let base = python!(py, "dascore.core.attrs", "PatchAttrs")?;
+    let same =
+        |name: &str| -> PyResult<bool> { Ok(function(cls, name)?.is(function(base, name)?)) };
+    Ok(same("__init__")?
+        && match make {
+            Make::Call | Make::Dict => true,
+            Make::FromDict => same("from_dict")?,
+            Make::Validate => same("model_validate")?,
+        })
+}
+
+/// The function a class's method of a name runs.
+fn function<'py>(cls: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let attr = cls.getattr(name)?;
+    Ok(attr.getattr_opt("__func__")?.unwrap_or(attr))
 }
 
 /// Whether a class dumps itself as `PatchAttrs` does, so dumping a list of

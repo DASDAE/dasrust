@@ -8,12 +8,11 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use daso3_core::io::kernels::found::Named;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::PyDict;
 
 use super::attrs::{give, holding};
-use super::{eligible, fiberio, ingest, kernel_io, meta};
+use super::{eligible, fiberio, ingest, kernel_io, meta, stamp};
 use crate::manager::Manager;
 
 /// The patch `key` names (the only one, where empty) in the file at
@@ -94,58 +93,32 @@ fn read<'py>(
     give(py, &warned)?;
     let count = patches.len();
     let patch = patches.swap_remove(index);
-    let mut attrs = validated.swap_remove(index);
-    let reader = (
-        io.getattr("name")?.extract::<String>()?,
-        io.getattr("version")?.extract::<String>()?,
+    let attrs = validated.swap_remove(index);
+    let (name, version): (String, String) = (
+        io.getattr("name")?.extract()?,
+        io.getattr("version")?.extract()?,
     );
+    let reader = (name.as_str(), version.as_str());
     let ids_kept = python!(py, "dascore.utils.identity", "ids_enabled")?
         .call0()?
         .is_truthy()?;
-    let stored = !patch.stored.is_empty();
+    let stated = stamp::Stated::of(&attrs)?;
     let ids = match ids_kept {
         true => {
-            let stated = match stored {
-                true => attrs.getattr("data_id")?.str()?.to_string(),
-                false => String::new(),
-            };
-            let at = (index, &ingest::snap_names(&snap)?, max_shift);
-            let ids = ingest::ids(&file, (&reader.0, &reader.1), &patch, &stated, at);
-            let update = PyDict::new(py);
-            update.set_item("origin_id", &ids.origin_id)?;
-            update.set_item("data_id", &ids.data_id)?;
-            Some((ids.data_id, update))
+            let snap = ingest::snap_names(&snap)?;
+            let at = (index, (&snap, &snap), max_shift);
+            Some(stamp::ids(&file, reader, patch.source.key(), &stated, at))
         }
         false => None,
     };
     // the attrs as `_stamp_source_ids` and then `_selected_read_attrs` make
-    // them, each validation run as there: ids a file states validated with
-    // the rest and derived ones copied in, the stamped names dropped, and
-    // the whole array's ids validated again as the window read
-    if let Some((_, update)) = &ids {
-        attrs = match stored {
-            true => attrs.call_method("update", (), Some(update))?,
-            false => {
-                let kwargs = PyDict::new(py);
-                kwargs.set_item("update", update)?;
-                attrs.call_method("model_copy", (), Some(&kwargs))?
-            }
-        };
+    // them: stamped, and the whole array's ids validated again as the
+    // window read
+    let mut attrs = stamp::attrs(attrs, ids.as_ref(), &stated)?;
+    if let Some(ids) = &ids {
+        attrs = attrs.call_method("update", (), Some(&stamp::update(py, ids)?))?;
     }
-    let mut stamped = vec![];
-    for name in [meta::STORED_ORIGIN_ID, meta::SNAPPED_DIMS] {
-        if attrs.hasattr(name)? {
-            stamped.push(name);
-        }
-    }
-    if !stamped.is_empty() {
-        attrs = attrs.call_method1("drop", PyTuple::new(py, stamped)?)?;
-    }
-    let mut data_id = String::new();
-    if let Some((id, update)) = ids {
-        attrs = attrs.call_method("update", (), Some(&update))?;
-        data_id = id;
-    }
+    let data_id = ids.map_or(String::new(), |x| x.data_id);
     let shape: Vec<i64> = patch
         .coords
         .shape()
@@ -153,36 +126,25 @@ fn read<'py>(
         .iter()
         .map(|&n| n as i64)
         .collect();
-    // the source `_stamp_source_ids` describes, anchored where it has an id
-    let source = PyDict::new(py);
-    let anchored = data_id.is_empty() || Path::new(shown).is_absolute();
-    match anchored {
-        true => source.set_item("path", shown)?,
-        false => source.set_item("path", file.canonical())?,
-    }
-    source.set_item("format", &reader.0)?;
-    source.set_item("version", &reader.1)?;
-    match patch.source.key() {
-        "" if count > 1 => source.set_item("key", index.to_string())?,
-        own => source.set_item("key", own)?,
-    }
-    let windows: Vec<(i64, i64)> = shape.iter().map(|&n| (0, n)).collect();
-    source.set_item("windows", PyTuple::new(py, windows)?)?;
-    source.set_item("shape", PyTuple::new(py, &shape)?)?;
-    source.set_item("extent", PyTuple::new(py, &shape)?)?;
-    let np = crate::convert::numpy(py)?;
-    source.set_item("dtype", np.getattr("dtype")?.call1((&patch.dtype,))?)?;
-    source.set_item("origin_id", &data_id)?;
-    // byte offsets are kept only where they describe the whole stored array
-    if let Named::Dataset(_, Some((layout, extent))) = &patch.source
-        && (layout.offsets.is_empty() || extent.iter().map(|&n| n as i64).eq(shape.clone()))
-    {
-        source.set_item("offsets", PyTuple::new(py, &layout.offsets)?)?;
-        source.set_item("chunk_rows", layout.chunk_rows)?;
-        source.set_item("mtime_ns", file.stat.mtime_ns)?;
-        source.set_item("size_bytes", file.stat.size)?;
-    }
-    let source = python!(py, "dascore.core.source", "ArraySource")?.call((), Some(&source))?;
+    // the stamped source, anchored where it has an id
+    let path = match data_id.is_empty() || Path::new(shown).is_absolute() {
+        true => shown.to_string(),
+        false => file.canonical(),
+    };
+    let dtype = crate::convert::numpy(py)?
+        .getattr("dtype")?
+        .call1((&patch.dtype,))?;
+    let at = (index, count);
+    let named = &patch.source;
+    let source = stamp::source(
+        py,
+        (&file, reader),
+        &path,
+        named,
+        at,
+        (&shape, &dtype),
+        &data_id,
+    )?;
     let kwargs = PyDict::new(py);
     let data = python!(py, "daso3._engine", "LazyArray")?.call1((&source,))?;
     kwargs.set_item("data", data)?;

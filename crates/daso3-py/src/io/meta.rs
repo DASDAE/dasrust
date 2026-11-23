@@ -33,11 +33,10 @@ pub struct Found<'py> {
     pub dims: Option<Vec<String>>,
     pub dtype: String,
     pub source: Named,
-    /// The origin id a DASDAE file stores for the patch, else empty.
-    pub stored: String,
-    /// The dims a DASDAE group's labels were snapped on.
-    pub snapped: Option<Vec<String>>,
 }
+
+/// A patch's `PatchMeta`, and what names its data.
+pub type Made<'py> = (Bound<'py, PyAny>, Named);
 
 /// What reading metadata asks Python for, asked once per text or class.
 #[derive(Default)]
@@ -195,15 +194,15 @@ pub fn found<'py>(
 
 /// The patches of a file as `PatchMeta`s, as the reader `io`'s
 /// `get_metadata` gives them, each payload validated as the reader
-/// validates it; None where the kernel declines the file, or dascore's
-/// reader would raise on it.
+/// validates it, and what names each one's data; None where the kernel
+/// declines the file, or dascore's reader would raise on it.
 pub fn metadata<'py>(
     py: Python<'py>,
     io: &Bound<'py, PyAny>,
     file: &File,
     keys: Option<&HashSet<String>>,
     snap: &Bound<'py, PyAny>,
-) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
+) -> PyResult<Option<Vec<Made<'py>>>> {
     let format: String = io.getattr("name")?.extract()?;
     let version: String = io.getattr("version")?.extract()?;
     let mut cache = Cache::default();
@@ -240,8 +239,9 @@ pub fn made<'py>(
     }
 }
 
-/// One patch's `PatchMeta`, its payload validated the reader's way.
-fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<Bound<'py, PyAny>> {
+/// One patch's `PatchMeta`, its payload validated the reader's way, and
+/// what names its data.
+fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<Made<'py>> {
     let attrs = made(&patch.class, patch.make, &patch.payload)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("attrs", attrs)?;
@@ -253,7 +253,8 @@ fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<
     if let Some(source) = source(py, file, &patch.source)? {
         kwargs.set_item("source", source)?;
     }
-    python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))
+    let meta = python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
+    Ok((meta, patch.source))
 }
 
 /// The `ArraySource` a reader names a patch's data with.
@@ -311,7 +312,7 @@ fn set_order(py: Python<'_>, set: NameSet<'_>) -> Result<Vec<String>, Decline> {
 }
 
 /// The configured `max_shift`, and its text.
-fn max_shift(py: Python<'_>) -> PyResult<(f64, String)> {
+pub fn max_shift(py: Python<'_>) -> PyResult<(f64, String)> {
     let shift = python!(py, "dascore", "get_config")?
         .call0()?
         .getattr("max_shift")?;
@@ -411,8 +412,6 @@ fn kernel_found<'py>(
                 dims: None,
                 dtype: patch.dtype,
                 source: patch.source,
-                stored: String::new(),
-                snapped: None,
             });
         }
         Ok(Some(out))
@@ -581,15 +580,12 @@ fn dasdae_group<'py>(
         };
         info.set_item(key, decoded)?;
     }
-    let snapped = group.snapped.clone();
-    info.set_item(SNAPPED_DIMS, snapped.join(","))?;
-    let stored = match info.get_item("origin_id")? {
-        Some(s) if s.is_truthy()? => {
-            info.set_item(STORED_ORIGIN_ID, &s)?;
-            s.str()?.to_string()
-        }
-        _ => String::new(),
-    };
+    info.set_item(SNAPPED_DIMS, group.snapped.join(","))?;
+    if let Some(stored) = info.get_item("origin_id")?
+        && stored.is_truthy()?
+    {
+        info.set_item(STORED_ORIGIN_ID, &stored)?;
+    }
     let tag = match group.attrs.get("__attrs_class__").map(Value::text) {
         None => None,
         Some(Some(text)) => Some(text).filter(|t| !t.is_empty()),
@@ -603,8 +599,6 @@ fn dasdae_group<'py>(
         dims: Some(group.dims),
         dtype: group.dtype,
         source: Named::Key(group.key),
-        stored,
-        snapped: Some(snapped),
     }))
 }
 

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use daso3_core::coords::Coord as Held;
-use daso3_core::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
+use daso3_core::ids::read::SnapNames;
 use daso3_core::index::host::Scan;
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
 use daso3_core::io::h5::File;
@@ -22,7 +22,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 
 use super::attrs::{Classes, Warnings, give};
 use super::format::{Detected, Orders, open};
-use super::{kernel_io, meta};
+use super::{kernel_io, meta, stamp};
 use crate::spool::host::record;
 
 /// The records of some units, in unit order, their paths relative to `root`.
@@ -364,13 +364,17 @@ impl<'py> Ingest<'py> {
             });
         }
         let ids = if self.ids {
-            let stated = match dump.get_item("data_id")? {
-                Some(v) if v.is_truthy()? => v.str()?.to_string(),
-                _ => String::new(),
-            };
+            let held = |name: &str| Ok(dump.get_item(name)?.filter(|v| !v.is_none()));
+            let stated = stamp::Stated::read(held)?;
             let reader = (record.format.as_str(), record.version.as_str());
-            let at = (ordinal, &unit.snap, self.max_shift);
-            Some(ids(&unit.file, reader, patch, &stated, at))
+            let at = (ordinal, (&unit.snap, &unit.snap), self.max_shift);
+            Some(stamp::ids(
+                &unit.file,
+                reader,
+                patch.source.key(),
+                &stated,
+                at,
+            ))
         } else {
             None
         };
@@ -397,37 +401,6 @@ impl<'py> Ingest<'py> {
             data_chunk_rows,
         })
     }
-}
-
-/// A patch's ids as `_stamp_source_ids` stamps them, read at an ordinal
-/// under the format's default snap and a `max_shift`: an origin id its file
-/// stores and the data id `stated` beside it win; the decode derives the
-/// data id: the one its file records it was snapped under, else the
-/// default snap under a `max_shift` not the default.
-pub(super) fn ids(
-    file: &File,
-    reader: (&str, &str),
-    patch: &meta::Found<'_>,
-    stated: &str,
-    (ordinal, snap, max_shift): (usize, &SnapNames, f64),
-) -> Ids {
-    let decode = match &patch.snapped {
-        Some(names) => {
-            let names = names.iter().filter(|x| !x.is_empty()).cloned();
-            read_operation(&SnapNames::of(names), &SnapNames::of([]), max_shift)
-        }
-        None => read_operation(snap, snap, max_shift),
-    };
-    let origin = Origin {
-        format: reader.0,
-        version: reader.1,
-        path: &file.canonical(),
-        key: patch.source.key(),
-        ordinal,
-        size_bytes: Some(file.stat.size as i64),
-        mtime_ns: Some(file.stat.mtime_ns),
-    };
-    stamp(&origin, &patch.stored, stated, decode.as_deref())
 }
 
 /// What a snap option names (`_snap_names`).

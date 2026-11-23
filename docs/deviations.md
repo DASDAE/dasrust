@@ -167,6 +167,12 @@ Test: `tests/core/test_deviations.py::TestWalk`.
 
 ## Readers
 
+### An update validates a file's attrs once
+
+dascore's scan validates a DASDAE payload's attrs at each step it takes (stamping, the summary, the record), up to three times for a file that states its ids. daso3's update validates each native file's attrs once, in one batch per attrs class (`TypeAdapter(list[cls])`), and builds its records from that. The ids and records are equal; only a validator with side effects, such as one that warns, sees the difference.
+
+Test: `tests/io/test_stamp.py::TestStamp::test_update_validates_once`.
+
 ### A built-in reader's replaced methods are not followed
 
 dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when daso3 first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run, and the snap a read takes by default is the one the built-in's own metadata method states (dascore takes a replacement's). `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.

@@ -136,6 +136,23 @@ class TestStamp:
         contents, rows = both(seen).value
         assert len(contents) == len(rows) == 24
 
+    def test_update_validates_once(self, folder):
+        """Deviation: an update validates a file's attrs once, in its class's
+        batch, where dascore's scan validates them at each step.
+        """
+
+        def validations(dc, name):
+            copied = folder.parent / name
+            copied.mkdir()
+            shutil.copy(folder / "watched.h5", copied)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                dc.spool(copied).update(progress=None)
+            return sum("validated" in str(x.message) for x in caught)
+
+        assert validations(daso3, "once") == 1
+        assert validations(dascore, "each") > 1
+
     def test_threads(self, folder, stats):
         """Reads on several threads at once, switching often, each stamped
         by the engine.

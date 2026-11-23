@@ -3,14 +3,14 @@
 //! dtype and exact grid, and its untrimmed first label
 //! (`chunk_plan._prepare_relation`, `_integer_ticks`, `_sample_lattices`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use arrow_array::Array;
 
 use super::lattice::{Label, Lattice};
 use crate::error::{Error, Result};
-use crate::relation::defs::{RunRow, Terms};
+use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::Num;
 use crate::values::text::py_repr;
@@ -21,6 +21,19 @@ pub trait Units {
     fn base(&mut self, unit: &str) -> Result<String>;
     /// Values converted from one unit to another.
     fn convert(&mut self, values: &[f64], from: &str, to: &str) -> Result<Vec<f64>>;
+}
+
+/// Where a trimmed row's samples count from, as its frame states it
+/// (`_{dim}_src_low`, `_{dim}_source_envelope`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origin {
+    /// Nowhere the planner can count from.
+    Unknown,
+    /// Its source's first label: its definition's untrimmed minimum.
+    Source,
+    /// A label in the row's own units: the first of the segment a plan
+    /// cut it from.
+    Label(Bound),
 }
 
 /// One row's envelope as the frame shows it.
@@ -46,8 +59,11 @@ pub struct Read {
     /// An exact grid's `(num, den, phase, len)`, where the row's
     /// definition states one its envelope cannot.
     pub grid: Vec<Option<Terms>>,
-    /// The definition's untrimmed first label.
+    /// Where each row's samples count from: its definition's untrimmed
+    /// first label until `originate` says otherwise.
     pub source_lo: Vec<Option<Env>>,
+    /// The units the definition states its labels in.
+    pub source_units: Vec<Option<Arc<str>>>,
     /// Whether the name is one of the row's dimensions.
     pub is_dim: Vec<bool>,
     /// Each row's own family, where the frame shows several in one
@@ -73,6 +89,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
         coord_dtype: vec![None; n],
         grid: vec![None; n],
         source_lo: vec![None; n],
+        source_units: vec![None; n],
         from: vec![None; n],
         is_dim: (0..n)
             .map(|i| {
@@ -104,6 +121,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
             out.grid[i] = def.grid();
             out.env[i] = envelope(&col.lo, &col.hi, &col.step, i);
             out.source_lo[i] = source(def);
+            out.source_units[i] = def.units.clone();
         }
     }
     out
@@ -140,7 +158,6 @@ fn envelope(lo: &Bounds, hi: &Bounds, step: &Bounds, i: usize) -> Option<Env> {
 
 /// A definition's untrimmed envelope.
 fn source(def: &crate::relation::Def) -> Option<Env> {
-    use crate::relation::defs::Bound;
     let step = match &def.step {
         Some(Bound::Num(x)) if def.exact => *x,
         Some(Bound::Ticks(x)) if def.exact => *x as f64,
@@ -211,6 +228,67 @@ pub fn usable(
         py_repr(&read.name),
         rows.join(", ")
     )))
+}
+
+/// Each row's samples counted from where `origins` says: its source's
+/// first label, in the row's units where a plan restated it in others
+/// (`_in_row_units`); a label of its own; or nowhere.
+pub fn originate(
+    read: &mut Read,
+    rows: &[usize],
+    origins: &[Origin],
+    units: &mut dyn Units,
+) -> Result<()> {
+    let mut restated: BTreeMap<(Arc<str>, Arc<str>), Vec<usize>> = BTreeMap::new();
+    for &i in rows {
+        match &origins[i] {
+            Origin::Unknown => read.source_lo[i] = None,
+            Origin::Label(b) => read.source_lo[i] = labelled(b),
+            // only numbers are spelled per unit
+            Origin::Source if read.family == Some(Family::Num) => {
+                if let (Some(from), Some(to)) = (&read.source_units[i], &read.units[i])
+                    && !from.is_empty()
+                    && !to.is_empty()
+                    && from != to
+                {
+                    let pair = (from.clone(), to.clone());
+                    restated.entry(pair).or_default().push(i);
+                }
+            }
+            Origin::Source => {}
+        }
+    }
+    for ((from, to), at) in restated {
+        let firsts: Vec<f64> = at
+            .iter()
+            .map(|&i| read.source_lo[i].map_or(f64::NAN, |e| e.lo))
+            .collect();
+        for (&i, lo) in at.iter().zip(units.convert(&firsts, &from, &to)?) {
+            if let Some(e) = read.source_lo[i].as_mut() {
+                e.lo = lo;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A label as the envelope of one sample.
+fn labelled(b: &Bound) -> Option<Env> {
+    match *b {
+        Bound::Ticks(t) => Some(Env {
+            lo: t as f64,
+            hi: t as f64,
+            step: f64::NAN,
+            ticks: Some((t, t, None)),
+        }),
+        Bound::Num(x) => Some(Env {
+            lo: x,
+            hi: x,
+            step: f64::NAN,
+            ticks: None,
+        }),
+        Bound::Str(_) => None,
+    }
 }
 
 /// Envelopes of compatible units re-spelled in one unit per
@@ -445,9 +523,11 @@ pub struct Item {
     /// The relation row.
     pub pos: usize,
     pub env: Env,
-    /// The untrimmed first label the frame keeps for it.
+    /// Where its samples count from, where known.
     pub source: Option<Env>,
     pub modified: bool,
+    /// It is one segment of a row cut at its runs.
+    pub segment: bool,
 }
 
 /// How the rows to plan are cut at their runs.
@@ -465,17 +545,15 @@ pub struct Cutting<'a> {
 /// a segment is the row with the run's envelope and step, clipped to the
 /// row's own envelope, and a row none of whose segments survive the clip
 /// lies in a hole and goes. Whole rows come first, in order, then the
-/// segments. `sourced` says, per relation row, the frame keeps its
-/// source's untrimmed first label.
+/// segments. A whole row counts its samples from where its frame states
+/// they start (`originate`), a segment from its run's first label.
 pub fn items(
     rel: &Relation,
     read: &Read,
     rows: &[usize],
-    sourced: &[bool],
     cutting: &Cutting<'_>,
     units: &mut dyn Units,
 ) -> Result<Vec<Item>> {
-    use crate::relation::defs::Bound;
     let mut whole = vec![];
     let mut segments = vec![];
     let family = read.family;
@@ -483,7 +561,7 @@ pub fn items(
         let Some(env) = read.env[i] else { continue };
         let first_segment = segments.len();
         let modified = rel.rows.modified.value(i);
-        let source = if sourced[i] { read.source_lo[i] } else { None };
+        let source = read.source_lo[i];
         let col = rel
             .coords_named(&read.name)
             .find(|c| c.held(i) && Some(c.family) == family);
@@ -498,6 +576,7 @@ pub fn items(
                 env,
                 source,
                 modified,
+                segment: false,
             });
             continue;
         };
@@ -572,6 +651,7 @@ pub fn items(
                 env: seg,
                 source: first,
                 modified: modified || cutting.modified,
+                segment: true,
             });
         }
         if let (Some((from, _)), Some(to)) = (&read.from[i], &read.units[i]) {

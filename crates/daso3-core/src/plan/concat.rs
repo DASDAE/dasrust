@@ -474,6 +474,7 @@ fn member(rel: &Relation, read: &along::Read, output: i64, i: usize) -> Member {
             step: None,
             modified: true,
             units: read.units[i].clone(),
+            segment: None,
         };
     }
     let env = read.env[i].filter(|_| cut);
@@ -496,6 +497,7 @@ fn member(rel: &Relation, read: &along::Read, output: i64, i: usize) -> Member {
         step,
         modified: env.is_some(),
         units: read.units[i].clone(),
+        segment: None,
     }
 }
 

@@ -12,20 +12,20 @@ use super::{Mode, Planned};
 use crate::catalog::replay::{Selection, unclipped};
 use crate::catalog::view::{Memory, Spec, View};
 use crate::error::Result;
+use crate::plan::along::Origin;
 use crate::plan::chunk::Member;
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, Relation};
 
 /// The rows a re-plan of a plan's dimension plans over, and what is known
-/// of each: per row, planning knows its source's first label; it states
-/// where its source's grid starts; its envelope is in units the plan
-/// restated; and, where the plan tracks it, it keeps its source's own
-/// range.
+/// of each: per row, where planning counts its samples from; where it
+/// states they count from; its envelope is in units the plan restated;
+/// and, where the plan tracks it, it keeps its source's own range.
 pub struct Members {
     pub rel: Arc<Relation>,
     pub cands: Arc<Relation>,
-    pub sourced: Vec<bool>,
-    pub origins: Vec<bool>,
+    pub starts: Vec<Origin>,
+    pub origins: Vec<Origin>,
     pub restated: Vec<bool>,
     pub ranged: Option<Vec<bool>>,
     /// Each row's output in the plan, which states its runs.
@@ -70,20 +70,36 @@ pub fn members(plan: &Planned, presented: &Relation, log: &[Selection]) -> Resul
         .collect();
     let from: Vec<usize> = at.iter().map(|&k| picked[k]).collect();
     let restated: Vec<bool> = at.iter().map(|&k| restated[k]).collect();
-    let origins: Vec<bool> = from.iter().map(|&i| plan.origins[i]).collect();
+    // a member cut from a segment counts from the segment's first label
+    let origins: Vec<Origin> = at
+        .iter()
+        .map(|&k| match &windows[k].segment {
+            Some(o) => o.clone(),
+            None => plan.origins[picked[k]].clone(),
+        })
+        .collect();
     let ranged: Option<Vec<bool>> = plan
         .ranged
         .as_ref()
         .map(|r| from.iter().map(|&i| r[i]).collect());
-    // a source's labels place no window restated in the plan's units
-    let sourced = (0..rel.len())
-        .map(|j| !restated[j] && (origins[j] || ranged.as_ref().is_some_and(|r| r[j])))
+    // a source's range places the samples only where it states a step
+    let starts = (0..rel.len())
+        .map(|j| {
+            let stepped = rel
+                .coords_named(&plan.dim)
+                .find(|c| c.held(j))
+                .is_some_and(|c| rel.defs.get(c.def.value(j)).exact);
+            match ranged.as_ref().is_some_and(|r| r[j]) && stepped {
+                true => Origin::Source,
+                false => origins[j].clone(),
+            }
+        })
         .collect();
     Ok(Members {
         outputs: at.iter().map(|&k| outputs[k]).collect(),
         rel,
         cands,
-        sourced,
+        starts,
         origins,
         restated,
         ranged,

@@ -3,7 +3,7 @@
 //! `chunk` would plan, each cell's seams judged as `chunk` judges them; a
 //! gap is each seam that opens a stretch.
 
-use super::along::{self, Item, Read, Units};
+use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, ngroup, structure, values};
 use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
@@ -357,7 +357,14 @@ pub fn report(
         passes.push((along::read(rel, name, &[]), present));
     }
     let mut usable = vec![];
+    // a frame keeping its untrimmed envelopes states where each row starts
+    let origin = match args.enveloped {
+        true => Origin::Source,
+        false => Origin::Unknown,
+    };
+    let origins = vec![origin; rel.len()];
     for (read, rows) in &mut passes {
+        along::originate(read, rows, &origins, units)?;
         along::normalize_units(rel, read, rows, units)?;
         usable.push(along::usable(
             rel,
@@ -434,8 +441,7 @@ fn cells(
         modified: false,
         read: args.runs,
     };
-    let sourced = vec![args.enveloped; rel.len()];
-    let items = along::items(rel, read, rows, &sourced, &cutting, units)?;
+    let items = along::items(rel, read, rows, &cutting, units)?;
     if items.is_empty() {
         return Ok(vec![]);
     }

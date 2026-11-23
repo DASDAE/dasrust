@@ -2,7 +2,8 @@
 dascore: coordinate edge cases and decimation factors, the spool verbs'
 refusals, selection bounds stated on the samples kept, mixed kinds of
 time planned and presented kind by kind, members a selection emptied
-left out, units columns of objects, equality by what spools load, and
+left out, re-chunks counting members from their restated origins and
+segments, units columns of objects, equality by what spools load, and
 chunk and merge ids by what was done.
 """
 
@@ -294,6 +295,69 @@ class TestEmptiedMembers:
             return list(spool.chunk(distance=1))
 
         both(run)
+
+
+def _metres_beside_feet(dc, runs=False):
+    """Six channels in metres, then six a step on in feet, those in two
+    runs a hole apart where `runs`.
+    """
+    coords = {"distance": np.arange(6.0), "time": np.arange(2.0)}
+    metres = dc.Patch(
+        data=np.arange(12.0).reshape(6, 2), coords=coords, dims=("distance", "time")
+    )
+    metres = metres.set_units(distance="m")
+    later = metres.update_coords(distance_min=6.0)
+    if runs:
+        parts = [dc.get_coord(start=x, step=1.0, shape=(3,)) for x in (6.0, 10.3)]
+        later = later.update_coords(distance=dc.core.concat_coords(*parts))
+    return dc.spool([metres, later.convert_units(distance="ft")])
+
+
+def _in_runs(dc):
+    """One patch whose time holds two runs, the second half a step off."""
+    runs = [dc.get_coord(start=x, step=1.0, shape=(6,)) for x in (0.0, 10.5)]
+    coords = {"distance": [0.0], "time": dc.core.concat_coords(*runs)}
+    return dc.spool(
+        [dc.Patch(data=np.arange(12.0)[None], coords=coords, dims=("distance", "time"))]
+    )
+
+
+class TestRechunkOrigins:
+    """A re-chunk counts a member's samples from its source's first label in
+    the units the plan restated it in, or from its segment's first label.
+    """
+
+    @pytest.mark.parametrize("select", [{}, {"time": (1.0, 1.0)}])
+    def test_metres_beside_feet(self, select):
+        """A third chunk of metres beside feet keeps every sample."""
+
+        def chunked(dc):
+            spool = _metres_beside_feet(dc).select(**select)
+            spool = spool.chunk(distance=3, keep_partial=True)
+            return list(spool.chunk(distance=4, keep_partial=True).chunk(distance=None))
+
+        both(chunked)
+
+    def test_later_segment(self):
+        """A third chunk keeps a later segment's labels and samples."""
+
+        def chunked(dc):
+            spool = _in_runs(dc).chunk(time=4, keep_partial=True)
+            twice = spool.chunk(time=2.5, keep_partial=True)
+            return [list(x) for x in (spool, twice, twice.chunk(time=None))]
+
+        both(chunked)
+
+    def test_later_segment_in_feet(self):
+        """A segment restated in metres counts from its own first label."""
+
+        def chunked(dc):
+            spool = _metres_beside_feet(dc, runs=True).chunk(
+                distance=3, keep_partial=True
+            )
+            return list(spool.chunk(distance=4, keep_partial=True).chunk(distance=None))
+
+        both(chunked)
 
 
 class TestUnitsColumns:

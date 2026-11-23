@@ -108,12 +108,6 @@ The spool chains leave the plan steps meeting these accidents out.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first).
 
-### A third chunk counts its members from no restated origin
-
-A re-chunk counts a member's samples from where its source's grid starts. dascore (#1657, #1659) converts that start into the units a plan restated the member in, and gives a member of a later segment that segment's first label. daso3 still leaves a restated member without an origin and counts a segment's member from its source's first label, so a third chunk of metres beside feet, or of a coordinate holding runs, drops or relabels samples dascore keeps. Not followed yet; no spool chain makes such a spool.
-
-Test: `tests/core/test_deviations.py::TestThirdChunks`.
-
 ### A plan parts its rows by its own dimension's kind alone
 
 dascore plans each combination of kinds its frame holds coordinates in apart (`_kind_parts`): a chunk, concatenation or report along distance, over rows timed in absolute times beside numbers, plans each kind of time's rows apart and gives their outputs kind by kind. daso3 parts the rows by the kind of the plan's own dimension only, so such a plan's outputs come in another order, grouped otherwise, which shows in their order, the order and dtypes of their columns, and the group ids of report rows. Along time the two plan alike. The spool chains leave plans out where a spool's time is of several kinds.

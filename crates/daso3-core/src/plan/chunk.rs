@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::along::{self, Item, Read, Units};
+use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, frame_columns, values};
 use super::grids::Grid;
 use super::lattice::Label;
@@ -63,10 +63,10 @@ pub struct Args<'a> {
     pub kind_names: &'a [String],
     pub sampling_tolerance: f64,
     pub raise_missing: bool,
-    /// Per relation row, the frame keeps its source's untrimmed first
-    /// label: the frame's untrimmed envelopes, or a plan member's source
-    /// range (`_with_source_range`).
-    pub sourced: &'a [bool],
+    /// Per relation row, where the frame states its samples count from:
+    /// its untrimmed envelope, a plan member's source range
+    /// (`_with_source_range`) or the segment it was cut from.
+    pub starts: &'a [Origin],
     /// Runs read from the sources of rows whose definitions the index
     /// stores without them, by row.
     pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
@@ -160,6 +160,9 @@ pub struct Member {
     pub step: Option<Bound>,
     pub modified: bool,
     pub units: Option<Arc<str>>,
+    /// Where planning cut its row at the row's runs, where its segment's
+    /// samples count from (`_{dim}_source_envelope`).
+    pub segment: Option<Origin>,
 }
 
 /// A chunk plan.
@@ -402,6 +405,7 @@ fn plan_rows(
         clamped: 0,
     };
     let mut read = along::read(rel, name, at.families);
+    along::originate(&mut read, present, args.starts, host)?;
     along::normalize_units(rel, &mut read, present, host)?;
     let rows = along::usable(
         rel,
@@ -416,7 +420,7 @@ fn plan_rows(
         modified: true,
         read: args.runs,
     };
-    let items = along::items(rel, &read, &rows, args.sourced, &cutting, host)?;
+    let items = along::items(rel, &read, &rows, &cutting, host)?;
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);
@@ -770,6 +774,13 @@ fn plan_as<T: Label>(
             },
             modified: planned.m_modified[m],
             units: units_of(planned.m_part[m]),
+            segment: items[k].segment.then(|| match items[k].source {
+                Some(e) => Origin::Label(match e.ticks {
+                    Some((lo, _, _)) => Bound::Ticks(lo),
+                    None => Bound::Num(e.lo),
+                }),
+                None => Origin::Unknown,
+            }),
         });
     }
     // an output of one whole member states its size

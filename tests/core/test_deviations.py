@@ -483,83 +483,31 @@ class TestCalendarDurations:
             daso3.get_coord(data=labels).select((bound, None))
 
 
-def _two_time_kinds(dc):
-    """Patches along distance, timed in absolute times beside numbers."""
-    second = np.timedelta64(1, "s")
-    dates = np.datetime64("2024-01-01") + np.arange(5) * second
-    times = [dates, np.arange(5.0), dates + 10 * second]
-    patches = [
-        dc.Patch(
-            data=np.zeros((2, 5)),
-            coords={"time": t, "distance": np.arange(2.0) + 2 * k},
-            dims=("distance", "time"),
-        )
-        for k, t in enumerate(times)
-    ]
-    return dc.spool(patches)
+def _one_kind_left(dc):
+    """Numbers along time, beside a patch holding time off its dimensions as
+    an absolute time.
+    """
+    coords = {"distance": [0.0, 1.0], "time": np.arange(4.0)}
+    timed = dc.Patch(data=np.zeros((2, 4)), coords=coords, dims=("distance", "time"))
+    coords = {"distance": [5.0, 6.0], "time": ((), np.datetime64("2024-01-01"))}
+    other = dc.Patch(data=np.zeros(2), coords=coords, dims=("distance",))
+    return dc.spool([timed, other])
 
 
-class TestPlanningKinds:
-    """A plan parts its rows by its own dimension's kind alone."""
-
-    def test_along_another_dimension(self):
-        """Along distance, dascore plans each kind of time apart and gives
-        their outputs kind by kind; daso3 plans the rows together.
-        """
-        theirs = _two_time_kinds(dascore).chunk(distance=None).get_contents()
-        mine = _two_time_kinds(daso3).chunk(distance=None).get_contents()
-        assert theirs["distance_min"].tolist() == [0.0, 4.0, 2.0]
-        assert mine["distance_min"].tolist() == [0.0, 2.0, 4.0]
-        both(lambda dc: list(_two_time_kinds(dc).chunk(time=None)))
-
-
-def _metres_and_feet(dc):
-    """Ten channels in metres, then ten in feet a step on."""
-    coords = {"distance": np.arange(10.0), "time": np.arange(3.0)}
-    metres = dc.Patch(data=np.zeros((10, 3)), coords=coords, dims=("distance", "time"))
-    feet = metres.update_coords(distance=(np.arange(10.0) + 10) * 3.28084)
-    patches = [metres.set_units(distance="m"), feet.set_units(distance="ft")]
-    return dc.spool(patches)
-
-
-def _segments(dc):
-    """A patch whose time holds two runs."""
-    concat = dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
-    time = concat(*(dc.get_coord(data=np.arange(5.0) + x) for x in (0, 10.5)))
-    return dc.spool(
-        [dc.Patch(data=np.arange(10.0), coords={"time": time}, dims=("time",))]
-    )
-
-
-def _labels(spool, dim):
-    return [p.get_array(dim).tolist() for p in spool]
-
-
-class TestThirdChunks:
-    """A re-chunk of a re-chunk counts its members from their sources' grids
-    as the plan before restated them.
+class TestOneKindLeft:
+    """Rows a drop leaves of one kind of a dimension held in several plan
+    and report as that kind.
     """
 
-    def test_metres_beside_feet(self):
-        """A third chunk of metres beside feet: dascore keeps every sample,
-        daso3 drops two.
-        """
-
-        def chunked(dc):
-            spool = _metres_and_feet(dc).chunk(distance=3, keep_partial=True)
-            return spool.chunk(distance=2, keep_partial=True).chunk(distance=None)
-
-        assert len(_labels(chunked(dascore), "distance")[0]) == 20
-        assert len(_labels(chunked(daso3), "distance")[0]) == 18
-
-    def test_across_segments(self):
-        """A third chunk of a coordinate with two runs: dascore keeps the
-        later run's samples, daso3 keeps three of five.
-        """
-
-        def chunked(dc):
-            spool = _segments(dc).chunk(time=3, keep_partial=True)
-            return spool.chunk(time=2, keep_partial=True).chunk(time=None)
-
-        assert len(_labels(chunked(dascore), "time")[1]) == 5
-        assert len(_labels(chunked(daso3), "time")[1]) == 3
+    def test_chunk_and_reports(self):
+        """The numbers left plan in daso3, where dascore raises TypeError."""
+        theirs = _one_kind_left(dascore)
+        for call in (
+            lambda s: s.chunk(time=None, on_missing_dim="drop"),
+            lambda s: s.get_gaps("time", on_missing_dim="drop"),
+        ):
+            with pytest.raises(TypeError):
+                call(theirs)
+        mine = _one_kind_left(daso3)
+        assert len(list(mine.chunk(time=None, on_missing_dim="drop"))) == 1
+        assert len(mine.get_coverage("time", on_missing_dim="drop")) == 1

@@ -466,6 +466,14 @@ def m_snap(rng, cm):
     return out
 
 
+def _transposed(cm, array, dims):
+    """A transposed manager and its data, as a patch transposes both."""
+    out = cm.transpose(*dims)
+    if array is None:
+        return out
+    return out, np.transpose(array, [cm.dims.index(d) for d in out.dims])
+
+
 def m_transpose(rng, cm):
     """A transpose: a permutation, with ... or a mistake."""
     dims = list(cm.dims)
@@ -575,7 +583,7 @@ MANAGER_OPS = (
         lambda cm, a, names, reverse: cm.sort(*names, array=a, reverse=reverse),
     ),
     ("snap", 1, m_snap, lambda cm, a, names, **kw: cm.snap(*names, array=a, **kw)),
-    ("transpose", 1, m_transpose, lambda cm, a, dims: cm.transpose(*dims)),
+    ("transpose", 1, m_transpose, lambda cm, a, dims: _transposed(cm, a, dims)),
     (
         "squeeze",
         0.5,
@@ -649,6 +657,20 @@ def _is_manager(value):
     return type(value).__name__ == "CoordManager"
 
 
+def _scalar_conversion(cm, name, params) -> bool:
+    """
+    Whether a unit conversion changes a 0-d coordinate's units, which dascore
+    cannot do (its runs come out as a number, which validation refuses;
+    reported): a conversion naming one (or a dimension whose cell edges
+    are), or a simplification of one holding units.
+    """
+    scalar = {k for k, c in cm.coord_map.items() if not c.ndim and c.units is not None}
+    if name == "simplify_units":
+        return bool(scalar)
+    named = set(params) | {f"{x}_{e}" for x in params for e in ("start", "stop")}
+    return bool(scalar & named)
+
+
 def manager_chain(seed: int):
     """A manager case and the operations to run on it, drawn from dascore's."""
     rng = np.random.default_rng(seed + 104_729)
@@ -665,6 +687,9 @@ def manager_chain(seed: int):
             break
         op = MANAGER_OPS[int(rng.choice(len(MANAGER_OPS), p=weights / weights.sum()))]
         params = op[2](rng, cm)
+        if op[0] in ("convert_units", "simplify_units"):
+            if _scalar_conversion(cm, op[0], params):
+                continue
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")

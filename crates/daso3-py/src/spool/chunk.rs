@@ -10,14 +10,14 @@ use std::sync::Arc;
 use daso3_core::assemble::{self, Mode, collapse};
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::error::Result as PlanResult;
-use daso3_core::plan::along::Units;
+use daso3_core::plan::along::{Origin, Units};
 use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo, Stretch};
 use daso3_core::plan::derived;
 use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::defs::{Bound as End, RunRow};
 use daso3_core::relation::{Relation, Resolver};
-use daso3_core::values::Num;
+use daso3_core::values::{Num, TimeTy};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
@@ -160,7 +160,7 @@ impl<'py> PyHost<'py> {
 }
 
 /// A length coerced as `_coerce_length_overlap` does: a duration for a
-/// time-like dimension, else the number as given.
+/// time-like dimension, else the number as given, a duration still one.
 fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
     let py = x.py();
     let value = if time {
@@ -168,7 +168,13 @@ fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
     } else {
         x.clone()
     };
-    num_of(&value)?.ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("a length is needed"))
+    let num = num_of(&value)?
+        .ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("a length is needed"))?;
+    let duration = value.is_instance(&numpy(py)?.getattr("timedelta64")?)?;
+    Ok(match num.int_value() {
+        Some(ns) if duration && !time => Num::Time(ns as i64, TimeTy::ns(true)),
+        _ => num,
+    })
 }
 
 impl Host for PyHost<'_> {
@@ -316,7 +322,7 @@ pub fn spool_chunk<'py>(
         kind_names: &kinds,
         sampling_tolerance: sampling,
         raise_missing: on_missing_dim.extract::<String>()? == "raise",
-        sourced: &over.sourced,
+        starts: &over.starts,
         runs: &runs,
         cut: !local,
         per_partition,
@@ -565,7 +571,10 @@ pub fn load_output<'py>(
             let ranges = PyDict::new(py);
             let ends = range.try_iter()?.collect::<PyResult<Vec<_>>>()?;
             ranges.set_item(dim, PyTuple::new(py, ends)?)?;
-            patch = patch.call_method("select", (), Some(&ranges))?;
+            // named as the window of the member it is, an empty one too
+            let cut = patch.call_method("select", (), Some(&ranges))?;
+            patch = python!(py, "dascore.utils.patch_assembly", "_as_window")?
+                .call1((&patch, cut, &ranges))?;
         }
         // the member in the unit the plan states
         if let Some(units) = &m.units {
@@ -1407,12 +1416,12 @@ struct Over {
     outer: Py<PyTuple>,
     /// The rows are a collapsed plan's members.
     raw: bool,
-    /// Per row of `rel`: planning knows its source's first label.
-    sourced: Vec<bool>,
+    /// Per row of `rel`: where planning counts its samples from.
+    starts: Vec<Origin>,
     ranged: Option<Vec<bool>>,
-    /// Per row of `rel`: as a member, it states where its source's grid
-    /// starts.
-    origins: Vec<bool>,
+    /// Per row of `rel`: as a member, where it states its samples count
+    /// from.
+    origins: Vec<Origin>,
     restated: Vec<bool>,
     /// The relation holding each row's runs, and its row there
     /// (`_index_row`): a collapse's members' are their outputs'.
@@ -1426,13 +1435,13 @@ impl Over {
         if keep.iter().all(|k| *k) {
             return self;
         }
-        let pick = |v: Vec<bool>| -> Vec<bool> {
+        fn pick<T>(v: Vec<T>, keep: &[bool]) -> Vec<T> {
             v.into_iter()
                 .zip(keep)
                 .filter(|(_, k)| **k)
                 .map(|(x, _)| x)
                 .collect()
-        };
+        }
         let index_rows = self
             .index_rows
             .into_iter()
@@ -1442,10 +1451,10 @@ impl Over {
             .collect();
         Over {
             rel: Arc::new(self.rel.filter(keep)),
-            sourced: pick(self.sourced),
-            ranged: self.ranged.map(pick),
-            origins: pick(self.origins),
-            restated: pick(self.restated),
+            starts: pick(self.starts, keep),
+            ranged: self.ranged.map(|r| pick(r, keep)),
+            origins: pick(self.origins, keep),
+            restated: pick(self.restated, keep),
             index_rows,
             ..self
         }
@@ -1497,11 +1506,19 @@ fn untrimmed(py: Python<'_>, s: &State, rel: &Relation, name: &str) -> PyResult<
 
 /// The rows' origins as a plan's members state them: their own, and,
 /// where the plan's selections withhold every row's range, the start of
-/// each row that keeps it (`_with_source_range`).
-fn member_origins(origins: Vec<bool>, ranged: &Option<Vec<bool>>, kept: &[bool]) -> Vec<bool> {
+/// each row that keeps it and states none, not even an unplaced one
+/// (`_with_grid_origins`).
+fn member_origins(origins: Vec<Origin>, ranged: &Option<Vec<bool>>, kept: &[bool]) -> Vec<Origin> {
     match ranged {
         Some(_) => origins,
-        None => origins.iter().zip(kept).map(|(&o, &k)| o || k).collect(),
+        None => origins
+            .into_iter()
+            .zip(kept)
+            .map(|(o, &k)| match o {
+                Origin::Unknown if k => Origin::Source,
+                o => o,
+            })
+            .collect(),
     }
 }
 
@@ -1547,13 +1564,16 @@ fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over>
         .map(|i| !rel.rows.modified.value(i))
         .collect();
     let ranged = value_ranges_on(py, s.get().residuals.bind(py), name)?.then(|| whole.clone());
-    let sourced: Vec<bool> = untrimmed(py, s.get(), &rel, name)?
+    let starts: Vec<Origin> = untrimmed(py, s.get(), &rel, name)?
         .into_iter()
-        .map(|u| enveloped || u)
+        .map(|u| match enveloped || u {
+            true => Origin::Source,
+            false => Origin::Unknown,
+        })
         .collect();
     Ok(Over {
-        origins: member_origins(sourced.clone(), &ranged, &whole),
-        sourced,
+        origins: member_origins(starts.clone(), &ranged, &whole),
+        starts,
         restated: vec![false; rel.len()],
         ranged,
         index: rel.clone(),
@@ -1627,7 +1647,7 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         parent: planned.parent.clone_ref(py),
         outer: under.unbind(),
         raw: true,
-        sourced: m.sourced,
+        starts: m.starts,
         origins: member_origins(m.origins, &ranged, &kept),
         ranged,
         restated: m.restated,

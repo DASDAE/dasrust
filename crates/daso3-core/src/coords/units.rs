@@ -36,7 +36,8 @@ pub fn plan(coord: &NumericCoord) -> Result<Vec<Piece>> {
                 Run::Blank(b) => Piece::Blank(b.start, b.stop),
                 Run::Labels(_) => Piece::Labels(coord.run_labels(run, None)?),
                 Run::Exact(g) if g.den != 1 => {
-                    let exact = frac_text(coord.step_exact().unwrap_or(g.step_ticks()));
+                    // the coordinate's exact step, None for one of several runs
+                    let exact = coord.step_exact().map_or_else(|| "None".into(), frac_text);
                     let msg = "Cannot convert the units of an integer coordinate with a fractional step ({}); the result is not an integer grid.";
                     return Err(err!(Coord, msg, exact));
                 }

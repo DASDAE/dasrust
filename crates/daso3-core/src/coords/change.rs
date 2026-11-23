@@ -7,7 +7,7 @@ use crate::coords::build::{Range, Step, range_coord};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::err;
-use crate::error::{Error, Result};
+use crate::error::{Error, Kind, Result};
 use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, Num, NumTy, TimeTy, TimeUnit};
 
@@ -38,7 +38,7 @@ pub fn change_length(coord: &Arc<NumericCoord>, length: i128) -> Result<Arc<Nume
     }
     let Some(grid) = coord.grid() else {
         let msg = "Coordinate type <class 'dascore.core.coords.NumericCoord'> does not implement change_length";
-        return Err(Error::new(crate::error::Kind::NotImplemented, msg, vec![]));
+        return Err(Error::new(Kind::NotImplemented, msg, vec![]));
     };
     let length = valid_length(length)?;
     if coord.len()? as i64 == length {
@@ -293,7 +293,12 @@ fn range_limits(
         } else {
             0
         };
-        let frac = Frac::new(span, n.max(1));
+        if n == 0 {
+            // Python's Fraction of a span over no samples
+            let template = "Fraction({}, 0)";
+            return Err(Error::new(Kind::ZeroDivision, template, vec![span.into()]));
+        }
+        let frac = Frac::new(span, n);
         if frac.abs() >= Frac::int(1) {
             let start = crate::coords::exact_grid::to_tick(low)?;
             let new = crate::coords::exact_grid::ExactGrid::new(

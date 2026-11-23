@@ -59,9 +59,14 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
                     Err(e) => return Err(e),
                 },
             };
-            let ratio = ticks
-                .checked_div(g.step_ticks().abs())
-                .ok_or_else(|| Error::coord("a zero step counts no samples"))?;
+            // Python's Fraction refuses a zero step
+            let ratio = ticks.checked_div(g.step_ticks().abs()).ok_or_else(|| {
+                Error::new(
+                    Kind::ZeroDivision,
+                    "Fraction({}, 0)",
+                    vec![ticks.num.into()],
+                )
+            })?;
             if ratio < Frac::int(0) {
                 ratio.floor()
             } else {
@@ -315,12 +320,54 @@ pub fn equal(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
     if !base || a.ndim() != 1 || a.is_blank() || b.is_blank() {
         return Ok(false);
     }
-    Ok(values_equal(a.labels()?, b.labels()?))
+    // the end labels first, then run by run where both split alike, as
+    // equal runs hold equal labels
+    let (la, lb) = (a.labels()?, b.labels()?);
+    let n = la.len();
+    let offsets = |c: &NumericCoord| -> Vec<usize> {
+        let mut at = 0;
+        c.runs()
+            .iter()
+            .map(|r| {
+                let start = at;
+                at += r.len();
+                start
+            })
+            .collect()
+    };
+    let mut spans = vec![(0, n.min(1)), (n.saturating_sub(1), n)];
+    let starts = offsets(a);
+    if starts == offsets(b) {
+        let stops = starts.iter().skip(1).copied().chain([n]);
+        for ((start, stop), (x, y)) in starts.iter().zip(stops).zip(a.runs().iter().zip(b.runs())) {
+            if !same_run(x, y) {
+                spans.push((*start, stop));
+            }
+        }
+    } else {
+        spans.push((0, n));
+    }
+    for (low, high) in spans {
+        let at: Vec<usize> = (low..high).collect();
+        let (p, q) = (la.take(&at), lb.take(&at));
+        if !(p.array_equal(&q, false) || values_equal(&p, &q)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn same_step(a: &NumericCoord, b: &NumericCoord) -> bool {
+    use crate::coords::build::Step;
     match (a.step, b.step) {
-        (None, None) => a.fraction_step.is_none() && b.fraction_step.is_none(),
+        // a blank's exact step as it was given: a tuple equals only a
+        // tuple of the same terms, a Fraction an equal Fraction
+        (None, None) => match (a.fraction_step, b.fraction_step) {
+            (None, None) => true,
+            (Some(Step::Pair(p, q)), Some(Step::Pair(r, s))) => (p, q) == (r, s),
+            (Some(Step::Frac(x)), Some(Step::Frac(y))) => x == y,
+            _ => false,
+        },
         (Some(x), Some(y)) => x.num_eq(y) || (x.is_null() && y.is_null()),
         _ => false,
     }

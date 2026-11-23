@@ -11,6 +11,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use crate::coords::exact_grid::ExactGrid;
+use crate::plan::along::Origin;
 use crate::plan::chunk::{Conflict, Member, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::Bound;
@@ -44,11 +45,12 @@ pub struct Planned {
     /// as dascore's member rows do (`_with_source_range`); None where
     /// the plan's selections withhold it from every row.
     pub ranged: Option<Vec<bool>>,
-    /// Per row: the row states where its source's grid along the
-    /// dimension starts (`_{dim}_source_envelope`): the frame kept its
-    /// untrimmed envelope, a selection left the dimension whole, or the
-    /// plan's selections withhold its range but not its start.
-    pub origins: Vec<bool>,
+    /// Per row: where the row states its samples along the dimension
+    /// count from (`_{dim}_source_envelope`): its source's first label,
+    /// where the frame kept its untrimmed envelope, a selection left the
+    /// dimension whole, or the plan's selections withhold its range but
+    /// not its start; or the first label of a segment a plan cut it from.
+    pub origins: Vec<Origin>,
     /// Per row: its envelope along the dimension is in the units a plan
     /// restated it in, not its source's (`_{dim}_units_source`).
     pub restated: Vec<bool>,
@@ -196,12 +198,38 @@ impl Planned {
         Planned {
             rows: Arc::new(self.rows.take(&rows)),
             ranged: self.ranged.as_deref().map(pick),
-            origins: pick(&self.origins),
+            origins: rows.iter().map(|&i| self.origins[i].clone()).collect(),
             restated: pick(&self.restated),
             members,
             ..self.clone()
         }
     }
+}
+
+/// An origin, or none, as bytes.
+fn put_origin(w: &mut W, o: Option<&Origin>) {
+    match o {
+        None => w.u8(0),
+        Some(Origin::Unknown) => w.u8(1),
+        Some(Origin::Source) => w.u8(2),
+        Some(Origin::Label(b)) => {
+            w.u8(3);
+            w.bound(&Some(b.clone()));
+        }
+        Some(Origin::Unplaced) => w.u8(4),
+    }
+}
+
+/// An origin, or none, back from bytes.
+fn origin(r: &mut R<'_>) -> Read<Option<Origin>> {
+    Ok(match r.u8()? {
+        0 => None,
+        1 => Some(Origin::Unknown),
+        2 => Some(Origin::Source),
+        3 => Some(Origin::Label(r.bound()?.ok_or(Malformed)?)),
+        4 => Some(Origin::Unplaced),
+        _ => return Err(Malformed),
+    })
 }
 
 /// A plan as bytes and back, for pickling a spool of its outputs.
@@ -231,7 +259,10 @@ impl Planned {
         if let Some(r) = &self.ranged {
             flags(&mut w, r);
         }
-        flags(&mut w, &self.origins);
+        w.u64(self.origins.len() as u64);
+        self.origins
+            .iter()
+            .for_each(|o| put_origin(&mut w, Some(o)));
         flags(&mut w, &self.restated);
         w.u64(self.members.len() as u64);
         for held in &self.members {
@@ -244,6 +275,7 @@ impl Planned {
                 w.bound(&m.step);
                 w.u8(u8::from(m.modified));
                 w.opt_str(m.units.as_deref());
+                put_origin(&mut w, m.segment.as_ref());
             }
         }
         let wide = |w: &mut W, x: i128| w.0.extend_from_slice(&x.to_le_bytes());
@@ -315,7 +347,10 @@ impl Planned {
         } else {
             None
         };
-        let (origins, restated) = (flags(&mut r)?, flags(&mut r)?);
+        let origins = (0..r.len()?)
+            .map(|_| origin(&mut r)?.ok_or(Malformed))
+            .collect::<Read<Vec<Origin>>>()?;
+        let restated = flags(&mut r)?;
         let mut members = vec![];
         for _ in 0..r.len()? {
             let mut held = vec![];
@@ -328,6 +363,7 @@ impl Planned {
                     step: r.bound()?,
                     modified: r.u8()? == 1,
                     units: r.opt_str()?,
+                    segment: origin(&mut r)?,
                 });
             }
             members.push(held);
@@ -413,6 +449,7 @@ mod tests {
             step: Some(Bound::Num(1.0)),
             modified,
             units: Some(Arc::from("m")),
+            segment: modified.then_some(Origin::Label(Bound::Num(lo))),
         }
     }
 
@@ -425,7 +462,7 @@ mod tests {
             dim: "distance".into(),
             raw: false,
             ranged: Some(vec![true, false]),
-            origins: vec![false, true],
+            origins: vec![Origin::Unplaced, Origin::Label(Bound::Num(0.5))],
             restated: vec![false, false],
             stretches: vec![
                 Some(Stretch::Exact {
@@ -485,6 +522,13 @@ mod tests {
         assert_eq!(back.members[0].len(), 2);
         assert_eq!(back.members[0][0].lo, Bound::Num(2.0));
         assert_eq!((&back.ranged, &back.origins), (&plan.ranged, &plan.origins));
+        let segments = |p: &Planned| {
+            p.members[0]
+                .iter()
+                .map(|m| m.segment.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(segments(&back), segments(&plan));
         assert!(Planned::decode(&plan.encode()[..20]).is_err());
         let broken: [fn(&mut Planned); 5] = [
             |p| p.origins.truncate(1),

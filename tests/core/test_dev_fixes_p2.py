@@ -2,7 +2,8 @@
 dascore: coordinate edge cases and decimation factors, the spool verbs'
 refusals, selection bounds stated on the samples kept, mixed kinds of
 time planned and presented kind by kind, members a selection emptied
-left out, units columns of objects, equality by what spools load, and
+left out, re-chunks counting members from their restated origins and
+segments, units columns of objects, equality by what spools load, and
 chunk and merge ids by what was done.
 """
 
@@ -296,6 +297,102 @@ class TestEmptiedMembers:
         both(run)
 
 
+def _metres_beside_feet(dc, runs=False):
+    """Six channels in metres, then six a step on in feet, those in two
+    runs a hole apart where `runs`.
+    """
+    coords = {"distance": np.arange(6.0), "time": np.arange(2.0)}
+    metres = dc.Patch(
+        data=np.arange(12.0).reshape(6, 2), coords=coords, dims=("distance", "time")
+    )
+    metres = metres.set_units(distance="m")
+    later = metres.update_coords(distance_min=6.0)
+    if runs:
+        parts = [dc.get_coord(start=x, step=1.0, shape=(3,)) for x in (6.0, 10.3)]
+        later = later.update_coords(distance=dc.core.concat_coords(*parts))
+    return dc.spool([metres, later.convert_units(distance="ft")])
+
+
+def _in_runs(dc):
+    """One patch whose time holds two runs, the second half a step off."""
+    runs = [dc.get_coord(start=x, step=1.0, shape=(6,)) for x in (0.0, 10.5)]
+    coords = {"distance": [0.0], "time": dc.core.concat_coords(*runs)}
+    return dc.spool(
+        [dc.Patch(data=np.arange(12.0)[None], coords=coords, dims=("distance", "time"))]
+    )
+
+
+class TestRechunkOrigins:
+    """A re-chunk counts a member's samples from its source's first label in
+    the units the plan restated it in, or from its segment's first label.
+    """
+
+    @pytest.mark.parametrize("select", [{}, {"time": (1.0, 1.0)}])
+    def test_metres_beside_feet(self, select):
+        """A third chunk of metres beside feet keeps every sample."""
+
+        def chunked(dc):
+            spool = _metres_beside_feet(dc).select(**select)
+            spool = spool.chunk(distance=3, keep_partial=True)
+            return list(spool.chunk(distance=4, keep_partial=True).chunk(distance=None))
+
+        both(chunked)
+
+    def test_later_segment(self):
+        """A third chunk keeps a later segment's labels and samples."""
+
+        def chunked(dc):
+            spool = _in_runs(dc).chunk(time=4, keep_partial=True)
+            twice = spool.chunk(time=2.5, keep_partial=True)
+            return [list(x) for x in (spool, twice, twice.chunk(time=None))]
+
+        both(chunked)
+
+    def test_later_segment_in_feet(self):
+        """A segment restated in metres counts from its own first label."""
+
+        def chunked(dc):
+            spool = _metres_beside_feet(dc, runs=True).chunk(
+                distance=3, keep_partial=True
+            )
+            return list(spool.chunk(distance=4, keep_partial=True).chunk(distance=None))
+
+        both(chunked)
+
+
+def _rounded_runs(dc):
+    """Two channels along two runs of time a step of 2.5 ns rounds."""
+    start = np.datetime64("2024-01-01", "ns")
+    step = Fraction(1, 400_000_000)
+    runs = [
+        dc.get_coord(start=start + np.timedelta64(x, "ns"), step=step, shape=(8,))
+        for x in (0, 40)
+    ]
+    coords = {"distance": [0.0, 1.0], "time": dc.core.concat_coords(*runs)}
+    data = np.arange(32.0).reshape(2, 16)
+    return dc.spool([dc.Patch(data=data, coords=coords, dims=("distance", "time"))])
+
+
+class TestRechunkRoundedSegments:
+    """A member cut from a segment whose step is rounded off its spacing
+    counts its samples from nowhere, even where a selection on another
+    dimension withholds every row's range.
+    """
+
+    def test_under_a_selection_on_distance(self):
+        """A third chunk keeps every sample the selection keeps."""
+
+        def chunked(dc):
+            spool = _rounded_runs(dc).chunk(
+                time=np.timedelta64(10, "ns"), keep_partial=True
+            )
+            spool = spool.select(distance=(1.0, 1.0))
+            spool = spool.chunk(time=np.timedelta64(7, "ns"), keep_partial=True)
+            return list(spool.chunk(time=None))
+
+        both(chunked)
+
+
 class TestUnitsColumns:
     """A units column holds objects, None where no unit is stated."""
 
@@ -440,3 +537,59 @@ class TestOutputIds:
             return [p.attrs.data_id for p in [*chunked, *joined]]
 
         both(run)
+
+
+def _timed_kinds(dc, units=("m", "m", "m")):
+    """Patches along distance, timed in absolute times, numbers, then
+    absolute times again, their distance in `units`.
+    """
+    second = np.timedelta64(1, "s")
+    dates = np.datetime64("2024-01-01") + np.arange(5) * second
+    times = [dates, np.arange(5.0), dates + 10 * second]
+    patches = [
+        dc.Patch(
+            data=np.zeros((2, 5)),
+            coords={"time": t, "distance": np.arange(2.0) + 2 * k},
+            dims=("distance", "time"),
+        ).set_units(distance=u)
+        for k, (t, u) in enumerate(zip(times, units, strict=True))
+    ]
+    return dc.spool(patches)
+
+
+class TestKindParts:
+    """A plan or report along one dimension parts its rows by the kinds of
+    every coordinate they hold in several, each part as a spool of it alone.
+    """
+
+    @pytest.mark.parametrize("length", [None, 2.0])
+    def test_chunk_along_another_dimension(self, length):
+        """Rows timed in absolute times beside numbers chunk along distance
+        kind by kind.
+        """
+
+        def chunked(dc):
+            spool = _timed_kinds(dc).chunk(distance=length)
+            return spool.get_contents(), list(spool)
+
+        both(chunked)
+
+    def test_units_respelled_before_parting(self):
+        """Metres and feet respell to one unit over every row before the
+        rows part by the kind of their time.
+        """
+
+        def chunked(dc):
+            spool = _timed_kinds(dc, ("m", "ft", "m")).chunk(distance=None)
+            return spool.get_contents(), list(spool)
+
+        both(chunked)
+
+    @pytest.mark.parametrize("report", ["get_gaps", "get_coverage"])
+    def test_reports_along_another_dimension(self, report):
+        """Gaps and coverage along distance, kind by kind."""
+        both(lambda dc: getattr(_timed_kinds(dc), report)("distance"))
+
+    def test_concatenate_along_another_dimension(self):
+        """A concatenation along distance over rows of two kinds of time."""
+        both(lambda dc: list(_timed_kinds(dc).concatenate(distance=None)))

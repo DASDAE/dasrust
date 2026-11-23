@@ -94,8 +94,12 @@ def select_params(rng, coord):
     if np.dtype(coord.dtype).kind == "U" and choice < 0.5:
         patterns = ["a*", "x?", "[ab]*", "[^a]*", "*", "[z-a]", "[abc", "été", "nope"]
         if rng.random() < 0.3:
-            return {"args": re.compile(_pick(rng, ["^a", "b$", "x\\d+"]))}
-        return {"args": _pick(rng, patterns)}
+            pattern = re.compile(_pick(rng, ["^a", "b$", "x\\d+"]))
+        else:
+            pattern = _pick(rng, patterns)
+        # dascore matches a pattern against rows of labels of several
+        # dimensions, which raises TypeError (reported)
+        return {"args": pattern if coord.ndim == 1 else (None, None)}
     n = coord.shape[0] if coord.shape else 0
     if choice < 0.35:
         return {"args": (_value(rng, coord), _value(rng, coord))}
@@ -260,6 +264,10 @@ def snap_params(rng, coord):
         out["max_shift"] = _pick(rng, [0.1, 0.5, 2, 10])
     if rng.random() < 0.5:
         out["warn"] = True
+    if coord.ndim > 1:
+        # dascore snaps labels of several dimensions onto a step's grid by
+        # their offsets from the first row, which collide (reported)
+        out.pop("step", None)
     return out
 
 
@@ -304,6 +312,12 @@ def next_params(rng, coord):
             "samples": True,
             **flags,
         }
+    step = coord.step
+    if step is not None and len(coord) == 1 and not bool(step != step * 0):
+        # dascore divides by a zero step indexing one sample by value: an
+        # absolute value asks an int for an array (TypeError), a relative one
+        # casts 0/0 to int64's least value (reported); by samples it answers
+        return {"value": 0, "samples": True, **flags}
     if flags["relative"]:
         return {"value": _offset(rng, coord), **flags}
     value = _value(rng, coord)
@@ -312,6 +326,10 @@ def next_params(rng, coord):
     if value is ... and not _time(coord):
         # a time asked of a coordinate of numbers, which numpy refuses
         value = np.datetime64("2020-01-01")
+    if isinstance(value, float) and value != value and coord.evenly_sampled:
+        # dascore casts a NaN's position on a grid to int64's least value
+        # (reported)
+        value = None
     if value is None or value is ...:
         value = _labels(coord)[:2] if len(_labels(coord)) else 0
     return {"value": value, **flags}
@@ -447,9 +465,20 @@ MOST_SAMPLES = 10**6
 
 
 def _too_big(value) -> bool:
-    """Whether a step's result holds a coordinate past MOST_SAMPLES."""
+    """
+    Whether a step's result holds a coordinate past MOST_SAMPLES, or evenly
+    spaced unsigned labels past int64 (a wrapped subtraction makes them),
+    which dascore puts on no grid (reported).
+    """
     coord = _coord_of(value)
-    return coord is not None and int(np.prod(coord.shape)) > MOST_SAMPLES
+    if coord is None:
+        return False
+    if int(np.prod(coord.shape)) > MOST_SAMPLES:
+        return True
+    if np.dtype(coord.dtype).kind != "u" or len(labels := _labels(coord)) < 2:
+        return False
+    past = int(np.max(labels)) > np.iinfo(np.int64).max
+    return past and len(set(np.diff(labels.astype(object)).tolist())) == 1
 
 
 def chain(seed: int, ops=OPS):

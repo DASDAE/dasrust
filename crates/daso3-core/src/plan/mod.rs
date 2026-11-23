@@ -13,6 +13,7 @@ pub mod derived;
 pub mod emptied;
 pub mod grids;
 pub mod intervals;
+pub mod kinds;
 pub mod lattice;
 pub mod numbers;
 pub mod planner;

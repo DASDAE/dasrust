@@ -305,9 +305,14 @@ dascore = "eeabf48902c23d89d7f3c2522b9a658ea62bd05a"
 "dascore.utils.chunk_plan._normalize_chunk_units" = "34c6f4fe7c0c3945adcf49550fb796b1"
 "dascore.utils.chunk_plan._integer_ticks" = "4f27956b852bf065927473e284d44fae"
 "dascore.utils.chunk_plan._sample_lattices" = "b8888c3bae397e7aabea3533a2fe4fd9"
+"dascore.utils.chunk_plan._in_row_units" = "f12203ef1bde2dba03db6470b584eb18"
 "dascore.utils.chunk_plan.with_runs" = "b27139ef2a86bdcfeb934f7bd9cac78c"
 "dascore.core.spool.Spool._with_runs" = "61867069d52c6dd5f5dbc6b2fcaec542"
 "dascore.utils.chunk_plan._stretches" = "fb251f08963bf7519e47420788a302a0"
+
+["crates/daso3-core/src/plan/kinds.rs"]
+"dascore.utils.chunk_plan._kind_parts" = "3d4d0e1008c9547b0f335eb3ad8f405d"
+"dascore.utils.chunk_plan._value_family" = "6fa4988d7ee2d363d7a48c57cabd940d"
 
 ["crates/daso3-core/src/plan/cells.rs"]
 "dascore.utils.chunk_plan._cell_labels" = "229eb44694008433dfd0d3a1ac252c54"

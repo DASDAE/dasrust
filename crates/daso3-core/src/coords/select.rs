@@ -158,7 +158,9 @@ pub fn select_range(
         let open = |b: Bound| -> Result<bool> {
             Ok(compatible(coord, b, false)?.is_none_or(|v| v.is_null()))
         };
-        if !(open(bounds.0)? && open(bounds.1)?) {
+        // both read first, as dascore reads each before asking
+        let (low, high) = (open(bounds.0)?, open(bounds.1)?);
+        if !(low && high) {
             return Err(Error::coord(BLANK_QUERY));
         }
         return Ok((Chosen::Same, Indexer::Slice(Slice::ALL)));

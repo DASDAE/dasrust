@@ -336,11 +336,13 @@ fn column<'py>(py: Python<'py>, values: &[Value]) -> PyResult<Bound<'py, PyAny>>
 /// A coverage column as dascore's frame holds it: one dtype where its cells
 /// share one, else numbers as numpy's scalars and durations as numpy's
 /// (steps) or pandas' (gap totals), as dascore takes them from each kind's
-/// arrays.
+/// arrays; the numbers at `spanned` as Python's, a span less itself (a
+/// cell without gaps) of pandas' minimum and maximum.
 fn arrayed<'py>(
     py: Python<'py>,
     values: &[Value],
     numpy_durations: bool,
+    spanned: &[bool],
 ) -> PyResult<Bound<'py, PyAny>> {
     let one = column(py, values)?;
     if !one.getattr("dtype")?.getattr("kind")?.eq("O")? {
@@ -349,7 +351,9 @@ fn arrayed<'py>(
     let np = numpy(py)?;
     let items = values
         .iter()
-        .map(|v| match v {
+        .zip(spanned.iter().chain(std::iter::repeat(&false)))
+        .map(|(v, &spanned)| match v {
+            Value::Float(x) if spanned => Ok(x.into_pyobject(py)?.into_any()),
             Value::Duration(Some(t)) if numpy_durations => {
                 np.getattr("timedelta64")?.call1((*t, "ns"))
             }
@@ -609,9 +613,10 @@ pub fn get_coverage<'py>(
         np.getattr(sum)?.call1((array,))?.extract()
     };
     let mut columns: [Vec<Value>; 5] = Default::default();
-    let (mut lost, mut groups, mut first) = (vec![], vec![], vec![]);
+    let (mut lost, mut groups, mut first, mut gapless) = (vec![], vec![], vec![], vec![]);
     for cell in &rep.cells {
         let gaps = cell.gap_count();
+        gapless.push(gaps == 0);
         let low = label(cell, cell.low_ticks, cell.low);
         let high = label(cell, cell.high_ticks, cell.high);
         let step = cell.step_ticks.filter(|_| !cell.step.is_nan());
@@ -661,7 +666,7 @@ pub fn get_coverage<'py>(
     }
     let [lo, hi, steps, span, total] = columns;
     let span = column(py, &span)?;
-    let total = arrayed(py, &total, false)?;
+    let total = arrayed(py, &total, false, &gapless)?;
     let covered = span.sub(&total)?;
     let to_float = python!(py, "dascore.utils.time", "to_float")?;
     // seconds of durations, the floats as they are
@@ -688,7 +693,7 @@ pub fn get_coverage<'py>(
     let mut out = vec![
         (names[0].clone(), column(py, &lo)?),
         (names[1].clone(), column(py, &hi)?),
-        (names[2].clone(), arrayed(py, &steps, true)?),
+        (names[2].clone(), arrayed(py, &steps, true, &[])?),
         ("span".into(), span),
         ("gap_total".into(), total),
         ("covered".into(), covered),

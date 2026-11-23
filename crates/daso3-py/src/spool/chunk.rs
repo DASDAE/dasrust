@@ -17,7 +17,7 @@ use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::defs::{Bound as End, RunRow};
 use daso3_core::relation::{Relation, Resolver};
-use daso3_core::values::Num;
+use daso3_core::values::{Num, TimeTy};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
@@ -160,7 +160,7 @@ impl<'py> PyHost<'py> {
 }
 
 /// A length coerced as `_coerce_length_overlap` does: a duration for a
-/// time-like dimension, else the number as given.
+/// time-like dimension, else the number as given, a duration still one.
 fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
     let py = x.py();
     let value = if time {
@@ -168,7 +168,13 @@ fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
     } else {
         x.clone()
     };
-    num_of(&value)?.ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("a length is needed"))
+    let num = num_of(&value)?
+        .ok_or_else(|| pyo3::exceptions::PyTypeError::new_err("a length is needed"))?;
+    let duration = value.is_instance(&numpy(py)?.getattr("timedelta64")?)?;
+    Ok(match num.int_value() {
+        Some(ns) if duration && !time => Num::Time(ns as i64, TimeTy::ns(true)),
+        _ => num,
+    })
 }
 
 impl Host for PyHost<'_> {

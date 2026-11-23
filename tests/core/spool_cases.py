@@ -5,8 +5,9 @@ A case is a few stations' patches: dims from (distance, time, channel),
 time held as datetimes of two units, durations, float seconds or integers,
 steps exact and fractional or no step at all, a station now and then
 without time beside the others, distance ascending or descending in metres,
-feet or no units, distance or time now and then in two runs a hole apart,
-a coordinate riding time, data of three dtypes, and attrs with tags,
+feet or no units, distance or time now and then in two runs a hole apart
+(the later on the earlier's grid or half a step off it), a coordinate
+riding time, data of three dtypes, and attrs with tags,
 missing values and one name holding a number in some patches and text in
 others.
 It is materialized as a memory spool, or as DASDAE files dascore writes
@@ -14,7 +15,8 @@ and indexes, each run reading its own copy. A chain runs 1-6 spool
 operations on it: selections of every attr form, coordinate ranges
 absolute, relative and in samples, unselect, sort, indexing, chunk with
 each of its options (along distance too, so a re-plan meets metres
-beside feet), selections of the rider, concatenate, union with a second
+beside feet), re-chunks of re-chunks along distance or time, then
+joined, selections of the rider, concatenate, union with a second
 generated spool, the gap and coverage reports and map. An update
 chain edits a directory's files between operations (adds, rewrites,
 touches, deletes, renames, folder moves and files no reader reads) and
@@ -29,6 +31,7 @@ from pathlib import Path
 
 import dascore
 import numpy as np
+import pandas as pd
 from dascore.units import get_quantity
 from dascore.utils.gaps import GapTolerance
 
@@ -119,6 +122,10 @@ def spool_case(seed: int) -> dict:
     for spec in patches:
         spec["runs"] = _pick(apart, [None, None, None, "distance", "time"])
         spec["rider"] = bool(apart.random() < 0.2)
+    # so does where a later run starts: on the earlier one's grid, or off it
+    off = np.random.default_rng([seed, 6])
+    for spec in patches:
+        spec["hole"] = _pick(off, [2.0, 2.5])
     return {"patches": patches, "where": where}
 
 
@@ -139,7 +146,7 @@ def build_patch(dc, spec):
     if "channel" in spec["dims"]:
         coords["channel"] = np.arange(counts["channel"])
     if (name := spec.get("runs")) in coords:
-        coords[name] = _two_runs(dc, coords[name])
+        coords[name] = _two_runs(dc, coords[name], spec.get("hole", 2.0))
     shape = tuple(counts[d] for d in spec["dims"])
     data = (np.arange(np.prod(shape)).reshape(shape) % 7).astype(spec["dtype"])
     patch = dc.Patch(data=data, coords=coords, dims=spec["dims"], attrs=spec["attrs"])
@@ -149,16 +156,17 @@ def build_patch(dc, spec):
     return patch
 
 
-def _two_runs(dc, values):
-    """An even grid as two runs, the second a hole of two steps on; other
-    labels as they are.
+def _two_runs(dc, values, hole=2.0):
+    """An even grid as two runs, the second a hole of `hole` steps on (two
+    for integers); other labels as they are.
     """
     steps = np.diff(values)
     if len(values) < 4 or not (steps == steps[0]).all():
         return values
     half = len(values) // 2
     joined = dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
-    parts = (values[:half], values[half:] + 2 * steps[0])
+    hole = hole if values.dtype.kind != "i" else 2
+    parts = (values[:half], values[half:] + hole * steps[0])
     return joined(*[dc.get_coord(data=x) for x in parts])
 
 
@@ -308,6 +316,22 @@ def s_chunk_distance(rng, case):
     return ("chunk", {"distance": length}, options)
 
 
+def s_rechunk(rng, case):
+    """
+    Chunk along distance or time, again by another length, then join: a
+    re-chunk of a re-chunk over metres beside feet, or across runs.
+    """
+    dim = _pick(rng, ["distance", "time"])
+    if dim == "distance":
+        sizes = [0.5, 1.5, 2.0, 1.0, get_quantity("3 ft")]
+        lengths = [_pick(rng, sizes) for _ in range(2)]
+    else:
+        lengths = [_length(rng, case) for _ in range(2)]
+    options = {"keep_partial": True, "on_missing_dim": "drop"}
+    steps = [("chunk", {dim: x}, options) for x in lengths]
+    return [*steps, ("chunk", {dim: None}, {"on_missing_dim": "drop"})]
+
+
 def s_unselect(rng, case):
     """An attr selection's complement."""
     stations = sorted({p["attrs"]["station"] for p in case["patches"]})
@@ -436,6 +460,16 @@ def spool_chain(seed: int):
     for k in range(len(steps)):
         if apart.random() < 0.15:
             steps[k] = _pick(apart, [s_select_rider, s_chunk_distance])(apart, case)
+    # so do re-chunks of re-chunks, of patches in memory and after no
+    # sample selection, which daso3 does not follow yet there: a
+    # directory's members merge from the index in dascore, without their
+    # history and with numpy's steps, and the empty outputs of windows a
+    # sample selection leaves empty share one data id
+    again = np.random.default_rng([seed, 5])
+    if again.random() < 0.2 and case["where"] == "memory":
+        at = int(again.integers(len(steps) + 1))
+        if not any(s[2].get("samples") for s in steps[:at]):
+            steps[at:at] = s_rechunk(again, case)
     return case, steps
 
 
@@ -483,16 +517,6 @@ def _other(dc, seed, root):
     return build_spool(dc, case, None if root is None else root / f"other{seed}")
 
 
-def _mixed_times(spool) -> bool:
-    """
-    Whether the spool's rows hold time in several kinds, as a union can
-    make them, where a plan partitions its rows otherwise than dascore's
-    (docs/deviations.md).
-    """
-    contents = spool.get_contents()
-    return "time_min" in contents and contents["time_min"].dtype == object
-
-
 def _unchecked(spool, done) -> bool:
     """
     Whether a plan meets dascore's check for members a selection emptied
@@ -510,6 +534,19 @@ def _unchecked(spool, done) -> bool:
     return False
 
 
+def _stepless_numbers(spool) -> bool:
+    """
+    Whether a row timed in numbers shows its missing step as NaT beside
+    absolute times, which dascore's planner fails to coerce to a number
+    (TypeError from `_kind_parts`; reported, not followed).
+    """
+    contents = spool.get_contents()
+    if contents.get("time_min") is None or contents["time_min"].dtype != object:
+        return False
+    rows = zip(contents["time_min"], contents["time_step"], strict=True)
+    return any(isinstance(lo, float) and step is pd.NaT for lo, step in rows)
+
+
 def _step(dc, spool, step, rng, root):
     """One chain step: the spool it leaves, and any report it makes."""
     name, args, kwargs = step
@@ -519,8 +556,6 @@ def _step(dc, spool, step, rng, root):
         return spool.unselect(**args), None
     if name == "sort":
         return spool.sort(args), None
-    if name in ("chunk", "concatenate", "gaps", "coverage") and _mixed_times(spool):
-        return spool, None
     if name == "chunk":
         return spool.chunk(**args, **kwargs), None
     if name == "concatenate":
@@ -578,8 +613,11 @@ def run_spool_chain(dc, case, steps, root=None):
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
         planned = step[0] in ("chunk", "concatenate")
-        if _plan_accident(case, steps[:k], step) or (
-            planned and _unchecked(spool, steps[:k])
+        parted = step[0] in ("chunk", "gaps", "coverage")
+        if (
+            _plan_accident(case, steps[:k], step)
+            or (planned and _unchecked(spool, steps[:k]))
+            or (parted and _stepless_numbers(spool))
         ):
             out.append(_seen(spool))
             continue

@@ -860,12 +860,13 @@ fn no_segments<T: Label>(
         let msg = "Could not chunk. No segments with sufficient length found.";
         return Error::text(Kind::NoOutput, msg);
     }
-    // the longest stretch, in the partition's own unit
+    // the longest stretch, in the partition's own unit: numpy's argmax, so
+    // the first stepless one where any is
     let mut best: Option<(usize, f64)> = None;
     for p in 0..n_parts {
         let span = planner.parts.high[p].minus(planner.parts.low[p]).f()
             + planner.parts.step[p].map_or(f64::NAN, |s| s.abs().as_f64());
-        if best.is_none_or(|(_, b)| span > b || (b.is_nan() && !span.is_nan())) {
+        if best.is_none_or(|(_, b)| !b.is_nan() && (span.is_nan() || span > b)) {
             best = Some((p, span));
         }
     }

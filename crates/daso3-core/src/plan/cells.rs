@@ -9,7 +9,7 @@ use arrow_array::Array;
 
 use super::along::Read;
 use super::lattice::Label;
-use crate::relation::{AttrValues, Relation};
+use crate::relation::{AttrValues, Relation, Resolver};
 
 /// `np.searchsorted(array, key, side="right")` with numpy's own binary
 /// search, which a block of a non-monotonic array answers as numpy does.
@@ -362,11 +362,14 @@ pub fn structure(rel: &Relation, read: &Read, positions: &[usize]) -> Vec<Vec<Ke
         .iter()
         .map(|&i| {
             let mut key = vec![Key::text(r.dims.is_valid(i).then(|| r.dims.value(i)))];
+            // a plan's output states a definition only by a value identity
+            let output = r.resolver.value(i) == Resolver::Plan as u8;
             for d in &others {
                 let def = rel
                     .coords_named(d)
                     .find(|c| c.held(i))
-                    .map(|c| rel.defs.get(c.def.value(i)).key.clone());
+                    .map(|c| rel.defs.get(c.def.value(i)).key.clone())
+                    .filter(|k| !output || k.starts_with("fp:"));
                 key.push(match def {
                     Some(k) => Key::Str(k),
                     None => Key::Missing,

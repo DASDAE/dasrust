@@ -15,7 +15,7 @@ use super::grids::{Grid, GridRows, fit_grids};
 use super::intervals::{Refusal, get_intervals};
 use super::lattice::{Label, Lattice};
 use super::numbers::{np_max, np_min, num_less, num_max, search, t_max, t_min, whole};
-use crate::error::{Error, Kind, Result};
+use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::defs::Terms;
 use crate::values::Num;
 use crate::values::exact::checked_floor_div;
@@ -822,7 +822,18 @@ impl<T: Label> Planner<T> {
         // gridded slots, with each window's first and last position
         let mut pending: Vec<(usize, Vec<i64>, Vec<i64>)> = vec![];
         let mut next_id = 0i64;
-        let below = |length: Num, step: Option<Num>| step.is_some_and(|s| length.lt(s.abs()));
+        let time = self.kinds.time;
+        let below = |length: Num, step: Option<Num>| -> Result<bool> {
+            let Some(step) = step else { return Ok(false) };
+            if length.is_time() && !time {
+                // numpy has no comparison of a duration with a number
+                let template = "ufunc 'less' did not contain a loop with signature matching \
+                                types ({!r}, {!r}) -> None";
+                let args = vec![Arg::DType(length.dtype()), Arg::DType(step.dtype())];
+                return Err(Error::new(Kind::Type, template, args));
+            }
+            Ok(length.lt(step.abs()))
+        };
         for part in 0..n_parts.min(stop_at) {
             plan.first_id[part] = next_id;
             let step = self.parts.step[part];
@@ -831,7 +842,7 @@ impl<T: Label> Planner<T> {
                 let (firsts, lasts) = match cuts {
                     None => (vec![0], vec![grid.count() - 1]),
                     Some(cuts) => {
-                        plan.sub_sample[part] = below(cuts[part].length, step);
+                        plan.sub_sample[part] = below(cuts[part].length, step)?;
                         match self.grid_windows(grid, cuts[part], keep) {
                             Ok(x) => x,
                             Err(Refusal::Short | Refusal::ShortStep) => continue,
@@ -862,7 +873,7 @@ impl<T: Label> Planner<T> {
                 None => (vec![low], vec![high]),
                 Some(cuts) => {
                     let cut = cuts[part];
-                    plan.sub_sample[part] = below(cut.length, step);
+                    plan.sub_sample[part] = below(cut.length, step)?;
                     // interval arithmetic is over (direction-free) envelope
                     // values; a descending coordinate's negative step would
                     // invert the final partial interval

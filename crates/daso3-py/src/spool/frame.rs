@@ -340,10 +340,16 @@ fn mapped<'py>(
                 let items = (0..n)
                     .map(|i| match at(i) {
                         Some((c, b)) => value_object(py, b, c.family, i, which, texts),
-                        // a part's null, and objects' own: None where held
+                        // a part's null, and objects' own: None where held,
+                        // but a number's end NaN (`_add_envelope_objects`)
                         None => Ok(match typed[i] {
                             Typed::Datetime | Typed::Timedelta => nat.clone(),
-                            Typed::Objects if holding[i].is_some() => py.None().into_bound(py),
+                            Typed::Objects
+                                if holding[i]
+                                    .is_some_and(|c| c.family != Family::Num || which == 2) =>
+                            {
+                                py.None().into_bound(py)
+                            }
                             _ => nan.clone(),
                         }),
                     })

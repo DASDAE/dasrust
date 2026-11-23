@@ -175,23 +175,6 @@ class TestWalk:
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where daso3 differs."""
 
-    def test_rider_rounding_per_row(self):
-        """An integer rider's ends are its labels beside a float rider."""
-
-        def patches(dc):
-            riders = [np.arange(5) * 10, np.arange(5) * 0.25 + 1.0]
-            coords = [{"x": np.arange(5), "y": ("x", y)} for y in riders]
-            return [dc.Patch(data=np.zeros(5), coords=c, dims=("x",)) for c in coords]
-
-        def ends(dc, spool):
-            return spool.select(x=(1, 2)).get_contents()[["y_min", "y_max"]].values
-
-        alone = [ends(dascore, dascore.spool([p]))[0] for p in patches(dascore)]
-        mixed = ends(dascore, dascore.spool(patches(dascore)))
-        assert mixed[0].tolist() != alone[0].tolist()
-        out = ends(daso3, daso3.spool(patches(daso3)))
-        assert out.tolist() == np.array(alone).tolist()
-
     def test_float32_envelopes_present_as_float64(self):
         """After a relative selection, float32 envelopes present as float64."""
 
@@ -223,12 +206,9 @@ class TestSpoolSelection:
 
 @pytest.fixture
 def dasdae_file(tmp_path):
-    """A DASDAE file, read once by dascore so its reader's default snap is
-    cached from dascore's own signature.
-    """
+    """A DASDAE file."""
     path = tmp_path / "x.h5"
     dascore.write(dascore.get_example_patch(), path, "DASDAE")
-    dascore.read(path)
     return path
 
 
@@ -276,48 +256,6 @@ class TestReaders:
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
-def _station(dc, scale=1.0):
-    """Two patches along float time, their data scaled."""
-    return dc.spool(
-        [
-            dc.Patch(
-                data=np.arange(6.0) * scale,
-                coords={"time": np.arange(6) * 0.1 + start},
-                dims=("time",),
-                attrs={"station": "S1"},
-            )
-            for start in (0.0, 1.0)
-        ]
-    )
-
-
-class TestSpoolEquality:
-    """Spool equality compares the data ids rows state."""
-
-    def test_different_data_differ(self):
-        """Spools over different data with equal metadata are equal in dascore
-        and differ in daso3.
-        """
-        assert _station(dascore) == _station(dascore, 2.0)
-        assert _station(daso3) != _station(daso3, 2.0)
-        spool = _station(daso3)
-        assert spool == daso3.spool(list(spool))
-        # a patch made in memory draws its data id afresh
-        assert _station(dascore) == _station(dascore)
-        assert _station(daso3) != _station(daso3)
-
-    def test_trimmed_views_compare_as_in_dascore(self):
-        """A trimmed view's rows state no data ids, so two of one spool are
-        equal, in both.
-        """
-
-        def compared(dc):
-            spool = _station(dc)
-            return spool.select(time=(0.2, 1.3)) == spool.select(time=(0.2, 1.3))
-
-        assert both(compared).value is True
-
-
 def _twelve(dc):
     """Twelve patches along x, the last stating x in metres and a station
     no other states.
@@ -333,17 +271,6 @@ def _twelve(dc):
 class TestContents:
     """get_contents types a column by its kind, not by the rows selected."""
 
-    @pytest.mark.parametrize("count", [1, 3, 12])
-    def test_units_are_objects(self, count):
-        """A units column holds objects, None where no unit is stated, where
-        dascore's dtype follows how many rows are selected.
-        """
-        units = _twelve(daso3)[:count].get_contents()["x_units"]
-        assert units.dtype == object
-        assert units.tolist() == [None] * min(count, 11) + ["m"] * (count == 12)
-        expected = {1: "object", 3: "float64", 12: "str"}[count]
-        assert str(_twelve(dascore)[:count].get_contents()["x_units"].dtype) == expected
-
     def test_attrs_keep_their_kind(self):
         """An attr no selected row states keeps its kind's dtype, where
         dascore's falls back to objects.
@@ -354,119 +281,9 @@ class TestContents:
         assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
         assert str(mine["station"].dtype) == "str"
 
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {"time": (1, None), "samples": True},
-            {"time": (1, None), "relative": True},
-        ],
-    )
-    def test_stepless_numbers_beside_durations(self, kwargs):
-        """After a sample or relative selection, stepless numbers beside
-        durations state no step, where dascore shows NaT's integer.
-        """
-
-        def selected(dc):
-            times = [np.arange(5) * np.timedelta64(1, "s"), np.array([0.0, 1, 3, 4, 7])]
-            patches = [
-                dc.Patch(data=np.zeros(5), coords={"time": t}, dims=("time",))
-                for t in times
-            ]
-            return dc.spool(patches).select(**kwargs)
-
-        theirs, mine = selected(dascore), selected(daso3)
-        assert theirs.get_contents()["time_step"].iloc[1] == np.iinfo(np.int64).min
-        assert np.isnan(mine.get_contents()["time_step"].iloc[1])
-        both(lambda dc: list(selected(dc)))
-
-
-def _along_time(dc, time):
-    """A patch of five samples along these times."""
-    return dc.Patch(data=np.zeros(5), coords={"time": time}, dims=("time",))
-
-
-def _mixed(dc, durations=False):
-    """Two float-time patches a gap apart, beside absolute times or
-    durations.
-    """
-    second = np.timedelta64(1, "s")
-    other = np.arange(5) * second
-    if not durations:
-        other = np.datetime64("2024-01-01") + other
-    floats = [_along_time(dc, np.arange(5.0) + start) for start in (0.0, 10.0)]
-    return dc.spool([_along_time(dc, other), *floats])
-
-
-class TestPlanningFamilies:
-    """chunk, get_gaps and get_coverage read each row in its own family."""
-
-    @pytest.mark.parametrize("durations", [False, True])
-    def test_chunk_plans_each_family(self, durations):
-        """Where dascore raises, each family's rows chunk as a spool of their
-        own would.
-        """
-        with pytest.raises((dascore.exceptions.ChunkError, TypeError)):
-            _mixed(dascore, durations).chunk(time=None)
-        mixed = _mixed(daso3, durations)
-        out = list(mixed.chunk(time=None))
-        alone = list(daso3.spool(list(mixed)[1:]).chunk(time=None))
-        assert len(out) == 1 + len(alone)
-        for mine, theirs in zip(out[1:], alone, strict=True):
-            assert_same(run(lambda p=theirs: p.coords), run(lambda p=mine: p.coords))
-            np.testing.assert_array_equal(mine.data, theirs.data)
-
-    def test_reports_cover_each_family(self):
-        """The float rows' gap and coverage, which dascore leaves out, as
-        for those rows alone.
-        """
-        assert len(_mixed(dascore).get_gaps()) == 0
-        gaps = _mixed(daso3).get_gaps()
-        alone = daso3.spool(list(_mixed(daso3))[1:]).get_gaps()
-        assert len(gaps) == 1
-        assert gaps["time_min"].tolist() == alone["time_min"].tolist()
-        assert len(_mixed(dascore).get_coverage()) == 1
-        assert len(_mixed(daso3).get_coverage()) == 2
-
-    def test_durations_beside_numbers_report(self):
-        """Where dascore raises dascore's float() TypeError, daso3 reports."""
-        with pytest.raises(TypeError, match="Timedelta"):
-            _mixed(dascore, durations=True).get_gaps()
-        assert len(_mixed(daso3, durations=True).get_gaps()) == 1
-        assert len(_mixed(daso3, durations=True).get_coverage()) == 2
-
-
-def _two_channels(dc, step=0.1):
-    """Patches of two channels along float time, end to end."""
-    return dc.spool(
-        [
-            dc.Patch(
-                data=np.ones((2, 6)) * k,
-                coords={"distance": [0.0, 1.0], "time": (np.arange(6) + k * 6) * step},
-                dims=("distance", "time"),
-            )
-            for k in range(3)
-        ]
-    )
-
 
 class TestPlanAccidents:
     """Re-planned members load as the plain path loads them."""
-
-    def test_members_cut_on_the_plan_dimension(self):
-        """A member a relative selection emptied concatenates as the patch
-        the spool loads does, where dascore cuts it on every dimension and
-        raises.
-        """
-
-        def selected(dc):
-            patch = _two_channels(dc, 2.0)[0]
-            return dc.spool([patch]).select(time=(1, 1), relative=True)
-
-        with pytest.raises(dascore.exceptions.CoordError):
-            list(selected(dascore).concatenate(rank=None))
-        out = [p.shape for p in selected(daso3).concatenate(rank=None)]
-        loaded = daso3.spool(list(selected(daso3))).concatenate(rank=None)
-        assert out == [p.shape for p in loaded] == [(2, 0, 1)]
 
     def test_rider_of_a_replanned_dimension(self):
         """A rider of time, re-chunked along time after a concatenation,
@@ -488,30 +305,6 @@ class TestPlanAccidents:
         assert (theirs.get_contents()["label_step"] == 2.0).all()
         assert mine.get_contents()["label_step"].isna().all()
         both(lambda dc: list(replanned(dc)))
-
-    def test_concatenation_of_kinds_in_runs(self):
-        """Time held as absolute times and durations, some in runs,
-        concatenates each kind as a spool of it alone would, where dascore
-        raises TypeError.
-        """
-        specs = spool_case(442)["patches"]
-        with pytest.raises(TypeError):
-            dascore.spool([build_patch(dascore, x) for x in specs]).concatenate(
-                time=None
-            )
-        patches = [build_patch(daso3, x) for x in specs]
-        kinds = ("datetime", "timedelta")
-        alone = [
-            [
-                p
-                for p, x in zip(patches, specs, strict=True)
-                if x["time"][0].startswith(k)
-            ]
-            for k in kinds
-        ]
-        joined = [p for k in alone for p in daso3.spool(k).concatenate(time=None)]
-        mine = list(daso3.spool(patches).concatenate(time=None))
-        assert_same(run(lambda: joined), run(lambda: mine))
 
     def test_samples_of_labels_beside_runs(self):
         """A sample selection of a chunk's outputs, where time holds
@@ -576,21 +369,197 @@ class TestIntegerOverflow:
     """Integer overflow raises where numpy wraps."""
 
     def test_refused_where_numpy_wraps(self):
-        """The labels wrap in dascore; daso3 refuses, and wraps alike when set to."""
-        with pytest.raises(OverflowError, match="set_integer_wrapping"):
+        """The labels wrap in dascore; daso3 refuses, naming the opt-out, and
+        wraps alike inside it.
+        """
+        with pytest.raises(OverflowError, match=r"daso3.integer_wrapping\(\)"):
             _shifted_past_int8(daso3)
         assert _shifted_past_int8(dascore)[-1] < 0
+        with daso3.integer_wrapping():
+            wrapped = _shifted_past_int8(daso3)
+        np.testing.assert_array_equal(wrapped, _shifted_past_int8(dascore))
+        with pytest.raises(OverflowError):
+            _shifted_past_int8(daso3)
+
+    def test_setting_for_the_process(self):
+        """`set_integer_wrapping` sets it until set back, giving the setting
+        before; the context manager restores whatever was set.
+        """
         before = daso3.set_integer_wrapping(True)
         try:
             assert not before
+            with daso3.integer_wrapping(False), pytest.raises(OverflowError):
+                _shifted_past_int8(daso3)
             np.testing.assert_array_equal(
                 _shifted_past_int8(daso3), _shifted_past_int8(dascore)
             )
         finally:
             daso3.set_integer_wrapping(before)
 
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            np.array([-100, 100], np.int8),
+            np.array([-30_000, 30_000], np.int16),
+            np.array([-(2**62), 2**62], np.int64),
+        ],
+    )
+    def test_inferred_spacings(self, labels):
+        """The spacings labels infer their grid from overflow too: refused,
+        and as numpy's wrapped ones inside the opt-out.
+        """
+        with pytest.raises(OverflowError, match="subtract overflows"):
+            daso3.get_coord(data=labels)
+        both(lambda dc: dc.get_coord(data=labels))
+
     def test_compared_wrapping(self):
         """The comparator compares a refusal with dascore's wrap, counted."""
         take_ledger()
         both(_shifted_past_int8)
         assert take_ledger()["integer overflow"] == 1
+
+
+def _stepless_durations(dc):
+    """Durations no patch states a step of, selected along them."""
+    times = [np.array([0, 1, 3, 4, 7]) * k for k in (1, 2)]
+    patches = [
+        dc.Patch(
+            data=np.zeros((5, 2)),
+            coords={"time": t * np.timedelta64(1, "s"), "distance": np.arange(2.0)},
+            dims=("time", "distance"),
+        )
+        for t in times
+    ]
+    return dc.spool(patches).select(time=(np.timedelta64(0, "s"), None))
+
+
+def _selected_text(dc):
+    """A text coordinate selected and concatenated along."""
+    patch = dc.Patch(
+        data=np.arange(4.0), coords={"x": np.array(["a", "b", "c", "d"])}, dims=("x",)
+    )
+    return dc.spool([patch]).select(x=("b", "c")).concatenate(x=None)
+
+
+class TestEmptiedCheck:
+    """A plan after a selection drops the members it emptied, reading only
+    numeric envelopes.
+    """
+
+    def test_stepless_durations(self):
+        """Where no selected row states a step, dascore's check raises
+        TypeError; daso3 plans the rows.
+        """
+        with pytest.raises(TypeError, match="abs"):
+            _stepless_durations(dascore).chunk(distance=None)
+        assert len(_stepless_durations(daso3).chunk(distance=None)) == 2
+
+    def test_text_labels(self):
+        """Where a selected coordinate holds text, dascore's check raises
+        TypeError; daso3 plans as dascore did before it, the member raising
+        CoordError as it loads.
+        """
+        with pytest.raises(TypeError):
+            _selected_text(dascore).concatenate(x=None)
+        planned = _selected_text(daso3).concatenate(x=None)
+        with pytest.raises(dascore.exceptions.CoordError):
+            list(planned)
+
+
+class TestCalendarDurations:
+    """Durations in years or months meet only each other."""
+
+    @pytest.mark.parametrize("unit", ["Y", "M"])
+    def test_selected_by_fixed_durations(self, unit):
+        """Selected by durations of a fixed unit: dascore searches their
+        ticks unconverted and selects nothing; daso3 raises numpy's
+        TypeError, as comparing them does.
+        """
+        labels = np.arange(5).astype(f"m8[{unit}]")
+        bound = np.timedelta64(400, "D").astype("m8[ns]")
+        _, index = dascore.get_coord(data=labels).select((bound, None))
+        assert index == slice(0, 0)
+        with pytest.raises(TypeError, match="incompatible nonlinear base time units"):
+            daso3.get_coord(data=labels).select((bound, None))
+
+
+def _two_time_kinds(dc):
+    """Patches along distance, timed in absolute times beside numbers."""
+    second = np.timedelta64(1, "s")
+    dates = np.datetime64("2024-01-01") + np.arange(5) * second
+    times = [dates, np.arange(5.0), dates + 10 * second]
+    patches = [
+        dc.Patch(
+            data=np.zeros((2, 5)),
+            coords={"time": t, "distance": np.arange(2.0) + 2 * k},
+            dims=("distance", "time"),
+        )
+        for k, t in enumerate(times)
+    ]
+    return dc.spool(patches)
+
+
+class TestPlanningKinds:
+    """A plan parts its rows by its own dimension's kind alone."""
+
+    def test_along_another_dimension(self):
+        """Along distance, dascore plans each kind of time apart and gives
+        their outputs kind by kind; daso3 plans the rows together.
+        """
+        theirs = _two_time_kinds(dascore).chunk(distance=None).get_contents()
+        mine = _two_time_kinds(daso3).chunk(distance=None).get_contents()
+        assert theirs["distance_min"].tolist() == [0.0, 4.0, 2.0]
+        assert mine["distance_min"].tolist() == [0.0, 2.0, 4.0]
+        both(lambda dc: list(_two_time_kinds(dc).chunk(time=None)))
+
+
+def _metres_and_feet(dc):
+    """Ten channels in metres, then ten in feet a step on."""
+    coords = {"distance": np.arange(10.0), "time": np.arange(3.0)}
+    metres = dc.Patch(data=np.zeros((10, 3)), coords=coords, dims=("distance", "time"))
+    feet = metres.update_coords(distance=(np.arange(10.0) + 10) * 3.28084)
+    patches = [metres.set_units(distance="m"), feet.set_units(distance="ft")]
+    return dc.spool(patches)
+
+
+def _segments(dc):
+    """A patch whose time holds two runs."""
+    concat = dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
+    time = concat(*(dc.get_coord(data=np.arange(5.0) + x) for x in (0, 10.5)))
+    return dc.spool(
+        [dc.Patch(data=np.arange(10.0), coords={"time": time}, dims=("time",))]
+    )
+
+
+def _labels(spool, dim):
+    return [p.get_array(dim).tolist() for p in spool]
+
+
+class TestThirdChunks:
+    """A re-chunk of a re-chunk counts its members from their sources' grids
+    as the plan before restated them.
+    """
+
+    def test_metres_beside_feet(self):
+        """A third chunk of metres beside feet: dascore keeps every sample,
+        daso3 drops two.
+        """
+
+        def chunked(dc):
+            spool = _metres_and_feet(dc).chunk(distance=3, keep_partial=True)
+            return spool.chunk(distance=2, keep_partial=True).chunk(distance=None)
+
+        assert len(_labels(chunked(dascore), "distance")[0]) == 20
+        assert len(_labels(chunked(daso3), "distance")[0]) == 18
+
+    def test_across_segments(self):
+        """A third chunk of a coordinate with two runs: dascore keeps the
+        later run's samples, daso3 keeps three of five.
+        """
+
+        def chunked(dc):
+            spool = _segments(dc).chunk(time=3, keep_partial=True)
+            return spool.chunk(time=2, keep_partial=True).chunk(time=None)
+
+        assert len(_labels(chunked(dascore), "time")[1]) == 5
+        assert len(_labels(chunked(daso3), "time")[1]) == 3

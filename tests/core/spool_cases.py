@@ -486,14 +486,28 @@ def _other(dc, seed, root):
 def _mixed_times(spool) -> bool:
     """
     Whether the spool's rows hold time in several kinds, as a union can
-    make them, where planning deviates from dascore's: an object column, or
-    absolute times with rows the frame shows none for.
+    make them, where a plan partitions its rows otherwise than dascore's
+    (docs/deviations.md).
     """
     contents = spool.get_contents()
-    if "time_min" not in contents:
-        return False
-    times = contents["time_min"]
-    return times.dtype == object or (times.dtype.kind == "M" and times.isna().any())
+    return "time_min" in contents and contents["time_min"].dtype == object
+
+
+def _unchecked(spool, done) -> bool:
+    """
+    Whether a plan meets dascore's check for members a selection emptied
+    where it raises TypeError (docs/deviations.md): a selected coordinate
+    whose rows show text ends, or no step at all.
+    """
+    contents = spool.get_contents()
+    names = {x for s in done if s[0] == "select" for x in s[1]}
+    for name in (x for x in names if f"{x}_min" in contents):
+        ends, steps = contents[f"{name}_min"], contents[f"{name}_step"]
+        text = any(isinstance(x, str) for x in ends)
+        stepless = steps.dtype == object and len(steps) and steps.isna().all()
+        if text or stepless:
+            return True
+    return False
 
 
 def _step(dc, spool, step, rng, root):
@@ -505,7 +519,7 @@ def _step(dc, spool, step, rng, root):
         return spool.unselect(**args), None
     if name == "sort":
         return spool.sort(args), None
-    if name in ("chunk", "gaps", "coverage") and _mixed_times(spool):
+    if name in ("chunk", "concatenate", "gaps", "coverage") and _mixed_times(spool):
         return spool, None
     if name == "chunk":
         return spool.chunk(**args, **kwargs), None
@@ -533,11 +547,9 @@ def _labels_beside_runs(case) -> bool:
 def _plan_accident(case, done, step) -> bool:
     """
     Whether a step meets a plan accident daso3 no longer follows
-    (docs/deviations.md): any plan after a sample or relative selection;
-    a re-plan along durations, or along time where a coordinate rides it;
-    a concatenation along time held in several kinds and in runs; and a
-    sample selection of a plan's outputs where time holds irregular labels
-    beside runs.
+    (docs/deviations.md): a re-plan along durations, or along time where a
+    coordinate rides it; and a sample selection of a plan's outputs where
+    time holds irregular labels beside runs.
     """
     name, args, kwargs = step
     if name == "select" and kwargs.get("samples"):
@@ -545,19 +557,12 @@ def _plan_accident(case, done, step) -> bool:
         return planned and _labels_beside_runs(case)
     if name not in ("chunk", "concatenate"):
         return False
-    selects = [s for s in done if s[0] == "select"]
-    if any(s[2].get("samples") or s[2].get("relative") for s in selects):
-        return True
     joined = any(s[0] == "union" for s in done)
     # the patches the spool may hold, a union's among them
     held = case["patches"] + [
         x for s in done if s[0] == "union" for x in spool_case(s[1])["patches"]
     ]
     timed = [p for p in held if "time" in p["dims"]]
-    if name == "concatenate" and "time" in args:
-        several = len({p["time"][0] for p in timed}) > 1
-        if several and any(p["runs"] == "time" for p in timed):
-            return True
     dims = set(args)
     if not any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
         return False
@@ -572,7 +577,10 @@ def run_spool_chain(dc, case, steps, root=None):
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
-        if _plan_accident(case, steps[:k], step):
+        planned = step[0] in ("chunk", "concatenate")
+        if _plan_accident(case, steps[:k], step) or (
+            planned and _unchecked(spool, steps[:k])
+        ):
             out.append(_seen(spool))
             continue
         spool, report = _step(dc, spool, step, rng, root)

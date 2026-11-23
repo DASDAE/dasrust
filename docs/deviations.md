@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (2acc27c4, the `daso3-hooks-2` branch on dev 924c528b), with the test that pins it.
+Each deliberate difference between daso3 and dascore at the pinned commit (7764a70c, the `daso3-hooks-3` branch on dev 473df2f7), with the test that pins it.
 
 ## Coordinates
 
@@ -58,17 +58,17 @@ Test: `tests/core/test_deviations.py::TestIncidental`.
 
 ### Integer overflow raises
 
-numpy wraps integer and time arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.set_integer_wrapping(True) wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, its labels shifted by `update`, relative selections and time arithmetic. `daso3.set_integer_wrapping(True)` restores numpy's wrapping for the process, which `daso3.set_integer_wrapping(False)` undoes. The spacings a coordinate infers its grid from (`np.diff` of its labels) still wrap, as numpy's do, since they only decide which coordinate the labels make. The boundary comparator runs a call daso3 refused this way again with wrapping set, and compares that with dascore's outcome, counting the refusal in its ledger.
+numpy wraps integer and time arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections and time arithmetic. `with daso3.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `daso3.set_integer_wrapping(True)` sets it for the process (Derrick, 2026-11-23). The boundary comparator runs a call daso3 refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
+### Durations in years or months meet only each other
+
+numpy cannot put durations in years or months and durations of a fixed unit in one unit, and raises TypeError comparing or subtracting them; instants in years or months convert by the calendar. daso3 follows numpy throughout, as dascore does where it computes with numpy (Derrick, 2026-11-23). dascore's search of stored duration labels compares their ticks unconverted instead, so selecting durations in years or months by durations in nanoseconds selects nothing there; daso3 raises the TypeError.
+
+Test: `tests/core/test_deviations.py::TestCalendarDurations`.
+
 ## Spool selection
-
-### A rider's ends are rounded only where its labels are floats
-
-dascore moves the ends of every coordinate riding a selected dimension outward for float rounding when any row in the spool holds float labels for it, so an integer rider beside a float one presents `9.99997` for `10`. daso3 decides per row: integer and time labels are their own ends.
-
-Test: `tests/core/test_deviations.py::TestSpoolSelection::test_rider_rounding_per_row`. dascore issue: DASDAE/dascore#1634.
 
 ### Envelopes present as float64 after a relative selection
 
@@ -90,48 +90,41 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 
 ## Spools
 
-### `get_contents` types a column by its kind
+### `get_contents` types an attr column by its kind
 
-dascore's frame takes its dtypes from pandas' inference over the rows it fetched, so the same rows can come out in other dtypes: a units column is object `None`, float64 `NaN` or `str` depending on whether a quarter of the patches is selected, and an attr no selected row states is object. daso3 fixes these columns' dtypes by the kind of value they hold, whatever the selection:
-
-- a `{name}_units` column holds objects: the unit text, `None` where none is stated;
-- an attr is float64, `str`, `boolean`, datetime64[ns] or timedelta64[ns] by its kind whether or not a selected row states it, or objects where the spool holds it in several kinds.
-
-Every other column keeps dascore's dtype: the envelopes of a coordinate are built from the families the presented rows hold it in, which gives the dtypes dascore infers. The boundary comparator compares the columns of contents and reports outside the base, size, time, distance and report columns by value, nulls alike, and counts a dtype difference.
+dascore's frame takes an attr column's dtype from pandas' inference over the rows it fetched, so an attr no selected row states comes out as objects. daso3 types an attr float64, `str`, `boolean`, datetime64[ns] or timedelta64[ns] by its kind whether or not a selected row states it, or objects where the spool holds it in several kinds. Every other column keeps dascore's dtype. The boundary comparator compares the columns of contents and reports outside the base, size, time, distance and report columns by value, nulls alike, and counts a dtype difference.
 
 Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
 
-### A stepless number beside durations states no step after a selection
-
-The contents type a coordinate held in several kinds as dascore's frame does: each column by the values its rows give it, and after a selection each kind's rows in their own dtype. Where durations with a step sit beside numbers without one, the step column holds durations and NaT, so dascore's per-kind replay turns the numbers' NaT into an integer: after a sample or relative selection, their `time_step` shows -9223372036854775808. daso3 shows NaN, the numbers' null; the patches agree.
-
-Test: `tests/core/test_deviations.py::TestContents::test_stepless_numbers_beside_durations`.
-
-### Planning reads each row in its own family
-
-dascore plans `chunk`, `get_gaps` and `get_coverage` over its frame's columns: where absolute times sit beside float times, the float rows show no envelopes and "lack the chunk dimension" (`chunk` raises, the reports leave them out without a word); where durations sit beside numbers, the steps column holds both and the planners raise `TypeError: float() argument must be a string or a real number, not 'Timedelta'`. daso3 plans each family's rows as a spool of their own would plan them, rows lacking the dimension going with the first family's, and gives the outputs, gaps and coverage rows family by family, in order of each family's first row. `chunk` raises that nothing was fed only where no family feeds an output. Selection, materializing a view and `concatenate` still read the families dascore's frame shows. The spool chains leave planning on such spools out.
-
-Test: `tests/core/test_deviations.py::TestPlanningFamilies`. dascore issue: DASDAE/dascore#1639.
-
 ### Re-planned members load as the plain path loads them
 
-Five accidents of dascore's plans, which daso3 no longer follows:
+Three accidents of dascore's plans, which daso3 no longer follows:
 
-- a member loaded under a sample or relative selection is cut to its row's range on every dimension, so a member the selection emptied raises `CoordError` where the patches the spool loads concatenate; daso3 cuts the plan's dimension only;
 - a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration;
 - a re-plan of a plan's own dimension describes its outputs' riders from members merged with their source rows, both stating `_modified`, so the merged frame holds neither (pandas suffixes them) and a rider the windows cut keeps its source's identity and step; daso3 describes it as cut, stating no step;
-- a concatenation along time held as absolute times beside durations, some of them in runs, raises `TypeError` (`float()` of None, in `_segment_runs`); daso3 concatenates each kind as a spool of it alone would.
 - a sample selection of a plan's outputs where time holds irregular labels beside a grid in runs raises `AttributeError` when the rows are read (`_grid_terms` asks a `Labels` run for its canonical grid); daso3 selects each output's samples.
 
 The spool chains leave the plan steps meeting these accidents out.
 
-Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first two).
+Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first).
 
-### Equality compares the data ids rows state
+### A third chunk counts its members from no restated origin
 
-dascore's `==` leaves out `data_id` with the provenance columns, so two spools over different data with equal metadata compare equal. daso3 compares what dascore compares, then each pair of rows that both state a data id by it. A row stating none (a plan output, a row a selection cut) compares as in dascore, so two trimmed views of one spool are still equal. A patch made in memory draws its data id afresh, so two spools of equal patches made separately in memory differ, where a spool of the same patch objects, or its pickle, is equal.
+A re-chunk counts a member's samples from where its source's grid starts. dascore (#1657, #1659) converts that start into the units a plan restated the member in, and gives a member of a later segment that segment's first label. daso3 still leaves a restated member without an origin and counts a segment's member from its source's first label, so a third chunk of metres beside feet, or of a coordinate holding runs, drops or relabels samples dascore keeps. Not followed yet; no spool chain makes such a spool.
 
-Test: `tests/core/test_deviations.py::TestSpoolEquality`. dascore issue: DASDAE/dascore#1642.
+Test: `tests/core/test_deviations.py::TestThirdChunks`.
+
+### A plan parts its rows by its own dimension's kind alone
+
+dascore plans each combination of kinds its frame holds coordinates in apart (`_kind_parts`): a chunk, concatenation or report along distance, over rows timed in absolute times beside numbers, plans each kind of time's rows apart and gives their outputs kind by kind. daso3 parts the rows by the kind of the plan's own dimension only, so such a plan's outputs come in another order, grouped otherwise, which shows in their order, the order and dtypes of their columns, and the group ids of report rows. Along time the two plan alike. The spool chains leave plans out where a spool's time is of several kinds.
+
+Test: `tests/core/test_deviations.py::TestPlanningKinds`.
+
+### A plan after a selection reads only numeric envelopes for emptied members
+
+A plan leaves out the members a selection emptied (`_drop_emptied`), finding them by subtracting each selected coordinate's ends and taking its step's magnitude. dascore does that over every selected coordinate, and raises TypeError where its rows hold text labels, or durations none of whose rows states a step (`abs()` of None). daso3 reads only numeric envelopes there and plans the rest as dascore did before: a text coordinate's member raises dascore's `CoordError` as it loads. The spool chains leave plans out where a selected coordinate shows such a column.
+
+Test: `tests/core/test_deviations.py::TestEmptiedCheck`.
 
 ## Lazy arrays
 
@@ -176,9 +169,9 @@ Test: `tests/core/test_deviations.py::TestWalk`.
 
 ### A built-in reader's replaced methods are not followed
 
-dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when daso3 first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
+dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when daso3 first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run, and the snap a read takes by default is the one the built-in's own metadata method states (dascore takes a replacement's). `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
 
-Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
+Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`, `tests/io/test_kernels.py::TestConstants::test_default_snap`.
 
 ### A DASHDF5 manager's dim map iterates as its coordinates do
 

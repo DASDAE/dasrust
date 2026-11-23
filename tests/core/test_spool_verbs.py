@@ -722,17 +722,6 @@ class TestCounterpartD3c:
 
         both(run_it)
 
-    def test_text_members_keep_their_trim(self):
-        """A text member a selection cut keeps its trim at a collapse (5)."""
-
-        def run_it(dc):
-            x = np.array(["a", "b", "c", "d"])
-            patch = dc.Patch(data=np.arange(4.0), coords={"x": x}, dims=("x",))
-            spool = dc.spool([patch]).select(x=("b", "c")).concatenate(x=None)
-            return _shown(spool.concatenate(x=None))
-
-        both(run_it)
-
     def test_private_coordinates_stay_out(self):
         """A plan's contents state no private coordinate (6)."""
 

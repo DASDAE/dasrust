@@ -222,7 +222,7 @@ fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Arc<
 
 /// Each row's data id, where it states one: a plan output, or a row a
 /// trim made it untrue for, states none.
-fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
+pub(super) fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
     let ids = stored_ids(rel);
     (0..rel.len())
         .map(|i| ids[i].filter(|_| !rel.rows.forgot.value(i)))
@@ -230,7 +230,7 @@ fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
 }
 
 /// Each row's data id as its index holds it, a trimmed row's its source's.
-fn stored_ids(rel: &Relation) -> Vec<Option<&str>> {
+pub(super) fn stored_ids(rel: &Relation) -> Vec<Option<&str>> {
     use arrow_array::Array;
     let ids = rel.attrs_named("data_id").find_map(|a| match &a.values {
         AttrValues::Str(v) => Some(v),
@@ -329,7 +329,15 @@ fn row_loads<'py>(
             selected(Loads::id(base))
         }
         Source::Plan(planned) => {
-            plan_loads(py, planned, (rel.rows.patch_row.value(i) - 1) as usize)
+            let output = (rel.rows.patch_row.value(i) - 1) as usize;
+            // a chunk of files is named by what it does, unless a selection
+            // trims it as it loads
+            if s.residuals.bind(py).is_empty()
+                && let Some(id) = super::chunk::layout_id(py, planned, output)?
+            {
+                return Ok(Loads::id(Some(&id)));
+            }
+            plan_loads(py, planned, output)
         }
         Source::Union(u) => {
             let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];

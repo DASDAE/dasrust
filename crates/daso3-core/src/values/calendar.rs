@@ -2,12 +2,17 @@
 //! calendar: a year or month starts on its first day.
 
 use super::dtype::{TimeTy, TimeUnit};
-use super::exact::floor_div;
+use super::exact::{floor_div, gcd};
 
 const ATTOS_PER_DAY: i128 = 86_400 * 1_000_000_000_000_000_000;
 
 /// Days from 1970-01-01 to a civil date.
 pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    days(y.into(), m.into(), d.into()) as i64
+}
+
+/// Days from 1970-01-01 to a civil date, wide enough for any i64 year.
+fn days(y: i128, m: i128, d: i128) -> i128 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -18,7 +23,7 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// The civil year and month of a day counted from 1970-01-01.
-fn civil_from_days(days: i64) -> (i64, i64) {
+fn civil_from_days(days: i128) -> (i128, i128) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -26,7 +31,14 @@ fn civil_from_days(days: i64) -> (i64, i64) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m)
+    (yoe + era * 400 + i128::from(m <= 2), m)
+}
+
+/// `x * num / den` floored, the ratio reduced first so no exact answer
+/// overflows on the way.
+fn scaled(x: i128, num: i128, den: i128) -> Option<i128> {
+    let g = gcd(num, den);
+    Some(floor_div(x.checked_mul(num / g)?, den / g))
 }
 
 /// Months per tick of a year or month type, None for any other.
@@ -43,18 +55,16 @@ pub fn months(ty: TimeTy) -> Option<i128> {
 /// int64.
 pub fn convert(ticks: i64, from: TimeTy, to: TimeTy) -> Option<i64> {
     let out = match (months(from), months(to)) {
-        (Some(a), Some(b)) => floor_div(i128::from(ticks).checked_mul(a)?, b),
+        (Some(a), Some(b)) => scaled(ticks.into(), a, b)?,
         (Some(a), None) => {
             let month = i128::from(ticks).checked_mul(a)?;
-            let year = 1970 + i64::try_from(month.div_euclid(12)).ok()?;
-            let day = days_from_civil(year, (month.rem_euclid(12) + 1) as i64, 1);
-            floor_div(i128::from(day).checked_mul(ATTOS_PER_DAY)?, to.attos()?)
+            let day = days(1970 + month.div_euclid(12), month.rem_euclid(12) + 1, 1);
+            scaled(day, ATTOS_PER_DAY, to.attos()?)?
         }
         (None, Some(b)) => {
-            let attos = i128::from(ticks).checked_mul(from.attos()?)?;
-            let day = i64::try_from(floor_div(attos, ATTOS_PER_DAY)).ok()?;
+            let day = scaled(ticks.into(), from.attos()?, ATTOS_PER_DAY)?;
             let (year, month) = civil_from_days(day);
-            floor_div(i128::from(year - 1970) * 12 + i128::from(month - 1), b)
+            floor_div((year - 1970).checked_mul(12)? + month - 1, b)
         }
         (None, None) => return None,
     };
@@ -81,6 +91,10 @@ mod tests {
         assert_eq!(convert(18_262 + 40, d, m), Some(601));
         assert_eq!(convert(-1, d, y), Some(-1));
         assert_eq!(convert(601, m, y), Some(50));
-        assert_eq!(civil_from_days(days_from_civil(1999, 12, 31)), (1999, 12));
+        assert_eq!(civil_from_days(days(1999, 12, 31)), (1999, 12));
+        // past int64 days refused, not wrapped; a far year that fits kept
+        let far = i64::try_from((1i128 << 64) * 400 / 146_097).unwrap();
+        assert_eq!(convert(far, y, d), None);
+        assert_eq!(convert(10i64.pow(16), y, d).map(|x| x > 0), Some(true));
     }
 }

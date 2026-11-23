@@ -317,7 +317,12 @@ class TestUnitsColumns:
 def _station(dc, scale=1.0):
     """Two patches along float time, their data scaled."""
     patches = [
-        _along_time(dc, np.arange(6) * 0.1 + start) * scale for start in (0.0, 1.0)
+        dc.Patch(
+            data=(np.arange(6.0) + 1) * scale,
+            coords={"time": np.arange(6) * 0.1 + start},
+            dims=("time",),
+        )
+        for start in (0.0, 1.0)
     ]
     return dc.spool(patches)
 
@@ -326,27 +331,36 @@ class TestEquality:
     """`==` compares what spools would load, reading no file."""
 
     @pytest.mark.parametrize(
-        "pair",
+        ("pair", "equal"),
         [
-            lambda dc: (_station(dc), _station(dc, 2.0)),
-            lambda dc: (_station(dc), _station(dc)),
-            lambda dc: (
-                _station(dc).select(time=(0.2, 1.3)),
-                _station(dc, 2.0).select(time=(0.2, 1.3)),
+            (lambda dc: (_station(dc), _station(dc, 2.0)), False),
+            (lambda dc: (_station(dc), _station(dc)), True),
+            (
+                lambda dc: (
+                    _station(dc).select(time=(0.2, 1.3)),
+                    _station(dc, 2.0).select(time=(0.2, 1.3)),
+                ),
+                False,
             ),
-            lambda dc: (
-                _station(dc).select(time=(0.2, 1.3)),
-                _station(dc).select(time=(0.2, 1.3)).chunk(time=None),
+            (
+                lambda dc: (
+                    _station(dc).select(time=(0.2, 1.3)),
+                    _station(dc).select(time=(0.2, 1.3)).chunk(time=None),
+                ),
+                True,
             ),
-            lambda dc: (
-                _station(dc).chunk(time=0.5),
-                _station(dc, 2.0).chunk(time=0.5),
+            (
+                lambda dc: (
+                    _station(dc).chunk(time=0.5),
+                    _station(dc, 2.0).chunk(time=0.5),
+                ),
+                False,
             ),
         ],
     )
-    def test_memory(self, pair):
+    def test_memory(self, pair, equal):
         """Patches in memory compare as patches."""
-        both(lambda dc: pair(dc)[0] == pair(dc)[1])
+        assert both(lambda dc: pair(dc)[0] == pair(dc)[1]).value is equal
 
     def test_files(self, tmp_path):
         """Rows of files compare by their ids, a trimmed one by the window it
@@ -371,12 +385,16 @@ class TestEquality:
 
 
 def _files(dc, root):
-    """The station's patches written with stated ids, each library's copy
-    indexed.
+    """Three patches written with stated ids, the last a third of a step off
+    the grid the first two share, each library's copy indexed.
     """
     folder = root / dc.__name__
     folder.mkdir(exist_ok=True)
-    for k, patch in enumerate(_station(dascore)):
+    for k, start in enumerate((0.0, 0.6, 1.23)):
+        coords = {"time": np.arange(6) * 0.1 + start}
+        patch = dascore.Patch(
+            data=np.arange(6.0) + 10 * k, coords=coords, dims=("time",)
+        )
         patch = patch.update_attrs(data_id=f"{k + 1:032x}")
         dascore.write(patch, folder / f"p{k}.h5", "DASDAE")
     return dc.spool(folder).update(progress=None)
@@ -385,15 +403,40 @@ def _files(dc, root):
 class TestOutputIds:
     """Chunk and merge outputs are named by what was done."""
 
-    @pytest.mark.parametrize("max_shift", [None, 0.04])
-    def test_files(self, tmp_path, max_shift):
-        """A chunk's windows of files and a merge's layout of them."""
+    @pytest.mark.parametrize("max_shift", [None, 0.4])
+    def test_plans_of_files_compare_by_them(self, tmp_path, max_shift):
+        """A chunk or merge of files equals its loaded patches and differs
+        from other data, by the id its rows say it loads with.
+        """
 
         def run(dc):
             files = _files(dc, tmp_path)
             kwargs = {} if max_shift is None else {"max_shift": max_shift}
-            chunked = files.chunk(time=0.25, **kwargs)
-            merged = files.chunk(time=None, **kwargs)
-            return [p.attrs.data_id for p in [*chunked, *merged]]
+            out = []
+            for plan in (
+                files.chunk(time=None, **kwargs),
+                files.chunk(time=0.25, **kwargs),
+            ):
+                out += [
+                    plan == dc.spool(list(plan)),
+                    plan == dc.spool([x * 2 for x in plan]),
+                ]
+            return out
+
+        assert both(run).value == [True, False, True, False]
+
+    @pytest.mark.parametrize(("max_shift", "merged"), [(None, 2), (0.4, 1)])
+    def test_files(self, tmp_path, max_shift, merged):
+        """A chunk's windows of files, a merge's layout of them and, where
+        a member is shifted onto the merge's grid, the labels it moved.
+        """
+
+        def run(dc):
+            files = _files(dc, tmp_path)
+            kwargs = {} if max_shift is None else {"max_shift": max_shift}
+            chunked = list(files.chunk(time=0.25, **kwargs))
+            joined = list(files.chunk(time=None, **kwargs))
+            assert len(joined) == merged
+            return [p.attrs.data_id for p in [*chunked, *joined]]
 
         both(run)

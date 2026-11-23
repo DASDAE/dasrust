@@ -51,6 +51,19 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **G Planner rewrite.** After K: the planner and selection replay stop following dascore's pandas frame column by column (estimated 1,500–3,000 lines fewer), keeping results at the boundary.
 - **D5 Packaging.** Python 3.13 and later (Derrick, 2026-11-22; SPEC 0): one stable-ABI wheel (`abi3-py313`) per platform (Linux x86_64 and aarch64, macOS arm64 and x86_64, Windows x86_64), free-threaded wheels for 3.14t only, and a Pyodide wheel; an sdist carrying the pin manifest; the full suite on Linux and a smoke test on every other wheel; PyPI trusted publishing.
 - **S Scale pass.** Runs at 1M and 10M patches, and fixes for what they show.
+- **H Hardening** (Derrick, 2026-11-23: stored for later, not scheduled). After the measurements and before D5, in this order:
+  1. dascore's own test suite run with `dc` swapped for daso3.
+  2. A real-data corpus compared reader by reader.
+  3. `cargo-fuzz` on the native readers, plus an `unsafe` audit and Miri.
+  4. Index concurrency and crash safety: two writers, `kill -9` mid-update, 3.14t threads.
+
+  Once CI exists:
+  - soak and leak runs;
+  - `cargo llvm-cov` and `cargo-mutants`: `--in-diff` as a phase gate, whole modules overnight, survivors read as generator gaps;
+  - old-index compatibility;
+  - the boundary suite on each built wheel;
+  - a nightly run against dascore dev;
+  - automatic shrinking of failing chains.
 
 ## Measures
 

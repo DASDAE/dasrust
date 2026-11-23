@@ -108,12 +108,6 @@ The spool chains leave the plan steps meeting these accidents out.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first).
 
-### A plan parts its rows by its own dimension's kind alone
-
-dascore plans each combination of kinds its frame holds coordinates in apart (`_kind_parts`): a chunk, concatenation or report along distance, over rows timed in absolute times beside numbers, plans each kind of time's rows apart and gives their outputs kind by kind. daso3 parts the rows by the kind of the plan's own dimension only, so such a plan's outputs come in another order, grouped otherwise, which shows in their order, the order and dtypes of their columns, and the group ids of report rows. Along time the two plan alike. The spool chains leave plans out where a spool's time is of several kinds.
-
-Test: `tests/core/test_deviations.py::TestPlanningKinds`.
-
 ### A plan after a selection reads only numeric envelopes for emptied members
 
 A plan leaves out the members a selection emptied (`_drop_emptied`), finding them by subtracting each selected coordinate's ends and taking its step's magnitude. dascore does that over every selected coordinate, and raises TypeError where its rows hold text labels, or durations none of whose rows states a step (`abs()` of None). daso3 reads only numeric envelopes there and plans the rest as dascore did before: a text coordinate's member raises dascore's `CoordError` as it loads. The spool chains leave plans out where a selected coordinate shows such a column.

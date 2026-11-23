@@ -310,6 +310,10 @@ dascore = "7764a70c8efa5ae7de4df75553d4df67524e48b0"
 "dascore.core.spool.Spool._with_runs" = "61867069d52c6dd5f5dbc6b2fcaec542"
 "dascore.utils.chunk_plan._stretches" = "fb251f08963bf7519e47420788a302a0"
 
+["crates/daso3-core/src/plan/kinds.rs"]
+"dascore.utils.chunk_plan._kind_parts" = "3d4d0e1008c9547b0f335eb3ad8f405d"
+"dascore.utils.chunk_plan._value_family" = "6fa4988d7ee2d363d7a48c57cabd940d"
+
 ["crates/daso3-core/src/plan/cells.rs"]
 "dascore.utils.chunk_plan._cell_labels" = "229eb44694008433dfd0d3a1ac252c54"
 "dascore.utils.chunk_plan._sampling_group" = "5fe8d6197698d84623c249d1e3ed21a6"

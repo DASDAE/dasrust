@@ -230,6 +230,22 @@ pub fn usable(
     )))
 }
 
+/// The rows' envelopes along `name`, where each counts its samples from,
+/// and, where the rows hold it in one kind, their units respelled
+/// (`_prepare_relation`).
+pub fn prepared(
+    rel: &Relation,
+    name: &str,
+    starts: &[Origin],
+    units: &mut dyn Units,
+    rows: &[usize],
+) -> Result<Read> {
+    let mut read = read(rel, name, &rel.families(name, rows));
+    originate(&mut read, rows, starts, units)?;
+    normalize_units(rel, &mut read, rows, units)?;
+    Ok(read)
+}
+
 /// Each row's samples counted from where `origins` says: its source's
 /// first label, in the row's units where a plan restated it in others
 /// (`_in_row_units`); a label of its own; or nowhere.

@@ -10,6 +10,7 @@ use arrow_array::Array;
 use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, frame_columns, values};
 use super::grids::Grid;
+use super::kinds;
 use super::lattice::Label;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
@@ -314,40 +315,42 @@ pub fn plan(
     let present: Vec<usize> = (0..rel.len())
         .filter(|&i| !rel.rows.emptied.value(i))
         .collect();
-    let families = rel.families(name, &present);
-    if families.len() < 2 {
-        let at = Planning {
-            group: &group,
-            policed: &policed,
-            families: &families,
-            quiet: false,
+    let read = along::prepared(rel, name, args.starts, host, &present)?;
+    let rows = along::usable(
+        rel,
+        &read,
+        &present,
+        args.raise_missing,
+        "chunk dimension",
+        "chunking",
+    )?;
+    let parts = kinds::parts(rel, &rows);
+    let mut at = Planning {
+        group: &group,
+        policed: &policed,
+        quiet: parts.len() > 1,
+    };
+    if !at.quiet {
+        // rows of one kind of a dimension the frame holds in several
+        let read = match read.family {
+            None if !rows.is_empty() => along::prepared(rel, name, args.starts, host, &rows)?,
+            _ => read,
         };
-        return plan_rows(rel, args, host, spread, &at, &present);
+        return plan_rows(rel, args, host, spread, &at, &read, &rows);
     }
-    // each family's rows plan as a spool of their own, the rows lacking the
-    // dimension with the first; only when none feeds an output is that an error
+    // each kind's rows plan as a spool of their own; only when none feeds
+    // an output is that an error
     let mut plans = vec![];
-    for (k, family) in families.iter().enumerate() {
-        let rows: Vec<usize> = present
-            .iter()
-            .copied()
-            .filter(|&i| match rel.coords_named(name).find(|c| c.held(i)) {
-                Some(c) => c.family == *family,
-                None => k == 0,
-            })
-            .collect();
-        let at = Planning {
-            group: &group,
-            policed: &policed,
-            families: std::slice::from_ref(family),
-            quiet: true,
+    for part in &parts {
+        let read = match read.family {
+            Some(_) => read.clone(),
+            None => along::prepared(rel, name, args.starts, host, part)?,
         };
-        plans.push((plan_rows(rel, args, host, spread, &at, &rows)?, rows, at));
+        plans.push((plan_rows(rel, args, host, spread, &at, &read, part)?, read));
     }
-    if plans.iter().all(|(p, _, _)| p.outputs.is_empty()) {
-        let (_, rows, mut at) = plans.swap_remove(0);
+    if plans.iter().all(|(p, _)| p.outputs.is_empty()) {
         at.quiet = false;
-        return plan_rows(rel, args, host, spread, &at, &rows);
+        return plan_rows(rel, args, host, spread, &at, &plans[0].1, &parts[0]);
     }
     let mut out = Plan {
         policed: policed.clone(),
@@ -357,7 +360,7 @@ pub fn plan(
         tolerance_spread: false,
         clamped: 0,
     };
-    for (plan, _, _) in plans {
+    for (plan, _) in plans {
         let offset = out.outputs.iter().map(|o| o.id + 1).max().unwrap_or(0);
         out.outputs.extend(plan.outputs.into_iter().map(|o| Output {
             id: o.id + offset,
@@ -375,12 +378,10 @@ pub fn plan(
     Ok(out)
 }
 
-/// What planning one family's rows shares with the others.
+/// What planning one kind's rows shares with the others.
 struct Planning<'a> {
     group: &'a [String],
     policed: &'a [String],
-    /// The family the rows hold the dimension in; none where none does.
-    families: &'a [Family],
     /// No output fed is an empty plan, not an error.
     quiet: bool,
 }
@@ -392,9 +393,9 @@ fn plan_rows(
     host: &mut dyn Host,
     spread: &mut bool,
     at: &Planning<'_>,
-    present: &[usize],
+    read: &Read,
+    rows: &[usize],
 ) -> Result<Plan> {
-    let name = args.name;
     let (group, policed) = (at.group, at.policed);
     let out = Plan {
         policed: policed.to_vec(),
@@ -404,23 +405,12 @@ fn plan_rows(
         tolerance_spread: false,
         clamped: 0,
     };
-    let mut read = along::read(rel, name, at.families);
-    along::originate(&mut read, present, args.starts, host)?;
-    along::normalize_units(rel, &mut read, present, host)?;
-    let rows = along::usable(
-        rel,
-        &read,
-        present,
-        args.raise_missing,
-        "chunk dimension",
-        "chunking",
-    )?;
     let cutting = along::Cutting {
         cut: args.cut,
         modified: true,
         read: args.runs,
     };
-    let items = along::items(rel, &read, &rows, &cutting, host)?;
+    let items = along::items(rel, read, rows, &cutting, host)?;
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);
@@ -428,15 +418,15 @@ fn plan_rows(
     let family = read.family.expect("rows hold the dimension");
     let time = matches!(family, Family::Time | Family::Dur);
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
-    let ticks = time || along::counts_ticks(&read, &positions);
+    let ticks = time || along::counts_ticks(read, &positions);
     let quiet = at.quiet;
     if ticks {
         plan_as::<i64>(
-            rel, &read, &items, group, policed, args, host, out, time, spread, quiet,
+            rel, read, &items, group, policed, args, host, out, time, spread, quiet,
         )
     } else {
         plan_as::<f64>(
-            rel, &read, &items, group, policed, args, host, out, time, spread, quiet,
+            rel, read, &items, group, policed, args, host, out, time, spread, quiet,
         )
     }
 }

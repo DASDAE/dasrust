@@ -504,3 +504,73 @@ class TestOutputIds:
             return [p.attrs.data_id for p in [*chunked, *joined]]
 
         both(run)
+
+
+def _timed_kinds(dc, units=("m", "m", "m")):
+    """Patches along distance, timed in absolute times, numbers, then
+    absolute times again, their distance in `units`.
+    """
+    second = np.timedelta64(1, "s")
+    dates = np.datetime64("2024-01-01") + np.arange(5) * second
+    times = [dates, np.arange(5.0), dates + 10 * second]
+    patches = [
+        dc.Patch(
+            data=np.zeros((2, 5)),
+            coords={"time": t, "distance": np.arange(2.0) + 2 * k},
+            dims=("distance", "time"),
+        ).set_units(distance=u)
+        for k, (t, u) in enumerate(zip(times, units, strict=True))
+    ]
+    return dc.spool(patches)
+
+
+class TestKindParts:
+    """A plan or report along one dimension parts its rows by the kinds of
+    every coordinate they hold in several, each part as a spool of it alone.
+    """
+
+    @pytest.mark.parametrize("length", [None, 2.0])
+    def test_chunk_along_another_dimension(self, length):
+        """Rows timed in absolute times beside numbers chunk along distance
+        kind by kind.
+        """
+
+        def chunked(dc):
+            spool = _timed_kinds(dc).chunk(distance=length)
+            return spool.get_contents(), list(spool)
+
+        both(chunked)
+
+    def test_units_respelled_before_parting(self):
+        """Metres and feet respell to one unit over every row before the
+        rows part by the kind of their time.
+        """
+
+        def chunked(dc):
+            spool = _timed_kinds(dc, ("m", "ft", "m")).chunk(distance=None)
+            return spool.get_contents(), list(spool)
+
+        both(chunked)
+
+    @pytest.mark.parametrize("report", ["get_gaps", "get_coverage"])
+    def test_reports_along_another_dimension(self, report):
+        """Gaps and coverage along distance, kind by kind."""
+        both(lambda dc: getattr(_timed_kinds(dc), report)("distance"))
+
+    def test_one_kind_left(self):
+        """Rows holding time beside one holding it off its dimensions, in
+        another kind, which a drop leaves out: the rest plan as one kind.
+        """
+
+        def spool(dc):
+            timed = _along_time(dc, np.arange(4.0), rows=2)
+            coords = {"distance": [5.0, 6.0], "time": np.datetime64("2024-01-01")}
+            other = dc.Patch(data=np.zeros(2), coords=coords, dims=("distance",))
+            return dc.spool([timed, other])
+
+        both(lambda dc: list(spool(dc).chunk(time=None, on_missing_dim="drop")))
+        both(lambda dc: spool(dc).get_gaps("time", on_missing_dim="drop"))
+
+    def test_concatenate_along_another_dimension(self):
+        """A concatenation along distance over rows of two kinds of time."""
+        both(lambda dc: list(_timed_kinds(dc).concatenate(distance=None)))

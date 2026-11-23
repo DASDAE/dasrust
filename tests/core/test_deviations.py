@@ -481,33 +481,3 @@ class TestCalendarDurations:
         assert index == slice(0, 0)
         with pytest.raises(TypeError, match="incompatible nonlinear base time units"):
             daso3.get_coord(data=labels).select((bound, None))
-
-
-def _two_time_kinds(dc):
-    """Patches along distance, timed in absolute times beside numbers."""
-    second = np.timedelta64(1, "s")
-    dates = np.datetime64("2024-01-01") + np.arange(5) * second
-    times = [dates, np.arange(5.0), dates + 10 * second]
-    patches = [
-        dc.Patch(
-            data=np.zeros((2, 5)),
-            coords={"time": t, "distance": np.arange(2.0) + 2 * k},
-            dims=("distance", "time"),
-        )
-        for k, t in enumerate(times)
-    ]
-    return dc.spool(patches)
-
-
-class TestPlanningKinds:
-    """A plan parts its rows by its own dimension's kind alone."""
-
-    def test_along_another_dimension(self):
-        """Along distance, dascore plans each kind of time apart and gives
-        their outputs kind by kind; daso3 plans the rows together.
-        """
-        theirs = _two_time_kinds(dascore).chunk(distance=None).get_contents()
-        mine = _two_time_kinds(daso3).chunk(distance=None).get_contents()
-        assert theirs["distance_min"].tolist() == [0.0, 4.0, 2.0]
-        assert mine["distance_min"].tolist() == [0.0, 2.0, 4.0]
-        both(lambda dc: list(_two_time_kinds(dc).chunk(time=None)))

@@ -5,6 +5,7 @@
 
 use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, ngroup, structure, values};
+use super::kinds;
 use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::error::{Arg, Error, Kind, Result};
@@ -338,42 +339,22 @@ pub fn report(
     let present: Vec<usize> = (0..rel.len())
         .filter(|&i| !rel.rows.emptied.value(i))
         .collect();
-    // each family's rows report as a spool of their own, the rows lacking
-    // the dimension with the first
-    let families = rel.families(name, &present);
-    let mut passes = vec![];
-    for (k, family) in families.iter().enumerate() {
-        let rows: Vec<usize> = present
-            .iter()
-            .copied()
-            .filter(|&i| match rel.coords_named(name).find(|c| c.held(i)) {
-                Some(c) => c.family == *family,
-                None => k == 0,
-            })
-            .collect();
-        passes.push((along::read(rel, name, std::slice::from_ref(family)), rows));
-    }
-    if passes.is_empty() {
-        passes.push((along::read(rel, name, &[]), present));
-    }
-    let mut usable = vec![];
     // a frame keeping its untrimmed envelopes states where each row starts
     let origin = match args.enveloped {
         true => Origin::Source,
         false => Origin::Unknown,
     };
     let origins = vec![origin; rel.len()];
-    for (read, rows) in &mut passes {
-        along::originate(read, rows, &origins, units)?;
-        along::normalize_units(rel, read, rows, units)?;
-        usable.push(along::usable(
-            rel,
-            read,
-            rows,
-            raise,
-            "dimension",
-            "gap reporting",
-        )?);
+    let read = along::prepared(rel, name, &origins, units, &present)?;
+    let rows = along::usable(rel, &read, &present, raise, "dimension", "gap reporting")?;
+    // each kind's rows report as a spool of their own
+    let mut passes = vec![];
+    for part in kinds::parts(rel, &rows) {
+        let own = match read.family {
+            None if !part.is_empty() => along::prepared(rel, name, &origins, units, &part)?,
+            _ => read.clone(),
+        };
+        passes.push((own, part));
     }
     let mut carried: Vec<String> = group
         .iter()
@@ -396,11 +377,11 @@ pub fn report(
     let max_shift = tolerances.begin()?;
     let mut out = Report {
         carried,
-        units: passes[0].0.units.clone(),
+        units: read.units.clone(),
         cells: vec![],
     };
-    for ((read, rows), kept) in passes.iter().zip(&usable) {
-        for &i in rows {
+    for (read, kept) in &passes {
+        for &i in kept {
             out.units[i] = read.units[i].clone();
         }
         let from = out.cells.len() as i64;

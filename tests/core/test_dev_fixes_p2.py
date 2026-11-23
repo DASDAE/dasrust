@@ -360,6 +360,39 @@ class TestRechunkOrigins:
         both(chunked)
 
 
+def _rounded_runs(dc):
+    """Two channels along two runs of time a step of 2.5 ns rounds."""
+    start = np.datetime64("2024-01-01", "ns")
+    step = Fraction(1, 400_000_000)
+    runs = [
+        dc.get_coord(start=start + np.timedelta64(x, "ns"), step=step, shape=(8,))
+        for x in (0, 40)
+    ]
+    coords = {"distance": [0.0, 1.0], "time": dc.core.concat_coords(*runs)}
+    data = np.arange(32.0).reshape(2, 16)
+    return dc.spool([dc.Patch(data=data, coords=coords, dims=("distance", "time"))])
+
+
+class TestRechunkRoundedSegments:
+    """A member cut from a segment whose step is rounded off its spacing
+    counts its samples from nowhere, even where a selection on another
+    dimension withholds every row's range.
+    """
+
+    def test_under_a_selection_on_distance(self):
+        """A third chunk keeps every sample the selection keeps."""
+
+        def chunked(dc):
+            spool = _rounded_runs(dc).chunk(
+                time=np.timedelta64(10, "ns"), keep_partial=True
+            )
+            spool = spool.select(distance=(1.0, 1.0))
+            spool = spool.chunk(time=np.timedelta64(7, "ns"), keep_partial=True)
+            return list(spool.chunk(time=None))
+
+        both(chunked)
+
+
 class TestUnitsColumns:
     """A units column holds objects, None where no unit is stated."""
 
@@ -556,20 +589,6 @@ class TestKindParts:
     def test_reports_along_another_dimension(self, report):
         """Gaps and coverage along distance, kind by kind."""
         both(lambda dc: getattr(_timed_kinds(dc), report)("distance"))
-
-    def test_one_kind_left(self):
-        """Rows holding time beside one holding it off its dimensions, in
-        another kind, which a drop leaves out: the rest plan as one kind.
-        """
-
-        def spool(dc):
-            timed = _along_time(dc, np.arange(4.0), rows=2)
-            coords = {"distance": [5.0, 6.0], "time": np.datetime64("2024-01-01")}
-            other = dc.Patch(data=np.zeros(2), coords=coords, dims=("distance",))
-            return dc.spool([timed, other])
-
-        both(lambda dc: list(spool(dc).chunk(time=None, on_missing_dim="drop")))
-        both(lambda dc: spool(dc).get_gaps("time", on_missing_dim="drop"))
 
     def test_concatenate_along_another_dimension(self):
         """A concatenation along distance over rows of two kinds of time."""

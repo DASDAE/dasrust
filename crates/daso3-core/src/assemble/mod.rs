@@ -216,6 +216,7 @@ fn put_origin(w: &mut W, o: Option<&Origin>) {
             w.u8(3);
             w.bound(&Some(b.clone()));
         }
+        Some(Origin::Unplaced) => w.u8(4),
     }
 }
 
@@ -226,6 +227,7 @@ fn origin(r: &mut R<'_>) -> Read<Option<Origin>> {
         1 => Some(Origin::Unknown),
         2 => Some(Origin::Source),
         3 => Some(Origin::Label(r.bound()?.ok_or(Malformed)?)),
+        4 => Some(Origin::Unplaced),
         _ => return Err(Malformed),
     })
 }
@@ -460,7 +462,7 @@ mod tests {
             dim: "distance".into(),
             raw: false,
             ranged: Some(vec![true, false]),
-            origins: vec![Origin::Unknown, Origin::Label(Bound::Num(0.5))],
+            origins: vec![Origin::Unplaced, Origin::Label(Bound::Num(0.5))],
             restated: vec![false, false],
             stretches: vec![
                 Some(Stretch::Exact {

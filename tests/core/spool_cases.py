@@ -534,14 +534,19 @@ def _unchecked(spool, done) -> bool:
     return False
 
 
-def _stepless_numbers(spool) -> bool:
+def _number_runs_beside_times(spool, case, done) -> bool:
     """
-    Whether a row timed in numbers shows its missing step as NaT beside
-    absolute times, which dascore's planner fails to coerce to a number
-    (TypeError from `_kind_parts`; reported, not followed).
+    Whether a row timed in numbers shows no step beside absolute times
+    while some number-timed patch holds time in runs, whose segments
+    dascore's planner fails to coerce to numbers (TypeError from
+    `_kind_parts`; reported, not followed).
     """
+    held = case["patches"] + [
+        x for s in done if s[0] == "union" for x in spool_case(s[1])["patches"]
+    ]
+    runs = any(p["runs"] == "time" and p["time"][0] in ("float", "int") for p in held)
     contents = spool.get_contents()
-    if contents.get("time_min") is None or contents["time_min"].dtype != object:
+    if not runs or "time_min" not in contents or contents["time_min"].dtype != object:
         return False
     rows = zip(contents["time_min"], contents["time_step"], strict=True)
     return any(isinstance(lo, float) and step is pd.NaT for lo, step in rows)
@@ -617,7 +622,7 @@ def run_spool_chain(dc, case, steps, root=None):
         if (
             _plan_accident(case, steps[:k], step)
             or (planned and _unchecked(spool, steps[:k]))
-            or (parted and _stepless_numbers(spool))
+            or (parted and _number_runs_beside_times(spool, case, steps[:k]))
         ):
             out.append(_seen(spool))
             continue

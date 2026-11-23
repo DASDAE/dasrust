@@ -769,7 +769,7 @@ fn plan_as<T: Label>(
                     Some((lo, _, _)) => Bound::Ticks(lo),
                     None => Bound::Num(e.lo),
                 }),
-                None => Origin::Unknown,
+                None => Origin::Unplaced,
             }),
         });
     }

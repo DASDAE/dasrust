@@ -29,6 +29,9 @@ pub trait Units {
 pub enum Origin {
     /// Nowhere the planner can count from.
     Unknown,
+    /// Nowhere either, as the segment a plan cut it from states: its step
+    /// is rounded off its spacing.
+    Unplaced,
     /// Its source's first label: its definition's untrimmed minimum.
     Source,
     /// A label in the row's own units: the first of the segment a plan
@@ -258,7 +261,7 @@ pub fn originate(
     let mut restated: BTreeMap<(Arc<str>, Arc<str>), Vec<usize>> = BTreeMap::new();
     for &i in rows {
         match &origins[i] {
-            Origin::Unknown => read.source_lo[i] = None,
+            Origin::Unknown | Origin::Unplaced => read.source_lo[i] = None,
             Origin::Label(b) => read.source_lo[i] = labelled(b),
             // only numbers are spelled per unit
             Origin::Source if read.family == Some(Family::Num) => {

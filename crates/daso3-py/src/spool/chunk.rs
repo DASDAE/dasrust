@@ -1503,7 +1503,8 @@ fn untrimmed(py: Python<'_>, s: &State, rel: &Relation, name: &str) -> PyResult<
 
 /// The rows' origins as a plan's members state them: their own, and,
 /// where the plan's selections withhold every row's range, the start of
-/// each row that keeps it (`_with_source_range`).
+/// each row that keeps it and states none, not even an unplaced one
+/// (`_with_grid_origins`).
 fn member_origins(origins: Vec<Origin>, ranged: &Option<Vec<bool>>, kept: &[bool]) -> Vec<Origin> {
     match ranged {
         Some(_) => origins,

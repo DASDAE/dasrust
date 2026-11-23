@@ -108,6 +108,12 @@ The spool chains leave the plan steps meeting these accidents out.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first).
 
+### Rows a drop leaves of one kind plan as that kind
+
+dascore's frame holds a dimension's envelope as objects where some row holds the coordinate in another kind. Where `on_missing_dim="drop"` leaves out the rows of that kind (patches holding the coordinate off their dimensions), the column stays objects of one kind, `_kind_parts` finds nothing to part, and `chunk`, `get_gaps` and `get_coverage` raise TypeError from their arithmetic over it. daso3 plans and reports the rows left as a spool of their kind alone, as it did before following `_kind_parts`.
+
+Test: `tests/core/test_deviations.py::TestOneKindLeft`.
+
 ### A plan after a selection reads only numeric envelopes for emptied members
 
 A plan leaves out the members a selection emptied (`_drop_emptied`), finding them by subtracting each selected coordinate's ends and taking its step's magnitude. dascore does that over every selected coordinate, and raises TypeError where its rows hold text labels, or durations none of whose rows states a step (`abs()` of None). daso3 reads only numeric envelopes there and plans the rest as dascore did before: a text coordinate's member raises dascore's `CoordError` as it loads. The spool chains leave plans out where a selected coordinate shows such a column.

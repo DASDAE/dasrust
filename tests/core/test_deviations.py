@@ -481,3 +481,33 @@ class TestCalendarDurations:
         assert index == slice(0, 0)
         with pytest.raises(TypeError, match="incompatible nonlinear base time units"):
             daso3.get_coord(data=labels).select((bound, None))
+
+
+def _one_kind_left(dc):
+    """Numbers along time, beside a patch holding time off its dimensions as
+    an absolute time.
+    """
+    coords = {"distance": [0.0, 1.0], "time": np.arange(4.0)}
+    timed = dc.Patch(data=np.zeros((2, 4)), coords=coords, dims=("distance", "time"))
+    coords = {"distance": [5.0, 6.0], "time": ((), np.datetime64("2024-01-01"))}
+    other = dc.Patch(data=np.zeros(2), coords=coords, dims=("distance",))
+    return dc.spool([timed, other])
+
+
+class TestOneKindLeft:
+    """Rows a drop leaves of one kind of a dimension held in several plan
+    and report as that kind.
+    """
+
+    def test_chunk_and_reports(self):
+        """The numbers left plan in daso3, where dascore raises TypeError."""
+        theirs = _one_kind_left(dascore)
+        for call in (
+            lambda s: s.chunk(time=None, on_missing_dim="drop"),
+            lambda s: s.get_gaps("time", on_missing_dim="drop"),
+        ):
+            with pytest.raises(TypeError):
+                call(theirs)
+        mine = _one_kind_left(daso3)
+        assert len(list(mine.chunk(time=None, on_missing_dim="drop"))) == 1
+        assert len(mine.get_coverage("time", on_missing_dim="drop")) == 1

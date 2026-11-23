@@ -89,15 +89,20 @@ fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
 /// replaces the method; any other reader's as dascore finds it.
 pub fn default_snap<'py>(io: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let (py, cls) = (io.py(), io.get_type());
-    role(&cls)?;
-    let native = locked(&ROLES)
-        .iter()
-        .find(|m| m.class.is(&cls))
-        .and_then(|m| m.snap);
-    match native {
+    match native_snap(&cls)? {
         Some(snap) => snap_object(py, snap),
         None => python!(py, "dascore.io.core", "_default_snap")?.call1((cls,)),
     }
+}
+
+/// A native built-in class's default snap, as its own metadata method
+/// states it; None for any other class.
+pub fn native_snap(cls: &Bound<'_, PyType>) -> PyResult<Option<DefaultSnap>> {
+    role(cls)?;
+    Ok(locked(&ROLES)
+        .iter()
+        .find(|m| m.class.is(cls))
+        .and_then(|m| m.snap))
 }
 
 /// A default snap as dascore's metadata methods state one.
@@ -107,21 +112,4 @@ pub fn snap_object(py: Python<'_>, snap: DefaultSnap) -> PyResult<Bound<'_, PyAn
         DefaultSnap::All => true.into_pyobject(py)?.to_owned().into_any(),
         DefaultSnap::Names(names) => PyTuple::new(py, names)?.into_any(),
     })
-}
-
-/// `_resolve_snap(io, snap, snap_dims)`, a native built-in's default its
-/// own.
-pub fn resolve_snap<'py>(
-    io: &Bound<'py, PyAny>,
-    snap: &Bound<'py, PyAny>,
-    snap_dims: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    if snap.is_none() && snap_dims.is_none_or(|x| x.is_none()) {
-        return default_snap(io);
-    }
-    let resolve = python!(io.py(), "dascore.io.core", "_resolve_snap")?;
-    match snap_dims {
-        Some(dims) => resolve.call1((io, snap, dims)),
-        None => resolve.call1((io, snap)),
-    }
 }

@@ -1,26 +1,202 @@
-//! A kernel's patches as daso3 `PatchMeta` objects, as its dascore reader's
-//! `get_metadata` gives them, whichever kernel reads the file: coordinates
-//! from the engine; the attrs payload made into the dict the reader builds,
-//! its units converted by dascore's `convert_attr_units` once per file, and
-//! validated by the reader's attrs class; the warnings the reader gives,
-//! given only once the whole file is read. DASDAE's attrs are decoded by
-//! dascore's own attr decoding and validated by the class its group names.
+//! A kernel's patches as its dascore reader's `get_metadata` describes
+//! them, whichever kernel reads the file: coordinates from the engine; the
+//! attrs payload made into the dict the reader builds, its units converted
+//! by dascore's `convert_attr_units` once per distinct value; the warnings
+//! the reader gives, held until the whole file is read. DASDAE's attrs are
+//! decoded as dascore's attr decoding decodes them, for the class its group
+//! names. A payload is validated by its class later: alone, into a
+//! `PatchMeta` (`metadata`), or with every other of its class (an update).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use daso3_core::io::h5::{Decline, File};
+use daso3_core::io::h5::{Decline, File, Value};
 use daso3_core::io::kernels::dasdae::{self, DASDAE};
-use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, NameSet, Named, Patch, Snap};
+use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, NameSet, Named, Snap, Then};
 use daso3_core::io::kernels::{self, Kernel};
+use daso3_core::manager::CoordManager;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
+use super::attrs::{Warnings, give, holding};
 use super::h5::value_out;
 use crate::manager::Manager;
 
-/// The patches of a file the reader `io` stands for, of `keys` only where
-/// the reader reads by key, or None where the kernel declines the file.
+/// One patch a kernel found: its coordinates and data, and the attrs
+/// payload its reader validates with `class`, the `make` way.
+pub struct Found<'py> {
+    pub class: Bound<'py, PyAny>,
+    pub make: Make,
+    pub payload: Bound<'py, PyDict>,
+    pub coords: CoordManager,
+    /// The dims a DASDAE group names; else the coordinates'.
+    pub dims: Option<Vec<String>>,
+    pub dtype: String,
+    pub source: Named,
+    /// The origin id a DASDAE file stores for the patch, else empty.
+    pub stored: String,
+    /// The dims a DASDAE group's labels were snapped on.
+    pub snapped: Option<Vec<String>>,
+}
+
+/// What reading metadata asks Python for, asked once per text or class.
+#[derive(Default)]
+pub struct Cache {
+    /// Unit text as dascore spells it, None where it does not parse.
+    spelled: HashMap<String, Option<Option<Arc<str>>>>,
+    /// Whether `parse_units` keeps a text.
+    parses: HashMap<String, bool>,
+    quantities: HashMap<String, Py<PyAny>>,
+    tags: HashMap<String, Py<PyAny>>,
+    names: Vec<(Py<PyAny>, Py<PyAny>)>,
+    converted: HashMap<String, (Option<Py<PyAny>>, Warnings)>,
+}
+
+impl Cache {
+    /// Unit text as dascore spells it; declined where it does not parse.
+    fn spelled(&mut self, py: Python<'_>, text: &str) -> Result<Option<Arc<str>>, Decline> {
+        let found = self
+            .spelled
+            .entry(text.to_string())
+            .or_insert_with(|| crate::edge::units(&PyString::new(py, text)).ok());
+        found
+            .clone()
+            .ok_or_else(|| Decline::new(format!("units {text} do not parse")))
+    }
+
+    /// Whether `parse_units` keeps a text: whether it reads as units.
+    fn parses(&mut self, py: Python<'_>, text: &str) -> PyResult<bool> {
+        if let Some(found) = self.parses.get(text) {
+            return Ok(*found);
+        }
+        let kept = !python!(py, "dascore.io.utils", "parse_units")?
+            .call1((text,))?
+            .is_none();
+        self.parses.insert(text.to_string(), kept);
+        Ok(kept)
+    }
+
+    /// `get_quantity(text)`, which dascore caches too.
+    fn quantity<'py>(&mut self, py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(q) = self.quantities.get(text) {
+            return Ok(q.bind(py).clone());
+        }
+        let q = python!(py, "dascore.units", "get_quantity")?.call1((text,))?;
+        self.quantities.insert(text.to_string(), q.clone().unbind());
+        Ok(q)
+    }
+
+    /// The attrs class a DASDAE group's tag names (`resolve_tagged_model`).
+    fn tagged<'py>(&mut self, py: Python<'py>, tag: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
+        let key = tag.unwrap_or("").to_string();
+        if let Some(cls) = self.tags.get(&key) {
+            return Ok(cls.bind(py).clone());
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("default", python!(py, "dascore.core.attrs", "PatchAttrs")?)?;
+        let cls = python!(py, "dascore.models.registry", "resolve_tagged_model")?
+            .call((tag,), Some(&kwargs))?;
+        self.tags.insert(key, cls.clone().unbind());
+        Ok(cls)
+    }
+
+    /// The names a class takes (`get_attr_names`).
+    fn names<'py>(&mut self, cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let py = cls.py();
+        if let Some((_, names)) = self.names.iter().find(|(c, _)| c.is(cls)) {
+            return Ok(names.bind(py).clone());
+        }
+        let names = python!(py, "dascore.io.utils", "get_attr_names")?.call1((cls,))?;
+        self.names
+            .push((cls.clone().unbind(), names.clone().unbind()));
+        Ok(names)
+    }
+
+    /// `convert_attr_units(attrs, name, to, from_units=from)`, run once per
+    /// distinct value and units, and replayed after.
+    fn convert(
+        &mut self,
+        attrs: &Bound<'_, PyDict>,
+        then: &Then,
+        held: &mut Warnings,
+    ) -> PyResult<()> {
+        let py = attrs.py();
+        let units_name = format!("{}_units", then.name);
+        let value = attrs.get_item(then.name)?;
+        let units = attrs.get_item(&units_name)?;
+        let shown = |x: &Option<Bound<'_, PyAny>>| -> PyResult<String> {
+            Ok(match x {
+                Some(x) => x.repr()?.to_string(),
+                None => "-".to_string(),
+            })
+        };
+        let key = format!(
+            "{}|{}|{}|{}|{}",
+            then.name,
+            then.to,
+            then.from,
+            shown(&value)?,
+            shown(&units)?
+        );
+        if !self.converted.contains_key(&key) {
+            let alone = PyDict::new(py);
+            if let Some(v) = &value {
+                alone.set_item(then.name, v)?;
+            }
+            if let Some(u) = &units {
+                alone.set_item(&units_name, u)?;
+            }
+            let ((), warned) = holding(py, || {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("from_units", then.from)?;
+                python!(py, "dascore.io.utils", "convert_attr_units")?
+                    .call((&alone, then.name, then.to), Some(&kwargs))?;
+                Ok(())
+            })?;
+            let made = alone.get_item(then.name)?.map(Bound::unbind);
+            self.converted.insert(key.clone(), (made, warned));
+        }
+        let (made, warned) = &self.converted[&key];
+        if units.is_some() {
+            attrs.del_item(&units_name)?;
+        }
+        match made {
+            Some(v) => attrs.set_item(then.name, v.bind(py))?,
+            None if value.is_some() => attrs.del_item(then.name)?,
+            None => {}
+        }
+        held.extend(
+            warned
+                .iter()
+                .map(|(c, m)| (c.clone_ref(py), m.clone_ref(py))),
+        );
+        Ok(())
+    }
+}
+
+/// The patches of a file the reader `(format, version)` stands for, of
+/// `keys` only where the reader reads by key, and the warnings reading them
+/// gives; None where the kernel declines the file, or dascore's reader would
+/// raise on it.
+pub fn found<'py>(
+    py: Python<'py>,
+    cache: &mut Cache,
+    reader: (&str, &str),
+    file: &File,
+    keys: Option<&HashSet<String>>,
+    snap: &Bound<'py, PyAny>,
+) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
+    match kernels::kernel(reader.0, reader.1) {
+        Some(k) if k.name() == DASDAE.name() => dasdae_found(py, cache, file, keys, snap),
+        Some(k) => kernel_found(py, cache, k, file, snap),
+        None => Ok(None),
+    }
+}
+
+/// The patches of a file as `PatchMeta`s, as the reader `io`'s
+/// `get_metadata` gives them, each payload validated as the reader
+/// validates it; None where the kernel declines the file, or dascore's
+/// reader would raise on it.
 pub fn metadata<'py>(
     py: Python<'py>,
     io: &Bound<'py, PyAny>,
@@ -30,11 +206,65 @@ pub fn metadata<'py>(
 ) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
     let format: String = io.getattr("name")?.extract()?;
     let version: String = io.getattr("version")?.extract()?;
-    match kernels::kernel(&format, &version) {
-        Some(k) if k.name() == DASDAE.name() => dasdae_metadata(py, file, keys, snap),
-        Some(k) => found(py, k, file, snap),
-        None => Ok(None),
+    let mut cache = Cache::default();
+    let reader = (format.as_str(), version.as_str());
+    let Some((patches, mut held)) = found(py, &mut cache, reader, file, keys, snap)? else {
+        return Ok(None);
+    };
+    let made = holding(py, || {
+        patches
+            .into_iter()
+            .map(|p| patch_meta(py, file, p))
+            .collect::<PyResult<Vec<_>>>()
+    });
+    // dascore's reader raises on what does not validate: its error is its own
+    let Ok((out, warned)) = made else {
+        return Ok(None);
+    };
+    held.extend(warned);
+    give(py, &held)?;
+    Ok(Some(out))
+}
+
+/// One patch's `PatchMeta`, its payload validated the reader's way.
+fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<Bound<'py, PyAny>> {
+    let (cls, payload) = (&patch.class, patch.payload);
+    let attrs = match patch.make {
+        Make::Call => cls.call((), Some(&payload))?,
+        Make::FromDict => cls.call_method1("from_dict", (payload,))?,
+        Make::Validate => cls.call_method1("model_validate", (payload,))?,
+        Make::Dict => payload.into_any(),
+    };
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("attrs", attrs)?;
+    kwargs.set_item("coords", Manager::from_core(py, patch.coords)?)?;
+    if let Some(dims) = &patch.dims {
+        kwargs.set_item("dims", PyTuple::new(py, dims)?)?;
     }
+    kwargs.set_item("dtype", &patch.dtype)?;
+    if let Some(source) = source(py, file, &patch.source)? {
+        kwargs.set_item("source", source)?;
+    }
+    python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))
+}
+
+/// The `ArraySource` a reader names a patch's data with.
+fn source<'py>(py: Python<'py>, file: &File, named: &Named) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let class = python!(py, "dascore.core.source", "ArraySource")?;
+    let kwargs = PyDict::new(py);
+    match named {
+        Named::Nothing => return Ok(None),
+        Named::Key(key) | Named::Dataset(key, None) => kwargs.set_item("key", key)?,
+        Named::Dataset(key, Some((layout, extent))) => {
+            kwargs.set_item("key", key)?;
+            kwargs.set_item("offsets", PyTuple::new(py, &layout.offsets)?)?;
+            kwargs.set_item("chunk_rows", layout.chunk_rows)?;
+            kwargs.set_item("extent", PyTuple::new(py, extent)?)?;
+            kwargs.set_item("mtime_ns", file.stat.mtime_ns)?;
+            kwargs.set_item("size_bytes", file.stat.size)?;
+        }
+    }
+    Ok(Some(class.call((), Some(&kwargs))?))
 }
 
 /// What a resolved `snap` names, None where it is not names or a bool.
@@ -58,21 +288,6 @@ fn snap_of(snap: &Bound<'_, PyAny>) -> PyResult<Option<Snap>> {
     Ok(Some(Snap::Names(names)))
 }
 
-/// Unit text as dascore spells it, each text asked once; declined where
-/// it does not parse.
-fn spellings(py: Python<'_>) -> impl FnMut(&str) -> Result<Option<Arc<str>>, Decline> + '_ {
-    let mut spelled: HashMap<String, Option<Arc<str>>> = HashMap::new();
-    move |text: &str| {
-        if let Some(found) = spelled.get(text) {
-            return Ok(found.clone());
-        }
-        let out = crate::edge::units(&PyString::new(py, text))
-            .map_err(|e| Decline::new(e.to_string()))?;
-        spelled.insert(text.to_string(), out.clone());
-        Ok(out)
-    }
-}
-
 /// Python's iteration order of a set of names (`SetOrder`).
 fn set_order(py: Python<'_>, set: NameSet<'_>) -> Result<Vec<String>, Decline> {
     let run = || -> PyResult<Vec<String>> {
@@ -87,146 +302,168 @@ fn set_order(py: Python<'_>, set: NameSet<'_>) -> Result<Vec<String>, Decline> {
     run().map_err(|e| Decline::new(e.to_string()))
 }
 
-/// The warnings `f` gives, held: its result and each warning's category
-/// and message.
-type Held<'py, T> = (T, Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>);
-
-fn holding<'py, T>(py: Python<'py>, f: impl FnOnce() -> PyResult<T>) -> PyResult<Held<'py, T>> {
-    let warnings = py.import("warnings")?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("record", true)?;
-    let catcher = warnings.call_method("catch_warnings", (), Some(&kwargs))?;
-    // the result is held through the exit, so the warnings are read either way
-    let (out, caught) = crate::py::within(&catcher, |caught| {
-        warnings.call_method1("simplefilter", ("always",))?;
-        Ok((f(), caught.clone()))
-    })?;
-    let held = caught
-        .try_iter()?
-        .map(|w| {
-            let w = w?;
-            Ok((w.getattr("category")?, w.getattr("message")?))
-        })
-        .collect::<PyResult<_>>()?;
-    Ok((out?, held))
+/// The configured `max_shift`, and its text.
+fn max_shift(py: Python<'_>) -> PyResult<(f64, String)> {
+    let shift = python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("max_shift")?;
+    Ok((shift.extract()?, shift.str()?.to_string()))
 }
 
 /// A kernel's patches of a file, or None where it declines the file or
 /// dascore's reader would raise on it.
-fn found<'py>(
+fn kernel_found<'py>(
     py: Python<'py>,
+    cache: &mut Cache,
     kernel: &dyn Kernel,
     file: &File,
     snap: &Bound<'py, PyAny>,
-) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
+) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
     let Some(snap) = snap_of(snap)? else {
         return Ok(None);
     };
-    let config = python!(py, "dascore", "get_config")?.call0()?;
-    let max_shift = config.getattr("max_shift")?;
-    let mut units = spellings(py);
-    let mut sets = |set: NameSet<'_>| set_order(py, set);
-    let mut ctx = Ctx {
-        snap,
-        max_shift: max_shift.extract()?,
-        max_shift_text: max_shift.str()?.to_string(),
-        limit: crate::py::max_index_runs(py)?,
-        units: &mut units,
-        sets: &mut sets,
-        kept: vec![],
-        held: false,
+    let (shift, shift_text) = max_shift(py)?;
+    let limit = crate::py::max_index_runs(py)?;
+    let found = {
+        let mut units = |text: &str| cache.spelled(py, text);
+        let mut sets = |set: NameSet<'_>| set_order(py, set);
+        let mut ctx = Ctx {
+            snap,
+            max_shift: shift,
+            max_shift_text: shift_text,
+            limit,
+            units: &mut units,
+            sets: &mut sets,
+            kept: vec![],
+            held: false,
+        };
+        // attached: units are dascore's to spell
+        match kernels::found(kernel, file, &mut ctx) {
+            Ok(found) => (found, std::mem::take(&mut ctx.kept), ctx.held),
+            Err(_) => return Ok(None),
+        }
     };
-    // attached: units are dascore's to spell
-    let Ok(found) = kernels::found(kernel, file, &mut ctx) else {
-        return Ok(None);
-    };
-    let (kept, held) = (std::mem::take(&mut ctx.kept), ctx.held);
+    let (found, kept, drops_unheld) = found;
     let place = file.path.to_string_lossy().to_string();
-    let made = holding(py, || {
-        let Some(mut shared) = dict_of(py, &found.shared)? else {
+    let mut held: Warnings = vec![];
+    let made = (|| -> PyResult<Option<Vec<Found<'py>>>> {
+        let Some(mut shared) = dict_of(py, cache, &found.shared)? else {
             return Ok(None);
         };
-        if held {
-            let drop = python!(py, "dascore.core.attrs", "drop_unheld_attrs")?;
-            shared = drop.call1((shared,))?.cast_into::<PyDict>()?;
+        if drops_unheld {
+            let (dropped, warned) = holding(py, || {
+                let drop = python!(py, "dascore.core.attrs", "drop_unheld_attrs")?;
+                Ok(drop.call1((&shared,))?.cast_into::<PyDict>()?)
+            })?;
+            shared = dropped;
+            held.extend(warned);
         }
-        let convert = python!(py, "dascore.io.utils", "convert_attr_units")?;
         for then in &found.then {
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("from_units", then.from)?;
-            convert.call((&shared, then.name, then.to), Some(&kwargs))?;
+            cache.convert(&shared, then, &mut held)?;
         }
-        let warn = python!(py, "warnings", "warn")?;
-        for (name, why) in &kept {
-            let snap_warning = python!(py, "dascore.warnings", "SnapWarning")?;
-            let msg = format!(
-                "{place}: the stored {name} labels {why}, so they are kept as stored; \
-                 Patch.snap_coords puts them on a grid."
-            );
-            warn.call1((msg, snap_warning))?;
+        if !kept.is_empty() {
+            let category = python!(py, "dascore.warnings", "SnapWarning")?;
+            for (name, why) in &kept {
+                let msg = format!(
+                    "{place}: the stored {name} labels {why}, so they are kept as stored; \
+                     Patch.snap_coords puts them on a grid."
+                );
+                let msg = PyString::new(py, &msg).into_any().unbind();
+                held.push((category.clone().unbind(), msg));
+            }
         }
         let mut out = vec![];
         for patch in found.patches {
-            match patch_meta(py, file, &shared, patch)? {
-                Some(meta) => out.push(meta),
-                None => return Ok(None),
+            let attrs = shared.copy()?;
+            if !fill(py, cache, &attrs, &patch.attrs.fields)? {
+                return Ok(None);
             }
+            let (module, name) = patch.attrs.class;
+            let class = match patch.attrs.make {
+                Make::Dict => python!(py, "dascore.core.attrs", "PatchAttrs")?.clone(),
+                _ => py.import(module)?.getattr(name)?,
+            };
+            let payload = if patch.attrs.known {
+                let names = cache.names(&class)?;
+                let kept = PyDict::new(py);
+                for (k, v) in attrs.iter() {
+                    if names.contains(&k)? {
+                        kept.set_item(k, v)?;
+                    }
+                }
+                kept
+            } else {
+                attrs
+            };
+            out.push(Found {
+                class,
+                make: patch.attrs.make,
+                payload,
+                coords: patch.coords,
+                dims: None,
+                dtype: patch.dtype,
+                source: patch.source,
+                stored: String::new(),
+                snapped: None,
+            });
         }
         Ok(Some(out))
-    });
-    // dascore's reader raises on what does not validate: its error is its own
-    let Ok((Some(out), held)) = made else {
-        return Ok(None);
-    };
-    let warn = python!(py, "warnings", "warn")?;
-    for (category, message) in held {
-        warn.call1((message, category))?;
+    })();
+    // dascore's reader raises on what does not convert: its error is its own
+    match made {
+        Ok(Some(out)) => Ok(Some((out, held))),
+        _ => Ok(None),
     }
-    Ok(Some(out))
 }
 
 /// A Python dict of fields, as the reader builds it; None where a value is
 /// not one h5py gives as this does.
-fn dict_of<'py>(py: Python<'py>, fields: &Fields) -> PyResult<Option<Bound<'py, PyDict>>> {
+fn dict_of<'py>(
+    py: Python<'py>,
+    cache: &mut Cache,
+    fields: &Fields,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     let out = PyDict::new(py);
-    Ok(fill(py, &out, fields)?.then_some(out))
+    Ok(fill(py, cache, &out, fields)?.then_some(out))
 }
 
-fn fill<'py>(py: Python<'py>, out: &Bound<'py, PyDict>, fields: &Fields) -> PyResult<bool> {
-    let unbyte = python!(py, "dascore.utils.misc", "unbyte")?;
-    let unpack = python!(py, "dascore.utils.misc", "_maybe_unpack")?;
-    let parse = python!(py, "dascore.io.utils", "parse_units")?;
-    let quantity = python!(py, "dascore.units", "get_quantity")?;
+fn fill<'py>(
+    py: Python<'py>,
+    cache: &mut Cache,
+    out: &Bound<'py, PyDict>,
+    fields: &Fields,
+) -> PyResult<bool> {
     for (name, field) in &fields.0 {
         let value = match field {
-            Field::Attr(v, unpacked) => {
-                let Some(v) = value_out(py, v)? else {
-                    return Ok(false);
-                };
-                let v = unbyte.call1((v,))?;
-                if *unpacked { unpack.call1((v,))? } else { v }
-            }
+            Field::Attr(v, unpacked) => match attr_value(py, v, *unpacked)? {
+                Some(v) => v,
+                None => return Ok(false),
+            },
             Field::Text(t) => PyString::new(py, t).into_any(),
             Field::Float(x) => x.into_pyobject(py)?.into_any(),
             Field::Int(x) => x.into_pyobject(py)?.into_any(),
             Field::Bool(x) => pyo3::types::PyBool::new(py, *x).to_owned().into_any(),
             Field::None => py.None().into_bound(py),
             Field::Texts(t) => PyTuple::new(py, t)?.into_any(),
-            Field::Quantity(t) => quantity.call1((t,))?,
+            Field::Quantity(t) => cache.quantity(py, t)?,
+            // the text where it reads as units, else the other where that
+            // does, else nothing (`parse_units`)
             Field::Units(text, other) => {
-                let mut found = parse.call1((text,))?;
-                if !found.is_truthy()?
+                let mut found = cache.parses(py, text)?.then_some(text.as_str());
+                if found.is_none_or(str::is_empty)
                     && let Some(other) = other
                 {
-                    found = parse.call1((other,))?;
+                    found = cache.parses(py, other)?.then_some(other.as_str());
                 }
-                if found.is_none() {
-                    if out.contains(name)? {
-                        out.del_item(name)?;
+                match found {
+                    Some(t) => PyString::new(py, t).into_any(),
+                    None => {
+                        if out.contains(name)? {
+                            out.del_item(name)?;
+                        }
+                        continue;
                     }
-                    continue;
                 }
-                found
             }
         };
         out.set_item(name, value)?;
@@ -234,68 +471,31 @@ fn fill<'py>(py: Python<'py>, out: &Bound<'py, PyDict>, fields: &Fields) -> PyRe
     Ok(true)
 }
 
-/// One patch's `PatchMeta`, its attrs validated as the reader validates them.
-fn patch_meta<'py>(
+/// An attribute's value as the reader reads it: as h5py gives it,
+/// `unbyte`d, its one element taken where `unpacked`; None where it is not
+/// one this gives as h5py does.
+fn attr_value<'py>(
     py: Python<'py>,
-    file: &File,
-    shared: &Bound<'py, PyDict>,
-    patch: Patch,
+    value: &Value,
+    unpacked: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let attrs = shared.copy()?;
-    if !fill(py, &attrs, &patch.attrs.fields)? {
+    // text unbytes, and unpacks, to itself
+    if let Some(text) = value.text() {
+        return Ok(Some(PyString::new(py, &text).into_any()));
+    }
+    let Some(v) = value_out(py, value)? else {
         return Ok(None);
-    }
-    let (module, name) = patch.attrs.class;
-    let cls = py.import(module)?.getattr(name)?;
-    let attrs = if patch.attrs.known {
-        let names = python!(py, "dascore.io.utils", "get_attr_names")?.call1((&cls,))?;
-        let kept = PyDict::new(py);
-        for (k, v) in attrs.iter() {
-            if names.contains(&k)? {
-                kept.set_item(k, v)?;
-            }
-        }
-        kept
+    };
+    let v = python!(py, "dascore.utils.misc", "unbyte")?.call1((v,))?;
+    Ok(Some(if unpacked {
+        python!(py, "dascore.utils.misc", "_maybe_unpack")?.call1((v,))?
     } else {
-        attrs
-    };
-    let attrs = match patch.attrs.make {
-        Make::Call => cls.call((), Some(&attrs))?,
-        Make::FromDict => cls.call_method1("from_dict", (attrs,))?,
-        Make::Validate => cls.call_method1("model_validate", (attrs,))?,
-        Make::Dict => attrs.into_any(),
-    };
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("attrs", attrs)?;
-    kwargs.set_item("coords", Manager::from_core(py, patch.coords)?)?;
-    kwargs.set_item("dtype", &patch.dtype)?;
-    if let Some(source) = source(py, file, &patch.source)? {
-        kwargs.set_item("source", source)?;
-    }
-    let meta = python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
-    Ok(Some(meta))
-}
-
-/// The `ArraySource` a reader names a patch's data with.
-fn source<'py>(py: Python<'py>, file: &File, named: &Named) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let class = python!(py, "dascore.core.source", "ArraySource")?;
-    let kwargs = PyDict::new(py);
-    match named {
-        Named::Nothing => return Ok(None),
-        Named::Key(key) | Named::Dataset(key, None) => kwargs.set_item("key", key)?,
-        Named::Dataset(key, Some((layout, extent))) => {
-            kwargs.set_item("key", key)?;
-            kwargs.set_item("offsets", PyTuple::new(py, &layout.offsets)?)?;
-            kwargs.set_item("chunk_rows", layout.chunk_rows)?;
-            kwargs.set_item("extent", PyTuple::new(py, extent)?)?;
-            kwargs.set_item("mtime_ns", file.stat.mtime_ns)?;
-            kwargs.set_item("size_bytes", file.stat.size)?;
-        }
-    }
-    Ok(Some(class.call((), Some(&kwargs))?))
+        v
+    }))
 }
 
 const ATTR_PREFIX: &str = "_attrs_";
+const TYPE_PREFIX: &str = "_attr_type_";
 
 /// How a read or scan's `snap` reads for the DASDAE kernel, None where
 /// declined.
@@ -309,99 +509,146 @@ fn dasdae_snap(snap: &Bound<'_, PyAny>) -> PyResult<Option<dasdae::Snap>> {
     Ok(None)
 }
 
-/// The patches of a DASDAE file, as dascore's `get_metadata` gives them (of
-/// `keys` only, where given), or None where the kernel declines the file.
-fn dasdae_metadata<'py>(
+/// The patch groups of a DASDAE file, as dascore's `get_metadata` reads
+/// them (of `keys` only, where given), or None where the kernel declines
+/// the file or dascore's reader would raise on a group.
+fn dasdae_found<'py>(
     py: Python<'py>,
+    cache: &mut Cache,
     file: &File,
     keys: Option<&HashSet<String>>,
     snap: &Bound<'py, PyAny>,
-) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
+) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
     let Some(snap) = dasdae_snap(snap)? else {
         return Ok(None);
     };
     let shift = dasdae::Shift {
-        max_shift: python!(py, "dascore", "get_config")?
-            .call0()?
-            .getattr("max_shift")?
-            .extract()?,
+        max_shift: max_shift(py)?.0,
         limit: crate::py::max_index_runs(py)?,
     };
-    let mut units = spellings(py);
-    let groups = match dasdae::metadata(file, keys, snap, shift, &mut units) {
-        Ok(groups) => groups,
-        Err(_) => return Ok(None),
+    let groups = {
+        let mut units = |text: &str| cache.spelled(py, text);
+        match dasdae::metadata(file, keys, snap, shift, &mut units) {
+            Ok(groups) => groups,
+            Err(_) => return Ok(None),
+        }
     };
     let mut out = vec![];
     for group in groups {
-        match dasdae_meta(py, file, group) {
-            Ok(Some(meta)) => out.push(meta),
-            Ok(None) => return Ok(None),
-            // dascore's reader raises on this group: its error is dascore's
-            Err(_) => return Ok(None),
+        match dasdae_group(py, cache, group) {
+            Ok(Some(found)) => out.push(found),
+            // dascore's reader raises on this group, or the kernel declines it
+            _ => return Ok(None),
         }
     }
-    Ok(Some(out))
+    Ok(Some((out, vec![])))
 }
 
-/// One group's `PatchMeta`, as `_get_metadata_from_group` builds it.
-fn dasdae_meta<'py>(
+/// One group's attrs payload, as `_get_metadata_from_group` decodes it.
+fn dasdae_group<'py>(
     py: Python<'py>,
-    file: &File,
+    cache: &mut Cache,
     group: dasdae::Group,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let attrs = PyDict::new(py);
-    for (name, value) in &group.attrs {
-        let Some(value) = value_out(py, value)? else {
-            return Ok(None);
-        };
-        attrs.set_item(name, value)?;
+) -> PyResult<Option<Found<'py>>> {
+    // h5py reads every attribute of the group
+    if group
+        .attrs
+        .values()
+        .any(|v| matches!(v, Value::Unsupported))
+    {
+        return Ok(None);
     }
-    let decode = python!(py, "dascore.io.dasdae.utils", "_decode_attr_value")?;
-    let unbyte = python!(py, "dascore.utils.misc", "unbyte")?;
-    let np = crate::convert::numpy(py)?;
-    let ndarray = np.getattr("ndarray")?;
     let info = PyDict::new(py);
-    for (name, value) in attrs.iter() {
-        let name: String = name.extract()?;
+    for (name, value) in &group.attrs {
         let Some(key) = name.strip_prefix(ATTR_PREFIX) else {
             continue;
         };
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("legacy", false)?;
-        let mut value = decode.call((&attrs, key, value), Some(&kwargs))?;
-        if value.is_instance(&ndarray)? && value.getattr("shape")?.len()? == 0 {
-            value = np.getattr("atleast_1d")?.call1((value,))?.get_item(0)?;
+        let stated = group.attrs.get(&format!("{TYPE_PREFIX}{key}"));
+        let Some(decoded) = dasdae_value(py, key, value, stated)? else {
+            return Ok(None);
+        };
+        info.set_item(key, decoded)?;
+    }
+    let snapped = group.snapped.clone();
+    info.set_item("_snapped_dims", snapped.join(","))?;
+    let stored = match info.get_item("origin_id")? {
+        Some(s) if s.is_truthy()? => {
+            info.set_item("_stored_origin_id", &s)?;
+            s.str()?.to_string()
         }
-        info.set_item(key, unbyte.call1((value,))?)?;
-    }
-    info.set_item("_snapped_dims", group.snapped.join(","))?;
-    let stored = info.get_item("origin_id")?;
-    if let Some(stored) = stored.filter(|x| x.is_truthy().unwrap_or(false)) {
-        info.set_item("_stored_origin_id", stored)?;
-    }
-    let tag = attrs.get_item("__attrs_class__")?;
-    let tag = match tag {
-        Some(t) => unbyte.call1((t,))?,
-        None => py.None().into_bound(py),
+        _ => String::new(),
     };
-    let tag = if tag.is_truthy()? {
-        tag
-    } else {
-        py.None().into_bound(py)
+    let tag = match group.attrs.get("__attrs_class__").map(Value::text) {
+        None => None,
+        Some(Some(text)) => Some(text).filter(|t| !t.is_empty()),
+        Some(None) => return Ok(None),
     };
+    Ok(Some(Found {
+        class: cache.tagged(py, tag.as_deref())?,
+        make: Make::FromDict,
+        payload: info,
+        coords: group.coords,
+        dims: Some(group.dims),
+        dtype: group.dtype,
+        source: Named::Key(group.key),
+        stored,
+        snapped: Some(snapped),
+    }))
+}
+
+/// One stored attr value decoded (`_decode_attr_value`, then `unbyte`):
+/// text as itself, numbers as h5py gives them, and the types stated that
+/// need more by dascore's own decoder; None where a value is not one this
+/// gives as h5py does, or dascore's decoding raises.
+fn dasdae_value<'py>(
+    py: Python<'py>,
+    key: &str,
+    value: &Value,
+    stated: Option<&Value>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let stated = match stated.map(Value::text) {
+        None => None,
+        Some(Some(t)) => Some(t),
+        Some(None) => return Ok(None),
+    };
+    if stated.as_deref() == Some("none") {
+        return Ok(Some(py.None().into_bound(py)));
+    }
+    let plain = stated.as_deref().is_none_or(|t| {
+        !(t.starts_with("datetime64")
+            || t.starts_with("timedelta64")
+            || matches!(t, "quantity" | "unit" | "history_json"))
+    });
+    if plain {
+        match value {
+            Value::Text(t) => return Ok(Some(PyString::new(py, t).into_any())),
+            // bytes of a stated type are `unbyte`d, which raises on non UTF-8
+            Value::Bytes(b) if stated.is_some() => {
+                let text = String::from_utf8(b.clone()).ok();
+                return Ok(text.map(|t| PyString::new(py, &t).into_any()));
+            }
+            Value::Number(_) => return value_out(py, value),
+            _ => {}
+        }
+    }
+    let Some(v) = value_out(py, value)? else {
+        return Ok(None);
+    };
+    let attrs = PyDict::new(py);
+    if let Some(t) = &stated {
+        attrs.set_item(format!("{TYPE_PREFIX}{key}"), t)?;
+    }
     let kwargs = PyDict::new(py);
-    kwargs.set_item("default", python!(py, "dascore.core.attrs", "PatchAttrs")?)?;
-    let cls = python!(py, "dascore.models.registry", "resolve_tagged_model")?
-        .call((tag,), Some(&kwargs))?;
-    let patch_attrs = cls.call_method1("from_dict", (info,))?;
-    let coords = Manager::from_core(py, group.coords)?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("attrs", patch_attrs)?;
-    kwargs.set_item("coords", coords)?;
-    kwargs.set_item("dims", PyTuple::new(py, &group.dims)?)?;
-    kwargs.set_item("dtype", &group.dtype)?;
-    kwargs.set_item("source", source(py, file, &Named::Key(group.key))?)?;
-    let meta = python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
-    Ok(Some(meta))
+    kwargs.set_item("legacy", false)?;
+    let decode = python!(py, "dascore.io.dasdae.utils", "_decode_attr_value")?;
+    let Ok(mut decoded) = decode.call((&attrs, key, v), Some(&kwargs)) else {
+        return Ok(None);
+    };
+    let np = crate::convert::numpy(py)?;
+    if decoded.is_instance(&np.getattr("ndarray")?)? && decoded.getattr("shape")?.len()? == 0 {
+        decoded = np.getattr("atleast_1d")?.call1((decoded,))?.get_item(0)?;
+    }
+    Ok(python!(py, "dascore.utils.misc", "unbyte")?
+        .call1((decoded,))
+        .ok())
 }

@@ -11,6 +11,7 @@ kernel declines go to dascore's reader whole, with dascore's results.
 
 import shutil
 from fractions import Fraction
+from pathlib import Path
 
 import dascore as dc
 import h5py
@@ -269,6 +270,43 @@ class TestIngest:
         decoded, read = _native(lambda: both(seen))
         assert decoded >= len(self.NAMES)
         assert read
+
+    def test_attrs_validated_together(self, tmp_path, monkeypatch):
+        """Attrs validated a class at a time: one file's attrs that do not
+        validate are dascore's to scan and report, one's that warn warn, and
+        every other file is made natively.
+        """
+        source = tmp_path / "source"
+        source.mkdir()
+        for name in self.NAMES:
+            dc.write(CASES[name], source / f"{name}.h5", "DASDAE")
+        _edit(
+            source / "float32.h5",
+            lambda h5, g: g.attrs.__setitem__("_attrs_acquisition_key", "bad key"),
+        )
+        _edit(
+            source / "history.h5",
+            lambda h5, g: g.attrs.__setitem__("_attrs_extra", np.array([1, 2])),
+        )
+
+        def seen(dc):
+            # each library's run in the same folder, as the warnings name it
+            work = tmp_path / "work"
+            shutil.rmtree(work, ignore_errors=True)
+            spool = dc.spool(shutil.copytree(source, work)).update(progress=None)
+            return len(spool), spool.get_contents()
+
+        decoded, _ = _native(lambda: both(seen))
+        assert decoded >= len(self.NAMES)
+        scanned, real = [], dc.io.core._iter_scan_results
+
+        def spy(path, **kwargs):
+            scanned.extend(Path(x).name for x in path)
+            return real(path, **kwargs)
+
+        monkeypatch.setattr(dc.io.core, "_iter_scan_results", spy)
+        seen(daso3)
+        assert scanned == ["float32.h5"]
 
 
 class TestRegistry:

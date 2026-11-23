@@ -49,6 +49,15 @@ impl File {
         }))
     }
 
+    /// The one spelling of the file's path its ids are derived from
+    /// (`_canonical_path`): absolute, with every link resolved.
+    pub fn canonical(&self) -> String {
+        std::fs::canonicalize(&self.path)
+            .unwrap_or_else(|_| self.path.clone())
+            .to_string_lossy()
+            .into_owned()
+    }
+
     /// Whether the file is HDF5.
     pub fn is_hdf5(&self) -> bool {
         self.h5.is_some()

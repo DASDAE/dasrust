@@ -495,6 +495,15 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         ns.set_item(name, method(py, func)?)?;
         defined.push(name);
     }
+    // what dascore's repr reads
+    let property = python!(py, "builtins", "property")?;
+    for (name, getter) in [
+        ("spool_path", wrap_pyfunction!(spool_path, py)?),
+        ("_df", wrap_pyfunction!(spool_frame, py)?),
+    ] {
+        ns.set_item(name, property.call1((getter,))?)?;
+        defined.push(name);
+    }
     for name in REFUSED_DUNDERS {
         ns.set_item(
             *name,
@@ -601,6 +610,34 @@ fn get_contents<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let kwargs = PyDict::new(spool.py());
     kwargs.set_item("deep", false)?;
     frame.call_method("copy", (), Some(&kwargs))
+}
+
+/// The directory or file path this spool derives from, or None.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#spool_path>.
+#[pyfunction]
+fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    fn of<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyAny>> {
+        match &s.source {
+            Source::Directory(dir) => match &dir.file {
+                Some((file, ..)) => {
+                    python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((file,))
+                }
+                None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),
+            },
+            Source::Plan(plan) => of(py, plan.parent.get()),
+            Source::Live(_) | Source::Union(_) => Ok(py.None().into_bound(py)),
+        }
+    }
+    of(spool.py(), state(spool)?.get())
+}
+
+/// The presented frame, which dascore's repr summarizes.
+#[pyfunction]
+fn spool_frame<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let s = state(spool)?;
+    s.get().check(spool.py())?;
+    s.get().frame(spool.py())
 }
 
 /// Sort the Spool based on a specific attribute.

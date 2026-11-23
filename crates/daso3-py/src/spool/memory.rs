@@ -83,11 +83,33 @@ fn typed(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Optio
     }))
 }
 
+/// Each patch's attrs dumped (`model_dump`), a class's at a time.
+fn dumps<'py>(patches: &[&Bound<'py, PyAny>]) -> PyResult<Vec<Bound<'py, PyDict>>> {
+    let attrs: Vec<Bound<'py, PyAny>> = patches
+        .iter()
+        .map(|p| p.getattr("attrs"))
+        .collect::<PyResult<_>>()?;
+    let mut out: Vec<Option<Bound<'py, PyDict>>> = vec![None; attrs.len()];
+    let mut classes: Vec<(Bound<'py, PyAny>, Vec<usize>)> = vec![];
+    for (i, a) in attrs.iter().enumerate() {
+        let cls = a.get_type().into_any();
+        match classes.iter_mut().find(|(c, _)| c.is(&cls)) {
+            Some((_, at)) => at.push(i),
+            None => classes.push((cls, vec![i])),
+        }
+    }
+    for (cls, at) in classes {
+        let items: Vec<_> = at.iter().map(|&i| attrs[i].clone()).collect();
+        for (i, d) in at.iter().zip(crate::io::attrs::dumps(&cls, &items)?) {
+            out[*i] = Some(d);
+        }
+    }
+    Ok(out.into_iter().map(|d| d.expect("dumped")).collect())
+}
+
 /// A patch's indexable attrs, in the order its attrs hold them, warning
 /// for a name a structural column owns.
-fn attrs_of(py: Python<'_>, patch: &Bound<'_, PyAny>) -> PyResult<Vec<(String, Typed)>> {
-    let dump = patch.getattr("attrs")?.call_method0("model_dump")?;
-    let dump = dump.cast::<PyDict>()?;
+fn attrs_of(py: Python<'_>, dump: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Typed)>> {
     let mut out = vec![];
     for (key, value) in dump.iter() {
         let name: String = key.extract()?;
@@ -152,17 +174,27 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
     let mut fill = (vec![], vec![], vec![], vec![], vec![]);
     // patches mostly share a few dtype objects, each named once
     let mut dtype_names: Vec<(Bound<'_, PyAny>, String)> = vec![];
-    for (row, (path, p)) in order.iter().enumerate() {
+    let dumped = dumps(&order.iter().map(|(_, p)| p).collect::<Vec<_>>())?;
+    for (row, ((path, p), dump)) in order.iter().zip(&dumped).enumerate() {
         let source = p.getattr("_source")?;
         let key: String = if source.is_none() {
             String::new()
         } else {
-            python!(py, "dascore.core.summary", "normalize_source_patch_key")?
-                .call1((source.getattr("key")?,))?
-                .extract()?
+            let key = source.getattr("key")?;
+            match key.cast::<PyString>() {
+                Ok(text) => text.to_string(),
+                Err(_) => python!(py, "dascore.core.summary", "normalize_source_patch_key")?
+                    .call1((key,))?
+                    .extract()?,
+            }
         };
-        let dims: Vec<String> = p.getattr("dims")?.extract()?;
-        let shape: Vec<i64> = p.getattr("shape")?.extract()?;
+        let manager = p.getattr("coords")?;
+        let manager = manager.cast::<Manager>()?;
+        let inner = &manager.get().inner;
+        let dims = &inner.dims;
+        let shape = inner
+            .shape()
+            .map_err(|e| crate::errors::to_py(py, e, None))?;
         let given = p.getattr("dtype")?;
         let dtype = match dtype_names.iter().find(|(d, _)| d.is(&given)) {
             Some((_, name)) => name.clone(),
@@ -179,10 +211,8 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
         fill.1.push(Some(key));
         fill.2.push(Some(dims.join(",")));
         fill.3.push(Some(dtype));
-        fill.4.push(Some(shape.iter().product::<i64>()));
-        let manager = p.getattr("coords")?;
-        let manager = manager.cast::<Manager>()?;
-        for entry in &manager.get().inner.entries {
+        fill.4.push(Some(shape.iter().product::<usize>() as i64));
+        for entry in &inner.entries {
             let (def, family) = match &entry.coord {
                 Coord::Numeric(c) => {
                     let def =
@@ -208,7 +238,7 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
             col.dims[row] = Some(Arc::from(entry.dims.join(",")));
             col.dtype[row] = dtype;
         }
-        for (name, t) in attrs_of(py, p)? {
+        for (name, t) in attrs_of(py, dump)? {
             let k = (name, t.kind());
             if !attr_values.contains_key(&k) {
                 attr_order.push(k.clone());

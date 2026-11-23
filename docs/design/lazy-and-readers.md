@@ -189,31 +189,21 @@ Each detector reads only what its Python detector reads and answers as it would,
 
 The names each detector checks are Rust constants, and a test asserts they equal the dascore readers' constants at the pin. P6a passed them in from Python at run time.
 
-### 5.3 Scans
+### 5.3 Scans and the index update
 
-`scan`, `scan_to_df` and the index update share one path:
+`dc.scan` and `dc.scan_to_df` are dascore's own functions, run with the engine answering for the built-in readers through dascore's `Readers` hook (§6): dascore walks, hints, stamps ids, summarizes and reports, and the engine detects each file's format and gives the metadata of each file a kernel reads (a `PatchMeta` each, its attrs validated by the reader's class).
 
-1. **Walk.** Directories are walked by `index/walk.rs` in a scan mode with `dc.scan`'s rules: the `ext` filter, the `timestamp` (mtime) filter, directory units found through `get_format`, and permission reports. P3 left `dc.scan` on Python's walk because those rules differ; here they become a mode.
-2. **Detect in parallel, choose in order, then scan.** Files are batched (64 at a time). Every native detector's answer for each file of a batch is computed on the pool, each file opened once. Readers are then chosen in walk order: each file's step list carries the hint the previous file's choice left (§5.2), so when two formats claim one file the choice is dascore's, across batch boundaries too. `metadata` work on the chosen kernels is dispatched to the pool afterwards.
-3. **Everything else.** Asked, declined and non-HDF5 files go to dascore per file: `dascore.scan(path, file_format=, file_version=)` when the engine already knows the format (dascore believes a format and version given together), else `dascore.scan(path)`. Its `PatchSummary`s convert (§5.6).
-4. **Attrs.** A payload is validated once per distinct (class, constructor, payload) per call, through the reader's own constructor, and the result is cached. Payloads without ids repeat across an archive's files, so most files cost no Python. The relation's typed values come from that instance's `model_dump()`, also cached.
-5. **Ids.** `origin_id` and `data_id` are stamped in Rust by the rules of `dascore.io.core._stamp_source_ids`: the source identity (path, size, mtime, ordinal, format, version, key), the read decode's operation id when `snap` is not the format's default, and a stored origin id where the file has one. Positional keys are exposed after hashing.
-6. **Feeding the index.** The update writes native summaries straight into records, with no Python object per patch. `dc.scan` returns `daso3.PatchSummary` objects whose `.attrs` is built on first access: the cached validated instance with the patch's ids applied.
+An index update is the engine's alone, file by file with no Python call per file:
 
-Results and warnings keep dascore's order: files in walk order, patches in file order, each file's warnings together, `on_error` as dascore's.
+1. **Walk.** `index/walk.rs`, with dascore's indexer rules.
+2. **Detect, then read.** Each unit is detected natively in walk order, the previous file's reader hinted (§5.2); dascore's detection order is asked once per extension and hint. Kernels read the chosen units' metadata.
+3. **Attrs.** The payloads of the whole update are gathered by attrs class and validated with one `TypeAdapter(list[cls])` call per class, which runs the class's validators on every item; a batch that fails is validated item by item, and a unit whose attrs do not validate is dascore's to scan and report. The validated dumps are typed by `_extract_attrs`' rules (`io/attrs.rs`).
+4. **Ids.** `origin_id` and `data_id` are stamped in Rust by the rules of `_stamp_source_ids` (`ids/read.rs`): the source identity (canonical path, size, mtime, ordinal or key, format, version), a stored origin id and the data id beside it where the file has them, and the decode's operation id where the file records what was snapped.
+5. **Records.** Coordinates become definitions from the engine's own coordinates; no summary or `PatchMeta` object is made. Units no kernel reads go to `dascore.scan` and `summaries_to_records`.
 
 ### 5.4 Reads
 
-`read(path, file_format=None, file_version=None, snap=None, samples=False, source_patch_key=..., **select)`:
-
-- detect;
-- `metadata` from the kernel;
-- filter by `source_patch_key` and attr queries, as `FiberIO.read` does;
-- resolve coordinate selections (values, `samples`, `relative`) with the D1 core into per-axis windows;
-- one recipe per patch over the stored window;
-- fill every patch of the read now, in one parallel fill. `dc.read` returns data in memory as dascore's does, so a caller may delete the file afterwards.
-
-A spool row resolves the same way, except its patch stays lazy until `.data` (§3.2), and hive path attrs override the file's as `FileResolver.resolve` does (catalog.py 339). A declined file goes to `dascore.read` with the same arguments, and its patches convert.
+`dc.read` is dascore's `read`, the format and version found natively first, run under the `Readers` hook: dascore selects, filters, stamps and checks, and the engine gives the metadata and fills each window `FiberIO.read` asks for. A spool row is read the same way through dascore's `FileResolver`, lazily: its patch stays lazy until `.data` (§3.2), the fill reading the stored array natively.
 
 ### 5.5 Declines
 
@@ -241,7 +231,7 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 
 ## 6. The FiberIO bridge
 
-`python/daso3/io/core.py` holds the wrappers for `read`, `scan`, `scan_to_df`, `get_format` and `write`. `daso3-py/src/io.rs` implements the `Host` calls core makes: run dascore's ordering, run dascore's `get_format`, `scan` or `read` on one file, open an array reader for one source, and validate an attrs payload. `write` converts the spool to dascore objects once and calls dascore's writer, which is I/O-bound. Native readers can be switched off for a block of code with `daso3.native_readers(False)`, a context manager over a ContextVar, for parity tests and as an escape hatch.
+dascore's `Readers` hook (`dascore.core.provider`, on the hooks branch) is where dascore asks another package before its own readers: `get_format(manager, format, version, hint)` for a resource's format, `prepare_read(fiber_io, manager, snap, keys)` for what `FiberIO._prepare_read` gives (the metadata and a loader of the arrays), `default_snap(cls)` for a reader class's default snap, and `reads(fiber_io, manager)`, whether they read a file themselves, so a scan does not open it first; None leaves each to dascore. `reading_with(readers)` makes them active for a block. `daso3-py/src/io/provider.rs` gives the engine's answers for the built-ins it stands for, and `read`, `scan`, `scan_to_df` and spool reads run dascore's functions under it. `write` converts the spool to dascore objects once and calls dascore's writer. Native readers can be switched off for a block with `daso3.native_readers(False)`, a context manager over a ContextVar, for parity tests and as an escape hatch.
 
 ## 7. Module layout
 

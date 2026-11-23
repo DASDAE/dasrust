@@ -492,6 +492,42 @@ class TestFileSpool:
         both(lambda dc: dc.spool(tmp_path / "nothing.h5"))
 
 
+def _one(area):
+    return area.add("a", area.root / "one.h5")
+
+
+# Each kind of spool, and a plan of each, made from an area's files.
+_KINDS = {
+    "memory": lambda dc, area: dc.get_example_spool("diverse_das"),
+    "memory plan": lambda dc, area: dc.get_example_spool().chunk(time=None),
+    "directory": lambda dc, area: dc.spool(area.reset()),
+    "directory selection": lambda dc, area: dc.spool(area.reset()).select(tag="wayout"),
+    "directory plan": lambda dc, area: dc.spool(area.reset()).chunk(time=4),
+    "file": lambda dc, area: dc.spool(_one(area)),
+    "file plan": lambda dc, area: dc.spool(_one(area)).chunk(time=2),
+    "union": lambda dc, area: dc.spool(_one(area)) + dc.get_example_spool(),
+    "empty": lambda dc, area: dc.spool([]),
+}
+
+
+class TestText:
+    """A spool prints as dascore's does, whichever kind it is."""
+
+    @staticmethod
+    def _shown(spool):
+        return str(spool), repr(spool), spool._repr_html_(), spool.spool_path
+
+    @pytest.mark.parametrize("kind", _KINDS)
+    def test_kind(self, area, kind):
+        """Its text, its panel and the path it names."""
+        both(lambda dc: self._shown(_KINDS[kind](dc, area)))
+
+    def test_not_summarized(self, area):
+        """Past `display_max_patches`, the count and path alone."""
+        with dascore.config.config_context(display_max_patches=2):
+            both(lambda dc: self._shown(dc.spool(area.reset())))
+
+
 class TestIndexVersion:
     """An index of an older schema is rebuilt, as dascore rebuilds it."""
 

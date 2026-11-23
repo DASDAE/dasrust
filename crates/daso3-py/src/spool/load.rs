@@ -110,22 +110,22 @@ pub fn source<'py>(
 }
 
 /// A file row read through dascore's resolver with read hints, lazily
-/// where the reader can; the patch as daso3's.
+/// where the reader can, the engine reading the formats its kernels read;
+/// the patch as daso3's.
 fn read<'py>(
     py: Python<'py>,
     resolver: &Bound<'py, PyAny>,
     row: &Bound<'py, PyDict>,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(patch) = native(py, resolver, row, trim)? {
-        return Ok(patch);
-    }
     let read = |lazy: bool| -> PyResult<Bound<'py, PyAny>> {
         let backend: Option<&str> = lazy.then_some("numpy");
         let context =
             python!(py, "dascore.utils.array_api", "reading_lazily")?.call1((backend,))?;
         within(&context, |_| {
-            resolver.call_method("resolve", (row,), Some(trim))
+            crate::io::provider::natively(py, || {
+                resolver.call_method("resolve", (row,), Some(trim))
+            })
         })
     };
     // what cannot be read lazily is read in memory, as dascore's spool reads it
@@ -136,68 +136,6 @@ fn read<'py>(
         Err(e) => return Err(e),
     };
     daso3_patch(py, &read_patch)
-}
-
-/// A row's patch read natively, as `FileResolver.resolve` reads it through
-/// `dc.read` (the recorded format and version, the decode the source was
-/// scanned under, the range trims as hints), its data left to fill when
-/// asked for; None where a kernel does not read the file.
-fn native<'py>(
-    py: Python<'py>,
-    resolver: &Bound<'py, PyAny>,
-    row: &Bound<'py, PyDict>,
-    trim: &Bound<'py, PyDict>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let text = |name: &str| -> PyResult<Option<String>> {
-        Ok(match row.get_item(name)? {
-            Some(v) if v.is_truthy()? => Some(v.extract()?),
-            _ => None,
-        })
-    };
-    let (Some(format), Some(version)) = (text("source_format")?, text("source_version")?) else {
-        return Ok(None);
-    };
-    let path = resolver.call_method1("resolve_path", (row.get_item("source_path")?,))?;
-    let key: String = python!(py, "dascore.io.index.catalog", "_row_source_patch_key")?
-        .call1((row,))?
-        .extract()?;
-    // positional keys index the whole source's read
-    let all = if key.chars().all(|c| c.is_ascii_digit()) && !key.is_empty() {
-        PyDict::new(py)
-    } else {
-        trim.copy()?
-    };
-    if !key.is_empty() {
-        all.set_item("source_patch_key", &key)?;
-    }
-    let shown = python!(py, "builtins", "str")?.call1((row.get_item("source_path")?,))?;
-    let decode = resolver.call_method1("decode", (shown,))?;
-    let (snap, shift) = (decode.get_item(0)?, decode.get_item(1)?);
-    if !snap.is_none() {
-        all.set_item("snap", snap)?;
-    }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("max_shift", shift)?;
-    let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
-    let out = within(&context, |_| {
-        let (format, version) = (
-            format.into_pyobject(py)?.into_any(),
-            version.into_pyobject(py)?.into_any(),
-        );
-        crate::io::read::attempt(py, &path, &format, &version, &all, true)
-    })?;
-    let crate::io::read::Attempt::Read(spool) = out else {
-        return Ok(None);
-    };
-    let patch = python!(py, "dascore.io.core", "_resolve_read_spool")?.call1((spool, &key))?;
-    // hive path attrs override what the file recorded
-    Ok(Some(match row.get_item("_path_attrs")? {
-        Some(attrs) if attrs.is_instance_of::<pyo3::types::PyString>() && attrs.is_truthy()? => {
-            let attrs = python!(py, "json", "loads")?.call1((attrs,))?;
-            patch.call_method("update_attrs", (), Some(attrs.cast::<PyDict>()?))?
-        }
-        _ => patch,
-    }))
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.

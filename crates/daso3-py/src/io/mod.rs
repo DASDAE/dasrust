@@ -8,6 +8,7 @@ pub mod format;
 pub mod h5;
 pub mod ingest;
 pub mod meta;
+pub mod provider;
 pub mod read;
 pub mod scan;
 pub mod switch;

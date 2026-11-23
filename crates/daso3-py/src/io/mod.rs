@@ -44,21 +44,30 @@ pub fn kernel_io(io: &Bound<'_, PyAny>) -> PyResult<bool> {
     ))
 }
 
-/// The kernels a fill reads stored members with here: none with native
-/// readers off, else each whose dascore reader is a built-in.
-pub fn natives(py: Python<'_>) -> PyResult<Natives> {
-    if !switch::enabled(py)? {
-        return Ok(Natives::default());
-    }
-    let mut formats = vec![];
-    for kernel in kernels::KERNELS {
-        for (format, version) in kernel.stands_for() {
-            if kernel_io(&fiberio(py, *format, *version)?)? {
-                formats.push((format.to_uppercase(), version.to_string()));
-            }
+/// The kernels a fill reads stored members of these formats and versions
+/// with here: none with native readers off, else each whose dascore reader
+/// is a built-in, judged once per format and version.
+pub fn natives<'a>(
+    py: Python<'_>,
+    formats: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> PyResult<Natives> {
+    let mut pairs: Vec<(String, String)> = vec![];
+    for (format, version) in formats {
+        let pair = (format.to_uppercase(), version.to_string());
+        if !pairs.contains(&pair) && kernels::kernel(format, version).is_some() {
+            pairs.push(pair);
         }
     }
-    Ok(Natives::new(formats))
+    if pairs.is_empty() || !switch::enabled(py)? {
+        return Ok(Natives::default());
+    }
+    let mut found = vec![];
+    for (format, version) in pairs {
+        if kernel_io(&fiberio(py, &format, &version)?)? {
+            found.push((format, version));
+        }
+    }
+    Ok(Natives::new(found))
 }
 
 /// For the tests: how many files the DASDAE kernel decoded and how many

@@ -2,7 +2,6 @@
 //! through dascore's readers and converted with numpy, on the calling thread.
 
 use daso3_core::error::Error;
-use daso3_core::io::kernels::Natives;
 use daso3_core::lazy::fill::{self, Dest, Host, Place, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
@@ -116,12 +115,8 @@ fn read_resource(py: Python<'_>, task: &Task<'_>, place: &mut Place<'_>) -> PyRe
 /// Fill a new array with what a recipe describes, read-only once full;
 /// stored members of a native kernel's formats read by the engine.
 pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'py, PyAny>> {
-    // judging the kernels takes a while, and only files need them
-    if !recipe.reads_files() {
-        return filled_with(py, recipe, &Natives::default());
-    }
-    let natives = crate::io::natives(py)?;
-    filled_with(py, recipe, &natives)
+    let formats = recipe.stored().map(|s| (&*s.format, &*s.version));
+    filled_with(py, recipe, &crate::io::natives(py, formats)?)
 }
 
 /// Fill a new array with what a recipe describes, stored members `readers`

@@ -208,7 +208,7 @@ impl Loader {
         py: Python<'py>,
         requests: &Bound<'py, PyAny>,
     ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let readers = natives(py)?;
+        let readers = natives(py, [(&*self.reader.0, &*self.reader.1)])?;
         readers.hold(self.file.clone());
         let mut out = vec![];
         for request in requests.try_iter()? {

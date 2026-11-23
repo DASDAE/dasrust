@@ -10,6 +10,7 @@ from daso3 import lazy as lazy
 from daso3._engine import __version__ as __version__
 from daso3._engine import get_format as get_format
 from daso3._engine import get_num_threads as get_num_threads
+from daso3._engine import integer_wrapping as integer_wrapping
 from daso3._engine import native_readers as native_readers
 from daso3._engine import read as read
 from daso3._engine import scan as scan

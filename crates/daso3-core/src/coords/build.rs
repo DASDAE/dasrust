@@ -14,11 +14,13 @@ use crate::coords::query::is_close;
 use crate::coords::run::Run;
 use crate::err;
 use crate::error::{Category, Error, Kind, Result, Warning, warn};
+use crate::values::calendar;
 use crate::values::column::{Native, Values, each};
 use crate::values::exact::py_round;
+use crate::values::num::subtract;
 use crate::values::tolerance::NS_PER_S;
 use crate::values::tolerance::{GRID_RTOL, GRID_ULPS};
-use crate::values::{Column, DType, FloatTy, Frac, Num, NumTy, Store, TimeTy};
+use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumError, NumTy, Store, TimeTy};
 
 /// A step as get_coord takes it: a number, or an exact fraction, given as
 /// a `Fraction` or as a `(numerator, denominator)` tuple (which a blank
@@ -350,6 +352,14 @@ fn float_run(range: &Range) -> Result<(FloatGrid, DType)> {
 
 /// The single run, and its dtype, a set of range inputs describes (`_range_run`).
 pub fn range_run(range: &Range) -> Result<(Run, DType)> {
+    // a step of years or months has no length in ticks, which numpy refuses
+    if let Some(Step::Num(Num::Time(_, t))) = range.step
+        && t.delta
+        && calendar::months(t).is_some()
+    {
+        let b = TimeTy::ns(true);
+        return Err(NumError::Nonlinear { a: t, b }.into());
+    }
     match exact_dtype(range)? {
         Some(dtype) => Ok((Run::Exact(exact_run(range, &dtype)?), dtype)),
         None => {
@@ -679,36 +689,54 @@ pub fn frac_text(f: Frac) -> String {
     }
 }
 
-/// Neighbour spacings, signed even for unsigned values (`_diffs`).
+/// Neighbour spacings (`_diffs`): signed even for unsigned labels (cast to
+/// int64 as numpy casts), in the labels' type, overflow refused as daso3
+/// refuses it unless wrapping is set.
 pub fn diffs(values: &Column) -> Result<Column> {
     fn signed<T: Native + Into<i64>>(v: &Values<T>) -> Column {
         Column::i64s(v.pairs().map(|(a, b)| b.into() - a.into()).collect())
     }
-    fn wrapping<T: Native>(v: &Values<T>, sub: fn(T, T) -> T) -> Values<T> {
-        Values::owned(v.pairs().map(|(a, b)| sub(b, a)).collect())
+    fn checked<T: Native>(
+        v: &Values<T>,
+        checked: fn(T, T) -> Option<T>,
+        wrapping: fn(T, T) -> T,
+        ty: IntTy,
+    ) -> Result<Values<T>> {
+        let ty = NumTy::Int(ty);
+        let out = v
+            .pairs()
+            .map(|(a, b)| subtract((b, a), checked, wrapping, ty));
+        Ok(Values::owned(
+            out.collect::<std::result::Result<_, NumError>>()?,
+        ))
     }
     let float = |v: &Values<f64>| Values::owned(v.pairs().map(|(a, b)| b - a).collect());
     Ok(match values {
         Column::Bool(v) | Column::U8(v) => signed(v),
         Column::U16(v) => signed(v),
         Column::U32(v) => signed(v),
-        Column::U64(v) => Column::i64s(v.pairs().map(|(a, b)| b.wrapping_sub(a) as i64).collect()),
-        Column::I8(v) => Column::I8(wrapping(v, i8::wrapping_sub)),
-        Column::I16(v) => Column::I16(wrapping(v, i16::wrapping_sub)),
-        Column::I32(v) => Column::I32(wrapping(v, i32::wrapping_sub)),
-        Column::I64(v) => Column::I64(wrapping(v, i64::wrapping_sub)),
+        Column::U64(v) => {
+            let cast = v.pairs().map(|(a, b)| (a as i64, b as i64));
+            let ty = NumTy::Int(IntTy::I64);
+            let out = cast.map(|(a, b)| subtract((b, a), i64::checked_sub, i64::wrapping_sub, ty));
+            Column::i64s(out.collect::<std::result::Result<_, NumError>>()?)
+        }
+        Column::I8(v) => Column::I8(checked(v, i8::checked_sub, i8::wrapping_sub, IntTy::I8)?),
+        Column::I16(v) => Column::I16(checked(v, i16::checked_sub, i16::wrapping_sub, IntTy::I16)?),
+        Column::I32(v) => Column::I32(checked(v, i32::checked_sub, i32::wrapping_sub, IntTy::I32)?),
+        Column::I64(v) => Column::I64(checked(v, i64::checked_sub, i64::wrapping_sub, IntTy::I64)?),
         Column::F32(v) => Column::F32(Values::owned(v.pairs().map(|(a, b)| b - a).collect())),
         Column::F64(v) => Column::F64(float(v)),
         Column::Time(v, t) => {
-            let nat = crate::values::NAT;
-            let out = v.pairs().map(|(a, b)| {
-                if a == nat || b == nat {
-                    nat
-                } else {
-                    b.wrapping_sub(a)
-                }
+            let (nat, ty) = (crate::values::NAT, NumTy::Time(t.with_delta(true)));
+            let out = v.pairs().map(|(a, b)| match a == nat || b == nat {
+                true => Ok(nat),
+                false => subtract((b, a), i64::checked_sub, i64::wrapping_sub, ty),
             });
-            Column::times(out.collect(), t.with_delta(true))
+            Column::times(
+                out.collect::<std::result::Result<_, NumError>>()?,
+                t.with_delta(true),
+            )
         }
     })
 }

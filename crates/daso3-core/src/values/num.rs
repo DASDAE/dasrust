@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
+use super::calendar;
 use super::dtype::{DType, FloatTy, IntTy, NumTy, TimeTy, TimeUnit};
 use super::exact::{floor_div, int_ratio_to_f64};
 
@@ -27,6 +28,17 @@ fn fitted<T>(exact: Option<T>, wrapped: T, op: Op, ty: NumTy) -> Result<T, NumEr
         None if WRAPPING.load(Atomic::Relaxed) => Ok(wrapped),
         None => Err(NumError::Wraps { op: op.name(), ty }),
     }
+}
+
+/// `b - a` in an integer or time type as numpy subtracts: exact where it
+/// fits, else wrapped where wrapping is set, else refused.
+pub fn subtract<T: Copy>(
+    (b, a): (T, T),
+    checked: fn(T, T) -> Option<T>,
+    wrapping: fn(T, T) -> T,
+    ty: NumTy,
+) -> Result<T, NumError> {
+    fitted(checked(b, a), wrapping(b, a), Op::Sub, ty)
 }
 
 /// One number, typed as numpy or Python types it.
@@ -60,6 +72,17 @@ pub enum NumError {
     TimeOverflow,
     /// A result past its integer or time type, which numpy wraps.
     Wraps { op: &'static str, ty: NumTy },
+    /// Durations in years or months beside ones of a fixed length, which
+    /// numpy cannot put in one unit (a TypeError).
+    Nonlinear { a: TimeTy, b: TimeTy },
+    /// A duration in years or months added to an instant of a fixed unit,
+    /// which numpy's ufunc refuses to cast (a TypeError).
+    Cast {
+        op: &'static str,
+        input: usize,
+        from: TimeTy,
+        to: TimeTy,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,19 +107,23 @@ impl Op {
 }
 
 /// Ticks of one time type in another: exact where finer, floored where
-/// coarser, as numpy casts them; None past int64, where numpy raises.
+/// coarser, as numpy casts them; None past int64, where numpy raises. An
+/// instant in years or months converts by the calendar, a duration by
+/// their average lengths.
 pub fn convert_ticks(ticks: i64, from: TimeTy, to: TimeTy) -> Option<i64> {
     if ticks == NAT || (from.unit, from.mult) == (to.unit, to.mult) {
         return Some(ticks);
     }
-    let (a, b) = match (from.attos(), to.attos()) {
+    // an instant converts by the calendar, whatever kind it is held as
+    let generic = TimeUnit::Generic;
+    let calendar = |t: TimeTy| calendar::months(t).is_some();
+    if !from.delta && from.unit != generic && to.unit != generic && (calendar(from) || calendar(to))
+    {
+        return calendar::convert(ticks, from, to);
+    }
+    let (a, b) = match (length(from), length(to)) {
         (Some(a), Some(b)) => (a, b),
-        _ => match (from.unit, to.unit) {
-            (TimeUnit::Y, TimeUnit::M) => (12 * from.mult as i128, to.mult as i128),
-            (TimeUnit::M, TimeUnit::Y) => (from.mult as i128, 12 * to.mult as i128),
-            (TimeUnit::Generic, _) | (_, TimeUnit::Generic) => (1, 1),
-            _ => (from.mult as i128, to.mult as i128),
-        },
+        _ => (1, 1),
     };
     let g = super::exact::gcd(a, b);
     let out = (ticks as i128).checked_mul(a / g)?;
@@ -371,6 +398,21 @@ impl Num {
                     Op::Div | Op::FloorDiv if ta.delta && tb.delta => true,
                     _ => return Ok(None),
                 };
+                // years or months added to an instant of a fixed unit
+                if matches!(op, Op::Add | Op::Sub) && ta.delta != tb.delta {
+                    let (input, instant, duration) = match ta.delta {
+                        true => (0, tb, ta),
+                        false => (1, ta, tb),
+                    };
+                    if instant.attos().is_some() && calendar::months(duration).is_some() {
+                        return Err(NumError::Cast {
+                            op: op.name(),
+                            input,
+                            from: duration,
+                            to: instant.with_delta(true),
+                        });
+                    }
+                }
                 let (x, y, common) = in_common(a, ta, b, tb)?;
                 let null = x == NAT || y == NAT;
                 Some(match op {
@@ -594,8 +636,28 @@ fn ticks(x: i64, y: i64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
     fitted(exact, wrapped, op, NumTy::Time(ty))
 }
 
+/// Attoseconds per tick, years and months at their average lengths, as
+/// numpy casts durations of them; None for generic units.
+fn length(ty: TimeTy) -> Option<i128> {
+    const ATTOS_PER_S: i128 = 1_000_000_000_000_000_000;
+    // a year of 365.2425 days, a month a twelfth of it
+    let month = 2_629_746 * ATTOS_PER_S;
+    ty.attos()
+        .or_else(|| calendar::months(ty).map(|m| m * month))
+}
+
+/// Whether numpy refuses to put two durations in one unit: one counted in
+/// years or months, the other of a fixed length.
+fn nonlinear(a: TimeTy, b: TimeTy) -> bool {
+    let fixed = |t: TimeTy| t.attos().is_some();
+    a.delta && b.delta && fixed(a) != fixed(b) && [a, b].iter().all(|t| t.unit != TimeUnit::Generic)
+}
+
 /// Two times in the unit numpy computes them in, refusing one past int64.
 fn in_common(a: i64, ta: TimeTy, b: i64, tb: TimeTy) -> Result<(i64, i64, TimeTy), NumError> {
+    if nonlinear(ta, tb) {
+        return Err(NumError::Nonlinear { a: ta, b: tb });
+    }
     let common = TimeTy::common(ta, tb, true);
     let x = convert_ticks(a, ta, common).ok_or(NumError::TimeOverflow)?;
     let y = convert_ticks(b, tb, common).ok_or(NumError::TimeOverflow)?;

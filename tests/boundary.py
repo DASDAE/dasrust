@@ -154,18 +154,15 @@ def wrapped(outcome: Outcome, fn: Callable, *args, **kwargs) -> Outcome:
     if not (_refused(outcome.error) or _refused(outcome.value)):
         return outcome
     LEDGER["integer overflow"] += 1
-    before = daso3.set_integer_wrapping(True)
-    try:
+    with daso3.integer_wrapping():
         return run(fn, daso3, *args, **kwargs)
-    finally:
-        daso3.set_integer_wrapping(before)
 
 
 def _refused(obj) -> bool:
     """Whether obj is, or holds, daso3's refusal of an integer overflow."""
     if isinstance(obj, list | tuple):
         return any(_refused(x) for x in obj)
-    return isinstance(obj, OverflowError) and "set_integer_wrapping" in str(obj)
+    return isinstance(obj, OverflowError) and "integer_wrapping()" in str(obj)
 
 
 def take_ledger() -> Counter[str]:

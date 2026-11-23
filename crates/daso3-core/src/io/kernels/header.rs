@@ -9,6 +9,7 @@ use super::found::{Field, Fields};
 use crate::io::detect::py;
 use crate::io::h5::{Attrs, Decline, Elem, Obj, Result, Value, declined, values};
 use crate::values::Num;
+pub use crate::values::calendar::days_from_civil;
 
 /// An attribute, declined where it is missing.
 pub fn need<'a>(attrs: &'a Attrs, name: &str) -> Result<&'a Value> {
@@ -145,17 +146,6 @@ pub fn datetime64(text: &str) -> Result<Option<i64>> {
         return declined("a time spelled otherwise");
     }
     timestamp(t).map(Some)
-}
-
-/// Days from 1970-01-01 to a civil date.
-pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// Nanoseconds since 1970 of an ISO 8601 time `pd.Timestamp` reads, in UTC

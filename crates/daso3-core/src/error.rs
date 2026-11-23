@@ -263,8 +263,29 @@ impl From<NumError> for Error {
             }
             NumError::Wraps { op, ty } => Error::new(
                 Kind::Overflow,
-                "{} overflows {}; daso3.set_integer_wrapping(True) wraps it as numpy does",
+                "{} overflows {}; daso3.integer_wrapping() wraps it as numpy does",
                 vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())],
+            ),
+            NumError::Nonlinear { a, b } => Error::new(
+                Kind::Type,
+                "Cannot get a common metadata divisor for Numpy datetime metadata {} and {} \
+                 because they have incompatible nonlinear base time units.",
+                vec![Arg::Str(a.unit_text()), Arg::Str(b.unit_text())],
+            ),
+            NumError::Cast {
+                op,
+                input,
+                from,
+                to,
+            } => Error::new(
+                Kind::Type,
+                "Cannot cast ufunc '{}' input {} from {!r} to {!r} with casting rule 'same_kind'",
+                vec![
+                    Arg::Str(op.to_string()),
+                    Arg::Int(input as i128),
+                    Arg::DType(DType::Time(from)),
+                    Arg::DType(DType::Time(to)),
+                ],
             ),
         }
     }

@@ -1,6 +1,7 @@
 //! Values as numpy holds them: dtypes, scalars, exact arithmetic, typed
 //! columns and stores.
 
+pub mod calendar;
 pub mod column;
 pub mod dtype;
 pub mod exact;

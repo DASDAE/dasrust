@@ -210,7 +210,8 @@ impl TimeTy {
         i64::try_from(attos / per).ok()
     }
 
-    fn unit_text(self) -> String {
+    /// The unit as numpy prints it in brackets (`[ns]`, `[2s]`).
+    pub fn unit_text(self) -> String {
         if self.unit == TimeUnit::Generic {
             return String::new();
         }

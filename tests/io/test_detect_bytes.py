@@ -190,6 +190,17 @@ class TestMiniSeed:
             {"offsets": struct.pack(">HH", 40, 48)},
             {"offsets": struct.pack(">HH", 64, 20)},
             {"offsets": struct.pack(">HH", 64, 0)},
+            # little-endian numbers, as some writers store them
+            {
+                "time": struct.pack("<HHBBBBH", 2024, 33, 4, 5, 6, 0, 789),
+                "samples": struct.pack("<H", 100),
+                "offsets": struct.pack("<HH", 64, 48),
+            },
+            {
+                "time": struct.pack("<HHBBBBH", 2024, 367, 4, 5, 6, 0, 789),
+                "samples": struct.pack("<H", 100),
+                "offsets": struct.pack("<HH", 64, 48),
+            },
         ],
     )
     def test_version_2(self, tmp_path, edits):

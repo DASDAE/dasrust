@@ -41,6 +41,60 @@ pub fn is_pin(version: &str) -> bool {
     commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit()) && pin().starts_with(commit)
 }
 
+/// What a built-in's metadata method snaps unless told otherwise
+/// (`_default_snap`), which daso3 reads with whatever replaces the method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultSnap {
+    /// None: the reader decides.
+    Unset,
+    /// True: every coordinate.
+    All,
+    /// These coordinates; none for the empty tuple.
+    Names(&'static [&'static str]),
+}
+
+/// The default snap of a native built-in, by its class's qualified name.
+pub fn default_snap(class: &str) -> Option<DefaultSnap> {
+    matches!(builtin(class), Some(Role::Detect(_))).then(|| {
+        DEFAULT_SNAPS
+            .iter()
+            .find(|(c, _)| *c == class)
+            .map_or(DefaultSnap::Names(&[]), |(_, snap)| *snap)
+    })
+}
+
+/// Each native built-in whose default snap is not the empty tuple.
+pub const DEFAULT_SNAPS: &[(&str, DefaultSnap)] = {
+    use DefaultSnap::*;
+    const TIME: DefaultSnap = Names(&["time"]);
+    const BOTH: DefaultSnap = Names(&["time", "distance"]);
+    &[
+        ("dascore.io.dasdae.core.DASDAEV1", Unset),
+        ("dascore.io.dasdae.core.DASDAEV2", Unset),
+        ("dascore.io.dashdf5.core.DASHDF5", TIME),
+        ("dascore.io.febus.core.FebusBSLH5V1", BOTH),
+        ("dascore.io.febus.core.FebusMTXH5V1", BOTH),
+        ("dascore.io.febus.core.FebusT1V1", BOTH),
+        ("dascore.io.gdr.core.GDR_V1", TIME),
+        ("dascore.io.h5simple.core.H5Simple", All),
+        ("dascore.io.neubrex.core.NeubrexRFSV1", Names(&["distance"])),
+        ("dascore.io.prodml.core.ProdMLV2_0", TIME),
+        ("dascore.io.prodml.core.ProdMLV2_1", TIME),
+        ("dascore.io.terra15.core.Terra15FormatterV4", TIME),
+        ("dascore.io.terra15.core.Terra15FormatterV5", TIME),
+        ("dascore.io.terra15.core.Terra15FormatterV6", TIME),
+        ("dascore.io.uptech.core.UptechH5V1", TIME),
+    ]
+};
+
+/// Each native built-in's class, by its qualified name.
+pub fn natives() -> impl Iterator<Item = &'static str> {
+    BUILTINS
+        .iter()
+        .filter(|(_, role)| matches!(role, Role::Detect(_)))
+        .map(|(class, _)| *class)
+}
+
 /// Each built-in reader's class, by its qualified name, and its role.
 const BUILTINS: &[(&str, Role)] = {
     use Detector::*;

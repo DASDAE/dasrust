@@ -14,7 +14,7 @@ use daso3_core::io::kernels::dasdae::{self, DASDAE};
 use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, NameSet, Named, Patch, Snap};
 use daso3_core::io::kernels::{self, Kernel};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyString, PyTuple};
 
 use super::h5::value_out;
 use crate::manager::Manager;
@@ -77,21 +77,6 @@ fn spellings(py: Python<'_>) -> impl FnMut(&str) -> Result<Option<Arc<str>>, Dec
 fn set_order(py: Python<'_>, set: NameSet<'_>) -> Result<Vec<String>, Decline> {
     let run = || -> PyResult<Vec<String>> {
         let out = match set {
-            NameSet::Built { names, dict, minus } => {
-                let build = python!(py, "builtins", "set")?;
-                let names = PyList::new(py, names)?;
-                let source = if dict {
-                    python!(py, "builtins", "dict")?.call_method1("fromkeys", (names,))?
-                } else {
-                    names.try_iter()?.into_any()
-                };
-                let mut out = build.call1((source,))?;
-                for m in minus {
-                    let other = build.call1((PyList::new(py, *m)?,))?;
-                    out = out.call_method1("__sub__", (other,))?;
-                }
-                out
-            }
             NameSet::Held(qualified) => {
                 let (module, name) = qualified.rsplit_once('.').expect("a qualified name");
                 py.import(module)?.getattr(name)?

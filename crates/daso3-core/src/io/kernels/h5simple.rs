@@ -2,13 +2,14 @@
 //! root arrays as coordinates, and every root attr but the format's own,
 //! as dascore's reader describes them (`dascore.io.h5simple.utils`): the
 //! dims stated, else guessed from the arrays' lengths with one left over
-//! named "channel"; epoch-second times; the attrs in the order the
-//! reader's set gives them, held as `drop_unheld_attrs` holds them, with
-//! units moved to the data units where they parse.
+//! named "channel"; another array as long as one dimension riding it;
+//! epoch-second times; the attrs and arrays in name order, the attrs held
+//! as `drop_unheld_attrs` holds them, with units moved to the data units
+//! where they parse.
 
 use std::sync::Arc;
 
-use super::found::{Constant, Ctx, Field, Fields, Found, Make, NameSet, Named, Patch, Payload};
+use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::unpack;
 use super::{Kernel, child, dtype_of, layout_of, manager, members, read_numbers};
 use crate::coords::Coord;
@@ -30,15 +31,16 @@ const PROVENANCE: &[&str] = &[
     "file_version",
 ];
 
-/// The root attrs the reader skips, as its set of them holds them.
-fn skipped() -> Vec<&'static str> {
-    let mut out: Vec<&str> = vec![];
-    for name in DEFAULT_ATTRS.iter().chain(&FORMAT_ATTRS).chain(PROVENANCE) {
-        if !out.contains(name) {
-            out.push(name);
-        }
-    }
-    out
+/// The arrays the format names as coordinates (`OTHER_COORD_ARRAY_NAMES`).
+const COORD_ARRAYS: &[&str] = &["channels", "distance"];
+
+/// Whether the reader skips a root attr.
+fn skipped(name: &str) -> bool {
+    DEFAULT_ATTRS
+        .iter()
+        .chain(&FORMAT_ATTRS)
+        .chain(PROVENANCE)
+        .any(|x| *x == name)
 }
 
 /// `unbyte(x)` as text, where it is text.
@@ -55,25 +57,21 @@ fn relative(v: &Value) -> bool {
     text(&unpack(v)).is_some_and(|t| t.to_lowercase().contains("relative to"))
 }
 
-/// The root attrs as the reader's dict holds them, in its set's order:
-/// each `unbyte`d, the dims taken out, units that parse moved to the data
+/// The root attrs as the reader's dict holds them, in name order: each
+/// `unbyte`d, the dims taken out, units that parse moved to the data
 /// units. Declined where Python's handling of them is not followed here.
 fn attrs(root: &Obj, ctx: &mut Ctx<'_>) -> Result<(Fields, Option<Value>)> {
     let stated = root.listed_attrs()?;
-    let names: Vec<String> = stated.keys().cloned().collect();
-    let order = (ctx.sets)(NameSet::Built {
-        names: &names,
-        dict: false,
-        minus: &[&skipped()],
-    })?;
+    let mut names: Vec<&String> = stated.keys().filter(|x| !skipped(x)).collect();
+    names.sort();
     let mut out = Fields::default();
     let mut dims = None;
-    for name in order {
-        let value = &stated[&name];
+    for name in names {
+        let value = &stated[name];
         if name == "dims" {
             dims = Some(value.clone());
         } else {
-            out.set(&name, Field::Attr(value.clone(), false));
+            out.set(name, Field::Attr(value.clone(), false));
         }
     }
     let value = |out: &Fields, name: &str| match out.get(name) {
@@ -124,9 +122,9 @@ fn stated_dims(dims: &Value) -> Result<Option<Vec<String>>> {
     })
 }
 
-/// The dims each axis's length names (`_get_dims`' guess): the 1-D
-/// arrays' lengths in the reader's order, then the time's, and one length
-/// left over named "channel".
+/// The dims each axis's length names (`_get_dims`' guess): of the 1-D
+/// arrays as long as it, one the format names as a coordinate if any, else
+/// the first by name; the time's; and one length left over named "channel".
 fn guessed(data: &[u64], time: &[u64], others: &[(String, Arc<Obj>)]) -> Result<Vec<String>> {
     let mut distinct = data.to_vec();
     distinct.sort_unstable();
@@ -141,9 +139,14 @@ fn guessed(data: &[u64], time: &[u64], others: &[(String, Arc<Obj>)]) -> Result<
             None => by_length.push((length, name.into())),
         }
     }
-    for (name, node) in others {
-        if let Some([length]) = node.info().map(|i| &i.shape[..]) {
-            put(&mut by_length, *length, name);
+    let named = |n: &String| !COORD_ARRAYS.contains(&n.as_str());
+    let mut ordered: Vec<&(String, Arc<Obj>)> = others.iter().collect();
+    ordered.sort_by_key(|(n, _)| named(n));
+    for (name, node) in ordered {
+        if let Some([length]) = node.info().map(|i| &i.shape[..])
+            && by_length.iter().all(|(n, _)| n != length)
+        {
+            by_length.push((*length, name.clone()));
         }
     }
     put(&mut by_length, time[0], "time");
@@ -213,10 +216,10 @@ fn time_decode(time: &Obj) -> Result<Decode> {
 }
 
 /// The root's data array, its time array and its other arrays, the last in
-/// the order the reader's set gives them (`_get_nodes`).
+/// name order (`_get_nodes`).
 type Nodes = (Arc<Obj>, Arc<Obj>, Vec<(String, Arc<Obj>)>);
 
-fn nodes(file: &File, ctx: &mut Ctx<'_>) -> Result<Nodes> {
+fn nodes(file: &File) -> Result<Nodes> {
     let root = file.root()?;
     let mut arrays: Vec<(String, Arc<Obj>)> = vec![];
     for (name, group) in members(&root)? {
@@ -236,29 +239,17 @@ fn nodes(file: &File, ctx: &mut Ctx<'_>) -> Result<Nodes> {
     };
     let (data_name, data) = one(&DATA)?;
     let (time_name, time) = one(&TIME)?;
-    let names: Vec<String> = arrays.iter().map(|(n, _)| n.clone()).collect();
-    let order = (ctx.sets)(NameSet::Built {
-        names: &names,
-        dict: true,
-        minus: &[&[&data_name], &[&time_name]],
-    })?;
-    let others = order
+    let mut others: Vec<(String, Arc<Obj>)> = arrays
         .into_iter()
-        .map(|name| {
-            let node = arrays
-                .iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, o)| o.clone());
-            node.map(|o| (name, o))
-                .ok_or_else(|| Decline::new("an array not found"))
-        })
-        .collect::<Result<_>>()?;
+        .filter(|(n, _)| *n != data_name && *n != time_name)
+        .collect();
+    others.sort_by(|a, b| a.0.cmp(&b.0));
     Ok((data, time, others))
 }
 
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let (shared, dims) = attrs(&*file.root()?, ctx)?;
-    let (data, time, others) = nodes(file, ctx)?;
+    let (data, time, others) = nodes(file)?;
     let shape = |o: &Obj| -> Result<Vec<u64>> {
         Ok(o.info()
             .ok_or_else(|| Decline::new("a group"))?
@@ -294,10 +285,25 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         let snap = dims.contains(name) && ctx.snap.names(name);
         coords.push((name.clone(), coord(name, values, *decode, snap, ctx)?));
     }
+    // another array as long as one dimension is a coordinate along it
+    let along = |name: &String, c: &Coord| -> Option<&str> {
+        let sizes = dims.iter().zip(&data_shape);
+        let found: Vec<&str> = match c.shape() {
+            [n] => sizes
+                .filter(|(_, s)| **s == *n as u64)
+                .map(|(d, _)| d.as_str())
+                .collect(),
+            _ => vec![],
+        };
+        match found[..] {
+            [dim] if !dims.contains(name) => Some(dim),
+            _ => None,
+        }
+    };
     let coords = manager(
         coords
             .iter()
-            .map(|(name, c)| (name.as_str(), None, c.clone()))
+            .map(|(name, c)| (name.as_str(), along(name, c), c.clone()))
             .collect(),
         &dims,
         ctx.limit,

@@ -193,6 +193,10 @@ DECLINED = {
     "trailing_bytes": lambda p: _minor(p, 0, b"x" * 7),
     "invalid_date": lambda p: made(p, FLOATS, headers={0: {TF.YearDataRecorded: 99}}),
     "trace_count": lambda p: made(p, FLOATS, headers={0: {TF.TRACE_SAMPLE_COUNT: 49}}),
+    # every trace stating fewer samples than the binary header, which warns
+    "trace_counts": lambda p: made(
+        p, FLOATS, headers={i: {TF.TRACE_SAMPLE_COUNT: 49} for i in range(6)}
+    ),
     "fixed_point": lambda p: _edit_bytes(
         made(p, FLOATS), [(3200 + 24, struct.pack(">h", 4))]
     ),

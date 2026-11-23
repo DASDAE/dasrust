@@ -17,14 +17,6 @@ pub type Units<'a> = dyn FnMut(&str) -> Result<Option<Arc<str>>> + 'a;
 /// the process's hash seed sets, and how the set was built, which only the
 /// interpreter knows.
 pub enum NameSet<'a> {
-    /// `set(names) - set(minus[0]) - ...`, the first set built from a dict
-    /// of the names (sized at once) where `dict` says, else one name at a
-    /// time.
-    Built {
-        names: &'a [String],
-        dict: bool,
-        minus: &'a [&'a [&'a str]],
-    },
     /// A set dascore holds, by its qualified name.
     Held(&'a str),
 }

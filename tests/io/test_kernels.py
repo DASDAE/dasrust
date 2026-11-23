@@ -10,7 +10,7 @@ import sys
 
 import dascore as dc
 import pytest
-from dascore.io.core import FiberIO
+from dascore.io.core import FiberIO, _hook_default_snap
 from dascore.utils.downloader import fetch
 
 import daso3
@@ -69,6 +69,11 @@ class TestConstants:
             assert [[stated]] == held
         else:
             assert sorted(stated) == sorted(x[0] for x in held)
+
+    @pytest.mark.parametrize(("name", "held"), _engine.default_snaps())
+    def test_default_snap(self, name, held):
+        """A native built-in's default snap is its own metadata method's."""
+        assert held == _hook_default_snap(_value(name).get_metadata)
 
 
 class TestBuiltin:

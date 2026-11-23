@@ -142,6 +142,23 @@ def _cut_in_header(raw):
     return raw[:2_000]
 
 
+def _measure_length(raw):
+    """A MeasureLength[m] stating twice the channels, of which dascore warns."""
+    props, _ = layout(raw)
+    at = props["MeasureLength[m]"]
+    (kind,) = struct.unpack_from("<i", raw, at)
+    form = {3: "<i", 4: "<q", 7: "<I", 9: "<f", 10: "<d"}[kind]
+    (value,) = struct.unpack_from(form, raw, at + 4)
+    struct.pack_into(form, raw, at + 4, value * 2)
+    return raw
+
+
+def _other_version(raw):
+    """A lead-in stating another version, which the reader still reads."""
+    raw[8:12] = struct.pack("<i", 4712)
+    return raw
+
+
 # Edits of the smaller file: each reads as dascore's, native where the
 # kernel reads it.
 EDITS = {
@@ -168,6 +185,9 @@ EDITS = {
         False,
     ),
     "cut_in_header": (_cut_in_header, False),
+    "no_start": (_renamed("StartPosition[m]", "StartPositionxxx"), True),
+    "measure_length": (_measure_length, False),
+    "other_version": (_other_version, True),
 }
 
 

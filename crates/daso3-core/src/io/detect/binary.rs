@@ -14,11 +14,12 @@ fn head(file: &File, len: usize) -> D<Vec<u8>> {
     bytes::read(file, 0, len).map_err(|why| Answer::Ask(why.0))
 }
 
-/// TDMS: the version a TDMS lead-in states.
+/// TDMS: the reader's version for a file stating any version, since the
+/// parts it reads may not differ (`TDMSFormatterV4713.get_version`).
 pub fn tdms(file: &File) -> D<Answer> {
     let head = head(file, tdms::LEAD_IN)?;
     Ok(match tdms::lead_in(&head) {
-        Some(lead) if &lead.tag == b"TDSm" => Answer::Claim(lead.version.to_string()),
+        Some(lead) if &lead.tag == b"TDSm" => Answer::Claim("4713".into()),
         _ => Answer::No,
     })
 }
@@ -58,7 +59,19 @@ fn mseed_v2(h: &[u8]) -> bool {
     if !seed_code(&h[18..20], true) {
         return false;
     }
-    let u16_at = |at: usize| u16::from_be_bytes([h[at], h[at + 1]]);
+    // the numbers are big-endian or, as some writers store them, little-endian
+    [true, false]
+        .into_iter()
+        .any(|big| mseed_v2_numbers(h, big))
+}
+
+/// `_v2_numbers_valid`: a fixed header's time, sample count and offsets
+/// plausible in one byte order.
+fn mseed_v2_numbers(h: &[u8], big: bool) -> bool {
+    let u16_at = |at: usize| match big {
+        true => u16::from_be_bytes([h[at], h[at + 1]]),
+        false => u16::from_le_bytes([h[at], h[at + 1]]),
+    };
     let (year, day) = (u16_at(20), u16_at(22));
     let (hour, minute, second) = (h[24], h[25], h[26]);
     let (fraction, samples) = (u16_at(28), u16_at(30));

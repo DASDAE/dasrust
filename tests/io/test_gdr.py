@@ -19,6 +19,7 @@ from h5edits import del_attr, edited, replace, set_attr, truncated
 from parity import alike, counted, directory
 
 NAME = "gdr_1.h5"
+FIBER = "DasMetadata/Cable/Fiber"
 ACQ = "DasMetadata/Interrogator/Acquisition"
 DATA, TIMES = "DasRawData/RawData", "DasRawData/DasTimeArray"
 
@@ -65,6 +66,30 @@ EDITS = {
     ),
     "spacing_number": ([set_attr(ACQ, "SpatialSamplingInterval", 2.5)], True),
     "spacing_feet": ([set_attr(ACQ, "SpatialSamplingIntervalUnit", "ft")], True),
+    "start": ([set_attr(FIBER, "FiberStartLocation", "120.5")], True),
+    "start_number": ([set_attr(FIBER, "FiberStartLocation", 12.5)], True),
+    "start_no_unit": (
+        [
+            set_attr(FIBER, "FiberStartLocation", "7"),
+            del_attr(FIBER, "FiberStartLocationUnit"),
+        ],
+        True,
+    ),
+    "start_infinite": ([set_attr(FIBER, "FiberStartLocation", "-inf")], True),
+    "start_feet": (
+        [
+            set_attr(FIBER, "FiberStartLocationUnit", "ft"),
+            set_attr(FIBER, "FiberStartLocation", "10"),
+        ],
+        False,
+    ),
+    "start_bad_unit": (
+        [
+            set_attr(FIBER, "FiberStartLocationUnit", "furlongz"),
+            set_attr(FIBER, "FiberStartLocation", "10"),
+        ],
+        False,
+    ),
 }
 
 

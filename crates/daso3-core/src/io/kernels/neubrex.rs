@@ -35,14 +35,27 @@ const DAS_MAP: &[(&str, &str)] = &[
     ("TimeDecimationFilter", "time_decimation_filter"),
 ];
 
-/// `_get_attr_dict`'s mapping for RFS files.
+/// `_get_attr_dict`'s mapping for RFS files, its names lowercased: they
+/// match whatever their case.
 const RFS_MAP: &[(&str, &str)] = &[
-    ("API", "api"),
-    ("FieldName", "field_name"),
-    ("WellID", "well_id"),
-    ("WellName", "well_name"),
-    ("WellBoreID", "well_bore_id"),
+    ("api", "api"),
+    ("fieldname", "field_name"),
+    ("wellid", "well_id"),
+    ("wellname", "well_name"),
+    ("wellboreid", "well_bore_id"),
 ];
+
+/// An object's attrs by lowercased name, a later one in h5py's listing
+/// taking a name an earlier one held.
+fn lowered(obj: &Obj) -> Result<Attrs> {
+    let mut out = Attrs::new();
+    for (name, value) in &obj.attrs {
+        if out.insert(name.to_lowercase(), value.clone()).is_some() {
+            obj.listed_attrs()?; // which one wins follows that listing
+        }
+    }
+    Ok(out)
+}
 
 fn obj(file: &File, path: &str) -> Result<Arc<Obj>> {
     file.obj(path)?
@@ -173,7 +186,7 @@ fn rfs(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         ctx.limit,
     )?;
     super::fits(&coords, &data)?;
-    let mut shared = items(&data.attrs, RFS_MAP, &[])?;
+    let mut shared = items(&lowered(&data)?, RFS_MAP, &[])?;
     // `str.replace` of the label: bytes refuse it
     let Value::Text(label) = need(&data.attrs, "DataUnitLabel")? else {
         return declined("a unit label that is not text");

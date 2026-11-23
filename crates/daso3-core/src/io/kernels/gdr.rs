@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload, Then};
-use super::header::{float_of, need, text_of};
+use super::header::{float_of, need, text_of, unpack};
 use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
 use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
+use crate::io::detect::{Answer, py};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined};
 use crate::values::{Num, TimeUnit};
 
@@ -160,9 +161,11 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         .ok_or_else(|| Decline::new("no distance dimension"))?;
     let acq = obj(file, &format!("/{ACQ}"))?;
     let spacing = float_of(need(&acq.attrs, "SpatialSamplingInterval")?)?;
-    let units = (ctx.units)(&text_of(need(&acq.attrs, "SpatialSamplingIntervalUnit")?)?)?;
+    let unit_text = text_of(need(&acq.attrs, "SpatialSamplingIntervalUnit")?)?;
+    let units = (ctx.units)(&unit_text)?;
+    let start = distance_start(file, &unit_text, units.is_some())?;
     let distance = build::sampled(
-        Num::PyInt(0),
+        Num::PyFloat(start),
         Step::Num(Num::PyFloat(spacing)),
         shape[along] as usize,
         units,
@@ -188,6 +191,56 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             source: Named::Dataset(data.path.clone(), layout_of(&data)),
         }],
     })
+}
+
+/// Where the channels start along the fiber, in the spacing's units
+/// (`_get_distance_start`): the fiber's `FiberStartLocation`, 0 where it is
+/// missing, not a number or not finite. Declined where it would convert
+/// from other units, or its units do not parse: dascore converts it, or
+/// warns and starts at 0.
+fn distance_start(file: &File, spacing_units: &str, parsed: bool) -> Result<f64> {
+    let Some(fiber) = file.obj("/DasMetadata/Cable/Fiber")? else {
+        return Ok(0.0);
+    };
+    let Some(stated) = fiber.attrs.get("FiberStartLocation") else {
+        return Ok(0.0);
+    };
+    let start = match unpack(stated) {
+        v @ (Value::Text(_) | Value::Bytes(_)) => {
+            let text = v
+                .text()
+                .ok_or_else(|| Decline::new("bytes that are not UTF-8"))?;
+            match py::parse_float(&text) {
+                Ok(x) => x,
+                Err(Answer::No) => return Ok(0.0),
+                // no finite number, which is no start either
+                Err(_) if non_finite(&text) => return Ok(0.0),
+                Err(_) => return declined("a fiber start spelled otherwise"),
+            }
+        }
+        v @ Value::Number(_) => float_of(&v)?,
+        // float() of an array raises, which reads as no start
+        Value::Numbers(_) | Value::Strings { .. } => return Ok(0.0),
+        _ => return declined("a fiber start not read natively"),
+    };
+    if !start.is_finite() {
+        return Ok(0.0);
+    }
+    let from = match fiber.attrs.get("FiberStartLocationUnit").map(unpack) {
+        None => String::new(),
+        Some(v) => text_of(&v)?,
+    };
+    if !parsed || !(from.is_empty() || from == spacing_units) {
+        return declined("a fiber start in other units");
+    }
+    Ok(start)
+}
+
+/// Whether text is a spelling Python's `float` reads as NaN or infinite.
+fn non_finite(text: &str) -> bool {
+    let t = text.trim().to_ascii_lowercase();
+    let t = t.trim_start_matches(['+', '-']);
+    matches!(t, "nan" | "inf" | "infinity")
 }
 
 /// The GDR kernel.

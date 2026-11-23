@@ -191,10 +191,7 @@ impl<'py> Scan<'py> {
         kw.set_item("indices", indices)?;
         kw.set_item("describe", !directory)?;
         kw.set_item("snap", &self.snap)?;
-        let default = self
-            .core
-            .getattr("_default_snap")?
-            .call1((io.get_type(),))?;
+        let default = super::eligible::default_snap(&io)?;
         kw.set_item("default_snap", default)?;
         kw.set_item("identity", identity)?;
         let stamped = self.core.getattr("_stamp_source_ids")?.call(
@@ -269,10 +266,7 @@ impl<'py> Scan<'py> {
             return Ok(None);
         };
         let file = Arc::new(file);
-        let snap = self
-            .core
-            .getattr("_resolve_snap")?
-            .call1((io, &self.snap))?;
+        let snap = super::eligible::resolve_snap(io, &self.snap, None)?;
         let Some(patches) = meta::metadata(py, io, &file, None, &snap)? else {
             return Ok(None);
         };

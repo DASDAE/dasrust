@@ -1,7 +1,9 @@
 //! The native TDMS kernel (`dascore.io.tdms`): Silixa's iDAS TDMS files as
 //! dascore's reader parses them (the first segment's lead-in, properties
 //! and channel type; the samples every segment holds), and windows of the
-//! samples, interleaved or in decimated chunks.
+//! samples, interleaved or in decimated chunks. Every number after the
+//! lead-in's ToC, the samples included, is in the byte order the ToC
+//! states, which the file's segments share.
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, NameSet, Named, Patch, Payload};
 use super::header::{days_from_civil, py_space};
@@ -16,6 +18,8 @@ use crate::values::{DType, FloatTy, IntTy, Num};
 /// The bytes of a segment's lead-in.
 pub const LEAD_IN: usize = 28;
 const DECIMATE_MASK: i32 = 0b0010_0000;
+/// The ToC flag stating the segment's numbers are big-endian.
+const BIG_ENDIAN_MASK: i32 = 0b0100_0000;
 
 /// The names the reader keeps of what it parses (`_ATTR_NAMES`).
 const ATTR_NAMES: &[&str] = &[
@@ -52,24 +56,31 @@ pub const CONSTANTS: &[(&str, Constant)] = &[(ATTR_SET, Constant::Names(ATTR_NAM
 pub struct LeadIn {
     pub tag: [u8; 4],
     pub toc: i32,
-    pub version: i32,
+    pub order: Order,
     pub next: u64,
     pub raw: u64,
 }
 
-/// The lead-in in a file's first bytes, None where they are too few.
+/// The lead-in in a file's first bytes, None where they are too few
+/// (`_read_lead_in`): the ToC always little-endian, the numbers after it
+/// in the order it states.
 pub fn lead_in(head: &[u8]) -> Option<LeadIn> {
     if head.len() != LEAD_IN {
         return None;
     }
+    let toc = i32::from_le_bytes(head[4..8].try_into().ok()?);
+    let order = match toc & BIG_ENDIAN_MASK {
+        0 => Order::Little,
+        _ => Order::Big,
+    };
     let h = bytes::Header {
         bytes: head.to_vec(),
-        order: Order::Little,
+        order,
     };
     Some(LeadIn {
         tag: head[..4].try_into().ok()?,
-        toc: h.get(4),
-        version: h.get(8),
+        toc,
+        order,
         next: h.get(12),
         raw: h.get(20),
     })
@@ -149,8 +160,14 @@ fn property(cur: &mut Cursor<'_>) -> Result<(String, Prop)> {
         }
         0x21 => Prop::Bool(cur.get::<u8>()? != 0),
         0x44 => {
-            let fractions = cur.get::<u64>()?;
-            let seconds = cur.get::<i64>()?;
+            // a big-endian time stamp's two halves swap places
+            let (fractions, seconds) = match cur.order() {
+                Order::Little => (cur.get::<u64>()?, cur.get::<i64>()?),
+                Order::Big => {
+                    let seconds = cur.get::<i64>()?;
+                    (cur.get::<u64>()?, seconds)
+                }
+            };
             Prop::Time(time_stamp(fractions, seconds)?)
         }
         // types the reader raises on
@@ -214,13 +231,14 @@ impl PyNum {
 /// What the reader parses of a file (`_get_all_attrs`, `_get_fileinfo`).
 struct Info {
     decimated: bool,
+    order: Order,
     /// The first segment's data start and the next segment's start.
     raw: u64,
     next: u64,
     channels: usize,
     dtype: DType,
     /// The samples per chunk; None where the metadata alone were read.
-    chunk: Option<i32>,
+    chunk: Option<u64>,
     props: Vec<(String, Prop)>,
 }
 
@@ -248,7 +266,7 @@ fn parse(file: &File, chunk: bool) -> Result<Info> {
         .raw
         .checked_add(LEAD_IN as u64)
         .ok_or_else(|| Decline::new("data past the address space"))?;
-    let mut cur = Cursor::new(file, LEAD_IN as u64, Order::Little);
+    let mut cur = Cursor::new(file, LEAD_IN as u64, lead.order);
     let channels = i64::from(cur.get::<i32>()?) - 2;
     let channels = usize::try_from(channels)
         .ok()
@@ -274,14 +292,16 @@ fn parse(file: &File, chunk: bool) -> Result<Info> {
         0x09 => DType::Float(FloatTy::F32),
         _ => return declined("a data type the reader does not read"),
     };
+    // the raw data's dimension, then its value count
     let chunk = if chunk {
-        cur.get::<i32>()?;
-        Some(cur.get::<i32>()?)
+        cur.skip(4)?;
+        Some(cur.get::<u64>()?)
     } else {
         None
     };
     Ok(Info {
         decimated,
+        order: lead.order,
         raw,
         next,
         channels,
@@ -304,7 +324,7 @@ fn segments(file: &File, info: &Info) -> Result<Vec<(u64, u64)>> {
         if next >= size {
             return Ok(out);
         }
-        let pair = bytes::Header::read(file, next + 12, 16, Order::Little)?;
+        let pair = bytes::Header::read(file, next + 12, 16, info.order)?;
         let (more, data): (u64, u64) = (pair.get(0), pair.get(8));
         let start = next + LEAD_IN as u64;
         raw = start.saturating_add(data).min(size);
@@ -317,21 +337,37 @@ fn samples_in(info: &Info, (raw, next): (u64, u64)) -> u64 {
     (next - raw) / (info.channels * info.item()) as u64
 }
 
-/// The distance coordinate (`_get_distance_coord`).
+/// The distance coordinate of the channels (`_get_distance_coord`): from
+/// StartPosition[m] (0 if unstated), spaced by SpatialResolution[m] times
+/// the Fibre Length Multiplier. Declined where a MeasureLength[m] states
+/// another channel count, of which dascore warns.
 fn distance(info: &Info, ctx: &mut Ctx<'_>) -> Result<crate::coords::Coord> {
     let number = |name: &str| PyNum::of(info.prop(name));
     let multiplier = number("Fibre Length Multiplier")?;
-    let total = number("MeasureLength[m]")?.mul(multiplier)?;
-    let start = number("StartPosition[m]")?;
+    let start = match info.prop("StartPosition[m]") {
+        None => PyNum::Int(0),
+        given => PyNum::of(given)?,
+    };
     let step = number("SpatialResolution[m]")?.mul(multiplier)?;
-    let stop = start.add(total)?;
-    let range = Range::new(
-        Some(start.num()),
-        Some(stop.num()),
-        Some(Step::Num(step.num())),
-        None,
-    );
-    Ok(build::range_coord(&range, (ctx.units)("m")?, None)?.into())
+    if info.prop("MeasureLength[m]").is_some() {
+        let stop = start.add(number("MeasureLength[m]")?.mul(multiplier)?)?;
+        let range = Range::new(
+            Some(start.num()),
+            Some(stop.num()),
+            Some(Step::Num(step.num())),
+            None,
+        );
+        if build::range_coord(&range, None, None)?.len()? != info.channels {
+            return declined("a measure length disagreeing with the channels");
+        }
+    }
+    let units = (ctx.units)("m")?;
+    Ok(build::sampled(
+        start.num(),
+        Step::Num(step.num()),
+        info.channels,
+        units,
+    )?)
 }
 
 /// The time coordinate (`_get_time_coord`).
@@ -398,9 +434,6 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         .sum();
     let time = time(&info, samples, ctx)?;
     let distance = distance(&info, ctx)?;
-    if distance.shape() != [info.channels] {
-        return declined("distances other than the channels");
-    }
     let coords = manager(
         vec![("time", None, time), ("distance", None, distance)],
         &["time", "distance"],
@@ -437,7 +470,6 @@ fn segment_rows(
     let count = samples_in(info, (raw, next));
     let chunk = info
         .chunk
-        .and_then(|c| u64::try_from(c).ok())
         .filter(|c| *c > 0)
         .ok_or_else(|| Decline::new("a chunk size the reader divides by"))?;
     let dst = Block {
@@ -568,6 +600,10 @@ impl Kernel for Tdms {
         }
         if offset < t1 {
             return declined("a window past the samples");
+        }
+        // samples in the machine's byte order
+        if info.order == Order::Big {
+            out.chunks_exact_mut(info.item()).for_each(<[u8]>::reverse);
         }
         Ok(())
     }

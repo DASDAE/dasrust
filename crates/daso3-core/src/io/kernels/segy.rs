@@ -79,15 +79,10 @@ pub fn binary_header(file: &File) -> Result<Option<Binary>> {
             bytes: raw.clone(),
             order,
         };
-        let f = |at: usize| h.get::<i16>(at);
-        let (traces, auxiliary, interval, samples, code) = (f(12), f(14), f(16), f(20), f(24));
-        let checks = samples > 0
-            && interval >= 0
-            && (1..=16).contains(&code)
-            && major <= 3
-            && traces >= 0
-            && auxiliary >= 0
-            && matches!(f(302), 0 | 1);
+        // the counts and interval are unsigned, so only the sample count is
+        // checked
+        let f = |at: usize| h.get::<u16>(at);
+        let checks = f(20) > 0 && (1..=16).contains(&f(24)) && major <= 3 && f(302) <= 1;
         checks.then_some(h)
     };
     let Some(header) = plausible(Order::Big).or_else(|| plausible(Order::Little)) else {
@@ -99,9 +94,10 @@ pub fn binary_header(file: &File) -> Result<Option<Binary>> {
     }
     if !matches!(minor, 0..=3 | 100) {
         // read as the major revision where whole traces fill the file
-        let (samples, code) = (header.get::<i16>(20), header.get::<i16>(24));
+        let (samples, code) = (header.get::<u16>(20), header.get::<u16>(24));
         let extended = i128::from(header.get::<i16>(304).max(0));
         let room = i128::from(size) - (TEXT + BINARY) as i128 - TEXT as i128 * extended;
+        let code = code as i16; // a valid code is 1 to 16
         let trace = 240 + i128::from(samples) * i128::from(sample_bytes(code));
         if sample_bytes(code) == 0 || room <= 0 || room % trace != 0 {
             return Ok(None);
@@ -485,13 +481,22 @@ fn positions(headers: &[Header]) -> Vec<(&'static str, Vec<f64>)> {
 
 fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let (traces, _) = traces(file)?;
-    let first = traces.header(file, 0)?;
-    if short(&first, 114)? != traces.samples as i64 {
+    let headers = (0..traces.count)
+        .map(|t| traces.header(file, t))
+        .collect::<Result<Vec<_>>>()?;
+    // every trace header's unsigned count (`_sample_count`); one smaller
+    // than the binary header's (warned of) or any other raise in dascore
+    if headers
+        .iter()
+        .any(|h| u64::from(h.get::<u16>(114)) != traces.samples)
+    {
         return declined("a trace sample count other than the binary header's");
     }
+    let first = &headers[0];
     let text = bytes::read(file, 0, TEXT)?;
-    let start = text_start(&text, header_start(&first)?)?;
-    let dt = short(&first, 116)? * 1000;
+    let start = text_start(&text, header_start(first)?)?;
+    // an unsigned two-byte interval, in microseconds
+    let dt = i64::from(first.get::<u16>(116)) * 1000;
     let times = (0..traces.samples as i64)
         .map(|i| start.checked_add(dt * i))
         .collect::<Option<Vec<i64>>>()
@@ -506,9 +511,6 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         None,
         ctx.limit,
     )?;
-    let headers = (0..traces.count)
-        .map(|t| traces.header(file, t))
-        .collect::<Result<Vec<_>>>()?;
     let mut coords = vec![("time", None, time), ("channel", None, channel)];
     for (name, values) in positions(&headers) {
         let coord = build::labelled(&Column::f64s(values), None, ctx.limit)?;

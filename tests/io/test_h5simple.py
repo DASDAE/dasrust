@@ -58,7 +58,7 @@ EDITS = {
     "dims_names": (TWO, [_root("dims", np.array([b"distance", b"time"]))], True),
     "dims_empty": (TWO, [_root("dims", "")], True),
     "dims_number": (TWO, [_root("dims", np.int64(2))], False),
-    "same_length": (TWO, [_array("depth", np.arange(100.0))], False),
+    "same_length": (TWO, [_array("depth", np.arange(100.0))], True),
     "other_2d": (TWO, [_array("grid", np.ones((100, 2)))], False),
     "units_parse": (TWO, [_root("units", "m/s")], True),
     "units_prose": (TWO, [_root("units", "same as input")], True),

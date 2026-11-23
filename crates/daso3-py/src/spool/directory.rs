@@ -235,7 +235,7 @@ pub fn file_spool<'py>(
     let snaps = PyDict::new(py);
     for record in &records {
         let io = crate::io::fiberio(py, &record.format, &record.version)?;
-        let snap = python!(py, "dascore.io.core", "_resolve_snap")?.call1((io, py.None()))?;
+        let snap = crate::io::eligible::default_snap(&io)?;
         snaps.set_item(&record.path, snap)?;
     }
     let kwargs = PyDict::new(py);

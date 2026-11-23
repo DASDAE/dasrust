@@ -175,7 +175,7 @@ fn patches(
     let none = py.None().into_bound(py);
     let core = py.import("dascore.io.core")?;
     let identity = core.getattr("source_identity")?.call1((path,))?;
-    let snap = core.getattr("_resolve_snap")?.call1((io, &none))?;
+    let snap = super::eligible::default_snap(io)?;
     let Some(members) = meta::metadata(py, io, file, None, &snap)? else {
         return Ok(None);
     };
@@ -184,10 +184,7 @@ fn patches(
     let kw = PyDict::new(py);
     kw.set_item("describe", true)?;
     kw.set_item("snap", &none)?;
-    kw.set_item(
-        "default_snap",
-        core.getattr("_default_snap")?.call1((io.get_type(),))?,
-    )?;
+    kw.set_item("default_snap", super::eligible::default_snap(io)?)?;
     kw.set_item("identity", identity)?;
     let stamped = core.getattr("_stamp_source_ids")?.call(
         (

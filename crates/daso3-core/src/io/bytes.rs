@@ -136,6 +136,11 @@ impl<'a> Cursor<'a> {
         Ok(&self.held[start..start + len])
     }
 
+    /// The byte order values are read in.
+    pub fn order(&self) -> Order {
+        self.order
+    }
+
     /// The next value.
     pub fn get<T: Value>(&mut self) -> Result<T> {
         let order = self.order;

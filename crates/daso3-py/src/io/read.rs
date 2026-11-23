@@ -156,9 +156,7 @@ fn native_read<'py>(
     let samples = pop("samples", false_.clone())?;
     let key = pop("source_patch_key", "".into_pyobject(py)?.into_any())?;
     let snap_dims = pop("snap_dims", none.clone())?;
-    let snap = core
-        .getattr("_resolve_snap")?
-        .call1((io, snap, snap_dims))?;
+    let snap = super::eligible::resolve_snap(io, &snap, Some(&snap_dims))?;
     let wanted =
         python!(py, "dascore.core.summary", "normalize_source_patch_keys")?.call1((key,))?;
     let relative = pop("relative", false_)?;
@@ -207,10 +205,7 @@ fn native_read<'py>(
     kwargs.set_item("indices", &indices)?;
     kwargs.set_item("describe", true)?;
     kwargs.set_item("snap", &snap)?;
-    kwargs.set_item(
-        "default_snap",
-        core.getattr("_default_snap")?.call1((io.get_type(),))?,
-    )?;
+    kwargs.set_item("default_snap", super::eligible::default_snap(io)?)?;
     kwargs.set_item("identity", &identity)?;
     let all = PyList::new(py, &patches)?;
     let name = io.getattr("name")?;

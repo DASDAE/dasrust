@@ -571,7 +571,10 @@ pub fn load_output<'py>(
             let ranges = PyDict::new(py);
             let ends = range.try_iter()?.collect::<PyResult<Vec<_>>>()?;
             ranges.set_item(dim, PyTuple::new(py, ends)?)?;
-            patch = patch.call_method("select", (), Some(&ranges))?;
+            // named as the window of the member it is, an empty one too
+            let cut = patch.call_method("select", (), Some(&ranges))?;
+            patch = python!(py, "dascore.utils.patch_assembly", "_as_window")?
+                .call1((&patch, cut, &ranges))?;
         }
         // the member in the unit the plan states
         if let Some(units) = &m.units {

@@ -649,6 +649,20 @@ def _is_manager(value):
     return type(value).__name__ == "CoordManager"
 
 
+def _scalar_units(cm) -> bool:
+    """
+    Whether a 0-d coordinate holds units, which dascore cannot convert (its
+    runs come out as a number, which validation refuses; reported), so
+    chains leave the manager out of conversions.
+    """
+    return any(not c.ndim and c.units is not None for c in cm.coord_map.values())
+
+
+def _celled(cm) -> bool:
+    """Whether the manager holds a dimension's cell edges."""
+    return any(f"{d}_start" in cm.coord_map for d in cm.dims)
+
+
 def manager_chain(seed: int):
     """A manager case and the operations to run on it, drawn from dascore's."""
     rng = np.random.default_rng(seed + 104_729)
@@ -664,6 +678,16 @@ def manager_chain(seed: int):
         if cm is None:
             break
         op = MANAGER_OPS[int(rng.choice(len(MANAGER_OPS), p=weights / weights.sum()))]
+        if op[0] in ("convert_units", "simplify_units") and _scalar_units(cm):
+            continue
+        if (
+            op[0] in ("sort", "snap")
+            and _celled(cm)
+            and "transpose" in {x[0] for x in steps}
+        ):
+            # dascore reorders a transposed manager's cell edges along the
+            # dims' old order, which raises IndexError (reported)
+            continue
         params = op[2](rng, cm)
         try:
             with warnings.catch_warnings():

@@ -460,16 +460,13 @@ def spool_chain(seed: int):
     for k in range(len(steps)):
         if apart.random() < 0.15:
             steps[k] = _pick(apart, [s_select_rider, s_chunk_distance])(apart, case)
-    # so do re-chunks of re-chunks, of patches in memory and after no
-    # sample selection, which daso3 does not follow yet there: a
-    # directory's members merge from the index in dascore, without their
-    # history and with numpy's steps, and the empty outputs of windows a
-    # sample selection leaves empty share one data id
+    # so do re-chunks of re-chunks, of patches in memory: a directory's
+    # members merge from the index in dascore, without their history and
+    # with numpy's steps, which daso3 does not follow yet
     again = np.random.default_rng([seed, 5])
     if again.random() < 0.2 and case["where"] == "memory":
         at = int(again.integers(len(steps) + 1))
-        if not any(s[2].get("samples") for s in steps[:at]):
-            steps[at:at] = s_rechunk(again, case)
+        steps[at:at] = s_rechunk(again, case)
     return case, steps
 
 
@@ -534,17 +531,49 @@ def _unchecked(spool, done) -> bool:
     return False
 
 
-def _number_runs_beside_times(spool, case, done) -> bool:
+def _held(case, done):
+    """The patch specs the spool may hold, a union's among them, each with
+    where its case keeps them.
     """
-    Whether a row timed in numbers shows no step beside absolute times
-    while some number-timed patch holds time in runs, whose segments
-    dascore's planner fails to coerce to numbers (TypeError from
-    `_kind_parts`; reported, not followed).
+    cases = [case] + [spool_case(s[1]) for s in done if s[0] == "union"]
+    return [(p, c["where"]) for c in cases for p in c["patches"]]
+
+
+def _irregular(spec) -> bool:
+    """Whether a patch holds time as labels with no step."""
+    if "time" not in spec["dims"]:
+        return False
+    rng = np.random.default_rng(spec["time"][2])
+    steps = np.diff(_time(rng, *spec["time"][:2], spec["counts"]["time"]))
+    return len(steps) > 1 and not (steps == steps[0]).all()
+
+
+def _dascore_fails(spool, case, done, step) -> bool:
     """
-    held = case["patches"] + [
-        x for s in done if s[0] == "union" for x in spool_case(s[1])["patches"]
-    ]
-    runs = any(p["runs"] == "time" and p["time"][0] in ("float", "int") for p in held)
+    Whether a plan or report along time meets one of dascore's own
+    failures, which daso3 does not follow (reported):
+    - durations with no step beside durations in runs: `_cell_seams`
+      raises TypeError converting a NaT step;
+    - a chunk of files holding durations with no step, which the index
+      may hold on an exact fractional grid: `grid_fits` raises
+      NotImplementedError on a pandas Timedelta;
+    - number-timed segments beside absolute times: `_kind_parts` raises
+      TypeError coercing them.
+    """
+    name, args, _ = step
+    along = set(args) if isinstance(args, dict) else {args}
+    if name not in ("chunk", "gaps", "coverage") or "time" not in along:
+        return False
+    held = [(p, where) for p, where in _held(case, done) if "time" in p["dims"]]
+    durations = [(p, where) for p, where in held if p["time"][0] == "timedelta64[ns]"]
+    stepless = [(p, where) for p, where in durations if _irregular(p)]
+    if stepless and any(p["runs"] == "time" for p, _ in durations):
+        return True
+    if name == "chunk" and any(where == "directory" for _, where in stepless):
+        return True
+    runs = any(
+        p["runs"] == "time" and p["time"][0] in ("float", "int") for p, _ in held
+    )
     contents = spool.get_contents()
     if not runs or "time_min" not in contents or contents["time_min"].dtype != object:
         return False
@@ -588,7 +617,9 @@ def _plan_accident(case, done, step) -> bool:
     """
     Whether a step meets a plan accident daso3 no longer follows
     (docs/deviations.md): a re-plan along durations, or along time where a
-    coordinate rides it; and a sample selection of a plan's outputs where
+    coordinate rides it, or a plan along time where one rides it of rows a
+    selection marked trimmed (whose members merge with their source rows
+    as a re-plan's do); and a sample selection of a plan's outputs where
     time holds irregular labels beside runs.
     """
     name, args, kwargs = step
@@ -604,11 +635,13 @@ def _plan_accident(case, done, step) -> bool:
     ]
     timed = [p for p in held if "time" in p["dims"]]
     dims = set(args)
-    if not any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
-        return False
     durations = any(p["time"][0] == "timedelta64[ns]" for p in timed) or joined
     riders = any(p["rider"] for p in timed)
-    return "time" in dims and (durations or riders)
+    if "time" not in dims:
+        return False
+    if any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
+        return durations or riders
+    return riders and any(s[0] == "select" for s in done)
 
 
 def run_spool_chain(dc, case, steps, root=None):
@@ -618,11 +651,10 @@ def run_spool_chain(dc, case, steps, root=None):
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
         planned = step[0] in ("chunk", "concatenate")
-        parted = step[0] in ("chunk", "gaps", "coverage")
         if (
             _plan_accident(case, steps[:k], step)
             or (planned and _unchecked(spool, steps[:k]))
-            or (parted and _number_runs_beside_times(spool, case, steps[:k]))
+            or _dascore_fails(spool, case, steps[:k], step)
         ):
             out.append(_seen(spool))
             continue

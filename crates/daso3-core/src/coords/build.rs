@@ -95,14 +95,23 @@ impl Range {
 pub fn exact_dtype(range: &Range) -> Result<Option<DType>> {
     let (start, stop) = (known(range.start), known(range.stop));
     let step = stated(range.step);
-    let Some(anchor) = start.or(stop) else {
+    // a NaT anchors as the time it is not
+    let anchor = if start.is_none() {
+        range.stop
+    } else {
+        range.start
+    };
+    let Some(anchor) = anchor else {
         return Ok(None);
     };
     let fraction = step.and_then(Step::frac);
     let ends: Vec<DType> = [start, stop].iter().flatten().map(|x| x.dtype()).collect();
     if anchor.is_time() {
         if fraction.is_some() {
-            return Ok(Some(DType::ns(!ends[0].kind().eq(&'M'))));
+            let Some(first) = ends.first() else {
+                return Err(err!(Index, "list index out of range"));
+            };
+            return Ok(Some(DType::ns(!first.kind().eq(&'M'))));
         }
         let mut parts = ends.clone();
         if let Some(Step::Num(n)) = step {
@@ -115,7 +124,9 @@ pub fn exact_dtype(range: &Range) -> Result<Option<DType>> {
             _ => None,
         });
     }
-    if !(anchor.is_int() && stop.is_none_or(Num::is_int)) {
+    // numpy's durations are integers
+    let integer = |x: Num| x.is_int() || x.is_timedelta();
+    if !(anchor.is_int() && stop.is_none_or(integer)) {
         if fraction.is_some() {
             let msg = "A fraction step requires a datetime64, timedelta64, or integer coordinate, not {}.";
             return Err(err!(Coord, msg, anchor.dtype()));
@@ -136,7 +147,7 @@ pub fn exact_dtype(range: &Range) -> Result<Option<DType>> {
         }
         Some(Step::Frac(f)) => Num::PyInt(f.round()),
         Some(Step::Pair(a, b)) => Num::PyInt(Frac::new(a, b).round()),
-        Some(Step::Num(n)) if n.is_int() => n,
+        Some(Step::Num(n)) if integer(n) => n,
         Some(Step::Num(_)) => return Ok(None),
     };
     Ok(Some((anchor + tick)?.dtype()))

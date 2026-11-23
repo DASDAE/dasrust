@@ -178,8 +178,9 @@ pub fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> 
         return shift_ints(e, *ty, delta, limit);
     }
     let mut low = (e.min()? + delta)?;
-    if low.is_null() {
-        // a null limit is `all_close` to the absent one: unchanged
+    if low.is_null() && low.is_time() {
+        // a null time limit leaves the edge's labels, unit and all; a NaN
+        // one updates an empty edge into floats, as numpy promotes it
         return Ok(edge.clone());
     }
     if let Num::Time(_, ty) = low {

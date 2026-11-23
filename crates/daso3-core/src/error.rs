@@ -266,6 +266,14 @@ impl From<NumError> for Error {
                 "{} overflows {}; daso3.integer_wrapping() wraps it as numpy does",
                 vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())],
             ),
+            NumError::TimeArithmetic { op, a, b } => {
+                let (sign, name) = match op {
+                    "add" => ("+", "addition"),
+                    "subtract" => ("-", "subtraction"),
+                    _ => ("*", "multiplication"),
+                };
+                Error::overflow(format!("Overflow in {a} {sign} {b} {name}"))
+            }
             NumError::Nonlinear { a, b } => Error::new(
                 Kind::Type,
                 "Cannot get a common metadata divisor for Numpy datetime metadata {} and {} \

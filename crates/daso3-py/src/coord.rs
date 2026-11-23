@@ -773,6 +773,10 @@ impl Coord {
         warn: Truth,
     ) -> PyResult<Py<PyAny>> {
         let py = slf.py();
+        // unknown labels snap to themselves, whatever the step
+        if slf.get().inner.is_blank() {
+            return Ok(slf.clone().into_any().unbind());
+        }
         let mut step = step.filter(|s| !s.is_none()).cloned();
         if let Some(given) = &step {
             let delta = python!(py, "dascore.utils.time", "is_timedelta64")?.call1((given,))?;

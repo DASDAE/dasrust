@@ -70,8 +70,14 @@ pub enum NumError {
     ZeroDivision(&'static str),
     /// A time past int64 in the unit numpy converts it to (OverflowError).
     TimeOverflow,
-    /// A result past its integer or time type, which numpy wraps.
+    /// A result past its integer or float type, which numpy wraps.
     Wraps { op: &'static str, ty: NumTy },
+    /// Ticks of times past int64, which numpy refuses (OverflowError).
+    TimeArithmetic {
+        op: &'static str,
+        a: &'static str,
+        b: &'static str,
+    },
     /// Durations in years or months beside ones of a fixed length, which
     /// numpy cannot put in one unit (a TypeError).
     Nonlinear { a: TimeTy, b: TimeTy },
@@ -426,7 +432,7 @@ impl Num {
                         let ty = common.with_delta(delta);
                         let value = match null {
                             true => NAT,
-                            false => ticks(x, y, op, ty)?,
+                            false => ticks(x, y, op, (kind_of(ta), kind_of(tb)))?,
                         };
                         Num::Time(value, ty)
                     }
@@ -438,13 +444,29 @@ impl Num {
                 match (op, scalar_int) {
                     (Op::Add | Op::Sub, Some(v)) if time_first || op == Op::Add => {
                         let v = int64(v)?;
-                        let value = if a == NAT { NAT } else { ticks(a, v, op, t)? };
+                        let kinds = match time_first {
+                            true => (kind_of(t), "int64"),
+                            false => ("int64", kind_of(t)),
+                        };
+                        let value = if a == NAT {
+                            NAT
+                        } else {
+                            ticks(a, v, op, kinds)?
+                        };
                         Some(Num::Time(value, t))
                     }
                     (Op::Mul, Some(v)) if t.delta => {
                         let v = int64(v)?;
+                        let kinds = match time_first {
+                            true => (kind_of(t), "int64"),
+                            false => ("int64", kind_of(t)),
+                        };
                         Some(Num::Time(
-                            if a == NAT { NAT } else { ticks(a, v, op, t)? },
+                            if a == NAT {
+                                NAT
+                            } else {
+                                ticks(a, v, op, kinds)?
+                            },
                             t,
                         ))
                     }
@@ -626,14 +648,24 @@ fn float_ticks(x: f64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
     fitted(fits, NAT, op, NumTy::Time(ty))
 }
 
-/// Ticks added, subtracted or multiplied, past int64 refused or wrapped.
-fn ticks(x: i64, y: i64, op: Op, ty: TimeTy) -> Result<i64, NumError> {
-    let (exact, wrapped) = match op {
-        Op::Add => (x.checked_add(y), x.wrapping_add(y)),
-        Op::Sub => (x.checked_sub(y), x.wrapping_sub(y)),
-        _ => (x.checked_mul(y), x.wrapping_mul(y)),
+/// Ticks added, subtracted or multiplied, past int64 refused as numpy
+/// refuses them, wrapping or not; `kinds` name the operands as numpy does.
+fn ticks(x: i64, y: i64, op: Op, kinds: (&'static str, &'static str)) -> Result<i64, NumError> {
+    let exact = match op {
+        Op::Add => x.checked_add(y),
+        Op::Sub => x.checked_sub(y),
+        _ => x.checked_mul(y),
     };
-    fitted(exact, wrapped, op, NumTy::Time(ty))
+    exact.ok_or(NumError::TimeArithmetic {
+        op: op.name(),
+        a: kinds.0,
+        b: kinds.1,
+    })
+}
+
+/// numpy's name for a time type's operand.
+fn kind_of(t: TimeTy) -> &'static str {
+    if t.delta { "timedelta64" } else { "datetime64" }
 }
 
 /// Attoseconds per tick, years and months at their average lengths, as
@@ -802,16 +834,19 @@ mod tests {
         let past = || Num::Int(127, IntTy::I8).add(Num::Int(1, IntTy::I8));
         let ty = NumTy::Int(IntTy::I8);
         assert_eq!(past().unwrap_err(), NumError::Wraps { op: "add", ty });
-        let late = Num::ns(i64::MAX, false).add(Num::ns(1, true));
-        assert!(matches!(late, Err(NumError::Wraps { op: "add", .. })));
+        // numpy refuses time ticks past int64 itself, wrapping or not
+        let late = || Num::ns(i64::MAX, false).add(Num::ns(1, true));
+        let refused = NumError::TimeArithmetic {
+            op: "add",
+            a: "datetime64",
+            b: "timedelta64",
+        };
+        assert_eq!(late().unwrap_err(), refused);
         let before = set_wrapping(true);
         assert!(matches!(past().unwrap(), Num::Int(-128, _)));
         let out = Num::Int(0, IntTy::U8).sub(Num::Int(1, IntTy::U8)).unwrap();
         assert!(matches!(out, Num::Int(255, _)));
-        assert!(matches!(
-            Num::ns(i64::MAX, false).add(Num::ns(1, true)),
-            Ok(Num::Time(NAT, _))
-        ));
+        assert_eq!(late().unwrap_err(), refused);
         let far = Num::ns(1 << 62, true).mul(Num::PyFloat(4.0));
         assert!(matches!(far, Ok(Num::Time(NAT, _))));
         set_wrapping(before);

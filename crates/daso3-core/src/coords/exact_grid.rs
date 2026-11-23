@@ -168,11 +168,7 @@ impl ExactGrid {
     /// The offset of the grid's origin past its first label as `dtype`
     /// floors it, in `1/den` ticks (`_grid_terms`).
     pub fn terms(&self, dtype: &DType) -> Result<(i128, i128, i128)> {
-        let first = self.labels(&[0], dtype)?.get(0);
-        let first = first
-            .ns_ticks()
-            .ok_or_else(|| Error::coord("An exact grid's label is a tick."))?
-            as i128;
+        let first = to_tick(self.labels(&[0], dtype)?.get(0))?;
         Ok((
             self.num,
             self.den,

@@ -58,7 +58,7 @@ Test: `tests/core/test_deviations.py::TestIncidental`.
 
 ### Integer overflow raises
 
-numpy wraps integer and time arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections and time arithmetic. `with daso3.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `daso3.set_integer_wrapping(True)` sets it for the process (Derrick, 2026-11-23). The boundary comparator runs a call daso3 refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
+numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both, wrapping or not. `with daso3.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `daso3.set_integer_wrapping(True)` sets it for the process (Derrick, 2026-11-23). The boundary comparator runs a call daso3 refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
@@ -101,7 +101,7 @@ Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dasco
 Three accidents of dascore's plans, which daso3 no longer follows:
 
 - a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration;
-- a re-plan of a plan's own dimension describes its outputs' riders from members merged with their source rows, both stating `_modified`, so the merged frame holds neither (pandas suffixes them) and a rider the windows cut keeps its source's identity and step; daso3 describes it as cut, stating no step;
+- a re-plan of a plan's own dimension, or a plan of rows a selection marked trimmed, describes its outputs' riders from members merged with their source rows, both stating `_modified`, so the merged frame holds neither (pandas suffixes them) and a rider the windows cut keeps its source's identity and step; daso3 describes it as cut, stating no step;
 - a sample selection of a plan's outputs where time holds irregular labels beside a grid in runs raises `AttributeError` when the rows are read (`_grid_terms` asks a `Labels` run for its canonical grid); daso3 selects each output's samples.
 
 The spool chains leave the plan steps meeting these accidents out.

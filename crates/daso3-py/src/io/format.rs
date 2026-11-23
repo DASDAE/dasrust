@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use daso3_core::io::detect::steps::{Found, walk};
+use daso3_core::io::detect::steps::{Found, Step, walk};
 use daso3_core::io::h5::File;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -88,6 +88,88 @@ pub fn detect<'py>(
         }
     }
     Ok(Detected::Unknown)
+}
+
+/// The engine's steps of dascore's detection order for files, asked of
+/// dascore once per extension and hint rather than once per file.
+#[derive(Default)]
+pub struct Orders {
+    known: Vec<Order>,
+}
+
+/// A file extension, the reader hinted, and the steps of the order; None
+/// where the order is dascore's to walk.
+type Order = (Option<String>, Option<Py<PyAny>>, Option<Vec<Step>>);
+
+impl Orders {
+    /// Walk the detection order of a file of a scan, `hint` the readers its
+    /// earlier files chose.
+    pub fn detect(
+        &mut self,
+        py: Python<'_>,
+        file: &File,
+        local: &std::path::Path,
+        hint: &Bound<'_, PyDict>,
+    ) -> PyResult<Detected> {
+        let ext = local
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .map(String::from);
+        let hinted = hint.get_item("file")?;
+        let same = |h: &Option<Py<PyAny>>| match (h, &hinted) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.is(b),
+            _ => false,
+        };
+        let at = match self.known.iter().position(|(e, h, _)| *e == ext && same(h)) {
+            Some(at) => at,
+            None => {
+                let steps = steps(py, ext.as_deref(), hint)?;
+                let hinted = hinted.map(Bound::unbind);
+                self.known.push((ext, hinted, steps));
+                self.known.len() - 1
+            }
+        };
+        let Some(steps) = &self.known[at].2 else {
+            return Ok(Detected::Dascore);
+        };
+        for step in steps {
+            match py.detach(|| walk(file, std::slice::from_ref(step))) {
+                Found::Format(name, version) => return Ok(Detected::Format(name, version)),
+                Found::Unknown => continue,
+                Found::Dascore(_) => return Ok(Detected::Dascore),
+            }
+        }
+        Ok(Detected::Unknown)
+    }
+}
+
+/// The engine's step for each reader of dascore's detection order for a
+/// file, None where dascore cannot give the order.
+fn steps(
+    py: Python<'_>,
+    ext: Option<&str>,
+    hint: &Bound<'_, PyDict>,
+) -> PyResult<Option<Vec<Step>>> {
+    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("extension", ext)?;
+    kwargs.set_item("fiber_io_hint", hint)?;
+    kwargs.set_item("input_type", "file")?;
+    let none = py.None();
+    let order = manager.call_method("yield_fiberio", (&none, &none), Some(&kwargs));
+    let Ok(order) = order.and_then(|o| o.try_iter()) else {
+        return Ok(None);
+    };
+    let mut out = vec![];
+    for io in order {
+        let Ok(io) = io else {
+            return Ok(None);
+        };
+        out.push(eligible::step(&io)?);
+    }
+    Ok(Some(out))
 }
 
 /// dascore's message for a file no reader claims, as `UnknownFiberFormatError`.

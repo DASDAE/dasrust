@@ -542,7 +542,7 @@ dascore = "7764a70c8efa5ae7de4df75553d4df67524e48b0"
 "dascore.io.core._get_fiber_io_and_req_type" = "f5df42c549424ca992fbae4c46f58a11"
 "dascore.io.core.scan_to_df" = "50b42e65a2466e73962cb54683ee39ae"
 
-["crates/daso3-py/src/io/meta.rs::dasdae_meta"]
+["crates/daso3-py/src/io/meta.rs::dasdae_group"]
 "dascore.io.dasdae.utils._get_metadata_from_group" = "aa13325588a3966ee4e74a258d21db4c"
 "dascore.io.dasdae.utils._get_attrs_class" = "8069fe4f1fa3fb874ba0b3627baa9915"
 
@@ -566,6 +566,23 @@ dascore = "7764a70c8efa5ae7de4df75553d4df67524e48b0"
 ["crates/daso3-core/src/io/file.rs::canonical"]
 "dascore.io.core._canonical_path" = "364f7c4b43575643ec3697cae022a157"
 "dascore.io.core.source_identity" = "170b1c5b5cfd3362bee22c295b0e7f02"
+
+["crates/daso3-py/src/io/attrs.rs"]
+"dascore.io.index.ingest._extract_attrs" = "ee434d80472fdb29666dfeaa41c233ec"
+"dascore.io.index.ingest.typed_value" = "7d3f5c3b6d7a16500248886444a37dda"
+"dascore.io.index.ingest._json_exact" = "4accc437845b0473eca572b6683d23f7"
+"dascore.utils.attrs._is_missing" = "bb7a76211f8d1cdddba09325ba7a60ea"
+
+["crates/daso3-py/src/io/ingest.rs::snaps"]
+"dascore.io.core._check_snap_names" = "5032ee0603fea4cc7175ead89a21bd51"
+
+["crates/daso3-py/src/io/meta.rs::dasdae_value"]
+"dascore.io.dasdae.utils._decode_attr_value" = "efbb75c1989b857ca55399f629901571"
+"dascore.io.dasdae.utils._decode_legacy_attr_value" = "e3bfdd37e562c984e5afc5d8774b56ca"
+
+["crates/daso3-py/src/io/meta.rs::fill"]
+"dascore.io.utils.parse_units" = "41902a768c5c9358f1aa8675cc09b485"
+"dascore.utils.misc._maybe_unpack" = "ad3e573599e7c1a0f526808b6bfe99ad"
 
 ["crates/daso3-py/src/io/ingest.rs::records"]
 "dascore.io.index.ingest.summaries_to_records" = "5f8ab4bf3cff9712a9d21e920f6d4084"

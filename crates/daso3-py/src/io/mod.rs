@@ -2,6 +2,7 @@
 //! dascore reader is the engine's to stand in for, the native-reader
 //! switch, the kernels' patches as `PatchMeta`, and the IO functions.
 
+pub mod attrs;
 pub mod eligible;
 pub mod format;
 pub mod h5;

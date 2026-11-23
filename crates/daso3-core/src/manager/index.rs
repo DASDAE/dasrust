@@ -141,12 +141,11 @@ fn numeric_taken(c: &NumericCoord, keys: &[Key]) -> Result<Store> {
     Ok(stored_shaped(&c.labels()?.take(&flat), dtype, shape))
 }
 
-/// The shape a blank takes indexed by `item`, and whether it keeps every
-/// sample in order.
-fn blank_shape(c: &NumericCoord, item: &Item) -> Result<(Vec<usize>, bool)> {
-    let (keys, whole) = match item {
-        Item::Plain(s) => (vec![Key::Slice(*s)], s.step.unwrap_or(1) == 1),
-        Item::Tuple(keys) => (keys.clone(), false),
+/// The shape a blank takes indexed by `item`.
+fn blank_shape(c: &NumericCoord, item: &Item) -> Result<Vec<usize>> {
+    let keys = match item {
+        Item::Plain(s) => vec![Key::Slice(*s)],
+        Item::Tuple(keys) => keys.clone(),
     };
     let mut out = vec![];
     for (axis, length) in c.shape.iter().enumerate() {
@@ -161,7 +160,7 @@ fn blank_shape(c: &NumericCoord, item: &Item) -> Result<(Vec<usize>, bool)> {
             }
         }
     }
-    Ok((out, whole))
+    Ok(out)
 }
 
 /// `coord[item]`, for an item that gives a coordinate: a 1-D slice keeps
@@ -176,8 +175,15 @@ pub fn index_coord(coord: &Coord, item: &Item, limit: usize) -> Result<Coord> {
         Coord::Numeric(c) => c,
     };
     if c.is_blank() {
-        let (shape, whole) = blank_shape(c, item)?;
-        return Ok(Coord::Numeric(index::blank_index(c, shape, whole)?));
+        let slice = match item {
+            Item::Plain(s) => Some(*s),
+            Item::Tuple(_) => None,
+        };
+        return Ok(Coord::Numeric(index::blank_index(
+            c,
+            blank_shape(c, item)?,
+            slice,
+        )?));
     }
     if let (Item::Plain(s), 1) = (item, c.ndim()) {
         return Ok(Coord::Numeric(index::sliced(c, *s)?));
@@ -268,7 +274,7 @@ fn rider(
         return Ok(Some(Coord::Numeric(Arc::new(empty))));
     }
     if let (Coord::Numeric(c), true) = (coord, coord.partial()) {
-        let (shape, _) = blank_shape(c, &Item::Tuple(keys.to_vec()))?;
+        let shape = blank_shape(c, &Item::Tuple(keys.to_vec()))?;
         let range = Range::new(None, None, None, None);
         let out = build::from_shape(shape, range, c.units.clone(), Some(c.dtype.clone()))?;
         return Ok(Some(Coord::Numeric(Arc::new(out))));

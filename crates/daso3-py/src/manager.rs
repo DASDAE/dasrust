@@ -1106,6 +1106,12 @@ impl Manager {
         let py = slf.py();
         let kwargs = kwargs_or(py, kwargs);
         let int = python!(py, "builtins", "int")?;
+        if let Some((dim, value)) = kwargs.iter().next()
+            && kwargs.len() == 1
+            && slf.get().inner.dims.contains(&dim.extract::<String>()?)
+        {
+            whole_factor(&value)?;
+        }
         let given = kwargs
             .iter()
             .map(|(name, step)| {
@@ -1117,17 +1123,16 @@ impl Manager {
             .collect::<PyResult<Vec<_>>>()?;
         let limit = max_index_runs(py)?;
         let out = Manager::reshaped(slf, |cm| reshape::decimate(cm, &given, limit))?;
-        let (dim, value) = kwargs
-            .iter()
-            .next()
-            .ok_or_else(|| PyStopIteration::new_err(()))?;
-        let dim: String = dim.extract()?;
+        let (dim, factor) = given.first().ok_or_else(|| PyStopIteration::new_err(()))?;
         let slice = py.get_type::<PySlice>();
         let dims = out.get().inner.dims.clone();
-        let step = |d: &String| if *d == dim { value.clone() } else { none(py) };
+        let step = |d: &String| match d == dim {
+            true => obj(py, *factor),
+            false => Ok(none(py)),
+        };
         let steps = dims
             .iter()
-            .map(|d| slice.call1((py.None(), py.None(), step(d))));
+            .map(|d| slice.call1((py.None(), py.None(), step(d)?)));
         Ok((out, PyTuple::new(py, steps.collect::<PyResult<Vec<_>>>()?)?))
     }
 
@@ -1321,4 +1326,22 @@ pub fn get_coord_manager<'py>(
         build::get_coord_manager(&inputs, dims, shape, &fill, limit)
     })?;
     Py::new(py, Manager::made(py, Arc::new(out), &known)?)
+}
+
+/// Refuse a decimation factor that is not a whole number, compared exactly
+/// with its integer (text read as a number first).
+fn whole_factor(value: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = value.py();
+    let number = match value.is_instance_of::<PyString>() {
+        true => python!(py, "builtins", "float")?.call1((value,))?,
+        false => value.clone(),
+    };
+    if python!(py, "builtins", "int")?
+        .call1((&number,))?
+        .ne(&number)?
+    {
+        let msg = format!("A decimation factor must be a whole number, not {value}.");
+        return Err(crate::errors::dascore(py, "ParameterError", msg));
+    }
+    Ok(())
 }

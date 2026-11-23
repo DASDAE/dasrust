@@ -191,11 +191,11 @@ impl Coord {
                 .getattr("broadcast_to")?
                 .call1((false, PyTuple::new(py, &coord.shape)?))?;
             let shape: Vec<usize> = probe.get_item(item)?.getattr("shape")?.extract()?;
-            let whole = item.is_instance_of::<PySlice>() && {
-                let step = item.getattr("step")?;
-                step.is_none() || step.extract::<i64>().is_ok_and(|s| s == 1)
+            let slice = match item.is_instance_of::<PySlice>() {
+                true => Some(slice_in(item, false)?),
+                false => None,
             };
-            return wrapped(Coord::call(slf, |c| index::blank_index(c, shape, whole))?);
+            return wrapped(Coord::call(slf, |c| index::blank_index(c, shape, slice))?);
         }
         if coord.ndim() != 1 {
             return Ok(None);
@@ -356,7 +356,7 @@ impl Coord {
     }
 
     /// `empty(axes)`: a blank of the dtype with those axes zeroed.
-    fn emptied(slf: &Bound<'_, Self>, axes: Option<Vec<usize>>) -> PyResult<Coord> {
+    fn emptied(slf: &Bound<'_, Self>, axes: Option<Vec<i64>>) -> PyResult<Coord> {
         Ok(Coord::new(Coord::call(slf, |c| {
             index::empty(c, axes.as_deref())
         })?))
@@ -688,14 +688,7 @@ impl Coord {
     #[doc = doc_url!("empty")]
     #[pyo3(signature = (axes=None))]
     fn empty(slf: &Bound<'_, Self>, axes: Option<&Bound<'_, PyAny>>) -> PyResult<Coord> {
-        let axes = match axes.filter(|a| !a.is_none()) {
-            Some(a) => {
-                let flat = numpy(slf.py())?.getattr("atleast_1d")?.call1((a,))?;
-                Some(flat.call_method0("tolist")?.extract()?)
-            }
-            None => None,
-        };
-        Coord::emptied(slf, axes)
+        Coord::emptied(slf, edge::empty_axes(axes)?)
     }
 
     /// The coordinate with some parts updated.

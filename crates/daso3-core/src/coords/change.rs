@@ -29,11 +29,11 @@ pub fn change_length(coord: &Arc<NumericCoord>, length: i128) -> Result<Arc<Nume
         if coord.ndim() != 1 {
             return Err(Error::coord("change_length only works on 1D coords."));
         }
-        let run = Run::Blank(Blank::new(
-            vec![valid_length(length)? as usize],
-            blank.start,
-            None,
-        ));
+        let length = valid_length(length)? as usize;
+        if length == coord.len()? {
+            return Ok(coord.clone());
+        }
+        let run = Run::Blank(Blank::new(vec![length], blank.start, None));
         return Ok(Arc::new(coord.with_runs(vec![run], None)?));
     }
     let Some(grid) = coord.grid() else {
@@ -60,7 +60,7 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
         }
     } else {
         let mut duration = (high - low)?;
-        let step = if duration.is_timedelta() {
+        let (step, small) = if duration.is_timedelta() {
             if let (Num::Time(_, t), true) = (duration, low.is_datetime())
                 && matches!(t.unit, TimeUnit::Y | TimeUnit::M)
             {
@@ -83,12 +83,19 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
             if !(-9.223_372_036_854_775e18..9.223_372_036_854_775e18).contains(&raw) {
                 return Err(crate::err!(Overflow, "int too big to convert"));
             }
-            Num::ns(raw as i64, true)
+            // judged before rounding: a step is a whole tick
+            (Num::ns(raw as i64, true), ns / (n as f64 - 1.0) < 1.0)
         } else {
-            (duration / Num::PyInt(n as i128 - 1))?
+            let step = (duration / Num::PyInt(n as i128 - 1))?;
+            (step, !step.gt(step.zero()))
         };
-        if !step.gt(step.zero()) {
-            return Err(Error::assertion(""));
+        if small {
+            return Err(err!(
+                Coord,
+                "The labels span {}, too little to spread {} samples over evenly, so no step can be inferred to snap them.",
+                duration,
+                n
+            ));
         }
         step
     };

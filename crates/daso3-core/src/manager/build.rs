@@ -11,7 +11,7 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::manager::{CoordManager, Entry, reshape};
-use crate::values::text::py_tuple;
+use crate::values::text::{py_ints, py_repr, py_tuple};
 
 /// How a coordinate was given.
 #[derive(Clone, Debug)]
@@ -128,7 +128,21 @@ pub fn coord_dim_map(
                     added.push(name.clone());
                 }
                 if coord.shape() != shape.as_slice() {
-                    return Err(Error::assertion(""));
+                    let msg = format!(
+                        "Coordinate {} would have shape {}, not the shape {} of the value given for it.",
+                        py_repr(name),
+                        py_ints(coord.shape()),
+                        py_ints(shape)
+                    );
+                    return Err(Error::coord(msg));
+                }
+                if !on.is_empty() && coord.shape().is_empty() {
+                    let msg = format!(
+                        "Coordinate {} is one label, so it cannot run along {}.",
+                        py_repr(name),
+                        py_tuple(on)
+                    );
+                    return Err(Error::coord(msg));
                 }
                 (coord, on.clone())
             }

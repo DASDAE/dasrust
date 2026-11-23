@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use daso3_core::coords::index::Slice;
+use daso3_core::coords::index::{self, Slice};
 use daso3_core::coords::request;
 use daso3_core::coords::string::{StringCoord as Engine, encoded};
 use daso3_core::error::Error;
@@ -600,7 +600,10 @@ impl StringCoord {
         axes: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        let shape = edge::emptied(slf.as_any(), axes.unwrap_or(&none(py)))?;
+        let shape: Vec<usize> = slf.getattr("shape")?.extract()?;
+        let axes = edge::empty_axes(axes)?;
+        let shape = index::emptied_shape(&shape, axes.as_deref())
+            .map_err(|e| to_py(py, e, Some(slf.as_any())))?;
         let data = numpy(py)?
             .getattr("empty")?
             .call1((PyTuple::new(py, shape)?, slf.get().dtype(py)?))?;

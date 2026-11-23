@@ -315,17 +315,37 @@ pub fn relabel(
     build::from_data(store, None, snap, coord.units.clone(), None, limit)
 }
 
-/// A blank indexed to a new shape: itself where every sample is kept in
-/// order, else a blank of that shape, its ends dropped.
+/// A blank indexed to a new shape, by a slice where one is given: itself
+/// where every sample is kept in order (a one-sample blank either way),
+/// else a blank of that shape, keeping the label of each end sample a 1-D
+/// slice keeps, wherever it now sits.
 pub fn blank_index(
     coord: &Arc<NumericCoord>,
     shape: Vec<usize>,
-    whole_slice: bool,
+    slice: Option<Slice>,
 ) -> Result<Arc<NumericCoord>> {
-    if shape == coord.shape && whole_slice {
+    let blank = coord.blank_run().expect("a blank coordinate");
+    if let Some(s) = slice
+        && shape == coord.shape
+        && (s.step.is_none_or(|x| x == 1) || coord.len()? == 1)
+    {
         return Ok(coord.clone());
     }
-    let run = Run::Blank(Blank::new(shape, None, None));
+    let (mut start, mut stop) = (None, None);
+    if let Some(s) = slice
+        && coord.ndim() == 1
+        && shape[0] > 0
+    {
+        let n = coord.len()?;
+        let kept = Span::of_slice(n, s.start, s.stop, s.step)?;
+        let label = |i: i64| match i {
+            0 => blank.start,
+            i if i == n as i64 - 1 => blank.stop,
+            _ => None,
+        };
+        (start, stop) = (label(kept.get(0)), label(kept.last()));
+    }
+    let run = Run::Blank(Blank::new(shape, start, stop));
     let out = NumericCoord::new(
         vec![run],
         Some(coord.dtype.clone()),
@@ -336,26 +356,27 @@ pub fn blank_index(
 }
 
 /// `coord.empty(axes)`: a blank of the dtype with those axes (or all) zeroed,
-/// and no units.
-pub fn empty(coord: &NumericCoord, axes: Option<&[usize]>) -> Result<Arc<NumericCoord>> {
-    let shape = match axes {
-        None => vec![0; coord.ndim()],
-        Some(axes) => {
-            let most = axes.iter().copied().max().unwrap_or(0) as i128;
-            if most > coord.len()? as i128 - 1 {
-                return Err(Error::assertion(""));
-            }
-            let mut shape = coord.shape.clone();
-            for a in axes {
-                if let Some(x) = shape.get_mut(*a) {
-                    *x = 0;
-                }
-            }
-            shape
-        }
-    };
+/// and no units; an axis counts from the end where negative.
+pub fn empty(coord: &NumericCoord, axes: Option<&[i64]>) -> Result<Arc<NumericCoord>> {
+    let shape = emptied_shape(&coord.shape, axes)?;
     let out = NumericCoord::blank(shape, None, None, None, None, Some(coord.dtype.clone()))?;
     Ok(Arc::new(out))
+}
+
+/// A shape with these axes (or all) zeroed, refusing an axis it lacks.
+pub fn emptied_shape(shape: &[usize], axes: Option<&[i64]>) -> Result<Vec<usize>> {
+    let Some(axes) = axes else {
+        return Ok(vec![0; shape.len()]);
+    };
+    let (ndim, mut out) = (shape.len() as i64, shape.to_vec());
+    for &axis in axes {
+        if !(-ndim..ndim).contains(&axis) {
+            let msg = format!("Axis {axis} is not an axis of a {ndim}-D coordinate.");
+            return Err(Error::coord(msg));
+        }
+        out[axis.rem_euclid(ndim) as usize] = 0;
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

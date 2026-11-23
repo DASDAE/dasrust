@@ -6,7 +6,9 @@ use daso3_core::manager::build::{Form, Input};
 use daso3_core::manager::index::Key;
 use daso3_core::manager::update::{Attr, Limit, Update};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PyMapping, PySet, PySlice, PyTuple};
+use pyo3::types::{
+    PyComplex, PyDict, PyFloat, PyInt, PyMapping, PySet, PySlice, PyString, PyTuple,
+};
 
 use crate::convert::numpy;
 use crate::coord::{Coord, get_coord_with};
@@ -51,14 +53,19 @@ pub fn input(name: String, value: &Bound<'_, PyAny>, known: &mut Known) -> PyRes
             coord: None,
         });
     }
-    let (dims, given) = (pair.get_item(0)?, pair.get_item(1)?);
+    let (dims, mut given) = (pair.get_item(0)?, pair.get_item(1)?);
+    let np = numpy(value.py())?;
+    let scalar = given.is_instance_of::<PyFloat>()
+        || given.is_instance_of::<PyComplex>()
+        || given.is_instance_of::<PyString>()
+        || given.is_instance(&np.getattr("generic")?)?;
+    if scalar && !given.is_instance(&np.getattr("integer")?)? {
+        given = np.getattr("asarray")?.call1((&given,))?; // one label, as a 0-d array
+    }
     let shape: Vec<usize> = if given.is_instance_of::<PyInt>() {
         vec![given.extract()?]
     } else {
-        numpy(value.py())?
-            .getattr("shape")?
-            .call1((&given,))?
-            .extract()?
+        np.getattr("shape")?.call1((&given,))?.extract()?
     };
     let mut named = vec![];
     for dim in iterate(&dims)? {

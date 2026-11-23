@@ -285,21 +285,11 @@ pub fn converted_step<'py>(
         .sub(convert.call1((zero, to, given))?)
 }
 
-/// The shape `empty(axes)` gives: all, or those axes, zeroed in an array
-/// of the shape, as dascore zeroes them.
-pub fn emptied(coord: &Bound<'_, PyAny>, axes: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
-    let shape = coord.getattr("shape")?;
-    if axes.is_none() {
-        return Ok(vec![0; shape.len()?]);
-    }
-    let np = numpy(coord.py())?;
-    let last = coord.len()? as i64 - 1;
-    if !np.getattr("max")?.call1((axes,))?.le(last)? {
-        return Err(pyo3::exceptions::PyAssertionError::new_err(()));
-    }
-    let out = np.getattr("array")?.call1((shape,))?;
-    for axis in crate::py::iterate(axes)? {
-        out.set_item(axis, 0)?;
-    }
-    out.call_method0("tolist")?.extract()
+/// The axes `empty(axes)` is given, as numbers; None for every axis.
+pub fn empty_axes(axes: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Vec<i64>>> {
+    let Some(axes) = axes.filter(|a| !a.is_none()) else {
+        return Ok(None);
+    };
+    let flat = numpy(axes.py())?.getattr("atleast_1d")?.call1((axes,))?;
+    flat.call_method0("tolist")?.extract().map(Some)
 }

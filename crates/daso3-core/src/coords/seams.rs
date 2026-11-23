@@ -1,7 +1,7 @@
 //! Seams: where a coordinate's labels break (`get_discontinuities`), and
 //! its segments as run records.
 
-use crate::coords::build::{diffs, median};
+use crate::coords::build::{diffs, float_allowance, median};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::Result;
@@ -24,9 +24,10 @@ pub fn seams(coord: &NumericCoord) -> Result<Vec<Seam>> {
         let values = coord.labels()?;
         let spacing = diffs(values)?;
         let expected = expected_spacing(&spacing, coord.sorted()?);
+        let off = spacing_off(values, expected);
         let mut rows = vec![];
         for (i, d) in spacing.nums().enumerate() {
-            if !d.num_eq(expected) {
+            if off(d) {
                 rows.push((
                     i as i64 + 1,
                     values.get(i),
@@ -48,6 +49,23 @@ pub fn seams(coord: &NumericCoord) -> Result<Vec<Seam>> {
         rows.push((*offset as i64, before, after, run_step(coord, prev)?));
     }
     Ok(rows)
+}
+
+/// Whether a spacing is off the expected one: within float rounding of it
+/// for float labels (`_float_allowance`), exactly for any other.
+fn spacing_off(values: &Column, expected: Num) -> impl Fn(Num) -> bool {
+    let want = expected.as_f64();
+    let allowance = match values {
+        Column::F32(_) | Column::F64(_) => Some(float_allowance(values, want, None)),
+        _ => None,
+    };
+    let single = matches!(values, Column::F32(_));
+    move |d: Num| match allowance {
+        // the difference taken in the labels' own width
+        Some(a) if single => ((d.as_f64() as f32 - want as f32).abs() as f64) > a,
+        Some(a) => (d.as_f64() - want).abs() > a,
+        None => !d.num_eq(expected),
+    }
 }
 
 /// The median spacing magnitude, signed with the labels' direction

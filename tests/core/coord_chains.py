@@ -175,14 +175,6 @@ def empty_params(rng, coord):
     return {"axes": _pick(rng, [None, None, 0])}
 
 
-def _stepping(coord):
-    """A zero step dascore cannot index one sample of: it asks an int for an
-    array, raising TypeError (reported), so chains leave it out.
-    """
-    step = coord.step
-    return step is None or len(coord) != 1 or bool(step != step * 0)
-
-
 def _not_scalar(coord):
     """empty() of a 0-d coordinate stores one uninitialized label in dascore
     (a deviation), so chains leave it out.
@@ -334,6 +326,11 @@ def next_params(rng, coord):
         value = None
     if value is None or value is ...:
         value = _labels(coord)[:2] if len(_labels(coord)) else 0
+    step = coord.step
+    if step is not None and len(coord) == 1 and not bool(step != step * 0):
+        # dascore asks an int for an array indexing one sample of a zero
+        # step by value, raising TypeError (reported); by samples it answers
+        return {"value": 0, "samples": True, **flags}
     return {"value": value, **flags}
 
 
@@ -425,13 +422,7 @@ OPS = (
     Op("sort", 1, sort_params, lambda c, **kw: c.sort(**kw)),
     Op("reduce_coord", 1, reduce_params, lambda c, **kw: c.reduce_coord(**kw)),
     Op("sample_count", 1, count_params, lambda c, **kw: c.get_sample_count(**kw)),
-    Op(
-        "next_index",
-        1,
-        next_params,
-        lambda c, **kw: c.get_next_index(**kw),
-        _stepping,
-    ),
+    Op("next_index", 1, next_params, lambda c, **kw: c.get_next_index(**kw)),
     Op("discontinuities", 1, gaps_params, lambda c, **kw: c.get_discontinuities(**kw)),
     Op("coord_range", 0.7, range_params, lambda c, **kw: c.coord_range(**kw)),
     Op("summary", 1, summary_params, _summary_round_trip),
@@ -474,17 +465,19 @@ MOST_SAMPLES = 10**6
 
 def _too_big(value) -> bool:
     """
-    Whether a step's result holds a coordinate past MOST_SAMPLES, or
-    unsigned labels past int64 (a wrapped subtraction makes them), which
-    dascore puts on no grid however evenly they lie (reported).
+    Whether a step's result holds a coordinate past MOST_SAMPLES, or evenly
+    spaced unsigned labels past int64 (a wrapped subtraction makes them),
+    which dascore puts on no grid (reported).
     """
     coord = _coord_of(value)
     if coord is None:
         return False
-    if np.dtype(coord.dtype).kind == "u" and len(_labels(coord)):
-        if int(np.max(_labels(coord))) > np.iinfo(np.int64).max:
-            return True
-    return int(np.prod(coord.shape)) > MOST_SAMPLES
+    if int(np.prod(coord.shape)) > MOST_SAMPLES:
+        return True
+    if np.dtype(coord.dtype).kind != "u" or len(labels := _labels(coord)) < 2:
+        return False
+    past = int(np.max(labels)) > np.iinfo(np.int64).max
+    return past and len(set(np.diff(labels.astype(object)).tolist())) == 1
 
 
 def chain(seed: int, ops=OPS):

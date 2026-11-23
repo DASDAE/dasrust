@@ -539,6 +539,15 @@ def _held(case, done):
     return [(p, c["where"]) for c in cases for p in c["patches"]]
 
 
+def _in_runs(spec) -> bool:
+    """Whether a patch holds time in two runs: an even grid `_two_runs` cut."""
+    if spec["runs"] != "time" or "time" not in spec["dims"]:
+        return False
+    rng = np.random.default_rng(spec["time"][2])
+    steps = np.diff(_time(rng, *spec["time"][:2], spec["counts"]["time"]))
+    return len(steps) >= 3 and bool((steps == steps[0]).all())
+
+
 def _irregular(spec) -> bool:
     """Whether a patch holds time as labels with no step."""
     if "time" not in spec["dims"]:
@@ -567,13 +576,11 @@ def _dascore_fails(spool, case, done, step) -> bool:
     held = [(p, where) for p, where in _held(case, done) if "time" in p["dims"]]
     durations = [(p, where) for p, where in held if p["time"][0] == "timedelta64[ns]"]
     stepless = [(p, where) for p, where in durations if _irregular(p)]
-    if stepless and any(p["runs"] == "time" for p, _ in durations):
+    if stepless and any(_in_runs(p) for p, _ in durations):
         return True
     if name == "chunk" and any(where == "directory" for _, where in stepless):
         return True
-    runs = any(
-        p["runs"] == "time" and p["time"][0] in ("float", "int") for p, _ in held
-    )
+    runs = any(_in_runs(p) and p["time"][0] in ("float", "int") for p, _ in held)
     contents = spool.get_contents()
     if not runs or "time_min" not in contents or contents["time_min"].dtype != object:
         return False
@@ -641,7 +648,9 @@ def _plan_accident(case, done, step) -> bool:
         return False
     if any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
         return durations or riders
-    return riders and any(s[0] == "select" for s in done)
+    # a selection trims rows only where it names a coordinate
+    trims = {"time", "distance", "label", "channel"}
+    return riders and any(s[0] == "select" and set(s[1]) & trims for s in done)
 
 
 def run_spool_chain(dc, case, steps, root=None):

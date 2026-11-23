@@ -649,13 +649,18 @@ def _is_manager(value):
     return type(value).__name__ == "CoordManager"
 
 
-def _scalar_units(cm) -> bool:
+def _scalar_conversion(cm, name, params) -> bool:
     """
-    Whether a 0-d coordinate holds units, which dascore cannot convert (its
-    runs come out as a number, which validation refuses; reported), so
-    chains leave the manager out of conversions.
+    Whether a unit conversion changes a 0-d coordinate's units, which dascore
+    cannot do (its runs come out as a number, which validation refuses;
+    reported): a conversion naming one (or a dimension whose cell edges
+    are), or a simplification of one holding units.
     """
-    return any(not c.ndim and c.units is not None for c in cm.coord_map.values())
+    scalar = {k for k, c in cm.coord_map.items() if not c.ndim and c.units is not None}
+    if name == "simplify_units":
+        return bool(scalar)
+    named = set(params) | {f"{x}_{e}" for x in params for e in ("start", "stop")}
+    return bool(scalar & named)
 
 
 def _celled(cm) -> bool:
@@ -673,22 +678,19 @@ def manager_chain(seed: int):
         return case, []
     array = _data(cm) if cm.dims or cm.scalar else None
     weights = np.array([op[1] for op in MANAGER_OPS], dtype=float)
-    steps = []
+    steps, built_dims = [], cm.dims
     for _ in range(int(rng.integers(1, 6))):
         if cm is None:
             break
         op = MANAGER_OPS[int(rng.choice(len(MANAGER_OPS), p=weights / weights.sum()))]
-        if op[0] in ("convert_units", "simplify_units") and _scalar_units(cm):
-            continue
-        if (
-            op[0] in ("sort", "snap")
-            and _celled(cm)
-            and "transpose" in {x[0] for x in steps}
-        ):
+        if op[0] in ("sort", "snap") and _celled(cm) and cm.dims != built_dims:
             # dascore reorders a transposed manager's cell edges along the
             # dims' old order, which raises IndexError (reported)
             continue
         params = op[2](rng, cm)
+        if op[0] in ("convert_units", "simplify_units"):
+            if _scalar_conversion(cm, op[0], params):
+                continue
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")

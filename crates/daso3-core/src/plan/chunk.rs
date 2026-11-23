@@ -853,10 +853,11 @@ fn no_segments<T: Label>(
             escape(&py_repr(name)),
             escape(&least)
         );
-        return Error::new(Kind::Chunk, template, vec![Arg::Input(0)]);
+        return Error::new(Kind::NoOutput, template, vec![Arg::Input(0)]);
     }
     if args.merge || args.data_size {
-        return Error::chunk("Could not chunk. No segments with sufficient length found.");
+        let msg = "Could not chunk. No segments with sufficient length found.";
+        return Error::text(Kind::NoOutput, msg);
     }
     // the longest stretch, in the partition's own unit
     let mut best: Option<(usize, f64)> = None;
@@ -890,7 +891,7 @@ fn no_segments<T: Label>(
         escape(&py_repr(name)),
         escape(&longest)
     );
-    Error::new(Kind::Chunk, template, vec![Arg::Input(given)])
+    Error::new(Kind::NoOutput, template, vec![Arg::Input(given)])
 }
 
 /// One partition's length and overlap, sizes made lengths.

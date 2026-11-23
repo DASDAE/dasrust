@@ -264,7 +264,8 @@ fn parts(rels: &Rels<'_>, name: &str, families: &[Family]) -> Option<Vec<Option<
 /// A coordinate's min, max and step columns as dascore's frame maps them
 /// from the index's rows (`_pivot_coords`): each typed by the values the
 /// index's rows give it, then, after a replay that split the rows by
-/// kind, each part in its kind's dtype and the parts joined.
+/// kind, each part in its kind's dtype and the parts joined, a column
+/// typed one dtype before the split getting it back.
 fn mapped<'py>(
     py: Python<'py>,
     rels: &Rels<'_>,
@@ -295,6 +296,9 @@ fn mapped<'py>(
             None => vec![base; n],
         };
         let column = match typed.first().copied().unwrap_or(base) {
+            // a column one dtype held before the split holds it again, so
+            // a row's null is that dtype's
+            t if typed.iter().any(|x| *x != t) && base != Typed::Objects => base,
             t if typed.iter().any(|x| *x != t) => Typed::Objects,
             t => t,
         };

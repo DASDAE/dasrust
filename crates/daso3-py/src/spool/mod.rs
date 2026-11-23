@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use daso3_core::catalog::order::Order;
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
+use daso3_core::values::text::{py_list, py_repr};
 use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::gc::PyVisit;
@@ -624,8 +625,17 @@ fn spool_sort<'py>(
     {
         Order::Coord(c.into(), true)
     } else {
-        let msg = "Invalid attribute. Please use a valid attribute such as: 'time'";
-        return Err(PyIndexError::new_err(msg));
+        let (mut attrs, mut coords) = (names.attrs.clone(), names.coords.clone());
+        attrs.sort();
+        coords.sort();
+        let msg = format!(
+            "Cannot sort by {}: it is neither an attribute nor a coordinate of this spool. \
+             Attributes: {}; coordinates: {}.",
+            py_repr(&name),
+            py_list(&attrs),
+            py_list(&coords)
+        );
+        return Err(dascore(py, "ParameterError", msg));
     };
     let mut spec = s.get().view.spec.clone();
     spec.order = Some(order);

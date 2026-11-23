@@ -146,9 +146,9 @@ impl Relation {
 
     /// The families the presented frame shows a name's envelopes in, by
     /// these rows (a view's candidates): `time` and `distance` show their
-    /// hot family alone where any row states its envelope in it, every
-    /// other row empty. Materializing and replaying a view follow the
-    /// frame; planning reads each row in its own family.
+    /// hot family alone where any row states its envelope in it and no
+    /// other row states one in another family; otherwise each row shows in
+    /// its own family. Materializing and replaying a view follow the frame.
     pub fn shown(&self, name: &str) -> Vec<Family> {
         if let Some(h) = self.hot(name) {
             return vec![h];
@@ -162,18 +162,21 @@ impl Relation {
         families
     }
 
-    /// The hot family of `time` or `distance` where some row states its
-    /// envelope in it, as the index's patch table holds it.
+    /// The hot family of `time` or `distance`, as the index's patch table
+    /// holds it, where it alone presents the name: some row states its
+    /// envelope in it, and no row states one in another family.
     pub fn hot(&self, name: &str) -> Option<Family> {
         let hot = match name {
             "time" => Family::Time,
             "distance" => Family::Num,
             _ => return None,
         };
-        self.coords_named(name)
-            .filter(|c| c.family == hot)
-            .any(|c| (0..self.len()).any(|i| c.held(i) && !c.lo.is_blank(i)))
-            .then_some(hot)
+        let stated: Vec<bool> = self
+            .coords_named(name)
+            .filter(|c| (0..self.len()).any(|i| c.held(i) && !c.lo.is_blank(i)))
+            .map(|c| c.family == hot)
+            .collect();
+        (stated.contains(&true) && !stated.contains(&false)).then_some(hot)
     }
 
     /// The families rows hold a name in, in order of the first row of each.

@@ -22,6 +22,9 @@ pub enum Kind {
     PatchBroadcast,
     Patch,
     Chunk,
+    /// A chunk no stretch is long enough to feed an output
+    /// (`chunk_plan._NoOutputError`, a `ChunkError`).
+    NoOutput,
     Unit,
     InvalidSpoolQuery,
     InvalidIndex,

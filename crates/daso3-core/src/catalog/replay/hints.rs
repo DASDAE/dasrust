@@ -34,42 +34,16 @@ pub struct Hints {
     pub trim: Vec<(Arc<str>, Hint)>,
 }
 
-/// A row's hints from the log, `bare[s][k]` saying whether selection `s`'s
-/// `k`th value is a range of numbers without units. `envelopes` is whether
-/// the view keeps the rows' untrimmed coordinates, which nothing can be
-/// restated on or judged against without.
-pub fn hints(
-    log: &[Selection],
-    bare: &[Vec<bool>],
-    rel: &Relation,
-    i: usize,
-    envelopes: bool,
-) -> Hints {
-    let mut once: HashMap<&str, usize> = HashMap::new();
-    for s in log {
-        for (name, _) in &s.coords {
-            *once.entry(name).or_default() += 1;
-        }
-    }
+/// A row's hints from the log. `envelopes` is whether the view keeps the
+/// rows' untrimmed coordinates, which nothing can be restated on or judged
+/// against without.
+pub fn hints(log: &[Selection], rel: &Relation, i: usize, envelopes: bool) -> Hints {
+    let once = counted(log);
     let coord = |name: &str| -> Option<Arc<NumericCoord>> {
         let col = rel.coords_named(name).find(|c| c.held(i))?;
         envelopes.then(|| row_coord(col, i, rel.defs.get(col.def.value(i))))?
     };
-    // `_hintable_names`: a coordinate's only selection a sample range, or
-    // only bare value ranges
-    let (mut named, mut barred): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
-    for (s, sel) in log.iter().enumerate() {
-        for (k, (name, _)) in sel.coords.iter().enumerate() {
-            if sel.samples && once[&**name] == 1 {
-                named.push(name);
-            } else if sel.samples || sel.relative || !bare[s][k] {
-                barred.push(name);
-            } else if !barred.contains(&&**name) {
-                named.push(name);
-            }
-        }
-    }
-    named.retain(|n| !barred.contains(n));
+    let named = hintable(log);
     let mut out = Hints::default();
     let mut local: Vec<Arc<str>> = vec![];
     let put = |trim: &mut Vec<(Arc<str>, Hint)>, name: &Arc<str>, hint: Hint| {
@@ -107,7 +81,7 @@ pub fn hints(
         for (k, (name, _)) in rest {
             if sel.samples || sel.relative {
                 local.push(name.clone());
-            } else if !local.contains(name) && bare[s][k] {
+            } else if !local.contains(name) && sel.bare[k] {
                 put(&mut out.trim, name, Hint::Given(s));
             }
         }
@@ -121,6 +95,38 @@ pub fn hints(
         !local.contains(name) && described
     });
     out
+}
+
+/// How many selections name each coordinate.
+fn counted(log: &[Selection]) -> HashMap<&str, usize> {
+    let mut once: HashMap<&str, usize> = HashMap::new();
+    for s in log {
+        for (name, _) in &s.coords {
+            *once.entry(name).or_default() += 1;
+        }
+    }
+    once
+}
+
+/// The coordinates a reader may be told of (`_hintable_names`): those whose
+/// only selection is a sample range, or whose selections are all bare
+/// value ranges.
+pub fn hintable(log: &[Selection]) -> Vec<&str> {
+    let once = counted(log);
+    let (mut named, mut barred): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
+    for sel in log {
+        for (k, (name, _)) in sel.coords.iter().enumerate() {
+            if sel.samples && once[&**name] == 1 {
+                named.push(name);
+            } else if sel.samples || sel.relative || !sel.bare[k] {
+                barred.push(name);
+            } else if !barred.contains(&&**name) {
+                named.push(name);
+            }
+        }
+    }
+    named.retain(|n| !barred.contains(n));
+    named
 }
 
 /// Whether a row's untrimmed envelope of a coordinate spans two values
@@ -146,6 +152,7 @@ mod tests {
             coords: vec![(Arc::from("distance"), sel)],
             samples,
             relative,
+            bare: vec![true],
         }
     }
 
@@ -153,12 +160,12 @@ mod tests {
     fn a_sample_range_is_restated_on_the_row() {
         let rel = sample();
         let log = [selection(Sel::Samples(Some(1), None), true, false)];
-        let found = hints(&log, &[vec![true]], &rel, 0, true);
+        let found = hints(&log, &rel, 0, true);
         let picked = &found.restated[0][0].1;
         assert_eq!(picked.len().unwrap(), 2);
         assert_eq!(found.trim, vec![(Arc::from("distance"), Hint::Restated(0))]);
         // without the untrimmed coordinate nothing is restated or hinted
-        let found = hints(&log, &[vec![true]], &rel, 0, false);
+        let found = hints(&log, &rel, 0, false);
         assert!(found.restated[0].is_empty() && found.trim.is_empty());
     }
 
@@ -166,19 +173,17 @@ mod tests {
     fn a_patch_local_selection_owns_its_coordinate() {
         let rel = sample();
         let given = selection(Sel::Opaque, false, false);
-        let found = hints(std::slice::from_ref(&given), &[vec![true]], &rel, 0, true);
+        let found = hints(std::slice::from_ref(&given), &rel, 0, true);
         assert_eq!(found.trim, vec![(Arc::from("distance"), Hint::Given(0))]);
         let local = selection(Sel::Opaque, false, true);
-        let found = hints(&[local, given], &[vec![true], vec![true]], &rel, 0, true);
+        let found = hints(&[local, given], &rel, 0, true);
         assert!(found.trim.is_empty());
         // a range with units is not given to the reader
-        let found = hints(
-            &[selection(Sel::Opaque, false, false)],
-            &[vec![false]],
-            &rel,
-            0,
-            true,
-        );
+        let unitful = Selection {
+            bare: vec![false],
+            ..selection(Sel::Opaque, false, false)
+        };
+        let found = hints(&[unitful], &rel, 0, true);
         assert!(found.trim.is_empty());
     }
 }

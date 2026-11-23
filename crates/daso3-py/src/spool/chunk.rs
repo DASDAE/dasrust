@@ -546,9 +546,19 @@ pub fn load_output<'py>(
             super::load::patch(py, parent, &plan.rows, m.row)?
         };
         patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
+        // a member without labels on the dimension, which a selection
+        // emptied, loads as it is
+        let labelled = |p: &Bound<'py, PyAny>| -> PyResult<bool> {
+            let coord = p
+                .getattr("coords")?
+                .getattr("coord_map")?
+                .call_method1("get", (dim,))?;
+            Ok(!coord.is_none() && coord.len()? > 0)
+        };
         // a member loaded under a sample or relative selection is cut to
         // its row's range on the plan's dimension after
         if local
+            && labelled(&patch)?
             && let Some(range) = trims.get_item(dim)?
             && patch.getattr("dims")?.contains(dim)?
         {
@@ -581,10 +591,7 @@ pub fn load_output<'py>(
             }
         }
         if let Some((lo, hi)) = window.clone()
-            && patch
-                .getattr("coords")?
-                .getattr("coord_map")?
-                .contains(dim)?
+            && labelled(&patch)?
         {
             // a number in the plan's units is a quantity; a duration selects
             // as itself
@@ -603,7 +610,10 @@ pub fn load_output<'py>(
                 p.getattr("shape")?.get_item(axis)?.extract()
             };
             let before = length(&patch)?;
-            patch = patch.call_method("select", (), Some(&kwargs))?;
+            // the cut named as the window of the member it is
+            let cut = patch.call_method("select", (), Some(&kwargs))?;
+            patch = python!(py, "dascore.utils.patch_assembly", "_as_window")?
+                .call1((&patch, cut, &kwargs))?;
             // a file read the plan's window leaves empty is no patch; one
             // its selections emptied is an empty patch
             let file = plan.rows.rows.resolver.value(m.row) == Resolver::File as u8;
@@ -641,18 +651,23 @@ pub fn load_output<'py>(
     if let Some(s) = &plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    // relabelling is part of the merge the plan named, not another operation
+    // the labels a stretch's grid moves join the output's id
     let stretched = |patch: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
         let coords = patch.getattr("coords")?;
-        let grid = python!(py, "dascore.utils.patch_assembly", "on_stretch_grid")?
-            .call1((&coords, dim, &row))?;
+        let placed = python!(py, "dascore.utils.patch_assembly", "_regridded")?.call1((
+            &coords,
+            patch.getattr("attrs")?,
+            dim,
+            &row,
+        ))?;
+        let grid = placed.get_item(0)?;
         if grid.is(&coords) {
             return Ok(patch);
         }
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", patch.getattr("data")?)?;
         kwargs.set_item("coords", grid)?;
-        kwargs.set_item("attrs", patch.getattr("attrs")?)?;
+        kwargs.set_item("attrs", placed.get_item(1)?)?;
         kwargs.set_item("dims", patch.getattr("dims")?)?;
         super::load::new_patch(&kwargs)
     };
@@ -716,7 +731,18 @@ fn merge<'py>(
     python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?
         .call1((PyList::new(py, &attrs)?, "Merging"))?;
     attr_kwargs.set_item("drop_attrs", PyTuple::empty(py))?;
-    attr_kwargs.set_item("merge_params", planned.merge.bind(py))?;
+    // what the merge did: each member's offset along the dimension
+    let mut offsets = vec![0usize];
+    for p in &aligned[..aligned.len() - 1] {
+        let length: usize = p.getattr("shape")?.get_item(axis)?.extract()?;
+        offsets.push(offsets.last().copied().unwrap_or(0) + length);
+    }
+    let layout = python!(py, "dascore.utils.patch", "merge_layout")?.call1((
+        dim,
+        offsets,
+        coord_kwargs.get_item("conflict")?,
+    ))?;
+    attr_kwargs.set_item("merge_params", layout)?;
     let merged_attrs = python!(py, "dascore.utils.attrs", "combine_patch_attrs")?
         .call((PyList::new(py, &attrs)?,), Some(&attr_kwargs))?;
     let manager = python!(py, "daso3._engine", "get_coord_manager")?.call1((merged_coords,))?;
@@ -1270,6 +1296,36 @@ struct Over {
 }
 
 impl Over {
+    /// The rows a mask keeps.
+    fn keeping(self, keep: &[bool]) -> Over {
+        if keep.iter().all(|k| *k) {
+            return self;
+        }
+        let pick = |v: Vec<bool>| -> Vec<bool> {
+            v.into_iter()
+                .zip(keep)
+                .filter(|(_, k)| **k)
+                .map(|(x, _)| x)
+                .collect()
+        };
+        let index_rows = self
+            .index_rows
+            .into_iter()
+            .zip(keep)
+            .filter(|(_, k)| **k)
+            .map(|(x, _)| x)
+            .collect();
+        Over {
+            rel: Arc::new(self.rel.filter(keep)),
+            sourced: pick(self.sourced),
+            ranged: self.ranged.map(pick),
+            origins: pick(self.origins),
+            restated: pick(self.restated),
+            index_rows,
+            ..self
+        }
+    }
+
     /// The dimensions the selections the rows load under trim: a
     /// collapse's members load under their plan's selections, then the
     /// view's (`_member_residuals`).
@@ -1306,14 +1362,12 @@ impl Over {
 
 /// Per row, whether its first label on `name` still places its samples: a
 /// selection on other dimensions marks the rows it cuts trimmed but leaves
-/// their labels on `name` their source's own. A plan's output is left out:
-/// it may state a bound an earlier selection left (`with_untrimmed_origins`).
+/// their labels on `name` their source's own; a plan's output counts too,
+/// as a selection's envelope ends on the samples it keeps
+/// (`with_untrimmed_origins`).
 fn untrimmed(py: Python<'_>, s: &State, rel: &Relation, name: &str) -> PyResult<Vec<bool>> {
-    if s.residuals.bind(py).is_empty() || trimmed(py, s, rel)?.contains(name) {
-        return Ok(vec![false; rel.len()]);
-    }
-    let plan = |i: usize| rel.rows.source_path.value(i).starts_with(derived::SCHEME);
-    Ok((0..rel.len()).map(|i| !plan(i)).collect())
+    let whole = !s.residuals.bind(py).is_empty() && !trimmed(py, s, rel)?.contains(name);
+    Ok(vec![whole; rel.len()])
 }
 
 /// The rows' origins as a plan's members state them: their own, and,
@@ -1340,9 +1394,27 @@ fn value_ranges_on(py: Python<'_>, residuals: &Bound<'_, PyTuple>, name: &str) -
 /// The rows a plan along `name` plans over: a plan's own members where
 /// it re-plans its dimension (`collapse`), else the presented rows.
 fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
-    if let Some(c) = collapse(py, s.get(), name)? {
-        return Ok(c);
+    let over = match collapse(py, s.get(), name)? {
+        Some(c) => c,
+        None => presented(py, s, name)?,
+    };
+    // a member a selection emptied holds nothing to plan
+    let mut known = vec![];
+    for r in s.get().residuals.bind(py).iter() {
+        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            let n: String = n.extract()?;
+            if !known.contains(&n) && enveloped(py, s.get(), &n)? {
+                known.push(n);
+            }
+        }
     }
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    let keep = daso3_core::plan::emptied::kept(&over.rel, &known);
+    Ok(over.keeping(&keep))
+}
+
+/// The presented rows a plan plans over, as their view states them.
+fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
     let rel = s.get().framed_rows(py)?;
     let cands = s.get().engine(py, |v| v.ordered())?;
     let enveloped = enveloped(py, s.get(), name)?;

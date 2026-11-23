@@ -137,6 +137,7 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
         )],
         samples: false,
         relative: false,
+        bare: vec![true],
     };
     let one = rel.take(&[i]);
     let Ok(trimmed) = replay(one.clone(), &one, &[selection]) else {

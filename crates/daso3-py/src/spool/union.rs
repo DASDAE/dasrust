@@ -2,8 +2,8 @@
 //! each through the part it came from; a part whose view a table transfer
 //! would lose (a selection log, a sort, an order its index does not keep)
 //! enters as a plan of its presented rows. Equality compares the
-//! presented rows with provenance left out, and the data ids of rows that
-//! both state one.
+//! presented rows with provenance left out, then what each row loads,
+//! reading no file (`Spool._loads`).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -223,6 +223,14 @@ fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Arc<
 /// Each row's data id, where it states one: a plan output, or a row a
 /// trim made it untrue for, states none.
 fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
+    let ids = stored_ids(rel);
+    (0..rel.len())
+        .map(|i| ids[i].filter(|_| !rel.rows.forgot.value(i)))
+        .collect()
+}
+
+/// Each row's data id as its index holds it, a trimmed row's its source's.
+fn stored_ids(rel: &Relation) -> Vec<Option<&str>> {
     use arrow_array::Array;
     let ids = rel.attrs_named("data_id").find_map(|a| match &a.values {
         AttrValues::Str(v) => Some(v),
@@ -231,10 +239,229 @@ fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
     (0..rel.len())
         .map(|i| {
             let v = ids?;
-            let stated = v.is_valid(i) && !v.value(i).is_empty() && !rel.rows.forgot.value(i);
-            stated.then(|| v.value(i))
+            (v.is_valid(i) && !v.value(i).is_empty()).then(|| v.value(i))
         })
         .collect()
+}
+
+/// What a spool row loads, told without reading a file (`_Loads`).
+#[derive(Clone)]
+enum Loads<'py> {
+    /// A patch in memory, or a stored array by its id; either may be
+    /// unknown.
+    Held {
+        patch: Option<Bound<'py, PyAny>>,
+        id: Option<String>,
+    },
+    /// What a selection or plan does to the rows it loads from.
+    Done {
+        recipe: Bound<'py, PyAny>,
+        sources: Vec<Loads<'py>>,
+    },
+}
+
+impl<'py> Loads<'py> {
+    /// A patch: itself in memory, or its id while its values are unread.
+    fn of(patch: &Bound<'py, PyAny>) -> PyResult<Loads<'py>> {
+        let lazy = python!(patch.py(), "dascore.core.patch", "_is_lazy")?
+            .call1((patch.getattr("data")?,))?
+            .is_truthy()?;
+        let id: String = patch.getattr("attrs")?.getattr("data_id")?.extract()?;
+        Ok(Loads::Held {
+            patch: (!lazy).then(|| patch.clone()),
+            id: (!id.is_empty()).then_some(id),
+        })
+    }
+
+    fn id(id: Option<&str>) -> Loads<'py> {
+        Loads::Held {
+            patch: None,
+            id: id.map(String::from),
+        }
+    }
+
+    /// Whether everything the row loads is already in memory.
+    fn in_memory(&self) -> bool {
+        match self {
+            Loads::Held { patch, .. } => patch.is_some(),
+            Loads::Done { sources, .. } => sources.iter().all(Loads::in_memory),
+        }
+    }
+}
+
+/// What row `i` of a state's presented rows loads (`_LoadsReader.row`):
+/// a live patch, a file's id or the window of it a trim keeps, a plan's
+/// members and what it does to them; `stated` is the id the row states.
+fn row_loads<'py>(
+    py: Python<'py>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+    stated: Option<&str>,
+) -> PyResult<Loads<'py>> {
+    let selected = |source: Loads<'py>| -> PyResult<Loads<'py>> {
+        if stated.is_some() {
+            return Ok(source);
+        }
+        let recipe = PyDict::new(py);
+        recipe.set_item("mode", "select")?;
+        Ok(Loads::Done {
+            recipe: recipe.into_any(),
+            sources: vec![source],
+        })
+    };
+    match &s.source {
+        Source::Live(live) => match live.patches.get(rel.rows.source_path.value(i)) {
+            Some(patch) => selected(Loads::of(patch.bind(py))?),
+            None => selected(Loads::id(stated)),
+        },
+        Source::Directory(_) => {
+            if stated.is_some() {
+                return Ok(Loads::id(stated));
+            }
+            let base = stored_ids(rel)[i];
+            if let (Some(base), Some(window)) = (base, window(py, s, rel, i)?) {
+                let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
+                let id = python!(py, "dascore.utils.identity", "window_data_id")?
+                    .call1((base, windows, extent))?;
+                return Ok(Loads::id(Some(&id.extract::<String>()?)));
+            }
+            selected(Loads::id(base))
+        }
+        Source::Plan(planned) => {
+            plan_loads(py, planned, (rel.rows.patch_row.value(i) - 1) as usize)
+        }
+        Source::Union(u) => {
+            let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
+            let (part, rows) = &u.parts[origin.part];
+            let part = part.get();
+            // a part entering as a plan of its rows loads them as they are
+            if lossy(py, part)? {
+                let presented = part.engine(py, |v| v.realized())?;
+                let own = data_ids(&presented)[origin.row];
+                return row_loads(py, part, &presented, origin.row, own);
+            }
+            let source = row_loads(py, part, rows, origin.row, data_ids(rows)[origin.row])?;
+            match stated {
+                Some(_) => Ok(source),
+                None => selected(source),
+            }
+        }
+    }
+}
+
+/// The samples a trimmed file row keeps of its stored array, where loading
+/// names it by them: not where a selection names a coordinate beside its
+/// dimensions (`_window_ids`).
+fn window(
+    py: Python<'_>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+) -> PyResult<Option<daso3_core::catalog::replay::Window>> {
+    let dims: HashSet<&str> = rel.rows.dims.value(i).split(',').collect();
+    for r in s.residuals.bind(py).iter() {
+        for name in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            if !dims.contains(name.extract::<String>()?.as_str()) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(daso3_core::catalog::replay::stored_window(rel, i))
+}
+
+/// What a plan's output loads: its members, put together as planned.
+fn plan_loads<'py>(
+    py: Python<'py>,
+    planned: &super::chunk::Planned,
+    output: usize,
+) -> PyResult<Loads<'py>> {
+    let plan = &planned.plan;
+    let parent = planned.parent.get();
+    let ids = data_ids(&plan.rows);
+    let sources = plan.members[output]
+        .iter()
+        .map(|m| row_loads(py, parent, &plan.rows, m.row, ids[m.row]))
+        .collect::<PyResult<Vec<_>>>()?;
+    let recipe = PyDict::new(py);
+    let mode = match plan.mode {
+        daso3_core::assemble::Mode::Chunk => "chunk",
+        daso3_core::assemble::Mode::Concat => "concatenate",
+    };
+    recipe.set_item("mode", mode)?;
+    recipe.set_item("dim", &plan.dim)?;
+    let mut trims: Vec<String> = trimmed(py, parent, &plan.rows)?.into_iter().collect();
+    trims.sort();
+    recipe.set_item("trim_dims", trims)?;
+    recipe.set_item("count", plan.count)?;
+    recipe.set_item("conflict", format!("{:?}", plan.conflict))?;
+    recipe.set_item("merge", planned.merge.bind(py))?;
+    Ok(Loads::Done {
+        recipe: recipe.into_any(),
+        sources,
+    })
+}
+
+/// Whether two rows load the same data, told from what they load from
+/// (`_compare`): None where that cannot tell.
+fn compare(py: Python<'_>, one: &Loads<'_>, two: &Loads<'_>) -> PyResult<Option<bool>> {
+    use Loads::*;
+    Ok(match (one, two) {
+        (
+            Done {
+                recipe: a,
+                sources: x,
+            },
+            Done {
+                recipe: b,
+                sources: y,
+            },
+        ) => {
+            let check = python!(py, "dascore.utils.misc", "deep_equality_check")?;
+            if x.len() != y.len() || !check.call1((a, b))?.is_truthy()? {
+                return Ok(match one.in_memory() && two.in_memory() {
+                    true => None,
+                    false => Some(false),
+                });
+            }
+            let mut out = Some(true);
+            for (p, q) in x.iter().zip(y) {
+                match compare(py, p, q)? {
+                    Some(false) => return Ok(Some(false)),
+                    None => out = None,
+                    Some(true) => {}
+                }
+            }
+            out
+        }
+        (Done { .. }, _) | (_, Done { .. }) => None,
+        (Held { patch: Some(a), .. }, Held { patch: Some(b), .. }) => Some(a.is(b) || a.eq(b)?),
+        (Held { id: Some(a), .. }, Held { id: Some(b), .. }) => Some(a == b),
+        _ => None,
+    })
+}
+
+/// Whether two rows with equal metadata load the same data: what they load
+/// from where that tells, else, in memory, the patches they load; files
+/// are known only once read (`_same_loads`).
+fn same_loads<'py>(
+    py: Python<'py>,
+    sides: [(&State, &Relation, usize); 2],
+    loads: [&Loads<'py>; 2],
+) -> PyResult<bool> {
+    if let Some(same) = compare(py, loads[0], loads[1])? {
+        return Ok(same);
+    }
+    let mut loaded = vec![];
+    for ((s, rel, i), l) in sides.into_iter().zip(loads) {
+        loaded.push(match l {
+            Loads::Done { .. } if l.in_memory() => {
+                Loads::of(&super::load::presented(py, s, rel, i)?)?
+            }
+            other => other.clone(),
+        });
+    }
+    Ok(compare(py, &loaded[0], &loaded[1])? != Some(false))
 }
 
 /// Python values as an object array.
@@ -272,10 +499,16 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     if !check.call1((wrap(a)?, wrap(b)?))?.is_truthy()? {
         return Ok(false);
     }
-    // rows over different data differ where both state their data
-    let differ = data_ids(&mine)
-        .into_iter()
-        .zip(data_ids(&theirs))
-        .any(|pair| matches!(pair, (Some(x), Some(y)) if x != y));
-    Ok(!differ)
+    // then what each row loads
+    let (s, t) = (state(spool)?, state(other)?);
+    let (ids, other_ids) = (data_ids(&mine), data_ids(&theirs));
+    for i in 0..mine.len() {
+        let one = row_loads(py, s.get(), &mine, i, ids[i])?;
+        let two = row_loads(py, t.get(), &theirs, i, other_ids[i])?;
+        let sides = [(s.get(), &*mine, i), (t.get(), &*theirs, i)];
+        if !same_loads(py, sides, [&one, &two])? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

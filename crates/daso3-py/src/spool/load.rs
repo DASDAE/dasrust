@@ -258,9 +258,8 @@ fn hints<'py>(
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyAny>)> {
     let residuals = s.residuals.bind(py);
     // the selections as the residuals state them, which an unpickled view
-    // keeps without its log; and whether each value is a bare range, a
-    // tuple whose bounds have no units (`_is_reader_hintable`)
-    let (mut log, mut bare) = (vec![], vec![]);
+    // keeps without its log
+    let mut log = vec![];
     for r in residuals.iter() {
         let samples = r.get_item(1)?.is_truthy()?;
         let (mut coords, mut flags) = (vec![], vec![]);
@@ -271,23 +270,17 @@ fn hints<'py>(
                 Sel::Opaque
             };
             coords.push((std::sync::Arc::from(k.extract::<String>()?.as_str()), sel));
-            let mut units = false;
-            if v.is_instance_of::<PyTuple>() {
-                for b in v.try_iter()? {
-                    units |= b?.hasattr("units")?;
-                }
-            }
-            flags.push(v.is_instance_of::<PyTuple>() && !units);
+            flags.push(super::select::bare(&v)?);
         }
         log.push(Selection {
             coords,
             samples,
             relative: r.get_item(2)?.is_truthy()?,
+            bare: flags,
         });
-        bare.push(flags);
     }
     let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let found = hints::hints(&log, &bare, rel, i, envelopes);
+    let found = hints::hints(&log, rel, i, envelopes);
     // each restated range's first and last labels, and half a step
     let picked = |coord: &std::sync::Arc<daso3_core::coords::numeric::NumericCoord>| {
         let coord = Bound::new(py, crate::coord::Coord::new(coord.clone()))?;

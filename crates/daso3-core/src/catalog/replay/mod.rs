@@ -18,6 +18,7 @@ mod rebuild;
 mod relative;
 mod runs;
 mod samples;
+mod snap;
 mod track;
 
 use std::collections::HashSet;
@@ -29,7 +30,7 @@ use crate::catalog::pred::CoordRange;
 use crate::error::{Error, Kind, Result};
 use crate::relation::{CoordCol, Family, Relation};
 
-pub use rebuild::row_coord;
+pub use rebuild::{Window, row_coord, stored_window};
 
 /// One coordinate's part of a selection.
 #[derive(Clone, Debug)]
@@ -88,6 +89,9 @@ pub struct Selection {
     pub coords: Vec<(Arc<str>, Sel)>,
     pub samples: bool,
     pub relative: bool,
+    /// Whether each coordinate's value is a tuple of bounds without units,
+    /// which a reader may be told (`_is_reader_hintable`).
+    pub bare: Vec<bool>,
 }
 
 impl Selection {
@@ -131,7 +135,13 @@ fn replayed(
         let msg = "float() argument must be a string or a real number, not 'datetime.timedelta'";
         return Err(Error::text(Kind::Type, msg));
     }
+    let kept = kept_envelopes(&rel, log);
+    let untyped: Vec<Arc<str>> = named(log)
+        .into_iter()
+        .filter(|n| snap::untyped(candidates, &rel, n))
+        .collect();
     let mut state = State::new(rel, candidates);
+    let source = snap::ends_of(&state, &kept);
     let mut tracker = track::Tracker::new(&state);
     for (p, selection) in log.iter().enumerate() {
         if selection.samples {
@@ -141,6 +151,8 @@ fn replayed(
             tracker.trim(&mut state, selection, true);
             continue;
         }
+        let names: Vec<&str> = selection.coords.iter().map(|(n, _)| &**n).collect();
+        let was = snap::Before::of(&state, &names);
         let before = tracker.watches(&state, selection).then(|| state.ends());
         let uncertain = if selection.relative {
             let uncertain = relative::endpoints(&mut state, &log[..p], selection);
@@ -158,11 +170,40 @@ fn replayed(
             tracker.follow(&state, &before, selection, &uncertain);
         }
         tracker.trim(&mut state, selection, true);
+        for name in names
+            .into_iter()
+            .filter(|n| !untyped.iter().any(|u| &**u == *n))
+        {
+            let source = kept.contains(&name).then_some(&source);
+            let unsure = uncertain.iter().find(|(n, _)| &**n == name).map(|(_, s)| s);
+            snap::snap(&mut state, name, &was, source, unsure);
+        }
     }
     if clip {
         runs::clip(&mut state, log);
     }
     Ok(state.finish(log))
+}
+
+/// The names whose untrimmed envelopes the frame keeps (`_source_envelopes`):
+/// those a reader may be told of and those a relative range selects; none
+/// where a selected name lies off some row's dimensions, as a rider does.
+fn kept_envelopes<'a>(rel: &Relation, log: &'a [Selection]) -> Vec<&'a str> {
+    let mut names = hints::hintable(log);
+    for s in log.iter().filter(|s| s.relative) {
+        names.extend(s.coords.iter().map(|(n, _)| &**n));
+    }
+    let selected: Vec<&str> = log
+        .iter()
+        .flat_map(|s| s.coords.iter().map(|(n, _)| &**n))
+        .collect();
+    let off = rel
+        .rows
+        .dims
+        .iter()
+        .flatten()
+        .any(|d| selected.iter().any(|n| !d.split(',').any(|x| x == *n)));
+    if off { vec![] } else { names }
 }
 
 /// What the presented frame shows of a coordinate name.

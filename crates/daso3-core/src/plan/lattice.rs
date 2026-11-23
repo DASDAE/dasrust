@@ -20,7 +20,14 @@ use crate::values::{FloatTy, Num};
 /// `base + (phase - ((phase - (x - base) * den) // stride + before) * stride) // den`.
 /// None where Python would raise (a zero divisor) or the answer is no
 /// int64.
-fn tick_label(x: i64, base: i64, stride: i64, den: i64, phase: i64, before: bool) -> Option<i64> {
+pub(crate) fn tick_label(
+    x: i64,
+    base: i64,
+    stride: i64,
+    den: i64,
+    phase: i64,
+    before: bool,
+) -> Option<i64> {
     let (x, base, stride, den, phase) = (
         x as i128,
         base as i128,

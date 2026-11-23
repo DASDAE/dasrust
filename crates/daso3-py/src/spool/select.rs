@@ -470,17 +470,19 @@ pub fn spool_select<'py>(
             );
             return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
-        let mut sel = vec![];
+        let (mut sel, mut flags) = (vec![], vec![]);
         for (k, v) in coords.iter() {
             sel.push((
                 Arc::from(k.extract::<String>()?.as_str()),
                 sample_sel(py, &v)?,
             ));
+            flags.push(bare(&v)?);
         }
         spec.log.push(Selection {
             coords: sel,
             samples: true,
             relative,
+            bare: flags,
         });
         residuals.push(
             PyTuple::new(
@@ -508,7 +510,7 @@ pub fn spool_select<'py>(
         }
     }
     if relative && !coords.is_empty() {
-        let mut sel = vec![];
+        let (mut sel, mut flags) = (vec![], vec![]);
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
             let kinds: Vec<&str> = names
@@ -533,11 +535,13 @@ pub fn spool_select<'py>(
                 Arc::from(name.as_str()),
                 relative_sel(py, &names, &name, &v)?,
             ));
+            flags.push(bare(&v)?);
         }
         spec.log.push(Selection {
             coords: sel,
             samples: false,
             relative: true,
+            bare: flags,
         });
         residuals.push(
             PyTuple::new(
@@ -559,7 +563,7 @@ pub fn spool_select<'py>(
     }
     if !coords.is_empty() {
         let residual = PyDict::new(py);
-        let mut sel = vec![];
+        let (mut sel, mut flags) = (vec![], vec![]);
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
             let range = match coord_range(py, &names, &name, &v) {
@@ -584,12 +588,15 @@ pub fn spool_select<'py>(
             } else {
                 py.None().into_bound(py)
             };
-            residual.set_item(&k, if canonical.is_none() { v } else { canonical })?;
+            let stated = if canonical.is_none() { v } else { canonical };
+            flags.push(bare(&stated)?);
+            residual.set_item(&k, stated)?;
         }
         spec.log.push(Selection {
             coords: sel,
             samples: false,
             relative: false,
+            bare: flags,
         });
         residuals.push(
             PyTuple::new(
@@ -895,4 +902,18 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
         finite: num.is_finite(),
         amount,
     }))
+}
+
+/// Whether a residual value is a tuple of bounds without units, which a
+/// reader may be told (`_is_reader_hintable`).
+pub fn bare(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !value.is_instance_of::<PyTuple>() {
+        return Ok(false);
+    }
+    for bound in value.try_iter()? {
+        if bound?.hasattr("units")? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

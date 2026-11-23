@@ -10,6 +10,7 @@ pub mod cells;
 pub mod chunk;
 pub mod concat;
 pub mod derived;
+pub mod emptied;
 pub mod grids;
 pub mod intervals;
 pub mod lattice;

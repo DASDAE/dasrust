@@ -333,6 +333,35 @@ fn column<'py>(py: Python<'py>, values: &[Value]) -> PyResult<Bound<'py, PyAny>>
     frame::objects(py, items)
 }
 
+/// A coverage column as dascore's frame holds it: one dtype where its cells
+/// share one, else numbers as numpy's scalars and durations as numpy's
+/// (steps) or pandas' (gap totals), as dascore takes them from each kind's
+/// arrays.
+fn arrayed<'py>(
+    py: Python<'py>,
+    values: &[Value],
+    numpy_durations: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let one = column(py, values)?;
+    if !one.getattr("dtype")?.getattr("kind")?.eq("O")? {
+        return Ok(one);
+    }
+    let np = numpy(py)?;
+    let items = values
+        .iter()
+        .map(|v| match v {
+            Value::Duration(Some(t)) if numpy_durations => {
+                np.getattr("timedelta64")?.call1((*t, "ns"))
+            }
+            Value::Duration(Some(t)) => python!(py, "pandas", "Timedelta")?.call1((*t,)),
+            Value::Float(x) => np.getattr("float64")?.call1((*x,)),
+            Value::Int(x) => np.getattr("int64")?.call1((*x,)),
+            _ => python!(py, "pandas", "NaT").cloned(),
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    frame::objects(py, items)
+}
+
 /// A label of a cell as the frame holds it; integers counted in ticks are
 /// floats again.
 fn label(cell: &Cell, ticks: Option<i64>, float: f64) -> Value {
@@ -632,7 +661,7 @@ pub fn get_coverage<'py>(
     }
     let [lo, hi, steps, span, total] = columns;
     let span = column(py, &span)?;
-    let total = column(py, &total)?;
+    let total = arrayed(py, &total, false)?;
     let covered = span.sub(&total)?;
     let to_float = python!(py, "dascore.utils.time", "to_float")?;
     // seconds of durations, the floats as they are
@@ -659,7 +688,7 @@ pub fn get_coverage<'py>(
     let mut out = vec![
         (names[0].clone(), column(py, &lo)?),
         (names[1].clone(), column(py, &hi)?),
-        (names[2].clone(), column(py, &steps)?),
+        (names[2].clone(), arrayed(py, &steps, true)?),
         ("span".into(), span),
         ("gap_total".into(), total),
         ("covered".into(), covered),

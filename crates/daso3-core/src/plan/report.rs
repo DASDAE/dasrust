@@ -509,8 +509,9 @@ fn stated_text(rel: &Relation, read: &Read, carried: &[String], i: usize) -> Vec
     carried
         .iter()
         .map(|c| {
+            // a units column holds None where none is stated
             if *c == format!("{}_units", read.name) {
-                return read.units[i].as_deref().unwrap_or("nan").to_string();
+                return read.units[i].as_deref().unwrap_or("None").to_string();
             }
             shown_text(rel, c, i)
         })

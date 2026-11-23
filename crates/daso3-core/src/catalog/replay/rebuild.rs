@@ -12,7 +12,7 @@ use crate::coords::index;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::relation::defs::{Bound, Def};
-use crate::relation::{CoordCol, Family};
+use crate::relation::{CoordCol, Family, Relation};
 use crate::values::{DType, Num, NumTy};
 
 /// A def's envelope ends and step, as the frame states them: no step
@@ -172,6 +172,40 @@ pub fn select(
         (Chosen::Index, Indexer::Slice(s)) => index::sliced(coord, s).ok(),
         _ => None,
     }
+}
+
+/// Per dimension, the `(start, stop)` samples a row keeps of an array, and
+/// the array's length.
+pub type Window = Vec<((i64, i64), usize)>;
+
+/// The samples a trimmed row keeps of the array its definition describes
+/// (`_stored_window`); None where a dimension is not one grid, or keeps
+/// none of its samples.
+pub fn stored_window(rel: &Relation, i: usize) -> Option<Window> {
+    let dims = rel.rows.dims.is_valid(i).then(|| rel.rows.dims.value(i))?;
+    let mut out = vec![];
+    for dim in dims.split(',') {
+        let col = rel.coords_named(dim).find(|c| c.held(i))?;
+        let whole = row_coord(col, i, rel.defs.get(col.def.value(i)))?;
+        let (dtype, _) = stored(col, i);
+        let numeric = dtype.as_ref().filter(|d| d.is_int() || d.is_float());
+        let bound = |b: Option<Bound>| Some(End::Value(b?.number(col.family, numeric, false)?));
+        let bounds = (bound(col.lo.get(i))?, bound(col.hi.get(i))?);
+        let n = whole.len().ok()?;
+        let span = match select::select_range(&whole, bounds, false, None).ok()? {
+            (Chosen::Same, _) => (0, n as i64),
+            (Chosen::Index, Indexer::Slice(s)) => {
+                let span = index::Span::of_slice(n, s.start, s.stop, s.step).ok()?;
+                (span.start, span.stop)
+            }
+            _ => return None,
+        };
+        if span.0 >= span.1 {
+            return None;
+        }
+        out.push((span, n));
+    }
+    Some(out)
 }
 
 /// A coordinate's least and greatest labels as the relation holds them.

@@ -36,13 +36,15 @@ pub struct Split {
 }
 
 impl Split {
-    /// The windows over the spool's rows, their step found as dascore's is,
-    /// its failures and its zero for an infinite count among them.
+    /// The windows over the spool's rows, their step found as dascore's is:
+    /// a count's is `int(np.ceil(len / count))`, a size's is the size; a
+    /// step past every row takes them all.
     fn start(&self, py: Python<'_>, spool: &Bound<'_, PyAny>) -> PyResult<Left> {
-        let given = match (&self.size, &self.count) {
-            (Some(x), None) | (None, Some(x)) => x.bind(py),
+        let (name, given) = match (&self.size, &self.count) {
+            (Some(x), None) => ("size", x.bind(py)),
+            (None, Some(x)) => ("count", x.bind(py)),
             _ => {
-                let msg = "Spool.split requires either spool_count or spool_size.";
+                let msg = "Spool.split requires exactly one of size or count.";
                 return Err(dascore(py, "ParameterError", msg));
             }
         };
@@ -50,15 +52,20 @@ impl Split {
             let msg = format!("Spool.split requires a positive size or count, got {given}.");
             return Err(dascore(py, "ParameterError", msg));
         }
-        // `int(np.ceil(x))`; a step past every row takes them all
-        let ceil = |x: Bound<'_, PyAny>| -> PyResult<usize> {
-            let ceiled = numpy(py)?.getattr("ceil")?.call1((x,))?;
-            let whole = python!(py, "builtins", "int")?.call1((ceiled,))?;
-            Ok(whole.extract().unwrap_or(usize::MAX))
-        };
-        let step_of = |length: usize| match self.count {
-            Some(_) => ceil(length.into_pyobject(py)?.div(given)?),
-            None => ceil(given.clone()),
+        let float = python!(py, "builtins", "float")?.call1((given,))?;
+        if !float.call_method0("is_integer")?.is_truthy()? {
+            let msg = format!("Spool.split requires {name} to be a whole number, got {given}.");
+            return Err(dascore(py, "ParameterError", msg));
+        }
+        let int = python!(py, "builtins", "int")?;
+        let step_of = |length: usize| -> PyResult<usize> {
+            let step = match self.count {
+                Some(_) => numpy(py)?
+                    .getattr("ceil")?
+                    .call1((length.into_pyobject(py)?.div(given)?,))?,
+                None => given.clone(),
+            };
+            Ok(int.call1((step,))?.extract().unwrap_or(usize::MAX))
         };
         step_of(spool.len()?)?;
         if spool.len()? == 0 {

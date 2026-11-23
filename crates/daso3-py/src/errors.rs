@@ -141,6 +141,12 @@ pub fn to_py_with<'py>(
         Kind::Patch => dascore("PatchError"),
         Kind::TimeOverflow => dascore("TimeOverflowError"),
         Kind::Chunk => dascore("ChunkError"),
+        Kind::NoOutput => match python!(py, "dascore.utils.chunk_plan", "_NoOutputError")
+            .and_then(|class| class.call1((message,)))
+        {
+            Ok(exc) => PyErr::from_value(exc),
+            Err(e) => e,
+        },
         Kind::Unit => dascore("UnitError"),
         Kind::InvalidSpoolQuery => dascore("InvalidSpoolQueryError"),
         Kind::InvalidIndex => dascore("InvalidIndexError"),

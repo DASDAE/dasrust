@@ -11,7 +11,7 @@ use arrow_array::Array;
 use super::lattice::{Label, Lattice};
 use crate::error::{Error, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
-use crate::relation::{Bounds, Family, Relation};
+use crate::relation::{Bounds, Family, Relation, Texts};
 use crate::values::Num;
 use crate::values::text::py_repr;
 
@@ -104,6 +104,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
     if families.is_empty() {
         return out;
     }
+    let mut texts = Texts::default();
     for col in rel.coords_named(name) {
         for i in 0..n {
             if !col.held(i) {
@@ -111,10 +112,10 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
             }
             // the units and dtype columns state every family's rows
             if col.units.is_valid(i) {
-                out.units[i] = Some(Arc::from(col.units.value(i)));
+                out.units[i] = Some(texts.shared(col.units.value(i)));
             }
             if col.dtype.is_valid(i) {
-                out.coord_dtype[i] = Some(Arc::from(col.dtype.value(i)));
+                out.coord_dtype[i] = Some(texts.shared(col.dtype.value(i)));
             }
             if !families.contains(&col.family) {
                 continue;

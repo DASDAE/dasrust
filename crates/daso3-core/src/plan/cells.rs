@@ -9,7 +9,7 @@ use arrow_array::Array;
 
 use super::along::Read;
 use super::lattice::Label;
-use crate::relation::{AttrValues, Relation, Resolver};
+use crate::relation::{AttrValues, Relation, Resolver, Texts};
 
 /// `np.searchsorted(array, key, side="right")` with numpy's own binary
 /// search, which a block of a non-monotonic array answers as numpy does.
@@ -203,6 +203,14 @@ impl Key {
     }
 }
 
+/// A text's key, its text shared with the others of its value.
+fn text_key(texts: &mut Texts, s: Option<&str>) -> Key {
+    match s {
+        None | Some("") => Key::Missing,
+        Some(s) => Key::Str(texts.shared(s)),
+    }
+}
+
 /// The base columns of dascore's frame a group may name.
 const BASE: [&str; 5] = [
     "source_path",
@@ -294,9 +302,10 @@ pub fn envelope_values(
 pub fn values(rel: &Relation, name: &str, framed: bool) -> Vec<Key> {
     let n = rel.len();
     let r = &rel.rows;
-    let text = |a: &arrow_array::StringArray| -> Vec<Key> {
+    let mut texts = Texts::default();
+    let mut text = |a: &arrow_array::StringArray| -> Vec<Key> {
         (0..n)
-            .map(|i| Key::text(a.is_valid(i).then(|| a.value(i))))
+            .map(|i| text_key(&mut texts, a.is_valid(i).then(|| a.value(i))))
             .collect()
     };
     match name {
@@ -320,7 +329,7 @@ pub fn values(rel: &Relation, name: &str, framed: bool) -> Vec<Key> {
             }
             *slot = match &a.values {
                 AttrValues::Num(v) => Key::num(v.value(i)),
-                AttrValues::Str(v) => Key::text(Some(v.value(i))),
+                AttrValues::Str(v) => text_key(&mut texts, Some(v.value(i))),
                 AttrValues::Bool(v) => Key::Bool(v.value(i)),
                 AttrValues::Ticks(v) => {
                     Key::Ticks(v.value(i), a.kind == crate::relation::Kind::Time)
@@ -329,6 +338,18 @@ pub fn values(rel: &Relation, name: &str, framed: bool) -> Vec<Key> {
         }
     }
     out
+}
+
+/// Dense codes of rows' keys, in order of first appearance: `ngroup` of
+/// one key a row.
+pub fn factorized<'a>(keys: impl IntoIterator<Item = &'a Key>) -> Vec<i64> {
+    let mut seen: HashMap<&Key, i64> = HashMap::new();
+    keys.into_iter()
+        .map(|k| {
+            let next = seen.len() as i64;
+            *seen.entry(k).or_insert(next)
+        })
+        .collect()
 }
 
 /// Dense codes of rows' key tuples, in order of first appearance
@@ -420,4 +441,33 @@ pub fn structure_of(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<
             key
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factorized_codes_are_ngroups_of_one_key() {
+        let keys = [
+            Key::Str("a".into()),
+            Key::Missing,
+            Key::num(0.0),
+            Key::Str("a".into()),
+            Key::num(-0.0),
+            Key::Missing,
+        ];
+        let tuples: Vec<Vec<Key>> = keys.iter().map(|k| vec![k.clone()]).collect();
+        assert_eq!(factorized(&keys), ngroup(&tuples));
+        assert_eq!(factorized(&keys), [0, 1, 2, 0, 2, 1]);
+    }
+
+    #[test]
+    fn texts_share_one_allocation_a_value() {
+        let mut texts = Texts::default();
+        let (a, b) = (texts.shared("m"), texts.shared("m"));
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(!Arc::ptr_eq(&a, &texts.shared("s")));
+        assert_eq!(text_key(&mut texts, Some("")), Key::Missing);
+    }
 }

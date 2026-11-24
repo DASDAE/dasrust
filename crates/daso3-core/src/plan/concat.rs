@@ -307,26 +307,19 @@ pub fn plan(
         rows_of[c as usize].push(present[k]);
     }
     // police the carried columns: a coordinate's envelope only where it is a dimension
-    let police_codes: Vec<Vec<i64>> = out
-        .policed
-        .iter()
-        .map(|c| {
-            let v = super::chunk::column_values(rel, c, name, true);
-            let blank = super::chunk::coordinate_of(c).filter(|x| *x != name);
-            let keys: Vec<Vec<Key>> = perm
-                .iter()
-                .map(|&k| {
-                    let i = present[k];
-                    let on = blank.is_none_or(|x| {
-                        rel.rows.dims.is_valid(i)
-                            && rel.rows.dims.value(i).split(',').any(|d| d == x)
-                    });
-                    vec![if on { v[i].clone() } else { Key::Missing }]
-                })
-                .collect();
-            ngroup(&keys)
-        })
-        .collect();
+    let police_codes = |c: usize| {
+        let column = &out.policed[c];
+        let v = super::chunk::column_values(rel, column, name, true);
+        let blank = super::chunk::coordinate_of(column).filter(|x| *x != name);
+        let missing = Key::Missing;
+        super::cells::factorized(perm.iter().map(|&k| {
+            let i = present[k];
+            let on = blank.is_none_or(|x| {
+                rel.rows.dims.is_valid(i) && rel.rows.dims.value(i).split(',').any(|d| d == x)
+            });
+            if on { &v[i] } else { &missing }
+        }))
+    };
     let row_part: Vec<usize> = codes.iter().map(|&c| c as usize).collect();
     let owned: Vec<Vec<bool>> = rows_of
         .iter()
@@ -337,7 +330,7 @@ pub fn plan(
         &row_part,
         n_out,
         &active,
-        &police_codes,
+        (out.policed.len(), police_codes),
         &owned,
         args.conflict == Conflict::Raise,
         args.conflict == Conflict::KeepFirst,

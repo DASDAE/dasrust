@@ -16,7 +16,7 @@ use crate::index::schema::quote;
 use crate::relation::defs::{Bound, Def, Defs, RunRow};
 use crate::relation::side::{Side, SideRow};
 use crate::relation::{
-    AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
+    AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, Texts, ints, strings,
 };
 
 fn text(v: ValueRef<'_>) -> Result<Option<Arc<str>>> {
@@ -30,6 +30,19 @@ fn text(v: ValueRef<'_>) -> Result<Option<Arc<str>>> {
             format!("expected text, got {other:?}"),
         )),
     }
+}
+
+/// Text read as `text` reads it, shared with the other reads of its value.
+fn shared(texts: &mut Texts, v: ValueRef<'_>) -> Result<Option<Arc<str>>> {
+    Ok(match v {
+        ValueRef::Text(b) => Some(
+            texts.shared(
+                std::str::from_utf8(b)
+                    .map_err(|e| Error::text(error::Kind::InvalidIndex, e.to_string()))?,
+            ),
+        ),
+        other => text(other)?,
+    })
 }
 
 fn int(v: ValueRef<'_>) -> Result<Option<i64>> {
@@ -132,19 +145,23 @@ pub fn fetch(conn: &Conn, cond: &Where, attrs: &[AttrMeta]) -> Result<Relation> 
         .iter()
         .map(|m| AttrFill::new(Kind::parse(&m.kind).unwrap_or(Kind::Str)))
         .collect();
+    // the texts rows repeat, each held once
+    let mut texts = Texts::default();
     while let Some(row) = rows.next()? {
         let patch_row = int(row.get_ref(0)?)?.unwrap_or(0);
         fill.patch_row.push(patch_row);
         fill.ordinal.push(int(row.get_ref(1)?)?);
         fill.source_path.push(text(row.get_ref(2)?)?);
-        fill.source_format.push(text(row.get_ref(3)?)?);
-        fill.source_version.push(text(row.get_ref(4)?)?);
+        fill.source_format
+            .push(shared(&mut texts, row.get_ref(3)?)?);
+        fill.source_version
+            .push(shared(&mut texts, row.get_ref(4)?)?);
         fill.mtime_ns.push(int(row.get_ref(5)?)?);
         fill.size_bytes.push(int(row.get_ref(6)?)?);
-        let path_attrs = text(row.get_ref(7)?)?;
+        let path_attrs = shared(&mut texts, row.get_ref(7)?)?;
         fill.source_patch_key.push(text(row.get_ref(8)?)?);
-        fill.dims.push(text(row.get_ref(9)?)?);
-        fill.dtype.push(text(row.get_ref(10)?)?);
+        fill.dims.push(shared(&mut texts, row.get_ref(9)?)?);
+        fill.dtype.push(shared(&mut texts, row.get_ref(10)?)?);
         fill.data_size.push(int(row.get_ref(11)?)?);
         fill.attrs_complete
             .push(int(row.get_ref(12)?)?.unwrap_or(1) != 0);
@@ -152,8 +169,8 @@ pub fn fetch(conn: &Conn, cond: &Where, attrs: &[AttrMeta]) -> Result<Relation> 
             patch_row,
             SideRow {
                 path_attrs,
-                attr_dtypes: text(row.get_ref(13)?)?,
-                attr_defaults: text(row.get_ref(14)?)?,
+                attr_dtypes: shared(&mut texts, row.get_ref(13)?)?,
+                attr_defaults: shared(&mut texts, row.get_ref(14)?)?,
                 data_offsets: text(row.get_ref(15)?)?,
                 data_chunk_rows: int(row.get_ref(16)?)?,
             },
@@ -243,8 +260,9 @@ pub fn bounds_of(
     }
 }
 
-/// One `coord_defs` row from the columns `DEF_COLUMNS` names, at `at`.
-fn def_from(row: &rusqlite::Row<'_>, at: usize) -> Result<(i64, Def)> {
+/// One `coord_defs` row from the columns `DEF_COLUMNS` names, at `at`, its
+/// dtype and units shared through `held`.
+fn def_from(row: &rusqlite::Row<'_>, at: usize, held: &mut Texts) -> Result<(i64, Def)> {
     let g = |i: usize| row.get_ref(at + i);
     let coord_row = int(g(0)?)?.unwrap_or(0);
     let kind = text(g(2)?)?.unwrap_or_else(|| "num".into());
@@ -266,9 +284,9 @@ fn def_from(row: &rusqlite::Row<'_>, at: usize) -> Result<(i64, Def)> {
     let def = Def {
         key: text(g(1)?)?.unwrap_or_else(|| "".into()),
         family,
-        dtype: text(g(3)?)?,
+        dtype: shared(held, g(3)?)?,
         len: int(g(4)?)?,
-        units: text(g(5)?)?,
+        units: shared(held, g(5)?)?,
         exact: int(g(6)?)?.unwrap_or(0) != 0,
         min,
         max,
@@ -312,17 +330,18 @@ fn coords(conn: &Conn, rel: &mut Relation, most: bool) -> Result<()> {
     let mut defs = Defs::default();
     let mut by_row: HashMap<i64, u32> = HashMap::new();
     let mut columns: HashMap<(Arc<str>, Family), CoordFill> = HashMap::new();
+    let mut texts = Texts::default();
     while let Some(row) = rows.next()? {
         let patch_row = int(row.get_ref(0)?)?.unwrap_or(0);
         let Some(&at) = position.get(&patch_row) else {
             continue;
         };
-        let name = text(row.get_ref(1)?)?.unwrap_or_else(|| "".into());
+        let name = shared(&mut texts, row.get_ref(1)?)?.unwrap_or_else(|| "".into());
         let coord_row = int(row.get_ref(4)?)?.unwrap_or(0);
         let code = match by_row.get(&coord_row) {
             Some(&c) => c,
             None => {
-                let (_, def) = def_from(row, 4)?;
+                let (_, def) = def_from(row, 4, &mut texts)?;
                 let c = defs.code(def);
                 by_row.insert(coord_row, c);
                 c
@@ -333,8 +352,8 @@ fn coords(conn: &Conn, rel: &mut Relation, most: bool) -> Result<()> {
             .entry((name, family))
             .or_insert_with(|| CoordFill::new(n));
         col.def[at] = Some(code);
-        col.dims[at] = text(row.get_ref(2)?)?;
-        col.dtype[at] = text(row.get_ref(3)?)?;
+        col.dims[at] = shared(&mut texts, row.get_ref(2)?)?;
+        col.dtype[at] = shared(&mut texts, row.get_ref(3)?)?;
     }
     drop(rows);
     drop(stmt);

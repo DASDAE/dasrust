@@ -213,3 +213,19 @@ pub fn ints(values: impl IntoIterator<Item = Option<i64>>) -> Int64Array {
 pub fn strings<S: AsRef<str>>(values: impl IntoIterator<Item = Option<S>>) -> StringArray {
     StringArray::from_iter(values)
 }
+
+/// Texts sharing one allocation per distinct text.
+#[derive(Default)]
+pub struct Texts(std::collections::HashSet<Arc<str>>);
+
+impl Texts {
+    /// The text as the one allocation of its value.
+    pub fn shared(&mut self, s: &str) -> Arc<str> {
+        if let Some(found) = self.0.get(s) {
+            return found.clone();
+        }
+        let made: Arc<str> = Arc::from(s);
+        self.0.insert(made.clone());
+        made
+    }
+}

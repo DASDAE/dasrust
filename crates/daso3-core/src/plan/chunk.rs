@@ -626,17 +626,10 @@ fn plan_as<T: Label>(
     }
     // police the partitions which produced outputs, the earlier first
     let row_part: Vec<usize> = (0..n).map(|k| planner.parts.row_part[k]).collect();
-    let column_keys: Vec<Vec<Key>> = policed
-        .iter()
-        .map(|c| {
-            let v = column_values(rel, c, name, false);
-            positions.iter().map(|&i| v[i].clone()).collect()
-        })
-        .collect();
-    let codes_of = |keys: &Vec<Key>| -> Vec<i64> {
-        super::cells::ngroup(&keys.iter().map(|k| vec![k.clone()]).collect::<Vec<_>>())
+    let police_codes = |c: usize| {
+        let v = column_values(rel, &policed[c], name, false);
+        super::cells::factorized(positions.iter().map(|&i| &v[i]))
     };
-    let police_codes: Vec<Vec<i64>> = column_keys.iter().map(codes_of).collect();
     let first_rows: Vec<usize> = (0..n_parts)
         .map(|p| planner.parts.order[planner.parts.starts[p]])
         .collect();
@@ -648,7 +641,7 @@ fn plan_as<T: Label>(
         &row_part,
         n_parts,
         &planned.active,
-        &police_codes,
+        (policed.len(), police_codes),
         &owned,
         args.conflict == Conflict::Raise,
         args.conflict == Conflict::KeepFirst,

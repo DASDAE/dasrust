@@ -144,7 +144,11 @@ impl View {
                 sorted(&rel, order.as_ref(), &self.base.variants()?)
             }
         };
-        let rel = Arc::new(rel.take(&positions));
+        // rows already in order are kept as they came, not copied
+        let rel = match positions.iter().enumerate().all(|(i, &p)| i == p) {
+            true => Arc::new(rel),
+            false => Arc::new(rel.take(&positions)),
+        };
         Ok(self.ordered.get_or_init(|| rel).clone())
     }
 

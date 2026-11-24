@@ -135,6 +135,17 @@ impl Block {
         self.src_extent.extend(member.src_extent);
     }
 
+    /// Add a copy of a member at the end.
+    pub fn push_ref(&mut self, member: &Member) {
+        self.source.push(member.source);
+        self.cast.push(member.cast);
+        self.out_start.extend_from_slice(&member.out_start);
+        self.out_stop.extend_from_slice(&member.out_stop);
+        self.src_axis.extend_from_slice(&member.src_axis);
+        self.src_start.extend_from_slice(&member.src_start);
+        self.src_extent.extend_from_slice(&member.src_extent);
+    }
+
     /// The block holding these members, in this order.
     pub fn take(&self, rows: impl IntoIterator<Item = usize>) -> Block {
         let mut out = Block::empty(

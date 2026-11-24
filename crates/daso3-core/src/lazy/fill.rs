@@ -6,7 +6,6 @@
 //! serves the host, which reads every member the engine cannot (stored
 //! arrays without a native kernel, conversions numpy must make).
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -148,18 +147,15 @@ impl Layout {
 
 /// A recipe checked and ready to fill: its rules kept, abutting windows
 /// merged, and its files what their metadata were read from.
-pub struct Prepared<'a> {
-    block: Cow<'a, Block>,
+pub struct Prepared {
+    block: Block,
 }
 
 /// Check a recipe before any output is made for it.
-pub fn prepare(recipe: &Recipe) -> Result<Prepared<'_>, Error> {
-    let shown = recipe.block();
+pub fn prepare(recipe: &Recipe) -> Result<Prepared, Error> {
+    let shown = recipe.block()?;
     validate(&shown)?;
-    let block = match coalesce(&shown) {
-        Some(merged) => Cow::Owned(merged),
-        None => shown,
-    };
+    let block = coalesce(&shown).unwrap_or(shown);
     check_stats(&block)?;
     Ok(Prepared { block })
 }
@@ -169,7 +165,7 @@ pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), E
     prepare(recipe)?.run(dest, host)
 }
 
-impl Prepared<'_> {
+impl Prepared {
     /// The stored array each member reads, a member at a time.
     pub fn stored(&self) -> impl Iterator<Item = &Stored> {
         (0..self.block.len()).filter_map(|m| match self.block.source_of(m) {

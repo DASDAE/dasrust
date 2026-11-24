@@ -1,0 +1,337 @@
+//! Members as columns, shared by every array cut from them: where each is
+//! placed, which source it reads and through which cast, and the stored
+//! sources themselves as columns.
+
+use super::block::{Block, Member};
+use super::columns::{Coded, Ints, Texts};
+use super::source::{Layout, OnChange, Plain, Source, Stat, Stored};
+use crate::coords::numeric::CoordDType;
+use crate::error::Result;
+
+/// A block of at most this many sources keeps them whole.
+const WHOLE_SOURCES: usize = 16;
+
+/// The placement fields of a member, each per axis, in `Member`'s order.
+pub const FIELDS: usize = 5;
+pub const OUT_START: usize = 0;
+pub const OUT_STOP: usize = 1;
+pub const SRC_AXIS: usize = 2;
+pub const SRC_START: usize = 3;
+pub const SRC_EXTENT: usize = 4;
+
+/// A stat column's value for a row that states none.
+const NO_STAT: i64 = i64::MIN;
+
+/// Each stored row's byte offsets, none for a row without a layout.
+#[derive(Debug)]
+pub struct Layouts {
+    offsets: Vec<i64>,
+    /// Where each row's offsets end in `offsets`.
+    ends: Ints,
+    chunk_rows: Ints,
+}
+
+impl Layouts {
+    /// The layouts of rows; None where no row has one.
+    pub fn of<'a>(rows: impl ExactSizeIterator<Item = Option<&'a Layout>>) -> Option<Layouts> {
+        let (mut offsets, mut ends, mut chunk_rows) = (vec![], vec![], vec![]);
+        for layout in rows {
+            if let Some(layout) = layout {
+                debug_assert!(!layout.offsets.is_empty(), "a layout locates some rows");
+                offsets.extend_from_slice(&layout.offsets);
+            }
+            ends.push(offsets.len() as i64);
+            chunk_rows.push(layout.map_or(0, |l| l.chunk_rows));
+        }
+        (!offsets.is_empty()).then(|| Layouts {
+            offsets,
+            ends: Ints::of(&ends),
+            chunk_rows: Ints::of(&chunk_rows),
+        })
+    }
+
+    fn get(&self, r: usize) -> Option<Layout> {
+        let start = if r == 0 { 0 } else { self.ends.get(r - 1) };
+        let stop = self.ends.get(r);
+        (stop > start).then(|| Layout {
+            offsets: self.offsets[start as usize..stop as usize].to_vec(),
+            chunk_rows: self.chunk_rows.get(r),
+        })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        self.offsets.capacity() * 8 + self.ends.heap_bytes() + self.chunk_rows.heap_bytes()
+    }
+}
+
+/// Each stored row's stat, where rows state one.
+#[derive(Debug)]
+pub struct Stats {
+    mtime_ns: Ints,
+    size: Ints,
+}
+
+impl Stats {
+    /// The stats of rows; None where no row states one.
+    pub fn of(rows: impl ExactSizeIterator<Item = Option<Stat>>) -> Option<Stats> {
+        let (mut mtime_ns, mut size) = (vec![], vec![]);
+        let mut any = false;
+        for stat in rows {
+            any |= stat.is_some();
+            mtime_ns.push(stat.map_or(NO_STAT, |s| s.mtime_ns));
+            size.push(stat.map_or(0, |s| s.size as i64));
+        }
+        any.then(|| Stats {
+            mtime_ns: Ints::of(&mtime_ns),
+            size: Ints::of(&size),
+        })
+    }
+
+    fn get(&self, r: usize) -> Option<Stat> {
+        let mtime_ns = self.mtime_ns.get(r);
+        (mtime_ns != NO_STAT).then(|| Stat {
+            mtime_ns,
+            size: self.size.get(r) as u64,
+        })
+    }
+}
+
+/// Stored arrays as columns, a row each: what `Stored` holds.
+#[derive(Debug)]
+pub struct Stores {
+    pub len: usize,
+    pub path: Texts,
+    pub format: Texts,
+    pub version: Texts,
+    pub key: Texts,
+    pub origin_id: Texts,
+    pub dtype: Coded<CoordDType>,
+    pub layouts: Option<Layouts>,
+    pub stats: Option<Stats>,
+    pub on_change: Coded<OnChange>,
+    /// The rows the engine found plain, by row, in order.
+    pub plain: Vec<(usize, Plain)>,
+}
+
+impl Stores {
+    /// The stored arrays as columns.
+    pub fn of(rows: &[&Stored]) -> Stores {
+        let texts = |field: fn(&Stored) -> &str| Texts::of(rows.iter().map(|s| field(s)));
+        Stores {
+            len: rows.len(),
+            path: texts(|s| &s.path),
+            format: texts(|s| &s.format),
+            version: texts(|s| &s.version),
+            key: texts(|s| &s.key),
+            origin_id: texts(|s| &s.origin_id),
+            dtype: Coded::of(rows.iter().map(|s| s.dtype.clone())),
+            layouts: Layouts::of(rows.iter().map(|s| s.layout.as_ref())),
+            stats: Stats::of(rows.iter().map(|s| s.stat)),
+            on_change: Coded::of(rows.iter().map(|s| s.on_change)),
+            plain: rows
+                .iter()
+                .enumerate()
+                .filter_map(|(r, s)| Some((r, s.plain.clone()?)))
+                .collect(),
+        }
+    }
+
+    /// Row `r`, made.
+    pub fn get(&self, r: usize) -> Stored {
+        let plain = self
+            .plain
+            .binary_search_by_key(&r, |(at, _)| *at)
+            .ok()
+            .map(|i| self.plain[i].1.clone());
+        Stored {
+            path: self.path.get(r),
+            format: self.format.get(r),
+            version: self.version.get(r),
+            key: self.key.get(r),
+            origin_id: self.origin_id.get(r),
+            dtype: self.dtype.get(r).clone(),
+            layout: self.layouts.as_ref().and_then(|l| l.get(r)),
+            stat: self.stats.as_ref().and_then(|s| s.get(r)),
+            on_change: *self.on_change.get(r),
+            plain,
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        [
+            &self.path,
+            &self.format,
+            &self.version,
+            &self.key,
+            &self.origin_id,
+        ]
+        .iter()
+        .map(|t| t.heap_bytes())
+        .sum::<usize>()
+            + self.dtype.heap_bytes()
+            + self.layouts.as_ref().map_or(0, Layouts::heap_bytes)
+            + self
+                .stats
+                .as_ref()
+                .map_or(0, |s| s.mtime_ns.heap_bytes() + s.size.heap_bytes())
+            + self.on_change.heap_bytes()
+            + self.plain.capacity() * size_of::<(usize, Plain)>()
+    }
+}
+
+/// Members as columns.
+#[derive(Debug)]
+pub struct Chunk {
+    len: usize,
+    ndim: usize,
+    /// Each placement field on each axis: `place[field * ndim + axis]`.
+    place: Vec<Ints>,
+    /// The source each member reads: a row of `stores` below its length,
+    /// else one of `whole`, after them.
+    source: Ints,
+    cast: Coded<Option<CoordDType>>,
+    stores: Option<Stores>,
+    whole: Vec<Source>,
+}
+
+impl Chunk {
+    /// Members as columns: `place` each placement field on each axis, `source`
+    /// each member's source among the rows of `stores` and then `whole`.
+    pub fn new(
+        len: usize,
+        place: Vec<Ints>,
+        source: Ints,
+        cast: Coded<Option<CoordDType>>,
+        stores: Option<Stores>,
+        whole: Vec<Source>,
+    ) -> Chunk {
+        assert_eq!(place.len() % FIELDS, 0, "every field on every axis");
+        Chunk {
+            len,
+            ndim: place.len() / FIELDS,
+            place,
+            source,
+            cast,
+            stores,
+            whole,
+        }
+    }
+
+    /// A block's members as columns; a large block's stored sources become
+    /// columns too, a small one's are kept whole.
+    pub fn of_block(block: &Block) -> Chunk {
+        let (len, ndim) = (block.len(), block.ndim());
+        let mut place = Vec::with_capacity(FIELDS * ndim);
+        let columns = [
+            &block.out_start,
+            &block.out_stop,
+            &block.src_axis,
+            &block.src_start,
+            &block.src_extent,
+        ];
+        let mut values = Vec::with_capacity(len);
+        for column in columns {
+            for a in 0..ndim {
+                values.clear();
+                values.extend((0..len).map(|m| column[m * ndim + a]));
+                place.push(Ints::of(&values));
+            }
+        }
+        // stored sources first, as columns, where there are many
+        let packed = block.sources.len() > WHOLE_SOURCES;
+        let (mut code, mut stored, mut whole) = (vec![0usize; block.sources.len()], vec![], vec![]);
+        for (s, source) in block.sources.iter().enumerate() {
+            if let (true, Source::Stored(row)) = (packed, source) {
+                code[s] = stored.len();
+                stored.push(row);
+            }
+        }
+        for (s, source) in block.sources.iter().enumerate() {
+            if !(packed && matches!(source, Source::Stored(_))) {
+                code[s] = stored.len() + whole.len();
+                whole.push(source.clone());
+            }
+        }
+        let sources: Vec<i64> = block
+            .source
+            .iter()
+            .map(|&s| code[s as usize] as i64)
+            .collect();
+        let cast = Coded::of(
+            block
+                .cast
+                .iter()
+                .map(|c| c.map(|c| block.casts[c as usize].clone())),
+        );
+        let stores = (!stored.is_empty()).then(|| Stores::of(&stored));
+        Chunk::new(len, place, Ints::of(&sources), cast, stores, whole)
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn ndim(&self) -> usize {
+        self.ndim
+    }
+
+    /// Member `m`'s placement field `field` on `axis`.
+    pub fn field(&self, field: usize, axis: usize, m: usize) -> i64 {
+        self.place[field * self.ndim + axis].get(m)
+    }
+
+    /// Write member `m`'s placement into `out`; its source and cast are
+    /// the caller's.
+    pub fn place(&self, m: usize, out: &mut Member) {
+        let fields = [
+            &mut out.out_start,
+            &mut out.out_stop,
+            &mut out.src_axis,
+            &mut out.src_start,
+            &mut out.src_extent,
+        ];
+        for (f, column) in fields.into_iter().enumerate() {
+            column.clear();
+            column.extend((0..self.ndim).map(|a| self.field(f, a, m)));
+        }
+    }
+
+    /// The code of the source member `m` reads.
+    pub fn source_code(&self, m: usize) -> usize {
+        self.source.get(m) as usize
+    }
+
+    /// Whether each member reads a source of its own, codes counting up.
+    pub fn sources_count_up(&self) -> bool {
+        self.len <= 1 || self.source.counts_up()
+    }
+
+    /// The sources of these codes, made, onto the end of `out`.
+    pub fn sources(&self, codes: &[usize], out: &mut Vec<Source>) -> Result<()> {
+        let stored = self.stores.as_ref().map_or(0, |s| s.len);
+        out.extend(codes.iter().map(|&c| match &self.stores {
+            Some(stores) if c < stored => Source::Stored(stores.get(c)),
+            _ => self.whole[c - stored].clone(),
+        }));
+        Ok(())
+    }
+
+    /// The dtype member `m` passes through on its way to the array's.
+    pub fn cast(&self, m: usize) -> Option<&CoordDType> {
+        self.cast.get(m).as_ref()
+    }
+
+    /// The bytes the columns hold beside the chunk itself.
+    pub fn heap_bytes(&self) -> usize {
+        self.place.iter().map(Ints::heap_bytes).sum::<usize>()
+            + self.place.capacity() * size_of::<Ints>()
+            + self.source.heap_bytes()
+            + self.cast.heap_bytes()
+            + self.stores.as_ref().map_or(0, Stores::heap_bytes)
+            + self.whole.capacity() * size_of::<Source>()
+    }
+}

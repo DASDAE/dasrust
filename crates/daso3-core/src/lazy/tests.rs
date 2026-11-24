@@ -5,8 +5,9 @@
 use std::sync::Arc;
 
 use super::block::{Block, Member};
-use super::cases::{Case, Rng, case, dt, evaluate, step};
-use super::source::{Constant, Source};
+use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, step};
+use super::recipe::Recipe;
+use super::source::{Constant, Layout, Source, Stat};
 use super::validate::validate;
 use crate::error::Kind;
 use crate::values::Num;
@@ -21,11 +22,15 @@ fn composition_agrees_with_numpy() {
         } = case(seed);
         let mut rng = Rng(seed ^ 0xa5a5);
         let (mut recipe, mut dense) = (recipe, dense);
-        assert_eq!(evaluate(&recipe.block(), &host), dense, "seed {seed}");
+        assert_eq!(
+            evaluate(&recipe.block().unwrap(), &host),
+            dense,
+            "seed {seed}"
+        );
         for depth in 0..1 + rng.below(5) {
             (recipe, dense) = step(&mut rng, &recipe, &dense);
             assert_eq!(recipe.shape(), dense.shape, "seed {seed} step {depth}");
-            let block = recipe.block();
+            let block = recipe.block().unwrap();
             validate(&block).unwrap_or_else(|e| panic!("seed {seed} step {depth}: {e}"));
             let mut shown = evaluate(&block, &host);
             shown.shape = recipe.shape();
@@ -148,7 +153,7 @@ fn validation_refuses_overlaps_and_holes() {
 fn generated_tilings_refuse_a_moved_box() {
     for seed in 0..1_000 {
         let Case { recipe, .. } = case(seed);
-        let block = recipe.block().into_owned();
+        let block = recipe.block().unwrap();
         if block.len() < 2 {
             continue;
         }
@@ -263,4 +268,155 @@ fn squeezing_named_axes_as_numpy() {
         }
     }
     assert!(named > 50, "{named} cases had an axis of length 1");
+}
+
+/// A long array of whole slabs laid along one axis, each read from a
+/// source of its own of every kind, with the array numpy would hold; the
+/// slabs alike in length where `uniform`.
+fn stack(rng: &mut Rng, uniform: bool) -> (Recipe, Dense, MapHost, usize) {
+    let ndim = 1 + rng.below(3);
+    let axis = rng.below(ndim);
+    let widths: Vec<i64> = (0..ndim).map(|_| rng.range(1, 4)).collect();
+    let count = 17 + rng.below(40);
+    let (mut sources, mut members, mut host) = (vec![], vec![], MapHost::default());
+    let mut at = 0;
+    let steady = rng.range(1, 4);
+    for i in 0..count {
+        let mut lengths = widths.clone();
+        lengths[axis] = if uniform { steady } else { rng.range(1, 4) };
+        let margin: Vec<i64> = (0..ndim).map(|_| rng.range(0, 2)).collect();
+        let extent: Vec<i64> = lengths.iter().zip(&margin).map(|(n, m)| n + m).collect();
+        let offset: Vec<i64> = margin.iter().map(|&m| rng.range(0, m + 1)).collect();
+        let base = i as i64 * 10_000;
+        let array = Dense::build(extent.clone(), |x| {
+            base + x.iter().fold(0, |a, v| a * 10 + v)
+        });
+        let mut out_start = vec![0; ndim];
+        out_start[axis] = at;
+        let mut out_stop = widths.clone();
+        out_stop[axis] = at + lengths[axis];
+        at += lengths[axis];
+        let (src_start, src_extent) = match rng.below(6) {
+            0 => {
+                sources.push(Source::Constant(Constant {
+                    value: Num::PyInt(1_000_000 + i as i128),
+                    dtype: dt("<i8"),
+                }));
+                (vec![0; ndim], lengths.clone())
+            }
+            1 => {
+                sources.push(Source::Memory(super::cases::memory(&array, "<i8")));
+                (offset, extent)
+            }
+            _ => {
+                let path = format!("/data/run/file{i:03}.h5");
+                host.arrays.insert(path.clone(), array);
+                let mut stored = super::cases::stored(&path);
+                stored.key = ["", "a", "b"][i % 3].into();
+                if rng.below(2) == 0 {
+                    stored.origin_id = format!("{:032x}", i * 7919).into();
+                }
+                if rng.below(2) == 0 {
+                    stored.layout = Some(Layout {
+                        offsets: vec![i as i64 * 64, i as i64 * 64 + 32],
+                        chunk_rows: 1,
+                    });
+                }
+                if rng.below(2) == 0 {
+                    stored.stat = Some(Stat {
+                        mtime_ns: i as i64,
+                        size: 640,
+                    });
+                }
+                sources.push(Source::Stored(stored));
+                (offset, extent)
+            }
+        };
+        members.push(Member {
+            source: i as u32,
+            cast: None,
+            out_start,
+            out_stop,
+            src_axis: (0..ndim as i64).collect(),
+            src_start,
+            src_extent,
+        });
+    }
+    let mut shape = widths;
+    shape[axis] = at;
+    let mut block = Block::empty(shape, dt("<i8"), Arc::from(sources), Arc::from(vec![]));
+    for member in members {
+        block.push(member);
+    }
+    let dense = evaluate(&block, &host);
+    (Recipe::new(block), dense, host, axis)
+}
+
+/// A random window of `recipe` along `axis`, and the same of `dense`.
+fn window(rng: &mut Rng, recipe: &Recipe, dense: &Dense, axis: usize) -> (Recipe, Dense) {
+    let shape = recipe.shape();
+    let a = rng.range(0, shape[axis] + 1);
+    let z = rng.range(a, shape[axis] + 1);
+    let mut spans: Vec<(i64, i64)> = shape[..axis].iter().map(|&n| (0, n)).collect();
+    spans.push((a, z));
+    (recipe.slice(&spans), dense.slice(&spans))
+}
+
+fn agrees(recipe: &Recipe, dense: &Dense, host: &MapHost, what: &str) {
+    assert_eq!(recipe.shape(), dense.shape, "{what}");
+    let block = recipe.block().unwrap();
+    validate(&block).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(&evaluate(&block, host), dense, "{what}");
+}
+
+#[test]
+fn long_stacks_agree_with_numpy() {
+    for seed in 0..300 {
+        let mut rng = Rng(seed);
+        let (mut recipe, mut dense, host, axis) = stack(&mut rng, seed % 3 == 0);
+        agrees(&recipe, &dense, &host, &format!("seed {seed}"));
+        for depth in 0..4 {
+            (recipe, dense) = window(&mut rng, &recipe, &dense, axis);
+            agrees(&recipe, &dense, &host, &format!("seed {seed} step {depth}"));
+        }
+    }
+}
+
+#[test]
+fn stored_sources_hold_few_bytes_a_member() {
+    let count = 5_000;
+    let sources: Vec<Source> = (0..count)
+        .map(|i| {
+            let mut stored = super::cases::stored(&format!("/data/run/file{i:05}.h5"));
+            stored.origin_id = format!("{:032x}", i * 7919).into();
+            Source::Stored(stored)
+        })
+        .collect();
+    let mut block = Block::empty(
+        vec![3, 10 * count as i64],
+        dt("<i8"),
+        Arc::from(sources),
+        Arc::from(vec![]),
+    );
+    for i in 0..count as i64 {
+        block.push(Member {
+            source: i as u32,
+            cast: None,
+            out_start: vec![0, 10 * i],
+            out_stop: vec![3, 10 * i + 10],
+            src_axis: vec![0, 1],
+            src_start: vec![0, 0],
+            src_extent: vec![3, 10],
+        });
+    }
+    let recipe = Recipe::new(block);
+    // the path after its shared root and the id's 16 bytes; placement none
+    let each = recipe.heap_bytes() / count;
+    assert!(each <= 26, "{each} bytes a member");
+    let first = recipe.slice(&[(0, 3), (0, 10)]).block().unwrap();
+    let Source::Stored(stored) = first.source_of(0) else {
+        panic!("a stored member")
+    };
+    assert_eq!(&*stored.path, "/data/run/file00000.h5");
+    assert_eq!(&*stored.origin_id, "00000000000000000000000000000000");
 }

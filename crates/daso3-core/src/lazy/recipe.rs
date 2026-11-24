@@ -2,11 +2,11 @@
 //! transposing, squeezing and expanding change only the view, so chained
 //! operations compose into one clip, made when the members are needed.
 
-use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::identity;
+use super::members::{Keep, Members};
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
@@ -21,8 +21,9 @@ pub enum Axis {
 
 #[derive(Debug)]
 struct Base {
-    block: Block,
-    concat_axis: Option<usize>,
+    members: Members,
+    shape: Vec<i64>,
+    dtype: CoordDType,
 }
 
 /// An array a block describes, seen through a window of it.
@@ -42,12 +43,26 @@ pub struct Recipe {
 impl Recipe {
     /// The whole array a block describes; nothing is checked until a fill.
     pub fn new(block: Block) -> Recipe {
-        let window = block.shape.iter().map(|&n| (0, n)).collect();
-        let axes = (0..block.ndim()).map(Axis::Base).collect();
-        let rows = (0, block.len());
-        let concat_axis = block.concat_axis();
+        let members = Members::of_block(&block);
+        Recipe::of_members(members, block.shape, block.dtype)
+    }
+
+    /// The whole array of `shape` and `dtype` members describe.
+    pub fn of_members(members: Members, shape: Vec<i64>, dtype: CoordDType) -> Recipe {
+        assert_eq!(
+            members.ndim(),
+            shape.len(),
+            "a member's place on every axis"
+        );
+        let window = shape.iter().map(|&n| (0, n)).collect();
+        let axes = (0..shape.len()).map(Axis::Base).collect();
+        let rows = (0, members.len());
         Recipe {
-            base: Arc::new(Base { block, concat_axis }),
+            base: Arc::new(Base {
+                members,
+                shape,
+                dtype,
+            }),
             window,
             axes,
             rows,
@@ -114,7 +129,7 @@ impl Recipe {
     /// The output axis the base's members are joined along, where they
     /// are joined along one axis and the view shows it.
     pub fn joined_axis(&self) -> Option<usize> {
-        let joined = self.base.concat_axis?;
+        let joined = self.base.members.axis()?;
         self.axes.iter().position(|a| *a == Axis::Base(joined))
     }
 
@@ -131,7 +146,7 @@ impl Recipe {
     }
 
     pub fn dtype(&self) -> &CoordDType {
-        &self.base.block.dtype
+        &self.base.dtype
     }
 
     /// The samples `spans` select on the leading axes, each a `(start,
@@ -161,13 +176,13 @@ impl Recipe {
     /// axis the members are laid along.
     fn candidates(&self, window: &[(i64, i64)]) -> (usize, usize) {
         let (low, high) = self.rows;
-        let Some(axis) = self.base.concat_axis else {
+        let members = &self.base.members;
+        let Some(axis) = members.axis() else {
             return (low, high);
         };
-        let block = &self.base.block;
         let (start, stop) = window[axis];
-        let first = partition(low, high, |m| block.out_stop(m)[axis] <= start);
-        let last = partition(low, high, |m| block.out_start(m)[axis] < stop);
+        let first = partition(low, high, |m| members.bounds(m, axis).1 <= start);
+        let last = partition(low, high, |m| members.bounds(m, axis).0 < stop);
         (first, first.max(last))
     }
 
@@ -250,23 +265,23 @@ impl Recipe {
 
     /// The base axes no output axis shows, in base order.
     fn hidden(&self) -> Vec<usize> {
-        (0..self.base.block.ndim())
+        (0..self.base.shape.len())
             .filter(|b| !self.axes.contains(&Axis::Base(*b)))
             .collect()
     }
 
     fn is_whole(&self) -> bool {
-        let block = &self.base.block;
-        self.rows == (0, block.len())
+        let base = &self.base;
+        self.rows == (0, base.members.len())
             && self
                 .axes
                 .iter()
                 .copied()
-                .eq((0..block.ndim()).map(Axis::Base))
+                .eq((0..base.shape.len()).map(Axis::Base))
             && self
                 .window
                 .iter()
-                .zip(&block.shape)
+                .zip(&base.shape)
                 .all(|(w, &n)| *w == (0, n))
     }
 
@@ -274,11 +289,14 @@ impl Recipe {
     ///
     /// The axes are the output's and then each squeezed base axis, of
     /// length 1, so the block's C-order layout is the output's.
-    pub fn block(&self) -> Cow<'_, Block> {
+    pub fn block(&self) -> Result<Block> {
+        let base = &self.base;
+        let (shape, dtype) = (base.shape.clone(), base.dtype.clone());
         if self.is_whole() {
-            return Cow::Borrowed(&self.base.block);
+            return base
+                .members
+                .block(shape, dtype, self.rows, |_, _| Keep::Member);
         }
-        let base = &self.base.block;
         let full: Vec<Axis> = self
             .axes
             .iter()
@@ -286,88 +304,88 @@ impl Recipe {
             .chain(self.hidden().into_iter().map(Axis::Base))
             .collect();
         let shape: Vec<i64> = full.iter().map(|a| self.length(*a)).collect();
-        let mut out = Block::empty(
-            shape.clone(),
-            base.dtype.clone(),
-            base.sources.clone(),
-            base.casts.clone(),
-        );
         if shape.contains(&0) {
-            return Cow::Owned(out);
+            let none: Arc<[Source]> = Arc::from(vec![]);
+            return Ok(Block::empty(shape, dtype, none, Arc::from(vec![])));
         }
         let clipped = self
             .window
             .iter()
             .zip(&base.shape)
             .any(|(w, &n)| *w != (0, n));
-        for m in self.rows.0..self.rows.1 {
-            if let Some(member) = self.clip(m, &full) {
-                out.push(member);
+        let mut out = base.members.block(shape, dtype, self.rows, |m, made| {
+            match self.clip(m, &full, made) {
+                true => Keep::Made,
+                false => Keep::Neither,
             }
-        }
+        })?;
         if clipped {
             out.flatten_constants();
         }
-        Cow::Owned(out.canonical())
+        Ok(out.canonical())
     }
 
-    /// One base member clipped to the window, on the output's axes, or None
-    /// where the window misses it.
-    fn clip(&self, m: usize, full: &[Axis]) -> Option<Member> {
-        let base = &self.base.block;
-        let (start, stop) = (base.out_start(m), base.out_stop(m));
-        let low: Vec<i64> = (0..base.ndim())
-            .map(|b| start[b].max(self.window[b].0))
-            .collect();
-        let high: Vec<i64> = (0..base.ndim())
-            .map(|b| stop[b].min(self.window[b].1))
-            .collect();
-        if low.iter().zip(&high).any(|(l, h)| h <= l) {
-            return None;
+    /// One base member clipped to the window into `out`, on the output's
+    /// axes; false where the window misses it.
+    fn clip(&self, base: &Member, full: &[Axis], out: &mut Member) -> bool {
+        let ndim = self.base.shape.len();
+        let (start, stop) = (&base.out_start, &base.out_stop);
+        let low = |b: usize| start[b].max(self.window[b].0);
+        let high = |b: usize| stop[b].min(self.window[b].1);
+        if (0..ndim).any(|b| high(b) <= low(b)) {
+            return false;
         }
-        let (src_axis, src_start, src_extent) =
-            (base.src_axis(m), base.src_start(m), base.src_extent(m));
-        let mut member = Member {
-            source: base.source[m],
-            cast: base.cast[m],
-            out_start: vec![],
-            out_stop: vec![],
-            src_axis: vec![],
-            src_start: vec![],
-            src_extent: vec![],
-        };
+        out.source = base.source;
+        out.cast = base.cast;
+        for column in [
+            &mut out.out_start,
+            &mut out.out_stop,
+            &mut out.src_axis,
+            &mut out.src_start,
+            &mut out.src_extent,
+        ] {
+            column.clear();
+        }
         for axis in full {
             let (a, z, s, w, e) = match *axis {
                 Axis::Base(b) => {
-                    let moved = if src_axis[b] >= 0 {
-                        low[b] - start[b]
+                    let moved = if base.src_axis[b] >= 0 {
+                        low(b) - start[b]
                     } else {
                         0
                     };
                     let origin = self.window[b].0;
                     (
-                        low[b] - origin,
-                        high[b] - origin,
-                        src_axis[b],
-                        src_start[b] + moved,
-                        src_extent[b],
+                        low(b) - origin,
+                        high(b) - origin,
+                        base.src_axis[b],
+                        base.src_start[b] + moved,
+                        base.src_extent[b],
                     )
                 }
                 Axis::New(_) => (0, 1, NEW_AXIS, 0, 0),
             };
-            member.out_start.push(a);
-            member.out_stop.push(z);
-            member.src_axis.push(s);
-            member.src_start.push(w);
-            member.src_extent.push(e);
+            out.out_start.push(a);
+            out.out_stop.push(z);
+            out.src_axis.push(s);
+            out.src_start.push(w);
+            out.src_extent.push(e);
         }
-        Some(member)
+        true
+    }
+
+    /// The bytes the base's members hold.
+    pub fn heap_bytes(&self) -> usize {
+        self.base.members.heap_bytes()
     }
 
     /// The id of the array, worked out once; see `identity`.
     pub fn data_id(&self) -> Result<Arc<str>> {
         self.id
-            .get_or_init(|| identity::data_id(&self.block(), self.ndim()).map(Arc::from))
+            .get_or_init(|| {
+                let block = self.block()?;
+                identity::data_id(&block, self.ndim()).map(Arc::from)
+            })
             .clone()
     }
 }

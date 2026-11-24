@@ -56,7 +56,10 @@ pub fn concat_via(
         return Err(Error::parameter(msg));
     }
     let dtype = dtype.unwrap_or_else(|| first.dtype().clone());
-    let blocks: Vec<_> = recipes.iter().map(|r| r.block()).collect();
+    let blocks = recipes
+        .iter()
+        .map(|r| r.block())
+        .collect::<Result<Vec<_>>>()?;
     let width = blocks.iter().map(|b| b.ndim()).max().unwrap_or(ndim);
     let mut shape = shapes[0].clone();
     shape[at] = shapes.iter().map(|s| s[at]).sum();

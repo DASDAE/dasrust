@@ -3,11 +3,14 @@
 
 pub mod block;
 pub mod cast;
+pub mod chunk;
 pub mod coalesce;
+pub mod columns;
 pub mod fill;
 pub mod identity;
 pub mod jobs;
 pub mod join;
+pub mod members;
 pub mod recipe;
 pub mod source;
 pub mod stride;

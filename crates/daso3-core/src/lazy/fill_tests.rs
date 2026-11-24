@@ -112,7 +112,7 @@ fn fills_agree_with_numpy() {
             (recipe, dense) = step(&mut rng, &recipe, &dense);
             let got = filled(&recipe, &mut host).unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
             assert_eq!(got, dense, "seed {seed} step {depth}");
-            let mut expected = evaluate(&recipe.block(), &host);
+            let mut expected = evaluate(&recipe.block().unwrap(), &host);
             expected.shape = recipe.shape();
             assert_eq!(got, expected, "seed {seed} step {depth}");
         }

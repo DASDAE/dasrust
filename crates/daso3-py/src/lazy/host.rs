@@ -133,7 +133,7 @@ pub fn filled_with<'py>(
 }
 
 /// A recipe checked, the interpreter released meanwhile.
-fn prepared<'a>(py: Python<'_>, recipe: &'a Recipe) -> PyResult<Prepared<'a>> {
+fn prepared(py: Python<'_>, recipe: &Recipe) -> PyResult<Prepared> {
     py.detach(|| fill::prepare(recipe))
         .map_err(|e| to_py(py, e, None))
 }
@@ -142,7 +142,7 @@ fn prepared<'a>(py: Python<'_>, recipe: &'a Recipe) -> PyResult<Prepared<'a>> {
 fn run<'py>(
     py: Python<'py>,
     recipe: &Recipe,
-    prepared: &Prepared<'_>,
+    prepared: &Prepared,
     readers: &dyn Readers,
 ) -> PyResult<Bound<'py, PyAny>> {
     let shape = PyTuple::new(py, recipe.shape())?;

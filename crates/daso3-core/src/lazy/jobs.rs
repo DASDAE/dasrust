@@ -15,6 +15,12 @@ use crate::coords::numeric::CoordDType;
 /// the output (threads first touching pages they share slow each other).
 pub const BAND_BYTES: i64 = 1 << 22;
 
+/// What a stored member's read costs beyond its samples, as bytes copied:
+/// opening its file, and where nothing locates its rows, parsing it. Bands
+/// count it, so many small members spread over the pool.
+const PARSE_BYTES: i64 = 1 << 20;
+const OPEN_BYTES: i64 = 1 << 16;
+
 /// A plain stored array (one a layout locates) is read this many bytes at
 /// a time at most, so each run of rows is still in cache when it is
 /// placed; members no larger are banded whole.
@@ -143,7 +149,14 @@ pub fn plan<'a>(block: &'a Block, readers: &dyn Readers) -> Work<'a> {
         .filter(|&m| work.natives[m].is_some())
         .map(|m| volume(block.out_start(m), block.out_stop(m)) * item)
         .sum();
-    let (axis, bounds) = bands(block, work.native_bytes);
+    let reads: i64 = (0..block.len())
+        .filter(|&m| matches!(work.natives[m], Some(Native::Read(_))))
+        .map(|m| match block.source_of(m) {
+            Source::Stored(s) if s.layout.is_none() && s.plain.is_none() => PARSE_BYTES,
+            _ => OPEN_BYTES,
+        })
+        .sum();
+    let (axis, bounds) = bands(block, work.native_bytes, work.native_bytes + reads);
     work.bands = vec![vec![]; bounds.len().saturating_sub(1).max(1)];
     for m in 0..block.len() {
         if work.natives[m].is_some() {
@@ -199,14 +212,15 @@ pub fn tasked<'a>(
 }
 
 /// The axis the output is cut along and the bounds of bands holding about
-/// `BAND_BYTES` of native work each: the axis members are laid along where
+/// `BAND_BYTES` of `work` each (`native_bytes` of samples and what the
+/// members' reads cost beside them): the axis members are laid along where
 /// they are no larger than a run, so each is read in one piece; else the
 /// first axis long enough for that many bands, so each band is one stretch
 /// of the output, else the longest. Along the axis members are laid along,
 /// bands start at member starts, so a member no longer than a band is read
 /// whole, by one thread.
-fn bands(block: &Block, native_bytes: i64) -> (usize, Vec<i64>) {
-    let wanted = ((native_bytes + BAND_BYTES - 1) / BAND_BYTES).max(1);
+fn bands(block: &Block, native_bytes: i64, work: i64) -> (usize, Vec<i64>) {
+    let wanted = ((work + BAND_BYTES - 1) / BAND_BYTES).max(1);
     let shape = &block.shape;
     let joined = block.concat_axis().filter(|_| block.len() > 1);
     let small = native_bytes <= RUN_BYTES as i64 * block.len() as i64;

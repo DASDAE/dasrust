@@ -217,7 +217,7 @@ impl Prepared<'_> {
             }
             Ok(())
         };
-        if work.native_bytes < INLINE_BYTES {
+        if work.native_bytes < INLINE_BYTES && work.bands.len() <= 1 {
             (0..work.bands.len()).for_each(natives);
             serve_all(host)?;
         } else {

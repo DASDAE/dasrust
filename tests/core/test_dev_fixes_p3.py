@@ -275,45 +275,61 @@ class TestReplannedLabelsOnce:
         both(planned)
 
 
-def _riding(dc, labels=([0.0, 1, 3, 4], [4.0, 5, 7, 8])) -> list:
-    """Patches with no step on x, each with a rider in units the other's
-    do not convert to.
+def _riding(dc, units=("m", "s"), histories=((), ())) -> list:
+    """Patches with no step on x, overlapping, each with a rider in units;
+    by default ones the other's do not convert to.
     """
     patches = []
-    for x, units in zip(labels, ("m", "s"), strict=True):
+    labels = ([0.0, 1, 3, 4], [4.0, 5, 7, 8])
+    for x, u, history in zip(labels, units, histories, strict=True):
         coords = {"x": np.array(x), "label": ("x", np.arange(4.0))}
         patch = dc.Patch(data=np.zeros(4), coords=coords, dims=("x",))
-        patches.append(patch.set_units(label=units))
+        patches.append(patch.set_units(label=u).update_attrs(history=list(history)))
     return patches
 
 
-class TestRidersThatDoNotJoin:
-    """A re-chunk reads the plan's dimension of an output alone, so riders
-    its members cannot join raise only where the output loads.
+class TestReplannedOutputsRecovered:
+    """A re-chunk reads an output's coordinates from its members' alone,
+    never assembling it: the plan's dimension alone where no selection names
+    another coordinate, so riders its members cannot join raise only where
+    the output loads.
     """
 
-    @pytest.mark.parametrize(
-        "steps",
-        [
-            lambda s: s.chunk(x=None).chunk(x=2, keep_partial=True),
-            lambda s: s.chunk(x=None).select(x=(1.5, 6.5)).chunk(x=None),
-            lambda s: s.concatenate(x=None).select(x=(1.5, 6.5)).chunk(x=None),
-        ],
+    STEPS = (
+        lambda s: s.chunk(x=None).chunk(x=2, keep_partial=True),
+        lambda s: s.chunk(x=None).select(x=(1.5, 6.5)).chunk(x=None),
+        lambda s: s.concatenate(x=None).select(x=(1.5, 6.5)).chunk(x=None),
+        lambda s: (
+            s.chunk(x=None)
+            .select(x=(0, 6), samples=True)
+            .chunk(x=None)
+            .chunk(x=2, keep_partial=True)
+        ),
     )
-    def test_replanned(self, steps):
+
+    @pytest.mark.parametrize("steps", STEPS)
+    def test_planned(self, steps):
         """Labels read for windows, and for members a selection may empty,
-        of a chunk and of a concatenation.
+        of a chunk, a concatenation and a chunk of a chunk.
+        """
+        both(lambda dc: steps(dc.spool(_riding(dc))).get_contents())
+
+    @pytest.mark.parametrize("steps", (lambda s: s.chunk(x=None), *STEPS))
+    def test_loaded(self, steps):
+        """Outputs load, or refuse to, as dascore's do."""
+        both(lambda dc: list(steps(dc.spool(_riding(dc)))))
+
+    def test_whole_without_warning(self):
+        """Under a selection of a rider, an output's coordinates recovered
+        whole, merged without the warnings its load gives.
         """
 
         def planned(dc):
-            out = steps(dc.spool(_riding(dc)))
-            return out.get_contents(), list(out)
+            patches = _riding(dc, units=("m", "m"), histories=(["a"], ["b"]))
+            spool = dc.spool(patches).chunk(x=None).select(label=(0, 2))
+            return spool.chunk(x=2, keep_partial=True).get_contents()
 
         both(planned)
-
-    def test_loaded(self):
-        """The output itself still refuses to load."""
-        both(lambda dc: list(dc.spool(_riding(dc)).chunk(x=None)))
 
 
 class TestRiderIdentity:

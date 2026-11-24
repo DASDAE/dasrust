@@ -2,9 +2,9 @@
 //! dascore's assembler merges a plan of files (`_merge_from_index`): the
 //! coordinates and attrs from the rows, the data one lazy recipe of the
 //! stored windows (text read now, as dascore reads it), no member read as
-//! a patch. The index holds no history,
-//! so the output states none. Where a row cannot state its member, dascore
-//! loads every member as a patch instead, and so does the caller.
+//! a patch. The index holds no history, so the output states none. Where a
+//! row cannot state its member, dascore loads every member as a patch
+//! instead, and so does the caller.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -664,7 +664,11 @@ fn data<'py>(
         false => {
             // promoted a member at a time, each rounded where that chain
             // first rounds it, as dascore's streaming buffer promotes
-            let (dtype, casts) = cast_chain(py, &sources)?;
+            let each = sources
+                .iter()
+                .map(|s| crate::convert::dtype_out(py, &s.dtype))
+                .collect::<PyResult<Vec<_>>>()?;
+            let (dtype, casts) = cast_chain(py, each)?;
             if text {
                 return read_now(py, &sources, sized, axis, &dtype, &casts);
             }
@@ -697,15 +701,11 @@ fn data<'py>(
 
 /// The dtype members placed in order promote to, and the dtype each first
 /// rounds at on the way (`_cast_chain`).
-fn cast_chain<'py>(
+pub(super) fn cast_chain<'py>(
     py: Python<'py>,
-    sources: &[Stored],
+    dtypes: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let each = sources
-        .iter()
-        .map(|s| crate::convert::dtype_out(py, &s.dtype))
-        .collect::<PyResult<Vec<_>>>()?;
-    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((each,))?;
+    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((dtypes,))?;
     let chain = found.get_item(0)?;
     Ok((chain.get_item(chain.len()? - 1)?, found.get_item(1)?))
 }

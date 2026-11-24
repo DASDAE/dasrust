@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::chunk::Chunk;
-use super::members::{Keep, Members, Part, every_axis};
+use super::members::{Members, Part, every_axis};
 use super::recipe::Recipe;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
@@ -139,9 +139,13 @@ fn stacked(
             return Ok(());
         }
         let members = Members::of_parts(ndim, std::mem::take(small), Some(at), 1 << at);
-        let block = members.block(shape.clone(), dtype.clone(), (0, members.len()), |_, _| {
-            Keep::Member
-        })?;
+        let block = members.block(
+            shape.clone(),
+            dtype.clone(),
+            (0, members.len()),
+            false,
+            |m, out| out.push_ref(m),
+        )?;
         parts.push(Part::whole(Arc::new(Chunk::of_block(&block))));
         Ok(())
     };

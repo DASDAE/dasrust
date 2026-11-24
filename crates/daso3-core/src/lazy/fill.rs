@@ -153,7 +153,7 @@ pub struct Prepared {
 
 /// Check a recipe before any output is made for it.
 pub fn prepare(recipe: &Recipe) -> Result<Prepared, Error> {
-    let shown = recipe.block()?;
+    let shown = recipe.fill_block()?;
     validate(&shown)?;
     let block = coalesce(&shown).unwrap_or(shown);
     check_stats(&block)?;

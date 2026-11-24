@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::identity;
-use super::members::{Edge, Keep, Members, Part};
+use super::members::{Edge, Members, Part};
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
@@ -290,12 +290,22 @@ impl Recipe {
     /// The axes are the output's and then each squeezed base axis, of
     /// length 1, so the block's C-order layout is the output's.
     pub fn block(&self) -> Result<Block> {
+        self.made_block(false)
+    }
+
+    /// The block a fill reads: `block`, its sources shared where their
+    /// chunk keeps them made, and made with no origin id otherwise.
+    pub fn fill_block(&self) -> Result<Block> {
+        self.made_block(true)
+    }
+
+    fn made_block(&self, fill: bool) -> Result<Block> {
         let base = &self.base;
         let (shape, dtype) = (base.shape.clone(), base.dtype.clone());
         if self.is_whole() {
             return base
                 .members
-                .block(shape, dtype, self.rows, |_, _| Keep::Member);
+                .block(shape, dtype, self.rows, fill, |m, out| out.push_ref(m));
         }
         let full: Vec<Axis> = self
             .axes
@@ -313,11 +323,8 @@ impl Recipe {
             .iter()
             .zip(&base.shape)
             .any(|(w, &n)| *w != (0, n));
-        let mut out = base.members.block(shape, dtype, self.rows, |m, made| {
-            match self.clip(m, &full, made) {
-                true => Keep::Made,
-                false => Keep::Neither,
-            }
+        let mut out = (base.members).block(shape, dtype, self.rows, fill, |m, out| {
+            self.clip(m, &full, out)
         })?;
         if clipped {
             out.flatten_constants();
@@ -325,27 +332,18 @@ impl Recipe {
         Ok(out.canonical())
     }
 
-    /// One base member clipped to the window into `out`, on the output's
-    /// axes; false where the window misses it.
-    fn clip(&self, base: &Member, full: &[Axis], out: &mut Member) -> bool {
+    /// One base member clipped to the window onto the end of `out`, on the
+    /// output's axes; nothing where the window misses it.
+    fn clip(&self, base: &Member, full: &[Axis], out: &mut Block) {
         let ndim = self.base.shape.len();
         let (start, stop) = (&base.out_start, &base.out_stop);
         let low = |b: usize| start[b].max(self.window[b].0);
         let high = |b: usize| stop[b].min(self.window[b].1);
         if (0..ndim).any(|b| high(b) <= low(b)) {
-            return false;
+            return;
         }
-        out.source = base.source;
-        out.cast = base.cast;
-        for column in [
-            &mut out.out_start,
-            &mut out.out_stop,
-            &mut out.src_axis,
-            &mut out.src_start,
-            &mut out.src_extent,
-        ] {
-            column.clear();
-        }
+        out.source.push(base.source);
+        out.cast.push(base.cast);
         for axis in full {
             let (a, z, s, w, e) = match *axis {
                 Axis::Base(b) => {
@@ -371,7 +369,6 @@ impl Recipe {
             out.src_start.push(w);
             out.src_extent.push(e);
         }
-        true
     }
 
     /// Whether joining along `axis` can share this array's members as they

@@ -64,13 +64,6 @@ pub enum Edge {
     Stop,
 }
 
-/// What a block keeps of a member: it, what was made of it, or nothing.
-pub enum Keep {
-    Member,
-    Made,
-    Neither,
-}
-
 /// No axis stacks the members.
 pub const UNSTACKED: u64 = 0;
 
@@ -331,21 +324,24 @@ impl Members {
         }
     }
 
-    /// The members `rows` as a block of `shape` and `dtype`: each as `make`
-    /// keeps it, given the member as this array holds it, its source and
-    /// cast already the block's, and room to make another.
+    /// The members `rows` as a block of `shape` and `dtype`: what `make`
+    /// puts onto the block of each, given the member as this array holds
+    /// it, its source and cast already the block's. For a `fill`,
+    /// sources a chunk keeps made are shared, and others are made with no
+    /// origin id, which only an array's id reads.
     pub fn block(
         &self,
         shape: Vec<i64>,
         dtype: CoordDType,
         (low, high): (usize, usize),
-        mut make: impl FnMut(&Member, &mut Member) -> Keep,
+        fill: bool,
+        mut make: impl FnMut(&Member, &mut Block),
     ) -> Result<Block> {
         let mut out = Block::empty(shape, dtype, Arc::from(vec![]), Arc::from(vec![]));
         // the sources the block reads, by part and code, made once each
         let mut wanted: Vec<(usize, usize)> = vec![];
         let mut casts: Vec<CoordDType> = vec![];
-        let blank = || Member {
+        let mut member = Member {
             source: 0,
             cast: None,
             out_start: vec![],
@@ -354,7 +350,9 @@ impl Members {
             src_start: vec![],
             src_extent: vec![],
         };
-        let (mut member, mut made) = (blank(), blank());
+        // the sources of the one chunk every member reads, where it keeps them
+        let mut shared: Option<(&Arc<Chunk>, Arc<[Source]>)> = None;
+        let mut one = true;
         for p in self.parts_over(low, high) {
             let (part, first) = (&self.parts[p], self.first_of(p));
             let (from, to) = (low.max(first), high.min(self.ends[p]));
@@ -362,6 +360,15 @@ impl Members {
                 continue;
             }
             let chunk = &part.chunk;
+            let kept = match fill {
+                true => chunk.made(to - from)?,
+                false => None,
+            };
+            match (kept, &shared) {
+                (Some(kept), None) if one => shared = Some((chunk, kept.clone())),
+                (Some(_), Some((other, _))) if Arc::ptr_eq(other, chunk) => {}
+                _ => one = false,
+            }
             let mut seen: Option<HashMap<usize, u32>> = None;
             let counted = chunk.sources_count_up();
             for local in part.lo + from - first..part.lo + to - first {
@@ -396,27 +403,31 @@ impl Members {
                         }
                     }
                 });
-                match make(&member, &mut made) {
-                    Keep::Member => out.push_ref(&member),
-                    Keep::Made => out.push_ref(&made),
-                    Keep::Neither => {}
-                }
+                make(&member, &mut out);
             }
         }
-        out.sources = Arc::from(self.sources(&wanted)?);
+        match shared.filter(|_| one) {
+            Some((_, kept)) => {
+                for s in out.source.iter_mut() {
+                    *s = wanted[*s as usize].1 as u32;
+                }
+                out.sources = kept;
+            }
+            None => out.sources = Arc::from(self.sources(&wanted, !fill)?),
+        }
         out.casts = Arc::from(casts);
         Ok(out)
     }
 
     /// The sources of parts' codes, made a chunk at a time.
-    fn sources(&self, wanted: &[(usize, usize)]) -> Result<Vec<Source>> {
+    fn sources(&self, wanted: &[(usize, usize)], ids: bool) -> Result<Vec<Source>> {
         // the wanted are in part order, a run of codes each
         let mut out = Vec::with_capacity(wanted.len());
         let mut codes = vec![];
         for (i, &(p, code)) in wanted.iter().enumerate() {
             codes.push(code);
             if wanted.get(i + 1).is_none_or(|next| next.0 != p) {
-                self.parts[p].chunk.sources(&codes, &mut out)?;
+                self.parts[p].chunk.sources(&codes, &mut out, ids)?;
                 codes.clear();
             }
         }

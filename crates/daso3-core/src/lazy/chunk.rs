@@ -2,6 +2,8 @@
 //! placed, which source it reads and through which cast, and the stored
 //! sources themselves as columns.
 
+use std::sync::{Arc, OnceLock};
+
 use super::block::{Block, Member};
 use super::columns::{Coded, Ints, Texts};
 use super::rows::Rows;
@@ -137,8 +139,8 @@ impl Stores {
         }
     }
 
-    /// Row `r`, made.
-    pub fn get(&self, r: usize) -> Stored {
+    /// Row `r`, made; with no origin id unless `ids`.
+    pub fn get(&self, r: usize, ids: bool) -> Stored {
         let plain = self
             .plain
             .binary_search_by_key(&r, |(at, _)| *at)
@@ -149,7 +151,10 @@ impl Stores {
             format: self.format.get(r),
             version: self.version.get(r),
             key: self.key.get(r),
-            origin_id: self.origin_id.get(r),
+            origin_id: match ids {
+                true => self.origin_id.get(r),
+                false => Arc::from(""),
+            },
             dtype: self.dtype.get(r).clone(),
             layout: self.layouts.as_ref().and_then(|l| l.get(r)),
             stat: self.stats.as_ref().and_then(|s| s.get(r)),
@@ -218,7 +223,13 @@ pub struct Chunk {
     cast: Coded<Option<CoordDType>>,
     kept: Option<Kept>,
     whole: Vec<Source>,
+    /// Every source made, kept once a fill has made them all (`made`).
+    made: OnceLock<Arc<[Source]>>,
 }
+
+/// A fill of some of a chunk's members makes and keeps all its sources
+/// where it has at most this many; a fill of all of them always does.
+const KEPT_SOURCES: usize = 1 << 16;
 
 impl Chunk {
     /// Members as columns: `place` each placement field on each axis, `source`
@@ -241,6 +252,7 @@ impl Chunk {
             cast,
             kept,
             whole,
+            made: OnceLock::new(),
         }
     }
 
@@ -346,8 +358,35 @@ impl Chunk {
         self.len <= 1 || self.source.counts_up()
     }
 
-    /// The sources of these codes, made, onto the end of `out`.
-    pub fn sources(&self, codes: &[usize], out: &mut Vec<Source>) -> Result<()> {
+    /// Every source, made once and kept, for a fill of `touched` of the
+    /// members: None where the chunk keeps none, its sources being rows of
+    /// an index (which a fill reads again each time), or many and only some
+    /// touched.
+    pub fn made(&self, touched: usize) -> Result<Option<&Arc<[Source]>>> {
+        if let Some(made) = self.made.get() {
+            return Ok(Some(made));
+        }
+        let count = self.kept.as_ref().map_or(0, Kept::len) + self.whole.len();
+        if self.reads_index() || (touched < self.len && count > KEPT_SOURCES) {
+            return Ok(None);
+        }
+        let mut all = Vec::with_capacity(count);
+        self.sources(&(0..count).collect::<Vec<_>>(), &mut all, true)?;
+        Ok(Some(self.made.get_or_init(|| Arc::from(all))))
+    }
+
+    /// Whether the members read rows of an index.
+    fn reads_index(&self) -> bool {
+        matches!(self.kept, Some(Kept::Index(_)))
+    }
+
+    /// The sources of these codes, made, onto the end of `out`; their
+    /// origin ids too where `ids`.
+    pub fn sources(&self, codes: &[usize], out: &mut Vec<Source>, ids: bool) -> Result<()> {
+        if let Some(made) = self.made.get() {
+            out.extend(codes.iter().map(|&c| made[c].clone()));
+            return Ok(());
+        }
         if let Some(Kept::Index(rows)) = &self.kept {
             // an index's members each read a row of their own
             let samples: Vec<i64> = (codes.iter())
@@ -366,7 +405,7 @@ impl Chunk {
         }
         let stored = self.kept.as_ref().map_or(0, Kept::len);
         out.extend(codes.iter().map(|&c| match &self.kept {
-            Some(Kept::Columns(stores)) if c < stored => Source::Stored(stores.get(c)),
+            Some(Kept::Columns(stores)) if c < stored => Source::Stored(stores.get(c, ids)),
             _ => self.whole[c - stored].clone(),
         }));
         Ok(())
@@ -435,7 +474,7 @@ mod tests {
             .collect();
         let stores = Stores::of(&rows.iter().collect::<Vec<_>>());
         for (r, row) in rows.iter().enumerate() {
-            let back = stores.get(r);
+            let back = stores.get(r, true);
             let same = (
                 &back.path,
                 &back.key,

@@ -196,6 +196,8 @@ pub fn tasked<'a>(
 /// The axis the output is cut along and the bounds of bands holding about
 /// `BAND_BYTES` of native work each: the first axis long enough for that
 /// many bands, so each band is one stretch of the output, else the longest.
+/// Along the axis members are laid along, bands start at member starts, so
+/// a member no longer than a band is read whole, by one thread.
 fn bands(block: &Block, native_bytes: i64) -> (usize, Vec<i64>) {
     let wanted = ((native_bytes + BAND_BYTES - 1) / BAND_BYTES).max(1);
     let shape = &block.shape;
@@ -206,10 +208,20 @@ fn bands(block: &Block, native_bytes: i64) -> (usize, Vec<i64>) {
     let length = shape.get(axis).copied().unwrap_or(1).max(1);
     let count = wanted.min(length);
     let step = (length + count - 1) / count;
-    let mut bounds: Vec<i64> = (0..count)
-        .map(|k| k * step)
-        .filter(|&b| b < length)
-        .collect();
+    let mut bounds = vec![0];
+    if block.len() > 1 && block.concat_axis() == Some(axis) {
+        for m in 0..block.len() {
+            let (start, stop) = (block.out_start(m)[axis], block.out_stop(m)[axis]);
+            // a member longer than a band is cut at whole bands from its start
+            for at in (start..stop).step_by(step as usize) {
+                if at - bounds[bounds.len() - 1] >= step {
+                    bounds.push(at);
+                }
+            }
+        }
+    } else {
+        bounds.extend((1..count).map(|k| k * step).take_while(|&b| b < length));
+    }
     bounds.push(length);
     (axis, bounds)
 }
@@ -238,5 +250,83 @@ fn cut(block: &Block, m: usize, axis: usize, bounds: &[i64], bands: &mut [Vec<Pi
         };
         (piece.start[axis], piece.stop[axis]) = (low, high);
         bands[band].push(piece);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::lazy::block::Member;
+    use crate::lazy::cases::dt;
+    use crate::lazy::fill::NoReaders;
+    use crate::lazy::source::Memory;
+
+    /// Members of one array in memory laid end to end along axis 1, each
+    /// `widths` long, in an output of two rows of 8-byte samples.
+    fn laid(widths: &[i64]) -> Block {
+        let widest = *widths.iter().max().unwrap();
+        let bytes = Arc::new(vec![0u8; 2 * widest as usize * 8]);
+        let memory = Memory::new(
+            bytes,
+            0,
+            vec![2, widest as usize],
+            vec![widest as isize * 8, 8],
+            dt("<i8"),
+            "".into(),
+        );
+        let total = widths.iter().sum();
+        let sources = Arc::from(vec![Source::Memory(memory.unwrap())]);
+        let mut block = Block::empty(vec![2, total], dt("<i8"), sources, Arc::from(vec![]));
+        let mut at = 0;
+        for &width in widths {
+            block.push(Member {
+                source: 0,
+                cast: None,
+                out_start: vec![0, at],
+                out_stop: vec![2, at + width],
+                src_axis: vec![0, 1],
+                src_start: vec![0, 0],
+                src_extent: vec![2, widest],
+            });
+            at += width;
+        }
+        block
+    }
+
+    /// Each member's pieces, as (start, stop) along axis 1.
+    fn pieces(block: &Block) -> Vec<Vec<(i64, i64)>> {
+        let work = plan(block, &NoReaders);
+        let mut out = vec![vec![]; block.len()];
+        for piece in work.bands.iter().flatten() {
+            out[piece.member].push((piece.start[1], piece.stop[1]));
+        }
+        out.iter_mut().for_each(|p| p.sort_unstable());
+        out
+    }
+
+    #[test]
+    fn bands_along_the_joined_axis_keep_members_whole() {
+        // 64 MB in members of 100,000 samples: bands of 250,000 samples
+        let block = laid(&[100_000; 40]);
+        for (m, found) in pieces(&block).iter().enumerate() {
+            let start = m as i64 * 100_000;
+            assert_eq!(found, &[(start, start + 100_000)], "member {m}");
+        }
+        // a member longer than a band is cut at whole bands from its start
+        let block = laid(&[100_000, 600_000, 100_000, 100_000, 100_000]);
+        let found = pieces(&block);
+        assert_eq!(found[0], [(0, 100_000)]);
+        let step = 1_000_000 / 4;
+        assert_eq!(
+            found[1],
+            [
+                (100_000, 100_000 + step),
+                (100_000 + step, 100_000 + 2 * step),
+                (100_000 + 2 * step, 700_000)
+            ]
+        );
+        assert!(found[2..].iter().all(|p| p.len() == 1));
     }
 }

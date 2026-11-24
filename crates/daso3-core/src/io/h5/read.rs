@@ -12,6 +12,7 @@ use super::tree::DsInfo;
 use super::values::Elem;
 use super::{Decline, Result, bytes_of};
 use crate::lazy::jobs::for_rows;
+use crate::lazy::source::Layout;
 use hdf5_reader::Dataset;
 
 /// The item size and byte order of a dataset this reads.
@@ -100,24 +101,13 @@ fn read_window(
     native: bool,
 ) -> Result<()> {
     let (item, big) = numbers(info)?;
-    let shape = &info.shape;
-    let inside = windows.len() == shape.len()
-        && windows
-            .iter()
-            .zip(shape)
-            .all(|((a, z), n)| a <= z && z <= n);
-    if !inside {
-        return Err(Decline::new("a window past the stored extent"));
-    }
-    let count: Vec<u64> = windows.iter().map(|(a, z)| z - a).collect();
-    if out.len() != bytes_of(&count, item)? {
-        return Err(Decline::new("a buffer of another size"));
-    }
+    let count = counts(&info.shape, windows, item, out)?;
     if out.is_empty() {
         return Ok(());
     }
-    let read = if info.layout.is_some() {
-        plain_rows(file, info, windows, &count, item, out)
+    let read = if let Some(layout) = &info.layout {
+        let read_at = |buf: &mut [u8], at: u64| file.read_at(buf, at);
+        by_offsets(read_at, layout, &info.shape, windows, item, out)
     } else {
         match info.stored.as_ref().map(|s| &s.layout) {
             Some(DataLayout::Chunked { .. }) => chunked(file, ds, info, windows, &count, item, out),
@@ -131,53 +121,114 @@ fn read_window(
     Ok(())
 }
 
-/// The window's rows at full width by plain reads, then its box of them.
-fn plain_rows(
-    file: &File,
-    info: &DsInfo,
+/// The lengths of a window inside an array of `shape`, of which `out` holds
+/// exactly the window.
+fn counts(shape: &[u64], windows: &[(u64, u64)], item: usize, out: &[u8]) -> Result<Vec<u64>> {
+    let inside = windows.len() == shape.len()
+        && windows
+            .iter()
+            .zip(shape)
+            .all(|((a, z), n)| a <= z && z <= n);
+    if !inside {
+        return Err(Decline::new("a window past the stored extent"));
+    }
+    let count: Vec<u64> = windows.iter().map(|(a, z)| z - a).collect();
+    if out.len() != bytes_of(&count, item)? {
+        return Err(Decline::new("a buffer of another size"));
+    }
+    Ok(count)
+}
+
+/// A stretch of a row is read alone where reading it with its whole rows
+/// would read at least this many bytes more for it.
+const SKIP_BYTES: u64 = 4096;
+
+/// Read a window of a C-ordered array of `shape` whose rows a layout
+/// locates, as stored, by plain reads through `read_at`: runs of its rows,
+/// or, where it takes part of each row and the rest is worth skipping,
+/// each stretch of a row straight into `out`; else its rows at full width,
+/// then its box of them. `out` holds exactly the window.
+pub fn by_offsets(
+    read_at: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
+    layout: &Layout,
+    shape: &[u64],
     windows: &[(u64, u64)],
-    count: &[u64],
     item: usize,
     out: &mut [u8],
 ) -> Result<()> {
-    let layout = info.layout.as_ref().expect("a plain layout");
-    let shape = &info.shape;
-    let row = bytes_of(&shape[1..], item)?;
-    let (r0, r1) = windows[0];
-    let per = layout.chunk_rows as u64;
-    let trailing_whole = windows[1..]
-        .iter()
-        .zip(&shape[1..])
-        .all(|((a, z), n)| *a == 0 && z == n);
-    let mut scratch = if trailing_whole {
-        vec![]
-    } else {
-        vec![0u8; bytes_of(&[r1 - r0], row)?]
-    };
-    let rows: &mut [u8] = if trailing_whole { out } else { &mut scratch };
-    let (mut done, mut r) = (0usize, r0);
-    while r < r1 {
+    let count = counts(shape, windows, item, out)?;
+    let per = u64::try_from(layout.chunk_rows).unwrap_or(0);
+    if out.is_empty() {
+        return Ok(());
+    }
+    if shape.is_empty() || per == 0 {
+        return Err(Decline::new("a layout of no rows"));
+    }
+    let mut strides = vec![item as u64; shape.len()];
+    for a in (0..shape.len() - 1).rev() {
+        strides[a] = strides[a + 1]
+            .checked_mul(shape[a + 1])
+            .ok_or_else(|| Decline::new("a size past the address space"))?;
+    }
+    // where row r starts, and `inner` bytes into it
+    let row_at = |r: u64, inner: u64| -> Result<u64> {
         let chunk = r / per;
-        let end = ((chunk + 1) * per).min(r1);
-        let base = *usize::try_from(chunk)
+        let into = (r - chunk * per).checked_mul(strides[0]);
+        usize::try_from(chunk)
             .ok()
             .and_then(|c| layout.offsets.get(c))
-            .ok_or_else(|| Decline::new("a row past the layout"))?;
+            .and_then(|&base| u64::try_from(base).ok())
+            .and_then(|base| base.checked_add(into?)?.checked_add(inner))
+            .ok_or_else(|| Decline::new("a row past the layout"))
+    };
+    let read = |buf: &mut [u8], at: u64| read_at(buf, at).map_err(|e| Decline::new(e.to_string()));
+    // the last axis the window takes part of: a stretch spans its part
+    let last = (1..shape.len())
+        .rev()
+        .find(|&a| windows[a] != (0, shape[a]))
+        .unwrap_or(0);
+    if last > 0 && (shape[last] - count[last]) * strides[last] >= SKIP_BYTES {
+        let stretch = (count[last] * strides[last]) as usize;
+        let starts: Vec<i64> = windows[..=last].iter().map(|w| w.0 as i64).collect();
+        let stops: Vec<i64> = windows[..=last].iter().map(|w| w.1 as i64).collect();
+        let (mut done, mut found) = (0, Ok(()));
+        for_rows(&starts, &stops, |index| {
+            let inner: u64 = index[1..]
+                .iter()
+                .zip(&strides[1..])
+                .map(|(&i, s)| i as u64 * s)
+                .sum();
+            if found.is_ok() {
+                found = row_at(index[0] as u64, inner)
+                    .and_then(|at| read(&mut out[done..done + stretch], at));
+                done += stretch;
+            }
+        });
+        return found;
+    }
+    let row =
+        usize::try_from(strides[0]).map_err(|_| Decline::new("a row past the address space"))?;
+    let (r0, r1) = windows[0];
+    let mut scratch = match last {
+        0 => vec![],
+        _ => vec![0u8; bytes_of(&[r1 - r0], row)?],
+    };
+    let rows: &mut [u8] = if last == 0 { out } else { &mut scratch };
+    let (mut done, mut r) = (0usize, r0);
+    while r < r1 {
+        let end = ((r / per + 1) * per).min(r1);
         let len = (end - r) as usize * row;
-        let at = base as u64 + (r - chunk * per) * row as u64;
-        file.read_at(&mut rows[done..done + len], at)
-            .map_err(|e| Decline::new(e.to_string()))?;
+        read(&mut rows[done..done + len], row_at(r, 0)?)?;
         done += len;
         r = end;
     }
-    if !trailing_whole {
-        let rows = &scratch;
-        let mut src_shape = shape.clone();
+    if last > 0 {
+        let mut src_shape = shape.to_vec();
         src_shape[0] = r1 - r0;
         let mut from: Vec<u64> = windows.iter().map(|w| w.0).collect();
         from[0] = 0;
         let to = vec![0u64; shape.len()];
-        copy_region(rows, &src_shape, &from, out, count, &to, count, item);
+        copy_region(&scratch, &src_shape, &from, out, &count, &to, &count, item);
     }
     Ok(())
 }
@@ -322,5 +373,92 @@ mod tests {
         let mut buf = vec![1, 2, 3, 4];
         swap(&mut buf, 2);
         assert_eq!(buf, [2, 1, 4, 3]);
+    }
+
+    #[test]
+    fn plain_reads_give_every_window() {
+        // Arrays of u32 samples numbering their place, stored in chunks of
+        // rows laid out in reverse with a gap before each, read through
+        // windows of whole rows, short and long stretches of rows, and none.
+        let mut seed = 7u64;
+        let mut below = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for case in 0..400 {
+            let shape: Vec<u64> = match case % 3 {
+                0 => vec![1 + below(9), 1 + below(3000)],
+                1 => vec![1 + below(6), 1 + below(5), 1 + below(700)],
+                _ => vec![1 + below(40)],
+            };
+            let size: u64 = shape.iter().product();
+            let row = size / shape[0] * 4;
+            let per = 1 + below(shape[0]);
+            let chunks = shape[0].div_ceil(per);
+            let mut file = vec![0xeeu8; 16];
+            let mut offsets = vec![0i64; chunks as usize];
+            for c in (0..chunks).rev() {
+                file.extend([0xee; 5]);
+                offsets[c as usize] = file.len() as i64;
+                let rows = c * per..((c + 1) * per).min(shape[0]);
+                for k in rows.start * row / 4..rows.end * row / 4 {
+                    file.extend((k as u32).to_le_bytes());
+                }
+            }
+            let layout = Layout {
+                offsets,
+                chunk_rows: per as i64,
+            };
+            let windows: Vec<(u64, u64)> = shape
+                .iter()
+                .map(|&n| match below(3) {
+                    0 => (0, n),
+                    _ => {
+                        let a = below(n + 1);
+                        (a, a + below(n - a + 1))
+                    }
+                })
+                .collect();
+            let count: Vec<u64> = windows.iter().map(|(a, z)| z - a).collect();
+            let mut want = vec![];
+            let starts: Vec<i64> = windows.iter().map(|w| w.0 as i64).collect();
+            let stops: Vec<i64> = windows.iter().map(|w| w.1 as i64).collect();
+            for_rows(&starts, &stops, |index| {
+                let mut at = 0;
+                for (i, n) in index.iter().zip(&shape) {
+                    at = at * n + *i as u64;
+                }
+                for k in 0..*count.last().unwrap() {
+                    want.extend(((at + k) as u32).to_le_bytes());
+                }
+            });
+            let mut out = vec![0u8; want.len()];
+            let read_at = |buf: &mut [u8], at: u64| {
+                let at = at as usize;
+                buf.copy_from_slice(&file[at..at + buf.len()]);
+                Ok(())
+            };
+            by_offsets(read_at, &layout, &shape, &windows, 4, &mut out).unwrap();
+            assert_eq!(out, want, "{shape:?} {windows:?} by {per}");
+        }
+        // a window or buffer that does not fit, and a layout of no rows
+        let layout = Layout {
+            offsets: vec![0],
+            chunk_rows: 2,
+        };
+        let read_at = |_: &mut [u8], _: u64| Ok(());
+        let mut out = vec![0u8; 8];
+        assert!(by_offsets(read_at, &layout, &[2], &[(0, 3)], 4, &mut out).is_err());
+        assert!(by_offsets(read_at, &layout, &[3], &[(0, 3)], 4, &mut out).is_err());
+        let none = Layout {
+            offsets: vec![0],
+            chunk_rows: 0,
+        };
+        assert!(by_offsets(read_at, &none, &[2], &[(0, 2)], 4, &mut out).is_err());
+        let past = Layout {
+            offsets: vec![0],
+            chunk_rows: 1,
+        };
+        assert!(by_offsets(read_at, &past, &[2], &[(0, 2)], 4, &mut out).is_err());
     }
 }

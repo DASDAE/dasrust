@@ -187,10 +187,15 @@ impl Prepared<'_> {
         let layout = Layout::of(block);
         let declined: Mutex<Vec<usize>> = Mutex::new(vec![]);
         let natives = |band: usize| {
+            let mut scratch = vec![];
             for piece in &work.bands[band] {
                 let how = work.natives[piece.member].as_ref().expect("a native piece");
+                let read = Reading {
+                    readers,
+                    scratch: &mut scratch,
+                };
                 // SAFETY: the piece is inside its member's box, inside the output.
-                if !unsafe { fill_piece(block, piece, how, dest, &layout, readers) } {
+                if !unsafe { fill_piece(block, piece, how, dest, &layout, read) } {
                     let mut declined = locked(&declined);
                     declined.push(piece.member);
                 }
@@ -300,8 +305,20 @@ fn out_strides(axes: &[i64], strides: &[isize]) -> Vec<isize> {
         .collect()
 }
 
-/// Read a piece of a stored member natively and place it; false where the
-/// reader declines.
+/// A plain stored array (one a layout locates) is read this many bytes at
+/// a time at most, so each run of rows is still in cache when it is
+/// placed.
+pub(super) const RUN_BYTES: usize = 1 << 18;
+
+/// What reads a band's stored pieces: the native readers, and the buffer
+/// each run is read into, kept for the band.
+struct Reading<'a> {
+    readers: &'a dyn Readers,
+    scratch: &'a mut Vec<u8>,
+}
+
+/// Read a piece of a stored member natively and place it, a run of rows
+/// at a time; false where the reader declines.
 ///
 /// # Safety
 /// The piece is inside its member's box, which is inside the output.
@@ -311,7 +328,7 @@ unsafe fn read_piece(
     plan: Option<&Plan>,
     dest: &Dest,
     layout: &Layout,
-    readers: &dyn Readers,
+    read: Reading<'_>,
 ) -> bool {
     let m = piece.member;
     let Source::Stored(stored) = block.source_of(m) else {
@@ -327,19 +344,47 @@ unsafe fn read_piece(
         }
     }
     let item = stored.dtype.dtype.itemsize();
-    let count: i64 = windows.iter().map(|(a, z)| z - a).product();
-    let mut buf = vec![0u8; count as usize * item];
-    if !readers.read(stored, &windows, &mut buf) {
-        return false;
-    }
     let mut strides = vec![item as isize; rank];
     for s in (0..rank.saturating_sub(1)).rev() {
         strides[s] = strides[s + 1] * (windows[s + 1].1 - windows[s + 1].0) as isize;
     }
+    // runs of the first stored axis's rows, where reading them apart costs
+    // no more than reading them together
+    let rows = windows.first().map_or(1, |(a, z)| (z - a) as usize);
+    let row = strides.first().map_or(item, |&s| s as usize);
+    let per = if stored.layout.is_some() {
+        (RUN_BYTES / row.max(1)).max(1)
+    } else {
+        rows.max(1)
+    };
+    let first = axes.iter().position(|&s| s == 0);
     let strides = out_strides(axes, &strides);
-    // SAFETY: the buffer holds the piece's window, the piece is in the output.
-    unsafe { copy_box(piece, buf.as_ptr(), &strides, plan, dest, layout) };
-    true
+    let mut part = piece.clone();
+    let mut done = 0;
+    loop {
+        let count = per.min(rows - done);
+        let mut run = windows.clone();
+        if let (Some(a), Some(w)) = (first, run.first_mut()) {
+            w.0 += done as i64;
+            w.1 = w.0 + count as i64;
+            part.start[a] = piece.start[a] + done as i64;
+            part.stop[a] = part.start[a] + count as i64;
+        }
+        let bytes = count * row;
+        if read.scratch.len() < bytes {
+            *read.scratch = vec![0; bytes];
+        }
+        let buf = &mut read.scratch[..bytes];
+        if !read.readers.read(stored, &run, buf) {
+            return false;
+        }
+        // SAFETY: the buffer holds the run's window, the run is in the piece.
+        unsafe { copy_box(&part, buf.as_ptr(), &strides, plan, dest, layout) };
+        done += count;
+        if done >= rows {
+            return true;
+        }
+    }
 }
 
 /// Fill one piece natively; false where a reader declines it.
@@ -352,12 +397,12 @@ unsafe fn fill_piece(
     how: &Native,
     dest: &Dest,
     layout: &Layout,
-    readers: &dyn Readers,
+    read: Reading<'_>,
 ) -> bool {
     let plan = match how {
         // SAFETY: the caller's contract.
         Native::Read(plan) => {
-            return unsafe { read_piece(block, piece, plan.as_ref(), dest, layout, readers) };
+            return unsafe { read_piece(block, piece, plan.as_ref(), dest, layout, read) };
         }
         Native::Fill(sample) => {
             let pattern: Vec<u8> = sample.repeat(row_length(piece));

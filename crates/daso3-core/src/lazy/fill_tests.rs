@@ -1,15 +1,18 @@
 //! Fills against the dense reference: every generated recipe and its views
-//! fill as numpy would hold them, abutting windows read once, a changed
-//! file is refused or read again, and large fills run on the pool.
+//! fill as numpy would hold them, read by the host or natively, abutting
+//! windows read once, plain arrays read in runs, a changed file is refused
+//! or read again, and large fills run on the pool.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::block::{Block, Member};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, stored};
-use super::fill::{Dest, Host, Place, Strided, fill};
+use super::fill::{Dest, Host, Place, RUN_BYTES, Readers, Strided, fill, prepare};
 use super::jobs::Task;
 use super::recipe::Recipe;
-use super::source::{Memory, OnChange, Source, Stat};
+use super::source::{Layout, Memory, OnChange, Source, Stat, Stored};
 use super::validate::validate;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind};
@@ -34,12 +37,53 @@ impl Host for MapHost {
     }
 }
 
+/// A native reader of stored arrays held by path, declining some paths,
+/// counting its reads and the largest.
+#[derive(Default)]
+struct MapReaders {
+    arrays: HashMap<String, Dense>,
+    declines: Vec<String>,
+    reads: AtomicUsize,
+    largest: AtomicUsize,
+}
+
+impl Readers for MapReaders {
+    fn claims(&self, stored: &Stored) -> bool {
+        self.arrays.contains_key(&*stored.path)
+    }
+
+    fn read(&self, stored: &Stored, windows: &[(i64, i64)], out: &mut [u8]) -> bool {
+        if self.declines.iter().any(|p| **p == *stored.path) {
+            return false;
+        }
+        let window = self.arrays[&*stored.path].slice(windows);
+        let bytes: Vec<u8> = window.values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        out.copy_from_slice(&bytes);
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.largest.fetch_max(out.len(), Ordering::Relaxed);
+        true
+    }
+}
+
 fn filled(recipe: &Recipe, host: &mut MapHost) -> Result<Dense, Error> {
     let shape = recipe.shape();
     let count: i64 = shape.iter().product();
     let mut values = vec![0i64; count as usize];
     let dest = unsafe { Dest::new(values.as_mut_ptr().cast(), values.len() * 8) };
     fill(recipe, &dest, host)?;
+    Ok(Dense { shape, values })
+}
+
+fn read_natively(
+    recipe: &Recipe,
+    host: &mut MapHost,
+    readers: &MapReaders,
+) -> Result<Dense, Error> {
+    let shape = recipe.shape();
+    let count: i64 = shape.iter().product();
+    let mut values = vec![0i64; count as usize];
+    let dest = unsafe { Dest::new(values.as_mut_ptr().cast(), values.len() * 8) };
+    prepare(recipe)?.run_with(&dest, host, readers)?;
     Ok(Dense { shape, values })
 }
 
@@ -61,6 +105,95 @@ fn fills_agree_with_numpy() {
             let mut expected = evaluate(&recipe.block(), &host);
             expected.shape = recipe.shape();
             assert_eq!(got, expected, "seed {seed} step {depth}");
+        }
+    }
+}
+
+#[test]
+fn native_reads_agree_with_numpy() {
+    for seed in 0..1_000 {
+        let Case {
+            recipe,
+            dense,
+            mut host,
+        } = case(seed);
+        let mut rng = Rng(seed ^ 0x5a5a);
+        // every third stored array declined, which the host then reads
+        let declines = host.arrays.keys().filter(|_| rng.below(3) == 0).cloned();
+        let readers = MapReaders {
+            arrays: host.arrays.clone(),
+            declines: declines.collect(),
+            ..MapReaders::default()
+        };
+        let (mut recipe, mut dense) = (recipe, dense);
+        for depth in 0..1 + rng.below(4) {
+            let got = read_natively(&recipe, &mut host, &readers);
+            let got = got.unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+            assert_eq!(got, dense, "seed {seed} step {depth}");
+            (recipe, dense) = step(&mut rng, &recipe, &dense);
+        }
+    }
+}
+
+#[test]
+fn plain_arrays_are_read_in_runs() {
+    // Two stored arrays of 600 rows by 100, transposed and laid end to end
+    // along the output's last axis.
+    let (rows, cols) = (600, 100);
+    let arrays: Vec<Dense> = (0..2)
+        .map(|k| Dense::build(vec![rows, cols], |i| k * 1_000_000 + i[0] * 1_000 + i[1]))
+        .collect();
+    let expected = arrays[0]
+        .transpose(&[1, 0])
+        .concat(&arrays[1].transpose(&[1, 0]), 1);
+    for plain in [false, true] {
+        let sources: Vec<Source> = ["a", "b"]
+            .iter()
+            .map(|path| {
+                let mut source = stored(path);
+                source.layout = plain.then(|| Layout {
+                    offsets: vec![0],
+                    chunk_rows: rows,
+                });
+                Source::Stored(source)
+            })
+            .collect();
+        let mut block = Block::empty(
+            vec![cols, 2 * rows],
+            dt("<i8"),
+            Arc::from(sources),
+            Arc::from(vec![]),
+        );
+        for k in 0..2 {
+            block.push(Member {
+                source: k as u32,
+                cast: None,
+                out_start: vec![0, k * rows],
+                out_stop: vec![cols, (k + 1) * rows],
+                src_axis: vec![1, 0],
+                src_start: vec![0, 0],
+                src_extent: vec![cols, rows],
+            });
+        }
+        let readers = MapReaders {
+            arrays: HashMap::from([
+                ("a".into(), arrays[0].clone()),
+                ("b".into(), arrays[1].clone()),
+            ]),
+            ..MapReaders::default()
+        };
+        let mut host = MapHost::default();
+        let got = read_natively(&Recipe::new(block), &mut host, &readers).unwrap();
+        assert_eq!(got, expected, "plain {plain}");
+        assert_eq!(host.reads, 0);
+        let (reads, largest) = (readers.reads.into_inner(), readers.largest.into_inner());
+        let whole = (rows * cols * 8) as usize;
+        if plain {
+            let per = RUN_BYTES / (cols as usize * 8);
+            assert_eq!(reads, 2 * (rows as usize).div_ceil(per));
+            assert!(largest <= RUN_BYTES);
+        } else {
+            assert_eq!((reads, largest), (2, whole));
         }
     }
 }

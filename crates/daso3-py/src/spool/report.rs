@@ -376,7 +376,8 @@ fn arrayed<'py>(
 
 /// The unit of each cell's missing step: dascore holds each kind's steps
 /// in its own dtype (`_as_kind`), and steps the frame holds as objects,
-/// missing throughout a kind's rows, coerce to seconds.
+/// missing throughout a kind's rows and the segments cut from them, coerce
+/// to seconds.
 fn nat_units(frame: &Bound<'_, PyAny>, rep: &Report, column: &str) -> PyResult<Vec<&'static str>> {
     let steps = frame.get_item(column)?;
     let objects = steps.getattr("dtype")?.getattr("kind")?.eq("O")?;
@@ -388,7 +389,7 @@ fn nat_units(frame: &Bound<'_, PyAny>, rep: &Report, column: &str) -> PyResult<V
     for cell in rep
         .cells
         .iter()
-        .filter(|c| c.rows.iter().any(|&i| stated[i]))
+        .filter(|c| !c.step.is_nan() || c.rows.iter().any(|&i| stated[i]))
     {
         stepped.push(cell.family);
     }

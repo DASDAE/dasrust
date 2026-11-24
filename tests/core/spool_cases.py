@@ -557,8 +557,7 @@ def _plan_accident(case, done, step) -> bool:
     if not any(s[0] in ("chunk", "concatenate") and "time" in s[1] for s in done):
         return False
     held = [p for p, _ in _held(case, done) if "time" in p["dims"]]
-    joined = any(s[0] == "union" for s in done)
-    return joined or any(p["time"][0] == "timedelta64[ns]" for p in held)
+    return any(p["time"][0] == "timedelta64[ns]" for p in held)
 
 
 def run_spool_chain(dc, case, steps, root=None):

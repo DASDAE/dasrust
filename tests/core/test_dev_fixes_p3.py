@@ -237,6 +237,44 @@ class TestReplannedLabels:
         both(planned)
 
 
+class TestReplannedLabelsOnce:
+    """A collapse's member reads its labels from its own source, the one
+    coordinate, in its own units.
+    """
+
+    def test_members_in_other_units(self):
+        """Labels in centimetres beside metres, converted once."""
+
+        def planned(dc):
+            patches = [
+                dc.Patch(
+                    data=np.zeros(4),
+                    coords={"distance": np.array(x)},
+                    dims=("distance",),
+                ).set_units(distance=u)
+                for x, u in (([-5.0, -4, -2, -1], "m"), ([0.0, 100, 300, 400], "cm"))
+            ]
+            out = dc.spool(patches).concatenate(distance=None)
+            out = out.chunk(distance=2, keep_partial=True)
+            return out.get_contents(), list(out), len(out.select(distance=(1, 4)))
+
+        both(planned)
+
+    def test_riders_in_units_that_do_not_join(self):
+        """A rider the output could not join is not read."""
+
+        def planned(dc):
+            patches = []
+            for x, units in (([0.0, 1, 3, 4], "m"), ([5.0, 6, 8, 9], "s")):
+                coords = {"x": np.array(x), "label": ("x", np.arange(4.0))}
+                patch = dc.Patch(data=np.zeros(4), coords=coords, dims=("x",))
+                patches.append(patch.set_units(label=units))
+            out = dc.spool(patches).concatenate(x=None).chunk(x=2, keep_partial=True)
+            return out.get_contents(), list(out)
+
+        both(planned)
+
+
 class TestRiderIdentity:
     """A coordinate's identity is a value identity or none (the frame's
     `_{name}_def_key`).
@@ -266,16 +304,22 @@ def _coverage_of(*kinds):
         "dates": np.datetime64("2024-01-02", "ns") + np.array([0, 1, 3, 4]) * ms,
         "numbers": np.array([0.1, 0.5, 1.5]),
         "number grid": np.arange(3) * 0.1,
+        "date grid": np.datetime64("2024-01-02", "ns") + np.arange(4) * ms,
     }
 
     def coverage(dc):
+        held = dict(labels)
+        held["duration runs"] = _in_runs(
+            dc, np.arange(4) * ms + held["durations"][0], 8 * ms
+        )
         patches = [
             dc.Patch(
-                data=np.zeros(len(labels[k])),
-                coords={"time": labels[k]},
+                data=np.zeros(len(held[k])),
+                coords={"time": held[k]},
                 dims=("time",),
+                attrs={"tag": str(n)},
             )
-            for k in kinds
+            for n, k in enumerate(kinds)
         ]
         return dc.spool(patches).get_coverage("time")
 
@@ -295,6 +339,7 @@ class TestCoverageSteps:
             ("dates", "durations"),
             ("durations", "numbers", "number grid"),
             ("numbers", "number grid"),
+            ("durations", "duration runs", "number grid", "date grid"),
         ],
     )
     def test_missing_steps(self, kinds):

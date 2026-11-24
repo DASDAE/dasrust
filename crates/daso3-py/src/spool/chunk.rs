@@ -319,8 +319,20 @@ pub fn spool_chunk<'py>(
         Default::default()
     } else {
         let rows = daso3_core::plan::labels::stepless_rows(&rel, &name, !local, &runs);
-        let (from, rows) = over.read_at(&rows);
-        reads.labels(py, s.get(), from, &name, &rows)?
+        let (from, at) = over.read_at(&rows);
+        let joined = matches!(&s.get().source, Source::Plan(p) if p.plan.mode == Mode::Concat);
+        if collapsing && joined {
+            // a concatenation's member, whole and in its own units, reads
+            // the one coordinate from its own source (`_planned_manager`),
+            // counting the files its output's read opens
+            for &(_, k) in &at {
+                reads.count(s.get(), from, k, &name);
+            }
+            let own: Vec<(usize, usize)> = rows.iter().map(|&i| (i, i)).collect();
+            reads.labels(py, over.parent.get(), &rel, &name, &own)?
+        } else {
+            reads.labels(py, s.get(), from, &name, &at)?
+        }
     };
     reads.warn(py)?;
     let args = Args {
@@ -464,8 +476,7 @@ impl Reads {
         i: usize,
         name: &str,
     ) -> PyResult<Option<daso3_core::coords::Coord>> {
-        self.names.insert(name.to_string());
-        files_read(s, rel, i, name, &mut self.files);
+        self.count(s, rel, i, name);
         let patch = match super::load::patch(py, s, rel, i) {
             Ok(patch) => patch,
             Err(e) if super::load::missing(py, &e)? => {
@@ -480,6 +491,12 @@ impl Reads {
         let manager = manager.cast::<crate::manager::Manager>()?;
         let found = manager.get().inner.entries.iter().find(|e| e.name == name);
         Ok(found.map(|e| e.coord.clone()))
+    }
+
+    /// Count reading row `i`'s coordinate `name` among the reads.
+    fn count(&mut self, s: &State, rel: &Relation, i: usize, name: &str) {
+        self.names.insert(name.to_string());
+        files_read(s, rel, i, name, &mut self.files);
     }
 }
 

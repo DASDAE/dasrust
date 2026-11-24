@@ -2,9 +2,9 @@
 //! records in, sources out or renamed, the patch-row floor, and the
 //! `meta_data` marks of a first update and its decode.
 //!
-//! Inserts mute the counting triggers on this connection and count the
-//! block with one statement per table, as dascore's writer does; other
-//! connections keep their triggers.
+//! Inserts mute the counting and span triggers on this connection, then
+//! count the block and widen the time span with one statement each, as
+//! dascore's writer does; other connections keep their triggers.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +16,7 @@ use crate::ids::json::Json;
 use crate::index::ingest::{Key, UnitPlan};
 use crate::index::names;
 use crate::index::records::{Attr, Coord, Source, Value};
-use crate::index::schema::{self, Store, count_variants_added, quote};
+use crate::index::schema::{self, Store, count_variants_added, quote, widen_time_span};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Kind};
 
@@ -337,6 +337,7 @@ pub fn write(conn: &Connection, records: &[Source], plan: &UnitPlan, now: i64) -
             [end_row - first_row],
         )?;
         conn.execute(&count_variants_added(), [first_row, end_row])?;
+        conn.execute(&widen_time_span(), [first_row, end_row])?;
         Ok(())
     })();
     conn.set_db_config(trigger, true)?;
@@ -558,12 +559,13 @@ fn update_patches_of(conn: &Connection, sets: &str, values: &[Sql], rows: &[i64]
 }
 
 /// Delete every source and definition, as before a first scan; the mark
-/// becomes -1, so the next update knows the index held an archive.
+/// becomes -1, so the next update knows the index held an archive, and the
+/// time span 0.
 pub fn clear(conn: &Connection) -> Result<()> {
     floor(conn)?;
     conn.execute_batch(
         "DELETE FROM sources; DELETE FROM coord_runs; DELETE FROM coord_defs; \
-         UPDATE meta_data SET last_indexed_ns = -1;",
+         UPDATE meta_data SET last_indexed_ns = -1, max_time_span = 0;",
     )?;
     Ok(())
 }
@@ -594,7 +596,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dascore_spool_index', 39, '', 0, 0, 'null', 0.5)",
+            "INSERT INTO meta_data VALUES ('dascore_spool_index', 41, '', 0, 0, 'null', 0.5, 0)",
             [],
         )
         .unwrap();

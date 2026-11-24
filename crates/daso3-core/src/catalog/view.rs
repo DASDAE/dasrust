@@ -50,6 +50,12 @@ pub trait Base: Send + Sync {
     fn by_time(&self, _preds: &[Pred]) -> Result<Option<Vec<i64>>> {
         Ok(None)
     }
+    /// The row at position `at` of every row in that order, read without
+    /// the others; `Some(None)` past the last, None where the base cannot
+    /// read it so.
+    fn by_time_at(&self, _at: usize) -> Result<Option<Option<i64>>> {
+        Ok(None)
+    }
 }
 
 /// What a view composes.
@@ -233,13 +239,24 @@ impl View {
         if let Some(rel) = self.matched.get() {
             return Ok(Some(Arc::new(rel.rows.patch_row.values().to_vec())));
         }
-        match (&self.spec.ids, &self.spec.order) {
-            (Some(ids), None) => {
-                let all = self.base.count(&self.spec.preds, Some(ids))? == ids.len();
-                return Ok(all.then(|| ids.clone()));
+        if let Some(ids) = &self.spec.ids {
+            if self.spec.order.is_some() {
+                return Ok(None);
             }
-            (Some(_), Some(_)) => return Ok(None),
-            (None, _) => {}
+            let all = self.base.count(&self.spec.preds, Some(ids))? == ids.len();
+            return Ok(all.then(|| ids.clone()));
+        }
+        if !self.in_base_time_order()? {
+            return Ok(None);
+        }
+        Ok(self.base.by_time(&self.spec.preds)?.map(Arc::new))
+    }
+
+    /// Whether the view presents its base's candidates as they are, in the
+    /// base's time order: no selections, patterns or fixed ids.
+    fn in_base_time_order(&self) -> Result<bool> {
+        if !self.spec.log.is_empty() || self.spec.has_patterns() || self.spec.ids.is_some() {
+            return Ok(false);
         }
         let order = self
             .spec
@@ -247,10 +264,28 @@ impl View {
             .clone()
             .or_else(|| self.base.default_order());
         let by_time = matches!(&order, Some(Order::Coord(name, true)) if &**name == "time");
-        if !by_time || self.base.variants()?.time_elsewhere {
+        Ok(by_time && !self.base.variants()?.time_elsewhere)
+    }
+
+    /// The id at a position in presentation order, sought through the base's
+    /// time order without reading the other rows, as a first read by
+    /// position reads it; `Some(None)` past either end, None where the view
+    /// holds its rows or order already, keeps only some rows or presents in
+    /// another order.
+    pub fn sought(&self, index: i64) -> Result<Option<Option<i64>>> {
+        let whole = self.spec.preds.is_empty() && self.in_base_time_order()?;
+        if self.kept.get().is_some() || self.matched.get().is_some() || !whole {
             return Ok(None);
         }
-        Ok(self.base.by_time(&self.spec.preds)?.map(Arc::new))
+        let at = if index < 0 {
+            index + self.len()? as i64
+        } else {
+            index
+        };
+        if at < 0 {
+            return Ok(Some(None));
+        }
+        self.base.by_time_at(at as usize)
     }
 
     /// Whether the presented rows are realized already.

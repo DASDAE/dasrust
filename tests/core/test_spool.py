@@ -546,16 +546,77 @@ class TestText:
             both(lambda dc: self._shown(dc.spool(area.reset())))
 
 
+class TestTimeIndex:
+    """
+    Time selections and time order read the index's start times, bounded by
+    its longest span, as dascore's do: one long patch among short ones, two
+    patches starting together.
+    """
+
+    _START = np.datetime64("2024-01-01T00:00:00")
+
+    @pytest.fixture
+    def spans(self, tmp_path):
+        """Six consecutive 100 s files and one of 2000 s starting with the third."""
+        pristine = tmp_path / "pristine"
+        for name, at, length in [
+            *((f"short{i}", 100 * i, 100) for i in range(6)),
+            ("long", 200, 2000),
+        ]:
+            patch = dascore.get_example_patch(
+                "random_das",
+                shape=(3, length),
+                time_step=1.0,
+                time_min=self._START + np.timedelta64(at, "s"),
+            )
+            _write_one_patch(patch, pristine / f"{name}.h5")
+        work = tmp_path / "work"
+
+        def reset():
+            shutil.rmtree(work, ignore_errors=True)
+            return Path(shutil.copytree(pristine, work))
+
+        return reset
+
+    def test_narrow_selections(self, spans):
+        """Windows inside, across and past the long patch keep the same rows."""
+        edges = np.random.default_rng(7).integers(-150, 2400, (16, 2))
+        windows = [
+            tuple(self._START + np.timedelta64(int(x), "s") for x in sorted(pair))
+            for pair in edges
+        ]
+
+        def run(dc):
+            spool = dc.spool(spans())
+            return [spool.select(time=w).get_contents() for w in windows]
+
+        both(run)
+
+    @pytest.mark.parametrize("index", [0, 2, 3, -1, -7, 7])
+    def test_a_first_read_by_position(self, spans, index):
+        """Each a spool's first read, past either end too."""
+        both(lambda dc: dc.spool(spans())[index])
+
+
+def _write_one_patch(patch, path):
+    """A patch as one DASDAE file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dascore.write(patch, path, "DASDAE")
+
+
 class TestIndexVersion:
     """An index of an older schema is rebuilt, as dascore rebuilds it."""
 
-    def test_older_index_is_rebuilt(self, area):
-        """The file is made again and the directory walked whole."""
+    @pytest.mark.parametrize("version", [38, 40])
+    def test_older_index_is_rebuilt(self, area, version):
+        """The file is made again and the directory walked whole; 40 is the
+        last before the time index.
+        """
         built = area.reset()
         code = f"import dascore; len(dascore.spool({str(built)!r}))"
         subprocess.run([sys.executable, "-c", code], check=True)
         with closing(sqlite3.connect(built / ".dascore_index.sqlite3")) as con:
-            con.execute("UPDATE meta_data SET index_version = 38")
+            con.execute("UPDATE meta_data SET index_version = ?", (version,))
             con.commit()
         old = area.root / "old"
         shutil.rmtree(old, ignore_errors=True)

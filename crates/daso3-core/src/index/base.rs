@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use rusqlite::OptionalExtension;
+
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
 use crate::catalog::view::Base;
@@ -12,7 +14,7 @@ use crate::error::{Error, Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
 use crate::index::meta::{AttrMeta, CoordMeta, Meta};
-use crate::index::query::{FROM, Where, lower};
+use crate::index::query::{FROM, TIME_ORDER, Where, lower};
 use crate::pool::locked;
 use crate::relation::Relation;
 
@@ -171,8 +173,9 @@ impl Directory {
         })
     }
 
-    fn lowered(&self, preds: &[Pred], ids: Option<&[i64]>, attrs: &[AttrMeta]) -> Where {
-        let mut cond = lower(preds, attrs);
+    /// The predicates and ids as SQL, `span` the index's `max_time_span`.
+    fn lowered(&self, preds: &[Pred], ids: Option<&[i64]>, attrs: &[AttrMeta], span: i64) -> Where {
+        let mut cond = lower(preds, attrs, Some(span));
         if let Some(ids) = ids {
             let json: Vec<String> = ids.iter().map(|x| x.to_string()).collect();
             cond.clauses
@@ -196,8 +199,9 @@ impl Base for Directory {
 
     fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
         let attrs = self.attr_meta()?;
-        let cond = self.lowered(preds, ids, &attrs);
-        let rel = self.with(|conn, _| fetch(conn, &cond, &attrs))?;
+        let rel = self.with(|conn, _| {
+            conn.snapshot(|span| fetch(conn, &self.lowered(preds, ids, &attrs, span), &attrs))
+        })?;
         // SQL narrows; the evaluator decides
         let keep = mask(&rel, preds);
         Ok(rel.filter(&keep))
@@ -208,19 +212,22 @@ impl Base for Directory {
             return Ok(self.metadata()?.patch_count.max(0) as usize);
         }
         let attrs = self.attr_meta()?;
-        let cond = self.lowered(preds, ids, &attrs);
-        if !cond.exact {
-            return Ok(self.candidates(preds, ids)?.len());
+        let counted = self.with(|conn, _| {
+            conn.snapshot(|span| {
+                let cond = self.lowered(preds, ids, &attrs, span);
+                if !cond.exact {
+                    return Ok(None);
+                }
+                let sql = format!("SELECT COUNT(p.patch_row) {FROM}WHERE {}", cond.sql());
+                let params = rusqlite::params_from_iter(cond.params.iter());
+                let n: i64 = conn.conn.query_row(&sql, params, |r| r.get(0))?;
+                Ok(Some(n as usize))
+            })
+        })?;
+        match counted {
+            Some(n) => Ok(n),
+            None => Ok(self.candidates(preds, ids)?.len()),
         }
-        let sql = format!("SELECT COUNT(p.patch_row) {FROM}WHERE {}", cond.sql());
-        self.with(|conn, _| {
-            let n: i64 =
-                conn.conn
-                    .query_row(&sql, rusqlite::params_from_iter(cond.params.iter()), |r| {
-                        r.get(0)
-                    })?;
-            Ok(n as usize)
-        })
     }
 
     fn variants(&self) -> Result<Variants> {
@@ -229,33 +236,69 @@ impl Base for Directory {
 
     fn by_time(&self, preds: &[Pred]) -> Result<Option<Vec<i64>>> {
         let attrs = self.attr_meta()?;
-        let cond = self.lowered(preds, None, &attrs);
-        if !cond.exact {
-            return Ok(None);
-        }
-        // each candidate's place by the patches table's copy of its time
-        // envelope: absolute times by their start, the rest after
-        let sql = format!(
-            "SELECT p.patch_row, p.time_min, s.ordinal {FROM}WHERE {}",
-            cond.sql()
-        );
-        let mut keys: Vec<(bool, i64, Option<i64>, i64)> = self.read(|conn| {
-            let mut stmt = conn.prepare(&sql)?;
-            let mut rows = stmt.query(rusqlite::params_from_iter(cond.params.iter()))?;
-            let mut out = vec![];
-            while let Some(row) = rows.next()? {
-                let start: Option<i64> = row.get(1)?;
-                out.push((
-                    start.is_none(),
-                    start.unwrap_or(0),
-                    row.get(2)?,
-                    row.get(0)?,
-                ));
-            }
-            Ok(out)
-        })?;
-        keys.sort_unstable();
-        Ok(Some(keys.into_iter().map(|k| k.3).collect()))
+        self.with(|conn, _| {
+            conn.snapshot(|span| {
+                let cond = self.lowered(preds, None, &attrs, span);
+                if !cond.exact {
+                    return Ok(None);
+                }
+                let sql = format!("SELECT p.patch_row {FROM}WHERE {} {TIME_ORDER}", cond.sql());
+                let mut stmt = conn.conn.prepare(&sql)?;
+                let ids =
+                    stmt.query_map(rusqlite::params_from_iter(cond.params.iter()), |r| r.get(0))?;
+                Ok(Some(ids.collect::<rusqlite::Result<_>>()?))
+            })
+        })
+    }
+
+    fn by_time_at(&self, at: usize) -> Result<Option<Option<i64>>> {
+        self.with(|conn, _| {
+            conn.snapshot(|_| {
+                let c = &conn.conn;
+                let one = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<i64> {
+                    Ok(c.query_row(sql, params, |r| r.get(0))?)
+                };
+                let total = one("SELECT patch_count FROM meta_data", &[])?;
+                let at = at as i64;
+                if at >= total {
+                    return Ok(Some(None));
+                }
+                let started =
+                    total - one("SELECT count(*) FROM patches WHERE time_min IS NULL", &[])?;
+                // the row at `at` in the index's own order (start, source,
+                // row), walked from the nearer end, and its place among the
+                // rows of its start
+                let (start, place) = if at >= started {
+                    (None, at - started)
+                } else {
+                    let (way, skip) = if at < started / 2 {
+                        ("", at)
+                    } else {
+                        (" DESC", started - 1 - at)
+                    };
+                    let sql = format!(
+                        "SELECT time_min, source_row, patch_row FROM patches \
+                         WHERE time_min IS NOT NULL \
+                         ORDER BY time_min{way}, source_row{way}, patch_row{way} LIMIT 1 OFFSET ?"
+                    );
+                    let row: (i64, i64, i64) =
+                        c.query_row(&sql, [skip], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                    let before = one(
+                        "SELECT count(*) FROM patches WHERE time_min = ?1 \
+                         AND (source_row < ?2 OR (source_row = ?2 AND patch_row < ?3))",
+                        &[&row.0, &row.1, &row.2],
+                    )?;
+                    (Some(row.0), before)
+                };
+                // those rows in presentation order
+                let sql = format!(
+                    "SELECT p.patch_row {FROM}WHERE p.time_min IS ? \
+                     ORDER BY s.ordinal, p.patch_row LIMIT 1 OFFSET ?"
+                );
+                let found = c.query_row(&sql, rusqlite::params![start, place], |r| r.get(0));
+                Ok(Some(found.optional()?))
+            })
+        })
     }
 
     fn default_order(&self) -> Option<Order> {
@@ -299,5 +342,60 @@ pub fn variants(coords: &[CoordMeta]) -> Variants {
     Variants {
         kinds,
         time_elsewhere,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An index in memory of `n` patches: starts drawn from few values, so
+    /// many tie, some missing, each patch of its own source with a shuffled
+    /// ordinal.
+    fn directory(seed: u64, n: i64) -> Directory {
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let dir = Directory::open(Path::new("."), Path::new(":memory:"), false, &fresh).unwrap();
+        let mut state = seed;
+        let mut draw = |below: i64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as i64
+        };
+        dir.write(|conn| {
+            for row in 1..=n {
+                let start = (draw(4) != 0).then(|| draw(5));
+                conn.execute(
+                    "INSERT INTO sources (source_row, base_uri, source_path, ordinal) \
+                     VALUES (?, '', ?, ?)",
+                    rusqlite::params![row, row.to_string(), draw(3)],
+                )?;
+                conn.execute(
+                    "INSERT INTO patches (patch_row, source_row, source_patch_key, dims, \
+                     time_min) VALUES (?, ?, '', '', ?)",
+                    rusqlite::params![row, row, start],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_seek_by_position_finds_the_time_order() {
+        for seed in 1..=10u64 {
+            let dir = directory(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 40);
+            let order = dir.by_time(&[]).unwrap().unwrap();
+            let sought: Vec<i64> = (0..order.len())
+                .map(|at| dir.by_time_at(at).unwrap().unwrap().unwrap())
+                .collect();
+            assert_eq!(sought, order, "seed {seed}");
+            assert_eq!(dir.by_time_at(order.len()).unwrap(), Some(None));
+        }
     }
 }

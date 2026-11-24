@@ -859,9 +859,10 @@ fn spool_getitem<'py>(
     load::presented(py, s.get(), &rel, at as usize)
 }
 
-/// A read by position of a directory's rows not read yet: the row's id
-/// from the order the view keeps, read alone as a view of it, as dascore's
-/// catalog reads a one-off (`get_patch`); None where the view keeps no
+/// A read by position of a directory's rows not read yet: the row's id,
+/// sought through the index's time order on a first read, as dascore's
+/// catalog reads a one-off (`get_patch`), and from the order the view keeps
+/// on later ones, read alone as a view of it; None where the view keeps no
 /// order, and `Some(None)` past the last row.
 fn by_position<'py>(
     py: Python<'py>,
@@ -877,15 +878,26 @@ fn by_position<'py>(
     if repeated && frame::may_leave_out(&s.engine(py, |v| v.base.meta())?) {
         return Ok(None);
     }
-    let Some(kept) = s.engine(py, |v| v.kept_ids())? else {
-        return Ok(None);
+    let sought = if repeated {
+        None
+    } else {
+        s.engine(py, |v| v.sought(index))?
     };
-    let n = kept.len() as i64;
-    let at = if index < 0 { index + n } else { index };
-    if at < 0 || at >= n {
+    let id = match sought {
+        Some(id) => id,
+        None => {
+            let Some(kept) = s.engine(py, |v| v.kept_ids())? else {
+                return Ok(None);
+            };
+            let n = kept.len() as i64;
+            let at = if index < 0 { index + n } else { index };
+            (0..n).contains(&at).then(|| kept[at as usize])
+        }
+    };
+    let Some(id) = id else {
         return Ok(Some(None));
-    }
-    let one = s.derive(py, with_ids(s, vec![kept[at as usize]]), None);
+    };
+    let one = s.derive(py, with_ids(s, vec![id]), None);
     let rel = one.read_rows(py)?;
     // a row an update elsewhere took away since is read with every row
     if rel.len() != 1 {

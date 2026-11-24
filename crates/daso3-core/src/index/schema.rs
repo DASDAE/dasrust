@@ -1,10 +1,10 @@
 //! The index's schema, as the file holds it: the tables and their columns,
-//! constraints, indexes and the counting triggers, at daso3's compiled
+//! constraints, indexes and the counting and span triggers, at daso3's compiled
 //! `INDEX_VERSION`. The statements are the ones dascore issues for the same
 //! version, so a file either library built reads the same to both.
 
 /// The schema version this engine reads and writes.
-pub const INDEX_VERSION: i64 = 40;
+pub const INDEX_VERSION: i64 = 41;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dascore_spool_index";
 /// The index file's name inside a data directory.
@@ -50,6 +50,7 @@ pub const TABLES: &[Table] = &[
             ("patch_count", Int),
             ("snap", Text),
             ("max_shift", Real),
+            ("max_time_span", Int),
         ],
         constraints: &[
             "PRIMARY KEY (what_is_this)",
@@ -222,6 +223,9 @@ pub const GRID_NEEDED: &str = "step_denominator != 1 OR origin_offset != 0 OR st
 /// The explicit secondary indexes: name, table, column, WHERE clause.
 pub const INDEXES: &[(&str, &str, &str, Option<&str>)] = &[
     ("idx_pcoords_name", "patch_coords", "coord_name", None),
+    // time selections seek it, bounded by `max_time_span`, and time order
+    // reads it
+    ("idx_patches_time", "patches", "time_min, source_row", None),
     ("idx_cdefs_grid", "coord_defs", "def_key", Some(GRID_NEEDED)),
     (
         "idx_cdefs_runs",
@@ -236,12 +240,29 @@ fn variant_columns(alias: &str) -> String {
     format!("{alias}.coord_name, {alias}.dtype, cd.value_kind, cd.units, cd.is_relative")
 }
 
-/// The four counting triggers, by name, with their bodies.
+/// A patch's time span as SQL, of the row `alias` names (`NEW.` or none):
+/// a missing start beside an end spans past int64, which the widening's
+/// CAST saturates, and queries read the saturated span as no bound.
+fn span(alias: &str) -> String {
+    format!("{alias}time_max - coalesce({alias}time_min, -9223372036854775808)")
+}
+
+/// Widens `meta_data.max_time_span` to the span `value` states.
+fn widen(value: &str) -> String {
+    format!(
+        "UPDATE meta_data SET max_time_span = \
+         CAST(max(max_time_span, coalesce({value}, 0)) AS INTEGER)"
+    )
+}
+
+/// The counting and span triggers, by name, with their bodies. Deletes and
+/// narrowing updates leave the span: too wide is still exact.
 pub fn triggers() -> Vec<(&'static str, String)> {
     let new = variant_columns("NEW");
     let old = variant_columns("OLD");
     let old_key =
         format!("(SELECT json_array({old}) FROM coord_defs cd WHERE cd.coord_row = OLD.coord_row)");
+    let widen_new = format!("{}; END", widen(&span("NEW.")));
     vec![
         (
             "count_patch_added",
@@ -254,6 +275,14 @@ pub fn triggers() -> Vec<(&'static str, String)> {
             "AFTER DELETE ON patches BEGIN \
              UPDATE meta_data SET patch_count = patch_count - 1; END"
                 .into(),
+        ),
+        (
+            "widen_time_span",
+            format!("AFTER INSERT ON patches BEGIN {widen_new}"),
+        ),
+        (
+            "widen_time_span_updated",
+            format!("AFTER UPDATE OF time_min, time_max ON patches BEGIN {widen_new}"),
         ),
         (
             "count_variant_added",
@@ -289,6 +318,14 @@ pub fn count_variants_added() -> String {
          ON CONFLICT (variant_key) \
          DO UPDATE SET patch_count = patch_count + excluded.patch_count"
     )
+}
+
+/// What `widen_time_span` does for patch rows `?` to `?` (end excluded).
+pub fn widen_time_span() -> String {
+    widen(&format!(
+        "(SELECT max({}) FROM patches WHERE patch_row >= ? AND patch_row < ?)",
+        span("")
+    ))
 }
 
 /// `"identifier"`, quotes doubled.
@@ -373,7 +410,70 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(count, 4);
+        assert_eq!(count, 6);
+    }
+
+    /// An empty schema with its `meta_data` row.
+    fn schema() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in create_statements() {
+            conn.execute_batch(&sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO meta_data VALUES ('dascore_spool_index', 41, '', 0, 0, 'null', 0.5, 0);\
+             INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn span(conn: &rusqlite::Connection) -> i64 {
+        conn.query_row("SELECT max_time_span FROM meta_data", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn insert(conn: &rusqlite::Connection, row: i64, ends: (Option<i64>, Option<i64>)) {
+        conn.execute(
+            "INSERT INTO patches (patch_row, source_row, source_patch_key, dims, time_min, \
+             time_max) VALUES (?, 1, ?, '', ?, ?)",
+            rusqlite::params![row, row.to_string(), ends.0, ends.1],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_span_only_widens() {
+        let conn = schema();
+        insert(&conn, 1, (Some(10), Some(15)));
+        insert(&conn, 2, (Some(20), Some(22)));
+        assert_eq!(span(&conn), 5);
+        conn.execute("UPDATE patches SET time_max = 40 WHERE patch_row = 2", [])
+            .unwrap();
+        assert_eq!(span(&conn), 20);
+        // narrowing and deleting leave it: too wide is still exact
+        conn.execute("UPDATE patches SET time_max = 21 WHERE patch_row = 2", [])
+            .unwrap();
+        conn.execute("DELETE FROM patches", []).unwrap();
+        assert_eq!(span(&conn), 20);
+        // no end spans nothing; no start beside an end saturates
+        insert(&conn, 3, (Some(0), None));
+        assert_eq!(span(&conn), 20);
+        insert(&conn, 4, (None, Some(5)));
+        assert_eq!(span(&conn), i64::MAX);
+    }
+
+    #[test]
+    fn a_muted_write_widens_by_its_rows() {
+        let conn = schema();
+        let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
+        conn.set_db_config(trigger, false).unwrap();
+        insert(&conn, 1, (Some(0), Some(7)));
+        insert(&conn, 2, (Some(0), Some(9)));
+        assert_eq!(span(&conn), 0);
+        conn.execute(&widen_time_span(), [1, 2]).unwrap();
+        assert_eq!(span(&conn), 7);
+        conn.execute(&widen_time_span(), [2, 3]).unwrap();
+        assert_eq!(span(&conn), 9);
     }
 
     #[test]

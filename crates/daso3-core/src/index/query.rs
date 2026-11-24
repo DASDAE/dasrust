@@ -14,6 +14,12 @@ use crate::relation::{Family, Kind};
 pub const FROM: &str = "FROM patches p JOIN sources s ON s.source_row = p.source_row \
                         LEFT JOIN attrs a ON a.patch_row = p.patch_row ";
 
+/// Time order over the patches table's copy of the time envelope: absolute
+/// times by their start, then the rest; ties by the source's ordinal, then
+/// the row. `NULLS LAST` rather than an `IS NULL` key, so SQLite reads it
+/// from `idx_patches_time`.
+pub const TIME_ORDER: &str = "ORDER BY p.time_min NULLS LAST, s.ordinal, p.patch_row";
+
 /// The source path as a relation presents it, base URI joined on.
 pub const SOURCE_PATH: &str = "(CASE WHEN COALESCE(s.base_uri, '') = '' THEN s.source_path \
                                ELSE RTRIM(s.base_uri, '/') || '/' || s.source_path END)";
@@ -59,8 +65,9 @@ fn bound_param(bound: &Bound) -> Param {
     }
 }
 
-/// Lower every predicate; `attrs` is the index's `attr_meta`.
-pub fn lower(preds: &[Pred], attrs: &[AttrMeta]) -> Where {
+/// Lower every predicate; `attrs` is the index's `attr_meta`, `span` its
+/// `max_time_span`, which bounds where an absolute-time overlap can start.
+pub fn lower(preds: &[Pred], attrs: &[AttrMeta], span: Option<i64>) -> Where {
     let mut out = Where {
         exact: true,
         ..Where::default()
@@ -68,7 +75,7 @@ pub fn lower(preds: &[Pred], attrs: &[AttrMeta]) -> Where {
     for pred in preds {
         match pred {
             Pred::Attr(p) => lower_attr(&mut out, p, attrs),
-            Pred::Coord(p) => lower_coord(&mut out, p),
+            Pred::Coord(p) => lower_coord(&mut out, p, span),
         }
     }
     out
@@ -142,6 +149,20 @@ fn lower_attr(out: &mut Where, pred: &AttrPred, attrs: &[AttrMeta]) {
     }
 }
 
+/// The earliest start a patch ending at or after `lo` can have, `span` the
+/// longest any patch spans: saying so keeps every row and lets SQLite seek
+/// `idx_patches_time`. A saturated span states no bound, nor does a start
+/// before what int64 holds.
+fn earliest_start(lo: &Option<Bound>, span: Option<i64>) -> Option<i64> {
+    let (Some(Bound::Ticks(lo)), Some(span)) = (lo, span) else {
+        return None;
+    };
+    if span == i64::MAX {
+        return None;
+    }
+    lo.checked_sub(span).filter(|start| *start > i64::MIN)
+}
+
 fn envelope_columns(family: Family) -> (&'static str, &'static str) {
     match family {
         Family::Num => ("min_float", "max_float"),
@@ -165,7 +186,7 @@ fn span_clauses(span: &Span, family: Family) -> (Vec<String>, Vec<Param>) {
     (clauses, params)
 }
 
-fn lower_coord(out: &mut Where, pred: &CoordPred) {
+fn lower_coord(out: &mut Where, pred: &CoordPred, span: Option<i64>) {
     let mut conditions = vec!["pc.coord_name = ?".to_string()];
     let mut params = vec![Param::Text(pred.name.to_string())];
     match &pred.test {
@@ -179,6 +200,9 @@ fn lower_coord(out: &mut Where, pred: &CoordPred) {
                     if let Some(b) = bound {
                         out.add(format!("p.{col} {op} ?"), [bound_param(b)]);
                     }
+                }
+                if let Some(start) = earliest_start(&range.native.lo, span) {
+                    out.add("p.time_min >= ?".into(), [Param::Integer(start)]);
                 }
                 return;
             }
@@ -231,4 +255,72 @@ fn lower_coord(out: &mut Where, pred: &CoordPred) {
         ),
         params,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::pred::CoordRange;
+    use crate::index::schema::create_statements;
+
+    fn narrow(lo: i64, hi: i64) -> Vec<Pred> {
+        let native = Span {
+            lo: Some(Bound::Ticks(lo)),
+            hi: Some(Bound::Ticks(hi)),
+        };
+        let range = CoordRange {
+            family: Family::Time,
+            native,
+            by_unit: None,
+        };
+        vec![Pred::Coord(CoordPred {
+            name: "time".into(),
+            test: CoordTest::Overlap(range),
+        })]
+    }
+
+    #[test]
+    fn the_span_bounds_a_start_within_int64() {
+        let at = |lo: i64, span: i64| earliest_start(&Some(Bound::Ticks(lo)), Some(span));
+        assert_eq!(at(100, 30), Some(70));
+        assert_eq!(at(100, i64::MAX), None);
+        assert_eq!(at(i64::MIN + 5, 5), None);
+        assert_eq!(at(i64::MIN + 5, 4), Some(i64::MIN + 1));
+        assert_eq!(earliest_start(&None, Some(5)), None);
+    }
+
+    #[test]
+    fn a_narrow_time_selection_seeks_the_time_index() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in create_statements() {
+            conn.execute_batch(&sql).unwrap();
+        }
+        let plan = |span| {
+            let cond = lower(&narrow(1000, 2000), &[], span);
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT p.patch_row {FROM}WHERE {} {TIME_ORDER}",
+                cond.sql()
+            );
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(cond.params.iter()), |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("; ")
+        };
+        let bounded = plan(Some(60));
+        assert!(
+            bounded.contains("USING INDEX idx_patches_time (time_min>? AND time_min<?)"),
+            "{bounded}"
+        );
+        // a saturated span reads everything before the end
+        let unbounded = plan(Some(i64::MAX));
+        assert!(
+            unbounded.contains("idx_patches_time (time_min<?)"),
+            "{unbounded}"
+        );
+    }
 }

@@ -79,7 +79,7 @@ impl Conn {
             self.conn.execute(
                 "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
                  \"dascore_version\", \"last_indexed_ns\", \"patch_count\", \"snap\", \
-                 \"max_shift\") VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 \"max_shift\", \"max_time_span\") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     WHAT_IS_THIS,
                     INDEX_VERSION,
@@ -87,7 +87,8 @@ impl Conn {
                     0,
                     0,
                     "null",
-                    fresh.max_shift
+                    fresh.max_shift,
+                    0
                 ],
             )?;
             Ok(())
@@ -245,6 +246,32 @@ impl Conn {
         }
     }
 
+    /// Run `f`'s reads in one read transaction, so they see one commit, with
+    /// the index's `max_time_span`, which bounds the time selections they
+    /// lower: another connection's commit between the two reads could add a
+    /// patch longer than the bound allows for. Inside a transaction already,
+    /// `f` runs in it.
+    pub fn snapshot<T>(&self, f: impl FnOnce(i64) -> Result<T>) -> Result<T> {
+        let read = || {
+            let span: Option<i64> =
+                self.conn
+                    .query_row("SELECT max_time_span FROM meta_data", [], |r| r.get(0))?;
+            f(span.unwrap_or(0))
+        };
+        if !self.conn.is_autocommit() {
+            return read();
+        }
+        self.conn.execute_batch("BEGIN")?;
+        let out = read();
+        // it only read, so ending it either way leaves the file as it was
+        let end = self
+            .conn
+            .execute_batch(if out.is_ok() { "COMMIT" } else { "ROLLBACK" });
+        let out = out?;
+        end?;
+        Ok(out)
+    }
+
     /// The columns a table holds.
     pub fn columns(&self, table: &str) -> Result<Vec<String>> {
         let sql = format!("PRAGMA table_info({})", schema::quote(table));
@@ -290,4 +317,39 @@ pub struct Metadata {
     pub patch_count: i64,
     pub snap: Option<String>,
     pub max_shift: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_index_of_the_last_version_is_refused() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        drop(Conn::open(&path, false, &fresh).unwrap());
+        let older = INDEX_VERSION - 1;
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meta_data SET index_version = ?", [older])
+            .unwrap();
+        for read_only in [false, true] {
+            let Err(e) = Conn::open(&path, read_only, &fresh) else {
+                panic!("an index of version {older} opened");
+            };
+            assert_eq!(e.kind, Kind::InvalidIndexVersion);
+            assert_eq!(
+                e.message(),
+                format!(
+                    "Spool index version {older} is incompatible with supported version \
+                     {INDEX_VERSION}; delete it and rebuild."
+                )
+            );
+        }
+    }
 }

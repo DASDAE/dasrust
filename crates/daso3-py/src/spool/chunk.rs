@@ -575,10 +575,9 @@ pub fn load_output<'py>(
             let ranges = PyDict::new(py);
             let ends = range.try_iter()?.collect::<PyResult<Vec<_>>>()?;
             ranges.set_item(dim, PyTuple::new(py, ends)?)?;
-            // named as the window of the member it is, an empty one too
-            let cut = patch.call_method("select", (), Some(&ranges))?;
-            patch = python!(py, "dascore.utils.patch_assembly", "_as_window")?
-                .call1((&patch, cut, &ranges))?;
+            // a selection names the window of the member it keeps, an empty
+            // one too
+            patch = patch.call_method("select", (), Some(&ranges))?;
         }
         // the member in the unit the plan states
         if let Some(units) = &m.units {
@@ -623,10 +622,8 @@ pub fn load_output<'py>(
                 p.getattr("shape")?.get_item(axis)?.extract()
             };
             let before = length(&patch)?;
-            // the cut named as the window of the member it is
-            let cut = patch.call_method("select", (), Some(&kwargs))?;
-            patch = python!(py, "dascore.utils.patch_assembly", "_as_window")?
-                .call1((&patch, cut, &kwargs))?;
+            // the cut, named by the samples it keeps
+            patch = patch.call_method("select", (), Some(&kwargs))?;
             // a file read the plan's window leaves empty is no patch; one
             // its selections emptied is an empty patch
             let file = plan.rows.rows.resolver.value(m.row) == Resolver::File as u8;

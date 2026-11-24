@@ -1,0 +1,268 @@
+"""
+A chunk's outputs of indexed files merged from their members' rows, as
+dascore merges them: no member read as a patch, so the index's lack of
+history shows, and the members loaded instead under each condition dascore
+loads them under.
+"""
+
+import os
+import tempfile
+from pathlib import Path
+
+import dascore
+import numpy as np
+import pytest
+from dascore.utils.patch_assembly import PatchAssembler
+
+import daso3
+from boundary import assert_same, both, run
+
+STEP = np.timedelta64(10, "ms")
+START = np.datetime64("2024-01-01T00:00:00", "ns")
+
+
+def _patch(
+    k: int, samples: int = 20, distance=None, unit="ns", **attrs
+) -> dascore.Patch:
+    """The k-th of consecutive patches along time, with its own history."""
+    time = START + np.arange(samples) * STEP + k * samples * STEP
+    time = time.astype(f"datetime64[{unit}]")
+    distance = np.arange(3.0) if distance is None else distance
+    return dascore.Patch(
+        data=np.arange(3 * samples, dtype=np.float32).reshape(3, samples) + 100 * k,
+        coords={"distance": distance, "time": time},
+        dims=("distance", "time"),
+        attrs={"station": "S1", "history": [f"made {k}"], **attrs},
+    )
+
+
+def _written(dc, root, patches) -> Path:
+    """The patches written as DASDAE files in a folder of their own."""
+    folder = Path(tempfile.mkdtemp(dir=root, prefix=dc.__name__))
+    for k, patch in enumerate(patches):
+        dascore.write(patch, folder / f"p{k}.h5", "DASDAE")
+    return folder
+
+
+def _indexed(dc, root, patches) -> "dascore.Spool":
+    """The patches written as DASDAE files, indexed."""
+    return dc.spool(_written(dc, root, patches)).update(progress=None)
+
+
+def _histories(patches) -> list:
+    return [list(p.attrs.history) for p in patches]
+
+
+def _union(dc, root):
+    """Two indexed spools added together, chunked."""
+    first, second = (
+        _indexed(dc, root, [_patch(k) for k in ks]) for ks in ((0, 1), (2, 3))
+    )
+    return (first + second).chunk(time=None)
+
+
+def _one_file(dc, root):
+    """A spool of one file holding every patch, chunked."""
+    path = Path(tempfile.mkdtemp(dir=root, prefix=dc.__name__)) / "all.h5"
+    dascore.write(dascore.spool([_patch(k) for k in range(3)]), path, "DASDAE")
+    return dc.spool(path).chunk(time=None)
+
+
+def _dtypes(dc, root):
+    """Members of two dtypes, merged in the one both cast to."""
+    patches = [_patch(k) for k in range(3)]
+    patches[1] = patches[1].new(data=patches[1].data.astype(np.float64))
+    return _indexed(dc, root, patches).chunk(time=None)
+
+
+def _hive(dc, root):
+    """Files under a hive folder naming their station."""
+    folder = Path(tempfile.mkdtemp(dir=root, prefix=dc.__name__)) / "station=S9"
+    folder.mkdir()
+    for k in range(3):
+        dascore.write(_patch(k), folder / f"p{k}.h5", "DASDAE")
+    return dc.spool(folder.parent).update(progress=None).chunk(time=None)
+
+
+def _no_ids(dc, root):
+    """A merge with patch provenance off."""
+    with dascore.config_context(patch_provenance="disabled"):
+        return list(_indexed(dc, root, [_patch(k) for k in range(3)]).chunk(time=None))
+
+
+# Each a chunk of indexed files the rows state, however they are held.
+FROM_ROWS = {
+    "a union of spools": _union,
+    "one file of several patches": _one_file,
+    "members of two dtypes": _dtypes,
+    "hive attrs": _hive,
+    "ids off": _no_ids,
+}
+
+
+class TestFromRows:
+    """Members the rows state merge with no member loaded."""
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{"time": None}, {"time": 0.25}, {"time": 0.3, "overlap": 0.05}],
+    )
+    def test_merged_outputs_state_no_history(self, tmp_path, kwargs):
+        """A merged output states no history and warns of none differing;
+        an output of one member keeps that member's.
+        """
+
+        def run(dc):
+            return list(
+                _indexed(dc, tmp_path, [_patch(k) for k in range(3)]).chunk(**kwargs)
+            )
+
+        outputs = both(run).value
+        assert [] in _histories(outputs)
+
+    @pytest.mark.parametrize("kwargs", [{"time": None}, {"time": 0.25}])
+    def test_times_in_another_unit(self, tmp_path, kwargs):
+        """Files counting time in microseconds merge in microseconds."""
+
+        def run(dc):
+            patches = [_patch(k, unit="us") for k in range(3)]
+            return list(_indexed(dc, tmp_path, patches).chunk(**kwargs))
+
+        outputs = both(run).value
+        assert [] in _histories(outputs)
+
+    @pytest.mark.parametrize("why", list(FROM_ROWS))
+    def test_sources(self, tmp_path, why):
+        """Indexed files merge from their rows however the spool holds them."""
+        outputs = both(lambda dc: list(FROM_ROWS[why](dc, tmp_path))).value
+        assert [] in _histories(outputs)
+
+    def test_no_member_read(self, tmp_path):
+        """Merging reads no member's metadata from its file."""
+        spool = _indexed(daso3, tmp_path, [_patch(k) for k in range(3)])
+        before = daso3._engine.native_counts()[0]
+        (merged,) = spool.chunk(time=None)
+        assert daso3._engine.native_counts()[0] == before
+        assert merged.data.shape == (3, 60)
+
+    @pytest.mark.parametrize("kwargs", [{"time": None}, {"time": 0.25}])
+    def test_same_as_loaded_members(self, tmp_path, monkeypatch, kwargs):
+        """Where dascore's merges of the rows and of the loaded members
+        agree, the rows' merge gives what the loaded members give.
+        """
+        plain = [_patch(k, distance=np.arange(3), history=[]) for k in range(3)]
+
+        def chunked(dc):
+            return list(_indexed(dc, tmp_path, plain).chunk(**kwargs))
+
+        rows = run(chunked, dascore)
+        monkeypatch.setattr(PatchAssembler, "_member_meta_from_index", lambda *_: None)
+        loaded = run(chunked, dascore)
+        assert_same(rows, loaded, provenance=False)
+        assert_same(loaded, run(chunked, daso3))
+
+
+def _renamed(dc, root):
+    """A spool whose second file moved after indexing, its ids cleared."""
+    folder = _written(dc, root, [_patch(k) for k in range(3)])
+    spool = dc.spool(folder).update(progress=None)
+    os.rename(folder / "p1.h5", folder / "q1.h5")
+    return spool.update(progress=None)
+
+
+def _touched(dc, root):
+    """A spool whose second file changed its time after indexing."""
+    folder = _written(dc, root, [_patch(k) for k in range(3)])
+    spool = dc.spool(folder).update(progress=None)
+    path = folder / "p1.h5"
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    return spool
+
+
+def _with(dc, root, **changes):
+    """A spool whose second patch is changed by `changes`' functions."""
+    patches = [_patch(k) for k in range(3)]
+    for name, change in changes.items():
+        patches[1] = change(patches[1])
+    return _indexed(dc, root, patches)
+
+
+# Each a spool and what to chunk it by, under which dascore loads the members.
+LOADED = {
+    "attrs the index cannot hold": (
+        lambda dc, root: _with(dc, root, big=lambda p: p.update_attrs(big=2**60 + 1)),
+        {"time": None},
+    ),
+    "a moved file's cleared ids": (_renamed, {"time": None}),
+    "a file changed since it was indexed": (_touched, {"time": None}),
+    "a coordinate on another dimension": (
+        lambda dc, root: _with(
+            dc,
+            root,
+            lat=lambda p: p.update_coords(latitude=("distance", np.arange(3.0))),
+        ),
+        {"time": None},
+    ),
+    "a selection on another dimension": (
+        lambda dc, root: _indexed(dc, root, [_patch(k) for k in range(3)]).select(
+            distance=(0.0, 1.0)
+        ),
+        {"time": None},
+    ),
+    "a cut under a selection on another dimension": (
+        lambda dc, root: _indexed(dc, root, [_patch(k) for k in range(3)]).select(
+            distance=(0.0, 1.0)
+        ),
+        {"time": 0.25},
+    ),
+    "a selection by samples": (
+        lambda dc, root: _indexed(dc, root, [_patch(k) for k in range(3)]).select(
+            time=(1, 19), samples=True
+        ),
+        {"time": None},
+    ),
+    "other data units": (
+        lambda dc, root: _with(
+            dc,
+            root,
+            units=lambda p: p.update_attrs(data_units="mm"),
+        ),
+        {"time": None},
+    ),
+    "axes in another order": (
+        lambda dc, root: _with(
+            dc, root, axes=lambda p: p.transpose("time", "distance")
+        ),
+        {"time": None},
+    ),
+    "a plan's outputs": (
+        lambda dc, root: _indexed(dc, root, [_patch(k) for k in range(3)]).chunk(
+            time=0.1
+        ),
+        {"distance": None},
+    ),
+    "patches in memory": (
+        lambda dc, root: dc.spool([_patch(k) for k in range(3)]),
+        {"time": None},
+    ),
+}
+
+
+class TestLoadedInstead:
+    """Where a row cannot state its member, the members load as patches, as
+    dascore loads them, and a merged output keeps the first one's history.
+    """
+
+    @pytest.mark.parametrize("why", list(LOADED))
+    def test_condition(self, tmp_path, why):
+        """Each condition sends the merge down the loading path."""
+        make, kwargs = LOADED[why]
+
+        def run(dc):
+            return list(make(dc, tmp_path).chunk(**kwargs))
+
+        outcome = both(run)
+        if outcome.error is None:
+            histories = _histories(outcome.value)
+            assert all(histories), histories

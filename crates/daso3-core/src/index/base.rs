@@ -132,6 +132,11 @@ impl Directory {
         self.with(|conn, meta| meta.coords(conn))
     }
 
+    /// Whether some patch holds a coordinate on a dimension not its own.
+    pub fn has_riders(&self) -> Result<bool> {
+        self.with(|conn, meta| meta.riders(conn))
+    }
+
     pub fn path(&self) -> PathBuf {
         self.with(|conn, _| Ok(conn.path.clone()))
             .expect("the path is always there")

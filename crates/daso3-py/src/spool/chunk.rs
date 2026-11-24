@@ -525,6 +525,10 @@ pub fn load_output<'py>(
     planned: &Planned,
     output: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
+    // members the rows describe merge from the rows, as dascore's do
+    if let Some(merged) = super::indexed::merged(py, planned, output)? {
+        return on_grid(py, &planned.plan, output, merged);
+    }
     let plan = &planned.plan;
     let dim = &plan.dim;
     let parent = planned.parent.get();
@@ -656,32 +660,8 @@ pub fn load_output<'py>(
             }
         }
     }
-    let row = PyDict::new(py);
-    if let Some(s) = &plan.stretches[output] {
-        row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
-    }
-    // the labels a stretch's grid moves join the output's id
-    let stretched = |patch: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-        let coords = patch.getattr("coords")?;
-        let placed = python!(py, "dascore.utils.patch_assembly", "_regridded")?.call1((
-            &coords,
-            patch.getattr("attrs")?,
-            dim,
-            &row,
-        ))?;
-        let grid = placed.get_item(0)?;
-        if grid.is(&coords) {
-            return Ok(patch);
-        }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("data", patch.getattr("data")?)?;
-        kwargs.set_item("coords", grid)?;
-        kwargs.set_item("attrs", placed.get_item(1)?)?;
-        kwargs.set_item("dims", patch.getattr("dims")?)?;
-        crate::patch::new_patch(&kwargs)
-    };
     if patches.len() == 1 {
-        return stretched(patches.remove(0));
+        return on_grid(py, plan, output, patches.remove(0));
     }
     // members in the output coordinate's order
     let patches: Vec<Bound<'py, PyAny>> = plan
@@ -690,7 +670,39 @@ pub fn load_output<'py>(
         .map(|&k| patches[k].clone())
         .collect();
     let merged = merge(py, planned, &patches)?;
-    stretched(merged)
+    on_grid(py, plan, output, merged)
+}
+
+/// An output on its stretch's grid, the labels the grid moves joining its
+/// id (`_on_stretch_grid`).
+fn on_grid<'py>(
+    py: Python<'py>,
+    plan: &assemble::Planned,
+    output: usize,
+    patch: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let dim = &plan.dim;
+    let row = PyDict::new(py);
+    if let Some(s) = &plan.stretches[output] {
+        row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
+    }
+    let coords = patch.getattr("coords")?;
+    let placed = python!(py, "dascore.utils.patch_assembly", "_regridded")?.call1((
+        &coords,
+        patch.getattr("attrs")?,
+        dim,
+        &row,
+    ))?;
+    let grid = placed.get_item(0)?;
+    if grid.is(&coords) {
+        return Ok(patch);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("data", patch.getattr("data")?)?;
+    kwargs.set_item("coords", grid)?;
+    kwargs.set_item("attrs", placed.get_item(1)?)?;
+    kwargs.set_item("dims", patch.getattr("dims")?)?;
+    crate::patch::new_patch(&kwargs)
 }
 
 /// The data id an output of files loads with, from its members' rows
@@ -892,7 +904,7 @@ fn merge<'py>(
 /// `_get_merged_coord` merges them: the dimension's coordinates joined as
 /// segments, else, out of order, by their values; dascore's join refuses
 /// daso3's coordinates, so daso3's joins them.
-fn merged_coord<'py>(
+pub(super) fn merged_coord<'py>(
     py: Python<'py>,
     dim: &str,
     coords: &[Bound<'py, PyAny>],

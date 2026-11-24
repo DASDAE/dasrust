@@ -7,6 +7,7 @@ pub mod chunk;
 mod directory;
 mod frame;
 pub(crate) mod host;
+mod indexed;
 mod iterate;
 mod load;
 mod memory;

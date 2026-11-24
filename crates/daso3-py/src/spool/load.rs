@@ -177,13 +177,7 @@ fn native<'py>(
     if !crate::io::switch::enabled(py)? {
         return Ok(None);
     }
-    // the stored path against the root, as `resolve_against_root` joins
-    // it; a spool of one file names it as given
-    let path: PathBuf = match stored {
-        _ if dir.file.is_some() => stored.into(),
-        "." => dir.root.clone(),
-        _ => dir.root.join(stored).components().collect(),
-    };
+    let path = file_path(dir, stored);
     let shown = path.to_string_lossy();
     let read = crate::io::row::patch(py, (&path, &shown), (format, version), key, dir.decode.1)?;
     let Some(patch) = read else {
@@ -200,6 +194,16 @@ fn native<'py>(
             None => patch,
         },
     ))
+}
+
+/// A file row's stored path against the root, as `resolve_against_root`
+/// joins it; a spool of one file names it as given.
+pub fn file_path(dir: &Directory, stored: &str) -> PathBuf {
+    match stored {
+        _ if dir.file.is_some() => stored.into(),
+        "." => dir.root.clone(),
+        _ => dir.root.join(stored).components().collect(),
+    }
 }
 
 /// The view's selections applied to a loaded patch, as dascore applies them.

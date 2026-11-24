@@ -31,6 +31,7 @@ pub struct Meta {
     state: Option<(u64, u64, i64)>,
     attrs: Option<Arc<Vec<AttrMeta>>>,
     coords: Option<Arc<Vec<CoordMeta>>>,
+    riders: Option<bool>,
 }
 
 fn text(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Arc<str>>> {
@@ -93,5 +94,18 @@ impl Meta {
         })?;
         let out = Arc::new(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         Ok(self.coords.insert(out).clone())
+    }
+
+    /// Whether some patch holds a coordinate on a dimension not its own
+    /// (`associated_coord_names` is not empty).
+    pub fn riders(&mut self, conn: &Conn) -> Result<bool> {
+        self.refresh(conn)?;
+        if let Some(out) = self.riders {
+            return Ok(out);
+        }
+        // `+` keeps SQLite scanning the table rather than the name index
+        let sql = "SELECT EXISTS (SELECT 1 FROM patch_coords WHERE +coord_dims != coord_name)";
+        let out = conn.conn.query_row(sql, [], |r| r.get::<_, bool>(0))?;
+        Ok(*self.riders.insert(out))
     }
 }

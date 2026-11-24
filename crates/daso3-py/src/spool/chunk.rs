@@ -477,8 +477,9 @@ impl Reads {
         name: &str,
     ) -> PyResult<Option<daso3_core::coords::Coord>> {
         self.count(s, rel, i, name);
-        let patch = match super::load::patch(py, s, rel, i) {
-            Ok(patch) => patch,
+        let manager = match read_coords(py, s, rel, i, name) {
+            Ok(Some(manager)) => manager,
+            Ok(None) => return Ok(None),
             Err(e) if super::load::missing(py, &e)? => {
                 let none = daso3_core::values::Column::f64s(vec![]);
                 let coord = daso3_core::coords::build::labelled(&none, None, usize::MAX)
@@ -487,7 +488,6 @@ impl Reads {
             }
             Err(e) => return Err(e),
         };
-        let manager = patch.getattr("coords")?;
         let manager = manager.cast::<crate::manager::Manager>()?;
         let found = manager.get().inner.entries.iter().find(|e| e.name == name);
         Ok(found.map(|e| e.coord.clone()))
@@ -498,6 +498,52 @@ impl Reads {
         self.names.insert(name.to_string());
         files_read(s, rel, i, name, &mut self.files);
     }
+}
+
+/// The coordinates of row `i` holding `name` as it loads, selected as the
+/// spool selects it (`_read_coord`): the coordinate alone where dascore's
+/// planning reads it so (`_planned_manager`'s projection), a plan's
+/// dimension under selections of it alone; else the whole patch's. None
+/// where the row holds no `name` read alone.
+fn read_coords<'py>(
+    py: Python<'py>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if let Source::Plan(planned) = &s.source
+        && planned.plan.dim == name
+    {
+        let parent = planned.parent.get().residuals.bind(py);
+        let mut taken = vec![s.residuals.bind(py), planned.outer.bind(py)];
+        if !planned.plan.raw {
+            taken.push(parent);
+        }
+        if only_on(&taken, name)? {
+            let output = (rel.rows.patch_row.value(i) - 1) as usize;
+            let Some(coords) = output_coord(py, planned, output)? else {
+                return Ok(None);
+            };
+            let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
+            return select.call1((coords, s.residuals.bind(py))).map(Some);
+        }
+    }
+    super::load::patch(py, s, rel, i)?
+        .getattr("coords")
+        .map(Some)
+}
+
+/// Whether the selections name no coordinate but `name`.
+fn only_on(selections: &[&Bound<'_, PyTuple>], name: &str) -> PyResult<bool> {
+    for r in selections.iter().flat_map(|s| s.iter()) {
+        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            if n.extract::<String>()? != name {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The files reading row `i`'s coordinate `name` opens (`_source_manager`):
@@ -694,12 +740,60 @@ pub fn load_output<'py>(
     }
     let plan = &planned.plan;
     let dim = &plan.dim;
-    let parent = planned.parent.get();
     let members = &plan.members[output];
+    let quantity = python!(py, "dascore.units", "get_quantity")?;
+    let mut patches = loaded(py, planned, output)?;
+    if plan.mode == Mode::Concat {
+        return concatenated(py, plan, patches);
+    }
+    // members merge into the first data units any states (`plan_data_units`)
+    let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
+    let mut stated: Option<Bound<'py, PyAny>> = None;
+    for p in &patches {
+        let units = p.getattr("attrs")?.getattr("data_units")?;
+        if !missing.call1((&units,))?.is_truthy()? {
+            stated = Some(quantity.call1((units,))?);
+            break;
+        }
+    }
+    if let Some(units) = stated {
+        let want = units.str()?;
+        for p in patches.iter_mut() {
+            let have = quantity.call1((p.getattr("attrs")?.getattr("data_units")?,))?;
+            if !have.str()?.as_any().eq(want.as_any())? {
+                *p = p.call_method1("convert_units", (&units,))?;
+            }
+        }
+    }
+    if patches.len() == 1 {
+        return on_grid(py, plan, output, patches.remove(0));
+    }
+    // members in the output coordinate's order
+    let order = plan.order(output);
+    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|&k| patches[k].clone()).collect();
+    // a merge whose size the rows state streams into one buffer, which
+    // promotes a member at a time (`_stream`)
+    let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
+    let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
+    let merged = merge(py, planned, &patches, streamed)?;
+    on_grid(py, plan, output, merged)
+}
+
+/// The members of output `output`, each loaded as dascore's assembler
+/// loads it (`_load_trimmed_patch`): read under the plan's selections, put
+/// in the plan's units and cut to its window.
+fn loaded<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let plan = &planned.plan;
+    let dim = &plan.dim;
+    let parent = planned.parent.get();
     let quantity = python!(py, "dascore.units", "get_quantity")?;
     let local = !plan.raw && parent.local(py)?;
     let mut patches = vec![];
-    for m in members {
+    for m in &plan.members[output] {
         let time = plan.time(m);
         let window = match plan.window(m) {
             Some((lo, hi)) => Some((value_of(py, &lo, time)?, value_of(py, &hi, time)?)),
@@ -798,40 +892,53 @@ pub fn load_output<'py>(
         }
         patches.push(patch);
     }
-    if plan.mode == Mode::Concat {
-        return concatenated(py, plan, patches);
-    }
-    // members merge into the first data units any states (`plan_data_units`)
-    let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
-    let mut stated: Option<Bound<'py, PyAny>> = None;
-    for p in &patches {
-        let units = p.getattr("attrs")?.getattr("data_units")?;
-        if !missing.call1((&units,))?.is_truthy()? {
-            stated = Some(quantity.call1((units,))?);
-            break;
+    Ok(patches)
+}
+
+/// Output `output`'s coordinate on the plan's dimension alone, as
+/// dascore's planning reads it (`_planned_manager`): its members' joined
+/// and put on the stretch's grid, no other coordinate merged, so riders
+/// the members cannot join raise only where the output loads. None where
+/// a member holds none.
+fn output_coord<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let dim = planned.plan.dim.as_str();
+    let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
+    let dims = PyTuple::new(py, [dim])?;
+    let mut managers = vec![];
+    for patch in loaded(py, planned, output)? {
+        let coord = patch
+            .getattr("coords")?
+            .getattr("coord_map")?
+            .call_method1("get", (dim,))?;
+        if coord.is_none() {
+            return Ok(None);
         }
+        let given = PyDict::new(py);
+        given.set_item(dim, coord)?;
+        managers.push(get_manager.call1((given, &dims))?);
     }
-    if let Some(units) = stated {
-        let want = units.str()?;
-        for p in patches.iter_mut() {
-            let have = quantity.call1((p.getattr("attrs")?.getattr("data_units")?,))?;
-            if !have.str()?.as_any().eq(want.as_any())? {
-                *p = p.call_method1("convert_units", (&units,))?;
-            }
+    let coords = match managers.len() {
+        1 => managers.remove(0),
+        _ => {
+            let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
+                .call1((planned.merge.bind(py),))?;
+            let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
+            // the merge loading the output warns of what it settles
+            kwargs.set_item("warn", false)?;
+            get_manager.call1((merged_coord(py, dim, &managers, &kwargs)?,))?
         }
+    };
+    let row = PyDict::new(py);
+    if let Some(s) = &planned.plan.stretches[output] {
+        row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    if patches.len() == 1 {
-        return on_grid(py, plan, output, patches.remove(0));
-    }
-    // members in the output coordinate's order
-    let order = plan.order(output);
-    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|&k| patches[k].clone()).collect();
-    // a merge whose size the rows state streams into one buffer, which
-    // promotes a member at a time (`_stream`)
-    let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
-    let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
-    let merged = merge(py, planned, &patches, streamed)?;
-    on_grid(py, plan, output, merged)
+    python!(py, "dascore.utils.patch_assembly", "on_stretch_grid")?
+        .call1((coords, dim, row))
+        .map(Some)
 }
 
 /// An output on its stretch's grid, the labels the grid moves joining its

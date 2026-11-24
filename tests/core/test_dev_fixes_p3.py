@@ -275,6 +275,47 @@ class TestReplannedLabelsOnce:
         both(planned)
 
 
+def _riding(dc, labels=([0.0, 1, 3, 4], [4.0, 5, 7, 8])) -> list:
+    """Patches with no step on x, each with a rider in units the other's
+    do not convert to.
+    """
+    patches = []
+    for x, units in zip(labels, ("m", "s"), strict=True):
+        coords = {"x": np.array(x), "label": ("x", np.arange(4.0))}
+        patch = dc.Patch(data=np.zeros(4), coords=coords, dims=("x",))
+        patches.append(patch.set_units(label=units))
+    return patches
+
+
+class TestRidersThatDoNotJoin:
+    """A re-chunk reads the plan's dimension of an output alone, so riders
+    its members cannot join raise only where the output loads.
+    """
+
+    @pytest.mark.parametrize(
+        "steps",
+        [
+            lambda s: s.chunk(x=None).chunk(x=2, keep_partial=True),
+            lambda s: s.chunk(x=None).select(x=(1.5, 6.5)).chunk(x=None),
+            lambda s: s.concatenate(x=None).select(x=(1.5, 6.5)).chunk(x=None),
+        ],
+    )
+    def test_replanned(self, steps):
+        """Labels read for windows, and for members a selection may empty,
+        of a chunk and of a concatenation.
+        """
+
+        def planned(dc):
+            out = steps(dc.spool(_riding(dc)))
+            return out.get_contents(), list(out)
+
+        both(planned)
+
+    def test_loaded(self):
+        """The output itself still refuses to load."""
+        both(lambda dc: list(dc.spool(_riding(dc)).chunk(x=None)))
+
+
 class TestRiderIdentity:
     """A coordinate's identity is a value identity or none (the frame's
     `_{name}_def_key`).

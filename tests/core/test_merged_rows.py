@@ -239,6 +239,14 @@ def _with(dc, root, **changes):
     return _indexed(dc, root, patches)
 
 
+def _selected_part(dc, root, start):
+    """A union of two indexed spools, the first selected from `start` on."""
+    first, second = (
+        _indexed(dc, root, [_patch(k) for k in ks]) for ks in ((0, 1), (2, 3))
+    )
+    return first.select(time=(START + start * STEP, None)) + second
+
+
 def _every(dc, root, change):
     """A spool of the patches, each changed by `change`."""
     return _indexed(dc, root, [change(_patch(k)) for k in range(3)])
@@ -298,6 +306,14 @@ LOADED = {
     ),
     "patches in memory": (
         lambda dc, root: dc.spool([_patch(k) for k in range(3)]),
+        {"time": None},
+    ),
+    "a union's part selected, its files whole": (
+        lambda dc, root: _selected_part(dc, root, 0),
+        {"time": None},
+    ),
+    "a union's part selected, its files cut": (
+        lambda dc, root: _selected_part(dc, root, 5),
         {"time": None},
     ),
     "a store changed since it was indexed": (

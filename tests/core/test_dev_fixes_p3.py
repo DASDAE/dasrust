@@ -1,0 +1,125 @@
+"""The fixes dascore dev took at 865d88cd that daso3 follows, each against
+dascore: riders a window keeps whole, re-chunked riders
+and labels beside runs, members with no step judged by their labels,
+year and month durations against fixed units, and rows a drop leaves of
+one kind.
+"""
+
+import dascore
+import numpy as np
+import pytest
+from dascore.units import get_quantity
+
+from boundary import both
+from core.spool_cases import build_patch, spool_case
+
+
+class TestPlans:
+    """Plans dascore's dev now makes as daso3 made them."""
+
+    def test_rider_of_a_replanned_dimension(self):
+        """A rider of time, re-chunked along time after a concatenation,
+        states the step its windows leave it (#1706, #1733).
+        """
+
+        def replanned(dc):
+            concat = (
+                dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
+            )
+            runs = [dc.get_coord(data=np.arange(4.0) + x) for x in (0, 10.5)]
+            coords = {"time": concat(*runs), "label": ("time", np.arange(8.0) * 2)}
+            patch = dc.Patch(data=np.arange(8.0), coords=coords, dims=("time",))
+            chunked = dc.spool([patch]).concatenate(time=None)
+            chunked = chunked.chunk(time=2, keep_partial=True)
+            return chunked.get_contents(), list(chunked)
+
+        both(replanned)
+
+    def test_samples_of_labels_beside_runs(self):
+        """A sample selection of a chunk's outputs, where time holds
+        irregular labels beside a grid in runs (#1684), windows cut by the
+        labels (#1688).
+        """
+        specs = spool_case(631)["patches"][:2]
+
+        def selected(dc):
+            spool = dc.spool([build_patch(dc, x) for x in specs])
+            chunked = spool.chunk(time=get_quantity("2 ms"), keep_partial=True)
+            out = chunked.select(time=(-2, None), samples=True)
+            return out.get_contents(), list(out)
+
+        both(selected)
+
+
+def _stepless_durations(dc):
+    """Durations no patch states a step of, selected along them."""
+    times = [np.array([0, 1, 3, 4, 7]) * k for k in (1, 2)]
+    patches = [
+        dc.Patch(
+            data=np.zeros((5, 2)),
+            coords={"time": t * np.timedelta64(1, "s"), "distance": np.arange(2.0)},
+            dims=("time", "distance"),
+        )
+        for t in times
+    ]
+    return dc.spool(patches).select(time=(np.timedelta64(0, "s"), None))
+
+
+def _selected_text(dc):
+    """A text coordinate selected and concatenated along."""
+    patch = dc.Patch(
+        data=np.arange(4.0), coords={"x": np.array(["a", "b", "c", "d"])}, dims=("x",)
+    )
+    return dc.spool([patch]).select(x=("b", "c")).concatenate(x=None)
+
+
+class TestEmptiedByLabels:
+    """A plan after a selection judges members with no step by their labels
+    (#1688).
+    """
+
+    def test_stepless_durations(self):
+        """No selected row states a step."""
+        both(lambda dc: list(_stepless_durations(dc).chunk(distance=None)))
+
+    def test_text_labels(self):
+        """A selected coordinate holds text."""
+        both(lambda dc: list(_selected_text(dc)))
+
+
+class TestCalendarDurations:
+    """Durations in years or months meet only each other (#1691)."""
+
+    @pytest.mark.parametrize("unit", ["Y", "M"])
+    def test_selected_by_fixed_durations(self, unit):
+        """Selected by durations of a fixed unit, numpy's TypeError."""
+        labels = np.arange(5).astype(f"m8[{unit}]")
+        bound = np.timedelta64(400, "D").astype("m8[ns]")
+        both(lambda dc: dc.get_coord(data=labels).select((bound, None)))
+
+
+def _one_kind_left(dc):
+    """Numbers along time, beside a patch holding time off its dimensions as
+    an absolute time.
+    """
+    coords = {"distance": [0.0, 1.0], "time": np.arange(4.0)}
+    timed = dc.Patch(data=np.zeros((2, 4)), coords=coords, dims=("distance", "time"))
+    coords = {"distance": [5.0, 6.0], "time": ((), np.datetime64("2024-01-01"))}
+    other = dc.Patch(data=np.zeros(2), coords=coords, dims=("distance",))
+    return dc.spool([timed, other])
+
+
+class TestOneKindLeft:
+    """Rows a drop leaves of one kind plan and report as that kind (#1705)."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda s: list(s.chunk(time=None, on_missing_dim="drop")),
+            lambda s: s.get_gaps("time", on_missing_dim="drop"),
+            lambda s: s.get_coverage("time", on_missing_dim="drop"),
+        ],
+    )
+    def test_chunk_and_reports(self, call):
+        """The numbers left plan and report."""
+        both(lambda dc: call(_one_kind_left(dc)))

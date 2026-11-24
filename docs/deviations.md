@@ -62,12 +62,6 @@ numpy wraps integer arithmetic past its type, silently on arrays and with a Runt
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
-### Durations in years or months meet only each other
-
-numpy cannot put durations in years or months and durations of a fixed unit in one unit, and raises TypeError comparing or subtracting them; instants in years or months convert by the calendar. daso3 follows numpy throughout, as dascore does where it computes with numpy (Derrick, 2026-11-23). dascore's search of stored duration labels compares their ticks unconverted instead, so selecting durations in years or months by durations in nanoseconds selects nothing there; daso3 raises the TypeError.
-
-Test: `tests/core/test_deviations.py::TestCalendarDurations`.
-
 ## Spool selection
 
 ### Envelopes present as float64 after a relative selection
@@ -90,35 +84,11 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 
 ## Spools
 
-### `get_contents` types an attr column by its kind
-
-dascore's frame takes an attr column's dtype from pandas' inference over the rows it fetched, so an attr no selected row states comes out as objects. daso3 types an attr float64, `str`, `boolean`, datetime64[ns] or timedelta64[ns] by its kind whether or not a selected row states it, or objects where the spool holds it in several kinds. Every other column keeps dascore's dtype. The boundary comparator compares the columns of contents and reports outside the base, size, time, distance and report columns by value, nulls alike, and counts a dtype difference.
-
-Test: `tests/core/test_deviations.py::TestContents`. dascore issue: DASDAE/dascore#1641.
-
 ### Re-planned members load as the plain path loads them
 
-Three accidents of dascore's plans, which daso3 no longer follows:
+A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave the plan steps meeting it out.
 
-- a member window on a duration coordinate with units selects as a quantity in seconds, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration;
-- a re-plan of a plan's own dimension, or a plan of rows a selection marked trimmed, describes its outputs' riders from members merged with their source rows, both stating `_modified`, so the merged frame holds neither (pandas suffixes them) and a rider the windows cut keeps its source's identity and step; daso3 describes it as cut, stating no step;
-- a sample selection of a plan's outputs where time holds irregular labels beside a grid in runs raises `AttributeError` when the rows are read (`_grid_terms` asks a `Labels` run for its canonical grid); daso3 selects each output's samples.
-
-The spool chains leave the plan steps meeting these accidents out.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents`. dascore issue: DASDAE/dascore#1640 (the first).
-
-### Rows a drop leaves of one kind plan as that kind
-
-dascore's frame holds a dimension's envelope as objects where some row holds the coordinate in another kind. Where `on_missing_dim="drop"` leaves out the rows of that kind (patches holding the coordinate off their dimensions), the column stays objects of one kind, `_kind_parts` finds nothing to part, and `chunk`, `get_gaps` and `get_coverage` raise TypeError from their arithmetic over it. daso3 plans and reports the rows left as a spool of their kind alone, as it did before following `_kind_parts`.
-
-Test: `tests/core/test_deviations.py::TestOneKindLeft`.
-
-### A plan after a selection reads only numeric envelopes for emptied members
-
-A plan leaves out the members a selection emptied (`_drop_emptied`), finding them by subtracting each selected coordinate's ends and taking its step's magnitude. dascore does that over every selected coordinate, and raises TypeError where its rows hold text labels, or durations none of whose rows states a step (`abs()` of None). daso3 reads only numeric envelopes there and plans the rest as dascore did before: a text coordinate's member raises dascore's `CoordError` as it loads. The spool chains leave plans out where a selected coordinate shows such a column.
-
-Test: `tests/core/test_deviations.py::TestEmptiedCheck`.
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
 ## Lazy arrays
 

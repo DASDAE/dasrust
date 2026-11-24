@@ -11,13 +11,11 @@ from types import SimpleNamespace
 import dascore
 import numpy as np
 import pytest
-from dascore.units import get_quantity
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
 
 import daso3
-from boundary import assert_same, both, run, take_ledger
-from core.spool_cases import build_patch, spool_case
+from boundary import both, run, take_ledger
 
 
 class TestEmpty:
@@ -256,73 +254,33 @@ class TestReaders:
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
-def _twelve(dc):
-    """Twelve patches along x, the last stating x in metres and a station
-    no other states.
-    """
-    patches = [
-        dc.Patch(data=np.zeros(3), coords={"x": np.arange(3)}, dims=("x",))
-        for _ in range(12)
-    ]
-    patches[-1] = patches[-1].set_units(x="m").update_attrs(station="S1", gain=2.0)
-    return dc.spool(patches)
-
-
-class TestContents:
-    """get_contents types a column by its kind, not by the rows selected."""
-
-    def test_attrs_keep_their_kind(self):
-        """An attr no selected row states keeps its kind's dtype, where
-        dascore's falls back to objects.
-        """
-        theirs = _twelve(dascore)[:2].get_contents()
-        mine = _twelve(daso3)[:2].get_contents()
-        assert theirs["gain"].dtype == object and theirs["station"].dtype == object
-        assert mine["gain"].dtype == np.float64 and mine["gain"].isna().all()
-        assert str(mine["station"].dtype) == "str"
-
-
 class TestPlanAccidents:
     """Re-planned members load as the plain path loads them."""
 
-    def test_rider_of_a_replanned_dimension(self):
-        """A rider of time, re-chunked along time after a concatenation,
-        states the step its windows leave it, where dascore keeps the
-        untrimmed rider's.
+    def test_duration_window_with_units(self):
+        """A chunk of a concatenation along durations in seconds: the
+        members' windows select as durations, so the outputs' data ids
+        differ from dascore's, which select them as quantities; the
+        contents and data agree.
         """
 
-        def replanned(dc):
-            concat = (
-                dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
-            )
-            runs = [dc.get_coord(data=np.arange(4.0) + x) for x in (0, 10.5)]
-            coords = {"time": concat(*runs), "label": ("time", np.arange(8.0) * 2)}
-            patch = dc.Patch(data=np.arange(8.0), coords=coords, dims=("time",))
-            spool = dc.spool([patch]).concatenate(time=None)
-            return spool.chunk(time=2, keep_partial=True)
+        def planned(dc):
+            patches = [
+                dc.Patch(
+                    data=np.arange(6.0) + k,
+                    coords={"time": (np.arange(6) + 6 * k) * np.timedelta64(1, "s")},
+                    dims=("time",),
+                ).set_units(time="s")
+                for k in range(2)
+            ]
+            spool = dc.spool(patches).concatenate(time=None)
+            return spool.chunk(time=np.timedelta64(4, "s"), keep_partial=True)
 
-        theirs, mine = replanned(dascore), replanned(daso3)
-        assert (theirs.get_contents()["label_step"] == 2.0).all()
-        assert mine.get_contents()["label_step"].isna().all()
-        both(lambda dc: list(replanned(dc)))
-
-    def test_samples_of_labels_beside_runs(self):
-        """A sample selection of a chunk's outputs, where time holds
-        irregular labels beside a grid in runs, selects each output's
-        samples, where dascore raises AttributeError.
-        """
-        specs = spool_case(631)["patches"][:2]
-
-        def selected(dc):
-            spool = dc.spool([build_patch(dc, x) for x in specs])
-            chunked = spool.chunk(time=get_quantity("2 ms"), keep_partial=True)
-            return chunked, chunked.select(time=(-2, None), samples=True)
-
-        with pytest.raises(AttributeError):
-            selected(dascore)[1].get_contents()
-        chunked, mine = selected(daso3)
-        each = [p.select(time=(-2, None), samples=True) for p in chunked]
-        assert_same(run(lambda: each), run(lambda: list(mine)))
+        theirs, mine = planned(dascore), planned(daso3)
+        ids = [[p.attrs.data_id for p in x] for x in (theirs, mine)]
+        assert ids[0] != ids[1]
+        both(lambda dc: [p.data for p in planned(dc)])
+        both(lambda dc: planned(dc).get_contents())
 
 
 class TestPlanSamples:
@@ -417,97 +375,3 @@ class TestIntegerOverflow:
         take_ledger()
         both(_shifted_past_int8)
         assert take_ledger()["integer overflow"] == 1
-
-
-def _stepless_durations(dc):
-    """Durations no patch states a step of, selected along them."""
-    times = [np.array([0, 1, 3, 4, 7]) * k for k in (1, 2)]
-    patches = [
-        dc.Patch(
-            data=np.zeros((5, 2)),
-            coords={"time": t * np.timedelta64(1, "s"), "distance": np.arange(2.0)},
-            dims=("time", "distance"),
-        )
-        for t in times
-    ]
-    return dc.spool(patches).select(time=(np.timedelta64(0, "s"), None))
-
-
-def _selected_text(dc):
-    """A text coordinate selected and concatenated along."""
-    patch = dc.Patch(
-        data=np.arange(4.0), coords={"x": np.array(["a", "b", "c", "d"])}, dims=("x",)
-    )
-    return dc.spool([patch]).select(x=("b", "c")).concatenate(x=None)
-
-
-class TestEmptiedCheck:
-    """A plan after a selection drops the members it emptied, reading only
-    numeric envelopes.
-    """
-
-    def test_stepless_durations(self):
-        """Where no selected row states a step, dascore's check raises
-        TypeError; daso3 plans the rows.
-        """
-        with pytest.raises(TypeError, match="abs"):
-            _stepless_durations(dascore).chunk(distance=None)
-        assert len(_stepless_durations(daso3).chunk(distance=None)) == 2
-
-    def test_text_labels(self):
-        """Where a selected coordinate holds text, dascore's check raises
-        TypeError; daso3 plans as dascore did before it, the member raising
-        CoordError as it loads.
-        """
-        with pytest.raises(TypeError):
-            _selected_text(dascore).concatenate(x=None)
-        planned = _selected_text(daso3).concatenate(x=None)
-        with pytest.raises(dascore.exceptions.CoordError):
-            list(planned)
-
-
-class TestCalendarDurations:
-    """Durations in years or months meet only each other."""
-
-    @pytest.mark.parametrize("unit", ["Y", "M"])
-    def test_selected_by_fixed_durations(self, unit):
-        """Selected by durations of a fixed unit: dascore searches their
-        ticks unconverted and selects nothing; daso3 raises numpy's
-        TypeError, as comparing them does.
-        """
-        labels = np.arange(5).astype(f"m8[{unit}]")
-        bound = np.timedelta64(400, "D").astype("m8[ns]")
-        _, index = dascore.get_coord(data=labels).select((bound, None))
-        assert index == slice(0, 0)
-        with pytest.raises(TypeError, match="incompatible nonlinear base time units"):
-            daso3.get_coord(data=labels).select((bound, None))
-
-
-def _one_kind_left(dc):
-    """Numbers along time, beside a patch holding time off its dimensions as
-    an absolute time.
-    """
-    coords = {"distance": [0.0, 1.0], "time": np.arange(4.0)}
-    timed = dc.Patch(data=np.zeros((2, 4)), coords=coords, dims=("distance", "time"))
-    coords = {"distance": [5.0, 6.0], "time": ((), np.datetime64("2024-01-01"))}
-    other = dc.Patch(data=np.zeros(2), coords=coords, dims=("distance",))
-    return dc.spool([timed, other])
-
-
-class TestOneKindLeft:
-    """Rows a drop leaves of one kind of a dimension held in several plan
-    and report as that kind.
-    """
-
-    def test_chunk_and_reports(self):
-        """The numbers left plan in daso3, where dascore raises TypeError."""
-        theirs = _one_kind_left(dascore)
-        for call in (
-            lambda s: s.chunk(time=None, on_missing_dim="drop"),
-            lambda s: s.get_gaps("time", on_missing_dim="drop"),
-        ):
-            with pytest.raises(TypeError):
-                call(theirs)
-        mine = _one_kind_left(daso3)
-        assert len(list(mine.chunk(time=None, on_missing_dim="drop"))) == 1
-        assert len(mine.get_coverage("time", on_missing_dim="drop")) == 1

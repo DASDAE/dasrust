@@ -2,6 +2,8 @@
 //! bands of the output the pool runs, and what the host reads, one
 //! resource at a time.
 
+use std::collections::HashMap;
+
 use super::block::Block;
 use super::cast::{Plan, constant_bytes};
 use super::fill::Readers;
@@ -160,8 +162,7 @@ pub fn tasked<'a>(
 ) -> Work<'a> {
     let mut tasks: Vec<Task<'_>> = vec![];
     // The task each resource's members join, by (path, format, version).
-    let mut resources: Vec<(&str, &str, &str)> = vec![];
-    let mut at: Vec<usize> = vec![];
+    let mut resources: HashMap<(&str, &str, &str), usize> = HashMap::new();
     for (m, how) in natives.iter().enumerate() {
         if how.is_some() || !wanted(m) {
             continue;
@@ -181,11 +182,10 @@ pub fn tasked<'a>(
             continue;
         };
         let name = (&*stored.path, &*stored.format, &*stored.version);
-        match resources.iter().position(|r| *r == name) {
-            Some(i) => tasks[at[i]].reads.push(read),
+        match resources.get(&name) {
+            Some(&task) => tasks[task].reads.push(read),
             None => {
-                resources.push(name);
-                at.push(tasks.len());
+                resources.insert(name, tasks.len());
                 tasks.push(Task { reads: vec![read] });
             }
         }

@@ -54,8 +54,15 @@ pub fn natives<'a>(
     py: Python<'_>,
     formats: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> PyResult<Natives> {
+    // each pair as given once, before any is uppercased
+    let mut given: Vec<(&str, &str)> = vec![];
+    for pair in formats {
+        if !given.contains(&pair) {
+            given.push(pair);
+        }
+    }
     let mut pairs: Vec<(String, String)> = vec![];
-    for (format, version) in formats {
+    for (format, version) in given {
         let pair = (format.to_uppercase(), version.to_string());
         if !pairs.contains(&pair) && kernels::kernel(format, version).is_some() {
             pairs.push(pair);

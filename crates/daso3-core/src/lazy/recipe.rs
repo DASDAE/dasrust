@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::identity;
-use super::source::{Source, Stored};
+use super::source::Source;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
 
@@ -125,14 +125,6 @@ impl Recipe {
 
     pub fn dtype(&self) -> &CoordDType {
         &self.base.block.dtype
-    }
-
-    /// The stored arrays the members read, which a fill reads from files.
-    pub fn stored(&self) -> impl Iterator<Item = &Stored> {
-        self.base.block.sources.iter().filter_map(|s| match s {
-            Source::Stored(stored) => Some(stored),
-            _ => None,
-        })
     }
 
     /// The samples `spans` select on the leading axes, each a `(start,

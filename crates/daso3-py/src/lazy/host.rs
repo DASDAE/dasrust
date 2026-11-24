@@ -2,7 +2,7 @@
 //! through dascore's readers and converted with numpy, on the calling thread.
 
 use daso3_core::error::Error;
-use daso3_core::lazy::fill::{self, Dest, Host, Place, Readers, Strided};
+use daso3_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Source;
@@ -113,10 +113,13 @@ fn read_resource(py: Python<'_>, task: &Task<'_>, place: &mut Place<'_>) -> PyRe
 }
 
 /// Fill a new array with what a recipe describes, read-only once full;
-/// stored members of a native kernel's formats read by the engine.
+/// stored members of a native kernel's formats read by the engine, the
+/// formats judged from the members the recipe's window reads.
 pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'py, PyAny>> {
-    let formats = recipe.stored().map(|s| (&*s.format, &*s.version));
-    filled_with(py, recipe, &crate::io::natives(py, formats)?)
+    let prepared = prepared(py, recipe)?;
+    let formats = prepared.stored().map(|s| (&*s.format, &*s.version));
+    let readers = crate::io::natives(py, formats)?;
+    run(py, recipe, &prepared, &readers)
 }
 
 /// Fill a new array with what a recipe describes, stored members `readers`
@@ -126,9 +129,22 @@ pub fn filled_with<'py>(
     recipe: &Recipe,
     readers: &dyn Readers,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let prepared = py
-        .detach(|| fill::prepare(recipe))
-        .map_err(|e| to_py(py, e, None))?;
+    run(py, recipe, &prepared(py, recipe)?, readers)
+}
+
+/// A recipe checked, the interpreter released meanwhile.
+fn prepared<'a>(py: Python<'_>, recipe: &'a Recipe) -> PyResult<Prepared<'a>> {
+    py.detach(|| fill::prepare(recipe))
+        .map_err(|e| to_py(py, e, None))
+}
+
+/// A new array filled with a checked recipe's samples, read-only once full.
+fn run<'py>(
+    py: Python<'py>,
+    recipe: &Recipe,
+    prepared: &Prepared<'_>,
+    readers: &dyn Readers,
+) -> PyResult<Bound<'py, PyAny>> {
     let shape = PyTuple::new(py, recipe.shape())?;
     let out = numpy(py)?
         .getattr("empty")?

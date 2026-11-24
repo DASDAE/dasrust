@@ -170,6 +170,14 @@ pub fn fill<H: Host>(recipe: &Recipe, dest: &Dest, host: &mut H) -> Result<(), E
 }
 
 impl Prepared<'_> {
+    /// The stored array each member reads, a member at a time.
+    pub fn stored(&self) -> impl Iterator<Item = &Stored> {
+        (0..self.block.len()).filter_map(|m| match self.block.source_of(m) {
+            Source::Stored(stored) => Some(stored),
+            _ => None,
+        })
+    }
+
     /// Fill `dest`, which holds the recipe's array, C-ordered.
     pub fn run<H: Host>(&self, dest: &Dest, host: &mut H) -> Result<(), Error> {
         self.run_with(dest, host, &NoReaders)

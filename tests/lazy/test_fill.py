@@ -201,6 +201,35 @@ class TestOffsets:
         assert np.array_equal(out.value, data[10:50, 5:])
 
 
+class TestJudgedFormats:
+    """A fill judges the readers of the formats its window's members read."""
+
+    def test_a_window_judges_its_own_members(self, tmp_path, monkeypatch):
+        """
+        Of a DASDAE and a PRODML member, a window of the first asks for
+        DASDAE's reader alone.
+        """
+        patch = dascore.get_example_patch()
+        sources = []
+        for name in ("DASDAE", "PRODML"):
+            path = tmp_path / f"{name}.h5"
+            dascore.write(patch, path, name)
+            (meta,) = dascore.scan_payloads(path, progress=None)
+            sources.append(meta._source)
+        recipe = Recipe.from_sources(sources, axis=0)
+        manager = dascore.io.core.FiberIO.manager
+        asked, original = [], manager.get_fiberio
+
+        def spy(*args, **kwargs):
+            asked.append(kwargs.get("format"))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(manager, "get_fiberio", spy)
+        out = np.asarray(LazyArray(recipe)[: patch.shape[0]])
+        assert np.array_equal(out, patch.data)
+        assert {x.upper() for x in asked} == {"DASDAE"}
+
+
 class TestDetached:
     """A fill lets other Python threads run."""
 

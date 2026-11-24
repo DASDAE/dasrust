@@ -19,9 +19,11 @@ use daso3_core::coords::numeric::{CoordDType, NumericCoord};
 use daso3_core::coords::select::{Bound as End, Chosen, Indexer, select_range};
 use daso3_core::ids::{blake, json::Json, read::derive};
 use daso3_core::index::base::Directory;
-use daso3_core::lazy::join;
+use daso3_core::lazy::chunk::{Layouts, Stats, Stores};
+use daso3_core::lazy::columns::{Coded, Ints, Texts};
+use daso3_core::lazy::laid::Laid;
 use daso3_core::lazy::recipe::Recipe;
-use daso3_core::lazy::source::{Layout, OnChange, Source as Data, Stat, Stored};
+use daso3_core::lazy::source::{Layout, OnChange, Stat};
 use daso3_core::plan::chunk::Member;
 use daso3_core::relation::defs::Bound as Edge;
 use daso3_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
@@ -571,10 +573,10 @@ fn row_attrs<'py>(
 }
 
 /// The members' stored windows laid end to end along `axis` as one lazy
-/// recipe, read only where their files are still what the index measured
-/// (`_recipe`, `_sources_unchanged`); None where a member's array is not
-/// one the engine holds lazily, its axes differ from the first's, or a
-/// file changed.
+/// recipe, made from their rows' columns, read only where their files are
+/// still what the index measured (`_recipe`, `_sources_unchanged`); None
+/// where a member's array is not one the engine holds lazily, its axes
+/// differ from the first's, or a file changed.
 fn recipe(
     py: Python<'_>,
     dirs: &[Arc<Directory>],
@@ -594,7 +596,8 @@ fn recipe(
     let ids = texts(rel, "data_id");
     let mut dtypes: HashMap<&str, Option<CoordDType>> = HashMap::new();
     let mut checked: HashMap<&str, bool> = HashMap::new();
-    let mut parts = vec![];
+    let (mut paths, mut each) = (vec![], vec![]);
+    let (mut layouts, mut stats) = (vec![], vec![]);
     for ((m, s), dir) in members.iter().zip(sized).zip(dirs) {
         let i = m.row;
         if row_dims(rel, i) != first || rest(s) != rest(&sized[0]) {
@@ -634,43 +637,67 @@ fn recipe(
             offsets,
             chunk_rows: side.data_chunk_rows.unwrap_or(0),
         });
-        let source = Stored {
-            path: Arc::from(path.to_string_lossy().as_ref()),
-            format: Arc::from(text(&r.source_format, i).unwrap_or("")),
-            version: Arc::from(text(&r.source_version, i).unwrap_or("")),
-            key: Arc::from(text(&r.source_patch_key, i).unwrap_or("")),
-            origin_id: Arc::from(held(ids, i).unwrap_or("")),
-            dtype,
-            stat: layout.as_ref().map(|_| Stat {
-                mtime_ns,
-                size: size as u64,
-            }),
-            layout,
-            on_change: OnChange::Refuse,
-            plain: None,
-        };
-        let starts = s.spans.iter().map(|w| w.0).collect();
-        parts.push(Recipe::of_source(
-            Data::Stored(source),
-            shape(s),
-            starts,
-            s.extent.clone(),
-        ));
+        stats.push(layout.as_ref().map(|_| Stat {
+            mtime_ns,
+            size: size as u64,
+        }));
+        layouts.push(layout);
+        paths.push(path.to_string_lossy().into_owned());
+        each.push(dtype);
     }
-    let refs: Vec<&Recipe> = parts.iter().collect();
-    let first = refs[0].dtype();
-    if refs.iter().all(|r| r.dtype() == first) {
-        return join::concat(&refs, axis as i64, Some(first.clone()))
-            .map(Some)
-            .map_err(|e| host(py, e));
+    let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
+    let column = |a: &StringArray| Texts::of(rows.iter().map(|&i| text(a, i).unwrap_or("")));
+    let stores = Stores {
+        len: members.len(),
+        path: Texts::of(paths.iter().map(String::as_str)),
+        format: column(&r.source_format),
+        version: column(&r.source_version),
+        key: column(&r.source_patch_key),
+        origin_id: Texts::of(rows.iter().map(|&i| held(ids, i).unwrap_or(""))),
+        dtype: Coded::of(each.iter().cloned()),
+        layouts: Layouts::of(layouts.iter().map(Option::as_ref)),
+        stats: Stats::of(stats.into_iter()),
+        on_change: Coded::same(OnChange::Refuse),
+        plain: vec![],
+    };
+    let ndim = first.len();
+    let along = |column: &dyn Fn(&Sized, usize) -> i64, a: usize| {
+        Ints::of(&sized.iter().map(|s| column(s, a)).collect::<Vec<_>>())
+    };
+    let (dtype, cast) = cast_chain(py, &each)?;
+    let laid = Laid {
+        axis,
+        widths: shape(&sized[0]),
+        lengths: sized
+            .iter()
+            .map(|s| s.spans[axis].1 - s.spans[axis].0)
+            .collect(),
+        start: (0..ndim).map(|a| along(&|s, a| s.spans[a].0, a)).collect(),
+        extent: (0..ndim).map(|a| along(&|s, a| s.extent[a], a)).collect(),
+        source: Ints::Affine { start: 0, step: 1 },
+        cast,
+        stores,
+        dtype,
+    };
+    Ok(Some(laid.recipe()))
+}
+
+/// The dtype members of these dtypes join at, and each one's cast: none
+/// where they agree, else each promoted a member at a time, rounded where
+/// that chain first rounds it, as dascore's streaming buffer promotes
+/// (`_cast_chain`).
+fn cast_chain(
+    py: Python<'_>,
+    each: &[CoordDType],
+) -> PyResult<(CoordDType, Coded<Option<CoordDType>>)> {
+    if each.iter().all(|d| *d == each[0]) {
+        return Ok((each[0].clone(), Coded::same(None)));
     }
-    // promoted a member at a time, each rounded where that chain first
-    // rounds it, as dascore's streaming buffer promotes (`_cast_chain`)
-    let each = refs
+    let given = each
         .iter()
-        .map(|r| crate::convert::dtype_out(py, r.dtype()))
+        .map(|d| crate::convert::dtype_out(py, d))
         .collect::<PyResult<Vec<_>>>()?;
-    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((each,))?;
+    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((given,))?;
     let chain = found.get_item(0)?;
     let dtype = dtype_in(&chain.get_item(chain.len()? - 1)?)?;
     let via = found
@@ -684,9 +711,7 @@ fn recipe(
             }
         })
         .collect::<PyResult<Vec<_>>>()?;
-    join::concat_via(&refs, axis as i64, Some(dtype), &via)
-        .map(Some)
-        .map_err(|e| host(py, e))
+    Ok((dtype, Coded::of(via)))
 }
 
 /// Whether a file is still the size and age the index measured

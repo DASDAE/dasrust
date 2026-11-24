@@ -3,6 +3,7 @@
 //! engine cannot through dascore's readers.
 
 mod array;
+mod columns;
 mod dascore;
 mod host;
 mod memory;

@@ -10,6 +10,7 @@ pub mod fill;
 pub mod identity;
 pub mod jobs;
 pub mod join;
+pub mod laid;
 pub mod members;
 pub mod recipe;
 pub mod source;

@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PyList, PySlice, PyTuple, PyType};
 
+use super::columns::from_columns;
 use super::dascore::{recipe_of, source_recipe};
 use super::host::filled;
 use super::memory::memory_recipe;
@@ -589,6 +590,23 @@ impl LazyArray {
         kwargs.set_item("dtype", dtype)?;
         kwargs.set_item("copy", copy)?;
         numpy(py)?.getattr("array")?.call((data,), Some(&kwargs))
+    }
+
+    /// The array dascore's `Recipe.from_columns` describes: one member per
+    /// row of the columns, laid end to end along `axis`, nothing made per
+    /// member. See <https://dascore.org/api/dascore/lazy/recipe/Recipe.html>.
+    #[staticmethod]
+    #[pyo3(signature = (path, shape, **kwargs))]
+    fn from_columns(
+        path: &Bound<'_, PyAny>,
+        shape: &Bound<'_, PyAny>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<LazyArray> {
+        let kwargs = match kwargs {
+            Some(given) => given.clone(),
+            None => PyDict::new(path.py()),
+        };
+        from_columns(path, shape, &kwargs).map(LazyArray::of)
     }
 
     /// A lazy array pickles as the array it holds, read once.

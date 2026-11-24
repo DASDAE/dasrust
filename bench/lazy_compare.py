@@ -3,8 +3,8 @@ daso3's lazy arrays beside dascore's and xdas's tiled and virtual arrays.
 
 The contenders, each run in its own subprocess from its own venv:
 - daso3: its LazyArray, an engine recipe filled on the engine's pool and
-  then held, built from dascore's recipes and sources; "daso3 1t" is the
-  same with the pool at one thread;
+  then held, built from columns natively and from files' sources through
+  dascore's recipes; "daso3 1t" is the same with the pool at one thread;
 - dascore: its Recipe and LazyArray, at the pin;
 - xdas tiles: xdas's TileArray, a manifest of per-axis tile sizes, each tile
   read through the PRODML engine's load_tile;
@@ -205,7 +205,7 @@ class UnsupportedError(Exception):
 
 
 class Daso3:
-    """daso3's LazyArray, built through dascore's recipes and sources."""
+    """daso3's LazyArray, built from columns, or from dascore's sources."""
 
     notes: ClassVar[dict[str, str]] = {
         "every 10th sample [:, ::10]": "reads every sample, then strides"
@@ -222,18 +222,13 @@ class Daso3:
         self.lazy, self.concat_ = daso3.lazy.array.LazyArray, daso3._engine.lazy_concat
         self.recipe, self.source = Recipe, ArraySource
         self.threads = daso3.get_num_threads()
-        self.convert_s: list[float] = []
 
     def columns(self, paths, ids, shape):
-        """The array of synthetic sources, through dascore's columns."""
-        recipe = self.recipe.from_columns(
+        """The array of synthetic sources, from columns."""
+        return self.lazy.from_columns(
             paths, shape, format="PRODML", version="2.1", source_dtype="float32",
             key="Raw[0]", origin_id=ids, axis=1,
         )  # fmt: skip
-        start = time.perf_counter()
-        out = self.lazy(recipe)
-        self.convert_s.append(time.perf_counter() - start)
-        return out
 
     def files(self, sources, paths, shape):
         """The array of the files' sources, as a spool's merge reads them."""
@@ -732,8 +727,6 @@ def worker(spec: dict) -> dict:
         out = {"unsupported": str(exc)}
     if note := lib.notes.get(spec["op"]):
         out["note"] = note
-    if spec["op"] == "build" and (convert := getattr(lib, "convert_s", None)):
-        out["convert_s"] = statistics.median(convert)
     out["threads"] = getattr(lib, "threads", 1)
     return out | {"base_rss": base_rss}
 

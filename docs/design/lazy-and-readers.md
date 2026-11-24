@@ -53,6 +53,7 @@ A recipe's base holds its members as a list of shared chunks (`lazy/members.rs`)
 | `transpose(order)` | permutes the output axes; members untouched | O(1) |
 | `squeeze(axis)`, `expand(axis)` | drop or insert a length-1 axis through `src_axis` (new: dascore's recipe has neither, so `Patch.squeeze` and `append_dims` stay lazy) | O(1) |
 | `concat(recipes, axis)` | boxes offset along `axis`; output dtype the members' promotion (`np.result_type` order stated) | O(members) |
+| `from_columns` | one member per row of columns, laid end to end (`LazyArray.from_columns`, dascore's `Recipe.from_columns`); made from the columns where they are texts and integers, with no casts and every member whole along the axis, else from dascore's recipe. A merge from index rows builds the same way (`lazy/laid.rs`) | O(members), nothing made per member |
 | `stack(recipes, axis)` | `expand` and then `concat` | O(members) |
 | `rechunk(bounds, axis)` | full-width slabs cut at ascending bounds into several recipes; overlapping or empty pieces refused (`NotImplementedError`), out-of-range bounds refused (`ParameterError`) | O(members) |
 | `validate` | boxes inside the output, pairwise disjoint (the sweep in `fill.rs`), covering every sample, windows inside their sources, canonical order; first failure → `ParameterError` with dascore's text | O(m log m) |
@@ -243,7 +244,7 @@ dascore's `Readers` hook (`dascore.core.provider`, on the hooks branch) is where
 
 ```
 daso3-core/src/lazy/   source.rs, block.rs (members made plain), columns.rs, chunk.rs (members as columns), members.rs
-                       (a recipe's chunks), recipe.rs (view, slice, transpose, squeeze/expand),
+                       (a recipe's chunks), laid.rs (members laid from columns), recipe.rs (view, slice, transpose, squeeze/expand),
                        join.rs (concat; stack, rechunk to come), validate.rs, coalesce.rs, identity.rs, cast.rs,
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
 daso3-core/src/io/     file.rs (a file opened natively, HDF5 or bytes), bytes.rs (typed headers and sample blocks),

@@ -297,7 +297,7 @@ pub fn spool_chunk<'py>(
     let group = group_of(group.as_ref())?;
     let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
     // re-chunking the plan's own dimension plans over its members
-    let over = over(py, &s, &name)?;
+    let (over, mut reads) = over(py, &s, &name)?;
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
@@ -318,8 +318,9 @@ pub fn spool_chunk<'py>(
         Default::default()
     } else {
         let rows = daso3_core::plan::labels::stepless_rows(&rel, &name, !local, &runs);
-        stepless_labels(py, s.get(), &rel, &name, &rows)?
+        reads.labels(py, s.get(), &rel, &name, &rows)?
     };
+    reads.warn(py)?;
     let args = Args {
         name: &name,
         merge,
@@ -439,51 +440,83 @@ pub fn spool_chunk<'py>(
     spool_of(spool, out)
 }
 
-/// The labels of these rows stating no step on `name`, read from each
-/// source as it loads (`Spool._read_coord`), by row, warning where files
-/// were read (`_plan_frames`): the index holds only such a coordinate's
-/// ends.
-fn stepless_labels(
-    py: Python<'_>,
-    s: &State,
-    rel: &Relation,
-    name: &str,
-    rows: &[usize],
-) -> PyResult<HashMap<usize, daso3_core::values::Column>> {
-    use arrow_array::Array;
-    use daso3_core::coords::Coord;
-    let mut out = HashMap::new();
-    let mut files: std::collections::HashSet<&str> = Default::default();
-    for &i in rows {
-        let labels = match super::load::patch(py, s, rel, i) {
-            Ok(patch) => {
-                let manager = patch.getattr("coords")?;
-                let manager = manager.cast::<crate::manager::Manager>()?;
-                let found = manager.get().inner.entries.iter().find(|e| e.name == name);
-                match found.map(|e| &e.coord) {
-                    Some(Coord::Numeric(c)) => c.labels().map_err(|e| to_py(py, e, None))?.clone(),
-                    _ => continue,
-                }
+/// Coordinates a plan read from the rows' sources, as dascore's planning
+/// reads those the index holds only the ends of (`Spool._read_coord`): the
+/// names read, and the files read them from.
+#[derive(Default)]
+pub struct Reads {
+    names: std::collections::BTreeSet<String>,
+    files: std::collections::HashSet<String>,
+}
+
+impl Reads {
+    /// Row `i`'s coordinate `name`, read from its source and selected as
+    /// it loads; an empty patch where the selections leave none, and None
+    /// where it lacks the coordinate.
+    fn coord(
+        &mut self,
+        py: Python<'_>,
+        s: &State,
+        rel: &Relation,
+        i: usize,
+        name: &str,
+    ) -> PyResult<Option<daso3_core::coords::Coord>> {
+        use arrow_array::Array;
+        self.names.insert(name.to_string());
+        if rel.rows.resolver.value(i) == Resolver::File as u8 && rel.rows.source_path.is_valid(i) {
+            self.files.insert(rel.rows.source_path.value(i).to_string());
+        }
+        let patch = match super::load::patch(py, s, rel, i) {
+            Ok(patch) => patch,
+            Err(e) if super::load::missing(py, &e)? => {
+                let none = daso3_core::values::Column::f64s(vec![]);
+                let coord = daso3_core::coords::build::labelled(&none, None, usize::MAX)
+                    .map_err(|e| to_py(py, e, None))?;
+                return Ok(Some(coord));
             }
-            Err(e) if super::load::missing(py, &e)? => daso3_core::values::Column::f64s(vec![]),
             Err(e) => return Err(e),
         };
-        if rel.rows.resolver.value(i) == Resolver::File as u8 && rel.rows.source_path.is_valid(i) {
-            files.insert(rel.rows.source_path.value(i));
-        }
-        out.insert(i, labels);
+        let manager = patch.getattr("coords")?;
+        let manager = manager.cast::<crate::manager::Manager>()?;
+        let found = manager.get().inner.entries.iter().find(|e| e.name == name);
+        Ok(found.map(|e| e.coord.clone()))
     }
-    if !files.is_empty() {
+
+    /// The labels of these rows stating no step on `name`, by row
+    /// (`with_labels`).
+    fn labels(
+        &mut self,
+        py: Python<'_>,
+        s: &State,
+        rel: &Relation,
+        name: &str,
+        rows: &[usize],
+    ) -> PyResult<HashMap<usize, daso3_core::values::Column>> {
+        let mut out = HashMap::new();
+        for &i in rows {
+            if let Some(daso3_core::coords::Coord::Numeric(c)) = self.coord(py, s, rel, i, name)? {
+                out.insert(i, c.labels().map_err(|e| to_py(py, e, None))?.clone());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Warn where planning read files (`_plan_frames`).
+    fn warn(&self, py: Python<'_>) -> PyResult<()> {
+        if self.files.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<String> = self.names.iter().map(|n| format!("'{n}'")).collect();
         let msg = format!(
-            "Planning read the '{name}' labels of {} file(s), since the index holds only the \
-             ends of a coordinate with no step. To plan from the index alone, write the data \
-             on a grid, eg snapped with Spool.snap_coords.",
-            files.len()
+            "Planning read the {} labels of {} file(s), since the index holds only the ends \
+             of a coordinate with no step. To plan from the index alone, write the data on a \
+             grid, eg snapped with Spool.snap_coords.",
+            names.join(", "),
+            self.files.len()
         );
         let category = python!(py, "dascore.warnings", "DASCoreWarning")?;
-        PyErr::warn(py, category, &std::ffi::CString::new(msg)?, 2)?;
+        PyErr::warn(py, category, &std::ffi::CString::new(msg)?, 2)
     }
-    Ok(out)
 }
 
 /// The warning that a tolerance spread labels across a gap.
@@ -1041,7 +1074,8 @@ pub fn spool_concatenate<'py>(
     let (kinds, _) = config_kinds(py)?;
     let group = group_of(group.as_ref())?;
     let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
-    let over = over(py, &s, &name)?;
+    let (over, reads) = over(py, &s, &name)?;
+    reads.warn(py)?;
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
@@ -1598,25 +1632,42 @@ fn value_ranges_on(py: Python<'_>, residuals: &Bound<'_, PyTuple>, name: &str) -
 }
 
 /// The rows a plan along `name` plans over: a plan's own members where
-/// it re-plans its dimension (`collapse`), else the presented rows.
-fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
+/// it re-plans its dimension (`collapse`), else the presented rows; and
+/// what it read from their sources to tell.
+fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over, Reads)> {
     let over = match collapse(py, s.get(), name)? {
         Some(c) => c,
         None => presented(py, s, name)?,
     };
     // a member a selection emptied holds nothing to plan
-    let mut known = vec![];
+    let (mut selected, mut known) = (vec![], vec![]);
     for r in s.get().residuals.bind(py).iter() {
         for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
             let n: String = n.extract()?;
-            if !known.contains(&n) && enveloped(py, s.get(), &n)? {
-                known.push(n);
+            if !selected.contains(&n) {
+                if enveloped(py, s.get(), &n)? {
+                    known.push(n.clone());
+                }
+                selected.push(n);
             }
         }
     }
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
-    let keep = daso3_core::plan::emptied::kept(&over.rel, &known);
-    Ok(over.keeping(&keep))
+    let mut keep = daso3_core::plan::emptied::kept(&over.rel, &known);
+    // one stating no step on a selected coordinate is judged by its labels
+    let mut reads = Reads::default();
+    if !over.raw {
+        let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
+        for (i, n) in daso3_core::plan::emptied::stepless(&over.rel, &selected) {
+            if keep[i]
+                && let Some(c) = reads.coord(py, s.get(), &over.rel, i, n)?
+                && c.length().map_err(|e| to_py(py, e, None))? == 0
+            {
+                keep[i] = false;
+            }
+        }
+    }
+    Ok((over.keeping(&keep), reads))
 }
 
 /// The presented rows a plan plans over, as their view states them.

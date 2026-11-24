@@ -31,6 +31,29 @@ pub fn kept(rel: &Relation, known: &[&str]) -> Vec<bool> {
     keep
 }
 
+/// The trimmed rows holding a selected coordinate with no step, each with
+/// the name: the index holds only such a coordinate's ends, so whether the
+/// selection emptied one is judged by its labels as it loads.
+pub fn stepless<'a>(rel: &Relation, names: &[&'a str]) -> Vec<(usize, &'a str)> {
+    let mut out = vec![];
+    for &name in names {
+        for col in rel.coords_named(name) {
+            for i in (0..rel.len()).filter(|&i| col.held(i) && rel.rows.modified.value(i)) {
+                let stepless = match col.step.get(i) {
+                    None => true,
+                    Some(Bound::Num(x)) => x.is_nan(),
+                    Some(_) => false,
+                };
+                let placed = col.dims.is_valid(i) && !col.dims.value(i).is_empty();
+                if stepless && placed && !out.contains(&(i, name)) {
+                    out.push((i, name));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Whether a trimmed row's envelope, narrower than two steps, holds no
 /// label of the lattice its source's first label and step lay
 /// (`_holds_no_sample`).

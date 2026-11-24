@@ -52,6 +52,13 @@ fn recorded_dtype(s: &Stated) -> Arc<str> {
 impl Stated {
     /// The definition the output's index row would hold for it.
     pub fn def(&self) -> Def {
+        self.def_of(true)
+    }
+
+    /// `def`, a range stating its identity where `identified`, which a
+    /// window of a lone member's rider does not: its step restates the
+    /// grid, not the values the member's identity describes.
+    pub fn def_of(&self, identified: bool) -> Def {
         let dtype = recorded_dtype(self);
         let named = DType::named(&dtype);
         let step = self.step.clone().filter(|b| match b {
@@ -78,7 +85,7 @@ impl Stated {
         let len = grid.map(|g| g.count).or(len);
         let range_like = step.is_some();
         let data_id = data_id.or_else(|| {
-            if !range_like {
+            if !(range_like && identified) {
                 return None;
             }
             let summary = Summary {

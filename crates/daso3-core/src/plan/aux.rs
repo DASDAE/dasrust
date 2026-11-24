@@ -283,10 +283,20 @@ pub fn aux(
                 keep &= (single && !modified) || all_null;
             }
             let steps = distinct(cells.iter().map(|c| c.step.clone()));
+            // a window of a lone member keeps its rider's grid, and so its
+            // step, though not the values its identity describes; a
+            // fractional grid's whole-tick step restates no labels
+            let fractional = cells.iter().any(|c| c.grid.is_some_and(|g| g.den > 1));
+            let bare = rides
+                && !(stale || concat)
+                && steps.len() == 1
+                && single
+                && !keep
+                && !fractional;
             let mut step = if rides && concat {
-                joined_step(&cells)
+                joined_step(&cells).filter(|_| !stale)
             } else {
-                (keep && steps.len() == 1).then(|| steps[0].clone())
+                ((keep || bare) && steps.len() == 1).then(|| steps[0].clone())
             };
             let units = distinct(cells.iter().map(|c| c.units.clone()));
             let mut unit = (units.len() == 1).then(|| units[0].clone());
@@ -336,7 +346,7 @@ pub fn aux(
                     key,
                     grid,
                 }
-                .def()
+                .def_of(!bare)
             };
             out[j].push(Held {
                 name: name.clone(),

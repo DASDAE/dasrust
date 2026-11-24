@@ -491,7 +491,20 @@ fn attr_names(rel: &Relation) -> Vec<Arc<str>> {
 /// columns or as a coordinate's units, in the rows' order
 /// (`_apply_attr_columns`).
 pub fn collisions(rel: &Relation, cands: &Relation) -> Vec<String> {
-    let names = coordinate_names(cands);
+    left_out(attr_names(rel), &coordinate_names(cands))
+}
+
+/// Whether the frame of some candidates of a base could leave an attr out:
+/// some attr of the base is named as a column of one of its coordinates.
+pub fn may_leave_out(meta: &daso3_core::catalog::view::Meta) -> bool {
+    let names: Vec<(Arc<str>, bool)> = meta.coords.iter().map(|c| (c.name.clone(), true)).collect();
+    let attrs = meta.attrs.iter().map(|a| a.name.clone()).collect();
+    !left_out(attrs, &names).is_empty()
+}
+
+/// The attrs a frame of coordinates `names` (each with whether the index
+/// states its envelope) leaves out.
+fn left_out(attrs: Vec<Arc<str>>, names: &[(Arc<str>, bool)]) -> Vec<String> {
     // only a coordinate the index states an envelope for has columns
     let column = |attr: &str| {
         BASE_COLUMNS.contains(&attr)
@@ -507,7 +520,7 @@ pub fn collisions(rel: &Relation, cands: &Relation) -> Vec<String> {
                                 .any(|end| attr.strip_suffix(end) == Some(&**name)))
                 })
     };
-    attr_names(rel)
+    attrs
         .into_iter()
         .filter(|a| column(a))
         .map(|a| a.to_string())

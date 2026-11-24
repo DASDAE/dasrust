@@ -692,6 +692,7 @@ class TestPositions:
 
         def run(dc):
             path = tmp_path / dc.__name__
+            shutil.rmtree(path, ignore_errors=True)
             shutil.copytree(tied, path)
             return call(dc.spool(path).update(progress=None))
 
@@ -733,3 +734,41 @@ class TestPositions:
     def test_selected_reads(self, tied, tmp_path):
         """A view of a selection reads its one row of the selected ones."""
         self._run(tied, tmp_path, lambda s: [s.select(station=x)[-1] for x in "abc"])
+
+    def test_reads_after_an_update_elsewhere(self, tied, tmp_path):
+        """A spool's reads by position see rows another spool's update added."""
+
+        def call(spool):
+            first = spool[0]
+            patch = dascore.get_example_patch("random_das", shape=(3, 20))
+            early = patch.update_coords(time_min=np.datetime64("1990-01-01"))
+            dascore.write(early, Path(spool.spool_path) / "early.h5", "DASDAE")
+            mine = isinstance(spool, daso3.Spool)
+            (daso3 if mine else dascore).spool(spool.spool_path).update(progress=None)
+            return first, spool[0], len(spool)
+
+        self._run(tied, tmp_path, call)
+
+    def test_repeated_reads_warn_of_attrs_left_out(self, tmp_path):
+        """
+        A second read by position warns of attrs the whole frame leaves out,
+        as dascore's catalog warns projecting every row.
+        """
+        source = tmp_path / "source"
+        source.mkdir()
+        patch = dascore.get_example_patch("random_das", shape=(3, 20))
+        early = patch.update_attrs(x_min=1.0, history=[])
+        dascore.write(early, source / "a.h5", "DASDAE")
+        step = patch.get_coord("time").step
+        late = patch.update_coords(time_min=patch.get_coord("time").max() + step)
+        late = late.update_coords(x=("time", np.arange(20.0))).update_attrs(history=[])
+        dascore.write(late, source / "b.h5", "DASDAE")
+
+        def run(dc):
+            path = tmp_path / dc.__name__
+            shutil.rmtree(path, ignore_errors=True)
+            shutil.copytree(source, path)
+            spool = dc.spool(path).update(progress=None)
+            return spool[0], spool[0], spool[1]
+
+        both(run)

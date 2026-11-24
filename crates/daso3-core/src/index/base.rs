@@ -2,7 +2,7 @@
 //! the one evaluator, presented by time.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::catalog::order::{Order, Variants};
@@ -39,7 +39,12 @@ pub struct Directory {
     pub syncing: Mutex<()>,
     /// Moved by every write, so views know their rows may be out of date.
     revision: AtomicU64,
+    /// The file's `data_version` when last asked.
+    seen: AtomicI64,
 }
+
+/// No `data_version` seen yet.
+const UNSEEN: i64 = i64::MIN;
 
 impl Directory {
     /// Open the index at `path`, of the directory `root`. An index of an
@@ -65,6 +70,7 @@ impl Directory {
             file: None,
             syncing: Mutex::new(()),
             revision: AtomicU64::new(0),
+            seen: AtomicI64::new(UNSEEN),
         })
     }
 
@@ -86,8 +92,23 @@ impl Directory {
         guard.0.transaction(f)
     }
 
-    /// How many writes the index has had through this base.
+    /// How many writes the index has had through this base, and commits
+    /// through other connections seen since it opened (the file's
+    /// `data_version` moving), so views of it know their rows may be out of
+    /// date either way.
     pub fn revision(&self) -> u64 {
+        // not waited for: a connection busy now is being read or written
+        // by another thread, which a later ask sees
+        let version = match self.db.try_lock() {
+            Ok(guard) => guard.0.data_version().ok(),
+            Err(_) => None,
+        };
+        if let Some(version) = version {
+            let seen = self.seen.swap(version, Ordering::Relaxed);
+            if seen != version && seen != UNSEEN {
+                self.revision.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         self.revision.load(Ordering::Relaxed)
     }
 

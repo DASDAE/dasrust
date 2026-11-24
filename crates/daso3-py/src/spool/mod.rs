@@ -68,6 +68,9 @@ pub struct State {
     is_view: bool,
     /// The base's revision the caches were made at.
     revision: AtomicU64,
+    /// Whether a patch was read by its position, after which dascore's
+    /// catalog projects every row to read one (`_item_read_revision`).
+    item_read: AtomicBool,
 }
 
 #[pymethods]
@@ -103,6 +106,7 @@ impl State {
             warned: Arc::new(Mutex::new(vec![])),
             viewed: Arc::new(AtomicBool::new(false)),
             is_view: false,
+            item_read: AtomicBool::new(false),
         }
     }
 
@@ -154,6 +158,7 @@ impl State {
             warned: self.warned.clone(),
             viewed: self.viewed.clone(),
             is_view: true,
+            item_read: AtomicBool::new(false),
         }
     }
 
@@ -813,6 +818,12 @@ fn by_position<'py>(
     index: i64,
 ) -> PyResult<Option<Option<Bound<'py, PyAny>>>> {
     if s.view.is_realized() || !matches!(s.source, Source::Directory(_)) {
+        return Ok(None);
+    }
+    // a read after the first projects every row in dascore's catalog,
+    // warning of attrs its frame leaves out; it is read so where any could be
+    let repeated = s.item_read.swap(true, Ordering::Relaxed);
+    if repeated && frame::may_leave_out(&s.engine(py, |v| v.base.meta())?) {
         return Ok(None);
     }
     let Some(kept) = s.engine(py, |v| v.kept_ids())? else {

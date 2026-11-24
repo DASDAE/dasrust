@@ -254,13 +254,16 @@ impl Conn {
     }
 
     /// The state the metadata cache is valid at: this connection's writes,
-    /// its changes, and the file's `data_version`, which another
-    /// connection's commit moves.
+    /// its changes, and the file's `data_version`.
     pub fn state(&self) -> Result<(u64, u64, i64)> {
-        let version: i64 = self
+        Ok((self.writes, self.conn.total_changes(), self.data_version()?))
+    }
+
+    /// The file's `data_version`, which another connection's commit moves.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
             .conn
-            .query_row("PRAGMA data_version", [], |r| r.get(0))?;
-        Ok((self.writes, self.conn.total_changes(), version))
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
     /// The `meta_data` row's fields the read path consults.

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::chunk::{Chunk, FIELDS, OUT_START, OUT_STOP, SRC_AXIS, SRC_EXTENT, SRC_START, Stores};
+use super::chunk::{Chunk, FIELDS, Kept, OUT_START, OUT_STOP, SRC_AXIS, SRC_EXTENT, SRC_START};
 use super::columns::{Coded, Ints};
 use super::members::{Members, Part, UNSTACKED, every_axis};
 use super::recipe::Recipe;
@@ -23,10 +23,10 @@ pub struct Laid {
     pub start: Vec<Ints>,
     /// Each member's whole array, per axis.
     pub extent: Vec<Ints>,
-    /// The row of `stores` each member reads.
+    /// The stored array of `kept` each member reads.
     pub source: Ints,
     pub cast: Coded<Option<CoordDType>>,
-    pub stores: Stores,
+    pub kept: Kept,
     pub dtype: CoordDType,
 }
 
@@ -60,7 +60,7 @@ impl Laid {
             place,
             self.source,
             self.cast,
-            Some(self.stores),
+            Some(self.kept),
             vec![],
         );
         let mut shape = self.widths;

@@ -45,7 +45,7 @@ A recipe is members in struct-of-arrays form, shared between views as dascore's 
 | `cast` | none, or a `cast_via` dtype the samples pass through |
 | `scale` | none, or a factor applied in the output's float type (Febus, scaled integers) |
 
-A recipe's base holds its members as a list of shared chunks (`lazy/members.rs`), each a run of members held as columns (`lazy/chunk.rs`, `lazy/columns.rs`): an integer column as runs of arithmetic sequences, so a run of equal-size members laid end to end is a start and a step and a column of one value is that value; what repeats (format, version, key, dtype, cast) as dictionary codes; texts (paths, ids) in one buffer under the root they share, and 32-character hex ids as their 16 bytes. A block of at most 16 sources keeps them whole. Whatever needs members (a fill, an id, a join that copies) makes the plain members of the window it needs, so validation, coalescing, identity and the fill read members as before.
+A recipe's base holds its members as a list of shared chunks (`lazy/members.rs`), each a run of members held as columns (`lazy/chunk.rs`, `lazy/columns.rs`): an integer column as runs of arithmetic sequences, so a run of equal-size members laid end to end is a start and a step and a column of one value is that value; what repeats (format, version, key, dtype, cast) as dictionary codes; texts (paths, ids) in one buffer under the root they share, and 32-character hex ids as their 16 bytes. A block of at most 16 sources keeps them whole. A chunk's output merged from one index's rows keeps, for each member, only its row of that index (`patch_row`, never handed to another patch: dascore's `patch_row_floor`), and a fill asks the index for the rows its window touches in one query (`lazy/rows.rs`, `index/rows.rs`); the array holds the index open, so it reads after its spool is gone. Whatever needs members (a fill, an id, a join that copies) makes the plain members of the window it needs, so validation, coalescing, identity and the fill read members as before.
 
 | operation | rule (dascore's unless noted) | cost |
 |---|---|---|
@@ -244,7 +244,8 @@ dascore's `Readers` hook (`dascore.core.provider`, on the hooks branch) is where
 
 ```
 daso3-core/src/lazy/   source.rs, block.rs (members made plain), columns.rs, chunk.rs (members as columns), members.rs
-                       (a recipe's chunks), laid.rs (members laid from columns), recipe.rs (view, slice, transpose, squeeze/expand),
+                       (a recipe's chunks), laid.rs (members laid from columns), rows.rs (members as index rows),
+                       recipe.rs (view, slice, transpose, squeeze/expand),
                        join.rs (concat; stack, rechunk to come), validate.rs, coalesce.rs, identity.rs, cast.rs,
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)
 daso3-core/src/io/     file.rs (a file opened natively, HDF5 or bytes), bytes.rs (typed headers and sample blocks),

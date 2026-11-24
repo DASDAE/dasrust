@@ -19,10 +19,11 @@ use daso3_core::coords::numeric::{CoordDType, NumericCoord};
 use daso3_core::coords::select::{Bound as End, Chosen, Indexer, select_range};
 use daso3_core::ids::{blake, json::Json, read::derive};
 use daso3_core::index::base::Directory;
-use daso3_core::lazy::chunk::{Layouts, Stats, Stores};
+use daso3_core::lazy::chunk::{Kept, Layouts, Stats, Stores};
 use daso3_core::lazy::columns::{Coded, Ints, Texts};
 use daso3_core::lazy::laid::Laid;
 use daso3_core::lazy::recipe::Recipe;
+use daso3_core::lazy::rows::Rows;
 use daso3_core::lazy::source::{Layout, OnChange, Stat};
 use daso3_core::plan::chunk::Member;
 use daso3_core::relation::defs::Bound as Edge;
@@ -32,7 +33,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 use super::chunk::{Planned, merged_coord};
-use super::load::file_path;
 use super::{Source, State};
 use crate::convert::{dtype_in, numpy};
 use crate::lazy::LazyArray;
@@ -66,9 +66,10 @@ pub fn merged<'py>(
         .map(|&k| &plan.members[output][k])
         .collect();
     let (rel, dim) = (&*plan.rows, plan.dim.as_str());
-    let Some(dirs) = directories(py, planned, &members) else {
+    let Some(located) = directories(py, planned, &members) else {
         return Ok(None);
     };
+    let (dirs, index_rows): (Vec<Arc<Directory>>, Vec<i64>) = located.into_iter().unzip();
     if !streams(rel, dim, &members) || !loadable(py, planned, &members)? {
         return Ok(None);
     }
@@ -100,7 +101,7 @@ pub fn merged<'py>(
     let Some(axis) = dims.iter().position(|d| *d == dim) else {
         return Ok(None);
     };
-    let Some(data) = recipe(py, &dirs, rel, &members, &sized, axis)? else {
+    let Some(data) = recipe(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
         return Ok(None);
     };
     let Some(coords) = coords(py, planned, &dims, axis, &sized)? else {
@@ -142,13 +143,13 @@ pub fn merged<'py>(
     crate::patch::new_patch(&kwargs).map(Some)
 }
 
-/// The index each member's file is in; None where a member is not a row of
-/// a directory's index.
+/// The index each member's file is in, and its row there; None where a
+/// member is not a row of a directory's index.
 fn directories(
     py: Python<'_>,
     planned: &Planned,
     members: &[&Member],
-) -> Option<Vec<Arc<Directory>>> {
+) -> Option<Vec<(Arc<Directory>, i64)>> {
     let rows = &planned.plan.rows.rows;
     let parent = planned.parent.get();
     members
@@ -157,12 +158,12 @@ fn directories(
         .collect()
 }
 
-/// The index row `id` of a state is a file of: its own, or through a
+/// The index row `id` of a state is, with the index: its own, or through a
 /// union, its part's, where the part loads it under no selections of its
 /// own.
-fn located(py: Python<'_>, s: &State, id: i64) -> Option<Arc<Directory>> {
+fn located(py: Python<'_>, s: &State, id: i64) -> Option<(Arc<Directory>, i64)> {
     match &s.source {
-        Source::Directory(dir) => Some(dir.clone()),
+        Source::Directory(dir) => Some((dir.clone(), id)),
         Source::Union(u) => {
             let origin = u.origins.get(usize::try_from(id - 1).ok()?)?;
             let (part, rows) = u.parts.get(origin.part)?;
@@ -573,13 +574,15 @@ fn row_attrs<'py>(
 }
 
 /// The members' stored windows laid end to end along `axis` as one lazy
-/// recipe, made from their rows' columns, read only where their files are
-/// still what the index measured (`_recipe`, `_sources_unchanged`); None
-/// where a member's array is not one the engine holds lazily, its axes
-/// differ from the first's, or a file changed.
+/// recipe, made only where their files are still what the index measured
+/// (`_recipe`, `_sources_unchanged`): members of one index keep only their
+/// rows of it (`index_rows`), read when the array is filled, and those of
+/// several, their rows' columns. Either reads a file as it is when filled,
+/// as dascore's merge does. None where a member's array is not one the
+/// engine holds lazily, its axes differ from the first's, or a file changed.
 fn recipe(
     py: Python<'_>,
-    dirs: &[Arc<Directory>],
+    (dirs, index_rows): (&[Arc<Directory>], &[i64]),
     rel: &Relation,
     members: &[&Member],
     sized: &[Sized],
@@ -598,6 +601,8 @@ fn recipe(
     let mut checked: HashMap<&str, bool> = HashMap::new();
     let (mut paths, mut each) = (vec![], vec![]);
     let (mut layouts, mut stats) = (vec![], vec![]);
+    // members of one index keep its rows, read when filled
+    let one = dirs.iter().all(|d| Arc::ptr_eq(d, &dirs[0]));
     for ((m, s), dir) in members.iter().zip(sized).zip(dirs) {
         let i = m.row;
         if row_dims(rel, i) != first || rest(s) != rest(&sized[0]) {
@@ -615,7 +620,7 @@ fn recipe(
             return Ok(None);
         };
         let stored = text(&r.source_path, i).expect("a file row states its path");
-        let path = file_path(dir, stored);
+        let path = dir.file_path(stored);
         let recorded = (
             r.mtime_ns.is_valid(i).then(|| r.mtime_ns.value(i)),
             r.size_bytes.is_valid(i).then(|| r.size_bytes.value(i)),
@@ -628,6 +633,10 @@ fn recipe(
             .or_insert_with(|| unchanged(&path, mtime_ns, size))
         {
             return Ok(None);
+        }
+        each.push(dtype);
+        if one {
+            continue;
         }
         let side = rel.side.get(r.patch_row.value(i));
         let offsets = side.data_offsets.as_deref().unwrap_or("");
@@ -643,22 +652,29 @@ fn recipe(
         }));
         layouts.push(layout);
         paths.push(path.to_string_lossy().into_owned());
-        each.push(dtype);
     }
     let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
     let column = |a: &StringArray| Texts::of(rows.iter().map(|&i| text(a, i).unwrap_or("")));
-    let stores = Stores {
-        len: members.len(),
-        path: Texts::of(paths.iter().map(String::as_str)),
-        format: column(&r.source_format),
-        version: column(&r.source_version),
-        key: column(&r.source_patch_key),
-        origin_id: Texts::of(rows.iter().map(|&i| held(ids, i).unwrap_or(""))),
-        dtype: Coded::of(each.iter().cloned()),
-        layouts: Layouts::of(layouts.iter().map(Option::as_ref)),
-        stats: Stats::of(stats.into_iter()),
-        on_change: Coded::same(OnChange::Refuse),
-        plain: vec![],
+    let kept = match one {
+        true => Kept::Index(Rows {
+            index: dirs[0].clone(),
+            len: members.len(),
+            row: Ints::of(index_rows),
+            dtype: Coded::of(each.iter().cloned()),
+        }),
+        false => Kept::Columns(Box::new(Stores {
+            len: members.len(),
+            path: Texts::of(paths.iter().map(String::as_str)),
+            format: column(&r.source_format),
+            version: column(&r.source_version),
+            key: column(&r.source_patch_key),
+            origin_id: Texts::of(rows.iter().map(|&i| held(ids, i).unwrap_or(""))),
+            dtype: Coded::of(each.iter().cloned()),
+            layouts: Layouts::of(layouts.iter().map(Option::as_ref)),
+            stats: Stats::of(stats.into_iter()),
+            on_change: Coded::same(OnChange::Reread),
+            plain: vec![],
+        })),
     };
     let ndim = first.len();
     let along = |column: &dyn Fn(&Sized, usize) -> i64, a: usize| {
@@ -676,7 +692,7 @@ fn recipe(
         extent: (0..ndim).map(|a| along(&|s, a| s.extent[a], a)).collect(),
         source: Ints::Affine { start: 0, step: 1 },
         cast,
-        stores,
+        kept,
         dtype,
     };
     Ok(Some(laid.recipe()))

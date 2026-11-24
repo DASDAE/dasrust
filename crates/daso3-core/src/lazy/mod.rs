@@ -13,6 +13,7 @@ pub mod join;
 pub mod laid;
 pub mod members;
 pub mod recipe;
+pub mod rows;
 pub mod source;
 pub mod stride;
 pub mod validate;

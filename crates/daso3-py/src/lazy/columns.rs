@@ -3,7 +3,7 @@
 //! member: a column of one value stays one value, and texts are held in
 //! one buffer each.
 
-use daso3_core::lazy::chunk::Stores;
+use daso3_core::lazy::chunk::{Kept, Stores};
 use daso3_core::lazy::columns::{Coded, Ints, Texts};
 use daso3_core::lazy::laid::Laid;
 use daso3_core::lazy::recipe::Recipe;
@@ -354,7 +354,7 @@ impl<'py> Columns<'py> {
                 .collect(),
             source: Ints::of(&codes),
             cast: Coded::same(None),
-            stores,
+            kept: Kept::Columns(Box::new(stores)),
             dtype: sample_dtype(&dtype)?,
         };
         Ok(Some(laid.recipe()))

@@ -13,6 +13,7 @@ pub mod names;
 pub mod order;
 pub mod query;
 pub mod records;
+pub mod rows;
 pub mod schema;
 pub mod sync;
 pub mod update;

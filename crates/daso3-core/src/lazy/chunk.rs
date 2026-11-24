@@ -4,6 +4,7 @@
 
 use super::block::{Block, Member};
 use super::columns::{Coded, Ints, Texts};
+use super::rows::Rows;
 use super::source::{Layout, OnChange, Plain, Source, Stat, Stored};
 use crate::coords::numeric::CoordDType;
 use crate::error::Result;
@@ -179,6 +180,30 @@ impl Stores {
     }
 }
 
+/// The stored arrays a chunk's members read: as columns, or as rows of an
+/// index read when a fill needs them.
+#[derive(Debug)]
+pub enum Kept {
+    Columns(Box<Stores>),
+    Index(Rows),
+}
+
+impl Kept {
+    fn len(&self) -> usize {
+        match self {
+            Kept::Columns(stores) => stores.len,
+            Kept::Index(rows) => rows.len,
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Kept::Columns(stores) => stores.heap_bytes(),
+            Kept::Index(rows) => rows.heap_bytes(),
+        }
+    }
+}
+
 /// Members as columns.
 #[derive(Debug)]
 pub struct Chunk {
@@ -186,23 +211,24 @@ pub struct Chunk {
     ndim: usize,
     /// Each placement field on each axis: `place[field * ndim + axis]`.
     place: Vec<Ints>,
-    /// The source each member reads: a row of `stores` below its length,
-    /// else one of `whole`, after them.
+    /// The source each member reads: a stored array `kept` holds below its
+    /// count, else one of `whole`, after them.
     source: Ints,
     cast: Coded<Option<CoordDType>>,
-    stores: Option<Stores>,
+    kept: Option<Kept>,
     whole: Vec<Source>,
 }
 
 impl Chunk {
     /// Members as columns: `place` each placement field on each axis, `source`
-    /// each member's source among the rows of `stores` and then `whole`.
+    /// each member's source among the stored arrays `kept` holds and then
+    /// `whole`.
     pub fn new(
         len: usize,
         place: Vec<Ints>,
         source: Ints,
         cast: Coded<Option<CoordDType>>,
-        stores: Option<Stores>,
+        kept: Option<Kept>,
         whole: Vec<Source>,
     ) -> Chunk {
         assert_eq!(place.len() % FIELDS, 0, "every field on every axis");
@@ -212,7 +238,7 @@ impl Chunk {
             place,
             source,
             cast,
-            stores,
+            kept,
             whole,
         }
     }
@@ -263,8 +289,8 @@ impl Chunk {
                 .iter()
                 .map(|c| c.map(|c| block.casts[c as usize].clone())),
         );
-        let stores = (!stored.is_empty()).then(|| Stores::of(&stored));
-        Chunk::new(len, place, Ints::of(&sources), cast, stores, whole)
+        let kept = (!stored.is_empty()).then(|| Kept::Columns(Box::new(Stores::of(&stored))));
+        Chunk::new(len, place, Ints::of(&sources), cast, kept, whole)
     }
 
     pub fn len(&self) -> usize {
@@ -312,9 +338,25 @@ impl Chunk {
 
     /// The sources of these codes, made, onto the end of `out`.
     pub fn sources(&self, codes: &[usize], out: &mut Vec<Source>) -> Result<()> {
-        let stored = self.stores.as_ref().map_or(0, |s| s.len);
-        out.extend(codes.iter().map(|&c| match &self.stores {
-            Some(stores) if c < stored => Source::Stored(stores.get(c)),
+        if let Some(Kept::Index(rows)) = &self.kept {
+            // an index's members each read a row of their own
+            let samples: Vec<i64> = (codes.iter())
+                .map(|&m| {
+                    (0..self.ndim)
+                        .map(|a| self.field(SRC_EXTENT, a, m))
+                        .product()
+                })
+                .collect();
+            out.extend(
+                rows.stored(codes, self.ndim, &samples)?
+                    .into_iter()
+                    .map(Source::Stored),
+            );
+            return Ok(());
+        }
+        let stored = self.kept.as_ref().map_or(0, Kept::len);
+        out.extend(codes.iter().map(|&c| match &self.kept {
+            Some(Kept::Columns(stores)) if c < stored => Source::Stored(stores.get(c)),
             _ => self.whole[c - stored].clone(),
         }));
         Ok(())
@@ -331,7 +373,7 @@ impl Chunk {
             + self.place.capacity() * size_of::<Ints>()
             + self.source.heap_bytes()
             + self.cast.heap_bytes()
-            + self.stores.as_ref().map_or(0, Stores::heap_bytes)
+            + self.kept.as_ref().map_or(0, Kept::heap_bytes)
             + self.whole.capacity() * size_of::<Source>()
     }
 }

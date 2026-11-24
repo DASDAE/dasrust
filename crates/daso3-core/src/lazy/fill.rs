@@ -249,11 +249,13 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Source::Stored(stored) = block.source_of(m) else {
             continue;
         };
-        let Some(stat) = stored.stat else { continue };
+        let Some(stat) = stored.stat.filter(|_| stored.on_change == OnChange::Refuse) else {
+            continue;
+        };
         let now = *seen
             .entry(&stored.path)
             .or_insert_with(|| stat_of(std::path::Path::new(&*stored.path)));
-        if now != Some(stat) && stored.on_change == OnChange::Refuse {
+        if now != Some(stat) {
             let msg = format!(
                 "{} changed after the patch was read from it; read the patch again.",
                 stored.path

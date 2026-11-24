@@ -144,6 +144,16 @@ impl Directory {
             .expect("the path is always there")
     }
 
+    /// A file row's stored path against the root, as `resolve_against_root`
+    /// joins it; a spool of one file names it as given.
+    pub fn file_path(&self, stored: &str) -> PathBuf {
+        match stored {
+            _ if self.file.is_some() => stored.into(),
+            "." => self.root.clone(),
+            _ => self.root.join(stored).components().collect(),
+        }
+    }
+
     pub fn read_only(&self) -> bool {
         self.with(|conn, _| Ok(conn.read_only)).unwrap_or(false)
     }

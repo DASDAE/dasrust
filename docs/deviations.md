@@ -122,6 +122,12 @@ dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`
 
 Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
 
+### A merge whose index rows an update replaced refuses the read
+
+A chunk's output merged from one index's rows holds, for each member, only its row of that index, and its fill reads the rows its window touches. A row an update took away since (its file removed, or changed and indexed again under a new row) makes the fill raise `PatchError`, saying the index no longer holds it, where dascore's merge, holding each member's path, reads the file as it is then (and fails as its reader fails on a file that is gone). A file rewritten without an update reads its new samples in both, by its row.
+
+Test: `tests/lazy/test_rows.py::TestRowsChanged`.
+
 ## Spool index
 
 ### The walk reports what dascore's walk raises or stops on

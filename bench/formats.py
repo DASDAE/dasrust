@@ -119,12 +119,13 @@ def mixed() -> dict[str, Path]:
     out = {lib: DATA / key / lib for lib in LIBRARIES}
     if not made(key).exists():
         shutil.rmtree(DATA / key, ignore_errors=True)
-        files = [x for n in REGISTRY for x in registry(n)["dascore"].iterdir()]
-        files += sorted(dasdae()["dascore"].glob("f_*.h5"))[:50]
+        # a registry folder holds an index once its spool fill row has run
+        paths = [x for n in REGISTRY for x in files(registry(n)["dascore"])]
+        paths += sorted(dasdae()["dascore"].glob("f_*.h5"))[:50]
         for folder in out.values():
             folder.mkdir(parents=True)
-            for file in files:
-                os.link(file, folder / file.name)
+            for path in paths:
+                os.link(path, folder / path.name)
         made(key).touch()
     return out
 

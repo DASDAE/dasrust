@@ -11,27 +11,56 @@ use crate::index::schema::quote;
 use crate::lazy::rows::{Row, RowIndex};
 use crate::lazy::source::{Layout, Stat};
 
+/// The query of rows, the attr column of their ids given (`NULL` for none),
+/// and how they are named: one row by its number, many by a JSON list.
+fn query(id: &str, one: bool) -> String {
+    let joined = match id {
+        "NULL" => "",
+        _ => "LEFT JOIN attrs a ON a.patch_row = p.patch_row ",
+    };
+    let named = match one {
+        true => "p.patch_row = ?",
+        false => "p.patch_row IN (SELECT value FROM json_each(?))",
+    };
+    format!(
+        "SELECT p.patch_row, {SOURCE_PATH}, s.source_format, s.format_version, s.mtime_ns, \
+         s.size_bytes, p.source_patch_key, p.dims, p.data_size, p.data_offsets, \
+         p.data_chunk_rows, {id} \
+         FROM patches p JOIN sources s ON s.source_row = p.source_row {joined}WHERE {named}"
+    )
+}
+
+/// The queries a fill makes, which read no id: of one row, and of many.
+static UNNAMED: std::sync::LazyLock<[String; 2]> =
+    std::sync::LazyLock::new(|| [query("NULL", true), query("NULL", false)]);
+
 impl RowIndex for Directory {
-    fn rows(&self, rows: &[i64]) -> Result<Vec<Option<Row>>> {
-        let attrs = self.attr_meta()?;
-        let id = attrs
-            .iter()
-            .find(|m| &*m.name == "data_id" && &*m.kind == "str")
-            .map_or("NULL".into(), |m| format!("a.{}", quote(&m.column)));
-        let sql = format!(
-            "SELECT p.patch_row, {SOURCE_PATH}, s.source_format, s.format_version, s.mtime_ns, \
-             s.size_bytes, p.source_patch_key, p.dims, p.data_size, p.data_offsets, \
-             p.data_chunk_rows, {id} \
-             FROM patches p JOIN sources s ON s.source_row = p.source_row \
-             LEFT JOIN attrs a ON a.patch_row = p.patch_row \
-             WHERE p.patch_row IN (SELECT value FROM json_each(?))"
-        );
-        let listed: Vec<String> = rows.iter().map(i64::to_string).collect();
-        let json = format!("[{}]", listed.join(","));
+    fn rows(&self, rows: &[i64], ids: bool) -> Result<Vec<Option<Row>>> {
+        let one = rows.len() == 1;
+        let named;
+        let sql = match ids {
+            false => &UNNAMED[!one as usize],
+            true => {
+                let attrs = self.attr_meta()?;
+                let id = attrs
+                    .iter()
+                    .find(|m| &*m.name == "data_id" && &*m.kind == "str")
+                    .map_or("NULL".into(), |m| format!("a.{}", quote(&m.column)));
+                named = query(&id, one);
+                &named
+            }
+        };
+        let param = match one {
+            true => rusqlite::types::Value::Integer(rows[0]),
+            false => {
+                let listed: Vec<String> = rows.iter().map(i64::to_string).collect();
+                rusqlite::types::Value::Text(format!("[{}]", listed.join(",")))
+            }
+        };
         let mut found: HashMap<i64, Row> = HashMap::with_capacity(rows.len());
         self.read(|conn| {
-            let mut stmt = conn.prepare_cached(&sql)?;
-            let mut out = stmt.query([json])?;
+            let mut stmt = conn.prepare_cached(sql)?;
+            let mut out = stmt.query([param])?;
             let text = |r: &rusqlite::Row<'_>, i: usize| -> rusqlite::Result<Arc<str>> {
                 Ok(Arc::from(
                     r.get::<_, Option<String>>(i)?.unwrap_or_default(),

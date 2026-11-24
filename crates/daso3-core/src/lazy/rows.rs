@@ -26,9 +26,9 @@ pub struct Row {
 
 /// An index a lazy array's members are rows of.
 pub trait RowIndex: Send + Sync {
-    /// What each of these rows states, in their order; None for a row the
-    /// index no longer holds.
-    fn rows(&self, rows: &[i64]) -> Result<Vec<Option<Row>>>;
+    /// What each of these rows states, in their order, their origin ids
+    /// where `ids`; None for a row the index no longer holds.
+    fn rows(&self, rows: &[i64], ids: bool) -> Result<Vec<Option<Row>>>;
     /// The index, as an error names it.
     fn name(&self) -> String;
 }
@@ -56,10 +56,16 @@ impl Rows {
     /// The stored arrays of sources `codes`, each `samples[i]` samples of
     /// `ndim` dimensions, as their rows state them now: refused where a row
     /// is gone or no longer holds such an array. A file is read as it is
-    /// now, as the index's other members are.
-    pub fn stored(&self, codes: &[usize], ndim: usize, samples: &[i64]) -> Result<Vec<Stored>> {
+    /// now, as the index's other members are. Their origin ids are read
+    /// where `ids`.
+    pub fn stored(
+        &self,
+        codes: &[usize],
+        (ndim, samples): (usize, &[i64]),
+        ids: bool,
+    ) -> Result<Vec<Stored>> {
         let rows: Vec<i64> = codes.iter().map(|&c| self.row.get(c)).collect();
-        let found = self.index.rows(&rows)?;
+        let found = self.index.rows(&rows, ids)?;
         let mut out = Vec::with_capacity(codes.len());
         for (((row, found), &code), &held) in rows.iter().zip(found).zip(codes).zip(samples) {
             let Some(found) = found else {

@@ -410,7 +410,7 @@ impl Chunk {
                 })
                 .collect();
             out.extend(
-                rows.stored(codes, self.ndim, &samples)?
+                rows.stored(codes, (self.ndim, &samples), ids)?
                     .into_iter()
                     .map(Source::Stored),
             );

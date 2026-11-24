@@ -828,7 +828,8 @@ fn on_grid<'py>(
         return Ok(patch);
     }
     let kwargs = PyDict::new(py);
-    kwargs.set_item("data", patch.getattr("data")?)?;
+    // the data as held, a lazy array left unread
+    kwargs.set_item("data", patch.getattr("_data")?)?;
     kwargs.set_item("coords", grid)?;
     kwargs.set_item("attrs", placed.get_item(1)?)?;
     kwargs.set_item("dims", patch.getattr("dims")?)?;

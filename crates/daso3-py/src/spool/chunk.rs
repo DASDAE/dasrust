@@ -313,6 +313,13 @@ pub fn spool_chunk<'py>(
     } else {
         source_runs(py, s.get(), &rel, &name)?
     };
+    // windows cut a row with no step by its labels, read from its source
+    let labels = if merge || collapsing {
+        Default::default()
+    } else {
+        let rows = daso3_core::plan::labels::stepless_rows(&rel, &name, !local, &runs);
+        stepless_labels(py, s.get(), &rel, &name, &rows)?
+    };
     let args = Args {
         name: &name,
         merge,
@@ -324,6 +331,7 @@ pub fn spool_chunk<'py>(
         raise_missing: on_missing_dim.extract::<String>()? == "raise",
         starts: &over.starts,
         runs: &runs,
+        labels: &labels,
         cut: !local,
         per_partition,
         data_size: value.is_instance(quantity)?
@@ -429,6 +437,53 @@ pub fn spool_chunk<'py>(
         PyTuple::empty(py).unbind(),
     );
     spool_of(spool, out)
+}
+
+/// The labels of these rows stating no step on `name`, read from each
+/// source as it loads (`Spool._read_coord`), by row, warning where files
+/// were read (`_plan_frames`): the index holds only such a coordinate's
+/// ends.
+fn stepless_labels(
+    py: Python<'_>,
+    s: &State,
+    rel: &Relation,
+    name: &str,
+    rows: &[usize],
+) -> PyResult<HashMap<usize, daso3_core::values::Column>> {
+    use arrow_array::Array;
+    use daso3_core::coords::Coord;
+    let mut out = HashMap::new();
+    let mut files: std::collections::HashSet<&str> = Default::default();
+    for &i in rows {
+        let labels = match super::load::patch(py, s, rel, i) {
+            Ok(patch) => {
+                let manager = patch.getattr("coords")?;
+                let manager = manager.cast::<crate::manager::Manager>()?;
+                let found = manager.get().inner.entries.iter().find(|e| e.name == name);
+                match found.map(|e| &e.coord) {
+                    Some(Coord::Numeric(c)) => c.labels().map_err(|e| to_py(py, e, None))?.clone(),
+                    _ => continue,
+                }
+            }
+            Err(e) if super::load::missing(py, &e)? => daso3_core::values::Column::f64s(vec![]),
+            Err(e) => return Err(e),
+        };
+        if rel.rows.resolver.value(i) == Resolver::File as u8 && rel.rows.source_path.is_valid(i) {
+            files.insert(rel.rows.source_path.value(i));
+        }
+        out.insert(i, labels);
+    }
+    if !files.is_empty() {
+        let msg = format!(
+            "Planning read the '{name}' labels of {} file(s), since the index holds only the \
+             ends of a coordinate with no step. To plan from the index alone, write the data \
+             on a grid, eg snapped with Spool.snap_coords.",
+            files.len()
+        );
+        let category = python!(py, "dascore.warnings", "DASCoreWarning")?;
+        PyErr::warn(py, category, &std::ffi::CString::new(msg)?, 2)?;
+    }
+    Ok(out)
 }
 
 /// The warning that a tolerance spread labels across a gap.

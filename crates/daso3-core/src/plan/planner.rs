@@ -48,6 +48,8 @@ pub struct Rows<T> {
     /// Each row's exact grid `(num, den, phase, count)`, where it states
     /// one (None without the column).
     pub grid: Option<Vec<Option<Terms>>>,
+    /// The labels read for a row stating no step (`with_labels`).
+    pub labels: Vec<Option<super::labels::Held<T>>>,
 }
 
 /// How the labels are counted.
@@ -641,20 +643,27 @@ impl<T: Label> Planner<T> {
         let hi_of = |k: usize| self.rows.hi[self.kept.rows[k]];
         let mut lo: Vec<T> = vec![];
         let mut hi: Vec<T> = vec![];
+        let mut none = vec![false; pairs.len()];
         if regular {
             let whole = pairs.iter().all(|&(w, src)| {
                 plain.plain[src] && starts[w].le(lo_of(src).num()) && plain.edge[src].lt(stops[w])
             });
             for &(w, src) in &pairs {
-                if whole {
-                    lo.push(lo_of(src));
-                    hi.push(hi_of(src));
+                let (mut l, mut h) = if whole {
+                    (lo_of(src), hi_of(src))
                 } else {
-                    let (l, h) =
-                        self.member_samples(src, lo_of(src), hi_of(src), starts[w], stops[w])?;
-                    lo.push(l);
-                    hi.push(h);
+                    self.member_samples(src, lo_of(src), hi_of(src), starts[w], stops[w])?
+                };
+                // a member whose row holds its labels is placed by them
+                if let Some(held) = &self.rows.labels[self.kept.rows[src]] {
+                    let window = (T::from_num(starts[w]), T::from_num(stops[w]));
+                    match super::labels::placed(held, lo_of(src), window.0, window.1) {
+                        Some(found) => (l, h) = found,
+                        None => none[lo.len()] = true,
+                    }
                 }
+                lo.push(l);
+                hi.push(h);
             }
         } else {
             for &(w, src) in &pairs {
@@ -669,7 +678,7 @@ impl<T: Label> Planner<T> {
         };
         let mut members: Vec<Vec<usize>> = vec![vec![]; starts.len()];
         for (i, &(w, src)) in pairs.iter().enumerate() {
-            if lo[i] <= hi[i] {
+            if lo[i] <= hi[i] && !none[i] {
                 members[w].push(slot.m_out.len());
                 slot.m_out.push(w);
                 slot.m_kept.push(src);
@@ -897,6 +906,8 @@ impl<T: Label> Planner<T> {
                     // values; a descending coordinate's negative step would
                     // invert the final partial interval
                     let cell = step.map(Num::abs);
+                    // a stretch with no step has no partial window
+                    let keep = keep || step.is_none_or(Num::is_null);
                     let found = get_intervals(
                         low,
                         high,

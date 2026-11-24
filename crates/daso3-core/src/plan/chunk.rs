@@ -71,6 +71,9 @@ pub struct Args<'a> {
     /// Runs read from the sources of rows whose definitions the index
     /// stores without them, by row.
     pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
+    /// The labels read from the sources of rows stating no step on the
+    /// dimension, as each loads, by row (`with_labels`).
+    pub labels: &'a std::collections::HashMap<usize, crate::values::Column>,
     /// Rows are cut at their runs: not under a sample or relative
     /// selection, which resolves against the whole patch.
     pub cut: bool,
@@ -447,6 +450,13 @@ fn plan_as<T: Label>(
 ) -> Result<Plan> {
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
+    // rows stating no step hold the labels read from their sources
+    let (items, held) = super::labels::narrowed::<T>(items, args.labels);
+    if items.is_empty() {
+        let _ = Tolerances::begin(host)?;
+        return Ok(out);
+    }
+    let items = &items[..];
     let n = items.len();
     let codes = cell_labels::<T>(rel, read, items, group, args.sampling_tolerance);
     let (steps, adopted) = adopt(items, &codes);
@@ -545,6 +555,7 @@ fn plan_as<T: Label>(
         narrow,
         dtype: Some(dtype),
         grid: Some(positions.iter().map(|&i| read.grid[i]).collect()),
+        labels: held,
     };
     // a grid labels in the dtype every source stores its labels in
     let stored: Vec<Option<Arc<str>>> = positions
@@ -765,6 +776,24 @@ fn plan_as<T: Label>(
                 None => Origin::Unplaced,
             }),
         });
+    }
+    // an output whose members hold labels read from their sources states
+    // the step they infer
+    for (j, o) in out.outputs.iter_mut().enumerate() {
+        if o.stretch != Some(Stretch::Labels) {
+            continue;
+        }
+        let fed: Vec<_> = (0..planned.m_out.len())
+            .filter(|&m| planned.m_out[m] == planned.out_id[j])
+            .map(|m| {
+                let rows = &planner.rows.labels[planned.m_row[m]];
+                rows.as_ref().map(|h| (h, planned.m_lo[m], planned.m_hi[m]))
+            })
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+        if !fed.is_empty() {
+            o.step = super::labels::inferred_step(&fed, time);
+        }
     }
     // an output of one whole member states its size
     let mut held: std::collections::HashMap<i64, (usize, &Member)> = Default::default();

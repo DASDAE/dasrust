@@ -212,15 +212,17 @@ pub fn tasked<'a>(
 }
 
 /// The axis the output is cut along and the bounds of bands holding about
-/// `BAND_BYTES` of `work` each (`native_bytes` of samples and what the
-/// members' reads cost beside them): the axis members are laid along where
+/// `BAND_BYTES` of native work each: `native_bytes` of samples, and where
+/// bands keep small members whole, `work`, what their reads cost beside
+/// them. The axis members are laid along where
 /// they are no larger than a run, so each is read in one piece; else the
 /// first axis long enough for that many bands, so each band is one stretch
 /// of the output, else the longest. Along the axis members are laid along,
 /// bands start at member starts, so a member no longer than a band is read
 /// whole, by one thread.
 fn bands(block: &Block, native_bytes: i64, work: i64) -> (usize, Vec<i64>) {
-    let wanted = ((work + BAND_BYTES - 1) / BAND_BYTES).max(1);
+    let per_band = |bytes: i64| ((bytes + BAND_BYTES - 1) / BAND_BYTES).max(1);
+    let wanted = per_band(native_bytes);
     let shape = &block.shape;
     let joined = block.concat_axis().filter(|_| block.len() > 1);
     let small = native_bytes <= RUN_BYTES as i64 * block.len() as i64;
@@ -230,6 +232,12 @@ fn bands(block: &Block, native_bytes: i64, work: i64) -> (usize, Vec<i64>) {
         _ => (0..shape.len())
             .find(|&a| shape[a] >= wanted)
             .unwrap_or(longest),
+    };
+    // reads count only where bands keep members whole: a member cut across
+    // bands is opened, and parsed, once for each
+    let wanted = match small && joined == Some(axis) {
+        true => per_band(work),
+        false => wanted,
     };
     let length = shape.get(axis).copied().unwrap_or(1).max(1);
     let count = wanted.min(length);

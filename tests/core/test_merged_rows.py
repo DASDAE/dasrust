@@ -239,6 +239,14 @@ def _with(dc, root, **changes):
     return _indexed(dc, root, patches)
 
 
+def _selected_part(dc, root, start):
+    """A union of two indexed spools, the first selected from `start` on."""
+    first, second = (
+        _indexed(dc, root, [_patch(k) for k in ks]) for ks in ((0, 1), (2, 3))
+    )
+    return first.select(time=(START + start * STEP, None)) + second
+
+
 def _every(dc, root, change):
     """A spool of the patches, each changed by `change`."""
     return _indexed(dc, root, [change(_patch(k)) for k in range(3)])
@@ -300,6 +308,14 @@ LOADED = {
         lambda dc, root: dc.spool([_patch(k) for k in range(3)]),
         {"time": None},
     ),
+    "a union's part selected, its files whole": (
+        lambda dc, root: _selected_part(dc, root, 0),
+        {"time": None},
+    ),
+    "a union's part selected, its files cut": (
+        lambda dc, root: _selected_part(dc, root, 5),
+        {"time": None},
+    ),
     "a store changed since it was indexed": (
         lambda dc, root: _stores(dc, root, touched=True),
         {"time": None},
@@ -323,3 +339,45 @@ class TestLoadedInstead:
         decoded = []
         both(lambda dc: _outputs(dc, make(dc, tmp_path).chunk(**kwargs), decoded))
         assert decoded and (decoded[0] > 0 or why in UNDECODED)
+
+
+def _mixed(k: int, dtype: str, labels=None) -> dascore.Patch:
+    """The k-th patch with its data as dtype, on labels of time if given."""
+    if labels is None:
+        patch = _patch(k)
+    else:
+        patch = _patch(k, samples=len(labels))
+        patch = patch.update_coords(time=START + np.asarray(labels) * STEP)
+    return patch.new(data=patch.data.astype(dtype))
+
+
+DTYPES = ("int16", "uint16", "float32")
+
+
+class TestPromotedLoaded:
+    """Members loaded as patches promote a member at a time where dascore
+    streams them into one buffer, and together where it joins them whole.
+    """
+
+    def test_in_memory(self):
+        """Patches in memory, streamed."""
+        patches = [_mixed(k, d) for k, d in enumerate(DTYPES)]
+        both(lambda dc: list(dc.spool(patches).chunk(time=None)))
+
+    def test_files_loaded(self, tmp_path):
+        """Files a selection by samples loads as patches, streamed."""
+
+        def merged(dc):
+            patches = [_mixed(k, d) for k, d in enumerate(DTYPES)]
+            spool = _indexed(dc, tmp_path, patches).select(time=(0, 20), samples=True)
+            return list(spool.chunk(time=None))
+
+        both(merged)
+
+    def test_no_step(self):
+        """Overlapping members stating no step, whose merged size no row
+        states, joined whole.
+        """
+        labels = ([0, 1, 3, 4], [4, 5, 7, 8], [8, 9, 11, 12])
+        patches = [_mixed(0, d, x) for d, x in zip(DTYPES, labels, strict=True)]
+        both(lambda dc: list(dc.spool(patches).chunk(time=None)))

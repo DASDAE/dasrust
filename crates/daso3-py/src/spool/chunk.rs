@@ -477,8 +477,9 @@ impl Reads {
         name: &str,
     ) -> PyResult<Option<daso3_core::coords::Coord>> {
         self.count(s, rel, i, name);
-        let patch = match super::load::patch(py, s, rel, i) {
-            Ok(patch) => patch,
+        let manager = match read_coords(py, s, rel, i, name) {
+            Ok(Some(manager)) => manager,
+            Ok(None) => return Ok(None),
             Err(e) if super::load::missing(py, &e)? => {
                 let none = daso3_core::values::Column::f64s(vec![]);
                 let coord = daso3_core::coords::build::labelled(&none, None, usize::MAX)
@@ -487,7 +488,6 @@ impl Reads {
             }
             Err(e) => return Err(e),
         };
-        let manager = patch.getattr("coords")?;
         let manager = manager.cast::<crate::manager::Manager>()?;
         let found = manager.get().inner.entries.iter().find(|e| e.name == name);
         Ok(found.map(|e| e.coord.clone()))
@@ -498,6 +498,59 @@ impl Reads {
         self.names.insert(name.to_string());
         files_read(s, rel, i, name, &mut self.files);
     }
+}
+
+/// The coordinates of row `i` holding `name` as it loads, selected as the
+/// spool selects it (`_read_coord`). A plan's output is recovered from its
+/// members' coordinates, never assembled (`_planned_manager`): `name` alone
+/// where no selection names another coordinate; a concatenation's only
+/// where it is the plan's dimension, else loaded. None where the row holds
+/// no `name` read alone.
+fn read_coords<'py>(
+    py: Python<'py>,
+    s: &State,
+    rel: &Relation,
+    i: usize,
+    name: &str,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let residuals = s.residuals.bind(py);
+    if let Source::Plan(planned) = &s.source {
+        let projection = only_on(&[residuals], name)?.then_some(name);
+        if planned.plan.mode == Mode::Chunk || projected(py, planned, projection)? {
+            let output = (rel.rows.patch_row.value(i) - 1) as usize;
+            let Some(coords) = output_coord(py, planned, output, projection)? else {
+                return Ok(None);
+            };
+            let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
+            return select.call1((coords, residuals)).map(Some);
+        }
+    }
+    super::load::patch(py, s, rel, i)?
+        .getattr("coords")
+        .map(Some)
+}
+
+/// Whether a plan's outputs are recovered projected to `projection`: its
+/// dimension, under selections of it alone.
+fn projected(py: Python<'_>, planned: &Planned, projection: Option<&str>) -> PyResult<bool> {
+    let dim = planned.plan.dim.as_str();
+    let mut taken = vec![planned.outer.bind(py)];
+    if !planned.plan.raw {
+        taken.push(planned.parent.get().residuals.bind(py));
+    }
+    Ok(projection == Some(dim) && only_on(&taken, dim)?)
+}
+
+/// Whether the selections name no coordinate but `name`.
+fn only_on(selections: &[&Bound<'_, PyTuple>], name: &str) -> PyResult<bool> {
+    for r in selections.iter().flat_map(|s| s.iter()) {
+        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            if n.extract::<String>()? != name {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The files reading row `i`'s coordinate `name` opens (`_source_manager`):
@@ -694,12 +747,63 @@ pub fn load_output<'py>(
     }
     let plan = &planned.plan;
     let dim = &plan.dim;
-    let parent = planned.parent.get();
     let members = &plan.members[output];
+    let quantity = python!(py, "dascore.units", "get_quantity")?;
+    let mut patches = loaded(py, planned, output, None)?;
+    if plan.mode == Mode::Concat {
+        return concatenated(py, plan, patches);
+    }
+    // members merge into the first data units any states (`plan_data_units`)
+    let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
+    let mut stated: Option<Bound<'py, PyAny>> = None;
+    for p in &patches {
+        let units = p.getattr("attrs")?.getattr("data_units")?;
+        if !missing.call1((&units,))?.is_truthy()? {
+            stated = Some(quantity.call1((units,))?);
+            break;
+        }
+    }
+    if let Some(units) = stated {
+        let want = units.str()?;
+        for p in patches.iter_mut() {
+            let have = quantity.call1((p.getattr("attrs")?.getattr("data_units")?,))?;
+            if !have.str()?.as_any().eq(want.as_any())? {
+                *p = p.call_method1("convert_units", (&units,))?;
+            }
+        }
+    }
+    if patches.len() == 1 {
+        return on_grid(py, plan, output, patches.remove(0));
+    }
+    // members in the output coordinate's order
+    let order = plan.order(output);
+    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|&k| patches[k].clone()).collect();
+    // a merge whose size the rows state streams into one buffer, which
+    // promotes a member at a time (`_stream`)
+    let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
+    let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
+    let merged = merge(py, planned, &patches, streamed)?;
+    on_grid(py, plan, output, merged)
+}
+
+/// The members of output `output`, each loaded as dascore's assembler
+/// loads it (`_load_trimmed_patch`): read under the plan's selections, put
+/// in the plan's units and cut to its window. With `coords`, a member that
+/// is another plan's output is its coordinates alone, as planning recovers
+/// them, projected to the name given (`_source_manager`).
+fn loaded<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+    coords: Option<Option<&str>>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let plan = &planned.plan;
+    let dim = &plan.dim;
+    let parent = planned.parent.get();
     let quantity = python!(py, "dascore.units", "get_quantity")?;
     let local = !plan.raw && parent.local(py)?;
     let mut patches = vec![];
-    for m in members {
+    for m in &plan.members[output] {
         let time = plan.time(m);
         let window = match plan.window(m) {
             Some((lo, hi)) => Some((value_of(py, &lo, time)?, value_of(py, &hi, time)?)),
@@ -713,10 +817,18 @@ pub fn load_output<'py>(
             };
             trims.set_item(&t.dim, PyList::new(py, [end(t.lo)?, end(t.hi)?])?)?;
         }
-        let mut patch = if plan.raw {
-            super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?
-        } else {
-            super::load::patch(py, parent, &plan.rows, m.row)?
+        let held = match (coords, &parent.source) {
+            (Some(projection), Source::Plan(inner)) => {
+                let at = (plan.rows.rows.patch_row.value(m.row) - 1) as usize;
+                recovered(py, inner, at, projection)?
+            }
+            _ => None,
+        };
+        let mut patch = match held {
+            Some(held) if plan.raw => held,
+            Some(held) => super::load::exact(py, held, parent.residuals.bind(py).as_any())?,
+            None if plan.raw => super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?,
+            None => super::load::patch(py, parent, &plan.rows, m.row)?,
         };
         patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
         // a member without labels on the dimension, which a selection
@@ -798,39 +910,92 @@ pub fn load_output<'py>(
         }
         patches.push(patch);
     }
-    if plan.mode == Mode::Concat {
-        return concatenated(py, plan, patches);
+    Ok(patches)
+}
+
+/// Output `output`'s coordinates as dascore's planning recovers them
+/// (`_planned_manager`): its members' merged without warning and put on the
+/// stretch's grid, no attrs or data assembled; projected to the plan's
+/// dimension where `projection` names it under selections of it alone, so
+/// riders the members cannot join raise only where the output loads; then
+/// `projection` alone. None where a member or the output holds none.
+fn output_coord<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+    projection: Option<&str>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let dim = planned.plan.dim.as_str();
+    let projected = projected(py, planned, projection)?;
+    let mut managers = vec![];
+    for patch in loaded(py, planned, output, Some(projected.then_some(dim)))? {
+        let Some(coords) = alone(py, patch.getattr("coords")?, projected.then_some(dim))? else {
+            return Ok(None);
+        };
+        managers.push(coords);
     }
-    // members merge into the first data units any states (`plan_data_units`)
-    let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
-    let mut stated: Option<Bound<'py, PyAny>> = None;
-    for p in &patches {
-        let units = p.getattr("attrs")?.getattr("data_units")?;
-        if !missing.call1((&units,))?.is_truthy()? {
-            stated = Some(quantity.call1((units,))?);
-            break;
+    let coords = match managers.len() {
+        1 => managers.remove(0),
+        _ => {
+            let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
+                .call1((planned.merge.bind(py),))?;
+            let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
+            // the merge loading the output warns of what it settles
+            kwargs.set_item("warn", false)?;
+            let merged = merged_coord(py, dim, &managers, &kwargs)?;
+            python!(py, "daso3._engine", "get_coord_manager")?.call1((merged,))?
         }
+    };
+    let row = PyDict::new(py);
+    if let Some(s) = &planned.plan.stretches[output] {
+        row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    if let Some(units) = stated {
-        let want = units.str()?;
-        for p in patches.iter_mut() {
-            let have = quantity.call1((p.getattr("attrs")?.getattr("data_units")?,))?;
-            if !have.str()?.as_any().eq(want.as_any())? {
-                *p = p.call_method1("convert_units", (&units,))?;
-            }
-        }
+    let coords = python!(py, "dascore.utils.patch_assembly", "on_stretch_grid")?
+        .call1((coords, dim, row))?;
+    alone(py, coords, projection)
+}
+
+/// The coordinates with `name` alone where one is named (`_project_manager`);
+/// None where they hold no `name`.
+fn alone<'py>(
+    py: Python<'py>,
+    coords: Bound<'py, PyAny>,
+    name: Option<&str>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(name) = name else {
+        return Ok(Some(coords));
+    };
+    let coord = coords.getattr("coord_map")?.call_method1("get", (name,))?;
+    if coord.is_none() {
+        return Ok(None);
     }
-    if patches.len() == 1 {
-        return on_grid(py, plan, output, patches.remove(0));
-    }
-    // members in the output coordinate's order
-    let patches: Vec<Bound<'py, PyAny>> = plan
-        .order(output)
-        .iter()
-        .map(|&k| patches[k].clone())
-        .collect();
-    let merged = merge(py, planned, &patches)?;
-    on_grid(py, plan, output, merged)
+    let given = PyDict::new(py);
+    given.set_item(name, coord)?;
+    let dims = PyTuple::new(py, [name])?;
+    python!(py, "daso3._engine", "get_coord_manager")?
+        .call1((given, dims))
+        .map(Some)
+}
+
+/// A patch of output `output`'s coordinates as planning recovers them
+/// (`output_coord`), holding no samples; None where it holds none named.
+fn recovered<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+    projection: Option<&str>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(coords) = output_coord(py, planned, output, projection)? else {
+        return Ok(None);
+    };
+    let np = numpy(py)?;
+    let zero = np.getattr("float64")?.call1((0,))?;
+    let kwargs = PyDict::new(py);
+    let shape = coords.getattr("shape")?;
+    kwargs.set_item("data", np.getattr("broadcast_to")?.call1((zero, shape))?)?;
+    kwargs.set_item("dims", coords.getattr("dims")?)?;
+    kwargs.set_item("coords", coords)?;
+    crate::patch::new_patch(&kwargs).map(Some)
 }
 
 /// An output on its stretch's grid, the labels the grid moves joining its
@@ -999,6 +1164,7 @@ fn merge<'py>(
     py: Python<'py>,
     planned: &Planned,
     patches: &[Bound<'py, PyAny>],
+    streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dim = planned.plan.dim.as_str();
     let mut target: Option<Bound<'py, PyAny>> = None;
@@ -1019,7 +1185,7 @@ fn merge<'py>(
         aligned.push(p);
     }
     let axis: usize = dims.call_method1("index", (dim,))?.extract()?;
-    let joined = join(py, &aligned, axis)?;
+    let joined = join(py, &aligned, axis, streamed)?;
     let coords: Vec<Bound<'py, PyAny>> = aligned
         .iter()
         .map(|p| p.getattr("coords"))
@@ -1429,7 +1595,7 @@ fn concatenated<'py>(
             .getattr("coords")?
             .call_method("update", (), Some(&update))?;
         let axis: usize = first_dims.call_method1("index", (dim,))?.extract()?;
-        let joined = join(py, &patches, axis)?;
+        let joined = join(py, &patches, axis, false)?;
         (joined, coords, first_dims.clone())
     };
     let all = attrs_of(&patches)?;
@@ -1875,23 +2041,50 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
 
 /// Members' data laid end to end along an axis: in memory where every
 /// member's is, as dascore's buffer copies them, else joined lazily where
-/// they are, the in-memory ones as arrays of what they hold.
+/// they are, the in-memory ones as arrays of what they hold. Members of
+/// several dtypes a stream merges are promoted a member at a time, each
+/// rounded where that chain first rounds it, in memory, as dascore's
+/// buffer holds them (`_cast_chain`).
 fn join<'py>(
     py: Python<'py>,
     patches: &[Bound<'py, PyAny>],
     axis: usize,
+    streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let np = numpy(py)?;
     let lazy = python!(py, "daso3._engine", "LazyArray")?;
     let data: Vec<Bound<'py, PyAny>> = patches
         .iter()
         .map(|p| p.getattr("_data"))
         .collect::<PyResult<_>>()?;
+    let dtypes = data
+        .iter()
+        .map(|d| d.getattr("dtype"))
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut mixed = false;
+    for d in &dtypes[1..] {
+        mixed |= d.ne(&dtypes[0])?;
+    }
+    if streamed && mixed {
+        let (dtype, casts) = super::indexed::cast_chain(py, dtypes)?;
+        let mut cast = vec![];
+        for (d, via) in data.iter().zip(casts.try_iter()?) {
+            let (mut array, via) = (np.getattr("asarray")?.call1((d,))?, via?);
+            if !via.is_none() {
+                array = array.call_method1("astype", (via,))?;
+            }
+            cast.push(array.call_method1("astype", (&dtype,))?);
+        }
+        return np
+            .getattr("concatenate")?
+            .call1((PyList::new(py, &cast)?, axis));
+    }
     let mut any_lazy = false;
     for d in &data {
         any_lazy |= d.is_instance(lazy)?;
     }
     if !any_lazy {
-        return numpy(py)?
+        return np
             .getattr("concatenate")?
             .call1((PyList::new(py, &data)?, axis));
     }

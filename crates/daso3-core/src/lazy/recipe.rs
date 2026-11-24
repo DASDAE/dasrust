@@ -111,6 +111,13 @@ impl Recipe {
         }
     }
 
+    /// The output axis the base's members are joined along, where they
+    /// are joined along one axis and the view shows it.
+    pub fn joined_axis(&self) -> Option<usize> {
+        let joined = self.base.concat_axis?;
+        self.axes.iter().position(|a| *a == Axis::Base(joined))
+    }
+
     pub fn shape(&self) -> Vec<i64> {
         self.axes.iter().map(|a| self.length(*a)).collect()
     }

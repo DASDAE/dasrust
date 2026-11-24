@@ -224,6 +224,36 @@ class TestIndexing:
         np.asarray(array[key])
         assert daso3._engine.lazy_reads() == before
 
+    @pytest.mark.parametrize(
+        "key",
+        [
+            np.s_[::-1],
+            np.s_[::-3, 1::4],
+            np.s_[97:12:-7],
+            np.s_[2:190:3, ::-5],
+            np.s_[-1:-80:-3],
+            np.s_[5, ::-2],
+            np.s_[[44, 1, 170], ::3],
+            np.s_[3:3:-1],
+        ],
+    )
+    def test_stepped_keys(self, files, key):
+        """Negative and partial steps, across members, give numpy's samples."""
+        recipe = concat([Recipe.from_source(x) for x in files * 2], axis=0)
+        expected = run(lambda: recipe.load()[key])
+        actual = run(lambda: _read(LazyArray(recipe)[key]))
+        assert_same(expected, actual, provenance=False)
+
+    def test_stepped_keys_read_their_box(self, files):
+        """A stepped key reads only the members its samples lie among."""
+        recipe = concat([Recipe.from_source(files[0])] * 5, axis=0)
+        before = daso3._engine.lazy_reads()
+        out = LazyArray(recipe)[45:95:7]
+        assert daso3._engine.lazy_reads() - before == 2
+        assert_same(
+            run(lambda: recipe.load()[45:95:7]), run(lambda: out), provenance=False
+        )
+
     def test_transpose_refusals_are_numpy_s(self, files):
         """Wrong axes fail as numpy's transpose fails, without a read."""
         recipe = recipe_case(3, files)

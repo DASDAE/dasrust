@@ -1,9 +1,9 @@
 //! The `LazyArray` pyclass: a recipe read once, then held, with numpy's
 //! protocol.
 
-use daso3_core::lazy::fill;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Plain;
+use daso3_core::lazy::{fill, stride};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -15,6 +15,20 @@ use super::memory::memory_recipe;
 use super::sample_dtype;
 use crate::convert::{dtype_out, numpy};
 use crate::errors::to_py;
+
+/// A key as the step-one box of the array it reads and the key taking its
+/// samples from that box.
+type Boxed<'py> = (Vec<(i64, i64)>, Vec<Bound<'py, PyAny>>);
+
+/// The bytes of the base a stepped read fills at a time.
+const BLOCK_BYTES: i64 = 64 << 20;
+
+/// The slice taking samples from `first` by `step` of an axis `length`
+/// long, to its end in that direction.
+fn taken<'py>(py: Python<'py>, first: i64, step: i64, length: i64) -> PyResult<Bound<'py, PyAny>> {
+    let stop = (step > 0).then_some(length);
+    python!(py, "builtins", "slice")?.call1((first, stop, step))
+}
 
 /// An array described by a recipe, read only when its data are asked for,
 /// then held: dascore's `LazyArray` with numpy's protocol.
@@ -173,6 +187,145 @@ impl LazyArray {
         Ok(Some(spans))
     }
 
+    /// A key of slices of any step, integers, an ellipsis and at most one
+    /// 1-D array of integers, as the step-one box of the array it reads and
+    /// the key taking its samples from that box; None for any other key.
+    fn boxed<'py>(&self, key: &Bound<'py, PyAny>) -> PyResult<Option<Boxed<'py>>> {
+        let py = key.py();
+        let items: Vec<Bound<'py, PyAny>> = match key.cast::<PyTuple>() {
+            Ok(tuple) => tuple.iter().collect(),
+            Err(_) => vec![key.clone()],
+        };
+        let shape = self.recipe.shape();
+        let ellipses = items
+            .iter()
+            .filter(|x| x.is_instance_of::<PyEllipsis>())
+            .count();
+        if ellipses > 1 || items.len() - ellipses > shape.len() {
+            return Ok(None);
+        }
+        let explicit = items.len() - ellipses;
+        let slice = python!(py, "builtins", "slice")?;
+        let whole = slice.call1((py.None(),))?;
+        let (mut spans, mut rest) = (vec![], vec![]);
+        let mut arrays = 0;
+        for item in items {
+            if item.is_instance_of::<PyEllipsis>() {
+                for _ in explicit..shape.len() {
+                    spans.push((0, shape[spans.len()]));
+                    rest.push(whole.clone());
+                }
+                continue;
+            }
+            let n = shape[spans.len()];
+            if let Ok(s) = item.cast::<PySlice>() {
+                let found = s.indices(n as isize)?;
+                let step = found.step as i64;
+                let (lo, hi, first) =
+                    stride::bounding(found.start as i64, step, found.slicelength as i64);
+                spans.push((lo, hi));
+                // the same samples, counted from the box's first
+                rest.push(taken(py, first, step, hi - lo)?);
+                continue;
+            }
+            if let Some(i) = LazyArray::int_of(&item) {
+                let at = if i < 0 { i + n } else { i };
+                if !(0..n).contains(&at) {
+                    return Ok(None);
+                }
+                spans.push((at, at + 1));
+                rest.push(PyInt::new(py, 0).into_any());
+                continue;
+            }
+            // one array of integers
+            let array = numpy(py)?.getattr("asarray")?.call1((&item,))?;
+            let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+            let flat = array.getattr("ndim")?.extract::<usize>()? == 1;
+            arrays += 1;
+            if !matches!(kind.as_str(), "i" | "u") || !flat || arrays > 1 {
+                return Ok(None);
+            }
+            let values: Vec<i64> = array.call_method0("tolist")?.extract()?;
+            let mut at = values.clone();
+            for v in at.iter_mut() {
+                *v = if *v < 0 { *v + n } else { *v };
+            }
+            if at.iter().any(|v| !(0..n).contains(v)) {
+                return Ok(None);
+            }
+            let (lo, hi) = match (at.iter().min(), at.iter().max()) {
+                (Some(&lo), Some(&hi)) => (lo, hi + 1),
+                _ => (0, 0),
+            };
+            spans.push((lo, hi));
+            let taken: Vec<i64> = at.iter().map(|v| v - lo).collect();
+            rest.push(numpy(py)?.getattr("asarray")?.call1((taken, "int64"))?);
+        }
+        while spans.len() < shape.len() {
+            spans.push((0, shape[spans.len()]));
+            rest.push(whole.clone());
+        }
+        // an ellipsis makes numpy's result an array, even of no axes
+        if ellipses > 0 {
+            rest.push(py.Ellipsis().into_bound(py));
+        }
+        Ok(Some((spans, rest)))
+    }
+
+    /// The samples `rest` takes of the box `spans` of the array: read in
+    /// blocks along the joined axis where it takes slices alone, each
+    /// strided into an output of its size; else the box read whole.
+    fn read_boxed<'py>(
+        &self,
+        py: Python<'py>,
+        spans: &[(i64, i64)],
+        rest: Vec<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let boxed = self.recipe.slice(spans);
+        let mut steps = vec![];
+        for (r, &n) in rest.iter().zip(&boxed.shape()) {
+            match r.cast::<PySlice>() {
+                Ok(s) => steps.push(s.indices(n as isize)?),
+                _ => {
+                    let whole = LazyArray::of(boxed);
+                    return whole.data(py)?.get_item(PyTuple::new(py, rest)?);
+                }
+            }
+        }
+        let shape = boxed.shape();
+        let axis = boxed.joined_axis().unwrap_or(0);
+        let np = numpy(py)?;
+        let counts: Vec<i64> = steps.iter().map(|s| s.slicelength as i64).collect();
+        let out = np
+            .getattr("empty")?
+            .call1((counts.clone(), dtype_out(py, boxed.dtype())?))?;
+        let (start, step) = (steps[axis].start as i64, steps[axis].step as i64);
+        // the output's samples a block gives, by the bytes of the rows it reads
+        let row = boxed.dtype().dtype.itemsize() as i64
+            * shape
+                .iter()
+                .enumerate()
+                .filter(|(a, _)| *a != axis)
+                .map(|(_, n)| n)
+                .product::<i64>();
+        let per = BLOCK_BYTES / (row * step.abs()).max(1);
+        let slice = python!(py, "builtins", "slice")?;
+        for b in stride::blocks(start, step, counts[axis], per) {
+            let mut window: Vec<(i64, i64)> = shape.iter().map(|&n| (0, n)).collect();
+            window[axis] = b.rows;
+            let block = LazyArray::of(boxed.slice(&window));
+            let mut key = rest.clone();
+            key[axis] = taken(py, b.first, step, b.rows.1 - b.rows.0)?;
+            let mut placed: Vec<Bound<'py, PyAny>> = (0..counts.len())
+                .map(|_| slice.call1((py.None(),)))
+                .collect::<PyResult<_>>()?;
+            placed[axis] = slice.call1(b.out)?;
+            let values = block.data(py)?.get_item(PyTuple::new(py, key)?)?;
+            out.set_item(PyTuple::new(py, placed)?, values)?;
+        }
+        Ok(out)
+    }
+
     /// The axes numpy's `transpose(*axes)` names, or None where numpy must
     /// read them.
     fn axes(&self, given: &Bound<'_, PyTuple>) -> Option<Vec<i64>> {
@@ -271,8 +424,11 @@ impl LazyArray {
         if let Some(array) = self.cache.get(py) {
             return Ok(array.bind(py).get_item(key)?.unbind());
         }
-        match self.spans(key)? {
-            Some(spans) => Ok(Py::new(py, LazyArray::of(self.recipe.slice(&spans)))?.into_any()),
+        if let Some(spans) = self.spans(key)? {
+            return Ok(Py::new(py, LazyArray::of(self.recipe.slice(&spans)))?.into_any());
+        }
+        match self.boxed(key)? {
+            Some((spans, rest)) => Ok(self.read_boxed(py, &spans, rest)?.unbind()),
             None => Ok(self.data(py)?.get_item(key)?.unbind()),
         }
     }

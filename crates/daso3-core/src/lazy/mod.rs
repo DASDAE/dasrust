@@ -10,6 +10,7 @@ pub mod jobs;
 pub mod join;
 pub mod recipe;
 pub mod source;
+pub mod stride;
 pub mod validate;
 
 #[cfg(test)]

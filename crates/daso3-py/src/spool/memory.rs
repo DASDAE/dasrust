@@ -176,18 +176,23 @@ pub fn registry(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<Live
     let mut given: Vec<String> = vec![];
     // each instance once, a dascore patch converted once however often given
     let mut converted: HashMap<String, Bound<'_, PyAny>> = HashMap::new();
+    let instance = pyo3::intern!(py, "_instance_id");
     for p in patches {
-        let instance: String = p.getattr("_instance_id")?.extract()?;
-        let p = if p.is_instance(daso3_patch)? {
-            p
-        } else if let Some(done) = converted.get(&instance) {
-            done.clone()
+        let own: String = p.getattr(instance)?.extract()?;
+        let (p, id) = if p.is_instance(daso3_patch)? {
+            (p, own)
         } else {
-            let out = crate::patch::from_dascore(&p)?;
-            converted.insert(instance, out.clone());
-            out
+            let out = match converted.get(&own) {
+                Some(done) => done.clone(),
+                None => {
+                    let out = crate::patch::from_dascore(&p)?;
+                    converted.insert(own, out.clone());
+                    out
+                }
+            };
+            let id: String = out.getattr(instance)?.extract()?;
+            (out, id)
         };
-        let id: String = p.getattr("_instance_id")?.extract()?;
         let path = format!("memorypatch://{id}");
         if live.insert(path.clone(), p.unbind()).is_none() {
             given.push(path);

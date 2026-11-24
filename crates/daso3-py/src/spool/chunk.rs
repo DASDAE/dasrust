@@ -461,11 +461,8 @@ impl Reads {
         i: usize,
         name: &str,
     ) -> PyResult<Option<daso3_core::coords::Coord>> {
-        use arrow_array::Array;
         self.names.insert(name.to_string());
-        if rel.rows.resolver.value(i) == Resolver::File as u8 && rel.rows.source_path.is_valid(i) {
-            self.files.insert(rel.rows.source_path.value(i).to_string());
-        }
+        files_read(s, rel, i, name, &mut self.files);
         let patch = match super::load::patch(py, s, rel, i) {
             Ok(patch) => patch,
             Err(e) if super::load::missing(py, &e)? => {
@@ -481,7 +478,55 @@ impl Reads {
         let found = manager.get().inner.entries.iter().find(|e| e.name == name);
         Ok(found.map(|e| e.coord.clone()))
     }
+}
 
+/// The files reading row `i`'s coordinate `name` opens (`_source_manager`):
+/// a file row's own; a plan output's, those of the members their rows
+/// cannot state the labels of (no step, or floats, which the index holds
+/// only to their rounding); a union row's, its part's; none in memory.
+fn files_read(
+    s: &State,
+    rel: &Relation,
+    i: usize,
+    name: &str,
+    out: &mut std::collections::HashSet<String>,
+) {
+    use arrow_array::Array;
+    match &s.source {
+        Source::Directory(_) if rel.rows.source_path.is_valid(i) => {
+            out.insert(rel.rows.source_path.value(i).to_string());
+        }
+        Source::Plan(planned) => {
+            let output = (rel.rows.patch_row.value(i) - 1) as usize;
+            let rows = &planned.plan.rows;
+            for m in planned.plan.members.get(output).into_iter().flatten() {
+                let stated = rows
+                    .coords_named(name)
+                    .find(|c| c.held(m.row))
+                    .is_some_and(|c| {
+                        let step = c
+                            .step
+                            .get(m.row)
+                            .is_some_and(|b| !matches!(b, End::Num(x) if x.is_nan()));
+                        let float =
+                            c.dtype.is_valid(m.row) && c.dtype.value(m.row).starts_with("float");
+                        step && !float
+                    });
+                if !stated {
+                    files_read(planned.parent.get(), rows, m.row, name, out);
+                }
+            }
+        }
+        Source::Union(u) => {
+            let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
+            let (part, rows) = &u.parts[origin.part];
+            files_read(part.get(), rows, origin.row, name, out);
+        }
+        _ => {}
+    }
+}
+
+impl Reads {
     /// The labels of these rows stating no step on `name`, by row
     /// (`with_labels`).
     fn labels(

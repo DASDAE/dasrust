@@ -90,12 +90,6 @@ A member window on a duration coordinate with units selects as a quantity in sec
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
-### A re-plan of a plan's own dimension cuts members with no step by their envelopes
-
-A plan reads the labels of rows stating no step along its dimension from their sources (dascore's #1688), and daso3 does so for a spool's own rows. Re-planning a plan's own dimension (a chunk of a concatenation along it) plans over the plan's members; dascore reads their labels there too, and leaves out the windows holding none, where daso3 cuts them by their envelopes, keeping empty windows, and gives no warning for the files dascore reads. Reading collapsed members' labels needs them read through the parent's rows under the members' selections; it waits for the next pass.
-
-Test: `tests/core/test_deviations.py::TestReplannedLabels`.
-
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

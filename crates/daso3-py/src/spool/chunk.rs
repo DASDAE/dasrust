@@ -313,12 +313,14 @@ pub fn spool_chunk<'py>(
     } else {
         source_runs(py, s.get(), &rel, &name)?
     };
-    // windows cut a row with no step by its labels, read from its source
-    let labels = if merge || collapsing {
+    // windows cut a row with no step by its labels, read from its source;
+    // a collapse's member's, from the output holding it
+    let labels = if merge {
         Default::default()
     } else {
         let rows = daso3_core::plan::labels::stepless_rows(&rel, &name, !local, &runs);
-        reads.labels(py, s.get(), &rel, &name, &rows)?
+        let (from, rows) = over.read_at(&rows);
+        reads.labels(py, s.get(), from, &name, &rows)?
     };
     reads.warn(py)?;
     let args = Args {
@@ -527,20 +529,30 @@ fn files_read(
 }
 
 impl Reads {
-    /// The labels of these rows stating no step on `name`, by row
-    /// (`with_labels`).
+    /// The labels of rows stating no step on `name`, by row (`with_labels`):
+    /// each pair a row and the row of `rel` read for it, read once.
     fn labels(
         &mut self,
         py: Python<'_>,
         s: &State,
         rel: &Relation,
         name: &str,
-        rows: &[usize],
+        rows: &[(usize, usize)],
     ) -> PyResult<HashMap<usize, daso3_core::values::Column>> {
+        let mut read = HashMap::new();
         let mut out = HashMap::new();
-        for &i in rows {
-            if let Some(daso3_core::coords::Coord::Numeric(c)) = self.coord(py, s, rel, i, name)? {
-                out.insert(i, c.labels().map_err(|e| to_py(py, e, None))?.clone());
+        for &(i, k) in rows {
+            if let std::collections::hash_map::Entry::Vacant(slot) = read.entry(k) {
+                let labels = match self.coord(py, s, rel, k, name)? {
+                    Some(daso3_core::coords::Coord::Numeric(c)) => {
+                        Some(c.labels().map_err(|e| to_py(py, e, None))?.clone())
+                    }
+                    _ => None,
+                };
+                slot.insert(labels);
+            }
+            if let Some(Some(labels)) = read.get(&k) {
+                out.insert(i, labels.clone());
             }
         }
         Ok(out)
@@ -1613,6 +1625,17 @@ impl Over {
         }
     }
 
+    /// The relation a row's coordinates load from, and its row there, for
+    /// each of `rows`: a collapse's member reads the output holding it
+    /// (`_read_coord` by `_index_row`), any other row itself.
+    fn read_at(&self, rows: &[usize]) -> (&Relation, Vec<(usize, usize)>) {
+        if !self.raw {
+            return (&self.rel, rows.iter().map(|&i| (i, i)).collect());
+        }
+        let at = rows.iter().filter_map(|&i| Some((i, self.index_rows[i]?)));
+        (&self.index, at.collect())
+    }
+
     /// Where the rows find their coordinates' runs.
     fn parents(&self) -> derived::Parents<'_> {
         derived::Parents {
@@ -1701,15 +1724,14 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over, Rea
     let mut keep = daso3_core::plan::emptied::kept(&over.rel, &known);
     // one stating no step on a selected coordinate is judged by its labels
     let mut reads = Reads::default();
-    if !over.raw {
-        let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
-        for (i, n) in daso3_core::plan::emptied::stepless(&over.rel, &selected) {
-            if keep[i]
-                && let Some(c) = reads.coord(py, s.get(), &over.rel, i, n)?
-                && c.length().map_err(|e| to_py(py, e, None))? == 0
-            {
-                keep[i] = false;
-            }
+    let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
+    for (i, n) in daso3_core::plan::emptied::stepless(&over.rel, &selected) {
+        let (from, at) = over.read_at(&[i]);
+        if let (true, Some(&(_, k))) = (keep[i], at.first())
+            && let Some(c) = reads.coord(py, s.get(), from, k, n)?
+            && c.length().map_err(|e| to_py(py, e, None))? == 0
+        {
+            keep[i] = false;
         }
     }
     Ok((over.keeping(&keep), reads))

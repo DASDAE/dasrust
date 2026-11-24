@@ -172,3 +172,62 @@ class TestCounterpart:
             return out.get_contents(), list(out), patch.select(time=(0.7, np.inf))
 
         both(selected)
+
+
+def _stepless_files(dc, root, labels):
+    """A directory of patches whose times state no step, indexed by dc; a
+    fresh one each call.
+    """
+    path = root / f"{dc.__name__}{len(list(root.iterdir()))}"
+    path.mkdir()
+    start = np.datetime64("2024-01-02", "ns")
+    for i, x in enumerate(labels):
+        coords = {"time": start + np.asarray(x) * np.timedelta64(1, "ms")}
+        coords["distance"] = np.arange(2.0)
+        patch = dascore.Patch(
+            data=np.zeros((len(x), 2)), coords=coords, dims=("time", "distance")
+        )
+        dascore.write(patch, path / f"p{i}.h5", "DASDAE")
+    return dc.spool(path).update(progress=None)
+
+
+class TestReplannedLabels:
+    """A re-plan of a plan's own dimension reads the labels of members with
+    no step through the outputs holding them (#1688).
+    """
+
+    def test_windows_holding_none_left_out(self):
+        """In memory: the windows between labels are left out."""
+
+        def planned(dc):
+            x = np.array([0.0, 1.0, 7.0, 10.0])
+            patch = dc.Patch(data=np.zeros(4), coords={"x": x}, dims=("x",))
+            out = dc.spool([patch]).concatenate(x=None).chunk(x=2, keep_partial=True)
+            return out.get_contents(), list(out)
+
+        both(planned)
+
+    def test_files_read_are_warned_of(self, tmp_path):
+        """From files: the labels read, with the warning naming the files."""
+
+        def planned(dc):
+            spool = _stepless_files(dc, tmp_path, [[0, 1, 7, 10], [12, 13, 17]])
+            out = spool.concatenate(time=None)
+            out = out.chunk(time=np.timedelta64(2, "ms"), keep_partial=True)
+            return out.get_contents(), list(out)
+
+        both(planned)
+
+    def test_member_a_selection_emptied(self, tmp_path):
+        """A member a selection left between two labels is left out of a
+        merge over the plan's members.
+        """
+
+        def planned(dc):
+            spool = _stepless_files(dc, tmp_path, [[0, 1, 7, 10], [20, 21, 22, 23]])
+            lo = np.datetime64("2024-01-02", "ns") + np.timedelta64(2, "ms")
+            out = spool.chunk(time=None).select(time=(lo, lo + np.timedelta64(3, "ms")))
+            out = out.chunk(time=None)
+            return out.get_contents(), list(out)
+
+        both(planned)

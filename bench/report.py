@@ -3,14 +3,18 @@ The benchmark results judged by the plan's rules, group by group, and the
 dashboard's CSVs.
 
 The rules (docs/plan.md, phase B): a row is won when daso3's median is
-under 0.95x the contender's in two interleaved runs, here at least two
-rounds under it and the median of the rounds too; at one thread daso3 must
-not lose to dascore, losing being the same rule turned round. Exempt by
-name: rows running dascore's processing code on both sides (until K), and
-rows daso3 reads through dascore's FiberIO (until D6). A row over about
-1 GB with a round started at a load over 2 is refused. The contenders are
+under 0.95x the contender's in two interleaved runs: here the ratio of the
+medians over the rounds is under 0.95, and so is the ratio in at least two
+paired rounds, all from one run of the driver. At one thread daso3 must not
+lose to dascore, losing being the same rule turned round. A row whose
+libraries' outputs differ, or where daso3 has no time (or a failed round)
+and the contender has one, is not won. Exempt by name: rows running
+dascore's processing code on both sides (until K), and rows daso3 reads
+through dascore's FiberIO (until D6). A row reading over about 1 GB with a
+round started at a load over 2 is refused. Rows with one round, or whose
+libraries came from different runs, are not judged. The contenders are
 dascore, and in the lazy comparison xdas at its best (the quickest of its
-arrays, or scans, at each row).
+arrays, or scans, at each row). Value checks that failed are listed first.
 
 Each group (priority operations first, then catalog, readers, lazy,
 coordinates and patches, processing) lists every row not won, with first
@@ -78,57 +82,64 @@ class Line:
     name: str
     group: str
     contender: str
-    ours: list[float]
-    theirs: list[float]
-    one: list[float] = field(default_factory=list)
+    ours: list
+    theirs: list
+    one: list = field(default_factory=list)
     exempt: str = ""
     refused: str = ""
     again: str = ""
     differs: bool = False
     missing: str = ""
+    apart: bool = False
 
     @property
     def rule(self) -> str:
         """
-        won, not won (daso3 losing, or with no time where the contender has
-        one), exempt, refused, one run (not judged), or no contender.
+        won; not won; exempt; refused; not judged (one round, or not run
+        together); or no contender.
         """
         if self.exempt:
             return "exempt"
-        if not self.theirs:
+        if not _timed(self.theirs):
             return "no contender"
-        if self.missing:
+        if self.missing or self.differs:
             return "not won"
         if self.refused:
             return "refused"
-        if len(_ratios(self.ours, self.theirs)) < 2:
-            return "one run"
+        if self.apart or len(_ratios(self.ours, self.theirs)) < 2:
+            return "not judged"
         return "won" if beats(self.ours, self.theirs) else "not won"
 
     @property
-    def one_loses(self) -> bool:
-        """Whether daso3 at one thread loses to dascore."""
-        return self.contender == "dascore" and beats(self.theirs, self.one)
+    def one_loses(self) -> bool | None:
+        """Whether daso3 at one thread loses to dascore; None if not known."""
+        if self.contender != "dascore" or len(_ratios(self.one, self.theirs)) < 2:
+            return None
+        return beats(self.theirs, self.one)
 
 
-def _ratios(ours: list[float], theirs: list[float]) -> list[float]:
-    """The ratios of paired rounds."""
+def _timed(values: list) -> list[float]:
+    """The rounds that have a time."""
+    return [x for x in values if x]
+
+
+def _ratios(ours: list, theirs: list) -> list[float]:
+    """The ratios of paired rounds that both have a time."""
     return [a / b for a, b in zip(ours, theirs, strict=False) if a and b]
 
 
-def beats(ours: list[float], theirs: list[float]) -> bool:
-    """Under WIN in at least two paired rounds, and in their median."""
-    ratios = _ratios(ours, theirs)
-    if len(ratios) < 2:
-        return False
-    return sum(x < WIN for x in ratios) >= 2 and statistics.median(ratios) < WIN
-
-
-def ratio(ours: list[float], theirs: list[float]) -> float | None:
-    """daso3's median over the contender's."""
-    if not ours or not theirs:
+def ratio(ours: list, theirs: list) -> float | None:
+    """daso3's median over the contender's, over the rounds with a time."""
+    if not _timed(ours) or not _timed(theirs):
         return None
-    return statistics.median(ours) / statistics.median(theirs)
+    return statistics.median(_timed(ours)) / statistics.median(_timed(theirs))
+
+
+def beats(ours: list, theirs: list) -> bool:
+    """The ratio of medians under WIN, and at least two paired rounds."""
+    r = ratio(ours, theirs)
+    paired = sum(x < WIN for x in _ratios(ours, theirs))
+    return r is not None and r < WIN and paired >= 2
 
 
 def geomean(values) -> float | None:
@@ -139,11 +150,16 @@ def geomean(values) -> float | None:
     return math.exp(statistics.fmean(math.log(x) for x in values))
 
 
-def _runs(result: dict | None, field_: str) -> list[float]:
+def _runs(result: dict | None, field_: str) -> list:
     """A result's per-round values of a field, or its one value."""
     if not result or field_ not in result:
         return []
     return result.get(f"{field_}_rounds") or [result[field_]]
+
+
+def _together(*results) -> bool:
+    """Whether the results came from one run of their driver."""
+    return len({(r or {}).get("run") for r in results}) <= 1
 
 
 def _loads(result: dict | None) -> list[float]:
@@ -153,16 +169,19 @@ def _loads(result: dict | None) -> list[float]:
 
 
 def _missing(result: dict | None, field_: str) -> str:
-    """Why daso3's result has no time, if it has none."""
-    if result and field_ in result:
-        return ""
+    """Why daso3's result has no time or a failed round, if so."""
     result = result or {}
-    return result.get("skipped") or result.get("error") or "not run"
+    if "error" in result or field_ not in result:
+        return result.get("error") or result.get("skipped") or "not run"
+    return ""
 
 
-def _refused(nbytes: float, *results) -> str:
-    """Why a row over fair.LARGE_BYTES is refused, if a round began busy."""
-    if nbytes <= fair.LARGE_BYTES:
+def _refused(*results) -> str:
+    """
+    Why a row reading over fair.LARGE_BYTES is refused, if one of its
+    rounds started on a busy box.
+    """
+    if max((r or {}).get("read_bytes", 0) for r in results) <= fair.LARGE_BYTES:
         return ""
     loads = [x for r in results for x in _loads(r)]
     if loads and max(loads) > fair.MAX_LOAD:
@@ -217,11 +236,14 @@ def ledger_lines(result: dict) -> list[Line]:
                 "dascore",
                 _runs(row.get("daso3"), "median_s"),
                 _runs(row.get("dascore"), "median_s"),
-                _runs(row.get("daso3 1t"), "median_s"),
+                _runs(row.get("daso3 1t"), "median_s")
+                if _together(row.get("daso3 1t"), row.get("dascore"))
+                else [],
                 exempt="dascore's processing on both sides"
                 if name in PROCESSING
                 else "",
                 missing=_missing(row.get("daso3"), "median_s"),
+                apart=not _together(row.get("daso3"), row.get("dascore")),
             )
         )
     return [x for x in lines if x.theirs]
@@ -284,9 +306,9 @@ def scaling_lines(data: dict) -> list[Line]:
     lines = []
     for (part, op, n, fill), libs in by_key.items():
         ours, theirs = libs.get("daso3") or {}, libs.get("dascore") or {}
+        one = libs.get("daso3 1t")
         if "first_s" not in theirs:
             continue
-        nbytes = (ours.get("out") or {}).get("bytes", 0) if part == "realistic" else 0
         again = ""
         if ours.get("again_s") and theirs.get("again_s"):
             again = f"again {_time(ours['again_s'])} against {_time(theirs['again_s'])}"
@@ -298,11 +320,12 @@ def scaling_lines(data: dict) -> list[Line]:
                 "dascore",
                 _runs(ours, "first_s"),
                 _runs(theirs, "first_s"),
-                _runs(libs.get("daso3 1t"), "first_s"),
-                refused=_refused(nbytes, *libs.values()),
+                _runs(one, "first_s") if _together(one, theirs) else [],
+                refused=_refused(*libs.values()),
                 again=again,
                 differs=any(x.get("agrees") is False for x in libs.values()),
                 missing=_missing(ours, "first_s"),
+                apart=not _together(ours, theirs),
             )
         )
     return lines
@@ -367,7 +390,8 @@ def scaling_csv(data: dict) -> tuple[list[dict], list[dict]]:
 def _rule_of(lib: str, line: Line) -> str:
     """The rule a daso3 row of a line meets: its own, or the one-thread rule."""
     if lib == "daso3 1t":
-        return "loses" if line.one_loses else "does not lose"
+        loses = line.one_loses
+        return "not known" if loses is None else ("loses" if loses else "does not lose")
     return line.rule
 
 
@@ -394,6 +418,7 @@ def lazy_lines(data: dict) -> list[Line]:
         for contender in (who.get("dascore"), best):
             if not contender or "first_s" not in contender:
                 continue
+            one = who.get("daso3 1t")
             lines.append(
                 Line(
                     "lazy",
@@ -402,9 +427,10 @@ def lazy_lines(data: dict) -> list[Line]:
                     contender["who"],
                     _runs(ours, "first_s"),
                     _runs(contender, "first_s"),
-                    _runs(who.get("daso3 1t"), "first_s"),
-                    refused=_refused(ours.get("bytes", 0), *who.values()),
+                    _runs(one, "first_s") if _together(one, contender) else [],
+                    refused=_refused(*who.values()),
                     missing=_missing(ours, "first_s"),
+                    apart=not _together(ours, contender),
                 )
             )
     return lines
@@ -578,8 +604,8 @@ def _described(line: Line) -> str:
         return text + f"daso3 has no time ({line.missing[:160]})"
     rounds = ", ".join(f"{x:.2f}x" for x in _ratios(line.ours, line.theirs))
     text += f"{ratio(line.ours, line.theirs):.2f}x (rounds {rounds})"
-    if line.one and line.contender == "dascore":
-        text += f"; 1 thread {ratio(line.one, line.theirs):.2f}x"
+    if line.contender == "dascore" and (one := ratio(line.one, line.theirs)):
+        text += f"; 1 thread {one:.2f}x"
     return text + (f"; {line.again}" if line.again else "")
 
 
@@ -594,8 +620,8 @@ def report(lines: list[Line]) -> None:
         print(f"\n## {group} ({len(mine)} comparisons: {counts})\n")
         sections = {
             "Not won": [_described(x) for x in mine if x.rule == "not won"],
-            "One run only, so not judged": [
-                _described(x) for x in mine if x.rule == "one run"
+            "Not judged: one round, or not run together": [
+                _described(x) for x in mine if x.rule == "not judged"
             ],
             "One thread loses to dascore": [
                 _described(x) for x in mine if x.one_loses and not x.exempt
@@ -625,6 +651,17 @@ def report(lines: list[Line]) -> None:
             notes.append(f"{g:.3f} at one thread against dascore over {len(ones)}")
         if notes:
             print(f"\nFootnote, geomean of daso3's ratio: {'; '.join(notes)}.")
+
+
+def failed_checks(scaling: dict | None, lazy: dict | None) -> list[str]:
+    """The value checks run before timing that did not pass, by name."""
+    out = []
+    for label, found in (scaling or {}).get("check", {}).items():
+        out += [f"scaling | {label} | {k}" for k, ok in found["same"].items() if not ok]
+    for label, found in (lazy or {}).get("check", {}).items():
+        bad = [k for k, v in found.items() if v is False or k == "error"]
+        out += [f"lazy | {label} | {k}" for k in bad]
+    return out
 
 
 def write(folder: Path, name: str, rows: list[dict]) -> None:
@@ -673,6 +710,9 @@ def main():
     ):
         lines += make(data) if data else []
     print(f"# Benchmarks by the plan's rules (ledger: {label})")
+    if failed := failed_checks(scaling, lazy):
+        print("\nValue checks that failed:")
+        print("\n".join(f"- {x}" for x in failed))
     report(lines)
     if args.csv is None:
         return

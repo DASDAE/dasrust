@@ -10,9 +10,11 @@ Seven parts, at geometric sizes:
   and in gzip chunks, each warm and cold: iteration, chunking then
   iterating, merging, and a window select then iterating. Cold drops each
   file's pages (`posix_fadvise` DONTNEED) after the spool is made and
-  before the timed call; a timed read of a few files straight after a drop
+  before the timed call, and refuses to time it if mincore finds over 1% of
+  the pages still cached; a timed read of a few files straight after a drop
   shows that it took. At the smallest size the libraries' patches are
-  first checked to hold the same samples;
+  first checked to hold the same samples, and a call whose patches differ
+  marks its rows as disagreeing;
 - walk: a fresh index, a no-op update and an update with 1% of the files
   rewritten, over N tiny DASDAE files (hard links to one set the writer
   made, a library's own folder each);
@@ -55,10 +57,12 @@ writes bench/results/scaling.json after every measurement.
 """
 
 import argparse
+import ctypes
 import hashlib
 import inspect
 import json
 import math
+import mmap
 import os
 import shutil
 import statistics
@@ -450,6 +454,44 @@ def _drop(paths) -> None:
             os.close(fd)
 
 
+def _resident(paths) -> float:
+    """
+    The share of the files' pages in the page cache: mincore of a mapping,
+    which faults nothing in.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+    libc.mmap.argtypes += [ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p]
+    page, resident, total = mmap.PAGESIZE, 0, 0
+    for path in paths:
+        size = os.path.getsize(path)
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            at = libc.mmap(None, size, mmap.PROT_READ, mmap.MAP_SHARED, fd, 0)
+            if at in (None, ctypes.c_void_p(-1).value):
+                raise OSError(ctypes.get_errno(), f"mmap of {path}")
+            pages = ctypes.create_string_buffer(-(-size // page))
+            found = libc.mincore(at, size, pages)
+            libc.munmap(at, size)
+            if found:
+                raise OSError(ctypes.get_errno(), f"mincore of {path}")
+        finally:
+            os.close(fd)
+        resident += int((np.frombuffer(pages.raw, np.uint8) & 1).sum())
+        total += len(pages.raw)
+    return resident / max(total, 1)
+
+
+def _cold(paths) -> None:
+    """Drop the files' pages, and refuse to go on if they stay cached."""
+    _drop(paths)
+    if (share := _resident(paths)) > 0.01:
+        raise RuntimeError(f"{share:.1%} of the pages stayed cached after a drop")
+
+
 def _read_s(paths) -> float:
     """Seconds to read the files whole."""
     start = time.perf_counter()
@@ -461,14 +503,19 @@ def _read_s(paths) -> float:
 
 
 def _drop_check(paths) -> dict:
-    """A read of a few files warm, then straight after their pages are dropped."""
+    """
+    A read of a few files warm, then straight after their pages are
+    dropped, and the share of their pages cached after the drop.
+    """
     some = paths[:8]
     _read_s(some)
     warm = _read_s(some)
     _drop(some)
+    resident = _resident(some)
     cold = _read_s(some)
     _drop(some)
-    return {"warm_read_s": warm, "cold_read_s": cold, "slower": cold / warm}
+    out = {"warm_read_s": warm, "cold_read_s": cold, "slower": cold / warm}
+    return out | {"resident_after_drop": resident}
 
 
 def _realistic(dc, spec: dict) -> dict:
@@ -482,7 +529,7 @@ def _realistic(dc, spec: dict) -> dict:
     def reset():
         spool = dc.spool(root)
         if cache == "cold":
-            _drop(files)
+            _cold(files)
         return spool
 
     index = root / INDEX
@@ -727,6 +774,10 @@ class Driver:
         self.data.setdefault("profiles", {})
         self.data.setdefault("check", {})
         self.stopped: dict[tuple, tuple[int, str]] = {}
+        # every row records this run, so the report pairs only rows run together
+        self.run_id = datetime.now(UTC).isoformat(timespec="seconds")
+        # the realistic calls whose patches differ between libraries, by fill
+        self.differ: set[tuple[str, str]] = set()
 
     def save(self) -> None:
         """Write the results file whole."""
@@ -817,14 +868,20 @@ class Driver:
                 rows[lib] = _throughput(rows[lib])
         ran = [lib for lib in specs if "out" in rows[lib]]
         outs = {repr(_comparable(rows[lib]["out"])) for lib in ran}
-        for lib, spec in specs.items():
-            rows[lib]["agrees"] = len(outs) == 1 if len(ran) > 1 else None
-            stops = self.judge(rows[lib])
-            if lib == "daso3" and (last or stops):
-                self.profile_if_flagged(rows[lib], spec)
+        checked = (fill, op.rpartition(", ")[0]) not in self.differ
+        for lib in rows:
+            rows[lib] |= {"run": self.run_id, "read_bytes": nbytes}
+        for lib in specs:
+            agrees = len(outs) == 1 and checked
+            rows[lib]["agrees"] = agrees if len(ran) > 1 else None
         for row in rows.values():
             self.data["rows"].append(row)
             print(json.dumps({k: row.get(k) for k in _SHOWN}), flush=True)
+        # judged once recorded, so a flagged fit includes this size
+        for lib, spec in specs.items():
+            stops = self.judge(rows[lib])
+            if lib == "daso3" and (last or stops):
+                self.profile_if_flagged(rows[lib], spec)
         self.save()
 
     def judge(self, row: dict) -> bool:
@@ -1021,7 +1078,10 @@ class Driver:
                     shutil.rmtree(root, ignore_errors=True)
 
     def check_values(self, fill: str, n: int) -> None:
-        """Whether every library's realistic calls give the same patches."""
+        """
+        Whether every library's realistic calls give the same patches; a call
+        whose patches differ marks its rows of that fill as disagreeing.
+        """
         found = {}
         for lib in libraries("realistic", ""):
             spec = {"job": "check", "n": n, "lib": lib}
@@ -1030,6 +1090,8 @@ class Driver:
         for call in _realistic_patches(n):
             got = [x.get(call) for x in found.values()]
             same[call] = None not in got and len(set(map(repr, got))) == 1
+            if not same[call]:
+                self.differ.add((fill, call))
         self.data["check"][f"realistic {fill} {n}"] = {"same": same, "found": found}
         self.save()
         print(json.dumps({"check": f"{fill} {n}", "same": same}), flush=True)

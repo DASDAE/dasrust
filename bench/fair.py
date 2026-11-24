@@ -52,22 +52,22 @@ def combined(rounds: list[dict], fields=("first_s", "again_s")) -> dict:
     """
     One contender's rounds as one result: each field the median of the
     rounds that have it, with the per-round values beside it as
-    field_rounds; peak RSS the highest, setup RSS the lowest.
+    field_rounds, None where a round has none, so rounds stay paired with
+    other contenders'; peak RSS the highest, setup RSS the lowest. A failed
+    round marks the result failed, its other rounds' times kept.
     """
     good = [x for x in rounds if "error" not in x]
-    if not good:
-        errors = [x["error"] for x in rounds]
-        return {"error": errors[-1], "errors": errors}
-    out = dict(good[0])
+    out = dict(good[0]) if good else {}
     for field in fields:
-        if values := [x[field] for x in good if x.get(field) is not None]:
-            out[field] = statistics.median(values)
+        values = [x.get(field) for x in rounds]
+        if timed := [x for x in values if x is not None]:
+            out[field] = statistics.median(timed)
             out[f"{field}_rounds"] = values
     for field, pick in (("peak_rss", max), ("setup_rss", min)):
-        if all(field in x for x in good):
+        if good and all(field in x for x in good):
             out[field] = pick(x[field] for x in good)
     out["load_start"] = [x.get("load_start") for x in rounds]
     out["rounds_run"] = len(good)
     if errors := [x["error"] for x in rounds if "error" in x]:
-        out["errors"] = errors
+        out["error"], out["errors"] = errors[0], errors
     return out

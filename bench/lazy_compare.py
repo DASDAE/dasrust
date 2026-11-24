@@ -31,7 +31,7 @@ groups:
   default scan workers (`scan_workers`, a process pool) and serially, the
   better of the two being xdas's best. "fresh" times a folder with no index,
   and xdas with no scan pool up; "kept" keeps the index, or the pool, from
-  an untimed call before.
+  an untimed call before (a serial scan keeps nothing, so its two match).
 
 Each (group, op, shape, size, contender) runs in its own subprocess under a
 20 GB cap and a timeout, on an idle box, once per round: the contenders
@@ -42,7 +42,9 @@ built once (loads take a fresh view of it, so nothing a contender held from
 an earlier read is reused); a call under a millisecond is timed in a loop
 of 1,000; loads run once untimed first, to warm the page cache. A row's time
 is the median of its rounds. Peak RSS is the subprocess's high-water mark
-over the timed calls, its input included.
+over the timed calls, its input included. Each row records the run it came
+from; a later run over the same WORK measures again what has no time, or
+failed.
 
 xdas runs from its own venv, in DASO3_BENCH_XDAS (default
 `.scratch/tmp-xdas`): a worktree of xdas at the compared commit in `xdas/`
@@ -91,7 +93,9 @@ from members import SHAPES, member
 
 ROOT = Path(__file__).parents[1]
 RESULTS = ROOT / "bench" / "results" / "lazy-compare.json"
-XDAS_HOME = Path(os.environ.get("DASO3_BENCH_XDAS", ROOT / ".scratch" / "tmp-xdas"))
+XDAS_HOME = Path(
+    os.environ.get("DASO3_BENCH_XDAS", ROOT / ".scratch" / "tmp-xdas")
+).resolve()
 XDAS = XDAS_HOME / "xdas"
 XDAS_PYTHON = XDAS_HOME / "xdas-venv" / "bin" / "python"
 # Room for a 4 GB output, the contender's copies and the page cache.
@@ -529,11 +533,7 @@ class Scan:
         self.parallel = 1 if serial else xdas.config.get("scan_workers")
         self.threads = self.parallel
         if serial:
-            self.refuses = {
-                op: "a serial scan keeps nothing between calls"
-                for op in GROUPS["directory"]["ops"]
-                if op.endswith("kept")
-            }
+            self.notes = self.notes | {"kept": "a serial scan keeps nothing"}
 
     def forget(self, root: Path) -> None:
         """Shut the scan pool down."""
@@ -684,8 +684,10 @@ def _loading(lib, spec: dict, n: int, shape: tuple[int, int]) -> dict:
     window = keys(n, shape)["time window across 4 members"]
     if op == "mean along time":
         out = measure(lib.mean, x, warm=True)
+        out["bytes"] = 4 * n * math.prod(shape)
     elif op == "max along time over the window":
         out = measure(lambda x: lib.window_max(x, window), x, warm=True)
+        out["bytes"] = 4 * shape[0] * (window[1].stop - window[1].start)
     else:
         key = keys(n, shape)[op]
         out = measure(lambda x: lib.load(x, key), x, warm=True)
@@ -866,6 +868,8 @@ class Driver:
         self.work, self.rounds = work, rounds
         self.data = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
         self.data.setdefault("rows", [])
+        # every row records this run, so the report pairs only rows run together
+        self.run_id = datetime.now(UTC).isoformat(timespec="seconds")
 
     def save(self) -> None:
         """Write the results file whole."""
@@ -963,8 +967,13 @@ class Driver:
                 os.link(source / name, folder / name)
 
     def done(self, key: tuple) -> bool:
-        """Whether this measurement is already recorded."""
-        return any(_key(row) == key for row in self.data["rows"])
+        """Whether this measurement is recorded with a time, or as unsupported."""
+        return any(
+            _key(row) == key
+            and ("first_s" in row or "unsupported" in row)
+            and "error" not in row
+            for row in self.data["rows"]
+        )
 
     def skipped(self, key: tuple) -> str | None:
         """Why a measurement is not run, from the sizes before it."""
@@ -1028,7 +1037,10 @@ class Driver:
                 row["mb_per_s"] = row["bytes"] / row["first_s"] / 1e6
         shown = ("op", "shape", "n", "who", "first_s", "peak_rss", "unsupported")
         shown += ("skipped", "error")
+        mine = {_key(row) for row in rows.values()}
+        self.data["rows"] = [r for r in self.data["rows"] if _key(r) not in mine]
         for row in rows.values():
+            row |= {"run": self.run_id, "read_bytes": nbytes}
             self.data["rows"].append(row)
             print(json.dumps({k: row[k] for k in shown if k in row}), flush=True)
         self.save()

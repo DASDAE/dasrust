@@ -13,8 +13,10 @@ and a row's time per library is the median of its rounds' medians. A call
 taking under a millisecond, with nothing put back before it, is timed in
 loops of 1,000.
 
-Rows of an existing LABEL that -k leaves out are kept, so a ledger can be
-measured in parts; each row records the commit it was measured at.
+Rows of an existing LABEL that -k leaves out are kept, and so are the
+libraries --who leaves out, so a ledger can be measured in parts; each row
+records the commit it was measured at, and each library's result the run it
+came from, so the report pairs only results measured together.
 """
 
 import argparse
@@ -112,12 +114,11 @@ def run_worker(work: Path, spec: dict) -> dict:
     return found
 
 
-def combined(rounds: list[dict]) -> dict:
-    """One library's rounds of a row as one result."""
-    out = fair.combined(rounds, fields=("median_s",))
-    if "error" not in out:
-        out["min_s"] = min(x["min_s"] for x in rounds if "min_s" in x)
-        out["n"] = sum(x["n"] for x in rounds if "n" in x)
+def combined(rounds: list[dict], run: str) -> dict:
+    """One library's rounds of a row as one result, marked with its run."""
+    out = fair.combined(rounds, fields=("median_s",)) | {"run": run}
+    if mins := [x["min_s"] for x in rounds if "min_s" in x]:
+        out["min_s"], out["n"] = min(mins), sum(x["n"] for x in rounds if "n" in x)
     return out
 
 
@@ -178,6 +179,7 @@ def main():
     parser.add_argument("--who", default=",".join(WHO), help="comma separated")
     args = parser.parse_args()
     args.versions = {}
+    run = datetime.now(UTC).isoformat(timespec="seconds")
     path = RESULTS / f"{args.label}.json"
     rows = json.loads(path.read_text())["rows"] if path.exists() else {}
     commit = git("rev-parse", "--short", "HEAD")
@@ -188,7 +190,8 @@ def main():
         with tempfile.TemporaryDirectory() as work:
             found, orders = measure_batch(Path(work), batch, args, first // BATCH)
         for row in batch:
-            rows[row.name] = {w: combined(x) for w, x in found[row.name].items()}
+            new = {w: combined(x, run) for w, x in found[row.name].items()}
+            rows[row.name] = rows.get(row.name, {}) | new
             rows[row.name].update(order=orders, commit=commit, dirty=dirty)
             if row.earlier is not None:
                 rows[row.name]["earlier_s"] = row.earlier

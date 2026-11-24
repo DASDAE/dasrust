@@ -27,7 +27,10 @@ def cell(run: dict | None) -> str:
     """daso3's time in one run, its ratio to dascore's, and its threads."""
     if run is None:
         return ""
-    ours, theirs = run["daso3"]["median_s"], run["dascore"]["median_s"]
+    ours = run.get("daso3", {}).get("median_s")
+    theirs = run.get("dascore", {}).get("median_s")
+    if ours is None or theirs is None:
+        return "no time"
     threads = run["daso3"].get("threads")
     return f"{seconds(ours)} ({ours / theirs:.2f}x" + (
         f", {threads}t)" if threads else ")"
@@ -45,7 +48,8 @@ def table(results: list[dict]) -> str:
     for name in names:
         runs = [r["rows"].get(name) for r in results]
         newest = next(x for x in reversed(runs) if x is not None)
-        dascore = seconds(newest["dascore"]["median_s"])
+        dascore = newest.get("dascore", {}).get("median_s")
+        dascore = "" if dascore is None else seconds(dascore)
         earlier = newest.get("earlier_s")
         earlier = "" if earlier is None else seconds(earlier)
         cells = " | ".join(map(cell, runs))

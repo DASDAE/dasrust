@@ -552,8 +552,8 @@ mod tests {
         }
     }
 
-    fn tree() -> tempdir::Dir {
-        let dir = tempdir::Dir::new("walk");
+    fn tree() -> crate::tempdir::Dir {
+        let dir = crate::tempdir::Dir::new("walk");
         let root = dir.path();
         for rel in [
             "a/b/c.h5",
@@ -630,35 +630,5 @@ mod tests {
         let gone = dir.path().join("nothing");
         let listing = walk(&gone, None, None, &mut Plain).unwrap();
         assert!(matches!(listing.problems[0].0, Problem::Fatal(..)));
-    }
-
-    /// A temporary directory, removed when dropped.
-    mod tempdir {
-        use std::path::{Path, PathBuf};
-
-        pub struct Dir(PathBuf);
-
-        impl Dir {
-            pub fn new(tag: &str) -> Dir {
-                use std::sync::atomic::{AtomicUsize, Ordering};
-                static N: AtomicUsize = AtomicUsize::new(0);
-                let n = N.fetch_add(1, Ordering::Relaxed);
-                let path =
-                    std::env::temp_dir().join(format!("daso3-{tag}-{}-{n}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&path);
-                std::fs::create_dir_all(&path).unwrap();
-                Dir(path)
-            }
-
-            pub fn path(&self) -> &Path {
-                &self.0
-            }
-        }
-
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
     }
 }

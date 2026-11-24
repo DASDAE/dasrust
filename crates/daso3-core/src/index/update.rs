@@ -145,8 +145,13 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
 }
 
 /// Write records with their attr units planned, again where another
-/// writer moved the units in between.
-fn write_records(dir: &Directory, records: &[Source], host: &mut dyn Host) -> Result<()> {
+/// writer moved the units in between; with `last`, keep the order too.
+fn write_records(
+    dir: &Directory,
+    records: &[Source],
+    host: &mut dyn Host,
+    last: bool,
+) -> Result<()> {
     loop {
         let stored = dir.read(write::stored_units)?;
         let attrs: Vec<&Attr> = records
@@ -157,7 +162,7 @@ fn write_records(dir: &Directory, records: &[Source], host: &mut dyn Host) -> Re
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = dir.write(|c| {
             let wrote = write::write(c, records, &plan, now())?;
-            if wrote == Wrote::Done {
+            if wrote == Wrote::Done && last {
                 order::renumber(c)?;
             }
             Ok(wrote)
@@ -189,10 +194,19 @@ fn warn_legacy(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     Ok(())
 }
 
+/// Sources scanned, validated and written this many at a time, so an
+/// update holds no more than a batch of them.
+const BATCH: usize = 2_000;
+
 /// Update the index: scan new and changed sources, drop removed ones,
 /// rename moved ones in place. Callers hold `dir.syncing`, so updates of
 /// one base run one at a time.
 pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()> {
+    update_in(dir, opts, host, BATCH)
+}
+
+/// `update`, scanning and writing `batch` sources at a time.
+fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) -> Result<()> {
     check_decode(dir, host)?;
     warn_legacy(dir, host)?;
     let standing = dir.standing();
@@ -257,27 +271,31 @@ pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()>
         })?;
     }
     if !plan.changed.is_empty() {
-        let units: Vec<Scan> = plan
-            .changed
-            .iter()
-            .map(|e| Scan {
-                rel: e.rel.clone(),
-                abs: abs_of(root, &e.rel),
-                mtime_ns: e.mtime,
-                size_bytes: e.size,
-            })
-            .collect();
-        let mut records = host.scan(root, &units)?;
-        // every unit walked gets a row, patches or none, so one no reader
-        // reads is not new on every update
-        let recorded: HashSet<String> = records.iter().map(|s| s.path.clone()).collect();
-        for e in &plan.changed {
-            if !recorded.contains(&e.rel) {
-                let attrs = rules.attrs(&e.rel, host)?;
-                records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
+        // the order is kept once, with the last batch: an update stopped
+        // before it leaves sources unwritten, whose next update keeps it
+        let batches = plan.changed.chunks(batch).count();
+        for (k, changed) in plan.changed.chunks(batch).enumerate() {
+            let units: Vec<Scan> = changed
+                .iter()
+                .map(|e| Scan {
+                    rel: e.rel.clone(),
+                    abs: abs_of(root, &e.rel),
+                    mtime_ns: e.mtime,
+                    size_bytes: e.size,
+                })
+                .collect();
+            let mut records = host.scan(root, &units)?;
+            // every unit walked gets a row, patches or none, so one no
+            // reader reads is not new on every update
+            let recorded: HashSet<String> = records.iter().map(|s| s.path.clone()).collect();
+            for e in changed {
+                if !recorded.contains(&e.rel) {
+                    let attrs = rules.attrs(&e.rel, host)?;
+                    records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
+                }
             }
+            write_records(dir, &records, host, k + 1 == batches)?;
         }
-        write_records(dir, &records, host)?;
     } else if !standing.initial_done {
         // a first update interrupted before its mark may have left the
         // order unkept
@@ -296,6 +314,67 @@ pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::conn::Fresh;
+    use crate::index::host::Unit;
+    use crate::index::walk::Problem;
+
+    /// A host reading nothing, keeping the size of each scan it is asked for.
+    struct Counting(Vec<usize>);
+
+    impl Host for Counting {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, units: &[Scan]) -> Result<Vec<Source>> {
+            self.0.push(units.len());
+            Ok(vec![])
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn scans_and_writes_a_batch_at_a_time() {
+        for (files, scans) in [(4, vec![2, 2]), (5, vec![2, 2, 1])] {
+            let dir = crate::tempdir::Dir::new("update");
+            for k in 0..files {
+                std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
+            }
+            let fresh = Fresh {
+                version: "0",
+                snap: "null",
+                max_shift: 0.0,
+            };
+            let index = dir.path().join(".index.sqlite3");
+            let base = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+            let mut host = Counting(vec![]);
+            update_in(&base, &Update::default(), &mut host, 2).unwrap();
+            assert_eq!(host.0, scans);
+            let rows: Vec<(String, i64)> = base
+                .read(|c| {
+                    let mut stmt =
+                        c.prepare("SELECT source_path, ordinal FROM sources ORDER BY ordinal")?;
+                    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    Ok(rows.collect::<rusqlite::Result<_>>()?)
+                })
+                .unwrap();
+            let want: Vec<(String, i64)> = (0..files).map(|k| (format!("f{k}.x"), k)).collect();
+            assert_eq!(rows, want);
+        }
+    }
 
     #[test]
     fn scopes_are_checked() {

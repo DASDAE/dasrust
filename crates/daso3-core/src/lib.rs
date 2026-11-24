@@ -12,5 +12,7 @@ pub mod manager;
 pub mod plan;
 pub mod pool;
 pub mod relation;
+#[cfg(test)]
+mod tempdir;
 pub mod values;
 pub mod version;

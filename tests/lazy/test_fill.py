@@ -200,6 +200,17 @@ class TestOffsets:
         assert daso3._engine.native_counts()[1] > before
         assert np.array_equal(out.value, data[10:50, 5:])
 
+    def test_offsets_past_the_file_read_by_the_parse(self, prodml):
+        """Offsets the file does not reach: read natively, by the parse."""
+        path, source, data = prodml
+        fields = {**source.to_dict(), "dtype": source.dtype}
+        moved = ArraySource(**fields | {"offsets": (os.stat(path).st_size,)})
+        recipe = Recipe.from_source(moved)[10:50]
+        before = daso3._engine.native_counts()[1]
+        out = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe)))
+        assert daso3._engine.native_counts()[1] > before
+        assert np.array_equal(out.value, data[10:50])
+
 
 class TestJudgedFormats:
     """A fill judges the readers of the formats its window's members read."""

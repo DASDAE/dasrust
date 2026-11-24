@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::block::{Block, Member};
+use super::block::{Block, Member, NEW_AXIS};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, stored};
 use super::fill::{Dest, Host, Place, Readers, Strided, fill, prepare};
 use super::jobs::{RUN_BYTES, Task};
@@ -37,12 +37,13 @@ impl Host for MapHost {
     }
 }
 
-/// A native reader of stored arrays held by path, declining some paths,
+/// A native reader of stored arrays held by path, in their stored byte
+/// order, declining some paths (after as many reads of them as given),
 /// counting its reads and the largest.
 #[derive(Default)]
 struct MapReaders {
     arrays: HashMap<String, Dense>,
-    declines: Vec<String>,
+    declines: Vec<(String, usize)>,
     reads: AtomicUsize,
     largest: AtomicUsize,
 }
@@ -53,11 +54,20 @@ impl Readers for MapReaders {
     }
 
     fn read(&self, stored: &Stored, windows: &[(i64, i64)], _: &[i64], out: &mut [u8]) -> bool {
-        if self.declines.iter().any(|p| **p == *stored.path) {
-            return false;
+        if let Some((_, after)) = self.declines.iter().find(|(p, _)| **p == *stored.path) {
+            if *after == 0 {
+                return false;
+            }
+            let reads = self.reads.load(Ordering::Relaxed);
+            if reads >= *after {
+                return false;
+            }
         }
         let window = self.arrays[&*stored.path].slice(windows);
-        let bytes: Vec<u8> = window.values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let bytes: Vec<u8> = match stored.dtype.big_endian {
+            true => window.values.iter().flat_map(|v| v.to_be_bytes()).collect(),
+            false => window.values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        };
         out.copy_from_slice(&bytes);
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.largest.fetch_max(out.len(), Ordering::Relaxed);
@@ -119,7 +129,8 @@ fn native_reads_agree_with_numpy() {
         } = case(seed);
         let mut rng = Rng(seed ^ 0x5a5a);
         // every third stored array declined, which the host then reads
-        let declines = host.arrays.keys().filter(|_| rng.below(3) == 0).cloned();
+        let declines = host.arrays.keys().filter(|_| rng.below(3) == 0);
+        let declines = declines.map(|p| (p.clone(), 0));
         let readers = MapReaders {
             arrays: host.arrays.clone(),
             declines: declines.collect(),
@@ -137,20 +148,28 @@ fn native_reads_agree_with_numpy() {
 
 #[test]
 fn plain_arrays_are_read_in_runs() {
-    // Two stored arrays of 600 rows by 100, transposed and laid end to end
-    // along the output's last axis.
-    let (rows, cols) = (600, 100);
+    // Two stored big-endian arrays of 1,200 rows by 150, transposed, an axis
+    // inserted between, and laid end to end along the output's last axis:
+    // past the size filled on the pool, converted to little-endian.
+    let (rows, cols) = (1_200, 150);
     let arrays: Vec<Dense> = (0..2)
         .map(|k| Dense::build(vec![rows, cols], |i| k * 1_000_000 + i[0] * 1_000 + i[1]))
         .collect();
     let expected = arrays[0]
         .transpose(&[1, 0])
-        .concat(&arrays[1].transpose(&[1, 0]), 1);
-    for plain in [false, true] {
+        .concat(&arrays[1].transpose(&[1, 0]), 1)
+        .expand(1);
+    let whole = (rows * cols * 8) as usize;
+    let per = RUN_BYTES / (cols as usize * 8);
+    let runs = (rows as usize).div_ceil(per);
+    // (plain, reads of "b" before it declines): its first run read and the
+    // rest declined, the host reads it whole
+    for (plain, declines) in [(false, None), (true, None), (true, Some(runs + 1))] {
         let sources: Vec<Source> = ["a", "b"]
             .iter()
             .map(|path| {
                 let mut source = stored(path);
+                source.dtype = dt(">i8");
                 source.layout = plain.then(|| Layout {
                     offsets: vec![0],
                     chunk_rows: rows,
@@ -159,7 +178,7 @@ fn plain_arrays_are_read_in_runs() {
             })
             .collect();
         let mut block = Block::empty(
-            vec![cols, 2 * rows],
+            vec![cols, 1, 2 * rows],
             dt("<i8"),
             Arc::from(sources),
             Arc::from(vec![]),
@@ -168,11 +187,11 @@ fn plain_arrays_are_read_in_runs() {
             block.push(Member {
                 source: k as u32,
                 cast: None,
-                out_start: vec![0, k * rows],
-                out_stop: vec![cols, (k + 1) * rows],
-                src_axis: vec![1, 0],
-                src_start: vec![0, 0],
-                src_extent: vec![cols, rows],
+                out_start: vec![0, 0, k * rows],
+                out_stop: vec![cols, 1, (k + 1) * rows],
+                src_axis: vec![1, NEW_AXIS, 0],
+                src_start: vec![0, 0, 0],
+                src_extent: vec![cols, 0, rows],
             });
         }
         let readers = MapReaders {
@@ -180,20 +199,21 @@ fn plain_arrays_are_read_in_runs() {
                 ("a".into(), arrays[0].clone()),
                 ("b".into(), arrays[1].clone()),
             ]),
+            declines: declines.map(|n| ("b".into(), n)).into_iter().collect(),
             ..MapReaders::default()
         };
         let mut host = MapHost::default();
+        host.arrays.insert("b".into(), arrays[1].clone());
         let got = read_natively(&Recipe::new(block), &mut host, &readers).unwrap();
-        assert_eq!(got, expected, "plain {plain}");
-        assert_eq!(host.reads, 0);
+        assert_eq!(got, expected, "plain {plain}, declines {declines:?}");
         let (reads, largest) = (readers.reads.into_inner(), readers.largest.into_inner());
-        let whole = (rows * cols * 8) as usize;
-        if plain {
-            let per = RUN_BYTES / (cols as usize * 8);
-            assert_eq!(reads, 2 * (rows as usize).div_ceil(per));
-            assert!(largest <= RUN_BYTES);
-        } else {
-            assert_eq!((reads, largest), (2, whole));
+        match (plain, declines) {
+            (false, _) => assert_eq!((reads, largest, host.reads), (2, whole, 0)),
+            (true, None) => {
+                assert_eq!((reads, host.reads), (2 * runs, 0));
+                assert!(largest <= RUN_BYTES);
+            }
+            (true, Some(_)) => assert_eq!((reads, host.reads), (runs + 1, 1)),
         }
     }
 }

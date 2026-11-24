@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::block::Block;
 use super::cast::Plan;
 use super::coalesce::coalesce;
-use super::jobs::{self, Native, Piece, Task, for_rows};
+use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::recipe::Recipe;
 use super::source::{OnChange, Source, Stored, stat_of};
 use super::validate::validate;
@@ -81,9 +81,11 @@ pub trait Host {
 pub trait Readers: Sync {
     /// Whether this reads a stored source.
     fn claims(&self, stored: &Stored) -> bool;
-    /// Read a window (per source axis) of a stored source, as stored (its
-    /// dtype and byte order), into `out`; false where it declines.
-    fn read(&self, stored: &Stored, windows: &[(i64, i64)], out: &mut [u8]) -> bool;
+    /// Read a window (per source axis) of a stored source whose whole
+    /// array has `extent`, as stored (its dtype and byte order), into
+    /// `out`; false where it declines.
+    fn read(&self, stored: &Stored, windows: &[(i64, i64)], extent: &[i64], out: &mut [u8])
+    -> bool;
 }
 
 /// No native readers: the host reads every stored member.
@@ -94,7 +96,7 @@ impl Readers for NoReaders {
         false
     }
 
-    fn read(&self, _: &Stored, _: &[(i64, i64)], _: &mut [u8]) -> bool {
+    fn read(&self, _: &Stored, _: &[(i64, i64)], _: &[i64], _: &mut [u8]) -> bool {
         false
     }
 }
@@ -305,11 +307,6 @@ fn out_strides(axes: &[i64], strides: &[isize]) -> Vec<isize> {
         .collect()
 }
 
-/// A plain stored array (one a layout locates) is read this many bytes at
-/// a time at most, so each run of rows is still in cache when it is
-/// placed.
-pub(super) const RUN_BYTES: usize = 1 << 18;
-
 /// What reads a band's stored pieces: the native readers, and the buffer
 /// each run is read into, kept for the band.
 struct Reading<'a> {
@@ -336,11 +333,12 @@ unsafe fn read_piece(
     };
     let (axes, out, window) = (block.src_axis(m), block.out_start(m), block.src_start(m));
     let rank = axes.iter().filter(|&&s| s >= 0).count();
-    let mut windows = vec![(0i64, 0i64); rank];
+    let (mut windows, mut extent) = (vec![(0i64, 0i64); rank], vec![0; rank]);
     for a in 0..block.ndim() {
         if let Ok(s) = usize::try_from(axes[a]) {
             let start = window[a] + piece.start[a] - out[a];
             windows[s] = (start, start + piece.stop[a] - piece.start[a]);
+            extent[s] = block.src_extent(m)[a];
         }
     }
     let item = stored.dtype.dtype.itemsize();
@@ -375,7 +373,7 @@ unsafe fn read_piece(
             *read.scratch = vec![0; bytes];
         }
         let buf = &mut read.scratch[..bytes];
-        if !read.readers.read(stored, &run, buf) {
+        if !read.readers.read(stored, &run, &extent, buf) {
             return false;
         }
         // SAFETY: the buffer holds the run's window, the run is in the piece.

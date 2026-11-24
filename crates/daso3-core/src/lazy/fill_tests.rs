@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::block::{Block, Member};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, memory, step, stored};
-use super::fill::{Dest, Host, Place, RUN_BYTES, Readers, Strided, fill, prepare};
-use super::jobs::Task;
+use super::fill::{Dest, Host, Place, Readers, Strided, fill, prepare};
+use super::jobs::{RUN_BYTES, Task};
 use super::recipe::Recipe;
 use super::source::{Layout, Memory, OnChange, Source, Stat, Stored};
 use super::validate::validate;
@@ -52,7 +52,7 @@ impl Readers for MapReaders {
         self.arrays.contains_key(&*stored.path)
     }
 
-    fn read(&self, stored: &Stored, windows: &[(i64, i64)], out: &mut [u8]) -> bool {
+    fn read(&self, stored: &Stored, windows: &[(i64, i64)], _: &[i64], out: &mut [u8]) -> bool {
         if self.declines.iter().any(|p| **p == *stored.path) {
             return false;
         }

@@ -13,6 +13,11 @@ use crate::coords::numeric::CoordDType;
 /// the output (threads first touching pages they share slow each other).
 pub const BAND_BYTES: i64 = 1 << 22;
 
+/// A plain stored array (one a layout locates) is read this many bytes at
+/// a time at most, so each run of rows is still in cache when it is
+/// placed; members no larger are banded whole.
+pub const RUN_BYTES: usize = 1 << 18;
+
 /// How the engine fills one member itself.
 #[derive(Clone, Debug)]
 pub enum Native {
@@ -194,22 +199,29 @@ pub fn tasked<'a>(
 }
 
 /// The axis the output is cut along and the bounds of bands holding about
-/// `BAND_BYTES` of native work each: the first axis long enough for that
-/// many bands, so each band is one stretch of the output, else the longest.
-/// Along the axis members are laid along, bands start at member starts, so
-/// a member no longer than a band is read whole, by one thread.
+/// `BAND_BYTES` of native work each: the axis members are laid along where
+/// they are no larger than a run, so each is read in one piece; else the
+/// first axis long enough for that many bands, so each band is one stretch
+/// of the output, else the longest. Along the axis members are laid along,
+/// bands start at member starts, so a member no longer than a band is read
+/// whole, by one thread.
 fn bands(block: &Block, native_bytes: i64) -> (usize, Vec<i64>) {
     let wanted = ((native_bytes + BAND_BYTES - 1) / BAND_BYTES).max(1);
     let shape = &block.shape;
+    let joined = block.concat_axis().filter(|_| block.len() > 1);
+    let small = native_bytes <= RUN_BYTES as i64 * block.len() as i64;
     let longest = (0..shape.len()).max_by_key(|&a| shape[a]).unwrap_or(0);
-    let axis = (0..shape.len())
-        .find(|&a| shape[a] >= wanted)
-        .unwrap_or(longest);
+    let axis = match joined {
+        Some(axis) if small => axis,
+        _ => (0..shape.len())
+            .find(|&a| shape[a] >= wanted)
+            .unwrap_or(longest),
+    };
     let length = shape.get(axis).copied().unwrap_or(1).max(1);
     let count = wanted.min(length);
     let step = (length + count - 1) / count;
     let mut bounds = vec![0];
-    if block.len() > 1 && block.concat_axis() == Some(axis) {
+    if joined == Some(axis) {
         for m in 0..block.len() {
             let (start, stop) = (block.out_start(m)[axis], block.out_stop(m)[axis]);
             // a member longer than a band is cut at whole bands from its start
@@ -264,31 +276,31 @@ mod tests {
     use crate::lazy::source::Memory;
 
     /// Members of one array in memory laid end to end along axis 1, each
-    /// `widths` long, in an output of two rows of 8-byte samples.
-    fn laid(widths: &[i64]) -> Block {
+    /// `widths` long, in an output of `rows` rows of 8-byte samples.
+    fn laid(rows: i64, widths: &[i64]) -> Block {
         let widest = *widths.iter().max().unwrap();
-        let bytes = Arc::new(vec![0u8; 2 * widest as usize * 8]);
+        let bytes = Arc::new(vec![0u8; (rows * widest) as usize * 8]);
         let memory = Memory::new(
             bytes,
             0,
-            vec![2, widest as usize],
+            vec![rows as usize, widest as usize],
             vec![widest as isize * 8, 8],
             dt("<i8"),
             "".into(),
         );
         let total = widths.iter().sum();
         let sources = Arc::from(vec![Source::Memory(memory.unwrap())]);
-        let mut block = Block::empty(vec![2, total], dt("<i8"), sources, Arc::from(vec![]));
+        let mut block = Block::empty(vec![rows, total], dt("<i8"), sources, Arc::from(vec![]));
         let mut at = 0;
         for &width in widths {
             block.push(Member {
                 source: 0,
                 cast: None,
                 out_start: vec![0, at],
-                out_stop: vec![2, at + width],
+                out_stop: vec![rows, at + width],
                 src_axis: vec![0, 1],
                 src_start: vec![0, 0],
-                src_extent: vec![2, widest],
+                src_extent: vec![rows, widest],
             });
             at += width;
         }
@@ -309,13 +321,13 @@ mod tests {
     #[test]
     fn bands_along_the_joined_axis_keep_members_whole() {
         // 64 MB in members of 100,000 samples: bands of 250,000 samples
-        let block = laid(&[100_000; 40]);
+        let block = laid(2, &[100_000; 40]);
         for (m, found) in pieces(&block).iter().enumerate() {
             let start = m as i64 * 100_000;
             assert_eq!(found, &[(start, start + 100_000)], "member {m}");
         }
         // a member longer than a band is cut at whole bands from its start
-        let block = laid(&[100_000, 600_000, 100_000, 100_000, 100_000]);
+        let block = laid(2, &[100_000, 600_000, 100_000, 100_000, 100_000]);
         let found = pieces(&block);
         assert_eq!(found[0], [(0, 100_000)]);
         let step = 1_000_000 / 4;
@@ -328,5 +340,16 @@ mod tests {
             ]
         );
         assert!(found[2..].iter().all(|p| p.len() == 1));
+    }
+
+    #[test]
+    fn members_no_larger_than_a_run_are_banded_along_their_axis() {
+        // 51 MB in 64 rows: thirteen bands, which rows could hold, but
+        // members of 51 KB are each read in one piece
+        let small = pieces(&laid(64, &[100; 1_000]));
+        assert!(small.iter().all(|p| p.len() == 1));
+        // members of 512 KB are cut into bands of rows
+        let large = pieces(&laid(64, &[1_000; 100]));
+        assert!(large.iter().all(|p| p.len() == 13));
     }
 }

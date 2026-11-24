@@ -171,6 +171,36 @@ class TestStored:
         assert out.error is not None
 
 
+class TestOffsets:
+    """A source recording where its bytes lie is read by plain reads."""
+
+    @pytest.fixture()
+    def prodml(self, tmp_path):
+        """A PRODML file of the example patch, and the source scanned from it."""
+        path = tmp_path / "example.h5"
+        patch = dascore.get_example_patch()
+        dascore.write(patch, path, "PRODML")
+        (meta,) = dascore.scan_payloads(path, progress=None)
+        return path, meta._source, patch.data
+
+    def test_read_without_a_parse(self, prodml):
+        """
+        With its HDF5 signature gone and its stat kept, the file's array
+        still reads natively, by its offsets alone, as dascore reads it.
+        """
+        path, source, data = prodml
+        assert source.offsets
+        stat = os.stat(path)
+        with open(path, "r+b") as handle:
+            handle.write(bytes(8))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        recipe = Recipe.from_source(source)[10:50, 5:]
+        before = daso3._engine.native_counts()[1]
+        out = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe)))
+        assert daso3._engine.native_counts()[1] > before
+        assert np.array_equal(out.value, data[10:50, 5:])
+
+
 class TestDetached:
     """A fill lets other Python threads run."""
 

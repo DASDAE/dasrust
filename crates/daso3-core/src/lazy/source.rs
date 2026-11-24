@@ -19,7 +19,15 @@ pub struct Stat {
 
 /// A file's stat now, as `os.stat` gives it, or None where it cannot be.
 pub fn stat_of(path: &Path) -> Option<Stat> {
-    let meta = std::fs::metadata(path).ok()?;
+    stat_from(std::fs::metadata(path).ok()?)
+}
+
+/// An open file's stat now, as `os.fstat` gives it, or None where it cannot be.
+pub fn stat_of_open(file: &std::fs::File) -> Option<Stat> {
+    stat_from(file.metadata().ok()?)
+}
+
+fn stat_from(meta: std::fs::Metadata) -> Option<Stat> {
     let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(Stat {
         mtime_ns: i64::try_from(since.as_nanos()).ok()?,

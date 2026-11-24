@@ -23,14 +23,15 @@ pub mod terra15;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
 use crate::coords::string::StringCoord;
+use crate::io::file::read_exact_at;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
 use crate::lazy::fill::Readers;
-use crate::lazy::source::{Layout, Stored};
+use crate::lazy::source::{Layout, Stat, Stored, stat_of_open};
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::pool::locked;
@@ -260,13 +261,22 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
     })
 }
 
+/// A file a fill reads, opened at most once each way: as bytes, for plain
+/// reads by the offsets its sources record, with its stat then; and
+/// parsed, for its kernel.
+#[derive(Default)]
+struct Opened {
+    plain: OnceLock<Option<(std::fs::File, Stat)>>,
+    parsed: OnceLock<Result<Arc<File>>>,
+}
+
 /// The kernels a fill may read stored members with, and the files they
 /// opened, each once per fill.
 #[derive(Default)]
 pub struct Natives {
     /// The (format, version) pairs read natively, uppercased formats.
     pub formats: Vec<(String, String)>,
-    files: Mutex<HashMap<PathBuf, Arc<File>>>,
+    files: Mutex<HashMap<PathBuf, Arc<Opened>>>,
 }
 
 impl Natives {
@@ -279,17 +289,57 @@ impl Natives {
 
     /// Hold an open file, so a read reuses it.
     pub fn hold(&self, file: Arc<File>) {
+        let opened = Opened::default();
+        let path = file.path.clone();
+        opened.parsed.get_or_init(|| Ok(file));
+        locked(&self.files).insert(path, Arc::new(opened));
+    }
+
+    /// The fill's file at a path, opened or not.
+    fn opened(&self, path: &Path) -> Arc<Opened> {
         let mut files = locked(&self.files);
-        files.insert(file.path.clone(), file);
+        match files.get(path) {
+            Some(found) => found.clone(),
+            None => files.entry(path.to_path_buf()).or_default().clone(),
+        }
     }
 
     fn file(&self, path: &Path) -> Result<Arc<File>> {
-        if let Some(found) = locked(&self.files).get(path) {
-            return Ok(found.clone());
-        }
-        let opened = Arc::new(File::open(path)?.ok_or_else(|| Decline::new("dascore's to open"))?);
-        let mut files = locked(&self.files);
-        Ok(files.entry(path.to_path_buf()).or_insert(opened).clone())
+        let parse = || {
+            let file = File::open(path)?.ok_or_else(|| Decline::new("dascore's to open"))?;
+            Ok(Arc::new(file))
+        };
+        self.opened(path).parsed.get_or_init(parse).clone()
+    }
+
+    /// Read a window by the byte offsets its source records, with no parse:
+    /// false where it records none, or the file's stat is not the one it
+    /// records, before the reads or after (nothing locks the file).
+    fn plain(
+        &self,
+        stored: &Stored,
+        windows: &[(u64, u64)],
+        extent: &[u64],
+        out: &mut [u8],
+    ) -> bool {
+        let (Some(layout), Some(stat)) = (&stored.layout, stored.stat) else {
+            return false;
+        };
+        let path = Path::new(&*stored.path);
+        let opened = self.opened(path);
+        let held = opened.plain.get_or_init(|| {
+            let raw = std::fs::File::open(path).ok()?;
+            let found = stat_of_open(&raw)?;
+            Some((raw, found))
+        });
+        let Some((raw, found)) = held else {
+            return false;
+        };
+        let item = stored.dtype.dtype.itemsize();
+        let read_at = |buf: &mut [u8], at: u64| read_exact_at(raw, buf, at);
+        *found == stat
+            && read::by_offsets(read_at, layout, extent, windows, item, out).is_ok()
+            && stat_of_open(raw) == Some(stat)
     }
 
     fn kernel_of(&self, stored: &Stored) -> Option<&'static dyn Kernel> {
@@ -307,26 +357,85 @@ impl Readers for Natives {
         self.kernel_of(stored).is_some()
     }
 
-    fn read(&self, stored: &Stored, windows: &[(i64, i64)], out: &mut [u8]) -> bool {
+    fn read(
+        &self,
+        stored: &Stored,
+        windows: &[(i64, i64)],
+        extent: &[i64],
+        out: &mut [u8],
+    ) -> bool {
         let Some(kernel) = self.kernel_of(stored) else {
             return false;
         };
-        let mut run = || -> Result<()> {
+        let windows: Vec<(u64, u64)> = windows
+            .iter()
+            .map(|(a, z)| (*a as u64, *z as u64))
+            .collect();
+        let extent: Vec<u64> = extent.iter().map(|&n| n as u64).collect();
+        let parsed = |out: &mut [u8]| -> Result<()> {
             let file = self.file(Path::new(&*stored.path))?;
             // the file a patch's metadata were read from, or none
             if stored.stat.is_some_and(|s| s != file.stat) {
                 return Err(Decline::new("a file changed since it was read"));
             }
-            let windows: Vec<(u64, u64)> = windows
-                .iter()
-                .map(|(a, z)| (*a as u64, *z as u64))
-                .collect();
             kernel.read(&file, &stored.key, &windows, &stored.dtype, out)
         };
-        let done = run().is_ok();
+        let done = self.plain(stored, &windows, &extent, out) || parsed(out).is_ok();
         if done {
             READS.fetch_add(1, Ordering::Relaxed);
         }
         done
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+    use crate::lazy::source::{OnChange, stat_of};
+    use crate::values::DType;
+
+    #[test]
+    fn plain_reads_need_the_stat_their_source_records() {
+        // A file of three rows of two u32 that is not HDF5, so only reads by
+        // the offsets its source records find them.
+        let dir = std::env::temp_dir().join(format!("daso3-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows.bin");
+        let rows: Vec<u8> = (0..24).collect();
+        std::fs::write(&path, [vec![0xee; 10], rows.clone()].concat()).unwrap();
+        let (dtype, big_endian) = DType::parse("<u4").unwrap();
+        let stored = Stored {
+            path: path.to_str().unwrap().into(),
+            format: "PRODML".into(),
+            version: "2.1".into(),
+            key: "".into(),
+            origin_id: "".into(),
+            dtype: CoordDType { dtype, big_endian },
+            layout: Some(Layout {
+                offsets: vec![10],
+                chunk_rows: 3,
+            }),
+            stat: stat_of(&path),
+            on_change: OnChange::Refuse,
+        };
+        let natives = Natives::new(vec![("PRODML".into(), "2.1".into())]);
+        let read = |natives: &Natives| {
+            let mut out = vec![0u8; 8];
+            natives
+                .read(&stored, &[(1, 2), (0, 2)], &[3, 2], &mut out)
+                .then_some(out)
+        };
+        assert_eq!(read(&natives).as_deref(), Some(&rows[8..16]));
+        // rewritten in place: the fill holding it open, and the next one,
+        // find another stat and read nothing stale
+        std::fs::write(&path, vec![0u8; 34]).unwrap();
+        let later = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(later).unwrap();
+        assert_eq!(read(&natives), None);
+        assert_eq!(read(&Natives::new(natives.formats.clone())), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

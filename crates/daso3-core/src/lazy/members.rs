@@ -80,6 +80,9 @@ pub struct Members {
     /// The axes, as bits, along which the members are whole slabs of the
     /// array laid in order; every axis for one member that is the array.
     stacked: u64,
+    /// The axis every moved part is moved along: None where none is moved,
+    /// Some(None) where parts are moved along two.
+    moved: Option<Option<usize>>,
 }
 
 /// Every axis of an array of `ndim`, as bits; none past 64 axes.
@@ -121,12 +124,21 @@ impl Members {
                 at
             })
             .collect();
+        let mut moved = None;
+        for axis in parts.iter().filter_map(|p| p.moved.map(|m| m.axis)) {
+            moved = match moved {
+                None => Some(Some(axis)),
+                Some(Some(a)) if a == axis => moved,
+                _ => Some(None),
+            };
+        }
         Members {
             ndim,
             parts,
             ends,
             axis,
             stacked,
+            moved,
         }
     }
 
@@ -156,6 +168,18 @@ impl Members {
         &self.parts
     }
 
+    /// The parts holding some of the members `low..high`.
+    fn parts_over(&self, low: usize, high: usize) -> std::ops::Range<usize> {
+        let first = self.ends.partition_point(|&end| end <= low);
+        let last = self.ends.partition_point(|&end| end < high);
+        first..(last + 1).min(self.parts.len()).max(first)
+    }
+
+    /// Where part `p`'s members start among the array's.
+    fn first_of(&self, p: usize) -> usize {
+        if p == 0 { 0 } else { self.ends[p - 1] }
+    }
+
     /// The part member `m` is in, and where it starts.
     fn part_of(&self, m: usize) -> (usize, usize) {
         let p = self.ends.partition_point(|&end| end <= m);
@@ -179,7 +203,7 @@ impl Members {
 
     /// Whether no part is moved along an axis but `axis`.
     pub fn moved_along(&self, axis: usize) -> bool {
-        (self.parts.iter()).all(|p| p.moved.is_none_or(|m| m.axis == axis))
+        self.moved.is_none_or(|a| a == Some(axis))
     }
 
     /// The parts holding the members `rows`, clipped to `clip` along
@@ -198,8 +222,8 @@ impl Members {
         if clip.0 >= clip.1 {
             return;
         }
-        for (p, part) in self.parts.iter().enumerate() {
-            let first = if p == 0 { 0 } else { self.ends[p - 1] };
+        for p in self.parts_over(low, high) {
+            let (part, first) = (&self.parts[p], self.first_of(p));
             let (from, to) = (low.max(first), high.min(self.ends[p]));
             if from >= to {
                 continue;
@@ -247,8 +271,8 @@ impl Members {
             src_extent: vec![],
         };
         let (mut member, mut made) = (blank(), blank());
-        for (p, part) in self.parts.iter().enumerate() {
-            let first = if p == 0 { 0 } else { self.ends[p - 1] };
+        for p in self.parts_over(low, high) {
+            let (part, first) = (&self.parts[p], self.first_of(p));
             let (from, to) = (low.max(first), high.min(self.ends[p]));
             if from >= to {
                 continue;

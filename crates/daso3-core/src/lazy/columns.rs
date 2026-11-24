@@ -49,12 +49,16 @@ impl Ints {
     }
 
     pub fn get(&self, m: usize) -> i64 {
+        // the value fits, though a product on the way may not: wrapping
+        // gives it exactly
+        let at =
+            |start: i64, k: usize, step: i64| start.wrapping_add((k as i64).wrapping_mul(step));
         match self {
-            Ints::Affine { start, step } => start + m as i64 * step,
+            Ints::Affine { start, step } => at(*start, m, *step),
             Ints::Runs(runs) => {
                 let r = runs.partition_point(|r| r.first <= m) - 1;
                 let run = runs[r];
-                run.start + (m - run.first) as i64 * run.step
+                at(run.start, m - run.first, run.step)
             }
             Ints::Each(values) => values[m],
         }
@@ -358,6 +362,14 @@ mod tests {
             let back: Vec<i64> = (0..n).map(|m| ints.get(m)).collect();
             assert_eq!(back, values, "seed {seed}: {ints:?}");
         }
+    }
+
+    #[test]
+    fn runs_past_the_range_of_their_products() {
+        let values = [i64::MIN, -1, i64::MAX - 1];
+        let ints = Ints::of(&values);
+        assert!(matches!(ints, Ints::Affine { .. }));
+        assert_eq!((0..3).map(|m| ints.get(m)).collect::<Vec<_>>(), values);
     }
 
     #[test]

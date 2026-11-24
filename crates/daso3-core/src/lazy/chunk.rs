@@ -20,9 +20,6 @@ pub const SRC_AXIS: usize = 2;
 pub const SRC_START: usize = 3;
 pub const SRC_EXTENT: usize = 4;
 
-/// A stat column's value for a row that states none.
-const NO_STAT: i64 = i64::MIN;
-
 /// Each stored row's byte offsets, none for a row without a layout.
 #[derive(Debug)]
 pub struct Layouts {
@@ -70,28 +67,31 @@ impl Layouts {
 pub struct Stats {
     mtime_ns: Ints,
     size: Ints,
+    /// 1 for a row that states one, where not all do.
+    stated: Option<Ints>,
 }
 
 impl Stats {
     /// The stats of rows; None where no row states one.
     pub fn of(rows: impl ExactSizeIterator<Item = Option<Stat>>) -> Option<Stats> {
-        let (mut mtime_ns, mut size) = (vec![], vec![]);
-        let mut any = false;
+        let (mut mtime_ns, mut size, mut stated) = (vec![], vec![], vec![]);
         for stat in rows {
-            any |= stat.is_some();
-            mtime_ns.push(stat.map_or(NO_STAT, |s| s.mtime_ns));
+            stated.push(stat.is_some() as i64);
+            mtime_ns.push(stat.map_or(0, |s| s.mtime_ns));
             size.push(stat.map_or(0, |s| s.size as i64));
         }
-        any.then(|| Stats {
+        let every = stated.iter().all(|&s| s == 1);
+        stated.contains(&1).then(|| Stats {
             mtime_ns: Ints::of(&mtime_ns),
             size: Ints::of(&size),
+            stated: (!every).then(|| Ints::of(&stated)),
         })
     }
 
     fn get(&self, r: usize) -> Option<Stat> {
-        let mtime_ns = self.mtime_ns.get(r);
-        (mtime_ns != NO_STAT).then(|| Stat {
-            mtime_ns,
+        let stated = self.stated.as_ref().is_none_or(|s| s.get(r) == 1);
+        stated.then(|| Stat {
+            mtime_ns: self.mtime_ns.get(r),
             size: self.size.get(r) as u64,
         })
     }
@@ -171,10 +171,11 @@ impl Stores {
         .sum::<usize>()
             + self.dtype.heap_bytes()
             + self.layouts.as_ref().map_or(0, Layouts::heap_bytes)
-            + self
-                .stats
-                .as_ref()
-                .map_or(0, |s| s.mtime_ns.heap_bytes() + s.size.heap_bytes())
+            + self.stats.as_ref().map_or(0, |s| {
+                s.mtime_ns.heap_bytes()
+                    + s.size.heap_bytes()
+                    + s.stated.as_ref().map_or(0, Ints::heap_bytes)
+            })
             + self.on_change.heap_bytes()
             + self.plain.capacity() * size_of::<(usize, Plain)>()
     }
@@ -375,5 +376,65 @@ impl Chunk {
             + self.cast.heap_bytes()
             + self.kept.as_ref().map_or(0, Kept::heap_bytes)
             + self.whole.capacity() * size_of::<Source>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lazy::cases::stored;
+    use crate::lazy::source::Identity;
+
+    #[test]
+    fn stored_rows_give_back_what_they_hold() {
+        let rows: Vec<Stored> = (0..40)
+            .map(|i| {
+                let mut row = stored(&format!("/data/f{i:02}.h5"));
+                row.key = ["", "a"][i % 2].into();
+                row.layout = (i % 3 == 0).then(|| Layout {
+                    offsets: (0..i as i64 % 4 + 1).collect(),
+                    chunk_rows: i as i64,
+                });
+                row.stat = match i % 4 {
+                    0 => None,
+                    1 => Some(Stat {
+                        mtime_ns: i64::MIN,
+                        size: 0,
+                    }),
+                    _ => Some(Stat {
+                        mtime_ns: i as i64,
+                        size: 10 * i as u64,
+                    }),
+                };
+                row.on_change = [OnChange::Refuse, OnChange::Reread][i % 2];
+                row.plain = (i == 7).then(|| Plain {
+                    layout: Layout {
+                        offsets: vec![64],
+                        chunk_rows: 0,
+                    },
+                    stat: Stat {
+                        mtime_ns: 1,
+                        size: 2,
+                    },
+                    identity: Identity {
+                        ino: 3,
+                        ctime_ns: 4,
+                    },
+                });
+                row
+            })
+            .collect();
+        let stores = Stores::of(&rows.iter().collect::<Vec<_>>());
+        for (r, row) in rows.iter().enumerate() {
+            let back = stores.get(r);
+            let same = (
+                &back.path,
+                &back.key,
+                &back.layout,
+                back.stat,
+                back.on_change,
+            ) == (&row.path, &row.key, &row.layout, row.stat, row.on_change);
+            assert!(same && back.plain == row.plain, "row {r}: {back:?}");
+        }
     }
 }

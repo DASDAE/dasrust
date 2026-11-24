@@ -38,7 +38,10 @@ pub(super) fn from_columns(
     shape: &Bound<'_, PyAny>,
     kwargs: &Bound<'_, PyDict>,
 ) -> PyResult<Recipe> {
-    if let Some(recipe) = Columns::read(path, shape, kwargs)?.and_then(Columns::recipe) {
+    // anything the columns cannot be read as, dascore reads, and refuses
+    // in its own words
+    let native = Columns::read(path, shape, kwargs).ok().flatten();
+    if let Some(recipe) = native.and_then(Columns::recipe) {
         return Ok(recipe);
     }
     let py = path.py();
@@ -174,8 +177,11 @@ impl<'py> Columns<'py> {
         let arg = |name: &str| -> PyResult<Option<Bound<'py, PyAny>>> {
             Ok(kwargs.get_item(name)?.filter(|x| !x.is_none()))
         };
-        for name in kwargs.keys() {
-            if !KEYWORDS.contains(&name.extract::<String>()?.as_str()) {
+        for (name, value) in kwargs.iter() {
+            let name = name.extract::<String>()?;
+            // None is the default of these alone; of any other it is a value
+            let omitted = ["start", "extent", "dtype", "cast_via"].contains(&name.as_str());
+            if !KEYWORDS.contains(&name.as_str()) || (value.is_none() && !omitted) {
                 return Ok(None);
             }
         }
@@ -325,6 +331,8 @@ impl<'py> Columns<'py> {
             Some(d) => np.getattr("dtype")?.call1((d,))?,
             None => np.getattr("result_type")?.call1((&stored,))?,
         };
+        // the dtype numpy allocates, which gives a zero-width text dtype a width
+        let dtype = np.getattr("empty")?.call1((0, dtype))?.getattr("dtype")?;
         let stores = Stores {
             len: rows.len(),
             path: column(&texts[0]),

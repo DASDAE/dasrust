@@ -133,6 +133,13 @@ class TestRowsChanged:
         with pytest.raises(PatchError, match="no longer holds row"):
             np.asarray(patch.data)
 
+    def test_a_moved_file_reads_where_it_is_now(self, folder):
+        """A file an update records as moved keeps its row, at its new path."""
+        patch = _merged(folder)
+        (folder / "p007.h5").rename(folder / "moved.h5")
+        daso3.spool(folder).update(progress=None)
+        assert np.array_equal(patch.data, _expected())
+
     def test_a_file_rewritten_alike_reads_its_new_data(self, tmp_path):
         """
         Rewritten after the merge was made, the index not updated: the new

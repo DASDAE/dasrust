@@ -393,6 +393,27 @@ impl Recipe {
             && base.members.moved_along(axis)
     }
 
+    /// Whether the members the view shows are whole slabs of it laid end
+    /// to end along `axis`, as dascore's `rechunk` asks (`_check_stack`).
+    pub fn slabs_along(&self, axis: usize) -> Result<bool> {
+        if self.stacks_along(axis) {
+            return Ok(true);
+        }
+        let block = self.block()?;
+        let shape = &block.shape;
+        let whole = (0..block.len()).all(|m| {
+            let (start, stop) = (block.out_start(m), block.out_stop(m));
+            (0..shape.len()).all(|b| b == axis || (start[b] == 0 && stop[b] == shape[b]))
+        });
+        let mut at = 0;
+        let tiles = (0..block.len()).all(|m| {
+            let starts = block.out_start(m)[axis] == at;
+            at = block.out_stop(m)[axis];
+            starts
+        }) && at == shape[axis];
+        Ok(whole && (tiles || block.size() == 0))
+    }
+
     /// The parts holding the members this view shows, clipped to it and
     /// moved to start at `offset` along `axis`, onto the end of `out`; see
     /// `stacks_along`.

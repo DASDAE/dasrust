@@ -103,6 +103,19 @@ class TestFromColumns:
         """Members laid end to end, each column given in each form."""
         _both(_columns(stored, **given))
 
+    @pytest.mark.parametrize("given", [{"dtype": "S0"}, {"key": None}])
+    def test_as_a_recipe_of_them(self, stored, given):
+        """
+        A text dtype of no width held at the width numpy allocates, and a
+        None given where a text is, as a lazy array of dascore's recipe is.
+        """
+        columns = _columns(stored, **given)
+        path, shape = columns.pop("path"), columns.pop("shape")
+        recipe = Recipe.from_columns(path, shape, **columns)
+        expected = run(lambda: _described(LazyArray(recipe)))
+        actual = run(lambda: _described(LazyArray.from_columns(path, shape, **columns)))
+        assert_same(expected, actual, provenance=False)
+
     def test_one_shape_every_member_shares(self, stored):
         """A flat shape is every member's."""
         _both(_columns(stored, shape=stored[0].shape, start=None, extent=None))
@@ -147,6 +160,7 @@ class TestFromColumns:
             {"start": [(0, 5)] * COUNT},
             {"format": None},
             {"axis": 2},
+            {"axis": None},
         ],
     )
     def test_refused_as_dascore_refuses(self, stored, given):
@@ -186,13 +200,14 @@ class TestRechunk:
         assert_same(expected, actual, provenance=False)
 
     def test_a_sequence(self, stored):
-        """Its length, negative positions, and positions past it."""
+        """Its length, positions as int makes them, and positions past it."""
         pieces = LazyArray.from_columns(**_columns(stored)).rechunk([0, 10, 20, 30], 1)
         assert len(pieces) == 3
-        assert pieces[-1].shape == pieces[2].shape == (20, 10)
+        assert pieces[-1].shape == pieces[2].shape == pieces[2.0].shape == (20, 10)
         assert [x.shape[1] for x in pieces] == [10, 10, 10]
-        with pytest.raises(IndexError, match="Row 3 is outside a table of 3 arrays"):
-            pieces[3]
+        for far in (3, 2**100):
+            with pytest.raises(IndexError, match="is outside a table of 3 arrays"):
+                pieces[far]
 
     def test_pieces_of_a_read_array_are_its_views(self, stored):
         """An array already read gives views of what it holds."""
@@ -210,10 +225,14 @@ class TestRechunk:
             ([0, TOTAL + 1], 1, ParameterError),
             ([-1, 10], 1, ParameterError),
             ([0, 10], 2, ParameterError),
+            ([0, 10], 0, NotImplementedError),
         ],
     )
     def test_refusals(self, stored, cuts, axis, error):
-        """Too few bounds, empty pieces, bounds outside, axes outside."""
+        """
+        Too few bounds, empty pieces, bounds outside, axes outside, and an
+        axis the members are not slabs along.
+        """
         columns = _columns(stored)
         path, shape = columns.pop("path"), columns.pop("shape")
         recipe = Recipe.from_columns(path, shape, **columns)

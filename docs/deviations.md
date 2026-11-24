@@ -124,7 +124,7 @@ Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_r
 
 ### A merge whose index rows an update replaced refuses the read
 
-A chunk's output merged from one index's rows holds, for each member, only its row of that index, and its fill reads the rows its window touches. A row an update took away since (its file removed, or changed and indexed again under a new row) makes the fill raise `PatchError`, saying the index no longer holds it, where dascore's merge, holding each member's path, reads the file as it is then (and fails as its reader fails on a file that is gone). A file rewritten without an update reads its new samples in both, by its row.
+A chunk's output merged from one index's rows holds, for each member, only its row of that index, and its fill reads the rows its window touches. A row an update took away since (its file removed, or changed and indexed again under a new row) makes the fill raise `PatchError`, saying the index no longer holds it, where dascore's merge, holding each member's path, reads the file as it is then (and fails as its reader fails on a file that is gone). A file rewritten without an update reads its new samples in both, by its row. A file an update recorded as moved keeps its row, so the member reads it where it now is, where dascore's reads whatever is at the old path.
 
 Test: `tests/lazy/test_rows.py::TestRowsChanged`.
 

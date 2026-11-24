@@ -627,6 +627,13 @@ impl LazyArray {
             let msg = format!("Axis {axis} is outside an array of {ndim} dimensions.");
             return Err(to_py(py, daso3_core::error::Error::parameter(msg), None));
         }
+        let slabs = py.detach(|| self.recipe.slabs_along(at as usize));
+        if !slabs.map_err(|e| to_py(py, e, None))? {
+            let msg = format!(
+                "Rechunking axis {at} needs members which are full width slabs stacked along it."
+            );
+            return Err(pyo3::exceptions::PyNotImplementedError::new_err(msg));
+        }
         let given = numpy(py)?.getattr("asarray")?.call1((bounds, "int64"))?;
         let cuts = positions_in(&given)?;
         let fail = |msg: String| Err(to_py(py, daso3_core::error::Error::parameter(msg), None));
@@ -677,13 +684,18 @@ impl LazyPieces {
         self.cuts.len() - 1
     }
 
-    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyAny>> {
-        let count = self.cuts.len() as isize - 1;
-        let row = if index < 0 { index + count } else { index };
-        if !(0..count).contains(&row) {
+    /// Piece `index`, an integer as `int` makes one.
+    fn __getitem__(&self, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let index = python!(py, "builtins", "int")?.call1((index,))?;
+        let count = self.cuts.len() as i64 - 1;
+        let row = index
+            .extract::<i64>()
+            .ok()
+            .map(|i| if i < 0 { i + count } else { i });
+        let Some(row) = row.filter(|r| (0..count).contains(r)) else {
             let msg = format!("Row {index} is outside a table of {count} arrays.");
             return Err(pyo3::exceptions::PyIndexError::new_err(msg));
-        }
+        };
         let row = row as usize;
         let span = (self.cuts[row], self.cuts[row + 1]);
         let shape = self.array.recipe.shape();

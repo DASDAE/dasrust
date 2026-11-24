@@ -108,7 +108,9 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
         lo: bound(&c.lo, i),
         hi: bound(&c.hi, i),
         step: bound(&c.step, i).filter(|s| !matches!(s, Bound::Num(x) if *x == 0.0)),
-        key: Some(def.key.clone()),
+        // only a value identity is a key the members can share; a summary
+        // states none (the frame's `_{name}_def_key`)
+        key: def.data_id().map(|_| def.key.clone()),
         units: c.units.is_valid(i).then(|| Arc::from(c.units.value(i))),
         grid: def.grid(),
         windowed: false,

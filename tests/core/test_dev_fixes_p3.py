@@ -231,3 +231,24 @@ class TestReplannedLabels:
             return out.get_contents(), list(out)
 
         both(planned)
+
+
+class TestRiderIdentity:
+    """A coordinate's identity is a value identity or none (the frame's
+    `_{name}_def_key`).
+    """
+
+    def test_merged_along_another_dimension(self):
+        """A window's rider states no identity, so a merge along another
+        dimension states no step for it.
+        """
+
+        def planned(dc):
+            t = np.arange(7.0)
+            coords = {"distance": np.arange(4.0), "time": t, "label": ("time", 2 * t)}
+            data = np.zeros((4, 7))
+            patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+            out = dc.spool([patch]).chunk(time=3).chunk(distance=None)
+            return out.get_contents(), list(out)
+
+        both(planned)

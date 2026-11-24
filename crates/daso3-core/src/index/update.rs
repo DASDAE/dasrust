@@ -145,12 +145,12 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
 }
 
 /// Write records with their attr units planned, again where another
-/// writer moved the units in between; with `last`, keep the order too.
+/// writer moved the units in between; with `keep_order`, keep the order too.
 fn write_records(
     dir: &Directory,
     records: &[Source],
     host: &mut dyn Host,
-    last: bool,
+    keep_order: bool,
 ) -> Result<()> {
     loop {
         let stored = dir.read(write::stored_units)?;
@@ -162,7 +162,7 @@ fn write_records(
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = dir.write(|c| {
             let wrote = write::write(c, records, &plan, now())?;
-            if wrote == Wrote::Done && last {
+            if wrote == Wrote::Done && keep_order {
                 order::renumber(c)?;
             }
             Ok(wrote)
@@ -271,8 +271,10 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         })?;
     }
     if !plan.changed.is_empty() {
-        // the order is kept once, with the last batch: an update stopped
-        // before it leaves sources unwritten, whose next update keeps it
+        // An established index keeps its order with every batch, as reads
+        // see it between them. A first update keeps it once, with its last
+        // batch: one stopped before that is not marked done, so the next
+        // update walks the whole directory again and keeps the order.
         let batches = plan.changed.chunks(batch).count();
         for (k, changed) in plan.changed.chunks(batch).enumerate() {
             let units: Vec<Scan> = changed
@@ -294,7 +296,8 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                     records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
                 }
             }
-            write_records(dir, &records, host, k + 1 == batches)?;
+            let keep_order = standing.initial_done || k + 1 == batches;
+            write_records(dir, &records, host, keep_order)?;
         }
     } else if !standing.initial_done {
         // a first update interrupted before its mark may have left the
@@ -318,8 +321,9 @@ mod tests {
     use crate::index::host::Unit;
     use crate::index::walk::Problem;
 
-    /// A host reading nothing, keeping the size of each scan it is asked for.
-    struct Counting(Vec<usize>);
+    /// A host reading nothing, keeping the size of each scan it is asked
+    /// for, and refusing the scans after the first `fails_after`.
+    struct Counting(Vec<usize>, usize);
 
     impl Host for Counting {
         fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
@@ -332,6 +336,9 @@ mod tests {
             Ok(true)
         }
         fn scan(&mut self, _: &Path, units: &[Scan]) -> Result<Vec<Source>> {
+            if self.0.len() >= self.1 {
+                return Err(Error::text(Kind::Value, "stopped"));
+            }
             self.0.push(units.len());
             Ok(vec![])
         }
@@ -346,34 +353,60 @@ mod tests {
         }
     }
 
+    /// A directory of `files` files, and an index of it.
+    fn indexed(files: usize) -> (crate::tempdir::Dir, Directory) {
+        let dir = crate::tempdir::Dir::new("update");
+        for k in 0..files {
+            std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
+        }
+        let fresh = Fresh {
+            version: "0",
+            snap: "null",
+            max_shift: 0.0,
+        };
+        let index = dir.path().join(".index.sqlite3");
+        let base = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+        (dir, base)
+    }
+
+    /// Each source's path and ordinal, in order.
+    fn ordered(base: &Directory) -> Vec<(String, Option<i64>)> {
+        base.read(|c| {
+            let sql = "SELECT source_path, ordinal FROM sources ORDER BY ordinal, source_path";
+            let mut stmt = c.prepare(sql)?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap()
+    }
+
     #[test]
     fn scans_and_writes_a_batch_at_a_time() {
         for (files, scans) in [(4, vec![2, 2]), (5, vec![2, 2, 1])] {
-            let dir = crate::tempdir::Dir::new("update");
-            for k in 0..files {
-                std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
-            }
-            let fresh = Fresh {
-                version: "0",
-                snap: "null",
-                max_shift: 0.0,
-            };
-            let index = dir.path().join(".index.sqlite3");
-            let base = Directory::open(dir.path(), &index, false, &fresh).unwrap();
-            let mut host = Counting(vec![]);
+            let (_dir, base) = indexed(files);
+            let mut host = Counting(vec![], usize::MAX);
             update_in(&base, &Update::default(), &mut host, 2).unwrap();
             assert_eq!(host.0, scans);
-            let rows: Vec<(String, i64)> = base
-                .read(|c| {
-                    let mut stmt =
-                        c.prepare("SELECT source_path, ordinal FROM sources ORDER BY ordinal")?;
-                    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-                    Ok(rows.collect::<rusqlite::Result<_>>()?)
-                })
-                .unwrap();
-            let want: Vec<(String, i64)> = (0..files).map(|k| (format!("f{k}.x"), k)).collect();
-            assert_eq!(rows, want);
+            let want: Vec<(String, Option<i64>)> = (0..files)
+                .map(|k| (format!("f{k}.x"), Some(k as i64)))
+                .collect();
+            assert_eq!(ordered(&base), want);
         }
+    }
+
+    #[test]
+    fn an_established_index_stopped_between_batches_keeps_its_order() {
+        let (dir, base) = indexed(2);
+        update_in(&base, &Update::default(), &mut Counting(vec![], 1), 2).unwrap();
+        for k in 2..6 {
+            std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
+        }
+        let stopped = update_in(&base, &Update::default(), &mut Counting(vec![], 1), 2);
+        assert!(stopped.is_err());
+        let rows = ordered(&base);
+        assert_eq!(rows.len(), 4, "the first batch was written");
+        let ordinals: Vec<Option<i64>> = rows.iter().map(|r| r.1).collect();
+        assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3)]);
     }
 
     #[test]

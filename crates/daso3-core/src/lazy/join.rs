@@ -13,6 +13,18 @@ use crate::values::text::py_ints;
 /// they agree on every other axis. The output's dtype is `dtype`, numpy's
 /// `result_type` of theirs, which the caller states.
 pub fn concat(recipes: &[&Recipe], axis: i64, dtype: Option<CoordDType>) -> Result<Recipe> {
+    concat_via(recipes, axis, dtype, &[])
+}
+
+/// `concat`, the members of each array whose `via` is given cast to it
+/// first, where a promotion a member at a time rounds them (dascore's
+/// `cast_via`); arrays whose members are cast already take none.
+pub fn concat_via(
+    recipes: &[&Recipe],
+    axis: i64,
+    dtype: Option<CoordDType>,
+    via: &[Option<CoordDType>],
+) -> Result<Recipe> {
     let Some(first) = recipes.first() else {
         return Err(Error::parameter("At least one array is needed."));
     };
@@ -53,24 +65,32 @@ pub fn concat(recipes: &[&Recipe], axis: i64, dtype: Option<CoordDType>) -> Resu
         .iter()
         .flat_map(|b| b.sources.iter().cloned())
         .collect();
-    let casts: Vec<_> = blocks
+    let mut casts: Vec<_> = blocks
         .iter()
         .flat_map(|b| b.casts.iter().cloned())
         .collect();
-    let mut out = Block::empty(shape, dtype, Arc::from(sources), Arc::from(casts));
+    let mut placed = vec![];
     let (mut offset, mut source_base, mut cast_base) = (0i64, 0u32, 0u32);
-    for (block, recipe_shape) in blocks.iter().zip(&shapes) {
+    for (k, (block, recipe_shape)) in blocks.iter().zip(&shapes).enumerate() {
+        let first = via.get(k).cloned().flatten().map(|d| {
+            casts.push(d);
+            casts.len() as u32 - 1
+        });
         for m in 0..block.len() {
             let mut member = padded(block.member(m), width);
             member.out_start[at] += offset;
             member.out_stop[at] += offset;
             member.source += source_base;
-            member.cast = member.cast.map(|c| c + cast_base);
-            out.push(member);
+            member.cast = member.cast.map(|c| c + cast_base).or(first);
+            placed.push(member);
         }
         offset += recipe_shape[at];
         source_base += block.sources.len() as u32;
         cast_base += block.casts.len() as u32;
+    }
+    let mut out = Block::empty(shape, dtype, Arc::from(sources), Arc::from(casts));
+    for member in placed {
+        out.push(member);
     }
     Ok(Recipe::shown(out.canonical(), ndim))
 }

@@ -244,6 +244,16 @@ class TestIndexing:
         actual = run(lambda: _read(LazyArray(recipe)[key]))
         assert_same(expected, actual, provenance=False)
 
+    def test_advanced_indices_apart(self, files):
+        """An ellipsis between an integer and an array puts their axis
+        first, as numpy does, though it spans no axis.
+        """
+        recipe = stack([Recipe.from_source(files[0])] * 3, axis=0)
+        key = np.s_[:, 0, ..., [1, 0]]
+        expected = run(lambda: recipe.load()[key])
+        actual = run(lambda: _read(LazyArray(recipe)[key]))
+        assert_same(expected, actual, provenance=False)
+
     def test_stepped_keys_read_their_box(self, files):
         """A stepped key reads only the members its samples lie among."""
         recipe = concat([Recipe.from_source(files[0])] * 5, axis=0)

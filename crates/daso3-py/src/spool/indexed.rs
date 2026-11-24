@@ -29,9 +29,9 @@ use daso3_core::values::Num;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
-use super::Source;
 use super::chunk::{Planned, merged_coord};
 use super::load::file_path;
+use super::{Source, State};
 use crate::convert::{dtype_in, numpy};
 use crate::lazy::LazyArray;
 
@@ -140,32 +140,36 @@ pub fn merged<'py>(
     crate::patch::new_patch(&kwargs).map(Some)
 }
 
-/// The index each member's file is in: the parent's, or for a union, the
-/// part it comes from, which loads it under no selections of its own; None
-/// where a member is not a row of a directory's index.
+/// The index each member's file is in; None where a member is not a row of
+/// a directory's index.
 fn directories(
     py: Python<'_>,
     planned: &Planned,
     members: &[&Member],
 ) -> Option<Vec<Arc<Directory>>> {
     let rows = &planned.plan.rows.rows;
-    match &planned.parent.get().source {
-        Source::Directory(dir) => Some(vec![dir.clone(); members.len()]),
-        Source::Union(u) => members
-            .iter()
-            .map(|m| {
-                let origin = u
-                    .origins
-                    .get(usize::try_from(rows.patch_row.value(m.row) - 1).ok()?)?;
-                let part = u.parts.get(origin.part)?.0.get();
-                match &part.source {
-                    Source::Directory(dir) if part.residuals.bind(py).is_empty() => {
-                        Some(dir.clone())
-                    }
-                    _ => None,
-                }
-            })
-            .collect(),
+    let parent = planned.parent.get();
+    members
+        .iter()
+        .map(|m| located(py, parent, rows.patch_row.value(m.row)))
+        .collect()
+}
+
+/// The index row `id` of a state is a file of: its own, or through a
+/// union, its part's, where the part loads it under no selections of its
+/// own.
+fn located(py: Python<'_>, s: &State, id: i64) -> Option<Arc<Directory>> {
+    match &s.source {
+        Source::Directory(dir) => Some(dir.clone()),
+        Source::Union(u) => {
+            let origin = u.origins.get(usize::try_from(id - 1).ok()?)?;
+            let (part, rows) = u.parts.get(origin.part)?;
+            let part = part.get();
+            if !part.residuals.bind(py).is_empty() {
+                return None;
+            }
+            located(py, part, rows.rows.patch_row.value(origin.row))
+        }
         _ => None,
     }
 }
@@ -653,31 +657,34 @@ fn recipe(
             s.extent.clone(),
         ));
     }
-    let distinct: Vec<&CoordDType> = {
-        let mut seen: Vec<&CoordDType> = vec![];
-        for p in &parts {
-            if !seen.contains(&p.dtype()) {
-                seen.push(p.dtype());
-            }
-        }
-        seen
-    };
-    let dtype = match distinct[..] {
-        [one] => one.clone(),
-        _ => {
-            let each = distinct
-                .iter()
-                .map(|d| crate::convert::dtype_out(py, d))
-                .collect::<PyResult<Vec<_>>>()?;
-            dtype_in(
-                &numpy(py)?
-                    .getattr("result_type")?
-                    .call1(PyTuple::new(py, each)?)?,
-            )?
-        }
-    };
     let refs: Vec<&Recipe> = parts.iter().collect();
-    join::concat(&refs, axis as i64, Some(dtype))
+    let first = refs[0].dtype();
+    if refs.iter().all(|r| r.dtype() == first) {
+        return join::concat(&refs, axis as i64, Some(first.clone()))
+            .map(Some)
+            .map_err(|e| host(py, e));
+    }
+    // promoted a member at a time, each rounded where that chain first
+    // rounds it, as dascore's streaming buffer promotes (`_cast_chain`)
+    let each = refs
+        .iter()
+        .map(|r| crate::convert::dtype_out(py, r.dtype()))
+        .collect::<PyResult<Vec<_>>>()?;
+    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((each,))?;
+    let chain = found.get_item(0)?;
+    let dtype = dtype_in(&chain.get_item(chain.len()? - 1)?)?;
+    let via = found
+        .get_item(1)?
+        .try_iter()?
+        .map(|x| {
+            let x = x?;
+            match x.is_none() {
+                true => Ok(None),
+                false => dtype_in(&x).map(Some),
+            }
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    join::concat_via(&refs, axis as i64, Some(dtype), &via)
         .map(Some)
         .map_err(|e| host(py, e))
 }

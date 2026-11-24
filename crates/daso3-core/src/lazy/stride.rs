@@ -23,21 +23,18 @@ pub struct Block {
 }
 
 /// The blocks a read of `count` samples from `start` by `step` takes, at
-/// most `per` samples each, in output order.
-pub fn blocks(start: i64, step: i64, count: i64, per: i64) -> Vec<Block> {
+/// most `per` samples each, in output order, made as they are asked for.
+pub fn blocks(start: i64, step: i64, count: i64, per: i64) -> impl Iterator<Item = Block> {
     let per = per.max(1);
-    (0..count)
-        .step_by(per as usize)
-        .map(|j0| {
-            let j1 = (j0 + per).min(count);
-            let (lo, hi, first) = bounding(start + j0 * step, step, j1 - j0);
-            Block {
-                out: (j0, j1),
-                rows: (lo, hi),
-                first,
-            }
-        })
-        .collect()
+    (0..count.max(0)).step_by(per as usize).map(move |j0| {
+        let j1 = (j0 + per).min(count);
+        let (lo, hi, first) = bounding(start + j0 * step, step, j1 - j0);
+        Block {
+            out: (j0, j1),
+            rows: (lo, hi),
+            first,
+        }
+    })
 }
 
 #[cfg(test)]
@@ -77,6 +74,6 @@ mod tests {
         assert_eq!(bounding(1000, 10, 100), (1000, 1991, 0));
         assert_eq!(bounding(1990, -10, 100), (1000, 1991, 990));
         assert_eq!(bounding(5, 3, 0), (0, 0, 0));
-        assert!(blocks(5, 3, 0, 4).is_empty());
+        assert_eq!(blocks(5, 3, 0, 4).count(), 0);
     }
 }

@@ -65,6 +65,23 @@ def _union(dc, root):
     return (first + second).chunk(time=None)
 
 
+def _unions(dc, root):
+    """Three indexed spools added together, a union of a union, chunked."""
+    first, second, third = (
+        _indexed(dc, root, [_patch(k) for k in ks]) for ks in ((0, 1), (2,), (3, 4))
+    )
+    return (first + second + third).chunk(time=None)
+
+
+def _promoted(dc, root):
+    """Members of three dtypes, promoted a member at a time as dascore does."""
+    dtypes = ("int16", "uint16", "float32")
+    patches = [
+        _patch(k).new(data=_patch(k).data.astype(d)) for k, d in enumerate(dtypes)
+    ]
+    return _indexed(dc, root, patches).chunk(time=None)
+
+
 def _one_file(dc, root):
     """A spool of one file holding every patch, chunked."""
     path = Path(tempfile.mkdtemp(dir=root, prefix=dc.__name__)) / "all.h5"
@@ -97,6 +114,8 @@ def _no_ids(dc, root):
 # Each a chunk of indexed files the rows state, however they are held.
 FROM_ROWS = {
     "a union of spools": _union,
+    "a union of unions": _unions,
+    "members promoted in order": _promoted,
     "one file of several patches": _one_file,
     "members of two dtypes": _dtypes,
     "hive attrs": _hive,

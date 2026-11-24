@@ -16,9 +16,14 @@ use super::sample_dtype;
 use crate::convert::{dtype_out, numpy};
 use crate::errors::to_py;
 
-/// A key as the step-one box of the array it reads and the key taking its
-/// samples from that box.
-type Boxed<'py> = (Vec<(i64, i64)>, Vec<Bound<'py, PyAny>>);
+/// A key as the step-one box of the array it reads, what it takes of each
+/// axis of that box, and the key taking that from the box as numpy reads
+/// it (an ellipsis where it was).
+type Boxed<'py> = (
+    Vec<(i64, i64)>,
+    Vec<Bound<'py, PyAny>>,
+    Vec<Bound<'py, PyAny>>,
+);
 
 /// The bytes of the base a stepped read fills at a time.
 const BLOCK_BYTES: i64 = 64 << 20;
@@ -207,7 +212,7 @@ impl LazyArray {
         let explicit = items.len() - ellipses;
         let slice = python!(py, "builtins", "slice")?;
         let whole = slice.call1((py.None(),))?;
-        let (mut spans, mut rest) = (vec![], vec![]);
+        let (mut spans, mut rest, mut key) = (vec![], vec![], vec![]);
         let mut arrays = 0;
         for item in items {
             if item.is_instance_of::<PyEllipsis>() {
@@ -215,6 +220,8 @@ impl LazyArray {
                     spans.push((0, shape[spans.len()]));
                     rest.push(whole.clone());
                 }
+                // it parts the advanced indices around it, as numpy places them
+                key.push(item);
                 continue;
             }
             let n = shape[spans.len()];
@@ -226,6 +233,7 @@ impl LazyArray {
                 spans.push((lo, hi));
                 // the same samples, counted from the box's first
                 rest.push(taken(py, first, step, hi - lo)?);
+                key.push(rest[rest.len() - 1].clone());
                 continue;
             }
             if let Some(i) = LazyArray::int_of(&item) {
@@ -235,6 +243,7 @@ impl LazyArray {
                 }
                 spans.push((at, at + 1));
                 rest.push(PyInt::new(py, 0).into_any());
+                key.push(rest[rest.len() - 1].clone());
                 continue;
             }
             // one array of integers
@@ -260,35 +269,32 @@ impl LazyArray {
             spans.push((lo, hi));
             let taken: Vec<i64> = at.iter().map(|v| v - lo).collect();
             rest.push(numpy(py)?.getattr("asarray")?.call1((taken, "int64"))?);
+            key.push(rest[rest.len() - 1].clone());
         }
         while spans.len() < shape.len() {
             spans.push((0, shape[spans.len()]));
             rest.push(whole.clone());
         }
-        // an ellipsis makes numpy's result an array, even of no axes
-        if ellipses > 0 {
-            rest.push(py.Ellipsis().into_bound(py));
-        }
-        Ok(Some((spans, rest)))
+        Ok(Some((spans, rest, key)))
     }
 
-    /// The samples `rest` takes of the box `spans` of the array: read in
-    /// blocks along the joined axis where it takes slices alone, each
-    /// strided into an output of its size; else the box read whole.
+    /// The samples a key takes of the box `spans` of the array, `rest` of
+    /// each axis: read in blocks along the joined axis where it takes
+    /// slices alone, each strided into an output of its size; else the box
+    /// read whole and indexed by `key`.
     fn read_boxed<'py>(
         &self,
         py: Python<'py>,
-        spans: &[(i64, i64)],
-        rest: Vec<Bound<'py, PyAny>>,
+        (spans, rest, key): Boxed<'py>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let boxed = self.recipe.slice(spans);
+        let boxed = self.recipe.slice(&spans);
         let mut steps = vec![];
         for (r, &n) in rest.iter().zip(&boxed.shape()) {
             match r.cast::<PySlice>() {
                 Ok(s) => steps.push(s.indices(n as isize)?),
                 _ => {
                     let whole = LazyArray::of(boxed);
-                    return whole.data(py)?.get_item(PyTuple::new(py, rest)?);
+                    return whole.data(py)?.get_item(PyTuple::new(py, key)?);
                 }
             }
         }
@@ -314,13 +320,13 @@ impl LazyArray {
             let mut window: Vec<(i64, i64)> = shape.iter().map(|&n| (0, n)).collect();
             window[axis] = b.rows;
             let block = LazyArray::of(boxed.slice(&window));
-            let mut key = rest.clone();
-            key[axis] = taken(py, b.first, step, b.rows.1 - b.rows.0)?;
+            let mut each = rest.clone();
+            each[axis] = taken(py, b.first, step, b.rows.1 - b.rows.0)?;
             let mut placed: Vec<Bound<'py, PyAny>> = (0..counts.len())
                 .map(|_| slice.call1((py.None(),)))
                 .collect::<PyResult<_>>()?;
             placed[axis] = slice.call1(b.out)?;
-            let values = block.data(py)?.get_item(PyTuple::new(py, key)?)?;
+            let values = block.data(py)?.get_item(PyTuple::new(py, each)?)?;
             out.set_item(PyTuple::new(py, placed)?, values)?;
         }
         Ok(out)
@@ -428,7 +434,7 @@ impl LazyArray {
             return Ok(Py::new(py, LazyArray::of(self.recipe.slice(&spans)))?.into_any());
         }
         match self.boxed(key)? {
-            Some((spans, rest)) => Ok(self.read_boxed(py, &spans, rest)?.unbind()),
+            Some(boxed) => Ok(self.read_boxed(py, boxed)?.unbind()),
             None => Ok(self.data(py)?.get_item(key)?.unbind()),
         }
     }

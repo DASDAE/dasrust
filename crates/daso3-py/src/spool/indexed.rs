@@ -1,7 +1,8 @@
 //! A chunk's output merged from what its members' index rows state, as
 //! dascore's assembler merges a plan of files (`_merge_from_index`): the
 //! coordinates and attrs from the rows, the data one lazy recipe of the
-//! stored windows, no member read as a patch. The index holds no history,
+//! stored windows (text read now, as dascore reads it), no member read as
+//! a patch. The index holds no history,
 //! so the output states none. Where a row cannot state its member, dascore
 //! loads every member as a patch instead, and so does the caller.
 
@@ -19,12 +20,12 @@ use daso3_core::coords::numeric::{CoordDType, NumericCoord};
 use daso3_core::coords::select::{Bound as End, Chosen, Indexer, select_range};
 use daso3_core::ids::{blake, json::Json, read::derive};
 use daso3_core::index::base::Directory;
-use daso3_core::lazy::chunk::{Kept, Layouts, Stats, Stores};
-use daso3_core::lazy::columns::{Coded, Ints, Texts};
+use daso3_core::lazy::chunk::{Kept, Stores};
+use daso3_core::lazy::columns::{Coded, Ints};
 use daso3_core::lazy::laid::Laid;
-use daso3_core::lazy::recipe::Recipe;
+
 use daso3_core::lazy::rows::Rows;
-use daso3_core::lazy::source::{Layout, OnChange, Stat};
+use daso3_core::lazy::source::{Layout, OnChange, Stat, Stored};
 use daso3_core::plan::chunk::Member;
 use daso3_core::relation::defs::Bound as Edge;
 use daso3_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
@@ -101,7 +102,7 @@ pub fn merged<'py>(
     let Some(axis) = dims.iter().position(|d| *d == dim) else {
         return Ok(None);
     };
-    let Some(data) = recipe(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
+    let Some(data) = data(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
         return Ok(None);
     };
     let Some(coords) = coords(py, planned, &dims, axis, &sized)? else {
@@ -136,7 +137,7 @@ pub fn merged<'py>(
     }
     merged = restated(py, rel, members[0].row, merged)?;
     let kwargs = PyDict::new(py);
-    kwargs.set_item("data", LazyArray::lazy(py, data)?)?;
+    kwargs.set_item("data", data)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("attrs", merged)?;
     kwargs.set_item("dims", PyList::new(py, &dims)?)?;
@@ -573,21 +574,23 @@ fn row_attrs<'py>(
     python!(py, "dascore", "PatchAttrs")?.call_method1("from_dict", (out,))
 }
 
-/// The members' stored windows laid end to end along `axis` as one lazy
-/// recipe, made only where their files are still what the index measured
-/// (`_recipe`, `_sources_unchanged`): members of one index keep only their
-/// rows of it (`index_rows`), read when the array is filled, and those of
-/// several, their rows' columns. Either reads a file as it is when filled,
-/// as dascore's merge does. None where a member's array is not one the
-/// engine holds lazily, its axes differ from the first's, or a file changed.
-fn recipe(
-    py: Python<'_>,
+/// The members' stored windows laid end to end along `axis`, read only
+/// where their sources are still what the index measured (`_recipe`,
+/// `_sources_unchanged`): one lazy recipe, whose members of one index keep
+/// only their rows of it (`index_rows`), read when the array is filled, and
+/// those of several, their rows' columns; or where a member holds text,
+/// which the engine does not hold lazily, the array dascore's recipe reads
+/// now (`Recipe.load`). A lazy member reads its file as it is when filled,
+/// as dascore's merge does. None where a member's axes differ from the
+/// first's, a source changed, or a file did not hold what its row states.
+fn data<'py>(
+    py: Python<'py>,
     (dirs, index_rows): (&[Arc<Directory>], &[i64]),
     rel: &Relation,
     members: &[&Member],
     sized: &[Sized],
     axis: usize,
-) -> PyResult<Option<Recipe>> {
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let r = &rel.rows;
     let first = row_dims(rel, members[0].row);
     let shape = |s: &Sized| -> Vec<i64> { s.spans.iter().map(|(a, z)| z - a).collect() };
@@ -597,12 +600,9 @@ fn recipe(
         out
     };
     let ids = texts(rel, "data_id");
-    let mut dtypes: HashMap<&str, Option<CoordDType>> = HashMap::new();
+    let mut dtypes: HashMap<&str, CoordDType> = HashMap::new();
     let mut checked: HashMap<&str, bool> = HashMap::new();
-    let (mut paths, mut each) = (vec![], vec![]);
-    let (mut layouts, mut stats) = (vec![], vec![]);
-    // members of one index keep its rows, read when filled
-    let one = dirs.iter().all(|d| Arc::ptr_eq(d, &dirs[0]));
+    let mut sources = vec![];
     for ((m, s), dir) in members.iter().zip(sized).zip(dirs) {
         let i = m.row;
         if row_dims(rel, i) != first || rest(s) != rest(&sized[0]) {
@@ -613,12 +613,9 @@ fn recipe(
         };
         if !dtypes.contains_key(named) {
             let dtype = dtype_in(&numpy(py)?.getattr("dtype")?.call1((named,))?)?;
-            let lazy = !matches!(dtype.dtype.kind(), 'O' | 'U' | 'S');
-            dtypes.insert(named, lazy.then_some(dtype));
+            dtypes.insert(named, dtype);
         }
-        let Some(dtype) = dtypes[named].clone() else {
-            return Ok(None);
-        };
+        let dtype = dtypes[named].clone();
         let stored = text(&r.source_path, i).expect("a file row states its path");
         let path = dir.file_path(stored);
         let recorded = (
@@ -628,15 +625,16 @@ fn recipe(
         let (Some(mtime_ns), Some(size)) = recorded else {
             return Ok(None);
         };
-        if !*checked
-            .entry(stored)
-            .or_insert_with(|| unchanged(&path, mtime_ns, size))
-        {
+        let fresh = match checked.get(stored) {
+            Some(&fresh) => fresh,
+            None => {
+                let fresh = unchanged(py, &path, mtime_ns, size)?;
+                checked.insert(stored, fresh);
+                fresh
+            }
+        };
+        if !fresh {
             return Ok(None);
-        }
-        each.push(dtype);
-        if one {
-            continue;
         }
         let side = rel.side.get(r.patch_row.value(i));
         let offsets = side.data_offsets.as_deref().unwrap_or("");
@@ -646,41 +644,63 @@ fn recipe(
             offsets,
             chunk_rows: side.data_chunk_rows.unwrap_or(0),
         });
-        stats.push(layout.as_ref().map(|_| Stat {
-            mtime_ns,
-            size: size as u64,
-        }));
-        layouts.push(layout);
-        paths.push(path.to_string_lossy().into_owned());
+        let source = Stored {
+            path: Arc::from(path.to_string_lossy().as_ref()),
+            format: Arc::from(text(&r.source_format, i).unwrap_or("")),
+            version: Arc::from(text(&r.source_version, i).unwrap_or("")),
+            key: Arc::from(text(&r.source_patch_key, i).unwrap_or("")),
+            origin_id: Arc::from(held(ids, i).unwrap_or("")),
+            dtype,
+            stat: layout.as_ref().map(|_| Stat {
+                mtime_ns,
+                size: size as u64,
+            }),
+            layout,
+            on_change: OnChange::Reread,
+            plain: None,
+        };
+        sources.push(source);
     }
-    let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
-    let column = |a: &StringArray| Texts::of(rows.iter().map(|&i| text(a, i).unwrap_or("")));
-    let kept = match one {
+    let ndim = first.len();
+    let first = sources[0].dtype.clone();
+    let text = sources
+        .iter()
+        .any(|s| matches!(s.dtype.dtype.kind(), 'O' | 'U' | 'S'));
+    let (dtype, cast) = match sources.iter().all(|s| s.dtype == first) && !text {
+        true => (first, Coded::same(None)),
+        false => {
+            // promoted a member at a time, each rounded where that chain
+            // first rounds it, as dascore's streaming buffer promotes
+            let (dtype, casts) = cast_chain(py, &sources)?;
+            if text {
+                return read_now(py, &sources, sized, axis, &dtype, &casts);
+            }
+            let via = casts
+                .try_iter()?
+                .map(|x| {
+                    let x = x?;
+                    match x.is_none() {
+                        true => Ok(None),
+                        false => dtype_in(&x).map(Some),
+                    }
+                })
+                .collect::<PyResult<Vec<_>>>()?;
+            (dtype_in(&dtype)?, Coded::of(via))
+        }
+    };
+    // members of one index keep only its rows, read when filled
+    let kept = match dirs.iter().all(|d| Arc::ptr_eq(d, &dirs[0])) {
         true => Kept::Index(Rows {
             index: dirs[0].clone(),
-            len: members.len(),
+            len: sources.len(),
             row: Ints::of(index_rows),
-            dtype: Coded::of(each.iter().cloned()),
+            dtype: Coded::of(sources.iter().map(|s| s.dtype.clone())),
         }),
-        false => Kept::Columns(Box::new(Stores {
-            len: members.len(),
-            path: Texts::of(paths.iter().map(String::as_str)),
-            format: column(&r.source_format),
-            version: column(&r.source_version),
-            key: column(&r.source_patch_key),
-            origin_id: Texts::of(rows.iter().map(|&i| held(ids, i).unwrap_or(""))),
-            dtype: Coded::of(each.iter().cloned()),
-            layouts: Layouts::of(layouts.iter().map(Option::as_ref)),
-            stats: Stats::of(stats.into_iter()),
-            on_change: Coded::same(OnChange::Reread),
-            plain: vec![],
-        })),
+        false => Kept::Columns(Box::new(Stores::of(&sources.iter().collect::<Vec<_>>()))),
     };
-    let ndim = first.len();
     let along = |column: &dyn Fn(&Sized, usize) -> i64, a: usize| {
         Ints::of(&sized.iter().map(|s| column(s, a)).collect::<Vec<_>>())
     };
-    let (dtype, cast) = cast_chain(py, &each)?;
     let laid = Laid {
         axis,
         widths: shape(&sized[0]),
@@ -695,57 +715,106 @@ fn recipe(
         kept,
         dtype,
     };
-    Ok(Some(laid.recipe()))
+    LazyArray::lazy(py, laid.recipe()).map(|a| Some(a.into_bound(py)))
 }
 
-/// The dtype members of these dtypes join at, and each one's cast: none
-/// where they agree, else each promoted a member at a time, rounded where
-/// that chain first rounds it, as dascore's streaming buffer promotes
-/// (`_cast_chain`).
-fn cast_chain(
-    py: Python<'_>,
-    each: &[CoordDType],
-) -> PyResult<(CoordDType, Coded<Option<CoordDType>>)> {
-    if each.iter().all(|d| *d == each[0]) {
-        return Ok((each[0].clone(), Coded::same(None)));
-    }
-    let given = each
+/// The dtype members placed in order promote to, and the dtype each first
+/// rounds at on the way (`_cast_chain`).
+fn cast_chain<'py>(
+    py: Python<'py>,
+    sources: &[Stored],
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let each = sources
         .iter()
-        .map(|d| crate::convert::dtype_out(py, d))
+        .map(|s| crate::convert::dtype_out(py, &s.dtype))
         .collect::<PyResult<Vec<_>>>()?;
-    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((given,))?;
+    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((each,))?;
     let chain = found.get_item(0)?;
-    let dtype = dtype_in(&chain.get_item(chain.len()? - 1)?)?;
-    let via = found
-        .get_item(1)?
-        .try_iter()?
-        .map(|x| {
-            let x = x?;
-            match x.is_none() {
-                true => Ok(None),
-                false => dtype_in(&x).map(Some),
-            }
-        })
-        .collect::<PyResult<Vec<_>>>()?;
-    Ok((dtype, Coded::of(via)))
+    Ok((chain.get_item(chain.len()? - 1)?, found.get_item(1)?))
 }
 
-/// Whether a file is still the size and age the index measured
-/// (`scan_unit_stats`); a directory's own stat does not say.
-fn unchanged(path: &std::path::Path, mtime_ns: i64, size: i64) -> bool {
+/// The members' windows read now through dascore's readers, as dascore's
+/// merge from rows reads them (`Recipe.load`); None where a file did not
+/// hold the array its row states.
+fn read_now<'py>(
+    py: Python<'py>,
+    sources: &[Stored],
+    sized: &[Sized],
+    axis: usize,
+    dtype: &Bound<'py, PyAny>,
+    casts: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let class = python!(py, "dascore.core.source", "ArraySource")?;
+    let mut listed = vec![];
+    for (source, s) in sources.iter().zip(sized) {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("path", &*source.path)?;
+        kwargs.set_item("format", &*source.format)?;
+        kwargs.set_item("version", &*source.version)?;
+        kwargs.set_item("key", &*source.key)?;
+        kwargs.set_item("origin_id", &*source.origin_id)?;
+        kwargs.set_item("windows", PyTuple::new(py, &s.spans)?)?;
+        let shape: Vec<i64> = s.spans.iter().map(|(a, z)| z - a).collect();
+        kwargs.set_item("shape", PyTuple::new(py, shape)?)?;
+        kwargs.set_item("dtype", crate::convert::dtype_out(py, &source.dtype)?)?;
+        kwargs.set_item("extent", PyTuple::new(py, &s.extent)?)?;
+        if let Some(layout) = &source.layout {
+            kwargs.set_item("offsets", PyTuple::new(py, &layout.offsets)?)?;
+            kwargs.set_item("chunk_rows", layout.chunk_rows)?;
+        }
+        if let Some(stat) = source.stat {
+            kwargs.set_item("mtime_ns", stat.mtime_ns)?;
+            kwargs.set_item("size_bytes", stat.size)?;
+        }
+        listed.push(class.call((), Some(&kwargs))?);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("axis", axis)?;
+    kwargs.set_item("dtype", dtype)?;
+    kwargs.set_item("cast_via", casts)?;
+    let recipe = python!(py, "dascore.lazy.recipe", "Recipe")?.call_method(
+        "from_sources",
+        (listed,),
+        Some(&kwargs),
+    )?;
+    match recipe.call_method0("load") {
+        Ok(array) => Ok(Some(array)),
+        Err(e)
+            if e.is_instance(
+                py,
+                python!(py, "dascore.exceptions", "InvalidFiberIOError")?,
+            ) || e.is_instance(py, python!(py, "dascore.exceptions", "ParameterError")?) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether a source is still what the index measured (`scan_unit_stats`):
+/// a file its size and age, a directory-format unit the manifest of its
+/// members dascore lists.
+fn unchanged(py: Python<'_>, path: &std::path::Path, mtime_ns: i64, size: i64) -> PyResult<bool> {
     if mtime_ns == NO_STAT || size == NO_STAT {
-        return false;
+        return Ok(false);
     }
     let Ok(meta) = std::fs::metadata(path) else {
-        return false;
+        return Ok(false);
     };
+    if meta.is_dir() {
+        let found: (Option<i64>, Option<i64>) =
+            python!(py, "dascore.io.index.indexer", "scan_unit_stats")?
+                .call1((path,))?
+                .extract()?;
+        return Ok(found == (Some(mtime_ns), Some(size)));
+    }
     let since = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-    meta.is_file()
+    Ok(meta.is_file()
         && since.is_some_and(|t| t.as_nanos() == mtime_ns as u128)
-        && meta.len() == size as u64
+        && meta.len() == size as u64)
 }
 
 /// The output's coordinates: the members' along the plan's dimension

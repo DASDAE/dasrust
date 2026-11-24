@@ -1008,8 +1008,42 @@ fn selector_array<'py>(
     Ok(array)
 }
 
-/// Create a spool from a data source: a directory, a patch, a sequence of
-/// patches, or a spool.
+/// Whether an object is a path a spool opens.
+fn is_path(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let py = obj.py();
+    Ok(obj.is_instance_of::<pyo3::types::PyString>()
+        || obj.is_instance(python!(py, "pathlib", "Path")?)?)
+}
+
+/// The spool of one path: a directory indexed, a file scanned.
+fn path_spool<'py>(
+    cls: &Bound<'py, PyAny>,
+    obj: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let given = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((obj,))?;
+    let given = python!(py, "pathlib", "Path")?.call1((given,))?;
+    if given.call_method0("is_dir")?.is_truthy()? {
+        let path = python!(py, "os.path", "abspath")?
+            .call1((&given,))?
+            .extract()?;
+        return directory::directory_spool(cls, path);
+    }
+    if given.call_method0("exists")?.is_truthy()? {
+        return directory::file_spool(cls, &given);
+    }
+    Err(dascore(
+        py,
+        "InvalidSpoolError",
+        format!(
+            "could not get spool from argument: {}. If it is a path, it may not exist.",
+            given.str()?
+        ),
+    ))
+}
+
+/// Create a spool from a data source: a path, a sequence of paths, a
+/// patch, a sequence of patches, or a spool.
 ///
 /// See <https://dascore.org/api/dascore/core/spool/spool.html>.
 #[pyfunction]
@@ -1041,31 +1075,23 @@ pub fn spool<'py>(
             "daso3.spool does not convert dascore spools.",
         ));
     }
-    let path_types = (
-        py.get_type::<pyo3::types::PyString>(),
-        python!(py, "pathlib", "Path")?.clone(),
-    );
-    if obj.is_instance(&path_types.0)? || obj.is_instance(&path_types.1)? {
-        let given =
-            python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((obj,))?;
-        let given = python!(py, "pathlib", "Path")?.call1((given,))?;
-        if given.call_method0("is_dir")?.is_truthy()? {
-            let path = python!(py, "os.path", "abspath")?
-                .call1((&given,))?
-                .extract()?;
-            return directory::directory_spool(cls, path);
+    if is_path(obj)? {
+        return path_spool(cls, obj);
+    }
+    // paths alone open one by one and combine in one union
+    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
+        let items: Vec<Bound<'py, PyAny>> = obj.try_iter()?.collect::<PyResult<_>>()?;
+        let mut paths = !items.is_empty();
+        for x in &items {
+            paths = paths && is_path(x)?;
         }
-        if given.call_method0("exists")?.is_truthy()? {
-            return directory::file_spool(cls, &given);
+        if paths {
+            let spools = items
+                .iter()
+                .map(|x| path_spool(cls, x))
+                .collect::<PyResult<Vec<_>>>()?;
+            return union::union_of(cls, &spools);
         }
-        return Err(dascore(
-            py,
-            "InvalidSpoolError",
-            format!(
-                "could not get spool from argument: {}. If it is a path, it may not exist.",
-                given.str()?
-            ),
-        ));
     }
     let out = cls.call1((obj,));
     match out {

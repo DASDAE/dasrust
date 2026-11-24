@@ -105,6 +105,31 @@ def _hive(dc, root):
     return dc.spool(folder.parent).update(progress=None).chunk(time=None)
 
 
+def _texts(dc, root):
+    """Members holding text, read from their rows into memory; the files
+    state histories, which a merge from rows keeps none of.
+    """
+    patches = [_patch(k, history=[f"made {k}"]) for k in range(3)]
+    patches = [p.new(data=p.data.astype(str)) for p in patches]
+    return _indexed(dc, root, patches).chunk(time=None)
+
+
+def _stores(dc, root, touched=False):
+    """Stores of a directory format, each a folder, indexed; their histories
+    tell the routes apart.
+    """
+    folder = Path(tempfile.mkdtemp(dir=root, prefix=dc.__name__))
+    for k in range(3):
+        patch = _patch(k, history=[f"made {k}"])
+        dascore.write(patch, folder / f"p{k}.zarr", "ZARR")
+    spool = dc.spool(folder).update(progress=None)
+    if touched:
+        path = folder / "p1.zarr" / "zarr.json"
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    return spool
+
+
 def _no_ids(dc, root):
     """A merge with patch provenance off."""
     with dascore.config_context(patch_provenance="disabled"):
@@ -120,6 +145,8 @@ FROM_ROWS = {
     "members of two dtypes": _dtypes,
     "hive attrs": _hive,
     "ids off": _no_ids,
+    "text": _texts,
+    "a directory format": lambda dc, root: _stores(dc, root).chunk(time=None),
 }
 
 
@@ -273,7 +300,15 @@ LOADED = {
         lambda dc, root: dc.spool([_patch(k) for k in range(3)]),
         {"time": None},
     ),
+    "a store changed since it was indexed": (
+        lambda dc, root: _stores(dc, root, touched=True),
+        {"time": None},
+    ),
 }
+
+# Conditions whose members decode no file natively: in memory, or in a
+# format dascore's reader reads.
+UNDECODED = {"patches in memory", "a store changed since it was indexed"}
 
 
 class TestLoadedInstead:
@@ -287,5 +322,4 @@ class TestLoadedInstead:
         make, kwargs = LOADED[why]
         decoded = []
         both(lambda dc: _outputs(dc, make(dc, tmp_path).chunk(**kwargs), decoded))
-        # members in memory have no file to decode
-        assert decoded and (decoded[0] > 0 or why == "patches in memory")
+        assert decoded and (decoded[0] > 0 or why in UNDECODED)

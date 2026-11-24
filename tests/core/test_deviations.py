@@ -375,23 +375,3 @@ class TestIntegerOverflow:
         take_ledger()
         both(_shifted_past_int8)
         assert take_ledger()["integer overflow"] == 1
-
-
-class TestReplannedLabels:
-    """A re-plan of a plan's own dimension cuts members with no step by
-    their envelopes.
-    """
-
-    def test_concatenated_then_chunked(self):
-        """The three windows holding a label in dascore; every window in
-        daso3, three of them empty.
-        """
-
-        def planned(dc):
-            x = np.array([0.0, 1.0, 7.0, 10.0])
-            patch = dc.Patch(data=np.zeros(4), coords={"x": x}, dims=("x",))
-            out = dc.spool([patch]).concatenate(x=None).chunk(x=2, keep_partial=True)
-            return [p.shape[0] for p in out]
-
-        assert planned(dascore) == [2, 1, 1]
-        assert planned(daso3) == [2, 0, 0, 1, 0, 1]

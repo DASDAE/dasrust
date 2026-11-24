@@ -43,6 +43,18 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - **D4 Readers.** Native DASDAE, PRODML, Febus and Terra15 kernels, then OptoDAS, Sintela and Silixa H5. Every other format goes through dascore's FiberIO.
 - **B Benchmarks.** No benchmarks run until D3 and D4 work and are tested (Derrick, 2026-11-22). Then this pass runs the full ledger against dascore at the design sizes (20k and 30k indexes, a 200k walk, lazy fills, `spool[i]`), restores the rows the feature phases skipped, and fixes what loses.
   - **Goal** (Derrick, 2026-11-24): daso3 beats both dascore and xdas on every benchmark where daso3's code is what is timed: the ledger, dascore's own suite with daso3 swapped in, the scaling runs and the lazy-array comparison. Rows that run dascore's own processing code on both sides wait for K. Stages: lazy loads (done), spool operations, lazy sources kept in the index or in columns, the remaining losses, then a full rerun of every comparison.
+  - **Rules** (2026-11-24, after two blind reviews of the plan and results; Derrick: "keep going with the plan"):
+    - A row is won when daso3's median is under 0.95x the contender's in two interleaved runs.
+    - Compare at each library's default thread count, and record daso3 at one thread beside every pooled row; at one thread daso3 must not lose to dascore.
+    - Memory counts where a stage states it as a target.
+    - Exempt, by name: rows that run dascore's processing code on both sides (until K), and rows daso3 reads through dascore's FiberIO (until D6).
+  - **Order, revised the same day:**
+    1. Lazy loads (done).
+    2. Spool operations, with positional reads answered from a kept order.
+    3. Merged and chunked outputs built from index rows, not member patches (dascore's `_merge_from_index` route), plus the cheap certain fixes: defer a memory spool's frame, batch a fresh index's update, a sorted time array per index version for narrow selects, stepped reads in blocks, gzip reads cut on chunk boundaries, and the quadratic resource search in the fill.
+    4. Lazy sources as shared column chunks (concatenation appends chunks, a split makes pieces on demand), with index-backed sources last and kept only if one-member reads stay within 1.2x.
+    5. Benchmarks that look like the workload, added before the rerun: spool operations on 4 MB and gzip files, a cold-cache variant, a one-thread column everywhere, xdas end to end through `open_mfdataarray`, and results reported by group.
+    6. The full rerun, with xdas, and the dashboard updated.
 - **T Reflect and refactor.** After B (Derrick, 2026-11-22): combine abstractions and shrink the codebase. One typed request per engine call in place of hand-parsed bindings, logic out of `daso3-py/spool` into the core, the dascore view and twins audited against what the hooks now cover, duplication removed from the coordinate core. Every boundary test stays green, and B's ledger shows no regression.
 - **R Reviews.** After T (Derrick, 2026-11-22): two Fable reviewers, one for Rust style ("rustic") and one for abstraction layers and consolidation; their accepted findings applied; then two Astra reviewers on the same two lenses, and theirs applied.
 - **O Oddities.** Which dascore behaviours daso3 should stop following, for faster code and for less code: a ranked list with the cost of each, for Derrick to decide (they are boundary changes).

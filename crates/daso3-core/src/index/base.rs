@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
-use crate::catalog::view::Base;
+use crate::catalog::view::{Base, Widest};
 use crate::error::{Error, Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
@@ -299,6 +299,14 @@ impl Base for Directory {
                 Ok(Some(found.optional()?))
             })
         })
+    }
+
+    fn widest_steps(&self, name: &str) -> Result<Vec<Widest>> {
+        self.with(|conn, meta| Ok(meta.widest(conn, name)?.to_vec()))
+    }
+
+    fn associated(&self) -> Result<Vec<Arc<str>>> {
+        self.with(|conn, meta| Ok(meta.associated(conn)?.to_vec()))
     }
 
     fn default_order(&self) -> Option<Order> {

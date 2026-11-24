@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::catalog::view::Widest;
 use crate::error::Result;
 use crate::index::conn::Conn;
 
@@ -32,6 +33,8 @@ pub struct Meta {
     attrs: Option<Arc<Vec<AttrMeta>>>,
     coords: Option<Arc<Vec<CoordMeta>>>,
     riders: Option<bool>,
+    widest: std::collections::HashMap<Arc<str>, Arc<Vec<Widest>>>,
+    associated: Option<Arc<Vec<Arc<str>>>>,
 }
 
 fn text(row: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Arc<str>>> {
@@ -107,5 +110,39 @@ impl Meta {
         let sql = "SELECT EXISTS (SELECT 1 FROM patch_coords WHERE +coord_dims != coord_name)";
         let out = conn.conn.query_row(sql, [], |r| r.get::<_, bool>(0))?;
         Ok(*self.riders.insert(out))
+    }
+
+    /// The largest step a coordinate's definitions state in each unit
+    /// (`widest_steps`), read once per state: `len` asks on every
+    /// selection.
+    pub fn widest(&mut self, conn: &Conn, name: &str) -> Result<Arc<Vec<Widest>>> {
+        self.refresh(conn)?;
+        if let Some(out) = self.widest.get(name) {
+            return Ok(out.clone());
+        }
+        let mut stmt = conn.conn.prepare_cached(
+            "SELECT units, MAX(ABS(step_float)), MAX(ABS(step_int)) FROM coord_defs \
+             WHERE coord_row IN (SELECT coord_row FROM patch_coords WHERE coord_name = ?) \
+             GROUP BY units",
+        )?;
+        let rows = stmt.query_map([name], |r| Ok((text(r, 0)?, r.get(1)?, r.get(2)?)))?;
+        let out = Arc::new(rows.collect::<rusqlite::Result<Vec<Widest>>>()?);
+        self.widest.insert(Arc::from(name), out.clone());
+        Ok(out)
+    }
+
+    /// The coordinates some patch holds on a dimension not its own
+    /// (`associated_coord_names`).
+    pub fn associated(&mut self, conn: &Conn) -> Result<Arc<Vec<Arc<str>>>> {
+        self.refresh(conn)?;
+        if let Some(out) = &self.associated {
+            return Ok(out.clone());
+        }
+        // `+` keeps SQLite scanning the table rather than the name index
+        let sql = "SELECT DISTINCT +coord_name FROM patch_coords WHERE coord_dims != coord_name";
+        let mut stmt = conn.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok(text(r, 0)?.unwrap_or_else(|| "".into())))?;
+        let out = Arc::new(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        Ok(self.associated.insert(out).clone())
     }
 }

@@ -18,6 +18,7 @@ use crate::catalog::replay::{Sel, Selection, replay};
 use crate::error::Result;
 use crate::index::meta::{AttrMeta, CoordMeta};
 use crate::index::names::sanitize;
+use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
 
 /// What a base holds: each attr's kinds and units, each coordinate's
@@ -56,6 +57,60 @@ pub trait Base: Send + Sync {
     fn by_time_at(&self, _at: usize) -> Result<Option<Option<i64>>> {
         Ok(None)
     }
+    /// The largest step a coordinate states in each of its units, a number
+    /// and in ticks (`widest_steps`).
+    fn widest_steps(&self, name: &str) -> Result<Vec<Widest>> {
+        Ok(widest_of(&self.candidates(&[], None)?, name))
+    }
+    /// The coordinates some row holds on a dimension not their own
+    /// (`associated_coord_names`).
+    fn associated(&self) -> Result<Vec<Arc<str>>> {
+        Ok(associated_of(&self.candidates(&[], None)?))
+    }
+}
+
+/// A coordinate's largest step in one of its units: as a number, and in
+/// ticks.
+pub type Widest = (Option<Arc<str>>, Option<f64>, Option<i64>);
+
+/// `Base::widest_steps` over a relation's rows.
+pub fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
+    let mut out: Vec<Widest> = vec![];
+    for col in rel.coords_named(name) {
+        for i in (0..rel.len()).filter(|&i| col.held(i)) {
+            let units = col.units.is_valid(i).then(|| Arc::from(col.units.value(i)));
+            let at = match out.iter().position(|w| w.0 == units) {
+                Some(at) => at,
+                None => {
+                    out.push((units, None, None));
+                    out.len() - 1
+                }
+            };
+            match col.step.get(i) {
+                Some(Bound::Num(x)) if !x.is_nan() => {
+                    out[at].1 = Some(out[at].1.map_or(x.abs(), |w| w.max(x.abs())));
+                }
+                Some(Bound::Ticks(t)) => {
+                    let t = t.saturating_abs();
+                    out[at].2 = Some(out[at].2.map_or(t, |w| w.max(t)));
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// `Base::associated` over a relation's rows.
+pub fn associated_of(rel: &Relation) -> Vec<Arc<str>> {
+    let mut out: Vec<Arc<str>> = vec![];
+    for col in &rel.coords {
+        let rides = (0..rel.len()).any(|i| col.held(i) && col.dims.value(i) != &*col.name);
+        if rides && !out.contains(&col.name) {
+            out.push(col.name.clone());
+        }
+    }
+    out
 }
 
 /// What a view composes.
@@ -293,13 +348,91 @@ impl View {
         self.realized.get().is_some()
     }
 
+    /// Whether value ranges may leave a row the candidates keep holding no
+    /// sample, which counting them cannot see (`_ranges_may_empty`). A
+    /// range narrower than a step may fall between two samples, so the
+    /// widest step the base states for the coordinate in each unit settles
+    /// it; ranges on one coordinate bound it together, and one open on a
+    /// side reaches the row's last label. Ranges on coordinates sharing a
+    /// dimension trim each other, which candidacy can't see. A range it
+    /// cannot judge may empty one.
+    fn ranges_may_empty(&self) -> Result<bool> {
+        let mut ranges: Vec<(&str, Vec<&Sel>)> = vec![];
+        for s in self.spec.log.iter().filter(|s| !(s.samples || s.relative)) {
+            for (name, sel) in &s.coords {
+                match ranges.iter_mut().find(|(n, _)| *n == &**name) {
+                    Some((_, sels)) => sels.push(sel),
+                    None => ranges.push((name, vec![sel])),
+                }
+            }
+        }
+        if ranges.len() > 1 {
+            let associated = self.base.associated()?;
+            if ranges
+                .iter()
+                .any(|(n, _)| associated.iter().any(|a| &**a == *n))
+            {
+                return Ok(true);
+            }
+        }
+        let meta = self.base.meta()?;
+        for (name, sels) in &ranges {
+            let mut kinds: Vec<Family> = vec![];
+            for c in meta.coords.iter().filter(|c| &*c.name == *name) {
+                let family = match (&*c.kind, c.relative) {
+                    ("num", _) => Family::Num,
+                    ("str", _) => Family::Str,
+                    (_, Some(true)) => Family::Dur,
+                    _ => Family::Time,
+                };
+                if !kinds.contains(&family) {
+                    kinds.push(family);
+                }
+            }
+            if kinds.iter().all(|k| *k == Family::Str) {
+                continue; // labels have no lattice
+            }
+            let [kind] = kinds[..] else {
+                return Ok(true);
+            };
+            for (units, number, ticks) in self.base.widest_steps(name)? {
+                let step = match kind {
+                    Family::Num => number.map(Step::Num),
+                    _ => ticks.map(Step::Ticks),
+                };
+                let Some(step) = step else { continue };
+                let (mut lows, mut highs) = (vec![], vec![]);
+                for sel in sels {
+                    let Sel::Range(range) = sel else {
+                        return Ok(true);
+                    };
+                    if range.family != kind {
+                        return Ok(true);
+                    }
+                    let Some(span) = range.span(units.as_deref()) else {
+                        return Ok(true);
+                    };
+                    lows.extend(span.lo.clone());
+                    highs.extend(span.hi.clone());
+                }
+                if lows.is_empty() || highs.is_empty() {
+                    break;
+                }
+                if step.wider_than(&lows, &highs) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The row ids in presentation order: the candidates', unless a
-    /// relative selection can drop some.
+    /// relative selection or a range emptying rows can drop some.
     pub fn ordered_ids(&self) -> Result<Vec<i64>> {
         if let Some(kept) = self.kept_ids()? {
             return Ok(kept.to_vec());
         }
-        let rel = if self.spec.has_relative() {
+        let rel = if self.spec.has_relative() || self.ranges_may_empty()? {
             self.realized()?
         } else {
             self.matched()?
@@ -313,7 +446,12 @@ impl View {
         if let Some(rel) = self.realized.get() {
             return Ok(rel.len());
         }
-        if self.spec.count_needs_rows() || (self.spec.ranges() && self.base.holds_runs()?) {
+        // a range landing in a hole, or holding no sample, drops a row
+        // candidacy kept
+        if self.spec.count_needs_rows()
+            || (self.spec.ranges() && self.base.holds_runs()?)
+            || self.ranges_may_empty()?
+        {
             return Ok(self.realized()?.len());
         }
         if self.spec.has_patterns() {
@@ -510,4 +648,42 @@ pub fn meta_of(rel: &Relation) -> Meta {
         (&a.name, &a.kind, &a.units, a.relative).cmp(&(&b.name, &b.kind, &b.units, b.relative))
     });
     Meta { attrs, coords }
+}
+
+/// A coordinate's widest step, in its family's numbers.
+enum Step {
+    Num(f64),
+    Ticks(i64),
+}
+
+impl Step {
+    /// Whether the ranges, together, are narrower than the step: the least
+    /// upper bound less the greatest lower one.
+    fn wider_than(&self, lows: &[Bound], highs: &[Bound]) -> bool {
+        match self {
+            Step::Num(step) => {
+                let num = |b: &Bound| match b {
+                    Bound::Num(x) => *x,
+                    _ => f64::NAN,
+                };
+                let lo = lows.iter().map(num).fold(f64::NEG_INFINITY, f64::max);
+                let hi = highs.iter().map(num).fold(f64::INFINITY, f64::min);
+                hi - lo < *step
+            }
+            Step::Ticks(step) => {
+                let tick = |b: &Bound| match b {
+                    Bound::Ticks(t) => Some(*t as i128),
+                    _ => None,
+                };
+                let (Some(lo), Some(hi)) = (
+                    lows.iter().map(tick).collect::<Option<Vec<_>>>(),
+                    highs.iter().map(tick).collect::<Option<Vec<_>>>(),
+                ) else {
+                    return true;
+                };
+                let (lo, hi) = (lo.into_iter().max(), hi.into_iter().min());
+                matches!((lo, hi), (Some(lo), Some(hi)) if hi - lo < *step as i128)
+            }
+        }
+    }
 }

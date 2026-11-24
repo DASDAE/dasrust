@@ -2,9 +2,10 @@
 //! (`_snap_to_samples`). A bound between two samples is no label, so a
 //! row states the first and last samples inside it: on its tick lattice
 //! for times, on its float grid for numbers. An end stays the bound where
-//! neither is known, an exact fractional grid was trimmed before, the row
-//! holds no sample inside, a relative selection cut it without knowing
-//! where, or its labels are stored narrower than float64.
+//! neither is known, an exact fractional grid was trimmed before, a
+//! relative selection cut it without knowing where, or its labels are
+//! stored narrower than float64. A row holding no sample inside is
+//! dropped, since it loads none.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,9 +57,9 @@ impl Before {
 }
 
 /// Move a named coordinate's ends a selection drew onto the samples its
-/// rows keep. `source` holds the rows' ends before any selection, where
-/// the frame keeps the name's untrimmed envelopes; `unsure` the rows a
-/// relative selection could not place.
+/// rows keep, dropping the rows holding none. `source` holds the rows'
+/// ends before any selection, where the frame keeps the name's untrimmed
+/// envelopes; `unsure` the rows a relative selection could not place.
 pub fn snap(
     state: &mut State,
     name: &str,
@@ -66,6 +67,7 @@ pub fn snap(
     source: Option<&Held>,
     unsure: Option<&HashSet<usize>>,
 ) {
+    let mut keep = vec![true; state.len()];
     for c in state.columns(name) {
         let col = &state.rel.coords[c];
         let (mut lo, mut hi) = (Ends::of(&col.lo), Ends::of(&col.hi));
@@ -97,21 +99,21 @@ pub fn snap(
                 }
                 _ => None,
             };
-            let Some((new_lo, new_hi)) = found else {
-                continue;
+            let (new_lo, new_hi) = match found {
+                Some((a, b)) => (
+                    if moved.0 { a } else { now_lo },
+                    if moved.1 { b } else { now_hi },
+                ),
+                None => (now_lo, now_hi),
             };
-            let new_lo = if moved.0 { new_lo } else { now_lo };
-            let new_hi = if moved.1 { new_hi } else { now_hi };
-            // no sample inside: the row may hold nothing, and keeps its bound
-            if new_lo > new_hi {
-                continue;
-            }
+            keep[i] = new_lo <= new_hi;
             lo.set(i, &new_lo);
             hi.set(i, &new_hi);
         }
         state.rel.coords[c].lo = lo.finish();
         state.rel.coords[c].hi = hi.finish();
     }
+    state.keep(&keep);
 }
 
 /// A row as it stood before the selection.

@@ -510,8 +510,17 @@ pub fn get_gaps<'py>(
     let gaps = rep.gaps();
     if gaps.is_empty() {
         let pd = py.import("pandas")?;
-        let low = frame.get_item(&names[0])?;
-        let high = frame.get_item(&names[1])?;
+        // the rows reported, their range in its kind's dtype where the
+        // frame holds several kinds as objects (`_own_dtypes`)
+        let mut rows: Vec<usize> = rep.cells.iter().flat_map(|c| c.rows.clone()).collect();
+        rows.sort_unstable();
+        let ends = frame
+            .get_item(PyList::new(py, &names)?)?
+            .getattr("iloc")?
+            .get_item(PyList::new(py, rows)?)?;
+        let ends = python!(py, "dascore.utils.chunk_plan", "_own_dtypes")?.call1((ends, &dim))?;
+        let low = ends.get_item(&names[0])?;
+        let high = ends.get_item(&names[1])?;
         let series = |dtype: &str| {
             pd.getattr("Series")?
                 .call((), Some(&[("dtype", dtype)].into_py_dict(py)?))
@@ -519,7 +528,7 @@ pub fn get_gaps<'py>(
         let mut parts = vec![
             (names[0].clone(), low.clone()),
             (names[1].clone(), high.clone()),
-            (names[2].clone(), frame.get_item(&names[2])?),
+            (names[2].clone(), ends.get_item(&names[2])?),
             ("gap_size".into(), high.sub(&low)?),
             ("missing".into(), series("float64")?),
             ("group_id".into(), series("int64")?),

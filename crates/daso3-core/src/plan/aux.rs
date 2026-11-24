@@ -287,12 +287,8 @@ pub fn aux(
             // step, though not the values its identity describes; a
             // fractional grid's whole-tick step restates no labels
             let fractional = cells.iter().any(|c| c.grid.is_some_and(|g| g.den > 1));
-            let bare = rides
-                && !(stale || concat)
-                && steps.len() == 1
-                && single
-                && !keep
-                && !fractional;
+            let bare =
+                rides && !(stale || concat) && steps.len() == 1 && single && !keep && !fractional;
             let mut step = if rides && concat {
                 joined_step(&cells).filter(|_| !stale)
             } else {

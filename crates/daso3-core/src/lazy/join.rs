@@ -146,7 +146,7 @@ fn stacked(
             false,
             |m, out| out.push_ref(m),
         )?;
-        parts.push(Part::whole(Arc::new(Chunk::of_block(&block))));
+        parts.push(Part::whole(Arc::new(Chunk::of_block_whole(&block))));
         Ok(())
     };
     let mut offset = 0i64;

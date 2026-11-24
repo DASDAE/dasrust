@@ -222,7 +222,7 @@ pub struct Chunk {
     source: Ints,
     cast: Coded<Option<CoordDType>>,
     kept: Option<Kept>,
-    whole: Vec<Source>,
+    whole: Arc<[Source]>,
     /// Every source made, kept once a fill has made them all (`made`).
     made: OnceLock<Arc<[Source]>>,
 }
@@ -243,6 +243,7 @@ impl Chunk {
         kept: Option<Kept>,
         whole: Vec<Source>,
     ) -> Chunk {
+        let whole = Arc::from(whole);
         assert_eq!(place.len() % FIELDS, 0, "every field on every axis");
         Chunk {
             len,
@@ -259,6 +260,16 @@ impl Chunk {
     /// A block's members as columns; a large block's stored sources become
     /// columns too, a small one's are kept whole.
     pub fn of_block(block: &Block) -> Chunk {
+        Chunk::of_block_as(block, block.sources.len() > WHOLE_SOURCES)
+    }
+
+    /// A block's members as columns, its sources kept whole, as a join
+    /// copies small arrays' members: made already, they are not packed.
+    pub fn of_block_whole(block: &Block) -> Chunk {
+        Chunk::of_block_as(block, false)
+    }
+
+    fn of_block_as(block: &Block, packed: bool) -> Chunk {
         let (len, ndim) = (block.len(), block.ndim());
         let mut place = Vec::with_capacity(FIELDS * ndim);
         let columns = [
@@ -276,8 +287,7 @@ impl Chunk {
                 place.push(Ints::of(&values));
             }
         }
-        // stored sources first, as columns, where there are many
-        let packed = block.sources.len() > WHOLE_SOURCES;
+        // stored sources first, as columns, where packed
         let (mut code, mut stored, mut whole) = (vec![0usize; block.sources.len()], vec![], vec![]);
         for (s, source) in block.sources.iter().enumerate() {
             if let (true, Source::Stored(row)) = (packed, source) {
@@ -366,6 +376,9 @@ impl Chunk {
         if let Some(made) = self.made.get() {
             return Ok(Some(made));
         }
+        if self.kept.is_none() {
+            return Ok(Some(&self.whole));
+        }
         let count = self.kept.as_ref().map_or(0, Kept::len) + self.whole.len();
         if self.reads_index() || (touched < self.len && count > KEPT_SOURCES) {
             return Ok(None);
@@ -423,7 +436,7 @@ impl Chunk {
             + self.source.heap_bytes()
             + self.cast.heap_bytes()
             + self.kept.as_ref().map_or(0, Kept::heap_bytes)
-            + self.whole.capacity() * size_of::<Source>()
+            + self.whole.len() * size_of::<Source>()
     }
 }
 

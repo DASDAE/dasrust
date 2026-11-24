@@ -17,6 +17,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
+use daso3_core::plan::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
 pub struct Union {
@@ -218,6 +219,151 @@ fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Arc<
     let columns = out.getattr("columns")?;
     let sorted = python!(py, "builtins", "sorted")?.call1((columns,))?;
     Ok((out.get_item(sorted)?, rel))
+}
+
+/// Whether two spools' rows (`eq_state`) state the same (`_same_rows`): a
+/// float coordinate's ends match within twice the float allowance, as a
+/// looked-up value matches a grid label, and less than half a step, since
+/// a row restates the labels it keeps from its ends and step, where a
+/// patch cut from a longer grid counts them from its parent's start.
+fn same_rows<'py>(
+    py: Python<'py>,
+    frames: [&Bound<'py, PyAny>; 2],
+    rels: [&Relation; 2],
+) -> PyResult<bool> {
+    let columns = |f: &Bound<'py, PyAny>| -> PyResult<Vec<String>> {
+        f.getattr("columns")?.call_method0("tolist")?.extract()
+    };
+    let (names, other) = (columns(frames[0])?, columns(frames[1])?);
+    if names != other || frames[0].len()? != frames[1].len()? {
+        return Ok(false);
+    }
+    let np = crate::convert::numpy(py)?;
+    // the rows stating each coordinate's ends as floats, in both spools; a
+    // coordinate holding other kinds in some patches holds them as objects
+    let mut floats: Vec<(String, Bound<'py, PyAny>)> = vec![];
+    for name in names.iter().filter_map(|x| x.strip_suffix("_step")) {
+        let ends = [format!("{name}_min"), format!("{name}_max")];
+        if !ends.iter().all(|x| names.contains(x)) {
+            continue;
+        }
+        let mut held = np.call_method1("ones", (frames[0].len()?, "bool"))?;
+        for f in frames {
+            for end in &ends {
+                held = held.bitand(float_cells(py, &f.get_item(end)?)?)?;
+            }
+        }
+        floats.push((name.to_string(), held));
+    }
+    // the frames with those cells blanked; a column blanked whole goes, so
+    // its dtype (float32 or float64) is not compared either
+    let without = |f: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
+        let (mut whole, blanked) = (vec![], PyDict::new(py));
+        for (name, held) in &floats {
+            for end in ["min", "max"] {
+                let column = format!("{name}_{end}");
+                if held.call_method0("all")?.is_truthy()? {
+                    whole.push(column);
+                } else {
+                    let cells = f.get_item(&column)?.call_method1("mask", (held,))?;
+                    blanked.set_item(column, cells)?;
+                }
+            }
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("columns", whole)?;
+        f.call_method("drop", (), Some(&kwargs))?
+            .call_method("assign", (), Some(&blanked))
+    };
+    if !without(frames[0])?
+        .call_method1("equals", (without(frames[1])?,))?
+        .is_truthy()?
+    {
+        return Ok(false);
+    }
+    for (name, held) in &floats {
+        let mask: Vec<bool> = held.call_method0("tolist")?.extract()?;
+        let rows: Vec<usize> = (0..mask.len()).filter(|&i| mask[i]).collect();
+        let values = |f: &Bound<'py, PyAny>, column: String| -> PyResult<Vec<f64>> {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("dtype", "float64")?;
+            let cells = f.get_item(column)?.call_method1("__getitem__", (held,))?;
+            cells
+                .call_method("to_numpy", (), Some(&kwargs))?
+                .call_method0("tolist")?
+                .extract()
+        };
+        let [these, those] = frames.map(|f| {
+            Ok::<_, PyErr>([
+                values(f, format!("{name}_min"))?,
+                values(f, format!("{name}_max"))?,
+            ])
+        });
+        let (these, those) = (these?, those?);
+        let steps = values(frames[0], format!("{name}_step"))?;
+        let [one, two] = rels.map(|r| narrow(r, name));
+        for (k, &r) in rows.iter().enumerate() {
+            let step = steps[k].abs();
+            let ends = [these[0][k], these[1][k], those[0][k], those[1][k]];
+            // numpy's max: a NaN end leaves only equal ends matching
+            let biggest = match ends.iter().any(|x| x.is_nan()) {
+                true => f64::NAN,
+                false => ends.iter().map(|x| x.abs()).fold(0.0, f64::max),
+            };
+            let narrow =
+                one.get(r).copied().unwrap_or(false) || two.get(r).copied().unwrap_or(false);
+            let slack = 2.0 * precision(step, narrow, biggest, 0.0);
+            for (a, b) in [(these[0][k], those[0][k]), (these[1][k], those[1][k])] {
+                let same = a == b || (a.is_nan() && b.is_nan());
+                // never half a step apart, as on a grid at its dtype's precision
+                let apart = (a - b).abs();
+                let half = matches!(
+                    apart.partial_cmp(&(step / 2.0)),
+                    Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                );
+                let near = apart <= slack && !half;
+                if !(same || near) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Which cells of a column hold floats, NaN included (`_floats`).
+fn float_cells<'py>(py: Python<'py>, column: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let np = crate::convert::numpy(py)?;
+    let n = column.len()?;
+    let kind: String = column.getattr("dtype")?.getattr("kind")?.extract()?;
+    if kind == "f" {
+        return np.call_method1("ones", (n, "bool"));
+    }
+    if kind != "O" {
+        return np.call_method1("zeros", (n, "bool"));
+    }
+    let kinds = PyTuple::new(
+        py,
+        [python!(py, "builtins", "float")?, &np.getattr("floating")?],
+    )?;
+    let cells: Vec<bool> = column
+        .call_method0("tolist")?
+        .try_iter()?
+        .map(|x| x?.is_instance(kinds.as_any()))
+        .collect::<PyResult<_>>()?;
+    np.call_method1("array", (cells,))
+}
+
+/// Which rows of a relation store a name's labels as float32 (`_narrow`).
+fn narrow(rel: &Relation, name: &str) -> Vec<bool> {
+    use arrow_array::Array;
+    (0..rel.len())
+        .map(|i| {
+            rel.coords_named(name)
+                .find(|c| c.held(i))
+                .is_some_and(|c| c.dtype.is_valid(i) && c.dtype.value(i) == "float32")
+        })
+        .collect()
 }
 
 /// Each row's data id, where it states one: a plan output, or a row a
@@ -497,14 +643,9 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
             .unwrap_or_else(|| PyDict::new(py).into_any());
         return check.call1((mine, theirs))?.is_truthy();
     }
-    let wrap = |x: Bound<'py, PyAny>| -> PyResult<Bound<'py, PyDict>> {
-        let d = PyDict::new(py);
-        d.set_item("rows", x)?;
-        Ok(d)
-    };
     let (a, mine) = eq_state(spool)?;
     let (b, theirs) = eq_state(other)?;
-    if !check.call1((wrap(a)?, wrap(b)?))?.is_truthy()? {
+    if !same_rows(py, [&a, &b], [&mine, &theirs])? {
         return Ok(false);
     }
     // then what each row loads

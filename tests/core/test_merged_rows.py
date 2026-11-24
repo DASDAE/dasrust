@@ -1,8 +1,7 @@
 """
 A chunk's outputs of indexed files merged from their members' rows, as
-dascore merges them: no member read as a patch, so the index's lack of
-history shows, and the members loaded instead under each condition dascore
-loads them under.
+dascore merges them, no member read as a patch; and the members loaded
+instead under each condition dascore loads them under.
 """
 
 import os
@@ -24,7 +23,7 @@ START = np.datetime64("2024-01-01T00:00:00", "ns")
 def _patch(
     k: int, samples: int = 20, distance=None, unit="ns", **attrs
 ) -> dascore.Patch:
-    """The k-th of consecutive patches along time, with its own history."""
+    """The k-th of consecutive patches along time."""
     time = START + np.arange(samples) * STEP + k * samples * STEP
     time = time.astype(f"datetime64[{unit}]")
     distance = np.arange(3.0) if distance is None else distance
@@ -32,7 +31,7 @@ def _patch(
         data=np.arange(3 * samples, dtype=np.float32).reshape(3, samples) + 100 * k,
         coords={"distance": distance, "time": time},
         dims=("distance", "time"),
-        attrs={"station": "S1", "history": [f"made {k}"], **attrs},
+        attrs={"station": "S1", **attrs},
     )
 
 
@@ -49,8 +48,13 @@ def _indexed(dc, root, patches) -> "dascore.Spool":
     return dc.spool(_written(dc, root, patches)).update(progress=None)
 
 
-def _histories(patches) -> list:
-    return [list(p.attrs.history) for p in patches]
+def _outputs(dc, chunked, decoded: list) -> list:
+    """A chunk's outputs, and for daso3, how many files it decoded making them."""
+    before = daso3._engine.native_counts()[0]
+    outputs = list(chunked)
+    if dc is daso3:
+        decoded.append(daso3._engine.native_counts()[0] - before)
+    return outputs
 
 
 def _union(dc, root):
@@ -107,35 +111,36 @@ class TestFromRows:
         "kwargs",
         [{"time": None}, {"time": 0.25}, {"time": 0.3, "overlap": 0.05}],
     )
-    def test_merged_outputs_state_no_history(self, tmp_path, kwargs):
-        """A merged output states no history and warns of none differing;
-        an output of one member keeps that member's.
-        """
+    def test_outputs(self, tmp_path, kwargs):
+        """Merged outputs, and outputs of one member beside them, as dascore's."""
 
         def run(dc):
             return list(
                 _indexed(dc, tmp_path, [_patch(k) for k in range(3)]).chunk(**kwargs)
             )
 
-        outputs = both(run).value
-        assert [] in _histories(outputs)
+        both(run)
 
     @pytest.mark.parametrize("kwargs", [{"time": None}, {"time": 0.25}])
     def test_times_in_another_unit(self, tmp_path, kwargs):
         """Files counting time in microseconds merge in microseconds."""
+        decoded = []
 
         def run(dc):
             patches = [_patch(k, unit="us") for k in range(3)]
-            return list(_indexed(dc, tmp_path, patches).chunk(**kwargs))
+            return _outputs(
+                dc, _indexed(dc, tmp_path, patches).chunk(**kwargs), decoded
+            )
 
-        outputs = both(run).value
-        assert [] in _histories(outputs)
+        both(run)
+        assert decoded == [0] or kwargs["time"] is not None
 
     @pytest.mark.parametrize("why", list(FROM_ROWS))
     def test_sources(self, tmp_path, why):
         """Indexed files merge from their rows however the spool holds them."""
-        outputs = both(lambda dc: list(FROM_ROWS[why](dc, tmp_path))).value
-        assert [] in _histories(outputs)
+        decoded = []
+        both(lambda dc: _outputs(dc, FROM_ROWS[why](dc, tmp_path), decoded))
+        assert decoded == [0]
 
     def test_no_member_read(self, tmp_path):
         """Merging reads no member's metadata from its file."""
@@ -150,7 +155,7 @@ class TestFromRows:
         """Where dascore's merges of the rows and of the loaded members
         agree, the rows' merge gives what the loaded members give.
         """
-        plain = [_patch(k, distance=np.arange(3), history=[]) for k in range(3)]
+        plain = [_patch(k, distance=np.arange(3)) for k in range(3)]
 
         def chunked(dc):
             return list(_indexed(dc, tmp_path, plain).chunk(**kwargs))
@@ -188,19 +193,22 @@ def _with(dc, root, **changes):
     return _indexed(dc, root, patches)
 
 
+def _every(dc, root, change):
+    """A spool of the patches, each changed by `change`."""
+    return _indexed(dc, root, [change(_patch(k)) for k in range(3)])
+
+
 # Each a spool and what to chunk it by, under which dascore loads the members.
 LOADED = {
     "attrs the index cannot hold": (
-        lambda dc, root: _with(dc, root, big=lambda p: p.update_attrs(big=2**60 + 1)),
+        lambda dc, root: _every(dc, root, lambda p: p.update_attrs(big=2**60 + 1)),
         {"time": None},
     ),
     "a moved file's cleared ids": (_renamed, {"time": None}),
     "a file changed since it was indexed": (_touched, {"time": None}),
     "a coordinate on another dimension": (
-        lambda dc, root: _with(
-            dc,
-            root,
-            lat=lambda p: p.update_coords(latitude=("distance", np.arange(3.0))),
+        lambda dc, root: _every(
+            dc, root, lambda p: p.update_coords(latitude=("distance", np.arange(3.0)))
         ),
         {"time": None},
     ),
@@ -228,7 +236,7 @@ LOADED = {
             root,
             units=lambda p: p.update_attrs(data_units="mm"),
         ),
-        {"time": None},
+        {"time": None, "conflict": "drop"},
     ),
     "axes in another order": (
         lambda dc, root: _with(
@@ -251,18 +259,14 @@ LOADED = {
 
 class TestLoadedInstead:
     """Where a row cannot state its member, the members load as patches, as
-    dascore loads them, and a merged output keeps the first one's history.
+    dascore loads them.
     """
 
     @pytest.mark.parametrize("why", list(LOADED))
     def test_condition(self, tmp_path, why):
         """Each condition sends the merge down the loading path."""
         make, kwargs = LOADED[why]
-
-        def run(dc):
-            return list(make(dc, tmp_path).chunk(**kwargs))
-
-        outcome = both(run)
-        if outcome.error is None:
-            histories = _histories(outcome.value)
-            assert all(histories), histories
+        decoded = []
+        both(lambda dc: _outputs(dc, make(dc, tmp_path).chunk(**kwargs), decoded))
+        # members in memory have no file to decode
+        assert decoded and (decoded[0] > 0 or why == "patches in memory")

@@ -333,37 +333,70 @@ fn column<'py>(py: Python<'py>, values: &[Value]) -> PyResult<Bound<'py, PyAny>>
     frame::objects(py, items)
 }
 
-/// A coverage column as dascore's frame holds it: one dtype where its cells
-/// share one, else numbers as numpy's scalars and durations as numpy's
-/// (steps) or pandas' (gap totals), as dascore takes them from each kind's
-/// arrays; the numbers at `spanned` as Python's, a span less itself (a
-/// cell without gaps) of pandas' minimum and maximum.
+/// A coverage column as dascore's frame holds it, from each kind's arrays:
+/// steps as numpy's scalars typed as pandas types them (a missing duration
+/// in the unit `nat` gives its cell); gap totals of one dtype where their
+/// cells share one, else numbers as numpy's and durations as pandas', the
+/// numbers at `spanned` as Python's, a span less itself (a cell without
+/// gaps) of pandas' minimum and maximum.
 fn arrayed<'py>(
     py: Python<'py>,
     values: &[Value],
-    numpy_durations: bool,
+    nat: Option<&[&str]>,
     spanned: &[bool],
 ) -> PyResult<Bound<'py, PyAny>> {
-    let one = column(py, values)?;
-    if !one.getattr("dtype")?.getattr("kind")?.eq("O")? {
-        return Ok(one);
+    if nat.is_none() {
+        let one = column(py, values)?;
+        if !one.getattr("dtype")?.getattr("kind")?.eq("O")? {
+            return Ok(one);
+        }
     }
     let np = numpy(py)?;
     let items = values
         .iter()
         .zip(spanned.iter().chain(std::iter::repeat(&false)))
-        .map(|(v, &spanned)| match v {
-            Value::Float(x) if spanned => Ok(x.into_pyobject(py)?.into_any()),
-            Value::Duration(Some(t)) if numpy_durations => {
-                np.getattr("timedelta64")?.call1((*t, "ns"))
+        .enumerate()
+        .map(|(k, (v, &spanned))| match (v, nat) {
+            (Value::Float(x), _) if spanned => Ok(x.into_pyobject(py)?.into_any()),
+            (Value::Duration(Some(t)), Some(_)) => np.getattr("timedelta64")?.call1((*t, "ns")),
+            (Value::Duration(None), Some(units)) => {
+                np.getattr("timedelta64")?.call1(("NaT", units[k]))
             }
-            Value::Duration(Some(t)) => python!(py, "pandas", "Timedelta")?.call1((*t,)),
-            Value::Float(x) => np.getattr("float64")?.call1((*x,)),
-            Value::Int(x) => np.getattr("int64")?.call1((*x,)),
+            (Value::Duration(Some(t)), None) => python!(py, "pandas", "Timedelta")?.call1((*t,)),
+            (Value::Float(x), _) => np.getattr("float64")?.call1((*x,)),
+            (Value::Int(x), _) => np.getattr("int64")?.call1((*x,)),
             _ => python!(py, "pandas", "NaT").cloned(),
         })
         .collect::<PyResult<Vec<_>>>()?;
-    frame::objects(py, items)
+    match nat {
+        Some(_) => python!(py, "pandas", "Series")?.call1((PyList::new(py, items)?,)),
+        None => frame::objects(py, items),
+    }
+}
+
+/// The unit of each cell's missing step: dascore holds each kind's steps
+/// in its own dtype (`_as_kind`), and steps the frame holds as objects,
+/// missing throughout a kind's rows, coerce to seconds.
+fn nat_units(frame: &Bound<'_, PyAny>, rep: &Report, column: &str) -> PyResult<Vec<&'static str>> {
+    let steps = frame.get_item(column)?;
+    let objects = steps.getattr("dtype")?.getattr("kind")?.eq("O")?;
+    let stated: Vec<bool> = steps
+        .call_method0("notna")?
+        .call_method0("tolist")?
+        .extract()?;
+    let mut stepped = vec![];
+    for cell in rep
+        .cells
+        .iter()
+        .filter(|c| c.rows.iter().any(|&i| stated[i]))
+    {
+        stepped.push(cell.family);
+    }
+    let unit = |c: &Cell| match objects && !stepped.contains(&c.family) {
+        true => "s",
+        false => "ns",
+    };
+    Ok(rep.cells.iter().map(unit).collect())
 }
 
 /// A label of a cell as the frame holds it; integers counted in ticks are
@@ -675,7 +708,7 @@ pub fn get_coverage<'py>(
     }
     let [lo, hi, steps, span, total] = columns;
     let span = column(py, &span)?;
-    let total = arrayed(py, &total, false, &gapless)?;
+    let total = arrayed(py, &total, None, &gapless)?;
     let covered = span.sub(&total)?;
     let to_float = python!(py, "dascore.utils.time", "to_float")?;
     // seconds of durations, the floats as they are
@@ -702,7 +735,10 @@ pub fn get_coverage<'py>(
     let mut out = vec![
         (names[0].clone(), column(py, &lo)?),
         (names[1].clone(), column(py, &hi)?),
-        (names[2].clone(), arrayed(py, &steps, true, &[])?),
+        (
+            names[2].clone(),
+            arrayed(py, &steps, Some(&nat_units(&frame, &rep, &names[2])?), &[])?,
+        ),
         ("span".into(), span),
         ("gap_total".into(), total),
         ("covered".into(), covered),

@@ -252,3 +252,47 @@ class TestRiderIdentity:
             return out.get_contents(), list(out)
 
         both(planned)
+
+
+def _coverage_of(*kinds):
+    """The time coverage of patches holding time of these kinds."""
+    ms = np.timedelta64(1, "ms")
+    labels = {
+        "durations": np.array([0, 1, 3, 4]) * ms + np.timedelta64(1, "s"),
+        "dates": np.datetime64("2024-01-02", "ns") + np.array([0, 1, 3, 4]) * ms,
+        "numbers": np.array([0.1, 0.5, 1.5]),
+        "number grid": np.arange(3) * 0.1,
+    }
+
+    def coverage(dc):
+        patches = [
+            dc.Patch(
+                data=np.zeros(len(labels[k])),
+                coords={"time": labels[k]},
+                dims=("time",),
+            )
+            for k in kinds
+        ]
+        return dc.spool(patches).get_coverage("time")
+
+    return coverage
+
+
+class TestCoverageSteps:
+    """Coverage of rows of several kinds states each missing step as its
+    kind's array holds it.
+    """
+
+    @pytest.mark.parametrize(
+        "kinds",
+        [
+            ("durations", "numbers"),
+            ("durations", "number grid"),
+            ("dates", "durations"),
+            ("durations", "numbers", "number grid"),
+            ("numbers", "number grid"),
+        ],
+    )
+    def test_missing_steps(self, kinds):
+        """Times with no step beside other kinds."""
+        both(_coverage_of(*kinds))

@@ -261,47 +261,73 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
     })
 }
 
-/// A file a fill reads, opened at most once each way: as bytes, for plain
-/// reads by the offsets its sources record, with its stat then; and
-/// parsed, for its kernel.
+/// A file a fill reads, opened at most once each way while it is held: as
+/// bytes, for plain reads by the offsets its sources record, with its stat
+/// then; and parsed, for its kernel.
 #[derive(Default)]
 struct Opened {
     plain: OnceLock<Option<(std::fs::File, Stat)>>,
     parsed: OnceLock<Result<Arc<File>>>,
 }
 
+/// The most files a fill holds open; the one used longest ago is let go
+/// for another, and opened again if it is read again.
+const HELD_FILES: usize = 64;
+
+/// The files a fill holds, each with when it was last asked for.
+#[derive(Default)]
+struct Held {
+    files: HashMap<PathBuf, (Arc<Opened>, u64)>,
+    clock: u64,
+}
+
+impl Held {
+    /// The file at a path, held from now on, opened or not.
+    fn get(&mut self, path: &Path) -> Arc<Opened> {
+        self.clock += 1;
+        let now = self.clock;
+        if let Some((found, used)) = self.files.get_mut(path) {
+            *used = now;
+            return found.clone();
+        }
+        if self.files.len() >= HELD_FILES {
+            let oldest = self.files.iter().min_by_key(|(_, (_, used))| *used);
+            if let Some(path) = oldest.map(|(p, _)| p.clone()) {
+                self.files.remove(&path);
+            }
+        }
+        let made = Arc::new(Opened::default());
+        self.files.insert(path.to_path_buf(), (made.clone(), now));
+        made
+    }
+}
+
 /// The kernels a fill may read stored members with, and the files they
-/// opened, each once per fill.
+/// opened.
 #[derive(Default)]
 pub struct Natives {
     /// The (format, version) pairs read natively, uppercased formats.
     pub formats: Vec<(String, String)>,
-    files: Mutex<HashMap<PathBuf, Arc<Opened>>>,
+    held: Mutex<Held>,
 }
 
 impl Natives {
     pub fn new(formats: Vec<(String, String)>) -> Natives {
         Natives {
             formats,
-            files: Mutex::new(HashMap::new()),
+            held: Mutex::default(),
         }
     }
 
     /// Hold an open file, so a read reuses it.
     pub fn hold(&self, file: Arc<File>) {
-        let opened = Opened::default();
         let path = file.path.clone();
-        opened.parsed.get_or_init(|| Ok(file));
-        locked(&self.files).insert(path, Arc::new(opened));
+        self.opened(&path).parsed.get_or_init(|| Ok(file));
     }
 
     /// The fill's file at a path, opened or not.
     fn opened(&self, path: &Path) -> Arc<Opened> {
-        let mut files = locked(&self.files);
-        match files.get(path) {
-            Some(found) => found.clone(),
-            None => files.entry(path.to_path_buf()).or_default().clone(),
-        }
+        locked(&self.held).get(path)
     }
 
     fn file(&self, path: &Path) -> Result<Arc<File>> {
@@ -395,6 +421,26 @@ mod tests {
     use super::*;
     use crate::lazy::source::{OnChange, stat_of};
     use crate::values::DType;
+
+    #[test]
+    fn held_files_let_the_oldest_go() {
+        let mut held = Held::default();
+        let path = |i: usize| PathBuf::from(format!("f{i}"));
+        let first = held.get(&path(0));
+        for i in 1..HELD_FILES {
+            held.get(&path(i));
+        }
+        // asked again, the first is the newest
+        assert!(Arc::ptr_eq(&first, &held.get(&path(0))));
+        held.get(&path(HELD_FILES));
+        assert_eq!(held.files.len(), HELD_FILES);
+        assert!(!held.files.contains_key(&path(1)));
+        assert!(Arc::ptr_eq(&first, &held.get(&path(0))));
+        // one let go is opened again
+        let again = held.get(&path(1));
+        assert!(!Arc::ptr_eq(&again, &held.get(&path(0))));
+        assert_eq!(held.files.len(), HELD_FILES);
+    }
 
     #[test]
     fn plain_reads_need_the_stat_their_source_records() {

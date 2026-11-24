@@ -278,6 +278,29 @@ class TestJudgedFormats:
         assert {x.upper() for x in asked} == {"DASDAE"}
 
 
+class TestHeldFiles:
+    """A fill holds some files open at once, and opens again one it let go."""
+
+    def test_more_files_than_are_held(self, tmp_path):
+        """
+        70 files' sources stating no offsets, the first read again last:
+        each reads natively, the first twice, as dascore reads them.
+        """
+        patch = dascore.get_example_patch("random_das", shape=(4, 10))
+        sources, arrays = [], []
+        for i in range(70):
+            path = tmp_path / f"f{i}.h5"
+            dascore.write(patch.new(data=patch.data + i), path, "DASDAE")
+            (meta,) = dascore.scan_payloads(path, progress=None)
+            sources.append(meta._source)
+            arrays.append(patch.data + i)
+        recipe = Recipe.from_sources([*sources, sources[0]], axis=1)
+        before = daso3._engine.native_counts()[1]
+        out = np.asarray(LazyArray(recipe))
+        assert np.array_equal(out, np.concatenate([*arrays, arrays[0]], axis=1))
+        assert daso3._engine.native_counts()[1] - before == 71
+
+
 class TestDetached:
     """A fill lets other Python threads run."""
 

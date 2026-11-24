@@ -144,6 +144,18 @@ impl Relation {
         self.attrs.iter().filter(move |a| &*a.name == name)
     }
 
+    /// Whether the presented frame has a column for an attr: some row states
+    /// it (not null, NaN or ""), as the index of the patches the rows load
+    /// would hold it, or it is an id every patch carries
+    /// (`_without_unstated_attrs`).
+    pub fn frames_attr(&self, name: &str) -> bool {
+        let n = self.len();
+        matches!(name, "origin_id" | "data_id")
+            || self
+                .attrs_named(name)
+                .any(|a| (0..n).any(|i| a.values.states(i)))
+    }
+
     /// The families the presented frame shows a name's envelopes in, by
     /// these rows (a view's candidates): `time` and `distance` show their
     /// hot family alone where any row states its envelope in it and no

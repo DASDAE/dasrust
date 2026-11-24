@@ -221,7 +221,7 @@ const BASE: [&str; 5] = [
 ];
 
 /// The names of the frame's columns a group may name: its base columns,
-/// each shown coordinate's envelope columns, and the attrs.
+/// each shown coordinate's envelope columns, and the attrs it frames.
 pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
     let mut out: Vec<String> = BASE.iter().map(|x| x.to_string()).collect();
     for name in ["time", "distance"] {
@@ -240,7 +240,7 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
         }
     }
     for a in &rel.attrs {
-        if !out.iter().any(|x| **x == *a.name) {
+        if !out.iter().any(|x| **x == *a.name) && rel.frames_attr(&a.name) {
             out.push(a.name.to_string());
         }
     }

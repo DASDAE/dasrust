@@ -59,6 +59,16 @@ impl AttrValues {
         }
     }
 
+    /// Whether row `i` states a value: not null, NaN or "".
+    pub fn states(&self, i: usize) -> bool {
+        match self {
+            AttrValues::Num(a) => a.is_valid(i) && !a.value(i).is_nan(),
+            AttrValues::Str(a) => a.is_valid(i) && !a.value(i).is_empty(),
+            AttrValues::Bool(a) => a.is_valid(i),
+            AttrValues::Ticks(a) => a.is_valid(i),
+        }
+    }
+
     fn take(&self, i: &UInt32Array) -> AttrValues {
         match self {
             AttrValues::Num(a) => AttrValues::Num(take(a, i)),

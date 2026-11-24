@@ -609,10 +609,14 @@ pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAn
             }
         }
     }
-    // attrs, an attr named as a column the frame holds left out
+    // attrs, an attr named as a column the frame holds left out, and one no
+    // row states (`Relation::frames_attr`)
     let clobbered = collisions(rel, cands);
     for name in attr_names(rel) {
         if clobbered.iter().any(|c| **c == *name) {
+            continue;
+        }
+        if !rel.frames_attr(&name) {
             continue;
         }
         let parts: Vec<_> = rel.attrs_named(&name).collect();

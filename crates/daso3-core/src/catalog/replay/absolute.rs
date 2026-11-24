@@ -24,7 +24,7 @@ pub fn replay(state: &mut State, name: &str, range: &CoordRange) {
         for i in (0..n).filter(|&i| col.held(i)) {
             let units = col.units.is_valid(i).then(|| col.units.value(i));
             // a family the frame does not show has no envelope to meet
-            let span = match (shown && col.family == range.family, range.span(units)) {
+            let span = match (shown, range.span_for(col.family, units)) {
                 (true, Some(span)) if overlaps(col, i, span) => span,
                 _ => {
                     keep[i] = false;

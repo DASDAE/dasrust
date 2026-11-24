@@ -217,6 +217,15 @@ fn lower_coord(out: &mut Where, pred: &CoordPred, span: Option<i64>) {
                     let (c, p) = span_clauses(&range.native, range.family);
                     conditions.extend(c);
                     params.extend(p);
+                    if let Some(times) = &range.times {
+                        // numbers meet definitions held as times, in seconds
+                        // (`_numbers_on_times`)
+                        let numbers = conditions.split_off(1).join(" AND ");
+                        let (mut c, p) = span_clauses(times, Family::Time);
+                        c.insert(0, "cd.value_kind = 'time'".into());
+                        conditions.push(format!("(({numbers}) OR ({}))", c.join(" AND ")));
+                        params.extend(p);
+                    }
                 }
                 Some(units) => {
                     let mut branches = vec!["cd.units IS NULL".to_string()];
@@ -272,6 +281,7 @@ mod tests {
             family: Family::Time,
             native,
             by_unit: None,
+            times: None,
         };
         vec![Pred::Coord(CoordPred {
             name: "time".into(),

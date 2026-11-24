@@ -133,6 +133,7 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
                     hi: Some(hi.clone()),
                 },
                 by_unit: None,
+                times: None,
             }),
         )],
         samples: false,

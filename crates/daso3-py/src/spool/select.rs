@@ -280,6 +280,45 @@ fn bound_of(family: Family, v: &Bound<'_, PyAny>) -> PyResult<Option<End>> {
     }))
 }
 
+/// A bare number range's bounds on a coordinate held as times, in
+/// nanoseconds (`_numbers_on_times`): `Patch.select` reads a number on a
+/// datetime as seconds since 1970 and on a duration as seconds, the same
+/// count. A bound past what nanoseconds hold opens its side, or leaves no
+/// time inside the range (None), as its sign says; an infinity opens it.
+fn numbers_on_times(
+    py: Python<'_>,
+    lo: &Bound<'_, PyAny>,
+    hi: &Bound<'_, PyAny>,
+) -> PyResult<Option<Span>> {
+    let np = crate::convert::numpy(py)?;
+    let to_timedelta = python!(py, "dascore.utils.time", "to_timedelta64")?;
+    let mut ends = [None, None];
+    for (k, (bound, side)) in [(lo, -1.0), (hi, 1.0)].into_iter().enumerate() {
+        if bound.is_none() {
+            continue;
+        }
+        let duration = match to_timedelta.call1((bound,)) {
+            Ok(d) => d,
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
+                let sign: f64 = np.call_method1("sign", (bound,))?.extract()?;
+                if sign == side {
+                    continue;
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        if np.call_method1("isnat", (&duration,))?.is_truthy()? {
+            continue;
+        }
+        let ns = duration.call_method1("astype", ("m8[ns]",))?;
+        let ticks: i64 = ns.call_method1("astype", ("int64",))?.extract()?;
+        ends[k] = Some(End::Ticks(ticks));
+    }
+    let [lo, hi] = ends;
+    Ok(Some(Span { lo, hi }))
+}
+
 /// The units a coordinate is stored under, as the index states them.
 fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Option<String>>> {
     let mut out = vec![];
@@ -312,6 +351,11 @@ fn coord_range(
     }
     if kinds.is_empty() {
         kinds = vec!["time".into(), "num".into(), "str".into()];
+    }
+    // times take numbers too, as seconds (`_numbers_on_times`)
+    let timed = kinds.iter().any(|k| k == "time");
+    if timed && !kinds.iter().any(|k| k == "num") {
+        kinds.push("num".into());
     }
     let kind_set = PySet::new(py, &kinds)?;
     let out = query.getattr("_range_bounds")?.call1((value, &kind_set))?;
@@ -347,10 +391,15 @@ fn coord_range(
         }
     }
     if query_units.is_empty() {
+        let times = match family == Family::Num && timed {
+            true => numbers_on_times(py, &lo, &hi)?,
+            false => None,
+        };
         let range = CoordRange {
             family,
             native,
             by_unit: None,
+            times,
         };
         return Ok(Range {
             candidacy: range.clone(),
@@ -403,6 +452,7 @@ fn coord_range(
         family,
         native: native.clone(),
         by_unit: Some(by_unit),
+        times: None,
     };
     // the load reads the range per row unit as dascore's canonical form
     let canonical = python!(py, "dascore.utils.misc", "_canonical_range")?.call1((value,))?;
@@ -425,6 +475,7 @@ fn coord_range(
             family,
             native: span(magnitudes),
             by_unit: Some(by_unit),
+            times: None,
         }
     };
     Ok(Range { candidacy, replay })

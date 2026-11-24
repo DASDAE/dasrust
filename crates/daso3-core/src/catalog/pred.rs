@@ -74,9 +74,24 @@ pub struct CoordRange {
     /// Bounds converted to each compatible stored unit. Some only for a
     /// unit-bearing range, whose rows of other units are not candidates.
     pub by_unit: Option<Vec<(Arc<str>, Span)>>,
+    /// A bare range of numbers' bounds on rows holding the coordinate as
+    /// times, in nanoseconds: `Patch.select` reads a number on a datetime
+    /// as seconds since 1970 and on a duration as seconds, the same count
+    /// (`_numbers_on_times`). None where no time is inside the range.
+    pub times: Option<Span>,
 }
 
 impl CoordRange {
+    /// The bounds that apply to a row holding the coordinate in `family`
+    /// and these units, None where the row cannot match.
+    pub fn span_for(&self, family: Family, units: Option<&str>) -> Option<&Span> {
+        if family == self.family {
+            return self.span(units);
+        }
+        let timed = self.family == Family::Num && matches!(family, Family::Time | Family::Dur);
+        self.times.as_ref().filter(|_| timed)
+    }
+
     /// The bounds that apply to a row of these units, None where the row
     /// cannot match.
     pub fn span(&self, units: Option<&str>) -> Option<&Span> {
@@ -234,11 +249,16 @@ pub fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
             *keep = match &pred.test {
                 // a unit-bearing range leaves rows without units to the
                 // replay, as SQL does
-                CoordTest::Overlap(range) => {
-                    range.family == col.family
-                        && ((range.by_unit.is_some() && units.is_none_or(str::is_empty))
-                            || range.span(units).is_some_and(|s| overlaps(col, i, s)))
-                }
+                CoordTest::Overlap(range) => match range.span_for(col.family, units) {
+                    _ if range.family == col.family
+                        && range.by_unit.is_some()
+                        && units.is_none_or(str::is_empty) =>
+                    {
+                        true
+                    }
+                    Some(span) => overlaps(col, i, span),
+                    None => false,
+                },
                 CoordTest::Exists { not_str, units: ok } => {
                     !(*not_str && col.family == Family::Str)
                         && match (ok, units) {

@@ -209,7 +209,7 @@ pub fn spool_restore<'py>(
             for (k, v) in held.iter() {
                 patches.insert(k.extract::<String>()?, v.unbind());
             }
-            Source::Live(Arc::new(Live { patches }))
+            Source::Live(Arc::new(Live::held(patches)))
         }
         "plan" => restore_plan(&given, &rel)?,
         _ => {

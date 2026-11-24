@@ -347,6 +347,63 @@ impl Base for Memory {
     }
 }
 
+/// A memory base its holder builds on first use, as dascore's catalog of
+/// patches builds its frame: what holds it fills it before a view reads it.
+#[derive(Default)]
+pub struct Deferred {
+    built: OnceLock<Memory>,
+}
+
+impl Deferred {
+    /// The base built, `make` run only the first time.
+    pub fn get_or_build<E>(
+        &self,
+        make: impl FnOnce() -> std::result::Result<Memory, E>,
+    ) -> std::result::Result<&Memory, E> {
+        if let Some(built) = self.built.get() {
+            return Ok(built);
+        }
+        let made = make()?;
+        Ok(self.built.get_or_init(|| made))
+    }
+
+    pub fn is_built(&self) -> bool {
+        self.built.get().is_some()
+    }
+
+    fn built(&self) -> Result<&Memory> {
+        self.built.get().ok_or_else(|| {
+            crate::error::Error::new(
+                crate::error::Kind::Assertion,
+                "a deferred base is built before it is read",
+                vec![],
+            )
+        })
+    }
+}
+
+impl Base for Deferred {
+    fn meta(&self) -> Result<Meta> {
+        self.built()?.meta()
+    }
+
+    fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
+        self.built()?.candidates(preds, ids)
+    }
+
+    fn variants(&self) -> Result<Variants> {
+        self.built()?.variants()
+    }
+
+    fn default_order(&self) -> Option<Order> {
+        None
+    }
+
+    fn holds_runs(&self) -> Result<bool> {
+        self.built()?.holds_runs()
+    }
+}
+
 /// What a sort needs to know of a relation's coordinates.
 pub fn variants_of(rel: &Relation) -> Variants {
     let mut kinds: Vec<(Arc<str>, Vec<&'static str>)> = vec![];

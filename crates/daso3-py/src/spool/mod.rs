@@ -191,8 +191,10 @@ impl State {
     /// A directory's index brought up to date where its first update
     /// never ran.
     fn ensure(&self, py: Python<'_>) -> PyResult<()> {
-        let Source::Directory(dir) = &self.source else {
-            return Ok(());
+        let dir = match &self.source {
+            Source::Directory(dir) => dir,
+            Source::Live(live) => return live.build(py),
+            _ => return Ok(()),
         };
         if directory::ensure(py, dir)? {
             // the caches are made after the first update, at its revision
@@ -299,6 +301,19 @@ impl State {
             .retain(|a| !collided.iter().any(|c| **c == *a.name));
         self.warn_collided(py, collided)?;
         Ok(Arc::new(framed))
+    }
+
+    /// A root spool of patches no view was made of, whose rows were never
+    /// built: its patches' paths as given, which its length, iteration and
+    /// reads by position answer from (`_cold_live_values`).
+    fn cold(&self) -> Option<(&Live, &[String])> {
+        let Source::Live(live) = &self.source else {
+            return None;
+        };
+        if self.is_view || self.viewed.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some((live, live.cold()?))
     }
 
     /// The rows a read of the patches goes through: a root spool of
@@ -544,10 +559,11 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     python!(py, "builtins", "type")?.call1(("Spool", PyTuple::new(py, [base])?, ns))
 }
 
-/// The state of a memory spool of these patches.
+/// The state of a memory spool of these patches, its rows built on first use.
 fn memory_state(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<State> {
-    let (live, base) = memory::build(py, patches)?;
-    let view = View::new(Arc::new(base), Spec::default());
+    let live = memory::registry(py, patches)?;
+    let base = live.deferred.clone().expect("a registry defers its base");
+    let view = View::new(base, Spec::default());
     Ok(State::new(
         view,
         Source::Live(Arc::new(live)),
@@ -602,6 +618,9 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
 fn spool_len(spool: &Bound<'_, PyAny>) -> PyResult<usize> {
     let s = state(spool)?;
     s.get().check(spool.py())?;
+    if let Some((_, given)) = s.get().cold() {
+        return Ok(given.len());
+    }
     s.get().engine(spool.py(), |v| v.len())
 }
 
@@ -691,12 +710,22 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
     let py = spool.py();
     let s = state(spool)?;
     s.get().check(py)?;
-    let rel = s.get().read_rows(py)?;
+    let cold = s.get().cold().map(|(live, given)| {
+        given
+            .iter()
+            .map(|path| live.patches[path].clone_ref(py))
+            .collect()
+    });
+    let rel = match cold {
+        Some(_) => None,
+        None => Some(s.get().read_rows(py)?),
+    };
     Bound::new(
         py,
         Patches {
             state: s.unbind(),
             rows: rel,
+            cold,
             next: Mutex::new(0),
         },
     )
@@ -707,7 +736,9 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
 #[pyclass(module = "daso3._engine")]
 pub struct Patches {
     state: Py<State>,
-    rows: Arc<daso3_core::relation::Relation>,
+    /// The rows read, or for a cold spool none, its patches as given.
+    rows: Option<Arc<daso3_core::relation::Relation>>,
+    cold: Option<Vec<Py<PyAny>>>,
     next: Mutex<usize>,
 }
 
@@ -719,11 +750,15 @@ impl Patches {
 
     /// Stop early: no further patch is read.
     fn close(&self) {
-        *locked(&self.next) = self.rows.len();
+        *locked(&self.next) = usize::MAX;
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.state)
+        visit.call(&self.state)?;
+        for p in self.cold.iter().flatten() {
+            visit.call(p)?;
+        }
+        Ok(())
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
@@ -731,13 +766,20 @@ impl Patches {
             let index = {
                 let mut next = locked(&self.next);
                 let i = *next;
-                *next += 1;
+                *next = next.saturating_add(1);
                 i
             };
-            if index >= self.rows.len() {
+            let rows = match (&self.rows, &self.cold) {
+                (Some(rows), _) => rows,
+                (None, cold) => {
+                    let found = cold.as_ref().and_then(|c| c.get(index));
+                    return Ok(found.map(|p| p.clone_ref(py)));
+                }
+            };
+            if index >= rows.len() {
                 return Ok(None);
             }
-            match load::presented(py, self.state.get(), &self.rows, index) {
+            match load::presented(py, self.state.get(), rows, index) {
                 Ok(p) => return Ok(Some(p.unbind())),
                 Err(e) if e.is_instance_of::<PyIndexError>(py) && load::missing(py, &e)? => {
                     let msg = format!(
@@ -793,6 +835,14 @@ fn spool_getitem<'py>(
     let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
     let out_of_bounds =
         || PyIndexError::new_err(format!("index of [{}] is out of bounds for spool.", item));
+    if let Some((live, given)) = s.get().cold() {
+        let n = given.len() as i64;
+        let at = if index < 0 { index + n } else { index };
+        let path = (0..n).contains(&at).then(|| &given[at as usize]);
+        return path
+            .map(|p| live.patches[p].bind(py).clone())
+            .ok_or_else(out_of_bounds);
+    }
     if let Some(found) = by_position(py, s.get(), index)? {
         return found.ok_or_else(out_of_bounds);
     }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
-use daso3_core::catalog::view::Memory;
+use daso3_core::catalog::view::{Deferred, Memory};
 use daso3_core::coords::Coord;
 use daso3_core::index::ingest;
 use daso3_core::index::names::{RESERVED, SKIPPED, sanitize};
@@ -22,9 +22,38 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
 use crate::manager::Manager;
 
-/// The patches a memory spool holds, by `memorypatch://` path.
+/// The patches a memory spool holds, by `memorypatch://` path, and, for
+/// one built from patches, their paths in the order given and its base,
+/// built on first use.
 pub struct Live {
     pub patches: HashMap<String, Py<PyAny>>,
+    pub given: Vec<String>,
+    pub deferred: Option<Arc<Deferred>>,
+}
+
+impl Live {
+    /// The registry of patches whose base is built elsewhere.
+    pub fn held(patches: HashMap<String, Py<PyAny>>) -> Live {
+        Live {
+            patches,
+            given: vec![],
+            deferred: None,
+        }
+    }
+
+    /// The patches as given, while the base is not built (`_cold_live_values`).
+    pub fn cold(&self) -> Option<&[String]> {
+        let deferred = self.deferred.as_ref()?;
+        (!deferred.is_built()).then_some(&self.given[..])
+    }
+
+    /// The base built, where it is deferred.
+    pub fn build(&self, py: Python<'_>) -> PyResult<()> {
+        if let Some(deferred) = &self.deferred {
+            deferred.get_or_build(|| relation(py, self))?;
+        }
+        Ok(())
+    }
 }
 
 /// An attr value, typed as the index types it.
@@ -139,31 +168,45 @@ struct Fill {
     dtype: Vec<Option<Arc<str>>>,
 }
 
-/// The relation and registry of a memory spool's patches, each distinct
-/// instance once, in the order given.
-pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, Memory)> {
+/// The registry of a memory spool's patches, each distinct instance once,
+/// in the order given, its base built on first use.
+pub fn registry(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<Live> {
     let daso3_patch = python!(py, "daso3.core.patch", "Patch")?;
     let mut live: HashMap<String, Py<PyAny>> = HashMap::new();
-    let mut order: Vec<(String, Bound<'_, PyAny>)> = vec![];
+    let mut given: Vec<String> = vec![];
     // each instance once, a dascore patch converted once however often given
     let mut converted: HashMap<String, Bound<'_, PyAny>> = HashMap::new();
     for p in patches {
-        let given: String = p.getattr("_instance_id")?.extract()?;
+        let instance: String = p.getattr("_instance_id")?.extract()?;
         let p = if p.is_instance(daso3_patch)? {
             p
-        } else if let Some(done) = converted.get(&given) {
+        } else if let Some(done) = converted.get(&instance) {
             done.clone()
         } else {
             let out = crate::patch::from_dascore(&p)?;
-            converted.insert(given, out.clone());
+            converted.insert(instance, out.clone());
             out
         };
         let id: String = p.getattr("_instance_id")?.extract()?;
         let path = format!("memorypatch://{id}");
-        if live.insert(path.clone(), p.clone().unbind()).is_none() {
-            order.push((path, p));
+        if live.insert(path.clone(), p.unbind()).is_none() {
+            given.push(path);
         }
     }
+    Ok(Live {
+        patches: live,
+        given,
+        deferred: Some(Arc::new(Deferred::default())),
+    })
+}
+
+/// The base of a memory spool's patches: a row for each, in the order given.
+fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
+    let order: Vec<(&String, Bound<'_, PyAny>)> = live
+        .given
+        .iter()
+        .map(|path| (path, live.patches[path].bind(py).clone()))
+        .collect();
     let n = order.len();
     let limit = crate::py::max_index_runs(py)?;
     let mut defs = Defs::default();
@@ -207,7 +250,7 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
                 name
             }
         };
-        fill.0.push(Some(path.clone()));
+        fill.0.push(Some((*path).clone()));
         fill.1.push(Some(key));
         fill.2.push(Some(dims.join(",")));
         fill.3.push(Some(dtype));
@@ -339,5 +382,5 @@ pub fn build(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<(Live, 
         defs: Arc::new(defs),
         side: Arc::new(Side::default()),
     };
-    Ok((Live { patches: live }, Memory::of(relation)))
+    Ok(Memory::of(relation))
 }

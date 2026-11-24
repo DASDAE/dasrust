@@ -167,6 +167,24 @@ class TestMemory:
         """What dascore refuses, daso3 refuses alike."""
         both(lambda dc: call(dc.spool(_patches(dc))))
 
+    def test_reads_before_and_after_its_rows(self):
+        """Length, reads by position and iteration give the patches as
+        given, each instance once, before the rows are built and after.
+        """
+
+        def reads(dc):
+            patches = _patches(dc)
+            spool = dc.spool([patches[2], patches[0], patches[2], patches[1]])
+            cold = [len(spool), spool[0], spool[-1], list(spool)]
+            spool.get_contents()
+            return [*cold, len(spool), spool[0], spool[-1], list(spool)]
+
+        both(reads)
+        patches = _patches(daso3)
+        spool = daso3.spool(patches[::-1])
+        assert spool[0] is patches[-1]
+        assert all(x is y for x, y in zip(spool, patches[::-1], strict=True))
+
     def test_spool_refusals(self):
         """spool() refuses what dascore's refuses."""
         both(lambda dc: dc.spool())

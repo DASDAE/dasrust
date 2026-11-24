@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use daso3_core::lazy::source::Plain;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -109,7 +110,8 @@ fn read<'py>(
         true => {
             let snap = ingest::snap_names(&snap)?;
             let at = (index, (&snap, &snap), max_shift);
-            Some(stamp::ids(&file, reader, patch.source.key(), &stated, at))
+            let place = stamp::Place::of(&file);
+            Some(stamp::ids(&place, reader, patch.source.key(), &stated, at))
         }
         false => None,
     };
@@ -148,10 +150,19 @@ fn read<'py>(
         &data_id,
     )?;
     // the rows the kernel found, where the source states none, are read
-    // by their offsets while the file stays as it was read
-    let found = plain
-        .filter(|(_, extent)| extent.iter().map(|&n| n as i64).eq(shape.iter().copied()))
-        .map(|(layout, _)| (layout, file.stat));
+    // by their offsets while the file is the one read, unchanged
+    let found = match (plain, file.identity) {
+        (Some((layout, extent)), Some(identity))
+            if extent.iter().map(|&n| n as i64).eq(shape.iter().copied()) =>
+        {
+            Some(Plain {
+                layout,
+                stat: file.stat,
+                identity,
+            })
+        }
+        _ => None,
+    };
     let data = Bound::new(py, LazyArray::found(&source, found)?)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", data)?;

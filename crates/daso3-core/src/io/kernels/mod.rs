@@ -31,7 +31,7 @@ use crate::coords::string::StringCoord;
 use crate::io::file::read_exact_at;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
 use crate::lazy::fill::Readers;
-use crate::lazy::source::{Layout, Stat, Stored, stat_of_open};
+use crate::lazy::source::{Identity, Layout, Stat, Stored, identity_of_open, stat_of_open};
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::pool::locked;
@@ -266,7 +266,7 @@ pub fn kernel(format: &str, version: &str) -> Option<&'static dyn Kernel> {
 /// then; and parsed, for its kernel.
 #[derive(Default)]
 struct Opened {
-    plain: OnceLock<Option<(std::fs::File, Stat)>>,
+    plain: OnceLock<Option<(std::fs::File, Stat, Option<Identity>)>>,
     parsed: OnceLock<Result<Arc<File>>>,
 }
 
@@ -338,9 +338,10 @@ impl Natives {
         self.opened(path).parsed.get_or_init(parse).clone()
     }
 
-    /// Read a window by the byte offsets its source records, with no parse:
-    /// false where it records none, or the file's stat is not the one it
-    /// records, before the reads or after (nothing locks the file).
+    /// Read a window by the byte offsets its source records, or the engine
+    /// found where it records none, with no parse: false where there are
+    /// none, or the file is not the one they were recorded in, before the
+    /// reads or after (nothing locks the file).
     fn plain(
         &self,
         stored: &Stored,
@@ -348,24 +349,29 @@ impl Natives {
         extent: &[u64],
         out: &mut [u8],
     ) -> bool {
-        let (Some(layout), Some(stat)) = (&stored.layout, stored.stat) else {
-            return false;
+        let (layout, stat, identity) = match (&stored.layout, stored.stat, &stored.plain) {
+            (Some(layout), Some(stat), _) => (layout, stat, None),
+            (None, _, Some(found)) => (&found.layout, found.stat, Some(found.identity)),
+            _ => return false,
         };
         let path = Path::new(&*stored.path);
         let opened = self.opened(path);
         let held = opened.plain.get_or_init(|| {
             let raw = std::fs::File::open(path).ok()?;
-            let found = stat_of_open(&raw)?;
-            Some((raw, found))
+            let (found, identity) = (stat_of_open(&raw)?, identity_of_open(&raw));
+            Some((raw, found, identity))
         });
-        let Some((raw, found)) = held else {
+        let Some((raw, found, held_identity)) = held else {
             return false;
+        };
+        let same = |now: Option<Stat>, now_identity: Option<Identity>| {
+            now == Some(stat) && identity.is_none_or(|i| now_identity == Some(i))
         };
         let item = stored.dtype.dtype.itemsize();
         let read_at = |buf: &mut [u8], at: u64| read_exact_at(raw, buf, at);
-        *found == stat
+        same(Some(*found), *held_identity)
             && read::by_offsets(read_at, layout, extent, windows, item, out).is_ok()
-            && stat_of_open(raw) == Some(stat)
+            && same(stat_of_open(raw), identity_of_open(raw))
     }
 
     fn kernel_of(&self, stored: &Stored) -> Option<&'static dyn Kernel> {
@@ -465,6 +471,7 @@ mod tests {
             }),
             stat: stat_of(&path),
             on_change: OnChange::Refuse,
+            plain: None,
         };
         let natives = Natives::new(vec![("PRODML".into(), "2.1".into())]);
         let read = |natives: &Natives| {
@@ -482,6 +489,66 @@ mod tests {
         file.set_modified(later).unwrap();
         assert_eq!(read(&natives), None);
         assert_eq!(read(&Natives::new(natives.formats.clone())), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn found_rows_need_the_file_they_were_found_in() {
+        // Rows the engine found are read only from the very file it found
+        // them in: another file of the same size and time, or the same file
+        // written again with its time put back, is not read by them.
+        let dir = std::env::temp_dir().join(format!("daso3-found-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rows.bin");
+        let rows: Vec<u8> = (0..24).collect();
+        std::fs::write(&path, [vec![0xee; 10], rows.clone()].concat()).unwrap();
+        let opened = || std::fs::File::open(&path).unwrap();
+        let (dtype, big_endian) = DType::parse("<u4").unwrap();
+        let stat = stat_of(&path).unwrap();
+        let stored = Stored {
+            path: path.to_str().unwrap().into(),
+            format: "PRODML".into(),
+            version: "2.1".into(),
+            key: "".into(),
+            origin_id: "".into(),
+            dtype: CoordDType { dtype, big_endian },
+            layout: None,
+            stat: None,
+            on_change: OnChange::Refuse,
+            plain: Some(crate::lazy::source::Plain {
+                layout: Layout {
+                    offsets: vec![10],
+                    chunk_rows: 3,
+                },
+                stat,
+                identity: identity_of_open(&opened()).unwrap(),
+            }),
+        };
+        let formats = vec![("PRODML".to_string(), "2.1".to_string())];
+        let read = || {
+            let mut out = vec![0u8; 8];
+            Natives::new(formats.clone())
+                .read(&stored, &[(1, 2), (0, 2)], &[3, 2], &mut out)
+                .then_some(out)
+        };
+        assert_eq!(read().as_deref(), Some(&rows[8..16]));
+        let as_found = |file: &std::fs::File| {
+            let at = SystemTime::UNIX_EPOCH + Duration::from_nanos(stat.mtime_ns as u64);
+            file.set_modified(at).unwrap();
+            assert_eq!(stat_of(&path), Some(stat));
+        };
+        // the same file written in place, its time put back
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut &file, &[0x11; 34]).unwrap();
+        as_found(&file);
+        assert_eq!(read(), None);
+        // another file put in its place, at the same size and time
+        let other = dir.join("other.bin");
+        std::fs::write(&other, [vec![0xee; 10], rows.clone()].concat()).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        as_found(&opened());
+        assert_eq!(read(), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

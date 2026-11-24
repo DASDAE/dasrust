@@ -6,6 +6,7 @@ import threading
 import time
 
 import dascore
+import h5py
 import numpy as np
 import pytest
 from dascore.core.source import ArraySource
@@ -219,22 +220,31 @@ class TestOffsets:
         dascore.write(dascore.get_example_patch(), path, "DASDAE")
         return path, daso3.spool(path.parent)[0]
 
-    def test_dasdae_row_read_without_a_parse(self, dasdae_row):
+    def test_dasdae_row_read_natively(self, dasdae_row):
         """
-        A spool row of a DASDAE file reads its data by the offsets its read
-        found, with no second parse, though its source states none, as
-        dascore's DASDAE reader names none.
+        A spool row of a DASDAE file reads its data natively, by the rows its
+        read found, as dascore reads it, though its source states no offsets,
+        as dascore's DASDAE reader states none.
         """
         path, patch = dasdae_row
-        expected = dascore.read(path)[0].data
         assert patch._source.offsets == ()
-        stat = os.stat(path)
-        with open(path, "r+b") as handle:
-            handle.write(bytes(8))
-        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         before = daso3._engine.native_counts()[1]
-        assert np.array_equal(np.asarray(patch.data), expected)
+        assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
         assert daso3._engine.native_counts()[1] > before
+
+    def test_dasdae_file_edited_in_place_reads_as_it_is(self, dasdae_row):
+        """
+        A DASDAE file whose data were written again in place, its stat put
+        back, is read as it is now, as dascore reads it.
+        """
+        path, patch = dasdae_row
+        stat = os.stat(path)
+        with h5py.File(path, "r+") as h5:
+            (group,) = h5["waveforms"].values()
+            group["data"][...] = group["data"][...] * 2 + 1
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert os.stat(path).st_size == stat.st_size
+        assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
 
     def test_rewritten_dasdae_file_reads_its_new_bytes(self, dasdae_row):
         """
@@ -286,7 +296,8 @@ class TestHeldFiles:
         70 files' sources stating no offsets, the first read again last:
         each reads natively, the first twice, as dascore reads them.
         """
-        patch = dascore.get_example_patch("random_das", shape=(4, 10))
+        # large enough for the fill to run on the pool
+        patch = dascore.get_example_patch("random_das", shape=(10, 2000))
         sources, arrays = [], []
         for i in range(70):
             path = tmp_path / f"f{i}.h5"

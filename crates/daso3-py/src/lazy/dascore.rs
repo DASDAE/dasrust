@@ -9,7 +9,7 @@ use daso3_core::error::Error;
 use daso3_core::lazy::block::Block;
 use daso3_core::lazy::jobs::Read;
 use daso3_core::lazy::recipe::Recipe;
-use daso3_core::lazy::source::{Constant, Layout, OnChange, Source, Stat, Stored};
+use daso3_core::lazy::source::{Constant, Layout, OnChange, Plain, Source, Stat, Stored};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -184,6 +184,7 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
                 layout,
                 stat,
                 on_change: OnChange::Refuse,
+                plain: None,
             })
         });
     }
@@ -217,12 +218,12 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
 
 /// The recipe of one stored source read off its fields, as its frame would
 /// state it; None for any other input, which goes through the frame.
-/// The recipe of an `ArraySource`, read by plain reads at `found`'s
-/// offsets where it records none (the engine found them itself) while the
-/// file keeps the stat they were found at.
+/// The recipe of an `ArraySource`, read by plain reads at the rows the
+/// engine `found` where it records no offsets, while the file is the one
+/// they were found in.
 pub(super) fn source_recipe(
     data: &Bound<'_, PyAny>,
-    found: Option<(Layout, Stat)>,
+    found: Option<Plain>,
 ) -> PyResult<Option<Recipe>> {
     let py = data.py();
     let source = if data.is_instance(python!(py, "dascore.core.source", "ArraySource")?)? {
@@ -259,21 +260,10 @@ pub(super) fn source_recipe(
         (Some(mtime_ns), Some(size)) => Some(Stat { mtime_ns, size }),
         _ => None,
     };
-    // offsets the engine found hold while the file is as it was found; a
-    // file changed since is read as it is now, as a source stating no stat
-    // is
-    let (layout, stat, on_change) = match (offsets.is_empty(), found) {
-        (false, _) => (
-            Some(Layout {
-                offsets,
-                chunk_rows,
-            }),
-            stat,
-            OnChange::Refuse,
-        ),
-        (true, Some((layout, at))) => (Some(layout), Some(at), OnChange::Reread),
-        (true, None) => (None, stat, OnChange::Refuse),
-    };
+    let layout = (!offsets.is_empty()).then_some(Layout {
+        offsets,
+        chunk_rows,
+    });
     let dtype = sample_dtype(&dtype)?;
     let stored = Stored {
         path: text("path")?,
@@ -282,9 +272,11 @@ pub(super) fn source_recipe(
         key: text("key")?,
         origin_id: text("origin_id")?,
         dtype: dtype.clone(),
+        // rows the engine found serve where the source states none
+        plain: found.filter(|_| layout.is_none()),
         layout,
         stat,
-        on_change,
+        on_change: OnChange::Refuse,
     };
     let starts = windows.iter().map(|w| w.0).collect();
     Ok(Some(Recipe::of_source(

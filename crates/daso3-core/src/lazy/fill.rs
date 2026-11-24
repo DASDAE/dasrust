@@ -16,7 +16,7 @@ use super::cast::Plan;
 use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stored, stat_of};
+use super::source::{OnChange, Source, Stat, Stored, stat_of};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::pool;
@@ -245,19 +245,19 @@ impl Prepared<'_> {
     }
 }
 
-/// Stat each distinct stored file once; one that is not what its metadata
-/// were read from refuses a patch's own source.
+/// Stat each distinct stored file once; one that is not what a patch's own
+/// source records its metadata were read from refuses it.
 fn check_stats(block: &Block) -> Result<(), Error> {
-    let mut seen: HashMap<&str, bool> = HashMap::new();
+    let mut seen: HashMap<&str, Option<Stat>> = HashMap::new();
     for m in 0..block.len() {
         let Source::Stored(stored) = block.source_of(m) else {
             continue;
         };
         let Some(stat) = stored.stat else { continue };
-        let changed = *seen
+        let now = *seen
             .entry(&stored.path)
-            .or_insert_with(|| stat_of(std::path::Path::new(&*stored.path)) != Some(stat));
-        if changed && stored.on_change == OnChange::Refuse {
+            .or_insert_with(|| stat_of(std::path::Path::new(&*stored.path)));
+        if now != Some(stat) && stored.on_change == OnChange::Refuse {
             let msg = format!(
                 "{} changed after the patch was read from it; read the patch again.",
                 stored.path

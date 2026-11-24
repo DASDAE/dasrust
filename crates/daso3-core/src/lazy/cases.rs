@@ -172,6 +172,7 @@ pub fn stored(path: &str) -> Stored {
         layout: None,
         stat: None,
         on_change: OnChange::Refuse,
+        plain: None,
     }
 }
 

@@ -3,7 +3,7 @@
 
 use daso3_core::lazy::fill;
 use daso3_core::lazy::recipe::Recipe;
-use daso3_core::lazy::source::{Layout, Stat};
+use daso3_core::lazy::source::Plain;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -32,13 +32,10 @@ impl LazyArray {
         }
     }
 
-    /// The array an `ArraySource` names, read by plain reads at `found`'s
-    /// offsets where the source records none, while the file keeps the
-    /// stat they were found at.
-    pub(crate) fn found(
-        source: &Bound<'_, PyAny>,
-        found: Option<(Layout, Stat)>,
-    ) -> PyResult<LazyArray> {
+    /// The array an `ArraySource` names, read by plain reads at the rows the
+    /// engine `found` where the source records no offsets, while the file
+    /// is the one they were found in.
+    pub(crate) fn found(source: &Bound<'_, PyAny>, found: Option<Plain>) -> PyResult<LazyArray> {
         match source_recipe(source, found)? {
             Some(recipe) => Ok(LazyArray::of(recipe)),
             None => LazyArray::new(source),

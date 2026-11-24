@@ -264,6 +264,7 @@ impl Loader {
                 layout: None,
                 stat: Some(self.file.stat),
                 on_change: OnChange::Refuse,
+                plain: None,
             };
             let recipe = Recipe::of_source(
                 Source::Stored(stored),
@@ -333,7 +334,13 @@ fn reader_stamp<'py>(
         let ids = match ids_kept {
             true => {
                 let at = (index, (&snap, &default), max_shift);
-                Some(stamp::ids(file, reader, named.key(), &stated, at))
+                Some(stamp::ids(
+                    &stamp::Place::of(file),
+                    reader,
+                    named.key(),
+                    &stated,
+                    at,
+                ))
             }
             false => None,
         };

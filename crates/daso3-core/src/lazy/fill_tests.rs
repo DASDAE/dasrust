@@ -300,6 +300,59 @@ fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
 }
 
 #[test]
+fn each_source_of_a_file_is_checked_against_it() {
+    // Two sources of one file, one stating its stat now and one an earlier
+    // one: the patch the earlier one belongs to refuses, in either order.
+    let dir = std::env::temp_dir().join(format!("daso3-two-stats-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("two.bin");
+    std::fs::write(&path, b"one").unwrap();
+    let path_text = path.to_str().unwrap().to_string();
+    let now = crate::lazy::source::stat_of(&path).unwrap();
+    let old = Stat {
+        mtime_ns: now.mtime_ns - 1,
+        size: now.size,
+    };
+    let recipe_of = |stats: [Stat; 2]| {
+        let sources: Vec<Source> = stats
+            .iter()
+            .map(|&stat| {
+                let mut source = stored(&path_text);
+                source.stat = Some(stat);
+                Source::Stored(source)
+            })
+            .collect();
+        let mut block = Block::empty(vec![2], dt("<i8"), Arc::from(sources), Arc::from(vec![]));
+        for k in 0..2 {
+            block.push(Member {
+                source: k,
+                cast: None,
+                out_start: vec![k as i64],
+                out_stop: vec![k as i64 + 1],
+                src_axis: vec![0],
+                src_start: vec![0],
+                src_extent: vec![1],
+            });
+        }
+        Recipe::new(block)
+    };
+    let mut host = MapHost::default();
+    host.arrays
+        .insert(path_text.clone(), Dense::build(vec![1], |i| i[0]));
+    for stats in [[now, old], [old, now]] {
+        match filled(&recipe_of(stats), &mut host) {
+            Err(e) => assert_eq!(e.kind, Kind::Patch),
+            other => panic!("expected a refusal, got {:?}", other.map(|d| d.values)),
+        }
+    }
+    assert_eq!(
+        filled(&recipe_of([now, now]), &mut host).unwrap().values,
+        vec![0, 0]
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn large_memory_fills_on_the_pool_as_inline() {
     // Big enough to be cut into pieces and filled on the pool.
     let n = 1 << 19;

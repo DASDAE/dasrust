@@ -126,10 +126,11 @@ struct Reader<'py> {
 /// patch).
 type Group<'py> = (Bound<'py, PyAny>, Make, Vec<(usize, usize)>);
 
-/// One unit a kernel read, its attrs payloads not validated yet.
+/// One unit a kernel read, its attrs payloads not validated yet; its file
+/// is not held, only what its ids are derived from.
 struct Unit<'py> {
     record: Record,
-    file: Arc<File>,
+    place: stamp::Place,
     patches: Vec<meta::Found<'py>>,
     held: Warnings,
     /// What the format's default snap names.
@@ -243,7 +244,7 @@ impl<'py> Ingest<'py> {
         };
         Ok(Some(Unit {
             record,
-            file,
+            place: stamp::Place::of(&file),
             patches,
             held,
             snap: snap_names(&snap)?,
@@ -369,7 +370,7 @@ impl<'py> Ingest<'py> {
             let reader = (record.format.as_str(), record.version.as_str());
             let at = (ordinal, (&unit.snap, &unit.snap), self.max_shift);
             Some(stamp::ids(
-                &unit.file,
+                &unit.place,
                 reader,
                 patch.source.key(),
                 &stated,

@@ -7,10 +7,27 @@
 use daso3_core::ids::read::{Ids, Origin, SnapNames, read_operation, stamp};
 use daso3_core::io::h5::File;
 use daso3_core::io::kernels::found::Named;
+use daso3_core::lazy::source::Stat;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::meta;
+
+/// What of a file a patch's ids are derived from: its canonical path and
+/// its stat, which outlive the file read.
+pub struct Place {
+    pub path: String,
+    pub stat: Stat,
+}
+
+impl Place {
+    pub fn of(file: &File) -> Place {
+        Place {
+            path: file.canonical().to_string(),
+            stat: file.stat,
+        }
+    }
+}
 
 /// What a patch's validated attrs state of its read, read there as
 /// `_stamp_source_ids` reads them: the origin id its file stores (else
@@ -57,13 +74,13 @@ impl Stated {
     }
 }
 
-/// A patch's ids, at `key` (else its ordinal) in its file, read under a
-/// snap, the format's default snap and a `max_shift`: an origin id its file
-/// stores and the data id beside it win; the decode derives the data id:
-/// the one its attrs say it was snapped under, else a snap other than the
-/// default or a `max_shift` not the default.
+/// A patch's ids, at `key` (else its ordinal) in its file, at `place`,
+/// read under a snap, the format's default snap and a `max_shift`: an
+/// origin id its file stores and the data id beside it win; the decode
+/// derives the data id: the one its attrs say it was snapped under, else a
+/// snap other than the default or a `max_shift` not the default.
 pub fn ids(
-    file: &File,
+    place: &Place,
     reader: (&str, &str),
     key: &str,
     stated: &Stated,
@@ -76,11 +93,11 @@ pub fn ids(
     let origin = Origin {
         format: reader.0,
         version: reader.1,
-        path: file.canonical(),
+        path: &place.path,
         key,
         ordinal,
-        size_bytes: Some(file.stat.size as i64),
-        mtime_ns: Some(file.stat.mtime_ns),
+        size_bytes: Some(place.stat.size as i64),
+        mtime_ns: Some(place.stat.mtime_ns),
     };
     stamp(&origin, &stated.stored, &stated.given, decode.as_deref())
 }

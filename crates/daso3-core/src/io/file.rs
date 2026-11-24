@@ -9,9 +9,9 @@ use hdf5_reader::Hdf5File;
 
 use super::h5::tree::Obj;
 use super::h5::{Decline, Result, open};
-use crate::lazy::source::{Stat, stat_of};
+use crate::lazy::source::{Identity, Stat, identity_of_open, stat_of};
 
-/// The largest file read whole when opened, its structure parsed from
+/// The largest HDF5 file read whole when opened, its structure parsed from
 /// memory rather than by a read per object.
 const WHOLE_BYTES: u64 = 1 << 18;
 
@@ -19,6 +19,9 @@ const WHOLE_BYTES: u64 = 1 << 18;
 pub struct File {
     pub path: PathBuf,
     pub stat: Stat,
+    /// The file opened, told from another of its stat; None where the
+    /// platform states none.
+    pub identity: Option<Identity>,
     raw: std::fs::File,
     h5: Option<Hdf5File>,
     pub(crate) objs: Mutex<HashMap<String, Arc<Obj>>>,
@@ -37,20 +40,9 @@ impl File {
             return Ok(None);
         };
         let size = before.map_or(0, |s| s.size);
-        let whole = match size <= WHOLE_BYTES {
-            true => {
-                let mut bytes = vec![0; size as usize];
-                read_exact_at(&raw, &mut bytes, 0).ok().map(|()| bytes)
-            }
-            false => None,
-        };
-        let signed = match &whole {
-            Some(bytes) => open::signed_at(|buf, at| read_slice(bytes, buf, at), size),
-            None => open::signed_at(|buf, at| read_exact_at(&raw, buf, at), size),
-        };
-        let h5 = match signed {
+        let h5 = match open::signed_at(&raw, size) {
             None => None,
-            Some(0) => Some(open::opened(path, size, whole)?),
+            Some(0) => Some(open::opened(path, size, whole(&raw, size))?),
             Some(_) => return Ok(None),
         };
         let Some(stat) = before.filter(|s| Some(*s) == stat_of(path)) else {
@@ -59,6 +51,7 @@ impl File {
         Ok(Some(File {
             path: path.to_path_buf(),
             stat,
+            identity: identity_of_open(&raw),
             raw,
             h5,
             objs: Mutex::new(HashMap::new()),
@@ -93,14 +86,13 @@ impl File {
     }
 }
 
-/// Read exactly `buf.len()` bytes of a file read whole at `offset`.
-fn read_slice(bytes: &[u8], buf: &mut [u8], offset: u64) -> std::io::Result<()> {
-    let start = usize::try_from(offset).unwrap_or(usize::MAX);
-    let found = bytes
-        .get(start..start.saturating_add(buf.len()))
-        .ok_or(std::io::ErrorKind::UnexpectedEof)?;
-    buf.copy_from_slice(found);
-    Ok(())
+/// The bytes of a file small enough to read whole.
+fn whole(raw: &std::fs::File, size: u64) -> Option<Vec<u8>> {
+    if size > WHOLE_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    read_exact_at(raw, &mut bytes, 0).ok().map(|()| bytes)
 }
 
 /// Read exactly `buf.len()` bytes of a file at `offset`.

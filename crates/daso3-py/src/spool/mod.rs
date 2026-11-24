@@ -836,6 +836,10 @@ fn first_read<'py>(
     };
     let one = s.derive(py, with_ids(s, vec![id]), None);
     let rel = one.read_rows(py)?;
+    // a row an update elsewhere took away since is read with every row
+    if rel.len() != 1 {
+        return Ok(None);
+    }
     load::presented(py, &one, &rel, 0).map(|p| Some(Some(p)))
 }
 

@@ -6,6 +6,7 @@ use std::path::Path;
 use hdf5_reader::{Hdf5File, OpenOptions};
 
 use super::{Decline, File, Result};
+use crate::io::file::read_exact_at;
 
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
 pub const SIGNATURE: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
@@ -16,16 +17,13 @@ pub const MAX_LAYOUT_CHUNKS: u64 = 1024;
 /// Where libhdf5 finds the signature in a file of `size` bytes: at offset
 /// 0, or at the first power of two from 512 on that holds it; None where
 /// no place does.
-pub fn signed_at(
-    read_at: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
-    size: u64,
-) -> Option<u64> {
+pub fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
     let places = std::iter::once(0).chain((9..64).map(|n| 1u64 << n));
     places
         .take_while(|at| at.saturating_add(SIGNATURE.len() as u64) <= size)
         .find(|&at| {
             let mut head = [0u8; 8];
-            read_at(&mut head, at).is_ok() && &head == SIGNATURE
+            read_exact_at(raw, &mut head, at).is_ok() && &head == SIGNATURE
         })
 }
 

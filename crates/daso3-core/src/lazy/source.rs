@@ -35,6 +35,43 @@ fn stat_from(meta: std::fs::Metadata) -> Option<Stat> {
     })
 }
 
+/// What tells a file from another of the same size and modification
+/// time: its inode, and when its status last changed, which every write
+/// moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub ino: u64,
+    pub ctime_ns: i64,
+}
+
+/// An open file's identity now; None where the platform states none.
+pub fn identity_of_open(file: &std::fs::File) -> Option<Identity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some(Identity {
+            ino: meta.ino(),
+            ctime_ns: meta.ctime().checked_mul(1_000_000_000)? + meta.ctime_nsec(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// Where the engine found a stored array's rows itself, its source stating
+/// none, and the file as it was then: plain reads take them only while the
+/// file is that same file, unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plain {
+    pub layout: Layout,
+    pub stat: Stat,
+    pub identity: Identity,
+}
+
 /// What a fill does when a stored source's file is not what its metadata
 /// were read from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +101,9 @@ pub struct Stored {
     pub layout: Option<Layout>,
     pub stat: Option<Stat>,
     pub on_change: OnChange,
+    /// The rows the engine found where the source states no layout; never
+    /// shown to dascore.
+    pub plain: Option<Plain>,
 }
 
 /// A constant array: `value`, the Python scalar dascore keeps, in `dtype`.

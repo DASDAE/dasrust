@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::Kernel;
+use super::{Kernel, layout_of};
 use crate::coords::Coord;
 use crate::coords::build::{self, Range, Step};
 use crate::coords::float_grid::FloatGrid;
@@ -22,6 +22,7 @@ use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
 use crate::io::h5::{self, Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
+use crate::lazy::source::Layout;
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::values::{DType, Num, NumTy, Store, TimeTy};
@@ -51,6 +52,9 @@ pub struct Group {
     pub dtype: String,
     /// The dims whose stored labels snapping moved.
     pub snapped: Vec<String>,
+    /// Where plain reads find the data's rows, with its shape, where they
+    /// do: the engine reads them so, though dascore's reader states none.
+    pub plain: Option<(Layout, Vec<u64>)>,
 }
 
 /// The unit string dascore spells a stored unit as, or None for none;
@@ -237,6 +241,7 @@ fn patch_group(
         attrs: attrs.clone(),
         dtype: dtype.name(),
         snapped: moved,
+        plain: layout_of(&data),
     })
 }
 

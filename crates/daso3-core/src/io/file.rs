@@ -3,13 +3,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use hdf5_reader::Hdf5File;
 
 use super::h5::tree::Obj;
 use super::h5::{Decline, Result, open};
 use crate::lazy::source::{Stat, stat_of};
+
+/// The largest file read whole when opened, its structure parsed from
+/// memory rather than by a read per object.
+const WHOLE_BYTES: u64 = 1 << 18;
 
 /// An open file, and the HDF5 objects parsed from it so far.
 pub struct File {
@@ -18,6 +22,7 @@ pub struct File {
     raw: std::fs::File,
     h5: Option<Hdf5File>,
     pub(crate) objs: Mutex<HashMap<String, Arc<Obj>>>,
+    canonical: OnceLock<String>,
 }
 
 impl File {
@@ -32,9 +37,20 @@ impl File {
             return Ok(None);
         };
         let size = before.map_or(0, |s| s.size);
-        let h5 = match open::signed_at(&raw, size) {
+        let whole = match size <= WHOLE_BYTES {
+            true => {
+                let mut bytes = vec![0; size as usize];
+                read_exact_at(&raw, &mut bytes, 0).ok().map(|()| bytes)
+            }
+            false => None,
+        };
+        let signed = match &whole {
+            Some(bytes) => open::signed_at(|buf, at| read_slice(bytes, buf, at), size),
+            None => open::signed_at(|buf, at| read_exact_at(&raw, buf, at), size),
+        };
+        let h5 = match signed {
             None => None,
-            Some(0) => Some(open::opened(path, size)?),
+            Some(0) => Some(open::opened(path, size, whole)?),
             Some(_) => return Ok(None),
         };
         let Some(stat) = before.filter(|s| Some(*s) == stat_of(path)) else {
@@ -46,16 +62,19 @@ impl File {
             raw,
             h5,
             objs: Mutex::new(HashMap::new()),
+            canonical: OnceLock::new(),
         }))
     }
 
     /// The one spelling of the file's path its ids are derived from
     /// (`_canonical_path`): absolute, with every link resolved.
-    pub fn canonical(&self) -> String {
-        std::fs::canonicalize(&self.path)
-            .unwrap_or_else(|_| self.path.clone())
-            .to_string_lossy()
-            .into_owned()
+    pub fn canonical(&self) -> &str {
+        self.canonical.get_or_init(|| {
+            std::fs::canonicalize(&self.path)
+                .unwrap_or_else(|_| self.path.clone())
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 
     /// Whether the file is HDF5.
@@ -72,6 +91,16 @@ impl File {
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
         read_exact_at(&self.raw, buf, offset)
     }
+}
+
+/// Read exactly `buf.len()` bytes of a file read whole at `offset`.
+fn read_slice(bytes: &[u8], buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
+    let found = bytes
+        .get(start..start.saturating_add(buf.len()))
+        .ok_or(std::io::ErrorKind::UnexpectedEof)?;
+    buf.copy_from_slice(found);
+    Ok(())
 }
 
 /// Read exactly `buf.len()` bytes of a file at `offset`.

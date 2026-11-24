@@ -3,12 +3,13 @@
 
 use daso3_core::lazy::fill;
 use daso3_core::lazy::recipe::Recipe;
+use daso3_core::lazy::source::{Layout, Stat};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PyList, PySlice, PyTuple, PyType};
 
-use super::dascore::recipe_of;
+use super::dascore::{recipe_of, source_recipe};
 use super::host::filled;
 use super::memory::memory_recipe;
 use super::sample_dtype;
@@ -28,6 +29,19 @@ impl LazyArray {
         LazyArray {
             recipe,
             cache: PyOnceLock::new(),
+        }
+    }
+
+    /// The array an `ArraySource` names, read by plain reads at `found`'s
+    /// offsets where the source records none, while the file keeps the
+    /// stat they were found at.
+    pub(crate) fn found(
+        source: &Bound<'_, PyAny>,
+        found: Option<(Layout, Stat)>,
+    ) -> PyResult<LazyArray> {
+        match source_recipe(source, found)? {
+            Some(recipe) => Ok(LazyArray::of(recipe)),
+            None => LazyArray::new(source),
         }
     }
 

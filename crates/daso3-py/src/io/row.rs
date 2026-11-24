@@ -13,6 +13,7 @@ use pyo3::types::PyDict;
 
 use super::attrs::{give, holding};
 use super::{eligible, fiberio, ingest, kernel_io, meta, stamp};
+use crate::lazy::LazyArray;
 use crate::manager::Manager;
 
 /// The patch `key` names (the only one, where empty) in the file at
@@ -93,6 +94,7 @@ fn read<'py>(
     give(py, &warned)?;
     let count = patches.len();
     let patch = patches.swap_remove(index);
+    let plain = patch.plain.clone();
     let attrs = validated.swap_remove(index);
     let (name, version): (String, String) = (
         io.getattr("name")?.extract()?,
@@ -129,7 +131,7 @@ fn read<'py>(
     // the stamped source, anchored where it has an id
     let path = match data_id.is_empty() || Path::new(shown).is_absolute() {
         true => shown.to_string(),
-        false => file.canonical(),
+        false => file.canonical().to_string(),
     };
     let dtype = crate::convert::numpy(py)?
         .getattr("dtype")?
@@ -145,8 +147,13 @@ fn read<'py>(
         (&shape, &dtype),
         &data_id,
     )?;
+    // the rows the kernel found, where the source states none, are read
+    // by their offsets while the file stays as it was read
+    let found = plain
+        .filter(|(_, extent)| extent.iter().map(|&n| n as i64).eq(shape.iter().copied()))
+        .map(|(layout, _)| (layout, file.stat));
+    let data = Bound::new(py, LazyArray::found(&source, found)?)?;
     let kwargs = PyDict::new(py);
-    let data = python!(py, "daso3._engine", "LazyArray")?.call1((&source,))?;
     kwargs.set_item("data", data)?;
     kwargs.set_item("coords", Manager::from_core(py, patch.coords)?)?;
     kwargs.set_item("attrs", attrs)?;

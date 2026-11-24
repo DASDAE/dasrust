@@ -76,7 +76,7 @@ pub fn ids(
     let origin = Origin {
         format: reader.0,
         version: reader.1,
-        path: &file.canonical(),
+        path: file.canonical(),
         key,
         ordinal,
         size_bytes: Some(file.stat.size as i64),

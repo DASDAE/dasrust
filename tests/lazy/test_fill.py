@@ -211,6 +211,43 @@ class TestOffsets:
         assert daso3._engine.native_counts()[1] > before
         assert np.array_equal(out.value, data[10:50])
 
+    @pytest.fixture()
+    def dasdae_row(self, tmp_path):
+        """A spool's patch of a DASDAE file, its data not read yet."""
+        path = tmp_path / "data" / "example.h5"
+        path.parent.mkdir()
+        dascore.write(dascore.get_example_patch(), path, "DASDAE")
+        return path, daso3.spool(path.parent)[0]
+
+    def test_dasdae_row_read_without_a_parse(self, dasdae_row):
+        """
+        A spool row of a DASDAE file reads its data by the offsets its read
+        found, with no second parse, though its source states none, as
+        dascore's DASDAE reader names none.
+        """
+        path, patch = dasdae_row
+        expected = dascore.read(path)[0].data
+        assert patch._source.offsets == ()
+        stat = os.stat(path)
+        with open(path, "r+b") as handle:
+            handle.write(bytes(8))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        before = daso3._engine.native_counts()[1]
+        assert np.array_equal(np.asarray(patch.data), expected)
+        assert daso3._engine.native_counts()[1] > before
+
+    def test_rewritten_dasdae_file_reads_its_new_bytes(self, dasdae_row):
+        """
+        A DASDAE file rewritten after its row was read is read as it is now,
+        not by the offsets found before.
+        """
+        path, patch = dasdae_row
+        new = dascore.get_example_patch()
+        new = new.new(data=new.data * 2 + 1)
+        path.unlink()
+        dascore.write(new, path, "DASDAE")
+        assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
+
 
 class TestJudgedFormats:
     """A fill judges the readers of the formats its window's members read."""

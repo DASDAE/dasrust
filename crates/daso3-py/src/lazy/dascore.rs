@@ -66,7 +66,7 @@ fn coded<'py>(column: &Bound<'py, PyAny>, rows: &[usize]) -> PyResult<Vec<Bound<
 /// each source its members read decoded once, and their casts.
 pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let py = data.py();
-    if let Some(recipe) = source_recipe(data)? {
+    if let Some(recipe) = source_recipe(data, None)? {
         return Ok(recipe);
     }
     let found = dascore_recipe(data)?;
@@ -217,7 +217,13 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
 
 /// The recipe of one stored source read off its fields, as its frame would
 /// state it; None for any other input, which goes through the frame.
-fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
+/// The recipe of an `ArraySource`, read by plain reads at `found`'s
+/// offsets where it records none (the engine found them itself) while the
+/// file keeps the stat they were found at.
+pub(super) fn source_recipe(
+    data: &Bound<'_, PyAny>,
+    found: Option<(Layout, Stat)>,
+) -> PyResult<Option<Recipe>> {
     let py = data.py();
     let source = if data.is_instance(python!(py, "dascore.core.source", "ArraySource")?)? {
         data.clone()
@@ -253,6 +259,21 @@ fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
         (Some(mtime_ns), Some(size)) => Some(Stat { mtime_ns, size }),
         _ => None,
     };
+    // offsets the engine found hold while the file is as it was found; a
+    // file changed since is read as it is now, as a source stating no stat
+    // is
+    let (layout, stat, on_change) = match (offsets.is_empty(), found) {
+        (false, _) => (
+            Some(Layout {
+                offsets,
+                chunk_rows,
+            }),
+            stat,
+            OnChange::Refuse,
+        ),
+        (true, Some((layout, at))) => (Some(layout), Some(at), OnChange::Reread),
+        (true, None) => (None, stat, OnChange::Refuse),
+    };
     let dtype = sample_dtype(&dtype)?;
     let stored = Stored {
         path: text("path")?,
@@ -261,12 +282,9 @@ fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
         key: text("key")?,
         origin_id: text("origin_id")?,
         dtype: dtype.clone(),
-        layout: (!offsets.is_empty()).then_some(Layout {
-            offsets,
-            chunk_rows,
-        }),
+        layout,
         stat,
-        on_change: OnChange::Refuse,
+        on_change,
     };
     let starts = windows.iter().map(|w| w.0).collect();
     Ok(Some(Recipe::of_source(

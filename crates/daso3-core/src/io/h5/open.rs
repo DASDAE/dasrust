@@ -3,10 +3,9 @@
 
 use std::path::Path;
 
-use hdf5_reader::Hdf5File;
+use hdf5_reader::{Hdf5File, OpenOptions};
 
 use super::{Decline, File, Result};
-use crate::io::file::read_exact_at;
 
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
 pub const SIGNATURE: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
@@ -17,20 +16,34 @@ pub const MAX_LAYOUT_CHUNKS: u64 = 1024;
 /// Where libhdf5 finds the signature in a file of `size` bytes: at offset
 /// 0, or at the first power of two from 512 on that holds it; None where
 /// no place does.
-pub fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
+pub fn signed_at(
+    read_at: impl Fn(&mut [u8], u64) -> std::io::Result<()>,
+    size: u64,
+) -> Option<u64> {
     let places = std::iter::once(0).chain((9..64).map(|n| 1u64 << n));
     places
         .take_while(|at| at.saturating_add(SIGNATURE.len() as u64) <= size)
         .find(|&at| {
             let mut head = [0u8; 8];
-            read_exact_at(raw, &mut head, at).is_ok() && &head == SIGNATURE
+            read_at(&mut head, at).is_ok() && &head == SIGNATURE
         })
 }
 
-/// The file parsed as HDF5, declined where libhdf5 would refuse it or this
-/// cannot be sure it reads what libhdf5 would.
-pub fn opened(path: &Path, size: u64) -> Result<Hdf5File> {
-    let h5 = Hdf5File::open(path)?;
+/// The file parsed as HDF5, from its bytes where it was read whole, else
+/// from the file; declined where libhdf5 would refuse it or this cannot be
+/// sure it reads what libhdf5 would.
+pub fn opened(path: &Path, size: u64, whole: Option<Vec<u8>>) -> Result<Hdf5File> {
+    let h5 = match whole {
+        // a file this small holds few chunks to keep decoded
+        Some(bytes) => Hdf5File::from_vec_with_options(
+            bytes,
+            OpenOptions {
+                chunk_cache_slots: 16,
+                ..OpenOptions::default()
+            },
+        )?,
+        None => Hdf5File::open(path)?,
+    };
     let sb = h5.superblock();
     if size < sb.base_address.saturating_add(sb.eof_address) {
         return Err(Decline::new("truncated"));

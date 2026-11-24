@@ -1,6 +1,9 @@
 """
 The shared box's idle check, for the long bench scripts: no other test,
 build or ledger process, and a one-minute load under 2.
+
+With DASO3_BENCH_ANYWAY set (a smoke run on a busy box) nothing waits; the
+load is still recorded, and the report refuses what it should.
 """
 
 import os
@@ -59,9 +62,10 @@ def wait_idle(log=print, need_load: bool = True) -> float:
     wait, and with need_load a load of 2 or more with none (often our own
     last run) a minute.
     """
-    while True:
+    while not os.environ.get("DASO3_BENCH_ANYWAY"):
         others = busy()
         if not others and (load() < 2 or not need_load):
-            return load()
+            break
         log(f"not idle (load {load()}): {others[:4]}")
         time.sleep(600 if others else 60)
+    return load()

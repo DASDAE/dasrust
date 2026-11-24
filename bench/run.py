@@ -3,7 +3,15 @@ Time each row against dascore and daso3, writing bench/results/<label>.json.
 
 Run one benchmark at a time on a shared machine:
 
-    OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL [-k NAME]
+    OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL [-k NAME] \
+        [--rounds 2] [--who "dascore,daso3,daso3 1t"]
+
+Each library runs in its own subprocess: dascore, daso3 at its default
+threads, and "daso3 1t" with the engine's pool at one thread. The rows go in
+batches, each batch once per round with the libraries in alternating order,
+and a row's time per library is the median of its rounds' medians. A call
+taking under a millisecond, with nothing put back before it, is timed in
+loops of 1,000.
 
 Rows of an existing LABEL that -k leaves out are kept, so a ledger can be
 measured in parts; each row records the commit it was measured at.
@@ -15,35 +23,102 @@ import os
 import platform
 import statistics
 import subprocess
+import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-import dascore
-from rows import ROWS
-
-import daso3
+import fair
+from idle import wait_idle
 
 RESULTS = Path(__file__).parent / "results"
+WHO = ("dascore", "daso3", "daso3 1t")
+# Rows per subprocess.
+BATCH = 8
 
 
 def measure(row, dc, budget: float) -> dict:
     """
     Time row.call until budget seconds pass, at least three times, each
-    after its untimed reset and divided by row.per.
+    after its untimed reset and divided by row.per; in loops of fair.LOOP
+    calls where one takes under a millisecond and the row has no reset.
     """
     state = row.setup(dc)
     row.reset(dc, state)
+    start = time.perf_counter()
     row.call(dc, state)
+    quick = time.perf_counter() - start < fair.SUB_MS and not row.resets
+    loops = fair.LOOP if quick else 1
     times: list[float] = []
     while len(times) < 3 or budget > 0:
         row.reset(dc, state)
         start = time.perf_counter()
-        row.call(dc, state)
-        times.append(time.perf_counter() - start)
-        budget -= times[-1]
+        for _ in range(loops):
+            row.call(dc, state)
+        took = time.perf_counter() - start
+        times.append(took / loops)
+        budget -= took
     per = [x / row.per for x in times]
-    return {"median_s": statistics.median(per), "min_s": min(per), "n": len(times)}
+    return {
+        "median_s": statistics.median(per),
+        "min_s": min(per),
+        "n": len(times),
+        "loops": loops,
+    }
+
+
+def worker(spec: dict) -> dict:
+    """Measure spec's rows on its library, in this subprocess."""
+    from rows import ROWS  # noqa: PLC0415 (a worker imports only its library)
+
+    if spec["who"].startswith("daso3"):
+        import daso3 as dc  # noqa: PLC0415
+    else:
+        import dascore as dc  # noqa: PLC0415
+    out = {}
+    for row in (x for x in ROWS if x.name in spec["rows"]):
+        try:
+            out[row.name] = measure(row, dc, spec["budget"])
+        except Exception as exc:  # recorded, and the next row runs
+            out[row.name] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        if spec["who"] != "dascore":
+            out[row.name]["threads"] = dc.get_num_threads()
+    return {"rows": out, "version": dc.__version__}
+
+
+def run_worker(work: Path, spec: dict) -> dict:
+    """One worker subprocess; its rows' results, or the error for each."""
+    spec_path, out_path = work / "spec.json", work / "out.json"
+    spec_path.write_text(json.dumps(spec | {"out": str(out_path)}))
+    out_path.unlink(missing_ok=True)
+    env = dict(os.environ, OMP_NUM_THREADS="1") | fair.env_for(spec["who"])
+    start_load = wait_idle(need_load=False)
+    done = subprocess.run(
+        [sys.executable, __file__, "worker", str(spec_path)],
+        env=env,
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode == 0 and out_path.exists():
+        found = json.loads(out_path.read_text())
+    else:
+        tail = (done.stderr or done.stdout).strip().splitlines()[-3:]
+        error = f"exit {done.returncode}: " + " | ".join(tail)
+        found = {"rows": {name: {"error": error} for name in spec["rows"]}}
+    for result in found["rows"].values():
+        result["load_start"] = start_load
+    return found
+
+
+def combined(rounds: list[dict]) -> dict:
+    """One library's rounds of a row as one result."""
+    out = fair.combined(rounds, fields=("median_s",))
+    if "error" not in out:
+        out["min_s"] = min(x["min_s"] for x in rounds if "min_s" in x)
+        out["n"] = sum(x["n"] for x in rounds if "n" in x)
+    return out
 
 
 def git(*args: str) -> str:
@@ -54,14 +129,14 @@ def git(*args: str) -> str:
     ).stdout.strip()
 
 
-def save(path: Path, label: str, rows: dict) -> None:
+def save(path: Path, label: str, rows: dict, versions: dict) -> None:
     """Write the result file, replacing it whole."""
     result = {
         "label": label,
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "python": platform.python_version(),
-        "dascore": dascore.__version__,
-        "daso3": daso3.__version__,
+        "dascore": versions.get("dascore"),
+        "daso3": versions.get("daso3"),
         "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
         "rows": rows,
     }
@@ -71,33 +146,75 @@ def save(path: Path, label: str, rows: dict) -> None:
     staged.replace(path)
 
 
+def measure_batch(work: Path, batch: list, args, first: int) -> tuple[dict, list]:
+    """
+    Each library's rounds of a batch of rows, by row and library, and the
+    order the libraries ran in each round.
+    """
+    who = args.who.split(",")
+    found = {row.name: {w: [] for w in who} for row in batch}
+    orders = [fair.order(who, first + r) for r in range(args.rounds)]
+    for order in orders:
+        for each in order:
+            spec = {"who": each, "rows": list(found), "budget": args.budget}
+            result = run_worker(work, spec)
+            args.versions[each.split()[0]] = result.get("version")
+            for name, value in result["rows"].items():
+                found[name][each].append(value)
+    return found, orders
+
+
 def main():
-    """Measure the selected rows, writing the result file after each."""
+    """Measure the selected rows in batches, writing the result after each."""
+    from rows import ROWS  # noqa: PLC0415 (names only: nothing is set up here)
+
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("label", help="the result's name: bench/results/LABEL.json")
     parser.add_argument(
         "-k", default="", help="only rows whose name contains this, or one of a|b"
     )
     parser.add_argument("--budget", type=float, default=1.0, help="seconds per call")
+    parser.add_argument("--rounds", type=int, default=2, help="interleaved rounds")
+    parser.add_argument("--who", default=",".join(WHO), help="comma separated")
     args = parser.parse_args()
+    args.versions = {}
     path = RESULTS / f"{args.label}.json"
     rows = json.loads(path.read_text())["rows"] if path.exists() else {}
     commit = git("rev-parse", "--short", "HEAD")
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
-    for row in ROWS:
-        if not any(k in row.name for k in args.k.split("|")):
-            continue
-        rows[row.name] = {
-            lib.__name__: measure(row, lib, args.budget) for lib in (dascore, daso3)
-        }
-        rows[row.name]["daso3"]["threads"] = daso3.get_num_threads()
-        rows[row.name].update(commit=commit, dirty=dirty)
-        if row.earlier is not None:
-            rows[row.name]["earlier_s"] = row.earlier
-        print(row.name, rows[row.name], flush=True)
+    chosen = [r for r in ROWS if any(k in r.name for k in args.k.split("|"))]
+    for first in range(0, len(chosen), BATCH):
+        batch = chosen[first : first + BATCH]
+        with tempfile.TemporaryDirectory() as work:
+            found, orders = measure_batch(Path(work), batch, args, first // BATCH)
+        for row in batch:
+            rows[row.name] = {w: combined(x) for w, x in found[row.name].items()}
+            rows[row.name].update(order=orders, commit=commit, dirty=dirty)
+            if row.earlier is not None:
+                rows[row.name]["earlier_s"] = row.earlier
+            print(row.name, json.dumps(_shown(rows[row.name])), flush=True)
         order = [x.name for x in ROWS if x.name in rows]
-        save(path, args.label, {x: rows[x] for x in [*order, *rows]})
+        save(path, args.label, {x: rows[x] for x in [*order, *rows]}, args.versions)
+
+
+def _shown(row: dict) -> dict:
+    """A row's medians, and their ratios to dascore's, for the console."""
+    base = row.get("dascore", {}).get("median_s")
+    out = {}
+    for who, result in row.items():
+        if not isinstance(result, dict):
+            continue
+        if "median_s" in result:
+            ratio = f" ({result['median_s'] / base:.2f}x)" if base else ""
+            out[who] = f"{result['median_s']:.3g} s{ratio}"
+        elif "error" in result:
+            out[who] = result["error"][:120]
+    return out
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["worker"]:
+        spec = json.loads(Path(sys.argv[2]).read_text())
+        Path(spec["out"]).write_text(json.dumps(worker(spec)))
+    else:
+        main()

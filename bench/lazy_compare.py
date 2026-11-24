@@ -12,7 +12,8 @@ The contenders, each run in its own subprocess from its own venv:
   virtual dataset.
 
 Members are (distance, time) float32 arrays laid end to end along time:
-realistic (100 by 10,000) and tiny (10 by 100). Three groups:
+realistic (100 by 10,000) and tiny (10 by 100), from `members.py`. Four
+groups:
 - load: PRODML files every contender reads natively, warm in the page
   cache: a full load, a time window across four members, a tenth of the
   channels across every member, every tenth sample, and the first and the
@@ -22,19 +23,44 @@ realistic (100 by 10,000) and tiny (10 by 100). Three groups:
 - meta: arrays of synthetic sources, nothing read, up to a million members:
   build and memory per member, a small and a big slice, 20 chained slices,
   a transpose, concatenating two halves and every single-member array, and
-  splitting into every member and into 1,000 windows.
+  splitting into every member and into 1,000 windows;
+- directory: what a user does from a folder of realistic files, warm in the
+  page cache: a window across four members loaded, and the whole folder
+  as one loaded array. daso3 and dascore through their spools (update,
+  select, chunk(time=None)); xdas through `open_mfdataarray`, at its
+  default scan workers (`scan_workers`, a process pool) and serially, the
+  better of the two being xdas's best. "fresh" times a folder with no index,
+  and xdas with no scan pool up; "kept" keeps the index, or the pool, from
+  an untimed call before.
 
 Each (group, op, shape, size, contender) runs in its own subprocess under a
-12 GB cap and a timeout, on an idle box. Times are medians of three, or one
-past a minute, each on the same input built once (loads take a fresh view of
-it, so nothing a contender held from an earlier read is reused); loads run
-once untimed first, to warm the page cache. Peak RSS is the subprocess's
-high-water mark over the timed calls, its input included.
+20 GB cap and a timeout, on an idle box, once per round: the contenders
+interleave, in alternating order, and a row past about 1 GB takes at least
+three rounds, each started at a load under 2 (`fair.py`). A round's time is
+the median of three calls, or one past a minute, each on the same input
+built once (loads take a fresh view of it, so nothing a contender held from
+an earlier read is reused); a call under a millisecond is timed in a loop
+of 1,000; loads run once untimed first, to warm the page cache. A row's time
+is the median of its rounds. Peak RSS is the subprocess's high-water mark
+over the timed calls, its input included.
+
+xdas runs from its own venv, in DASO3_BENCH_XDAS (default
+`.scratch/tmp-xdas`): a worktree of xdas at the compared commit in `xdas/`
+and a venv with it installed in `xdas-venv/`, numpy and h5py at this venv's
+versions:
+
+    git -C XDAS_CHECKOUT worktree add --detach $DASO3_BENCH_XDAS/xdas 8235e3e
+    uv venv --python 3.13 $DASO3_BENCH_XDAS/xdas-venv
+    uv pip install --python $DASO3_BENCH_XDAS/xdas-venv/bin/python \
+        $DASO3_BENCH_XDAS/xdas numpy==2.5.5 h5py==3.16.0
+
+Then:
 
     .venv/bin/python bench/lazy_compare.py make WORK
     .venv/bin/python bench/lazy_compare.py check WORK
     OMP_NUM_THREADS=1 .venv/bin/python bench/lazy_compare.py run WORK \
-        [--groups load,compute,meta] [--sizes 1e3,1e4] [--who daso3,dascore]
+        [--groups load,compute,meta,directory] [--sizes 1e3,1e4] \
+        [--who daso3,dascore] [--rounds 2]
     .venv/bin/python bench/lazy_compare.py fit
 
 `run` writes bench/results/lazy-compare.json after every measurement; `fit`
@@ -49,6 +75,7 @@ import json
 import math
 import os
 import pickle
+import shutil
 import statistics
 import subprocess
 import sys
@@ -57,13 +84,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import ClassVar
 
+import fair
+import members
 import numpy as np
+from members import SHAPES, member
 
 ROOT = Path(__file__).parents[1]
 RESULTS = ROOT / "bench" / "results" / "lazy-compare.json"
-XDAS = ROOT / ".scratch" / "tmp-m2" / "xdas"
-XDAS_PYTHON = ROOT / ".scratch" / "tmp-m2" / "xdas-venv" / "bin" / "python"
-CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=12G"]
+XDAS_HOME = Path(os.environ.get("DASO3_BENCH_XDAS", ROOT / ".scratch" / "tmp-xdas"))
+XDAS = XDAS_HOME / "xdas"
+XDAS_PYTHON = XDAS_HOME / "xdas-venv" / "bin" / "python"
+# Room for a 4 GB output, the contender's copies and the page cache.
+CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=20G"]
 CAP += ["-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue"]
 TIMEOUT_S = 900
 # Growth stops past these, per operation and contender.
@@ -72,12 +104,19 @@ STOP_S, STOP_RSS = 600, 6 * 2**30
 SETUP_RSS_MAX = 10 * 2**30
 
 RAW = "/Acquisition/Raw[0]/RawData"
-SHAPES = {"realistic": (100, 10_000), "tiny": (10, 100)}
-START = np.datetime64("2024-01-01T00:00:00", "ns")
-STEP = np.timedelta64(1, "ms")
 FILES = {"realistic": 1_000, "tiny": 10_000}
 
 WHO = ("daso3", "daso3 1t", "dascore", "xdas tiles", "xdas vds")
+DIRECTORY_WHO = (*WHO, "xdas tiles serial", "xdas vds serial")
+# Operations reading every sample of the array, which past fair.LARGE_BYTES
+# take at least fair.LARGE_ROUNDS rounds.
+WHOLE = (
+    "full load",
+    "every 10th sample [:, ::10]",
+    "mean along time",
+    "directory to one array, fresh",
+    "directory to one array, kept",
+)
 GROUPS = {
     "load": {
         "ops": (
@@ -114,20 +153,20 @@ GROUPS = {
         "sizes": {"realistic": (1_000, 10_000, 100_000, 1_000_000)},
         "who": ("daso3", "dascore", "xdas tiles", "xdas vds"),
     },
+    "directory": {
+        "ops": tuple(
+            f"{op}, {state}"
+            for op in ("directory to a window", "directory to one array")
+            for state in ("fresh", "kept")
+        ),
+        "shapes": ("realistic",),
+        "sizes": {"realistic": (100, 300, 1_000)},
+        "who": DIRECTORY_WHO,
+    },
 }
 
 
 # The layout every group shares.
-
-
-def member(i: int, shape: tuple[int, int]) -> np.ndarray:
-    """The samples of the i-th member."""
-    return np.random.default_rng(i).random(shape, np.float32)
-
-
-def file_path(data: Path, shape: str, i: int) -> Path:
-    """The i-th file of a shape's set."""
-    return data / shape / f"f_{i:05d}.h5"
 
 
 def synthetic(n: int) -> tuple[list[str], list[str]]:
@@ -140,10 +179,10 @@ def keys(n: int, shape: tuple[int, int]) -> dict[str, tuple]:
     """The selection each load and compute operation makes."""
     channels, width = shape
     total = n * width
-    start = (n // 2 - 2) * width + width // 2
+    window = slice(*members.window(n, shape))
     return {
         "full load": (slice(None), slice(None)),
-        "time window across 4 members": (slice(None), slice(start, start + 3 * width)),
+        "time window across 4 members": (slice(None), window),
         "a tenth of the channels": (
             slice(channels * 4 // 10, channels * 5 // 10),
             slice(None),
@@ -434,8 +473,95 @@ def _source(kind, path: str, origin_id: str, shape: tuple[int, int]):
     )
 
 
-def contender(who: str):
+class Spools:
+    """A library's spool of a directory, as a user opens one."""
+
+    notes: ClassVar[dict[str, str]] = {
+        "fresh": "the index removed before each call",
+        "kept": "the index of the untimed call before",
+    }
+
+    def __init__(self, who: str):
+        if who.startswith("daso3"):
+            import daso3 as dc  # noqa: PLC0415 (a worker imports only its contender)
+
+            if who == "daso3 1t":
+                dc.set_num_threads(1)
+            self.threads = dc.get_num_threads()
+        else:
+            import dascore as dc  # noqa: PLC0415
+        self.dc = dc
+
+    def forget(self, root: Path) -> None:
+        """Remove the directory's index."""
+        for path in root.glob(".dascore_index*"):
+            path.unlink()
+
+    def spool(self, root: Path):
+        """The directory's spool, its index brought up to date."""
+        return self.dc.spool(root).update(progress=None)
+
+    def window(self, root: Path, span: tuple) -> np.ndarray:
+        """The samples of a time window, its members merged."""
+        (patch,) = self.spool(root).select(time=span).chunk(time=None)
+        return np.asarray(patch.data)
+
+    def merged(self, root: Path) -> np.ndarray:
+        """The samples of every member, merged."""
+        (patch,) = self.spool(root).chunk(time=None)
+        return np.asarray(patch.data)
+
+
+class Scan:
+    """xdas's `open_mfdataarray` of a directory, tiles or a virtual dataset."""
+
+    notes: ClassVar[dict[str, str]] = {
+        "fresh": "no scan pool up before each call",
+        "kept": "the scan pool of the untimed call before",
+    }
+
+    def __init__(self, vtype: str, serial: bool):
+        import xdas  # noqa: PLC0415 (a worker imports only its contender)
+        from xdas.parallel import shutdown_scan_pool  # noqa: PLC0415
+
+        self.open_ = xdas.open_mfdataarray
+        self.vtype, self.shutdown = vtype, shutdown_scan_pool
+        self.parallel = 1 if serial else xdas.config.get("scan_workers")
+        self.threads = self.parallel
+        if serial:
+            self.refuses = {
+                op: "a serial scan keeps nothing between calls"
+                for op in GROUPS["directory"]["ops"]
+                if op.endswith("kept")
+            }
+
+    def forget(self, root: Path) -> None:
+        """Shut the scan pool down."""
+        self.shutdown()
+
+    def open(self, root: Path):
+        """The directory's data array, concatenated along time."""
+        return self.open_(
+            str(root / "*.h5"), dim="time", engine="prodml", vtype=self.vtype,
+            swapped_dims=True, parallel=self.parallel,
+        )  # fmt: skip
+
+    def window(self, root: Path, span: tuple) -> np.ndarray:
+        """The samples of a time window."""
+        return np.asarray(self.open(root).sel(time=slice(*span)).data)
+
+    def merged(self, root: Path) -> np.ndarray:
+        """The samples of every member."""
+        return np.asarray(self.open(root).data)
+
+
+def contender(who: str, group: str = ""):
     """The contender's adapter, its library imported."""
+    if group == "directory":
+        if who.startswith("xdas"):
+            vtype = "tiles" if "tiles" in who else "hdf5"
+            return Scan(vtype, serial=who.endswith("serial"))
+        return Spools(who)
     if who == "daso3 1t":
         return Daso3(threads=1)
     kinds = {"daso3": Daso3, "dascore": Dascore, "xdas tiles": Tiles, "xdas vds": Vds}
@@ -460,10 +586,12 @@ def _settled_rss() -> int:
     return _status("VmRSS:")
 
 
-def measure(call, state, warm: bool = False) -> dict:
+def measure(call, state, warm: bool = False, reset=None) -> dict:
     """
     Time call(state) three times, or once past a minute, after one untimed
-    call if warm; peak RSS over the timed calls.
+    call if warm and an untimed reset() before each if given; with no reset,
+    a call under a millisecond is timed in a loop of fair.LOOP. Peak RSS
+    over the timed calls.
     """
     if warm:
         call(state)
@@ -472,9 +600,12 @@ def measure(call, state, warm: bool = False) -> dict:
     runs, out = [], None
     while len(runs) < 3 and not (runs and runs[0] > 60):
         out = None
+        if reset is not None:
+            reset()
         start = time.perf_counter()
         out = call(state)
-        runs.append(time.perf_counter() - start)
+        took = time.perf_counter() - start
+        runs.append(took if reset else fair.per_call(call, state, took))
     return {
         "first_s": statistics.median(runs),
         "runs_s": runs,
@@ -539,7 +670,7 @@ def _chained(lib, x):
 def _files(lib, spec: dict, n: int, shape: tuple[int, int]):
     """The contender's array over the first n files of a set."""
     data = Path(spec["data"])
-    paths = [str(file_path(data, spec["shape"], i)) for i in range(n)]
+    paths = [str(members.path(data, spec["shape"], i)) for i in range(n)]
     sources = None
     if isinstance(lib, Daso3 | Dascore):
         with open(data / spec["shape"] / "sources.pkl", "rb") as fi:
@@ -558,11 +689,24 @@ def _loading(lib, spec: dict, n: int, shape: tuple[int, int]) -> dict:
     else:
         key = keys(n, shape)[op]
         out = measure(lambda x: lib.load(x, key), x, warm=True)
-        if "first_s" in out:
-            extents = zip(key, (shape[0], n * shape[1]), strict=True)
-            size = math.prod(len(range(*k.indices(e))) for k, e in extents)
-            out["mb_per_s"] = size * 4 / out["first_s"] / 1e6
+        extents = zip(key, (shape[0], n * shape[1]), strict=True)
+        out["bytes"] = 4 * math.prod(len(range(*k.indices(e))) for k, e in extents)
     return out
+
+
+def _directory(lib, spec: dict) -> dict:
+    """One directory operation: from the folder to samples, warm."""
+    root, n, shape = Path(spec["dir"]), spec["n"], SHAPES["realistic"]
+    span = members.times(*members.window(n, shape))
+    what, state = spec["op"].rsplit(", ", 1)
+    calls = {
+        "directory to a window": lambda _: lib.window(root, span),
+        "directory to one array": lambda _: lib.merged(root),
+    }
+    forget = (lambda: lib.forget(root)) if state == "fresh" else None
+    out = measure(calls[what], None, warm=True, reset=forget)
+    width = 3 * shape[1] if what.endswith("window") else n * shape[1]
+    return out | {"bytes": 4 * shape[0] * width, "note": lib.notes[state]}
 
 
 def worker(spec: dict) -> dict:
@@ -571,13 +715,15 @@ def worker(spec: dict) -> dict:
         return _versions(spec["who"])
     if spec["job"] == "check":
         return _check(spec)
-    lib = contender(spec["who"])
+    lib = contender(spec["who"], spec["group"])
     shape, base_rss = SHAPES[spec["shape"]], _settled_rss()
     if why := getattr(lib, "refuses", {}).get(spec["op"]):
         return {"unsupported": why}
     try:
         if spec["group"] == "meta":
             out = _meta(lib, spec["op"], spec["n"], shape)
+        elif spec["group"] == "directory":
+            out = _directory(lib, spec)
         else:
             out = _loading(lib, spec, spec["n"], shape)
     except UnsupportedError as exc:
@@ -613,8 +759,25 @@ def _versions(who: str) -> dict:
 # The check, before anything is timed.
 
 
+def _check_directory(spec: dict) -> dict:
+    """Whether a directory's window and array hold the files' samples."""
+    lib = contender(spec["who"], "directory")
+    root, n, shape = Path(spec["dir"]), spec["n"], SHAPES["realistic"]
+    truth = np.concatenate([member(i, shape) for i in range(n)], axis=1)
+    start, stop = members.window(n, shape)
+    lib.forget(root)
+    window = lib.window(root, members.times(start, stop))
+    lib.forget(root)
+    return {
+        "directory to a window": bool(np.array_equal(window, truth[:, start:stop])),
+        "directory to one array": bool(np.array_equal(lib.merged(root), truth)),
+    }
+
+
 def _check(spec: dict) -> dict:
     """Whether each load and compute gives the samples the files hold."""
+    if spec.get("group") == "directory":
+        return _check_directory(spec)
     lib = contender(spec["who"])
     shape, n = SHAPES[spec["shape"]], spec["n"]
     x = _files(lib, spec, n, shape)
@@ -646,7 +809,7 @@ def _xdas_scan(spec: dict, built, vtype: str) -> dict:
     import xdas  # noqa: PLC0415
 
     data = Path(spec["data"])
-    paths = [str(file_path(data, spec["shape"], i)) for i in range(spec["n"])]
+    paths = [str(members.path(data, spec["shape"], i)) for i in range(spec["n"])]
     scanned = xdas.open_mfdataarray(
         paths, dim="time", engine="prodml", vtype=vtype, swapped_dims=True,
         parallel=False,
@@ -663,33 +826,22 @@ def _xdas_scan(spec: dict, built, vtype: str) -> dict:
 # Making the files.
 
 
-def make(data: Path) -> None:
-    """Write each set's PRODML files through dascore, and their sources."""
+def make(data: Path, largest: int | None = None) -> None:
+    """
+    Write each set's PRODML files through `members`, as many as FILES says
+    or largest, and their sources.
+    """
     import dascore  # noqa: PLC0415 (the driver imports dascore only to make)
 
     for name, count in FILES.items():
-        channels, width = SHAPES[name]
-        folder = data / name
-        folder.mkdir(parents=True, exist_ok=True)
-        distance = dascore.get_coord(start=0.0, step=1.0, shape=(channels,), units="m")
+        paths = members.write(data, name, largest or count)
         sources = []
-        for i in range(count):
-            path = file_path(data, name, i)
-            if not path.exists():
-                time_ = dascore.get_coord(
-                    start=START + i * width * STEP, step=STEP, shape=(width,), units="s"
-                )
-                patch = dascore.Patch(
-                    data=member(i, (channels, width)),
-                    coords={"distance": distance, "time": time_},
-                    dims=("distance", "time"),
-                )
-                dascore.write(patch, path, "PRODML")
+        for path in paths:
             (meta,) = dascore.scan_payloads(path, progress=None)
             sources.append(meta._source)
-        with open(folder / "sources.pkl", "wb") as fi:
+        with open(data / name / "sources.pkl", "wb") as fi:
             pickle.dump(sources, fi)
-        print(f"{name}: {count} files", flush=True)
+        print(f"{name}: {len(paths)} files", flush=True)
 
 
 # The driver.
@@ -710,8 +862,8 @@ def _git(*args: str, cwd: Path = ROOT) -> str:
 class Driver:
     """The measurements, in order, saved after each one."""
 
-    def __init__(self, work: Path):
-        self.work = work
+    def __init__(self, work: Path, rounds: int = 2):
+        self.work, self.rounds = work, rounds
         self.data = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
         self.data.setdefault("rows", [])
 
@@ -730,6 +882,7 @@ class Driver:
                 "page cache"
             ),
         )
+        RESULTS.parent.mkdir(parents=True, exist_ok=True)
         RESULTS.write_text(json.dumps(self.data, indent=2, default=str) + "\n")
 
     def run(self, spec: dict, strict: bool = False, timed: bool = True) -> dict:
@@ -744,7 +897,7 @@ class Driver:
         spec_path.write_text(json.dumps(spec))
         out_path.unlink(missing_ok=True)
         command = [python_of(spec["who"]), __file__, "worker", str(spec_path)]
-        env = dict(os.environ, OMP_NUM_THREADS="1")
+        env = dict(os.environ, OMP_NUM_THREADS="1", DASO3_BENCH_XDAS=str(XDAS_HOME))
         start_load = wait_idle(need_load=strict) if timed else load()
         start = time.perf_counter()
         done = subprocess.run(
@@ -774,16 +927,40 @@ class Driver:
         self.data["versions"] = found
         self.save()
 
-    def check(self) -> None:
+    def check(self, realistic: int = 10, tiny: int = 100) -> None:
         """Every contender's samples against the files', before any timing."""
+        cases = [("realistic", realistic, w, "") for w in WHO]
+        cases += [("tiny", tiny, w, "") for w in WHO]
+        cases += [("realistic", realistic, w, "directory") for w in DIRECTORY_WHO]
+        self.directories([realistic])
         found = {}
-        for name, n in (("realistic", 10), ("tiny", 100)):
-            for who in WHO:
-                spec = {"job": "check", "who": who, "shape": name, "n": n}
-                found[f"{name} {n} files | {who}"] = self.run(spec, timed=False)
-                print(json.dumps(found[f"{name} {n} files | {who}"]), flush=True)
+        for name, n, who, group in cases:
+            spec = {"job": "check", "who": who, "shape": name, "n": n}
+            spec |= {"group": group, "dir": str(self.folder(n, who))}
+            label = f"{name} {n} files{', ' + group if group else ''} | {who}"
+            found[label] = self.run(spec, timed=False)
+            print(json.dumps({label: found[label]}), flush=True)
         self.data["check"] = found
         self.save()
+        self.directories([realistic], remove=True)
+
+    def folder(self, n: int, who: str) -> Path:
+        """The directory of n realistic files a contender's family reads."""
+        family = "xdas" if who.startswith("xdas") else who.split()[0]
+        return self.work / "dirs" / f"{n}-{family}"
+
+    def directories(self, sizes, remove: bool = False) -> None:
+        """Each family's directory of links to the first n realistic files."""
+        source = self.work / "data" / "realistic"
+        for n, who in itertools.product(sizes, ("daso3", "dascore", "xdas")):
+            folder = self.folder(n, who)
+            shutil.rmtree(folder, ignore_errors=True)
+            if remove:
+                continue
+            folder.mkdir(parents=True)
+            for i in range(n):
+                name = members.path(source.parent, source.name, i).name
+                os.link(source / name, folder / name)
 
     def done(self, key: tuple) -> bool:
         """Whether this measurement is already recorded."""
@@ -819,32 +996,55 @@ class Driver:
             return f"predicted ~{guess:.0f} s from n={last['n']} (slope {slope:.2f})"
         return None
 
-    def measured(self, key: tuple, strict: bool) -> None:
-        """Measure one operation at one size, unless stopped, and record it."""
-        group, op, shape, n, who = key
-        row = {"group": group, "op": op, "shape": shape, "n": n, "who": who}
-        if self.done(key):
-            return
-        if why := self.skipped(key):
-            row["skipped"] = why
-        else:
-            spec = {"job": "measure", "group": group, "op": op, "shape": shape}
-            row |= self.run(spec | {"n": n, "who": who}, strict=strict)
-        self.data["rows"].append(row)
-        self.save()
+    def measured(self, key: tuple, who: list[str], strict: bool) -> None:
+        """
+        Measure one operation at one size on each contender not yet recorded,
+        unless stopped, in interleaved rounds, and record a row for each.
+        """
+        group, op, shape, n = key
+        rows, specs = {}, {}
+        for each in who:
+            if self.done((*key, each)):
+                continue
+            rows[each] = {"group": group, "op": op, "shape": shape, "n": n}
+            rows[each]["who"] = each
+            if why := self.skipped((*key, each)):
+                rows[each]["skipped"] = why
+                continue
+            specs[each] = {"job": "measure", "group": group, "op": op}
+            specs[each] |= {"shape": shape, "n": n, "who": each}
+            specs[each]["dir"] = str(self.folder(n, each))
+        nbytes = 4 * n * math.prod(SHAPES[shape]) if op in WHOLE else 0
+        strict = strict or nbytes > fair.LARGE_BYTES
+        rounds: dict[str, list] = {each: [] for each in specs}
+        for round_ in range(fair.rounds_for(nbytes, self.rounds)):
+            # what a contender cannot express is asked once
+            due = [w for w in specs if not any("unsupported" in x for x in rounds[w])]
+            for each in fair.order(due, round_):
+                rounds[each].append(self.run(specs[each], strict=strict))
+        for each in specs:
+            row = rows[each] = rows[each] | fair.combined(rounds[each], ("first_s",))
+            if "bytes" in row and "first_s" in row:
+                row["mb_per_s"] = row["bytes"] / row["first_s"] / 1e6
         shown = ("op", "shape", "n", "who", "first_s", "peak_rss", "unsupported")
         shown += ("skipped", "error")
-        print(json.dumps({k: row[k] for k in shown if k in row}), flush=True)
+        for row in rows.values():
+            self.data["rows"].append(row)
+            print(json.dumps({k: row[k] for k in shown if k in row}), flush=True)
+        self.save()
 
     def group(self, name: str, sizes: list[int], who: list[str]) -> None:
         """A group's operations, size by size, each contender beside daso3."""
         spec = GROUPS[name]
         for shape in spec["shapes"]:
-            chosen = [n for n in spec["sizes"][shape] if not sizes or n in sizes]
+            chosen = sizes or spec["sizes"][shape]
+            if name == "directory":
+                self.directories(chosen)
             for op, n in itertools.product(spec["ops"], chosen):
-                strict = n == spec["sizes"][shape][-1]
-                for each in (w for w in spec["who"] if not who or w in who):
-                    self.measured((name, op, shape, n, each), strict)
+                contenders = [w for w in spec["who"] if not who or w in who]
+                self.measured((name, op, shape, n), contenders, n == max(chosen))
+            if name == "directory":
+                self.directories(chosen, remove=True)
 
 
 def _key(row: dict) -> tuple:
@@ -937,9 +1137,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("command", choices=("make", "check", "run", "worker", "fit"))
     parser.add_argument("target", nargs="?", help="WORK, or a worker's spec")
-    parser.add_argument("--groups", default="load,compute,meta")
+    parser.add_argument("--groups", default="load,compute,meta,directory")
     parser.add_argument("--sizes", default="", help="comma separated, to override")
     parser.add_argument("--who", default="", help="comma separated contenders")
+    parser.add_argument("--rounds", type=int, default=2, help="interleaved rounds")
     args = parser.parse_args()
     if args.command == "worker":
         spec = json.loads(Path(args.target).read_text())
@@ -953,15 +1154,15 @@ def main():
         return
     work = Path(args.target).resolve()
     work.mkdir(parents=True, exist_ok=True)
+    sizes = [int(float(x)) for x in args.sizes.split(",") if x]
     if args.command == "make":
-        make(work / "data")
+        make(work / "data", max(sizes, default=None))
         return
-    driver = Driver(work)
+    driver = Driver(work, args.rounds)
     if args.command == "check":
         driver.versions()
-        driver.check()
+        driver.check(*(sizes[:1] * 2))
         return
-    sizes = [int(float(x)) for x in args.sizes.split(",") if x]
     who = [x for x in args.who.split(",") if x]
     for name in args.groups.split(","):
         driver.group(name, sizes, who)

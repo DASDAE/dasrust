@@ -4,9 +4,10 @@ Run dascore's own benchmark suite against dascore and against daso3.
 The pinned dascore source's `benchmarks/` files are copied unchanged into a
 work folder and run with pytest-codspeed's walltime mode, one process per
 file and library: (a) as they are, (b) with `dascore_swap` swapping each
-module's dascore names for daso3's. The two run interleaved by file, twice,
-on an idle box, each pytest under a memory cap; every benchmark's time is
-the median of the two runs' medians.
+module's dascore names for daso3's, and (c) the same with the engine's pool
+at one thread ("daso3 1t"). They run interleaved by file, in alternating
+order, twice, on an idle box, each pytest under a memory cap; every
+benchmark's time is the median of the two runs' medians.
 
     OMP_NUM_THREADS=1 .venv/bin/python bench/dascore_suite.py WORK CODSPEED
 
@@ -28,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import dascore
+import fair
 from idle import load, wait_idle
 
 ROOT = Path(__file__).parents[1]
@@ -36,7 +38,7 @@ SOURCE = ROOT / ".scratch" / f"dascore-{PIN}" / "benchmarks"
 RESULTS = ROOT / "bench" / "results" / "dascore-suite.json"
 CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=12G"]
 CAP += ["-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "timeout", "3600"]
-LIBRARIES = ("dascore", "daso3")
+LIBRARIES = ("dascore", "daso3", "daso3 1t")
 
 # Benchmarks whose timed code daso3 does not replace: the ratio compares the
 # same code, run on daso3's objects (processing, viz) or on none of them.
@@ -99,12 +101,18 @@ def prepare(work: Path) -> list[str]:
     return files
 
 
+def field(lib: str) -> str:
+    """A library's name as part of a result's field names."""
+    return lib.replace(" ", "_")
+
+
 def run_file(work: Path, codspeed: Path, name: str, lib: str, tag: str) -> dict:
     """One pytest run of one benchmark file under one library."""
     out = work / "runs" / tag
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    paths = [str(codspeed)] + ([str(work / "plugin")] if lib == "daso3" else [])
+    swapped = lib.startswith("daso3")
+    paths = [str(codspeed)] + ([str(work / "plugin")] if swapped else [])
     env = dict(
         os.environ,
         PYTHONPATH=os.pathsep.join(paths),
@@ -112,12 +120,12 @@ def run_file(work: Path, codspeed: Path, name: str, lib: str, tag: str) -> dict:
         OMP_NUM_THREADS="1",
         DASO3_SWAPPED=str(out / "swapped.json"),
         MPLBACKEND="Agg",
-    )
+    ) | fair.env_for(lib)
     command = [sys.executable, "-m", "pytest", f"benchmarks/{name}", "--codspeed"]
     command += ["-q", "-p", "no:cacheprovider", "--basetemp", str(work / "basetemp")]
     command += ["-o", "tmp_path_retention_policy=failed"]
     command += [f"--junitxml={out / 'junit.xml'}"]
-    command += ["-p", "dascore_swap"] if lib == "daso3" else []
+    command += ["-p", "dascore_swap"] if swapped else []
     record = {"file": name, "lib": lib, "tag": tag, "load_start": wait_idle()}
     start = time.perf_counter()
     done = subprocess.run(
@@ -181,11 +189,11 @@ def summarize(work: Path, runs: list[dict]) -> dict:
     for uri in sorted(times):
         row = {"file": files[uri], "kind": kind(uri)}
         for lib in LIBRARIES:
-            row[f"{lib}_runs_s"] = times[uri].get(lib, [])
-            got = row[f"{lib}_runs_s"]
-            row[f"{lib}_s"] = statistics.median(got) if got else None
-        both = row["dascore_s"] and row["daso3_s"]
-        row["ratio"] = row["daso3_s"] / row["dascore_s"] if both else None
+            got = row[f"{field(lib)}_runs_s"] = times[uri].get(lib, [])
+            row[f"{field(lib)}_s"] = statistics.median(got) if got else None
+        for lib, ratio in (("daso3", "ratio"), ("daso3 1t", "ratio_1t")):
+            ours = row.get(f"{field(lib)}_s")
+            row[ratio] = ours / row["dascore_s"] if ours and row["dascore_s"] else None
         benches[uri] = row
     per_file = {}
     for name in sorted(set(files.values())):
@@ -238,22 +246,24 @@ def main():
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--only", default="", help="files whose name has this")
     parser.add_argument("--out", type=Path, default=RESULTS, help="the result file")
+    parser.add_argument("--who", default=",".join(LIBRARIES), help="comma separated")
     args = parser.parse_args()
     work = args.work.resolve()
     files = [x for x in prepare(work) if args.only in x]
+    who = args.who.split(",")
     runs = []
     for round_ in range(1, args.rounds + 1):
-        for name in files:
-            for lib in LIBRARIES:
-                tag = f"{round_}-{lib}-{name.removesuffix('.py')}"
+        for i, name in enumerate(files):
+            for lib in fair.order(who, round_ + i):
+                tag = f"{round_}-{field(lib)}-{name.removesuffix('.py')}"
                 runs.append(run_file(work, args.codspeed.resolve(), name, lib, tag))
-    swapped, threads = {}, None
+    swapped, threads = {}, {}
     for run in runs:
         path = work / "runs" / run["tag"] / "swapped.json"
         if path.exists():
             found = json.loads(path.read_text())
             swapped.update(found["swapped"])
-            threads = found["threads"]
+            threads[run["lib"]] = found["threads"]
     result = {
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "commit": git("rev-parse", "--short", "HEAD"),
@@ -261,7 +271,7 @@ def main():
         "benchmarks_from": str(SOURCE.relative_to(ROOT)),
         "timing": "pytest-codspeed 5.0.4 walltime (1 s warmup, up to 3 s of "
         "rounds, gc off); each run's median per benchmark, then the median of "
-        f"{args.rounds} runs, interleaved by file",
+        f"{args.rounds} runs, interleaved by file in alternating order",
         "omp_num_threads": "1",
         "threads": threads,
         "swapped": swapped,

@@ -31,6 +31,11 @@ class Row:
     per: int = 1
     earlier: float | None = None
 
+    @property
+    def resets(self) -> bool:
+        """Whether the row puts its input back before each call."""
+        return self.reset is not _nothing
+
 
 def _grid(dc):
     """One million float64 labels on a grid."""

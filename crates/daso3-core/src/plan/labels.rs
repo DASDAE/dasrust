@@ -70,27 +70,36 @@ fn frame_number<T: Label>(x: Num) -> Option<T> {
     })
 }
 
+/// Labels read for a row, and, where they were converted to the plan's
+/// units, the envelope their ends convert to: chosen in the row's own
+/// units, so none is lost to the conversion's rounding.
+pub struct Read {
+    pub labels: Column,
+    pub converted: Option<(f64, f64)>,
+}
+
 /// The items with each row stating no step holding the labels read for it
 /// (`with_labels`): its envelope narrowed to the ones inside it, a row
 /// holding none left out. Each item's labels, where read, beside it.
 pub fn narrowed<T: Label>(
     items: &[Item],
-    labels: &HashMap<usize, Column>,
+    labels: &HashMap<usize, Read>,
 ) -> (Vec<Item>, Vec<Option<Held<T>>>) {
     let mut out = (vec![], vec![]);
     for item in items {
         let stepless = item.env.step.is_nan() && item.env.ticks.is_none_or(|t| t.2.is_none());
         let found = labels.get(&item.pos).filter(|_| stepless && !item.segment);
-        let Some(column) = found else {
+        let Some(read) = found else {
             out.0.push(*item);
             out.1.push(None);
             continue;
         };
+        let column = &read.labels;
         let (lo, hi) = super::along::ends::<T>(&item.env);
         let stored: Vec<(T, Num)> = column
             .nums()
             .filter_map(|x| Some((frame_number::<T>(x)?, x)))
-            .filter(|(v, _)| lo <= *v && *v <= hi)
+            .filter(|(v, _)| read.converted.is_some() || (lo <= *v && *v <= hi))
             .collect();
         if stored.is_empty() {
             continue;
@@ -98,7 +107,10 @@ pub fn narrowed<T: Label>(
         let mut sorted: Vec<T> = stored.iter().map(|x| x.0).collect();
         sorted.sort_by(|a, b| a.partial_cmp(b).expect("labels compare"));
         let mut item = *item;
-        let (first, last) = (sorted[0], sorted[sorted.len() - 1]);
+        let (first, last) = match read.converted {
+            Some((a, b)) => (T::from_f64(a), T::from_f64(b)),
+            None => (sorted[0], sorted[sorted.len() - 1]),
+        };
         match &mut item.env.ticks {
             Some(ticks) if T::TICKS => {
                 ticks.0 = first.as_i128() as i64;

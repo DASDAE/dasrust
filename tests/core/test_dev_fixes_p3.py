@@ -123,3 +123,52 @@ class TestOneKindLeft:
     def test_chunk_and_reports(self, call):
         """The numbers left plan and report."""
         both(lambda dc: call(_one_kind_left(dc)))
+
+
+class TestCounterpart:
+    """Differences the P3 counterpart review found, each against dascore."""
+
+    def test_float32_labels_in_feet(self):
+        """Float32 labels with no step in feet, chunked in metres: chosen in
+        their own units, so the conversion's rounding loses none.
+        """
+
+        def chunked(dc):
+            patches = [
+                dc.Patch(
+                    data=np.zeros(5),
+                    coords={"x": np.array(x, dtype=np.float32)},
+                    dims=("x",),
+                ).set_units(x=units)
+                for x, units in (([0, 1, 3, 4, 7], "m"), ([30, 31, 33, 34, 37], "ft"))
+            ]
+            out = dc.spool(patches).chunk(x=2, keep_partial=True)
+            return out.get_contents(), list(out)
+
+        both(chunked)
+
+    @pytest.mark.parametrize(
+        ("labels", "bounds"),
+        [
+            (np.arange(5).astype("m8[M]"), (1, 3)),
+            (np.arange("2000-02", "2000-07", dtype="M8[M]"), (1, 2)),
+        ],
+    )
+    def test_calendar_relative_bounds(self, labels, bounds):
+        """Relative bounds in months on labels in months (#1694)."""
+        lo, hi = (np.timedelta64(x, "M") for x in bounds)
+        both(lambda dc: dc.get_coord(data=labels).select((lo, hi), relative=True))
+
+    @pytest.mark.parametrize("kind", ["datetime", "timedelta"])
+    def test_infinite_number_on_times(self, kind):
+        """An infinite number bounding a time selection is open (#1721)."""
+        step = np.timedelta64(100, "ms")
+        start = np.datetime64("1970-01-01") if kind == "datetime" else 0 * step
+        time = start + np.arange(11) * step
+
+        def selected(dc):
+            patch = dc.Patch(data=np.zeros(11), coords={"time": time}, dims=("time",))
+            out = dc.spool([patch]).select(time=(0.7, np.inf))
+            return out.get_contents(), list(out), patch.select(time=(0.7, np.inf))
+
+        both(selected)

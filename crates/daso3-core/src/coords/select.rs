@@ -380,9 +380,10 @@ fn run_window(coord: &Arc<NumericCoord>, v1: Option<Num>, v2: Option<Num>) -> Re
 }
 
 /// The index a value would occupy (`_get_index`); None for an open bound
-/// or one past the coordinate in the direction asked.
+/// or one past the coordinate in the direction asked. A null bound, as an
+/// infinity a time conversion made NaT, is open (`_get_compatible_value`).
 pub fn get_index(coord: &NumericCoord, value: Option<Num>, forward: bool) -> Result<Option<i128>> {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
         return Ok(None);
     };
     let n = coord.len()? as i128;

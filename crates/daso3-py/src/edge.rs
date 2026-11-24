@@ -167,7 +167,12 @@ pub fn bound<'py>(
         return Ok(none(py));
     }
     if relative {
-        if time_like(&coord.getattr("dtype")?)? {
+        // a numpy duration meets labels in years or months as it is
+        let dtype = coord.getattr("dtype")?;
+        let kept = python!(py, "dascore.core.coords", "_calendar_time")?
+            .call1((&value, &dtype, "m"))?
+            .is_truthy()?;
+        if time_like(&dtype)? && !kept {
             return python!(py, "dascore.utils.time", "to_timedelta64")?.call1((value,));
         }
         return Ok(value);

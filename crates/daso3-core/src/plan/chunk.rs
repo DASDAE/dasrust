@@ -450,21 +450,47 @@ fn plan_as<T: Label>(
 ) -> Result<Plan> {
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
-    // rows stating no step hold the labels read from their sources, read
-    // in their own units and converted as their envelopes were
+    // rows stating no step hold the labels read from their sources; those
+    // converted to the plan's units are chosen in their own (`with_labels`
+    // before `_normalize_chunk_units`), converting in their own float width
+    // while the envelope converts their ends in float64
     let mut labels = std::collections::HashMap::new();
     for item in items {
         let Some(column) = args.labels.get(&item.pos) else {
             continue;
         };
-        let column = match (&read.from[item.pos], &read.units[item.pos]) {
-            (Some((from, _)), Some(to)) => {
-                let values: Vec<f64> = column.nums().map(|x| x.as_f64()).collect();
-                crate::values::Column::f64s(host.convert(&values, from, to)?)
+        let read = match (&read.from[item.pos], &read.units[item.pos]) {
+            (Some((from, env)), Some(to)) if !item.segment => {
+                let inside: Vec<f64> = column
+                    .nums()
+                    .map(|x| x.as_f64())
+                    .filter(|x| env.lo <= *x && *x <= env.hi)
+                    .collect();
+                if inside.is_empty() {
+                    continue;
+                }
+                let ends = [inside.iter().copied().fold(f64::INFINITY, f64::min)]
+                    .into_iter()
+                    .chain([inside.iter().copied().fold(f64::NEG_INFINITY, f64::max)])
+                    .collect::<Vec<_>>();
+                let ends = host.convert(&ends, from, to)?;
+                let narrow = column.dtype() == DType::Float(crate::values::FloatTy::F32);
+                let values: Vec<f64> = host
+                    .convert(&inside, from, to)?
+                    .into_iter()
+                    .map(|x| if narrow { x as f32 as f64 } else { x })
+                    .collect();
+                super::labels::Read {
+                    labels: crate::values::Column::f64s(values),
+                    converted: Some((ends[0], ends[1])),
+                }
             }
-            _ => column.clone(),
+            _ => super::labels::Read {
+                labels: column.clone(),
+                converted: None,
+            },
         };
-        labels.insert(item.pos, column);
+        labels.insert(item.pos, read);
     }
     let (items, held) = super::labels::narrowed::<T>(items, &labels);
     if items.is_empty() {

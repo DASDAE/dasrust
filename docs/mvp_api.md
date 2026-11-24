@@ -34,7 +34,7 @@ The other processing methods are attached too and measured. Failures are listed,
 - Spools and reads produce lazy patches that fill through the engine.
 
 **Spool**
-- Construction: `spool(path | patch | list of patches | spool)`.
+- Construction: `spool(path | list of paths | patch | list of patches | spool)`.
 - Methods: `select`, `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`.
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 

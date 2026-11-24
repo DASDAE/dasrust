@@ -510,6 +510,47 @@ class TestFileSpool:
         both(lambda dc: dc.spool(tmp_path / "nothing.h5"))
 
 
+def _folders(area) -> list[Path]:
+    """Two folders of files and one file, as made the first time."""
+    work = area.root / "paths"
+    shutil.rmtree(work, ignore_errors=True)
+    first = Path(shutil.copytree(area.pristine, work / "first"))
+    for name in ("a", "b"):
+        area.add(name, work / "second" / f"{name}.h5")
+    return [first, work / "second", area.add("c", work / "c.h5")]
+
+
+class TestPaths:
+    """A sequence of paths, each opened as a path is, then combined."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda s: s,
+            lambda s: s.select(time=(None, "2020-01-03T00:00:04")),
+            lambda s: s.select(tag="wayout"),
+            lambda s: s.chunk(time=4),
+            lambda s: s.chunk(time=None),
+        ],
+    )
+    def test_directories(self, area, call):
+        """Two directories: the rows, selections and chunks of both."""
+        both(lambda dc: _read_now(call(dc.spool(_folders(area)[:2]))))
+
+    @pytest.mark.parametrize(
+        "given",
+        [lambda x: tuple(map(str, x)), lambda x: x[:1], lambda x: x[2:]],
+    )
+    def test_kinds_of_path(self, area, given):
+        """Directories and a file, as text in a tuple; one of either alone."""
+        both(lambda dc: _read_now(dc.spool(given(_folders(area)))))
+
+    def test_refusals(self, area, tmp_path):
+        """A path that is not there, and paths beside a patch."""
+        both(lambda dc: dc.spool([*_folders(area), tmp_path / "nothing"]))
+        both(lambda dc: dc.spool([_folders(area)[0], dc.get_example_patch()]))
+
+
 def _one(area):
     return area.add("a", area.root / "one.h5")
 

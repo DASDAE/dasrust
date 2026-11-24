@@ -207,7 +207,7 @@ fn same(a: &Option<Edge>, b: &Option<Edge>) -> bool {
 /// Whether the members vary along the plan's dimension alone, each
 /// stating how many samples it spans there (`_get_varying_dim`,
 /// `_estimate_merge_samples`): dascore merges only those from rows.
-fn streams(rel: &Relation, dim: &str, members: &[&Member]) -> bool {
+pub(super) fn streams(rel: &Relation, dim: &str, members: &[&Member]) -> bool {
     let ends = |d: &str, m: &Member| -> (Option<Edge>, Option<Edge>) {
         if d == dim {
             return (Some(m.lo.clone()), Some(m.hi.clone()));

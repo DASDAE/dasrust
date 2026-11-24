@@ -824,12 +824,13 @@ pub fn load_output<'py>(
         return on_grid(py, plan, output, patches.remove(0));
     }
     // members in the output coordinate's order
-    let patches: Vec<Bound<'py, PyAny>> = plan
-        .order(output)
-        .iter()
-        .map(|&k| patches[k].clone())
-        .collect();
-    let merged = merge(py, planned, &patches)?;
+    let order = plan.order(output);
+    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|&k| patches[k].clone()).collect();
+    // a merge whose size the rows state streams into one buffer, which
+    // promotes a member at a time (`_stream`)
+    let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
+    let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
+    let merged = merge(py, planned, &patches, streamed)?;
     on_grid(py, plan, output, merged)
 }
 
@@ -998,6 +999,7 @@ fn merge<'py>(
     py: Python<'py>,
     planned: &Planned,
     patches: &[Bound<'py, PyAny>],
+    streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dim = planned.plan.dim.as_str();
     let mut target: Option<Bound<'py, PyAny>> = None;
@@ -1018,7 +1020,7 @@ fn merge<'py>(
         aligned.push(p);
     }
     let axis: usize = dims.call_method1("index", (dim,))?.extract()?;
-    let joined = join(py, &aligned, axis)?;
+    let joined = join(py, &aligned, axis, streamed)?;
     let coords: Vec<Bound<'py, PyAny>> = aligned
         .iter()
         .map(|p| p.getattr("coords"))
@@ -1428,7 +1430,7 @@ fn concatenated<'py>(
             .getattr("coords")?
             .call_method("update", (), Some(&update))?;
         let axis: usize = first_dims.call_method1("index", (dim,))?.extract()?;
-        let joined = join(py, &patches, axis)?;
+        let joined = join(py, &patches, axis, false)?;
         (joined, coords, first_dims.clone())
     };
     let all = attrs_of(&patches)?;
@@ -1874,23 +1876,52 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
 
 /// Members' data laid end to end along an axis: in memory where every
 /// member's is, as dascore's buffer copies them, else joined lazily where
-/// they are, the in-memory ones as arrays of what they hold.
+/// they are, the in-memory ones as arrays of what they hold. Members of
+/// several dtypes a stream merges are promoted a member at a time, each
+/// rounded where that chain first rounds it, in memory, as dascore's
+/// buffer holds them (`_cast_chain`).
 fn join<'py>(
     py: Python<'py>,
     patches: &[Bound<'py, PyAny>],
     axis: usize,
+    streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let np = numpy(py)?;
     let lazy = python!(py, "daso3._engine", "LazyArray")?;
     let data: Vec<Bound<'py, PyAny>> = patches
         .iter()
         .map(|p| p.getattr("_data"))
         .collect::<PyResult<_>>()?;
+    let dtypes = data
+        .iter()
+        .map(|d| d.getattr("dtype"))
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut mixed = false;
+    for d in &dtypes[1..] {
+        mixed |= d.ne(&dtypes[0])?;
+    }
+    if streamed && mixed {
+        let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((dtypes,))?;
+        let chain = found.get_item(0)?;
+        let dtype = chain.get_item(chain.len()? - 1)?;
+        let mut cast = vec![];
+        for (d, via) in data.iter().zip(found.get_item(1)?.try_iter()?) {
+            let (mut array, via) = (np.getattr("asarray")?.call1((d,))?, via?);
+            if !via.is_none() {
+                array = array.call_method1("astype", (via,))?;
+            }
+            cast.push(array.call_method1("astype", (&dtype,))?);
+        }
+        return np
+            .getattr("concatenate")?
+            .call1((PyList::new(py, &cast)?, axis));
+    }
     let mut any_lazy = false;
     for d in &data {
         any_lazy |= d.is_instance(lazy)?;
     }
     if !any_lazy {
-        return numpy(py)?
+        return np
             .getattr("concatenate")?
             .call1((PyList::new(py, &data)?, axis));
     }

@@ -13,7 +13,7 @@ use arrow_array::Array;
 use super::State;
 use super::ends::Ends;
 use crate::coords::build::spacing;
-use crate::plan::lattice::tick_label;
+use crate::plan::lattice::{exact_grid, outward, tick_label};
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, CoordCol, Family, Relation};
 use crate::values::FloatTy;
@@ -166,7 +166,9 @@ fn ticks(state: &State, c: usize, i: usize, row: &Row, (lo, hi): (i64, i64)) -> 
 /// (count - 1)` spacing, last label exact, from the row's own envelope
 /// while it is whole and its untrimmed one after a trim. Loading takes a
 /// bound within twice the float allowance of a label as that label, so
-/// each end first moves out by that and one allowance more.
+/// each end first moves out by that and one allowance more. A label
+/// between the grid's ends is rebuilt, so it moves out as a rider's does
+/// (`outward`) unless the grid needs no rounding.
 fn floats(
     state: &State,
     c: usize,
@@ -212,6 +214,8 @@ fn floats(
         return None;
     }
     let width = (last - origin) / (count - 1.0);
+    let loose = !exact_grid(origin, step, count, false);
+    let scale = low.abs().max(high.abs());
     let label = |end: f64, sign: f64| {
         let at = (end + sign * 3.0 * allowance - origin) / width;
         // the label at or inside the end, whichever way the grid runs
@@ -221,10 +225,14 @@ fn floats(
             at.floor()
         };
         let k = k.clamp(0.0, count - 1.0);
-        if k == count - 1.0 {
+        let label = if k == count - 1.0 {
             last
         } else {
             k * width + origin
+        };
+        match loose && k > 0.0 && k < count - 1.0 {
+            true => outward(label, scale, step, false, sign),
+            false => label,
         }
     };
     Some((label(lo, -1.0), label(hi, 1.0)))

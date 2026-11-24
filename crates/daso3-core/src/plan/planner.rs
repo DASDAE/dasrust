@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use super::grids::{Grid, GridRows, fit_grids};
 use super::intervals::{Refusal, get_intervals};
-use super::lattice::{Label, Lattice};
+use super::lattice::{Label, Lattice, exact_grid, outward};
 use super::numbers::{np_max, np_min, num_less, num_max, search, t_max, t_min, whole};
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::defs::Terms;
@@ -709,7 +709,9 @@ impl<T: Label> Planner<T> {
 
     /// The members of every gridded stretch's windows at once
     /// (`_grid_members`), each pair's window and kept row with the row's
-    /// own first and last label inside it, in window then row order.
+    /// own first and last label inside it, in window then row order; a
+    /// float one between the row's ends moved out as a rider's is
+    /// (`outward`), unless the row's grid needs no rounding.
     fn grid_members(&self, windows: &[(usize, i64, i64)]) -> Result<Vec<(usize, usize, T, T)>> {
         let k = &self.kept;
         let n_parts = self.n_parts();
@@ -747,6 +749,14 @@ impl<T: Label> Planner<T> {
             .collect();
         let rows: Vec<usize> = pairs.iter().map(|&(_, s, _, _)| s).collect();
         let begin: Vec<T> = rows.iter().map(|&s| k.first[s]).collect();
+        let narrow: Vec<bool> = rows.iter().map(|&s| self.rows.narrow[k.rows[s]]).collect();
+        let loose: Vec<bool> = (0..pairs.len())
+            .map(|i| {
+                let s = rows[i];
+                let exact = exact_grid(begin[i].f(), own[i], k.count[s] as f64, narrow[i]);
+                !T::TICKS && own[i].is_finite() && !exact
+            })
+            .collect();
         let mut edges = vec![];
         for after in [true, false] {
             let guess: Vec<f64> = pairs
@@ -760,13 +770,22 @@ impl<T: Label> Planner<T> {
             let labels = k
                 .lat
                 .own_label_at(&guess, &rows, &sign, &begin, &own, after, false)?;
+            // forward numbers: the first label moves down
+            let toward = if after { -1.0 } else { 1.0 };
             let edge: Vec<T> = pairs
                 .iter()
                 .enumerate()
                 .map(|(i, &(_, s, l0, l1))| {
                     let at_edge = if after { l0 == 0 } else { l1 == k.count[s] - 1 };
                     let whole = if after { k.first[s] } else { k.last[s] };
-                    if at_edge { whole } else { labels[i] }.signed(sign[i])
+                    let label = match loose[i] {
+                        true => {
+                            let scale = k.first[s].f().abs().max(k.last[s].f().abs());
+                            T::from_f64(outward(labels[i].f(), scale, own[i], narrow[i], toward))
+                        }
+                        false => labels[i],
+                    };
+                    if at_edge { whole } else { label }.signed(sign[i])
                 })
                 .collect();
             edges.push(edge);

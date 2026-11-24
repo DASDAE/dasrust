@@ -1,5 +1,6 @@
 //! Labels and the sample lattices they lie on (`chunk_plan._sample_lattices`,
-//! `_lattice_label`, `_own_label_at`, `_precision`).
+//! `_lattice_label`, `_own_label_at`, `_precision`, `_outward`,
+//! `_exact_grids`).
 //!
 //! Labels are numbers of one of two kinds. Ticks are whole numbers
 //! (nanoseconds for time, the integers themselves otherwise) whose
@@ -11,9 +12,12 @@ use std::cmp::Ordering;
 
 use super::numbers::{nan_to_num, np_max};
 use crate::coords::build::spacing;
+use crate::coords::float_grid::FloatGrid;
 use crate::error::{Error, Result};
 use crate::values::exact::checked_floor_div;
-use crate::values::tolerance::{GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS};
+use crate::values::tolerance::{
+    GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, READ_PAD,
+};
 use crate::values::{FloatTy, Num};
 
 /// One tick label of a lattice, in Python ints:
@@ -381,4 +385,27 @@ pub fn precision_of<T: Label>(ticks: bool, step: f64, narrow: bool, a: T, b: T) 
     let width = if narrow { FloatTy::F32 } else { FloatTy::F64 };
     let ulp = spacing(biggest, width);
     np_max(GRID_RTOL * nan_to_num(step), GRID_ULPS * ulp)
+}
+
+/// A float label moved toward `sign` by `GRID_ULPS` ulps of `scale`, the
+/// row's largest label in size, in its stored width (`_outward`): a label
+/// rebuilt from a row's start and step can differ in its last places from
+/// the one that loads. Never past a read's pad of `step`, so it takes in
+/// no neighbour where an ulp is a step or more.
+pub fn outward(label: f64, scale: f64, step: f64, narrow: bool, sign: f64) -> f64 {
+    let width = if narrow { FloatTy::F32 } else { FloatTy::F64 };
+    let ulp = spacing(width.round(scale), width);
+    // numpy's fmin: a NaN on one side gives the other
+    label + sign * (GRID_ULPS * ulp).min(READ_PAD * step.abs())
+}
+
+/// Whether a float grid's labels need no rounding (`_exact_grids`): the
+/// labels rebuilt from its start, step and count are the ones that load.
+/// Labels stored narrower than float64 are rounded copies, so never count.
+pub fn exact_grid(origin: f64, step: f64, count: f64, narrow: bool) -> bool {
+    let usable = origin.is_finite() && step.is_finite() && count.is_finite() && count >= 1.0;
+    usable
+        && !narrow
+        && FloatGrid::plain(Num::f64(origin), Num::f64(step), count as i64)
+            .is_ok_and(|g| g.arithmetic_exact())
 }

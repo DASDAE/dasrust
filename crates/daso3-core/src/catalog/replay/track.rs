@@ -19,14 +19,15 @@ use super::ends::{Ends, Snapshot};
 use super::rebuild::{extremes, held_coord, relative_end};
 use super::relative::Uncertain;
 use super::{Sel, Selection, State};
-use crate::coords::build::spacing;
 use crate::coords::index::{Slice, Span, sliced};
 use crate::coords::numeric::NumericCoord;
+use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
+use crate::plan::lattice::{exact_grid, outward, precision};
 use crate::relation::defs::Bound;
 use crate::relation::{CoordCol, Family, Relation};
-use crate::values::tolerance::{GRID_RTOL, GRID_ULPS, READ_PAD};
-use crate::values::{DType, FloatTy, Num};
+use crate::values::tolerance::READ_PAD;
+use crate::values::{Num, NumTy};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -472,13 +473,32 @@ impl Tracker {
             .then(|| col.units.value(r).to_string())
     }
 
-    /// How far a float bound may sit from a label: a tenth of a step.
+    /// How far a float bound may sit from a label and still keep it: three
+    /// float allowances, as the selected coordinate's own ends take it
+    /// (`_float_samples`), at float32 where the row stores its labels so,
+    /// and never past a read's pad.
     fn pad(&self, state: &State, name: &str, r: usize, coord: &NumericCoord) -> f64 {
         if !coord.num_dtype().is_float() {
             return 0.0;
         }
-        self.step(state, name, r)
-            .map_or(0.0, |s| s.abs() * READ_PAD)
+        let step = coord
+            .step
+            .map_or(f64::NAN, |s| s.cast(NumTy::F64).as_f64().abs());
+        let Some((Bound::Num(lo), Bound::Num(hi))) = extremes(coord) else {
+            return 0.0;
+        };
+        let narrow = self.stored(state, name, r).as_deref() == Some("float32");
+        let allowance = precision(step, narrow, lo, hi);
+        (3.0 * allowance).min(READ_PAD * step)
+    }
+
+    /// The dtype a source row stores a name's labels in.
+    fn stored(&self, state: &State, name: &str, r: usize) -> Option<String> {
+        let c = self.column(state, name, r)?;
+        let col = &self.source.coords[c];
+        col.dtype
+            .is_valid(r)
+            .then(|| col.dtype.value(r).to_string())
     }
 
     fn step(&self, state: &State, name: &str, r: usize) -> Option<f64> {
@@ -507,22 +527,30 @@ impl Tracker {
                 let (lo, hi, size) = (kept.lo[r], kept.hi[r], kept.size[r]);
                 let part = sliced(&coord, Slice::new(Some(lo), Some(hi + 1))).ok()?;
                 match extremes(&part)? {
-                    (Bound::Num(min), Bound::Num(max)) if part.num_dtype().is_float() => {
-                        self.outward(state, name, r, (min, max), (lo == 0, hi == size - 1))
-                    }
+                    (Bound::Num(min), Bound::Num(max)) if part.num_dtype().is_float() => self
+                        .outward(
+                            state,
+                            name,
+                            r,
+                            &coord,
+                            (min, max),
+                            (lo == 0, hi == size - 1),
+                        ),
                     other => Some(other),
                 }
             })
             .collect()
     }
 
-    /// A row's float ends moved outward as far as a stored label may sit
-    /// from its rebuilt one (`_outward`).
+    /// A row's float ends moved outward for the rounding of a rebuilt label
+    /// (`_outward`), except on a grid needing none (`_exact_grids`), whose
+    /// terms a grid cut from a longer one shares.
     fn outward(
         &self,
         state: &State,
         name: &str,
         r: usize,
+        coord: &NumericCoord,
         (min, max): (f64, f64),
         (first, last): (bool, bool),
     ) -> Option<(Bound, Bound)> {
@@ -533,25 +561,33 @@ impl Tracker {
         else {
             return None;
         };
-        let width = match col
-            .dtype
-            .is_valid(r)
-            .then(|| DType::named(col.dtype.value(r)))
-            .flatten()
-        {
-            Some(DType::Float(w)) => w,
-            _ => FloatTy::F64,
+        let stored = self.stored(state, name, r);
+        let narrow = matches!(stored.as_deref(), Some("float16" | "float32"));
+        let exact = match coord.grid() {
+            Some(Run::Float(g)) => {
+                let terms = [g.origin, g.step].map(|x| x.cast(NumTy::F64).as_f64());
+                exact_grid(
+                    terms[0],
+                    terms[1],
+                    g.parent.unwrap_or(g.count) as f64,
+                    narrow,
+                )
+            }
+            _ => false,
         };
         let down = step < 0.0;
         let low = smin.min(min);
         let high = smax.max(max);
         let scale = low.abs().max(high.abs());
-        let allowance =
-            (GRID_RTOL * step.abs()).max(GRID_ULPS * spacing(width.round(scale), width));
+        let f32 = stored.as_deref() == Some("float32");
+        let moved = |x: f64, sign: f64| match exact {
+            true => x,
+            false => outward(x, scale, step, f32, sign),
+        };
         let at_min = if down { last } else { first };
         let at_max = if down { first } else { last };
-        let out_min = if at_min { low } else { min - 3.0 * allowance };
-        let out_max = if at_max { high } else { max + 3.0 * allowance };
+        let out_min = if at_min { low } else { moved(min, -1.0) };
+        let out_max = if at_max { high } else { moved(max, 1.0) };
         Some((Bound::Num(out_min), Bound::Num(out_max)))
     }
 

@@ -37,6 +37,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<string::StringCoord>()?;
     m.add_class::<manager::Manager>()?;
     m.add_class::<lazy::LazyArray>()?;
+    m.add_class::<lazy::LazyPieces>()?;
     m.add_class::<patch::Lazily>()?;
     m.add_class::<examples::Example>()?;
     m.add_class::<spool::State>()?;
@@ -53,6 +54,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lazy::lazy_filled, m)?)?;
     m.add_function(wrap_pyfunction!(lazy::lazy_concat, m)?)?;
     m.add_function(wrap_pyfunction!(lazy::lazy_reads, m)?)?;
+    m.add_function(wrap_pyfunction!(lazy::lazy_held, m)?)?;
     m.add_function(wrap_pyfunction!(patch::patch_data, m)?)?;
     m.add_function(wrap_pyfunction!(patch::from_dascore, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_patch, m)?)?;

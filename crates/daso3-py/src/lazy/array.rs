@@ -4,6 +4,7 @@
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Plain;
 use daso3_core::lazy::{fill, stride};
+use daso3_core::values::DType;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -14,7 +15,7 @@ use super::dascore::{recipe_of, source_recipe};
 use super::host::filled;
 use super::memory::memory_recipe;
 use super::sample_dtype;
-use crate::convert::{dtype_out, numpy};
+use crate::convert::{dtype_out, numpy, positions_in};
 use crate::errors::to_py;
 
 /// A key as the step-one box of the array it reads, what it takes of each
@@ -609,6 +610,45 @@ impl LazyArray {
         from_columns(path, shape, &kwargs).map(LazyArray::of)
     }
 
+    /// The array cut at `bounds` along `axis`, as dascore's
+    /// `Recipe.rechunk` cuts it: a sequence of `len(bounds) - 1` arrays,
+    /// each made when it is asked for.
+    #[pyo3(signature = (bounds, axis=0))]
+    fn rechunk(
+        &self,
+        py: Python<'_>,
+        bounds: &Bound<'_, PyAny>,
+        axis: i64,
+    ) -> PyResult<LazyPieces> {
+        let shape = self.recipe.shape();
+        let ndim = shape.len() as i64;
+        let at = if axis < 0 { axis + ndim } else { axis };
+        if !(0..ndim).contains(&at) {
+            let msg = format!("Axis {axis} is outside an array of {ndim} dimensions.");
+            return Err(to_py(py, daso3_core::error::Error::parameter(msg), None));
+        }
+        let given = numpy(py)?.getattr("asarray")?.call1((bounds, "int64"))?;
+        let cuts = positions_in(&given)?;
+        let fail = |msg: String| Err(to_py(py, daso3_core::error::Error::parameter(msg), None));
+        if cuts.len() < 2 {
+            return fail("Rechunking takes at least two bounds, which are the ends.".into());
+        }
+        if cuts.windows(2).any(|w| w[1] <= w[0]) {
+            let msg = "Rechunking into overlapping or empty pieces is not supported.";
+            return Err(pyo3::exceptions::PyNotImplementedError::new_err(msg));
+        }
+        if cuts[0] < 0 || cuts[cuts.len() - 1] > shape[at as usize] {
+            let shown = given.call_method1("reshape", (-1,))?.str()?;
+            return fail(format!("Bounds {shown} fall outside the array."));
+        }
+        Ok(LazyPieces {
+            array: LazyArray::of(self.recipe.slice(&[])),
+            held: self.cache.get(py).map(|x| x.clone_ref(py)),
+            axis: at as usize,
+            cuts,
+        })
+    }
+
     /// A lazy array pickles as the array it holds, read once.
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let rebuild = py.import("daso3._engine")?.getattr("lazy_filled")?;
@@ -616,6 +656,50 @@ impl LazyArray {
             py,
             [rebuild, PyTuple::new(py, [self.data(py)?])?.into_any()],
         )
+    }
+}
+
+/// The pieces a lazy array is cut into along one axis, each made as a lazy
+/// array of its window when it is asked for: dascore's `RecipeTable` of a
+/// rechunk, as a sequence.
+#[pyclass(frozen, module = "daso3.lazy", name = "LazyPieces", sequence)]
+pub struct LazyPieces {
+    array: LazyArray,
+    /// The array read, where it had been when cut.
+    held: Option<Py<PyAny>>,
+    axis: usize,
+    cuts: Vec<i64>,
+}
+
+#[pymethods]
+impl LazyPieces {
+    fn __len__(&self) -> usize {
+        self.cuts.len() - 1
+    }
+
+    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyAny>> {
+        let count = self.cuts.len() as isize - 1;
+        let row = if index < 0 { index + count } else { index };
+        if !(0..count).contains(&row) {
+            let msg = format!("Row {index} is outside a table of {count} arrays.");
+            return Err(pyo3::exceptions::PyIndexError::new_err(msg));
+        }
+        let row = row as usize;
+        let span = (self.cuts[row], self.cuts[row + 1]);
+        let shape = self.array.recipe.shape();
+        let mut spans: Vec<(i64, i64)> = shape[..self.axis].iter().map(|&n| (0, n)).collect();
+        spans.push(span);
+        if let Some(held) = &self.held {
+            let whole = python!(py, "builtins", "slice")?.call1((py.None(),))?;
+            let mut key: Vec<Bound<'_, PyAny>> = vec![whole; self.axis];
+            key.push(python!(py, "builtins", "slice")?.call1(span)?);
+            return Ok(held.bind(py).get_item(PyTuple::new(py, key)?)?.unbind());
+        }
+        LazyArray::lazy(py, self.array.recipe.slice(&spans))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("LazyPieces({} arrays)", self.cuts.len() - 1)
     }
 }
 
@@ -637,21 +721,34 @@ pub fn lazy_concat(
     axis: i64,
 ) -> PyResult<LazyArray> {
     let recipes: Vec<&Recipe> = arrays.iter().map(|a| &a.get().recipe).collect();
-    let dtypes = arrays
-        .iter()
-        .map(|a| dtype_out(py, a.get().recipe.dtype()))
-        .collect::<PyResult<Vec<_>>>()?;
-    let promoted = match dtypes.is_empty() {
-        true => None,
-        false => Some(sample_dtype(
-            &numpy(py)?
-                .getattr("result_type")?
-                .call1(PyTuple::new(py, dtypes)?)?,
-        )?),
+    let first = recipes.first().map(|r| r.dtype());
+    // numpy's promotion of one native dtype is that dtype
+    let alike = first.is_some_and(|d| {
+        !d.big_endian
+            && !matches!(d.dtype, DType::Opaque(_))
+            && recipes.iter().all(|r| r.dtype() == d)
+    });
+    let promoted = match (first, alike) {
+        (None, _) => None,
+        (Some(d), true) => Some(d.clone()),
+        (Some(_), false) => {
+            let dtypes = recipes
+                .iter()
+                .map(|r| dtype_out(py, r.dtype()))
+                .collect::<PyResult<Vec<_>>>()?;
+            let result = numpy(py)?.getattr("result_type")?;
+            Some(sample_dtype(&result.call1(PyTuple::new(py, dtypes)?)?)?)
+        }
     };
     daso3_core::lazy::join::concat(&recipes, axis, promoted)
         .map(LazyArray::of)
         .map_err(|e| to_py(py, e, None))
+}
+
+/// The bytes a lazy array's members hold in memory, beside the array.
+#[pyfunction]
+pub fn lazy_held(array: &Bound<'_, LazyArray>) -> usize {
+    array.get().recipe.heap_bytes()
 }
 
 /// How many stored members fills have read so far.

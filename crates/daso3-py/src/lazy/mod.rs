@@ -8,7 +8,7 @@ mod dascore;
 mod host;
 mod memory;
 
-pub use array::{LazyArray, lazy_concat, lazy_filled, lazy_reads};
+pub use array::{LazyArray, LazyPieces, lazy_concat, lazy_filled, lazy_held, lazy_reads};
 pub use host::filled_with;
 
 use daso3_core::coords::numeric::CoordDType;

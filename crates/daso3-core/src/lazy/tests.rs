@@ -420,3 +420,62 @@ fn stored_sources_hold_few_bytes_a_member() {
     assert_eq!(&*stored.path, "/data/run/file00000.h5");
     assert_eq!(&*stored.origin_id, "00000000000000000000000000000000");
 }
+
+#[test]
+fn joins_of_long_stacks_share_chunks_and_agree_with_numpy() {
+    let mut shared_joins = 0;
+    for seed in 0..300 {
+        let mut rng = Rng(seed);
+        let (mut recipe, mut dense, host, axis) = stack(&mut rng, seed % 3 == 0);
+        agrees(&recipe, &dense, &host, &format!("seed {seed}"));
+        for depth in 0..6 {
+            let what = format!("seed {seed} step {depth}");
+            if rng.below(3) == 0 {
+                (recipe, dense) = window(&mut rng, &recipe, &dense, axis);
+            } else {
+                let pieces: Vec<(Recipe, Dense)> = (0..2 + rng.below(2))
+                    .map(|_| window(&mut rng, &recipe, &dense, axis))
+                    .collect();
+                let refs: Vec<&Recipe> = pieces.iter().map(|p| &p.0).collect();
+                let shared = super::join::concat(&refs, axis as i64, None).unwrap();
+                let mut shape = recipe.shape();
+                shape[axis] = refs.iter().map(|r| r.shape()[axis]).sum();
+                let copied = super::join::copied(&refs, axis, shape, dt("<i8"), &[]).unwrap();
+                assert_eq!(
+                    shared.data_id().unwrap(),
+                    copied.data_id().unwrap(),
+                    "{what}"
+                );
+                shared_joins += (recipe.chunks_shared(&shared) > 0) as usize;
+                dense = pieces[1..]
+                    .iter()
+                    .fold(pieces[0].1.clone(), |d, p| d.concat(&p.1, axis));
+                recipe = shared;
+            }
+            agrees(&recipe, &dense, &host, &what);
+        }
+    }
+    assert!(shared_joins > 100, "{shared_joins} joins shared chunks");
+}
+
+#[test]
+fn joining_halves_copies_no_member() {
+    let mut rng = Rng(3);
+    let (recipe, dense, host, axis) = loop {
+        let made = stack(&mut rng, true);
+        if made.0.touched() >= 40 {
+            break made;
+        }
+    };
+    let n = recipe.shape()[axis];
+    let mut spans: Vec<(i64, i64)> = recipe.shape()[..axis].iter().map(|&n| (0, n)).collect();
+    spans.push((0, n / 2 + 1));
+    let low = recipe.slice(&spans);
+    spans[axis] = (n / 2 + 1, n);
+    let high = recipe.slice(&spans);
+    let joined = super::join::concat(&[&low, &high], axis as i64, None).unwrap();
+    // the halves are two parts of the whole array's one chunk
+    assert_eq!(recipe.chunks_shared(&joined), 2);
+    agrees(&joined, &dense, &host, "halves");
+    assert_eq!(joined.data_id().unwrap(), recipe.data_id().unwrap());
+}

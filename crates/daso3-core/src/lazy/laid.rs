@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::chunk::{Chunk, FIELDS, OUT_START, OUT_STOP, SRC_AXIS, SRC_EXTENT, SRC_START, Stores};
 use super::columns::{Coded, Ints};
-use super::members::{Members, Part};
+use super::members::{Members, Part, UNSTACKED, every_axis};
 use super::recipe::Recipe;
 use crate::coords::numeric::CoordDType;
 
@@ -65,8 +65,12 @@ impl Laid {
         );
         let mut shape = self.widths;
         shape[axis] = ends[count];
-        let along = Some(if count == 1 { 0 } else { axis });
-        let members = Members::of_parts(ndim, vec![Part::whole(Arc::new(chunk))], along);
+        // one member is the whole array, stacked along every axis
+        let (along, stacked) = match count {
+            1 => (Some(0), every_axis(ndim)),
+            _ => (Some(axis), if axis < 64 { 1 << axis } else { UNSTACKED }),
+        };
+        let members = Members::of_parts(ndim, vec![Part::whole(Arc::new(chunk))], along, stacked);
         Recipe::of_members(members, shape, self.dtype)
     }
 }

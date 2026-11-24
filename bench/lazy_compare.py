@@ -23,7 +23,8 @@ groups:
 - meta: arrays of synthetic sources, nothing read, up to a million members:
   build and memory per member, a small and a big slice, 20 chained slices,
   a transpose, concatenating two halves and every single-member array, and
-  splitting into every member and into 1,000 windows;
+  splitting into every member (the pieces as the split gives them, and
+  each piece made) and into 1,000 windows;
 - directory: what a user does from a folder of realistic files, warm in the
   page cache: a window across four members loaded, and the whole folder
   as one loaded array. daso3 and dascore through their spools (update,
@@ -151,6 +152,7 @@ GROUPS = {
             "concat two halves",
             "concat single-member arrays",
             "split: every member",
+            "split: every member, each made",
             "split: 1,000 windows",
         ),
         "shapes": ("realistic",),
@@ -208,7 +210,9 @@ class Daso3:
     """daso3's LazyArray, built from columns, or from dascore's sources."""
 
     notes: ClassVar[dict[str, str]] = {
-        "every 10th sample [:, ::10]": "reads every sample, then strides"
+        "every 10th sample [:, ::10]": "reads every sample, then strides",
+        "split: every member": "LazyArray.rechunk, pieces made when asked for",
+        "split: 1,000 windows": "LazyArray.rechunk, pieces made when asked for",
     }
 
     def __init__(self, threads: int | None = None):
@@ -255,8 +259,8 @@ class Daso3:
         return self.concat_(xs, axis=1)
 
     def split(self, x, cuts):
-        """The pieces between cuts along time, a slice each."""
-        return [x[:, a:b] for a, b in itertools.pairwise(cuts)]
+        """The pieces between cuts along time, each made when asked for."""
+        return x.rechunk(cuts, axis=1)
 
     def mean(self, x):
         """The mean along time: numpy's, on the array read."""
@@ -650,9 +654,17 @@ def _meta(lib, op: str, n: int, shape: tuple[int, int]) -> dict:
         "20 chained x[:, 1:]": lambda x: _chained(lib, x),
         "transpose": lib.transpose,
         "split: every member": lambda x: lib.split(x, np.arange(n + 1) * width),
+        "split: every member, each made": lambda x: _made(
+            lib.split(x, np.arange(n + 1) * width)
+        ),
         "split: 1,000 windows": lambda x: lib.split(x, windows.astype(np.int64)),
     }
     return measure(calls[op], lib.columns(paths, ids, shape))
+
+
+def _made(pieces):
+    """The pieces, each made: a list of them."""
+    return list(pieces)
 
 
 def _chained(lib, x):

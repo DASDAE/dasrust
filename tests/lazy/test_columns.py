@@ -1,17 +1,21 @@
 """
-Lazy arrays made natively from columns: dascore's `Recipe.from_columns` at
-the boundary.
+Lazy arrays made natively from columns, cut into pieces when asked for,
+and joined by sharing their members: dascore's `Recipe.from_columns`,
+`Recipe.rechunk` and `concat` at the boundary.
 """
 
 import pickle
+from pathlib import Path
 from unittest import mock
 
 import dascore
 import numpy as np
 import pytest
+from dascore.exceptions import ParameterError
 from dascore.lazy.array import LazyArray as DascoreLazyArray
-from dascore.lazy.recipe import Recipe
+from dascore.lazy.recipe import Recipe, concat
 
+import daso3
 from boundary import assert_same, run
 from daso3.lazy.array import LazyArray
 
@@ -155,6 +159,114 @@ class TestFromColumns:
         expected = run(lambda: Recipe.from_columns(path, shape, **columns))
         actual = run(lambda: LazyArray.from_columns(path, shape, **columns))
         assert_same(expected, actual, provenance=False)
+
+
+def _pieces(array, cuts, axis=1):
+    """Each piece a rechunk gives, described."""
+    return [_described(x) for x in array.rechunk(cuts, axis=axis)]
+
+
+class TestRechunk:
+    """An array cut at bounds gives dascore's pieces, each made when asked."""
+
+    @pytest.mark.parametrize(
+        "cuts", [[0, TOTAL], [0, 30, 60, TOTAL], [15, 45, 300, 301, 700], [100, 101]]
+    )
+    def test_pieces(self, stored, cuts):
+        """Each piece is dascore's: its samples and its id."""
+        columns = _columns(stored)
+        path, shape = columns.pop("path"), columns.pop("shape")
+        recipe = Recipe.from_columns(path, shape, **columns)
+        expected = run(
+            lambda: [
+                _described(DascoreLazyArray(x)) for x in recipe.rechunk(cuts, axis=1)
+            ]
+        )
+        actual = run(lambda: _pieces(LazyArray(recipe), cuts))
+        assert_same(expected, actual, provenance=False)
+
+    def test_a_sequence(self, stored):
+        """Its length, negative positions, and positions past it."""
+        pieces = LazyArray.from_columns(**_columns(stored)).rechunk([0, 10, 20, 30], 1)
+        assert len(pieces) == 3
+        assert pieces[-1].shape == pieces[2].shape == (20, 10)
+        assert [x.shape[1] for x in pieces] == [10, 10, 10]
+        with pytest.raises(IndexError, match="Row 3 is outside a table of 3 arrays"):
+            pieces[3]
+
+    def test_pieces_of_a_read_array_are_its_views(self, stored):
+        """An array already read gives views of what it holds."""
+        array = LazyArray.from_columns(**_columns(stored))
+        held = np.asarray(array)
+        (piece,) = array.rechunk([5, 50], axis=-1)
+        assert isinstance(piece, np.ndarray) and piece.base is not None
+        assert np.array_equal(piece, held[:, 5:50])
+
+    @pytest.mark.parametrize(
+        ("cuts", "axis", "error"),
+        [
+            ([0], 1, ParameterError),
+            ([0, 10, 10], 1, NotImplementedError),
+            ([0, TOTAL + 1], 1, ParameterError),
+            ([-1, 10], 1, ParameterError),
+            ([0, 10], 2, ParameterError),
+        ],
+    )
+    def test_refusals(self, stored, cuts, axis, error):
+        """Too few bounds, empty pieces, bounds outside, axes outside."""
+        columns = _columns(stored)
+        path, shape = columns.pop("path"), columns.pop("shape")
+        recipe = Recipe.from_columns(path, shape, **columns)
+        expected = run(lambda: recipe.rechunk(cuts, axis=axis))
+        actual = run(lambda: LazyArray(recipe).rechunk(cuts, axis=axis))
+        assert_same(expected, actual, provenance=False)
+        with pytest.raises(error):
+            LazyArray(recipe).rechunk(cuts, axis=axis)
+
+
+class TestJoins:
+    """Arrays joined by their members give dascore's concat."""
+
+    def test_steady_members_beside_irregular_ones(self, stored):
+        """Members of one length, then of many, then a window of the first."""
+        rng = np.random.default_rng(5)
+        steady = _columns(stored[:40])
+        uneven = _columns(_windows(stored[40:], rng.integers(1, 31, COUNT - 40)))
+        made = []
+        for columns in (steady, uneven):
+            path, shape = columns.pop("path"), columns.pop("shape")
+            made.append(Recipe.from_columns(path, shape, **columns))
+        window = made[0][:, 25:200]
+        joined = concat([made[0], made[1], window], axis=1)
+        ours = [LazyArray(made[0]), LazyArray(made[1]), LazyArray(made[0])[:, 25:200]]
+        expected = run(lambda: _described(DascoreLazyArray(joined)))
+        actual = run(lambda: _described(daso3._engine.lazy_concat(ours, 1)))
+        assert_same(expected, actual, provenance=False)
+        cut = joined[:, 300:1500]
+        expected = run(lambda: _described(DascoreLazyArray(cut)))
+        actual = run(
+            lambda: _described(daso3._engine.lazy_concat(ours, 1)[:, 300:1500])
+        )
+        assert_same(expected, actual, provenance=False)
+
+    def test_halves_join_back(self, stored):
+        """An array's two halves joined are the array, its id too."""
+        array = LazyArray.from_columns(**_columns(stored))
+        halves = [array[:, :333], array[:, 333:]]
+        joined = daso3._engine.lazy_concat(halves, 1)
+        assert_same(run(lambda: _described(array)), run(lambda: _described(joined)))
+
+
+class TestHeld:
+    """An array made from columns holds a few bytes a member."""
+
+    def test_paths_and_ids_are_most_of_it(self, stored):
+        """Each member's file name, at most, after the root its path shares
+        with the others, and its id's 16 bytes.
+        """
+        array = LazyArray.from_columns(**_columns(stored))
+        each = daso3._engine.lazy_held(array) / COUNT
+        assert each < len(Path(stored[0].path).name) + 16 + 32
 
 
 class TestPickling:

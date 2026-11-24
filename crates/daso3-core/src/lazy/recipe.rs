@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::identity;
-use super::members::{Keep, Members};
+use super::members::{Keep, Members, Part};
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
@@ -374,9 +374,59 @@ impl Recipe {
         true
     }
 
+    /// Whether joining along `axis` can share this array's members as they
+    /// lie: its axes in order, whole on every other axis, and its members
+    /// whole slabs laid in order along `axis`.
+    pub fn stacks_along(&self, axis: usize) -> bool {
+        let base = &self.base;
+        self.axes
+            .iter()
+            .copied()
+            .eq((0..base.shape.len()).map(Axis::Base))
+            && self
+                .window
+                .iter()
+                .zip(&base.shape)
+                .enumerate()
+                .all(|(b, (w, &n))| b == axis || *w == (0, n))
+            && base.members.stacked_along(axis)
+            && base.members.moved_along(axis)
+    }
+
+    /// The parts holding the members this view shows, clipped to it and
+    /// moved to start at `offset` along `axis`, onto the end of `out`; see
+    /// `stacks_along`.
+    pub fn parts_along(
+        &self,
+        axis: usize,
+        offset: i64,
+        via: Option<&CoordDType>,
+        out: &mut Vec<Part>,
+    ) {
+        let window = self.window[axis];
+        let moved = (axis, window, offset - window.0);
+        self.base.members.parts_in(self.rows, moved, via, out);
+    }
+
+    /// How many members the view can touch.
+    pub fn touched(&self) -> usize {
+        self.rows.1 - self.rows.0
+    }
+
     /// The bytes the base's members hold.
     pub fn heap_bytes(&self) -> usize {
         self.base.members.heap_bytes()
+    }
+
+    /// How many of `other`'s parts read a chunk this array's parts read.
+    #[cfg(test)]
+    pub fn chunks_shared(&self, other: &Recipe) -> usize {
+        let mine: Vec<_> = (self.base.members.parts().iter())
+            .map(|p| Arc::as_ptr(&p.chunk))
+            .collect();
+        (other.base.members.parts().iter())
+            .filter(|p| mine.contains(&Arc::as_ptr(&p.chunk)))
+            .count()
     }
 
     /// The id of the array, worked out once; see `identity`.

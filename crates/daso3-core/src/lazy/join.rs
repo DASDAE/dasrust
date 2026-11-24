@@ -4,10 +4,16 @@
 use std::sync::Arc;
 
 use super::block::{Block, Member, NEW_AXIS};
+use super::chunk::Chunk;
+use super::members::{Keep, Members, Part, every_axis};
 use super::recipe::Recipe;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
 use crate::values::text::py_ints;
+
+/// An array of fewer members than this joins by copying them; a larger
+/// one by sharing its chunks.
+const SHARED_MEMBERS: usize = 16;
 
 /// The arrays laid end to end along `axis`, which may count from the end;
 /// they agree on every other axis. The output's dtype is `dtype`, numpy's
@@ -56,13 +62,30 @@ pub fn concat_via(
         return Err(Error::parameter(msg));
     }
     let dtype = dtype.unwrap_or_else(|| first.dtype().clone());
+    let mut shape = shapes[0].clone();
+    shape[at] = shapes.iter().map(|s| s[at]).sum();
+    if recipes.iter().all(|r| r.stacks_along(at)) {
+        let lengths: Vec<i64> = shapes.iter().map(|s| s[at]).collect();
+        return stacked(recipes, at, &lengths, shape, dtype, via);
+    }
+    copied(recipes, at, shape, dtype, via)
+}
+
+/// The arrays' members clipped, moved into place and copied into one block.
+pub(super) fn copied(
+    recipes: &[&Recipe],
+    at: usize,
+    mut shape: Vec<i64>,
+    dtype: CoordDType,
+    via: &[Option<CoordDType>],
+) -> Result<Recipe> {
+    let ndim = shape.len();
+    let shapes: Vec<Vec<i64>> = recipes.iter().map(|r| r.shape()).collect();
     let blocks = recipes
         .iter()
         .map(|r| r.block())
         .collect::<Result<Vec<_>>>()?;
     let width = blocks.iter().map(|b| b.ndim()).max().unwrap_or(ndim);
-    let mut shape = shapes[0].clone();
-    shape[at] = shapes.iter().map(|s| s[at]).sum();
     shape.resize(width, 1);
     let sources: Vec<_> = blocks
         .iter()
@@ -96,6 +119,52 @@ pub fn concat_via(
         out.push(member);
     }
     Ok(Recipe::shown(out.canonical(), ndim))
+}
+
+/// Arrays whose members are whole slabs laid along `at`, joined by sharing
+/// their chunks, each narrowed to what its view shows and moved into
+/// place; small arrays' members are copied into a chunk of their own.
+fn stacked(
+    recipes: &[&Recipe],
+    at: usize,
+    lengths: &[i64],
+    shape: Vec<i64>,
+    dtype: CoordDType,
+    via: &[Option<CoordDType>],
+) -> Result<Recipe> {
+    let ndim = shape.len();
+    let (mut parts, mut small): (Vec<Part>, Vec<Part>) = (vec![], vec![]);
+    let copied = |small: &mut Vec<Part>, parts: &mut Vec<Part>| -> Result<()> {
+        if small.is_empty() {
+            return Ok(());
+        }
+        let members = Members::of_parts(ndim, std::mem::take(small), Some(at), 1 << at);
+        let block = members.block(shape.clone(), dtype.clone(), (0, members.len()), |_, _| {
+            Keep::Member
+        })?;
+        parts.push(Part::whole(Arc::new(Chunk::of_block(&block))));
+        Ok(())
+    };
+    let mut offset = 0i64;
+    for (k, (recipe, length)) in recipes.iter().zip(lengths).enumerate() {
+        let via = via.get(k).and_then(Option::as_ref);
+        if recipe.touched() >= SHARED_MEMBERS {
+            copied(&mut small, &mut parts)?;
+            recipe.parts_along(at, offset, via, &mut parts);
+        } else {
+            recipe.parts_along(at, offset, via, &mut small);
+        }
+        offset += length;
+    }
+    copied(&mut small, &mut parts)?;
+    let count: usize = parts.iter().map(|p| p.hi - p.lo).sum();
+    // the members' axis is the one their parts move along, whatever their count
+    let stacks = match count {
+        0 | 1 => every_axis(ndim),
+        _ => 1 << at,
+    };
+    let members = Members::of_parts(ndim, parts, Some(at), stacks);
+    Ok(Recipe::of_members(members, shape, dtype))
 }
 
 /// A member with inserted axes of length 1 after its own, to `width`.

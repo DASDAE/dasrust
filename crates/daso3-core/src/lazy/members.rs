@@ -1,4 +1,6 @@
-//! An array's members as a list of shared chunks, each part of one.
+//! An array's members as a list of shared chunks: joining arrays appends
+//! the handles of their chunks, each narrowed, moved and clipped along the
+//! axis they are joined on, so nothing per member is copied.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -9,19 +11,45 @@ use super::source::Source;
 use crate::coords::numeric::CoordDType;
 use crate::error::Result;
 
-/// The members `lo..hi` of a chunk.
+/// How a part's members are moved along one axis: by `shift`, then
+/// clipped to `clip`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub axis: usize,
+    pub shift: i64,
+    pub clip: (i64, i64),
+}
+
+impl Moved {
+    /// A member's start and stop along the axis, moved.
+    fn apply(&self, start: i64, stop: i64) -> (i64, i64) {
+        let (start, stop) = (start + self.shift, stop + self.shift);
+        (start.max(self.clip.0), stop.min(self.clip.1))
+    }
+}
+
+/// The members `lo..hi` of a chunk, moved along an axis where `moved`
+/// says; those the chunk casts none pass through `via`.
 #[derive(Clone, Debug)]
 pub struct Part {
     pub chunk: Arc<Chunk>,
     pub lo: usize,
     pub hi: usize,
+    pub moved: Option<Moved>,
+    pub via: Option<CoordDType>,
 }
 
 impl Part {
     /// Every member of a chunk, where it lies.
     pub fn whole(chunk: Arc<Chunk>) -> Part {
         let hi = chunk.len();
-        Part { chunk, lo: 0, hi }
+        Part {
+            chunk,
+            lo: 0,
+            hi,
+            moved: None,
+            via: None,
+        }
     }
 
     fn len(&self) -> usize {
@@ -36,6 +64,9 @@ pub enum Keep {
     Neither,
 }
 
+/// No axis stacks the members.
+pub const UNSTACKED: u64 = 0;
+
 /// The members of one array, in placement order.
 #[derive(Clone, Debug)]
 pub struct Members {
@@ -43,20 +74,45 @@ pub struct Members {
     parts: Vec<Part>,
     /// Where each part's members end among the array's.
     ends: Vec<usize>,
-    /// An axis along which each member starts at or after the one before
-    /// ends (dascore's concat axis), which searches run along.
+    /// The first axis along which each member starts at or after the one
+    /// before ends (dascore's concat axis).
     axis: Option<usize>,
+    /// The axes, as bits, along which the members are whole slabs of the
+    /// array laid in order; every axis for one member that is the array.
+    stacked: u64,
+}
+
+/// Every axis of an array of `ndim`, as bits; none past 64 axes.
+pub fn every_axis(ndim: usize) -> u64 {
+    match ndim {
+        0..64 => (1u64 << ndim) - 1,
+        64 => u64::MAX,
+        _ => UNSTACKED,
+    }
 }
 
 impl Members {
     /// A block's members, as one chunk.
     pub fn of_block(block: &Block) -> Members {
+        let axis = block.concat_axis();
+        let whole = |m: usize, except: Option<usize>| {
+            (0..block.ndim()).all(|b| {
+                Some(b) == except
+                    || (block.out_start(m)[b] == 0 && block.out_stop(m)[b] == block.shape[b])
+            })
+        };
+        let stacked = match (block.len(), axis) {
+            (0, _) => every_axis(block.ndim()),
+            (1, _) if whole(0, None) => every_axis(block.ndim()),
+            (2.., Some(a)) if a < 64 && (0..block.len()).all(|m| whole(m, Some(a))) => 1 << a,
+            _ => UNSTACKED,
+        };
         let part = Part::whole(Arc::new(Chunk::of_block(block)));
-        Members::of_parts(block.ndim(), vec![part], block.concat_axis())
+        Members::of_parts(block.ndim(), vec![part], axis, stacked)
     }
 
     /// Members from parts, in order, laid along `axis`.
-    pub fn of_parts(ndim: usize, parts: Vec<Part>, axis: Option<usize>) -> Members {
+    pub fn of_parts(ndim: usize, parts: Vec<Part>, axis: Option<usize>, stacked: u64) -> Members {
         let mut at = 0;
         let ends = parts
             .iter()
@@ -70,6 +126,7 @@ impl Members {
             parts,
             ends,
             axis,
+            stacked,
         }
     }
 
@@ -89,6 +146,16 @@ impl Members {
         self.axis
     }
 
+    /// Whether the members are whole slabs of the array laid in order
+    /// along `axis`.
+    pub fn stacked_along(&self, axis: usize) -> bool {
+        axis < 64 && self.stacked >> axis & 1 == 1
+    }
+
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
     /// The part member `m` is in, and where it starts.
     fn part_of(&self, m: usize) -> (usize, usize) {
         let p = self.ends.partition_point(|&end| end <= m);
@@ -100,10 +167,60 @@ impl Members {
         let (p, first) = self.part_of(m);
         let part = &self.parts[p];
         let local = part.lo + m - first;
-        (
+        let (start, stop) = (
             part.chunk.field(OUT_START, axis, local),
             part.chunk.field(OUT_STOP, axis, local),
-        )
+        );
+        match part.moved {
+            Some(moved) if moved.axis == axis => moved.apply(start, stop),
+            _ => (start, stop),
+        }
+    }
+
+    /// Whether no part is moved along an axis but `axis`.
+    pub fn moved_along(&self, axis: usize) -> bool {
+        (self.parts.iter()).all(|p| p.moved.is_none_or(|m| m.axis == axis))
+    }
+
+    /// The parts holding the members `rows`, clipped to `clip` along
+    /// `axis` and then moved by `shift` (`clip` in this array's
+    /// coordinates), members cast none passing through `via` where no join
+    /// has cast them already, onto the end of `out`; none where `clip` is
+    /// empty. Every part is moved along `axis` or not at all
+    /// (`moved_along`).
+    pub fn parts_in(
+        &self,
+        (low, high): (usize, usize),
+        (axis, clip, shift): (usize, (i64, i64), i64),
+        via: Option<&CoordDType>,
+        out: &mut Vec<Part>,
+    ) {
+        if clip.0 >= clip.1 {
+            return;
+        }
+        for (p, part) in self.parts.iter().enumerate() {
+            let first = if p == 0 { 0 } else { self.ends[p - 1] };
+            let (from, to) = (low.max(first), high.min(self.ends[p]));
+            if from >= to {
+                continue;
+            }
+            let (before, within) = match part.moved {
+                Some(m) => (m.shift, (m.clip.0.max(clip.0), m.clip.1.min(clip.1))),
+                None => (0, clip),
+            };
+            debug_assert!(part.moved.is_none_or(|m| m.axis == axis));
+            out.push(Part {
+                chunk: part.chunk.clone(),
+                lo: part.lo + from - first,
+                hi: part.lo + to - first,
+                moved: Some(Moved {
+                    axis,
+                    shift: before + shift,
+                    clip: (within.0 + shift, within.1 + shift),
+                }),
+                via: part.via.clone().or_else(|| via.cloned()),
+            });
+        }
     }
 
     /// The members `rows` as a block of `shape` and `dtype`: each as `make`
@@ -141,6 +258,16 @@ impl Members {
             let counted = chunk.sources_count_up();
             for local in part.lo + from - first..part.lo + to - first {
                 chunk.place(local, &mut member);
+                if let Some(moved) = part.moved {
+                    let axis = moved.axis;
+                    let (s, e) = (member.out_start[axis], member.out_stop[axis]);
+                    let (lo, hi) = moved.apply(s, e);
+                    if member.src_axis[axis] >= 0 {
+                        member.src_start[axis] += lo - (s + moved.shift);
+                    }
+                    member.out_start[axis] = lo;
+                    member.out_stop[axis] = hi;
+                }
                 let code = chunk.source_code(local);
                 // a chunk whose members each read their own source needs no lookup
                 member.source = if counted {
@@ -152,15 +279,15 @@ impl Members {
                         (wanted.len() - 1) as u32
                     })
                 };
-                member.cast = chunk
-                    .cast(local)
-                    .map(|c| match casts.iter().position(|x| x == c) {
+                member.cast = chunk.cast(local).or(part.via.as_ref()).map(|c| {
+                    match casts.iter().position(|x| x == c) {
                         Some(i) => i as u32,
                         None => {
                             casts.push(c.clone());
                             (casts.len() - 1) as u32
                         }
-                    });
+                    }
+                });
                 match make(&member, &mut made) {
                     Keep::Member => out.push_ref(&member),
                     Keep::Made => out.push_ref(&made),

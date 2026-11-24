@@ -564,8 +564,8 @@ pub struct Cutting<'a> {
 /// The rows to plan, each cut at the holes between its definition's runs:
 /// a segment is the row with the run's envelope and step, clipped to the
 /// row's own envelope, and a row none of whose segments survive the clip
-/// lies in a hole and goes. Whole rows come first, in order, then the
-/// segments. A whole row counts its samples from where its frame states
+/// lies in a hole and goes. Each row's segments stand where the row
+/// stood. A whole row counts its samples from where its frame states
 /// they start (`originate`), a segment from its run's first label.
 pub fn items(
     rel: &Relation,
@@ -574,12 +574,11 @@ pub fn items(
     cutting: &Cutting<'_>,
     units: &mut dyn Units,
 ) -> Result<Vec<Item>> {
-    let mut whole = vec![];
-    let mut segments = vec![];
+    let mut out = vec![];
     let family = read.family;
     for &i in rows {
         let Some(env) = read.env[i] else { continue };
-        let first_segment = segments.len();
+        let first_segment = out.len();
         let modified = rel.rows.modified.value(i);
         let source = read.source_lo[i];
         let col = rel
@@ -591,7 +590,7 @@ pub fn items(
             .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs))
             .filter(|_| cutting.cut);
         let Some(runs) = runs.filter(|r| r.len() >= 2) else {
-            whole.push(Item {
+            out.push(Item {
                 pos: i,
                 env,
                 source,
@@ -666,7 +665,7 @@ pub fn items(
                 }
                 _ => continue,
             };
-            segments.push(Item {
+            out.push(Item {
                 pos: i,
                 env: seg,
                 source: first,
@@ -675,7 +674,7 @@ pub fn items(
             });
         }
         if let (Some((from, _)), Some(to)) = (&read.from[i], &read.units[i]) {
-            let cut = &mut segments[first_segment..];
+            let cut = &mut out[first_segment..];
             let lows: Vec<f64> = cut.iter().map(|x| x.env.lo).collect();
             let highs: Vec<f64> = cut.iter().map(|x| x.env.hi).collect();
             let ups: Vec<f64> = cut.iter().map(|x| x.env.lo + x.env.step).collect();
@@ -697,8 +696,7 @@ pub fn items(
             }
         }
     }
-    whole.extend(segments);
-    Ok(whole)
+    Ok(out)
 }
 
 /// The rows whose coordinate `name` holds runs the planner must read from

@@ -4,13 +4,15 @@ and labels beside runs, members with no step judged by their labels,
 year and month durations against fixed units, and rows a drop leaves of
 one kind. Then those the spool chains found after the move: re-plans
 reading members' labels, identities only of values, coverage steps of
-several kinds, and re-planned riders cut from their sources' range.
+several kinds, and re-planned riders cut from their sources' range; and
+the dascore bugs they met, fixed on the hooks branch.
 """
 
 import dascore
 import numpy as np
 import pytest
 from dascore.units import get_quantity
+from dascore.utils.gaps import GapTolerance
 
 from boundary import both
 from core.spool_cases import build_patch, spool_case
@@ -336,3 +338,116 @@ class TestReplannedRiders:
             return out.get_contents(), list(out)
 
         both(planned)
+
+
+def _in_runs(dc, values, hole):
+    """Values as two runs, the second moved on by `hole`."""
+    concat = dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
+    half = len(values) // 2
+    return concat(
+        dc.get_coord(data=values[:half]), dc.get_coord(data=values[half:] + hole)
+    )
+
+
+class TestHookFixes:
+    """The dascore bugs the chains met, fixed on the hooks branch, to go
+    upstream.
+    """
+
+    @pytest.mark.parametrize("call", ["contents", "chunk", "get_coverage"])
+    def test_value_range_beside_runs(self, call):
+        """A value range on times in runs beside numbers (#1738)."""
+        second = np.timedelta64(1, "s")
+        times = np.datetime64("2024-01-02", "ns") + np.arange(6) * second
+
+        def selected(dc):
+            timed = dc.Patch(
+                data=np.zeros(6),
+                coords={"time": _in_runs(dc, times, 5 * second)},
+                dims=("time",),
+            )
+            numbers = dc.Patch(
+                data=np.zeros(6), coords={"time": np.arange(50.0, 56.0)}, dims=("time",)
+            )
+            out = dc.spool([timed, numbers]).select(time=(50, None))
+            if call == "contents":
+                return out.get_contents()
+            return list(out.chunk(time=None)) if call == "chunk" else out.get_coverage()
+
+        both(selected)
+
+    def test_rechunks_beside_runs(self):
+        """Re-chunks after a selection, another patch's distance in runs (#1739)."""
+
+        def joined(dc):
+            def patch(distance, time):
+                coords = {"distance": distance, "time": time}
+                data = np.arange(len(distance) * 3.0).reshape(-1, 3)
+                return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+            runs = _in_runs(dc, np.arange(4.0) * 0.5, 1.0)
+            spool = dc.spool(
+                [
+                    patch(np.arange(3.0), np.arange(3.0)),
+                    patch(runs, np.arange(3.0) + 100),
+                ]
+            )
+            spool = spool.chunk(distance=1.5, keep_partial=True).select(time=(None, 50))
+            for length in (2.0, 1.0, None):
+                spool = spool.chunk(distance=length, keep_partial=length is not None)
+            return spool.get_contents(), list(spool)
+
+        both(joined)
+
+    @pytest.mark.parametrize("call", ["chunk", "get_gaps", "get_coverage"])
+    def test_stepless_numbers_beside_runs(self, call):
+        """Numbers with no step beside times in runs and on a grid (#1740)."""
+        times = np.datetime64("2020-01-01", "ns") + np.arange(4) * np.timedelta64(
+            1, "s"
+        )
+
+        def planned(dc):
+            coords = [
+                _in_runs(dc, times, np.timedelta64(5, "s")),
+                times + np.timedelta64(60, "s"),
+            ]
+            coords.append(np.array([0.0, 1.0, 3.0, 4.5]))
+            spool = dc.spool(
+                [
+                    dc.Patch(data=np.zeros(4), coords={"time": x}, dims=("time",))
+                    for x in coords
+                ]
+            )
+            return (
+                list(spool.chunk(time=None))
+                if call == "chunk"
+                else getattr(spool, call)("time")
+            )
+
+        both(planned)
+
+    @pytest.mark.parametrize("length", [5, None])
+    def test_rechunk_after_rider_selection(self, length):
+        """A re-chunk after a selection on a riding coordinate (#1741)."""
+
+        def planned(dc):
+            out = _ridden(dc, 0, 20).chunk(time=3, keep_partial=True)
+            out = out.select(label=(2.0, 30.0))
+            out = out.chunk(time=length, keep_partial=length is not None)
+            return out.get_contents(), list(out)
+
+        both(planned)
+
+    def test_cells_in_order_beside_runs(self):
+        """Patches cut into their runs keep their cells' places, the order
+        of first appearance, in a report's group ids.
+        """
+        specs = spool_case(587)["patches"]
+        tolerance = GapTolerance.samples(2)
+
+        def gaps(dc):
+            spool = dc.spool([build_patch(dc, x) for x in specs])
+            spool = spool.select(time=(np.timedelta64(4, "ms"), None))
+            return spool.get_gaps("time", tolerance=tolerance, group="tag")
+
+        both(gaps)

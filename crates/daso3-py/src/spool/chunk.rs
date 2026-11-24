@@ -1800,6 +1800,23 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         return Ok(None);
     }
     let presented = s.engine(py, |v| v.realized())?;
+    // a selection on a coordinate riding the dimension trims it as the
+    // outputs load, which their members' envelopes do not say, so the
+    // plan is made over the outputs (`collapse_working_df`)
+    use arrow_array::Array;
+    for r in s.residuals.bind(py).iter() {
+        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            let n: String = n.extract()?;
+            let rides = presented.coords_named(&n).any(|c| {
+                (0..presented.len()).any(|i| {
+                    c.held(i) && c.dims.is_valid(i) && c.dims.value(i).split(',').any(|d| d == name)
+                })
+            });
+            if n != name && rides {
+                return Ok(None);
+            }
+        }
+    }
     let m =
         collapse::members(plan, &presented, &s.view.spec.log).map_err(|e| to_py(py, e, None))?;
     // members load from their sources under the selections the plan's

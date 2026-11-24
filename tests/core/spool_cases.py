@@ -31,7 +31,6 @@ from pathlib import Path
 
 import dascore
 import numpy as np
-import pandas as pd
 from dascore.units import get_quantity
 from dascore.utils.gaps import GapTolerance
 
@@ -522,55 +521,6 @@ def _held(case, done):
     return [(p, c["where"]) for c in cases for p in c["patches"]]
 
 
-def _in_runs(spec) -> bool:
-    """Whether a patch holds time in two runs: an even grid `_two_runs` cut."""
-    if spec["runs"] != "time" or "time" not in spec["dims"]:
-        return False
-    rng = np.random.default_rng(spec["time"][2])
-    steps = np.diff(_time(rng, *spec["time"][:2], spec["counts"]["time"]))
-    return len(steps) >= 3 and bool((steps == steps[0]).all())
-
-
-def _irregular(spec) -> bool:
-    """Whether a patch holds time as labels with no step."""
-    if "time" not in spec["dims"]:
-        return False
-    rng = np.random.default_rng(spec["time"][2])
-    steps = np.diff(_time(rng, *spec["time"][:2], spec["counts"]["time"]))
-    return len(steps) > 1 and not (steps == steps[0]).all()
-
-
-def _dascore_fails(spool, case, done, step) -> bool:
-    """
-    Whether a plan or report along time meets one of dascore's own
-    failures, which daso3 does not follow (reported):
-    - durations with no step beside durations in runs: `_cell_seams`
-      raises TypeError converting a NaT step;
-    - a chunk of files holding durations with no step, which the index
-      may hold on an exact fractional grid: `grid_fits` raises
-      NotImplementedError on a pandas Timedelta;
-    - number-timed rows stating no step beside times in runs, of either
-      kind: `_kind_parts` raises TypeError coercing them (`_as_kind`).
-    """
-    name, args, _ = step
-    along = set(args) if isinstance(args, dict) else {args}
-    if name not in ("chunk", "gaps", "coverage") or "time" not in along:
-        return False
-    held = [(p, where) for p, where in _held(case, done) if "time" in p["dims"]]
-    durations = [(p, where) for p, where in held if p["time"][0] == "timedelta64[ns]"]
-    stepless = [(p, where) for p, where in durations if _irregular(p)]
-    if stepless and any(_in_runs(p) for p, _ in durations):
-        return True
-    if name == "chunk" and any(where == "directory" for _, where in stepless):
-        return True
-    runs = any(_in_runs(p) for p, _ in held)
-    contents = spool.get_contents()
-    if not runs or "time_min" not in contents or contents["time_min"].dtype != object:
-        return False
-    rows = zip(contents["time_min"], contents["time_step"], strict=True)
-    return any(isinstance(lo, float) and step is pd.NaT for lo, step in rows)
-
-
 def _step(dc, spool, step, rng, root):
     """One chain step: the spool it leaves, and any report it makes."""
     name, args, kwargs = step
@@ -617,9 +567,7 @@ def run_spool_chain(dc, case, steps, root=None):
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
-        if _plan_accident(case, steps[:k], step) or _dascore_fails(
-            spool, case, steps[:k], step
-        ):
+        if _plan_accident(case, steps[:k], step):
             out.append(_seen(spool))
             continue
         spool, report = _step(dc, spool, step, rng, root)

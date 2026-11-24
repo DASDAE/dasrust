@@ -463,6 +463,7 @@ pub fn chunked(
     plan: &crate::plan::chunk::Plan,
     name: &str,
     trimmed: &HashSet<String>,
+    ranged: Option<&[bool]>,
     token: &str,
     conflict: crate::plan::chunk::Conflict,
 ) -> Relation {
@@ -501,7 +502,7 @@ pub fn chunked(
         .collect();
     let mut fed: Vec<Vec<crate::plan::aux::Fed>> = plan.outputs.iter().map(|_| vec![]).collect();
     for m in &plan.members {
-        fed[at[&m.output]].push(fed_of(m, m.modified));
+        fed[at[&m.output]].push(fed_of(rel, m, m.modified, ranged));
     }
     let joined = Joined {
         fed,
@@ -513,13 +514,23 @@ pub fn chunked(
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
 }
 
-/// A member as the description of its output reads it.
-fn fed_of(m: &crate::plan::chunk::Member, modified: bool) -> crate::plan::aux::Fed {
+/// A member as the description of its output reads it. One an earlier
+/// plan cut from its source, where its row keeps the source's range,
+/// states its riders whole, so its window cuts them from that range
+/// (`_trim_to_member_windows`).
+fn fed_of(
+    rel: &Relation,
+    m: &crate::plan::chunk::Member,
+    modified: bool,
+    ranged: Option<&[bool]>,
+) -> crate::plan::aux::Fed {
+    let ranged = ranged.is_some_and(|r| r[m.row]) && rel.rows.modified.value(m.row);
     crate::plan::aux::Fed {
         row: m.row,
-        window: m.modified.then(|| (m.lo.clone(), m.hi.clone())),
+        window: (m.modified || ranged).then(|| (m.lo.clone(), m.hi.clone())),
         units: m.units.clone(),
         modified,
+        ranged,
     }
 }
 
@@ -530,6 +541,7 @@ pub fn concatenated(
     plan: &crate::plan::concat::Plan,
     name: &str,
     trimmed: &HashSet<String>,
+    ranged: Option<&[bool]>,
     token: &str,
     conflict: crate::plan::chunk::Conflict,
 ) -> Relation {
@@ -604,7 +616,10 @@ pub fn concatenated(
         .map(|o| {
             o.members
                 .iter()
-                .map(|m| fed_of(m, m.modified || rel.rows.modified.value(m.row)))
+                .map(|m| {
+                    let modified = m.modified || rel.rows.modified.value(m.row);
+                    fed_of(rel, m, modified, ranged)
+                })
                 .collect()
         })
         .collect();

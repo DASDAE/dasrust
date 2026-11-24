@@ -2,7 +2,9 @@
 dascore: riders a window keeps whole, re-chunked riders
 and labels beside runs, members with no step judged by their labels,
 year and month durations against fixed units, and rows a drop leaves of
-one kind.
+one kind. Then those the spool chains found after the move: re-plans
+reading members' labels, identities only of values, coverage steps of
+several kinds, and re-planned riders cut from their sources' range.
 """
 
 import dascore
@@ -296,3 +298,41 @@ class TestCoverageSteps:
     def test_missing_steps(self, kinds):
         """Times with no step beside other kinds."""
         both(_coverage_of(*kinds))
+
+
+def _ridden(dc, *starts):
+    """Patches of 8 integer times, each with a coordinate riding time."""
+    patches = []
+    for start in starts:
+        t = np.arange(8) + start
+        coords = {"time": t, "label": ("time", t * 2.0)}
+        patches.append(dc.Patch(data=np.zeros(8), coords=coords, dims=("time",)))
+    return dc.spool(patches)
+
+
+class TestReplannedRiders:
+    """A re-plan cuts the riders of members an earlier plan cut from their
+    sources, counting from the sources' range (#1733).
+    """
+
+    @pytest.mark.parametrize(("first", "second"), [(3, 5), (5, 3), (3, 3)])
+    def test_rechunked(self, first, second):
+        """Re-chunked along time, two patches."""
+
+        def planned(dc):
+            out = _ridden(dc, 0, 20).chunk(time=first, keep_partial=True)
+            out = out.chunk(time=second, keep_partial=True)
+            return out.get_contents(), list(out)
+
+        both(planned)
+
+    @pytest.mark.parametrize("count", [None, 2])
+    def test_concatenated(self, count):
+        """Chunked, then concatenated along time."""
+
+        def planned(dc):
+            out = _ridden(dc, 0, 8).chunk(time=3, keep_partial=True)
+            out = out.concatenate(time=count)
+            return out.get_contents(), list(out)
+
+        both(planned)

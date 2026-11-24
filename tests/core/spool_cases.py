@@ -599,29 +599,16 @@ def _plan_accident(case, done, step) -> bool:
     """
     Whether a step meets a plan difference daso3 keeps (docs/deviations.md):
     a re-plan along durations, whose member windows dascore selects as
-    quantities; and a re-plan along time where a coordinate rides it, or a
-    plan along time where one rides it of rows a selection marked trimmed,
-    whose riders daso3 describes from its members alone.
+    quantities.
     """
     name, args, _ = step
-    if name not in ("chunk", "concatenate"):
+    if name not in ("chunk", "concatenate") or "time" not in args:
         return False
+    if not any(s[0] in ("chunk", "concatenate") and "time" in s[1] for s in done):
+        return False
+    held = [p for p, _ in _held(case, done) if "time" in p["dims"]]
     joined = any(s[0] == "union" for s in done)
-    # the patches the spool may hold, a union's among them
-    held = case["patches"] + [
-        x for s in done if s[0] == "union" for x in spool_case(s[1])["patches"]
-    ]
-    timed = [p for p in held if "time" in p["dims"]]
-    dims = set(args)
-    durations = any(p["time"][0] == "timedelta64[ns]" for p in timed) or joined
-    riders = any(p["rider"] for p in timed)
-    if "time" not in dims:
-        return False
-    if any(s[0] in ("chunk", "concatenate") and set(s[1]) & dims for s in done):
-        return durations or riders
-    # a selection trims rows only where it names a coordinate
-    trims = {"time", "distance", "label", "channel"}
-    return riders and any(s[0] == "select" and set(s[1]) & trims for s in done)
+    return joined or any(p["time"][0] == "timedelta64[ns]" for p in held)
 
 
 def run_spool_chain(dc, case, steps, root=None):

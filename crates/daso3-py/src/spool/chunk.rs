@@ -397,6 +397,7 @@ pub fn spool_chunk<'py>(
         &plan,
         &name,
         &stale,
+        over.ranged.as_deref(),
         &token,
         conflict_kind,
     );
@@ -1172,6 +1173,7 @@ pub fn spool_concatenate<'py>(
         &plan,
         &name,
         &stale,
+        over.ranged.as_deref(),
         &token,
         conflict_kind,
     );

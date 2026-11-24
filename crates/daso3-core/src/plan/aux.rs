@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use arrow_array::Array;
+use arrow_array::{Array, Float64Array, Int64Array};
 
 use super::chunk::Conflict;
 use super::derived::Stated;
@@ -23,6 +23,10 @@ pub struct Fed {
     /// The units the window is stated in.
     pub units: Option<Arc<str>>,
     pub modified: bool,
+    /// Its row keeps its source's range along the plan's dimension
+    /// (`_{dim}_src_low`): a member an earlier plan cut from its source,
+    /// stating its riders whole, whose samples count from that range.
+    pub ranged: bool,
 }
 
 /// A coordinate an output holds off its dimensions.
@@ -142,8 +146,15 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
         relative: false,
         bare: vec![true],
     };
-    let one = rel.take(&[i]);
-    let Ok(trimmed) = replay(one.clone(), &one, &[selection]) else {
+    let mut one = rel.take(&[i]);
+    if fed.ranged {
+        whole(&mut one, dim);
+    }
+    // a window holding no sample of the row leaves its envelopes as they are
+    let Some(trimmed) = replay(one.clone(), &one, &[selection])
+        .ok()
+        .filter(|t| !t.is_empty())
+    else {
         return out;
     };
     if let Some(t) = trimmed
@@ -156,6 +167,34 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Option<
         out.hi = hi;
     }
     out
+}
+
+/// A lone row's envelope along `dim` widened to its source's range, its
+/// definition's, which the window's samples count from.
+fn whole(one: &mut Relation, dim: &str) {
+    for col in one
+        .coords
+        .iter_mut()
+        .filter(|c| &*c.name == dim && c.held(0))
+    {
+        let def = one.defs.get(col.def.value(0));
+        match (&mut col.lo, &mut col.hi, &def.min, &def.max) {
+            (Bounds::Num(lo), Bounds::Num(hi), Some(Bound::Num(a)), Some(Bound::Num(b))) => {
+                *lo = Float64Array::from(vec![*a]);
+                *hi = Float64Array::from(vec![*b]);
+            }
+            (
+                Bounds::Ticks(lo),
+                Bounds::Ticks(hi),
+                Some(Bound::Ticks(a)),
+                Some(Bound::Ticks(b)),
+            ) => {
+                *lo = Int64Array::from(vec![*a]);
+                *hi = Int64Array::from(vec![*b]);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The step a rider joined end to end along a concatenation keeps: one

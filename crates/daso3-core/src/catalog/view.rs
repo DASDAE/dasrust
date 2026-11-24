@@ -44,6 +44,13 @@ pub trait Base: Send + Sync {
     fn default_order(&self) -> Option<Order>;
     /// Whether some definition holds several runs.
     fn holds_runs(&self) -> Result<bool>;
+    /// The id of the candidate at `position` in time order (absolute times
+    /// by their start, then the rest; ties by the source's ordinal, then
+    /// the row's id), found without the candidates' rows; None where the
+    /// base cannot find it so, `Some(None)` past the last candidate.
+    fn nth_by_time(&self, _preds: &[Pred], _position: usize) -> Result<Option<Option<i64>>> {
+        Ok(None)
+    }
 }
 
 /// What a view composes.
@@ -203,6 +210,25 @@ impl View {
             .flatten()
             .any(|d| seen.insert(d) && names.iter().any(|n| !d.split(',').any(|x| x == *n)));
         Ok(*self.envelopes.get_or_init(|| !off))
+    }
+
+    /// The id of the row presented at `position`, found without realizing
+    /// the view where its base can: no selections, patterns or fixed
+    /// membership, presented by time. None where it cannot, `Some(None)`
+    /// past the last row.
+    pub fn nth_id(&self, position: usize) -> Result<Option<Option<i64>>> {
+        let plain =
+            self.spec.log.is_empty() && self.spec.ids.is_none() && !self.spec.has_patterns();
+        let order = self
+            .spec
+            .order
+            .clone()
+            .or_else(|| self.base.default_order());
+        let by_time = matches!(&order, Some(Order::Coord(name, true)) if &**name == "time");
+        if !plain || !by_time || self.base.variants()?.time_elsewhere {
+            return Ok(None);
+        }
+        self.base.nth_by_time(&self.spec.preds, position)
     }
 
     /// Whether the presented rows are realized already.

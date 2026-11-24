@@ -68,6 +68,9 @@ pub struct State {
     is_view: bool,
     /// The base's revision the caches were made at.
     revision: AtomicU64,
+    /// Whether a patch was read by its position, after which a read by
+    /// position reads every row (`_item_read_revision`).
+    item_read: AtomicBool,
 }
 
 #[pymethods]
@@ -103,6 +106,7 @@ impl State {
             warned: Arc::new(Mutex::new(vec![])),
             viewed: Arc::new(AtomicBool::new(false)),
             is_view: false,
+            item_read: AtomicBool::new(false),
         }
     }
 
@@ -154,6 +158,7 @@ impl State {
             warned: self.warned.clone(),
             viewed: self.viewed.clone(),
             is_view: true,
+            item_read: AtomicBool::new(false),
         }
     }
 
@@ -787,6 +792,9 @@ fn spool_getitem<'py>(
     let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
     let out_of_bounds =
         || PyIndexError::new_err(format!("index of [{}] is out of bounds for spool.", item));
+    if let Some(found) = first_read(py, s.get(), index)? {
+        return found.ok_or_else(out_of_bounds);
+    }
     let rel = s.get().read_rows(py)?;
     let n = if s.get().view.is_realized() {
         rel.len() as i64
@@ -798,6 +806,37 @@ fn spool_getitem<'py>(
         return Err(out_of_bounds());
     }
     load::presented(py, s.get(), &rel, at as usize)
+}
+
+/// A view's first read by position, of a directory's rows not read yet:
+/// its one row found in the index and read alone, as dascore's catalog
+/// reads a one-off (`get_patch`); None where every row is read, and
+/// `Some(None)` past the last.
+fn first_read<'py>(
+    py: Python<'py>,
+    s: &State,
+    index: i64,
+) -> PyResult<Option<Option<Bound<'py, PyAny>>>> {
+    let first = !s.item_read.swap(true, Ordering::Relaxed);
+    if !first || s.view.is_realized() || !matches!(s.source, Source::Directory(_)) {
+        return Ok(None);
+    }
+    let at = match index < 0 {
+        true => index + s.engine(py, |v| v.len())? as i64,
+        false => index,
+    };
+    if at < 0 {
+        return Ok(Some(None));
+    }
+    let Some(found) = s.engine(py, |v| v.nth_id(at as usize))? else {
+        return Ok(None);
+    };
+    let Some(id) = found else {
+        return Ok(Some(None));
+    };
+    let one = s.derive(py, with_ids(s, vec![id]), None);
+    let rel = one.read_rows(py)?;
+    load::presented(py, &one, &rel, 0).map(|p| Some(Some(p)))
 }
 
 /// A spec keeping these ids, in this order, over the state's own.

@@ -201,6 +201,51 @@ impl Base for Directory {
         Ok(variants(&self.coord_meta()?))
     }
 
+    fn nth_by_time(&self, preds: &[Pred], position: usize) -> Result<Option<Option<i64>>> {
+        let attrs = self.attr_meta()?;
+        let cond = self.lowered(preds, None, &attrs);
+        if !cond.exact {
+            return Ok(None);
+        }
+        // each candidate's place by the patches table's copy of its time
+        // envelope: absolute times by their start, the rest after
+        let sql = format!("SELECT p.patch_row, p.time_min {FROM}WHERE {}", cond.sql());
+        let mut keys: Vec<((bool, i64), i64)> = self.read(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(cond.params.iter()))?;
+            let mut out = vec![];
+            while let Some(row) = rows.next()? {
+                let start: Option<i64> = row.get(1)?;
+                out.push(((start.is_none(), start.unwrap_or(0)), row.get(0)?));
+            }
+            Ok(out)
+        })?;
+        if position >= keys.len() {
+            return Ok(Some(None));
+        }
+        let (_, &mut (at, _), _) = keys.select_nth_unstable_by_key(position, |k| k.0);
+        let before = keys.iter().filter(|k| k.0 < at).count();
+        let tied: Vec<i64> = keys.iter().filter(|k| k.0 == at).map(|k| k.1).collect();
+        if let [one] = tied[..] {
+            return Ok(Some(Some(one)));
+        }
+        // ties by the source's ordinal, then the row's id
+        let json: Vec<String> = tied.iter().map(|x| x.to_string()).collect();
+        let mut ranked: Vec<(Option<i64>, i64)> = self.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT s.ordinal, p.patch_row FROM patches p JOIN sources s \
+                 ON s.source_row = p.source_row \
+                 WHERE p.patch_row IN (SELECT value FROM json_each(?))",
+            )?;
+            let found = stmt.query_map([format!("[{}]", json.join(","))], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+            Ok(found.collect::<rusqlite::Result<_>>()?)
+        })?;
+        ranked.sort_unstable();
+        Ok(Some(Some(ranked[position - before].1)))
+    }
+
     fn default_order(&self) -> Option<Order> {
         // a file's patches present in the order its scan gives them
         match self.file {

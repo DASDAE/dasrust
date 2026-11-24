@@ -665,3 +665,48 @@ class TestReviewD3a2:
             "assert len(out['part']) == 1\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+class TestFirstRead:
+    """
+    A first read by position of a directory's spool finds its one row in
+    the index, as dascore's catalog reads a one-off; a second reads them all.
+    """
+
+    @pytest.fixture(scope="class")
+    def tied(self, tmp_path_factory):
+        """Files of three stations, written out of order, at two shared starts."""
+        root = tmp_path_factory.mktemp("tied")
+        patch = dascore.get_example_patch("random_das", shape=(3, 20))
+        span = patch.get_coord("time").step * 20
+        start = patch.get_coord("time").min()
+        for k in (1, 0):
+            for station in ("c", "a", "b"):
+                one = patch.update_coords(time_min=start + k * span)
+                one = one.update_attrs(station=station, history=[])
+                dascore.write(one, root / f"{station}{k}.h5", "DASDAE")
+        return root
+
+    @pytest.mark.parametrize("index", [0, 1, 2, 3, 5, -1, -4, -6, 6, -7])
+    def test_first_and_second_reads(self, tied, tmp_path, index):
+        """Each position, ties in time broken as dascore breaks them."""
+
+        def run(dc):
+            path = tmp_path / dc.__name__
+            shutil.copytree(tied, path)
+            spool = dc.spool(path).update(progress=None)
+            first = spool[index]
+            return first, spool[index], dc.spool(path).sort("station")[index]
+
+        both(run)
+
+    def test_selected_first_read(self, tied, tmp_path):
+        """A view of a selection reads its one row of the selected ones."""
+
+        def run(dc):
+            path = tmp_path / dc.__name__
+            shutil.copytree(tied, path)
+            spool = dc.spool(path).update(progress=None)
+            return [spool.select(station=s)[-1] for s in ("a", "b", "c")]
+
+        both(run)

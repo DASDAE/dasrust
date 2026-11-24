@@ -44,11 +44,10 @@ pub trait Base: Send + Sync {
     fn default_order(&self) -> Option<Order>;
     /// Whether some definition holds several runs.
     fn holds_runs(&self) -> Result<bool>;
-    /// The id of the candidate at `position` in time order (absolute times
-    /// by their start, then the rest; ties by the source's ordinal, then
-    /// the row's id), found without the candidates' rows; None where the
-    /// base cannot find it so, `Some(None)` past the last candidate.
-    fn nth_by_time(&self, _preds: &[Pred], _position: usize) -> Result<Option<Option<i64>>> {
+    /// The candidates' ids in time order (absolute times by their start,
+    /// then the rest; ties by the source's ordinal, then the row's id),
+    /// read without their rows; None where the base cannot read them so.
+    fn by_time(&self, _preds: &[Pred]) -> Result<Option<Vec<i64>>> {
         Ok(None)
     }
 }
@@ -111,6 +110,7 @@ pub struct View {
     matched: OnceLock<Arc<Relation>>,
     realized: OnceLock<Arc<Relation>>,
     envelopes: OnceLock<bool>,
+    kept: OnceLock<Option<Arc<Vec<i64>>>>,
 }
 
 impl View {
@@ -122,6 +122,7 @@ impl View {
             matched: OnceLock::new(),
             realized: OnceLock::new(),
             envelopes: OnceLock::new(),
+            kept: OnceLock::new(),
         }
     }
 
@@ -212,23 +213,44 @@ impl View {
         Ok(*self.envelopes.get_or_init(|| !off))
     }
 
-    /// The id of the row presented at `position`, found without realizing
-    /// the view where its base can: no selections, patterns or fixed
-    /// membership, presented by time. None where it cannot, `Some(None)`
-    /// past the last row.
-    pub fn nth_id(&self, position: usize) -> Result<Option<Option<i64>>> {
-        let plain =
-            self.spec.log.is_empty() && self.spec.ids.is_none() && !self.spec.has_patterns();
+    /// The ids in presentation order, read without realizing the view
+    /// where it can: its rows' where they are read already, the ids it
+    /// fixes in their given order where every one is there, else the base's
+    /// time order of its candidates, where it presents by time with no
+    /// selections or patterns. None where it cannot.
+    pub fn kept_ids(&self) -> Result<Option<Arc<Vec<i64>>>> {
+        if let Some(kept) = self.kept.get() {
+            return Ok(kept.clone());
+        }
+        let found = self.find_kept()?;
+        Ok(self.kept.get_or_init(|| found).clone())
+    }
+
+    fn find_kept(&self) -> Result<Option<Arc<Vec<i64>>>> {
+        if !self.spec.log.is_empty() || self.spec.has_patterns() {
+            return Ok(None);
+        }
+        if let Some(rel) = self.matched.get() {
+            return Ok(Some(Arc::new(rel.rows.patch_row.values().to_vec())));
+        }
+        match (&self.spec.ids, &self.spec.order) {
+            (Some(ids), None) => {
+                let all = self.base.count(&self.spec.preds, Some(ids))? == ids.len();
+                return Ok(all.then(|| ids.clone()));
+            }
+            (Some(_), Some(_)) => return Ok(None),
+            (None, _) => {}
+        }
         let order = self
             .spec
             .order
             .clone()
             .or_else(|| self.base.default_order());
         let by_time = matches!(&order, Some(Order::Coord(name, true)) if &**name == "time");
-        if !plain || !by_time || self.base.variants()?.time_elsewhere {
+        if !by_time || self.base.variants()?.time_elsewhere {
             return Ok(None);
         }
-        self.base.nth_by_time(&self.spec.preds, position)
+        Ok(self.base.by_time(&self.spec.preds)?.map(Arc::new))
     }
 
     /// Whether the presented rows are realized already.
@@ -239,6 +261,9 @@ impl View {
     /// The row ids in presentation order: the candidates', unless a
     /// relative selection can drop some.
     pub fn ordered_ids(&self) -> Result<Vec<i64>> {
+        if let Some(kept) = self.kept_ids()? {
+            return Ok(kept.to_vec());
+        }
         let rel = if self.spec.has_relative() {
             self.realized()?
         } else {

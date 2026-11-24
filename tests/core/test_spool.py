@@ -667,10 +667,10 @@ class TestReviewD3a2:
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
-class TestFirstRead:
+class TestPositions:
     """
-    A first read by position of a directory's spool finds its one row in
-    the index, as dascore's catalog reads a one-off; a second reads them all.
+    Reads by position of a directory's spool answer from the order the view
+    keeps, each row read alone, as dascore's catalog reads a one-off.
     """
 
     @pytest.fixture(scope="class")
@@ -687,26 +687,49 @@ class TestFirstRead:
                 dascore.write(one, root / f"{station}{k}.h5", "DASDAE")
         return root
 
+    def _run(self, tied, tmp_path, call):
+        """`call` of a fresh copy of the files in each library."""
+
+        def run(dc):
+            path = tmp_path / dc.__name__
+            shutil.copytree(tied, path)
+            return call(dc.spool(path).update(progress=None))
+
+        both(run)
+
     @pytest.mark.parametrize("index", [0, 1, 2, 3, 5, -1, -4, -6, 6, -7])
     def test_first_and_second_reads(self, tied, tmp_path, index):
         """Each position, ties in time broken as dascore breaks them."""
 
-        def run(dc):
-            path = tmp_path / dc.__name__
-            shutil.copytree(tied, path)
-            spool = dc.spool(path).update(progress=None)
-            first = spool[index]
-            return first, spool[index], dc.spool(path).sort("station")[index]
+        def call(spool):
+            return spool[index], spool[index], spool.sort("station")[index]
 
-        both(run)
+        self._run(tied, tmp_path, call)
 
-    def test_selected_first_read(self, tied, tmp_path):
+    def test_reads_in_a_loop(self, tied, tmp_path):
+        """Every position in turn, then backwards."""
+        self._run(
+            tied, tmp_path, lambda s: [s[i] for i in [*range(6), *range(-1, -7, -1)]]
+        )
+
+    @pytest.mark.parametrize(
+        "item",
+        [slice(1, 4), slice(None, None, -2), slice(-2, None), slice(4, 1, -1)],
+    )
+    def test_slices(self, tied, tmp_path, item):
+        """A slice's rows, then each of its positions."""
+        self._run(tied, tmp_path, lambda s: (list(s[item]), s[item][0], s[item][-1]))
+
+    def test_array_selectors(self, tied, tmp_path):
+        """Positions picked out of order, and a mask."""
+
+        def call(spool):
+            picked = spool[np.array([4, 0, 2])]
+            masked = spool[np.arange(6) % 2 == 1]
+            return list(picked), picked[1], list(masked), masked[-1]
+
+        self._run(tied, tmp_path, call)
+
+    def test_selected_reads(self, tied, tmp_path):
         """A view of a selection reads its one row of the selected ones."""
-
-        def run(dc):
-            path = tmp_path / dc.__name__
-            shutil.copytree(tied, path)
-            spool = dc.spool(path).update(progress=None)
-            return [spool.select(station=s)[-1] for s in ("a", "b", "c")]
-
-        both(run)
+        self._run(tied, tmp_path, lambda s: [s.select(station=x)[-1] for x in "abc"])

@@ -68,9 +68,6 @@ pub struct State {
     is_view: bool,
     /// The base's revision the caches were made at.
     revision: AtomicU64,
-    /// Whether a patch was read by its position, after which a read by
-    /// position reads every row (`_item_read_revision`).
-    item_read: AtomicBool,
 }
 
 #[pymethods]
@@ -106,7 +103,6 @@ impl State {
             warned: Arc::new(Mutex::new(vec![])),
             viewed: Arc::new(AtomicBool::new(false)),
             is_view: false,
-            item_read: AtomicBool::new(false),
         }
     }
 
@@ -158,7 +154,6 @@ impl State {
             warned: self.warned.clone(),
             viewed: self.viewed.clone(),
             is_view: true,
-            item_read: AtomicBool::new(false),
         }
     }
 
@@ -765,8 +760,10 @@ fn spool_getitem<'py>(
     s.get().check(py)?;
     if let Ok(slice) = item.cast::<PySlice>() {
         let ids = s.get().engine(py, |v| v.ordered_ids())?;
-        let picked = PyList::new(py, ids)?.as_any().get_item(slice)?;
-        let picked: Vec<i64> = picked.extract()?;
+        let at = slice.indices(ids.len() as isize)?;
+        let picked: Vec<i64> = (0..at.slicelength)
+            .map(|k| ids[(at.start + k as isize * at.step) as usize])
+            .collect();
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
     let series = python!(py, "pandas", "Series")?;
@@ -776,10 +773,8 @@ fn spool_getitem<'py>(
     if is_array || item.is_instance(series)? || item.cast::<PyList>().is_ok() {
         let array = selector_array(spool, s.get(), item)?;
         let ids = s.get().engine(py, |v| v.ordered_ids())?;
-        let ids_array = crate::convert::numpy(py)?
-            .getattr("asarray")?
-            .call1((PyList::new(py, &ids)?, "int64"))?;
-        let picked = ids_array.get_item(array)?;
+        let ids_array = numpy::PyArray1::from_vec(py, ids);
+        let picked = ids_array.as_any().get_item(array)?;
         let mut seen = std::collections::HashSet::new();
         let picked: Vec<i64> = picked
             .call_method0("tolist")?
@@ -792,7 +787,7 @@ fn spool_getitem<'py>(
     let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
     let out_of_bounds =
         || PyIndexError::new_err(format!("index of [{}] is out of bounds for spool.", item));
-    if let Some(found) = first_read(py, s.get(), index)? {
+    if let Some(found) = by_position(py, s.get(), index)? {
         return found.ok_or_else(out_of_bounds);
     }
     let rel = s.get().read_rows(py)?;
@@ -808,33 +803,27 @@ fn spool_getitem<'py>(
     load::presented(py, s.get(), &rel, at as usize)
 }
 
-/// A view's first read by position, of a directory's rows not read yet:
-/// its one row found in the index and read alone, as dascore's catalog
-/// reads a one-off (`get_patch`); None where every row is read, and
-/// `Some(None)` past the last.
-fn first_read<'py>(
+/// A read by position of a directory's rows not read yet: the row's id
+/// from the order the view keeps, read alone as a view of it, as dascore's
+/// catalog reads a one-off (`get_patch`); None where the view keeps no
+/// order, and `Some(None)` past the last row.
+fn by_position<'py>(
     py: Python<'py>,
     s: &State,
     index: i64,
 ) -> PyResult<Option<Option<Bound<'py, PyAny>>>> {
-    let first = !s.item_read.swap(true, Ordering::Relaxed);
-    if !first || s.view.is_realized() || !matches!(s.source, Source::Directory(_)) {
+    if s.view.is_realized() || !matches!(s.source, Source::Directory(_)) {
         return Ok(None);
     }
-    let at = match index < 0 {
-        true => index + s.engine(py, |v| v.len())? as i64,
-        false => index,
-    };
-    if at < 0 {
-        return Ok(Some(None));
-    }
-    let Some(found) = s.engine(py, |v| v.nth_id(at as usize))? else {
+    let Some(kept) = s.engine(py, |v| v.kept_ids())? else {
         return Ok(None);
     };
-    let Some(id) = found else {
+    let n = kept.len() as i64;
+    let at = if index < 0 { index + n } else { index };
+    if at < 0 || at >= n {
         return Ok(Some(None));
-    };
-    let one = s.derive(py, with_ids(s, vec![id]), None);
+    }
+    let one = s.derive(py, with_ids(s, vec![kept[at as usize]]), None);
     let rel = one.read_rows(py)?;
     // a row an update elsewhere took away since is read with every row
     if rel.len() != 1 {

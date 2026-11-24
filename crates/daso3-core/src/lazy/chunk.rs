@@ -311,6 +311,15 @@ impl Chunk {
         self.place[field * self.ndim + axis].get(m)
     }
 
+    /// The first value and step of placement field `field` on `axis`,
+    /// where every member's follows from the one before by that step.
+    pub fn steady(&self, field: usize, axis: usize) -> Option<(i64, i64)> {
+        match self.place[field * self.ndim + axis] {
+            Ints::Affine { start, step } => Some((start, step)),
+            _ => None,
+        }
+    }
+
     /// Write member `m`'s placement into `out`; its source and cast are
     /// the caller's.
     pub fn place(&self, m: usize, out: &mut Member) {

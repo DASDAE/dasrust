@@ -57,6 +57,13 @@ impl Part {
     }
 }
 
+/// The bound of a member a search compares: where it starts, or stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Start,
+    Stop,
+}
+
 /// What a block keeps of a member: it, what was made of it, or nothing.
 pub enum Keep {
     Member,
@@ -199,6 +206,83 @@ impl Members {
             Some(moved) if moved.axis == axis => moved.apply(start, stop),
             _ => (start, stop),
         }
+    }
+
+    /// The first of the members `low..high`, laid in order along `axis`,
+    /// whose `edge` there is past `x` (a start at or after it, a stop
+    /// after it): found by arithmetic within a part whose members are laid
+    /// at a steady step, by halving elsewhere.
+    pub fn first_past(
+        &self,
+        axis: usize,
+        (low, high): (usize, usize),
+        edge: Edge,
+        x: i64,
+    ) -> usize {
+        let past = |m: usize| {
+            let (start, stop) = self.bounds(m, axis);
+            match edge {
+                Edge::Start => start >= x,
+                Edge::Stop => stop > x,
+            }
+        };
+        let halved = |mut a: usize, mut b: usize| {
+            while a < b {
+                let mid = a + (b - a) / 2;
+                match past(mid) {
+                    true => b = mid,
+                    false => a = mid + 1,
+                }
+            }
+            a
+        };
+        if low >= high {
+            return low;
+        }
+        // the part holding the answer: the first whose last member here is past
+        let parts = self.parts_over(low, high);
+        let last = |p: usize| self.ends[p].min(high) - 1;
+        let (mut p, mut end) = (parts.start, parts.end);
+        while p < end {
+            let mid = p + (end - p) / 2;
+            match past(last(mid)) {
+                true => end = mid,
+                false => p = mid + 1,
+            }
+        }
+        if p == parts.end {
+            return high;
+        }
+        let (a, b) = (low.max(self.first_of(p)), self.ends[p].min(high));
+        let part = &self.parts[p];
+        let field = match edge {
+            Edge::Start => OUT_START,
+            Edge::Stop => OUT_STOP,
+        };
+        let shift = part.moved.filter(|m| m.axis == axis).map_or(0, |m| m.shift);
+        let steady = part.chunk.steady(field, axis).filter(|&(_, step)| step > 0);
+        let Some(target) = steady.and_then(|(first, _)| x.checked_sub(shift)?.checked_sub(first))
+        else {
+            return halved(a, b);
+        };
+        let step = steady.map_or(1, |(_, step)| step);
+        let local = match edge {
+            Edge::Start => target.div_euclid(step) + (target.rem_euclid(step) != 0) as i64,
+            Edge::Stop => target.div_euclid(step) + 1,
+        };
+        let guess = (self.first_of(p) as i64 - part.lo as i64).saturating_add(local);
+        // a clipped first or last member moves the answer by one at most
+        let mut g = guess.clamp(a as i64, b as i64) as usize;
+        for _ in 0..4 {
+            if g > a && past(g - 1) {
+                g -= 1;
+            } else if g < b && !past(g) {
+                g += 1;
+            } else {
+                return g;
+            }
+        }
+        halved(a, b)
     }
 
     /// Whether no part is moved along an axis but `axis`.

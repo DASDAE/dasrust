@@ -479,3 +479,49 @@ fn joining_halves_copies_no_member() {
     agrees(&joined, &dense, &host, "halves");
     assert_eq!(joined.data_id().unwrap(), recipe.data_id().unwrap());
 }
+
+#[test]
+fn searches_find_what_a_scan_finds() {
+    use super::members::Edge;
+    let mut checked = 0;
+    for seed in 0..200 {
+        let mut rng = Rng(seed);
+        let (recipe, dense, _, axis) = stack(&mut rng, seed % 2 == 0);
+        // joined windows, so parts are moved and clipped
+        let pieces: Vec<(Recipe, Dense)> = (0..3)
+            .map(|_| window(&mut rng, &recipe, &dense, axis))
+            .collect();
+        let refs: Vec<&Recipe> = pieces.iter().map(|p| &p.0).collect();
+        for array in [
+            recipe.slice(&[]),
+            super::join::concat(&refs, axis as i64, None).unwrap(),
+        ] {
+            let members = array.members();
+            let n = members.len();
+            let length = array.shape()[axis];
+            for _ in 0..20 {
+                let x = rng.range(-1, length + 2);
+                let (low, high) = (rng.below(n + 1), n);
+                let low = low.min(high);
+                for edge in [Edge::Start, Edge::Stop] {
+                    let scan = (low..high)
+                        .find(|&m| {
+                            let (start, stop) = members.bounds(m, axis);
+                            match edge {
+                                Edge::Start => start >= x,
+                                Edge::Stop => stop > x,
+                            }
+                        })
+                        .unwrap_or(high);
+                    assert_eq!(
+                        members.first_past(axis, (low, high), edge, x),
+                        scan,
+                        "seed {seed}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 10_000);
+}

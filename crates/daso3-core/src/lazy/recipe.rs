@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::block::{Block, Member, NEW_AXIS};
 use super::identity;
-use super::members::{Keep, Members, Part};
+use super::members::{Edge, Keep, Members, Part};
 use super::source::Source;
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
@@ -181,8 +181,8 @@ impl Recipe {
             return (low, high);
         };
         let (start, stop) = window[axis];
-        let first = partition(low, high, |m| members.bounds(m, axis).1 <= start);
-        let last = partition(low, high, |m| members.bounds(m, axis).0 < stop);
+        let first = members.first_past(axis, (low, high), Edge::Stop, start);
+        let last = members.first_past(axis, (low, high), Edge::Start, stop);
         (first, first.max(last))
     }
 
@@ -439,6 +439,11 @@ impl Recipe {
         self.base.members.heap_bytes()
     }
 
+    #[cfg(test)]
+    pub fn members(&self) -> &Members {
+        &self.base.members
+    }
+
     /// How many of `other`'s parts read a chunk this array's parts read.
     #[cfg(test)]
     pub fn chunks_shared(&self, other: &Recipe) -> usize {
@@ -459,18 +464,4 @@ impl Recipe {
             })
             .clone()
     }
-}
-
-/// The first of `low..high` where `holds` fails, for a `holds` true up to
-/// some point and false after, as numpy's `searchsorted` finds it.
-fn partition(mut low: usize, mut high: usize, holds: impl Fn(usize) -> bool) -> usize {
-    while low < high {
-        let mid = low + (high - low) / 2;
-        if holds(mid) {
-            low = mid + 1;
-        } else {
-            high = mid;
-        }
-    }
-    low
 }

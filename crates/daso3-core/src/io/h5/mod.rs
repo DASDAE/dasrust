@@ -2,6 +2,7 @@
 //! interpreter: an open file, its objects, their values, where a dataset's
 //! bytes lie, and reads of them.
 
+pub mod chunks;
 pub mod layout;
 pub mod open;
 pub mod read;

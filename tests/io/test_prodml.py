@@ -98,6 +98,11 @@ class TestWritten:
             assert h5["Acquisition/Raw[0]/RawData"].compression == "gzip"
         alike(path)
 
+    def test_bands_cut_compressed_chunks(self, tmp_path):
+        """A fill cut in bands through compressed chunks reads as dascore's."""
+        encoding = {"data": {"zlib": True, "chunksizes": (700, 300)}}
+        alike(_written(tmp_path, "float64", encoding=encoding))
+
     def test_chunked(self, tmp_path):
         """Data in chunks of whole rows and of partial rows read natively."""
         for chunks in [(64, 300), (64, 32)]:

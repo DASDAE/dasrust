@@ -256,7 +256,10 @@ fn chunked(
             .zip(windows)
             .all(|((o, d), (a, z))| *o < *z && o + d > *a)
     };
-    let all = layout::chunks(file, ds, stored).ok_or_else(|| Decline::new("a chunk index"))?;
+    let all = info
+        .chunked
+        .index(|| layout::chunks(file, ds, stored))
+        .ok_or_else(|| Decline::new("a chunk index"))?;
     let found: Vec<&Chunk> = all.iter().filter(|c| touched(c)).collect();
     let needed: u64 = windows
         .iter()
@@ -269,32 +272,63 @@ fn chunked(
     }
     let chunk_bytes = bytes_of(&dims, item)?;
     for chunk in found {
-        // a chunk's stated size is bounded by the file before it is allocated
-        let end = chunk.address.checked_add(chunk.size);
-        if end.is_none_or(|end| end > file.stat.size) {
-            return Err(Decline::new("a chunk past the end of the file"));
-        }
-        let mut raw = vec![0u8; bytes_of(&[chunk.size], 1)?];
-        file.read_at(&mut raw, chunk.address)
-            .map_err(|e| Decline::new(e.to_string()))?;
-        // Bounded one past the chunk's size, as the crate bounds its own
-        // reads: an unbounded inflate reserves and zeroes a thousand times
-        // the stored bytes, and an over-long chunk still fails the check.
-        let decoded = if stored.filters.is_empty() {
-            raw
-        } else {
-            hdf5_reader::filters::apply_pipeline_with_limit(
-                &raw,
-                &stored.filters,
-                chunk.mask,
-                item,
-                None,
-                Some(chunk_bytes + 1),
-            )?
+        let decode = || -> Result<Vec<u8>> {
+            // a chunk's stated size is bounded by the file before it is allocated
+            let end = chunk.address.checked_add(chunk.size);
+            if end.is_none_or(|end| end > file.stat.size) {
+                return Err(Decline::new("a chunk past the end of the file"));
+            }
+            let mut raw = vec![0u8; bytes_of(&[chunk.size], 1)?];
+            file.read_at(&mut raw, chunk.address)
+                .map_err(|e| Decline::new(e.to_string()))?;
+            // Bounded one past the chunk's size, as the crate bounds its own
+            // reads: an unbounded inflate reserves and zeroes a thousand
+            // times the stored bytes, and an over-long chunk still fails.
+            let decoded = if stored.filters.is_empty() {
+                raw
+            } else {
+                hdf5_reader::filters::apply_pipeline_with_limit(
+                    &raw,
+                    &stored.filters,
+                    chunk.mask,
+                    item,
+                    None,
+                    Some(chunk_bytes + 1),
+                )?
+            };
+            if decoded.len() != chunk_bytes {
+                return Err(Decline::new("a chunk of another size"));
+            }
+            Ok(decoded)
         };
-        if decoded.len() != chunk_bytes {
-            return Err(Decline::new("a chunk of another size"));
-        }
+        // the samples of the chunk inside the dataset, and those this read takes
+        let inside: u64 = chunk
+            .offsets
+            .iter()
+            .zip(&dims)
+            .zip(&info.shape)
+            .map(|((o, d), n)| (o + d).min(*n) - o)
+            .product();
+        let taking: u64 = chunk
+            .offsets
+            .iter()
+            .zip(&dims)
+            .zip(windows)
+            .map(|((o, d), w)| (o + d).min(w.1) - (*o).max(w.0))
+            .product();
+        // a compressed chunk a read cuts through is kept for the reads that
+        // take the rest of it
+        let shared = !stored.filters.is_empty() && taking < inside;
+        let held;
+        let decoded: &[u8] = if shared {
+            held = info.chunked.cut(&chunk.offsets, chunk_bytes, decode)?;
+            info.chunked
+                .taken(&chunk.offsets, taking, inside, chunk_bytes);
+            &held
+        } else {
+            held = std::sync::Arc::new(decode()?);
+            &held
+        };
         let lo: Vec<u64> = chunk
             .offsets
             .iter()
@@ -311,7 +345,7 @@ fn chunked(
         let from: Vec<u64> = lo.iter().zip(&chunk.offsets).map(|(l, o)| l - o).collect();
         let to: Vec<u64> = lo.iter().zip(windows).map(|(l, w)| l - w.0).collect();
         let part: Vec<u64> = hi.iter().zip(&lo).map(|(h, l)| h - l).collect();
-        copy_region(&decoded, &dims, &from, out, count, &to, &part, item);
+        copy_region(decoded, &dims, &from, out, count, &to, &part, item);
     }
     Ok(())
 }

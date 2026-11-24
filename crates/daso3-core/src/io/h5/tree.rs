@@ -11,6 +11,7 @@ use hdf5_reader::messages::link::LinkTarget;
 use hdf5_reader::{Dataset, Datatype};
 
 use super::File;
+use super::chunks::Chunks;
 use super::layout::{self, Stored};
 use super::values::{self, Attrs, Elem};
 use super::{Decline, Result};
@@ -32,6 +33,8 @@ pub struct DsInfo {
     pub stored: Option<Stored>,
     /// As `dascore.utils.hdf5.stored_byte_layout` gives it.
     pub layout: Option<Layout>,
+    /// What reads of a chunked dataset share while its file is held.
+    pub chunked: Arc<Chunks>,
 }
 
 pub enum Kind {
@@ -264,6 +267,7 @@ impl File {
             chunks,
             stored,
             layout: None,
+            chunked: Arc::default(),
         };
         info.layout = layout::plain(self, &ds, &info);
         Ok(Obj {

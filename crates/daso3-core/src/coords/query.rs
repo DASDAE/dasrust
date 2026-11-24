@@ -202,6 +202,11 @@ pub fn next_index(
             }
             let column = Column::from_nums(&promoted_dtype(&compat), compat.iter().copied())
                 .ok_or_else(|| Error::coord("values are numbers"))?;
+            // NaN compares false with both ends, so it would pass the bounds check
+            if column.nums().any(Num::is_null) {
+                let msg = "A NaN or NaT value has no index in {}";
+                return Err(Error::new(Kind::Value, msg, vec![Arg::This]));
+            }
             if column.dtype().is_time() != coord.num_dtype().is_time() {
                 // numpy has no comparison of times with numbers
                 let template = "ufunc 'greater' did not contain a loop with signature \

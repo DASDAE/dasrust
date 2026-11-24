@@ -514,23 +514,6 @@ def _other(dc, seed, root):
     return build_spool(dc, case, None if root is None else root / f"other{seed}")
 
 
-def _unchecked(spool, done) -> bool:
-    """
-    Whether a plan meets dascore's check for members a selection emptied
-    where it raises TypeError (docs/deviations.md): a selected coordinate
-    whose rows show text ends, or no step at all.
-    """
-    contents = spool.get_contents()
-    names = {x for s in done if s[0] == "select" for x in s[1]}
-    for name in (x for x in names if f"{x}_min" in contents):
-        ends, steps = contents[f"{name}_min"], contents[f"{name}_step"]
-        text = any(isinstance(x, str) for x in ends)
-        stepless = steps.dtype == object and len(steps) and steps.isna().all()
-        if text or stepless:
-            return True
-    return False
-
-
 def _held(case, done):
     """The patch specs the spool may hold, a union's among them, each with
     where its case keeps them.
@@ -566,8 +549,8 @@ def _dascore_fails(spool, case, done, step) -> bool:
     - a chunk of files holding durations with no step, which the index
       may hold on an exact fractional grid: `grid_fits` raises
       NotImplementedError on a pandas Timedelta;
-    - number-timed segments beside absolute times: `_kind_parts` raises
-      TypeError coercing them.
+    - number-timed rows stating no step beside times in runs, of either
+      kind: `_kind_parts` raises TypeError coercing them (`_as_kind`).
     """
     name, args, _ = step
     along = set(args) if isinstance(args, dict) else {args}
@@ -580,7 +563,7 @@ def _dascore_fails(spool, case, done, step) -> bool:
         return True
     if name == "chunk" and any(where == "directory" for _, where in stepless):
         return True
-    runs = any(_in_runs(p) and p["time"][0] in ("float", "int") for p, _ in held)
+    runs = any(_in_runs(p) for p, _ in held)
     contents = spool.get_contents()
     if not runs or "time_min" not in contents or contents["time_min"].dtype != object:
         return False
@@ -612,27 +595,15 @@ def _step(dc, spool, step, rng, root):
     return _index(spool, args, rng), None
 
 
-def _labels_beside_runs(case) -> bool:
-    """Whether some patch holds time as irregular labels, another in runs."""
-    steps = [np.diff(values) for _, values in _times(case)]
-    irregular = any(len(x) and not (x == x[0]).all() for x in steps)
-    runs = any(p["runs"] == "time" and "time" in p["dims"] for p in case["patches"])
-    return irregular and runs
-
-
 def _plan_accident(case, done, step) -> bool:
     """
-    Whether a step meets a plan accident daso3 no longer follows
-    (docs/deviations.md): a re-plan along durations, or along time where a
-    coordinate rides it, or a plan along time where one rides it of rows a
-    selection marked trimmed (whose members merge with their source rows
-    as a re-plan's do); and a sample selection of a plan's outputs where
-    time holds irregular labels beside runs.
+    Whether a step meets a plan difference daso3 keeps (docs/deviations.md):
+    a re-plan along durations, whose member windows dascore selects as
+    quantities; and a re-plan along time where a coordinate rides it, or a
+    plan along time where one rides it of rows a selection marked trimmed,
+    whose riders daso3 describes from its members alone.
     """
-    name, args, kwargs = step
-    if name == "select" and kwargs.get("samples"):
-        planned = any(s[0] in ("chunk", "concatenate") for s in done)
-        return planned and _labels_beside_runs(case)
+    name, args, _ = step
     if name not in ("chunk", "concatenate"):
         return False
     joined = any(s[0] == "union" for s in done)
@@ -659,11 +630,8 @@ def run_spool_chain(dc, case, steps, root=None):
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
-        planned = step[0] in ("chunk", "concatenate")
-        if (
-            _plan_accident(case, steps[:k], step)
-            or (planned and _unchecked(spool, steps[:k]))
-            or _dascore_fails(spool, case, steps[:k], step)
+        if _plan_accident(case, steps[:k], step) or _dascore_fails(
+            spool, case, steps[:k], step
         ):
             out.append(_seen(spool))
             continue

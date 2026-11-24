@@ -9,7 +9,7 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
-use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy};
+use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy, calendar};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
 
@@ -70,7 +70,14 @@ fn resolve(
     } else {
         value
     };
-    let value = time_ns(value)?;
+    // a time of the labels' kind meets labels in years or months as it is
+    // (`_calendar_time`): numpy relates instants by the calendar, and
+    // durations in them to each other
+    let calendar = matches!(
+        (coord.num_dtype(), value),
+        (DType::Time(t), Num::Time(_, v)) if calendar::months(*t).is_some() && v.delta == t.delta
+    );
+    let value = if calendar { value } else { time_ns(value)? };
     meets(coord, value)?;
     Ok(Some(value))
 }

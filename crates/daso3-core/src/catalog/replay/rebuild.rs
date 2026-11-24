@@ -149,7 +149,7 @@ pub fn select(
 ) -> Option<Arc<NumericCoord>> {
     let chosen = match sel {
         Sel::Range(range) => {
-            let span = range.span(units)?;
+            let span = range.span_for(family, units)?;
             let bounds = (end(&span.lo, family), end(&span.hi, family));
             select::select_range(coord, bounds, false, None)
         }

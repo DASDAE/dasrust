@@ -450,8 +450,23 @@ fn plan_as<T: Label>(
 ) -> Result<Plan> {
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
-    // rows stating no step hold the labels read from their sources
-    let (items, held) = super::labels::narrowed::<T>(items, args.labels);
+    // rows stating no step hold the labels read from their sources, read
+    // in their own units and converted as their envelopes were
+    let mut labels = std::collections::HashMap::new();
+    for item in items {
+        let Some(column) = args.labels.get(&item.pos) else {
+            continue;
+        };
+        let column = match (&read.from[item.pos], &read.units[item.pos]) {
+            (Some((from, _)), Some(to)) => {
+                let values: Vec<f64> = column.nums().map(|x| x.as_f64()).collect();
+                crate::values::Column::f64s(host.convert(&values, from, to)?)
+            }
+            _ => column.clone(),
+        };
+        labels.insert(item.pos, column);
+    }
+    let (items, held) = super::labels::narrowed::<T>(items, &labels);
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
         return Ok(out);

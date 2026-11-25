@@ -36,12 +36,26 @@ FORMS = {
 }
 
 
+def window_bound(size, data, total=False):
+    """
+    How far a window's mean (or with `total`, its sum) may lie from
+    dascore's: the engine sums in float64 with its roundings carried, where
+    dascore sums in the data's dtype (pairwise) or keeps pandas' running
+    sums, so within log2 of the window's length plus three epsilons of the
+    data's dtype times its largest magnitude, for a mean; a sum, the
+    window's length times that.
+    """
+    data = np.asarray(data)
+    magnitude = np.max(np.abs(data[np.isfinite(data)]), initial=0.0)
+    epsilons = np.log2(size) + 3
+    return epsilons * np.finfo(data.dtype).eps * magnitude * (size if total else 1)
+
+
 # The forms the engine computes within a bound of dascore's rather than to
 # its bits, as epsilons of the data's dtype times its largest magnitude: a
 # linear detrend in each window (as `test_kernels.py` bounds it), and the
-# window means, which the engine sums in float64 where dascore sums in the
-# data's dtype or through pandas' running sums, within the window's length.
-BOUNDS = {"detrend": DETREND_EPSILONS, "mean": 8}
+# window means of eight samples (`window_bound`).
+BOUNDS = {"detrend": DETREND_EPSILONS, "mean": np.log2(8) + 3}
 
 
 def within(call, make, epsilons):
@@ -105,12 +119,15 @@ ENGINE = {
         lambda p: p.window(time=16, samples=True).detrend("time"),
         DETREND_EPSILONS,
     ),
-    "mean": (lambda p: p.window(time=16, samples=True).mean(), 16),
-    "sum": (lambda p: p.window(time=16, step=4, samples=True).sum(), 16),
+    "mean": (lambda p: p.window(time=16, samples=True).mean(), np.log2(16) + 3),
+    "sum": (lambda p: p.window(time=16, samples=True).sum(), 16 * 7),
     "max": (lambda p: p.window(time=16, step=4, align="right", samples=True).max(), 0),
     "min": (lambda p: p.window(time=16, ends="drop", samples=True).min(), 0),
-    "partial": (lambda p: p.window(time=16, ends="partial", samples=True).mean(), 16),
-    "long": (lambda p: p.window(time=200, samples=True).mean(), 200),
+    "partial": (
+        lambda p: p.window(time=16, ends="partial", samples=True).mean(),
+        np.log2(16) + 3,
+    ),
+    "long": (lambda p: p.window(time=200, samples=True).mean(), np.log2(200) + 3),
 }
 
 
@@ -147,6 +164,17 @@ class TestEngineWindows:
 
         def call(p):
             return p.window(distance=4, samples=True).demean("distance")
+
+        expected = call(signal(dascore, 300, "float64")).data
+        got, ran = computed(call, signal(daso3, 300, "float64"))
+        assert not ran
+        np.testing.assert_array_equal(got, expected)
+
+    def test_stepped_sum_is_numpys(self):
+        """A sum of windows a step apart is numpy's, which sums a few faster."""
+
+        def call(p):
+            return p.window(time=16, step=4, samples=True).sum()
 
         expected = call(signal(dascore, 300, "float64")).data
         got, ran = computed(call, signal(daso3, 300, "float64"))

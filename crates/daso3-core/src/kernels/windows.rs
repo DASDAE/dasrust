@@ -8,9 +8,9 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
-use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn, Zip};
+use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 
-use super::lanes::{Sample, map_lanes};
+use super::lanes::{Sample, k_order, laid, lanes_into};
 use super::ops::{Along, Reduction, along, finite};
 use super::sum::Order;
 
@@ -74,7 +74,11 @@ pub fn blend<T: Sample>(
     let weights: Vec<T> = tiling.weights.iter().map(|&w| T::narrow(w)).collect();
     let n = x.shape()[axis];
     let declined = AtomicBool::new(false);
-    let out = map_lanes(x, axis, |lane, mut out| {
+    // laid out as dascore's blend: the other axes in order, the windowed one
+    // innermost
+    let order: Vec<usize> = (0..x.ndim()).filter(|&a| a != axis).chain([axis]).collect();
+    let mut out = laid(x.shape(), &order);
+    lanes_into(x, &mut out, axis, |lane, mut out| {
         if !finite(lane) {
             declined.store(true, Relaxed);
             return;
@@ -106,10 +110,13 @@ pub fn blend<T: Sample>(
 }
 
 /// The reduction of each window of each lane along `axis`, in float64 as
-/// dascore's are. Sums and extremes are taken from runs within blocks of
-/// `size` samples (van Herk and Gil-Werman's way): every window is the
-/// end of one block and the start of the next, so each output costs two
-/// lookups however long the window. None where a lane is not finite.
+/// dascore's are, laid out as dascore's numpy kernel lays it out: as the
+/// windows it reduces where every output is a complete window, else in C
+/// order. Sums and extremes are taken from runs within blocks of `size`
+/// samples (van Herk and Gil-Werman's way): every window is the end of one
+/// block and the start of the next, so each output costs two lookups
+/// however long the window. None where a lane is not finite, or its sums
+/// could overflow the data's dtype, as numpy's would.
 pub fn reduce<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
@@ -117,25 +124,27 @@ pub fn reduce<T: Sample>(
 ) -> Option<ArrayD<f64>> {
     let mut shape = x.shape().to_vec();
     shape[axis] = windows.total;
-    let mut out = ArrayD::<f64>::zeros(IxDyn(&shape));
+    let order = match windows.total == windows.valid {
+        // the windows numpy reduces step along the axis
+        true => {
+            let mut strides = x.strides().to_vec();
+            strides[axis] *= windows.step as isize;
+            k_order(&strides)
+        }
+        false => (0..x.ndim()).collect(),
+    };
+    let mut out = laid::<f64>(&shape, &order);
     let declined = AtomicBool::new(false);
-    let zip = Zip::from(out.lanes_mut(Axis(axis))).and(x.lanes(Axis(axis)));
-    let each = |out: ArrayViewMut1<'_, f64>, lane: ArrayView1<'_, T>| {
+    lanes_into(x, &mut out, axis, |lane, out| {
         if !finite(lane) || !reduce_lane(lane, out, windows) {
             declined.store(true, Relaxed);
         }
-    };
-    #[cfg(not(target_family = "wasm"))]
-    if crate::pool::splits(x.len()) {
-        crate::pool::install(|| zip.par_for_each(each));
-        return (!declined.into_inner()).then_some(out);
-    }
-    zip.for_each(each);
+    });
     (!declined.into_inner()).then_some(out)
 }
 
 /// The windows of one lane reduced into `out`; false where a partial
-/// window holds no sample.
+/// window holds no sample, or the lane's sums could overflow its dtype.
 fn reduce_lane<T: Sample>(
     lane: ArrayView1<'_, T>,
     out: ArrayViewMut1<'_, f64>,
@@ -143,20 +152,25 @@ fn reduce_lane<T: Sample>(
 ) -> bool {
     // the join chosen once, so the runs' loops are the compiler's to unroll
     match w.op {
-        Reduction::Max => windows_of(lane, out, w, f64::max),
-        Reduction::Min => windows_of(lane, out, w, f64::min),
-        _ => windows_of(lane, out, w, |a, b| a + b),
+        Reduction::Max => windows_of(Runs::extremes(lane, w.size, f64::max), out, w, f64::max),
+        Reduction::Min => windows_of(Runs::extremes(lane, w.size, f64::min), out, w, f64::min),
+        _ => {
+            let (runs, largest) = Runs::sums(lane, w.size);
+            // numpy's sum in the data's dtype could overflow where these
+            // do not, or the other way: numpy's to run
+            largest * w.size as f64 <= T::max_value().wide()
+                && windows_of(runs, out, w, |a, b| a + b)
+        }
     }
 }
 
-fn windows_of<T: Sample>(
-    lane: ArrayView1<'_, T>,
+fn windows_of(
+    runs: Runs,
     mut out: ArrayViewMut1<'_, f64>,
     w: &Windows,
     join: impl Fn(f64, f64) -> f64 + Copy,
 ) -> bool {
-    let n = lane.len();
-    let runs = Runs::of(lane, w.size, join);
+    let n = runs.to_end.len();
     let skip = if w.total == w.valid { w.first } else { 0 };
     for (o, slot) in out.iter_mut().enumerate() {
         let k = o + skip;
@@ -180,6 +194,29 @@ fn windows_of<T: Sample>(
     true
 }
 
+/// A sum with the rounding of each addition carried (Neumaier's), for
+/// float64 data; float32 data, summed in float64, need none.
+#[derive(Default)]
+struct Compensated {
+    sum: f64,
+    carried: f64,
+}
+
+impl Compensated {
+    /// The sum with `x` added, its rounding carried.
+    fn add(&mut self, x: f64, carry: bool) -> f64 {
+        let next = self.sum + x;
+        if carry {
+            self.carried += match self.sum.abs() >= x.abs() {
+                true => (self.sum - next) + x,
+                false => (x - next) + self.sum,
+            };
+        }
+        self.sum = next;
+        next + self.carried
+    }
+}
+
 /// Running sums (or extremes) of a lane, in float64, within blocks of
 /// `size` samples: from each sample to its block's end, and from its
 /// block's start to it.
@@ -190,7 +227,12 @@ struct Runs {
 }
 
 impl Runs {
-    fn of<T: Sample>(lane: ArrayView1<'_, T>, size: usize, join: impl Fn(f64, f64) -> f64) -> Runs {
+    /// Running extremes, `pick` the more extreme of two.
+    fn extremes<T: Sample>(
+        lane: ArrayView1<'_, T>,
+        size: usize,
+        pick: impl Fn(f64, f64) -> f64,
+    ) -> Runs {
         let n = lane.len();
         let (mut to_end, mut from_start) = (vec![0.0; n], vec![0.0; n]);
         let wide = |i: usize| lane[i].wide();
@@ -198,11 +240,11 @@ impl Runs {
             let end = (block + size).min(n);
             from_start[block] = wide(block);
             for i in block + 1..end {
-                from_start[i] = join(from_start[i - 1], wide(i));
+                from_start[i] = pick(from_start[i - 1], wide(i));
             }
             to_end[end - 1] = wide(end - 1);
             for i in (block..end - 1).rev() {
-                to_end[i] = join(wide(i), to_end[i + 1]);
+                to_end[i] = pick(wide(i), to_end[i + 1]);
             }
         }
         Runs {
@@ -210,6 +252,35 @@ impl Runs {
             to_end,
             from_start,
         }
+    }
+
+    /// Running sums, each its samples' sum within about two epsilons of
+    /// float64 times their magnitudes' sum (compensated for float64 data);
+    /// and the largest magnitude.
+    fn sums<T: Sample>(lane: ArrayView1<'_, T>, size: usize) -> (Runs, f64) {
+        let carry = size_of::<T>() == size_of::<f64>();
+        let values: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
+        let n = values.len();
+        let (mut to_end, mut from_start) = (vec![0.0; n], vec![0.0; n]);
+        let mut largest = 0.0f64;
+        let blocks = values.chunks(size);
+        let runs = from_start.chunks_mut(size).zip(to_end.chunks_mut(size));
+        for (block, (from_start, to_end)) in blocks.zip(runs) {
+            // the two runs side by side, so neither waits on the other
+            let (mut ahead, mut back) = (Compensated::default(), Compensated::default());
+            let last = block.len() - 1;
+            for k in 0..block.len() {
+                largest = largest.max(block[k].abs());
+                from_start[k] = ahead.add(block[k], carry);
+                to_end[last - k] = back.add(block[last - k], carry);
+            }
+        }
+        let runs = Runs {
+            size,
+            to_end,
+            from_start,
+        };
+        (runs, largest)
     }
 
     /// The join of `[low, high)`, at most `size` samples long: the run to

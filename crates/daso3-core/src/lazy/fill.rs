@@ -211,7 +211,9 @@ impl Prepared {
         let dest = unsafe { Dest::new(bytes.as_mut_ptr(), len) };
         self.run_with(&dest, host, readers)?;
         // SAFETY: a checked recipe's members cover every sample of the
-        // output once (`prepare`), so the fill wrote all `len` bytes.
+        // output once (`prepare`), and each was filled natively or placed
+        // by the host (`serve` fails a read it left unplaced), so the fill
+        // wrote all `len` bytes.
         unsafe { bytes.set_len(len) };
         Ok(Dense::contiguous(bytes.into(), self.shape.clone(), item))
     }
@@ -221,8 +223,12 @@ impl Prepared {
     /// not whole.
     pub fn run_alone(&self, dest: &Dest, readers: &dyn Readers) -> Result<bool, Error> {
         let mut host = Unhosted(false);
-        self.run_with(dest, &mut host, readers)?;
-        Ok(!host.0)
+        let ran = self.run_with(dest, &mut host, readers);
+        // a host asked and placing nothing fails the fill
+        match host.0 {
+            true => Ok(false),
+            false => ran.map(|()| true),
+        }
     }
 
     /// Fill `dest`, which holds the recipe's array, C-ordered.
@@ -333,8 +339,10 @@ fn serve<H: Host>(
         .filter(|r| matches!(r.source, Source::Stored(_)))
         .count();
     READS.fetch_add(stored, Ordering::Relaxed);
+    let mut placed = vec![false; task.reads.len()];
     let mut place = |i: usize, array: Strided<'_>| -> Result<(), Error> {
         let read = &task.reads[i];
+        placed[i] = true;
         let lengths: Vec<usize> = read.windows.iter().map(|(a, z)| (z - a) as usize).collect();
         if array.shape != lengths.as_slice() || array.strides.len() != lengths.len() {
             let msg = format!(
@@ -355,7 +363,13 @@ fn serve<H: Host>(
         unsafe { copy_box(&piece, array.ptr, &strides, None, dest, layout) };
         Ok(())
     };
-    host.read(task, &mut place)
+    host.read(task, &mut place)?;
+    // every sample is written before a fill's output is read
+    if placed.contains(&false) {
+        let msg = "A reader gave no array for a window it was asked for.";
+        return Err(Error::text(Kind::Value, msg));
+    }
+    Ok(())
 }
 
 /// The byte stride of each output axis in a source's array: its source

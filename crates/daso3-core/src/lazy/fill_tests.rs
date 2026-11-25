@@ -504,3 +504,36 @@ fn windows_and_shapes_past_a_word_are_refused() {
     );
     assert!(validate(&huge).is_err(), "a size past an i64");
 }
+
+/// A host that answers every task without placing anything.
+struct SilentHost;
+
+impl Host for SilentHost {
+    fn read(&mut self, _: &Task<'_>, _: &mut Place<'_>) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_host_placing_nothing_fails_the_fill() {
+    let mut block = Block::empty(
+        vec![2, 3],
+        dt("<i8"),
+        Arc::from(vec![Source::Stored(stored("f"))]),
+        Arc::from(vec![]),
+    );
+    block.push(Member {
+        source: 0,
+        cast: None,
+        out_start: vec![0, 0],
+        out_stop: vec![2, 3],
+        src_axis: vec![0, 1],
+        src_start: vec![0, 0],
+        src_extent: vec![2, 3],
+    });
+    let prepared = prepare(&Recipe::new(block)).unwrap();
+    let error = prepared
+        .dense(&mut SilentHost, &super::fill::NoReaders)
+        .unwrap_err();
+    assert_eq!(error.kind, Kind::Value);
+}

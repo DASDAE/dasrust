@@ -241,7 +241,7 @@ Test: `tests/test_review_k1.py::TestOrders::test_broadcast_view`.
 
 ### Windows: a detrend in each window, and the reductions of windows
 
-Under `set_backend("daso3")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean`, `sum`, `max`, `min`) are summed in float64 from runs within blocks of the window's length, where dascore sums each window in the data's dtype (numpy) or keeps running sums (pandas): means and sums agree within the window's length in epsilons of the data's dtype times its largest magnitude (measured at most 4.1 for windows of 16), extremes exactly.
+Under `set_backend("daso3")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean` and `sum` a window at every sample, `max`, `min`) are summed in float64 from runs within blocks of the window's length (compensated for float64 data), where dascore sums each window in the data's dtype (numpy, pairwise) or keeps running sums (pandas): a window's mean agrees within log2 of its length plus three epsilons of the data's dtype times the data's largest magnitude, its sum within its length times that; extremes exactly.
 
-Tests: `tests/proc/test_backend_windows.py::TestEngineWindows`, `tests/test_chains.py::TestWindows`.
+Tests: `tests/proc/test_backend_windows.py::TestEngineWindows`, `tests/test_chains.py::TestWindows`, `tests/test_review_k2.py`.
 

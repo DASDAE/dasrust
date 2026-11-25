@@ -186,8 +186,9 @@ fn blend_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<
     Ok(Some(Step::Blend { axis, op, tiling }))
 }
 
-/// The engine's step for the reductions of windows (`WindowReduce`): a sum,
-/// mean or extreme named alone, with no fill. None for any other.
+/// The engine's step for the reductions of windows (`WindowReduce`): a sum
+/// or mean of a window at every sample, or an extreme, named alone, with no
+/// fill. None for any other.
 fn windows_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     let function = processor.getattr("function")?;
     let op = match function.extract::<String>().ok().as_deref() {
@@ -207,10 +208,16 @@ fn windows_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResul
             .expect("a window reduction's plan")
             .extract()
     };
+    // a stepped sum is numpy's: a few samples a window, it sums them faster
+    // than the runs are taken
+    let step = get("step")?;
+    if step > 1 && matches!(op, Reduction::Mean | Reduction::Sum) {
+        return Ok(None);
+    }
     let windows = Windows {
         op,
         size: get("size")?,
-        step: get("step")?,
+        step,
         before: get("before")?,
         first: get("first")?,
         valid: get("valid")?,

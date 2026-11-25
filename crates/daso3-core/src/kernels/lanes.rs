@@ -119,8 +119,13 @@ pub fn k_order(strides: &[isize]) -> Vec<usize> {
 /// order of their strides, as numpy's results of an array (order K) are;
 /// what reads it next then follows numpy's order of operations.
 pub fn like<T: Sample>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
-    let order = k_order(x.strides());
-    let permuted: Vec<usize> = order.iter().map(|&a| x.shape()[a]).collect();
+    laid(x.shape(), &k_order(x.strides()))
+}
+
+/// A new array of `shape` whose axes lie in memory in `order`, slowest
+/// first.
+pub fn laid<T: Sample>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
+    let permuted: Vec<usize> = order.iter().map(|&a| shape[a]).collect();
     let mut inverse = vec![0; order.len()];
     for (at, &a) in order.iter().enumerate() {
         inverse[a] = at;
@@ -144,16 +149,27 @@ pub fn map_lanes<T: Sample>(
     f: impl Fn(ArrayView1<'_, T>, ArrayViewMut1<'_, T>) + Sync + Send,
 ) -> ArrayD<T> {
     let mut out = like(x);
+    lanes_into(x, &mut out, axis, f);
+    out
+}
+
+/// `f(lane, out)` for each lane along `axis` and the lane of `out` beside
+/// it; on the engine's pool once the array is large.
+pub fn lanes_into<T: Sample, U: Sample>(
+    x: &ArrayViewD<'_, T>,
+    out: &mut ArrayD<U>,
+    axis: usize,
+    f: impl Fn(ArrayView1<'_, T>, ArrayViewMut1<'_, U>) + Sync + Send,
+) {
     let zip = Zip::from(out.lanes_mut(Axis(axis))).and(x.lanes(Axis(axis)));
     let large = crate::pool::splits(x.len());
     #[cfg(not(target_family = "wasm"))]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| f(i, o)));
-        return out;
+        return;
     }
     let _ = large;
     zip.for_each(|o, i| f(i, o));
-    out
 }
 
 /// `f(lane)` on each lane along `axis`, in place; on the engine's pool

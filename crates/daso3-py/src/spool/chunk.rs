@@ -468,7 +468,7 @@ impl Reads {
     /// Row `i`'s coordinate `name`, read from its source and selected as
     /// it loads; an empty patch where the selections leave none, and None
     /// where it lacks the coordinate.
-    fn coord(
+    pub fn coord(
         &mut self,
         py: Python<'_>,
         s: &State,
@@ -477,7 +477,7 @@ impl Reads {
         name: &str,
     ) -> PyResult<Option<daso3_core::coords::Coord>> {
         self.count(s, rel, i, name);
-        let manager = match read_coords(py, s, rel, i, name) {
+        let manager = match read_coords(py, s, rel, i, name, false) {
             Ok(Some(manager)) => manager,
             Ok(None) => return Ok(None),
             Err(e) if super::load::missing(py, &e)? => {
@@ -503,31 +503,40 @@ impl Reads {
 /// The coordinates of row `i` holding `name` as it loads, selected as the
 /// spool selects it (`_read_coord`). A plan's output is recovered from its
 /// members' coordinates, never assembled (`_planned_manager`): `name` alone
-/// where no selection names another coordinate; a concatenation's only
-/// where it is the plan's dimension, else loaded. None where the row holds
-/// no `name` read alone.
+/// where no selection, the spool's or one `whole` stands for, names another
+/// coordinate; a union's row as its part's. None where the row holds no
+/// `name` read alone.
 fn read_coords<'py>(
     py: Python<'py>,
     s: &State,
     rel: &Relation,
     i: usize,
     name: &str,
+    whole: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let residuals = s.residuals.bind(py);
-    if let Source::Plan(planned) = &s.source {
-        let projection = only_on(&[residuals], name)?.then_some(name);
-        if planned.plan.mode == Mode::Chunk || projected(py, planned, projection)? {
+    let whole = whole || !only_on(&[residuals], name)?;
+    let coords = match &s.source {
+        Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
-            let Some(coords) = output_coord(py, planned, output, projection)? else {
-                return Ok(None);
-            };
-            let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
-            return select.call1((coords, residuals)).map(Some);
+            output_coord(py, planned, output, (!whole).then_some(name))?
         }
-    }
-    super::load::patch(py, s, rel, i)?
-        .getattr("coords")
-        .map(Some)
+        Source::Union(u) => {
+            let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
+            let (part, rows) = &u.parts[origin.part];
+            read_coords(py, part.get(), rows, origin.row, name, whole)?
+        }
+        _ => {
+            return super::load::patch(py, s, rel, i)?
+                .getattr("coords")
+                .map(Some);
+        }
+    };
+    let Some(coords) = coords else {
+        return Ok(None);
+    };
+    let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
+    select.call1((coords, residuals)).map(Some)
 }
 
 /// Whether a plan's outputs are recovered projected to `projection`: its
@@ -630,7 +639,7 @@ impl Reads {
     }
 
     /// Warn where planning read files (`_plan_frames`).
-    fn warn(&self, py: Python<'_>) -> PyResult<()> {
+    pub fn warn(&self, py: Python<'_>) -> PyResult<()> {
         if self.files.is_empty() {
             return Ok(());
         }

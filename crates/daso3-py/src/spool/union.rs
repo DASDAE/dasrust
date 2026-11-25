@@ -100,7 +100,8 @@ fn part_of(
     if lossy {
         let dims = trimmed(py, state, &rel)?;
         let cands = state.engine(py, |v| v.ordered())?;
-        return Ok((identity(&rel, &cands, &dims, &token()), rel, None));
+        let restated = identity(&rel, &cands, &dims, &token(), &Default::default());
+        return Ok((restated, rel, None));
     }
     // a table moves in its sources' order
     let mut order: Vec<usize> = (0..rel.len()).collect();
@@ -133,10 +134,19 @@ pub fn union_of<'py>(
         })
         .collect();
     let (rel, origins) = union(&taken);
-    let source = Union {
-        parts: parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect(),
-        origins,
-    };
+    let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
+    of_parts(cls, rel, parts, origins)
+}
+
+/// A union of these parts, holding `rel` (`union`'s) with each row's origin.
+pub fn of_parts<'py>(
+    cls: &Bound<'py, PyAny>,
+    rel: Relation,
+    parts: Vec<(Py<State>, Arc<Relation>)>,
+    origins: Vec<Origin>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let source = Union { parts, origins };
     let view = View::new(Arc::new(Memory::of(rel)), Spec::default());
     let state = State::new(
         view,
@@ -643,6 +653,11 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
             .unwrap_or_else(|| PyDict::new(py).into_any());
         return check.call1((mine, theirs))?.is_truthy();
     }
+    // a range a cut left unknown compares as it loads
+    let (spool, other) = (
+        &spool.call_method0("load_coords")?,
+        &other.call_method0("load_coords")?,
+    );
     let (a, mine) = eq_state(spool)?;
     let (b, theirs) = eq_state(other)?;
     if !same_rows(py, [&a, &b], [&mine, &theirs])? {

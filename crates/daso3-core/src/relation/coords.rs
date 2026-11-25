@@ -124,6 +124,28 @@ impl Bounds {
             }))),
         }
     }
+
+    /// The values, null where `mask` is set.
+    pub fn nulled(&self, mask: &[bool]) -> Bounds {
+        let keep = |a: &dyn Array, i: usize| !mask[i] && a.is_valid(i);
+        match self {
+            Bounds::Num(a) => Bounds::Num(
+                (0..a.len())
+                    .map(|i| keep(a, i).then(|| a.value(i)))
+                    .collect(),
+            ),
+            Bounds::Ticks(a) => Bounds::Ticks(
+                (0..a.len())
+                    .map(|i| keep(a, i).then(|| a.value(i)))
+                    .collect(),
+            ),
+            Bounds::Str(a) => Bounds::Str(
+                (0..a.len())
+                    .map(|i| keep(a, i).then(|| a.value(i)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 /// One coordinate name in one family.

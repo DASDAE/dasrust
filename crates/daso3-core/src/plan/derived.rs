@@ -3,7 +3,7 @@
 //! definition's identity kept only where it still describes the values,
 //! and the rows sourced as `plan://<token>/<output>`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::types::UInt8Type;
@@ -205,21 +205,28 @@ impl Parents<'_> {
 /// `_materialize_lossy`): each presented row one output, its envelopes its
 /// own as the frame shows them (a family the frame does not show states
 /// none), its definitions' identities dropped on the dimensions `trimmed`.
-/// `cands` are the rows the frame's families are decided on.
+/// `cands` are the rows the frame's families are decided on; `snapped`
+/// gives rows the definitions of coordinates read as they load.
 pub fn identity(
     rel: &Relation,
     cands: &Relation,
     trimmed: &HashSet<String>,
     token: &str,
+    snapped: &HashMap<(usize, Arc<str>), Def>,
 ) -> Relation {
     let n = rel.len();
     let mut defs = Defs::default();
     let mut coords: Vec<CoordCol> = vec![];
     for c in &rel.coords {
         let shown = cands.shown(&c.name).contains(&c.family);
+        let unknown = rel.unknown(&c.name);
         let mut codes: Vec<Option<u32>> = vec![None; n];
         let mut bare: Vec<Option<u32>> = vec![None; n];
         for i in (0..n).filter(|&i| c.held(i)) {
+            if let Some(def) = snapped.get(&(i, c.name.clone())) {
+                codes[i] = Some(defs.code(def.clone()));
+                continue;
+            }
             let def = rel.defs.get(c.def.value(i));
             let dims = if c.dims.is_valid(i) {
                 c.dims.value(i)
@@ -230,29 +237,36 @@ pub fn identity(
             let key = (!stale).then(|| def.key.clone());
             let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
             // a coordinate without values, or one a selection emptied:
-            // its identity and units only where it has a value identity
+            // its identity and units only where it has a value identity;
+            // a rider of unknown range stays held
             if !shown || (c.lo.get(i).is_none() && c.hi.get(i).is_none()) {
-                if let Some(def) = Stated::bare(key, units) {
+                let def = match unknown[i] {
+                    true => Some(Stated::held(None, units)),
+                    false => Stated::bare(key, units),
+                };
+                if let Some(def) = def {
                     bare[i] = Some(defs.code(def));
                 }
                 continue;
             }
             // a coordinate off the row's dimensions, on one a selection
-            // trims, keeps no step (`_aux_coord_info`)
+            // trims, keeps its step but for a fractional grid's, and no
+            // identity (`_aux_coord_info`)
             let rides = rel.rows.dims.is_valid(i)
                 && !rel.rows.dims.value(i).split(',').any(|d| d == &*c.name);
+            let fractional = def.grid().is_some_and(|g| g.den > 1);
             let stated = Stated {
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
                 units,
                 lo: c.lo.get(i),
                 hi: c.hi.get(i),
-                step: c.step.get(i).filter(|_| !(rides && stale)),
+                step: c.step.get(i).filter(|_| !(rides && stale && fractional)),
                 key,
                 grid: (!stale).then(|| def.grid()).flatten(),
                 float: (!stale).then(|| def.float.zip(def.len)).flatten(),
             };
-            codes[i] = Some(defs.code(stated.def()));
+            codes[i] = Some(defs.code(stated.def_of(!(rides && stale))));
         }
         if codes.iter().any(Option::is_some) {
             let mut out = c.clone();
@@ -506,7 +520,7 @@ pub fn chunked(
             }
         })
         .collect();
-    let at: std::collections::HashMap<i64, usize> = plan
+    let at: HashMap<i64, usize> = plan
         .outputs
         .iter()
         .enumerate()

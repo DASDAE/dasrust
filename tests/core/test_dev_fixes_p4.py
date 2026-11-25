@@ -84,3 +84,102 @@ class TestRecordedFloatGrids:
             return out.get_coord("distance"), out.attrs, np.asarray(out.data)
 
         assert both(run_it).error is None
+
+
+def _lat(dc):
+    """The example patch with a rider of no step, and one with a step."""
+    patch = dc.get_example_patch()
+    distance = patch.get_coord("distance").values
+    lat = 40 + np.cumsum(np.random.default_rng(0).random(len(distance))) / 1000
+    depth = 2.0 * distance
+    return patch.update_coords(lat=("distance", lat), depth=("distance", depth)), lat
+
+
+class TestUnknownRiders:
+    """A cut rider with no step states an unknown range until its labels
+    are read (#1744): `unresolved_coords`, `load_coords`, and the reads a
+    bounding selection and `==` make.
+    """
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_stated_then_read(self, tmp_path, where):
+        """The view states lat unknown; reading it states it exactly, warning
+        of the files read, and reading again reads nothing.
+        """
+
+        def run_it(dc):
+            patch, _ = _lat(dc)
+            view = _spool(dc, patch, where, tmp_path).select(distance=(10, 20))
+            known = view.load_coords()
+            again = known.load_coords()
+            return (
+                view.unresolved_coords,
+                view.get_contents(),
+                known.unresolved_coords,
+                known.get_contents(),
+                again is known,
+                view.load_coords("depth") is view,
+                list(known),
+            )
+
+        both(run_it)
+
+    def test_names_not_in_the_spool(self):
+        """Names the spool holds no coordinate of are refused."""
+
+        def run_it(dc):
+            patch, _ = _lat(dc)
+            return dc.spool([patch]).select(distance=(10, 20)).load_coords("b", "a")
+
+        assert both(run_it).error is not None
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_selection_bounding_an_unknown_rider(self, tmp_path, where):
+        """A selection on lat reads its labels first, so the view states
+        the samples it keeps; one on depth reads nothing.
+        """
+
+        def run_it(dc):
+            patch, lat = _lat(dc)
+            view = _spool(dc, patch, where, tmp_path).select(distance=(10, 20))
+            on_lat = view.select(lat=(lat[12], lat[15]))
+            on_depth = view.select(depth=(24, 30))
+            return on_lat.get_contents(), list(on_lat), on_depth.get_contents()
+
+        both(run_it)
+
+    def test_equality_compares_as_loaded(self):
+        """A view equals the spool of the patches it loads."""
+
+        def run_it(dc):
+            patch, _ = _lat(dc)
+            view = dc.spool([patch]).select(distance=(10, 20))
+            return view == dc.spool(list(view)), view == dc.spool([patch])
+
+        both(run_it)
+
+    def test_union_keeps_it_unknown(self):
+        """A union of the view states lat unknown and depth with its step."""
+
+        def run_it(dc):
+            patch, _ = _lat(dc)
+            view = dc.spool([patch]).select(distance=(10, 20))
+            union = view + dc.spool([patch.update_attrs(tag="other")])
+            return union.unresolved_coords, union.get_contents(), list(union)
+
+        both(run_it)
+
+    def test_merge_beside_a_stated_rider(self):
+        """A merge along distance of a member a selection left stating lat
+        unknown beside one stating it holds lat in both.
+        """
+
+        def run_it(dc):
+            patch, _ = _lat(dc)
+            cuts = ((0, 150), (150, None))
+            parts = [patch.select(distance=x, samples=True) for x in cuts]
+            view = dc.spool(parts).select(distance=(10, None))
+            merged = view.chunk(distance=None)
+            return view.unresolved_coords, merged.get_contents(), list(merged)
+
+        both(run_it)

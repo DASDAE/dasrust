@@ -48,6 +48,8 @@ struct Kept {
     in_hi: Vec<i64>,
     /// A selection moved the row since the envelopes were last trimmed.
     moved: Vec<bool>,
+    /// A selection cut the row where it could not follow it since then.
+    blind: Vec<bool>,
 }
 
 impl Kept {
@@ -60,7 +62,14 @@ impl Kept {
             in_lo: vec![0; n],
             in_hi: vec![0; n],
             moved: vec![false; n],
+            blind: vec![false; n],
         }
+    }
+
+    /// Stop following row `r`, which a selection cut where it can't say.
+    fn lose(&mut self, r: usize) {
+        self.status[r] = Status::Lost;
+        self.blind[r] = true;
     }
 
     fn narrow(&mut self, r: usize, (lo, hi, in_lo, in_hi): (i64, i64, i64, i64)) {
@@ -70,7 +79,7 @@ impl Kept {
         self.in_hi[r] = self.in_hi[r].min(in_hi);
         if self.lo[r] > self.hi[r] {
             // a row that may hold nothing is left to the selected coordinate
-            self.status[r] = Status::Lost;
+            self.lose(r);
         } else {
             self.moved[r] = true;
         }
@@ -265,7 +274,7 @@ impl Tracker {
             for key in cell.split(',') {
                 let kept = self.kept(key);
                 for &r in &part {
-                    kept.status[r] = Status::Lost;
+                    kept.lose(r);
                 }
             }
         }
@@ -327,7 +336,7 @@ impl Tracker {
                 if ok {
                     told.push(r);
                 } else {
-                    kept.status[r] = Status::Lost;
+                    kept.lose(r);
                 }
             }
             if !told.is_empty() {
@@ -358,7 +367,7 @@ impl Tracker {
                     }
                 }
                 if firsts.iter().zip(&lasts).any(|(f, l)| l < f) {
-                    kept.status[r] = Status::Lost;
+                    kept.lose(r);
                     continue;
                 }
                 kept.lo[r] = *firsts.iter().min().expect("four");
@@ -632,7 +641,9 @@ impl Tracker {
     /// Give each coordinate on a dimension a selection moved its new ends.
     /// A coordinate the selection named keeps the envelope its own
     /// selection drew, unless another on its dimension was named beside
-    /// it: then each is cut to the samples both keep.
+    /// it: then each is cut to the samples both keep. A rider is unknown
+    /// where the selection cut it but its labels can't be placed, or the
+    /// selection couldn't be followed at all.
     pub fn trim(&mut self, state: &mut State, selection: &Selection, riders: bool) {
         if self.kept.is_empty() {
             return;
@@ -641,21 +652,32 @@ impl Tracker {
         let place: HashMap<usize, usize> =
             state.at.iter().enumerate().map(|(i, &r)| (r, i)).collect();
         for key in keys {
-            let rows: Vec<usize> = {
+            let (rows, blind, whole) = {
                 let kept = self.kept(&key);
-                let rows = (0..kept.moved.len())
+                let rows: Vec<usize> = (0..kept.moved.len())
                     .filter(|&r| kept.moved[r] && kept.status[r] == Status::Followed)
                     .collect();
+                let blind: Vec<usize> = (0..kept.blind.len()).filter(|&r| kept.blind[r]).collect();
+                // the rows keeping each of their samples
+                let whole: Vec<bool> = rows
+                    .iter()
+                    .map(|&r| kept.in_lo[r] == 0 && kept.in_hi[r] == kept.size[r] - 1)
+                    .collect();
                 kept.moved.iter_mut().for_each(|m| *m = false);
-                rows
+                kept.blind.iter_mut().for_each(|m| *m = false);
+                (rows, blind, whole)
             };
-            if rows.is_empty() {
+            if rows.is_empty() && blind.is_empty() {
                 continue;
             }
             let mut on: Vec<Arc<str>> = self
                 .dims
                 .iter()
-                .filter(|(_, d)| rows.iter().any(|&r| d[r].as_deref() == Some(&*key)))
+                .filter(|(_, d)| {
+                    rows.iter()
+                        .chain(&blind)
+                        .any(|&r| d[r].as_deref() == Some(&*key))
+                })
                 .map(|(n, _)| n.clone())
                 .collect();
             on.sort();
@@ -665,6 +687,25 @@ impl Tracker {
                 let is_named = selection.names(name);
                 if (is_named && lone) || !(riders || is_named) {
                     continue;
+                }
+                if !is_named && **name != *key {
+                    let mut lost = vec![];
+                    for (&r, &whole) in rows.iter().zip(&whole) {
+                        if self.dims[name][r].as_deref() == Some(&*key)
+                            && !whole
+                            && self.held(state, name).size(r) != self.kept(&key).size[r]
+                        {
+                            lost.push(r);
+                        }
+                    }
+                    lost.extend(
+                        blind
+                            .iter()
+                            .filter(|&&r| self.dims[name][r].as_deref() == Some(&*key)),
+                    );
+                    let lost: Vec<usize> =
+                        lost.iter().filter_map(|r| place.get(r).copied()).collect();
+                    state.rel.forget(name, &lost);
                 }
                 let size = |t: &mut Tracker, r: usize| t.held(state, name).size(r);
                 let mut part = vec![];

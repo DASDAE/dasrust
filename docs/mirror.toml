@@ -415,6 +415,7 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 
 ["crates/daso3-py/src/spool/chunk.rs"]
 "dascore.core.spool.Spool.chunk" = "1a200bf8a863a027254516396e62a8df"
+"dascore.core.spool.Spool._read_coord" = "d56466fc186c96e10b989891ad4636a7"
 "dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
 "dascore.io.index.planned.PlanResolver.resolve" = "4cb3df856eeaa56648a99bad1dcf5418"
 "dascore.io.index.planned.PlanResolver._in_plan_units" = "3ef3467120a929fa6129252954595944"
@@ -789,6 +790,17 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.io.index.planned._aux_coord_info" = "0f20b6a9928c5a55e5c6a5a5a6a78bfd"
 "dascore.io.index.planned._trim_to_member_windows" = "2b20011c5d1e8b8902475dfeebaae68f"
 "dascore.io.index.planned._extrema" = "7d12050a13d341bf61b9820e69ffb6ed"
+
+["crates/daso3-core/src/relation/unknown.rs"]
+"dascore.utils.chunk_plan._forget" = "bbbfe427c6a292e65d45f072a0f16f35"
+"dascore.utils.chunk_plan.unknown_riders" = "fa87c157efa244a2ec48d1be917761cd"
+
+["crates/daso3-py/src/spool/riders.rs"]
+"dascore.core.spool.Spool.unresolved_coords" = "cf916acad6c6c1a0a252764bc83eb596"
+"dascore.core.spool.Spool.load_coords" = "c4fa5737b69345f565dc2277df13079f"
+"dascore.core.spool.Spool._resolving" = "0c5d368c5c6c34a9ea10a0d370c2b08c"
+"dascore.core.spool._warn_read" = "c3eead4b022f42b2033feb245ea09c53"
+"dascore.core._spool_inventory._fully_open" = "ba4f55ba24719f07367787a2284a5479"
 
 ["crates/daso3-core/src/assemble/mod.rs"]
 "dascore.io.index.planned.PlanResolver._load_member" = "7a8a78ab76fd38aeb10d223c805f1970"

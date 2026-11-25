@@ -35,7 +35,7 @@ The other processing methods are attached too and measured. Failures are listed,
 
 **Spool**
 - Construction: `spool(path | list of paths | patch | list of patches | spool)`.
-- Methods: `select`, `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`.
+- Methods: `select`, `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, and the property `unresolved_coords`.
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
 **IO**

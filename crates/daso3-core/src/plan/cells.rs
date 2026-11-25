@@ -251,7 +251,8 @@ pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
 /// own family, or `framed` in the families the frame shows; None for a
 /// column of no coordinate. A coordinate riding `riding` is joined along it
 /// member by member, so there its keys only say it is held and on which
-/// dimensions (`_mark_riders`).
+/// dimensions (`_mark_riders`), as are its unknown ones beside a member
+/// stating it.
 pub fn envelope_values(
     rel: &Relation,
     column: &str,
@@ -268,6 +269,10 @@ pub fn envelope_values(
     let columns = rel
         .coords_named(name)
         .filter(|c| shown.as_ref().is_none_or(|s| s.contains(&c.family)));
+    let rides = |dims: &str| riding.is_some_and(|d| name != d && dims.split(',').any(|x| x == d));
+    let marked = |dims: &str| Key::Str(Arc::from(format!("<rides the merged dimension> {dims}")));
+    let unknown = riding.map(|_| rel.unknown(name));
+    let (mut stated, mut blank) = (false, vec![]);
     for col in columns {
         let b = match end {
             "_min" => &col.lo,
@@ -275,7 +280,7 @@ pub fn envelope_values(
             _ => &col.step,
         };
         for (i, slot) in out.iter_mut().enumerate() {
-            if !col.held(i) || b.is_null(i) {
+            if !col.held(i) {
                 continue;
             }
             let dims = if col.dims.is_valid(i) {
@@ -283,8 +288,15 @@ pub fn envelope_values(
             } else {
                 name
             };
-            if riding.is_some_and(|d| name != d && dims.split(',').any(|x| x == d)) {
-                *slot = Key::Str(Arc::from(format!("<rides the merged dimension> {dims}")));
+            if b.is_null(i) {
+                if unknown.as_ref().is_some_and(|u| u[i]) && rides(dims) {
+                    blank.push((i, marked(dims)));
+                }
+                continue;
+            }
+            if rides(dims) {
+                stated = true;
+                *slot = marked(dims);
                 continue;
             }
             *slot = match b {
@@ -292,6 +304,11 @@ pub fn envelope_values(
                 crate::relation::Bounds::Ticks(a) => Key::Ticks(a.value(i), true),
                 crate::relation::Bounds::Str(a) => Key::Str(Arc::from(a.value(i))),
             };
+        }
+    }
+    if stated {
+        for (i, key) in blank {
+            out[i] = key;
         }
     }
     Some(out)

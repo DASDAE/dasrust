@@ -13,6 +13,7 @@ mod load;
 mod memory;
 mod pickle;
 mod report;
+mod riders;
 mod select;
 mod split;
 mod union;
@@ -494,6 +495,7 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "__eq__": union::spool_eq,
         "__reduce__": pickle::spool_reduce,
         "get_coverage": report::get_coverage,
+        "load_coords": riders::spool_load_coords,
     }
 }
 
@@ -521,6 +523,10 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     for (name, getter) in [
         ("spool_path", wrap_pyfunction!(spool_path, py)?),
         ("_df", wrap_pyfunction!(spool_frame, py)?),
+        (
+            "unresolved_coords",
+            wrap_pyfunction!(riders::unresolved_coords, py)?,
+        ),
     ] {
         ns.set_item(name, property.call1((getter,))?)?;
         defined.push(name);

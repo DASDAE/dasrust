@@ -543,6 +543,10 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         )?;
     }
     ns.set_item("__hash__", py.None())?;
+    let namespaces = wrap_pyfunction!(registered_namespaces, py)?;
+    let namespaces = python!(py, "builtins", "classmethod")?.call1((namespaces,))?;
+    ns.set_item("get_registered_namespaces", namespaces)?;
+    defined.push("get_registered_namespaces");
     // dascore's function, which reads only the spool's contents
     let names = python!(py, "dascore.utils.patch", "get_patch_names")?;
     ns.set_item("get_patch_names", names)?;
@@ -563,6 +567,17 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         }
     }
     python!(py, "builtins", "type")?.call1(("Spool", PyTuple::new(py, [base])?, ns))
+}
+
+/// Return registered method namespaces on the class, from dascore's
+/// registry.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_registered_namespaces>.
+#[pyfunction]
+fn registered_namespaces<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let owner = python!(cls.py(), "dascore.utils.namespace", "NamespaceOwner")?;
+    let registered = owner.getattr("get_registered_namespaces")?;
+    registered.getattr("__func__")?.call1((cls,))
 }
 
 /// The state of a memory spool of these patches, its rows built on first

@@ -1070,3 +1070,6 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 
 ["crates/daso3-py/src/spool/mod.rs::read_rows"]
 "dascore.io.index.catalog.PatchCatalog._cold_live_values" = "58bf9d96399f8c6b2759c628435011ce"
+
+["crates/daso3-py/src/spool/mod.rs::registered_namespaces"]
+"dascore.utils.namespace.NamespaceOwner.get_registered_namespaces" = "c28bcf398c50a4738e4c411ce65d2098"

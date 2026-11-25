@@ -297,8 +297,10 @@ pub fn file_spool<'py>(
     let kwargs = PyDict::new(py);
     kwargs.set_item("snaps", snaps)?;
     if remote {
-        // loads open the path given, its storage options with it
+        // loads open the path given, its storage options with it, and the
+        // file keeps it while it holds no patch
         let upaths = PyDict::new(py);
+        upaths.set_item(local.to_string_lossy(), path)?;
         for record in &records {
             upaths.set_item(&record.path, path)?;
         }
@@ -460,12 +462,12 @@ pub fn spool_update<'py>(
     };
     if let Some((file, format, version)) = &dir.file {
         let io = crate::io::fiberio(py, format, version)?;
+        let path = file_path(py, s, dir, file)?;
         if let Some(index) = io.getattr_opt("index")? {
-            index.call1((file,))?;
+            index.call1((&path,))?;
         }
         // sniffed again: the file may now hold another version
         let cls = spool.get_type();
-        let path = file_path(py, s, dir, file)?;
         let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
         let snap = super::host::snap_of(py, dir)?;
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;

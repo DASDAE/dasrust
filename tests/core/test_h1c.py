@@ -234,3 +234,21 @@ class TestCalendarRelative:
             return list(dc.spool(patches).select(**query, relative=True))
 
         both(select)
+
+
+class TestRemoteEmptyFile:
+    """A remote file of no patches keeps its storage options too."""
+
+    def test_pickled_and_updated(self):
+        """Its pickle and update open it with the options."""
+        fsspec.register_implementation("daso3token", _TokenMemory, clobber=True)
+        upath.registry.register_implementation("daso3token", MemoryPath, clobber=True)
+        path = UPath("daso3token://daso3_h1c/empty.h5", token="secret")
+        dascore.write(dascore.spool([]), path, "DASDAE")
+
+        def reopen(dc):
+            spool = dc.spool(path)
+            out = (pickle.loads(pickle.dumps(spool)), spool.update())
+            return [len(x) for x in out], spool.spool_path.storage_options
+
+        both(reopen)

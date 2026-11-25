@@ -125,9 +125,11 @@ fn text_ends(rel: &Relation, read: &along::Read, i: usize) -> Option<(Arc<str>, 
     }
 }
 
-/// Whether a row states values along the dimension.
+/// Whether a row states values along the dimension: a first label, as
+/// dascore reads `{name}_min`, its last known or not.
 fn states(rel: &Relation, read: &along::Read, i: usize) -> bool {
-    read.env[i].is_some() || text_ends(rel, read, i).is_some()
+    rel.coords_named(&read.name)
+        .any(|c| c.held(i) && read.row_family[i] == Some(c.family) && !c.lo.is_blank(i))
 }
 
 /// A row's value family along the dimension: "" where it states none.

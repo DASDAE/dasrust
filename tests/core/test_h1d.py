@@ -35,10 +35,24 @@ class TestMessages:
 
         both(read)
 
-    def test_select_by_an_object_array(self):
-        """A patch selects the labels an object array of numbers holds."""
-        bound = np.array([Decimal(2), 4.0, Decimal("5.5")], dtype=object)
+    @pytest.mark.parametrize(
+        "objects",
+        [[Decimal(2), 4.0, Decimal("5.5")], [1, None], [1, np.nan, "x", 2**70]],
+    )
+    def test_select_by_an_object_array(self, objects):
+        """A patch selects the labels an object array holds, and no others."""
+        bound = np.array(objects, dtype=object)
         both(lambda dc: dc.get_example_patch().select(distance=bound).shape)
+
+    def test_object_array_near_a_float_label(self):
+        """An object next to a float label selects nothing: no label equals it."""
+
+        def select(dc):
+            coord = dc.get_coord(start=0.0, step=0.1, shape=(4,))
+            probe = np.nextafter(float(coord.values[1]), np.inf)
+            return coord.select(np.array([probe], dtype=object))[0]
+
+        both(select)
 
 
 class TestBlankConcatenate:
@@ -93,6 +107,18 @@ class TestBlankConcatenate:
 
         both(join)
 
+    def test_member_of_a_first_label_only(self):
+        """A partial coordinate states its start, so its join warns of nothing."""
+
+        def join(dc):
+            start = np.datetime64("2020-01-01", "ns")
+            coord = dc.get_coord(shape=(2,), start=start, dtype="datetime64[ns]")
+            patch = dc.Patch(data=np.ones(2), coords={"time": coord}, dims=("time",))
+            out = dc.spool([patch]).concatenate(time=None)
+            return [x.get_coord("time").min() for x in out]
+
+        both(join)
+
     def test_reduced_members_join_last(self):
         """Members of no values along the dimension follow the stated ones."""
 
@@ -130,12 +156,14 @@ class TestSteplessMerges:
 
     @staticmethod
     def _member(dc, values, tag):
+        """A member named by its tag, so the merge's layout shows in its id."""
         labels = np.asarray(values, dtype=float)
         coords = {"distance": [0], "time": labels, "aux": ("time", labels + tag)}
         patch = dc.Patch(
             data=(labels + tag)[None], coords=coords, dims=("distance", "time")
         )
-        return patch.set_units(time="s")
+        named = f"{round(tag * 10):032x}"
+        return patch.set_units(time="s").update_attrs(data_id=named, origin_id=named)
 
     @pytest.mark.parametrize("given", [(0, 1), (1, 0)])
     @pytest.mark.parametrize("sign", [1, -1])

@@ -1023,7 +1023,6 @@ fn on_grid<'py>(
         return Ok(patch);
     }
     let kwargs = PyDict::new(py);
-    // the data as held, a lazy array left unread
     kwargs.set_item("data", patch.getattr("_data")?)?;
     kwargs.set_item("coords", grid)?;
     kwargs.set_item("attrs", placed.get_item(1)?)?;

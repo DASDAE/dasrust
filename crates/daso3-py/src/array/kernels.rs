@@ -4,14 +4,18 @@
 //! pending values. Data a kernel does not compute (NaN, another dtype, a
 //! reversed axis) go to the bridge.
 
+use daso3_core::kernels::calculus::Spacing;
 use daso3_core::kernels::count;
+use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::filter::Sections;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
+use daso3_core::kernels::pointwise::{Condition, Map, Other};
+use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::windows::{Tiling, Windows};
 use numpy::PyArrayDescrMethods;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyType};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyType};
 
 use super::Array;
 use super::bridge::Bridge;
@@ -34,10 +38,18 @@ pub enum Op {
     Blend,
     /// The reductions of windows.
     Windows,
+    Differentiate,
+    Integrate,
+    Decimate,
+    Taper,
+    Abs,
+    Roll,
+    Fillna,
+    Where,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 16] = [
+pub const OPS: [(&str, &str, Op); 24] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -58,6 +70,18 @@ pub const OPS: [(&str, &str, Op); 16] = [
     ("dascore.transform.fourier", "Idft", Op::Idft),
     ("dascore.transform.hilbert", "Hilbert", Op::Hilbert),
     ("dascore.transform.hilbert", "Envelope", Op::Envelope),
+    (
+        "dascore.transform.differentiate",
+        "Differentiate",
+        Op::Differentiate,
+    ),
+    ("dascore.transform.integrate", "Integrate", Op::Integrate),
+    ("dascore.proc.resample", "Decimate", Op::Decimate),
+    ("dascore.proc.taper", "Taper", Op::Taper),
+    ("dascore.proc.basic", "Abs", Op::Abs),
+    ("dascore.proc.basic", "Roll", Op::Roll),
+    ("dascore.proc.basic", "Fillna", Op::Fillna),
+    ("dascore.proc.basic", "Where", Op::Where),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -92,12 +116,13 @@ pub fn dtype_of(py: Python<'_>, float: Float) -> Bound<'_, numpy::PyArrayDescr> 
     }
 }
 
-/// The step an operation's plan makes, or None where the plan is one the
-/// engine does not compute.
+/// The step an operation's plan makes for data of `float`, or None where
+/// the plan is one the engine does not compute.
 pub fn step_of(
     op: Op,
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
+    float: Float,
 ) -> PyResult<Option<Step>> {
     let axis = || -> PyResult<usize> {
         let found = plan.get_item("axis")?.expect("an axis in the plan");
@@ -137,7 +162,7 @@ pub fn step_of(
             let axes: Vec<(usize, bool)> = steps.extract()?;
             Ok(Some(Step::Reduce { op, axes }))
         }
-        Op::Blend => blend_of(processor, plan),
+        Op::Blend => blend_of(processor, plan, float),
         Op::Windows => windows_of(processor, plan),
         Op::Hilbert | Op::Envelope => {
             let op = match op {
@@ -148,7 +173,217 @@ pub fn step_of(
         }
         Op::Dft => dft_of(plan),
         Op::Idft => idft_of(plan),
+        Op::Differentiate => {
+            let order = processor.getattr("order")?.extract::<i64>().ok();
+            let step: usize = plan.get_item("step")?.expect("a step").extract()?;
+            match (spacing_of(plan)?, order) {
+                (Some((axis, spacing)), Some(2)) if step > 0 => Ok(Some(Step::Along {
+                    axis,
+                    op: Along::Differentiate { spacing, step },
+                })),
+                _ => Ok(None),
+            }
+        }
+        Op::Integrate => {
+            let Some((axis, spacing)) = spacing_of(plan)? else {
+                return Ok(None);
+            };
+            Ok(Some(match processor.getattr("definite")?.is_truthy()? {
+                true => Step::Integral { axis, spacing },
+                false => Step::Along {
+                    axis,
+                    op: Along::Integrate(spacing),
+                },
+            }))
+        }
+        Op::Decimate => decimate_of(processor, plan, float),
+        Op::Taper => {
+            let ramp = |key: &str| -> PyResult<Option<Vec<f64>>> {
+                let ramp = plan.get_item(key)?.expect("a taper's plan");
+                if ramp.is_none() {
+                    return Ok(Some(vec![]));
+                }
+                let float64 = ramp
+                    .getattr("dtype")?
+                    .getattr("char")?
+                    .extract::<String>()?
+                    == "d";
+                let flat = python!(ramp.py(), "numpy", "ravel")?.call1((ramp,))?;
+                float64
+                    .then(|| flat.call_method0("tolist")?.extract())
+                    .transpose()
+            };
+            match (ramp("head")?, ramp("tail")?) {
+                (Some(head), Some(tail)) => along(Along::Taper(Ramps { head, tail })),
+                _ => Ok(None),
+            }
+        }
+        Op::Abs => Ok(Some(Step::Map(Map::Abs))),
+        Op::Roll => {
+            let shift: i64 = plan.get_item("shift")?.expect("a shift").extract()?;
+            along(Along::Roll(shift))
+        }
+        Op::Fillna => {
+            let inf = processor.getattr("include_inf")?.is_truthy()?;
+            let value = scalar_of(&processor.getattr("value")?, float);
+            Ok(value.map(|value| Step::Map(Map::Fill { value, inf })))
+        }
+        Op::Where => where_of(processor, plan, float),
     }
+}
+
+/// A Python number as numpy casts it to `float`: a float, or an integer
+/// float64 holds exactly; None for any other, or one the cast overflows.
+fn scalar_of(value: &Bound<'_, PyAny>, float: Float) -> Option<f64> {
+    let exact = if value.is_exact_instance_of::<PyFloat>() {
+        value.extract::<f64>().ok()
+    } else if value.is_exact_instance_of::<PyInt>() {
+        let n = value.extract::<i64>().ok()?;
+        (n.unsigned_abs() <= 1 << 53).then_some(n as f64)
+    } else {
+        None
+    }?;
+    let overflows = float == Float::F32 && exact.is_finite() && !(exact as f32).is_finite();
+    (!overflows).then_some(exact)
+}
+
+/// The one axis of a derivative's or integral's plan and its step as numpy
+/// is handed it: a Python float, or numpy's float64, which widens float32
+/// data; None for several axes or a coordinate's values.
+fn spacing_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<(usize, Spacing)>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a spacing's plan"));
+    let axes: Vec<usize> = item("axes")?.extract()?;
+    let spacing: Vec<Bound<'_, PyAny>> = item("spacing")?.extract()?;
+    let ([axis], [dx]) = (axes.as_slice(), spacing.as_slice()) else {
+        return Ok(None);
+    };
+    let axis = *axis;
+    let wide = match dx.is_exact_instance_of::<PyFloat>() {
+        true => false,
+        false if dx.get_type().is(python!(dx.py(), "numpy", "float64")?) => true,
+        false => return Ok(None),
+    };
+    let spacing = Spacing {
+        dx: dx.extract()?,
+        wide,
+    };
+    Ok(Some((axis, spacing)))
+}
+
+/// The engine's step for `decimate`: every factor-th sample from the
+/// first, after scipy's default anti-aliasing filter (an order-8 Chebyshev
+/// I lowpass designed in the data's float, run forward and back) where
+/// `filter_type="iir"`; None for the FIR filter.
+fn decimate_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    float: Float,
+) -> PyResult<Option<Step>> {
+    let py = processor.py();
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a decimation's plan"));
+    let axis: usize = item("axis")?.extract()?;
+    let factor: usize = item("factor")?.extract()?;
+    if factor == 0 {
+        return Ok(None);
+    }
+    let slices: Vec<Bound<'_, PyAny>> = item("slices")?.extract()?;
+    for (a, cut) in slices.iter().enumerate() {
+        let parts = ["start", "stop", "step"].map(|k| cut.getattr(k));
+        let [start, stop, step] = parts.map(|p| p.ok().filter(|p| !p.is_none()));
+        let taken = match a == axis {
+            true => step.map(|s| s.extract::<usize>().ok() == Some(factor)),
+            false => Some(step.is_none()),
+        };
+        let first = start.is_none_or(|s| s.extract::<usize>().ok() == Some(0));
+        if !(first && stop.is_none() && taken.unwrap_or(factor == 1)) {
+            return Ok(None);
+        }
+    }
+    let filter = processor.getattr("filter_type")?;
+    let sections = match filter.is_truthy()? {
+        false => None,
+        true if filter.extract::<String>().ok().as_deref() == Some("iir") => {
+            let design = python!(py, "scipy.signal", "cheby1")?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("output", "sos")?;
+            let sos = design.call((8, 0.05, 0.8 / factor as f64), Some(&kwargs))?;
+            let dtype = dtype_of(py, float);
+            let sos = python!(py, "numpy", "asarray")?.call1((sos, dtype))?;
+            match sections_from(&sos, true)? {
+                Some(sections) => Some(sections),
+                None => return Ok(None),
+            }
+        }
+        true => return Ok(None),
+    };
+    Ok(Some(Step::Decimate {
+        axis,
+        factor,
+        sections,
+    }))
+}
+
+/// The engine's step for `where`: a condition of the data's shape, aligned
+/// already, and a Python number or a patch of the data's float to fill
+/// with. The condition's values are read now (a pending condition made);
+/// dascore has made an array given read-only.
+fn where_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    float: Float,
+) -> PyResult<Option<Step>> {
+    let py = processor.py();
+    for key in ["data_steps", "cond_steps", "other_steps"] {
+        let steps = plan.get_item(key)?.expect("a where's plan");
+        if steps.try_iter()?.any(|s| s.is_ok_and(|s| !s.is_none())) {
+            return Ok(None);
+        }
+    }
+    let patch = python!(py, "dascore", "Patch")?;
+    let Some((cond, kind)) = operand(processor.getattr("cond")?, patch)? else {
+        return Ok(None);
+    };
+    if kind.kind() != b'b' || kind.itemsize() != 1 {
+        return Ok(None);
+    }
+    let other = processor.getattr("other")?;
+    let other = match scalar_of(&other, Float::F64) {
+        Some(value) => Other::Value(value),
+        None if other.is_instance(patch)? => match operand(other, patch)? {
+            Some((values, descr)) if descr.is_equiv_to(&dtype_of(py, float)) => {
+                Other::Values(values)
+            }
+            _ => return Ok(None),
+        },
+        None => return Ok(None),
+    };
+    Ok(Some(Step::Where(Condition { cond, other })))
+}
+
+/// The values of a `where` operand, a patch's data or an array, as the
+/// engine holds them (pending values made), and their dtype; None for what
+/// numpy reads as objects.
+fn operand<'py>(
+    value: Bound<'py, PyAny>,
+    patch: &Bound<'py, PyAny>,
+) -> PyResult<Option<(Dense, Bound<'py, numpy::PyArrayDescr>)>> {
+    let py = value.py();
+    let value = match value.is_instance(patch)? {
+        true => value.getattr("data")?,
+        false => value,
+    };
+    let array = match value.cast_into::<Array>() {
+        Ok(array) => array,
+        Err(e) => {
+            let read = python!(py, "numpy", "asarray")?.call1((e.into_inner(),))?;
+            match Array::of_numpy(&read) {
+                Ok(array) => Bound::new(py, array)?,
+                Err(_) => return Ok(None),
+            }
+        }
+    };
+    let me = array.get();
+    Ok(Some((me.dense(py)?.clone(), me.descr(py).clone())))
 }
 
 /// The one axis a transform's plan names, None for several.
@@ -246,9 +481,16 @@ fn sections_of(
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
 ) -> PyResult<Option<Sections>> {
-    let py = processor.py();
     let sos = plan.get_item("sos")?.expect("sections in the plan");
-    let sos = python!(py, "numpy", "asarray")?.call1((sos,))?;
+    let sos = python!(processor.py(), "numpy", "asarray")?.call1((sos,))?;
+    sections_from(&sos, processor.getattr("zerophase")?.is_truthy()?)
+}
+
+/// Sections of a numpy array of them, float32 or float64, with scipy's
+/// start states and extension where they run forward and back; None for
+/// sections scipy would refuse.
+fn sections_from(sos: &Bound<'_, PyAny>, zerophase: bool) -> PyResult<Option<Sections>> {
+    let py = sos.py();
     let descr = sos.getattr("dtype")?;
     let kind: String = descr.getattr("kind")?.extract()?;
     let size: usize = descr.getattr("itemsize")?.extract()?;
@@ -262,9 +504,9 @@ fn sections_of(
         return Ok(None);
     }
     let coefficients = rows.iter().map(|r| [r[0], r[1], r[2], r[4], r[5]]);
-    let (start, edge) = match processor.getattr("zerophase")?.is_truthy()? {
+    let (start, edge) = match zerophase {
         true => {
-            let zi = python!(py, "scipy.signal", "sosfilt_zi")?.call1((&sos,))?;
+            let zi = python!(py, "scipy.signal", "sosfilt_zi")?.call1((sos,))?;
             let start: Vec<[f64; 2]> = zi.call_method0("tolist")?.extract()?;
             // scipy's taps: two a section and one, less the second-order
             // terms both sides lack
@@ -286,7 +528,11 @@ fn sections_of(
 /// (`Windowed`): one windowed axis, an engine operation along it that keeps
 /// every sample, no analysis window and no fill; the tiling and the taper
 /// as dascore plans them. None for any other.
-fn blend_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+fn blend_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    float: Float,
+) -> PyResult<Option<Step>> {
     let py = processor.py();
     let item = |key: &str| -> PyResult<Bound<'_, PyAny>> {
         Ok(plan.get_item(key)?.expect("a window's plan"))
@@ -316,10 +562,14 @@ fn blend_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<
         return Ok(None);
     };
     let inner = item("inner")?.cast_into::<PyDict>()?;
-    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner)? else {
+    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float)? else {
         return Ok(None);
     };
-    if along != axis {
+    let blends = matches!(
+        op,
+        Along::Detrend | Along::Demean | Along::Standardize | Along::Normalize(_)
+    );
+    if along != axis || !blends {
         return Ok(None);
     }
     let count: usize = python!(py, "dascore.utils.tiles", "get_tile_plan")?
@@ -432,7 +682,7 @@ impl Kernel {
             return Ok(None);
         };
         let me = array.get();
-        let Some(step) = step_of(self.op, processor, plan)? else {
+        let Some(step) = step_of(self.op, processor, plan, float)? else {
             return Ok(None);
         };
         if !step.accepts(me.dims(), float) {
@@ -457,7 +707,13 @@ impl Kernel {
                 Bound::new(py, Array::of_pending(next, dims, descr))?.into_any(),
             ));
         }
+        if !step.eager() {
+            return Ok(None);
+        }
         let dense = me.dense(py)?;
+        if !py.detach(|| step.changes(dense, float)) {
+            return Ok(Some(data.clone()));
+        }
         let Some(out) = py.detach(|| step.run(dense, float)) else {
             return Ok(None);
         };

@@ -104,17 +104,19 @@ class TestBrokenChains:
 
     def test_bridge_splits_it_in_two(self, path):
         """An operation with only a bridge kernel makes two runs of the chain."""
+
+        def call(p):
+            return p.detrend("time").decimate(time=2, filter_type="fir").demean("time")
+
         before = counts()
-        out = lazy(path).detrend("time").taper(time=0.05).demean("time")
+        out = call(lazy(path))
         done = since(before)
         assert done["runs"] == 1 and done["bridged"] == 1
         np.asarray(out.data)
         done = since(before)
         assert done["runs"] == 2 and done["materialized"] == 2
         assert done["computed"] == 2 and done["reentries"] == 0
-        eager = daso3.read(path)[0].set_backend("daso3")
-        expected = eager.detrend("time").taper(time=0.05).demean("time")
-        np.testing.assert_array_equal(np.asarray(out.data), np.asarray(expected.data))
+        np.testing.assert_array_equal(np.asarray(out.data), eager(path, call))
 
     def test_declined_step_reenters_once(self, path):
         """A step the engine declines runs numpy's kernel inside the run."""
@@ -388,6 +390,99 @@ with open("/proc/self/clear_refs", "w") as f:  # the peak starts again here
 np.asarray(out.data)
 print(status("VmHWM:") - before)
 """
+
+
+def processing(p):
+    """Eight steps of a processing flow, each the engine's."""
+    return (
+        p.fillna(0)
+        .detrend("time", type="constant")
+        .taper(time=0.05)
+        .pass_filter(time=(1, 100))
+        .decimate(time=2)
+        .differentiate("time")
+        .abs()
+        .mean("distance")
+    )
+
+
+class TestProcessingChains:
+    """The rest of the gate subset chains: a processing flow runs once."""
+
+    def test_one_run_no_bridges(self, path):
+        """Eight steps: one run, all eight computed, nothing bridged."""
+        out = processing(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["fills"] == 1 and done["computed"] == 8
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(path, processing))
+        # every step is numpy's bit for bit, so the flow is dascore's
+        theirs = processing(dascore.read(path)[0])
+        np.testing.assert_array_equal(values, np.asarray(theirs.data))
+
+    def test_in_jobs(self, large):
+        """Over a large file the steps along time run in jobs along distance."""
+        out = processing(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] > 1 and done["computed"] == 8
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(large, processing))
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda p: p.taper(time=0.1).integrate("time").max("time"),
+            lambda p: p.roll(time=7, samples=True).integrate("time", definite=True),
+            lambda p: p.decimate(distance=3, filter_type=None).abs().sum("time"),
+        ],
+    )
+    def test_shapes_change_in_jobs(self, large, call):
+        """Steps that cut or take an axis run in jobs, as eager gives."""
+        out = call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(large, call))
+
+    def test_where_with_a_mask(self, path):
+        """A mask held in memory chains: one run, float64 as numpy's `where`."""
+        mask = np.asarray(daso3.read(path)[0].data) > 0
+
+        def call(p):
+            return p.demean("time").where(mask, other=0).abs()
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["computed"] == 3 and done["bridged"] == 0
+        assert values.dtype == np.float64
+        np.testing.assert_array_equal(values, eager(path, call))
+
+    def test_dropna_ends_the_chain(self, path):
+        """
+        Which labels dropna keeps depends on the values, so the chain before
+        it runs for dascore's kernel to find them; the steps after it chain
+        on what it kept and run again: two runs.
+        """
+        mask = np.ones((40, 3000), dtype=bool)
+        mask[3, ::7] = False
+
+        def call(p):
+            return p.where(mask).dropna("time").detrend("time").mean("time")
+
+        before = counts()
+        out = call(lazy(path))
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 2 and done["bridged"] == 1 and done["computed"] == 3
+        assert out.shape == (40, 1)
+        np.testing.assert_array_equal(values, eager(path, call))
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")

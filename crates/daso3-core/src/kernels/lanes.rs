@@ -144,7 +144,7 @@ pub fn complex_dense_of<T: Sample>(array: ArrayD<Complex<T>>) -> Dense {
 /// A new array of `x`'s shape laid out in memory as `x` is, its axes in the
 /// order of their strides, as numpy's results of an array (order K) are;
 /// what reads it next then follows numpy's order of operations.
-pub fn like<T: Sample>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
+pub fn like<T: Plain>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
     laid(x.shape(), &k_order(x.strides()))
 }
 
@@ -162,7 +162,8 @@ pub fn laid<T: Plain>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
 }
 
 /// A sample type any bytes of its size are a value of, all-zero bytes its
-/// zero: the floats and complex floats the kernels read and make.
+/// zero: the floats and complex floats the kernels read and make, and the
+/// bytes of numpy's booleans.
 ///
 /// # Safety
 /// Every bit pattern of the type's size is a valid value, and all-zero
@@ -176,6 +177,9 @@ unsafe impl Plain for f32 {}
 unsafe impl Plain for f64 {}
 // SAFETY: as above.
 unsafe impl<T: Plain> Plain for Complex<T> {}
+// SAFETY: every byte is a u8, zero among them (numpy's booleans, read as
+// their bytes).
+unsafe impl Plain for u8 {}
 
 /// `n` zeros, from memory the system hands over zeroed (fresh pages, which
 /// nothing writes until the kernel does), asking for huge pages where it is

@@ -525,3 +525,24 @@ fn searches_find_what_a_scan_finds() {
     }
     assert!(checked > 10_000);
 }
+
+#[test]
+fn joins_of_windows_near_the_end_of_i64() {
+    // a constant of i64::MAX samples, its long head joined to a short one
+    let big = i64::MAX;
+    let constant = Source::Constant(Constant {
+        value: Num::PyInt(7),
+        dtype: dt("|u1"),
+    });
+    let whole = Recipe::of_source(constant, vec![big], vec![0], vec![big]);
+    let (head, short) = (whole.slice(&[(0, big - 1000)]), whole.slice(&[(0, 100)]));
+    let joined = super::join::concat(&[&head, &short], 0, None).unwrap();
+    let tail = joined.slice(&[(big - 1050, big - 900)]);
+    let block = tail.block().unwrap();
+    validate(&block).unwrap();
+    let covered: i64 = (0..block.len())
+        .map(|m| block.out_stop(m)[0] - block.out_start(m)[0])
+        .sum();
+    assert_eq!(covered, 150);
+    assert!(tail.data_id().is_ok());
+}

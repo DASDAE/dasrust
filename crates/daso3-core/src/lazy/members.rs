@@ -21,10 +21,16 @@ pub struct Moved {
 }
 
 impl Moved {
-    /// A member's start and stop along the axis, moved.
-    fn apply(&self, start: i64, stop: i64) -> (i64, i64) {
-        let (start, stop) = (start + self.shift, stop + self.shift);
-        (start.max(self.clip.0), stop.min(self.clip.1))
+    /// A member's start and stop along the axis, moved, and how much the
+    /// clip took off its start. A member reaching past the clip may move
+    /// past i64; what the clip keeps of it does not.
+    fn apply(&self, start: i64, stop: i64) -> (i64, i64, i64) {
+        let shift = self.shift as i128;
+        let (moved, end) = (start as i128 + shift, stop as i128 + shift);
+        let low = moved.max(self.clip.0 as i128);
+        let high = end.min(self.clip.1 as i128);
+        let narrow = |x: i128| x.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        (narrow(low), narrow(high), narrow(low - moved))
     }
 }
 
@@ -196,7 +202,10 @@ impl Members {
             part.chunk.field(OUT_STOP, axis, local),
         );
         match part.moved {
-            Some(moved) if moved.axis == axis => moved.apply(start, stop),
+            Some(moved) if moved.axis == axis => {
+                let (start, stop, _) = moved.apply(start, stop);
+                (start, stop)
+            }
             _ => (start, stop),
         }
     }
@@ -376,9 +385,9 @@ impl Members {
                 if let Some(moved) = part.moved {
                     let axis = moved.axis;
                     let (s, e) = (member.out_start[axis], member.out_stop[axis]);
-                    let (lo, hi) = moved.apply(s, e);
+                    let (lo, hi, cut) = moved.apply(s, e);
                     if member.src_axis[axis] >= 0 {
-                        member.src_start[axis] += lo - (s + moved.shift);
+                        member.src_start[axis] += cut;
                     }
                     member.out_start[axis] = lo;
                     member.out_stop[axis] = hi;

@@ -59,6 +59,11 @@ impl LazyArray {
             .map(|array| array.bind(py))
     }
 
+    /// The recipe the array reads.
+    pub(crate) fn recipe(&self) -> &Recipe {
+        &self.recipe
+    }
+
     /// Whether the array has been read and is held.
     pub(crate) fn is_filled(&self, py: Python<'_>) -> bool {
         self.cache.get(py).is_some()

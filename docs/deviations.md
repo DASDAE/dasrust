@@ -228,3 +228,12 @@ Tests: `tests/core/test_h1c.py::TestDasdaeTags`.
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.
+
+## The daso3 array backend
+
+### A linear detrend fits its line in closed form
+
+Under `set_backend("daso3")`, `detrend` (linear) fits each lane's least-squares line in float64 about the lane's middle sample, where dascore's numpy kernel solves scipy's `lstsq`; the two agree within 16 epsilons of the dtype times the lane's largest magnitude (measured at most 5). Every other engine kernel matches dascore's numpy kernel bit for bit (`docs/design/kernels.md` §3).
+
+Tests: `tests/test_kernels.py::TestDetrend`, and the bounded forms of `tests/proc/test_backend_gate.py`.
+

@@ -6,6 +6,7 @@
 #[macro_use]
 mod py;
 
+mod array;
 mod buffer;
 mod convert;
 pub mod coord;
@@ -33,6 +34,12 @@ use pyo3::prelude::*;
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", daso3_core::version::VERSION)?;
     m.add_class::<buffer::Bytes>()?;
+    m.add_class::<array::Array>()?;
+    m.add_class::<array::Namespace>()?;
+    m.add_class::<array::Forward>()?;
+    m.add_function(wrap_pyfunction!(array::as_array, m)?)?;
+    m.add_function(wrap_pyfunction!(array::register_kernels, m)?)?;
+    m.add_function(wrap_pyfunction!(array::kernel_counts, m)?)?;
     m.add_class::<coord::Coord>()?;
     m.add_class::<string::StringCoord>()?;
     m.add_class::<manager::Manager>()?;
@@ -59,6 +66,13 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "patch_load",
         spool::method(m.py(), wrap_pyfunction!(patch::patch_load, m)?.into_any())?,
+    )?;
+    m.add(
+        "patch_drop_data",
+        spool::method(
+            m.py(),
+            wrap_pyfunction!(patch::patch_drop_data, m)?.into_any(),
+        )?,
     )?;
     m.add_function(wrap_pyfunction!(patch::from_dascore, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_patch, m)?)?;

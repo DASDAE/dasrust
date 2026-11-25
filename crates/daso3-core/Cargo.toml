@@ -18,6 +18,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 # HDF5 read without the C library: lock-free, read-only.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 hdf5-reader = { version = "0.13.0", default-features = false }
+ndarray = "0.17"
 num-integer = "0.1.47"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
@@ -33,4 +34,5 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 
 # Pyodide (wasm) runs without threads; the pool is the calling thread there.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+ndarray = { version = "0.17", features = ["rayon"] }
 rayon = "1.12.0"

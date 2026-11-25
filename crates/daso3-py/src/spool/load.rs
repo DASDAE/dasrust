@@ -122,8 +122,8 @@ pub fn source<'py>(
     }
 }
 
-/// A file row read with read hints: natively where a kernel reads it and
-/// nothing trims it, else through dascore's resolver, lazily where the
+/// A file row read with read hints: natively where a kernel reads it,
+/// nothing trims it and the backend reads none its own way, else through dascore's resolver, lazily where the
 /// reader leaves one stored window, the engine reading the formats its
 /// kernels read; the patch as daso3's.
 fn read<'py>(
@@ -134,7 +134,8 @@ fn read<'py>(
     i: usize,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(patch) = native(py, dir, rel, i, trim)? {
+    let own = super::backend::reads_its_own_way(py)?;
+    if !own && let Some(patch) = native(py, dir, rel, i, trim)? {
         return Ok(patch);
     }
     let row = row_dict(py, rel, i)?;
@@ -148,7 +149,9 @@ fn read<'py>(
         .file
         .as_ref()
         .is_some_and(|f| f.0.to_string_lossy().contains("://"));
-    let read_patch = match remote {
+    // a backend which makes its arrays its own way is handed each stored
+    // window by dascore's reader, as dascore's spool hands it
+    let read_patch = match remote || own {
         true => resolve()?,
         false => {
             let context = python!(py, "dascore.backends", "reading_onto")?.call1((late(py)?,))?;

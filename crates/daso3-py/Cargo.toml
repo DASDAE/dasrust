@@ -15,6 +15,9 @@ doctest = false
 [dependencies]
 daso3-core = { path = "../daso3-core" }
 arrow-array = "60.1"
+arrow-buffer = "60.1"
+arrow-data = { version = "60.1", features = ["ffi"] }
+arrow-schema = { version = "60.1", features = ["ffi"] }
 pyo3 = { version = "0.30", features = ["abi3-py313"] }
 numpy = "0.30"
 rustc-hash = "2.1"

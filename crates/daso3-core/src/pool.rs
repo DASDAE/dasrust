@@ -187,6 +187,17 @@ mod threaded {
     }
 }
 
+/// `f` run with the pool as rayon's current one, so the parallel iterators
+/// inside it (ndarray's among them) split across the engine's threads; on
+/// the calling thread where there is one thread.
+pub fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(pool) = threaded::parallel() {
+        return pool.install(f);
+    }
+    f()
+}
+
 /// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
 pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_family = "wasm"))]

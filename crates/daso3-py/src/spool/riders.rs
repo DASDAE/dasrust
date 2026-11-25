@@ -94,6 +94,7 @@ pub fn spool_load_coords<'py>(
         origins,
         None,
         true,
+        PyDict::new(py),
     )?;
     super::backend::keep(spool, out)
 }

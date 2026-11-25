@@ -106,7 +106,10 @@ pub fn merged<'py>(
     let Some(data) = data(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
         return Ok(None);
     };
-    let grid = stretch_held(py, planned, output, &members, &sized, axis)?;
+    let grid = match ids {
+        true => stretch_held(py, planned, output, &members, &sized, axis)?,
+        false => None,
+    };
     let Some(coords) = coords(py, planned, &dims, axis, &sized, grid)? else {
         return Ok(None);
     };
@@ -903,11 +906,11 @@ fn coords<'py>(
 }
 
 /// The output's grid where every member's file holds its float stretch's
-/// grid over the samples it keeps (`_stretch_held`): the rows rebuild a
-/// float grid only to the last place, so where each file's coordinate id
-/// confirms the grid, the members join to the grid itself, as the files'
-/// own labels do when loaded as patches. None at the first member it does
-/// not confirm.
+/// grid over the samples it keeps (`_stretch_held`; asked only where ids
+/// are on): the rows rebuild a float grid only to the last place, so where
+/// each file's coordinate id confirms the grid, the members join to the
+/// grid itself, as the files' own labels do when loaded as patches. None
+/// at the first member it does not confirm.
 fn stretch_held<'py>(
     py: Python<'py>,
     planned: &Planned,
@@ -924,8 +927,7 @@ fn stretch_held<'py>(
     let Some(spec) = spec.filter(|s| s.is_instance_of::<PyTuple>()) else {
         return Ok(None);
     };
-    let ids = python!(py, "dascore.utils.identity", "ids_enabled")?.call0()?;
-    if !sized[0].coords[axis].num_dtype().is_float() || !ids.is_truthy()? {
+    if !sized[0].coords[axis].num_dtype().is_float() {
         return Ok(None);
     }
     let units = Bound::new(py, Coord::new(sized[0].coords[axis].clone()))?.getattr("units")?;

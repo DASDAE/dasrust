@@ -38,10 +38,11 @@ pub fn path_of(part: &Part<'_>, i: usize) -> String {
     match part.root {
         Some(root) if !path.contains("://") && !path.starts_with('/') => {
             let root = root.trim_end_matches('/');
-            if path == "." {
-                format!("{root}/")
-            } else {
-                format!("{root}/{path}")
+            match path {
+                // the root itself, as `_absolutize_record` names it
+                "." if root.is_empty() => "/".to_string(),
+                "." => root.to_string(),
+                _ => format!("{root}/{path}"),
             }
         }
         _ => path.to_string(),

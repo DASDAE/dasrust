@@ -100,6 +100,7 @@ pub fn spool_snap_coords<'py>(
         origins,
         Some(snap.unbind()),
         true,
+        PyDict::new(py),
     )?;
     backend::keep(spool, out)
 }

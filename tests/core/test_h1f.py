@@ -13,6 +13,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore.config import config_context
+from dascore.constants import INDEX_NAME
 from dascore.utils.downloader import fetch
 
 from boundary import both
@@ -25,6 +26,11 @@ _ORIGIN = np.datetime64("2020-01-01")
 def _fresh(dc, tmp_path) -> Path:
     """A new folder for one call: the boundary may call dascore twice."""
     return Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
+
+
+def _restored(spool):
+    """A spool through a pickle."""
+    return pickle.loads(pickle.dumps(spool))
 
 
 def _shown(error: Exception, root) -> tuple[str, str]:
@@ -77,8 +83,19 @@ class TestTwoSnaps:
             lambda x: x.select(distance=(10, 20)),
             lambda x: x.sort("time"),
             lambda x: x.chunk(time=None),
+            lambda x: x.snap_coords("time"),
+            lambda x: _restored(x.select(distance=(10, 20)) + x.__class__([])),
         ],
-        ids=["no-op select", "slice", "union", "trim", "sort", "chunk"],
+        ids=[
+            "no-op select",
+            "slice",
+            "union",
+            "trim",
+            "sort",
+            "chunk",
+            "snap_coords",
+            "restored union of a trim",
+        ],
     )
     def test_views(self, path, view):
         """A view entering as its rows holds their decodes; a plan holds none."""
@@ -100,20 +117,65 @@ class TestTwoSnaps:
 
         both(add)
 
+    def test_restored_slice_of_a_union(self, path, tmp_path):
+        """A union keeps the decodes it held, past a slice and a pickle."""
 
-def _indexed(dc, root):
-    """Two abutting files indexed outside their folder, and the index."""
-    data, index = root / "data", root / "cache" / "index.sqlite"
+        def add(dc):
+            root = _fresh(dc, tmp_path)
+            shutil.copy(path, root / "a.hdf5")
+            patch = dascore.read(path)[0]
+            time = patch.get_coord("time")
+            later = patch.update_coords(time_min=time.max() + time.step * 10)
+            dascore.write(later, root / "b.h5", "DASDAE")
+            union = dc.spool(root, snap=False).update() + dc.spool([])
+            try:
+                out = _restored(union[:1]) + dc.spool(root / "b.h5")
+            except Exception as error:
+                return _shown(error, root)
+            return len(out)
+
+        both(add)
+
+    @pytest.mark.parametrize("snaps", [(None, None), (False, True)])
+    def test_store_named_as_its_directory(self, tmp_path, snaps):
+        """A directory store spooled alone is the same source as in its folder."""
+        pytest.importorskip("zarr")
+
+        def add(dc):
+            root = _fresh(dc, tmp_path)
+            dascore.write(dascore.get_example_patch(), root / "s.zarr", "zarr")
+            folder = dc.spool(root, snap=snaps[0]).update()
+            try:
+                out = folder + dc.spool(root / "s.zarr", snap=snaps[1]).update()
+            except Exception as error:
+                return _shown(error, root)
+            paths = out.get_contents()["source_path"]
+            return [str(x).replace(str(root), "<root>") for x in paths]
+
+        both(add)
+
+
+def _written(root, riders=False):
+    """Two abutting files in a new folder, and the folder."""
+    data = root / "data"
     data.mkdir()
-    index.parent.mkdir()
     for num in range(2):
         start = _ORIGIN + _STEP * 8 * num
         time = dascore.get_coord(start=start, step=_STEP, shape=(8,))
         distance = dascore.get_coord(start=0.0, step=1.0, shape=(4,))
         coords = {"time": time, "distance": distance}
+        if riders:
+            coords["lat"] = ("distance", np.arange(4.0) + 40)
         values = np.random.default_rng(num).random((8, 4)).astype(np.float32)
         patch = dascore.Patch(data=values, coords=coords, dims=("time", "distance"))
         patch.io.write(data / f"m{num}.h5", "dasdae")
+    return data
+
+
+def _indexed(dc, root, riders=False):
+    """Two abutting files indexed outside their folder, and the index."""
+    data, index = _written(root, riders), root / "cache" / "index.sqlite"
+    index.parent.mkdir()
     return dc.spool(data, index=index).update(), index
 
 
@@ -123,7 +185,7 @@ def _planned(spool):
 
 
 class TestWithoutItsIndex:
-    """A plan carries its members' rows, needing no index to load or compare."""
+    """A plan loads, compares and unpickles with its index gone or garbled."""
 
     @pytest.mark.parametrize(
         "plan, change",
@@ -151,17 +213,18 @@ class TestWithoutItsIndex:
 
         both(load)
 
+    @pytest.mark.parametrize("riders", [False, True])
     @pytest.mark.parametrize("gone", ["index", "folder"])
     @pytest.mark.parametrize(
         "derive",
         [_planned, lambda x: x.chunk(time=None), lambda x: x + x.__class__([])],
         ids=["plan of a selection", "plan", "union"],
     )
-    def test_unpickles(self, tmp_path, gone, derive):
+    def test_unpickles(self, tmp_path, gone, derive, riders):
         """A pickled plan or union reopens no index and writes none."""
 
         def load(dc):
-            spool, index = _indexed(dc, _fresh(dc, tmp_path))
+            spool, index = _indexed(dc, _fresh(dc, tmp_path), riders)
             blob = pickle.dumps(derive(spool))
             del spool
             gc.collect()
@@ -171,6 +234,17 @@ class TestWithoutItsIndex:
             return list(pickle.loads(blob)), index.exists()
 
         both(load)
+
+    def test_read_only_plan_names_no_path(self, tmp_path):
+        """A plan of a read-only index names no path, restored or not."""
+
+        def name(dc):
+            folder = _written(_fresh(dc, tmp_path))
+            dc.spool(folder).update()
+            plan = dc.spool(index=folder / INDEX_NAME).chunk(time=None)
+            return plan.spool_path, _restored(plan).spool_path, len(plan)
+
+        both(name)
 
 
 def _cut_grid(dc, root, count, first, cut, last):

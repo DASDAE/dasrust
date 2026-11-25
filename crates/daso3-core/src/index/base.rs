@@ -82,9 +82,15 @@ impl Directory {
 
     /// The directory `root` whose rows a pickle carries, its files read
     /// under `fresh`'s decode: an empty index in memory stands for its own,
-    /// which held riders or not.
-    pub fn detached(root: &Path, fresh: &Fresh<'_>, riders: bool) -> Result<Directory> {
+    /// which held riders or not and was opened read-only or not.
+    pub fn detached(
+        root: &Path,
+        fresh: &Fresh<'_>,
+        riders: bool,
+        read_only: bool,
+    ) -> Result<Directory> {
         let mut dir = Directory::open(root, Path::new(":memory:"), false, fresh)?;
+        locked(&dir.db).0.read_only = read_only;
         dir.detached = Some(riders);
         dir.set_standing(Standing {
             initial_done: true,

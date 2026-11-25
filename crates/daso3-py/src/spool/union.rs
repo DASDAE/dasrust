@@ -31,6 +31,10 @@ pub struct Union {
     /// Whether the union is one spool's rows restated as they load
     /// (`_materialize_lossy`), which keeps that spool's path.
     pub restated: bool,
+    /// The decode each file the union's parts read is read under, by path,
+    /// as its spools held them when combined (`hold_decodes`); none for one
+    /// spool's rows restated, a plan in dascore.
+    pub decodes: Py<PyDict>,
 }
 
 /// A fresh plan token: sixteen hex digits, never repeated in a process.
@@ -131,7 +135,7 @@ fn root_of(s: &State) -> Option<String> {
 /// The decode (snap, max_shift) each file a part's rows read is read
 /// under, by path, as dascore's union holds them (`hold_decodes`): a file
 /// spool's as it was opened, a directory's its index's for each format, a
-/// union's its parts'. A part entering as a plan holds none.
+/// union's those it held. A part entering as a plan holds none.
 fn decodes<'py>(
     py: Python<'py>,
     s: &State,
@@ -163,15 +167,7 @@ fn decodes<'py>(
                 .call1((s.resolver(py, dir)?, sources))?;
             out.update(found.cast::<PyDict>()?.as_mapping())?;
         }
-        Source::Union(u) => {
-            for (part, rows) in &u.parts {
-                let part = part.get();
-                if !lossy(py, part)? {
-                    let root = root_of(part);
-                    out.update(decodes(py, part, rows, root.as_deref())?.as_mapping())?;
-                }
-            }
-        }
+        Source::Union(u) => out.update(u.decodes.bind(py).as_mapping())?,
         Source::Live(_) | Source::Plan(_) => {}
     }
     Ok(out)
@@ -201,7 +197,13 @@ pub fn union_of<'py>(
         .collect();
     let (rel, origins) = union(&taken);
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
-    let out = of_parts(cls, rel, parts, origins, None, false)?;
+    // as held: the first spelling of each file's snap
+    let decodes = PyDict::new(py);
+    for path in held.getattr("_snaps")?.try_iter()? {
+        let path = path?;
+        decodes.set_item(&path, held.call_method1("decode", (&path,))?)?;
+    }
+    let out = of_parts(cls, rel, parts, origins, None, false, decodes)?;
     if let Some(on) = super::backend::of_union(spools)? {
         out.setattr(pyo3::intern!(py, "_backend"), on)?;
     }
@@ -216,6 +218,7 @@ pub fn of_parts<'py>(
     origins: Vec<Origin>,
     snap: Option<Py<PyTuple>>,
     restated: bool,
+    decodes: Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let source = Union {
@@ -223,6 +226,7 @@ pub fn of_parts<'py>(
         origins,
         snap,
         restated,
+        decodes: decodes.unbind(),
     };
     let view = View::new(Arc::new(Memory::of(rel)), Spec::default());
     let state = State::new(

@@ -159,12 +159,9 @@ fn source<'py>(
                 let part = nested(py, cls, part.get(), &held)?;
                 parts.append((part, PyBytes::new(py, &codec::encode(&held))))?;
             }
-            match u.restated {
-                true => ("union", parts, origins, &u.snap, true)
-                    .into_pyobject(py)?
-                    .into_any(),
-                false => ("union", parts, origins).into_pyobject(py)?.into_any(),
-            }
+            ("union", parts, origins, &u.snap, u.restated, &u.decodes)
+                .into_pyobject(py)?
+                .into_any()
         }
     })
 }
@@ -335,16 +332,13 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
                 .into_iter()
                 .map(|(part, row)| Origin { part, row })
                 .collect();
-            // one spool's rows restated, and the snap they load under
-            let (snap, restated) = match given.len()? {
-                5 => (given.get_item(3)?.extract::<Option<Py<PyTuple>>>()?, true),
-                _ => (None, false),
-            };
             Source::Union(Arc::new(Union {
                 parts,
                 origins,
-                snap,
-                restated,
+                // the snap a restated spool's rows load under
+                snap: given.get_item(3)?.extract()?,
+                restated: given.get_item(4)?.extract()?,
+                decodes: given.get_item(5)?.cast_into::<PyDict>()?.unbind(),
             }))
         }
     };
@@ -374,6 +368,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
 /// its files read under the snap and `max_shift` it was opened with, and
 /// no index opened, so one gone or garbled since takes nothing away.
 fn detached(py: Python<'_>, given: &Bound<'_, PyTuple>, riders: bool) -> PyResult<Source> {
+    let read_only = given.get_item(4)?.extract()?;
     let root: std::path::PathBuf = given.get_item(0)?.extract()?;
     let snap = super::directory::snap_text(&given.get_item(2)?)?;
     let version: String = python!(py, "dascore", "__version__")?.extract()?;
@@ -382,7 +377,7 @@ fn detached(py: Python<'_>, given: &Bound<'_, PyTuple>, riders: bool) -> PyResul
         snap: &snap,
         max_shift: given.get_item(5)?.extract()?,
     };
-    let dir = Directory::detached(&root, &fresh, riders)
+    let dir = Directory::detached(&root, &fresh, riders, read_only)
         .map_err(|e| crate::errors::to_py(py, e, None))?;
     Ok(Source::Directory(Arc::new(dir)))
 }

@@ -184,7 +184,7 @@ pub fn plan(
         });
     }
     if has_envelope {
-        along::normalize_units(rel, &mut read, &present, host)?;
+        along::normalize_numeric(rel, &mut read, &present, host)?;
     }
     // how each row spells the dimension: its units and value family
     let spelling: Vec<String> = present

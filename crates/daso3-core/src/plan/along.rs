@@ -331,6 +331,27 @@ pub fn normalize_units(
     if read.family != Some(Family::Num) {
         return Ok(());
     }
+    respell(rel, read, rows, units)
+}
+
+/// The rows stating numbers re-spelled as `normalize_units` does, beside
+/// rows of other kinds or none (`_normalize_numeric_units`).
+pub fn normalize_numeric(
+    rel: &Relation,
+    read: &mut Read,
+    rows: &[usize],
+    units: &mut dyn Units,
+) -> Result<()> {
+    let numeric: Vec<usize> = rows
+        .iter()
+        .copied()
+        .filter(|&i| read.env[i].is_some() && read.row_family[i] == Some(Family::Num))
+        .collect();
+    respell(rel, read, &numeric, units)
+}
+
+/// `normalize_units` over the rows given.
+fn respell(rel: &Relation, read: &mut Read, rows: &[usize], units: &mut dyn Units) -> Result<()> {
     let mut distinct: Vec<Arc<str>> = vec![];
     for &i in rows {
         if let Some(u) = read.units[i].as_ref().filter(|u| !u.is_empty())

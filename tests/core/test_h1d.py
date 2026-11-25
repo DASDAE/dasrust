@@ -77,6 +77,22 @@ class TestBlankConcatenate:
             reduced.concatenate(time=None)
         assert record[0].filename == __file__
 
+    def test_numbers_respelled_beside_text(self):
+        """Metres meet centimetres though text shares the dimension's name."""
+
+        def join(dc):
+            first = dc.get_example_patch()
+            distance = first.get_coord("distance")
+            shifted = first.update_coords(distance_min=distance.max() + distance.step)
+            metres = first.rename_coords(distance="range")
+            cm = shifted.convert_units(distance="cm").rename_coords(distance="range")
+            labels = np.array([f"s{i:03d}" for i in range(len(distance))])
+            text = first.update_coords(distance=labels).rename_coords(distance="range")
+            out = dc.spool([metres, cm, text]).concatenate(range=None)
+            return [x.shape for x in out]
+
+        both(join)
+
     def test_reduced_members_join_last(self):
         """Members of no values along the dimension follow the stated ones."""
 

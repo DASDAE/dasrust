@@ -24,8 +24,8 @@ use crate::edge;
 use crate::errors::{engine, engine_with, to_py};
 use crate::public::{coord_out, engine_of};
 use crate::py::{
-    Maybe, Truth, along, call_kw, max_index_runs, none, obj, slice_all, slice_in, slice_out,
-    time_like,
+    Maybe, Truth, along, call_kw, is_int, max_index_runs, none, obj, slice_all, slice_in,
+    slice_out, time_like,
 };
 use crate::request::{request_in, summary_in};
 use crate::twin::Twin;
@@ -677,7 +677,16 @@ impl Coord {
 
     /// The coordinate with its length changed at the end.
     #[doc = doc_url!("change_length")]
-    fn change_length(slf: &Bound<'_, Self>, length: i128) -> PyResult<Py<PyAny>> {
+    fn change_length(slf: &Bound<'_, Self>, length: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        // an integer, never a bool, as `_validate_new_length` takes it
+        if length.is_instance_of::<pyo3::types::PyBool>() || !is_int(length)? {
+            let msg = format!(
+                "change_length requires an integer length, not {}.",
+                length.repr()?
+            );
+            return Err(crate::errors::dascore(slf.py(), "ParameterError", msg));
+        }
+        let length: i128 = length.extract()?;
         Coord::wrap(slf, Coord::call(slf, |c| change::change_length(c, length))?)
     }
 
@@ -1019,7 +1028,7 @@ impl Coord {
                 query::sample_count(coord, bound, enforce)
             });
         }
-        let int = crate::py::is_int(value)?;
+        let int = is_int(value)?;
         if !int && coord.ndim() == 1 && coord.evenly_sampled() {
             let msg = "When samples==True values must be integers.";
             return Err(to_py(py, Error::parameter(msg), None));

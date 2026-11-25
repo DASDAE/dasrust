@@ -71,6 +71,10 @@ pub fn spread(coord: &NumericCoord) -> Result<Arc<NumericCoord>> {
                 });
                 duration = (high.cast(days) - low.cast(days))?;
             }
+            // a span nanoseconds cannot hold is refused, as `to_int` refuses it
+            if let Num::Time(ticks, t) = duration {
+                crate::coords::exact_grid::ns_of(ticks, t, duration)?;
+            }
             let ns = duration
                 .cast(NumTy::Time(TimeTy::ns(true)))
                 .cast(NumTy::I64)

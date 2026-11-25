@@ -99,3 +99,56 @@ class TestDurationSelections:
     def test_empty(self, spools, bounds):
         """A range holding no sample selects no member."""
         both(lambda dc: [len(x.select(time=bounds)) for x in spools(dc)])
+
+
+T0 = np.datetime64("2020-01-01T00:00:00.000000000")
+
+
+class TestCoordinateValidation:
+    """Coordinates refuse and build what dascore's do."""
+
+    @pytest.mark.parametrize("length", [2.5, "3", True, np.int32(3)])
+    def test_change_length(self, length):
+        """A length is an integer and never a bool."""
+        both(lambda dc: dc.get_coord(start=0, stop=10, step=1).change_length(length))
+        both(lambda dc: dc.get_coord(shape=(10,)).change_length(length))
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"shape": 1.5},
+            {"shape": True},
+            {"shape": np.int64(3)},
+            {"start": 0, "step": 1, "shape": (-1,)},
+            {"start": 0, "step": 1, "shape": -1},
+            {"data": np.full(3, "NaT", dtype="datetime64[ns]"), "dtype": "m8[ns]"},
+        ],
+    )
+    def test_built(self, kwargs):
+        """Shapes, a grid's count and a blank's dtype."""
+        both(lambda dc: dc.get_coord(**kwargs))
+
+    def test_zero_step_clamps(self):
+        """Values past a zero-step coordinate's one label take its index."""
+
+        def index(dc):
+            coord = dc.get_coord(data=np.array([1.5]), step=0)
+            return coord.get_next_index([0.5, 2.5], allow_out_of_bounds=True)
+
+        both(index)
+
+    @pytest.mark.parametrize("unit", ["s", "Y"])
+    def test_snap_past_nanoseconds(self, unit):
+        """A span nanoseconds cannot hold is refused as a time overflow."""
+        labels = np.array(["1700", "1800", "2250"], dtype=f"datetime64[{unit}]")
+        both(lambda dc: dc.get_coord(data=labels, snap=False).snap())
+
+    def test_summary_of_generic_time(self):
+        """A summary stating no time unit rebuilds in its ends' unit."""
+
+        def rebuild(dc):
+            step = np.timedelta64(1, "s")
+            summary = dc.core.CoordSummary(min=T0, max=T0 + 9 * step, step=step, len=10)
+            return summary.to_coord()
+
+        both(rebuild)

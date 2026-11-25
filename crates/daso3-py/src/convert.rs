@@ -284,12 +284,15 @@ pub fn size_out<'py>(py: Python<'py>, shape: &[usize]) -> PyResult<Bound<'py, Py
 /// A Python or numpy number; a one-element array is its one value, as
 /// `_maybe_unpack` reads it.
 pub fn num_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
-    if let Ok(array) = value.cast::<PyUntypedArray>()
-        && array.len() == 1
-    {
-        return scalar_in(&value.getattr("flat")?.get_item(0)?);
+    scalar_in(&unboxed(value)?)
+}
+
+/// A one-element array's one value; anything else as it is.
+fn unboxed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    match value.cast::<PyUntypedArray>() {
+        Ok(array) if array.len() == 1 => value.getattr("flat")?.get_item(0),
+        _ => Ok(value.clone()),
     }
-    scalar_in(value)
 }
 
 fn scalar_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
@@ -341,6 +344,7 @@ pub fn step_in(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Step>> {
     let Some(value) = value.filter(|v| !v.is_none()) else {
         return Ok(None);
     };
+    let value = &unboxed(value)?;
     let fraction = python!(value.py(), "fractions", "Fraction")?;
     if let Ok(pair) = value.cast::<PyTuple>() {
         // Fraction(*pair) refuses what is no fraction, as dascore's does

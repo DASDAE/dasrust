@@ -453,7 +453,13 @@ impl Coord {
             let found = kwargs.map(|k| k.get_item(name)).transpose()?.flatten();
             Ok(found.filter(|v| !v.is_none()))
         };
-        let runs = given("runs")?.unwrap_or_else(|| PyTuple::empty(py).into_any());
+        // the runs as dascore's validator iterates them: one run alone, or
+        // an array's rows each a run
+        let runs = match given("runs")? {
+            Some(r) => python!(py, "dascore.utils.misc", "iterate")?.call1((r,))?,
+            None => PyTuple::empty(py).into_any(),
+        };
+        let runs = PyTuple::new(py, runs.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any();
         let sources = given("sources")?.unwrap_or_else(|| PyDict::new(py).into_any());
         let dtype = given("dtype")?
             .map(|d| edge::dtype(&d))

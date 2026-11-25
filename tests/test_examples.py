@@ -44,6 +44,12 @@ class TestExamples:
 
         assert isinstance(both(make).value, daso3.BaseSpool)
 
+    def test_directory_example_arguments(self, tmp_path):
+        """A path given twice is refused before anything is written."""
+        made = (tmp_path / "a", tmp_path / "b")
+        both(lambda dc: dc.examples.random_directory_spool(made[0], path=made[1]))
+        assert not any(x.exists() for x in made)
+
     def test_other_names(self):
         """What is not a function is dascore's own."""
         assert daso3.examples.EXAMPLE_PATCHES is dascore.examples.EXAMPLE_PATCHES

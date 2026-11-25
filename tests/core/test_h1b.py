@@ -4,6 +4,7 @@ place (H1b): each compares daso3 with dascore at the pin.
 """
 
 import pickle
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -26,6 +27,11 @@ class TestOneElementArrays:
             {"start": 0.0, "stop": 10.0, "step": np.array([2.0])},
             {"start": np.array([np.float32(0)]), "stop": 10.0, "step": 2.0},
             {"start": np.array([0.0], dtype=object), "stop": 10.0, "step": 2.0},
+            {
+                "start": np.datetime64("2020-01-01", "ns"),
+                "shape": 3,
+                "step": np.array([Fraction(1, 10)], dtype=object),
+            },
         ],
     )
     def test_unboxed(self, kwargs):
@@ -91,6 +97,8 @@ class TestNumericCoordBuilt:
             {"runs": (Blank((2,)),), "step": 0.5},
             {"runs": (LABELS,), "step": 7.0, "dtype": ""},
             {"runs": ()},
+            {"runs": np.array([[0, 1], [2, 3]])},
+            {"runs": Grid(origin=0, step_num=1, step_den=1, count=3), "dtype": "int64"},
             {"runs": ("not a run",), "dtype": np.float64},
             {"runs": (Grid(origin=0, step_num=1, step_den=1, count=3),)},
             {"runs": (Labels(id="a", count=2, offset=0, stride=1),)},
@@ -123,6 +131,15 @@ class TestRemoteFile:
             return spool, spool[0], len(joined), pickle.loads(pickle.dumps(spool))
 
         both(read)
+
+    def test_update(self, remote):
+        """An update scans the file again, which stays named by its URI."""
+
+        def update(dc):
+            spool = dc.spool(remote)
+            return spool.update(), str(spool.spool_path)
+
+        both(update)
 
     def test_folder_refused(self, remote):
         """A remote folder of files is no spool."""

@@ -55,14 +55,17 @@ fn directory_example<'py>(
     kwargs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let examples = py.import("dascore.examples")?;
-    let kwargs = kwargs.unwrap_or_else(|| PyDict::new(py));
-    let mut path = kwargs.get_item("path")?;
-    if path.is_some() {
-        kwargs.del_item("path")?;
-    }
-    if let Ok(first) = args.get_item(0) {
-        path = Some(first);
-    }
+    // the arguments bound as dascore's signature binds them, refused alike
+    let function = examples.getattr("random_directory_spool")?;
+    let bound = python!(py, "inspect", "signature")?
+        .call1((&function,))?
+        .call_method("bind", args, kwargs.as_ref())?
+        .getattr("arguments")?;
+    let path = bound.get_item("path").ok();
+    let kwargs = match bound.get_item("kwargs") {
+        Ok(k) => k.cast_into::<PyDict>()?,
+        Err(_) => PyDict::new(py),
+    };
     let made = examples.getattr("random_spool")?.call((), Some(&kwargs))?;
     let path = examples
         .getattr("spool_to_directory")?

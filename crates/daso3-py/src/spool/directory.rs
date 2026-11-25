@@ -296,6 +296,14 @@ pub fn file_spool<'py>(
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("snaps", snaps)?;
+    if remote {
+        // loads open the path given, its storage options with it
+        let upaths = PyDict::new(py);
+        for record in &records {
+            upaths.set_item(&record.path, path)?;
+        }
+        kwargs.set_item("upaths", upaths)?;
+    }
     let resolver =
         python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
     let dir = Arc::new(dir);
@@ -457,7 +465,7 @@ pub fn spool_update<'py>(
         }
         // sniffed again: the file may now hold another version
         let cls = spool.get_type();
-        let path = python!(py, "pathlib", "Path")?.call1((file,))?;
+        let path = file_path(py, file)?;
         let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
         let snap = super::host::snap_of(py, dir)?;
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
@@ -495,4 +503,13 @@ pub fn spool_update<'py>(
         .get()
         .map(|r| fresh.resolver.set(r.clone_ref(py)));
     spool_of(spool, fresh)
+}
+
+/// A file spool's path as Python names it: a URI as a UPath, else a path.
+pub fn file_path<'py>(py: Python<'py>, file: &Path) -> PyResult<Bound<'py, PyAny>> {
+    let text = file.to_string_lossy();
+    match text.contains("://") {
+        true => python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&*text,)),
+        false => python!(py, "pathlib", "Path")?.call1((file,)),
+    }
 }

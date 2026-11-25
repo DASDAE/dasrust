@@ -138,8 +138,8 @@ pub fn source_windows(block: &Block, m: usize) -> (Vec<(i64, i64)>, Vec<i64>) {
 }
 
 /// The work a valid block makes, stored members a reader claims among the
-/// engine's.
-pub fn plan<'a>(block: &'a Block, readers: &dyn Readers) -> Work<'a> {
+/// engine's, banded for a pool of `threads`.
+pub fn plan<'a>(block: &'a Block, readers: &dyn Readers, threads: usize) -> Work<'a> {
     let natives: Vec<Option<Native>> = (0..block.len())
         .map(|m| native(block, m, readers))
         .collect();
@@ -156,7 +156,13 @@ pub fn plan<'a>(block: &'a Block, readers: &dyn Readers) -> Work<'a> {
             _ => OPEN_BYTES,
         })
         .sum();
-    let (axis, bounds) = bands(block, work.native_bytes, work.native_bytes + reads);
+    // a lone thread copying memory gains nothing from bands, and copies a
+    // member's rows at once; stored reads keep them, which bound what each
+    // read holds
+    let (axis, bounds) = match threads == 1 && reads == 0 {
+        true => (0, vec![0, block.shape.first().map_or(1, |&n| n.max(1))]),
+        false => bands(block, work.native_bytes, work.native_bytes + reads),
+    };
     work.bands = vec![vec![]; bounds.len().saturating_sub(1).max(1)];
     for m in 0..block.len() {
         if work.natives[m].is_some() {
@@ -293,9 +299,8 @@ mod tests {
 
     use super::*;
     use crate::lazy::block::Member;
-    use crate::lazy::cases::dt;
-    use crate::lazy::fill::NoReaders;
-    use crate::lazy::source::Memory;
+    use crate::lazy::cases::{dt, stored};
+    use crate::lazy::source::{Memory, Stored};
 
     /// Members of one array in memory laid end to end along axis 1, each
     /// `widths` long, in an output of `rows` rows of 8-byte samples.
@@ -330,8 +335,21 @@ mod tests {
     }
 
     /// Each member's pieces, as (start, stop) along axis 1.
-    fn pieces(block: &Block) -> Vec<Vec<(i64, i64)>> {
-        let work = plan(block, &NoReaders);
+    /// A native reader of every stored array, which reads nothing.
+    struct Every;
+
+    impl Readers for Every {
+        fn claims(&self, _: &Stored) -> bool {
+            true
+        }
+
+        fn read(&self, _: &Stored, _: &[(i64, i64)], _: &[i64], _: &mut [u8]) -> bool {
+            false
+        }
+    }
+
+    fn pieces(block: &Block, threads: usize) -> Vec<Vec<(i64, i64)>> {
+        let work = plan(block, &Every, threads);
         let mut out = vec![vec![]; block.len()];
         for piece in work.bands.iter().flatten() {
             out[piece.member].push((piece.start[1], piece.stop[1]));
@@ -344,13 +362,13 @@ mod tests {
     fn bands_along_the_joined_axis_keep_members_whole() {
         // 64 MB in members of 100,000 samples: bands of 250,000 samples
         let block = laid(2, &[100_000; 40]);
-        for (m, found) in pieces(&block).iter().enumerate() {
+        for (m, found) in pieces(&block, 16).iter().enumerate() {
             let start = m as i64 * 100_000;
             assert_eq!(found, &[(start, start + 100_000)], "member {m}");
         }
         // a member longer than a band is cut at whole bands from its start
         let block = laid(2, &[100_000, 600_000, 100_000, 100_000, 100_000]);
-        let found = pieces(&block);
+        let found = pieces(&block, 16);
         assert_eq!(found[0], [(0, 100_000)]);
         let step = 1_000_000 / 4;
         assert_eq!(
@@ -368,10 +386,15 @@ mod tests {
     fn members_no_larger_than_a_run_are_banded_along_their_axis() {
         // 51 MB in 64 rows: thirteen bands, which rows could hold, but
         // members of 51 KB are each read in one piece
-        let small = pieces(&laid(64, &[100; 1_000]));
+        let small = pieces(&laid(64, &[100; 1_000]), 16);
         assert!(small.iter().all(|p| p.len() == 1));
-        // members of 512 KB are cut into bands of rows
-        let large = pieces(&laid(64, &[1_000; 100]));
+        // members of 512 KB are cut into bands of rows, but for one thread
+        let large = pieces(&laid(64, &[1_000; 100]), 16);
         assert!(large.iter().all(|p| p.len() == 13));
+        let mut block = laid(64, &[1_000; 100]);
+        assert!(pieces(&block, 1).iter().all(|p| p.len() == 1));
+        // stored members read on one thread keep their bands
+        block.sources = Arc::from(vec![Source::Stored(stored("a"))]);
+        assert!(pieces(&block, 1).iter().all(|p| p.len() == 13));
     }
 }

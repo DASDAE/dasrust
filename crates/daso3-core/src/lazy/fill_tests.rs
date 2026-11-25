@@ -353,6 +353,34 @@ fn each_source_of_a_file_is_checked_against_it() {
 }
 
 #[test]
+fn rows_end_to_end_fill_as_rows_apart() {
+    // a member's rows lying end to end in memory and in the output, copied
+    // as one, and rows apart
+    let (rows, width) = (9, 1_001);
+    let dense = Dense::build(vec![rows, width], |i| i[0] * width + i[1]);
+    for skip in [0, 3] {
+        let mut block = Block::empty(
+            vec![rows, width - skip],
+            dt("<i8"),
+            Arc::from(vec![Source::Memory(memory(&dense, "<i8"))]),
+            Arc::from(vec![]),
+        );
+        block.push(Member {
+            source: 0,
+            cast: None,
+            out_start: vec![0, 0],
+            out_stop: vec![rows, width - skip],
+            src_axis: vec![0, 1],
+            src_start: vec![0, skip],
+            src_extent: vec![rows, width],
+        });
+        let recipe = Recipe::new(block);
+        let got = filled(&recipe, &mut MapHost::default()).unwrap();
+        assert_eq!(got, dense.slice(&[(0, rows), (skip, width)]), "skip {skip}");
+    }
+}
+
+#[test]
 fn large_memory_fills_on_the_pool_as_inline() {
     // Big enough to be cut into pieces and filled on the pool.
     let n = 1 << 19;

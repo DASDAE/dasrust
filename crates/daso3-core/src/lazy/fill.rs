@@ -6,6 +6,7 @@
 //! serves the host, which reads every member the engine cannot (stored
 //! arrays without a native kernel, conversions numpy must make).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -189,7 +190,7 @@ impl Prepared {
         let block: &Block = &self.block;
         let expected = block.size() as usize * block.dtype.dtype.itemsize();
         assert_eq!(dest.len, expected, "the output holds the recipe's array");
-        let work = jobs::plan(block, readers);
+        let work = jobs::plan(block, readers, pool::threads());
         let layout = Layout::of(block);
         let declined: Mutex<Vec<usize>> = Mutex::new(vec![]);
         let natives = |band: usize| {
@@ -465,12 +466,21 @@ unsafe fn copy_box(
     layout: &Layout,
 ) {
     let n = piece.start.len();
-    let (row, item) = (row_length(piece), layout.item);
+    let (mut row, item) = (row_length(piece), layout.item);
     let (src_step, dst_step) = match n {
         0 => (0, item as isize),
         _ => (strides[n - 1], layout.strides[n - 1]),
     };
-    for_rows(&piece.start, &piece.stop, |index| {
+    let bytes = (row * item) as isize;
+    let plain = plan.is_none() && src_step == item as isize && dst_step == item as isize;
+    // rows lying end to end in both arrays are copied as one
+    let mut stop = Cow::Borrowed(&piece.stop);
+    if plain && n >= 2 && strides[n - 2] == bytes && layout.strides[n - 2] == bytes {
+        let rows = piece.stop[n - 2] - piece.start[n - 2];
+        row *= rows as usize;
+        stop.to_mut()[n - 2] = piece.start[n - 2] + rows.min(1);
+    }
+    for_rows(&piece.start, &stop, |index| {
         let from: isize = (0..n)
             .map(|a| (index[a] - piece.start[a]) as isize * strides[a])
             .sum();
@@ -479,9 +489,7 @@ unsafe fn copy_box(
             let (s, d) = (src.offset(from), dest.ptr.offset(layout.offset(index)));
             match plan {
                 Some(plan) => plan.run(s, src_step, d, dst_step, row),
-                None if src_step == item as isize && dst_step == item as isize => {
-                    std::ptr::copy_nonoverlapping(s, d, row * item)
-                }
+                None if plain => std::ptr::copy_nonoverlapping(s, d, row * item),
                 None => strided_copy(s, src_step, d, dst_step, row, item),
             }
         }

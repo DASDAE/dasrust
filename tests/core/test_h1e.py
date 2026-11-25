@@ -66,6 +66,20 @@ class TestSampleSelectedViews:
 
         both(chunk)
 
+    def test_rider_selected_after_the_samples(self):
+        """A selection by a rider restates the grid of the samples it keeps."""
+
+        def chunk(dc):
+            coord = dc.get_coord(start=_T0, step=(1, 3000), shape=(30,))
+            coords = {"x": coord, "q": ("x", np.arange(30))}
+            patch = dc.Patch(data=np.arange(30), coords=coords, dims=("x",))
+            view = dc.spool([patch]).select(x=(1, None), samples=True)
+            view = view.select(q=(2, None), samples=True)
+            out = view.chunk(x=np.timedelta64(1, "ms"), keep_partial=True)
+            return [p.get_coord("x").values for p in out], out.get_contents()
+
+        both(chunk)
+
 
 class TestSteplessSteps:
     """A window of labels stating no step states the step its patch's index row does."""
@@ -116,6 +130,28 @@ class TestChangedMember:
 
         both(rewritten)
 
+    def test_member_of_a_union_with_memory(self, tmp_path):
+        """A file member is measured though another member is in memory."""
+        ms = np.timedelta64(1, "ms")
+
+        def at(dc, start):
+            time = dc.get_coord(start=_T0 + start * ms, step=ms, shape=(10,))
+            data = np.arange(20.0).reshape(2, 10)
+            coords = {"distance": np.arange(2), "time": time}
+            return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+        def rewritten(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            for num in range(2):
+                at(dascore, 10.15 * num).io.write(folder / f"{num}.h5", "dasdae")
+            files = dc.spool(folder).update(progress=None)
+            chunked = (files + dc.spool([at(dc, 20.3)])).chunk(time=None)
+            at(dascore, 12.15).io.write(folder / "1.h5", "dasdae")
+            return chunked[0].get_array("time")
+
+        both(rewritten)
+
 
 def _runs(dc, count, station=""):
     """A patch whose time holds ``count`` runs of ten samples a minute apart."""
@@ -155,6 +191,24 @@ class TestRunsPastTheCap:
                         spool = dc.spool(folder).update(progress=None)
                 out = spool.select(time=(lo, hi)).get_contents()
             return out[["station", "time_min", "time_max"]].sort_values("station")
+
+        both(contents)
+
+    def test_source_gone(self, tmp_path):
+        """A capped row whose file was removed keeps its envelope."""
+        ms = np.timedelta64(1, "ms")
+
+        def contents(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            with dascore.config_context(max_index_runs=5):
+                _runs(dascore, 10, "a").io.write(folder / "a.h5", "dasdae")
+                with warnings.catch_warnings():  # the cap's names the folder
+                    warnings.simplefilter("ignore", UserWarning)
+                    spool = dc.spool(folder).update(progress=None)
+                view = spool.select(time=(_T0 + 30_000 * ms, _T0 + 150_000 * ms))
+                (folder / "a.h5").unlink()
+                return len(view.select(station="absent").get_contents())
 
         both(contents)
 

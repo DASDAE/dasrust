@@ -236,9 +236,13 @@ pub fn runs_of<'py>(
     use daso3_core::coords::Coord;
     let mut out = std::collections::HashMap::new();
     for i in rows {
+        let gone = |e: &PyErr| -> PyResult<bool> {
+            let file = e.is_instance_of::<pyo3::exceptions::PyFileNotFoundError>(py);
+            Ok(file || super::load::missing(py, e)?)
+        };
         let patch = match load(i) {
             Ok(p) => p,
-            Err(e) if super::load::missing(py, &e)? => continue,
+            Err(e) if gone(&e)? => continue,
             Err(e) => return Err(e),
         };
         let manager = patch.getattr("coords")?;

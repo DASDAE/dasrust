@@ -161,15 +161,17 @@ fn directories(
 
 /// Whether a member of output `output` is a file whose size or age is no
 /// longer what its row recorded (`sources_unchanged`, not strict): its
-/// samples are not the ones the plan numbered.
+/// samples are not the ones the plan numbered. Each member of an index is
+/// measured on its own.
 pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<bool> {
-    let members: Vec<&Member> = planned.plan.members[output].iter().collect();
-    let Some(located) = directories(py, planned, &members) else {
-        return Ok(false);
-    };
     let r = &planned.plan.rows.rows;
-    for (m, (dir, _)) in members.iter().zip(located) {
+    let parent = planned.parent.get();
+    for m in &planned.plan.members[output] {
         let i = m.row;
+        // a member of no index, in memory or another plan's, is not measured
+        let Some((dir, _)) = located(py, parent, r.patch_row.value(i)) else {
+            continue;
+        };
         let stated = (r.mtime_ns.is_valid(i), r.size_bytes.is_valid(i));
         let Some(stored) = text(&r.source_path, i).filter(|_| stated == (true, true)) else {
             continue;

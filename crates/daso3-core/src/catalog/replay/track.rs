@@ -643,29 +643,30 @@ impl Tracker {
                 .into_iter()
                 .filter(|&r| kept.status[r] == Status::Followed && kept.moved[r])
                 .collect();
-            let sure: Vec<Option<(i64, i64)>> = part
-                .iter()
-                .map(|&r| {
-                    let (lo, hi) = (kept.lo[r], kept.hi[r]);
-                    (lo == kept.in_lo[r] && hi == kept.in_hi[r]).then_some((lo, hi))
-                })
-                .collect();
             let ends = self.ends(state, name, &cell, &part);
-            for ((r, e), sure) in part.into_iter().zip(ends).zip(sure) {
-                let grid = sure.and_then(|(lo, hi)| {
-                    let coord = self.held(state, name).coords[r].clone()?;
-                    let samples = sliced(&coord, Slice::new(Some(lo), Some(hi + 1))).ok()?;
-                    match samples.grid() {
-                        Some(Run::Exact(g)) => Some(Terms::of(g, g.count)),
-                        _ => None,
-                    }
-                });
+            for (r, e) in part.into_iter().zip(ends) {
                 if let Some(e) = e {
-                    out.insert(r, (e, grid));
+                    out.insert(r, (e, self.kept_grid(state, name, &cell, r)));
                 }
             }
         }
         out
+    }
+
+    /// The exact grid of the samples source row `r` keeps of a name, where
+    /// neither end is in doubt.
+    fn kept_grid(&mut self, state: &State, name: &str, key: &str, r: usize) -> Option<Terms> {
+        let kept = self.kept(key);
+        let (lo, hi) = (kept.lo[r], kept.hi[r]);
+        if lo != kept.in_lo[r] || hi != kept.in_hi[r] {
+            return None;
+        }
+        let coord = self.held(state, name).coords[r].clone()?;
+        let samples = sliced(&coord, Slice::new(Some(lo), Some(hi + 1))).ok()?;
+        match samples.grid() {
+            Some(Run::Exact(g)) => Some(Terms::of(g, g.count)),
+            _ => None,
+        }
     }
 
     /// Give each coordinate on a dimension a selection moved its new ends.
@@ -752,7 +753,9 @@ impl Tracker {
                 let ends = self.ends(state, name, &key, &positions);
                 let columns = state.columns(name);
                 let mut updates: Vec<(usize, usize, Bound, Bound)> = vec![];
-                for ((_, i), e) in part.into_iter().zip(ends) {
+                // a rider's exact grid is restated for the samples it keeps
+                let mut grids: Vec<(usize, usize, Terms)> = vec![];
+                for ((r, i), e) in part.into_iter().zip(ends) {
                     let Some((mut lo, mut hi)) = e else { continue };
                     let Some(c) = state.holding(&columns, i) else {
                         continue;
@@ -766,6 +769,10 @@ impl Tracker {
                         if lo > hi {
                             continue;
                         }
+                    } else if state.rel.coords[c].num.is_valid(i)
+                        && let Some(g) = self.kept_grid(state, name, &key, r)
+                    {
+                        grids.push((i, c, g));
                     }
                     updates.push((i, c, lo, hi));
                 }
@@ -782,6 +789,12 @@ impl Tracker {
                     }
                     state.rel.coords[c].lo = los.finish();
                     state.rel.coords[c].hi = his.finish();
+                    let restated: Vec<(usize, Terms)> = grids
+                        .iter()
+                        .filter(|g| g.1 == c)
+                        .map(|g| (g.0, g.2))
+                        .collect();
+                    state.rel.coords[c].restate_grids(&restated);
                 }
             }
         }

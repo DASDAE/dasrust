@@ -10,10 +10,12 @@ import subprocess
 import sys
 import textwrap
 
+import dascore
 import numpy as np
 import pytest
 
 import daso3
+from test_kernels import DETREND_EPSILONS
 
 COUNTS = ("computed", "bridged", "runs", "fills", "jobs", "materialized", "reentries")
 
@@ -195,6 +197,43 @@ class TestJobs:
         done = since(before)
         assert done["runs"] == 1 and done["jobs"] == 0 and done["reentries"] == 2
         np.testing.assert_array_equal(values, eager(path, call))
+
+
+class TestWindows:
+    """Window steps chain and run in the engine, the windows dascore's."""
+
+    def test_window_chain_runs_once(self, path):
+        """A detrend in windows, then a mean, is one run matching dascore."""
+
+        def call(p):
+            return p.window(time=64, samples=True).detrend("time").mean("distance")
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["fills"] == 1 and done["computed"] == 2
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(path, call))
+        theirs = np.asarray(call(dascore.read(path)[0]).data)
+        scale = np.abs(np.asarray(daso3.read(path)[0].data)).max()
+        bound = 2 * DETREND_EPSILONS * np.finfo(np.float32).eps * scale
+        assert values.dtype == theirs.dtype
+        assert np.all(np.abs(values - theirs) <= bound)
+
+    def test_window_reduction_in_jobs(self, large):
+        """A window mean after a detrend runs in jobs, in float64, as eager."""
+
+        def call(p):
+            return p.detrend("time").window(time=100, samples=True).mean()
+
+        out = call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] > 1 and done["computed"] == 2
+        assert values.dtype == np.float64 and out.dtype == np.float64
+        np.testing.assert_array_equal(values, eager(large, call))
 
 
 # What the memory test runs, in a process of its own: a 1 GB file written,

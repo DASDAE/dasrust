@@ -8,7 +8,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 
-use super::kernels::{Kernel, OPS};
+use super::kernels::{Kernel, op_for};
 use super::pending::Pending;
 use super::{Array, unwrapped, wrapped};
 
@@ -101,11 +101,7 @@ pub fn register_kernels(py: Python<'_>) -> PyResult<()> {
             continue;
         }
         // an engine kernel may answer for a class that inherits its kernel
-        let engine = OPS.iter().find_map(|(module, name, op)| {
-            let is = cls.qualname().ok()?.to_str().ok()? == *name
-                && cls.module().ok()?.to_str().ok()? == *module;
-            is.then_some(*op)
-        });
+        let engine = op_for(&cls);
         if engine.is_none() && !computes.call1((&cls,))?.is_truthy()? {
             continue;
         }

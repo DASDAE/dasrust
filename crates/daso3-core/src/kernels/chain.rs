@@ -16,9 +16,9 @@ fn fusable(step: &Step) -> Option<(usize, &Along)> {
     }
 }
 
-/// The steps the engine ran on `input`, in order, and the array they made:
-/// all of them, or those before the first it declined.
-pub fn run(steps: &[Step], input: Dense, float: Float) -> (usize, Dense) {
+/// The steps the engine ran on `input`, of `float`, in order, and the
+/// array they made: all of them, or those before the first it declined.
+pub fn run(steps: &[Step], input: Dense, mut float: Float) -> (usize, Dense) {
     let (mut at, mut held) = (0, input);
     while at < steps.len() {
         let first = fusable(&steps[at]);
@@ -36,6 +36,7 @@ pub fn run(steps: &[Step], input: Dense, float: Float) -> (usize, Dense) {
         };
         match out {
             Some(made) => {
+                float = steps[at..at + n].iter().fold(float, |f, s| s.float_out(f));
                 held = made;
                 at += n;
             }

@@ -101,8 +101,11 @@ impl Pending {
             Origin::Held(dense) => (0, dense.clone()),
         };
         count::COMPUTED.add(at);
+        // the float the steps before `at` made
+        let made =
+            |at: usize| (self.float).map(|f| steps[..at].iter().fold(f, |f, s| s.float_out(f)));
         while at < steps.len() {
-            if let Some(float) = self.float {
+            if let Some(float) = made(at) {
                 let rest = &steps[at..];
                 let (done, out) = py.detach(|| chain::run(rest, held, float));
                 count::COMPUTED.add(done);
@@ -113,7 +116,12 @@ impl Pending {
             };
             // numpy's kernel, back in Python, on what the engine made
             count::REENTRIES.add(1);
-            let array = Bound::new(py, Array::of_dense(held, descr.clone()))?;
+            let here = match made(at) {
+                Some(Float::F32) => numpy::dtype::<f32>(py),
+                Some(Float::F64) => numpy::dtype::<f64>(py),
+                None => descr.clone(),
+            };
+            let array = Bound::new(py, Array::of_dense(held, here))?;
             let processor = declined.processor.bind(py);
             let plan = declined.plan.bind(py);
             let out = declined

@@ -43,7 +43,9 @@ fn leaving(steps: &[Step], axis: usize) -> impl Iterator<Item = usize> {
 /// Where `axis` lies after `step`; None where the step works along it.
 fn moved(step: &Step, axis: usize) -> Option<usize> {
     match step {
-        Step::Along { axis: along, .. } => (*along != axis).then_some(axis),
+        Step::Along { axis: along, .. }
+        | Step::Blend { axis: along, .. }
+        | Step::Windows { axis: along, .. } => (*along != axis).then_some(axis),
         Step::Reduce { axes, .. } => {
             axes.iter()
                 .try_fold(axis, |at, &(a, keep)| match a.cmp(&at) {
@@ -117,7 +119,8 @@ pub fn run(
         .expect("steps that leave the axis whole");
     let out_shape = steps.iter().fold(shape.clone(), |s, step| step.shape(&s));
     let outer: usize = out_shape[..at].iter().product();
-    let inner = out_shape[at + 1..].iter().product::<usize>() * item;
+    let made = steps.iter().fold(float, |f, step| step.float_out(f));
+    let inner = out_shape[at + 1..].iter().product::<usize>() * made.itemsize();
     let len = outer * shape[axis] * inner;
     let mut out = MutableBuffer::with_capacity(len);
     // SAFETY: the buffer's allocation holds `len` bytes.
@@ -198,7 +201,11 @@ pub fn run(
     super::count::JOBS.add(spans.len());
     // SAFETY: the spans cover the axis, so the jobs wrote all `len` bytes.
     unsafe { out.set_len(len) };
-    Ok(Some(Dense::contiguous(out.into(), out_shape, item)))
+    Ok(Some(Dense::contiguous(
+        out.into(),
+        out_shape,
+        made.itemsize(),
+    )))
 }
 
 #[cfg(test)]

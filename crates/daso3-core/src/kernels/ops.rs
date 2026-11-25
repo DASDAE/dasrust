@@ -13,6 +13,7 @@ use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, map_lanes, reduce_lanes, view, view_mut,
 };
 use super::sum::{self, Order};
+use super::windows::{self, Tiling, Windows};
 
 /// A norm a slice is divided by (`Patch.normalize`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +58,19 @@ pub enum Step {
         op: Reduction,
         axes: Vec<(usize, bool)>,
     },
+    /// An operation along `axis` run in each window along it, and the
+    /// windows blended (`Patch.window(...).detrend(...)`).
+    Blend {
+        axis: usize,
+        op: Along,
+        tiling: Tiling,
+    },
+    /// Each window along `axis` reduced, in float64
+    /// (`Patch.window(...).mean()`).
+    Windows {
+        axis: usize,
+        windows: Windows,
+    },
 }
 
 /// The float type data hold, which the kernels compute in.
@@ -64,6 +78,16 @@ pub enum Step {
 pub enum Float {
     F32,
     F64,
+}
+
+impl Float {
+    /// The bytes of one sample.
+    pub fn itemsize(self) -> usize {
+        match self {
+            Float::F32 => 4,
+            Float::F64 => 8,
+        }
+    }
 }
 
 impl Step {
@@ -80,6 +104,23 @@ impl Step {
         match self {
             Step::Along { axis, op } => fused::<T>(*axis, &[op], input),
             Step::Reduce { op, axes } => reduced_all::<T>(*op, axes, input),
+            Step::Blend { axis, op, tiling } => {
+                let x = view::<T>(input).filter(|x| !x.is_empty())?;
+                windows::blend(&x, *axis, op, tiling).map(dense_of)
+            }
+            Step::Windows { axis, windows } => {
+                let x = view::<T>(input).filter(|x| !x.is_empty())?;
+                windows::reduce(&x, *axis, windows).map(dense_of)
+            }
+        }
+    }
+
+    /// The float the step makes of data of `float`: float64 for the
+    /// reductions of windows, as dascore's are; the data's for any other.
+    pub fn float_out(&self, float: Float) -> Float {
+        match self {
+            Step::Windows { .. } => Float::F64,
+            _ => float,
         }
     }
 
@@ -111,13 +152,17 @@ impl Step {
     /// The shape the step makes of an array of `shape`.
     pub fn shape(&self, shape: &[usize]) -> Vec<usize> {
         let mut out = shape.to_vec();
-        if let Step::Reduce { axes, .. } = self {
-            for &(axis, keep) in axes {
-                match keep {
-                    true => out[axis] = 1,
-                    false => drop(out.remove(axis)),
+        match self {
+            Step::Reduce { axes, .. } => {
+                for &(axis, keep) in axes {
+                    match keep {
+                        true => out[axis] = 1,
+                        false => drop(out.remove(axis)),
+                    }
                 }
             }
+            Step::Windows { axis, windows } => out[*axis] = windows.total,
+            _ => {}
         }
         out
     }
@@ -181,7 +226,7 @@ fn in_place<T: Sample>(axis: usize, ops: &[&Along], values: &mut [u8], shape: &[
 }
 
 /// Whether every sample of a lane is finite.
-fn finite<T: Sample>(lane: ArrayView1<'_, T>) -> bool {
+pub(super) fn finite<T: Sample>(lane: ArrayView1<'_, T>) -> bool {
     let all = |all: bool, v: &T| all & v.is_finite();
     match lane.as_slice() {
         Some(values) => values.iter().fold(true, all),
@@ -456,7 +501,12 @@ fn divided<T: Sample>(x: T, divisor: T) -> T {
     }
 }
 
-fn along<T: Sample>(op: &Along, x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, order: Order) {
+pub(super) fn along<T: Sample>(
+    op: &Along,
+    x: ArrayView1<'_, T>,
+    mut out: ArrayViewMut1<'_, T>,
+    order: Order,
+) {
     match op {
         Along::Demean => {
             let m = sum::mean(x, order);

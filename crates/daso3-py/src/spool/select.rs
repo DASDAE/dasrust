@@ -931,6 +931,18 @@ fn seconds_ticks(py: Python<'_>, x: &Bound<'_, PyAny>) -> Option<i64> {
         .ok()
 }
 
+/// Whether a duration is in years or months.
+fn calendar(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !x.is_instance(python!(py, "numpy", "timedelta64")?)? {
+        return Ok(false);
+    }
+    let unit = python!(py, "numpy", "datetime_data")?.call1((x.getattr("dtype")?,))?;
+    Ok(matches!(
+        unit.get_item(0)?.extract::<String>()?.as_str(),
+        "Y" | "M"
+    ))
+}
+
 /// One end of a relative range, as dascore's `_relative_bound` reads it.
 fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>) -> PyResult<Rel> {
     if x.is_none() || x.is(py.Ellipsis()) {
@@ -975,6 +987,10 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     };
     let duration = x.is_instance(python!(py, "numpy", "timedelta64")?)?
         || x.is_instance(python!(py, "datetime", "timedelta")?)?;
+    // years and months have no fixed length: each member reads them
+    if duration && calendar(py, x)? {
+        return Ok(Rel::Unresolved);
+    }
     let amount = if duration {
         match seconds_ticks(py, x) {
             Some(t) => Amount::Duration(t),

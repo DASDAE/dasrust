@@ -207,3 +207,30 @@ class TestUpdateClient:
             return [[type(x).__name__, x.name] for b in client.batches for x in b]
 
         both(update)
+
+
+class TestCalendarRelative:
+    """Relative offsets in years or months select as each member does."""
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"time": (np.timedelta64(1, "Y"), None)},
+            {"lag": (None, np.timedelta64(-13, "M"))},
+        ],
+    )
+    def test_selected(self, query):
+        """A year after 2021 is 2022, which an average year passes."""
+
+        def select(dc):
+            patches = []
+            for start in (0, 3, 6):
+                years = np.datetime64("2021", "Y") + np.arange(start, start + 2)
+                lags = np.arange(start, start + 3).astype("m8[Y]")
+                coords = {"time": years, "lag": lags}
+                patches.append(
+                    dc.Patch(data=np.zeros((2, 3)), coords=coords, dims=tuple(coords))
+                )
+            return list(dc.spool(patches).select(**query, relative=True))
+
+        both(select)

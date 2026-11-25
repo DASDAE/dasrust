@@ -244,8 +244,11 @@ pub fn get_coord(req: &Request) -> Result<Coord> {
             } else {
                 Snap::Exact
             };
-            // data of no values, empty or all null, which is a blank, takes the dtype
-            let dtype = req.dtype()?;
+            // data of no values, which is a blank, takes the dtype
+            let dtype = match build::valueless(&store) {
+                true => req.dtype()?,
+                false => None,
+            };
             build::from_data(store, req.step()?, snap, units, dtype, req.limit).map(Coord::from)
         }
     }

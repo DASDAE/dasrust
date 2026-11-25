@@ -508,6 +508,11 @@ pub fn spool_select<'py>(
     let q = resolve.call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
     let attrs = q.getattr("attrs")?.cast_into::<PyDict>()?;
     let coords = q.getattr("coords")?.cast_into::<PyDict>()?;
+    if let Some(known) = super::riders::resolving(spool, &coords)? {
+        call.set_item("samples", samples)?;
+        call.set_item("relative", relative)?;
+        return known.call_method("select", (), Some(&call));
+    }
     let mut spec = s.view.spec.clone();
     let mut residuals: Vec<Bound<'_, PyAny>> = s.residuals.bind(py).iter().collect();
     if samples {

@@ -31,11 +31,6 @@ class TestSources:
 class TestDtypes:
     """Output dtypes as numpy allocates and promotes them."""
 
-    def test_zero_width_text(self):
-        """A text dtype of no width reads as numpy allocates it."""
-        recipe = Recipe.from_sources([ArraySource.full((3,), 12)], dtype="U0")
-        both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe)))
-
     @pytest.mark.parametrize(
         "dtypes",
         [

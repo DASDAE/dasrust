@@ -1,6 +1,7 @@
 //! Labels and the sample lattices they lie on (`chunk_plan._sample_lattices`,
 //! `_lattice_label`, `_own_label_at`, `_precision`, `_outward`,
-//! `_exact_grids`).
+//! `_exact_grids`), and the labels a float grid the index records gives
+//! (`_sharp`, `_recorded_samples`, `_nearest_labels`).
 //!
 //! Labels are numbers of one of two kinds. Ticks are whole numbers
 //! (nanoseconds for time, the integers themselves otherwise) whose
@@ -18,7 +19,7 @@ use crate::values::exact::checked_floor_div;
 use crate::values::tolerance::{
     GRID_RTOL, GRID_SNAP_RTOL, GRID_ULPS, MIN_FRACTION_TICKS, READ_PAD,
 };
-use crate::values::{FloatTy, Num};
+use crate::values::{DType, FloatTy, Num};
 
 /// One tick label of a lattice, in Python ints:
 /// `base + (phase - ((phase - (x - base) * den) // stride + before) * stride) // den`.
@@ -399,6 +400,99 @@ pub fn outward(label: f64, scale: f64, step: f64, narrow: bool, sign: f64) -> f6
     label + sign * (GRID_ULPS * ulp).min(READ_PAD * step.abs())
 }
 
+/// Whether a float grid's labels are known well inside half a step
+/// (`_sharp`): short of its precision, where three float allowances reach
+/// half a step and loading may take a bound to a label other than its
+/// nearest. `scale` is the largest value the grid computes a label from,
+/// NaN for none.
+pub fn sharp(step: f64, narrow: bool, (low, high): (f64, f64), scale: f64) -> bool {
+    let biggest = np_max(np_max(low.abs(), high.abs()), scale.abs());
+    let width = if narrow { FloatTy::F32 } else { FloatTy::F64 };
+    let step = step.abs();
+    let precision = np_max(
+        GRID_RTOL * nan_to_num(step),
+        GRID_ULPS * spacing(biggest, width),
+    );
+    6.0 * precision < step
+}
+
+/// The largest value a float grid computes a label from (`_grid_scales`):
+/// a patch cut from a longer grid rounds at that grid's scale.
+pub fn grid_scale(grid: &FloatGrid) -> f64 {
+    let total = grid.parent.unwrap_or(grid.count) as f64;
+    grid.origin.as_f64().abs() + grid.step.as_f64().abs() * total
+}
+
+/// A float grid's label at position `k`, as float64 (`_grid_labels`).
+fn grid_label(grid: &FloatGrid, dtype: &DType, k: i64) -> Option<f64> {
+    Some(grid.labels(&[k], dtype).ok()?.get(0).as_f64())
+}
+
+/// A float grid's last position and its first and last labels
+/// (`_grid_frame`).
+fn grid_frame(grid: &FloatGrid, dtype: &DType) -> Option<(i64, f64, f64)> {
+    let last = grid.count - 1;
+    Some((
+        last,
+        grid_label(grid, dtype, 0)?,
+        grid_label(grid, dtype, last)?,
+    ))
+}
+
+/// The grid position of a value, by the grid's first and last labels.
+fn position(value: f64, (last, first, end): (i64, f64, f64)) -> f64 {
+    nan_to_num((value - first) * last as f64 / (end - first))
+}
+
+/// The label of a float grid nearest `value` (`_nearest_labels`).
+pub fn nearest_label(grid: &FloatGrid, dtype: &DType, value: f64) -> Option<f64> {
+    let frame = grid_frame(grid, dtype)?;
+    let at = position(value, frame)
+        .round_ties_even()
+        .clamp(0.0, frame.0 as f64);
+    grid_label(grid, dtype, at as i64)
+}
+
+/// The least and greatest labels of a float grid inside `(lo, hi)`, each
+/// end first moved out by `margin` (`_recorded_samples`): the labels its
+/// file holds. None inside states its least past its greatest (inf and
+/// -inf).
+pub fn recorded_samples(
+    grid: &FloatGrid,
+    dtype: &DType,
+    (lo, hi): (f64, f64),
+    margin: f64,
+) -> Option<(f64, f64)> {
+    let (lo, hi) = (lo - margin, hi + margin);
+    let frame = grid_frame(grid, dtype)?;
+    let last = frame.0;
+    let (a, b) = (position(lo, frame), position(hi, frame));
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    // the first and last positions inside are within a sample of these
+    let mut picks = [last + 1, -1];
+    for (n, base) in [a.ceil(), b.floor()].into_iter().enumerate() {
+        let base = base as i64;
+        for k in (-1..=1).map(|d| base.saturating_add(d).clamp(0, last)) {
+            let label = grid_label(grid, dtype, k)?;
+            if label >= lo && label <= hi {
+                picks[n] = if n == 0 {
+                    picks[n].min(k)
+                } else {
+                    picks[n].max(k)
+                };
+            }
+        }
+    }
+    if picks[0] > picks[1] {
+        return Some((f64::INFINITY, f64::NEG_INFINITY));
+    }
+    let (x, y) = (
+        grid_label(grid, dtype, picks[0])?,
+        grid_label(grid, dtype, picks[1])?,
+    );
+    Some((x.min(y), x.max(y)))
+}
+
 /// Whether a float grid's labels need no rounding (`_exact_grids`): the
 /// labels rebuilt from its start, step and count are the ones that load.
 /// Labels stored narrower than float64 are rounded copies, so never count.
@@ -408,4 +502,73 @@ pub fn exact_grid(origin: f64, step: f64, count: f64, narrow: bool) -> bool {
         && !narrow
         && FloatGrid::plain(Num::f64(origin), Num::f64(step), count as i64)
             .is_ok_and(|g| g.arithmetic_exact())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ten float32 labels a tenth apart, cut at 5 from a grid of 30 at -1000.3.
+    fn cut() -> (FloatGrid, DType) {
+        let f = |x: f64| Num::Float(f64::from(x as f32), FloatTy::F32);
+        let grid = FloatGrid::new(f(-1000.3), f(0.1), 10, 5, Some(30), 1).unwrap();
+        (grid, DType::Float(FloatTy::F32))
+    }
+
+    fn labels(grid: &FloatGrid, dtype: &DType) -> Vec<f64> {
+        let column = grid
+            .labels(&(0..grid.count).collect::<Vec<_>>(), dtype)
+            .unwrap();
+        (0..column.len()).map(|i| column.get(i).as_f64()).collect()
+    }
+
+    #[test]
+    fn a_selection_states_the_labels_inside() {
+        let (grid, dtype) = cut();
+        let held = labels(&grid, &dtype);
+        let (lo, hi) = (held[2] - 0.03, held[6] + 0.03);
+        assert_eq!(
+            recorded_samples(&grid, &dtype, (lo, hi), 0.0),
+            Some((held[2], held[6]))
+        );
+        // a bound on a label keeps it
+        let on = recorded_samples(&grid, &dtype, (held[3], held[7]), 0.0);
+        assert_eq!(on, Some((held[3], held[7])));
+    }
+
+    #[test]
+    fn a_selection_between_two_labels_holds_none() {
+        let (grid, dtype) = cut();
+        let held = labels(&grid, &dtype);
+        let between = (held[4] + 0.02, held[4] + 0.08);
+        let none = recorded_samples(&grid, &dtype, between, 0.0);
+        assert_eq!(none, Some((f64::INFINITY, f64::NEG_INFINITY)));
+        // a margin reaching a label takes it in
+        let near = recorded_samples(&grid, &dtype, between, 0.03);
+        assert_eq!(near, Some((held[4], held[5])));
+    }
+
+    #[test]
+    fn the_nearest_label_is_the_file_s() {
+        let (grid, dtype) = cut();
+        let held = labels(&grid, &dtype);
+        for (k, label) in held.iter().enumerate() {
+            assert_eq!(
+                nearest_label(&grid, &dtype, label + 0.04),
+                Some(*label),
+                "{k}"
+            );
+        }
+        assert_eq!(nearest_label(&grid, &dtype, -2000.0), Some(held[0]));
+        assert_eq!(nearest_label(&grid, &dtype, 0.0), Some(held[9]));
+    }
+
+    #[test]
+    fn a_grid_at_its_precision_is_not_sharp() {
+        let (grid, _) = cut();
+        assert!(sharp(0.1, true, (-1000.0, -999.0), grid_scale(&grid)));
+        // float32 labels one apart near 1e7 round by half a step
+        assert!(!sharp(1.0, true, (1e7, 1e7 + 10.0), f64::NAN));
+        assert!(sharp(1.0, false, (1e7, 1e7 + 10.0), 1e7));
+    }
 }

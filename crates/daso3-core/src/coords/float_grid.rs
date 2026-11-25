@@ -62,6 +62,15 @@ impl FloatGrid {
         Ok(grid)
     }
 
+    /// Whether two grids are equal as dascore's dataclass compares them:
+    /// field by field, numbers by value whatever their type.
+    pub fn same(&self, other: &FloatGrid) -> bool {
+        let terms = |g: &FloatGrid| (g.count, g.k0, g.stride, g.parent);
+        self.origin.num_eq(other.origin)
+            && self.step.num_eq(other.step)
+            && terms(self) == terms(other)
+    }
+
     /// A plain grid: `Grid(origin, step, 0, count)`.
     pub fn plain(origin: Num, step: Num, count: i64) -> Result<FloatGrid> {
         FloatGrid::new(origin, step, count, 0, None, 1)

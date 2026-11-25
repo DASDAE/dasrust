@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use super::coords::Family;
 use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::FloatGrid;
 use crate::values::{DType, FloatTy, Num, TimeTy};
 
 /// An envelope end or step, in its family's storage.
@@ -87,8 +88,78 @@ pub struct Def {
     pub step: Option<Bound>,
     /// Step numerator, denominator and origin offset of an exact tick grid.
     pub terms: Option<(i64, i64, i64)>,
+    /// A float grid's own terms, which rebuild its labels bit for bit.
+    pub float: Option<FloatTerms>,
     pub run_count: Option<i64>,
     pub runs: Vec<RunRow>,
+}
+
+/// A float grid's terms as the index states them (`grid_origin`,
+/// `grid_step`, `grid_count`, `grid_first`, `grid_stride`): the first label
+/// and step of the grid the labels are spaced on and its length, and where
+/// the labels start in it and how far apart they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatTerms {
+    pub origin: f64,
+    pub step: f64,
+    pub count: i64,
+    pub first: i64,
+    pub stride: i64,
+}
+
+impl FloatTerms {
+    /// The terms of a float grid of float32 or float64 labels whose terms
+    /// compute as the dtype's own scalars would (`_float_grid_terms`):
+    /// numpy scalars of the dtype or Python numbers beside one, each held
+    /// exactly by it, and a length it counts exactly to; None otherwise.
+    pub fn of(grid: &FloatGrid, dtype: &DType) -> Option<FloatTerms> {
+        let ty = match dtype {
+            DType::Float(ty @ (FloatTy::F32 | FloatTy::F64)) => *ty,
+            _ => return None,
+        };
+        let own = |x: &Num| match x {
+            Num::PyInt(_) | Num::PyFloat(_) => Some(false),
+            Num::Float(_, t) if *t == ty => Some(true),
+            _ => None,
+        };
+        let (a, b) = (own(&grid.origin)?, own(&grid.step)?);
+        // Python numbers alone compute as float64, or as int64 if both are ints
+        let python_float =
+            matches!(grid.origin, Num::PyFloat(_)) || matches!(grid.step, Num::PyFloat(_));
+        if !(a || b || (ty == FloatTy::F64 && python_float)) {
+            return None;
+        }
+        let held = |x: f64| ty == FloatTy::F64 || f64::from(x as f32) == x;
+        let (origin, step) = (grid.origin.as_f64(), grid.step.as_f64());
+        let count = grid.parent.unwrap_or(grid.count);
+        let mant = if ty == FloatTy::F32 { 24 } else { 53 };
+        let counted = 0 < count && count <= 1i64 << mant;
+        (counted && held(origin) && held(step)).then_some(FloatTerms {
+            origin,
+            step,
+            count,
+            first: grid.k0,
+            stride: grid.stride,
+        })
+    }
+
+    /// The grid of `count` labels of `dtype` these terms state (`float_grid`).
+    pub fn grid(&self, count: i64, dtype: &DType) -> Option<FloatGrid> {
+        let DType::Float(ty) = dtype else {
+            return None;
+        };
+        let num = |x: f64| Num::Float(x, *ty);
+        let parent = Some(self.count);
+        FloatGrid::new(
+            num(self.origin),
+            num(self.step),
+            count,
+            self.first,
+            parent,
+            self.stride,
+        )
+        .ok()
+    }
 }
 
 /// An exact grid's terms as the index states them, its origin left to
@@ -129,6 +200,12 @@ impl Def {
             }
             _ => None,
         }
+    }
+
+    /// The float grid the definition records for its labels.
+    pub fn float_grid(&self) -> Option<FloatGrid> {
+        let dtype = DType::named(self.dtype.as_deref()?)?;
+        self.float?.grid(self.len?, &dtype)
     }
 
     /// The coordinate's data id, where the key names its values.
@@ -239,6 +316,7 @@ mod of_coords {
                 max: bound(s.max),
                 step,
                 terms: s.terms.map(|(n, d, p)| (n as i64, d as i64, p as i64)),
+                float: s.float,
                 run_count: Some(s.run_count as i64),
                 runs,
             })
@@ -257,6 +335,7 @@ mod of_coords {
                 max: coord.max().map(|i| Bound::Str(Arc::from(coord.text(i)))),
                 step: None,
                 terms: None,
+                float: None,
                 run_count: None,
                 runs: vec![],
             }

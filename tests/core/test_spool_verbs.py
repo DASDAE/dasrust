@@ -11,8 +11,8 @@ from contextlib import closing
 import dascore
 import numpy as np
 import pytest
+from dascore.backends import LazyBackend, reading_onto
 from dascore.units import get_quantity
-from dascore.utils.array_api import reading_lazily
 from dascore.utils.gaps import GapTolerance
 
 import daso3
@@ -454,6 +454,64 @@ class TestConcatenate:
         assert_same(run(_shown, spool), run(_shown, back))
 
 
+def _halves(dc, second_on=None):
+    """The example patch in two halves along time, the second's data made
+    by `second_on` where given.
+    """
+    patch = dc.get_example_patch()
+    time = patch.get_coord("time")
+    first = patch.select(time=(None, time[50]))
+    second = patch.select(time=(time[51], None))
+    if second_on is not None:
+        second = second.update(data=second_on(np.asarray(second.data)))
+    return first, second
+
+
+def _twins(dc, second_on=None):
+    """The example patch twice, the second's data made by `second_on`
+    where given: alike, so they stack into one output.
+    """
+    patch = dc.get_example_patch()
+    second = patch
+    if second_on is not None:
+        second = patch.update(data=second_on(np.asarray(patch.data)))
+    return patch, second
+
+
+VERBS = {
+    "chunk": lambda s: s.chunk(time=None),
+    "concatenate": lambda s: s.concatenate(time=None),
+    "stack": lambda s: s.concatenate(run=None),
+}
+PARTS = {"chunk": _halves, "concatenate": _halves, "stack": _twins}
+
+
+class TestArrayLibraries:
+    """Patches of several array libraries joined, and backends kept (#1737)."""
+
+    @pytest.mark.parametrize("verb", sorted(VERBS))
+    def test_mixed_libraries(self, verb):
+        """Merged, concatenated or stacked, they are refused."""
+        dask = pytest.importorskip("dask.array")
+        parts = PARTS[verb]
+        out = both(lambda dc: VERBS[verb](dc.spool(parts(dc, dask.from_array)))[0])
+        assert out.error is not None
+
+    @pytest.mark.parametrize("verb", sorted(VERBS))
+    @pytest.mark.parametrize("first", [True, False])
+    def test_first_member_backend(self, verb, first):
+        """What several make is of the first one's backend."""
+
+        def run_it(dc):
+            parts = list(PARTS[verb](dc))
+            k = 0 if first else 1
+            parts[k] = parts[k].set_backend("numpy")
+            out = VERBS[verb](dc.spool(parts))
+            return len(out), out[0]
+
+        both(run_it)
+
+
 class TestOddities:
     """spool.md section 8's oddities these verbs show, as dascore shows them."""
 
@@ -552,7 +610,7 @@ class TestReviewD3b:
         monkeypatch.setattr(dascore.core.spool, "available_memory", lambda: 1)
 
         def run_it(dc):
-            with reading_lazily("numpy"):
+            with reading_onto(LazyBackend()):
                 patch = dc.read(path)[0]
             return (dc.spool([patch]) + _units_pair(dc)[1:]).load()
 

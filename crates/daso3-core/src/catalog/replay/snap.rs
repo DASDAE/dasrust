@@ -4,8 +4,8 @@
 //! for times, on its float grid for numbers. An end stays the bound where
 //! neither is known, an exact fractional grid was trimmed before, a
 //! relative selection cut it without knowing where, or its labels are
-//! stored narrower than float64. A row holding no sample inside is
-//! dropped, since it loads none.
+//! stored narrower than float64 off a grid the index records. A row
+//! holding no sample inside is dropped, since it loads none.
 
 use std::collections::{HashMap, HashSet};
 
@@ -13,12 +13,12 @@ use arrow_array::Array;
 
 use super::State;
 use super::ends::Ends;
-use crate::coords::build::spacing;
-use crate::plan::lattice::{exact_grid, outward, tick_label};
+use crate::plan::lattice::{
+    exact_grid, grid_scale, outward, precision_of, recorded_samples, sharp, tick_label,
+};
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, CoordCol, Family, Relation};
-use crate::values::FloatTy;
-use crate::values::tolerance::{GRID_RTOL, GRID_ULPS};
+use crate::values::DType;
 
 /// Each named column's ends, by column and by the row's position before
 /// any selection.
@@ -164,13 +164,16 @@ fn ticks(state: &State, c: usize, i: usize, row: &Row, (lo, hi): (i64, i64)) -> 
 }
 
 /// A number row's labels at or inside `(lo, hi)`, as `Grid.labels` makes
-/// a plain grid's (`_float_samples`): first label, `(last - first) /
-/// (count - 1)` spacing, last label exact, from the row's own envelope
-/// while it is whole and its untrimmed one after a trim. Loading takes a
-/// bound within twice the float allowance of a label as that label, so
-/// each end first moves out by that and one allowance more. A label
-/// between the grid's ends is rebuilt, so it moves out as a rider's does
-/// (`outward`) unless the grid needs no rounding.
+/// them (`_float_samples`). Loading takes a bound within twice the float
+/// allowance of a label, in the dtype the labels are stored in, as that
+/// label, so each end first moves out by that and one allowance more. The
+/// labels are those of the grid the index records for the row's source
+/// (`recorded_samples`), short of its precision (`sharp`). Otherwise the
+/// grid is the row's own while it is whole and its untrimmed envelope's
+/// after a trim, which only float64 labels restate: first label, `(last -
+/// first) / (count - 1)` spacing, last label exact, a label between its
+/// ends moved out as a rider's is (`outward`) unless the grid needs no
+/// rounding.
 fn floats(
     state: &State,
     c: usize,
@@ -197,22 +200,29 @@ fn floats(
     } else {
         ""
     };
-    let exact = state.rel.defs.get(col.def.value(i)).grid().is_some();
-    let narrow = matches!(stored, "float16" | "float32");
-    if !(low + high + step).is_finite() || step == 0.0 || exact || narrow {
+    let def = state.rel.defs.get(col.def.value(i));
+    if !(low + high + step).is_finite() || step == 0.0 || def.grid().is_some() {
         return None;
     }
-    let integer = stored.starts_with("int") || stored.starts_with("uint");
-    let allowance = if integer {
+    let narrow = stored == "float32";
+    let allowance = if stored.starts_with("int") || stored.starts_with("uint") {
         0.0
     } else {
-        let scale = low.abs().max(high.abs());
-        (GRID_RTOL * step.abs()).max(GRID_ULPS * spacing(scale, FloatTy::F64))
+        precision_of(false, step.abs(), narrow, low, high)
     };
+    let recorded = def
+        .float_grid()
+        .zip(DType::named(stored))
+        .filter(|(g, _)| sharp(step, narrow, (low, high), grid_scale(g)));
+    if let Some((grid, dtype)) = recorded {
+        return recorded_samples(&grid, &dtype, (lo, hi), 3.0 * allowance);
+    }
     let (origin, last) = if step > 0.0 { (low, high) } else { (high, low) };
     let count = ((high - low) / step.abs()).round_ties_even() + 1.0;
-    // one sample has no spacing to count by (and NaN no count at all)
-    if count.partial_cmp(&1.0) != Some(std::cmp::Ordering::Greater) {
+    // one sample has no spacing to count by (and NaN no count at all), and
+    // labels stored narrower than float64 are rounded copies of the grid's
+    let several = count.partial_cmp(&1.0) == Some(std::cmp::Ordering::Greater);
+    if !several || matches!(stored, "float16" | "float32") {
         return None;
     }
     let width = (last - origin) / (count - 1.0);

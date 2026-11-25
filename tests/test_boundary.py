@@ -108,7 +108,7 @@ class TestSame:
 
     def test_lazy_data_by_value(self, file_spool):
         """Lazy data compare by value with the same data in memory."""
-        lazy = file_spool.set_backend("lazy")[0]
+        lazy = file_spool.set_backend("lazy")[0].set_backend(None)
         assert type(lazy.data).__name__ == "LazyArray"
         assert_same(Outcome(file_spool[0]), Outcome(lazy), provenance=False)
 
@@ -141,6 +141,10 @@ class TestPatchDiffers:
         data = patch.data.copy()
         data[-1, -1] = 0
         values_differ(lazy, patch.update(data=data), "patch.data[299, 1999]")
+
+    def test_backend(self, patch):
+        """The same data on a backend."""
+        values_differ(patch, patch.set_backend("numpy"), "patch.backend")
 
     def test_units(self, patch):
         """A coordinate in other units."""

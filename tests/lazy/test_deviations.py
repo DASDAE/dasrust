@@ -6,11 +6,11 @@ import pickle
 import dascore
 import numpy as np
 import pytest
+from dascore.backends import LazyBackend, reading_onto
 from dascore.core.source import ArraySource
 from dascore.exceptions import PatchError
 from dascore.lazy.array import LazyArray as DascoreLazyArray
 from dascore.lazy.recipe import Recipe
-from dascore.utils.array_api import reading_lazily
 
 import daso3
 from boundary import both
@@ -86,10 +86,22 @@ class TestRowsReadLazily:
         (patch,) = list(daso3.spool(path))
 
         def data(dc):
-            with reading_lazily("numpy"):
+            with reading_onto(LazyBackend()):
                 (patch,) = list(dc.spool(path))
             return np.asarray(patch.data)
 
         both(data)
         with pytest.raises(dascore.exceptions.InvalidFiberIOError):
             np.asarray(patch.data)
+
+
+class TestZeroWidthText:
+    """A recipe of a text dtype of no width."""
+
+    def test_reads_as_numpy_allocates_it(self):
+        """daso3 reads the array numpy allocates; dascore refuses it."""
+        recipe = Recipe.from_sources([ArraySource.full((3,), 12)], dtype="U0")
+        with pytest.raises(PatchError, match="dtype <U1 where the stored one"):
+            np.asarray(DascoreLazyArray(recipe))
+        out = np.asarray(LazyArray(recipe))
+        assert out.dtype == np.dtype("U1") and out.tolist() == ["1"] * 3

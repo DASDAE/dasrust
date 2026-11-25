@@ -468,7 +468,7 @@ impl Reads {
     /// Row `i`'s coordinate `name`, read from its source and selected as
     /// it loads; an empty patch where the selections leave none, and None
     /// where it lacks the coordinate.
-    fn coord(
+    pub fn coord(
         &mut self,
         py: Python<'_>,
         s: &State,
@@ -477,7 +477,7 @@ impl Reads {
         name: &str,
     ) -> PyResult<Option<daso3_core::coords::Coord>> {
         self.count(s, rel, i, name);
-        let manager = match read_coords(py, s, rel, i, name) {
+        let manager = match read_coords(py, s, rel, i, name, false) {
             Ok(Some(manager)) => manager,
             Ok(None) => return Ok(None),
             Err(e) if super::load::missing(py, &e)? => {
@@ -503,31 +503,40 @@ impl Reads {
 /// The coordinates of row `i` holding `name` as it loads, selected as the
 /// spool selects it (`_read_coord`). A plan's output is recovered from its
 /// members' coordinates, never assembled (`_planned_manager`): `name` alone
-/// where no selection names another coordinate; a concatenation's only
-/// where it is the plan's dimension, else loaded. None where the row holds
-/// no `name` read alone.
+/// where no selection, the spool's or one `whole` stands for, names another
+/// coordinate; a union's row as its part's. None where the row holds no
+/// `name` read alone.
 fn read_coords<'py>(
     py: Python<'py>,
     s: &State,
     rel: &Relation,
     i: usize,
     name: &str,
+    whole: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let residuals = s.residuals.bind(py);
-    if let Source::Plan(planned) = &s.source {
-        let projection = only_on(&[residuals], name)?.then_some(name);
-        if planned.plan.mode == Mode::Chunk || projected(py, planned, projection)? {
+    let whole = whole || !only_on(&[residuals], name)?;
+    let coords = match &s.source {
+        Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
-            let Some(coords) = output_coord(py, planned, output, projection)? else {
-                return Ok(None);
-            };
-            let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
-            return select.call1((coords, residuals)).map(Some);
+            output_coord(py, planned, output, (!whole).then_some(name))?
         }
-    }
-    super::load::patch(py, s, rel, i)?
-        .getattr("coords")
-        .map(Some)
+        Source::Union(u) => {
+            let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
+            let (part, rows) = &u.parts[origin.part];
+            read_coords(py, part.get(), rows, origin.row, name, whole)?
+        }
+        _ => {
+            return super::load::patch(py, s, rel, i)?
+                .getattr("coords")
+                .map(Some);
+        }
+    };
+    let Some(coords) = coords else {
+        return Ok(None);
+    };
+    let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
+    select.call1((coords, residuals)).map(Some)
 }
 
 /// Whether a plan's outputs are recovered projected to `projection`: its
@@ -630,7 +639,7 @@ impl Reads {
     }
 
     /// Warn where planning read files (`_plan_frames`).
-    fn warn(&self, py: Python<'_>) -> PyResult<()> {
+    pub fn warn(&self, py: Python<'_>) -> PyResult<()> {
         if self.files.is_empty() {
             return Ok(());
         }
@@ -1027,7 +1036,10 @@ fn on_grid<'py>(
     kwargs.set_item("coords", grid)?;
     kwargs.set_item("attrs", placed.get_item(1)?)?;
     kwargs.set_item("dims", patch.getattr("dims")?)?;
-    crate::patch::new_patch(&kwargs)
+    // the same data on other labels, of the backend they were of
+    let out = crate::patch::new_patch(&kwargs)?;
+    out.setattr("_backend", patch.getattr("_backend")?)?;
+    Ok(out)
 }
 
 /// The data id an output of files loads with, from its members' rows
@@ -1184,6 +1196,7 @@ fn merge<'py>(
         aligned.push(p);
     }
     let axis: usize = dims.call_method1("index", (dim,))?.extract()?;
+    refuse_mixed(py, &aligned, "Merging patches")?;
     let joined = join(py, &aligned, axis, streamed)?;
     let coords: Vec<Bound<'py, PyAny>> = aligned
         .iter()
@@ -1223,7 +1236,7 @@ fn merge<'py>(
     kwargs.set_item("coords", manager)?;
     kwargs.set_item("attrs", merged_attrs)?;
     kwargs.set_item("dims", python!(py, "builtins", "list")?.call1((dims,))?)?;
-    crate::patch::new_patch(&kwargs)
+    on_first_backend(crate::patch::new_patch(&kwargs)?, &patches[0])
 }
 
 /// The members' coordinates merged along `dim`, as dascore's
@@ -1534,6 +1547,7 @@ fn concatenated<'py>(
     let first = patches[0].clone();
     let new_dim = !first_dims.contains(dim)?;
     let (data, coords, dims) = if new_dim {
+        refuse_mixed(py, &patches, "Joining patches")?;
         let arrays: Vec<Bound<'py, PyAny>> = patches
             .iter()
             .map(|p| p.getattr("data"))
@@ -1594,6 +1608,7 @@ fn concatenated<'py>(
             .getattr("coords")?
             .call_method("update", (), Some(&update))?;
         let axis: usize = first_dims.call_method1("index", (dim,))?.extract()?;
+        refuse_mixed(py, &patches, "Joining patches")?;
         let joined = join(py, &patches, axis, false)?;
         (joined, coords, first_dims.clone())
     };
@@ -1608,7 +1623,30 @@ fn concatenated<'py>(
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("dims", dims)?;
-    crate::patch::new_patch(&kwargs)
+    on_first_backend(crate::patch::new_patch(&kwargs)?, &first)
+}
+
+/// dascore's refusal of members whose arrays are of different array
+/// libraries, before any is read (`_refuse_mixed`).
+fn refuse_mixed(py: Python<'_>, patches: &[Bound<'_, PyAny>], doing: &str) -> PyResult<()> {
+    let data: Vec<Bound<'_, PyAny>> = patches
+        .iter()
+        .map(|p| p.getattr("_data"))
+        .collect::<PyResult<_>>()?;
+    python!(py, "dascore.backends", "_refuse_mixed")?.call1((PyList::new(py, data)?, doing))?;
+    Ok(())
+}
+
+/// A patch made of several on the backend of the first, as dascore's are.
+fn on_first_backend<'py>(
+    out: Bound<'py, PyAny>,
+    first: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let backend = first.getattr("_backend")?;
+    if backend.is_none() {
+        return Ok(out);
+    }
+    out.call_method1("_with_backend", (backend,))
 }
 
 /// The coordinates riding the dimension, each joined along it as its
@@ -1983,18 +2021,21 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         return Ok(None);
     }
     let presented = s.engine(py, |v| v.realized())?;
-    // a selection on a coordinate riding the dimension trims it as the
-    // outputs load, which their members' envelopes do not say, so the
-    // plan is made over the outputs (`collapse_working_df`)
+    // a selection on a coordinate riding the dimension, in any output or
+    // member, trims it as the outputs load, which their members' envelopes
+    // do not say, so the plan is made over the outputs (`collapse_working_df`)
     use arrow_array::Array;
+    let rides_in = |rel: &Relation, n: &str| {
+        rel.coords_named(n).any(|c| {
+            (0..rel.len()).any(|i| {
+                c.held(i) && c.dims.is_valid(i) && c.dims.value(i).split(',').any(|d| d == name)
+            })
+        })
+    };
     for r in s.residuals.bind(py).iter() {
         for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
             let n: String = n.extract()?;
-            let rides = presented.coords_named(&n).any(|c| {
-                (0..presented.len()).any(|i| {
-                    c.held(i) && c.dims.is_valid(i) && c.dims.value(i).split(',').any(|d| d == name)
-                })
-            });
+            let rides = rides_in(&presented, &n) || rides_in(&plan.rows, &n);
             if n != name && rides {
                 return Ok(None);
             }

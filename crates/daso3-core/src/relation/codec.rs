@@ -9,7 +9,7 @@ use arrow_array::{
     Array, BooleanArray, Float64Array, Int64Array, PrimitiveArray, StringArray, UInt32Array,
 };
 
-use super::defs::{Bound, Def, Defs, RunRow};
+use super::defs::{Bound, Def, Defs, FloatTerms, RunRow};
 use super::side::{Side, SideRow};
 use super::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Resolver, Rows};
 
@@ -355,6 +355,17 @@ pub fn encode(rel: &Relation) -> Vec<u8> {
                 w.i64(p);
             }
         }
+        match d.float {
+            None => w.u8(0),
+            Some(t) => {
+                w.u8(1);
+                w.f64(t.origin);
+                w.f64(t.step);
+                w.i64(t.count);
+                w.i64(t.first);
+                w.i64(t.stride);
+            }
+        }
         w.opt_i64(d.run_count);
         w.u64(d.runs.len() as u64);
         for run in &d.runs {
@@ -466,6 +477,17 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
         } else {
             None
         };
+        let float = if r.u8()? == 1 {
+            Some(FloatTerms {
+                origin: r.f64()?,
+                step: r.f64()?,
+                count: r.i64()?,
+                first: r.i64()?,
+                stride: r.i64()?,
+            })
+        } else {
+            None
+        };
         let run_count = r.opt_i64()?;
         let mut runs = vec![];
         for _ in 0..r.len()? {
@@ -487,6 +509,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
             max,
             step,
             terms,
+            float,
             run_count,
             runs,
         });
@@ -615,6 +638,7 @@ pub(crate) mod tests {
             max: Some(Bound::Num(2.0)),
             step: Some(Bound::Num(1.0)),
             terms: None,
+            float: None,
             run_count: Some(1),
             runs: vec![],
         };
@@ -716,6 +740,7 @@ pub(crate) mod tests {
             max: None,
             step: None,
             terms: None,
+            float: None,
             run_count: None,
             runs: vec![],
         };

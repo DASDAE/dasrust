@@ -8,7 +8,6 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use daso3_core::lazy::source::Plain;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -95,7 +94,6 @@ fn read<'py>(
     give(py, &warned)?;
     let count = patches.len();
     let patch = patches.swap_remove(index);
-    let plain = patch.plain.clone();
     let attrs = validated.swap_remove(index);
     let (name, version): (String, String) = (
         io.getattr("name")?.extract()?,
@@ -149,21 +147,7 @@ fn read<'py>(
         (&shape, &dtype),
         &data_id,
     )?;
-    // the rows the kernel found, where the source states none, are read
-    // by their offsets while the file is the one read, unchanged
-    let found = match (plain, file.identity) {
-        (Some((layout, extent)), Some(identity))
-            if extent.iter().map(|&n| n as i64).eq(shape.iter().copied()) =>
-        {
-            Some(Plain {
-                layout,
-                stat: file.stat,
-                identity,
-            })
-        }
-        _ => None,
-    };
-    let data = Bound::new(py, LazyArray::found(&source, found)?)?;
+    let data = Bound::new(py, LazyArray::new(&source)?)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", data)?;
     kwargs.set_item("coords", Manager::from_core(py, patch.coords)?)?;

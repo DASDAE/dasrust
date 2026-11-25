@@ -11,7 +11,7 @@ use daso3_core::index::fetch::bounds_of;
 use daso3_core::index::host::{Host, Scan, Unit};
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value};
 use daso3_core::index::walk::Problem;
-use daso3_core::relation::defs::{Def, RunRow};
+use daso3_core::relation::defs::{Def, FloatTerms, RunRow};
 use daso3_core::relation::{Family, Kind};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -347,6 +347,22 @@ fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
         (Some(n), Some(d), Some(o)) => Some((n, d, o)),
         _ => None,
     };
+    let float = match (
+        float("grid_origin")?,
+        float("grid_step")?,
+        int("grid_count")?,
+        int("grid_first")?,
+        int("grid_stride")?,
+    ) {
+        (Some(origin), Some(step), Some(count), Some(first), Some(stride)) => Some(FloatTerms {
+            origin,
+            step,
+            count,
+            first,
+            stride,
+        }),
+        _ => None,
+    };
     let dtype: String = c.getattr("dtype")?.extract()?;
     Ok(Coord {
         name: c.getattr("coord_name")?.extract()?,
@@ -363,6 +379,7 @@ fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
             max,
             step,
             terms,
+            float,
             run_count: opt(c, "run_count")?,
             runs,
         },

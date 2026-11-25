@@ -387,13 +387,13 @@ class _Comparer:
         self.compare(a.dims, b.dims, f"{path}.dims")
         self.compare(a.coords, b.coords, f"{path}.coords")
         self._array(np.asarray(a.data), np.asarray(b.data), f"{path}.data")
+        self.compare(a.backend, b.backend, f"{path}.backend")
         self.compare(a.attrs, b.attrs, f"{path}.attrs")
 
     def _meta(self, a, b, path):
         self.compare(a.dims, b.dims, f"{path}.dims")
         self.compare(a.coords, b.coords, f"{path}.coords")
         self.compare(a.dtype, b.dtype, f"{path}.dtype")
-        self.compare(a.backend, b.backend, f"{path}.backend")
         self.compare(a.attrs, b.attrs, f"{path}.attrs")
 
     def _spool(self, a, b, path):

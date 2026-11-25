@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (09236c8b, the `daso3-hooks-4` branch on dev 865d88cd), with the test that pins it.
+Each deliberate difference between daso3 and dascore at the pinned commit (a9fcbcb1, the `daso3-hooks-5` branch on dev 4da98a87), with the test that pins it.
 
 ## Coordinates
 
@@ -96,11 +96,11 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_wi
 
 A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does.
 
-Test: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`.
+Tests: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`; a DASDAE row, now that dascore's reader states its offsets, `tests/lazy/test_fill.py::TestOffsets::test_rewritten_dasdae_file_is_refused`.
 
 ### A spool's rows read their data when asked
 
-A spool's row is a patch whose data are a lazy array, read when its data are asked for. dascore's spool reads each row's data as it hands the patch out, unless it reads lazily (`reading_lazily`), so a file whose stored data the coordinates do not shape (an H5Simple file whose `dims` attr names them the other way round) raises `InvalidFiberIOError` at `list(spool)` in dascore and at `patch.data` in daso3, with the message dascore gives when it reads lazily.
+A spool's row is a patch whose data are a lazy array, read when its data are asked for. dascore's spool reads each row's data as it hands the patch out, unless it reads lazily (`set_backend("lazy")`), so a file whose stored data the coordinates do not shape (an H5Simple file whose `dims` attr names them the other way round) raises `InvalidFiberIOError` at `list(spool)` in dascore and at `patch.data` in daso3, with the message dascore gives when it reads lazily.
 
 Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
@@ -109,6 +109,12 @@ Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 `np.asarray` of daso3's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.
 
 Test: `tests/lazy/test_deviations.py::TestCache::test_filled_array_is_held_read_only`.
+
+### A text recipe of no width reads as numpy allocates it
+
+A recipe of a zero-width text dtype (`U0`) loads as the `U1` array numpy allocates for it in daso3, as it did in dascore before the registered backends. dascore's lazy load now checks the array its backend read against the recipe's dtype, and refuses its own NumPy read with `PatchError` ("read an array of ... dtype <U1 where the stored one has ... <U0").
+
+Test: `tests/lazy/test_deviations.py::TestZeroWidthText`.
 
 ### A lazy array pickles as its array
 

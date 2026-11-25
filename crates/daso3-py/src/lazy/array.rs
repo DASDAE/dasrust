@@ -2,7 +2,6 @@
 //! protocol.
 
 use daso3_core::lazy::recipe::Recipe;
-use daso3_core::lazy::source::Plain;
 use daso3_core::lazy::{fill, stride};
 use daso3_core::values::DType;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -11,7 +10,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyEllipsis, PyInt, PyList, PySlice, PyTuple, PyType};
 
 use super::columns::from_columns;
-use super::dascore::{recipe_of, source_recipe};
+use super::dascore::recipe_of;
 use super::host::filled;
 use super::memory::memory_recipe;
 use super::sample_dtype;
@@ -50,16 +49,6 @@ impl LazyArray {
         LazyArray {
             recipe,
             cache: PyOnceLock::new(),
-        }
-    }
-
-    /// The array an `ArraySource` names, read by plain reads at the rows the
-    /// engine `found` where the source records no offsets, while the file
-    /// is the one they were found in.
-    pub(crate) fn found(source: &Bound<'_, PyAny>, found: Option<Plain>) -> PyResult<LazyArray> {
-        match source_recipe(source, found)? {
-            Some(recipe) => Ok(LazyArray::of(recipe)),
-            None => LazyArray::new(source),
         }
     }
 
@@ -364,7 +353,7 @@ impl LazyArray {
 #[pymethods]
 impl LazyArray {
     #[new]
-    fn new(data: &Bound<'_, PyAny>) -> PyResult<LazyArray> {
+    pub(crate) fn new(data: &Bound<'_, PyAny>) -> PyResult<LazyArray> {
         let ndarray = numpy(data.py())?.getattr("ndarray")?;
         let recipe = if data.is_instance(&ndarray)? {
             memory_recipe(data)?

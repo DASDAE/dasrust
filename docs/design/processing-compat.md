@@ -223,7 +223,7 @@ So daso3 needs no change in dascore for this route.
 
 ### Revised for D2c (2026-11-21)
 
-Derrick: dascore may change on a dev-based branch. The hooks are on a local hooks branch (`daso3-hooks-4` since dev 865d88cd), which daso3 pins, all in `dascore/core/provider.py`:
+Derrick: dascore may change on a dev-based branch. The hooks are on a local hooks branch (`daso3-hooks-5` since dev 4da98a87), which daso3 pins, all in `dascore/core/provider.py`:
 - **A provider** (sketch (d)): `Provider(get_coord, get_coord_manager, lazy_array)`, set as `PatchMeta._provider`; `lazy_array` is the array `Patch.__init__` makes of a recipe. `PatchProcessor.run` makes the patch class's provider active, and dascore's `get_coord` and `get_coord_manager` hand their arguments to the active one, so an operation on a daso3 patch builds daso3's objects. `attrs_from_dict` is not taken: attrs stay dascore's (D2).
 - **The construction seam** (item 2): `Patch.__init__`, `PatchMeta.__init__` and `update` build their manager through `PatchMeta._coord_manager`, with the class's provider active. daso3 overrides construction nowhere; only `drop_data`, which names dascore's `PatchMeta`, stays.
 - **Registries for type checks**: `NumericCoordLike` and `CoordManagerLike` (ABCs, dascore's classes registered) are what the constructors' dims checks, `split_gaps` and `_fill_layout` ask; daso3 registers its classes.
@@ -234,3 +234,7 @@ The conversion sites of item 3 and the twin cost of item 11 are gone: dascore bu
 ### Revised for D2d (2026-11-21)
 
 A fifth registry on `daso3-hooks`, in `dascore/core/provider.py`: `LazyArrayLike` (dascore's `LazyArray` registered), asked by `core/patch.py:_is_lazy` and by `utils/misc.py:_apply_union_indexers`, which keeps a registered lazy window rather than converting it with `asarray`. daso3 registers its `LazyArray`, so `load` reads a daso3 lazy patch and the select family's kernels compose on it unread (`lazy-and-readers.md` §3.2).
+
+### Revised for P4 (2026-11-25)
+
+dascore's registered array backends (#1737) replace none of the hooks: a backend says how a read or `set_backend` makes a patch's array, not which classes stand for dascore's coordinates, managers and lazy arrays, and a patch of a backend states it as `Patch.backend`, where a daso3 patch must state none, as dascore's of no backend does. One hook on `daso3-hooks-5` extends the backends instead: `ArrayBackend.from_source(source)`, which a read under a backend hands each stored window. Its default makes the window a `Recipe` and hands that to `from_recipe`, as dascore did; daso3 reads non-native files under an unregistered backend whose `from_source` makes the engine's `LazyArray` of the window, so no dascore recipe is built and dropped per read. And `LazyArrayLike`'s reach grows by one site: `Patch.set_backend` with a backend reads a registered lazy array first, as NumPy's read late, so a daso3 lazy patch put on a backend is what dascore's patch read into memory becomes (dascore's own backend would neither own it nor state itself).

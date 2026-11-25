@@ -13,7 +13,7 @@ use crate::index::conn::Conn;
 use crate::index::meta::AttrMeta;
 use crate::index::query::{FROM, SOURCE_PATH, Where};
 use crate::index::schema::quote;
-use crate::relation::defs::{Bound, Def, Defs, RunRow};
+use crate::relation::defs::{Bound, Def, Defs, FloatTerms, RunRow};
 use crate::relation::side::{Side, SideRow};
 use crate::relation::{
     AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, Texts, ints, strings,
@@ -242,7 +242,8 @@ impl CoordFill {
 const DEF_COLUMNS: &str = "cd.coord_row, cd.def_key, cd.value_kind, cd.dtype, cd.length, \
     cd.units, cd.is_exact, cd.min_float, cd.max_float, cd.step_float, cd.min_int, cd.max_int, \
     cd.step_int, cd.min_str, cd.max_str, cd.is_relative, cd.step_numerator, \
-    cd.step_denominator, cd.origin_offset, cd.run_count";
+    cd.step_denominator, cd.origin_offset, cd.run_count, cd.grid_origin, cd.grid_step, \
+    cd.grid_count, cd.grid_first, cd.grid_stride";
 
 pub fn bounds_of(
     family: Family,
@@ -281,6 +282,22 @@ fn def_from(row: &rusqlite::Row<'_>, at: usize, held: &mut Texts) -> Result<(i64
         (Some(n), Some(d), Some(o)) => Some((n, d, o)),
         _ => None,
     };
+    let float = match (
+        real(g(20)?)?,
+        real(g(21)?)?,
+        int(g(22)?)?,
+        int(g(23)?)?,
+        int(g(24)?)?,
+    ) {
+        (Some(origin), Some(step), Some(count), Some(first), Some(stride)) => Some(FloatTerms {
+            origin,
+            step,
+            count,
+            first,
+            stride,
+        }),
+        _ => None,
+    };
     let def = Def {
         key: text(g(1)?)?.unwrap_or_else(|| "".into()),
         family,
@@ -292,6 +309,7 @@ fn def_from(row: &rusqlite::Row<'_>, at: usize, held: &mut Texts) -> Result<(i64
         max,
         step,
         terms,
+        float,
         run_count: int(g(19)?)?,
         runs: vec![],
     };

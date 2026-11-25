@@ -47,7 +47,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
     - A row is won when daso3's median is under 0.95x the contender's in two interleaved runs.
     - Compare at each library's default thread count, and record daso3 at one thread beside every pooled row; at one thread daso3 must not lose to dascore.
     - Memory counts where a stage states it as a target.
-    - Exempt, by name: rows that run dascore's processing code on both sides (until K), and rows daso3 reads through dascore's FiberIO (until D6).
+    - Exempt, by name: rows that run dascore's processing code on both sides (until K), and rows daso3 reads through dascore's FiberIO (until D6), and `coord_map` access, about 14 ns slower an access because coordinates are also attributes (Derrick, 2026-11-25: "just leave it").
   - **Order, revised the same day:**
     1. Lazy loads (done).
     2. Spool operations, with positional reads answered from a kept order.

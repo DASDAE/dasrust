@@ -3,7 +3,7 @@
 //! definition's identity kept only where it still describes the values,
 //! and the rows sourced as `plan://<token>/<output>`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::types::UInt8Type;
@@ -11,10 +11,10 @@ use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, 
 
 use crate::coords::request::{Summary, summary_coord};
 use crate::ids::digest;
-use crate::relation::defs::{Bound, Def, Defs, Terms};
+use crate::relation::defs::{Bound, Def, Defs, FloatTerms, Terms};
 use crate::relation::side::Side;
-use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
-use crate::values::DType;
+use crate::relation::{CoordCol, Family, Relation, Resolver, Rows, strings};
+use crate::values::{DType, FloatTy};
 
 /// The scheme of a plan's output rows' source paths.
 pub const SCHEME: &str = "plan://";
@@ -33,6 +33,8 @@ pub struct Stated {
     pub key: Option<Arc<str>>,
     /// An exact grid's `(num, den, phase, len)`, kept with the identity.
     pub grid: Option<Terms>,
+    /// A float grid's terms and length, kept with the identity.
+    pub float: Option<(FloatTerms, i64)>,
 }
 
 /// The dtype a derived row records: its numeric stored dtype, else
@@ -82,7 +84,11 @@ impl Stated {
             .and_then(|k| k.strip_prefix("fp:"))
             .map(String::from);
         let grid = self.grid.filter(|_| data_id.is_some());
-        let len = grid.map(|g| g.count).or(len);
+        // float terms, of the float32 or float64 labels they were taken from
+        let float = self.float.filter(|_| {
+            data_id.is_some() && matches!(named, Some(DType::Float(FloatTy::F32 | FloatTy::F64)))
+        });
+        let len = grid.map(|g| g.count).or(float.map(|f| f.1)).or(len);
         let range_like = step.is_some();
         let data_id = data_id.or_else(|| {
             if !(range_like && identified) {
@@ -106,6 +112,7 @@ impl Stated {
                 dtype: named.clone(),
                 len: len.map(|x| x as usize),
                 terms: grid.map(|g| (g.num.into(), Some(g.den.into()), Some(g.phase.into()))),
+                float: None,
                 units: self.units.clone(),
             };
             summary_coord(&summary).ok()?.data_id().ok()
@@ -140,6 +147,7 @@ impl Stated {
             max: hi,
             step,
             terms: grid.map(|g| (g.num, g.den, g.phase)),
+            float: float.map(|f| f.0),
             run_count: None,
             runs: vec![],
         }
@@ -197,21 +205,33 @@ impl Parents<'_> {
 /// `_materialize_lossy`): each presented row one output, its envelopes its
 /// own as the frame shows them (a family the frame does not show states
 /// none), its definitions' identities dropped on the dimensions `trimmed`.
-/// `cands` are the rows the frame's families are decided on.
+/// `cands` are the rows the frame's families are decided on; `snapped`
+/// gives rows the definitions of coordinates read as they load.
 pub fn identity(
     rel: &Relation,
     cands: &Relation,
     trimmed: &HashSet<String>,
     token: &str,
+    snapped: &HashMap<(usize, Arc<str>), Def>,
 ) -> Relation {
     let n = rel.len();
     let mut defs = Defs::default();
     let mut coords: Vec<CoordCol> = vec![];
     for c in &rel.coords {
         let shown = cands.shown(&c.name).contains(&c.family);
+        let unknown = rel.unknown(&c.name);
         let mut codes: Vec<Option<u32>> = vec![None; n];
         let mut bare: Vec<Option<u32>> = vec![None; n];
+        // read definitions of another kind than the column's
+        let mut read: Vec<(usize, &Def)> = vec![];
         for i in (0..n).filter(|&i| c.held(i)) {
+            if let Some(def) = snapped.get(&(i, c.name.clone())) {
+                match def.family == c.family {
+                    true => codes[i] = Some(defs.code(def.clone())),
+                    false => read.push((i, def)),
+                }
+                continue;
+            }
             let def = rel.defs.get(c.def.value(i));
             let dims = if c.dims.is_valid(i) {
                 c.dims.value(i)
@@ -222,28 +242,36 @@ pub fn identity(
             let key = (!stale).then(|| def.key.clone());
             let units = c.units.is_valid(i).then(|| Arc::from(c.units.value(i)));
             // a coordinate without values, or one a selection emptied:
-            // its identity and units only where it has a value identity
+            // its identity and units only where it has a value identity;
+            // a rider of unknown range stays held
             if !shown || (c.lo.get(i).is_none() && c.hi.get(i).is_none()) {
-                if let Some(def) = Stated::bare(key, units) {
+                let def = match unknown[i] {
+                    true => Some(Stated::held(None, units)),
+                    false => Stated::bare(key, units),
+                };
+                if let Some(def) = def {
                     bare[i] = Some(defs.code(def));
                 }
                 continue;
             }
             // a coordinate off the row's dimensions, on one a selection
-            // trims, keeps no step (`_aux_coord_info`)
+            // trims, keeps its step but for a fractional grid's, and no
+            // identity (`_aux_coord_info`)
             let rides = rel.rows.dims.is_valid(i)
                 && !rel.rows.dims.value(i).split(',').any(|d| d == &*c.name);
+            let fractional = def.grid().is_some_and(|g| g.den > 1);
             let stated = Stated {
                 family: c.family,
                 dtype: c.dtype.is_valid(i).then(|| Arc::from(c.dtype.value(i))),
                 units,
                 lo: c.lo.get(i),
                 hi: c.hi.get(i),
-                step: c.step.get(i).filter(|_| !(rides && stale)),
+                step: c.step.get(i).filter(|_| !(rides && stale && fractional)),
                 key,
                 grid: (!stale).then(|| def.grid()).flatten(),
+                float: (!stale).then(|| def.float.zip(def.len)).flatten(),
             };
-            codes[i] = Some(defs.code(stated.def()));
+            codes[i] = Some(defs.code(stated.def_of(!(rides && stale))));
         }
         if codes.iter().any(Option::is_some) {
             let mut out = c.clone();
@@ -255,6 +283,19 @@ pub fn identity(
             out.family = Family::Num;
             out.def = UInt32Array::from(bare);
             out.dtype = StringArray::from(vec![Some("float64"); n]);
+            coords.push(out);
+        }
+        let kinds: Vec<Family> = distinct_families(read.iter().map(|(_, d)| d.family));
+        for family in kinds {
+            let (mut def, mut dtype) = (vec![None; n], vec![None; n]);
+            for &(i, d) in read.iter().filter(|(_, d)| d.family == family) {
+                def[i] = Some(defs.code(d.clone()));
+                dtype[i] = d.dtype.clone();
+            }
+            let mut out = c.clone();
+            out.family = family;
+            out.def = UInt32Array::from(def);
+            out.dtype = strings(dtype);
             coords.push(out);
         }
     }
@@ -338,6 +379,7 @@ impl Stated {
                 max: None,
                 step: None,
                 terms: None,
+                float: None,
                 run_count: None,
                 runs: vec![],
             }
@@ -364,10 +406,22 @@ impl Stated {
             max: None,
             step: None,
             terms: None,
+            float: None,
             run_count: None,
             runs: vec![],
         })
     }
+}
+
+/// The families met, in order of first meeting.
+fn distinct_families(families: impl Iterator<Item = Family>) -> Vec<Family> {
+    let mut out = vec![];
+    for f in families {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 /// Columns of one name and family joined, each row held by one of them.
@@ -481,6 +535,7 @@ pub fn chunked(
                 step: o.step.clone(),
                 key: None,
                 grid: fits,
+                float: None,
             };
             let d = &rel.rows.dims;
             Row {
@@ -494,7 +549,7 @@ pub fn chunked(
             }
         })
         .collect();
-    let at: std::collections::HashMap<i64, usize> = plan
+    let at: HashMap<i64, usize> = plan
         .outputs
         .iter()
         .enumerate()
@@ -574,6 +629,7 @@ pub fn concatenated(
                     step: o.step.clone(),
                     key: None,
                     grid: None,
+                    float: None,
                 };
                 let mut def = stated.def();
                 if !o.runs.is_empty() {
@@ -764,6 +820,7 @@ fn restate(
                 step: keep("_step").then(|| c.step.get(i)).flatten(),
                 key: (!stale).then(|| def.key.clone()),
                 grid: (!stale).then(|| def.grid()).flatten(),
+                float: (!stale).then(|| def.float.zip(def.len)).flatten(),
             };
             if stated.lo.is_none() && stated.hi.is_none() {
                 // no values stated: its identity alone, where it has one

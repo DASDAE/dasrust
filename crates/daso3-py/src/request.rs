@@ -3,6 +3,7 @@
 
 use daso3_core::coords::request::{Data, Held, Item, Request, Summary};
 use daso3_core::error::{Error, Kind, escape};
+use daso3_core::relation::defs::FloatTerms;
 use daso3_core::values::Num;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -238,6 +239,16 @@ pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
         )),
         None => None,
     };
+    let float = match get("grid_count")?.extract::<Option<i64>>()? {
+        Some(count) => Some(FloatTerms {
+            origin: get("grid_origin")?.extract()?,
+            step: get("grid_step")?.extract()?,
+            count,
+            first: get("grid_first")?.extract()?,
+            stride: get("grid_stride")?.extract()?,
+        }),
+        None => None,
+    };
     Ok(Summary {
         range_like,
         min: end("min")?,
@@ -246,6 +257,7 @@ pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
         dtype: dtype.map(|d| d.dtype),
         len: get("len")?.extract()?,
         terms,
+        float,
         units: edge::units(&get("units")?)?,
     })
 }

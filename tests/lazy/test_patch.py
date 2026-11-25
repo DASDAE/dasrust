@@ -14,6 +14,7 @@ import pickle
 import dascore
 import numpy as np
 import pytest
+from dascore.backends import NumpyBackend
 from dascore.lazy.recipe import Recipe
 from dascore.utils.identity import operation_context
 
@@ -96,7 +97,7 @@ class TestUnread:
         """`.data` reads once and is the array dascore read, read-only."""
         with reads(0):
             patch = read(daso3, path)
-            assert patch.backend == "numpy" and patch.shape == (300, 2000)
+            assert patch.backend is None and patch.shape == (300, 2000)
             assert patch.dtype == np.float64
         with reads(1):
             data = patch.data
@@ -142,10 +143,14 @@ class TestUnread:
         both(lambda dc: METADATA[name](read(dc, path)))
 
     def test_what_dascore_keeps_lazy(self, path):
-        """Where dascore's lazy backend defers, its loaded result is daso3's."""
+        """Where dascore's lazy backend defers, its loaded result is daso3's,
+        of no backend.
+        """
         for name in ("select", "select_copy", "order"):
-            lazy = dascore.read(path)[0].set_backend("lazy")
-            expected = run(lambda name=name, lazy=lazy: UNREAD[name](lazy).load())
+            lazy = dascore.spool(path).set_backend("lazy")[0]
+            expected = run(
+                lambda name=name, lazy=lazy: UNREAD[name](lazy).load().set_backend(None)
+            )
             with reads(0):
                 out = UNREAD[name](read(daso3, path))
             assert_same(expected, run(lambda out=out: out))
@@ -188,21 +193,33 @@ class TestPatch:
     """load, set_backend, the source and pickling over lazy data."""
 
     def test_load_reads_once_and_keeps_the_id(self, path):
-        """`load` reads and gives the patch in memory, as dascore's lazy one."""
-        lazy = dascore.read(path)[0].set_backend("lazy")
+        """`load` reads and gives the patch in memory, as dascore's lazy one,
+        of no backend.
+        """
+        lazy = dascore.spool(path).set_backend("lazy")[0]
         patch = read(daso3, path)
         with reads(1):
             loaded = patch.load()
-        assert loaded.backend == "numpy" and loaded.load() is loaded
-        assert_same(run(lazy.load), run(lambda: loaded))
+        assert loaded.backend is None and loaded.load() is loaded
+        assert_same(run(lambda: lazy.load().set_backend(None)), run(lambda: loaded))
 
     @pytest.mark.parametrize("backend", ["numpy", "lazy"])
     def test_set_backend(self, path, backend):
-        """As dascore sets the backend of the patch it read."""
+        """As dascore sets the backend of the patch it read: read, and on
+        the backend; none leaves it unread.
+        """
         with reads(0):
-            out = read(daso3, path).set_backend(backend)
-        both(lambda dc: read(dc, path).set_backend(backend).load())
-        assert out.backend == backend
+            patch = read(daso3, path)
+            assert patch.set_backend(None) is patch
+        with reads(1):
+            out = patch.set_backend(backend)
+        both(lambda dc: read(dc, path).set_backend(backend))
+        assert out.backend == NumpyBackend()
+
+    def test_unregistered_backend_refused(self, path):
+        """A name no backend is registered under is refused, reading nothing."""
+        with reads(0):
+            both(lambda dc: read(dc, path).set_backend("dask"))
 
     def test_source_narrows_as_dascore_s(self, path):
         """A window's source is dascore's window of the file."""
@@ -212,8 +229,10 @@ class TestPatch:
             )
         )
 
-    def test_memory_patches_cannot_be_made_lazy(self, path):
-        """A lazy array over memory has no file to read later, as dascore says."""
+    def test_memory_patches_stay_in_memory(self, path):
+        """A lazy array over memory set to a lazy backend stays in memory, as
+        dascore's array in memory does.
+        """
         data = dascore.read(path)[0].data
 
         def lazy(dc):
@@ -221,9 +240,7 @@ class TestPatch:
             coords = {"x": range(300), "y": range(2000)}
             return dc.Patch(data=array, coords=coords, dims=("x", "y"))
 
-        refused = both(lambda dc: lazy(dc).set_backend("lazy")).error
-        assert isinstance(refused, dascore.exceptions.ParameterError)
-        assert isinstance(lazy(daso3).set_backend("numpy")._data, LazyArray)
+        both(lambda dc: lazy(dc).set_backend("lazy"))
 
     @pytest.mark.parametrize("name", ["select", "transpose", "squeeze"])
     def test_methods_refuse_metadata(self, name):

@@ -13,13 +13,14 @@ use std::collections::HashMap;
 
 use super::grids::{Grid, GridRows, fit_grids};
 use super::intervals::{Refusal, get_intervals};
-use super::lattice::{Label, Lattice, exact_grid, outward};
+use super::lattice::{Label, Lattice, exact_grid, grid_scale, nearest_label, outward, sharp};
 use super::numbers::{np_max, np_min, num_less, num_max, search, t_max, t_min, whole};
+use crate::coords::float_grid::FloatGrid;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::defs::Terms;
-use crate::values::Num;
 use crate::values::exact::checked_floor_div;
 use crate::values::tolerance::{GRID_SNAP_RTOL, READ_PAD};
+use crate::values::{DType, Num};
 
 /// What the planner reads of the relation, in its row order.
 pub struct Rows<T> {
@@ -48,6 +49,9 @@ pub struct Rows<T> {
     /// Each row's exact grid `(num, den, phase, count)`, where it states
     /// one (None without the column).
     pub grid: Option<Vec<Option<Terms>>>,
+    /// The float grid the index records for each row's source where the
+    /// row states it in the source's units.
+    pub recorded: Vec<Option<(FloatGrid, DType)>>,
     /// The labels read for a row stating no step (`with_labels`).
     pub labels: Vec<Option<super::labels::Held<T>>>,
 }
@@ -759,11 +763,21 @@ impl<T: Label> Planner<T> {
         let rows: Vec<usize> = pairs.iter().map(|&(_, s, _, _)| s).collect();
         let begin: Vec<T> = rows.iter().map(|&s| k.first[s]).collect();
         let narrow: Vec<bool> = rows.iter().map(|&s| self.rows.narrow[k.rows[s]]).collect();
+        // a row's own labels where the index records its file's grid
+        let recorded: Vec<Option<&(FloatGrid, DType)>> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                let ends = (begin[i].f(), k.last[s].f());
+                let held = self.rows.recorded[k.rows[s]].as_ref().filter(|_| !T::TICKS);
+                held.filter(|(g, _)| sharp(own[i], narrow[i], ends, grid_scale(g)))
+            })
+            .collect();
         let loose: Vec<bool> = (0..pairs.len())
             .map(|i| {
                 let s = rows[i];
                 let exact = exact_grid(begin[i].f(), own[i], k.count[s] as f64, narrow[i]);
-                !T::TICKS && own[i].is_finite() && !exact
+                !T::TICKS && own[i].is_finite() && !exact && recorded[i].is_none()
             })
             .collect();
         let mut edges = vec![];
@@ -794,7 +808,11 @@ impl<T: Label> Planner<T> {
                         }
                         false => labels[i],
                     };
-                    if at_edge { whole } else { label }.signed(sign[i])
+                    let value = if at_edge { whole } else { label }.signed(sign[i]);
+                    match recorded[i] {
+                        Some((g, d)) => nearest_label(g, d, value.f()).map_or(value, T::from_f64),
+                        None => value,
+                    }
                 })
                 .collect();
             edges.push(edge);

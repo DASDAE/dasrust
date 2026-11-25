@@ -12,6 +12,7 @@ use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
 use crate::coords::{Coord, change, concat};
 use crate::error::{Arg, Error, Kind, Result};
+use crate::relation::defs::FloatTerms;
 use crate::values::{DType, Frac, Num, NumTy, Store, TimeTy};
 
 /// What `data=` or `values=` held.
@@ -561,6 +562,8 @@ pub struct Summary {
     pub len: Option<usize>,
     /// `step_numerator`, `step_denominator`, `origin_offset`.
     pub terms: Option<(i128, Option<i128>, Option<i128>)>,
+    /// A float grid's own terms (`_FLOAT_GRID_FIELDS`).
+    pub float: Option<FloatTerms>,
     pub units: Option<Arc<str>>,
 }
 
@@ -569,6 +572,15 @@ pub fn summary_coord(s: &Summary) -> Result<Arc<NumericCoord>> {
     if !s.range_like {
         let msg = "Cannot convert summary which is not evenly sampled to coord.";
         return Err(Error::coord(msg));
+    }
+    // a float grid's own labels, bit for bit
+    if let (Some(terms), Some(len), Some(dtype)) = (s.float, s.len, &s.dtype) {
+        let grid = terms
+            .grid(len as i64, dtype)
+            .ok_or_else(|| Error::coord("A float grid summary needs a float dtype."))?;
+        let dtype = Some(CoordDType::native(dtype.clone()));
+        return build::from_runs(vec![Run::Float(grid)], dtype, s.units.clone(), None)
+            .map(Arc::new);
     }
     if let Some((num, den, offset)) = s.terms {
         let Some(len) = s.len else {

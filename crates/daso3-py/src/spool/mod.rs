@@ -670,9 +670,12 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
                 Some((file, ..)) => {
                     python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((file,))
                 }
+                // a read-only index has no indexer to name a path
+                None if dir.read_only() => Ok(py.None().into_bound(py)),
                 None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),
             },
             Source::Plan(plan) => of(py, plan.parent.get()),
+            Source::Union(u) if u.restated => of(py, u.parts[0].0.get()),
             Source::Live(_) | Source::Union(_) => Ok(py.None().into_bound(py)),
         }
     }

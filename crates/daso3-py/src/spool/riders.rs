@@ -93,6 +93,7 @@ pub fn spool_load_coords<'py>(
         vec![(s.unbind(), rows)],
         origins,
         None,
+        true,
     )?;
     super::backend::keep(spool, out)
 }

@@ -93,6 +93,13 @@ pub fn spool_snap_coords<'py>(
         [PyTuple::new(py, &coords)?.into_any(), kwargs.into_any()],
     )?;
     let parts = vec![(s.unbind(), rows)];
-    let out = of_parts(&spool.get_type(), rel, parts, origins, Some(snap.unbind()))?;
+    let out = of_parts(
+        &spool.get_type(),
+        rel,
+        parts,
+        origins,
+        Some(snap.unbind()),
+        true,
+    )?;
     backend::keep(spool, out)
 }

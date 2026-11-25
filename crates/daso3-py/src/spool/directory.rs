@@ -30,7 +30,7 @@ fn max_shift(py: Python<'_>) -> PyResult<f64> {
 }
 
 /// The index file of a directory, by dascore's rules.
-fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
+pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let unit = python!(py, "dascore.io.index.indexer", "is_directory_format")?
         .call1((root,))?
@@ -388,6 +388,12 @@ pub fn read_only<'py>(
     spool_of_class(cls, state)
 }
 
+/// The refusal of an update of a spool an operation made.
+const DERIVED: &str = "update() is only allowed on a root spool; this spool is the result of \
+                       an operation (select/slice/sort/chunk/combine). Update the root spool \
+                       and re-apply the operations, e.g. root = root.update(); view = \
+                       root.select(...).";
+
 /// Whether a spec composes anything over its base.
 fn derived(spec: &Spec) -> bool {
     !spec.preds.is_empty() || !spec.log.is_empty() || spec.order.is_some() || spec.ids.is_some()
@@ -418,16 +424,15 @@ pub fn spool_update<'py>(
         ));
     }
     if derived(&s.view.spec) {
-        return Err(dascore(
-            py,
-            "InvalidSpoolError",
-            "update() is only allowed on a root spool; this spool is the result of an \
-             operation (select/slice/sort/chunk/combine). Update the root spool and re-apply \
-             the operations, e.g. root = root.update(); view = root.select(...).",
-        ));
+        return Err(dascore(py, "InvalidSpoolError", DERIVED));
     }
-    let Source::Directory(dir) = &s.source else {
-        return Ok(spool.clone());
+    let dir = match &s.source {
+        Source::Directory(dir) => dir,
+        // in-memory contents are current; a union or a plan is computed
+        Source::Live(_) => return Ok(spool.clone()),
+        Source::Union(_) | Source::Plan(_) => {
+            return Err(dascore(py, "InvalidSpoolError", DERIVED));
+        }
     };
     if let Some((file, format, version)) = &dir.file {
         let io = crate::io::fiberio(py, format, version)?;

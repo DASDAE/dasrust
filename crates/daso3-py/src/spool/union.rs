@@ -28,6 +28,9 @@ pub struct Union {
     /// The `snap_coords` arguments each row's patch is snapped with as it
     /// loads, `(coords, kwargs)`.
     pub snap: Option<Py<PyTuple>>,
+    /// Whether the union is one spool's rows restated as they load
+    /// (`_materialize_lossy`), which keeps that spool's path.
+    pub restated: bool,
 }
 
 /// A fresh plan token: sixteen hex digits, never repeated in a process.
@@ -138,7 +141,7 @@ pub fn union_of<'py>(
         .collect();
     let (rel, origins) = union(&taken);
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
-    let out = of_parts(cls, rel, parts, origins, None)?;
+    let out = of_parts(cls, rel, parts, origins, None, false)?;
     if let Some(on) = super::backend::of_union(spools)? {
         out.setattr(pyo3::intern!(py, "_backend"), on)?;
     }
@@ -152,12 +155,14 @@ pub fn of_parts<'py>(
     parts: Vec<(Py<State>, Arc<Relation>)>,
     origins: Vec<Origin>,
     snap: Option<Py<PyTuple>>,
+    restated: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let source = Union {
         parts,
         origins,
         snap,
+        restated,
     };
     let view = View::new(Arc::new(Memory::of(rel)), Spec::default());
     let state = State::new(
@@ -512,15 +517,28 @@ fn row_loads<'py>(
             let (part, rows) = &u.parts[origin.part];
             let part = part.get();
             // a part entering as a plan of its rows loads them as they are
-            if lossy(py, part)? {
-                let presented = part.engine(py, |v| v.realized())?;
-                let own = data_ids(&presented)[origin.row];
-                return row_loads(py, part, &presented, origin.row, own);
+            let lossy = lossy(py, part)?;
+            let source = match lossy {
+                true => {
+                    let presented = part.engine(py, |v| v.realized())?;
+                    let own = data_ids(&presented)[origin.row];
+                    row_loads(py, part, &presented, origin.row, own)?
+                }
+                false => row_loads(py, part, rows, origin.row, data_ids(rows)[origin.row])?,
+            };
+            // what a snap does as the row loads
+            if let Some(snap) = &u.snap {
+                let recipe = PyDict::new(py);
+                recipe.set_item("mode", "identity")?;
+                recipe.set_item("snap", snap.bind(py))?;
+                return Ok(Loads::Done {
+                    recipe: recipe.into_any(),
+                    sources: vec![source],
+                });
             }
-            let source = row_loads(py, part, rows, origin.row, data_ids(rows)[origin.row])?;
-            match stated {
-                Some(_) => Ok(source),
-                None => selected(source),
+            match stated.is_some() || lossy {
+                true => Ok(source),
+                false => selected(source),
             }
         }
     }

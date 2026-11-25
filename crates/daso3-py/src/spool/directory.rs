@@ -182,15 +182,31 @@ pub fn file_spool<'py>(
         )));
     }
     let (format, version) = found;
-    let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
+    let paths = py.import("dascore.utils.paths")?;
+    // a remote file is named by its URI and read through dascore
+    let remote = !paths
+        .getattr("is_local_path")?
         .call1((path,))?
-        .extract()?;
+        .is_truthy()?;
+    let local: PathBuf = match remote {
+        true => PathBuf::from(path.str()?.extract::<String>()?),
+        false => paths
+            .getattr("coerce_to_local_path")?
+            .call1((path,))?
+            .extract()?,
+    };
     // measured around the scan, so a source replaced meanwhile is left
     // unmeasured rather than promised
     let stats = python!(py, "dascore.io.index.indexer", "scan_unit_stats")?;
-    let before: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
-    // a kernel reads a file under its format's default snap
-    let native = match snap.is_none() {
+    let measure = |local: &PathBuf| -> PyResult<(Option<i64>, Option<i64>)> {
+        match remote {
+            true => Ok((None, None)),
+            false => stats.call1((local,))?.extract(),
+        }
+    };
+    let before = measure(&local)?;
+    // a kernel reads a local file under its format's default snap
+    let native = match snap.is_none() && !remote {
         true => crate::io::ingest::file_record(py, path, &local, &format, &version)?,
         false => None,
     };
@@ -205,7 +221,7 @@ pub fn file_spool<'py>(
             Some(python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))?)
         }
     };
-    let after: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
+    let after = measure(&local)?;
     let measured = match before {
         (Some(m), Some(s)) if before == after => Some((m, s)),
         _ => None,

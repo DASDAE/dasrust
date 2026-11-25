@@ -8,7 +8,9 @@ import pickle
 import numpy as np
 import pytest
 from dascore.core.coords import Blank, Grid, Labels
+from upath import UPath
 
+import daso3
 from boundary import both
 
 
@@ -98,3 +100,30 @@ class TestNumericCoordBuilt:
     def test_built(self, kwargs):
         """Each builds, or is refused, as in dascore."""
         both(lambda dc: dc.core.NumericCoord(**kwargs))
+
+
+class TestRemoteFile:
+    """A remote single file is a spool read through dascore."""
+
+    @pytest.fixture
+    def remote(self):
+        """A DASDAE file and a folder of text on fsspec's memory filesystem."""
+        path = UPath("memory://daso3_h1b/remote/example.h5")
+        daso3.write(daso3.get_example_patch(), path, "dasdae")
+        (UPath("memory://daso3_h1b/folder") / "file.txt").write_text("x")
+        return path
+
+    @pytest.mark.parametrize("named", [UPath, str])
+    def test_read(self, remote, named):
+        """The spool lists, loads, chunks, joins and pickles its patch."""
+
+        def read(dc):
+            spool = dc.spool(named(remote))
+            joined = spool.chunk(time=1) + dc.spool([dc.get_example_patch()])
+            return spool, spool[0], len(joined), pickle.loads(pickle.dumps(spool))
+
+        both(read)
+
+    def test_folder_refused(self, remote):
+        """A remote folder of files is no spool."""
+        both(lambda dc: dc.spool(UPath("memory://daso3_h1b/folder")))

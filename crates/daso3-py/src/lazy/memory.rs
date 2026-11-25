@@ -9,8 +9,9 @@ use daso3_core::lazy::source::{Memory, Region, Source};
 use pyo3::prelude::*;
 
 use super::sample_dtype;
-use crate::buffer::{layout, reach};
+use crate::buffer::layout;
 use crate::errors::to_py;
+use daso3_core::kernels::dense::reach;
 
 /// A numpy array a memory source reads in place, kept alive with it: the
 /// bytes from its lowest element to the end of its highest.

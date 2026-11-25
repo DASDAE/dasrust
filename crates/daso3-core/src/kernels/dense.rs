@@ -1,0 +1,167 @@
+//! A dense array: its bytes in one Arrow buffer, laid out by a shape and
+//! byte strides from a first element, as numpy lays out an array.
+
+use arrow_buffer::Buffer;
+
+/// The bytes of an array, the place of its first element in them, and how
+/// its elements lie from there.
+#[derive(Clone, Debug)]
+pub struct Dense {
+    pub buffer: Buffer,
+    /// Bytes from the buffer's start to the first element.
+    pub offset: usize,
+    pub shape: Vec<usize>,
+    /// Bytes from one element to the next along each axis.
+    pub strides: Vec<isize>,
+    pub itemsize: usize,
+}
+
+impl Dense {
+    /// The array of `shape` whose C-ordered elements fill `buffer`.
+    pub fn contiguous(buffer: Buffer, shape: Vec<usize>, itemsize: usize) -> Dense {
+        let strides = c_strides(&shape, itemsize);
+        assert_eq!(
+            buffer.len(),
+            shape.iter().product::<usize>() * itemsize,
+            "a buffer of the array's bytes"
+        );
+        Dense {
+            buffer,
+            offset: 0,
+            shape,
+            strides,
+            itemsize,
+        }
+    }
+
+    /// The array viewing `buffer` from `offset`, refused where an element
+    /// would lie outside it.
+    pub fn viewing(
+        buffer: Buffer,
+        offset: usize,
+        shape: Vec<usize>,
+        strides: Vec<isize>,
+        itemsize: usize,
+    ) -> Option<Dense> {
+        let (low, high) = reach(itemsize, &shape, &strides);
+        let inside = offset as isize + low >= 0 && offset as isize + high <= buffer.len() as isize;
+        (inside || low == high).then_some(Dense {
+            buffer,
+            offset,
+            shape,
+            strides,
+            itemsize,
+        })
+    }
+
+    pub fn ndim(&self) -> usize {
+        self.shape.len()
+    }
+
+    pub fn size(&self) -> usize {
+        self.shape.iter().product()
+    }
+
+    /// The first element's address.
+    pub fn ptr(&self) -> *const u8 {
+        self.buffer.as_ptr().wrapping_add(self.offset)
+    }
+
+    /// Whether the elements lie end to end in C order.
+    pub fn is_c_contiguous(&self) -> bool {
+        self.size() == 0 || contiguous_strides(&self.shape, &self.strides, self.itemsize)
+    }
+
+    /// The bytes of a C-contiguous array, in order; None for any other.
+    pub fn bytes(&self) -> Option<&[u8]> {
+        let len = self.size() * self.itemsize;
+        // SAFETY: a contiguous array's elements are its `len` bytes from
+        // the first, inside the buffer (`viewing`).
+        self.is_c_contiguous()
+            .then(|| unsafe { std::slice::from_raw_parts(self.ptr(), len) })
+    }
+
+    /// The elements of a C-contiguous array of `T`, aligned for it.
+    pub fn values<T: arrow_buffer::ArrowNativeType>(&self) -> Option<&[T]> {
+        let bytes = self.bytes()?;
+        // SAFETY: every bit pattern is a value of a native number type.
+        let (head, values, tail) = unsafe { bytes.align_to::<T>() };
+        (head.is_empty() && tail.is_empty() && size_of::<T>() == self.itemsize).then_some(values)
+    }
+
+    /// The C-contiguous array of these values and shape.
+    pub fn from_values<T: arrow_buffer::ArrowNativeType>(
+        values: Vec<T>,
+        shape: Vec<usize>,
+    ) -> Dense {
+        Dense::contiguous(Buffer::from_vec(values), shape, size_of::<T>())
+    }
+}
+
+/// The byte strides of a C-ordered array of `shape`.
+pub fn c_strides(shape: &[usize], itemsize: usize) -> Vec<isize> {
+    let mut strides = vec![itemsize as isize; shape.len()];
+    for a in (0..shape.len().saturating_sub(1)).rev() {
+        strides[a] = strides[a + 1] * shape[a + 1] as isize;
+    }
+    strides
+}
+
+/// Whether strides lay a shape end to end in C order; axes of length 1
+/// may have any stride, as numpy's flags read them.
+fn contiguous_strides(shape: &[usize], strides: &[isize], itemsize: usize) -> bool {
+    let mut expected = itemsize as isize;
+    for (&n, &s) in shape.iter().zip(strides).rev() {
+        if n != 1 && s != expected {
+            return false;
+        }
+        expected *= n as isize;
+    }
+    true
+}
+
+/// The byte range an array's elements span from its first: the lowest
+/// start and the highest end.
+pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> (isize, isize) {
+    if shape.contains(&0) {
+        return (0, 0);
+    }
+    let (mut low, mut high) = (0isize, item as isize);
+    for (&n, &s) in shape.iter().zip(strides) {
+        let span = (n as isize - 1) * s;
+        low += span.min(0);
+        high += span.max(0);
+    }
+    (low, high)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contiguity_follows_numpy() {
+        assert!(contiguous_strides(&[2, 3], &[24, 8], 8));
+        assert!(!contiguous_strides(&[2, 3], &[8, 16], 8));
+        // a length-1 axis may have any stride
+        assert!(contiguous_strides(&[1, 3], &[999, 8], 8));
+    }
+
+    #[test]
+    fn a_view_must_lie_inside_its_buffer() {
+        let buffer = Buffer::from_vec(vec![0f64; 6]);
+        assert!(Dense::viewing(buffer.clone(), 0, vec![2, 3], vec![24, 8], 8).is_some());
+        assert!(Dense::viewing(buffer.clone(), 8, vec![2, 3], vec![24, 8], 8).is_none());
+        // reversed, from the last element
+        assert!(Dense::viewing(buffer, 40, vec![6], vec![-8], 8).is_some());
+    }
+
+    #[test]
+    fn values_of_a_contiguous_array() {
+        let dense = Dense::from_values(vec![1f32, 2.0, 3.0, 4.0], vec![2, 2]);
+        assert_eq!(dense.values::<f32>(), Some(&[1f32, 2.0, 3.0, 4.0][..]));
+        assert_eq!(dense.values::<f64>(), None);
+        let transposed = Dense::viewing(dense.buffer.clone(), 0, vec![2, 2], vec![4, 8], 4);
+        assert_eq!(transposed.unwrap().values::<f32>(), None);
+    }
+}

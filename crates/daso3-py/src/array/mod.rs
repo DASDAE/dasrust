@@ -1,0 +1,721 @@
+//! `daso3.Array`: patch data under the daso3 backend, its bytes in one
+//! Arrow buffer. numpy reads it in place through the buffer protocol, Arrow
+//! through the PyCapsule interface, and dascore's processing through its
+//! `__array_namespace__`, which forwards to numpy over views of it and
+//! wraps what numpy makes. It is read-only, as dascore's patch data are.
+
+mod arrow;
+mod bridge;
+mod namespace;
+
+pub use bridge::register_kernels;
+pub use namespace::{Forward, Namespace};
+
+use std::ffi::{CStr, c_int, c_void};
+use std::panic::AssertUnwindSafe;
+use std::ptr::NonNull;
+use std::sync::Arc;
+
+use arrow_buffer::Buffer;
+use daso3_core::kernels::dense::{Dense, reach};
+use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
+use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
+use pyo3::basic::CompareOp;
+use pyo3::exceptions::{PyBufferError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyTuple};
+
+use crate::buffer::layout;
+use crate::convert::numpy;
+
+/// An array whose bytes lie in an Arrow buffer, with numpy's dtype.
+#[pyclass(frozen, module = "daso3", name = "Array")]
+pub struct Array {
+    dense: Dense,
+    descr: Py<PyArrayDescr>,
+    /// The buffer protocol's format, None for a dtype it cannot spell.
+    format: Option<&'static CStr>,
+    /// The shape and strides as the buffer protocol hands them out.
+    shape: Vec<isize>,
+    strides: Vec<isize>,
+}
+
+/// The struct format of a numpy dtype, as numpy spells it for a buffer.
+fn format_of(descr: &Bound<'_, PyArrayDescr>) -> Option<&'static CStr> {
+    let swapped = descr.byteorder() == b'>';
+    let code = match (descr.kind(), descr.itemsize(), swapped) {
+        (b'b', 1, _) => c"?",
+        (b'i', 1, _) => c"b",
+        (b'u', 1, _) => c"B",
+        (b'i', 2, false) => c"h",
+        (b'i', 2, true) => c">h",
+        (b'u', 2, false) => c"H",
+        (b'u', 2, true) => c">H",
+        (b'i', 4, false) => c"i",
+        (b'i', 4, true) => c">i",
+        (b'u', 4, false) => c"I",
+        (b'u', 4, true) => c">I",
+        (b'i', 8, false) => c"q",
+        (b'i', 8, true) => c">q",
+        (b'u', 8, false) => c"Q",
+        (b'u', 8, true) => c">Q",
+        (b'f', 2, false) => c"e",
+        (b'f', 2, true) => c">e",
+        (b'f', 4, false) => c"f",
+        (b'f', 4, true) => c">f",
+        (b'f', 8, false) => c"d",
+        (b'f', 8, true) => c">d",
+        (b'c', 8, false) => c"Zf",
+        (b'c', 8, true) => c">Zf",
+        (b'c', 16, false) => c"Zd",
+        (b'c', 16, true) => c">Zd",
+        _ => return None,
+    };
+    Some(code)
+}
+
+impl Array {
+    fn new(dense: Dense, descr: Bound<'_, PyArrayDescr>) -> Array {
+        let shape = dense.shape.iter().map(|&n| n as isize).collect();
+        let strides = dense.strides.clone();
+        Array {
+            format: format_of(&descr),
+            descr: descr.unbind(),
+            dense,
+            shape,
+            strides,
+        }
+    }
+
+    /// The array a numpy array's bytes make, shared, not copied; the numpy
+    /// array is kept alive with them and made read-only.
+    pub fn of_numpy(array: &Bound<'_, PyAny>) -> PyResult<Array> {
+        let descr = array.cast::<PyUntypedArray>()?.dtype();
+        if descr.has_object() {
+            return Err(PyTypeError::new_err("daso3 arrays do not hold objects."));
+        }
+        let (ptr, shape, strides, writeable) = layout(array)?;
+        if writeable {
+            array.getattr("flags")?.setattr("writeable", false)?;
+        }
+        let itemsize = descr.itemsize();
+        let (low, high) = reach(itemsize, &shape, &strides);
+        let first = (ptr as isize + low) as *mut u8;
+        let (buffer, offset) = match NonNull::new(first).filter(|_| high > low) {
+            None => (Buffer::from_vec(Vec::<u8>::new()), 0),
+            Some(start) => {
+                let owner = Arc::new(AssertUnwindSafe(array.clone().unbind()));
+                // SAFETY: numpy's elements lie in these bytes, which the
+                // array kept as the owner holds alive, unwritten (read-only).
+                let held =
+                    unsafe { Buffer::from_custom_allocation(start, (high - low) as usize, owner) };
+                (held, (-low) as usize)
+            }
+        };
+        let dense = Dense::viewing(buffer, offset, shape, strides, itemsize)
+            .expect("numpy's elements lie in the bytes they span");
+        Ok(Array::new(dense, descr))
+    }
+
+    /// The array of an engine buffer, of numpy's dtype `descr`.
+    pub fn of_dense(dense: Dense, descr: Bound<'_, PyArrayDescr>) -> Array {
+        Array::new(dense, descr)
+    }
+
+    pub fn dense(&self) -> &Dense {
+        &self.dense
+    }
+
+    pub fn descr<'py>(&self, py: Python<'py>) -> &Bound<'py, PyArrayDescr> {
+        self.descr.bind(py)
+    }
+
+    /// A read-only numpy array viewing the bytes, the array as its base.
+    pub fn view<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        let me = slf.get();
+        let descr = me.descr.bind(py).clone();
+        let mut dims = me.shape.clone();
+        let mut steps = me.strides.clone();
+        // SAFETY: the elements lie inside the buffer (`Dense::viewing`),
+        // which the base keeps alive and nothing writes; flags of 0 make
+        // the view read-only. NewFromDescr takes the descriptor's
+        // reference and SetBaseObject the base's.
+        unsafe {
+            let subtype = get_type_object(py, NpyTypes::PyArray_Type);
+            let array = PY_ARRAY_API.PyArray_NewFromDescr(
+                py,
+                subtype,
+                descr.into_dtype_ptr(),
+                dims.len() as c_int,
+                dims.as_mut_ptr(),
+                steps.as_mut_ptr(),
+                me.dense.ptr() as *mut c_void,
+                0,
+                std::ptr::null_mut(),
+            );
+            let array = Bound::from_owned_ptr_or_err(py, array)?;
+            let base = slf.clone().into_ptr();
+            if PY_ARRAY_API.PyArray_SetBaseObject(py, array.as_ptr().cast(), base) < 0 {
+                return Err(PyErr::fetch(py));
+            }
+            Ok(array)
+        }
+    }
+}
+
+/// What numpy reads in place of a value: a view of an array, the items
+/// of a tuple or list each so; anything else as it is.
+pub fn unwrapped<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(array) = value.cast::<Array>() {
+        return Array::view(array);
+    }
+    if let Ok(tuple) = value.cast::<PyTuple>()
+        && tuple.iter().any(|x| x.is_instance_of::<Array>())
+    {
+        let items = tuple
+            .iter()
+            .map(|x| unwrapped(&x))
+            .collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyTuple::new(value.py(), items)?.into_any());
+    }
+    if let Ok(list) = value.cast::<PyList>()
+        && list.iter().any(|x| x.is_instance_of::<Array>())
+    {
+        let items = list
+            .iter()
+            .map(|x| unwrapped(&x))
+            .collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyList::new(value.py(), items)?.into_any());
+    }
+    Ok(value.clone())
+}
+
+/// What numpy made, as daso3 hands it on: an array of numbers as a daso3
+/// array over its bytes, the items of a tuple or list each so, anything
+/// else as it is.
+pub fn wrapped<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    if let Ok(array) = value.cast::<PyUntypedArray>() {
+        if array.dtype().has_object() {
+            return Ok(value);
+        }
+        return Ok(Bound::new(py, Array::of_numpy(&value)?)?.into_any());
+    }
+    if let Ok(tuple) = value.cast::<PyTuple>() {
+        let items = tuple.iter().map(wrapped).collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyTuple::new(py, items)?.into_any());
+    }
+    if let Ok(list) = value.cast::<PyList>() {
+        let items = list.iter().map(wrapped).collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyList::new(py, items)?.into_any());
+    }
+    Ok(value)
+}
+
+/// The array any value makes: a daso3 array as it is, anything else read
+/// by numpy (`dascore.utils.array_api.to_numpy`) and held.
+#[pyfunction]
+pub fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if value.is_instance_of::<Array>() {
+        return Ok(value.clone());
+    }
+    let read = python!(value.py(), "dascore.utils.array_api", "to_numpy")?.call1((value,))?;
+    Ok(Bound::new(value.py(), Array::of_numpy(&read)?)?.into_any())
+}
+
+/// `numpy.<op>(a, b)` of views, wrapped.
+fn binary<'py>(
+    op: &Bound<'py, PyAny>,
+    a: &Bound<'py, PyAny>,
+    b: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    wrapped(op.call1((unwrapped(a)?, unwrapped(b)?))?)
+}
+
+#[pymethods]
+impl Array {
+    #[new]
+    fn py_new(data: &Bound<'_, PyAny>) -> PyResult<Array> {
+        let py = data.py();
+        if let Ok(array) = data.cast::<Array>() {
+            let me = array.get();
+            return Ok(Array::new(me.dense.clone(), me.descr.bind(py).clone()));
+        }
+        Array::of_numpy(&numpy(py)?.getattr("asarray")?.call1((data,))?)
+    }
+
+    #[getter]
+    fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(py, &self.dense.shape)
+    }
+
+    #[getter]
+    fn dtype<'py>(&self, py: Python<'py>) -> Bound<'py, PyArrayDescr> {
+        self.descr.bind(py).clone()
+    }
+
+    #[getter]
+    fn ndim(&self) -> usize {
+        self.dense.ndim()
+    }
+
+    #[getter]
+    fn size(&self) -> usize {
+        self.dense.size()
+    }
+
+    #[getter]
+    fn nbytes(&self) -> usize {
+        self.dense.size() * self.dense.itemsize
+    }
+
+    #[getter]
+    fn itemsize(&self) -> usize {
+        self.dense.itemsize
+    }
+
+    /// The device the bytes are on: the host's.
+    #[getter]
+    fn device(&self) -> &'static str {
+        "cpu"
+    }
+
+    /// The array on a device; only the host's is one.
+    #[pyo3(signature = (device, /, *, stream=None))]
+    fn to_device<'py>(
+        slf: &Bound<'py, Self>,
+        device: &Bound<'py, PyAny>,
+        stream: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, Self>> {
+        let _ = stream;
+        match device.extract::<String>().is_ok_and(|d| d == "cpu") {
+            true => Ok(slf.clone()),
+            false => Err(PyValueError::new_err(format!(
+                "daso3 arrays are on the host ('cpu'), not {device}."
+            ))),
+        }
+    }
+
+    /// The namespace dascore's processing calls through: numpy's functions
+    /// over views, their arrays wrapped.
+    #[pyo3(signature = (*, api_version=None))]
+    fn __array_namespace__<'py>(
+        &self,
+        py: Python<'py>,
+        api_version: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, Namespace>> {
+        let _ = api_version;
+        Namespace::top(py)
+    }
+
+    #[pyo3(signature = (dtype=None, copy=None))]
+    fn __array__<'py>(
+        slf: &Bound<'py, Self>,
+        dtype: Option<&Bound<'py, PyAny>>,
+        copy: Option<bool>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let view = Array::view(slf)?;
+        if dtype.is_none() && copy != Some(true) {
+            return Ok(view);
+        }
+        let kwargs = PyDict::new(slf.py());
+        kwargs.set_item("dtype", dtype)?;
+        kwargs.set_item("copy", copy)?;
+        numpy(slf.py())?
+            .getattr("array")?
+            .call((view,), Some(&kwargs))
+    }
+
+    /// The array as an Arrow array, through the PyCapsule interface: a
+    /// primitive array for one axis, a fixed-shape tensor array (one tensor
+    /// per sample of the first axis) for more.
+    #[pyo3(signature = (requested_schema=None))]
+    fn __arrow_c_array__<'py>(
+        slf: &Bound<'py, Self>,
+        requested_schema: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        let _ = requested_schema;
+        arrow::export(slf)
+    }
+
+    /// The bytes, read-only, through the buffer protocol.
+    unsafe fn __getbuffer__(
+        slf: Bound<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: c_int,
+    ) -> PyResult<()> {
+        use pyo3::ffi::{PyBUF_FORMAT, PyBUF_ND, PyBUF_STRIDES, PyBUF_WRITABLE};
+        let me = slf.get();
+        if flags & PyBUF_WRITABLE != 0 {
+            return Err(PyBufferError::new_err("daso3 arrays are read-only."));
+        }
+        if flags & PyBUF_FORMAT != 0 && me.format.is_none() {
+            let dtype = me.descr.bind(slf.py()).str()?;
+            let msg = format!("A buffer cannot hold {dtype}; read it with numpy.asarray.");
+            return Err(PyBufferError::new_err(msg));
+        }
+        if flags & PyBUF_STRIDES != PyBUF_STRIDES && !me.dense.is_c_contiguous() {
+            return Err(PyBufferError::new_err("The array is not C-contiguous."));
+        }
+        let ndim = me.dense.ndim() as c_int;
+        // SAFETY: the protocol's struct, which the interpreter hands over
+        // to be filled; the shape and strides live as long as the array,
+        // which the view holds.
+        unsafe {
+            (*view).buf = me.dense.ptr() as *mut c_void;
+            (*view).obj = slf.clone().into_any().into_ptr();
+            (*view).len = (me.dense.size() * me.dense.itemsize) as isize;
+            (*view).itemsize = me.dense.itemsize as isize;
+            (*view).readonly = 1;
+            (*view).ndim = ndim;
+            (*view).format = match flags & PyBUF_FORMAT != 0 {
+                true => me
+                    .format
+                    .map_or(std::ptr::null_mut(), |f| f.as_ptr() as *mut _),
+                false => std::ptr::null_mut(),
+            };
+            let shaped = flags & PyBUF_ND != 0 && ndim > 0;
+            (*view).shape = match shaped {
+                true => me.shape.as_ptr() as *mut isize,
+                false => std::ptr::null_mut(),
+            };
+            (*view).strides = match shaped && flags & PyBUF_STRIDES == PyBUF_STRIDES {
+                true => me.strides.as_ptr() as *mut isize,
+                false => std::ptr::null_mut(),
+            };
+            (*view).suboffsets = std::ptr::null_mut();
+            (*view).internal = std::ptr::null_mut();
+        }
+        Ok(())
+    }
+
+    unsafe fn __releasebuffer__(&self, _view: *mut pyo3::ffi::Py_buffer) {}
+
+    fn __len__(&self) -> PyResult<usize> {
+        match self.dense.shape.first() {
+            Some(&n) => Ok(n),
+            None => Err(PyTypeError::new_err("len() of unsized object")),
+        }
+    }
+
+    fn __getitem__<'py>(
+        slf: &Bound<'py, Self>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        wrapped(Array::view(slf)?.get_item(unwrapped(key)?)?)
+    }
+
+    fn __setitem__(&self, _key: &Bound<'_, PyAny>, _value: &Bound<'_, PyAny>) -> PyResult<()> {
+        Err(PyValueError::new_err("assignment destination is read-only"))
+    }
+
+    fn __richcmp__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+        op: CompareOp,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let view = Array::view(slf)?;
+        wrapped(view.rich_compare(unwrapped(other)?, op)?)
+    }
+
+    fn __add__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "add")?, slf.as_any(), other)
+    }
+
+    fn __radd__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "add")?, other, slf.as_any())
+    }
+
+    fn __sub__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "sub")?, slf.as_any(), other)
+    }
+
+    fn __rsub__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "sub")?, other, slf.as_any())
+    }
+
+    fn __mul__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "mul")?, slf.as_any(), other)
+    }
+
+    fn __rmul__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "mul")?, other, slf.as_any())
+    }
+
+    fn __matmul__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "matmul")?,
+            slf.as_any(),
+            other,
+        )
+    }
+
+    fn __rmatmul__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "matmul")?,
+            other,
+            slf.as_any(),
+        )
+    }
+
+    fn __truediv__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "truediv")?,
+            slf.as_any(),
+            other,
+        )
+    }
+
+    fn __rtruediv__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "truediv")?,
+            other,
+            slf.as_any(),
+        )
+    }
+
+    fn __floordiv__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "floordiv")?,
+            slf.as_any(),
+            other,
+        )
+    }
+
+    fn __rfloordiv__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "floordiv")?,
+            other,
+            slf.as_any(),
+        )
+    }
+
+    fn __mod__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "mod")?, slf.as_any(), other)
+    }
+
+    fn __rmod__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "mod")?, other, slf.as_any())
+    }
+
+    fn __lshift__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "lshift")?,
+            slf.as_any(),
+            other,
+        )
+    }
+
+    fn __rlshift__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "lshift")?,
+            other,
+            slf.as_any(),
+        )
+    }
+
+    fn __rshift__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "rshift")?,
+            slf.as_any(),
+            other,
+        )
+    }
+
+    fn __rrshift__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(
+            python!(slf.py(), "operator", "rshift")?,
+            other,
+            slf.as_any(),
+        )
+    }
+
+    fn __and__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "and_")?, slf.as_any(), other)
+    }
+
+    fn __rand__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "and_")?, other, slf.as_any())
+    }
+
+    fn __or__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "or_")?, slf.as_any(), other)
+    }
+
+    fn __ror__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "or_")?, other, slf.as_any())
+    }
+
+    fn __xor__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "xor")?, slf.as_any(), other)
+    }
+
+    fn __rxor__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        binary(python!(slf.py(), "operator", "xor")?, other, slf.as_any())
+    }
+
+    fn __pow__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+        modulo: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = modulo;
+        binary(python!(slf.py(), "operator", "pow")?, slf.as_any(), other)
+    }
+
+    fn __rpow__<'py>(
+        slf: &Bound<'py, Self>,
+        other: &Bound<'py, PyAny>,
+        modulo: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let _ = modulo;
+        binary(python!(slf.py(), "operator", "pow")?, other, slf.as_any())
+    }
+
+    fn __neg__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        wrapped(Array::view(slf)?.neg()?)
+    }
+
+    fn __pos__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        wrapped(Array::view(slf)?.pos()?)
+    }
+
+    fn __abs__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        wrapped(Array::view(slf)?.abs()?)
+    }
+
+    fn __invert__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        wrapped(Array::view(slf)?.bitnot()?)
+    }
+
+    fn __bool__(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        Array::view(slf)?.is_truthy()
+    }
+
+    fn __float__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        python!(slf.py(), "builtins", "float")?.call1((Array::view(slf)?,))
+    }
+
+    fn __int__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        python!(slf.py(), "builtins", "int")?.call1((Array::view(slf)?,))
+    }
+
+    fn __complex__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        python!(slf.py(), "builtins", "complex")?.call1((Array::view(slf)?,))
+    }
+
+    fn __index__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        python!(slf.py(), "operator", "index")?.call1((Array::view(slf)?,))
+    }
+
+    fn __iter__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(Array::view(slf)?.try_iter()?.into_any())
+    }
+
+    fn __hash__(&self) -> PyResult<isize> {
+        Err(PyTypeError::new_err("unhashable type: 'daso3.Array'"))
+    }
+
+    /// numpy's array attributes and methods, on a view, their arrays wrapped.
+    fn __getattr__<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        if name.starts_with("__") {
+            let msg = format!("'daso3.Array' object has no attribute '{name}'");
+            return Err(pyo3::exceptions::PyAttributeError::new_err(msg));
+        }
+        let found = Array::view(slf)?.getattr(name)?;
+        match found.is_callable() {
+            true => Ok(Bound::new(slf.py(), Forward::of(found))?.into_any()),
+            false => wrapped(found),
+        }
+    }
+
+    fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        let shown = Array::view(slf)?.repr()?.to_string();
+        Ok(format!("daso3.{}", shown.replacen("array", "Array", 1)))
+    }
+
+    fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
+        Ok(Array::view(slf)?.str()?.to_string())
+    }
+
+    /// An array pickles as a numpy copy of its values.
+    fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
+        let py = slf.py();
+        let rebuild = py.import("daso3._engine")?.getattr("as_array")?;
+        let values = numpy(py)?.getattr("array")?.call1((Array::view(slf)?,))?;
+        PyTuple::new(py, [rebuild, PyTuple::new(py, [values])?.into_any()])
+    }
+}

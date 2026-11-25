@@ -6,6 +6,7 @@
 #[macro_use]
 mod py;
 
+mod array;
 mod buffer;
 mod convert;
 pub mod coord;
@@ -33,6 +34,11 @@ use pyo3::prelude::*;
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", daso3_core::version::VERSION)?;
     m.add_class::<buffer::Bytes>()?;
+    m.add_class::<array::Array>()?;
+    m.add_class::<array::Namespace>()?;
+    m.add_class::<array::Forward>()?;
+    m.add_function(wrap_pyfunction!(array::as_array, m)?)?;
+    m.add_function(wrap_pyfunction!(array::register_kernels, m)?)?;
     m.add_class::<coord::Coord>()?;
     m.add_class::<string::StringCoord>()?;
     m.add_class::<manager::Manager>()?;

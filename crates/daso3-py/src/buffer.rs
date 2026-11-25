@@ -5,6 +5,7 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
+use daso3_core::kernels::dense::reach;
 use daso3_core::values::store::Buffer;
 use numpy::npyffi::{
     _PyArray_GET_ITEM_DATA, NPY_ARRAY_WRITEABLE, NpyTypes, PY_ARRAY_API, get_type_object,
@@ -70,21 +71,6 @@ pub fn view<'py>(
         }
         Ok(array)
     }
-}
-
-/// The byte range an array's elements span from its first: the lowest
-/// start and the highest end.
-pub fn reach(item: usize, shape: &[usize], strides: &[isize]) -> (isize, isize) {
-    if shape.contains(&0) {
-        return (0, 0);
-    }
-    let (mut low, mut high) = (0isize, item as isize);
-    for (&n, &s) in shape.iter().zip(strides) {
-        let span = (n as isize - 1) * s;
-        low += span.min(0);
-        high += span.max(0);
-    }
-    (low, high)
 }
 
 /// An array's first element, shape, byte strides and whether it is

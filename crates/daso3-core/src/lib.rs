@@ -7,6 +7,7 @@ pub mod error;
 pub mod ids;
 pub mod index;
 pub mod io;
+pub mod kernels;
 pub mod lazy;
 pub mod manager;
 pub mod plan;

@@ -84,3 +84,4 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 - Boundary tests pass for the MVP API.
 - The ledger tracks daso3 against dascore dev, with no regressions.
 - Lines of Python in `python/daso3`.
+- Memory per lazy member stays near today's: about 26 bytes for an array built from columns and 9 for an index-backed member, at 1e6 members (Derrick, 2026-11-25: "just don't let it balloon too much from here"); a stage that raises it by more than about 20% says why.

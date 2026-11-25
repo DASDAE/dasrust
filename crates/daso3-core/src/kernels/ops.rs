@@ -167,7 +167,8 @@ impl Step {
     pub fn accepts(&self, shape: &[usize], float: Float) -> bool {
         match self {
             Step::Filter { axis, sections } => {
-                sections.fits(shape[*axis]) && sections.single == (float == Float::F32)
+                let real = !float.is_complex();
+                real && sections.fits(shape[*axis]) && sections.single == (float == Float::F32)
             }
             Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
             _ => !float.is_complex(),

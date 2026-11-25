@@ -13,7 +13,7 @@ use super::dense::Dense;
 
 /// A float type the kernels compute in: numpy's float32 and float64.
 pub trait Sample:
-    Float + arrow_buffer::ArrowNativeType + ZeroBits + Send + Sync + Debug + 'static
+    Float + arrow_buffer::ArrowNativeType + Plain + Send + Sync + Debug + 'static
 {
     fn wide(self) -> f64;
     fn narrow(value: f64) -> Self;
@@ -43,7 +43,7 @@ impl Sample for f64 {
 /// axis included; None where they are not `T`'s to read in place (another
 /// item size, misaligned), or samples share bytes (a broadcast, a sliding
 /// window), whose order numpy's kernels take from the copies they make.
-pub fn view<T: Copy>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
+pub fn view<T: Plain>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     let item = size_of::<T>() as isize;
     if dense.itemsize != item as usize || !(dense.ptr() as usize).is_multiple_of(align_of::<T>()) {
         return None;
@@ -66,8 +66,8 @@ pub fn view<T: Copy>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
         .collect();
     let shape = IxDyn(&dense.shape).strides(IxDyn(&steps));
     // SAFETY: the elements lie in the buffer (`Dense::viewing`), aligned
-    // and of T's size, and the buffer is never written; an empty array
-    // reads none.
+    // and of T's size, any bytes of which are a T (`Plain`), and the buffer
+    // is never written; an empty array reads none.
     let mut out: ArrayViewD<'_, T> = unsafe { ArrayViewD::from_shape_ptr(shape, first.cast()) };
     for (axis, &s) in dense.strides.iter().enumerate() {
         if s < 0 {
@@ -150,7 +150,7 @@ pub fn like<T: Sample>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
 
 /// A new array of `shape` whose axes lie in memory in `order`, slowest
 /// first.
-pub fn laid<T: ZeroBits>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
+pub fn laid<T: Plain>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
     let permuted: Vec<usize> = order.iter().map(|&a| shape[a]).collect();
     let mut inverse = vec![0; order.len()];
     for (at, &a) in order.iter().enumerate() {
@@ -161,24 +161,26 @@ pub fn laid<T: ZeroBits>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
     laid.permuted_axes(IxDyn(&inverse))
 }
 
-/// A sample type whose bytes all zero are its zero: the floats and complex
-/// floats the kernels make.
+/// A sample type any bytes of its size are a value of, all-zero bytes its
+/// zero: the floats and complex floats the kernels read and make.
 ///
 /// # Safety
-/// All-zero bytes are a valid value of the type, and it is zero.
-pub unsafe trait ZeroBits: Copy {}
+/// Every bit pattern of the type's size is a valid value, and all-zero
+/// bytes are zero.
+pub unsafe trait Plain: Copy {}
 
-// SAFETY: IEEE 754 zero is all-zero bits, and a complex is two floats.
-unsafe impl ZeroBits for f32 {}
+// SAFETY: every bit pattern is a float (NaN among them), IEEE 754 zero is
+// all-zero bits, and a complex is two floats.
+unsafe impl Plain for f32 {}
 // SAFETY: as above.
-unsafe impl ZeroBits for f64 {}
+unsafe impl Plain for f64 {}
 // SAFETY: as above.
-unsafe impl<T: ZeroBits> ZeroBits for Complex<T> {}
+unsafe impl<T: Plain> Plain for Complex<T> {}
 
 /// `n` zeros, from memory the system hands over zeroed (fresh pages, which
 /// nothing writes until the kernel does), asking for huge pages where it is
 /// large, as numpy asks for its arrays'.
-fn zeros<T: ZeroBits>(n: usize) -> Vec<T> {
+fn zeros<T: Plain>(n: usize) -> Vec<T> {
     let layout = std::alloc::Layout::array::<T>(n).expect("a size the system can hold");
     if layout.size() == 0 {
         return vec![];
@@ -188,7 +190,7 @@ fn zeros<T: ZeroBits>(n: usize) -> Vec<T> {
     if ptr.is_null() {
         std::alloc::handle_alloc_error(layout);
     }
-    // SAFETY: the allocation holds `n` samples, each zero (`ZeroBits`).
+    // SAFETY: the allocation holds `n` samples, each zero (`Plain`).
     unsafe {
         super::dense::advise_huge(ptr, layout.size());
         Vec::from_raw_parts(ptr.cast::<T>(), n, n)

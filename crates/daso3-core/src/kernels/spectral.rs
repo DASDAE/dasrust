@@ -161,15 +161,16 @@ impl Spectral {
                         scratch,
                         ..
                     } = b;
-                    // scaled by the step as it is copied in (scipy scales the
-                    // spectrum: the same within the bound, a pass fewer)
                     input[..pad.0].fill(T::zero());
                     input[pad.0 + n..].fill(T::zero());
-                    let into = &mut input[pad.0..pad.0 + n];
-                    into.iter_mut().zip(lane).for_each(|(i, v)| *i = *v * step);
+                    input[pad.0..pad.0 + n].copy_from_slice(lane);
+                    // scaled by the step once transformed, as scipy scales it
+                    // (before, a product could fall below the floats)
+                    let scaled = |c: Complex<T>| Complex::new(c.re * step, c.im * step);
                     // one-sided, straight into the lane
                     if *real {
                         (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
+                        out.iter_mut().for_each(|c| *c = scaled(*c));
                         return;
                     }
                     (forward.process_with_scratch(input, half, scratch)).expect("the lengths");
@@ -177,7 +178,7 @@ impl Spectral {
                     // a real input's, then centred
                     for k in 0..m {
                         let c = half.get(k).copied().unwrap_or_else(|| half[m - k].conj());
-                        out[(k + m / 2) % m] = c;
+                        out[(k + m / 2) % m] = scaled(c);
                     }
                 });
                 Some(complex_dense_of(out))
@@ -369,11 +370,11 @@ fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
 }
 
 /// A complex sample's magnitude: the root of its sum of squares, `hypot`
-/// where that sum overflows or underflows.
+/// where that sum overflows or falls below the normal numbers.
 fn magnitude<T: Sample>(c: Complex<T>) -> T {
-    let root = (c.re * c.re + c.im * c.im).sqrt();
-    match root.is_normal() {
-        true => root,
+    let squares = c.re * c.re + c.im * c.im;
+    match squares.is_normal() {
+        true => squares.sqrt(),
         false => c.re.hypot(c.im),
     }
 }

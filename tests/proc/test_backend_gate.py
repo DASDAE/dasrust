@@ -20,7 +20,8 @@ from test_spectral import FFT_EPSILONS
 
 # The forms whose engine kernel is held to a bound rather than to dascore's
 # bits: a linear detrend (test_kernels.py states why), and the transforms
-# (test_spectral.py), in epsilons times log2 of the longest axis.
+# (test_spectral.py), each lane along the transformed axis by its own
+# largest magnitude and length.
 DETRENDS = frozenset({("detrend", "linear"), ("detrend", "other")})
 TRANSFORMS = frozenset({"dft", "idft", "hilbert", "envelope"})
 
@@ -29,7 +30,16 @@ def bound_of(name, form):
     """The kind of bound a form is held to, None for dascore's bits."""
     if (name, form) in DETRENDS:
         return "detrend"
-    return "fft" if name in TRANSFORMS else None
+    if name in TRANSFORMS:
+        return "fft-other" if form == "other" else "fft-time"
+    return None
+
+
+def transformed_axis(patch, kind):
+    """The axis a transform form worked along: time, or the other one."""
+    names = [d.removeprefix("ft_") for d in patch.dims]
+    other = next((d for d in names if d != "time"), "time")
+    return names.index("time" if kind == "fft-time" else other)
 
 
 def read_by_arrow(data) -> np.ndarray | None:
@@ -63,14 +73,17 @@ def bounded(out, reference, kind):
     """The engine's result, within the bound of numpy's, holding numpy's data."""
     got, expected = np.asarray(out.data), np.asarray(reference.data)
     finite = np.isfinite(expected)
-    scale = np.max(np.abs(expected[finite]), initial=0.0)
-    epsilons = DETREND_EPSILONS
-    if kind == "fft":
-        epsilons = FFT_EPSILONS * max(1.0, np.log2(max(expected.shape)))
+    magnitudes = np.where(finite, np.abs(expected), 0)
+    scale, epsilons = np.max(magnitudes, initial=0.0), DETREND_EPSILONS
+    if kind.startswith("fft"):
+        axis = transformed_axis(reference, kind)
+        scale = np.max(magnitudes, axis=axis, keepdims=True, initial=0.0)
+        epsilons = FFT_EPSILONS * max(1.0, np.log2(expected.shape[axis]))
     bound = epsilons * np.finfo(expected.dtype).eps * scale
     assert got.dtype == expected.dtype
     np.testing.assert_array_equal(got[~finite], expected[~finite])
-    assert np.all(np.abs(got[finite] - expected[finite]) <= bound)
+    within = np.abs(got - expected) <= bound
+    assert np.all(within[finite])
     # inside an operation, so the attrs still describe the data
     with operation_context():
         return out.update(data=reference.data)

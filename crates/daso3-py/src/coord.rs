@@ -442,6 +442,37 @@ macro_rules! doc_url {
 
 #[pymethods]
 impl Coord {
+    /// A coordinate of these runs over the arrays their labels window, as
+    /// dascore's model builds one from `runs`, `sources`, `dtype`, `units`
+    /// and `step`, other fields ignored. See
+    /// <https://dascore.org/api/dascore/core/coords/NumericCoord.html>.
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn __new__(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Coord> {
+        let given = |name: &str| -> PyResult<Option<Bound<'_, PyAny>>> {
+            let found = kwargs.map(|k| k.get_item(name)).transpose()?.flatten();
+            Ok(found.filter(|v| !v.is_none()))
+        };
+        let runs = given("runs")?.unwrap_or_else(|| PyTuple::empty(py).into_any());
+        let sources = given("sources")?.unwrap_or_else(|| PyDict::new(py).into_any());
+        let dtype = given("dtype")?
+            .map(|d| edge::dtype(&d))
+            .transpose()?
+            .flatten();
+        let units = given("units")?
+            .map(|u| edge::units(&u))
+            .transpose()?
+            .flatten();
+        built(
+            py,
+            &runs,
+            &sources,
+            dtype.as_ref(),
+            units,
+            given("step")?.as_ref(),
+        )
+    }
+
     /// The labels, as a read-only array.
     #[doc = doc_url!("values")]
     #[getter]
@@ -1561,12 +1592,27 @@ pub fn coord_new(
     units: Option<String>,
     step: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Coord> {
+    let dtype = dtype.filter(|d| !d.is_none());
+    built(py, runs, sources, dtype, units.map(Arc::from), step)
+}
+
+/// The coordinate of these runs, refused as dascore's model validator
+/// refuses it.
+fn built(
+    py: Python<'_>,
+    runs: &Bound<'_, PyAny>,
+    sources: &Bound<'_, PyAny>,
+    dtype: Option<&Bound<'_, PyAny>>,
+    units: Option<Arc<str>>,
+    step: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Coord> {
     let runs = view::runs_in(runs, sources)?;
-    let dtype = dtype.filter(|d| !d.is_none()).map(dtype_in).transpose()?;
+    let dtype = dtype.map(dtype_in).transpose()?;
     let step = step_in(step)?;
-    let units = units.map(Arc::from);
     let out = engine(py, None, 0, || {
-        NumericCoord::new(runs, dtype, units, step.and_then(|s| s.num()))?.stating(step)
+        NumericCoord::new(runs, dtype, units, step.and_then(|s| s.num()))
+            .map_err(Error::validated)?
+            .stating(step)
     })?;
     Ok(Coord::new(Arc::new(out)))
 }

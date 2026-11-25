@@ -17,7 +17,7 @@ use daso3_core::coords::run::Run;
 use daso3_core::coords::window::Window;
 use daso3_core::error::Error;
 use daso3_core::values::{Num, Store};
-use pyo3::exceptions::{PyImportError, PyTypeError};
+use pyo3::exceptions::PyImportError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -269,8 +269,11 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
             opt_num(Some(&field("stop")?))?,
         )));
     }
-    let kind = run.get_type().name()?;
-    Err(PyTypeError::new_err(format!("no run is a {kind}")))
+    let msg = format!(
+        "Runs must be a Grid, Labels or Blank, got {}.",
+        run.get_type().repr()?
+    );
+    Err(fail(Error::coord(msg)))
 }
 
 /// Runs (dascore's, their dumps, or arrays to store; one of them alone too)

@@ -7,6 +7,7 @@ import pickle
 
 import numpy as np
 import pytest
+from dascore.core.coords import Blank, Grid, Labels
 
 from boundary import both
 
@@ -65,3 +66,35 @@ class TestPickles:
             return pickle.loads(pickle.dumps(out)).coords
 
         both(round_trip)
+
+
+class TestNumericCoordBuilt:
+    """`NumericCoord(runs=...)` builds as dascore's model does."""
+
+    LABELS = np.array([1.0, 2.0, 4.5])
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"runs": (LABELS,), "units": "m"},
+            {"runs": (LABELS, np.array([7.0, 8.0])), "shape": (9,), "extra": 1},
+            {
+                "runs": [Grid(origin=0, step_num=1, step_den=1, count=3)],
+                "dtype": "int64",
+            },
+            {
+                "runs": (Labels(id="a", count=2, offset=1, stride=1),),
+                "sources": {"a": LABELS},
+            },
+            {"runs": (Blank((2,)),), "step": 0.5},
+            {"runs": (LABELS,), "step": 7.0, "dtype": ""},
+            {"runs": ()},
+            {"runs": ("not a run",), "dtype": np.float64},
+            {"runs": (Grid(origin=0, step_num=1, step_den=1, count=3),)},
+            {"runs": (Labels(id="a", count=2, offset=0, stride=1),)},
+            {},
+        ],
+    )
+    def test_built(self, kwargs):
+        """Each builds, or is refused, as in dascore."""
+        both(lambda dc: dc.core.NumericCoord(**kwargs))

@@ -181,3 +181,29 @@ class TestDasdaeTags:
     def test_read_both_ways(self, written, writer):
         """Each library reads the file either wrote."""
         both(lambda dc: dc.read(written[writer]))
+
+
+class TestUpdateClient:
+    """An update hands a client's map batches of paths, as dascore does."""
+
+    def test_batches_hold_paths(self, tmp_path):
+        """Each batch holds the files as paths."""
+
+        class Client:
+            def __init__(self):
+                self.batches = []
+
+            def map(self, func, iterable):
+                for batch in iterable:
+                    self.batches.append(batch)
+                    yield func(batch)
+
+        def update(dc):
+            path = tmp_path / dc.__name__
+            path.mkdir()
+            dc.get_example_patch().io.write(path / "p.h5", "DASDAE")
+            client = Client()
+            dc.spool(path).update(progress=False, client=client)
+            return [[type(x).__name__, x.name] for b in client.batches for x in b]
+
+        both(update)

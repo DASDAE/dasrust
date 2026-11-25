@@ -3,6 +3,8 @@ Boundary tests for the bugs dascore's own suite found with daso3 in its
 place (H1b): each compares daso3 with dascore at the pin.
 """
 
+import pickle
+
 import numpy as np
 import pytest
 
@@ -47,3 +49,19 @@ class TestZarrAppend:
             return dc.read(path)
 
         assert len(both(extend).value) == 1
+
+
+class TestPickles:
+    """A pickle gives back what was pickled."""
+
+    def test_scalar_patch(self):
+        """A patch indexed to a scalar keeps its 0-d coordinates."""
+
+        def round_trip(dc):
+            data = np.arange(6.0).reshape(2, 3)
+            coords = {"distance": [0, 1], "time": [0.0, 1.0, 2.0]}
+            patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+            out = patch.isel(distance=1, time=2)
+            return pickle.loads(pickle.dumps(out)).coords
+
+        both(round_trip)

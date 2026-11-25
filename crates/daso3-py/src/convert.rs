@@ -129,12 +129,8 @@ pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> 
     if array.cast::<PyUntypedArray>()?.is_c_contiguous() && !writeable {
         return store_held(array, Some(id));
     }
-    let mut copy = numpy(array.py())?
-        .getattr("ascontiguousarray")?
-        .call1((array,))?;
-    if copy.is(array) {
-        copy = copy.call_method0("copy")?;
-    }
+    // ndarray.copy is C-ordered and, unlike ascontiguousarray, keeps a 0-d shape
+    let copy = array.call_method0("copy")?;
     copy.getattr("flags")?.setattr("writeable", false)?;
     store_held(&copy, Some(id))
 }

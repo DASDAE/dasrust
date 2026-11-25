@@ -1005,11 +1005,19 @@ fn loaded<'py>(
             None => super::load::patch(py, parent, &plan.rows, m.row)?,
         };
         patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
-        // a piece is cut on the other dimensions its windows bound
+        // a piece is cut on the other dimensions its windows bound, where
+        // its trim does not span what loaded (`_plan_trim_kwargs`)
         for t in plan.trims(m) {
             if planned.windows.as_ref().is_some_and(|w| w.contains(&t.dim)) {
-                let ranges = PyDict::new(py);
                 let ends = trims.get_item(&t.dim)?.expect("a trim of the member");
+                let coord = patch.call_method1("get_coord", (&t.dim,))?;
+                let (lo, hi) = (ends.get_item(0)?, ends.get_item(1)?);
+                if coord.len()? == 0
+                    || (lo.le(coord.call_method0("min")?)? && hi.ge(coord.call_method0("max")?)?)
+                {
+                    continue;
+                }
+                let ranges = PyDict::new(py);
                 ranges.set_item(
                     &t.dim,
                     PyTuple::new(py, ends.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,

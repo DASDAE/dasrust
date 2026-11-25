@@ -5,6 +5,7 @@ windows, each compared with dascore at the pin.
 
 import pickle
 import shutil
+from collections import UserDict
 
 import dascore
 import numpy as np
@@ -260,4 +261,60 @@ class TestRiderReplan:
             view = merged.select(time=(ms, ms))
             return _seen(view.chunk(time=None)), _seen(view.fill_gaps(time=0.002))
 
+        both(run)
+
+
+class TestReviewMv3:
+    """The counterpart review's findings on explicit windows."""
+
+    def test_open_window_keeps_nan_labels(self):
+        """A piece whose window spans a dimension another piece cuts keeps
+        all its samples there, NaN labels too.
+        """
+
+        def run(dc):
+            patch = dc.Patch(
+                data=np.arange(9).reshape(3, 3),
+                coords={"x": np.arange(3), "y": np.array([0.0, np.nan, 2.0])},
+                dims=("x", "y"),
+            )
+            spans = np.array([[None, None], [0, 0]], dtype=object)
+            return _seen(dc.spool([patch]).select(x=[[0, 1], [0, 1]], y=spans))
+
+        both(run)
+
+    def test_margin_from_the_loaded_step(self):
+        """Sample bounds take the step of the coordinate as it loads."""
+
+        def run(dc):
+            x = dc.get_coord(data=np.array([0.0, 1.0, 2.0, 4.0]), snap=False)
+            patch = dc.Patch(data=np.arange(4.0), coords={"x": x}, dims=("x",))
+            spool = dc.spool([patch]).select(x=(0.0, 2.0))
+            return _seen(spool.select(x=[[1.0 + 5e-10, 2.0]]))
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"_coords": "UserDict"},
+            {"_attrs": {"tag": "random"}, "_coords": {"distance": DISTANCES}},
+            {"_attrs": {"distance": 1}, "_coords": {"distance": DISTANCES}},
+        ],
+    )
+    def test_namespaces(self, kwargs):
+        """Windows in any mapping, beside attrs, conflicts refused."""
+        if kwargs.get("_coords") == "UserDict":
+            kwargs = {"_coords": UserDict({"distance": DISTANCES})}
+        both(lambda dc: _seen(_gappy(dc, "memory", None).select(**kwargs)))
+
+    @pytest.mark.parametrize("name", ["duration_on_time", "string_on_numbers"])
+    def test_failure_kept_until_asked(self, name):
+        """A planning failure raises when the pieces are first asked for."""
+
+        def run(dc):
+            pieces = WINDOWS[name](_gappy(dc, "memory", None))
+            return len(pieces)
+
+        both(lambda dc: WINDOWS[name](_gappy(dc, "memory", None)) is not None)
         both(run)

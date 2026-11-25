@@ -28,19 +28,29 @@ use crate::errors::dascore;
 pub fn of<'py>(
     py: Python<'py>,
     names: &super::select::Names,
-    coords: Option<&Bound<'py, PyAny>>,
+    (attrs, coords): (Option<&Bound<'py, PyAny>>, Option<&Bound<'py, PyAny>>),
     kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let looks = python!(py, "dascore.utils.explicit_ranges", "looks_explicit")?;
+    // the names `_coords` tags, and the values it maps, of any mapping
+    let tagged: HashSet<String> = python!(py, "dascore.utils.pd", "selector_spec_names")?
+        .call1((coords,))?
+        .extract()?;
+    let raw = kwargs.copy()?;
+    let mapping = python!(py, "collections.abc", "Mapping")?;
+    if let Some(c) = coords
+        && c.is_instance(mapping)?
+    {
+        for item in c.call_method0("items")?.try_iter()? {
+            let (k, v): (Bound<'py, PyAny>, Bound<'py, PyAny>) = item?.extract()?;
+            raw.set_item(k.str()?, v)?;
+        }
+    }
     let mut possible = false;
-    let given = coords.and_then(|c| c.cast::<PyDict>().ok());
-    let tagged = given
-        .iter()
-        .flat_map(|c| c.iter())
-        .map(|(k, v)| (k, v, true));
-    for (k, v, tagged) in kwargs.iter().map(|(k, v)| (k, v, false)).chain(tagged) {
+    for (k, v) in raw.iter() {
         let name: String = k.str()?.extract()?;
-        let coordinate = tagged || (names.coords.contains(&name) && !names.attrs.contains(&name));
+        let coordinate = tagged.contains(&name)
+            || (names.coords.contains(&name) && !names.attrs.contains(&name));
         let empty = v.cast::<pyo3::types::PyList>().is_ok_and(|l| l.is_empty())
             || v.cast::<PyTuple>().is_ok_and(|t| t.is_empty());
         possible |= coordinate && !empty && looks.call1((&v,))?.is_truthy()?;
@@ -49,7 +59,7 @@ pub fn of<'py>(
         return Ok(None);
     }
     let call = PyDict::new(py);
-    call.set_item("_attrs", py.None())?;
+    call.set_item("_attrs", attrs)?;
     call.set_item("_coords", coords)?;
     call.set_item("kwargs", kwargs)?;
     let resolved = python!(py, "dascore.utils.pd", "resolve_selector_namespaces")?
@@ -269,13 +279,8 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
                 );
                 return Err(dascore(py, "MissingPatchError", msg));
             };
-            let step =
-                rel.coords_named(x)
-                    .find(|c| c.held(p.row))
-                    .and_then(|c| match c.step.get(p.row) {
-                        Some(End::Num(s)) => Some(s),
-                        _ => None,
-                    });
+            // the step of the coordinate as it loads, which the row may not state
+            let step = coord.step.map(|n| n.as_f64());
             let labels = coord
                 .labels()
                 .map_err(|e| crate::errors::to_py(py, e, None))?;

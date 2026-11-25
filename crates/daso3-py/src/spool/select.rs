@@ -497,7 +497,7 @@ pub fn spool_select<'py>(
     let s = s.get();
     let names = Names::of(py, s)?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
-    if let Some(found) = super::windows::of(py, &names, _coords, &kwargs)? {
+    if let Some(found) = super::windows::of(py, &names, (_attrs, _coords), &kwargs)? {
         return super::windows::select(
             spool,
             (_attrs, _coords),

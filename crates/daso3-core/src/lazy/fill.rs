@@ -214,7 +214,9 @@ impl Prepared {
             }
             Ok(())
         };
-        if work.native_bytes < INLINE_BYTES && work.bands.len() <= 1 {
+        // one band runs here where it is small or the host has nothing to
+        // read beside it: the pool would only add a hand-off
+        if work.bands.len() <= 1 && (work.native_bytes < INLINE_BYTES || work.tasks.is_empty()) {
             (0..work.bands.len()).for_each(natives);
             serve_all(host)?;
         } else {

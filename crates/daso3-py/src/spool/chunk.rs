@@ -40,9 +40,6 @@ pub struct Planned {
     pub outer: Py<PyTuple>,
     /// The merge's options, for a chunk.
     pub merge: Py<PyDict>,
-    /// The spool a fill was made of (`Spool.fill_gaps`), which a chunk
-    /// along its dimension plans over again.
-    pub fill: Option<Py<PyAny>>,
 }
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -229,7 +226,6 @@ pub fn spool_chunk<'py>(
         ));
     }
     let s = state(spool)?;
-    s.get().check(py)?;
     if kwargs.len() != 1 {
         return Err(param(format!(
             "Chunking only supported along one dimension. You passed kwargs: {}",
@@ -257,7 +253,7 @@ pub fn spool_chunk<'py>(
     {
         let fill = Fill {
             value: merge.as_any().get_item("fill_value")?,
-            origin: None,
+            pending: None,
         };
         let keep_partial = keep_partial.map(|k| k.is_truthy()).transpose()?;
         return plan_chunk(
@@ -271,6 +267,7 @@ pub fn spool_chunk<'py>(
             Some(fill),
         );
     }
+    s.get().check(py)?;
     let keep_partial = keep_partial
         .map(|k| k.is_truthy())
         .transpose()?
@@ -287,12 +284,11 @@ pub fn spool_chunk<'py>(
     )
 }
 
-/// A fill's options, which its plan's outputs load with.
+/// A fill's options, which its plan's outputs load with: its value, and
+/// for `fill_gaps` itself, what a chunk of it plans over again.
 pub struct Fill<'py> {
     pub value: Bound<'py, PyAny>,
-    /// The spool `fill_gaps` was asked of, which a chunk of the fill along
-    /// its dimension plans over again.
-    pub origin: Option<Py<PyAny>>,
+    pub pending: Option<Arc<super::fill::Pending>>,
 }
 
 /// The spool a chunk of `s` along `name` plans over, and the fill's
@@ -303,17 +299,12 @@ fn fill_of<'py>(
     s: &State,
     name: &str,
 ) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyDict>)>> {
-    let Source::Plan(planned) = &s.source else {
+    let Some(p) = s.pending.as_ref().filter(|p| p.dim == name) else {
         return Ok(None);
     };
-    let Some(origin) = &planned.fill else {
-        return Ok(None);
-    };
-    let merge = planned.merge.bind(py);
+    let merge = p.merge.bind(py);
     let raise = merge.as_any().get_item("conflict")?.eq("raise")?;
-    let plain = !s.is_view() && s.residuals.bind(py).is_empty();
-    Ok((plain && raise && planned.plan.dim == name)
-        .then(|| (origin.bind(py).clone(), merge.clone())))
+    Ok(raise.then(|| (p.origin.bind(py).clone(), merge.clone())))
 }
 
 /// The plan of a chunk along `name`, its options resolved as dascore's
@@ -537,14 +528,14 @@ pub fn plan_chunk<'py>(
         parent: over.parent,
         outer: over.outer,
         merge: merge_kwargs.unbind(),
-        fill: fill.and_then(|f| f.origin),
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
-    let out = State::new(
+    let mut out = State::new(
         view,
         Source::Plan(Arc::new(source)),
         PyTuple::empty(py).unbind(),
     );
+    out.pending = fill.and_then(|f| f.pending);
     spool_of(spool, out)
 }
 
@@ -1596,7 +1587,6 @@ pub fn spool_concatenate<'py>(
         parent: over.parent,
         outer: over.outer,
         merge: PyDict::new(py).unbind(),
-        fill: None,
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(

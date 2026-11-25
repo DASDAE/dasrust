@@ -76,6 +76,9 @@ pub struct State {
     /// Whether a patch was read by its position, after which dascore's
     /// catalog projects every row to read one (`_item_read_revision`).
     item_read: AtomicBool,
+    /// For a spool `fill_gaps` made, not its views: what a chunk along the
+    /// fill's dimension plans over again (`_PendingFill`).
+    pub pending: Option<Arc<fill::Pending>>,
 }
 
 #[pymethods]
@@ -112,6 +115,7 @@ impl State {
             viewed: Arc::new(AtomicBool::new(false)),
             is_view: false,
             item_read: AtomicBool::new(false),
+            pending: None,
         }
     }
 
@@ -165,6 +169,7 @@ impl State {
             viewed: self.viewed.clone(),
             is_view: true,
             item_read: AtomicBool::new(false),
+            pending: None,
         }
     }
 

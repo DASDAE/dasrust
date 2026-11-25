@@ -77,7 +77,9 @@ pub fn source<'py>(
             let origin = u.origins[(row - 1) as usize];
             let (part, rows) = &u.parts[origin.part];
             // a part with selections loads under them, as its identity
-            // plan does; any other is its sources' rows
+            // plan does; any other is its sources' rows, trimmed only once
+            // a snap has moved them
+            let hints = hints.filter(|_| u.snap.is_none());
             let patch = if hints.is_some() && part.get().residuals.bind(py).is_empty() {
                 source(py, part.get(), rows, origin.row, hints)?
             } else {

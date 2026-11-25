@@ -106,7 +106,9 @@ impl<T: Label> Planner<T> {
                 continue;
             }
             let lat = &k.lat;
-            let (base, stride, den) = (lat.base_i[h], lat.stride_i[h], lat.den[h]);
+            // a frame holding integers in floats keeps no integer lattice
+            let at = |v: &Vec<i64>| v.get(h).copied().unwrap_or(0);
+            let (base, stride, den) = (at(&lat.base_i), at(&lat.stride_i), at(&lat.den));
             let grid = if den > 1 && stride > 0 && sign[h] > 0 {
                 // its own fractional grid
                 let g = ExactGrid::new(
@@ -115,7 +117,7 @@ impl<T: Label> Planner<T> {
                     den.into(),
                     size,
                     0,
-                    lat.phase[h].into(),
+                    at(&lat.phase).into(),
                 )?;
                 g.sliced(g.index_of(origin.as_i128(), true), 1, size)?
             } else {

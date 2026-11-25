@@ -2,6 +2,8 @@
 //! given are filled, planned as chunk plans (each stretch on its first
 //! row's grid); its outputs load as dascore's `fill_on_grid` fills them.
 
+use std::sync::Arc;
+
 use daso3_core::plan::chunk::Stretch;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
@@ -59,31 +61,76 @@ pub fn spool_fill_gaps<'py>(
         Some(x) => x,
         None => python!(py, "numpy", "nan")?.clone(),
     };
+    let conflict = conflict.unwrap_or_else(|| pyo3::types::PyString::new(py, "raise").into_any());
     // a later segment moves onto the grid by under half a step
     let max_shift = 0.5f64.next_down().into_pyobject(py)?.into_any();
+    let merge = PyDict::new(py);
+    merge.set_item("tolerance", &tolerance)?;
+    merge.set_item("conflict", &conflict)?;
+    merge.set_item("fill_value", &value)?;
+    merge.set_item("max_shift", &max_shift)?;
+    let pending = Arc::new(Pending {
+        origin: spool.clone().unbind(),
+        dim: dim.extract()?,
+        merge: merge.unbind(),
+    });
     let s = state(spool)?;
     let fill = Fill {
         value,
-        origin: Some(spool.clone().unbind()),
+        pending: Some(pending.clone()),
     };
     let planned = s.get().check(py).and_then(|()| {
         plan_chunk(
             spool,
             &s,
-            (dim.extract()?, py.None().into_bound(py)),
+            (pending.dim.clone(), py.None().into_bound(py)),
             (None, false),
-            conflict,
+            Some(conflict),
             (Some(tolerance), Some(max_shift)),
             (None, None),
             Some(fill),
         )
     });
-    // the fill is built when first asked for, so its failure is raised then
+    // the fill is built when first asked for, so its failure is raised
+    // then; a chunk of it plans the fill's files all the same
     planned.or_else(|e| {
         let mut out = s.get().derive(py, s.get().view.spec.clone(), None);
         out.failed = Some(e.value(py).clone().into_any().unbind());
+        out.pending = Some(pending);
         spool_of(spool, out)
     })
+}
+
+/// What a fill was asked (`_PendingFill`): the spool, the dimension and
+/// the merge's options, which a chunk of the fill along it plans with.
+pub struct Pending {
+    pub origin: Py<PyAny>,
+    pub dim: String,
+    pub merge: Py<PyDict>,
+}
+
+impl Pending {
+    /// As a pickle holds it.
+    pub fn as_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let items = [
+            self.origin.bind(py).clone(),
+            pyo3::types::PyString::new(py, &self.dim).into_any(),
+            self.merge.bind(py).clone().into_any(),
+        ];
+        PyTuple::new(py, items)
+    }
+
+    /// From a pickle's tuple, or None.
+    pub fn of(given: &Bound<'_, PyAny>) -> PyResult<Option<Pending>> {
+        if given.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Pending {
+            origin: given.get_item(0)?.unbind(),
+            dim: given.get_item(1)?.extract()?,
+            merge: given.get_item(2)?.cast_into::<PyDict>()?.unbind(),
+        }))
+    }
 }
 
 /// Output `output` of a fill: its members merged, filled as

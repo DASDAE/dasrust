@@ -18,6 +18,8 @@ DIMS = ("distance", "time")
 
 def _seen(spool):
     """A spool's length, contents and patches, each read now."""
+    if isinstance(spool, dascore.Patch):
+        return spool
     return len(spool), spool.get_contents(), list(spool)
 
 
@@ -123,7 +125,13 @@ class TestFillGaps:
     def test_fill_only_windows(self):
         """A window only of fill takes the stretch's dtype."""
         spool = lambda dc: _small(dc, [0.0, 10.0], [np.float64, np.int32])  # noqa
-        both(lambda dc: _seen(spool(dc).fill_gaps("time").chunk(time=3)))
+
+        def windows(dc):
+            chunked = spool(dc).fill_gaps("time").chunk(time=3)
+            # the int32 rows' own windows cannot hold the NaN they fill
+            return chunked.get_contents(), chunked[1], chunked[2]
+
+        both(windows)
         both(lambda dc: _seen(spool(dc).fill_gaps("time")))
 
     def test_integers_cannot_hold_nan(self):
@@ -182,3 +190,78 @@ class TestFillGaps:
     def test_class(self):
         """The method is daso3's."""
         assert "fill_gaps" in vars(daso3.Spool)
+
+
+class TestReviewMv2:
+    """The counterpart review's findings on the fill."""
+
+    def test_snap_then_chunk_trims_after_the_snap(self, tmp_path):
+        """A chunk of a snap trims each patch once it is snapped."""
+        path = tmp_path / "uneven.h5"
+        time = dascore.get_coord(data=np.array([0, 1.4, 2.1, 3.0]))
+        patch = dascore.Patch(
+            data=np.arange(4.0)[None],
+            coords={"distance": [0], "time": time},
+            dims=DIMS,
+        )
+        patch.io.write(path, "dasdae")
+        both(
+            lambda dc: _seen(
+                dc.spool(path, snap=False).snap_coords("time").chunk(time=2)
+            )
+        )
+
+    def test_pickled_view_of_a_fill(self):
+        """A pickled slice of a fill chunks only what it holds."""
+
+        def run(dc):
+            filled = _gappy(dc, "memory", None).fill_gaps(time=0.5)[1:2]
+            return _seen(pickle.loads(pickle.dumps(filled)).chunk(time=None))
+
+        both(run)
+
+    def test_failed_fill_chunks_with_its_own_conflict(self):
+        """A fill whose attrs conflict still chunks under another policy."""
+
+        def run(dc):
+            spool = _small(dc, [0.0, 5.0])
+            spool = dc.spool([p.update_attrs(gain=i) for i, p in enumerate(spool)])
+            return _seen(spool.fill_gaps("time").chunk(time=3, conflict="drop"))
+
+        both(run)
+
+    def test_integers_past_a_double(self):
+        """Integer labels past 2**53 fill."""
+
+        def run(dc):
+            x = dc.get_coord(start=2**53, step=4, shape=(3,))
+            patch = dc.Patch(data=np.arange(3.0), coords={"x": x}, dims=("x",))
+            return _seen(dc.spool([patch]).fill_gaps("x"))
+
+        both(run)
+
+    def test_fill_windows_take_hidden_rows_dtype(self):
+        """An all-fill window's dtype counts rows inside others too."""
+
+        def run(dc):
+            dtypes = [np.float32, np.float64, np.float32]
+            chunked = (
+                _small(dc, [0.0, 0.0, 10.0], dtypes).fill_gaps("time").chunk(time=3)
+            )
+            return chunked.get_contents(), chunked[1], chunked[2]
+
+        both(run)
+
+    def test_rider_of_nanoseconds(self):
+        """A rider over a few nanoseconds of a modern time stays."""
+
+        def run(dc):
+            time = np.datetime64("2020-01-01") + np.arange(3).astype("m8[ns]")
+            patch = dc.Patch(
+                data=np.arange(3.0),
+                coords={"time": time, "t2": ("time", np.arange(3))},
+                dims=("time",),
+            )
+            return _seen(dc.spool([patch]).fill_gaps("time"))
+
+        both(run)

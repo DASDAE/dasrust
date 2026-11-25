@@ -616,11 +616,18 @@ fn fill_held(plan: &crate::plan::chunk::Plan) -> Vec<(f64, f64)> {
         .enumerate()
         .map(|(j, o)| (o.id, j))
         .collect();
+    // ticks are subtracted as integers, which a float of a time rounds
+    let span = |lo: &Bound, hi: &Bound| match (lo, hi) {
+        (Bound::Ticks(a), Bound::Ticks(b)) => (*b as i128 - *a as i128) as f64,
+        (Bound::Num(a), Bound::Num(b)) => b - a,
+        _ => f64::NAN,
+    };
     let num = |b: &Bound| match b {
         Bound::Ticks(t) => *t as f64,
         Bound::Num(x) => *x,
         Bound::Str(_) => f64::NAN,
     };
+
     let mut out: Vec<(f64, f64)> = plan
         .outputs
         .iter()
@@ -632,10 +639,12 @@ fn fill_held(plan: &crate::plan::chunk::Plan) -> Vec<(f64, f64)> {
     for m in &plan.members {
         let j = at[&m.output];
         let o = &plan.outputs[j];
-        let (low, high) = (num(&m.lo).max(num(&o.lo)), num(&m.hi).min(num(&o.hi)));
+        use super::concat::{max_bound, min_bound};
+        let (low, high) = (max_bound(&m.lo, &o.lo), min_bound(&m.hi, &o.hi));
         let step = m.step.as_ref().map_or(f64::NAN, |s| num(s).abs());
-        if high >= low {
-            out[j].0 += ((high - low) / step).round_ties_even() + 1.0;
+        let width = span(&low, &high);
+        if width >= 0.0 {
+            out[j].0 += (width / step).round_ties_even() + 1.0;
         }
     }
     out

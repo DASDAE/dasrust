@@ -107,8 +107,8 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
             let parent = spool_of_rows(py, cls, planned.parent.get(), &kept.rows)?;
             let plan = PyBytes::new(py, &kept.encode());
             let (merge, outer) = (planned.merge.bind(py), planned.outer.bind(py));
-            let fill = planned.fill.as_ref().map(|x| x.bind(py));
-            ("plan", parent, plan, merge, outer, fill)
+            let pending = s.pending.as_ref().map(|p| p.as_tuple(py)).transpose()?;
+            ("plan", parent, plan, merge, outer, pending)
                 .into_pyobject(py)?
                 .into_any()
         }
@@ -316,7 +316,10 @@ pub fn spool_restore<'py>(
             ..Spec::default()
         },
     );
-    let state = State::new(view, source, residuals.unbind());
+    let mut state = State::new(view, source, residuals.unbind());
+    if tag == "plan" {
+        state.pending = super::fill::Pending::of(&given.get_item(5)?)?.map(Arc::new);
+    }
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
     Ok(out)
@@ -338,8 +341,5 @@ fn restore_plan(
         parent: state(&given.get_item(1)?)?.unbind(),
         merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
         outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
-        fill: Some(given.get_item(5)?)
-            .filter(|x| !x.is_none())
-            .map(Bound::unbind),
     })))
 }

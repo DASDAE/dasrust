@@ -624,6 +624,22 @@ impl<T: Label> Planner<T> {
         out
     }
 
+    /// Every row's dtype in a partition, kept or not.
+    fn part_dtypes(&self, part: usize) -> Vec<i64> {
+        let Some(dtype) = self.rows.dtype.as_ref() else {
+            return vec![];
+        };
+        let p = &self.parts;
+        let end = p.starts.get(part + 1).copied().unwrap_or(p.order.len());
+        let mut out: Vec<i64> = p.order[p.starts[part]..end]
+            .iter()
+            .map(|&i| dtype[i])
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The members of one partition's windows over its envelopes, for a
     /// partition with no grid (the interval path of `build_chunk_plan`).
     fn interval_slot(
@@ -1036,12 +1052,13 @@ impl<T: Label> Planner<T> {
                 } else {
                     Piece::Kept
                 });
-                // an all-fill window takes its stretch's dtype, not its donor's
-                let kept: Vec<usize> = match alone[w] {
-                    true => (self.kept.offsets[part]..self.kept.offsets[part + 1]).collect(),
-                    false => members.iter().map(|&m| pairs[m].1).collect(),
-                };
-                slot.dtypes.push(self.dtypes_of(part, &kept));
+                // an all-fill window takes its stretch's dtype, rows wholly
+                // inside others included, not its donor's
+                let kept: Vec<usize> = members.iter().map(|&m| pairs[m].1).collect();
+                slot.dtypes.push(match alone[w] {
+                    true => self.part_dtypes(part),
+                    false => self.dtypes_of(part, &kept),
+                });
                 for &m in members {
                     slot.m_out.push(j);
                     slot.m_kept.push(pairs[m].1);

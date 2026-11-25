@@ -3,11 +3,11 @@
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
 [pin]
-dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
+dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 
 ["crates/daso3-core/src/coords/exact_grid.rs"]
 "dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
-"dascore.core.coords.Grid.labels" = "506b34c331d4dfcf3b495d13b1cab88e"
+"dascore.core.coords.Grid.labels" = "3ccdc42b5b09369af27dfb8a68baea06"
 "dascore.core.coords.Grid.sliced" = "26486e1bfcc45256c448f7efc8ed994a"
 "dascore.core.coords.Grid.index_of" = "66c63b7adba91c89affb988f6bdb4d3d"
 "dascore.core.coords.Grid.resized" = "10c2bcdb5a8a99dea4b43cc9dfbffba4"
@@ -113,7 +113,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/coords/summary.rs"]
 "dascore.core.coords.BaseCoord.to_summary" = "ffb63881285c198ea57d60282d6b868e"
 "dascore.core.coords.BaseCoord._summary_fields" = "83fca03d48711d4fab2452bcf641a564"
-"dascore.core.coords.CoordSummary.to_coord" = "0f43c56a9c3383e4b343bca279afceb2"
+"dascore.core.coords.CoordSummary.to_coord" = "7c1d186bc95cacc45c1419ffc702aca6"
 
 ["crates/daso3-core/src/coords/string.rs"]
 "dascore.core.coords.CoordString" = "2c3b862e1bc8e48af9edbe3e8ae51866"
@@ -279,14 +279,14 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.chunk_plan._relative_bound" = "ed588e2da81eb26444e41403ee23840d"
 
 ["crates/daso3-core/src/catalog/replay/rebuild.rs"]
-"dascore.utils.patch_assembly.coord_from_row" = "a2f074dcf0181584e1b8fc089b1f04c6"
+"dascore.utils.patch_assembly.coord_from_row" = "caff64135cb4e4b629f280249ab2c4bf"
 "dascore.utils.patch_assembly._row_values" = "5bb18dc2679705607d07f0b0ed505ae9"
 "dascore.utils.patch_assembly._sized_coord" = "6e6d7a9bdbf5bb4265005db2dc88a275"
 "dascore.utils.chunk_plan._held_coord" = "71d80551ee24461a133597ed676c512a"
 
 ["crates/daso3-core/src/catalog/replay/track.rs"]
-"dascore.utils.chunk_plan._SampleTracker" = "e01f7a6a76da998257621be3bc2c9a0b"
-"dascore.utils.chunk_plan._Kept" = "a065d30f1fed353fed0616e6289ea8e2"
+"dascore.utils.chunk_plan._SampleTracker" = "e8470de344404b486071d766e9a61ff6"
+"dascore.utils.chunk_plan._Kept" = "2b819b2389eb30800d3842f43e0c46ea"
 "dascore.utils.chunk_plan._sliced" = "6150dc47e77887f57a4ac7192008a803"
 "dascore.utils.chunk_plan._span" = "ee04995acc178bd3b00a8dbfc7cdc0df"
 "dascore.utils.chunk_plan._relative_span" = "15378a9b136c6b466d60c3629bd40b2e"
@@ -302,7 +302,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 
 ["crates/daso3-core/src/plan/along.rs"]
 "dascore.utils.chunk_plan._prepare_relation" = "b5032521a9e87746a77a5e8d8708ef40"
-"dascore.utils.chunk_plan._normalize_chunk_units" = "0d8bcf6ae08849b4e86d8129882cf42b"
+"dascore.utils.chunk_plan._normalize_chunk_units" = "03895ef92dfcd020fc323aa67baa144c"
 "dascore.utils.chunk_plan._integer_ticks" = "4f27956b852bf065927473e284d44fae"
 "dascore.utils.chunk_plan._sample_lattices" = "b8888c3bae397e7aabea3533a2fe4fd9"
 "dascore.utils.chunk_plan._in_row_units" = "f12203ef1bde2dba03db6470b584eb18"
@@ -320,7 +320,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.chunk_plan._kind_codes" = "99d6997129804a97a78d19fbf554b87a"
 "dascore.utils.chunk_plan._cell_columns" = "af5af7979fcedcc30205143a3055b937"
 "dascore.utils.chunk_plan._inside_stated" = "522a12bd742381b9f5b05d8a547c5b00"
-"dascore.utils.chunk_plan._mark_riders" = "70ea745762c4f7aaefeeb0a2f6700417"
+"dascore.utils.chunk_plan._mark_riders" = "c59d05a662ec9ea4d47aa94660e83462"
 
 ["crates/daso3-core/src/plan/seams.rs"]
 "dascore.utils.chunk_plan._cell_seams" = "105932927b86bdd1b083683af1d0b3f5"
@@ -343,7 +343,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/plan/planner.rs"]
 "dascore.utils.chunk_plan._partition_frames" = "fd33c951c231d2ae3f702ac5001e2eca"
 "dascore.utils.chunk_plan._grid_windows" = "b9102c20979f11c4badb86528a8b2fad"
-"dascore.utils.chunk_plan._grid_members" = "f39c8e55cbbfe03e54d50b42a2d50df6"
+"dascore.utils.chunk_plan._grid_members" = "7e3c98d199aec8f6682b61d6dc23ae37"
 "dascore.utils.chunk_plan._member_samples" = "91e7f0a972521bd8a1cc8566d4a44fb4"
 "dascore.utils.chunk_plan._describe_pieces" = "2ffcca34378126cd47fe971499184e0f"
 "dascore.utils.chunk_plan._carry_grids" = "2edda1b78a189cfc01bf631e4a08a615"
@@ -375,7 +375,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 
 ["crates/daso3-core/src/plan/derived.rs"]
 "dascore.io.index.planned._output_records" = "e19c02f7edac1b3e367fdedc4ac26724"
-"dascore.io.index.planned._coord_record_from_row" = "3bfdba89fbb7283e465a8a560b552ecb"
+"dascore.io.index.planned._coord_record_from_row" = "94c0d62d4a1c751adc0f81865c2fa000"
 "dascore.io.index.planned.stale_def_keys" = "aa1dde454d589a9dd3989afa95f8d9d8"
 "dascore.io.index.planned._whole_member_sizes" = "fcd73d9939d993c89d8f4a6db04b5e0f"
 "dascore.core.spool.Spool._materialize_lossy" = "2e97429267d75ab130ba974a816a4b45"
@@ -394,26 +394,26 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-py/src/spool/union.rs"]
 "dascore.io.index.catalog.PatchCatalog.transfer_is_lossy" = "d462d722d7d4719d01daaef6ec29438f"
 "dascore.core.spool.Spool._eq_state" = "cbc35301e2dc17a257cf79c4ab7b661e"
-"dascore.core.spool.Spool.__eq__" = "4715c045863851edff461637e15bb2a2"
+"dascore.core.spool.Spool.__eq__" = "61492626b602a0e9e0736c2a3fe7faf8"
 
 ["crates/daso3-py/src/spool/split.rs"]
 "dascore.core.spool.Spool.split" = "9fbf89b690ada74144a6ae4df80f9fe2"
 
 ["crates/daso3-py/src/spool/iterate.rs"]
 "dascore.core.spool.Spool.iterate" = "b730cc602199465e2a19a410da28f36a"
-"dascore.core.spool.Spool.load" = "bd27182caf0219cf70a88a6f09da3241"
+"dascore.core.spool.Spool.load" = "72f7aad3ea29a6fbbb7b6029b87e8d5e"
 
 ["crates/daso3-py/src/spool/chunk.rs"]
 "dascore.core.spool.Spool.chunk" = "1a200bf8a863a027254516396e62a8df"
 "dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
 "dascore.io.index.planned.PlanResolver.resolve" = "4cb3df856eeaa56648a99bad1dcf5418"
 "dascore.io.index.planned.PlanResolver._in_plan_units" = "3ef3467120a929fa6129252954595944"
-"dascore.io.index.planned.collapse_working_df" = "dbebb4ee08923b540dbb82a827ff3372"
-"dascore.utils.patch_assembly.PatchAssembler._load_trimmed_patch" = "ccc8d8101a0fe3b7abf07f7798c5b44d"
+"dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"
+"dascore.utils.patch_assembly.PatchAssembler._load_trimmed_patch" = "3341c8a19cb2f6528ce02f27961a0691"
 "dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "6cd47d83e01bd50d0748b26dc69b9c35"
 "dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
-"dascore.utils.patch._concatenate_group" = "7e7a9ab48dcd4c28d5448d0dd33f3d2c"
-"dascore.core.spool.Spool._plan_frames" = "cecc82ad8ffd08625deb9912dbba84c1"
+"dascore.utils.patch._concatenate_group" = "7f0562cd9c011dd3c7f5efbe0f6da316"
+"dascore.core.spool.Spool._plan_frames" = "5f82092cdb3dabd410cb4b320527d578"
 "dascore.io.index.planned._with_source_range" = "9e101c0462cb1169c5e61132e6d24ef4"
 "dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
 "dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
@@ -512,16 +512,16 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.io.core._FiberIOManager._get_format" = "9412c79af38d5d91d386d19a1b357341"
 
 ["crates/daso3-core/src/io/kernels/dasdae.rs"]
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
-"dascore.io.dasdae.core.DASDAEV1._prepare_array_reader" = "143def9e53410549e1c3d9a62e2fb261"
+"dascore.io.dasdae.core.DASDAEV1._prepare_array_reader" = "0baad234e6194f225e9edb51a80905c4"
 "dascore.io.dasdae.core.DASDAEV1._prepare_read" = "a2075439c614f5c0f1f1b79829ef6570"
 "dascore.io.dasdae.core.DASDAEV1.get_metadata" = "c5de77fbd1fa060365ecc3c593ba1682"
 "dascore.io.dasdae.core.DASDAEV1.read_array" = "5527f1d5ab8dae74d3c3aedd632ce82d"
 "dascore.io.dasdae.utils._get_contents_from_patch_groups_generic" = "ceb0c55ecfd92d247d042aa5f8fbcfa2"
 "dascore.io.dasdae.utils._get_coords" = "4f414ee5698036989afbcdf9f2033951"
 "dascore.io.dasdae.utils._get_dims" = "b23bf3110d69e20f5b835ae69ebfe13e"
-"dascore.io.dasdae.utils._get_metadata_from_group" = "aa13325588a3966ee4e74a258d21db4c"
+"dascore.io.dasdae.utils._get_metadata_from_group" = "e46c2477e564b2f5739b994d07469944"
 "dascore.io.dasdae.utils._get_patch_group" = "2bd68c991f4d697819d124020da2d656"
 "dascore.io.dasdae.utils._is_legacy_file" = "054ba997b7f6e44b4807adc71c8d9bd1"
 "dascore.io.dasdae.utils._is_legacy_group" = "10c94739daa7494917b0a369a04effa6"
@@ -537,7 +537,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.array.convert_bytes_to_strings" = "724ba20374bd7168510fdd16657da2e0"
 
 ["crates/daso3-py/src/io/meta.rs::dasdae_group"]
-"dascore.io.dasdae.utils._get_metadata_from_group" = "aa13325588a3966ee4e74a258d21db4c"
+"dascore.io.dasdae.utils._get_metadata_from_group" = "e46c2477e564b2f5739b994d07469944"
 "dascore.io.dasdae.utils._get_attrs_class" = "8069fe4f1fa3fb874ba0b3627baa9915"
 
 ["crates/daso3-core/src/coords/stored.rs"]
@@ -589,7 +589,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.core.source.ArraySource._without_layout" = "6e1e89c6299be869e65fef16466ba519"
 
 ["crates/daso3-py/src/io/row.rs"]
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core._resolve_read_spool" = "ca1fb02ef1d445f2ff7319b8b119446e"
 "dascore.core.source.ArraySource.anchored" = "239db6574bbe22b5e04a7f0f87611a16"
 
@@ -601,13 +601,13 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-py/src/io/ingest.rs::records"]
 "dascore.io.index.ingest.summaries_to_records" = "5f8ab4bf3cff9712a9d21e920f6d4084"
 "dascore.io.index.ingest.patch_record" = "d5a572ec603c0ee1a921db038b206703"
-"dascore.io.index.ingest._coord_record" = "ad04855f6cd0c1ff723ee5e637836d97"
+"dascore.io.index.ingest._coord_record" = "54f7a470afe0d20cc372878e1ec3fddf"
 "dascore.io.index.ingest._warn_unstored_runs" = "f3928f149e9c00e5f20b694cb0457388"
 
 ["crates/daso3-core/src/io/kernels/prodml.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"
@@ -647,7 +647,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/febus.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.febus.a1utils._flatten_febus_info" = "57d6d65f301cee2dcafde27f8818cda6"
 "dascore.io.febus.a1utils._get_block_time" = "9a9c3922bb531993ab4d61dbb6ac1d37"
@@ -700,7 +700,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/terra15.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.terra15.core.Terra15FormatterV4.get_metadata" = "12e5b1ea5bfb116b01457b7f53c4bb6d"
 "dascore.io.terra15.core.Terra15FormatterV4.read_array" = "0a9a7f3620de3feaee64c2f5c7cb0f23"
@@ -721,7 +721,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/optodas.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.optodas.core.OptoDASV8.get_metadata" = "a241995ff5be17683f545caf8820f1b8"
 "dascore.io.optodas.core.OptoDASV8.read_array" = "d91c0f38a2aaa68f58772e93f5ec6fbf"
@@ -746,7 +746,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/silixa.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"
@@ -776,8 +776,8 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.time.to_exact_fraction" = "94a24be5b5797887239cd57d1aa12ac6"
 
 ["crates/daso3-core/src/plan/aux.rs"]
-"dascore.io.index.planned._aux_coord_info" = "c53d419d5e3e86ab4fa18193aa88f837"
-"dascore.io.index.planned._trim_to_member_windows" = "02b542abf490a5d151b46e3393b53fa5"
+"dascore.io.index.planned._aux_coord_info" = "0f20b6a9928c5a55e5c6a5a5a6a78bfd"
+"dascore.io.index.planned._trim_to_member_windows" = "2b20011c5d1e8b8902475dfeebaae68f"
 "dascore.io.index.planned._extrema" = "7d12050a13d341bf61b9820e69ffb6ed"
 
 ["crates/daso3-core/src/assemble/mod.rs"]
@@ -785,7 +785,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.patch_assembly._row_bounds" = "bb2c06bf19447b1ffc09ee978281199f"
 
 ["crates/daso3-core/src/assemble/collapse.rs"]
-"dascore.io.index.planned.collapse_working_df" = "dbebb4ee08923b540dbb82a827ff3372"
+"dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"
 "dascore.io.index.planned.derived_catalog" = "bf77d1a5a70c656abe6c8271f5f9058e"
 
 ["crates/daso3-py/src/spool/load.rs"]
@@ -817,7 +817,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/sac.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.sac.core.SacV6.get_metadata" = "56be2cbcfcacca43743cb9c580e90fc9"
 "dascore.io.sac.core.SacV6.get_version" = "78593334f5c8695a6c23ce0391f9db8c"
@@ -835,7 +835,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.time.to_exact_fraction" = "94a24be5b5797887239cd57d1aa12ac6"
 
 ["crates/daso3-core/src/io/kernels/tdms.rs"]
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.tdms.core.TDMSFormatterV4713._metadata" = "9a62067adfb6d36a6eb8f8f2816aabec"
 "dascore.io.tdms.core.TDMSFormatterV4713._prepare_read" = "99f9212e56fdb59a30148845114cc060"
@@ -861,7 +861,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/segy.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.segy.core.SegyV1_0.get_metadata" = "b09dba75c321f26e667c4d5964bbdf23"
 "dascore.io.segy.core.SegyV1_0.get_version" = "fb87d1ae3fe5d1ca2412b6f96be01720"
@@ -881,7 +881,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/ap_sensing.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"
@@ -902,7 +902,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/neubrex.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"
@@ -931,7 +931,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/gdr.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"
@@ -951,7 +951,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/odh4.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"
@@ -976,7 +976,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/nokia.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.nokia.core.NokiaOFDRH5V1._infos" = "0d8a265fdda35ea0b1a1341d9458b820"
 "dascore.io.nokia.core.NokiaOFDRH5V1.get_metadata" = "36e2579ac5511669b129cb374fee28fb"
@@ -994,7 +994,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 "dascore.utils.time.to_exact_fraction" = "94a24be5b5797887239cd57d1aa12ac6"
 
 ["crates/daso3-core/src/io/kernels/h5simple.rs"]
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core._dataset_source" = "6749c77178cbd52ca90b0a8fc2a7c847"
 "dascore.io.h5simple.core.H5Simple._metadata_and_data" = "fae21eec0064260182d7a1a6277c1eea"
@@ -1021,7 +1021,7 @@ dascore = "09236c8b9ee43f84c293bc5614475f8f6d5dd10c"
 ["crates/daso3-core/src/io/kernels/dashdf5.rs"]
 "dascore.io.core.FiberIO._prepare_array_reader" = "7a0fd565b0f428b528bb9a2a6d79e162"
 "dascore.io.core.FiberIO._prepare_read" = "5b918e78c569367a81a65082814e8a01"
-"dascore.io.core.FiberIO.read" = "e4f03a9e499d4b91e5b577325109a510"
+"dascore.io.core.FiberIO.read" = "e70683c0c8eb3acdf8e710f6e8726892"
 "dascore.io.core.FiberIO.scan" = "1c1b194321d60b7f9ec30db52afe4079"
 "dascore.io.core.H5ArrayMixin._dataset_meta" = "2bc60ddb8b26cfa373a9447980305689"
 "dascore.io.core.H5ArrayMixin.read_array" = "91e2323fe27de05a29ce43a7cc1c1d81"

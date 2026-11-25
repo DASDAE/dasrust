@@ -683,17 +683,43 @@ def _fill_accident(case, done, step) -> bool:
     return step[0] == "fill" and len(kinds) > 1
 
 
-def _windows_accident(done, step) -> bool:
+def _windows_accident(case, done, step) -> bool:
     """
     Whether a step meets explicit windows' pieces where daso3 differs
     (docs/deviations.md): a view of them, which dascore plans anew under a
-    plan id of its own, or a plan or report over them, which dascore makes
-    without their rows' runs and sizes.
+    plan id of its own; or a plan or report over them along a coordinate
+    with holes or no step, or a chunk by data size, which dascore makes
+    without their rows' runs and sizes. The chains window no rider.
     """
     if not any(s[0] == "select" and _along(s) for s in done):
         return False
-    viewing = step[0] in ("select", "unselect", "sort", "index", "gaps", "coverage")
-    return viewing or _along(step) is not None
+    name, args, _ = step
+    if name in ("select", "unselect", "sort") and _along(step) is None:
+        return True
+    if name == "index":
+        return args not in ("int", "neg")  # a position, not a patch
+    dim = args if name in ("gaps", "coverage") else _along(step)
+    sized = name == "chunk" and any(
+        hasattr(x, "units") and x.is_compatible_with("byte") for x in args.values()
+    )
+    return dim is not None and (sized or _unstepped(case, done, dim))
+
+
+def _unstepped(case, done, dim) -> bool:
+    """
+    Whether a patch the spool may hold has holes along dim, or, in a
+    directory, no step there (whose labels dascore's planning reads, warning).
+    """
+    for spec, where in _held(case, done):
+        if spec.get("runs") == dim:
+            return True
+        if dim == "time" and "time" in spec["dims"] and where == "directory":
+            rng = np.random.default_rng(spec["time"][2])
+            values = _time(rng, *spec["time"][:2], spec["counts"]["time"])
+            gaps = np.diff(values).astype(float)
+            if len(gaps) and not np.allclose(gaps, gaps[0], rtol=1e-9, atol=0):
+                return True
+    return False
 
 
 def run_spool_chain(dc, case, steps, root=None):
@@ -708,7 +734,7 @@ def run_spool_chain(dc, case, steps, root=None):
             or _lazy_accident(done, step)
             or _snap_accident(case, done, step)
             or _fill_accident(case, done, step)
-            or _windows_accident(done, step)
+            or _windows_accident(case, done, step)
         ):
             out.append(_seen(spool))
             continue

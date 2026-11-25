@@ -10,7 +10,7 @@ import re
 import dascore
 import numpy as np
 import pytest
-from dascore.utils.array_api import reading_lazily
+from dascore.backends import LazyBackend, reading_onto
 
 from boundary import both
 
@@ -76,7 +76,7 @@ class TestBigEndianData:
 
         def run(dc):
             eager = dc.read(path)[0]
-            with reading_lazily("numpy"):
+            with reading_onto(LazyBackend()):
                 read = dc.read(path)[0]
             made = eager.set_backend("lazy")
             return [(x.dtype, x.attrs.data_id, x.load()) for x in (read, made)]

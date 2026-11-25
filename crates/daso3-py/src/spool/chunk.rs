@@ -1027,7 +1027,10 @@ fn on_grid<'py>(
     kwargs.set_item("coords", grid)?;
     kwargs.set_item("attrs", placed.get_item(1)?)?;
     kwargs.set_item("dims", patch.getattr("dims")?)?;
-    crate::patch::new_patch(&kwargs)
+    // the same data on other labels, of the backend they were of
+    let out = crate::patch::new_patch(&kwargs)?;
+    out.setattr("_backend", patch.getattr("_backend")?)?;
+    Ok(out)
 }
 
 /// The data id an output of files loads with, from its members' rows
@@ -1184,6 +1187,7 @@ fn merge<'py>(
         aligned.push(p);
     }
     let axis: usize = dims.call_method1("index", (dim,))?.extract()?;
+    refuse_mixed(py, &aligned, "Merging patches")?;
     let joined = join(py, &aligned, axis, streamed)?;
     let coords: Vec<Bound<'py, PyAny>> = aligned
         .iter()
@@ -1223,7 +1227,7 @@ fn merge<'py>(
     kwargs.set_item("coords", manager)?;
     kwargs.set_item("attrs", merged_attrs)?;
     kwargs.set_item("dims", python!(py, "builtins", "list")?.call1((dims,))?)?;
-    crate::patch::new_patch(&kwargs)
+    on_first_backend(crate::patch::new_patch(&kwargs)?, &patches[0])
 }
 
 /// The members' coordinates merged along `dim`, as dascore's
@@ -1594,6 +1598,7 @@ fn concatenated<'py>(
             .getattr("coords")?
             .call_method("update", (), Some(&update))?;
         let axis: usize = first_dims.call_method1("index", (dim,))?.extract()?;
+        refuse_mixed(py, &patches, "Joining patches")?;
         let joined = join(py, &patches, axis, false)?;
         (joined, coords, first_dims.clone())
     };
@@ -1608,7 +1613,30 @@ fn concatenated<'py>(
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("dims", dims)?;
-    crate::patch::new_patch(&kwargs)
+    on_first_backend(crate::patch::new_patch(&kwargs)?, &first)
+}
+
+/// dascore's refusal of members whose arrays are of different array
+/// libraries, before any is read (`_refuse_mixed`).
+fn refuse_mixed(py: Python<'_>, patches: &[Bound<'_, PyAny>], doing: &str) -> PyResult<()> {
+    let data: Vec<Bound<'_, PyAny>> = patches
+        .iter()
+        .map(|p| p.getattr("_data"))
+        .collect::<PyResult<_>>()?;
+    python!(py, "dascore.backends", "_refuse_mixed")?.call1((PyList::new(py, data)?, doing))?;
+    Ok(())
+}
+
+/// A patch made of several on the backend of the first, as dascore's are.
+fn on_first_backend<'py>(
+    out: Bound<'py, PyAny>,
+    first: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let backend = first.getattr("_backend")?;
+    if backend.is_none() {
+        return Ok(out);
+    }
+    out.call_method1("_with_backend", (backend,))
 }
 
 /// The coordinates riding the dimension, each joined along it as its

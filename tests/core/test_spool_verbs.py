@@ -11,8 +11,8 @@ from contextlib import closing
 import dascore
 import numpy as np
 import pytest
+from dascore.backends import LazyBackend, reading_onto
 from dascore.units import get_quantity
-from dascore.utils.array_api import reading_lazily
 from dascore.utils.gaps import GapTolerance
 
 import daso3
@@ -454,6 +454,49 @@ class TestConcatenate:
         assert_same(run(_shown, spool), run(_shown, back))
 
 
+def _halves(dc, second_on=None):
+    """The example patch in two halves along time, the second's data made
+    by `second_on` where given.
+    """
+    patch = dc.get_example_patch()
+    time = patch.get_coord("time")
+    first = patch.select(time=(None, time[50]))
+    second = patch.select(time=(time[51], None))
+    if second_on is not None:
+        second = second.update(data=second_on(np.asarray(second.data)))
+    return first, second
+
+
+VERBS = {
+    "chunk": lambda s: s.chunk(time=None),
+    "concatenate": lambda s: s.concatenate(time=None),
+    "stack": lambda s: s.concatenate(run=None),
+}
+
+
+class TestArrayLibraries:
+    """Patches of several array libraries joined, and backends kept (#1737)."""
+
+    @pytest.mark.parametrize("verb", sorted(VERBS))
+    def test_mixed_libraries(self, verb):
+        """Merged or concatenated, they are refused; stacked, joined."""
+        dask = pytest.importorskip("dask.array")
+        both(lambda dc: VERBS[verb](dc.spool(_halves(dc, dask.from_array)))[0])
+
+    @pytest.mark.parametrize("verb", sorted(VERBS))
+    @pytest.mark.parametrize("first", [True, False])
+    def test_first_member_backend(self, verb, first):
+        """What several make is of the first one's backend."""
+
+        def run_it(dc):
+            halves = list(_halves(dc))
+            k = 0 if first else 1
+            halves[k] = halves[k].set_backend("numpy")
+            return VERBS[verb](dc.spool(halves))[0]
+
+        both(run_it)
+
+
 class TestOddities:
     """spool.md section 8's oddities these verbs show, as dascore shows them."""
 
@@ -552,7 +595,7 @@ class TestReviewD3b:
         monkeypatch.setattr(dascore.core.spool, "available_memory", lambda: 1)
 
         def run_it(dc):
-            with reading_lazily("numpy"):
+            with reading_onto(LazyBackend()):
                 patch = dc.read(path)[0]
             return (dc.spool([patch]) + _units_pair(dc)[1:]).load()
 

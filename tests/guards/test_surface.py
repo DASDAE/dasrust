@@ -9,14 +9,12 @@ NOT_MANAGERS = {"items", "index"}
 # The data source of a lazy patch, which D2 provides: the names dascore
 # reads on one, kept so a pin move that changes them shows.
 SOURCE = {
-    "anchored",
     "chunk_rows",
     "detach",
     "discard",
     "format",
     "get_resource",
     "key",
-    "loadable",
     "narrow",
     "offsets",
     "path",

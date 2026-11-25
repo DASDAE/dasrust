@@ -6,8 +6,9 @@
 
 [top]
 pure = [
-    "AnnotationSet", "DascoreConfig", "Inventory", "annotations", "cli", "compat",
-    "config", "config_context", "constants", "exceptions", "get_config",
+    "AnnotationSet", "DascoreConfig", "Inventory", "annotations", "backends",
+    "cli", "compat", "config", "config_context", "constants", "exceptions",
+    "get_config",
     "get_example_inventory", "get_quantity", "get_unit",
     "inventory", "models", "patch_function", "print", "read_array",
     "reset_config", "set_config", "std_warnings",

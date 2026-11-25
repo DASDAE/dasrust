@@ -12,8 +12,8 @@ from pathlib import Path
 import dascore
 import numpy as np
 import pytest
+from dascore.backends import LazyBackend, reading_onto
 from dascore.exceptions import PatchError
-from dascore.utils.array_api import reading_lazily
 
 import daso3
 from boundary import assert_same, run
@@ -152,7 +152,7 @@ class TestRowsChanged:
             for k in range(COUNT):
                 _write(folder, k)
             spool = dc.spool(folder).update(progress=None)
-            with reading_lazily("numpy"):
+            with reading_onto(LazyBackend()):
                 (patch,) = spool.chunk(time=None)
             path = _write(folder, 5, scale=3)
             later = os.stat(path).st_mtime_ns + 10**9

@@ -10,6 +10,7 @@ use daso3_core::catalog::replay::{Sel, Selection};
 use daso3_core::index::base::Directory;
 use daso3_core::relation::Relation;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::{Source, State};
@@ -109,8 +110,8 @@ pub fn source<'py>(
 
 /// A file row read with read hints: natively where a kernel reads it and
 /// nothing trims it, else through dascore's resolver, lazily where the
-/// reader can, the engine reading the formats its kernels read; the patch
-/// as daso3's.
+/// reader leaves one stored window, the engine reading the formats its
+/// kernels read; the patch as daso3's.
 fn read<'py>(
     py: Python<'py>,
     s: &State,
@@ -124,24 +125,32 @@ fn read<'py>(
     }
     let row = row_dict(py, rel, i)?;
     let resolver = s.resolver(py, dir)?;
-    let read = |lazy: bool| -> PyResult<Bound<'py, PyAny>> {
-        let backend: Option<&str> = lazy.then_some("numpy");
-        let context =
-            python!(py, "dascore.utils.array_api", "reading_lazily")?.call1((backend,))?;
-        within(&context, |_| {
-            crate::io::provider::natively(py, || {
-                resolver.call_method("resolve", (&row,), Some(trim))
-            })
-        })
-    };
-    // what cannot be read lazily is read in memory, as dascore's spool reads it
-    let refused = python!(py, "dascore.exceptions", "LazyOperationError")?;
-    let read_patch = match read(true) {
-        Ok(p) => p,
-        Err(e) if e.value(py).is_instance(refused)? => read(false)?,
-        Err(e) => return Err(e),
-    };
-    daso3_patch(py, &read_patch)
+    let context = python!(py, "dascore.backends", "reading_onto")?.call1((late(py)?,))?;
+    let read_patch = within(&context, |_| {
+        crate::io::provider::natively(py, || resolver.call_method("resolve", (&row,), Some(trim)))
+    })?;
+    crate::patch::from_dascore(&read_patch)
+}
+
+/// dascore's NumPy backend, its reads handing each stored window to the
+/// engine's lazy array, with no dascore recipe made of it
+/// (`ArrayBackend.from_source`); what is not one window is read now, as
+/// dascore's spool of no backend reads it. Not registered, so no patch
+/// states it.
+fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static LATE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    LATE.get_or_try_init(py, || {
+        let ns = PyDict::new(py);
+        ns.set_item("__module__", "daso3.core.spool")?;
+        let lazy = py.get_type::<crate::lazy::LazyArray>();
+        let from_source = python!(py, "builtins", "staticmethod")?.call1((lazy,))?;
+        ns.set_item("from_source", from_source)?;
+        let base = python!(py, "dascore.backends", "NumpyBackend")?;
+        let class =
+            python!(py, "builtins", "type")?.call1(("LateReads", PyTuple::new(py, [base])?, ns))?;
+        Ok(class.call0()?.unbind())
+    })
+    .map(|x| x.bind(py))
 }
 
 /// A file row's patch read natively, as `FileResolver.resolve` reads it
@@ -204,30 +213,6 @@ pub fn exact<'py>(
         return Ok(patch);
     }
     python!(py, "dascore.io.index.catalog", "apply_exact_residuals")?.call1((patch, residuals))
-}
-
-/// A patch dascore's reader gave as daso3's: its data a daso3 lazy array
-/// over the same source where the read was lazy, else as read.
-fn daso3_patch<'py>(py: Python<'py>, read: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let data = read.getattr("_data")?;
-    let lazy = python!(py, "dascore.lazy.array", "LazyArray")?;
-    if !data.is_instance(lazy)? || data.getattr("chain")?.len()? != 0 {
-        return crate::patch::from_dascore(read);
-    }
-    // a lazy read is the window its source names, anchored
-    let source = read.getattr("_source")?;
-    let input = if source.is_none() {
-        data.getattr("recipe")?
-    } else {
-        source.call_method0("anchored")?
-    };
-    let array = python!(py, "daso3._engine", "LazyArray")?.call1((input,))?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("data", array)?;
-    kwargs.set_item("coords", read.getattr("coords")?)?;
-    kwargs.set_item("attrs", read.getattr("attrs")?)?;
-    kwargs.set_item("source", read.getattr("_source")?)?;
-    crate::patch::new_patch(&kwargs)
 }
 
 /// The reader hints and the exact selections of a row, as dascore's

@@ -509,8 +509,8 @@ class TestRefusals:
     def test_pending_operations_are_refused(self, files):
         """A lazy array of dascore's with operations pending is not taken."""
         array = (
-            dascore.read(files[0].path)[0]
-            .set_backend("lazy")
+            dascore.spool(files[0].path)
+            .set_backend("lazy")[0]
             .pass_filter(time=(None, 10))
         )
         with pytest.raises(

@@ -53,9 +53,9 @@ class Patch(dascore.Patch, PatchMeta):
             coords=self.coords,
             attrs=self.attrs,
             dtype=self.dtype,
-            backend=self.backend,
             source=self._source,
         )
+        out._kernel_key, out._backend = self._kernel_key, self._backend
         out._patch_type = type(self)
         return out
 

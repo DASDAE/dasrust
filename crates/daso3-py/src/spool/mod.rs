@@ -140,16 +140,28 @@ impl State {
     }
 
     /// dascore's `FileResolver` of a directory, under the decode its index
-    /// was scanned with.
+    /// was scanned with: the snap the spool was opened with, where it holds
+    /// one, else the one its index records.
     pub fn resolver<'py>(&self, py: Python<'py>, dir: &Directory) -> PyResult<Bound<'py, PyAny>> {
         if let Some(r) = self.resolver.get() {
             return Ok(r.bind(py).clone());
         }
+        self.hold_resolver(py, dir, &host::snap_of(py, dir)?)
+    }
+
+    /// The state's `FileResolver` of a directory, made under `snap` where
+    /// it holds none yet.
+    pub fn hold_resolver<'py>(
+        &self,
+        py: Python<'py>,
+        dir: &Directory,
+        snap: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let max_shift = dir.metadata().map_err(|e| to_py(py, e, None))?.max_shift;
         let kwargs = PyDict::new(py);
         kwargs.set_item("root", &dir.root)?;
         kwargs.set_item("max_shift", max_shift)?;
-        kwargs.set_item("snap", host::snap_of(py, dir)?)?;
+        kwargs.set_item("snap", snap)?;
         let made =
             python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
         Ok(self.resolver.get_or_init(|| made.unbind()).bind(py).clone())

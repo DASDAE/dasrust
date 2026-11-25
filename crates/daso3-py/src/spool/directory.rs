@@ -110,7 +110,12 @@ pub fn directory_spool<'py>(
     update::check_decode(&dir, &mut host).map_err(|e| to_py(py, e, None))?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
-    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    let state = State::new(
+        view,
+        Source::Directory(dir.clone()),
+        PyTuple::empty(py).unbind(),
+    );
+    state.hold_resolver(py, &dir, snap)?;
     spool_of_class(cls, state)
 }
 
@@ -410,7 +415,12 @@ pub fn read_only<'py>(
     });
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
-    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    let state = State::new(
+        view,
+        Source::Directory(dir.clone()),
+        PyTuple::empty(py).unbind(),
+    );
+    state.hold_resolver(py, &dir, snap)?;
     spool_of_class(cls, state)
 }
 

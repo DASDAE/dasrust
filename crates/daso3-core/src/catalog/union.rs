@@ -33,7 +33,7 @@ pub struct Origin {
 }
 
 /// A row's path as the union states it: absolute under its part's root.
-fn path_of(part: &Part<'_>, i: usize) -> String {
+pub fn path_of(part: &Part<'_>, i: usize) -> String {
     let path = part.rel.rows.source_path.value(i);
     match part.root {
         Some(root) if !path.contains("://") && !path.starts_with('/') => {

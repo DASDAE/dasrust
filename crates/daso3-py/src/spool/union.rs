@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use daso3_core::catalog::union::{Origin, Part, union};
+use daso3_core::catalog::union::{Origin, Part, path_of, union};
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::derived::identity;
 use daso3_core::relation::{AttrValues, Relation};
@@ -90,11 +90,13 @@ fn lossy(py: Python<'_>, s: &State) -> PyResult<bool> {
     Ok(by_ordinal.iter().map(|&i| ids[i]).collect::<Vec<_>>() != ids)
 }
 
-/// One part's rows as the union takes them, and the rows it loads.
-fn part_of(
-    py: Python<'_>,
-    s: &Bound<'_, State>,
-) -> PyResult<(Relation, Arc<Relation>, Option<String>)> {
+/// One part as a union takes it: its rows there, the rows it loads, the
+/// folder its paths are under, and the decode each file it reads is read
+/// under.
+type Taken<'py> = (Relation, Arc<Relation>, Option<String>, Bound<'py, PyDict>);
+
+/// One part's rows as the union takes them.
+fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> {
     let state = s.get();
     state.check(py)?;
     // a view, or a spool baked into one, moves the rows its frame presents
@@ -107,29 +109,87 @@ fn part_of(
         let dims = trimmed(py, state, &rel)?;
         let cands = state.engine(py, |v| v.ordered())?;
         let restated = identity(&rel, &cands, &dims, &token(), &Default::default());
-        return Ok((restated, rel, None));
+        return Ok((restated, rel, None, PyDict::new(py)));
     }
     // a table moves in its sources' order
     let mut order: Vec<usize> = (0..rel.len()).collect();
     order.sort_by_key(|&i| (rel.rows.ordinal.value(i), rel.rows.patch_row.value(i)));
     let rows = Arc::new(rel.take(&order));
-    let root = match &state.source {
-        Source::Directory(dir) => Some(dir.root.to_string_lossy().to_string()),
-        _ => None,
-    };
-    Ok(((*rows).clone(), rows, root))
+    let root = root_of(state);
+    let held = decodes(py, state, &rows, root.as_deref())?;
+    Ok(((*rows).clone(), rows, root, held))
 }
 
-/// The spools as one, in a single union.
+/// The folder a state's relative paths are under.
+fn root_of(s: &State) -> Option<String> {
+    match &s.source {
+        Source::Directory(dir) => Some(dir.root.to_string_lossy().to_string()),
+        _ => None,
+    }
+}
+
+/// The decode (snap, max_shift) each file a part's rows read is read
+/// under, by path, as dascore's union holds them (`hold_decodes`): a file
+/// spool's as it was opened, a directory's its index's for each format, a
+/// union's its parts'. A part entering as a plan holds none.
+fn decodes<'py>(
+    py: Python<'py>,
+    s: &State,
+    rows: &Relation,
+    root: Option<&str>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    match &s.source {
+        Source::Directory(dir) if dir.file.is_some() => {
+            let resolver = s.resolver(py, dir)?;
+            for path in resolver.getattr("_snaps")?.try_iter()? {
+                let path = path?;
+                out.set_item(&path, resolver.call_method1("decode", (&path,))?)?;
+            }
+        }
+        Source::Directory(dir) => {
+            let part = Part { rel: rows, root };
+            let r = &rows.rows;
+            let sources = (0..rows.len())
+                .map(|i| {
+                    (
+                        path_of(&part, i),
+                        r.source_format.value(i),
+                        r.source_version.value(i),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let found = python!(py, "dascore.io.index.catalog", "directory_decodes")?
+                .call1((s.resolver(py, dir)?, sources))?;
+            out.update(found.cast::<PyDict>()?.as_mapping())?;
+        }
+        Source::Union(u) => {
+            for (part, rows) in &u.parts {
+                let part = part.get();
+                if !lossy(py, part)? {
+                    let root = root_of(part);
+                    out.update(decodes(py, part, rows, root.as_deref())?.as_mapping())?;
+                }
+            }
+        }
+        Source::Live(_) | Source::Plan(_) => {}
+    }
+    Ok(out)
+}
+
+/// The spools as one, in a single union; spools reading one file under
+/// two decodes are refused, as a union reads each file one way.
 pub fn union_of<'py>(
     cls: &Bound<'py, PyAny>,
     spools: &[Bound<'py, PyAny>],
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
+    let held = python!(py, "dascore.io.index.catalog", "FileResolver")?.call0()?;
     let mut parts = vec![];
     for x in spools {
         let s = state(x)?;
-        let (rel, rows, root) = part_of(py, &s)?;
+        let (rel, rows, root, decodes) = part_of(py, &s)?;
+        held.call_method1("hold_decodes", (decodes,))?;
         parts.push((s.unbind(), rel, rows, root));
     }
     let taken: Vec<Part<'_>> = parts

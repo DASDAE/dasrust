@@ -68,6 +68,23 @@ class TestRecordedFloatGrids:
         assert both(run_it).error is None
 
     @pytest.mark.parametrize(("dtype", "start", "step"), GRIDS)
+    def test_samples_beside_a_rider(self, tmp_path, dtype, start, step):
+        """A sample selection a rider follows states the file's own labels,
+        which the recorded grid rebuilds and a range from the row's ends
+        does not.
+        """
+
+        def run_it(dc):
+            patch = _cut(dc, dtype, start, step)
+            depth = np.arange(len(patch.get_coord("distance"))) * 2.0
+            patch = patch.update_coords(depth=("distance", depth))
+            spool = _spool(dc, patch, "directory", tmp_path)
+            out = [spool.select(distance=x, samples=True) for x in ((4, 10), (9, 15))]
+            return [(x.get_contents(), x[0]) for x in out]
+
+        both(run_it)
+
+    @pytest.mark.parametrize(("dtype", "start", "step"), GRIDS)
     def test_files_cut_from_one_grid_merge(self, tmp_path, dtype, start, step):
         """Files cut from one float grid merge from their rows on its labels."""
 

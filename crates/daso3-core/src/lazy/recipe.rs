@@ -137,6 +137,11 @@ impl Recipe {
         self.axes.iter().map(|a| self.length(*a)).collect()
     }
 
+    /// The length of output axis `axis`.
+    pub fn length_of(&self, axis: usize) -> i64 {
+        self.length(self.axes[axis])
+    }
+
     pub fn ndim(&self) -> usize {
         self.axes.len()
     }

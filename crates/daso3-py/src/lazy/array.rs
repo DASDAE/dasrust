@@ -1,6 +1,8 @@
 //! The `LazyArray` pyclass: a recipe read once, then held, with numpy's
 //! protocol.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Plain;
 use daso3_core::lazy::{fill, stride};
@@ -75,9 +77,14 @@ impl LazyArray {
         self.cache.get(py).is_some()
     }
 
-    /// A new lazy array of `recipe`, as a Python object.
+    /// A new lazy array of `recipe`, as a Python object the cycle collector
+    /// leaves alone: it traverses none of a lazy array's fields, so the
+    /// array closes no cycle it could find, and a rechunk makes millions.
     pub(crate) fn lazy(py: Python<'_>, recipe: Recipe) -> PyResult<Py<PyAny>> {
-        Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
+        let out = Py::new(py, LazyArray::of(recipe))?;
+        // SAFETY: a live object of a collected type, the interpreter attached.
+        unsafe { pyo3::ffi::PyObject_GC_UnTrack(out.as_ptr().cast()) };
+        Ok(out.into_any())
     }
 
     /// An integer as numpy takes one for a length or an axis: not a bool.
@@ -678,6 +685,24 @@ pub struct LazyPieces {
     cuts: Vec<i64>,
 }
 
+impl LazyPieces {
+    /// Piece `row`, which is in range.
+    fn piece(&self, py: Python<'_>, row: usize) -> PyResult<Py<PyAny>> {
+        let span = (self.cuts[row], self.cuts[row + 1]);
+        if let Some(held) = &self.held {
+            let whole = python!(py, "builtins", "slice")?.call1((py.None(),))?;
+            let mut key: Vec<Bound<'_, PyAny>> = vec![whole; self.axis];
+            key.push(python!(py, "builtins", "slice")?.call1(span)?);
+            return Ok(held.bind(py).get_item(PyTuple::new(py, key)?)?.unbind());
+        }
+        let recipe = &self.array.recipe;
+        let mut spans = Vec::with_capacity(self.axis + 1);
+        spans.extend((0..self.axis).map(|a| (0, recipe.length_of(a))));
+        spans.push(span);
+        LazyArray::lazy(py, recipe.slice(&spans))
+    }
+}
+
 #[pymethods]
 impl LazyPieces {
     fn __len__(&self) -> usize {
@@ -686,7 +711,10 @@ impl LazyPieces {
 
     /// Piece `index`, an integer as `int` makes one.
     fn __getitem__(&self, py: Python<'_>, index: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let index = python!(py, "builtins", "int")?.call1((index,))?;
+        let index = match index.is_exact_instance_of::<PyInt>() {
+            true => index.clone(),
+            false => python!(py, "builtins", "int")?.call1((index,))?,
+        };
         let count = self.cuts.len() as i64 - 1;
         let row = index
             .extract::<i64>()
@@ -696,22 +724,42 @@ impl LazyPieces {
             let msg = format!("Row {index} is outside a table of {count} arrays.");
             return Err(pyo3::exceptions::PyIndexError::new_err(msg));
         };
-        let row = row as usize;
-        let span = (self.cuts[row], self.cuts[row + 1]);
-        let shape = self.array.recipe.shape();
-        let mut spans: Vec<(i64, i64)> = shape[..self.axis].iter().map(|&n| (0, n)).collect();
-        spans.push(span);
-        if let Some(held) = &self.held {
-            let whole = python!(py, "builtins", "slice")?.call1((py.None(),))?;
-            let mut key: Vec<Bound<'_, PyAny>> = vec![whole; self.axis];
-            key.push(python!(py, "builtins", "slice")?.call1(span)?);
-            return Ok(held.bind(py).get_item(PyTuple::new(py, key)?)?.unbind());
+        self.piece(py, row as usize)
+    }
+
+    /// The pieces in order, each made as it is reached.
+    fn __iter__(slf: Bound<'_, Self>) -> PiecesIter {
+        PiecesIter {
+            pieces: slf.unbind(),
+            next: AtomicUsize::new(0),
         }
-        LazyArray::lazy(py, self.array.recipe.slice(&spans))
     }
 
     fn __repr__(&self) -> String {
         format!("LazyPieces({} arrays)", self.cuts.len() - 1)
+    }
+}
+
+/// An iterator over a rechunk's pieces.
+#[pyclass(frozen, module = "daso3.lazy")]
+pub struct PiecesIter {
+    pieces: Py<LazyPieces>,
+    next: AtomicUsize,
+}
+
+#[pymethods]
+impl PiecesIter {
+    fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let pieces = self.pieces.get();
+        let row = self.next.fetch_add(1, Ordering::Relaxed);
+        match row + 1 < pieces.cuts.len() {
+            true => pieces.piece(py, row).map(Some),
+            false => Ok(None),
+        }
     }
 }
 

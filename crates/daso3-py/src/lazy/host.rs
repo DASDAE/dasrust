@@ -135,12 +135,15 @@ pub fn fill_dense(py: Python<'_>, recipe: &Recipe) -> PyResult<Dense> {
     let item = recipe.dtype().dtype.itemsize();
     let shape: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
     let len = shape.iter().product::<usize>() * item;
-    let mut bytes = MutableBuffer::from_len_zeroed(len);
-    // SAFETY: the buffer is `len` bytes, 64-byte aligned, and only the fill
-    // writes it until it returns.
+    let mut bytes = MutableBuffer::with_capacity(len);
+    // SAFETY: the buffer holds `len` bytes, 64-byte aligned, and only the
+    // fill writes them until it returns.
     let dest = unsafe { Dest::new(bytes.as_mut_ptr(), len) };
     py.detach(|| prepared.run_with(&dest, &mut PyHost, &readers))
         .map_err(|e| to_py(py, e, None))?;
+    // SAFETY: a checked recipe's members cover every sample of the output
+    // once (`fill::prepare`), so the fill wrote all `len` bytes.
+    unsafe { bytes.set_len(len) };
     Ok(Dense::contiguous(bytes.into(), shape, item))
 }
 

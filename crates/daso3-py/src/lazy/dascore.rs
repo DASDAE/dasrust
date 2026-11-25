@@ -9,7 +9,7 @@ use daso3_core::error::Error;
 use daso3_core::lazy::block::Block;
 use daso3_core::lazy::jobs::Read;
 use daso3_core::lazy::recipe::Recipe;
-use daso3_core::lazy::source::{Constant, Layout, OnChange, Plain, Source, Stat, Stored};
+use daso3_core::lazy::source::{Constant, Layout, OnChange, Source, Stat, Stored};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -66,7 +66,7 @@ fn coded<'py>(column: &Bound<'py, PyAny>, rows: &[usize]) -> PyResult<Vec<Bound<
 /// each source its members read decoded once, and their casts.
 pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
     let py = data.py();
-    if let Some(recipe) = source_recipe(data, None)? {
+    if let Some(recipe) = source_recipe(data)? {
         return Ok(recipe);
     }
     let found = dascore_recipe(data)?;
@@ -218,13 +218,7 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
 
 /// The recipe of one stored source read off its fields, as its frame would
 /// state it; None for any other input, which goes through the frame.
-/// The recipe of an `ArraySource`, read by plain reads at the rows the
-/// engine `found` where it records no offsets, while the file is the one
-/// they were found in.
-pub(super) fn source_recipe(
-    data: &Bound<'_, PyAny>,
-    found: Option<Plain>,
-) -> PyResult<Option<Recipe>> {
+pub(super) fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
     let py = data.py();
     let source = if data.is_instance(python!(py, "dascore.core.source", "ArraySource")?)? {
         data.clone()
@@ -272,8 +266,7 @@ pub(super) fn source_recipe(
         key: text("key")?,
         origin_id: text("origin_id")?,
         dtype: dtype.clone(),
-        // rows the engine found serve where the source states none
-        plain: found.filter(|_| layout.is_none()),
+        plain: None,
         layout,
         stat,
         on_change: OnChange::Refuse,

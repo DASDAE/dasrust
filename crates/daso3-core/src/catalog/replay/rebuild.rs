@@ -9,7 +9,8 @@ use arrow_array::Array;
 use super::{Amount, Rel, Sel};
 use crate::coords::build::{self, Range, Step};
 use crate::coords::index;
-use crate::coords::numeric::NumericCoord;
+use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::relation::defs::{Bound, Def};
 use crate::relation::{CoordCol, Family, Relation};
@@ -38,7 +39,8 @@ fn stored(col: &CoordCol, i: usize) -> (Option<DType>, Option<Arc<str>>) {
 }
 
 /// The evenly sampled coordinate row `i` states before any selection, or
-/// None where it states none (`coord_from_row` on the untrimmed frame).
+/// None where it states none (`coord_from_row` on the untrimmed frame):
+/// an exact or recorded float grid rebuilds the file's own labels.
 pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord>> {
     let (dtype, units) = stored(col, i);
     let (lo, hi, step) = stated(def)?;
@@ -67,6 +69,17 @@ pub fn row_coord(col: &CoordCol, i: usize, def: &Def) -> Option<Arc<NumericCoord
             ..Range::default()
         };
         return build::grid_coord(range, units, None).ok().map(Arc::new);
+    }
+    // the file's own float labels, where the row states all of them
+    if let (Some(grid), Some(d)) = (def.float_grid(), numeric)
+        && units == def.units.clone().filter(|u| !u.is_empty())
+    {
+        let dtype = Some(CoordDType::native(d.clone()));
+        let coord = build::from_runs(vec![Run::Float(grid)], dtype, units.clone(), None).ok()?;
+        let at = |x: crate::error::Result<Num>, y: Num| x.is_ok_and(|x| x.num_eq(y));
+        if at(coord.min(), lo) && at(coord.max(), hi) {
+            return Some(Arc::new(coord));
+        }
     }
     if step.lt(step.zero()) {
         return None;

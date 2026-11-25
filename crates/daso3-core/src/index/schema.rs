@@ -4,7 +4,7 @@
 //! version, so a file either library built reads the same to both.
 
 /// The schema version this engine reads and writes.
-pub const INDEX_VERSION: i64 = 41;
+pub const INDEX_VERSION: i64 = 42;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dascore_spool_index";
 /// The index file's name inside a data directory.
@@ -155,6 +155,11 @@ pub const TABLES: &[Table] = &[
             ("step_numerator", Int),
             ("step_denominator", Int),
             ("origin_offset", Int),
+            ("grid_origin", Real),
+            ("grid_step", Real),
+            ("grid_count", Int),
+            ("grid_first", Int),
+            ("grid_stride", Int),
             ("run_count", Int),
         ],
         constraints: &[
@@ -217,8 +222,11 @@ pub const TABLES: &[Table] = &[
     },
 ];
 
-/// The definitions whose grid the envelope cannot restate.
-pub const GRID_NEEDED: &str = "step_denominator != 1 OR origin_offset != 0 OR step_numerator < 0";
+/// The definitions whose grid the envelope cannot restate: an exact one off
+/// its whole ticks or descending, and a float one, which it restates only
+/// to rounding.
+pub const GRID_NEEDED: &str = "step_denominator != 1 OR origin_offset != 0 OR step_numerator < 0 \
+                               OR grid_count IS NOT NULL";
 
 /// The explicit secondary indexes: name, table, column, WHERE clause.
 pub const INDEXES: &[(&str, &str, &str, Option<&str>)] = &[
@@ -420,7 +428,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dascore_spool_index', 41, '', 0, 0, 'null', 0.5, 0);\
+            "INSERT INTO meta_data VALUES ('dascore_spool_index', 42, '', 0, 0, 'null', 0.5, 0);\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

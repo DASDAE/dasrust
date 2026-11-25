@@ -10,6 +10,7 @@ import h5py
 import numpy as np
 import pytest
 from dascore.core.source import ArraySource
+from dascore.exceptions import PatchError
 from dascore.lazy.recipe import Recipe
 
 import daso3
@@ -222,12 +223,11 @@ class TestOffsets:
 
     def test_dasdae_row_read_natively(self, dasdae_row):
         """
-        A spool row of a DASDAE file reads its data natively, by the rows its
-        read found, as dascore reads it, though its source states no offsets,
-        as dascore's DASDAE reader states none.
+        A spool row of a DASDAE file reads its data natively, by the offsets
+        its source states, as dascore's DASDAE reader states them.
         """
         path, patch = dasdae_row
-        assert patch._source.offsets == ()
+        assert patch._source.offsets == dascore.read(path)[0]._source.offsets != ()
         before = daso3._engine.native_counts()[1]
         assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
         assert daso3._engine.native_counts()[1] > before
@@ -246,17 +246,19 @@ class TestOffsets:
         assert os.stat(path).st_size == stat.st_size
         assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
 
-    def test_rewritten_dasdae_file_reads_its_new_bytes(self, dasdae_row):
+    def test_rewritten_dasdae_file_is_refused(self, dasdae_row):
         """
-        A DASDAE file rewritten after its row was read is read as it is now,
-        not by the offsets found before.
+        A DASDAE file rewritten after its row was read is not read by the
+        offsets found before: the read is refused, as for any source stating
+        its file's stat (docs/deviations.md).
         """
         path, patch = dasdae_row
         new = dascore.get_example_patch()
         new = new.new(data=new.data * 2 + 1)
         path.unlink()
         dascore.write(new, path, "DASDAE")
-        assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
+        with pytest.raises(PatchError, match="changed after the patch was read"):
+            np.asarray(patch.data)
 
 
 class TestJudgedFormats:

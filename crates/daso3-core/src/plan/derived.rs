@@ -11,10 +11,10 @@ use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, 
 
 use crate::coords::request::{Summary, summary_coord};
 use crate::ids::digest;
-use crate::relation::defs::{Bound, Def, Defs, Terms};
+use crate::relation::defs::{Bound, Def, Defs, FloatTerms, Terms};
 use crate::relation::side::Side;
 use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
-use crate::values::DType;
+use crate::values::{DType, FloatTy};
 
 /// The scheme of a plan's output rows' source paths.
 pub const SCHEME: &str = "plan://";
@@ -33,6 +33,8 @@ pub struct Stated {
     pub key: Option<Arc<str>>,
     /// An exact grid's `(num, den, phase, len)`, kept with the identity.
     pub grid: Option<Terms>,
+    /// A float grid's terms and length, kept with the identity.
+    pub float: Option<(FloatTerms, i64)>,
 }
 
 /// The dtype a derived row records: its numeric stored dtype, else
@@ -82,7 +84,11 @@ impl Stated {
             .and_then(|k| k.strip_prefix("fp:"))
             .map(String::from);
         let grid = self.grid.filter(|_| data_id.is_some());
-        let len = grid.map(|g| g.count).or(len);
+        // float terms, of the float32 or float64 labels they were taken from
+        let float = self.float.filter(|_| {
+            data_id.is_some() && matches!(named, Some(DType::Float(FloatTy::F32 | FloatTy::F64)))
+        });
+        let len = grid.map(|g| g.count).or(float.map(|f| f.1)).or(len);
         let range_like = step.is_some();
         let data_id = data_id.or_else(|| {
             if !(range_like && identified) {
@@ -106,6 +112,7 @@ impl Stated {
                 dtype: named.clone(),
                 len: len.map(|x| x as usize),
                 terms: grid.map(|g| (g.num.into(), Some(g.den.into()), Some(g.phase.into()))),
+                float: None,
                 units: self.units.clone(),
             };
             summary_coord(&summary).ok()?.data_id().ok()
@@ -140,6 +147,7 @@ impl Stated {
             max: hi,
             step,
             terms: grid.map(|g| (g.num, g.den, g.phase)),
+            float: float.map(|f| f.0),
             run_count: None,
             runs: vec![],
         }
@@ -242,6 +250,7 @@ pub fn identity(
                 step: c.step.get(i).filter(|_| !(rides && stale)),
                 key,
                 grid: (!stale).then(|| def.grid()).flatten(),
+                float: (!stale).then(|| def.float.zip(def.len)).flatten(),
             };
             codes[i] = Some(defs.code(stated.def()));
         }
@@ -338,6 +347,7 @@ impl Stated {
                 max: None,
                 step: None,
                 terms: None,
+                float: None,
                 run_count: None,
                 runs: vec![],
             }
@@ -364,6 +374,7 @@ impl Stated {
             max: None,
             step: None,
             terms: None,
+            float: None,
             run_count: None,
             runs: vec![],
         })
@@ -481,6 +492,7 @@ pub fn chunked(
                 step: o.step.clone(),
                 key: None,
                 grid: fits,
+                float: None,
             };
             let d = &rel.rows.dims;
             Row {
@@ -574,6 +586,7 @@ pub fn concatenated(
                     step: o.step.clone(),
                     key: None,
                     grid: None,
+                    float: None,
                 };
                 let mut def = stated.def();
                 if !o.runs.is_empty() {
@@ -764,6 +777,7 @@ fn restate(
                 step: keep("_step").then(|| c.step.get(i)).flatten(),
                 key: (!stale).then(|| def.key.clone()),
                 grid: (!stale).then(|| def.grid()).flatten(),
+                float: (!stale).then(|| def.float.zip(def.len)).flatten(),
             };
             if stated.lo.is_none() && stated.hi.is_none() {
                 // no values stated: its identity alone, where it has one

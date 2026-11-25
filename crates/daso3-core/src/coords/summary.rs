@@ -4,6 +4,7 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::seams::{Record, run_records};
 use crate::error::Result;
+use crate::relation::defs::FloatTerms;
 use crate::values::Num;
 
 pub struct Summary {
@@ -19,6 +20,8 @@ pub struct Summary {
     pub runs: Option<Vec<Record>>,
     /// `step_numerator`, `step_denominator`, `origin_offset` of an exact grid.
     pub terms: Option<(i128, i128, i128)>,
+    /// A float grid's own terms (`_FLOAT_GRID_FIELDS`).
+    pub float: Option<FloatTerms>,
 }
 
 /// The summary fields of a coordinate (`to_summary`).
@@ -29,13 +32,12 @@ pub fn summary(coord: &NumericCoord, limit: usize) -> Result<Summary> {
     } else {
         None
     };
-    let mut terms = None;
-    if let Some(Run::Exact(g)) = coord.grid() {
-        if coord.num_dtype().tick_scale() != Some(1) {
-            step = None;
-        } else {
-            terms = Some((g.num, g.den, g.phase));
-        }
+    let (mut terms, mut float) = (None, None);
+    match coord.grid() {
+        Some(Run::Exact(_)) if coord.num_dtype().tick_scale() != Some(1) => step = None,
+        Some(Run::Exact(g)) => terms = Some((g.num, g.den, g.phase)),
+        Some(Run::Float(g)) => float = FloatTerms::of(g, coord.num_dtype()),
+        _ => {}
     }
     let run_count = records.len();
     Ok(Summary {
@@ -47,5 +49,6 @@ pub fn summary(coord: &NumericCoord, limit: usize) -> Result<Summary> {
         run_count,
         runs: (1 < run_count && run_count <= limit).then_some(records),
         terms,
+        float,
     })
 }

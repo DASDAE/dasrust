@@ -404,6 +404,11 @@ fn coord_defs<'a>(
             int(n),
             int(den),
             int(o),
+            real(d.float.map(|t| t.origin)),
+            real(d.float.map(|t| t.step)),
+            int(d.float.map(|t| t.count)),
+            int(d.float.map(|t| t.first)),
+            int(d.float.map(|t| t.stride)),
             int(d.run_count),
         ]))?;
         for (num, r) in d.runs.iter().enumerate() {
@@ -596,7 +601,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dascore_spool_index', 41, '', 0, 0, 'null', 0.5, 0)",
+            "INSERT INTO meta_data VALUES ('dascore_spool_index', 42, '', 0, 0, 'null', 0.5, 0)",
             [],
         )
         .unwrap();

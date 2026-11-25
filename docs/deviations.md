@@ -96,7 +96,7 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_wi
 
 A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does.
 
-Test: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`.
+Tests: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`; a DASDAE row, now that dascore's reader states its offsets, `tests/lazy/test_fill.py::TestOffsets::test_rewritten_dasdae_file_is_refused`.
 
 ### A spool's rows read their data when asked
 

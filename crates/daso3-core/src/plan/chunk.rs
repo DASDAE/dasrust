@@ -596,6 +596,14 @@ fn plan_as<T: Label>(
         narrow,
         dtype: Some(dtype),
         grid: Some(positions.iter().map(|&i| read.grid[i]).collect()),
+        // a grid counts in its file's units, which a row may not state in
+        recorded: positions
+            .iter()
+            .map(|&i| {
+                let same = read.source_units[i].is_none() || read.source_units[i] == read.units[i];
+                read.float[i].clone().filter(|_| same)
+            })
+            .collect(),
         labels: held,
     };
     // a grid labels in the dtype every source stores its labels in

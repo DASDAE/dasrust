@@ -9,11 +9,12 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::lattice::{Label, Lattice};
+use crate::coords::float_grid::FloatGrid;
 use crate::error::{Error, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, Family, Relation, Texts};
-use crate::values::Num;
 use crate::values::text::py_repr;
+use crate::values::{DType, Num};
 
 /// What converts units, which only pint knows.
 pub trait Units {
@@ -62,6 +63,9 @@ pub struct Read {
     /// An exact grid's `(num, den, phase, len)`, where the row's
     /// definition states one its envelope cannot.
     pub grid: Vec<Option<Terms>>,
+    /// The float grid the index records for the row's source, with its
+    /// labels' dtype.
+    pub float: Vec<Option<(FloatGrid, DType)>>,
     /// Where each row's samples count from: its definition's untrimmed
     /// first label until `originate` says otherwise.
     pub source_lo: Vec<Option<Env>>,
@@ -91,6 +95,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
         units: vec![None; n],
         coord_dtype: vec![None; n],
         grid: vec![None; n],
+        float: vec![None; n],
         source_lo: vec![None; n],
         source_units: vec![None; n],
         from: vec![None; n],
@@ -123,6 +128,9 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
             out.row_family[i] = Some(col.family);
             let def = rel.defs.get(col.def.value(i));
             out.grid[i] = def.grid();
+            out.float[i] = def
+                .float_grid()
+                .zip(def.dtype.as_deref().and_then(DType::named));
             out.env[i] = envelope(&col.lo, &col.hi, &col.step, i);
             out.source_lo[i] = source(def);
             out.source_units[i] = def.units.clone();
@@ -420,8 +428,9 @@ pub fn normalize_units(
                 if let Some(e) = read.source_lo[i].as_mut() {
                     e.lo = first[k];
                 }
-                // converted labels are floats
+                // converted labels are floats, and a grid counts the old unit
                 read.coord_dtype[i] = Some(Arc::from("float64"));
+                (read.grid[i], read.float[i]) = (None, None);
             }
         }
         for &i in &members {

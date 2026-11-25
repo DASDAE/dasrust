@@ -14,7 +14,6 @@ use daso3_core::io::h5::{Decline, File, Value};
 use daso3_core::io::kernels::dasdae::{self, DASDAE};
 use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, NameSet, Named, Snap, Then};
 use daso3_core::io::kernels::{self, Kernel};
-use daso3_core::lazy::source::Layout;
 use daso3_core::manager::CoordManager;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
@@ -34,9 +33,6 @@ pub struct Found<'py> {
     pub dims: Option<Vec<String>>,
     pub dtype: String,
     pub source: Named,
-    /// Where the engine's plain reads find the data's rows, with its
-    /// shape, where the source dascore's reader names states none.
-    pub plain: Option<(Layout, Vec<u64>)>,
 }
 
 /// A patch's `PatchMeta`, and what names its data.
@@ -416,7 +412,6 @@ fn kernel_found<'py>(
                 dims: None,
                 dtype: patch.dtype,
                 source: patch.source,
-                plain: None,
             });
         }
         Ok(Some(out))
@@ -603,8 +598,7 @@ fn dasdae_group<'py>(
         coords: group.coords,
         dims: Some(group.dims),
         dtype: group.dtype,
-        source: Named::Key(group.key),
-        plain: group.plain,
+        source: Named::Dataset(group.key, group.plain),
     }))
 }
 

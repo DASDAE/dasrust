@@ -23,7 +23,7 @@ use crate::coords::index::{Slice, Span, sliced};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
-use crate::plan::lattice::{exact_grid, outward, precision};
+use crate::plan::lattice::{exact_grid, grid_scale, outward, precision, sharp};
 use crate::relation::defs::Bound;
 use crate::relation::{CoordCol, Family, Relation};
 use crate::values::tolerance::READ_PAD;
@@ -544,7 +544,8 @@ impl Tracker {
 
     /// A row's float ends moved outward for the rounding of a rebuilt label
     /// (`_outward`), except on a grid needing none (`_exact_grids`), whose
-    /// terms a grid cut from a longer one shares.
+    /// terms a grid cut from a longer one shares, and on the grid the index
+    /// records for the file short of its precision (`_sharp`).
     fn outward(
         &self,
         state: &State,
@@ -580,7 +581,17 @@ impl Tracker {
         let high = smax.max(max);
         let scale = low.abs().max(high.abs());
         let f32 = stored.as_deref() == Some("float32");
-        let moved = |x: f64, sign: f64| match exact {
+        // labels on the grid the index records for the file are its own
+        let recorded = match (
+            coord.grid(),
+            self.source.defs.get(col.def.value(r)).float_grid(),
+        ) {
+            (Some(Run::Float(g)), Some(h)) => {
+                g.same(&h) && sharp(step, f32, (low, high), grid_scale(&h))
+            }
+            _ => false,
+        };
+        let moved = |x: f64, sign: f64| match exact || recorded {
             true => x,
             false => outward(x, scale, step, f32, sign),
         };

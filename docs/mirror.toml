@@ -114,6 +114,8 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.core.coords.BaseCoord.to_summary" = "ffb63881285c198ea57d60282d6b868e"
 "dascore.core.coords.BaseCoord._summary_fields" = "83fca03d48711d4fab2452bcf641a564"
 "dascore.core.coords.CoordSummary.to_coord" = "7c1d186bc95cacc45c1419ffc702aca6"
+"dascore.core.coords._float_grid_terms" = "1247d9cac70644d2567ee8e900c82b53"
+"dascore.core.coords.float_grid" = "0b0c1bc849aa6fc5e194a9cf7cbf01fa"
 
 ["crates/daso3-core/src/coords/string.rs"]
 "dascore.core.coords.CoordString" = "2c3b862e1bc8e48af9edbe3e8ae51866"
@@ -284,6 +286,10 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.utils.patch_assembly._sized_coord" = "6e6d7a9bdbf5bb4265005db2dc88a275"
 "dascore.utils.chunk_plan._held_coord" = "71d80551ee24461a133597ed676c512a"
 
+["crates/daso3-core/src/catalog/replay/snap.rs"]
+"dascore.utils.chunk_plan._snap_to_samples" = "de6674b885badd858ac6d009ae514c8b"
+"dascore.utils.chunk_plan._float_samples" = "db9d62000fcfbf41ace15fbbfa7da051"
+
 ["crates/daso3-core/src/catalog/replay/track.rs"]
 "dascore.utils.chunk_plan._SampleTracker" = "e8470de344404b486071d766e9a61ff6"
 "dascore.utils.chunk_plan._Kept" = "2b819b2389eb30800d3842f43e0c46ea"
@@ -331,6 +337,10 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.utils.chunk_plan._own_label_at" = "068294b4d98777d58da93a26872b3718"
 "dascore.utils.chunk_plan._precision" = "e23f239ddda24540b923e62b67821622"
 "dascore.utils.chunk_plan._own_steps" = "2458158edd33f742361de1ddd1536cba"
+"dascore.utils.chunk_plan._sharp" = "d4cd83f788cdd07b86cf9b49a9313ca3"
+"dascore.utils.chunk_plan._grid_scales" = "364af9d758131161371e3051638028e7"
+"dascore.utils.chunk_plan._recorded_samples" = "2451f7f16a3a159f40530f47891cc527"
+"dascore.utils.chunk_plan._nearest_labels" = "6b2b8866e9053a57ac917daab1bcb9cc"
 
 ["crates/daso3-core/src/plan/grids.rs"]
 "dascore.utils.chunk_plan._fit_grids" = "7af7f8acc08da2c5a4f6a63d7f7c6749"

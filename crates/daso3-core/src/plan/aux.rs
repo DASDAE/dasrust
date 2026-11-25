@@ -383,6 +383,7 @@ pub fn aux(
                     step,
                     key,
                     grid,
+                    float: None,
                 }
                 .def_of(!bare)
             };

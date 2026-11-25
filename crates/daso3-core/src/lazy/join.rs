@@ -52,9 +52,9 @@ pub fn concat_via(
         return Err(Error::parameter(msg));
     }
     let at = at as usize;
-    let shapes: Vec<Vec<i64>> = recipes.iter().map(|r| r.shape()).collect();
-    if (0..ndim).any(|a| a != at && shapes.iter().any(|s| s[a] != shapes[0][a])) {
-        let listed: Vec<String> = shapes.iter().map(|s| py_ints(s)).collect();
+    let mut shape = first.shape();
+    if !(recipes.iter()).all(|r| (0..ndim).all(|a| a == at || r.length_of(a) == shape[a])) {
+        let listed: Vec<String> = recipes.iter().map(|r| py_ints(&r.shape())).collect();
         let msg = format!(
             "Arrays with shapes [{}] cannot be joined on axis {at}.",
             listed.join(", ")
@@ -62,10 +62,9 @@ pub fn concat_via(
         return Err(Error::parameter(msg));
     }
     let dtype = dtype.unwrap_or_else(|| first.dtype().clone());
-    let mut shape = shapes[0].clone();
-    shape[at] = shapes.iter().map(|s| s[at]).sum();
+    let lengths: Vec<i64> = recipes.iter().map(|r| r.length_of(at)).collect();
+    shape[at] = lengths.iter().sum();
     if recipes.iter().all(|r| r.stacks_along(at)) {
-        let lengths: Vec<i64> = shapes.iter().map(|s| s[at]).collect();
         return stacked(recipes, at, &lengths, shape, dtype, via);
     }
     copied(recipes, at, shape, dtype, via)

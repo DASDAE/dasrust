@@ -241,9 +241,8 @@ impl Chunk {
         source: Ints,
         cast: Coded<Option<CoordDType>>,
         kept: Option<Kept>,
-        whole: Vec<Source>,
+        whole: Arc<[Source]>,
     ) -> Chunk {
-        let whole = Arc::from(whole);
         assert_eq!(place.len() % FIELDS, 0, "every field on every axis");
         Chunk {
             len,
@@ -287,20 +286,28 @@ impl Chunk {
                 place.push(Ints::of(&values));
             }
         }
-        // stored sources first, as columns, where packed
-        let (mut code, mut stored, mut whole) = (vec![0usize; block.sources.len()], vec![], vec![]);
-        for (s, source) in block.sources.iter().enumerate() {
-            if let (true, Source::Stored(row)) = (packed, source) {
-                code[s] = stored.len();
-                stored.push(row);
+        // stored sources first, as columns, where packed; else the block's
+        // own, shared
+        let mut code: Vec<usize> = (0..block.sources.len()).collect();
+        let (mut stored, mut whole) = (vec![], vec![]);
+        if packed {
+            for (s, source) in block.sources.iter().enumerate() {
+                if let Source::Stored(row) = source {
+                    code[s] = stored.len();
+                    stored.push(row);
+                }
+            }
+            for (s, source) in block.sources.iter().enumerate() {
+                if !matches!(source, Source::Stored(_)) {
+                    code[s] = stored.len() + whole.len();
+                    whole.push(source.clone());
+                }
             }
         }
-        for (s, source) in block.sources.iter().enumerate() {
-            if !(packed && matches!(source, Source::Stored(_))) {
-                code[s] = stored.len() + whole.len();
-                whole.push(source.clone());
-            }
-        }
+        let whole: Arc<[Source]> = match packed {
+            true => Arc::from(whole),
+            false => block.sources.clone(),
+        };
         let sources: Vec<i64> = block
             .source
             .iter()

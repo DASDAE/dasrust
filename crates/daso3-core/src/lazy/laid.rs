@@ -61,7 +61,7 @@ impl Laid {
             self.source,
             self.cast,
             Some(self.kept),
-            vec![],
+            Arc::from([]),
         );
         let mut shape = self.widths;
         shape[axis] = ends[count];

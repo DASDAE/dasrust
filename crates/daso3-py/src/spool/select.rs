@@ -15,7 +15,7 @@ use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Kind};
 use daso3_core::values::glob::Glob;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
+use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::report::{convert, convertible};
 use super::{State, spool_of, state};
@@ -51,7 +51,7 @@ impl Names {
         })
     }
 
-    fn attr_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+    pub(super) fn attr_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
         let names: Vec<&str> = self
             .attrs
             .iter()
@@ -61,7 +61,7 @@ impl Names {
         PySet::new(py, names)
     }
 
-    fn coord_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
+    pub(super) fn coord_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
         PySet::new(py, &self.coords)
     }
 }
@@ -497,7 +497,15 @@ pub fn spool_select<'py>(
     let s = s.get();
     let names = Names::of(py, s)?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
-    refuse_windows(py, &names, _coords, &kwargs)?;
+    if let Some(found) = super::windows::of(py, &names, _coords, &kwargs)? {
+        return super::windows::select(
+            spool,
+            (_attrs, _coords),
+            (samples, relative),
+            &kwargs,
+            found,
+        );
+    }
     let call = PyDict::new(py);
     call.set_item("_attrs", _attrs)?;
     call.set_item("_coords", _coords)?;
@@ -738,36 +746,6 @@ pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<S
         return Ok(Sel::Opaque);
     }
     Ok(Sel::Samples(ends[0], ends[1]))
-}
-
-/// Refuse an explicit-window selection, which daso3 does not make yet.
-fn refuse_windows(
-    py: Python<'_>,
-    names: &Names,
-    coords: Option<&Bound<'_, PyAny>>,
-    kwargs: &Bound<'_, PyDict>,
-) -> PyResult<()> {
-    let looks = python!(py, "dascore.utils.explicit_ranges", "looks_explicit")?;
-    let mut items: Vec<(String, Bound<'_, PyAny>)> = vec![];
-    for (k, v) in kwargs.iter() {
-        items.push((k.extract()?, v));
-    }
-    if let Some(c) = coords.and_then(|c| c.cast::<PyDict>().ok()) {
-        for (k, v) in c.iter() {
-            items.push((k.str()?.extract()?, v));
-        }
-    }
-    for (name, value) in items {
-        let coordinate = names.coords.contains(&name) && !names.attrs.contains(&name);
-        let empty = value.cast::<PyList>().is_ok_and(|l| l.is_empty())
-            || value.cast::<PyTuple>().is_ok_and(|t| t.is_empty());
-        if coordinate && !empty && looks.call1((&value,))?.is_truthy()? {
-            return Err(pyo3::exceptions::PyNotImplementedError::new_err(
-                "daso3's Spool does not implement explicit-window select.",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// The spool without the patches an attr selection keeps.

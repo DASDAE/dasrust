@@ -20,6 +20,7 @@ mod select;
 mod snap;
 mod split;
 mod union;
+mod windows;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

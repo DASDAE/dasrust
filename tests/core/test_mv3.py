@@ -1,0 +1,240 @@
+"""
+Boundary tests for the MVP slice's last verb (MV3): `select` with explicit
+windows, each compared with dascore at the pin.
+"""
+
+import pickle
+import shutil
+
+import dascore
+import numpy as np
+import pytest
+
+import daso3
+from boundary import both
+from core.rider_cases import (
+    _bounds,
+    _pick,
+    _values,
+    build_patch,
+    materialize,
+    rider_case,
+)
+
+T0 = np.datetime64("2020-01-03T00:00:00")
+SEC = np.timedelta64(1, "s")
+
+
+def _seen(spool):
+    """A spool's length, contents and patches, each read now."""
+    return len(spool), spool.get_contents(), list(spool)
+
+
+def _gappy(dc, where, root):
+    """Four example patches a second apart, in memory or in a directory."""
+    if where == "memory":
+        return dc.get_example_spool("random_das", time_gap=1, length=4)
+    pristine, work = root / "gappy", root / "gappy_work"
+    if not pristine.exists():
+        spool = dascore.get_example_spool("random_das", time_gap=1, length=4)
+        dascore.examples.spool_to_directory(spool, pristine)
+        (pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    return dc.spool(work).update(progress=None)
+
+
+DISTANCES = np.array([[10, 20], [100, 150], [10, 20]])
+TIMES = np.array([[T0, T0 + 2 * SEC], [T0 + 9 * SEC, T0 + 30 * SEC]])
+OPEN = np.array([[None, None], [0, 30]], dtype=object)
+
+WINDOWS = {
+    "distance": lambda s: s.select(distance=DISTANCES),
+    "time": lambda s: s.select(time=TIMES),
+    "time_strings": lambda s: s.select(
+        time=[["2020-01-03T00:00:01", "2020-01-03T00:00:12"]]
+    ),
+    "boxes": lambda s: s.select(time=TIMES, distance=OPEN),
+    "boxes_distance_first": lambda s: s.select(distance=OPEN, time=TIMES),
+    "open_end": lambda s: s.select(distance=[[None, 50]]),
+    "infinity": lambda s: s.select(distance=[[np.inf, 250]]),
+    "reversed": lambda s: s.select(distance=[[20, 10]]),
+    "between_samples": lambda s: s.select(distance=[[10.2, 10.8]]),
+    "outside": lambda s: s.select(distance=[[1000, 2000]]),
+    "empty": lambda s: s.select(distance=np.empty((0, 2))),
+    "quantity": lambda s: s.select(
+        distance=np.array([[1, 2]]) * dascore.get_unit("dam")
+    ),
+    "attr_too": lambda s: s.select(distance=DISTANCES, tag="random"),
+    "range_too": lambda s: s.select(distance=DISTANCES, time=(None, T0 + 10 * SEC)),
+    "after_select": lambda s: s.select(time=(T0 + 5 * SEC, None)).select(
+        distance=DISTANCES
+    ),
+    "coords_namespace": lambda s: s.select(_coords={"distance": DISTANCES}),
+    "chunked": lambda s: s.select(distance=DISTANCES).chunk(time=3),
+    "merged": lambda s: s.select(distance=DISTANCES).chunk(time=None),
+    "chunk_distance": lambda s: s.select(distance=DISTANCES).chunk(distance=5),
+    "selected": lambda s: s.select(distance=DISTANCES).select(
+        time=(T0 + 3 * SEC, T0 + 12 * SEC)
+    ),
+    "selected_distance": lambda s: s.select(distance=DISTANCES).select(
+        distance=(15, 120)
+    ),
+    "windows_twice": lambda s: s.select(distance=DISTANCES).select(time=TIMES[:1]),
+    "of_a_chunk": lambda s: s.chunk(time=5).select(distance=DISTANCES[:2]),
+    "of_a_merge": lambda s: s.chunk(time=None).select(time=TIMES),
+    "indexed": lambda s: s.select(distance=DISTANCES)[4],
+    "sliced": lambda s: s.select(distance=DISTANCES)[2:5],
+    "sorted": lambda s: s.select(distance=DISTANCES).sort("time"),
+    "samples": lambda s: s.select(distance=DISTANCES, samples=True),
+    "relative": lambda s: s.select(distance=DISTANCES, relative=True),
+    "row_counts": lambda s: s.select(distance=DISTANCES, time=TIMES),
+    "duration_on_time": lambda s: s.select(time=[[SEC, 2 * SEC]]),
+    "string_on_numbers": lambda s: s.select(distance=[["a", "b"]]),
+    "one_dimensional": lambda s: s.select(distance=np.array([10, 20])),
+    "two_infinities": lambda s: s.select(distance=[[np.inf, np.inf]]),
+}
+
+
+def window_case(seed: int):
+    """A seeded rider spool's specs and explicit windows on it."""
+    patches = rider_case(seed)
+    values = _values(patches)
+    rng = np.random.default_rng([seed, 9])
+    names = _pick(rng, [["x"], ["time"], ["x", "time"], ["time", "x"], ["y"]])
+    names = [x for x in names if x in values] or ["x"]
+    rows = int(rng.integers(1, 4))
+    windows = {}
+    for name in names:
+        pairs = [_bounds(rng, list(_pick(rng, values[name]))) for _ in range(rows)]
+        windows[name] = np.array(pairs, dtype=object)
+    then = _pick(rng, [None, "chunk", "select"])
+    return patches, windows, then
+
+
+def run_windows(dc, patches, windows, then, paths=None):
+    """
+    The windows' pieces of the seeded spool, or a chunk or select of them.
+    Windows on the rider `y` leave out its units and step columns in
+    dascore's contents, its envelope placed last (a deviation), so they
+    are compared without them, the columns sorted, and not followed by
+    another view.
+    """
+    if paths is None:
+        spool = dc.spool([build_patch(dc, spec) for spec in patches])
+    else:
+        spool = dc.spool(paths[dc.__name__])
+    pieces = spool.select(**windows)
+    then = None if "y" in windows else then
+    if then == "chunk":
+        pieces = pieces.chunk(x=2, keep_partial=True)
+    elif then == "select":
+        pieces = pieces.select(x=(None, 3))
+    count, contents, patches = _seen(pieces)
+    if "y" in windows:
+        contents = contents.drop(columns=["y_units", "y_step"], errors="ignore")
+        contents = contents[sorted(contents.columns)]
+    return count, contents, patches
+
+
+class TestRiderWindows:
+    """Seeded spools of riders and exact grids, windowed."""
+
+    @pytest.mark.parametrize("case", range(40))
+    def test_memory(self, case):
+        """Patches in memory."""
+        patches, windows, then = window_case(case)
+        for after in {None, then}:
+            both(run_windows, patches, windows, after)
+
+    @pytest.mark.parametrize("case", range(40))
+    def test_directory(self, case, tmp_path):
+        """DASDAE files indexed by dascore."""
+        patches, windows, then = window_case(case)
+        paths = materialize(patches, tmp_path)
+        for after in {None, then}:
+            both(run_windows, patches, windows, after, paths)
+
+
+class TestExplicitWindows:
+    """Each window's piece of each patch, unjoined, as dascore plans them."""
+
+    @pytest.mark.parametrize("name", sorted(WINDOWS))
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_windows(self, tmp_path, where, name):
+        """The pieces' length, contents and patches."""
+
+        def run(dc):
+            out = WINDOWS[name](_gappy(dc, where, tmp_path))
+            return out if isinstance(out, dascore.Patch) else _seen(out)
+
+        both(run)
+
+    def test_riders(self):
+        """A coordinate riding a cut dimension is cut with it."""
+
+        def run(dc):
+            patches = []
+            for p in _gappy(dc, "memory", None):
+                lat = np.arange(p.shape[0]) * 2.0
+                patches.append(p.update_coords(lat=("distance", lat)))
+            spool = dc.spool(patches)
+            return (
+                _seen(spool.select(distance=DISTANCES)),
+                _seen(spool.select(time=TIMES, distance=np.array([[10, 20], [5, 9]]))),
+            )
+
+        both(run)
+
+    def test_lacking_the_dimension(self):
+        """A window open at both ends keeps a patch lacking its dimension."""
+
+        def run(dc):
+            spool = _gappy(dc, "memory", None)
+            flat = spool[0].select(distance=0).squeeze("distance")
+            mixed = dc.spool([spool[0], flat])
+            spans = np.array([[None, None], [10, 20]], dtype=object)
+            return _seen(mixed.select(distance=spans))
+
+        both(run)
+
+    def test_irregular(self):
+        """A coordinate with no step is clipped to the labels it holds."""
+
+        def run(dc):
+            patch = dc.get_example_patch()
+            labels = np.cumsum(np.linspace(1, 3, patch.shape[0]))
+            patch = patch.update_coords(distance=labels)
+            return _seen(dc.spool([patch]).select(distance=[[5, 40], [41.5, 41.9]]))
+
+        both(run)
+
+    def test_non_dimensional(self):
+        """A coordinate off the dimensions windows alone."""
+
+        def run(dc):
+            patch = dc.get_example_patch()
+            patch = patch.update_coords(lat=("distance", np.arange(patch.shape[0])))
+            spool = dc.spool([patch])
+            boxes = spool.select(lat=[[3, 5]], time=[[None, None]])
+            return _seen(spool.select(lat=[[3, 5]])), _seen(boxes)
+
+        both(run)
+
+    def test_pickle(self, tmp_path):
+        """Pieces, and a slice of them, pickle and load the same."""
+
+        def pieces(dc):
+            spool = _gappy(dc, "directory", tmp_path)
+            return spool.select(time=TIMES, distance=OPEN)
+
+        again = lambda x: pickle.loads(pickle.dumps(x))  # noqa
+        both(lambda dc: _seen(again(pieces(dc))))
+        both(lambda dc: _seen(again(pieces(dc)[1:])))
+        both(lambda dc: _seen(again(pieces(dc)).chunk(time=1)))
+
+    def test_class(self):
+        """The refusal is gone: select is daso3's own."""
+        assert "select" in vars(daso3.Spool)
+        spool = daso3.get_example_spool("random_das")
+        assert len(spool.select(distance=DISTANCES)) == 9

@@ -456,6 +456,28 @@ def s_fill(rng, case):
     return ("fill", args, kwargs)
 
 
+def s_windows(rng, case):
+    """Explicit windows on time or distance, or boxes on both."""
+    names = _pick(rng, [["time"], ["distance"], ["time", "distance"]])
+    count = int(rng.integers(1, 4))
+    out = {}
+    for name in names:
+        rows = []
+        for _ in range(count):
+            spec = _pick(rng, case["patches"])
+            if name not in spec["dims"] or (name == "time" and not _times(case)):
+                rows.append((None, None))
+                continue
+            if name == "time":
+                _, values = _pick(rng, _times(case))
+            else:
+                step, _, origin = spec["distance"]
+                values = origin + np.arange(spec["counts"]["distance"]) * step
+            rows.append(_bounds(rng, list(values)))
+        out[name] = np.array(rows, dtype=object)
+    return ("select", out, {})
+
+
 OPERATIONS = [
     (s_select_attr, 4),
     (s_select_time, 4),
@@ -502,6 +524,9 @@ def spool_chain(seed: int):
     for verb in (s_fill,):
         if last.random() < 0.15:
             steps.insert(int(last.integers(len(steps) + 1)), verb(last, case))
+    windows = np.random.default_rng([seed, 8])
+    if windows.random() < 0.15:
+        steps.insert(int(windows.integers(len(steps) + 1)), s_windows(windows, case))
     return case, steps
 
 
@@ -600,9 +625,15 @@ def _plan_accident(case, done, step) -> bool:
 
 
 def _along(step) -> str | None:
-    """The dimension a planning step (chunk, concatenate, fill) plans along."""
+    """
+    The dimension a planning step (chunk, concatenate, fill, explicit
+    windows) plans along.
+    """
     name, args, kwargs = step
-    if name in ("chunk", "concatenate"):
+    windowed = name == "select" and any(
+        isinstance(x, np.ndarray) for x in args.values()
+    )
+    if name in ("chunk", "concatenate") or windowed:
         return next(iter(args))
     if name == "fill":
         return args[0] if args else next(x for x in kwargs if x in ("time", "distance"))
@@ -644,6 +675,19 @@ def _fill_accident(case, done, step) -> bool:
     return step[0] == "fill" and len(kinds) > 1
 
 
+def _windows_accident(done, step) -> bool:
+    """
+    Whether a step meets explicit windows' pieces where daso3 differs
+    (docs/deviations.md): a view of them, which dascore plans anew under a
+    plan id of its own, or a plan or report over them, which dascore makes
+    without their rows' runs and sizes.
+    """
+    if not any(s[0] == "select" and _along(s) for s in done):
+        return False
+    viewing = step[0] in ("select", "unselect", "sort", "index", "gaps", "coverage")
+    return viewing or _along(step) is not None
+
+
 def run_spool_chain(dc, case, steps, root=None):
     """Build the case's spool with dc and run the chain; every step's result."""
     spool = build_spool(dc, case, root)
@@ -656,6 +700,7 @@ def run_spool_chain(dc, case, steps, root=None):
             or _lazy_accident(done, step)
             or _snap_accident(case, done, step)
             or _fill_accident(case, done, step)
+            or _windows_accident(done, step)
         ):
             out.append(_seen(spool))
             continue

@@ -108,6 +108,24 @@ A fill of a spool holding times of several kinds (a union of patches timed in nu
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
 
+### Explicit windows' pieces are planned once
+
+dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. daso3 plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which daso3's plans have nowhere else.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_pieces_planned_once`. The spool chains leave out views of pieces (`_windows_accident`).
+
+### Plans over explicit windows' pieces use their rows' runs and sizes
+
+dascore's pieces keep neither the runs nor the private data sizes of the rows they were cut from, so a plan (chunk, concatenate, fill) or a gap or coverage report over them works from what it reads anew: it reads the labels of a coordinate with holes or no step from the pieces' sources (warning, for files, that planning read them), numbers the windows falling in a hole before leaving them out, finds no sampling interval for a chunk by data size where a patch states no step (`ChunkError`, though a chunk of the patches themselves plans), and states no size for an output of one whole piece. daso3 plans over pieces as over any other plan's outputs, from the runs and sizes of the rows they were cut from. The spool chains leave plans and reports over pieces out (`_windows_accident`); `tests/core/test_mv3.py` compares chunks over pieces of gridded patches.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_size_chunk_of_pieces`.
+
+### Windows on a coordinate off the dimensions state its units and step
+
+Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut the dimension it rides, in both. dascore's contents of the pieces then leave out the rider's `_units` column, and its `_step` column where no piece states a step, and place its envelope after every other column; daso3's state both, in the coordinate's place, as its other views do. Later views differ the same way: a selection cutting the dimension keeps the rider's envelope in dascore's contents, where daso3 states it unknown, and a chunk refusing to join pieces names the rider's `_min` where daso3 may name its `_step`. The pieces, their data and coordinates agree.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_on_a_rider`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

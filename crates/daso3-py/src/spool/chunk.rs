@@ -40,6 +40,9 @@ pub struct Planned {
     pub outer: Py<PyTuple>,
     /// The merge's options, for a chunk.
     pub merge: Py<PyDict>,
+    /// For explicit windows' pieces, which never collapse: the dimensions
+    /// besides the plan's they cut, each member trimmed to its row there.
+    pub windows: Option<Vec<String>>,
 }
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -528,6 +531,7 @@ pub fn plan_chunk<'py>(
         parent: over.parent,
         outer: over.outer,
         merge: merge_kwargs.unbind(),
+        windows: None,
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let mut out = State::new(
@@ -1001,6 +1005,18 @@ fn loaded<'py>(
             None => super::load::patch(py, parent, &plan.rows, m.row)?,
         };
         patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
+        // a piece is cut on the other dimensions its windows bound
+        for t in plan.trims(m) {
+            if planned.windows.as_ref().is_some_and(|w| w.contains(&t.dim)) {
+                let ranges = PyDict::new(py);
+                let ends = trims.get_item(&t.dim)?.expect("a trim of the member");
+                ranges.set_item(
+                    &t.dim,
+                    PyTuple::new(py, ends.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
+                )?;
+                patch = patch.call_method("select", (), Some(&ranges))?;
+            }
+        }
         // a member without labels on the dimension, which a selection
         // emptied, loads as it is
         let labelled = |p: &Bound<'py, PyAny>| -> PyResult<bool> {
@@ -1062,9 +1078,13 @@ fn loaded<'py>(
             };
             let kwargs = PyDict::new(py);
             kwargs.set_item(dim, PyTuple::new(py, [lo, hi])?)?;
-            let axis: usize = patch.call_method1("get_axis", (dim,))?.extract()?;
+            // a window on a coordinate off the dimensions cuts what it rides
+            let axis: Option<usize> = match patch.getattr("dims")?.contains(dim)? {
+                true => Some(patch.call_method1("get_axis", (dim,))?.extract()?),
+                false => None,
+            };
             let length = |p: &Bound<'py, PyAny>| -> PyResult<usize> {
-                p.getattr("shape")?.get_item(axis)?.extract()
+                axis.map_or(Ok(1), |a| p.getattr("shape")?.get_item(a)?.extract())
             };
             let before = length(&patch)?;
             // the cut, named by the samples it keeps
@@ -1587,6 +1607,7 @@ pub fn spool_concatenate<'py>(
         parent: over.parent,
         outer: over.outer,
         merge: PyDict::new(py).unbind(),
+        windows: None,
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
@@ -1982,9 +2003,9 @@ fn joined_coord<'py>(
 }
 
 /// What a plan along a dimension plans over and its members load through.
-struct Over {
-    rel: Arc<Relation>,
-    cands: Arc<Relation>,
+pub(super) struct Over {
+    pub(super) rel: Arc<Relation>,
+    pub(super) cands: Arc<Relation>,
     parent: Py<State>,
     /// The selections members take after their parent loads them.
     outer: Py<PyTuple>,
@@ -1992,15 +2013,15 @@ struct Over {
     raw: bool,
     /// Per row of `rel`: where planning counts its samples from.
     starts: Vec<Origin>,
-    ranged: Option<Vec<bool>>,
+    pub(super) ranged: Option<Vec<bool>>,
     /// Per row of `rel`: as a member, where it states its samples count
     /// from.
-    origins: Vec<Origin>,
-    restated: Vec<bool>,
+    pub(super) origins: Vec<Origin>,
+    pub(super) restated: Vec<bool>,
     /// The relation holding each row's runs, and its row there
     /// (`_index_row`): a collapse's members' are their outputs'.
-    index: Arc<Relation>,
-    index_rows: Vec<Option<usize>>,
+    pub(super) index: Arc<Relation>,
+    pub(super) index_rows: Vec<Option<usize>>,
 }
 
 impl Over {
@@ -2037,7 +2058,11 @@ impl Over {
     /// The dimensions the selections the rows load under trim: a
     /// collapse's members load under their plan's selections, then the
     /// view's (`_member_residuals`).
-    fn trimmed(&self, py: Python<'_>, s: &State) -> PyResult<std::collections::HashSet<String>> {
+    pub(super) fn trimmed(
+        &self,
+        py: Python<'_>,
+        s: &State,
+    ) -> PyResult<std::collections::HashSet<String>> {
         match self.raw {
             true => trimmed_by(self.outer.bind(py), &self.rel),
             false => trimmed(py, s, &self.rel),
@@ -2126,7 +2151,15 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over, Rea
         Some(c) => c,
         None => presented(py, s, name)?,
     };
-    // a member a selection emptied holds nothing to plan
+    unemptied(py, s, over)
+}
+
+/// The rows without those a selection emptied, which hold nothing to plan.
+pub(super) fn unemptied(
+    py: Python<'_>,
+    s: &Bound<'_, State>,
+    over: Over,
+) -> PyResult<(Over, Reads)> {
     let (mut selected, mut known) = (vec![], vec![]);
     for r in s.get().residuals.bind(py).iter() {
         for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
@@ -2157,7 +2190,7 @@ fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over, Rea
 }
 
 /// The presented rows a plan plans over, as their view states them.
-fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
+pub(super) fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<Over> {
     let rel = s.get().framed_rows(py)?;
     let cands = s.get().engine(py, |v| v.ordered())?;
     let enveloped = enveloped(py, s.get(), name)?;
@@ -2205,9 +2238,9 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
     if plan.mode == Mode::Concat && plan.conflict != Conflict::Raise {
         return Ok(None);
     }
-    // a fill adds samples its members do not hold, which a plan over them
-    // would drop
-    if planned.merge.bind(py).contains("fill_value")? {
+    // a fill adds samples its members do not hold, and pieces leave out
+    // samples their sources do, which a plan over them would get wrong
+    if planned.windows.is_some() || planned.merge.bind(py).contains("fill_value")? {
         return Ok(None);
     }
     // members load under sample or relative selections, the view's or

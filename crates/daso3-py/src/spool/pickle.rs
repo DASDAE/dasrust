@@ -108,7 +108,8 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
             let plan = PyBytes::new(py, &kept.encode());
             let (merge, outer) = (planned.merge.bind(py), planned.outer.bind(py));
             let pending = s.pending.as_ref().map(|p| p.as_tuple(py)).transpose()?;
-            ("plan", parent, plan, merge, outer, pending)
+            let windows = planned.windows.clone();
+            ("plan", parent, plan, merge, outer, pending, windows)
                 .into_pyobject(py)?
                 .into_any()
         }
@@ -341,5 +342,6 @@ fn restore_plan(
         parent: state(&given.get_item(1)?)?.unbind(),
         merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
         outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
+        windows: given.get_item(6)?.extract()?,
     })))
 }

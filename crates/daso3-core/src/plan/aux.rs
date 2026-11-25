@@ -302,8 +302,9 @@ pub fn aux(
     let mut out: Vec<Vec<Held>> = outputs.iter().map(|_| vec![]).collect();
     let mut names: Vec<Arc<str>> = vec![];
     for c in &rel.coords {
-        // a private coordinate is no catalog's to state
-        if &*c.name != dim && !c.name.starts_with('_') && !names.contains(&c.name) {
+        // a private coordinate is no catalog's to state; the plan's own
+        // coordinate is stated where it is no dimension of the output
+        if !c.name.starts_with('_') && !names.contains(&c.name) {
             names.push(c.name.clone());
         }
     }

@@ -333,6 +333,73 @@ class TestPlanAccidents:
             viewed(dascore)
         assert viewed(daso3)
 
+    def test_pieces_planned_once(self, tmp_path):
+        """Explicit windows' pieces: dascore's follow an update of their
+        source and plan each view anew; daso3's are planned once.
+        """
+        spool = dascore.get_example_spool("random_das", time_gap=1, length=3)
+        windows = np.array([[10, 20]])
+
+        def pieces(dc):
+            root = tmp_path / dc.__name__
+            dascore.examples.spool_to_directory(dascore.spool(list(spool)[:2]), root)
+            (root / ".dascore_index.sqlite3").unlink(missing_ok=True)
+            source = dc.spool(root).update(progress=None)
+            out = source.select(distance=windows)
+            spool[2].io.write(root / "late.h5", "DASDAE")
+            source.update(progress=None)
+            paths = (
+                out.get_contents()["source_path"],
+                out[:1].get_contents()["source_path"],
+            )
+            return len(out), paths[0][0].rsplit("/", 1)[0] == paths[1][0].rsplit(
+                "/", 1
+            )[0]
+
+        assert pieces(dascore) == (3, False)
+        assert pieces(daso3) == (2, True)
+
+    def test_size_chunk_of_pieces(self):
+        """A chunk by data size over pieces of patches stating no time
+        step (spool chain 756): dascore's raises, daso3's plans.
+        """
+        case, steps = spool_chain(756)
+
+        def chunked(dc):
+            rng = np.random.default_rng(0)
+            pieces, _ = _step(dc, build_spool(dc, case, None), steps[0], rng, None)
+            return len(pieces.chunk(time=steps[2][1]["time"], keep_partial=True))
+
+        with pytest.raises(dascore.exceptions.ChunkError, match="sampling interval"):
+            chunked(dascore)
+        assert chunked(daso3) == 13
+
+    def test_windows_on_a_rider(self):
+        """Pieces of windows on a rider: dascore's contents leave out its
+        units and step; the rest agrees.
+        """
+
+        def pieces(dc):
+            patch = dc.get_example_patch()
+            lat = np.cumsum(np.linspace(1, 2, patch.shape[0]))
+            spool = dc.spool([patch.update_coords(lat=("distance", lat))])
+            return spool.select(lat=[[3, 9]])
+
+        assert {"lat_units", "lat_step"} - set(pieces(dascore).get_contents())
+        assert {"lat_units", "lat_step"} <= set(pieces(daso3).get_contents())
+        cut = lambda dc: pieces(dc).select(distance=(None, 2)).get_contents()  # noqa
+        assert cut(dascore)["lat_max"].notna().all()
+        assert cut(daso3)["lat_max"].isna().all()
+        both(
+            lambda dc: (
+                pieces(dc)
+                .get_contents()
+                .drop(columns=["lat_units", "lat_step"], errors="ignore")
+                .sort_index(axis=1),
+                list(pieces(dc)),
+            )
+        )
+
 
 class TestPlanSamples:
     """A plan row's sample range restated on its untrimmed coordinate."""

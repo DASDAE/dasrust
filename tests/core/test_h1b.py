@@ -156,3 +156,12 @@ class TestDurationBounds:
             ]
 
         both(select)
+
+
+class TestChunkOptions:
+    """chunk refuses an explicit None where dascore's validators refuse it."""
+
+    @pytest.mark.parametrize("option", ["conflict", "on_missing_dim"])
+    def test_none_refused(self, option):
+        """None is no conflict policy, nor a missing-dimension policy."""
+        both(lambda dc: dc.get_example_spool().chunk(time=None, **{option: None}))

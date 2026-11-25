@@ -157,3 +157,30 @@ class TestRunsPastTheCap:
             return out[["station", "time_min", "time_max"]].sort_values("station")
 
         both(contents)
+
+
+class TestFloat32Cuts:
+    """Chunks of float32 files cut from one grid equal what they load."""
+
+    @pytest.mark.parametrize("length", [3.5, 5.0])
+    def test_chunks_equal_their_loads(self, tmp_path, length):
+        """A window wholly in the later file names what it loads, and only that."""
+        count, cut = 19, 8
+
+        def chunked(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            start = np.float32(-38.449)
+            coord = dascore.get_coord(start=start, step=2.111, shape=(count,))
+            data = np.arange(count, dtype=np.float64)
+            coords = {"distance": coord}
+            parent = dascore.Patch(data=data, coords=coords, dims=("distance",))
+            for num, x in enumerate(((0, cut), (cut, count))):
+                part = parent.isel(distance=slice(*x))
+                part.io.write(folder / f"p{num}.h5", "DASDAE")
+            spool = dc.spool(folder).update(progress=None)
+            out = spool.chunk(distance=length * 2.111, keep_partial=True)
+            alike = [out[i : i + 1] == dc.spool([out[i]]) for i in range(len(out))]
+            return alike, out == dc.spool([x * 2 for x in out])
+
+        both(chunked)

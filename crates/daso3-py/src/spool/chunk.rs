@@ -1321,6 +1321,9 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     let (stated, stored) = (super::union::data_ids(&rel), super::union::stored_ids(&rel));
     let window_id = python!(py, "dascore.utils.identity", "window_data_id")?;
     let (mut ids, mut coords) = (vec![], vec![]);
+    // each member's first sample in its array, the array's coordinate as
+    // rebuilt, and the id of the one it holds (`_member_layout`)
+    let mut arrays = vec![];
     for k in 0..rel.len() {
         let dims: Vec<&str> = rel.rows.dims.value(k).split(',').collect();
         let axis = dims.iter().position(|d| *d == plan.dim);
@@ -1328,13 +1331,15 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
         let (Some(axis), Some(col)) = (axis, col) else {
             return Ok(None);
         };
-        let Some(whole) = row_coord(col, k, rel.defs.get(col.def.value(k))) else {
+        let def = rel.defs.get(col.def.value(k));
+        let Some(whole) = row_coord(col, k, def) else {
             return Ok(None);
         };
         if !rel.rows.modified.value(k)
             && let Some(id) = stated[k]
         {
             ids.push(id.to_string());
+            arrays.push((0, whole.clone(), def.data_id()));
             coords.push(whole);
             continue;
         }
@@ -1344,22 +1349,23 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
         };
         let (spans, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
         let span = Slice::new(Some(spans[axis].0), Some(spans[axis].1));
-        ids.push(window_id.call1((base, spans, extent))?.extract()?);
+        ids.push(window_id.call1((base, &spans, extent))?.extract()?);
         coords.push(sliced(&whole, span).map_err(|e| to_py(py, e, None))?);
+        arrays.push((spans[axis].0, whole, def.data_id()));
+    }
+    let mut offsets = vec![0usize];
+    for c in &coords[..coords.len() - 1] {
+        let n = c.len().map_err(|e| to_py(py, e, None))?;
+        offsets.push(offsets.last().copied().unwrap_or(0) + n);
     }
     let mut data_id = ids[0].clone();
     if ids.len() > 1 {
-        let mut offsets = vec![0usize];
-        for c in &coords[..coords.len() - 1] {
-            let n = c.len().map_err(|e| to_py(py, e, None))?;
-            offsets.push(offsets.last().copied().unwrap_or(0) + n);
-        }
         let conflict = match merge.get_item("conflict")? {
             Some(c) if c.is_truthy()? => c,
             _ => "raise".into_pyobject(py)?.into_any(),
         };
         let layout = python!(py, "dascore.utils.patch", "merge_layout")?
-            .call1((&plan.dim, offsets, conflict))?;
+            .call1((&plan.dim, &offsets, conflict))?;
         let operation =
             python!(py, "dascore.utils.identity", "merge_operation")?.call1((layout,))?;
         data_id = python!(py, "dascore.utils.identity", "derive")?
@@ -1374,25 +1380,50 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     let Some(stretch) = stretch else {
         return Ok(Some(data_id));
     };
+    // the labels each member loads with: a float grid's rebuilt labels only
+    // where its array's coordinate id confirms them (`_held_labels`)
+    let held_labels = python!(py, "dascore.utils.patch_assembly", "_held_labels")?;
+    let (mut rebuilt, mut held) = (vec![], vec![]);
+    for ((c, (start, whole, id)), at) in coords.into_iter().zip(arrays).zip(offsets) {
+        let coord = Bound::new(py, crate::coord::Coord::new(c))?.into_any();
+        let array = (start, crate::coord::Coord::new(whole), id);
+        let labels = held_labels.call1((&coord, array, at, &stretch))?;
+        if labels.is_none() {
+            return Ok(None);
+        }
+        held.push(labels);
+        rebuilt.push(coord);
+    }
     let row = PyDict::new(py);
     row.set_item(format!("_{}_stretch", plan.dim), stretch)?;
     let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
     let dims = PyTuple::new(py, [&plan.dim])?;
-    let mut managers = vec![];
-    for c in coords {
-        let given = PyDict::new(py);
-        given.set_item(&plan.dim, crate::coord::Coord::new(c))?;
-        managers.push(get_manager.call1((given, &dims))?);
-    }
     let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?.call1((merge,))?;
     let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
-    let joined = merged_coord(py, &plan.dim, &managers, &kwargs)?;
-    let attrs = PyDict::new(py);
-    attrs.set_item("data_id", &data_id)?;
-    let attrs = python!(py, "dascore", "PatchAttrs")?.call((), Some(&attrs))?;
-    let placed = python!(py, "dascore.utils.patch_assembly", "_regridded")?
-        .call1((joined, attrs, &plan.dim, row))?;
-    Ok(Some(placed.get_item(1)?.getattr("data_id")?.extract()?))
+    let regridded = python!(py, "dascore.utils.patch_assembly", "_regridded")?;
+    // the id the output takes where its members hold these labels
+    let placed = |labels: &[Bound<'_, PyAny>]| -> PyResult<String> {
+        let mut managers = vec![];
+        for x in labels {
+            let given = PyDict::new(py);
+            given.set_item(&plan.dim, x)?;
+            managers.push(get_manager.call1((given, &dims))?);
+        }
+        let joined = merged_coord(py, &plan.dim, &managers, &kwargs)?;
+        let attrs = PyDict::new(py);
+        attrs.set_item("data_id", &data_id)?;
+        let attrs = python!(py, "dascore", "PatchAttrs")?.call((), Some(&attrs))?;
+        let placed = regridded.call1((joined, attrs, &plan.dim, &row))?;
+        placed.get_item(1)?.getattr("data_id")?.extract()
+    };
+    // members merged from the rows keep the labels the rows rebuild unless
+    // every file holds the stretch's grid, so both must name it alike
+    let on_grid = held.iter().zip(&rebuilt).all(|(x, y)| !x.is(y));
+    let named = placed(&held)?;
+    if held.len() > 1 && !on_grid && placed(&rebuilt)? != named {
+        return Ok(None);
+    }
+    Ok(Some(named))
 }
 
 /// Members merged along the plan's dimension, as dascore's assembler

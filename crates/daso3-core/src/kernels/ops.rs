@@ -8,11 +8,14 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 
+use super::calculus::{self, Spacing};
 use super::dense::Dense;
 use super::filter::Sections;
 use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, map_lanes, reduce_lanes, view, view_mut,
 };
+use super::pointwise::{Condition, Map, Other};
+use super::samples::{self, Ramps};
 use super::spectral::Spectral;
 use super::sum::{self, Order};
 use super::windows::{self, Tiling, Windows};
@@ -36,6 +39,55 @@ pub enum Along {
     /// The mean taken out and the deviation scaled to one (`standardize`).
     Standardize,
     Normalize(Norm),
+    /// numpy's `gradient` of every `step`-th sample (`differentiate`).
+    Differentiate {
+        spacing: Spacing,
+        step: usize,
+    },
+    /// The running sum of the trapezoids (`integrate`, indefinite).
+    Integrate(Spacing),
+    /// The ends scaled by ramps (`taper`).
+    Taper(Ramps),
+    /// The samples rolled along the lane (`roll`).
+    Roll(i64),
+}
+
+impl Along {
+    /// Whether the op may make a finite lane overflow where numpy's kernel
+    /// would warn of it, or where scipy's fit stays finite.
+    fn may_overflow(&self) -> bool {
+        matches!(
+            self,
+            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_)
+        )
+    }
+
+    /// Whether the op takes any samples as numpy does, NaN and infinities
+    /// included, without numpy warning of them: one that only moves them.
+    fn moves_only(&self) -> bool {
+        matches!(self, Along::Roll(_))
+    }
+
+    /// Whether the op runs on lanes strided in memory: a derivative, a
+    /// taper and a roll read a lane at a time, where numpy's whole-array
+    /// slices read rows in memory's order, and lose to them (1.5-5 times
+    /// numpy's time at one thread along distance).
+    fn strided(&self) -> bool {
+        !matches!(
+            self,
+            Along::Differentiate { .. } | Along::Taper(_) | Along::Roll(_)
+        )
+    }
+
+    /// Whether the op runs on a lane of `n` samples: numpy's `gradient`
+    /// needs three a run; ramps must fit the lane.
+    fn fits(&self, n: usize) -> bool {
+        match self {
+            Along::Differentiate { step, .. } => step.checked_mul(3).is_some_and(|m| n >= m),
+            Along::Taper(ramps) => ramps.fits(n),
+            _ => n > 0,
+        }
+    }
 }
 
 /// A reduction of an axis (`mean`, `sum`, ...), numpy's nan-skipping one.
@@ -49,7 +101,7 @@ pub enum Reduction {
 }
 
 /// One operation of a chain.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub enum Step {
     Along {
         axis: usize,
@@ -83,6 +135,23 @@ pub enum Step {
         axis: usize,
         op: Spectral,
     },
+    /// The trapezoids along `axis` summed, the axis kept at length one
+    /// (`integrate`, definite).
+    Integral {
+        axis: usize,
+        spacing: Spacing,
+    },
+    /// Every `factor`-th sample along `axis` kept, filtered first where
+    /// there are sections (`decimate`).
+    Decimate {
+        axis: usize,
+        factor: usize,
+        sections: Option<Sections>,
+    },
+    /// An operation on each sample alone (`abs`, `fillna`).
+    Map(Map),
+    /// The samples where a condition holds, others elsewhere (`where`).
+    Where(Condition),
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -157,6 +226,65 @@ impl Step {
                 sections.filtered(&x, *axis).map(dense_of)
             }
             Step::Spectral { .. } => None,
+            Step::Integral { axis, spacing } => {
+                // across rows numpy's whole-array sum is quicker
+                let x = view::<T>(input).filter(|x| contiguous(x, *axis))?;
+                let x = Some(x).filter(|x| !x.is_empty() && all_finite(x))?;
+                calculus::definite(&x, *axis, *spacing)
+            }
+            Step::Decimate {
+                axis,
+                factor,
+                sections,
+            } => {
+                let x = view::<T>(input)?;
+                let taken = match sections {
+                    Some(sections) => {
+                        let filtered = sections.filtered(&x, *axis)?;
+                        samples::taken(&filtered.view(), *axis, *factor)
+                    }
+                    None => samples::taken(&x, *axis, *factor),
+                };
+                Some(dense_of(taken))
+            }
+            Step::Map(map) => {
+                let x = view::<T>(input)?;
+                // nothing to fill: the input as it lies, as numpy's kernel hands it back
+                match map.changes(&x) {
+                    true => Some(dense_of(map.mapped(&x))),
+                    false => Some(input.clone()),
+                }
+            }
+            Step::Where(condition) => condition.chosen(&view::<T>(input)?),
+        }
+    }
+
+    /// Whether the engine runs the step on values already made. A step that
+    /// only copies or scales samples (a taper, a roll, a magnitude, an
+    /// unfiltered decimation) runs no quicker than numpy's kernel there
+    /// (1.0-1.3 of its time), so the engine runs it only inside a chain,
+    /// where it saves running the chain in two.
+    pub fn eager(&self) -> bool {
+        !matches!(
+            self,
+            Step::Along {
+                op: Along::Taper(_) | Along::Roll(_),
+                ..
+            } | Step::Map(Map::Abs)
+                | Step::Decimate { sections: None, .. }
+        )
+    }
+
+    /// Whether the step changes the values of `input`, of `float`: one
+    /// that would not hands them back as they are, as numpy's kernel does.
+    pub fn changes(&self, input: &Dense, float: Float) -> bool {
+        let Step::Map(map) = self else {
+            return true;
+        };
+        match float {
+            Float::F32 => view::<f32>(input).is_none_or(|x| map.changes(&x)),
+            Float::F64 => view::<f64>(input).is_none_or(|x| map.changes(&x)),
+            Float::C64 | Float::C128 => true,
         }
     }
 
@@ -165,13 +293,20 @@ impl Step {
     /// of its sections' precision, along lanes it fits; a transform on the
     /// data it takes; any other on real data.
     pub fn accepts(&self, shape: &[usize], float: Float) -> bool {
+        let filters = |axis: usize, sections: &Sections| {
+            sections.fits(shape[axis]) && sections.single == (float == Float::F32)
+        };
+        let real = !float.is_complex();
         match self {
-            Step::Filter { axis, sections } => {
-                let real = !float.is_complex();
-                real && sections.fits(shape[*axis]) && sections.single == (float == Float::F32)
-            }
+            Step::Filter { axis, sections } => real && filters(*axis, sections),
+            Step::Decimate {
+                axis,
+                sections: Some(sections),
+                ..
+            } => real && filters(*axis, sections),
             Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
-            _ => !float.is_complex(),
+            Step::Along { axis, op } => real && op.fits(shape[*axis]),
+            _ => real,
         }
     }
 
@@ -182,6 +317,11 @@ impl Step {
         match self {
             Step::Windows { .. } => Float::F64,
             Step::Spectral { op, .. } => op.float_out(float),
+            Step::Integral { spacing, .. } if spacing.wide => Float::F64,
+            Step::Where(Condition {
+                other: Other::Value(_),
+                ..
+            }) => Float::F64,
             _ => float,
         }
     }
@@ -212,6 +352,23 @@ impl Step {
         match float {
             Float::F32 => typed::<f32>(axis, sections, values, shape),
             Float::F64 => typed::<f64>(axis, sections, values, shape),
+            Float::C64 | Float::C128 => false,
+        }
+    }
+
+    /// An operation on each of the C-ordered `values` of `shape`, in place;
+    /// false where they are not of the float.
+    pub fn map_in_place(map: Map, values: &mut [u8], shape: &[usize], float: Float) -> bool {
+        fn typed<T: Sample>(map: Map, values: &mut [u8], shape: &[usize]) -> bool {
+            let Some(mut x) = view_mut::<T>(values, shape) else {
+                return false;
+            };
+            map.in_place(&mut x);
+            true
+        }
+        match float {
+            Float::F32 => typed::<f32>(map, values, shape),
+            Float::F64 => typed::<f64>(map, values, shape),
             Float::C64 | Float::C128 => false,
         }
     }
@@ -247,6 +404,8 @@ impl Step {
             }
             Step::Windows { axis, windows } => out[*axis] = windows.total,
             Step::Spectral { axis, op } => out[*axis] = op.length(out[*axis]),
+            Step::Integral { axis, .. } => out[*axis] = 1,
+            Step::Decimate { axis, factor, .. } => out[*axis] = out[*axis].div_ceil(*factor),
             _ => {}
         }
         out
@@ -277,9 +436,14 @@ fn reduced_all<T: Sample>(op: Reduction, axes: &[(usize, bool)], input: &Dense) 
     held.map(dense_of)
 }
 
+/// Whether the lanes along `axis` lie end to end in memory.
+fn contiguous<T>(x: &ArrayViewD<'_, T>, axis: usize) -> bool {
+    x.shape()[axis] < 2 || x.strides()[axis].unsigned_abs() == 1
+}
+
 fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense> {
     let x = view::<T>(input)?;
-    if x.is_empty() {
+    if x.is_empty() || !(contiguous(&x, axis) || ops.iter().all(|op| op.strided())) {
         return None;
     }
     // each op reads a lane laid out as the input's (`like`), so in its order
@@ -297,7 +461,7 @@ fn in_place<T: Sample>(axis: usize, ops: &[&Along], values: &mut [u8], shape: &[
     let Some(mut x) = view_mut::<T>(values, shape) else {
         return false;
     };
-    if x.is_empty() {
+    if x.is_empty() || !(contiguous(&x.view(), axis) || ops.iter().all(|op| op.strided())) {
         return false;
     }
     let order = Order::along(&x.view(), axis);
@@ -330,7 +494,7 @@ fn along_all<T: Sample>(
     mut out: ArrayViewMut1<'_, T>,
     order: Order,
 ) -> bool {
-    if !finite(lane) {
+    if !ops[0].moves_only() && !finite(lane) {
         return false;
     }
     if let [op] = ops {
@@ -339,7 +503,7 @@ fn along_all<T: Sample>(
         let mut held = lane.to_owned();
         let mut next = held.clone();
         for (k, op) in ops.iter().enumerate() {
-            if k > 0 && !finite(held.view()) {
+            if k > 0 && !op.moves_only() && !finite(held.view()) {
                 return false;
             }
             along(op, held.view(), next.view_mut(), order);
@@ -347,7 +511,7 @@ fn along_all<T: Sample>(
         }
         out.assign(&held);
     }
-    ops.last() != Some(&&Along::Detrend) || finite(out.view())
+    !ops.last().is_some_and(|op| op.may_overflow()) || finite(out.view())
 }
 
 /// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which
@@ -489,7 +653,11 @@ fn picked<T: Sample, const MAX: bool>(held: T, x: T) -> T {
 /// numpy's to warn of. An extreme across the rows of a C-ordered array
 /// runs a row into the next (`across`); anything else is reduced lane by
 /// lane.
-fn reduced<T: Sample>(op: Reduction, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+pub(super) fn reduced<T: Sample>(
+    op: Reduction,
+    x: &ArrayViewD<'_, T>,
+    axis: usize,
+) -> Option<ArrayD<T>> {
     let extreme = match op {
         Reduction::Max => Extreme::Max,
         Reduction::Min => Extreme::Min,
@@ -614,6 +782,10 @@ pub(super) fn along<T: Sample>(
             out.zip_mut_with(&x, |o, &v| *o = divided(v, divisor));
         }
         Along::Detrend => detrend(x, out),
+        Along::Differentiate { spacing, step } => calculus::derivative(x, out, *spacing, *step),
+        Along::Integrate(spacing) => calculus::cumulative(x, out, *spacing),
+        Along::Taper(ramps) => samples::tapered(x, out, ramps),
+        Along::Roll(shift) => samples::rolled(x, out, *shift),
     }
 }
 

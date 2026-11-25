@@ -47,7 +47,12 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         | Step::Blend { axis: along, .. }
         | Step::Windows { axis: along, .. }
         | Step::Filter { axis: along, .. }
-        | Step::Spectral { axis: along, .. } => (*along != axis).then_some(axis),
+        | Step::Spectral { axis: along, .. }
+        | Step::Integral { axis: along, .. }
+        | Step::Decimate { axis: along, .. } => (*along != axis).then_some(axis),
+        Step::Map(_) => Some(axis),
+        // its condition is of the whole array
+        Step::Where(_) => None,
         Step::Reduce { axes, .. } => {
             axes.iter()
                 .try_fold(axis, |at, &(a, keep)| match a.cmp(&at) {
@@ -77,13 +82,23 @@ fn spans(shape: &[usize], item: usize, axis: usize) -> Option<Vec<(usize, usize)
 }
 
 /// Whether every step lays its result out in C order, as the jobs' output
-/// lies: a filter along any axis but the innermost lays its own out as
-/// scipy's (the filtered axis innermost), which what reads it next follows
-/// in its order of operations; the whole array then, as eager runs it.
+/// lies: a filter along any axis but the innermost (a decimation's
+/// included) lays its own out as scipy's (the filtered axis innermost),
+/// which what reads it next follows in its order of operations; the whole
+/// array then, as eager runs it.
 fn c_ordered(steps: &[Step], shape: &[usize]) -> bool {
     let mut shape = shape.to_vec();
     steps.iter().all(|step| {
-        let across = matches!(step, Step::Filter { axis, .. } if axis + 1 != shape.len());
+        let filtered = match step {
+            Step::Filter { axis, .. } => Some(*axis),
+            Step::Decimate {
+                axis,
+                sections: Some(_),
+                ..
+            } => Some(*axis),
+            _ => None,
+        };
+        let across = filtered.is_some_and(|axis| axis + 1 != shape.len());
         shape = step.shape(&shape);
         !across
     })

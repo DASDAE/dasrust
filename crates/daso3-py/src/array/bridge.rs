@@ -6,7 +6,7 @@
 //! operations the engine computes get its kernel instead (`kernels`).
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyType};
+use pyo3::types::{PyDict, PyTuple, PyType};
 
 use super::kernels::{Kernel, op_for};
 use super::pending::Pending;
@@ -47,12 +47,27 @@ impl Bridge {
             return Ok(data.clone());
         }
         let out = wrapped(out)?;
-        // made from pending values, what it made is pending too, so the
-        // engine steps after it chain again
-        match out.cast::<Array>() {
-            Ok(made) if chained => Ok(Bound::new(py, Pending::held(made)?)?.into_any()),
-            _ => Ok(out),
+        if !chained {
+            return Ok(out);
         }
+        // made from pending values, what it made is pending too, so the
+        // engine steps after it chain again; values handed back with what
+        // dascore reconciles them by (dropna's kept labels) too
+        let pending = |made: &Bound<'py, Array>| -> PyResult<Bound<'py, PyAny>> {
+            Ok(Bound::new(py, Pending::held(made)?)?.into_any())
+        };
+        if let Ok(made) = out.cast::<Array>() {
+            return pending(made);
+        }
+        if let Ok(parts) = out.cast::<PyTuple>()
+            && let Ok(first) = parts.get_item(0)
+            && let Ok(made) = first.cast::<Array>()
+        {
+            let mut items: Vec<Bound<'py, PyAny>> = parts.iter().collect();
+            items[0] = pending(made)?;
+            return Ok(PyTuple::new(py, items)?.into_any());
+        }
+        Ok(out)
     }
 }
 

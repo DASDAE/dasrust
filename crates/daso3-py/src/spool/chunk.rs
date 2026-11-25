@@ -2020,18 +2020,21 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         return Ok(None);
     }
     let presented = s.engine(py, |v| v.realized())?;
-    // a selection on a coordinate riding the dimension trims it as the
-    // outputs load, which their members' envelopes do not say, so the
-    // plan is made over the outputs (`collapse_working_df`)
+    // a selection on a coordinate riding the dimension, in any output or
+    // member, trims it as the outputs load, which their members' envelopes
+    // do not say, so the plan is made over the outputs (`collapse_working_df`)
     use arrow_array::Array;
+    let rides_in = |rel: &Relation, n: &str| {
+        rel.coords_named(n).any(|c| {
+            (0..rel.len()).any(|i| {
+                c.held(i) && c.dims.is_valid(i) && c.dims.value(i).split(',').any(|d| d == name)
+            })
+        })
+    };
     for r in s.residuals.bind(py).iter() {
         for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
             let n: String = n.extract()?;
-            let rides = presented.coords_named(&n).any(|c| {
-                (0..presented.len()).any(|i| {
-                    c.held(i) && c.dims.is_valid(i) && c.dims.value(i).split(',').any(|d| d == name)
-                })
-            });
+            let rides = rides_in(&presented, &n) || rides_in(&plan.rows, &n);
             if n != name && rides {
                 return Ok(None);
             }

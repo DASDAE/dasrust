@@ -79,9 +79,7 @@ class TestRecordedFloatGrids:
             for k in range(3):
                 part = patch.select(distance=(100 * k, 100 * (k + 1)), samples=True)
                 dascore.write(dascore.Patch(part), folder / f"{k}.h5", "DASDAE")
-            out = dc.spool(folder).update().chunk(distance=None)[0]
-            # its coordinates' order differs (STATUS-p3.md, P4), not their labels
-            return out.get_coord("distance"), out.attrs, np.asarray(out.data)
+            return dc.spool(folder).update().chunk(distance=None)[0]
 
         assert both(run_it).error is None
 
@@ -181,5 +179,29 @@ class TestUnknownRiders:
             view = dc.spool(parts).select(distance=(10, None))
             merged = view.chunk(distance=None)
             return view.unresolved_coords, merged.get_contents(), list(merged)
+
+        both(run_it)
+
+
+class TestRechunkAfterRiderSelection:
+    """A re-chunk after a selection on a coordinate riding the plan's
+    dimension in any member plans over the outputs (#1746).
+    """
+
+    def test_riding_two_ways(self):
+        """A label rides distance in one patch and time in the other."""
+
+        def make(dc, start, rides):
+            time, distance = np.arange(8) + start, np.arange(3.0)
+            label = 2.0 * (distance if rides == "distance" else time - start)
+            coords = {"distance": distance, "time": time, "label": (rides, label)}
+            dims = ("distance", "time")
+            return dc.Patch(data=np.zeros((3, 8)), coords=coords, dims=dims)
+
+        def run_it(dc):
+            patches = [make(dc, 0, "distance"), make(dc, 100, "time")]
+            spool = dc.spool(patches).chunk(time=3, keep_partial=True)
+            out = spool.select(label=(2.0, 12.0)).chunk(time=5, keep_partial=True)
+            return out.get_contents(), list(out)
 
         both(run_it)

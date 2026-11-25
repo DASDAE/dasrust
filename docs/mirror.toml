@@ -790,6 +790,7 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.io.index.planned._aux_coord_info" = "0f20b6a9928c5a55e5c6a5a5a6a78bfd"
 "dascore.io.index.planned._trim_to_member_windows" = "2b20011c5d1e8b8902475dfeebaae68f"
 "dascore.io.index.planned._extrema" = "7d12050a13d341bf61b9820e69ffb6ed"
+"dascore.io.index.planned._dims_by_output" = "2c36345d9f3170414d6b433a7a468fd3"
 
 ["crates/daso3-core/src/relation/unknown.rs"]
 "dascore.utils.chunk_plan._forget" = "bbbfe427c6a292e65d45f072a0f16f35"

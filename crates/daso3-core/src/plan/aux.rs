@@ -308,26 +308,18 @@ pub fn aux(
     }
     for name in names {
         let families = rel.shown(&name);
-        // its dims as the parent first states them (`coord_dims_map`)
-        let Some(dims) = (0..rel.len()).find_map(|i| {
-            rel.coords_named(&name).find(|c| c.held(i)).map(|c| {
-                Arc::<str>::from(if c.dims.is_valid(i) {
-                    c.dims.value(i)
-                } else {
-                    ""
-                })
-            })
-        }) else {
-            continue;
+        // the dims a row states it on, the first row's standing in for an
+        // output whose members state none or disagree (`_dims_by_output`)
+        let dims_at = |i: usize| -> Option<Arc<str>> {
+            let c = rel.coords_named(&name).find(|c| c.held(i))?;
+            Some(Arc::from(if c.dims.is_valid(i) {
+                c.dims.value(i)
+            } else {
+                ""
+            }))
         };
-        let rides = dims.split(',').any(|d| d == dim);
-        let stale = dims.split(',').any(|d| trimmed.contains(d));
-        // windows cut a rider unless the parent's selections already cut
-        // its rows along the plan's dimension
-        let cut = match (rides, trimmed.contains(dim)) {
-            (false, _) => Cut::No,
-            (true, false) => Cut::On(dim),
-            (true, true) => Cut::Blind(dim),
+        let Some(first) = (0..rel.len()).find_map(dims_at) else {
+            continue;
         };
         let lost = rel.unknown(&name);
         for (j, (out_dims, fed)) in outputs.iter().enumerate() {
@@ -337,6 +329,13 @@ pub fn aux(
             if is_dim || fed.is_empty() {
                 continue;
             }
+            let stated = distinct(fed.iter().map(|f| dims_at(f.row).filter(|d| !d.is_empty())));
+            let dims = match stated.len() {
+                1 => stated[0].clone(),
+                _ => first.clone(),
+            };
+            let rides = dims.split(',').any(|d| d == dim);
+            let stale = dims.split(',').any(|d| trimmed.contains(d));
             let cells: Vec<Cell> = fed
                 .iter()
                 .map(|f| {
@@ -349,7 +348,14 @@ pub fn aux(
                             .and_then(|d| rel.defs.get(d.def.value(f.row)).units.clone());
                         own.is_none() || own.as_deref() == f.units.as_deref()
                     };
-                    let cut = if same { cut } else { Cut::No };
+                    // windows cut a member's rider unless the parent's
+                    // selections already cut its row along the dimension
+                    let on = dims_at(f.row).is_some_and(|d| d.split(',').any(|x| x == dim));
+                    let cut = match (on && same, trimmed.contains(dim)) {
+                        (false, _) => Cut::No,
+                        (true, false) => Cut::On(dim),
+                        (true, true) => Cut::Blind(dim),
+                    };
                     cell(rel, &families, &name, f, cut, lost[f.row])
                 })
                 .collect();

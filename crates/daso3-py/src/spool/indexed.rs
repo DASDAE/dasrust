@@ -837,16 +837,14 @@ fn coords<'py>(
     }
     let parts = sized.iter().map(|s| s.coords[axis].clone());
     let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
+    // the merged dimension's coordinate after the others, as the merge
+    // orders them (`merge_coord_managers`)
     let manager = |along: Arc<NumericCoord>, s: &Sized| -> PyResult<Bound<'py, PyAny>> {
         let given = PyDict::new(py);
-        for (k, d) in dims.iter().enumerate() {
-            let coord = if k == axis {
-                along.clone()
-            } else {
-                s.coords[k].clone()
-            };
-            given.set_item(*d, crate::coord::Coord::new(coord))?;
+        for (k, d) in dims.iter().enumerate().filter(|(k, _)| *k != axis) {
+            given.set_item(*d, crate::coord::Coord::new(s.coords[k].clone()))?;
         }
+        given.set_item(dims[axis], crate::coord::Coord::new(along))?;
         get_manager.call1((given, PyTuple::new(py, dims)?))
     };
     let joinable: Vec<Arc<NumericCoord>> = parts.filter(|c| !c.degenerate()).collect();

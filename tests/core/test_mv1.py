@@ -15,6 +15,7 @@ from dascore.utils.namespace import SpoolNameSpace, _MethodNameSpace
 
 import daso3
 from boundary import both
+from core.spool_cases import _read_now
 
 
 def _fresh(root):
@@ -254,5 +255,95 @@ class TestSnapCoords:
             snapped = spool.snap_coords("time")
             again = pickle.loads(pickle.dumps(snapped))
             return snapped == spool, snapped == again, again
+
+        both(run)
+
+
+def _options_area(root):
+    """The example spool's files and an empty side folder, made anew, so
+    each library starts from the same files.
+    """
+    pristine, work, side = root / "pristine", root / "work", root / "side"
+    if not pristine.exists():
+        dascore.examples.spool_to_directory(dascore.get_example_spool(), pristine)
+        (pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
+    for folder in (work, side):
+        shutil.rmtree(folder, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    side.mkdir()
+    return work, side
+
+
+def _file(work):
+    return sorted(work.rglob("*.hdf5"))[0]
+
+
+def _read_only(dc, work, **kwargs):
+    """The directory's index built, then opened read-only."""
+    dc.spool(work).update(progress=None)
+    return dc.spool(index=work / ".dascore_index.sqlite3", **kwargs)
+
+
+OPTIONS = {
+    "snap_false": lambda dc, w, s: _read_now(dc.spool(w, snap=False)),
+    "snap_time": lambda dc, w, s: _read_now(dc.spool(w, snap="time")),
+    "snap_changed": lambda dc, w, s: (
+        len(dc.spool(w, snap="time")),
+        _read_now(dc.spool(w)),
+    ),
+    "dir_unknown": lambda dc, w, s: dc.spool(w, file_format="DASDAE"),
+    "index": lambda dc, w, s: (
+        _read_now(dc.spool(w, index=s / "index.sqlite3")),
+        sorted(x.name for x in s.iterdir()),
+        (w / ".dascore_index.sqlite3").exists(),
+    ),
+    "index_path": lambda dc, w, s: _read_now(dc.spool(w, index_path=s / "i.sqlite3")),
+    "index_and_path": lambda dc, w, s: dc.spool(w, index=s / "a", index_path=s / "b"),
+    "read_only": lambda dc, w, s: _read_now(_read_only(dc, w)),
+    "read_only_unread": lambda dc, w, s: _read_only(dc, w).get_unread_sources(),
+    "read_only_update": lambda dc, w, s: _read_only(dc, w).update(),
+    "read_only_snap": lambda dc, w, s: _read_only(dc, w, snap="time"),
+    "read_only_missing": lambda dc, w, s: dc.spool(index=s / "none.sqlite3"),
+    "index_of_patch": lambda dc, w, s: dc.spool(dc.get_example_patch(), index=s / "i"),
+    "index_of_file": lambda dc, w, s: dc.spool(_file(w), index=s / "i"),
+    "index_unknown": lambda dc, w, s: dc.spool(w, index=s / "i", bogus=1),
+    "file_format": lambda dc, w, s: _read_now(
+        dc.spool(_file(w), file_format="DASDAE", file_version="1")
+    ),
+    "file_wrong": lambda dc, w, s: dc.spool(_file(w), file_format="TDMS"),
+    "file_snap": lambda dc, w, s: _read_now(dc.spool(_file(w), snap=False)),
+    "file_update": lambda dc, w, s: _read_now(dc.spool(_file(w), snap=False).update()),
+    "patch": lambda dc, w, s: dc.spool(dc.get_example_patch(), snap=False),
+    "patches": lambda dc, w, s: dc.spool([dc.get_example_patch()], snap=False),
+    "paths": lambda dc, w, s: _read_now(dc.spool([_file(w)], file_format="DASDAE")),
+    "nothing": lambda dc, w, s: dc.spool(None, snap=False),
+}
+
+
+class TestSpoolOptions:
+    """dc.spool's index and options, as dascore's dispatch passes them on."""
+
+    @pytest.mark.parametrize("name", sorted(OPTIONS))
+    def test_option(self, tmp_path, name):
+        """Each option, or its refusal."""
+
+        def run(dc):
+            work, side = _options_area(tmp_path)
+            with dascore.config_context(directory_index_map_dir=side / "map"):
+                return OPTIONS[name](dc, work, side)
+
+        both(run)
+
+    @pytest.mark.parametrize("how", ["snap", "read_only"])
+    def test_pickle(self, tmp_path, how):
+        """A pickle reopens the directory as it was opened."""
+
+        def run(dc):
+            work, _ = _options_area(tmp_path)
+            spool = dc.spool(work, snap=False).update(progress=None)
+            if how == "read_only":
+                spool = dc.spool(index=work / ".dascore_index.sqlite3", snap=False)
+            again = [pickle.loads(pickle.dumps(x)) for x in (spool, spool[1:])]
+            return [_read_now(x) for x in again]
 
         both(run)

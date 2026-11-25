@@ -25,15 +25,19 @@ use super::format::{Detected, Orders, open};
 use super::{kernel_io, meta, stamp};
 use crate::spool::host::record;
 
-/// The records of some units, in unit order, their paths relative to `root`.
+/// The records of some units, in unit order, their paths relative to `root`;
+/// the files a kernel reads are made natively where `native`, as they are
+/// under their formats' default snaps.
 pub fn records<'py>(
     py: Python<'py>,
     root: &Path,
     units: &[Scan],
+    native: bool,
     scan: &dyn Fn(&Bound<'py, PyList>) -> PyResult<Bound<'py, PyAny>>,
 ) -> PyResult<Vec<Record>> {
+    let natively = native;
     let mut native: Vec<Option<Record>> = vec![None; units.len()];
-    if super::switch::enabled(py)? {
+    if natively && super::switch::enabled(py)? {
         let mut ingest = Ingest::new(py)?;
         let mut read = vec![];
         for unit in units {

@@ -19,6 +19,15 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::errors::host;
 
+/// The snap a directory's files are read under, from the decode its index
+/// records it as; None for each format's default.
+pub fn snap_of<'py>(
+    py: Python<'py>,
+    dir: &daso3_core::index::base::Directory,
+) -> PyResult<Bound<'py, PyAny>> {
+    python!(py, "json", "loads")?.call1((&dir.decode.0,))
+}
+
 /// The update's caller side, in Python.
 pub struct PyHost<'py> {
     py: Python<'py>,
@@ -28,6 +37,8 @@ pub struct PyHost<'py> {
     /// The executor scanning batches, if the caller gave one.
     pub client: Option<Bound<'py, PyAny>>,
     max_shift: f64,
+    /// The snap the files are scanned under; None for each format's default.
+    snap: Bound<'py, PyAny>,
 }
 
 impl<'py> PyHost<'py> {
@@ -38,7 +49,15 @@ impl<'py> PyHost<'py> {
             progress: py.None().into_bound(py),
             client: None,
             max_shift,
+            snap: py.None().into_bound(py),
         }
+    }
+
+    /// The host of a directory's updates, scanning under its decode.
+    pub fn of(py: Python<'py>, dir: &daso3_core::index::base::Directory) -> PyResult<PyHost<'py>> {
+        let mut out = PyHost::new(py, dir.decode.1);
+        out.snap = snap_of(py, dir)?;
+        Ok(out)
     }
 
     fn unit(&self, dir: &Path) -> PyResult<Unit> {
@@ -67,12 +86,13 @@ impl<'py> PyHost<'py> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("max_shift", self.max_shift)?;
         let context = config.call((), Some(&kwargs))?;
+        let native = self.snap.is_none();
         crate::py::within(&context, |_| match &self.client {
             // the files a native kernel reads become records natively
-            None => crate::io::ingest::records(py, root, units, &|paths| {
+            None => crate::io::ingest::records(py, root, units, native, &|paths| {
                 let kwargs = PyDict::new(py);
                 kwargs.set_item("progress", &self.progress)?;
-                kwargs.set_item("snap", py.None())?;
+                kwargs.set_item("snap", &self.snap)?;
                 kwargs.set_item("on_error", &self.on_error)?;
                 python!(py, "dascore", "scan")?.call((paths,), Some(&kwargs))
             }),
@@ -92,7 +112,7 @@ impl<'py> PyHost<'py> {
             &paths,
             client,
             &self.progress,
-            py.None(),
+            &self.snap,
             &self.on_error,
         ))?;
         let mtimes = PyDict::new(py);

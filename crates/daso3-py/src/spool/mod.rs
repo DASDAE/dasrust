@@ -143,6 +143,7 @@ impl State {
         let kwargs = PyDict::new(py);
         kwargs.set_item("root", &dir.root)?;
         kwargs.set_item("max_shift", max_shift)?;
+        kwargs.set_item("snap", host::snap_of(py, dir)?)?;
         let made =
             python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
         Ok(self.resolver.get_or_init(|| made.unbind()).bind(py).clone())
@@ -1057,22 +1058,50 @@ fn is_path(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
         || obj.is_instance(python!(py, "pathlib", "Path")?)?)
 }
 
-/// The spool of one path: a directory indexed, a file scanned.
+/// The refusal of an option a constructor takes no keyword for, as
+/// Python's call refuses it.
+fn unexpected(owner: &str, name: &Bound<'_, PyAny>) -> PyErr {
+    PyTypeError::new_err(format!(
+        "{owner}() got an unexpected keyword argument '{name}'"
+    ))
+}
+
+/// The spool of one path: a directory indexed, where `options` say (`snap`,
+/// the deprecated `index_path`), a file scanned, as the format and version
+/// the options name (`_spool_from_str`).
 fn path_spool<'py>(
     cls: &Bound<'py, PyAny>,
     obj: &Bound<'py, PyAny>,
+    options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let given = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((obj,))?;
     let given = python!(py, "pathlib", "Path")?.call1((given,))?;
+    let rest = options.copy()?;
+    let snap = match rest.get_item("snap")? {
+        Some(snap) => {
+            rest.del_item("snap")?;
+            snap
+        }
+        None => py.None().into_bound(py),
+    };
     if given.call_method0("is_dir")?.is_truthy()? {
+        let index = rest.get_item("index_path")?.filter(|x| !x.is_none());
+        if let Some(name) = rest
+            .keys()
+            .iter()
+            .find(|k| !k.eq("index_path").unwrap_or(false))
+        {
+            return Err(unexpected("Spool._from_directory", &name));
+        }
         let path = python!(py, "os.path", "abspath")?
             .call1((&given,))?
             .extract()?;
-        return directory::directory_spool(cls, path);
+        return directory::directory_spool(cls, path, index.as_ref(), &snap);
     }
     if given.call_method0("exists")?.is_truthy()? {
-        return directory::file_spool(cls, &given);
+        let found = python!(py, "daso3._engine", "get_format")?.call((&given,), Some(&rest))?;
+        return directory::file_spool(cls, &given, found.extract()?, &snap);
     }
     Err(dascore(
         py,
@@ -1084,30 +1113,91 @@ fn path_spool<'py>(
     ))
 }
 
-/// Create a spool from a data source: a path, a sequence of paths, a
-/// patch, a sequence of patches, or a spool.
+/// A spool of an index (`_spool_from_index`): a local directory is indexed
+/// where the index says; with no directory the index opens read-only.
+fn index_spool<'py>(
+    cls: &Bound<'py, PyAny>,
+    root: Option<&Bound<'py, PyAny>>,
+    index: &Bound<'py, PyAny>,
+    options: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let mut snap = py.None().into_bound(py);
+    for (name, value) in options.iter() {
+        match name.eq("snap")? {
+            true => snap = value,
+            false => return Err(unexpected("_spool_from_index", &name)),
+        }
+    }
+    let Some(root) = root else {
+        return directory::read_only(cls, index, None, &snap);
+    };
+    let paths = py.import("dascore.utils.paths")?;
+    let given = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((root,))?;
+    let root = paths.getattr("coerce_to_upath")?.call1((given,))?;
+    let local = paths.getattr("is_local_path")?;
+    if !local.call1((&root,))?.is_truthy()? || !local.call1((index,))?.is_truthy()? {
+        return directory::read_only(cls, index, Some(&root), &snap);
+    }
+    if !root.call_method0("is_dir")?.is_truthy()? {
+        let msg = format!(
+            "{} is not a directory, so it cannot be an index's data root.",
+            root.str()?
+        );
+        return Err(dascore(py, "InvalidSpoolError", msg));
+    }
+    let index = paths.getattr("coerce_to_local_path")?.call1((index,))?;
+    let path = python!(py, "os.path", "abspath")?
+        .call1((&root,))?
+        .extract()?;
+    directory::directory_spool(cls, path, Some(&index), &snap)
+}
+
+/// Create a spool from a data source, an index, or both.
 ///
 /// See <https://dascore.org/api/dascore/core/spool/spool.html>.
 #[pyfunction]
-#[pyo3(signature = (obj = None, **kwargs))]
+#[pyo3(signature = (obj = None, *, index = None, **kwargs))]
 pub fn spool<'py>(
     py: Python<'py>,
     obj: Option<&Bound<'py, PyAny>>,
+    index: Option<&Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let cls = python!(py, "daso3.core.spool", "Spool")?;
-    let Some(obj) = obj.filter(|o| !o.is_none()) else {
+    let options = PyDict::new(py);
+    if let Some(given) = kwargs {
+        options.update(given.as_mapping())?;
+    }
+    let index = index.filter(|x| !x.is_none());
+    if options.contains("index_path")? {
+        if index.is_some() {
+            let msg = "Pass index or the deprecated index_path, not both.";
+            return Err(dascore(py, "ParameterError", msg));
+        }
+        let category = py.get_type::<pyo3::exceptions::PyDeprecationWarning>();
+        PyErr::warn(py, &category, c"index_path is deprecated; use index.", 1)?;
+    }
+    let obj = obj.filter(|o| !o.is_none());
+    if let Some(index) = index {
+        if let Some(o) = obj
+            && !is_path(o)?
+        {
+            let msg = format!(
+                "index applies only to a data root path, not {}.",
+                o.get_type().name()?
+            );
+            return Err(dascore(py, "ParameterError", msg));
+        }
+        return index_spool(cls, obj, index, &options);
+    }
+    let Some(obj) = obj else {
         return Err(dascore(
             py,
             "ParameterError",
             "spool needs a data source, an index, or both.",
         ));
     };
-    if kwargs.is_some_and(|k| !k.is_empty()) {
-        return Err(PyNotImplementedError::new_err(
-            "daso3.spool takes no options yet.",
-        ));
-    }
     let base_spool = python!(py, "dascore", "Spool")?;
     if obj.is_instance(cls)? {
         return Ok(obj.clone());
@@ -1118,7 +1208,7 @@ pub fn spool<'py>(
         ));
     }
     if is_path(obj)? {
-        return path_spool(cls, obj);
+        return path_spool(cls, obj, &options);
     }
     // paths alone open one by one and combine in one union
     if (obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>())
@@ -1133,10 +1223,16 @@ pub fn spool<'py>(
         if paths {
             let spools = items
                 .iter()
-                .map(|x| path_spool(cls, x))
+                .map(|x| path_spool(cls, x, &options))
                 .collect::<PyResult<Vec<_>>>()?;
             return union::union_of(cls, &spools);
         }
+    }
+    // a patch takes no options (`_spool_from_patch`)
+    if obj.is_instance(python!(py, "dascore", "Patch")?)?
+        && let Some((name, _)) = options.iter().next()
+    {
+        return Err(unexpected("_spool_from_patch", &name));
     }
     let out = cls.call1((obj,));
     match out {

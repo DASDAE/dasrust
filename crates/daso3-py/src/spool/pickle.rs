@@ -35,7 +35,10 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
     Ok(match &s.source {
         Source::Directory(dir) => {
             let file = dir.file.as_ref().map(|f| f.0.to_string_lossy().to_string());
-            ("directory", dir.root.to_string_lossy().to_string(), file)
+            let index = dir.read_only().then(|| dir.path());
+            let root = dir.root.to_string_lossy().to_string();
+            let snap = super::host::snap_of(py, dir)?;
+            ("directory", root, file, snap, index)
                 .into_pyobject(py)?
                 .into_any()
         }
@@ -145,11 +148,16 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         && s.view.spec.order.is_none()
         && s.view.spec.ids.is_none();
     if let (true, Source::Directory(dir)) = (root, &s.source) {
+        let snap = super::host::snap_of(py, dir)?;
+        if dir.read_only() {
+            let args = (cls, "index", dir.path(), &dir.root, snap);
+            return reduced(spool, args.into_pyobject(py)?.into_any());
+        }
         let path: String = match &dir.file {
             Some(f) => f.0.to_string_lossy().to_string(),
             None => dir.root.to_string_lossy().to_string(),
         };
-        let args = (cls, "path", path);
+        let args = (cls, "path", path, snap);
         return reduced(spool, args.into_pyobject(py)?.into_any());
     }
     let args = (
@@ -209,7 +217,13 @@ pub fn spool_restore<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     if kind == "path" {
-        return python!(py, "daso3", "spool")?.call1((args.get_item(0)?,));
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("snap", args.get_item(1)?)?;
+        return python!(py, "daso3", "spool")?.call((args.get_item(0)?,), Some(&kwargs));
+    }
+    if kind == "index" {
+        let (index, root, snap) = (args.get_item(0)?, args.get_item(1)?, args.get_item(2)?);
+        return super::directory::read_only(cls, &index, Some(&root), &snap);
     }
     let rel = relation(&args.get_item(0)?)?;
     let residuals = args.get_item(1)?.cast_into::<PyTuple>()?;
@@ -217,9 +231,21 @@ pub fn spool_restore<'py>(
     let tag: String = given.get_item(0)?.extract()?;
     let source = match tag.as_str() {
         "directory" => {
-            let root: String = given.get_item(1)?.extract()?;
+            let root = given.get_item(1)?;
             let file: Option<String> = given.get_item(2)?.extract()?;
-            let opened = python!(py, "daso3", "spool")?.call1((file.unwrap_or(root),))?;
+            let snap = given.get_item(3)?;
+            let opened = match given.get_item(4)?.extract::<Option<Bound<'_, PyAny>>>()? {
+                Some(index) => super::directory::read_only(cls, &index, Some(&root), &snap)?,
+                None => {
+                    let kwargs = PyDict::new(py);
+                    kwargs.set_item("snap", &snap)?;
+                    let path = match file {
+                        Some(file) => file.into_pyobject(py)?.into_any(),
+                        None => root,
+                    };
+                    python!(py, "daso3", "spool")?.call((path,), Some(&kwargs))?
+                }
+            };
             let s = state(&opened)?;
             s.get().source.clone()
         }

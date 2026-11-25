@@ -1,4 +1,9 @@
 //! Compute on dense arrays: the kernels daso3's array backend runs in
 //! place of dascore's numpy kernels.
 
+pub mod chain;
+pub mod count;
 pub mod dense;
+pub mod lanes;
+pub mod ops;
+pub mod sum;

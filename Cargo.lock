@@ -267,6 +267,7 @@ dependencies = [
  "flate2",
  "hdf5-reader",
  "libc",
+ "ndarray",
  "num-integer",
  "num-rational",
  "num-traits",
@@ -595,6 +596,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "rawpointer",
+ "rayon",
 ]
 
 [[package]]

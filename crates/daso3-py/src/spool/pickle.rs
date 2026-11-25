@@ -2,13 +2,16 @@
 //! and opens again; any other spool pickles its presented rows, with the
 //! definitions and side rows they reference, and what loads them: the
 //! directory they are files of, the live patches they name, or a union's
-//! parts. A restored view's membership is fixed, as its rows are.
+//! parts. A restored view's membership is fixed, as its rows are. A plan's
+//! parent and a union's parts carry their rows too, so their directory
+//! reopens no index, as dascore's plans and unions carry theirs.
 
 use std::sync::Arc;
 
 use daso3_core::catalog::union::Origin;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::index::base::Directory;
+use daso3_core::index::conn::Fresh;
 use daso3_core::relation::codec;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -77,13 +80,28 @@ fn reopened<'py>(
     })
 }
 
-/// What loads a state's rows, as Python values.
-fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<Bound<'py, PyAny>> {
+/// What loads a state's rows, as Python values; a directory `within`
+/// another state's pickle is detached from its index.
+fn source<'py>(
+    py: Python<'py>,
+    cls: &Bound<'py, PyAny>,
+    s: &State,
+    within: bool,
+) -> PyResult<Bound<'py, PyAny>> {
     let rel = s.engine(py, |v| v.realized())?;
     Ok(match &s.source {
-        Source::Directory(dir) => ("directory", opened_as(py, s, dir)?)
-            .into_pyobject(py)?
-            .into_any(),
+        Source::Directory(dir) => {
+            let opened = opened_as(py, s, dir)?;
+            match within && dir.file.is_none() {
+                true => {
+                    // what merging the rows asks of the index; an index
+                    // that cannot be read says yes, and members load as patches
+                    let riders = dir.has_riders().unwrap_or(true);
+                    ("detached", opened, riders).into_pyobject(py)?.into_any()
+                }
+                false => ("directory", opened).into_pyobject(py)?.into_any(),
+            }
+        }
         Source::Live(live) => {
             // a view of patches keeps those its frame presents
             if s.is_view() {
@@ -104,7 +122,7 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                 .map(|i| (rel.rows.patch_row.value(i) - 1) as usize)
                 .collect();
             let kept = planned.plan.kept(&wanted);
-            let parent = spool_of_rows(py, cls, planned.parent.get(), &kept.rows)?;
+            let parent = nested(py, cls, planned.parent.get(), &kept.rows)?;
             let plan = PyBytes::new(py, &kept.encode());
             let (merge, outer) = (planned.merge.bind(py), planned.outer.bind(py));
             let pending = s.pending.as_ref().map(|p| p.as_tuple(py)).transpose()?;
@@ -138,8 +156,8 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                     }
                 }
                 let held = part_rows.take(&kept);
-                let spool = spool_of_rows(py, cls, part.get(), &held)?;
-                parts.append((spool, PyBytes::new(py, &codec::encode(&held))))?;
+                let part = nested(py, cls, part.get(), &held)?;
+                parts.append((part, PyBytes::new(py, &codec::encode(&held))))?;
             }
             match u.restated {
                 true => ("union", parts, origins, &u.snap, true)
@@ -151,15 +169,16 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
     })
 }
 
-/// A spool of a state holding just these of its rows, to pickle.
-fn spool_of_rows<'py>(
+/// A state holding just these of its rows, pickled inside another's: what
+/// `restored` takes.
+fn nested<'py>(
     py: Python<'py>,
     cls: &Bound<'py, PyAny>,
     s: &State,
-    rows: &daso3_core::relation::Relation,
-) -> PyResult<Bound<'py, PyAny>> {
+    kept: &daso3_core::relation::Relation,
+) -> PyResult<Bound<'py, PyTuple>> {
     let mut seen = std::collections::HashSet::new();
-    let ids: Vec<i64> = rows
+    let ids: Vec<i64> = kept
         .rows
         .patch_row
         .values()
@@ -171,12 +190,16 @@ fn spool_of_rows<'py>(
         ids: Some(Arc::new(ids)),
         ..s.view.spec.clone()
     };
-    let spool = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
-    spool.setattr(
-        pyo3::intern!(py, "_state"),
-        Bound::new(py, s.derive(py, spec, None))?,
-    )?;
-    Ok(spool)
+    let held = s.derive(py, spec, None);
+    held.check(py)?;
+    PyTuple::new(
+        py,
+        [
+            rows(py, &held)?.into_any(),
+            held.residuals.bind(py).clone().into_any(),
+            source(py, cls, &held, true)?,
+        ],
+    )
 }
 
 /// Pickle the spool.
@@ -200,7 +223,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         "rows",
         rows(py, s)?,
         s.residuals.bind(py),
-        source(py, &cls, s)?,
+        source(py, &cls, s, false)?,
     );
     reduced(spool, args.into_pyobject(py)?.into_any())
 }
@@ -254,11 +277,20 @@ pub fn spool_restore<'py>(
     if kind == "opened" {
         return reopened(cls, &args.get_item(0)?.cast_into::<PyTuple>()?);
     }
+    let state = restored(cls, args)?;
+    let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
+    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
+    Ok(out)
+}
+
+/// A state restored from its rows, its selections and what loads them.
+fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResult<State> {
+    let py = cls.py();
     let rel = relation(&args.get_item(0)?)?;
     let residuals = args.get_item(1)?.cast_into::<PyTuple>()?;
     let given = args.get_item(2)?;
     let tag: String = given.get_item(0)?.extract()?;
-    let mut resolver = None;
+    let (mut resolver, mut snap) = (None, None);
     let source = match tag.as_str() {
         "directory" => {
             let opened = reopened(cls, &given.get_item(1)?.cast_into::<PyTuple>()?)?;
@@ -266,6 +298,11 @@ pub fn spool_restore<'py>(
             // its resolver too, which holds a remote path's storage options
             resolver = Some(s.get().resolver.clone());
             s.get().source.clone()
+        }
+        "detached" => {
+            let opened = given.get_item(1)?.cast_into::<PyTuple>()?;
+            snap = Some(opened.get_item(2)?);
+            detached(py, &opened, given.get_item(2)?.extract()?)?
         }
         "live" => {
             let held = given.get_item(1)?.cast_into::<PyDict>()?;
@@ -275,14 +312,14 @@ pub fn spool_restore<'py>(
             }
             Source::Live(Arc::new(Live::held(patches)))
         }
-        "plan" => restore_plan(&given, &rel)?,
+        "plan" => restore_plan(cls, &given, &rel)?,
         _ => {
             let mut parts = vec![];
             for item in given.get_item(1)?.try_iter()? {
                 let item = item?;
-                let s = state(&item.get_item(0)?)?;
+                let s = restored(cls, &item.get_item(0)?.cast_into::<PyTuple>()?)?;
                 let rows = Arc::new(relation(&item.get_item(1)?)?);
-                parts.push((s.unbind(), rows));
+                parts.push((Bound::new(py, s)?.unbind(), rows));
             }
             let origins: Vec<(usize, usize)> = given.get_item(2)?.extract()?;
             // the origins the rows name; a view's pickle keeps only those parts' rows
@@ -327,14 +364,33 @@ pub fn spool_restore<'py>(
     if let Some(r) = resolver {
         state.resolver = r;
     }
-    let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
-    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
-    Ok(out)
+    if let (Some(snap), Source::Directory(dir)) = (snap, &state.source) {
+        state.hold_resolver(py, dir, &snap)?;
+    }
+    Ok(state)
+}
+
+/// A directory whose rows a pickle carries, as `opened_as` describes it:
+/// its files read under the snap and `max_shift` it was opened with, and
+/// no index opened, so one gone or garbled since takes nothing away.
+fn detached(py: Python<'_>, given: &Bound<'_, PyTuple>, riders: bool) -> PyResult<Source> {
+    let root: std::path::PathBuf = given.get_item(0)?.extract()?;
+    let snap = super::directory::snap_text(&given.get_item(2)?)?;
+    let version: String = python!(py, "dascore", "__version__")?.extract()?;
+    let fresh = Fresh {
+        version: &version,
+        snap: &snap,
+        max_shift: given.get_item(5)?.extract()?,
+    };
+    let dir = Directory::detached(&root, &fresh, riders)
+        .map_err(|e| crate::errors::to_py(py, e, None))?;
+    Ok(Source::Directory(Arc::new(dir)))
 }
 
 /// A plan's source from its pickle, each of the rows one of its outputs.
-fn restore_plan(
-    given: &Bound<'_, PyAny>,
+fn restore_plan<'py>(
+    cls: &Bound<'py, PyAny>,
+    given: &Bound<'py, PyAny>,
     rel: &daso3_core::relation::Relation,
 ) -> PyResult<Source> {
     let bytes = given.get_item(2)?;
@@ -345,7 +401,7 @@ fn restore_plan(
     }
     Ok(Source::Plan(Arc::new(Planned {
         plan,
-        parent: state(&given.get_item(1)?)?.unbind(),
+        parent: Bound::new(cls.py(), restored(cls, &given.get_item(1)?.cast_into()?)?)?.unbind(),
         merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
         outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
         windows: given.get_item(6)?.extract()?,

@@ -157,10 +157,9 @@ impl State {
         dir: &Directory,
         snap: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let max_shift = dir.metadata().map_err(|e| to_py(py, e, None))?.max_shift;
         let kwargs = PyDict::new(py);
         kwargs.set_item("root", &dir.root)?;
-        kwargs.set_item("max_shift", max_shift)?;
+        kwargs.set_item("max_shift", dir.decode.1)?;
         kwargs.set_item("snap", snap)?;
         let made =
             python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;

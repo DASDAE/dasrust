@@ -39,6 +39,9 @@ pub struct Directory {
     pub file: Option<(PathBuf, String, String)>,
     /// Held by whoever updates the index, so one update runs at a time.
     pub syncing: Mutex<()>,
+    /// For rows a pickle carries (a plan's parent, a union's part), with no
+    /// index opened: whether the index they came from held riders.
+    pub detached: Option<bool>,
     /// Moved by every write, so views know their rows may be out of date.
     revision: AtomicU64,
     /// The file's `data_version` when last asked.
@@ -70,10 +73,24 @@ impl Directory {
             decode: (fresh.snap.to_string(), fresh.max_shift),
             standing: Mutex::new(Standing::default()),
             file: None,
+            detached: None,
             syncing: Mutex::new(()),
             revision: AtomicU64::new(0),
             seen: AtomicI64::new(UNSEEN),
         })
+    }
+
+    /// The directory `root` whose rows a pickle carries, its files read
+    /// under `fresh`'s decode: an empty index in memory stands for its own,
+    /// which held riders or not.
+    pub fn detached(root: &Path, fresh: &Fresh<'_>, riders: bool) -> Result<Directory> {
+        let mut dir = Directory::open(root, Path::new(":memory:"), false, fresh)?;
+        dir.detached = Some(riders);
+        dir.set_standing(Standing {
+            initial_done: true,
+            reset: false,
+        });
+        Ok(dir)
     }
 
     fn with<T>(&self, f: impl FnOnce(&Conn, &mut Meta) -> Result<T>) -> Result<T> {
@@ -136,7 +153,10 @@ impl Directory {
 
     /// Whether some patch holds a coordinate on a dimension not its own.
     pub fn has_riders(&self) -> Result<bool> {
-        self.with(|conn, meta| meta.riders(conn))
+        match self.detached {
+            Some(riders) => Ok(riders),
+            None => self.with(|conn, meta| meta.riders(conn)),
+        }
     }
 
     pub fn path(&self) -> PathBuf {

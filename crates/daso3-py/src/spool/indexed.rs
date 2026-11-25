@@ -717,8 +717,12 @@ fn data<'py>(
             (dtype_in(&dtype)?, Coded::of(via))
         }
     };
-    // members of one index keep only its rows, read when filled
-    let kept = match dirs.iter().all(|d| Arc::ptr_eq(d, &dirs[0])) {
+    // members of one index keep only its rows, read when filled; rows a
+    // pickle carries keep their columns
+    let kept = match dirs
+        .iter()
+        .all(|d| Arc::ptr_eq(d, &dirs[0]) && d.detached.is_none())
+    {
         true => Kept::Index(Rows {
             index: dirs[0].clone(),
             len: sources.len(),

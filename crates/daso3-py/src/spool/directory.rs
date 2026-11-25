@@ -64,7 +64,7 @@ pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
 }
 
 /// The JSON an index records a snap as (`snap_text`).
-fn snap_text(snap: &Bound<'_, PyAny>) -> PyResult<String> {
+pub fn snap_text(snap: &Bound<'_, PyAny>) -> PyResult<String> {
     python!(snap.py(), "dascore.io.index.indexer", "snap_text")?
         .call1((snap,))?
         .extract()

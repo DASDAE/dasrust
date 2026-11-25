@@ -11,7 +11,8 @@ use arrow_array::{Array, BooleanArray};
 
 use crate::coords::numeric::NumericCoord;
 use crate::plan::chunk::{Member, Output, Plan};
-use crate::relation::defs::Bound;
+use crate::plan::planner::{Members, Sources, carry_grids};
+use crate::relation::defs::{Bound, Terms};
 use crate::relation::{Bounds, Family, Relation};
 use crate::values::tolerance::GRID_SNAP_RTOL;
 use crate::values::{Column, Num, NumTy};
@@ -200,6 +201,56 @@ pub fn plan(
             units: None,
             segment: None,
         });
+    }
+    let grids = sliced_grids(rel, name, &out.members);
+    for (o, grid) in out.outputs.iter_mut().zip(grids) {
+        o.grid = grid;
+    }
+    out
+}
+
+/// Each piece's slice of its row's exact grid on `name`, where the grid
+/// ends on the row's envelope (`_carry_grids`); only times state one.
+fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Terms>> {
+    let ticks = |(lo, hi): (Bound, Bound)| match (lo, hi) {
+        (Bound::Ticks(a), Bound::Ticks(b)) => Some((a as i128, b as i128)),
+        _ => None,
+    };
+    let mut sources = Sources {
+        pid: vec![],
+        grid: vec![],
+        low: vec![],
+        high: vec![],
+    };
+    for k in 0..rel.len() {
+        let col = rel.coords_named(name).find(|c| c.held(k));
+        let grid = col.and_then(|c| rel.defs.get(c.def.value(k)).grid());
+        if let (Some(grid), Some((lo, hi))) = (grid, envelope(rel, name, k).and_then(ticks)) {
+            sources.pid.push(rel.rows.patch_row.value(k));
+            sources.grid.push(Some(grid));
+            sources.low.push(lo);
+            sources.high.push(hi);
+        }
+    }
+    // each piece is its one member's output
+    let on: Vec<(usize, (i128, i128))> = members
+        .iter()
+        .enumerate()
+        .filter_map(|(k, m)| Some((k, ticks((m.lo.clone(), m.hi.clone()))?)))
+        .collect();
+    let picked = Members {
+        out: on.iter().map(|&(k, _)| members[k].output).collect(),
+        pid: on
+            .iter()
+            .map(|&(k, _)| rel.rows.patch_row.value(members[k].row))
+            .collect(),
+        lo: on.iter().map(|&(_, (lo, _))| lo).collect(),
+        hi: on.iter().map(|&(_, (_, hi))| hi).collect(),
+    };
+    let mut out = vec![None; members.len()];
+    let grids = carry_grids(&sources, &picked, &picked.out, &picked.lo, &picked.hi);
+    for (&(k, _), grid) in on.iter().zip(grids) {
+        out[k] = grid;
     }
     out
 }

@@ -31,7 +31,8 @@ pub struct Stated {
     pub step: Option<Bound>,
     /// A kept identity: the members' `fp:` definition key.
     pub key: Option<Arc<str>>,
-    /// An exact grid's `(num, den, phase, len)`, kept with the identity.
+    /// An exact grid's `(num, den, phase, len)`, kept with the identity,
+    /// or the plan's own on its dimension, which states no key.
     pub grid: Option<Terms>,
     /// A float grid's terms and length, kept with the identity.
     pub float: Option<(FloatTerms, i64)>,
@@ -83,7 +84,10 @@ impl Stated {
             .as_deref()
             .and_then(|k| k.strip_prefix("fp:"))
             .map(String::from);
-        let grid = self.grid.filter(|_| data_id.is_some());
+        // the grid is the source's, gone with its identity, but for the
+        // plan's own on its dimension, stated without one (`_coord_record_from_row`)
+        let planned = self.key.is_none();
+        let grid = self.grid.filter(|_| data_id.is_some() || planned);
         // float terms, of the float32 or float64 labels they were taken from
         let float = self.float.filter(|_| {
             data_id.is_some() && matches!(named, Some(DType::Float(FloatTy::F32 | FloatTy::F64)))

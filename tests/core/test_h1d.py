@@ -123,3 +123,30 @@ class TestLackingDimension:
     def test_reports(self, report, missing):
         """Gaps and coverage leave the reduced members out, or refuse them."""
         both(lambda dc: getattr(self._spool(dc), report)(on_missing_dim=missing))
+
+
+class TestSteplessMerges:
+    """Members of no step merge with their data following the merged labels."""
+
+    @staticmethod
+    def _member(dc, values, tag):
+        labels = np.asarray(values, dtype=float)
+        coords = {"distance": [0], "time": labels, "aux": ("time", labels + tag)}
+        patch = dc.Patch(
+            data=(labels + tag)[None], coords=coords, dims=("distance", "time")
+        )
+        return patch.set_units(time="s")
+
+    @pytest.mark.parametrize("given", [(0, 1), (1, 0)])
+    @pytest.mark.parametrize("sign", [1, -1])
+    def test_data_follow_labels(self, given, sign):
+        """Data and an associated coordinate follow the merged labels."""
+        spans = ([6.0, 5.5, 4.0, 3.0], 0.1), ([2.5, 1.0, 0.0], 0.2)
+
+        def merge(dc):
+            members = [self._member(dc, np.multiply(sign, v), t) for v, t in spans]
+            spool = dc.spool([members[k] for k in given])
+            tolerance = dascore.get_quantity("1 s")
+            return spool.chunk(time=None, conflict="drop", tolerance=tolerance)
+
+        both(merge)

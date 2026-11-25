@@ -19,7 +19,7 @@ use daso3_core::relation::defs::{Bound as End, RunRow};
 use daso3_core::relation::{Relation, Resolver};
 use daso3_core::values::{Num, TimeTy};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyRange, PyString, PyTuple};
 
 use super::report::{PyTolerances, PyUnits, config_kinds, enveloped, group_of, source_runs};
 use super::union::{token, trimmed, trimmed_by};
@@ -1422,7 +1422,21 @@ fn merge<'py>(
     }
     let axis: usize = dims.call_method1("index", (dim,))?.extract()?;
     refuse_mixed(py, &aligned, "Merging patches")?;
-    let joined = join(py, &aligned, axis, streamed)?;
+    // data follow the merged coordinate's order; attrs keep plan order
+    let (mins, mut reverse) = (PyList::empty(py), false);
+    for p in &aligned {
+        let coord = p.call_method1("get_coord", (dim,))?;
+        reverse |= coord.getattr("reverse_sorted")?.is_truthy()?;
+        mins.append(coord.call_method0("min")?)?;
+    }
+    let sort = PyDict::new(py);
+    sort.set_item("key", mins.getattr("__getitem__")?)?;
+    sort.set_item("reverse", reverse)?;
+    let order: Vec<usize> = python!(py, "builtins", "sorted")?
+        .call((PyRange::new(py, 0, aligned.len() as isize)?,), Some(&sort))?
+        .extract()?;
+    let ordered: Vec<_> = order.iter().map(|&k| aligned[k].clone()).collect();
+    let joined = join(py, &ordered, axis, streamed)?;
     let coords: Vec<Bound<'py, PyAny>> = aligned
         .iter()
         .map(|p| p.getattr("coords"))
@@ -1442,10 +1456,14 @@ fn merge<'py>(
         .call1((PyList::new(py, &attrs)?, "Merging"))?;
     attr_kwargs.set_item("drop_attrs", PyTuple::empty(py))?;
     // what the merge did: each member's offset along the dimension
-    let mut offsets = vec![0usize];
-    for p in &aligned[..aligned.len() - 1] {
-        let length: usize = p.getattr("shape")?.get_item(axis)?.extract()?;
-        offsets.push(offsets.last().copied().unwrap_or(0) + length);
+    let mut offsets = vec![0usize; aligned.len()];
+    let mut at = 0usize;
+    for &k in &order {
+        offsets[k] = at;
+        at += aligned[k]
+            .getattr("shape")?
+            .get_item(axis)?
+            .extract::<usize>()?;
     }
     let layout = python!(py, "dascore.utils.patch", "merge_layout")?.call1((
         dim,

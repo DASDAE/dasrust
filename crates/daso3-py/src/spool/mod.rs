@@ -1281,13 +1281,12 @@ pub fn spool<'py>(
     {
         return Err(unexpected("_spool_from_patch", &name));
     }
-    let out = cls.call1((obj,));
-    match out {
-        Ok(s) => Ok(s),
-        Err(e) if e.is_instance_of::<PyTypeError>(py) => Err(PyValueError::new_err(format!(
-            "Could not get spool from: {}",
-            obj.str()?
-        ))),
-        Err(e) => Err(e),
+    // the types dascore's `_spool_from_obj` dispatches on; metadata alone
+    // is refused by the spool itself
+    let sequence = obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>();
+    if !sequence && !obj.is_instance(python!(py, "dascore", "PatchMeta")?)? {
+        let msg = format!("Could not get spool from: {}", obj.str()?);
+        return Err(PyValueError::new_err(msg));
     }
+    cls.call1((obj,))
 }

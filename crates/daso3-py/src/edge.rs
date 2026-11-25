@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::pyclass::CompareOp;
 use pyo3::types::{PyDict, PyTuple};
 
 use crate::convert::numpy;
@@ -198,7 +199,14 @@ pub fn selection<'py>(
         if blank || samples || boolean {
             return Ok(args.clone());
         }
-        return bound(coord, args, relative);
+        let values = bound(coord, args, relative)?;
+        let kind: String = values.getattr("dtype")?.getattr("kind")?.extract()?;
+        if kind != "O" {
+            return Ok(values);
+        }
+        // objects match the labels they equal, as `np.isin` compares them
+        let cast = values.call_method1("astype", (coord.getattr("dtype")?,))?;
+        return cast.get_item(cast.rich_compare(&values, CompareOp::Eq)?);
     }
     if samples && !blank {
         python!(py, "dascore.utils.misc", "_validate_sample_values")?.call1((args,))?;

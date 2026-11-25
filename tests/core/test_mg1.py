@@ -31,9 +31,8 @@ def _thirds(dc, where, root, count=1):
 
 
 def _samples(spool):
-    """Each patch's data and time labels after a sample selection."""
-    out = spool.select(time=(2, 5), samples=True)
-    return [(p.data.tolist(), p.get_array("time").tolist()) for p in out]
+    """The patches a sample selection keeps."""
+    return list(spool.select(time=(2, 5), samples=True))
 
 
 PIECES = {

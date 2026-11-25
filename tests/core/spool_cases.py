@@ -159,14 +159,20 @@ def _two_runs(dc, values, hole=2.0):
     """An even grid as two runs, the second a hole of `hole` steps on (two
     for integers); other labels as they are.
     """
-    steps = np.diff(values)
-    if len(values) < 4 or not (steps == steps[0]).all():
+    if not _holed(values):
         return values
+    steps = np.diff(values)
     half = len(values) // 2
     joined = dascore.core.coords.concat_coords if dc is dascore else dc.concat_coords
     hole = hole if values.dtype.kind != "i" else 2
     parts = (values[:half], values[half:] + hole * steps[0])
     return joined(*[dc.get_coord(data=x) for x in parts])
+
+
+def _holed(values) -> bool:
+    """Whether `_two_runs` splits these labels: an even grid of four or more."""
+    steps = np.diff(values)
+    return len(values) >= 4 and bool((steps == steps[0]).all())
 
 
 def materialize(case, root: Path) -> Path:
@@ -683,43 +689,61 @@ def _fill_accident(case, done, step) -> bool:
     return step[0] == "fill" and len(kinds) > 1
 
 
-def _windows_accident(case, done, step) -> bool:
+def _windows_accident(case, ran, step) -> bool:
     """
     Whether a step meets explicit windows' pieces where daso3 differs
-    (docs/deviations.md): a view of them, which dascore plans anew under a
-    plan id of its own; or a plan or report over them along a coordinate
-    with holes or no step, or a chunk by data size, which dascore makes
-    without their rows' runs and sizes. The chains window no rider.
+    (docs/deviations.md), `ran` being the steps run so far: a view of them,
+    which dascore plans anew under a plan id of its own, until a later plan
+    replaces them; or a plan or report over them, or over a plan of them,
+    along a coordinate with holes or no step, or a chunk by data size, which
+    dascore makes without their rows' runs and sizes. The chains window no
+    rider.
     """
-    if not any(s[0] == "select" and _along(s) for s in done):
+    planned = [s for s in ran if _along(s) is not None]
+    if not any(s[0] == "select" for s in planned):
         return False
+    pieces = planned[-1][0] == "select"
     name, args, _ = step
     if name in ("select", "unselect", "sort") and _along(step) is None:
-        return True
+        return pieces
     if name == "index":
-        return args not in ("int", "neg")  # a position, not a patch
+        return pieces and args not in ("int", "neg")  # a position, not a patch
     dim = args if name in ("gaps", "coverage") else _along(step)
     sized = name == "chunk" and any(
         hasattr(x, "units") and x.is_compatible_with("byte") for x in args.values()
     )
-    return dim is not None and (sized or _unstepped(case, done, dim))
+    return dim is not None and (sized or _unstepped(case, ran, dim))
 
 
-def _unstepped(case, done, dim) -> bool:
+def _unstepped(case, ran, dim) -> bool:
     """
     Whether a patch the spool may hold has holes along dim, or, in a
     directory, no step there (whose labels dascore's planning reads, warning).
     """
-    for spec, where in _held(case, done):
-        if spec.get("runs") == dim:
+    for spec, where in _held(case, ran):
+        labels = _labels(spec, dim)
+        if labels is None:
+            continue
+        if spec.get("runs") == dim and _holed(labels):
             return True
-        if dim == "time" and "time" in spec["dims"] and where == "directory":
-            rng = np.random.default_rng(spec["time"][2])
-            values = _time(rng, *spec["time"][:2], spec["counts"]["time"])
-            gaps = np.diff(values).astype(float)
-            if len(gaps) and not np.allclose(gaps, gaps[0], rtol=1e-9, atol=0):
-                return True
+        gaps = np.diff(labels).astype(float)
+        uneven = len(gaps) and not np.allclose(gaps, gaps[0], rtol=1e-9, atol=0)
+        if where == "directory" and uneven:
+            return True
     return False
+
+
+def _labels(spec, dim):
+    """The labels a spec's patch holds along dim before any hole; None if none."""
+    if dim not in spec["dims"]:
+        return None
+    if dim == "time":
+        rng = np.random.default_rng(spec["time"][2])
+        return _time(rng, *spec["time"][:2], spec["counts"]["time"])
+    if dim == "distance":
+        step, _, origin = spec["distance"]
+        return origin + np.arange(spec["counts"]["distance"]) * step
+    return np.arange(spec["counts"][dim])
 
 
 def run_spool_chain(dc, case, steps, root=None):
@@ -727,6 +751,7 @@ def run_spool_chain(dc, case, steps, root=None):
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
+    ran = []
     for k, step in enumerate(steps):
         done = steps[:k]
         if (
@@ -734,10 +759,11 @@ def run_spool_chain(dc, case, steps, root=None):
             or _lazy_accident(done, step)
             or _snap_accident(case, done, step)
             or _fill_accident(case, done, step)
-            or _windows_accident(case, done, step)
+            or _windows_accident(case, ran, step)
         ):
             out.append(_seen(spool))
             continue
+        ran.append(step)
         spool, report = _step(dc, spool, step, rng, root)
         out.append(_seen(spool) if report is None else report)
         if isinstance(spool, dascore.Patch):

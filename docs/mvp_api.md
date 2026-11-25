@@ -1,4 +1,4 @@
-# MVP API (draft for Derrick to cut)
+# MVP API
 
 This is the slice of dascore dev's public API that daso3 implements, with each part matching dascore at the boundary. Everything else in `daso3`'s namespace comes from dascore unchanged. A test reads this list and asserts that each name under "Implemented by daso3" exists on the daso3 class and is not inherited from dascore; the run methods belong to dascore's dataclasses and are checked through the dascore view.
 
@@ -37,6 +37,17 @@ The other processing methods are attached too and measured. Failures are listed,
 - Construction: `spool(path | list of paths | patch | list of patches | spool)`.
 - Methods: `select`, `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, and the property `unresolved_coords`.
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
+- Completing the slice (MV1, approved by Derrick 2026-11-25), each moving to the lines above as it lands: `set_backend` and the property `backend`, `fill_gaps`, `snap_coords`, `get_unread_sources`, `get_registered_namespaces`, `select` with explicit windows, and the options of `spool(..., index=None, **kwargs)`.
+
+**Backends**, dascore's model at the pin (#1737):
+- A backend is a registered `dascore.backends.ArrayBackend`: a `name`, an `array_type`, and options, which are its fields. A name is a registered backend with its default options, and `"lazy[jax]"` names a lazy backend computing on another.
+- `Patch.backend` and `Spool.backend` return the backend object or `None`, and `set_backend` takes a backend, a name or `None`.
+- `None` is the default and changes nothing: a spool of no backend hands out what its readers return, and a patch of none holds the array it was given.
+- A patch of a backend holds that backend's arrays: data given to it, and what its operations make, are made the backend's own.
+- Array libraries are not mixed: patches whose arrays are of different libraries are not merged, concatenated, stacked or added (`IncompatiblePatchError`), and spools whose backends make different libraries' arrays are not added. A spool set to a backend puts the members it joins on that backend first.
+- A lazy patch counts as what it loads to.
+
+daso3 sits in that model as a reader, not as a backend: its patches state no backend unless one is set, as dascore's do. Files without a native kernel are read through dascore's readers under an unregistered NumPy backend whose `ArrayBackend.from_source` (the hook P4 added) makes the engine's `LazyArray` of each stored window, so no dascore recipe is built. A spool set to a backend hands each patch out as dascore's does, read under the backend and made its own.
 
 **IO**
 - `read`, `scan`, `scan_to_df` and `get_format` for every format, natively where a kernel exists and through dascore's FiberIO otherwise.

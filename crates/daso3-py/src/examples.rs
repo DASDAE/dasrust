@@ -6,7 +6,8 @@ use pyo3::types::{PyDict, PyTuple, PyType};
 use crate::patch::from_dascore;
 use crate::py::Maybe;
 
-/// A dascore patch as daso3's, in a tuple too; anything else as it is.
+/// A dascore patch or memory spool as daso3's, in a tuple too; anything
+/// else as it is.
 fn converted<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
     if let Ok(items) = value.cast::<PyTuple>() {
@@ -15,6 +16,9 @@ fn converted<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     }
     if value.is_instance(python!(py, "dascore", "Patch")?)? {
         return from_dascore(&value);
+    }
+    if value.is_instance(python!(py, "dascore", "BaseSpool")?)? {
+        return crate::io::read::converted(py, &value);
     }
     Ok(value)
 }
@@ -34,8 +38,36 @@ impl Example {
         args: &Bound<'py, PyTuple>,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        converted(self.function.bind(py).call(args, kwargs)?)
+        let function = self.function.bind(py);
+        let examples = py.import("dascore.examples")?;
+        if function.is(examples.getattr("random_directory_spool")?) {
+            return directory_example(py, args, kwargs.cloned());
+        }
+        converted(function.call(args, kwargs)?)
     }
+}
+
+/// `random_directory_spool(path=None, **kwargs)`, its files indexed by
+/// daso3 alone.
+fn directory_example<'py>(
+    py: Python<'py>,
+    args: &Bound<'py, PyTuple>,
+    kwargs: Option<Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let examples = py.import("dascore.examples")?;
+    let kwargs = kwargs.unwrap_or_else(|| PyDict::new(py));
+    let mut path = kwargs.get_item("path")?;
+    if path.is_some() {
+        kwargs.del_item("path")?;
+    }
+    if let Ok(first) = args.get_item(0) {
+        path = Some(first);
+    }
+    let made = examples.getattr("random_spool")?.call((), Some(&kwargs))?;
+    let path = examples
+        .getattr("spool_to_directory")?
+        .call1((made, path))?;
+    python!(py, "daso3", "spool")?.call1((path,))
 }
 
 /// Load one of dascore's example patches, as a daso3 patch.
@@ -112,17 +144,7 @@ pub fn get_example_spool<'py>(
     }
     let function = spools.get_item(&name)?;
     if function.is(examples.getattr("random_directory_spool")?) {
-        // the directory is indexed by daso3 alone
-        let kwargs = kwargs.unwrap_or_else(|| PyDict::new(py));
-        let path = kwargs.get_item("path")?;
-        if path.is_some() {
-            kwargs.del_item("path")?;
-        }
-        let made = examples.getattr("random_spool")?.call((), Some(&kwargs))?;
-        let path = examples
-            .getattr("spool_to_directory")?
-            .call1((made, path))?;
-        return spool.call1((path,));
+        return directory_example(py, &PyTuple::empty(py), kwargs);
     }
     crate::io::read::converted(py, &function.call((), kwargs.as_ref())?)
 }

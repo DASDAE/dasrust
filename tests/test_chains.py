@@ -288,6 +288,73 @@ class TestFilterChains:
         np.testing.assert_array_equal(values, eager(large, self.call))
 
 
+class TestSpectralChains:
+    """Transforms chain with the engine's other steps, run once."""
+
+    def test_envelope_runs_once(self, path):
+        """A detrend, an envelope and a mean: one run, close to dascore's."""
+
+        def call(p):
+            return p.detrend("time").envelope("time").mean("distance")
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["fills"] == 1 and done["computed"] == 3
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(path, call))
+        theirs = np.asarray(call(dascore.read(path)[0]).data)
+        assert values.dtype == theirs.dtype
+        np.testing.assert_allclose(
+            values, theirs, rtol=0, atol=1e-3 * np.abs(theirs).max()
+        )
+
+    def test_round_trip_runs_once(self, path):
+        """A spectrum and its inverse: one run, the data back, single precision."""
+
+        def call(p):
+            return p.dft("time").idft()
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["computed"] == 2 and done["bridged"] == 0
+        assert values.dtype == np.complex64 and out.dims == ("distance", "time")
+        np.testing.assert_array_equal(values, eager(path, call))
+        data = np.asarray(daso3.read(path)[0].data)
+        atol = 1e-4 * np.abs(data).max()
+        np.testing.assert_allclose(values, data, rtol=0, atol=atol)
+
+    def test_single_one_sided_is_scipys(self, path):
+        """A one-sided float32 spectrum is scipy's: a bridge, then the chain."""
+
+        def call(p):
+            return p.dft("time", real=True).idft()
+
+        before = counts()
+        values = np.asarray(call(lazy(path)).data)
+        done = since(before)
+        assert done["runs"] == 2 and done["bridged"] == 1 and done["computed"] == 1
+        assert values.dtype == np.float32
+        np.testing.assert_array_equal(values, eager(path, call))
+
+    def test_spectrum_in_jobs(self, large):
+        """A detrend and a spectrum along time run in jobs along distance."""
+
+        def call(p):
+            return p.detrend("time").dft("time")
+
+        out = call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] > 1 and done["bridged"] == 0
+        assert values.dtype == np.complex64
+        np.testing.assert_array_equal(values, eager(large, call))
+
+
 # What the memory test runs, in a process of its own: a 256 MB file written,
 # then a chain over it, and the most resident bytes the run added.
 MEMORY = """

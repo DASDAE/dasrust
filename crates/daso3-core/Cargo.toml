@@ -22,9 +22,12 @@ ndarray = "0.17"
 num-integer = "0.1.47"
 num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
 num-traits = "0.2.19"
+# FFTs for the spectral kernels: realfft's real transforms over rustfft's.
+realfft = "3.5.1"
 # The index is SQLite, bundled, so the engine never shares the process's
 # other SQLite library and its locks.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+rustfft = "6.4.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

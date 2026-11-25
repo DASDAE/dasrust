@@ -2,7 +2,7 @@
 The gate subset on daso3's array backend: each gate function, run on a
 patch put on the `daso3` backend, gives what dascore's numpy backend gives,
 its data a daso3 array read alike through numpy and through Arrow: bit for
-bit, except a linear detrend, held to its stated bound.
+bit, except a linear detrend and the transforms, held to their stated bounds.
 """
 
 import dascore
@@ -16,10 +16,20 @@ from boundary import both
 from proc.signal_cases import build_signal, signal_case
 from proc.test_gate import CASES, SEEDS
 from test_kernels import DETREND_EPSILONS
+from test_spectral import FFT_EPSILONS
 
 # The forms whose engine kernel is held to a bound rather than to dascore's
-# bits: a linear detrend (test_kernels.py states why).
-BOUNDED = frozenset({("detrend", "linear"), ("detrend", "other")})
+# bits: a linear detrend (test_kernels.py states why), and the transforms
+# (test_spectral.py), in epsilons times log2 of the longest axis.
+DETRENDS = frozenset({("detrend", "linear"), ("detrend", "other")})
+TRANSFORMS = frozenset({"dft", "idft", "hilbert", "envelope"})
+
+
+def bound_of(name, form):
+    """The kind of bound a form is held to, None for dascore's bits."""
+    if (name, form) in DETRENDS:
+        return "detrend"
+    return "fft" if name in TRANSFORMS else None
 
 
 def read_by_arrow(data) -> np.ndarray | None:
@@ -49,12 +59,15 @@ def checked(out):
     return out.set_backend(None)
 
 
-def bounded(out, reference):
+def bounded(out, reference, kind):
     """The engine's result, within the bound of numpy's, holding numpy's data."""
     got, expected = np.asarray(out.data), np.asarray(reference.data)
     finite = np.isfinite(expected)
     scale = np.max(np.abs(expected[finite]), initial=0.0)
-    bound = DETREND_EPSILONS * np.finfo(expected.dtype).eps * scale
+    epsilons = DETREND_EPSILONS
+    if kind == "fft":
+        epsilons = FFT_EPSILONS * max(1.0, np.log2(max(expected.shape)))
+    bound = epsilons * np.finfo(expected.dtype).eps * scale
     assert got.dtype == expected.dtype
     np.testing.assert_array_equal(got[~finite], expected[~finite])
     assert np.all(np.abs(got[finite] - expected[finite]) <= bound)
@@ -63,10 +76,10 @@ def bounded(out, reference):
         return out.update(data=reference.data)
 
 
-def on_backend(call, make, bound=False):
+def on_backend(call, make, bound=None):
     """
     fn(dc) running `call` on `make(dc)`, put on the daso3 backend for daso3;
-    with `bound`, daso3's data are held to the bound of numpy's and then
+    with a `bound`, daso3's data are held to that bound of numpy's and then
     compared as numpy's.
     """
 
@@ -75,7 +88,7 @@ def on_backend(call, make, bound=False):
         if dc is not daso3:
             return call(patch)
         out = checked(call(patch.set_backend("daso3")))
-        return bounded(out, call(patch)) if bound else out
+        return bounded(out, call(patch), bound) if bound else out
 
     return run
 
@@ -88,11 +101,11 @@ class TestBackendGate:
     def test_form(self, name, form, call, number):
         """One form of one gate function on one generated patch."""
         case = signal_case(number)
-        bound = (name, form) in BOUNDED
+        bound = bound_of(name, form)
         both(on_backend(call, lambda dc: build_signal(dc, case), bound))
 
     @pytest.mark.parametrize(("name", "form", "call"), CASES)
     def test_example(self, name, form, call):
         """One form of one gate function on the example patch."""
-        bound = (name, form) in BOUNDED
+        bound = bound_of(name, form)
         both(on_backend(call, lambda dc: dc.get_example_patch(), bound))

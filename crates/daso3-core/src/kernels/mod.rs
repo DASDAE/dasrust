@@ -8,5 +8,6 @@ pub mod filter;
 pub mod jobs;
 pub mod lanes;
 pub mod ops;
+pub mod spectral;
 pub mod sum;
 pub mod windows;

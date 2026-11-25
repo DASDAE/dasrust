@@ -7,11 +7,14 @@ use ndarray::{
     ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, IxDyn, ShapeBuilder, Zip,
 };
 use num_traits::Float;
+use realfft::num_complex::Complex;
 
 use super::dense::Dense;
 
 /// A float type the kernels compute in: numpy's float32 and float64.
-pub trait Sample: Float + arrow_buffer::ArrowNativeType + Send + Sync + Debug + 'static {
+pub trait Sample:
+    Float + arrow_buffer::ArrowNativeType + ZeroBits + Send + Sync + Debug + 'static
+{
     fn wide(self) -> f64;
     fn narrow(value: f64) -> Self;
 }
@@ -40,7 +43,7 @@ impl Sample for f64 {
 /// axis included; None where they are not `T`'s to read in place (another
 /// item size, misaligned), or samples share bytes (a broadcast, a sliding
 /// window), whose order numpy's kernels take from the copies they make.
-pub fn view<T: Sample>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
+pub fn view<T: Copy>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     let item = size_of::<T>() as isize;
     if dense.itemsize != item as usize || !(dense.ptr() as usize).is_multiple_of(align_of::<T>()) {
         return None;
@@ -115,6 +118,29 @@ pub fn k_order(strides: &[isize]) -> Vec<usize> {
     order
 }
 
+/// The dense array an owned array of complex samples makes, in the array's
+/// own layout: each sample two floats, as numpy's complex dtypes are.
+pub fn complex_dense_of<T: Sample>(array: ArrayD<Complex<T>>) -> Dense {
+    let shape = array.shape().to_vec();
+    let item = 2 * size_of::<T>() as isize;
+    let strides: Vec<isize> = array.strides().iter().map(|s| s * item).collect();
+    let (values, offset) = array.into_raw_vec_and_offset();
+    let offset = offset.unwrap_or(0) * item as usize;
+    let mut values = std::mem::ManuallyDrop::new(values);
+    // SAFETY: a `Complex<T>` is two `T`s in order (`repr(C)`), aligned as
+    // one, so its allocation holds twice as many `T`s, which now own it.
+    let floats: Vec<T> = unsafe {
+        Vec::from_raw_parts(
+            values.as_mut_ptr().cast::<T>(),
+            values.len() * 2,
+            values.capacity() * 2,
+        )
+    };
+    let buffer = arrow_buffer::Buffer::from_vec(floats);
+    Dense::viewing(buffer, offset, shape, strides, item as usize)
+        .expect("an owned array's elements lie in its values")
+}
+
 /// A new array of `x`'s shape laid out in memory as `x` is, its axes in the
 /// order of their strides, as numpy's results of an array (order K) are;
 /// what reads it next then follows numpy's order of operations.
@@ -124,19 +150,49 @@ pub fn like<T: Sample>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
 
 /// A new array of `shape` whose axes lie in memory in `order`, slowest
 /// first.
-pub fn laid<T: Sample>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
+pub fn laid<T: ZeroBits>(shape: &[usize], order: &[usize]) -> ArrayD<T> {
     let permuted: Vec<usize> = order.iter().map(|&a| shape[a]).collect();
     let mut inverse = vec![0; order.len()];
     for (at, &a) in order.iter().enumerate() {
         inverse[a] = at;
     }
-    let n = permuted.iter().product();
-    let mut values: Vec<T> = Vec::with_capacity(n);
-    // SAFETY: the vector's allocation holds `n` samples.
-    unsafe { super::dense::advise_huge(values.as_ptr().cast(), n * size_of::<T>()) };
-    values.resize(n, T::zero());
+    let values = zeros::<T>(permuted.iter().product());
     let laid = ArrayD::from_shape_vec(IxDyn(&permuted), values).expect("the shape's values");
     laid.permuted_axes(IxDyn(&inverse))
+}
+
+/// A sample type whose bytes all zero are its zero: the floats and complex
+/// floats the kernels make.
+///
+/// # Safety
+/// All-zero bytes are a valid value of the type, and it is zero.
+pub unsafe trait ZeroBits: Copy {}
+
+// SAFETY: IEEE 754 zero is all-zero bits, and a complex is two floats.
+unsafe impl ZeroBits for f32 {}
+// SAFETY: as above.
+unsafe impl ZeroBits for f64 {}
+// SAFETY: as above.
+unsafe impl<T: ZeroBits> ZeroBits for Complex<T> {}
+
+/// `n` zeros, from memory the system hands over zeroed (fresh pages, which
+/// nothing writes until the kernel does), asking for huge pages where it is
+/// large, as numpy asks for its arrays'.
+fn zeros<T: ZeroBits>(n: usize) -> Vec<T> {
+    let layout = std::alloc::Layout::array::<T>(n).expect("a size the system can hold");
+    if layout.size() == 0 {
+        return vec![];
+    }
+    // SAFETY: a layout of a nonzero size.
+    let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
+    if ptr.is_null() {
+        std::alloc::handle_alloc_error(layout);
+    }
+    // SAFETY: the allocation holds `n` samples, each zero (`ZeroBits`).
+    unsafe {
+        super::dense::advise_huge(ptr, layout.size());
+        Vec::from_raw_parts(ptr.cast::<T>(), n, n)
+    }
 }
 
 /// `f(lane, out)` for each lane along `axis`, into a new array laid out as
@@ -155,7 +211,7 @@ pub fn map_lanes<T: Sample>(
 
 /// `f(lane, out)` for each lane along `axis` and the lane of `out` beside
 /// it; on the engine's pool once the array is large.
-pub fn lanes_into<T: Sample, U: Sample>(
+pub fn lanes_into<T: Sync, U: Send>(
     x: &ArrayViewD<'_, T>,
     out: &mut ArrayD<U>,
     axis: usize,

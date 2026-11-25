@@ -15,7 +15,7 @@ use pyo3::types::PyDict;
 
 use super::Array;
 use super::bridge::Bridge;
-use super::kernels::float_of;
+use super::kernels::{dtype_of, float_of};
 
 /// What a chain starts from.
 pub enum Origin {
@@ -117,8 +117,7 @@ impl Pending {
             // numpy's kernel, back in Python, on what the engine made
             count::REENTRIES.add(1);
             let here = match made(at) {
-                Some(Float::F32) => numpy::dtype::<f32>(py),
-                Some(Float::F64) => numpy::dtype::<f64>(py),
+                Some(float) => dtype_of(py, float),
                 None => descr.clone(),
             };
             let array = Bound::new(py, Array::of_dense(held, here))?;

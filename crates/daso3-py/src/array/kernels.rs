@@ -7,6 +7,7 @@
 use daso3_core::kernels::count;
 use daso3_core::kernels::filter::Sections;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
+use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::windows::{Tiling, Windows};
 use numpy::PyArrayDescrMethods;
 use pyo3::prelude::*;
@@ -25,6 +26,10 @@ pub enum Op {
     Normalize,
     PassFilter,
     Reduce(Reduction),
+    Dft,
+    Idft,
+    Hilbert,
+    Envelope,
     /// An operation run in each window and blended.
     Blend,
     /// The reductions of windows.
@@ -32,7 +37,7 @@ pub enum Op {
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 12] = [
+pub const OPS: [(&str, &str, Op); 16] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -49,6 +54,10 @@ pub const OPS: [(&str, &str, Op); 12] = [
     ("dascore.proc.aggregate", "Std", Op::Reduce(Reduction::Std)),
     ("dascore.proc.window", "Windowed", Op::Blend),
     ("dascore.proc.window", "WindowReduce", Op::Windows),
+    ("dascore.transform.fourier", "Dft", Op::Dft),
+    ("dascore.transform.fourier", "Idft", Op::Idft),
+    ("dascore.transform.hilbert", "Hilbert", Op::Hilbert),
+    ("dascore.transform.hilbert", "Envelope", Op::Envelope),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -67,7 +76,19 @@ pub fn float_of(array: &Bound<'_, Array>) -> Option<Float> {
     match (descr.kind(), descr.itemsize(), descr.byteorder() != b'>') {
         (b'f', 4, true) => Some(Float::F32),
         (b'f', 8, true) => Some(Float::F64),
+        (b'c', 8, true) => Some(Float::C64),
+        (b'c', 16, true) => Some(Float::C128),
         _ => None,
+    }
+}
+
+/// numpy's dtype of a float the engine computes.
+pub fn dtype_of(py: Python<'_>, float: Float) -> Bound<'_, numpy::PyArrayDescr> {
+    match float {
+        Float::F32 => numpy::dtype::<f32>(py),
+        Float::F64 => numpy::dtype::<f64>(py),
+        Float::C64 => numpy::dtype::<numpy::Complex32>(py),
+        Float::C128 => numpy::dtype::<numpy::Complex64>(py),
     }
 }
 
@@ -118,7 +139,103 @@ pub fn step_of(
         }
         Op::Blend => blend_of(processor, plan),
         Op::Windows => windows_of(processor, plan),
+        Op::Hilbert | Op::Envelope => {
+            let op = match op {
+                Op::Hilbert => Spectral::Hilbert,
+                _ => Spectral::Envelope,
+            };
+            Ok(Some(Step::Spectral { axis: axis()?, op }))
+        }
+        Op::Dft => dft_of(plan),
+        Op::Idft => idft_of(plan),
     }
+}
+
+/// The one axis a transform's plan names, None for several.
+fn one_axis(plan: &Bound<'_, PyDict>) -> PyResult<Option<usize>> {
+    let axes: Vec<usize> = plan
+        .get_item("axes")?
+        .expect("axes in the plan")
+        .extract()?;
+    Ok((axes.len() == 1).then(|| axes[0]))
+}
+
+/// The engine's step for dascore's `dft` of one axis giving the
+/// coefficients (`output="FFT"`), zeros padded along that axis alone.
+fn dft_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a dft's plan"));
+    let Some(axis) = one_axis(plan)? else {
+        return Ok(None);
+    };
+    if !item("divisor")?.is_none() {
+        return Ok(None);
+    }
+    let widths = item("pad_width")?;
+    let pad = match widths.is_none() {
+        true => (0, 0),
+        false => {
+            let widths: Vec<(usize, usize)> = widths.extract()?;
+            let elsewhere = (widths.iter().enumerate()).any(|(a, w)| a != axis && *w != (0, 0));
+            match widths.get(axis) {
+                Some(pad) if !elsewhere => *pad,
+                _ => return Ok(None),
+            }
+        }
+    };
+    let op = Spectral::Dft {
+        pad,
+        real: item("real")?.extract()?,
+        step: item("step")?.extract()?,
+    };
+    Ok(Some(Step::Spectral { axis, op }))
+}
+
+/// The engine's step for dascore's `idft` of one axis, trimmed along that
+/// axis alone (the padding `dft` added).
+fn idft_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("an idft's plan"));
+    let Some(axis) = one_axis(plan)? else {
+        return Ok(None);
+    };
+    let sizes: Option<Vec<usize>> = item("sizes")?.extract()?;
+    let size = match sizes.as_deref() {
+        None => None,
+        Some([size]) => Some(*size),
+        Some(_) => return Ok(None),
+    };
+    let indexer = item("indexer")?;
+    let keep = match (indexer.is_none(), size) {
+        (true, _) => None,
+        (false, None) => return Ok(None),
+        (false, Some(size)) => {
+            let slices: Vec<Bound<'_, PyAny>> = indexer.extract()?;
+            let whole = |s: &Bound<'_, PyAny>| -> PyResult<bool> {
+                let parts = ["start", "stop", "step"].map(|k| s.getattr(k));
+                Ok(parts.into_iter().all(|p| p.is_ok_and(|p| p.is_none())))
+            };
+            for (a, s) in slices.iter().enumerate() {
+                if a != axis && !whole(s)? {
+                    return Ok(None);
+                }
+            }
+            let Some(cut) = slices.get(axis) else {
+                return Ok(None);
+            };
+            let (start, stop, stride): (isize, isize, isize) =
+                cut.call_method1("indices", (size,))?.extract()?;
+            if stride != 1 || start >= stop {
+                return Ok(None);
+            }
+            Some((start as usize, stop as usize))
+        }
+    };
+    let op = Spectral::Idft {
+        real: item("real")?.extract()?,
+        step: item("step")?.extract()?,
+        size,
+        keep,
+    };
+    Ok(Some(Step::Spectral { axis, op }))
 }
 
 /// A pass filter's sections as dascore designed them (float32 for float32
@@ -321,10 +438,10 @@ impl Kernel {
         if !step.accepts(me.dims(), float) {
             return Ok(None);
         }
-        // the dtype the step makes: float64 where it widens the data
-        let descr = match step.float_out(float) == float {
-            true => me.descr(py).clone(),
-            false => numpy::dtype::<f64>(py),
+        // the dtype the step makes: the data's, or the one it makes them
+        let descr = match step.float_out(float) {
+            made if made == float => me.descr(py).clone(),
+            made => dtype_of(py, made),
         };
         // pending values chain the step, computing nothing
         if let Some(pending) = me.pending(py) {

@@ -249,3 +249,9 @@ Under `set_backend("daso3")`, `patch.window(...).detrend(...)` detrends each win
 
 Tests: `tests/proc/test_backend_windows.py::TestEngineWindows`, `tests/test_chains.py::TestWindows`, `tests/test_review_k2.py`.
 
+### Transforms are rustfft's, within a bound of scipy's
+
+Under `set_backend("daso3")`, `dft` and `idft` of one axis, `hilbert` and `envelope` transform each lane through realfft and rustfft, where dascore's numpy kernels call scipy's pocketfft. The two split a transform into different butterflies, so each sample agrees within 4 epsilons of the dtype times log2 of the transform's length times the largest magnitude in its lane of dascore's result (measured at most 1.3). dascore's metadata, coordinates, padding (`Pad`) and trim are its own; dtypes and shapes match. Transforms along several axes, `dft`'s amplitude and density outputs, and spectra of float32 data one-sided or along any axis but the last run dascore's kernels.
+
+Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
+

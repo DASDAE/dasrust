@@ -46,7 +46,8 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         Step::Along { axis: along, .. }
         | Step::Blend { axis: along, .. }
         | Step::Windows { axis: along, .. }
-        | Step::Filter { axis: along, .. } => (*along != axis).then_some(axis),
+        | Step::Filter { axis: along, .. }
+        | Step::Spectral { axis: along, .. } => (*along != axis).then_some(axis),
         Step::Reduce { axes, .. } => {
             axes.iter()
                 .try_fold(axis, |at, &(a, keep)| match a.cmp(&at) {

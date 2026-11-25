@@ -5,6 +5,7 @@
 //! reversed axis) go to the bridge.
 
 use daso3_core::kernels::count;
+use daso3_core::kernels::filter::Sections;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
 use daso3_core::kernels::windows::{Tiling, Windows};
 use numpy::PyArrayDescrMethods;
@@ -22,6 +23,7 @@ pub enum Op {
     Demean,
     Standardize,
     Normalize,
+    PassFilter,
     Reduce(Reduction),
     /// An operation run in each window and blended.
     Blend,
@@ -30,11 +32,12 @@ pub enum Op {
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 11] = [
+pub const OPS: [(&str, &str, Op); 12] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
     ("dascore.proc.basic", "Normalize", Op::Normalize),
+    ("dascore.proc.filter", "PassFilter", Op::PassFilter),
     (
         "dascore.proc.aggregate",
         "Mean",
@@ -101,6 +104,13 @@ pub fn step_of(
             };
             along(Along::Normalize(norm))
         }
+        Op::PassFilter => match sections_of(processor, plan)? {
+            Some(sections) => Ok(Some(Step::Filter {
+                axis: axis()?,
+                sections,
+            })),
+            None => Ok(None),
+        },
         Op::Reduce(op) => {
             let steps = plan.get_item("steps")?.expect("steps in the plan");
             let axes: Vec<(usize, bool)> = steps.extract()?;
@@ -109,6 +119,50 @@ pub fn step_of(
         Op::Blend => blend_of(processor, plan),
         Op::Windows => windows_of(processor, plan),
     }
+}
+
+/// A pass filter's sections as dascore designed them (float32 for float32
+/// data), and, run forward and back, scipy's start states (`sosfilt_zi`)
+/// and the extension `sosfiltfilt` gives it. None for sections scipy would
+/// refuse.
+fn sections_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+) -> PyResult<Option<Sections>> {
+    let py = processor.py();
+    let sos = plan.get_item("sos")?.expect("sections in the plan");
+    let sos = python!(py, "numpy", "asarray")?.call1((sos,))?;
+    let descr = sos.getattr("dtype")?;
+    let kind: String = descr.getattr("kind")?.extract()?;
+    let size: usize = descr.getattr("itemsize")?.extract()?;
+    let single = match (kind.as_str(), size) {
+        ("f", 4) => true,
+        ("f", 8) => false,
+        _ => return Ok(None),
+    };
+    let rows: Vec<Vec<f64>> = sos.call_method0("tolist")?.extract()?;
+    if rows.is_empty() || rows.iter().any(|r| r.len() != 6 || r[3] != 1.0) {
+        return Ok(None);
+    }
+    let coefficients = rows.iter().map(|r| [r[0], r[1], r[2], r[4], r[5]]);
+    let (start, edge) = match processor.getattr("zerophase")?.is_truthy()? {
+        true => {
+            let zi = python!(py, "scipy.signal", "sosfilt_zi")?.call1((&sos,))?;
+            let start: Vec<[f64; 2]> = zi.call_method0("tolist")?.extract()?;
+            // scipy's taps: two a section and one, less the second-order
+            // terms both sides lack
+            let lacking = |k: usize| rows.iter().filter(|r| r[k] == 0.0).count();
+            let taps = 2 * rows.len() + 1 - lacking(2).min(lacking(5));
+            (Some(start), 3 * taps)
+        }
+        false => (None, 0),
+    };
+    Ok(Some(Sections {
+        coefficients: coefficients.collect(),
+        start,
+        edge,
+        single,
+    }))
 }
 
 /// The engine's step for an operation run in each window and blended
@@ -264,6 +318,9 @@ impl Kernel {
         let Some(step) = step_of(self.op, processor, plan)? else {
             return Ok(None);
         };
+        if !step.accepts(me.dims(), float) {
+            return Ok(None);
+        }
         // the dtype the step makes: float64 where it widens the data
         let descr = match step.float_out(float) == float {
             true => me.descr(py).clone(),

@@ -105,7 +105,7 @@ class TestBrokenChains:
     def test_bridge_splits_it_in_two(self, path):
         """An operation with only a bridge kernel makes two runs of the chain."""
         before = counts()
-        out = lazy(path).detrend("time").pass_filter(time=(None, 100)).demean("time")
+        out = lazy(path).detrend("time").taper(time=0.05).demean("time")
         done = since(before)
         assert done["runs"] == 1 and done["bridged"] == 1
         np.asarray(out.data)
@@ -113,7 +113,7 @@ class TestBrokenChains:
         assert done["runs"] == 2 and done["materialized"] == 2
         assert done["computed"] == 2 and done["reentries"] == 0
         eager = daso3.read(path)[0].set_backend("daso3")
-        expected = eager.detrend("time").pass_filter(time=(None, 100)).demean("time")
+        expected = eager.detrend("time").taper(time=0.05).demean("time")
         np.testing.assert_array_equal(np.asarray(out.data), np.asarray(expected.data))
 
     def test_declined_step_reenters_once(self, path):
@@ -234,6 +234,58 @@ class TestWindows:
         assert done["runs"] == 1 and done["jobs"] > 1 and done["computed"] == 2
         assert values.dtype == np.float64 and out.dtype == np.float64
         np.testing.assert_array_equal(values, eager(large, call))
+
+
+class TestFilterChains:
+    """A filter chains with the engine's other steps, run once."""
+
+    @staticmethod
+    def call(p):
+        """A detrend, a filter and a mean."""
+        return p.detrend("time").pass_filter(time=(2, 50)).mean("distance")
+
+    def test_one_run(self, path):
+        """detrend, pass_filter and mean: one run, nothing bridged."""
+        out = self.call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["fills"] == 1 and done["computed"] == 3
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(path, self.call))
+
+    def test_close_to_dascore(self, path):
+        """The chain is within the detrend's bound, filtered, of dascore's."""
+        values = np.asarray(self.call(lazy(path)).data)
+        theirs = np.asarray(self.call(dascore.read(path)[0]).data)
+        scale = np.abs(np.asarray(daso3.read(path)[0].data)).max()
+        # the filter's gain is under two at every frequency
+        bound = 2 * DETREND_EPSILONS * np.finfo(np.float32).eps * scale
+        assert values.dtype == theirs.dtype
+        assert np.all(np.abs(values - theirs) <= bound)
+
+    def test_across_rows_whole(self, large):
+        """A filter across rows lies as scipy's: filled whole, as eager runs it."""
+
+        def call(p):
+            return p.pass_filter(distance=(None, 0.1), zerophase=False).mean("time")
+
+        out = call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] == 0 and done["computed"] == 2
+        np.testing.assert_array_equal(values, eager(large, call))
+        np.testing.assert_array_equal(values, call(dascore.read(large)[0]).data)
+
+    def test_in_jobs(self, large):
+        """Over a large file the filter runs in jobs along distance, as eager."""
+        out = self.call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] > 1 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(large, self.call))
 
 
 # What the memory test runs, in a process of its own: a 256 MB file written,

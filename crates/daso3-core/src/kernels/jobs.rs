@@ -45,7 +45,8 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
     match step {
         Step::Along { axis: along, .. }
         | Step::Blend { axis: along, .. }
-        | Step::Windows { axis: along, .. } => (*along != axis).then_some(axis),
+        | Step::Windows { axis: along, .. }
+        | Step::Filter { axis: along, .. } => (*along != axis).then_some(axis),
         Step::Reduce { axes, .. } => {
             axes.iter()
                 .try_fold(axis, |at, &(a, keep)| match a.cmp(&at) {
@@ -71,6 +72,19 @@ fn spans(shape: &[usize], item: usize, axis: usize) -> Option<Vec<(usize, usize)
         (0..jobs)
             .map(|j| (j * n / jobs, (j + 1) * n / jobs))
             .collect()
+    })
+}
+
+/// Whether every step lays its result out in C order, as the jobs' output
+/// lies: a filter along any axis but the innermost lays its own out as
+/// scipy's (the filtered axis innermost), which what reads it next follows
+/// in its order of operations; the whole array then, as eager runs it.
+fn c_ordered(steps: &[Step], shape: &[usize]) -> bool {
+    let mut shape = shape.to_vec();
+    steps.iter().all(|step| {
+        let across = matches!(step, Step::Filter { axis, .. } if axis + 1 != shape.len());
+        shape = step.shape(&shape);
+        !across
     })
 }
 
@@ -114,6 +128,9 @@ pub fn run(
     let Some(spans) = spans(&shape, item, axis).filter(|_| prepared.fills_alone(readers)) else {
         return Ok(None);
     };
+    if !c_ordered(steps, &shape) {
+        return Ok(None);
+    }
     let at = leaving(steps, axis)
         .last()
         .expect("steps that leave the axis whole");
@@ -126,10 +143,7 @@ pub fn run(
     // SAFETY: the buffer's allocation holds `len` bytes.
     unsafe { advise_huge(out.as_ptr(), len) };
     let place = Out(out.as_mut_ptr());
-    let along = steps
-        .iter()
-        .take_while(|s| matches!(s, Step::Along { .. }))
-        .count();
+    let along = steps.iter().take_while(|s| chain::in_place_step(s)).count();
     let (leading, rest) = steps.split_at(along);
     let landing = rest.is_empty() && axis == 0;
     let declined = AtomicBool::new(false);

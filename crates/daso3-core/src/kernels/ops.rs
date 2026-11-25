@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 
 use super::dense::Dense;
+use super::filter::Sections;
 use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, map_lanes, reduce_lanes, view, view_mut,
 };
@@ -71,6 +72,11 @@ pub enum Step {
         axis: usize,
         windows: Windows,
     },
+    /// A recursive filter run along `axis` (`pass_filter`).
+    Filter {
+        axis: usize,
+        sections: Sections,
+    },
 }
 
 /// The float type data hold, which the kernels compute in.
@@ -112,6 +118,22 @@ impl Step {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
                 windows::reduce(&x, *axis, windows).map(dense_of)
             }
+            Step::Filter { axis, sections } => {
+                let x = view::<T>(input)?;
+                sections.filtered(&x, *axis).map(dense_of)
+            }
+        }
+    }
+
+    /// Whether the engine runs the step on data of `shape` and `float`; a
+    /// step it does not is dascore's from the start. A filter runs on data
+    /// of its sections' precision, along lanes it fits.
+    pub fn accepts(&self, shape: &[usize], float: Float) -> bool {
+        match self {
+            Step::Filter { axis, sections } => {
+                sections.fits(shape[*axis]) && sections.single == (float == Float::F32)
+            }
+            _ => true,
         }
     }
 
@@ -130,6 +152,25 @@ impl Step {
         match float {
             Float::F32 => fused::<f32>(axis, ops, input),
             Float::F64 => fused::<f64>(axis, ops, input),
+        }
+    }
+
+    /// A filter run along `axis` of the C-ordered `values` of `shape`, in
+    /// place; false where the engine declines it, the values then part
+    /// written.
+    pub fn filter_in_place(
+        axis: usize,
+        sections: &Sections,
+        values: &mut [u8],
+        shape: &[usize],
+        float: Float,
+    ) -> bool {
+        fn typed<T: Sample>(axis: usize, s: &Sections, values: &mut [u8], shape: &[usize]) -> bool {
+            view_mut::<T>(values, shape).is_some_and(|mut x| s.filter_in_place(&mut x, axis))
+        }
+        match float {
+            Float::F32 => typed::<f32>(axis, sections, values, shape),
+            Float::F64 => typed::<f64>(axis, sections, values, shape),
         }
     }
 

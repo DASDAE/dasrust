@@ -66,6 +66,13 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "patch_load",
         spool::method(m.py(), wrap_pyfunction!(patch::patch_load, m)?.into_any())?,
     )?;
+    m.add(
+        "patch_drop_data",
+        spool::method(
+            m.py(),
+            wrap_pyfunction!(patch::patch_drop_data, m)?.into_any(),
+        )?,
+    )?;
     m.add_function(wrap_pyfunction!(patch::from_dascore, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_patch, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_spool, m)?)?;

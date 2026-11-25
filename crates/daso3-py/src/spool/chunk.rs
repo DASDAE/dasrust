@@ -884,8 +884,10 @@ pub fn load_output<'py>(
     if planned.merge.bind(py).contains("fill_value")? {
         return super::fill::load(py, planned, output, dtype, trim);
     }
-    // members the rows describe merge from the rows, as dascore's do
-    if let Some(merged) = super::indexed::merged(py, planned, output)? {
+    // members the rows describe merge from the rows, as dascore's do; a
+    // backend which reads its own way is handed each member's window
+    let own = super::backend::reads_its_own_way(py)?;
+    if !own && let Some(merged) = super::indexed::merged(py, planned, output)? {
         return on_grid(py, &planned.plan, output, merged);
     }
     assembled(py, planned, output, true, None)

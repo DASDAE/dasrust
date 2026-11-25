@@ -68,6 +68,27 @@ pub fn handed_out<'py>(
     on(patch, backend)
 }
 
+/// Whether the backend reads are handed to (`read_backend`), or the one a
+/// lazy one computes on, makes its arrays its own way: from a recipe or a
+/// source, rather than from the array a read fills. daso3's own backend
+/// reads natively.
+pub fn reads_its_own_way(py: Python<'_>) -> PyResult<bool> {
+    let backend = python!(py, "dascore.backends", "read_backend")?.call0()?;
+    if backend.is_none() {
+        return Ok(false);
+    }
+    let backend = match backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)? {
+        true => backend.getattr("compute")?,
+        false => backend,
+    };
+    let base = python!(py, "dascore.backends", "ArrayBackend")?;
+    let kind = backend.get_type();
+    let differs =
+        |name: &str| -> PyResult<bool> { Ok(!kind.getattr(name)?.is(base.getattr(name)?)) };
+    let ours = backend.getattr("name")?.eq("daso3")?;
+    Ok(!ours && (differs("from_recipe")? || differs("from_source")?))
+}
+
 /// A member of a plan, put on the backend of the spool handing the plan's
 /// output out before it is joined (`_of_the_spool`).
 pub fn of_the_spool<'py>(patch: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {

@@ -47,17 +47,7 @@ class Patch(dascore.Patch, PatchMeta):
     squeeze = _engine.Lazily(dascore.Patch.squeeze)
     append_dims = _engine.Lazily(dascore.Patch.append_dims)
 
-    def drop_data(self):
-        """Return this patch's metadata, as daso3's PatchMeta."""
-        out = PatchMeta(
-            coords=self.coords,
-            attrs=self.attrs,
-            dtype=self.dtype,
-            source=self._source,
-        )
-        out._kernel_key, out._backend = self._kernel_key, self._backend
-        out._patch_type = type(self)
-        return out
+    drop_data = _engine.patch_drop_data
 
 
 PatchMeta._patch_type = Patch

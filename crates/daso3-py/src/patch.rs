@@ -73,6 +73,41 @@ pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         .call1((patch,))
 }
 
+/// Return this patch's metadata, without its data, as daso3's PatchMeta.
+/// A lazy backend's patch whose engine array is read when an operation
+/// asks runs the kernels of the backend it computes on, as dascore's lazy
+/// patch does when an operation reads it into memory.
+///
+/// See <https://dascore.org/api/dascore/core/patch/Patch.html#drop_data>.
+#[pyfunction]
+pub fn patch_drop_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let kwargs = PyDict::new(py);
+    for (key, name) in [
+        ("coords", "coords"),
+        ("attrs", "attrs"),
+        ("dtype", "dtype"),
+        ("source", "_source"),
+    ] {
+        kwargs.set_item(key, patch.getattr(name)?)?;
+    }
+    let out = python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
+    out.setattr(
+        pyo3::intern!(py, "_kernel_key"),
+        patch.getattr(pyo3::intern!(py, "_kernel_key"))?,
+    )?;
+    let mut backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
+    let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    if data.is_instance_of::<LazyArray>()
+        && backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
+    {
+        backend = backend.getattr("compute")?;
+    }
+    out.setattr(pyo3::intern!(py, "_backend"), backend)?;
+    out.setattr(pyo3::intern!(py, "_patch_type"), patch.get_type())?;
+    Ok(out)
+}
+
 /// A dascore patch method run with the patch's lazy data handed to its
 /// kernel unread, so the step-1 windows, transposes, squeezes and new axes
 /// of length 1 it takes compose on the recipe; anything else reads them.

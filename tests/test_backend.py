@@ -1,19 +1,69 @@
 """
-The `daso3` array backend: what it holds, which kernels run, and which
-arrays mix.
+The `daso3` array backend, and backends of dascore's model on daso3's
+spools: what each reads, which kernels run, and which arrays mix.
 """
 
 import warnings
+from itertools import pairwise
 
 import numpy as np
 import pytest
-from dascore.backends import get_backend
-from dascore.core.processor import PatchProcessor
+from dascore.backends import LazyBackend, NumpyBackend, get_backend
+from dascore.config import config_context
+from dascore.core.processor import PatchProcessor, register_kernel
 from dascore.exceptions import IncompatiblePatchError
 from dascore.proc.detrend import Detrend
 from dascore.warnings import NumpyFallbackWarning
 
 import daso3
+from boundary import both
+
+
+def four_files(dc, directory):
+    """A spool of four DASDAE files abutting along time, written with dc."""
+    whole = dc.get_example_patch("random_das", shape=(6, 400))
+    edges = [0, 100, 200, 300, 400]
+    directory.mkdir()
+    for index, (start, stop) in enumerate(pairwise(edges)):
+        part = whole.select(time=(start, stop), samples=True)
+        dc.write(part, directory / f"part_{index}.h5", "dasdae")
+    return dc.spool(directory).update()
+
+
+class Wrapped:
+    """An array of no array library, which a backend makes of each read."""
+
+    def __init__(self, data):
+        self.shape, self.dtype, self.ndim = data.shape, data.dtype, data.ndim
+        self._data = data
+
+    def __array__(self, dtype=None, copy=None):
+        return self._data
+
+    def __getitem__(self, index):
+        return self._data[index]
+
+
+class Wrapping(NumpyBackend):
+    """NumPy's, reading each recipe into a wrapper."""
+
+    def from_recipe(self, recipe):
+        """Return the recipe's array, wrapped."""
+        return Wrapped(recipe.load())
+
+
+class Narrowing(NumpyBackend):
+    """NumPy's, reading each recipe into fewer bits."""
+
+    def from_recipe(self, recipe):
+        """Return the recipe's array as float32."""
+        return recipe.load().astype(np.float32)
+
+
+class Tripling(NumpyBackend):
+    """NumPy's arrays, under a name its own kernels are registered for."""
+
+    name = "k1_tripling"
 
 
 class Whole(PatchProcessor):
@@ -24,6 +74,11 @@ class Whole(PatchProcessor):
     def numpy_kernel(self, data):
         """Return the data doubled."""
         return data * 2
+
+
+@register_kernel(Whole, "k1_tripling")
+def _whole_tripled(self, data):
+    return data * 3
 
 
 class TestTheBackend:
@@ -74,3 +129,56 @@ class TestTheBackend:
         patch = daso3.get_example_patch()
         out = patch.set_backend("daso3") + patch
         assert type(out.data) is daso3.Array and out.backend.name == "daso3"
+
+
+class TestReadBackends:
+    """A backend which makes its arrays its own way is handed each read."""
+
+    def test_backend_making_its_own_arrays(self, tmp_path):
+        """Each stored window is the backend's to make, as dascore's spool makes it."""
+
+        def read(dc):
+            spool = four_files(dc, tmp_path / dc.__name__).set_backend(Wrapping())
+            return type(spool[0].data).__name__
+
+        assert both(read).value == "Wrapped"
+
+    @pytest.mark.parametrize("merged", [False, True])
+    def test_backend_making_another_dtype(self, tmp_path, merged):
+        """A read which is not the stored array is refused, merged or not."""
+
+        def read(dc):
+            spool = four_files(dc, tmp_path / dc.__name__).set_backend(Narrowing())
+            return (spool.chunk(time=None) if merged else spool)[0]
+
+        assert both(read).error is not None
+
+    def test_lazy_backend_computing_on_one(self, tmp_path):
+        """A lazy patch computed on such a backend is refused when loaded."""
+
+        def read(dc):
+            spool = four_files(dc, tmp_path / dc.__name__)
+            return spool.set_backend(LazyBackend(compute=Narrowing()))[0].abs().load()
+
+        assert both(read).error is not None
+
+    def test_lazy_patch_runs_the_kernels_computed_on(self, tmp_path):
+        """An operation reading lazy data runs the backend computed on's kernel."""
+
+        def read(dc):
+            spool = four_files(dc, tmp_path / dc.__name__)
+            lazy = spool.set_backend("lazy[k1_tripling]")[0]
+            with config_context(numpy_fallback="ignore"):
+                return np.asarray(Whole()(lazy).data) / np.asarray(lazy.load().data)
+
+        assert np.allclose(both(read).value, 3)
+
+    @pytest.mark.parametrize("name", ["k1_tripling", "lazy[k1_tripling]"])
+    def test_spool_load_keeps_it(self, tmp_path, name):
+        """Patches a spool loads are of the backend computed on."""
+
+        def read(dc):
+            spool = four_files(dc, tmp_path / dc.__name__).set_backend(name)
+            return [str(x.backend) for x in spool.load()]
+
+        assert set(both(read).value) == {"k1_tripling"}

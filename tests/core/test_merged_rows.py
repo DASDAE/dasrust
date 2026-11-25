@@ -381,3 +381,19 @@ class TestPromotedLoaded:
         labels = ([0, 1, 3, 4], [4, 5, 7, 8], [8, 9, 11, 12])
         patches = [_mixed(0, d, x) for d, x in zip(DTYPES, labels, strict=True)]
         both(lambda dc: list(dc.spool(patches).chunk(time=None)))
+
+
+class TestUnread:
+    """A merged output reads no sample until its data are asked for."""
+
+    @pytest.mark.parametrize("route", ["rows", "patches"])
+    def test_until_its_data(self, tmp_path, route):
+        """Merged from rows, or from members loaded under a sample selection."""
+        spool = _indexed(daso3, tmp_path, [_patch(k) for k in range(3)])
+        if route == "patches":
+            spool = spool.select(time=(0, 20), samples=True)
+        before = daso3._engine.lazy_reads()
+        (merged,) = spool.chunk(time=None)
+        assert daso3._engine.lazy_reads() == before
+        assert merged.data.shape == (3, 60)
+        assert daso3._engine.lazy_reads() > before

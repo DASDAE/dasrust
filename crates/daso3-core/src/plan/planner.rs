@@ -113,6 +113,8 @@ pub struct Planner<T> {
     pub mod_after: Vec<bool>,
     /// The one dtype every row of a partition states, by partition.
     uniform: Vec<Option<i64>>,
+    /// A fill's plan, whose windows inside a gap no row feeds.
+    pub(super) filled: bool,
 }
 
 /// np.sort's order of steps: nulls last.
@@ -225,13 +227,15 @@ impl<T: Label> Planner<T> {
     /// Partition the relation and give each partition its grid.
     ///
     /// `lat`, `own_min` and `own_max` are the kept rows' lattice
-    /// (`_sample_lattices`), in relation order.
+    /// (`_sample_lattices`), in relation order. A fill (`fill` names its
+    /// dimension) keeps each stretch on its first row's grid.
     pub fn new(
         rows: Rows<T>,
         kinds: Kinds,
         lat: Lattice,
         own: (Vec<Option<T>>, Vec<Option<T>>),
         max_shift: f64,
+        fill: Option<&str>,
     ) -> Result<Planner<T>> {
         let n = rows.low.len();
         let parts = order_rows(&rows);
@@ -314,8 +318,12 @@ impl<T: Label> Planner<T> {
             relabel: vec![],
             mod_after,
             uniform,
+            filled: fill.is_some(),
         };
-        planner.fit_grids(max_shift)?;
+        match fill {
+            Some(name) => planner.fill_grids(name)?,
+            None => planner.fit_grids(max_shift)?,
+        }
         Ok(planner)
     }
 
@@ -976,8 +984,22 @@ impl<T: Label> Planner<T> {
             }
             edges.push(windows.len());
         }
-        let pairs = self.grid_members(&windows)?;
-        // every position belongs to a row, so every window is fed
+        let mut pairs = self.grid_members(&windows)?;
+        let mut fed = vec![false; windows.len()];
+        for &(w, ..) in &pairs {
+            fed[w] = true;
+        }
+        // a window inside a filled gap reads one sample of its stretch's
+        // nearest row; every other position belongs to a row
+        let alone: Vec<bool> = fed.iter().map(|&x| !x).collect();
+        for (w, &(part, first, _)) in windows.iter().enumerate() {
+            if alone[w] {
+                assert!(self.filled, "every window on a grid is fed");
+                let (row, edge) = self.lone(part, first);
+                pairs.push((w, row, edge, edge));
+            }
+        }
+        pairs.sort_by_key(|&(w, s, ..)| (w, s));
         let mut held: Vec<Vec<usize>> = vec![vec![]; windows.len()];
         for (i, &(w, _, _, _)) in pairs.iter().enumerate() {
             held[w].push(i);
@@ -989,7 +1011,6 @@ impl<T: Label> Planner<T> {
             let moved = self.relabel[part];
             for (j, w) in (edges[num]..edges[num + 1]).enumerate() {
                 let members = &held[w];
-                assert!(!members.is_empty(), "every window on a grid is fed");
                 let (e0, e1) = (
                     self.grid_label(grid, firsts[j]),
                     self.grid_label(grid, lasts[j]),
@@ -1015,7 +1036,11 @@ impl<T: Label> Planner<T> {
                 } else {
                     Piece::Kept
                 });
-                let kept: Vec<usize> = members.iter().map(|&m| pairs[m].1).collect();
+                // an all-fill window takes its stretch's dtype, not its donor's
+                let kept: Vec<usize> = match alone[w] {
+                    true => (self.kept.offsets[part]..self.kept.offsets[part + 1]).collect(),
+                    false => members.iter().map(|&m| pairs[m].1).collect(),
+                };
                 slot.dtypes.push(self.dtypes_of(part, &kept));
                 for &m in members {
                     slot.m_out.push(j);

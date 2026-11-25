@@ -6,6 +6,7 @@
 mod backend;
 pub mod chunk;
 mod directory;
+mod fill;
 mod frame;
 pub(crate) mod host;
 mod indexed;
@@ -503,6 +504,7 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "get_unread_sources": directory::spool_unread_sources,
         "set_backend": backend::spool_set_backend,
         "snap_coords": snap::spool_snap_coords,
+        "fill_gaps": fill::spool_fill_gaps,
     }
 }
 

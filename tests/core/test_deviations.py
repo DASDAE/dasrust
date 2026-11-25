@@ -300,6 +300,39 @@ class TestPlanAccidents:
         assert ends(dascore) == [3.6575999999999995, 3.657600000000001]
         assert ends(daso3) == [3.6575999999999995, 3.6575999999999995]
 
+    def test_fill_of_a_fill(self):
+        """A fill of a fill loads in daso3; dascore's raises."""
+        filled = lambda dc: (  # noqa
+            dc.get_example_spool("random_das", time_gap=1, length=4)
+            .fill_gaps(time=0.5)
+            .fill_gaps("time")
+        )
+        with pytest.raises(ValueError, match="Unsupported filesystem"):
+            list(filled(dascore))
+        (patch,) = filled(daso3)
+        (want,) = dascore.get_example_spool(
+            "random_das", time_gap=1, length=4
+        ).fill_gaps("time")
+        assert patch.get_coord("time") == want.get_coord("time")
+        np.testing.assert_array_equal(patch.data, want.data)
+
+    def test_fill_over_kinds(self):
+        """A view of a fill over numbers and durations (spool chain 856):
+        dascore's raises as it loads, daso3's loads.
+        """
+        case, steps = spool_chain(856)
+
+        def viewed(dc):
+            spool = build_spool(dc, case, None)
+            rng = np.random.default_rng(3)
+            for step in steps[:4]:
+                spool, _ = _step(dc, spool, step, rng, None)
+            return [p.shape for p in spool]
+
+        with pytest.raises(TypeError, match="NaTType"):
+            viewed(dascore)
+        assert viewed(daso3)
+
 
 class TestPlanSamples:
     """A plan row's sample range restated on its untrimmed coordinate."""

@@ -1,0 +1,184 @@
+"""
+Boundary tests for the last two verbs of the MVP slice (MV2): `fill_gaps`
+and `select` with explicit windows, each compared with dascore at the pin.
+"""
+
+import pickle
+import shutil
+
+import dascore
+import numpy as np
+import pytest
+
+import daso3
+from boundary import both
+
+DIMS = ("distance", "time")
+
+
+def _seen(spool):
+    """A spool's length, contents and patches, each read now."""
+    return len(spool), spool.get_contents(), list(spool)
+
+
+def _gappy(dc, where, root, **kwargs):
+    """Four example patches a second apart, in memory or in a directory."""
+    if where == "memory":
+        return dc.get_example_spool("random_das", time_gap=1, length=4, **kwargs)
+    pristine, work = root / f"gappy{sorted(kwargs.items())}", root / "gappy_work"
+    if not pristine.exists():
+        spool = dascore.get_example_spool("random_das", time_gap=1, length=4, **kwargs)
+        dascore.examples.spool_to_directory(spool, pristine)
+        (pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    return dc.spool(work).update(progress=None)
+
+
+def _small(dc, starts, dtypes=None, steps=None):
+    """One-channel patches of three samples each, starting where given."""
+    dtypes = dtypes or [np.float64] * len(starts)
+    steps = steps or [1.0] * len(starts)
+    patches = [
+        dc.Patch(
+            data=np.arange(3, dtype=dtype)[None],
+            coords={
+                "distance": [0],
+                "time": dc.get_coord(start=start, step=step, shape=(3,)),
+            },
+            dims=DIMS,
+        )
+        for start, dtype, step in zip(starts, dtypes, steps, strict=True)
+    ]
+    return dc.spool(patches)
+
+
+FILLS = {
+    "two_seconds": lambda s: s.fill_gaps(time=2),
+    "too_narrow": lambda s: s.fill_gaps(time=0.5),
+    "every_gap": lambda s: s.fill_gaps("time"),
+    "samples": lambda s: s.fill_gaps(time=300, samples=True),
+    "few_samples": lambda s: s.fill_gaps(time=3, samples=True),
+    "zeros": lambda s: s.fill_gaps(time=2, fill_value=0),
+    "none_value": lambda s: s.fill_gaps(time=2, fill_value=None),
+    "chunked": lambda s: s.fill_gaps("time").chunk(time=4),
+    "chunked_overlap": lambda s: s.fill_gaps("time").chunk(time=4, overlap=1),
+    "chunked_partial": lambda s: s.fill_gaps("time").chunk(time=7, keep_partial=True),
+    "merged": lambda s: s.fill_gaps("time").chunk(time=None),
+    "own_tolerance": lambda s: s.fill_gaps(time=0.5).chunk(time=None, tolerance=2),
+    "distance_chunk": lambda s: s.fill_gaps("time").chunk(distance=100),
+    "selected_after": lambda s: s.fill_gaps("time").select(
+        time=(
+            np.datetime64("2020-01-03T00:00:09"),
+            np.datetime64("2020-01-03T00:00:13"),
+        )
+    ),
+    "selected_first": lambda s: s.select(distance=(10, 100)).fill_gaps("time"),
+    "selected_chunked": lambda s: (
+        s.select(time=(None, "2020-01-03T00:00:20")).fill_gaps("time").chunk(time=3)
+    ),
+    "emptied": lambda s: s.select(time=(None, "2019-01-01")).fill_gaps("time"),
+    "emptied_chunked": lambda s: (
+        s.select(time=(None, "2019-01-01")).fill_gaps("time").chunk(time=1)
+    ),
+    "indexed": lambda s: s.fill_gaps("time")[0],
+    "sliced": lambda s: s.fill_gaps(time=0.5)[1:3],
+    "sorted": lambda s: s.fill_gaps(time=0.5).sort("time"),
+    "distance": lambda s: s.fill_gaps("distance"),
+    "unknown": lambda s: s.fill_gaps("nothing"),
+    "no_dim": lambda s: s.fill_gaps(),
+    "two_dims": lambda s: s.fill_gaps(time=1, distance=2),
+    "bad_samples": lambda s: s.fill_gaps(time=1.5, samples=True),
+    "negative_samples": lambda s: s.fill_gaps(time=-1, samples=True),
+    "bad_conflict": lambda s: s.fill_gaps("time", conflict="nope"),
+    "fill_value_chunk": lambda s: s.chunk(time=4, fill_value=0),
+}
+
+
+class TestFillGaps:
+    """Gaps up to a size filled lazily; chunks of the fill load its files."""
+
+    @pytest.mark.parametrize("name", sorted(FILLS))
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_fill(self, tmp_path, where, name):
+        """The filled spool's contents and patches."""
+        both(lambda dc: _seen(FILLS[name](_gappy(dc, where, tmp_path))))
+
+    @pytest.mark.parametrize("conflict", ["keep_first", "drop"])
+    def test_conflict(self, conflict):
+        """Windows of a fill carry the attrs the fill settled."""
+
+        def run(dc):
+            spool = _gappy(dc, "memory", None)
+            spool = dc.spool([x.update_attrs(gain=i) for i, x in enumerate(spool)])
+            filled = spool.fill_gaps("time", conflict=conflict)
+            return _seen(filled), _seen(filled.chunk(time=4))
+
+        both(run)
+
+    def test_one_sample_windows_inside_a_gap(self):
+        """A one-sample window inside a gap holds the fill alone."""
+        both(lambda dc: _seen(_small(dc, [0.0, 5.0]).fill_gaps("time").chunk(time=1)))
+
+    def test_fill_only_windows(self):
+        """A window only of fill takes the stretch's dtype."""
+        spool = lambda dc: _small(dc, [0.0, 10.0], [np.float64, np.int32])  # noqa
+        both(lambda dc: _seen(spool(dc).fill_gaps("time").chunk(time=3)))
+        both(lambda dc: _seen(spool(dc).fill_gaps("time")))
+
+    def test_integers_cannot_hold_nan(self):
+        """A fill value the data cannot hold raises as the patch loads."""
+        ints = lambda dc: _small(dc, [0.0, 5.0], [np.int32] * 2)  # noqa
+        both(lambda dc: _seen(ints(dc).fill_gaps("time")))
+        both(lambda dc: _seen(ints(dc).fill_gaps("time", fill_value=-1)))
+
+    def test_steps_that_do_not_fit(self):
+        """A stretch whose steps differ by more than its grid allows raises."""
+        # raised as the fill is first asked for
+        both(
+            lambda dc: (
+                _small(dc, [0, 5.0], steps=[1.0, 1.5]).fill_gaps("time") is not None
+            )
+        )
+        both(
+            lambda dc: _seen(_small(dc, [0.0, 5.0], steps=[1.0, 1.5]).fill_gaps("time"))
+        )
+
+    def test_steps_a_little_apart(self):
+        """Steps parts per million apart fill on the first one's grid."""
+        steps = [1.0, 1.0 + 1e-7]
+        both(lambda dc: _seen(_small(dc, [0.0, 5.0], steps=steps).fill_gaps("time")))
+
+    def test_overlap_and_seam(self):
+        """Overlapping and touching patches join as well as filling."""
+        spool = lambda dc: _small(dc, [0.0, 2.0, 3.0, 9.0])  # noqa
+        both(lambda dc: _seen(spool(dc).fill_gaps(time=4)))
+        both(lambda dc: _seen(spool(dc).fill_gaps(time=4).chunk(time=2)))
+
+    @pytest.mark.parametrize("dtype", [float, "datetime64[ns]", int])
+    def test_riders(self, dtype):
+        """A coordinate riding the filled dimension fills, or is left out."""
+
+        def run(dc):
+            spool = _gappy(dc, "memory", None)
+            ride = lambda p: p.get_array("time").astype("int64").astype(dtype)  # noqa
+            spool = dc.spool([p.update_coords(t2=("time", ride(p))) for p in spool])
+            filled = spool.fill_gaps("time")
+            return _seen(filled), _seen(filled.chunk(time=4))
+
+        both(run)
+
+    def test_equality_and_pickle(self, tmp_path):
+        """Fills of other values differ; a pickled fill loads the same."""
+
+        def run(dc):
+            spool = _gappy(dc, "directory", tmp_path)
+            nan, zero = spool.fill_gaps("time"), spool.fill_gaps("time", fill_value=0)
+            again = pickle.loads(pickle.dumps(nan))
+            return nan == zero, nan == again, _seen(again), _seen(again.chunk(time=4))
+
+        both(run)
+
+    def test_class(self):
+        """The method is daso3's."""
+        assert "fill_gaps" in vars(daso3.Spool)

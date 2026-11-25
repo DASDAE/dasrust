@@ -441,6 +441,21 @@ def s_snap(rng, case):
     return ("snap", names, kwargs)
 
 
+def s_fill(rng, case):
+    """Fill gaps along time (now and then distance), every one or up to a size."""
+    if rng.random() < 0.1:
+        return ("fill", ("distance",), {})
+    form = _pick(rng, [(("time",), {}), ((), {"time": _length(rng, case)})])
+    args, kwargs = form
+    if rng.random() < 0.2:
+        args, kwargs = (), {"time": int(rng.integers(0, 6)), "samples": True}
+    if rng.random() < 0.3:
+        kwargs["fill_value"] = _pick(rng, [0, -1.5, None])
+    if rng.random() < 0.3:
+        kwargs["conflict"] = _pick(rng, ["drop", "keep_first", "raise"])
+    return ("fill", args, kwargs)
+
+
 OPERATIONS = [
     (s_select_attr, 4),
     (s_select_time, 4),
@@ -483,6 +498,10 @@ def spool_chain(seed: int):
     for verb in (s_backend, s_snap):
         if later.random() < 0.15:
             steps.insert(int(later.integers(len(steps) + 1)), verb(later, case))
+    last = np.random.default_rng([seed, 7])
+    for verb in (s_fill,):
+        if last.random() < 0.15:
+            steps.insert(int(last.integers(len(steps) + 1)), verb(last, case))
     return case, steps
 
 
@@ -563,6 +582,8 @@ def _step(dc, spool, step, rng, root):
         return spool.set_backend(args), None
     if name == "snap":
         return spool.snap_coords(*args, **kwargs), None
+    if name == "fill":
+        return spool.fill_gaps(*args, **kwargs), None
     return _index(spool, args, rng), None
 
 
@@ -572,13 +593,20 @@ def _plan_accident(case, done, step) -> bool:
     a re-plan along durations, whose member windows dascore selects as
     quantities.
     """
-    name, args, _ = step
-    if name not in ("chunk", "concatenate") or "time" not in args:
-        return False
-    if not any(s[0] in ("chunk", "concatenate") and "time" in s[1] for s in done):
+    if _along(step) != "time" or not any(_along(s) == "time" for s in done):
         return False
     held = [p for p, _ in _held(case, done) if "time" in p["dims"]]
     return any(p["time"][0] == "timedelta64[ns]" for p in held)
+
+
+def _along(step) -> str | None:
+    """The dimension a planning step (chunk, concatenate, fill) plans along."""
+    name, args, kwargs = step
+    if name in ("chunk", "concatenate"):
+        return next(iter(args))
+    if name == "fill":
+        return args[0] if args else next(x for x in kwargs if x in ("time", "distance"))
+    return None
 
 
 def _lazy_accident(done, step) -> bool:
@@ -589,7 +617,7 @@ def _lazy_accident(done, step) -> bool:
     """
     seen = [*done, step]
     backends = [s[1] for s in seen if s[0] == "backend"]
-    planned = any(s[0] in ("chunk", "concatenate") for s in seen)
+    planned = any(_along(s) is not None for s in seen)
     return bool(backends) and backends[-1] == "lazy" and (planned or step[0] == "map")
 
 
@@ -599,11 +627,21 @@ def _snap_accident(case, done, step) -> bool:
     distance around, where dascore states a window's end apart from daso3's
     by a float's last digits (docs/deviations.md).
     """
-    if step[0] not in ("chunk", "concatenate") or "distance" not in step[1]:
+    if _along(step) != "distance":
         return False
     snapped = any(s[0] == "snap" and "time" not in s[1] for s in done)
     held = [p for p, _ in _held(case, done) if "distance" in p["dims"]]
     return snapped and any(p["distance"][0] < 0 for p in held)
+
+
+def _fill_accident(case, done, step) -> bool:
+    """
+    Whether a step fills a spool holding times of several kinds, a view of
+    whose outputs dascore cannot load (docs/deviations.md).
+    """
+    kind = lambda family: family[:8] if "64" in family else "number"  # noqa
+    kinds = {kind(p["time"][0]) for p, _ in _held(case, done)}
+    return step[0] == "fill" and len(kinds) > 1
 
 
 def run_spool_chain(dc, case, steps, root=None):
@@ -617,6 +655,7 @@ def run_spool_chain(dc, case, steps, root=None):
             _plan_accident(case, done, step)
             or _lazy_accident(done, step)
             or _snap_accident(case, done, step)
+            or _fill_accident(case, done, step)
         ):
             out.append(_seen(spool))
             continue

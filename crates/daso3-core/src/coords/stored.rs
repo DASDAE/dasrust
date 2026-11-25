@@ -515,7 +515,7 @@ fn step_ticks(step: &Step, time: bool, int: bool) -> Option<Ticks> {
 }
 
 /// `Fraction(x)` of a number.
-fn exact_of(x: Num) -> Option<Frac> {
+pub(crate) fn exact_of(x: Num) -> Option<Frac> {
     if let Some(v) = x.int_value()
         && !matches!(x, Num::Float(..) | Num::PyFloat(_))
     {

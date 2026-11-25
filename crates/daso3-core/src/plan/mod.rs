@@ -11,6 +11,7 @@ pub mod chunk;
 pub mod concat;
 pub mod derived;
 pub mod emptied;
+mod fill;
 pub mod grids;
 pub mod intervals;
 pub mod kinds;

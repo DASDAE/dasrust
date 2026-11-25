@@ -96,6 +96,18 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_wi
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_distance_a_snap_turned_around`.
 
+### A fill of a fill loads
+
+dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). daso3's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
+
+### A view of a fill over times of several kinds loads
+
+A fill of a spool holding times of several kinds (a union of patches timed in numbers and in durations, say) plans each kind apart, in both. A view trimming one of its outputs (`select(time=...)`) loads, in dascore, only the members within half a step of the view, finding that step in a column of the fill's members that holds the other kind's durations too, which raises `TypeError: bad operand type for abs(): 'NaTType'`. daso3 reads each member's own step and loads the view. The spool chains leave out fills of such spools (`_fill_accident`).
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

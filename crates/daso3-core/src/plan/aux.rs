@@ -289,14 +289,15 @@ fn joined_step(cells: &[Cell]) -> Option<Bound> {
 
 /// The coordinates each output holds off its dimensions. `outputs` gives
 /// each output's dimensions and members; `dim` is the plan's dimension,
-/// `trimmed` the dimensions the parent's selections trim.
+/// `trimmed` the dimensions the parent's selections trim; `filled`, a
+/// fill's samples held and size by output.
 pub fn aux(
     rel: &Relation,
     outputs: &[(Option<Arc<str>>, Vec<Fed>)],
     dim: &str,
     trimmed: &HashSet<String>,
-    concat: bool,
-    conflict: Conflict,
+    (concat, conflict): (bool, Conflict),
+    filled: Option<&[(f64, f64)]>,
 ) -> Vec<Vec<Held>> {
     let mut out: Vec<Vec<Held>> = outputs.iter().map(|_| vec![]).collect();
     let mut names: Vec<Arc<str>> = vec![];
@@ -436,6 +437,29 @@ pub fn aux(
                     keep = false;
                     step = None;
                     unit = cells[0].units.clone();
+                }
+            }
+            if rides && let Some(filled) = filled {
+                // a filled sample gives a rider NaN or NaT, and no label
+                let (held, size) = filled[j];
+                let fills = |d: &str| {
+                    ["float", "complex", "datetime64", "timedelta64"]
+                        .iter()
+                        .any(|k| d.starts_with(k))
+                };
+                let lacks = fed.iter().any(|f| {
+                    rel.coords_named(&name)
+                        .find(|c| c.held(f.row))
+                        .is_some_and(|c| c.dtype.is_valid(f.row) && !fills(c.dtype.value(f.row)))
+                });
+                if held < size && lacks {
+                    continue;
+                }
+                if held.is_nan() || held <= 0.0 {
+                    (lo, hi) = (None, None);
+                }
+                if held.is_nan() || size.is_nan() || held < size {
+                    step = None;
                 }
             }
             let key = keep

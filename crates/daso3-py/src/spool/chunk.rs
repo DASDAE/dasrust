@@ -40,6 +40,9 @@ pub struct Planned {
     pub outer: Py<PyTuple>,
     /// The merge's options, for a chunk.
     pub merge: Py<PyDict>,
+    /// The spool a fill was made of (`Spool.fill_gaps`), which a chunk
+    /// along its dimension plans over again.
+    pub fill: Option<Py<PyAny>>,
 }
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -245,6 +248,89 @@ pub fn spool_chunk<'py>(
                 .into(),
         ));
     }
+    // a chunk of a fill along its dimension, under no seam test of its
+    // own, plans the fill's files with the fill's (`_PendingFill.windows`)
+    let given = |x: &Option<Bound<'py, PyAny>>| x.as_ref().is_some_and(|x| !x.is_none());
+    if !given(&tolerance)
+        && !given(&max_shift)
+        && let Some((origin, merge)) = fill_of(py, s.get(), &name)?
+    {
+        let fill = Fill {
+            value: merge.as_any().get_item("fill_value")?,
+            origin: None,
+        };
+        let keep_partial = keep_partial.map(|k| k.is_truthy()).transpose()?;
+        return plan_chunk(
+            spool,
+            &state(&origin)?,
+            (name, value),
+            (overlap, keep_partial.unwrap_or(false)),
+            conflict,
+            (merge.get_item("tolerance")?, merge.get_item("max_shift")?),
+            (group, on_missing_dim),
+            Some(fill),
+        );
+    }
+    let keep_partial = keep_partial
+        .map(|k| k.is_truthy())
+        .transpose()?
+        .unwrap_or(false);
+    plan_chunk(
+        spool,
+        &s,
+        (name, value),
+        (overlap, keep_partial),
+        conflict,
+        (tolerance, max_shift),
+        (group, on_missing_dim),
+        None,
+    )
+}
+
+/// A fill's options, which its plan's outputs load with.
+pub struct Fill<'py> {
+    pub value: Bound<'py, PyAny>,
+    /// The spool `fill_gaps` was asked of, which a chunk of the fill along
+    /// its dimension plans over again.
+    pub origin: Option<Py<PyAny>>,
+}
+
+/// The spool a chunk of `s` along `name` plans over, and the fill's
+/// options, where `s` is a fill along `name` whose attrs no conflict other
+/// than "raise" settled over its whole stretches.
+fn fill_of<'py>(
+    py: Python<'py>,
+    s: &State,
+    name: &str,
+) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyDict>)>> {
+    let Source::Plan(planned) = &s.source else {
+        return Ok(None);
+    };
+    let Some(origin) = &planned.fill else {
+        return Ok(None);
+    };
+    let merge = planned.merge.bind(py);
+    let raise = merge.as_any().get_item("conflict")?.eq("raise")?;
+    let plain = !s.is_view() && s.residuals.bind(py).is_empty();
+    Ok((plain && raise && planned.plan.dim == name)
+        .then(|| (origin.bind(py).clone(), merge.clone())))
+}
+
+/// The plan of a chunk along `name`, its options resolved as dascore's
+/// `build_chunk_plan` resolves them; a fill's, with `fill`.
+#[expect(clippy::too_many_arguments)]
+pub fn plan_chunk<'py>(
+    spool: &Bound<'py, PyAny>,
+    s: &Bound<'py, State>,
+    (name, value): (String, Bound<'py, PyAny>),
+    (overlap, keep_partial): (Option<Bound<'py, PyAny>>, bool),
+    conflict: Option<Bound<'py, PyAny>>,
+    (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
+    (group, on_missing_dim): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
+    fill: Option<Fill<'py>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let param = |m: String| dascore(py, "ParameterError", m);
     let conflict = conflict.unwrap_or_else(|| PyString::new(py, "raise").into_any());
     python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
     let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift);
@@ -263,10 +349,6 @@ pub fn spool_chunk<'py>(
     let overlap_given = overlap
         .as_ref()
         .is_some_and(|o| o.is_truthy().unwrap_or(true));
-    let keep_partial = match &keep_partial {
-        Some(k) => k.is_truthy()?,
-        None => false,
-    };
     if merge && (keep_partial || overlap_given) {
         return Err(param(
             "When chunk value is None (ie chunking is used for merging) keep_partial and \
@@ -294,10 +376,16 @@ pub fn spool_chunk<'py>(
             .as_ref()
             .is_some_and(|o| o.is_instance(quantity).unwrap_or(false));
     let (kinds, sampling) = config_kinds(py)?;
+    // a fill joins patches whatever their steps, judging each as a patch's
+    let sampling = if fill.is_some() {
+        f64::INFINITY
+    } else {
+        sampling
+    };
     let group = group_of(group.as_ref())?;
     let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
     // re-chunking the plan's own dimension plans over its members
-    let (over, mut reads) = over(py, &s, &name)?;
+    let (over, mut reads) = over(py, s, &name)?;
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
@@ -354,6 +442,7 @@ pub fn spool_chunk<'py>(
                 .call1((&value,))?
                 .is_truthy()?,
         trimmed: &stale,
+        fill: fill.is_some(),
     };
     let mut host = PyHost {
         units: PyUnits { py },
@@ -428,6 +517,9 @@ pub fn spool_chunk<'py>(
     // the merge's options, a tolerance not given among them, name its result
     merge_kwargs.set_item("tolerance", host.tolerances.gap.as_ref())?;
     merge_kwargs.set_item("max_shift", max_shift)?;
+    if let Some(f) = &fill {
+        merge_kwargs.set_item("fill_value", &f.value)?;
+    }
     let source = Planned {
         plan: assemble::Planned {
             mode: Mode::Chunk,
@@ -445,6 +537,7 @@ pub fn spool_chunk<'py>(
         parent: over.parent,
         outer: over.outer,
         merge: merge_kwargs.unbind(),
+        fill: fill.and_then(|f| f.origin),
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
@@ -713,7 +806,11 @@ fn warn_spread(py: Python<'_>, host: &PyHost<'_>, name: &str) -> PyResult<()> {
 }
 
 /// A bound as the Python value a selection takes.
-fn value_of<'py>(py: Python<'py>, b: &End, time: Option<bool>) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn value_of<'py>(
+    py: Python<'py>,
+    b: &End,
+    time: Option<bool>,
+) -> PyResult<Bound<'py, PyAny>> {
     let np = numpy(py)?;
     Ok(match b {
         End::Num(x) => np.getattr("float64")?.call1((*x,))?,
@@ -726,7 +823,7 @@ fn value_of<'py>(py: Python<'py>, b: &End, time: Option<bool>) -> PyResult<Bound
 }
 
 /// A stretch slice as dascore's `_{dim}_stretch` spec states it.
-fn spec<'py>(py: Python<'py>, s: &Stretch) -> PyResult<Option<Bound<'py, PyAny>>> {
+pub(super) fn spec<'py>(py: Python<'py>, s: &Stretch) -> PyResult<Option<Bound<'py, PyAny>>> {
     Ok(match s {
         Stretch::Labels => Some(PyString::new(py, "labels").into_any()),
         Stretch::Exact {
@@ -778,21 +875,45 @@ fn spec<'py>(py: Python<'py>, s: &Stretch) -> PyResult<Option<Bound<'py, PyAny>>
     })
 }
 
-/// The output patch of a plan row, assembled from its members.
+/// The output patch of a plan row, assembled from its members; a fill's
+/// filled onto its slice of the stretch's grid, in `dtype`, its row's,
+/// or the part of it a view's `trim` asks for.
 pub fn load_output<'py>(
     py: Python<'py>,
     planned: &Planned,
     output: usize,
+    dtype: Option<&str>,
+    trim: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    if planned.merge.bind(py).contains("fill_value")? {
+        return super::fill::load(py, planned, output, dtype, trim);
+    }
     // members the rows describe merge from the rows, as dascore's do
     if let Some(merged) = super::indexed::merged(py, planned, output)? {
         return on_grid(py, &planned.plan, output, merged);
     }
+    assembled(py, planned, output, true, None)
+}
+
+/// Output `output`'s members loaded and merged (those `keep` marks, where
+/// given), put on the stretch's grid where `regrid`.
+pub(super) fn assembled<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+    regrid: bool,
+    keep: Option<&[bool]>,
+) -> PyResult<Bound<'py, PyAny>> {
     let plan = &planned.plan;
+    let placed = |p| match regrid {
+        true => on_grid(py, plan, output, p),
+        false => Ok(p),
+    };
     let dim = &plan.dim;
     let members = &plan.members[output];
     let quantity = python!(py, "dascore.units", "get_quantity")?;
-    let mut patches = loaded(py, planned, output, None)?;
+    let kept = |k: &usize| keep.is_none_or(|x| x[*k]);
+    let mut patches = loaded(py, planned, output, None, keep)?;
     if plan.mode == Mode::Concat {
         return concatenated(py, plan, patches);
     }
@@ -816,17 +937,22 @@ pub fn load_output<'py>(
         }
     }
     if patches.len() == 1 {
-        return on_grid(py, plan, output, patches.remove(0));
+        return placed(patches.remove(0));
     }
     // members in the output coordinate's order
-    let order = plan.order(output);
-    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|&k| patches[k].clone()).collect();
+    let order: Vec<usize> = plan.order(output).into_iter().filter(kept).collect();
+    let at: HashMap<usize, usize> = (0..members.len())
+        .filter(kept)
+        .enumerate()
+        .map(|(p, k)| (k, p))
+        .collect();
+    let patches: Vec<Bound<'py, PyAny>> = order.iter().map(|k| patches[at[k]].clone()).collect();
     // a merge whose size the rows state streams into one buffer, which
     // promotes a member at a time (`_stream`)
     let ordered: Vec<&Member> = order.iter().map(|&k| &members[k]).collect();
     let streamed = super::indexed::streams(&plan.rows, dim, &ordered);
     let merged = merge(py, planned, &patches, streamed)?;
-    on_grid(py, plan, output, merged)
+    placed(merged)
 }
 
 /// The members of output `output`, each loaded as dascore's assembler
@@ -839,6 +965,7 @@ fn loaded<'py>(
     planned: &Planned,
     output: usize,
     coords: Option<Option<&str>>,
+    keep: Option<&[bool]>,
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let plan = &planned.plan;
     let dim = &plan.dim;
@@ -846,7 +973,10 @@ fn loaded<'py>(
     let quantity = python!(py, "dascore.units", "get_quantity")?;
     let local = !plan.raw && parent.local(py)?;
     let mut patches = vec![];
-    for m in &plan.members[output] {
+    for (k, m) in plan.members[output].iter().enumerate() {
+        if keep.is_some_and(|x| !x[k]) {
+            continue;
+        }
         let time = plan.time(m);
         let window = match plan.window(m) {
             Some((lo, hi)) => Some((value_of(py, &lo, time)?, value_of(py, &hi, time)?)),
@@ -871,6 +1001,12 @@ fn loaded<'py>(
             Some(held) if plan.raw => held,
             Some(held) => super::load::exact(py, held, parent.residuals.bind(py).as_any())?,
             None if plan.raw => super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?,
+            // another plan's output (or a union's part) loads the part its
+            // member asks for, unless a selection resolves against the whole
+            None if matches!(parent.source, Source::Plan(_) | Source::Union(_)) && !local => {
+                let held = super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?;
+                super::load::exact(py, held, parent.residuals.bind(py).as_any())?
+            }
             None => super::load::patch(py, parent, &plan.rows, m.row)?,
         };
         patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
@@ -970,8 +1106,19 @@ fn output_coord<'py>(
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dim = planned.plan.dim.as_str();
     let projected = projected(py, planned, projection)?;
+    // a filled output takes its grid from the output, not its members
+    let filled = match planned.merge.bind(py).contains("fill_value")? {
+        true => super::fill::grid(py, planned, output)?,
+        false => None,
+    };
+    if projected && let Some(grid) = &filled {
+        let manager = python!(py, "daso3._engine", "get_coord_manager")?;
+        let given = PyDict::new(py);
+        given.set_item(dim, grid)?;
+        return manager.call1((given, PyTuple::new(py, [dim])?)).map(Some);
+    }
     let mut managers = vec![];
-    for patch in loaded(py, planned, output, Some(projected.then_some(dim)))? {
+    for patch in loaded(py, planned, output, Some(projected.then_some(dim)), None)? {
         let Some(coords) = alone(py, patch.getattr("coords")?, projected.then_some(dim))? else {
             return Ok(None);
         };
@@ -993,8 +1140,32 @@ fn output_coord<'py>(
     if let Some(s) = &planned.plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    let coords = python!(py, "dascore.utils.patch_assembly", "on_stretch_grid")?
+    let mut coords = python!(py, "dascore.utils.patch_assembly", "on_stretch_grid")?
         .call1((coords, dim, row))?;
+    let current = coords.getattr("coord_map")?.call_method1("get", (dim,))?;
+    if let Some(grid) = filled
+        && !current.is_none()
+        && !grid.eq(&current)?
+    {
+        // riders of the dimension hold no labels for the filled samples
+        let mut riding = vec![];
+        for item in coords
+            .getattr("dim_map")?
+            .call_method0("items")?
+            .try_iter()?
+        {
+            let (name, dims): (String, Vec<String>) = item?.extract()?;
+            if name != dim && dims.iter().any(|d| d == dim) {
+                riding.push(name);
+            }
+        }
+        coords = coords
+            .call_method1("drop_coords", PyTuple::new(py, riding)?)?
+            .get_item(0)?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item(dim, grid)?;
+        coords = coords.call_method("_update_grid", (dim,), Some(&kwargs))?;
+    }
     alone(py, coords, projection)
 }
 
@@ -1043,7 +1214,7 @@ fn recovered<'py>(
 
 /// An output on its stretch's grid, the labels the grid moves joining its
 /// id (`_on_stretch_grid`).
-fn on_grid<'py>(
+pub(super) fn on_grid<'py>(
     py: Python<'py>,
     plan: &assemble::Planned,
     output: usize,
@@ -1425,6 +1596,7 @@ pub fn spool_concatenate<'py>(
         parent: over.parent,
         outer: over.outer,
         merge: PyDict::new(py).unbind(),
+        fill: None,
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
@@ -2041,6 +2213,11 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
     // a concatenation that dropped or picked among conflicting attrs has
     // members still holding them all, so it plans over its outputs
     if plan.mode == Mode::Concat && plan.conflict != Conflict::Raise {
+        return Ok(None);
+    }
+    // a fill adds samples its members do not hold, which a plan over them
+    // would drop
+    if planned.merge.bind(py).contains("fill_value")? {
         return Ok(None);
     }
     // members load under sample or relative selections, the view's or

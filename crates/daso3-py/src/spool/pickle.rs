@@ -107,7 +107,8 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
             let parent = spool_of_rows(py, cls, planned.parent.get(), &kept.rows)?;
             let plan = PyBytes::new(py, &kept.encode());
             let (merge, outer) = (planned.merge.bind(py), planned.outer.bind(py));
-            ("plan", parent, plan, merge, outer)
+            let fill = planned.fill.as_ref().map(|x| x.bind(py));
+            ("plan", parent, plan, merge, outer, fill)
                 .into_pyobject(py)?
                 .into_any()
         }
@@ -337,5 +338,8 @@ fn restore_plan(
         parent: state(&given.get_item(1)?)?.unbind(),
         merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
         outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
+        fill: Some(given.get_item(5)?)
+            .filter(|x| !x.is_none())
+            .map(Bound::unbind),
     })))
 }

@@ -83,6 +83,9 @@ pub struct Args<'a> {
     pub data_size: bool,
     /// The dimensions a view's selections trim, whose identities are stale.
     pub trimmed: &'a [String],
+    /// A fill (`Spool.fill_gaps`): the seams `tolerance` joins are filled,
+    /// each stretch on its first row's grid.
+    pub fill: bool,
 }
 
 /// A length or overlap as the bindings resolve it: a number of the
@@ -181,6 +184,8 @@ pub struct Plan {
     pub tolerance_spread: bool,
     /// Partitions a single sample of exceeded the requested size.
     pub clamped: usize,
+    /// A fill's plan, whose outputs hold samples no member does.
+    pub fill: bool,
 }
 
 impl Plan {
@@ -362,6 +367,7 @@ pub fn plan(
         warnings: vec![],
         tolerance_spread: false,
         clamped: 0,
+        fill: args.fill,
     };
     for (plan, _) in plans {
         let offset = out.outputs.iter().map(|o| o.id + 1).max().unwrap_or(0);
@@ -407,6 +413,7 @@ fn plan_rows(
         warnings: vec![],
         tolerance_spread: false,
         clamped: 0,
+        fill: args.fill,
     };
     let cutting = along::Cutting {
         cut: args.cut,
@@ -541,8 +548,9 @@ fn plan_as<T: Label>(
         max_shift,
     })?;
     // where only `tolerance` joins a seam wider than 1.5 steps
-    out.tolerance_spread =
-        (0..n).any(|k| judged.by_tolerance[k] && judged.keep[k] && judged.seam[k] > 1.5 + 1e-9);
+    // (a fill spreads no labels)
+    out.tolerance_spread = !args.fill
+        && (0..n).any(|k| judged.by_tolerance[k] && judged.keep[k] && judged.seam[k] > 1.5 + 1e-9);
     *spread = out.tolerance_spread;
     let as_num = |x: f64| {
         if time {
@@ -634,7 +642,15 @@ fn plan_as<T: Label>(
     let klat = lattice.take(&kept);
     let own_min: Vec<Option<T>> = kept.iter().map(|&k| known[k].then_some(low[k])).collect();
     let own_max: Vec<Option<T>> = kept.iter().map(|&k| known[k].then_some(high[k])).collect();
-    let planner = Planner::new(planner_rows, kinds, klat, (own_min, own_max), max_shift)?;
+    let fill = args.fill.then_some(name);
+    let planner = Planner::new(
+        planner_rows,
+        kinds,
+        klat,
+        (own_min, own_max),
+        max_shift,
+        fill,
+    )?;
     let n_parts = planner.parts.starts.len();
     // each partition's length and overlap
     let mut deferred: Option<Error> = None;

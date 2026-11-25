@@ -601,8 +601,44 @@ pub fn chunked(
         conflict,
         data_units: None,
         parents,
+        filled: plan.fill.then(|| fill_held(plan)),
     };
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+}
+
+/// Each output of a fill: the samples its members hold (none in a gap),
+/// and its size, its slice of the stretch's grid (`_fill_held`).
+fn fill_held(plan: &crate::plan::chunk::Plan) -> Vec<(f64, f64)> {
+    use crate::plan::chunk::Stretch;
+    let at: HashMap<i64, usize> = plan
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(j, o)| (o.id, j))
+        .collect();
+    let num = |b: &Bound| match b {
+        Bound::Ticks(t) => *t as f64,
+        Bound::Num(x) => *x,
+        Bound::Str(_) => f64::NAN,
+    };
+    let mut out: Vec<(f64, f64)> = plan
+        .outputs
+        .iter()
+        .map(|o| match &o.stretch {
+            Some(Stretch::Exact { size, .. } | Stretch::Float { size, .. }) => (0.0, *size as f64),
+            _ => (0.0, f64::NAN),
+        })
+        .collect();
+    for m in &plan.members {
+        let j = at[&m.output];
+        let o = &plan.outputs[j];
+        let (low, high) = (num(&m.lo).max(num(&o.lo)), num(&m.hi).min(num(&o.hi)));
+        let step = m.step.as_ref().map_or(f64::NAN, |s| num(s).abs());
+        if high >= low {
+            out[j].0 += ((high - low) / step).round_ties_even() + 1.0;
+        }
+    }
+    out
 }
 
 /// A member as the description of its output reads it. One an earlier
@@ -733,6 +769,7 @@ pub fn concatenated(
         conflict,
         data_units: data_units.iter().any(Option::is_some).then_some(data_units),
         parents,
+        filled: None,
     };
     restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
 }
@@ -747,6 +784,8 @@ struct Joined<'a> {
     /// Each output's data units, where the plan restates them.
     data_units: Option<Vec<Option<Arc<str>>>>,
     parents: &'a Parents<'a>,
+    /// A fill's outputs' held samples and sizes (`fill_held`).
+    filled: Option<Vec<(f64, f64)>>,
 }
 
 /// Output rows as a relation: the planned dimension's definitions given,
@@ -886,7 +925,14 @@ fn restate(
         .map(|o| o.dims.clone())
         .zip(joined.fed)
         .collect();
-    let held = crate::plan::aux::aux(rel, &outputs, name, trimmed, joined.concat, joined.conflict);
+    let held = crate::plan::aux::aux(
+        rel,
+        &outputs,
+        name,
+        trimmed,
+        (joined.concat, joined.conflict),
+        joined.filled.as_deref(),
+    );
     for (j, held) in held.into_iter().enumerate() {
         for h in held {
             let dtype = h.def.dtype.clone();

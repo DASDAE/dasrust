@@ -36,8 +36,8 @@ pub fn presented<'py>(
     if !matches!(s.source, Source::Plan(_)) || residuals.is_empty() {
         return patch(py, s, rel, i);
     }
-    let (_, exact_residuals) = hints(py, s, rel, i)?;
-    exact(py, source(py, s, rel, i, None)?, &exact_residuals)
+    let (trim, exact_residuals) = hints(py, s, rel, i)?;
+    exact(py, source(py, s, rel, i, Some(&trim))?, &exact_residuals)
 }
 
 /// The patch of row `i`, the spool's selections applied as dascore's
@@ -95,7 +95,9 @@ pub fn source<'py>(
         }
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
-            super::chunk::load_output(py, planned, output)
+            let d = &rel.rows.dtype;
+            let dtype = d.is_valid(i).then(|| d.value(i));
+            super::chunk::load_output(py, planned, output, dtype, hints)
         }
         Source::Live(live) => {
             let path = rel.rows.source_path.value(i);

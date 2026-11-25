@@ -44,3 +44,28 @@ pub fn run(steps: &[Step], input: Dense, float: Float) -> (usize, Dense) {
     }
     (at, held)
 }
+
+/// The steps, each along an axis, run in place on the C-ordered `values`
+/// of `shape`, those along one axis that may fuse in one pass; false where
+/// the engine declined one, the values then part written.
+pub fn in_place(steps: &[Step], values: &mut [u8], shape: &[usize], float: Float) -> bool {
+    let mut at = 0;
+    while at < steps.len() {
+        let Step::Along { axis, op } = &steps[at] else {
+            return false;
+        };
+        let mut ops = vec![op];
+        if fusable(&steps[at]).is_some() {
+            ops.extend(
+                steps[at + 1..]
+                    .iter()
+                    .map_while(|s| fusable(s).filter(|(a, _)| a == axis).map(|(_, op)| op)),
+            );
+        }
+        if !Step::fused_in_place(*axis, &ops, values, shape, float) {
+            return false;
+        }
+        at += ops.len();
+    }
+    true
+}

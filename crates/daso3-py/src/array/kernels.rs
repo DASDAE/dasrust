@@ -4,6 +4,7 @@
 //! pending values. Data a kernel does not compute (NaN, another dtype, a
 //! reversed axis) go to the bridge.
 
+use daso3_core::kernels::count;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
 use numpy::PyArrayDescrMethods;
 use pyo3::prelude::*;
@@ -144,6 +145,7 @@ impl Kernel {
         let Some(out) = py.detach(|| step.run(dense, float)) else {
             return Ok(None);
         };
+        count::COMPUTED.add(1);
         let descr = array.get().descr(py).clone();
         Ok(Some(
             Bound::new(py, Array::of_dense(out, descr))?.into_any(),

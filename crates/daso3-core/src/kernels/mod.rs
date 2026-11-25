@@ -4,6 +4,7 @@
 pub mod chain;
 pub mod count;
 pub mod dense;
+pub mod jobs;
 pub mod lanes;
 pub mod ops;
 pub mod sum;

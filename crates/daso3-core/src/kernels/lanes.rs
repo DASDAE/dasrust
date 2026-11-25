@@ -3,11 +3,12 @@
 
 use std::fmt::Debug;
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn, ShapeBuilder, Zip};
+use ndarray::{
+    ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, IxDyn, ShapeBuilder, Zip,
+};
 use num_traits::Float;
 
 use super::dense::Dense;
-use crate::pool::PARALLEL;
 
 /// A float type the kernels compute in: numpy's float32 and float64.
 pub trait Sample: Float + arrow_buffer::ArrowNativeType + Send + Sync + Debug + 'static {
@@ -73,6 +74,20 @@ pub fn view<T: Sample>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     Some(out)
 }
 
+/// The C-ordered values of `shape` in `bytes`, as `T`s to write; None
+/// where they are not `T`'s (another size, misaligned).
+pub fn view_mut<'a, T: Sample>(
+    bytes: &'a mut [u8],
+    shape: &[usize],
+) -> Option<ArrayViewMutD<'a, T>> {
+    // SAFETY: every bit pattern is a float.
+    let (head, values, tail) = unsafe { bytes.align_to_mut::<T>() };
+    if !head.is_empty() || !tail.is_empty() {
+        return None;
+    }
+    ArrayViewMutD::from_shape(IxDyn(shape), values).ok()
+}
+
 /// The lengths before, along and after `axis`.
 pub fn around(shape: &[usize], axis: usize) -> (usize, usize, usize) {
     let outer = shape[..axis].iter().product();
@@ -110,7 +125,13 @@ pub fn like<T: Sample>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
     for (at, &a) in order.iter().enumerate() {
         inverse[a] = at;
     }
-    ArrayD::<T>::zeros(IxDyn(&permuted)).permuted_axes(IxDyn(&inverse))
+    let n = permuted.iter().product();
+    let mut values: Vec<T> = Vec::with_capacity(n);
+    // SAFETY: the vector's allocation holds `n` samples.
+    unsafe { super::dense::advise_huge(values.as_ptr().cast(), n * size_of::<T>()) };
+    values.resize(n, T::zero());
+    let laid = ArrayD::from_shape_vec(IxDyn(&permuted), values).expect("the shape's values");
+    laid.permuted_axes(IxDyn(&inverse))
 }
 
 /// `f(lane, out)` for each lane along `axis`, into a new array laid out as
@@ -124,7 +145,7 @@ pub fn map_lanes<T: Sample>(
 ) -> ArrayD<T> {
     let mut out = like(x);
     let zip = Zip::from(out.lanes_mut(Axis(axis))).and(x.lanes(Axis(axis)));
-    let large = x.len() >= PARALLEL;
+    let large = crate::pool::splits(x.len());
     #[cfg(not(target_family = "wasm"))]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| f(i, o)));
@@ -133,6 +154,24 @@ pub fn map_lanes<T: Sample>(
     let _ = large;
     zip.for_each(|o, i| f(i, o));
     out
+}
+
+/// `f(lane)` on each lane along `axis`, in place; on the engine's pool
+/// once the array is large.
+pub fn each_lane<T: Sample>(
+    x: &mut ArrayViewMutD<'_, T>,
+    axis: usize,
+    f: impl Fn(ArrayViewMut1<'_, T>) + Sync + Send,
+) {
+    let large = crate::pool::splits(x.len());
+    let zip = Zip::from(x.lanes_mut(Axis(axis)));
+    #[cfg(not(target_family = "wasm"))]
+    if large {
+        crate::pool::install(|| zip.par_for_each(f));
+        return;
+    }
+    let _ = large;
+    zip.for_each(f);
 }
 
 /// `f(lane)` of each lane along `axis`, as an array without that axis laid
@@ -145,7 +184,7 @@ pub fn reduce_lanes<T: Sample>(
 ) -> ArrayD<T> {
     let mut out = like(&x.index_axis(Axis(axis), 0));
     let zip = Zip::from(&mut out).and(x.lanes(Axis(axis)));
-    let large = x.len() >= PARALLEL;
+    let large = crate::pool::splits(x.len());
     #[cfg(not(target_family = "wasm"))]
     if large {
         crate::pool::install(|| zip.par_for_each(|o, i| *o = f(i)));

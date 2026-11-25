@@ -122,6 +122,34 @@ impl Dense {
     }
 }
 
+/// The fewest bytes a buffer asks to be backed by huge pages for.
+const HUGE: usize = 1 << 22;
+
+/// Ask that a large buffer's memory be backed by huge pages, as numpy asks
+/// for its arrays' (`MADV_HUGEPAGE`), so filling it first faults far less
+/// often; the whole pages inside it, where the system allows.
+///
+/// # Safety
+/// The `len` bytes from `ptr` lie in one allocation the caller holds.
+pub unsafe fn advise_huge(ptr: *const u8, len: usize) {
+    #[cfg(target_os = "linux")]
+    if len >= HUGE {
+        let page = 4096;
+        let skip = (page - ptr as usize % page) % page;
+        // SAFETY: advice on pages inside the caller's allocation; it changes
+        // no byte, and a refusal is only advice not taken.
+        unsafe {
+            libc::madvise(
+                ptr.add(skip) as *mut libc::c_void,
+                (len - skip) / page * page,
+                libc::MADV_HUGEPAGE,
+            )
+        };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (ptr, len, HUGE);
+}
+
 /// The byte strides of a C-ordered array of `shape`.
 pub fn c_strides(shape: &[usize], itemsize: usize) -> Vec<isize> {
     let mut strides = vec![itemsize as isize; shape.len()];

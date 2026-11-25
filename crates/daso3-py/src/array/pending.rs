@@ -87,22 +87,25 @@ impl Pending {
         }
     }
 
-    /// The values: the origin filled and every step run, in one call.
+    /// The values: the origin filled and every step run, in one call; a
+    /// recipe's leading steps that leave an axis whole run in jobs along
+    /// it, each filling and computing its slab.
     pub fn run(&self, py: Python<'_>, descr: &Bound<'_, PyArrayDescr>) -> PyResult<Dense> {
         count::RUNS.add(1);
-        let mut held = match &self.origin {
+        let steps: Vec<Step> = self.steps.iter().map(|c| c.step.clone()).collect();
+        let (mut at, mut held) = match &self.origin {
             Origin::Recipe(recipe) => {
                 count::FILLS.add(1);
-                crate::lazy::fill_dense(py, recipe)?
+                crate::lazy::fill_running(py, recipe, &steps, self.float)?
             }
-            Origin::Held(dense) => dense.clone(),
+            Origin::Held(dense) => (0, dense.clone()),
         };
-        let steps: Vec<Step> = self.steps.iter().map(|c| c.step.clone()).collect();
-        let mut at = 0;
+        count::COMPUTED.add(at);
         while at < steps.len() {
             if let Some(float) = self.float {
                 let rest = &steps[at..];
                 let (done, out) = py.detach(|| chain::run(rest, held, float));
+                count::COMPUTED.add(done);
                 (at, held) = (at + done, out);
             }
             let Some(declined) = self.steps.get(at) else {

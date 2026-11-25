@@ -65,7 +65,9 @@ fn laid_out<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, Array>> {
     let py = slf.py();
     let me = slf.get();
     let native = me.descr(py).byteorder() != b'>';
-    if native && me.dense(py)?.is_c_contiguous() {
+    let dense = me.dense(py)?;
+    let aligned = (dense.ptr() as usize).is_multiple_of(dense.itemsize.max(1));
+    if native && aligned && dense.is_c_contiguous() {
         return Ok(slf.clone());
     }
     let kwargs = PyDict::new(py);

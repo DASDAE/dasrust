@@ -6,7 +6,7 @@
 
 use ndarray::{ArrayView1, ArrayViewD};
 
-use super::lanes::Sample;
+use super::lanes::{Sample, k_order};
 
 const BLOCK: usize = 128;
 
@@ -44,16 +44,18 @@ pub enum Order {
 }
 
 impl Order {
-    /// numpy's order along `axis` of `x`: pairwise where the axis is the
-    /// innermost in memory (the smallest stride of the axes longer than
-    /// one), as its reduction's inner loop then runs along it, whichever
-    /// way; else in order from the first sample, a row into the next.
+    /// numpy's order along `axis` of `x`. Its NaN-skipping reductions sum
+    /// a copy of the data laid out in order K, so the order is that copy's:
+    /// pairwise where the axis is the fastest-varying of the axes longer
+    /// than one (ties going to the later axis, as C order breaks them),
+    /// whichever way it runs; else in order from the first sample, a row
+    /// into the next.
     pub fn along<T>(x: &ArrayViewD<'_, T>, axis: usize) -> Order {
-        let own = x.strides()[axis].unsigned_abs();
-        let inner = (0..x.ndim())
-            .filter(|&a| a != axis && x.shape()[a] > 1)
-            .all(|a| own <= x.strides()[a].unsigned_abs());
-        match inner {
+        let fastest = k_order(x.strides())
+            .into_iter()
+            .rev()
+            .find(|&a| x.shape()[a] > 1);
+        match fastest.is_none_or(|a| a == axis) {
             true => Order::Pairwise,
             false => Order::InOrder,
         }
@@ -63,14 +65,14 @@ impl Order {
 /// The sum of `f` of each sample of a lane, in numpy's order.
 pub fn lane_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) -> T) -> T {
     match (order, lane.as_slice()) {
-        (Order::InOrder, _) => lane.iter().fold(-T::zero(), |acc, &x| acc + f(x)),
+        (Order::InOrder, _) => lane.iter().fold(T::zero(), |acc, &x| acc + f(x)),
         (Order::Pairwise, Some(values)) => {
             let mapped: Vec<T> = values.iter().map(|&x| f(x)).collect();
-            pairwise(&mapped)
+            T::zero() + pairwise(&mapped)
         }
         (Order::Pairwise, None) => {
             let mapped: Vec<T> = lane.iter().map(|&x| f(x)).collect();
-            pairwise(&mapped)
+            T::zero() + pairwise(&mapped)
         }
     }
 }
@@ -78,7 +80,8 @@ pub fn lane_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) -
 /// A lane's sum, in numpy's order.
 pub fn lane<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
     match (order, lane.as_slice()) {
-        (Order::Pairwise, Some(values)) => pairwise(values),
+        // numpy's reduction starts from its identity, +0
+        (Order::Pairwise, Some(values)) => T::zero() + pairwise(values),
         _ => lane_of(lane, order, |x| x),
     }
 }

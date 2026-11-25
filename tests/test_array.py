@@ -16,8 +16,10 @@ import daso3
 
 @pytest.fixture
 def values():
-    """A float array of two axes, as patch data are."""
-    return np.arange(12.0).reshape(3, 4)
+    """A read-only float array of two axes, as patch data are."""
+    out = np.arange(12.0).reshape(3, 4).copy()
+    out.flags.writeable = False
+    return out
 
 
 class TestNumpyReads:

@@ -156,11 +156,17 @@ impl Array {
         if writeable {
             array.getattr("flags")?.setattr("writeable", false)?;
         }
+        // bytes another array can still write are copied: the engine reads
+        // them with the interpreter released
+        if written_elsewhere(array)? {
+            let copied = numpy(array.py())?.getattr("array")?.call1((array,))?;
+            return Array::of_numpy(&copied);
+        }
         let itemsize = descr.itemsize();
         let (low, high) = reach(itemsize, &shape, &strides);
         let first = (ptr as isize + low) as *mut u8;
         let (buffer, offset) = match NonNull::new(first).filter(|_| high > low) {
-            None => (Buffer::from_vec(Vec::<u8>::new()), 0),
+            None => (Buffer::from(arrow_buffer::MutableBuffer::new(0)), 0),
             Some(start) => {
                 let owner = Arc::new(AssertUnwindSafe(array.clone().unbind()));
                 // SAFETY: numpy's elements lie in these bytes, which the
@@ -221,6 +227,28 @@ impl Array {
             Ok(array)
         }
     }
+}
+
+/// Whether an array's bytes belong to an array or buffer that can still be
+/// written through: a writable numpy array among its bases, or a writable
+/// buffer at the end of them.
+fn written_elsewhere(array: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let ndarray = numpy(array.py())?.getattr("ndarray")?;
+    let mut base = array.getattr("base")?;
+    while !base.is_none() {
+        if !base.is_instance(&ndarray)? {
+            let view = python!(array.py(), "builtins", "memoryview")?.call1((&base,));
+            return Ok(view.is_ok_and(|v| {
+                v.getattr("readonly")
+                    .is_ok_and(|r| !r.is_truthy().unwrap_or(true))
+            }));
+        }
+        if base.getattr("flags")?.getattr("writeable")?.is_truthy()? {
+            return Ok(true);
+        }
+        base = base.getattr("base")?;
+    }
+    Ok(false)
 }
 
 /// What numpy reads in place of a value: a view of an array, the items
@@ -404,7 +432,10 @@ impl Array {
         view: *mut pyo3::ffi::Py_buffer,
         flags: c_int,
     ) -> PyResult<()> {
-        use pyo3::ffi::{PyBUF_FORMAT, PyBUF_ND, PyBUF_STRIDES, PyBUF_WRITABLE};
+        use pyo3::ffi::{
+            PyBUF_ANY_CONTIGUOUS, PyBUF_C_CONTIGUOUS, PyBUF_F_CONTIGUOUS, PyBUF_FORMAT, PyBUF_ND,
+            PyBUF_STRIDES, PyBUF_WRITABLE,
+        };
         let me = slf.get();
         let laid = me.laid(slf.py())?;
         if flags & PyBUF_WRITABLE != 0 {
@@ -415,8 +446,15 @@ impl Array {
             let msg = format!("A buffer cannot hold {dtype}; read it with numpy.asarray.");
             return Err(PyBufferError::new_err(msg));
         }
-        if flags & PyBUF_STRIDES != PyBUF_STRIDES && !laid.dense.is_c_contiguous() {
-            return Err(PyBufferError::new_err("The array is not C-contiguous."));
+        let (c, f) = (laid.dense.is_c_contiguous(), laid.dense.is_f_contiguous());
+        let asks = |kind: c_int| flags & kind == kind;
+        let refused = (!c && (flags & PyBUF_STRIDES != PyBUF_STRIDES || asks(PyBUF_C_CONTIGUOUS)))
+            || (asks(PyBUF_F_CONTIGUOUS) && !f)
+            || (asks(PyBUF_ANY_CONTIGUOUS) && !(c || f));
+        if refused {
+            return Err(PyBufferError::new_err(
+                "The array is not laid out as asked.",
+            ));
         }
         let ndim = laid.dense.ndim() as c_int;
         // SAFETY: the protocol's struct, which the interpreter hands over

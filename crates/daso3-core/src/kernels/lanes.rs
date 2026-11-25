@@ -3,9 +3,7 @@
 
 use std::fmt::Debug;
 
-use ndarray::{
-    ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn, RemoveAxis, ShapeBuilder, Zip,
-};
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn, ShapeBuilder, Zip};
 use num_traits::Float;
 
 use super::dense::Dense;
@@ -39,13 +37,14 @@ impl Sample for f64 {
 
 /// The array as `T`s, viewing its own bytes with their strides, a reversed
 /// axis included; None where they are not `T`'s to read in place (another
-/// item size, misaligned).
+/// item size, misaligned), or samples share bytes (a broadcast, a sliding
+/// window), whose order numpy's kernels take from the copies they make.
 pub fn view<T: Sample>(dense: &Dense) -> Option<ArrayViewD<'_, T>> {
     let item = size_of::<T>() as isize;
     if dense.itemsize != item as usize || !(dense.ptr() as usize).is_multiple_of(align_of::<T>()) {
         return None;
     }
-    if dense.strides.iter().any(|s| s % item != 0) {
+    if dense.strides.iter().any(|s| s % item != 0) || !dense.is_distinct() {
         return None;
     }
     // from the lowest address, every stride positive, then the reversed
@@ -93,13 +92,19 @@ pub fn dense_of<T: Sample>(array: ArrayD<T>) -> Dense {
         .expect("an owned array's elements lie in its values")
 }
 
+/// The axes slowest-varying first, by the size of their strides, ties in
+/// the axes' own order, as C order breaks them: numpy's order K.
+pub fn k_order(strides: &[isize]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..strides.len()).collect();
+    order.sort_by_key(|&a| std::cmp::Reverse(strides[a].unsigned_abs()));
+    order
+}
+
 /// A new array of `x`'s shape laid out in memory as `x` is, its axes in the
 /// order of their strides, as numpy's results of an array (order K) are;
 /// what reads it next then follows numpy's order of operations.
 pub fn like<T: Sample>(x: &ArrayViewD<'_, T>) -> ArrayD<T> {
-    let mut order: Vec<usize> = (0..x.ndim()).collect();
-    // slowest-varying first; ties keep the axes' order, as C order would
-    order.sort_by_key(|&a| std::cmp::Reverse(x.strides()[a].unsigned_abs()));
+    let order = k_order(x.strides());
     let permuted: Vec<usize> = order.iter().map(|&a| x.shape()[a]).collect();
     let mut inverse = vec![0; order.len()];
     for (at, &a) in order.iter().enumerate() {
@@ -130,14 +135,15 @@ pub fn map_lanes<T: Sample>(
     out
 }
 
-/// `f(lane)` of each lane along `axis`, as an array without that axis; on
-/// the engine's pool once the array is large.
+/// `f(lane)` of each lane along `axis`, as an array without that axis laid
+/// out as the other axes are, as numpy keeps them; on the engine's pool
+/// once the array is large.
 pub fn reduce_lanes<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
     f: impl Fn(ArrayView1<'_, T>) -> T + Sync + Send,
 ) -> ArrayD<T> {
-    let mut out = ArrayD::<T>::zeros(x.raw_dim().remove_axis(Axis(axis)));
+    let mut out = like(&x.index_axis(Axis(axis), 0));
     let zip = Zip::from(&mut out).and(x.lanes(Axis(axis)));
     let large = x.len() >= PARALLEL;
     #[cfg(not(target_family = "wasm"))]

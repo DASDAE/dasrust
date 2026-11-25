@@ -120,6 +120,11 @@ class TestBrokenChains:
         assert done["runs"] == 1 and done["reentries"] == 1
         assert done["computed"] == 1 and done["bridged"] == 1
         with pytest.warns(RuntimeWarning):
-            eager = daso3.read(path)[0].set_backend("daso3").standardize("time").mean("time")
+            eager = (
+                daso3.read(path)[0]
+                .set_backend("daso3")
+                .standardize("time")
+                .mean("time")
+            )
         np.testing.assert_array_equal(values, np.asarray(eager.data))
         assert np.isnan(values[5]).all() and not np.isnan(np.delete(values, 5, 0)).any()

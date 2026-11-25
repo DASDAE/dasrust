@@ -83,14 +83,21 @@ impl Step {
         match self {
             Step::Along { axis, op } => {
                 let order = Order::along(&x, *axis);
-                Some(dense_of(map_lanes(&x, *axis, |i, o| {
-                    along(op, i, o, order)
-                })))
+                let out = map_lanes(&x, *axis, |i, o| along(op, i, o, order));
+                // scipy's fit stays finite where the closed form overflows
+                if *op == Along::Detrend && !all_finite(&out.view()) {
+                    return None;
+                }
+                Some(dense_of(out))
             }
             Step::Reduce { op, axes } => {
                 let mut held: Option<ArrayD<T>> = None;
                 for &(axis, keep) in axes {
                     let source = held.as_ref().map_or_else(|| x.view(), |h| h.view());
+                    // an overflow made NaN, which numpy's next reduction skips
+                    if held.is_some() && !all_finite(&source) {
+                        return None;
+                    }
                     let mut out = reduced(*op, &source, axis);
                     if keep {
                         out.insert_axis_inplace(Axis(axis));
@@ -137,16 +144,26 @@ fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense>
     }
     // each op reads a lane laid out as the input's (`like`), so in its order
     let order = Order::along(&x, axis);
+    let overflowed = std::sync::atomic::AtomicBool::new(false);
     let out = map_lanes(&x, axis, |lane, mut out| {
         let mut held = lane.to_owned();
         let mut next = held.clone();
-        for op in ops {
+        for (k, op) in ops.iter().enumerate() {
+            // a lane an op made not finite is the next op's numpy's to run
+            if k > 0 && !held.iter().all(|v| v.is_finite()) {
+                overflowed.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
             along(op, held.view(), next.view_mut(), order);
             std::mem::swap(&mut held, &mut next);
         }
         out.assign(&held);
     });
-    Some(dense_of(out))
+    let unfinite = ops.contains(&&Along::Detrend) && !all_finite(&out.view());
+    match overflowed.into_inner() || unfinite {
+        true => None,
+        false => Some(dense_of(out)),
+    }
 }
 
 /// numpy's `fmax`/`fmin` reduction of a finite lane: the extreme value,

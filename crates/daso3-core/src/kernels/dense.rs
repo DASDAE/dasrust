@@ -72,6 +72,30 @@ impl Dense {
         self.size() == 0 || contiguous_strides(&self.shape, &self.strides, self.itemsize)
     }
 
+    /// Whether every element has bytes of its own: no axis longer than one
+    /// steps by nothing (a broadcast) or overlaps another (a sliding
+    /// window), so the array is a permutation of a dense one, maybe cut.
+    pub fn is_distinct(&self) -> bool {
+        let mut axes: Vec<(usize, usize)> = (self.shape.iter().zip(&self.strides))
+            .filter(|(n, _)| **n > 1)
+            .map(|(&n, &s)| (n, s.unsigned_abs()))
+            .collect();
+        axes.sort_by_key(|&(_, s)| s);
+        let mut extent = self.itemsize;
+        axes.into_iter().all(|(n, s)| {
+            let fits = s >= extent;
+            extent = s * n;
+            fits
+        })
+    }
+
+    /// Whether the elements lie end to end in Fortran order.
+    pub fn is_f_contiguous(&self) -> bool {
+        let reversed = |v: &[usize]| v.iter().rev().copied().collect::<Vec<_>>();
+        let strides: Vec<isize> = self.strides.iter().rev().copied().collect();
+        self.size() == 0 || contiguous_strides(&reversed(&self.shape), &strides, self.itemsize)
+    }
+
     /// The bytes of a C-contiguous array, in order; None for any other.
     pub fn bytes(&self) -> Option<&[u8]> {
         let len = self.size() * self.itemsize;

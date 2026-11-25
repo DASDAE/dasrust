@@ -171,3 +171,40 @@ class TestWithoutItsIndex:
             return list(pickle.loads(blob)), index.exists()
 
         both(load)
+
+
+def _cut_grid(dc, root, count, first, cut, last):
+    """Two files cut from one float32 grid on a step the index keeps no terms of."""
+    start = np.float32(-38.449)
+    coord = dascore.get_coord(start=start, step=2.111, shape=(count,))
+    data = np.arange(count, dtype=np.float64)
+    parent = dascore.Patch(data=data, coords={"distance": coord}, dims=("distance",))
+    for num, (lo, hi) in enumerate(((first, cut), (cut, last))):
+        dascore.write(
+            parent.isel(distance=slice(lo, hi)), root / f"p{num}.h5", "DASDAE"
+        )
+    return dc.spool(root).update(progress=None)
+
+
+class TestFilesHoldingTheStretch:
+    """Members merged from rows join to a stretch's grid each file holds."""
+
+    @pytest.mark.parametrize(
+        "cuts, lengths",
+        [
+            ((19, 0, 8, 19), (3.5, 4.5)),
+            ((19, 0, 8, 19), (2.5, 3.5)),
+            ((13, 3, 6, 10), (2.5, 4.5)),
+        ],
+    )
+    def test_rechunk_equals_its_load(self, tmp_path, cuts, lengths):
+        """A re-chunk of chunks of the files equals the patches it loads."""
+
+        def chunk(dc):
+            spool = _cut_grid(dc, _fresh(dc, tmp_path), *cuts)
+            for length in lengths:
+                spool = spool.chunk(distance=length * 2.111, keep_partial=True)
+            loaded = list(spool)
+            return loaded, spool == dc.spool(loaded), spool.get_contents()
+
+        both(chunk)

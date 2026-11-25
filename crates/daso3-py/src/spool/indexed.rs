@@ -36,6 +36,7 @@ use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 use super::chunk::{Planned, merged_coord};
 use super::{Source, State};
 use crate::convert::{dtype_in, numpy};
+use crate::coord::Coord;
 use crate::lazy::LazyArray;
 
 /// dascore's marker of a stat nobody measured (`NO_STAT`).
@@ -105,7 +106,8 @@ pub fn merged<'py>(
     let Some(data) = data(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
         return Ok(None);
     };
-    let Some(coords) = coords(py, planned, &dims, axis, &sized)? else {
+    let grid = stretch_held(py, planned, output, &members, &sized, axis)?;
+    let Some(coords) = coords(py, planned, &dims, axis, &sized, grid)? else {
         return Ok(None);
     };
     let offsets: Vec<i64> = sized
@@ -379,7 +381,7 @@ fn at_stored_unit(
     let row = PyDict::new(py);
     row.set_item(format!("_{name}_coord_dtype"), dtype)?;
     let recounted = python!(py, "dascore.utils.patch_assembly", "coord_at_stored_unit")?
-        .call1((crate::coord::Coord::new(coord), row, name))?;
+        .call1((Coord::new(coord), row, name))?;
     Ok(match crate::public::coord_in(&recounted)? {
         Some(daso3_core::coords::Coord::Numeric(c)) => Some(c),
         _ => None,
@@ -855,6 +857,7 @@ fn coords<'py>(
     dims: &[&str],
     axis: usize,
     sized: &[Sized],
+    grid: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let first = &sized[0];
     for s in &sized[1..] {
@@ -868,22 +871,27 @@ fn coords<'py>(
     let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
     // the merged dimension's coordinate after the others, as the merge
     // orders them (`merge_coord_managers`)
-    let manager = |along: Arc<NumericCoord>, s: &Sized| -> PyResult<Bound<'py, PyAny>> {
+    let manager = |along: Bound<'py, PyAny>, s: &Sized| -> PyResult<Bound<'py, PyAny>> {
         let given = PyDict::new(py);
         for (k, d) in dims.iter().enumerate().filter(|(k, _)| *k != axis) {
-            given.set_item(*d, crate::coord::Coord::new(s.coords[k].clone()))?;
+            given.set_item(*d, Coord::new(s.coords[k].clone()))?;
         }
-        given.set_item(dims[axis], crate::coord::Coord::new(along))?;
+        given.set_item(dims[axis], along)?;
         get_manager.call1((given, PyTuple::new(py, dims)?))
     };
+    let coord = |c: Arc<NumericCoord>| Ok::<_, PyErr>(Bound::new(py, Coord::new(c))?.into_any());
+    // members whose files hold the stretch's grid join to it
+    if let Some(grid) = grid {
+        return manager(grid, first).map(Some);
+    }
     let joinable: Vec<Arc<NumericCoord>> = parts.filter(|c| !c.degenerate()).collect();
     match concat::concat(&joinable) {
-        Ok(joined) => manager(joined, first).map(Some),
+        Ok(joined) => manager(coord(joined)?, first).map(Some),
         // labels that do not join as segments merge by their values
         Err(_) => {
             let managers = sized
                 .iter()
-                .map(|s| manager(s.coords[axis].clone(), s))
+                .map(|s| manager(coord(s.coords[axis].clone())?, s))
                 .collect::<PyResult<Vec<_>>>()?;
             let merge = planned.merge.bind(py);
             let split =
@@ -892,6 +900,52 @@ fn coords<'py>(
             merged_coord(py, &planned.plan.dim, &managers, &kwargs).map(Some)
         }
     }
+}
+
+/// The output's grid where every member's file holds its float stretch's
+/// grid over the samples it keeps (`_stretch_held`): the rows rebuild a
+/// float grid only to the last place, so where each file's coordinate id
+/// confirms the grid, the members join to the grid itself, as the files'
+/// own labels do when loaded as patches. None at the first member it does
+/// not confirm.
+fn stretch_held<'py>(
+    py: Python<'py>,
+    planned: &Planned,
+    output: usize,
+    members: &[&Member],
+    sized: &[Sized],
+    axis: usize,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let plan = &planned.plan;
+    let spec = match &plan.stretches[output] {
+        Some(s) => super::chunk::spec(py, s)?,
+        None => None,
+    };
+    let Some(spec) = spec.filter(|s| s.is_instance_of::<PyTuple>()) else {
+        return Ok(None);
+    };
+    let ids = python!(py, "dascore.utils.identity", "ids_enabled")?.call0()?;
+    if !sized[0].coords[axis].num_dtype().is_float() || !ids.is_truthy()? {
+        return Ok(None);
+    }
+    let units = Bound::new(py, Coord::new(sized[0].coords[axis].clone()))?.getattr("units")?;
+    let held = python!(py, "dascore.utils.patch_assembly", "_held_grid")?;
+    let mut at = 0;
+    for (m, s) in members.iter().zip(sized) {
+        let col = plan.rows.coords_named(&plan.dim).find(|c| c.held(m.row));
+        let id = col.and_then(|c| plan.rows.defs.get(c.def.value(m.row)).data_id());
+        let (start, size) = (s.spans[axis].0, s.extent[axis]);
+        if held.call1((&spec, at - start, size, &units, id))?.is_none() {
+            return Ok(None);
+        }
+        at += s.spans[axis].1 - start;
+    }
+    if at != spec.get_item(6)?.extract::<i64>()? {
+        return Ok(None);
+    }
+    python!(py, "dascore.utils.chunk_plan", "stretch_coordinate")?
+        .call1((spec, units))
+        .map(Some)
 }
 
 /// Whether two coordinates hold the same labels, as a dimension the merge

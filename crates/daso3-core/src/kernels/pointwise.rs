@@ -4,7 +4,7 @@
 use ndarray::{ArrayD, ArrayViewD, ArrayViewMutD, Zip};
 
 use super::dense::Dense;
-use super::lanes::{Plain, Sample, dense_of, k_order, laid, like, view};
+use super::lanes::{Plain, Sample, dense_of, laid, like, view};
 
 /// An operation on each sample alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,21 +103,17 @@ pub struct Condition {
 
 impl Condition {
     /// The samples where the condition holds, `other` elsewhere, laid out
-    /// in the order the operands share (C order where they do not), as
-    /// numpy's iterator lays them; None where an operand is not of the
-    /// data's shape or not of its kind.
+    /// as numpy's iterator lays them over the operands (`iterated`); None
+    /// where an operand is not of the data's shape or not of its kind.
     pub fn chosen<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<Dense> {
         let cond = view::<u8>(&self.cond).filter(|c| c.shape() == x.shape())?;
         let other = match &self.other {
             Other::Values(values) => Some(view::<T>(values).filter(|y| y.shape() == x.shape())?),
             Other::Value(_) => None,
         };
-        let mut orders = vec![k_order(x.strides()), k_order(cond.strides())];
-        orders.extend(other.as_ref().map(|y| k_order(y.strides())));
-        let order = match orders.iter().all(|o| *o == orders[0]) {
-            true => orders.swap_remove(0),
-            false => (0..x.ndim()).collect(),
-        };
+        let mut strides = vec![x.strides(), cond.strides()];
+        strides.extend(other.as_ref().map(|y| y.strides()));
+        let order = iterated(x.shape(), &strides);
         let both = Zip::from(x).and(&cond);
         Some(match other {
             Some(y) => {
@@ -139,6 +135,43 @@ impl Condition {
             }
         })
     }
+}
+
+/// The order, slowest first, numpy's iterator lays a new array out in over
+/// operands of `shape` (order K): the axes from the innermost of C order,
+/// each inserted (a stable insertion sort) past the axes every operand that
+/// steps along both says vary faster, the first such operand deciding and
+/// C order winning where a later one disagrees; an axis of one sample, or
+/// one an operand broadcasts along, gives that operand no say.
+fn iterated(shape: &[usize], strides: &[&[isize]]) -> Vec<usize> {
+    let step = |s: &[isize], axis: usize| match shape[axis] {
+        1 => 0,
+        _ => s[axis].unsigned_abs(),
+    };
+    let mut perm: Vec<usize> = (0..shape.len()).rev().collect();
+    for i0 in 1..perm.len() {
+        let j0 = perm[i0];
+        let mut at = i0;
+        for i1 in (0..i0).rev() {
+            let j1 = perm[i1];
+            let (mut ambiguous, mut swap) = (true, false);
+            for s in strides {
+                let (a, b) = (step(s, j0), step(s, j1));
+                if a != 0 && b != 0 {
+                    swap = b > a && (swap || ambiguous);
+                    ambiguous = false;
+                }
+            }
+            match (ambiguous, swap) {
+                (true, _) => {}
+                (false, true) => at = i1,
+                (false, false) => break,
+            }
+        }
+        perm[at..=i0].rotate_right(1);
+    }
+    perm.reverse();
+    perm
 }
 
 #[cfg(test)]
@@ -167,6 +200,19 @@ mod tests {
         assert_eq!(all.mapped(&x.view())[[1, 0]], 0.5);
         assert!(Map::Abs.mapped(&x.view())[[0, 1]].is_nan());
         assert_eq!(Map::Abs.mapped(&x.view())[[1, 1]], 2.0);
+    }
+
+    #[test]
+    fn the_iterator_keeps_what_operands_share() {
+        // C order, and a transposed pair, agree
+        assert_eq!(iterated(&[2, 3], &[&[3, 1], &[3, 1]]), [0, 1]);
+        assert_eq!(iterated(&[2, 3], &[&[1, 2], &[1, 2]]), [1, 0]);
+        // a conflict keeps C order
+        assert_eq!(iterated(&[2, 3], &[&[3, 1], &[1, 2]]), [0, 1]);
+        // the axes two operands agree on keep their order
+        let x: &[isize] = &[903, 1, 129];
+        let cond: &[isize] = &[129, 1, 387];
+        assert_eq!(iterated(&[3, 129, 7], &[x, cond]), [0, 2, 1]);
     }
 
     #[test]

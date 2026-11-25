@@ -447,6 +447,7 @@ class TestProcessingChains:
         values = np.asarray(out.data)
         done = since(before)
         assert done["runs"] == 1 and done["reentries"] == 0 and done["bridged"] == 0
+        assert done["jobs"] > 1
         np.testing.assert_array_equal(values, eager(large, call))
 
     def test_where_with_a_mask(self, path):

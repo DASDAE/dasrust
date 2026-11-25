@@ -175,9 +175,11 @@ pub fn step_of(
         Op::Idft => idft_of(plan),
         Op::Differentiate => {
             let order = processor.getattr("order")?.extract::<i64>().ok();
-            let step: usize = plan.get_item("step")?.expect("a step").extract()?;
-            match (spacing_of(plan)?, order) {
-                (Some((axis, spacing)), Some(2)) if step > 0 => Ok(Some(Step::Along {
+            // dascore runs numpy's plain gradient for any step not past one
+            let step = plan.get_item("step")?.expect("a step").extract::<i64>();
+            let step = step.ok().map(|s| s.max(1) as usize);
+            match (spacing_of(plan)?, order, step) {
+                (Some((axis, spacing)), Some(2), Some(step)) => Ok(Some(Step::Along {
                     axis,
                     op: Along::Differentiate { spacing, step },
                 })),
@@ -220,8 +222,11 @@ pub fn step_of(
         }
         Op::Abs => Ok(Some(Step::Map(Map::Abs))),
         Op::Roll => {
-            let shift: i64 = plan.get_item("shift")?.expect("a shift").extract()?;
-            along(Along::Roll(shift))
+            let shift = plan.get_item("shift")?.expect("a shift").extract::<i64>();
+            match shift {
+                Ok(shift) => along(Along::Roll(shift)),
+                Err(_) => Ok(None),
+            }
         }
         Op::Fillna => {
             let inf = processor.getattr("include_inf")?.is_truthy()?;

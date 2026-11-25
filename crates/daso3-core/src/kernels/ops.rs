@@ -83,7 +83,7 @@ impl Along {
     /// needs three a run; ramps must fit the lane.
     fn fits(&self, n: usize) -> bool {
         match self {
-            Along::Differentiate { step, .. } => n >= 3 * step,
+            Along::Differentiate { step, .. } => step.checked_mul(3).is_some_and(|m| n >= m),
             Along::Taper(ramps) => ramps.fits(n),
             _ => n > 0,
         }
@@ -247,7 +247,14 @@ impl Step {
                 };
                 Some(dense_of(taken))
             }
-            Step::Map(map) => Some(dense_of(map.mapped(&view::<T>(input)?))),
+            Step::Map(map) => {
+                let x = view::<T>(input)?;
+                // nothing to fill: the input as it lies, as numpy's kernel hands it back
+                match map.changes(&x) {
+                    true => Some(dense_of(map.mapped(&x))),
+                    false => Some(input.clone()),
+                }
+            }
             Step::Where(condition) => condition.chosen(&view::<T>(input)?),
         }
     }

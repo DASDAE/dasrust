@@ -26,3 +26,24 @@ class TestOneElementArrays:
     def test_unboxed(self, kwargs):
         """Each builds what its value builds, without crashing."""
         both(lambda dc: dc.get_coord(**kwargs))
+
+
+class TestZarrAppend:
+    """dascore's zarr writer extends a stored patch with a daso3 patch."""
+
+    def test_extended_along_time(self, tmp_path):
+        """The two halves read back as the one patch, from either library."""
+
+        def extend(dc):
+            patch = dc.get_example_patch()
+            path = tmp_path / f"{dc.__name__}.zarr"
+            dc.write(patch.select(time=(None, 1000), samples=True), path, "zarr")
+            dc.write(
+                patch.select(time=(1000, None), samples=True),
+                path,
+                "zarr",
+                append="time",
+            )
+            return dc.read(path)
+
+        assert len(both(extend).value) == 1

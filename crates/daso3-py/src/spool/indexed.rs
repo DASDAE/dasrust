@@ -159,6 +159,29 @@ fn directories(
         .collect()
 }
 
+/// Whether a member of output `output` is a file whose size or age is no
+/// longer what its row recorded (`sources_unchanged`, not strict): its
+/// samples are not the ones the plan numbered.
+pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<bool> {
+    let members: Vec<&Member> = planned.plan.members[output].iter().collect();
+    let Some(located) = directories(py, planned, &members) else {
+        return Ok(false);
+    };
+    let r = &planned.plan.rows.rows;
+    for (m, (dir, _)) in members.iter().zip(located) {
+        let i = m.row;
+        let stated = (r.mtime_ns.is_valid(i), r.size_bytes.is_valid(i));
+        let Some(stored) = text(&r.source_path, i).filter(|_| stated == (true, true)) else {
+            continue;
+        };
+        let path = dir.file_path(stored);
+        if !unchanged(py, &path, r.mtime_ns.value(i), r.size_bytes.value(i))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The index row `id` of a state is, with the index: its own, or through a
 /// union, its part's, where the part loads it under no selections of its
 /// own.

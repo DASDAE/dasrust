@@ -11,6 +11,7 @@ use arrow_array::Array;
 use super::along::Item;
 use super::lattice::Label;
 use crate::coords::build::labelled;
+use crate::coords::summary::summary;
 use crate::relation::Relation;
 use crate::relation::defs::{Bound, RunRow};
 use crate::values::{Column, DType, Num};
@@ -151,7 +152,7 @@ pub fn inferred_step<T: Label>(members: &[(&Held<T>, T, T)], time: bool) -> Opti
     }
     let column = Column::from_nums(&dtype, values)?;
     let coord = labelled(&column, None, usize::MAX).ok()?;
-    let step = coord.numeric()?.step?;
+    let step = summary(coord.numeric()?, 0).ok()?.step?;
     if step.is_null() {
         return None;
     }

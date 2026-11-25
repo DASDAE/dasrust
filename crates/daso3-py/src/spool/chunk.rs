@@ -892,7 +892,8 @@ pub fn load_output<'py>(
 }
 
 /// Output `output`'s members loaded and merged (those `keep` marks, where
-/// given), put on the stretch's grid where `regrid`.
+/// given), put on the stretch's grid where `regrid`, unless a member's
+/// file changed since planning, whose samples keep their own labels.
 pub(super) fn assembled<'py>(
     py: Python<'py>,
     planned: &Planned,
@@ -901,6 +902,8 @@ pub(super) fn assembled<'py>(
     keep: Option<&[bool]>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let plan = &planned.plan;
+    let regrid = regrid
+        && !(plan.stretches[output].is_some() && super::indexed::changed(py, planned, output)?);
     let placed = |p| match regrid {
         true => on_grid(py, plan, output, p),
         false => Ok(p),

@@ -63,3 +63,53 @@ class TestSampleSelectedViews:
             return out[0]
 
         both(chunk)
+
+
+class TestSteplessSteps:
+    """A window of labels stating no step states the step its patch's index row does."""
+
+    @pytest.mark.parametrize(
+        "micros, length",
+        [([0, 101, 203, 304, 1000, 1501], 500), ([0, 101, 202, 303, 1000, 1501], 500)],
+    )
+    def test_window_states_what_loads(self, micros, length):
+        """101.5 us apart in microseconds states no step, 101 us apart states it."""
+        micro = np.timedelta64(1, "us")
+        times = _T0.astype("M8[us]") + np.array(micros) * micro
+
+        def chunk(dc):
+            patch = dc.Patch(
+                data=np.arange(len(times)), coords={"time": times}, dims=("time",)
+            )
+            out = dc.spool([patch]).chunk(time=length * micro)
+            return out.get_contents()[["time_min", "time_max", "time_step"]]
+
+        both(chunk)
+
+
+class TestChangedMember:
+    """A member rewritten after planning loads its new labels, not the grid."""
+
+    def test_rewritten_member_keeps_its_labels(self, tmp_path):
+        """The stretch's grid numbers the planned samples, which moved."""
+        ms = np.timedelta64(1, "ms")
+
+        def at(dc, start):
+            time = dc.get_coord(start=_T0 + start * ms, step=ms, shape=(10,))
+            data = np.arange(20.0).reshape(2, 10)
+            coords = {"distance": np.arange(2), "time": time}
+            return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+        def rewritten(dc):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            for num in range(3):
+                at(dascore, 10.15 * num).io.write(folder / f"{num}.h5", "dasdae")
+            spool = dc.spool(folder).update(progress=None)
+            chunked, windows = spool.chunk(time=None), spool.chunk(time=4 * ms)
+            at(dascore, 12.15).io.write(folder / "1.h5", "dasdae")
+            return [chunked[0].get_array("time")] + [
+                x.get_array("time") for x in windows
+            ]
+
+        both(rewritten)

@@ -221,11 +221,22 @@ pub fn source_runs(
     rel: &daso3_core::relation::Relation,
     name: &str,
 ) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
+    let rows = daso3_core::plan::along::unread_runs(rel, name, s.local(py)?);
+    runs_of(py, rows, name, |i| super::load::patch(py, s, rel, i))
+}
+
+/// The runs of `name` in the patch `load` gives each of `rows`; a row
+/// whose source is gone states none.
+pub fn runs_of<'py>(
+    py: Python<'py>,
+    rows: Vec<usize>,
+    name: &str,
+    load: impl Fn(usize) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
     use daso3_core::coords::Coord;
-    let local = s.local(py)?;
     let mut out = std::collections::HashMap::new();
-    for i in daso3_core::plan::along::unread_runs(rel, name, local) {
-        let patch = match super::load::patch(py, s, rel, i) {
+    for i in rows {
+        let patch = match load(i) {
             Ok(p) => p,
             Err(e) if super::load::missing(py, &e)? => continue,
             Err(e) => return Err(e),

@@ -21,13 +21,14 @@ mod samples;
 mod snap;
 mod track;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::BooleanArray;
 
 use crate::catalog::pred::CoordRange;
 use crate::error::{Error, Kind, Result};
+use crate::relation::defs::RunRow;
 use crate::relation::{CoordCol, Family, Relation};
 
 pub use rebuild::{Window, row_coord, stored_window};
@@ -112,21 +113,31 @@ impl Selection {
 ///
 /// No rows to replay on present `time` as absolute times, which a range of
 /// durations cannot be compared with, as dascore's frame refuses it.
-pub fn replay(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result<Relation> {
-    replayed(rel, candidates, log, true)
+/// `runs` holds, by name and row, the runs read from the sources of rows
+/// whose definitions the index stores without them.
+pub fn replay(
+    rel: Relation,
+    candidates: &Relation,
+    log: &[Selection],
+    runs: &SourceRuns,
+) -> Result<Relation> {
+    replayed(rel, candidates, log, Some(runs))
 }
 
 /// The selections replayed as a re-plan's members take their view's
 /// (`collapse_working_df`): their envelopes not narrowed to their runs.
 pub fn unclipped(rel: Relation, candidates: &Relation, log: &[Selection]) -> Result<Relation> {
-    replayed(rel, candidates, log, false)
+    replayed(rel, candidates, log, None)
 }
+
+/// Runs read from sources, by coordinate name and row.
+pub type SourceRuns = HashMap<Arc<str>, HashMap<usize, Vec<RunRow>>>;
 
 fn replayed(
     rel: Relation,
     candidates: &Relation,
     log: &[Selection],
-    clip: bool,
+    clip: Option<&SourceRuns>,
 ) -> Result<Relation> {
     let durations = log.iter().flat_map(|s| &s.coords).any(|(name, sel)| {
         &**name == "time" && matches!(sel, Sel::Range(r) if r.family == Family::Dur)
@@ -179,8 +190,8 @@ fn replayed(
             snap::snap(&mut state, name, &was, source, unsure);
         }
     }
-    if clip {
-        runs::clip(&mut state, log);
+    if let Some(read) = clip {
+        runs::clip(&mut state, log, read);
     }
     Ok(state.finish(log))
 }

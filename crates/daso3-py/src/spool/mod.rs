@@ -195,8 +195,33 @@ impl State {
         T: Send,
     {
         self.ensure(py)?;
+        self.read_runs(py)?;
         let view = self.view.clone();
         py.detach(move || f(&view)).map_err(|e| to_py(py, e, None))
+    }
+
+    /// Give the view, once, the runs a value range clips its rows past
+    /// `max_index_runs` to, read from their sources (`_clipped_to_runs`).
+    fn read_runs(&self, py: Python<'_>) -> PyResult<()> {
+        if self.view.runs_known() {
+            return Ok(());
+        }
+        let view = self.view.clone();
+        let found = py.detach(move || {
+            let wanted = view.unstored_runs()?;
+            let rel = (!wanted.is_empty()).then(|| view.matched()).transpose()?;
+            daso3_core::error::Result::Ok((wanted, rel))
+        });
+        let (wanted, rel) = found.map_err(|e| to_py(py, e, None))?;
+        let mut runs = daso3_core::catalog::replay::SourceRuns::new();
+        if let Some(rel) = rel {
+            for (name, rows) in wanted {
+                let load = |i| load::source(py, self, &rel, i, None);
+                runs.insert(name.clone(), report::runs_of(py, rows, &name, load)?);
+            }
+        }
+        self.view.give_runs(runs);
+        Ok(())
     }
 
     /// A directory's index brought up to date where its first update

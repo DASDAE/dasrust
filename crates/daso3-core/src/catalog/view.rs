@@ -14,10 +14,11 @@ use arrow_array::Array;
 
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::pred::{Pred, mask, patterns};
-use crate::catalog::replay::{Sel, Selection, replay};
+use crate::catalog::replay::{Sel, Selection, SourceRuns, replay};
 use crate::error::Result;
 use crate::index::meta::{AttrMeta, CoordMeta};
 use crate::index::names::sanitize;
+use crate::plan::along::unread_runs;
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
 
@@ -172,6 +173,7 @@ pub struct View {
     realized: OnceLock<Arc<Relation>>,
     envelopes: OnceLock<bool>,
     kept: OnceLock<Option<Arc<Vec<i64>>>>,
+    runs: OnceLock<SourceRuns>,
 }
 
 impl View {
@@ -184,7 +186,40 @@ impl View {
             realized: OnceLock::new(),
             envelopes: OnceLock::new(),
             kept: OnceLock::new(),
+            runs: OnceLock::new(),
         }
+    }
+
+    /// Whether the runs a value range clips to are known: the index's, or
+    /// those read from sources the index stores none of.
+    pub fn runs_known(&self) -> bool {
+        self.runs.get().is_some()
+    }
+
+    /// The matched rows a value range clips to runs the index stores
+    /// none of, by name (`_clipped_to_runs`); a view of none gives none.
+    pub fn unstored_runs(&self) -> Result<Vec<(Arc<str>, Vec<usize>)>> {
+        let mut names: Vec<&Arc<str>> = vec![];
+        for s in self.spec.log.iter().filter(|s| !(s.samples || s.relative)) {
+            for (name, sel) in &s.coords {
+                if matches!(sel, Sel::Range(_)) && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(vec![]);
+        }
+        let rel = self.matched()?;
+        let found = names
+            .into_iter()
+            .map(|n| (n.clone(), unread_runs(&rel, n, false)));
+        Ok(found.filter(|(_, rows)| !rows.is_empty()).collect())
+    }
+
+    /// Give the view the runs read from sources, before it is realized.
+    pub fn give_runs(&self, runs: SourceRuns) {
+        let _ = self.runs.set(runs);
     }
 
     /// A view of the same base composing another spec.
@@ -244,7 +279,13 @@ impl View {
             matched
         } else {
             let candidates = self.ordered()?;
-            Arc::new(replay((*matched).clone(), &candidates, &self.spec.log)?)
+            let runs = self.runs.get_or_init(SourceRuns::new);
+            Arc::new(replay(
+                (*matched).clone(),
+                &candidates,
+                &self.spec.log,
+                runs,
+            )?)
         };
         Ok(self.realized.get_or_init(|| rel).clone())
     }

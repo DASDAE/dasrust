@@ -179,7 +179,7 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Cut, lo
     // a window holding no sample of the row leaves its envelopes as they are
     // a window holding no sample of the row loses its riders on that
     // dimension alone, else leaves its envelopes as they are
-    let Some(trimmed) = replay(one.clone(), &one, &[selection])
+    let Some(trimmed) = replay(one.clone(), &one, &[selection], &Default::default())
         .ok()
         .filter(|t| !t.is_empty())
     else {

@@ -3,6 +3,8 @@ Boundary tests for the last dascore-suite bugs with daso3 in dascore's place
 (H1e): each compares daso3 with dascore at the pin.
 """
 
+import warnings
+
 import dascore
 import numpy as np
 import pytest
@@ -113,3 +115,45 @@ class TestChangedMember:
             ]
 
         both(rewritten)
+
+
+def _runs(dc, count, station=""):
+    """A patch whose time holds ``count`` runs of ten samples a minute apart."""
+    ms = np.timedelta64(1, "ms")
+    runs = [
+        dc.get_coord(start=_T0 + 60_000 * k * ms, step=ms, shape=(10,))
+        for k in range(count)
+    ]
+    coords = {"distance": np.arange(2), "time": dc.core.concat_coords(*runs)}
+    data = np.zeros((2, 10 * count))
+    patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+    return patch.update_attrs(station=station)
+
+
+class TestRunsPastTheCap:
+    """A value range clips a row past max_index_runs to the runs its source holds."""
+
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    @pytest.mark.parametrize(
+        "bounds", [(30_000, 150_000), (30_000, None), (None, 59_000), (61_000, 65_000)]
+    )
+    def test_range_clips_to_runs(self, tmp_path, where, bounds):
+        """Each row states the runs the range reaches, the capped one too."""
+        ms = np.timedelta64(1, "ms")
+        lo, hi = (None if x is None else _T0 + x * ms for x in bounds)
+
+        def contents(dc):
+            with dascore.config_context(max_index_runs=5):
+                patches = [_runs(dc, 3), _runs(dc, 10, "b")]
+                spool = dc.spool(patches)
+                if where == "directory":
+                    folder = tmp_path / f"runs_{dc.__name__}"
+                    files = [_runs(dascore, 3), _runs(dascore, 10, "b")]
+                    dascore.examples.spool_to_directory(dascore.spool(files), folder)
+                    with warnings.catch_warnings():  # the cap's names the folder
+                        warnings.simplefilter("ignore", UserWarning)
+                        spool = dc.spool(folder).update(progress=None)
+                out = spool.select(time=(lo, hi)).get_contents()
+            return out[["station", "time_min", "time_max"]].sort_values("station")
+
+        both(contents)

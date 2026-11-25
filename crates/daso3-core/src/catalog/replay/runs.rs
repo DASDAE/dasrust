@@ -2,15 +2,16 @@
 //! after a value range, a row whose coordinate holds several runs may
 //! start or end in a hole between two; its envelope shrinks to the runs
 //! it still reaches, and a row reaching none lies in a hole and drops.
+//! A row past `max_index_runs` is clipped to the runs read from its source.
 
 use std::cmp::Ordering;
 
 use super::ends::Ends;
-use super::{Sel, Selection, State};
+use super::{Sel, Selection, SourceRuns, State};
 use crate::relation::defs::Bound;
 
 /// Clip every row to the runs of each coordinate a value range trims.
-pub fn clip(state: &mut State, log: &[Selection]) {
+pub fn clip(state: &mut State, log: &[Selection], read: &SourceRuns) {
     let mut names: Vec<&str> = vec![];
     for s in log.iter().filter(|s| !(s.samples || s.relative)) {
         for (name, sel) in &s.coords {
@@ -19,10 +20,11 @@ pub fn clip(state: &mut State, log: &[Selection]) {
             }
         }
     }
-    if names.is_empty() || !state.rel.defs.holds_runs() {
+    if names.is_empty() || (read.is_empty() && !state.rel.defs.holds_runs()) {
         return;
     }
     for name in names {
+        let sourced = read.get(name);
         let n = state.len();
         let mut keep = vec![true; n];
         for c in state.columns(name) {
@@ -33,11 +35,13 @@ pub fn clip(state: &mut State, log: &[Selection]) {
                 let (Some(lo), Some(hi)) = (col.lo.get(i), col.hi.get(i)) else {
                     continue;
                 };
-                if def.runs.len() < 2 {
+                let runs = sourced
+                    .and_then(|x| x.get(&state.at[i]))
+                    .unwrap_or(&def.runs);
+                if runs.len() < 2 {
                     continue;
                 }
-                let reached: Vec<(Bound, Bound)> = def
-                    .runs
+                let reached: Vec<(Bound, Bound)> = runs
                     .iter()
                     .filter_map(|run| {
                         let low = run.min.clone()?.max(lo.clone());

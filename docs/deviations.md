@@ -86,7 +86,7 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 
 ### Re-planned members load as the plain path loads them
 
-A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave the plan steps meeting it out.
+A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave out re-plans along durations of a plan stating its units, a concatenation or a chunk by a quantity (`_plan_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 

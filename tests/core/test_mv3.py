@@ -238,3 +238,26 @@ class TestExplicitWindows:
         assert "select" in vars(daso3.Spool)
         spool = daso3.get_example_spool("random_das")
         assert len(spool.select(distance=DISTANCES)) == 9
+
+
+class TestRiderReplan:
+    """A re-plan of a plan's members states their riders by the samples kept."""
+
+    def test_rechunk_of_a_selected_merge(self):
+        """A merge selected to one sample and merged again (spool chain
+        438): the rider is cut to that sample, not one past it.
+        """
+
+        def run(dc):
+            ms = np.timedelta64(1, "ms")
+            time = dc.get_coord(start=0 * ms, step=ms, shape=(4,))
+            patch = dc.Patch(
+                data=np.arange(4.0),
+                coords={"time": time, "label": ("time", np.arange(4) * 2.0)},
+                dims=("time",),
+            )
+            merged = dc.spool([patch]).select(time=(0 * ms, ms)).chunk(time=None)
+            view = merged.select(time=(ms, ms))
+            return _seen(view.chunk(time=None)), _seen(view.fill_gaps(time=0.002))
+
+        both(run)

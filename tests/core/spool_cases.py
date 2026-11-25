@@ -615,10 +615,18 @@ def _step(dc, spool, step, rng, root):
 def _plan_accident(case, done, step) -> bool:
     """
     Whether a step meets a plan difference daso3 keeps (docs/deviations.md):
-    a re-plan along durations, whose member windows dascore selects as
+    a re-plan along durations of a plan stating its units (a concatenation,
+    or a chunk by a quantity), whose member windows dascore selects as
     quantities.
     """
-    if _along(step) != "time" or not any(_along(s) == "time" for s in done):
+
+    def stating(s) -> bool:
+        lengths = s[1].values() if isinstance(s[1], dict) else ()
+        return s[0] == "concatenate" or any(hasattr(x, "units") for x in lengths)
+
+    if _along(step) != "time" or not any(
+        _along(s) == "time" and stating(s) for s in done
+    ):
         return False
     held = [p for p, _ in _held(case, done) if "time" in p["dims"]]
     return any(p["time"][0] == "timedelta64[ns]" for p in held)

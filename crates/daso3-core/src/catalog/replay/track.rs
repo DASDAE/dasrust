@@ -416,7 +416,18 @@ impl Tracker {
                 };
                 let (moved_lo, moved_hi) = (*old_lo != lo, *old_hi != hi);
                 if (moved_lo || moved_hi) && lo.is_some() && hi.is_some() {
-                    cut.push((r, lo.filter(|_| moved_lo), hi.filter(|_| moved_hi)));
+                    // an end left where an earlier cut put it, inside the
+                    // samples followed, still bounds them
+                    let held = self.held(state, name).coords[r].clone();
+                    let ends = held
+                        .and_then(|c| extremes(&c))
+                        .filter(|_| !selection.relative);
+                    let inner = |end: &Option<Bound>, edge: Option<&Bound>| {
+                        end.is_some() && edge.is_some_and(|e| end.as_ref() != Some(e))
+                    };
+                    let keep_lo = moved_lo || inner(&lo, ends.as_ref().map(|e| &e.0));
+                    let keep_hi = moved_hi || inner(&hi, ends.as_ref().map(|e| &e.1));
+                    cut.push((r, lo.filter(|_| keep_lo), hi.filter(|_| keep_hi)));
                 }
             }
             if cut.is_empty() {

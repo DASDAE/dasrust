@@ -173,6 +173,12 @@ dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, ti
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 
+### DASDAE files tag daso3's coordinate classes
+
+dascore's DASDAE writer tags each stored coordinate with `get_model_tag(type(coord))`, so a file written from a daso3 patch tags its array coordinates `daso3:NumericCoord` or `daso3:CoordString` where a dascore patch writes `NumericCoord` (ranges write `CoordRange` either way). dascore's reader checks only that the tag names a coordinate (and whether it is `CoordRange`), so each library reads the files either writes. To be revisited when daso3 writes DASDAE natively.
+
+Tests: `tests/core/test_h1c.py::TestDasdaeTags`.
+
 ### A file mid-write is read as it is on disk
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.

@@ -8,7 +8,9 @@ from decimal import Decimal
 import dascore
 import numpy as np
 import pytest
+from dascore.warnings import DASCoreWarning
 
+import daso3
 from boundary import both
 
 
@@ -38,3 +40,70 @@ class TestMessages:
         bound = np.array([Decimal(2), 4.0, Decimal("5.5")], dtype=object)
         both(lambda dc: dc.get_example_patch().select(distance=bound).shape)
 
+
+class TestBlankConcatenate:
+    """Members stating no values along the joined dimension, as dascore joins them."""
+
+    def test_every_member_reduced_warns(self):
+        """A join along a dimension every member reduced away warns at plan time."""
+
+        def join(dc):
+            spool = dc.get_example_spool()
+            reduced = dc.spool([p.mean("time") for p in spool])
+            return reduced.concatenate(time=None)[0].get_array("time")
+
+        both(join)
+
+    @pytest.mark.parametrize("kind", ["datetime", "float"])
+    def test_blank_member_takes_the_stated_kind(self, kind):
+        """A member of no times joins one stating times or numbers as its null."""
+
+        def join(dc):
+            patch = dc.get_example_patch()
+            size = len(patch.get_array("time"))
+            blank = patch.update_coords(time=np.full(size, "NaT", "datetime64[ns]"))
+            times = patch.get_array("time")
+            values = times if kind == "datetime" else np.arange(size, dtype=float)
+            stated = patch.update_coords(time=values)
+            return list(dc.spool([blank, stated]).concatenate(time=None))
+
+        both(join)
+
+    @pytest.mark.parametrize("lib", [dascore, daso3])
+    def test_warning_names_the_caller(self, lib):
+        """The all-missing warning points at the call, not at either library."""
+        reduced = lib.spool([p.mean("time") for p in lib.get_example_spool()])
+        with pytest.warns(DASCoreWarning, match="dim_reduce") as record:
+            reduced.concatenate(time=None)
+        assert record[0].filename == __file__
+
+    def test_reduced_members_join_last(self):
+        """Members of no values along the dimension follow the stated ones."""
+
+        def join(dc):
+            patches = list(dc.get_example_spool(length=3))
+            patches += [x.mean("time") for x in patches]
+            return dc.spool(patches).concatenate(time=None)
+
+        both(join)
+
+
+class TestLackingDimension:
+    """Members whose envelope along a dimension is missing lack that dimension."""
+
+    @staticmethod
+    def _spool(dc, stated=True):
+        patches = list(dc.get_example_spool(length=3)) if stated else []
+        patches += [x.mean("time") for x in dc.get_example_spool(length=3)]
+        return dc.spool(patches)
+
+    @pytest.mark.parametrize("missing", ["raise", "drop"])
+    def test_chunk(self, missing):
+        """A chunk of reduced members raises, or drops them all."""
+        both(lambda dc: self._spool(dc, False).chunk(time=None, on_missing_dim=missing))
+
+    @pytest.mark.parametrize("report", ["get_gaps", "get_coverage"])
+    @pytest.mark.parametrize("missing", ["raise", "drop"])
+    def test_reports(self, report, missing):
+        """Gaps and coverage leave the reduced members out, or refuse them."""
+        both(lambda dc: getattr(self._spool(dc), report)(on_missing_dim=missing))

@@ -141,27 +141,27 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
 
 /// A row's envelope from its columns; None where the frame shows NaN.
 fn envelope(lo: &Bounds, hi: &Bounds, step: &Bounds, i: usize) -> Option<Env> {
+    if lo.is_blank(i) || hi.is_blank(i) {
+        return None;
+    }
     match (lo, hi, step) {
-        (Bounds::Num(lo), Bounds::Num(hi), Bounds::Num(step)) => (lo.is_valid(i) && hi.is_valid(i))
-            .then(|| Env {
-                lo: lo.value(i),
-                hi: hi.value(i),
-                step: if step.is_valid(i) {
-                    step.value(i)
-                } else {
-                    f64::NAN
-                },
-                ticks: None,
-            }),
+        (Bounds::Num(lo), Bounds::Num(hi), Bounds::Num(step)) => Some(Env {
+            lo: lo.value(i),
+            hi: hi.value(i),
+            step: if step.is_valid(i) {
+                step.value(i)
+            } else {
+                f64::NAN
+            },
+            ticks: None,
+        }),
         (Bounds::Ticks(lo), Bounds::Ticks(hi), Bounds::Ticks(step)) => {
-            (lo.is_valid(i) && hi.is_valid(i)).then(|| {
-                let s = step.is_valid(i).then(|| step.value(i));
-                Env {
-                    lo: lo.value(i) as f64,
-                    hi: hi.value(i) as f64,
-                    step: s.map_or(f64::NAN, |x| x as f64),
-                    ticks: Some((lo.value(i), hi.value(i), s)),
-                }
+            let s = step.is_valid(i).then(|| step.value(i));
+            Some(Env {
+                lo: lo.value(i) as f64,
+                hi: hi.value(i) as f64,
+                step: s.map_or(f64::NAN, |x| x as f64),
+                ticks: Some((lo.value(i), hi.value(i), s)),
             })
         }
         _ => None,

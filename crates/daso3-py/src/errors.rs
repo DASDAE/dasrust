@@ -205,12 +205,29 @@ pub fn category(py: Python<'_>, category: Category) -> PyResult<Bound<'_, PyType
     Ok(class.cast_into::<PyType>()?)
 }
 
-/// Issue a warning from the caller's frame, its message formatted with
-/// the call's own arguments.
+/// Issue a warning from the first frame outside daso3 and dascore, its
+/// message formatted with the call's own arguments.
 pub fn warn_with(py: Python<'_>, warning: &Warning, inputs: &[Bound<'_, PyAny>]) -> PyResult<()> {
     let message = format(py, &warning.template, &warning.args, None, inputs)?;
     let class = category(py, warning.category)?;
-    PyErr::warn(py, &class, &std::ffi::CString::new(message)?, 2)
+    let message = std::ffi::CString::new(message)?;
+    PyErr::warn(py, &class, &message, user_level(py)?)
+}
+
+/// How many Python frames, from the innermost, lie inside daso3 and
+/// dascore, plus one: the stack level of the caller's frame.
+fn user_level(py: Python<'_>) -> PyResult<i32> {
+    let prefixes: Vec<String> = prefixes(py)?.extract()?;
+    let mut frame = py.import("sys")?.call_method1("_getframe", (0,))?;
+    let mut level = 1;
+    loop {
+        let file: String = frame.getattr("f_code")?.getattr("co_filename")?.extract()?;
+        let back = frame.getattr("f_back")?;
+        if back.is_none() || !prefixes.iter().any(|p| file.starts_with(p)) {
+            return Ok(level);
+        }
+        (frame, level) = (back, level + 1);
+    }
 }
 
 /// Issue the warnings an engine call held, in order.

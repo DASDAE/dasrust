@@ -1,0 +1,254 @@
+//! A chain's leading steps run in jobs along an axis none of them works
+//! along: each job fills its slab of the recipe and runs the steps on it,
+//! on the engine's pool, so the run holds a few jobs' inputs and outputs
+//! rather than the whole array, and one job reads while another computes.
+
+use std::cmp::Ordering;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+
+use arrow_buffer::MutableBuffer;
+
+use super::chain;
+use super::dense::{Dense, advise_huge};
+use super::ops::{Float, Step};
+use crate::error::Error;
+use crate::lazy::fill::{Dest, Prepared, Readers, prepare};
+use crate::lazy::recipe::Recipe;
+use crate::pool;
+
+/// The bytes of input a job fills, about.
+const JOB_BYTES: usize = 1 << 22;
+/// The fewest bytes of input worth a job of their own.
+const LEAST_JOB_BYTES: usize = 1 << 20;
+
+/// The axis the most leading steps of a chain leave whole (the first of
+/// equals), and how many steps those are; None where the first step works
+/// along every axis.
+pub fn free_axis(steps: &[Step], ndim: usize) -> Option<(usize, usize)> {
+    (0..ndim)
+        .map(|axis| (axis, leaving(steps, axis).count()))
+        .filter(|&(_, n)| n > 0)
+        .max_by_key(|&(axis, n)| (n, std::cmp::Reverse(axis)))
+}
+
+/// Where `axis` lies after each leading step that leaves it whole.
+fn leaving(steps: &[Step], axis: usize) -> impl Iterator<Item = usize> {
+    steps.iter().scan(axis, |at, step| {
+        *at = moved(step, *at)?;
+        Some(*at)
+    })
+}
+
+/// Where `axis` lies after `step`; None where the step works along it.
+fn moved(step: &Step, axis: usize) -> Option<usize> {
+    match step {
+        Step::Along { axis: along, .. }
+        | Step::Blend { axis: along, .. }
+        | Step::Windows { axis: along, .. } => (*along != axis).then_some(axis),
+        Step::Reduce { axes, .. } => {
+            axes.iter()
+                .try_fold(axis, |at, &(a, keep)| match a.cmp(&at) {
+                    Ordering::Equal => None,
+                    Ordering::Less if !keep => Some(at - 1),
+                    _ => Some(at),
+                })
+        }
+    }
+}
+
+/// The spans of `axis` the jobs take, None where the array is too small to
+/// cut. Each span is two samples long at least, so a step's order of
+/// operations, which numpy reads from the axes longer than one, is the
+/// whole array's.
+fn spans(shape: &[usize], item: usize, axis: usize) -> Option<Vec<(usize, usize)>> {
+    let bytes = shape.iter().product::<usize>() * item;
+    let n = shape[axis];
+    let jobs = (bytes.div_ceil(JOB_BYTES).max(pool::threads()))
+        .min(bytes / LEAST_JOB_BYTES)
+        .min(n / 2);
+    (jobs > 1).then(|| {
+        (0..jobs)
+            .map(|j| (j * n / jobs, (j + 1) * n / jobs))
+            .collect()
+    })
+}
+
+/// The output, written by the jobs at once, each in its own place.
+struct Out(*mut u8);
+
+// SAFETY: each job writes only its own span's samples, which no other job
+// writes or reads.
+unsafe impl Sync for Out {}
+
+impl Out {
+    /// The address `offset` bytes in.
+    ///
+    /// # Safety
+    /// `offset` is inside the output.
+    unsafe fn at(&self, offset: usize) -> *mut u8 {
+        // SAFETY: the caller's contract.
+        unsafe { self.0.add(offset) }
+    }
+}
+
+/// `steps`, which leave `axis` whole, run on the array `recipe` describes
+/// (`prepared`) in jobs along `axis`, each job's slab filled by the engine
+/// alone. None where the array is too small to cut, a member is the
+/// host's to read, or the engine declines a step on a slab: the caller
+/// then fills the whole array and runs the chain on it.
+///
+/// The leading steps along an axis run in place on the slab; where they
+/// are all the steps and the slab is a stretch of the output (cut along
+/// the first axis), it is filled where it lands, so nothing is copied.
+pub fn run(
+    recipe: &Recipe,
+    prepared: &Prepared,
+    readers: &dyn Readers,
+    steps: &[Step],
+    axis: usize,
+    float: Float,
+) -> Result<Option<Dense>, Error> {
+    let item = recipe.dtype().dtype.itemsize();
+    let shape: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
+    let Some(spans) = spans(&shape, item, axis).filter(|_| prepared.fills_alone(readers)) else {
+        return Ok(None);
+    };
+    let at = leaving(steps, axis)
+        .last()
+        .expect("steps that leave the axis whole");
+    let out_shape = steps.iter().fold(shape.clone(), |s, step| step.shape(&s));
+    let outer: usize = out_shape[..at].iter().product();
+    let made = steps.iter().fold(float, |f, step| step.float_out(f));
+    let inner = out_shape[at + 1..].iter().product::<usize>() * made.itemsize();
+    let len = outer * shape[axis] * inner;
+    let mut out = MutableBuffer::with_capacity(len);
+    // SAFETY: the buffer's allocation holds `len` bytes.
+    unsafe { advise_huge(out.as_ptr(), len) };
+    let place = Out(out.as_mut_ptr());
+    let along = steps
+        .iter()
+        .take_while(|s| matches!(s, Step::Along { .. }))
+        .count();
+    let (leading, rest) = steps.split_at(along);
+    let landing = rest.is_empty() && axis == 0;
+    let declined = AtomicBool::new(false);
+    let job = |&(start, stop): &(usize, usize)| -> Result<bool, Error> {
+        if declined.load(Relaxed) {
+            return Ok(true);
+        }
+        let mut window: Vec<(i64, i64)> = shape[..axis].iter().map(|&n| (0, n as i64)).collect();
+        window.push((start as i64, stop as i64));
+        let slab = prepare(&recipe.slice(&window))?;
+        let mut lengths = shape.clone();
+        lengths[axis] = stop - start;
+        let bytes = lengths.iter().product::<usize>() * item;
+        if landing {
+            // SAFETY: the slab's rows of the output, written by this job
+            // alone; read back only once the fill wrote them.
+            let to = unsafe { place.at(start * inner) };
+            let dest = unsafe { Dest::new(to, bytes) };
+            if !slab.run_alone(&dest, readers)? {
+                return Ok(false);
+            }
+            let values = unsafe { std::slice::from_raw_parts_mut(to, bytes) };
+            return Ok(chain::in_place(leading, values, &lengths, float));
+        }
+        let mut held = MutableBuffer::with_capacity(bytes);
+        // SAFETY: the buffer holds `bytes` bytes, aligned, written only by
+        // the fill until it returns.
+        let dest = unsafe { Dest::new(held.as_mut_ptr(), bytes) };
+        if !slab.run_alone(&dest, readers)? {
+            return Ok(false);
+        }
+        // SAFETY: the fill wrote every byte.
+        unsafe { held.set_len(bytes) };
+        if !chain::in_place(leading, held.as_slice_mut(), &lengths, float) {
+            return Ok(false);
+        }
+        let input = Dense::contiguous(held.into(), lengths, item);
+        let (done, made) = chain::run(rest, input, float);
+        let Some(values) = made.bytes().filter(|_| done == rest.len()) else {
+            return Ok(false);
+        };
+        let length = (stop - start) * inner;
+        for o in 0..outer {
+            // SAFETY: the span's samples of row `o` before the axis, inside
+            // the output and written by this job alone.
+            unsafe {
+                let to = place.at((o * shape[axis] + start) * inner);
+                std::ptr::copy_nonoverlapping(values[o * length..].as_ptr(), to, length);
+            }
+        }
+        Ok(true)
+    };
+    // jobs enough to keep every thread busy keep their kernels to theirs
+    let alone = spans.len() >= pool::threads();
+    let done = pool::each(spans.len(), |j| {
+        let ran = match alone {
+            true => pool::alone(|| job(&spans[j])),
+            false => job(&spans[j]),
+        };
+        if !matches!(ran, Ok(true)) {
+            declined.store(true, Relaxed);
+        }
+        ran
+    });
+    done.into_iter().collect::<Result<Vec<bool>, Error>>()?;
+    if declined.into_inner() {
+        return Ok(None);
+    }
+    super::count::JOBS.add(spans.len());
+    // SAFETY: the spans cover the axis, so the jobs wrote all `len` bytes.
+    unsafe { out.set_len(len) };
+    Ok(Some(Dense::contiguous(
+        out.into(),
+        out_shape,
+        made.itemsize(),
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernels::ops::{Along, Reduction};
+
+    fn along(axis: usize) -> Step {
+        Step::Along {
+            axis,
+            op: Along::Demean,
+        }
+    }
+
+    #[test]
+    fn the_free_axis_follows_reductions() {
+        let mean = |axes: Vec<(usize, bool)>| Step::Reduce {
+            op: Reduction::Mean,
+            axes,
+        };
+        // along time, then time dropped: distance stays axis 0
+        assert_eq!(
+            free_axis(&[along(1), mean(vec![(1, false)])], 2),
+            Some((0, 2))
+        );
+        // distance dropped: time moves to axis 0, which the next step works along
+        let steps = [mean(vec![(0, false)]), along(0), along(1)];
+        assert_eq!(free_axis(&steps, 2), Some((1, 1)));
+        assert_eq!(free_axis(&[along(0), along(1)], 2), Some((1, 1)));
+        assert_eq!(free_axis(&[mean(vec![(0, false), (0, false)])], 2), None);
+        // kept at length one, an axis stays where it was
+        assert_eq!(leaving(&[mean(vec![(0, true)])], 1).last(), Some(1));
+    }
+
+    #[test]
+    fn spans_are_two_samples_long_at_least() {
+        assert_eq!(spans(&[2, 1 << 20], 4, 0), None);
+        let cut = spans(&[64, 1 << 18], 4, 0).expect("a cut");
+        assert!(cut.len() > 1 && cut.iter().all(|(a, z)| z - a >= 2));
+        assert_eq!(cut.first().map(|s| s.0), Some(0));
+        assert_eq!(cut.last().map(|s| s.1), Some(64));
+        assert!(cut.windows(2).all(|w| w[0].1 == w[1].0));
+        // too small to be worth a job each
+        assert_eq!(spans(&[64, 1024], 4, 0), None);
+    }
+}

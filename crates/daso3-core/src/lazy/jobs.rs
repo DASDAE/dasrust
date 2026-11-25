@@ -121,6 +121,12 @@ fn native(block: &Block, m: usize, readers: &dyn Readers) -> Option<Native> {
     }
 }
 
+/// Whether the engine fills every member of a valid block itself, stored
+/// members through `readers`.
+pub fn engine_fills(block: &Block, readers: &dyn Readers) -> bool {
+    (0..block.len()).all(|m| native(block, m, readers).is_some())
+}
+
 /// The window each source axis of member `m` reads, and its extent.
 pub fn source_windows(block: &Block, m: usize) -> (Vec<(i64, i64)>, Vec<i64>) {
     let (axes, start, stop) = (block.src_axis(m), block.out_start(m), block.out_stop(m));

@@ -29,6 +29,9 @@ pub static BRIDGED: Count = Count::new();
 pub static RUNS: Count = Count::new();
 /// Recipes filled for a chain.
 pub static FILLS: Count = Count::new();
+/// Slabs of a recipe filled and computed in jobs, a chain's run filling
+/// none or several.
+pub static JOBS: Count = Count::new();
 /// Chained arrays whose values were made, handed to Python.
 pub static MATERIALIZED: Count = Count::new();
 /// Calls back into Python inside a chain's run: a step the engine
@@ -42,6 +45,7 @@ pub fn counts() -> Vec<(&'static str, usize)> {
         ("bridged", BRIDGED.get()),
         ("runs", RUNS.get()),
         ("fills", FILLS.get()),
+        ("jobs", JOBS.get()),
         ("materialized", MATERIALIZED.get()),
         ("reentries", REENTRIES.get()),
     ]

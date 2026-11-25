@@ -20,6 +20,33 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The fewest items a kernel splits across threads.
 pub const PARALLEL: usize = 1 << 16;
 
+thread_local! {
+    /// Whether this thread runs a job among enough others to keep the
+    /// pool busy, whose kernels then stay on it.
+    static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// `f` run with the kernels it calls kept to this thread: one job of many
+/// on the pool, which would otherwise start other jobs while it waits on
+/// its own parts, and hold their memory too.
+pub fn alone<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ALONE.set(self.0);
+        }
+    }
+    let _restore = Restore(ALONE.replace(true));
+    f()
+}
+
+/// Whether a kernel splits `n` items across the pool: past `PARALLEL`,
+/// outside a job kept to its thread, and where the pool has threads to
+/// split them across (rayon's own pool would take them otherwise).
+pub fn splits(n: usize) -> bool {
+    n >= PARALLEL && !ALONE.get() && threads() > 1
+}
+
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 static WORKER: AtomicBool = AtomicBool::new(false);
 /// The process the size was fixed in, and the size.
@@ -201,7 +228,7 @@ pub fn install<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 /// `f` of `0..n`, in order, split across the pool past `PARALLEL` items.
 pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_family = "wasm"))]
-    if n >= PARALLEL
+    if splits(n)
         && let Some(pool) = threaded::parallel()
     {
         return threaded::map(&pool, n, f);
@@ -214,6 +241,7 @@ pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
     #[cfg(not(target_family = "wasm"))]
     if n > 1
+        && !ALONE.get()
         && let Some(pool) = threaded::parallel()
     {
         return threaded::each(&pool, n, f);
@@ -225,7 +253,7 @@ pub fn each<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
 /// `PARALLEL` items.
 pub fn all(n: usize, f: impl Fn(usize) -> bool + Sync + Send) -> bool {
     #[cfg(not(target_family = "wasm"))]
-    if n >= PARALLEL
+    if splits(n)
         && let Some(pool) = threaded::parallel()
     {
         return threaded::all(&pool, n, f);

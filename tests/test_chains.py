@@ -5,12 +5,19 @@ them, in one engine call when the data are asked for. The engine's counts
 show it: no spies.
 """
 
+import os
+import subprocess
+import sys
+import textwrap
+
+import dascore
 import numpy as np
 import pytest
 
 import daso3
+from test_kernels import DETREND_EPSILONS
 
-COUNTS = ("computed", "bridged", "runs", "fills", "materialized", "reentries")
+COUNTS = ("computed", "bridged", "runs", "fills", "jobs", "materialized", "reentries")
 
 
 def counts():
@@ -70,7 +77,7 @@ class TestPushedDown:
         before = counts()
         values = np.asarray(out.data)
         done = since(before)
-        assert done["runs"] == 1 and done["fills"] == 1
+        assert done["runs"] == 1 and done["fills"] == 1 and done["jobs"] == 0
         assert done["materialized"] == 1 and done["reentries"] == 0
         assert done["computed"] == 5 and done["bridged"] == 0
         np.asarray(out.data)
@@ -128,3 +135,154 @@ class TestBrokenChains:
             )
         np.testing.assert_array_equal(values, np.asarray(eager.data))
         assert np.isnan(values[5]).all() and not np.isnan(np.delete(values, 5, 0)).any()
+
+
+def write(path, data):
+    """A DASDAE file of `data`, distance by time."""
+    rows, columns = data.shape
+    coords = {"distance": np.arange(float(rows)), "time": np.arange(columns) * 0.001}
+    patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+    patch.io.write(path, "dasdae")
+    return path
+
+
+@pytest.fixture(scope="module")
+def large(tmp_path_factory):
+    """A DASDAE file of 8 MiB, enough for a chain's run to fill in jobs."""
+    rng = np.random.default_rng(5)
+    data = (rng.standard_normal((128, 16384)) * 50).astype(np.float32)
+    return write(tmp_path_factory.mktemp("jobs") / "large.h5", data)
+
+
+def eager(path, call):
+    """`call`'s values on the file's patch read into memory first."""
+    return np.asarray(call(daso3.read(path)[0].set_backend("daso3")).data)
+
+
+class TestJobs:
+    """A chain over a large file fills and computes in jobs, as eager gives."""
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            chain,
+            lambda p: p.detrend("time").normalize("time"),
+            lambda p: p.detrend("time").normalize("time", norm="max").mean("time"),
+            lambda p: p.demean("distance").mean("distance"),
+            lambda p: p.max("time").min("distance"),
+        ],
+    )
+    def test_same_as_eager(self, large, call):
+        """The jobs' values are the eager run's, bit for bit, in one run."""
+        out = call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["fills"] == 1 and done["jobs"] > 1
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(large, call))
+
+    def test_declined_slab_fills_whole(self, tmp_path):
+        """A slab holding NaN is numpy's: the chain then runs on the whole."""
+        data = np.random.default_rng(6).standard_normal((128, 16384))
+        data[100, 7] = np.nan
+        path = write(tmp_path / "nan.h5", data.astype(np.float32))
+
+        def call(p):
+            return p.normalize("time").mean("time")
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] == 0 and done["reentries"] == 2
+        np.testing.assert_array_equal(values, eager(path, call))
+
+
+class TestWindows:
+    """Window steps chain and run in the engine, the windows dascore's."""
+
+    def test_window_chain_runs_once(self, path):
+        """A detrend in windows, then a mean, is one run matching dascore."""
+
+        def call(p):
+            return p.window(time=64, samples=True).detrend("time").mean("distance")
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["fills"] == 1 and done["computed"] == 2
+        assert done["reentries"] == 0 and done["bridged"] == 0
+        np.testing.assert_array_equal(values, eager(path, call))
+        theirs = np.asarray(call(dascore.read(path)[0]).data)
+        scale = np.abs(np.asarray(daso3.read(path)[0].data)).max()
+        bound = 2 * DETREND_EPSILONS * np.finfo(np.float32).eps * scale
+        assert values.dtype == theirs.dtype
+        assert np.all(np.abs(values - theirs) <= bound)
+
+    def test_window_reduction_in_jobs(self, large):
+        """A window mean after a detrend runs in jobs, in float64, as eager."""
+
+        def call(p):
+            return p.detrend("time").window(time=100, samples=True).mean()
+
+        out = call(lazy(large))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["jobs"] > 1 and done["computed"] == 2
+        assert values.dtype == np.float64 and out.dtype == np.float64
+        np.testing.assert_array_equal(values, eager(large, call))
+
+
+# What the memory test runs, in a process of its own: a 1 GB file written,
+# then a chain over it, and the most resident bytes the run added.
+MEMORY = """
+import gc, sys
+import numpy as np
+import daso3
+
+path, rows, columns = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+data = np.empty((rows, columns), dtype=np.float32)
+rng = np.random.default_rng(0)
+for start in range(0, rows, 64):
+    data[start:start + 64] = rng.standard_normal((64, columns))
+coords = {"distance": np.arange(float(rows)), "time": np.arange(columns) * 0.001}
+daso3.Patch(data=data, coords=coords, dims=("distance", "time")).io.write(
+    path, "dasdae"
+)
+del data, coords
+gc.collect()
+
+
+def status(key):
+    with open("/proc/self/status") as f:
+        return next(int(x.split()[1]) * 1024 for x in f if x.startswith(key))
+
+
+patch = daso3.spool(path).set_backend("daso3")[0]
+out = patch.detrend("time").normalize("time").mean("time")
+before = status("VmRSS:")
+with open("/proc/self/clear_refs", "w") as f:  # the peak starts again here
+    f.write("5")
+np.asarray(out.data)
+print(status("VmHWM:") - before)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+class TestMemory:
+    """A chain's run holds about a job's input per thread, not the patch."""
+
+    def test_peak_over_a_large_file(self, tmp_path):
+        """Over a 1 GB file on four threads, the run adds under 128 MB."""
+        rows, columns = 1024, 1 << 18
+        script = tmp_path / "memory.py"
+        script.write_text(textwrap.dedent(MEMORY))
+        env = {**os.environ, "DASO3_NUM_THREADS": "4"}
+        path = tmp_path / "big.h5"
+        args = [sys.executable, script, path, str(rows), str(columns)]
+        ran = subprocess.run(args, env=env, capture_output=True, text=True, check=True)
+        assert path.stat().st_size > rows * columns * 4
+        assert int(ran.stdout) < 128 * 2**20

@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use arrow_buffer::MutableBuffer;
+
 use super::block::Block;
 use super::cast::Plan;
 use super::coalesce::coalesce;
@@ -19,6 +21,7 @@ use super::recipe::Recipe;
 use super::source::{OnChange, Source, Stat, Stored, stat_of};
 use super::validate::validate;
 use crate::error::{Error, Kind};
+use crate::kernels::dense::{Dense, advise_huge};
 use crate::pool;
 use crate::pool::locked;
 
@@ -88,6 +91,17 @@ pub trait Readers: Sync {
     -> bool;
 }
 
+/// A host with nothing to read, which notes that it was asked and places
+/// nothing.
+struct Unhosted(bool);
+
+impl Host for Unhosted {
+    fn read(&mut self, _: &Task<'_>, _: &mut Place<'_>) -> Result<(), Error> {
+        self.0 = true;
+        Ok(())
+    }
+}
+
 /// No native readers: the host reads every stored member.
 pub struct NoReaders;
 
@@ -150,6 +164,8 @@ impl Layout {
 /// merged, and its files what their metadata were read from.
 pub struct Prepared {
     block: Block,
+    /// The recipe's shape: the block's, less the squeezed axes it ends with.
+    shape: Vec<usize>,
 }
 
 /// Check a recipe before any output is made for it.
@@ -158,7 +174,8 @@ pub fn prepare(recipe: &Recipe) -> Result<Prepared, Error> {
     validate(&shown)?;
     let block = coalesce(&shown).unwrap_or(shown);
     check_stats(&block)?;
-    Ok(Prepared { block })
+    let shape = recipe.shape().iter().map(|&n| n as usize).collect();
+    Ok(Prepared { block, shape })
 }
 
 /// Fill `dest` with the array `recipe` describes.
@@ -173,6 +190,45 @@ impl Prepared {
             Source::Stored(stored) => Some(stored),
             _ => None,
         })
+    }
+
+    /// Whether the engine fills every member itself, stored members
+    /// through `readers`, so the host has nothing to read.
+    pub fn fills_alone(&self, readers: &dyn Readers) -> bool {
+        jobs::engine_fills(&self.block, readers)
+    }
+
+    /// The array, filled into a new buffer with `host` reading what the
+    /// engine cannot.
+    pub fn dense<H: Host>(&self, host: &mut H, readers: &dyn Readers) -> Result<Dense, Error> {
+        let item = self.block.dtype.dtype.itemsize();
+        let len = self.shape.iter().product::<usize>() * item;
+        let mut bytes = MutableBuffer::with_capacity(len);
+        // SAFETY: the buffer's allocation holds `len` bytes.
+        unsafe { advise_huge(bytes.as_ptr(), len) };
+        // SAFETY: the buffer holds `len` bytes, 64-byte aligned, and only
+        // the fill writes them until it returns.
+        let dest = unsafe { Dest::new(bytes.as_mut_ptr(), len) };
+        self.run_with(&dest, host, readers)?;
+        // SAFETY: a checked recipe's members cover every sample of the
+        // output once (`prepare`), and each was filled natively or placed
+        // by the host (`serve` fails a read it left unplaced), so the fill
+        // wrote all `len` bytes.
+        unsafe { bytes.set_len(len) };
+        Ok(Dense::contiguous(bytes.into(), self.shape.clone(), item))
+    }
+
+    /// Fill `dest` by the engine alone; false where a member is the host's
+    /// to read after all (a native reader declined it), and `dest` is then
+    /// not whole.
+    pub fn run_alone(&self, dest: &Dest, readers: &dyn Readers) -> Result<bool, Error> {
+        let mut host = Unhosted(false);
+        let ran = self.run_with(dest, &mut host, readers);
+        // a host asked and placing nothing fails the fill
+        match host.0 {
+            true => Ok(false),
+            false => ran.map(|()| true),
+        }
     }
 
     /// Fill `dest`, which holds the recipe's array, C-ordered.
@@ -283,8 +339,10 @@ fn serve<H: Host>(
         .filter(|r| matches!(r.source, Source::Stored(_)))
         .count();
     READS.fetch_add(stored, Ordering::Relaxed);
+    let mut placed = vec![false; task.reads.len()];
     let mut place = |i: usize, array: Strided<'_>| -> Result<(), Error> {
         let read = &task.reads[i];
+        placed[i] = true;
         let lengths: Vec<usize> = read.windows.iter().map(|(a, z)| (z - a) as usize).collect();
         if array.shape != lengths.as_slice() || array.strides.len() != lengths.len() {
             let msg = format!(
@@ -305,7 +363,13 @@ fn serve<H: Host>(
         unsafe { copy_box(&piece, array.ptr, &strides, None, dest, layout) };
         Ok(())
     };
-    host.read(task, &mut place)
+    host.read(task, &mut place)?;
+    // every sample is written before a fill's output is read
+    if placed.contains(&false) {
+        let msg = "A reader gave no array for a window it was asked for.";
+        return Err(Error::text(Kind::Value, msg));
+    }
+    Ok(())
 }
 
 /// The byte stride of each output axis in a source's array: its source

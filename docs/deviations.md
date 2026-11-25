@@ -237,3 +237,15 @@ Under `set_backend("daso3")`, `detrend` (linear) fits each lane's least-squares 
 
 Tests: `tests/test_kernels.py::TestDetrend`, and the bounded forms of `tests/proc/test_backend_gate.py`.
 
+### A broadcast of a writable array may sum differently in the last place
+
+A daso3 array copies bytes another array can still write (a writable base) before the engine reads them, so a broadcast view of a writable array (`np.broadcast_to` of one) becomes a dense copy. numpy's reductions over the broadcast decide their order from the copies they make of the view; the engine sums the dense copy in its own order, so such a sum may differ from dascore's in the last place. Accepted by the lead (brief K2). Views whose samples share bytes and are not copied go to the bridge and match.
+
+Test: `tests/test_review_k1.py::TestOrders::test_broadcast_view`.
+
+### Windows: a detrend in each window, and the reductions of windows
+
+Under `set_backend("daso3")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean` and `sum` a window at every sample, `max`, `min`) are summed in float64 from runs within blocks of the window's length (compensated for float64 data), where dascore sums each window in the data's dtype (numpy, pairwise) or keeps running sums (pandas): a window's mean agrees within log2 of its length plus three epsilons of the data's dtype times the data's largest magnitude, its sum within its length times that; extremes exactly.
+
+Tests: `tests/proc/test_backend_windows.py::TestEngineWindows`, `tests/test_chains.py::TestWindows`, `tests/test_review_k2.py`.
+

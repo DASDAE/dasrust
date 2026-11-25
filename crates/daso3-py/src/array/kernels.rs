@@ -4,7 +4,9 @@
 //! pending values. Data a kernel does not compute (NaN, another dtype, a
 //! reversed axis) go to the bridge.
 
+use daso3_core::kernels::count;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
+use daso3_core::kernels::windows::{Tiling, Windows};
 use numpy::PyArrayDescrMethods;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
@@ -21,10 +23,14 @@ pub enum Op {
     Standardize,
     Normalize,
     Reduce(Reduction),
+    /// An operation run in each window and blended.
+    Blend,
+    /// The reductions of windows.
+    Windows,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 9] = [
+pub const OPS: [(&str, &str, Op); 11] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -38,7 +44,19 @@ pub const OPS: [(&str, &str, Op); 9] = [
     ("dascore.proc.aggregate", "Max", Op::Reduce(Reduction::Max)),
     ("dascore.proc.aggregate", "Min", Op::Reduce(Reduction::Min)),
     ("dascore.proc.aggregate", "Std", Op::Reduce(Reduction::Std)),
+    ("dascore.proc.window", "Windowed", Op::Blend),
+    ("dascore.proc.window", "WindowReduce", Op::Windows),
 ];
+
+/// The engine's operation for a class of dascore's, by its own name: a
+/// subclass is not the class it inherits from.
+pub fn op_for(cls: &Bound<'_, PyType>) -> Option<Op> {
+    let (name, module) = (cls.qualname().ok()?, cls.module().ok()?);
+    let (name, module) = (name.to_str().ok()?, module.to_str().ok()?);
+    OPS.iter()
+        .find(|(m, n, _)| *m == module && *n == name)
+        .map(|(_, _, op)| *op)
+}
 
 /// The float a daso3 array holds natively, if it is one the engine computes.
 pub fn float_of(array: &Bound<'_, Array>) -> Option<Float> {
@@ -88,7 +106,128 @@ pub fn step_of(
             let axes: Vec<(usize, bool)> = steps.extract()?;
             Ok(Some(Step::Reduce { op, axes }))
         }
+        Op::Blend => blend_of(processor, plan),
+        Op::Windows => windows_of(processor, plan),
     }
+}
+
+/// The engine's step for an operation run in each window and blended
+/// (`Windowed`): one windowed axis, an engine operation along it that keeps
+/// every sample, no analysis window and no fill; the tiling and the taper
+/// as dascore plans them. None for any other.
+fn blend_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let py = processor.py();
+    let item = |key: &str| -> PyResult<Bound<'_, PyAny>> {
+        Ok(plan.get_item(key)?.expect("a window's plan"))
+    };
+    let one = |key: &str| -> PyResult<Option<usize>> {
+        let values: Vec<usize> = item(key)?.extract()?;
+        Ok((values.len() == 1).then(|| values[0]))
+    };
+    let (Some(axis), Some(size), Some(stride), Some(length), Some(1)) = (
+        one("axes")?,
+        one("size")?,
+        one("stride")?,
+        one("length")?,
+        one("factor")?,
+    ) else {
+        return Ok(None);
+    };
+    let halo: Vec<(usize, usize)> = item("halo")?.extract()?;
+    let tiles = plan.get_item("tiles")?.is_some_and(|t| !t.is_none());
+    let fill = processor.getattr("fill")?;
+    let plain = halo == [(0, 0)]
+        && !tiles
+        && processor.getattr("analysis")?.is_none()
+        && (fill.is_none() || fill.eq(0)?);
+    let operation = processor.getattr("operation")?;
+    let Some(op) = plain.then(|| op_for(&operation.get_type())).flatten() else {
+        return Ok(None);
+    };
+    let inner = item("inner")?.cast_into::<PyDict>()?;
+    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner)? else {
+        return Ok(None);
+    };
+    if along != axis {
+        return Ok(None);
+    }
+    let count: usize = python!(py, "dascore.utils.tiles", "get_tile_plan")?
+        .call1(((length,), (size,), (stride,)))?
+        .getattr("grid")?
+        .get_item(0)?
+        .extract()?;
+    let window = py.import("dascore.proc.window")?;
+    let tiles = ((0, count),);
+    let (extent, inside): (Vec<usize>, Vec<Bound<'_, PyAny>>) = window
+        .getattr("_span")?
+        .call1((tiles, (size,), (stride,), (length,)))?
+        .extract()?;
+    let made = window
+        .getattr("_Made")?
+        .call_method1("of", ((size,), (stride,), (length,), (1,), halo))?;
+    let (_, synthesis, landed): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
+        processor.call_method1("_tapers", (made,))?.extract()?;
+    let unfilled: Vec<(usize, usize)> = landed.call_method1("unfilled", (tiles,))?.extract()?;
+    let before: usize = inside[0].getattr("start")?.extract()?;
+    let lead: Vec<usize> = landed.getattr("lead")?.extract()?;
+    let weights: Vec<f64> = synthesis.call_method1("tolist", ())?.extract()?;
+    if unfilled != [(0, 0)] {
+        return Ok(None);
+    }
+    let tiling = Tiling {
+        size,
+        stride,
+        count,
+        before,
+        extent: extent[0],
+        lead: lead[0],
+        weights,
+    };
+    Ok(Some(Step::Blend { axis, op, tiling }))
+}
+
+/// The engine's step for the reductions of windows (`WindowReduce`): a sum
+/// or mean of a window at every sample, or an extreme, named alone, with no
+/// fill. None for any other.
+fn windows_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let function = processor.getattr("function")?;
+    let op = match function.extract::<String>().ok().as_deref() {
+        Some("mean") => Reduction::Mean,
+        Some("sum") => Reduction::Sum,
+        Some("max") => Reduction::Max,
+        Some("min") => Reduction::Min,
+        _ => return Ok(None),
+    };
+    let args = processor.getattr("function_args")?.len()? > 0;
+    let kwargs = processor.getattr("function_kwargs")?.is_truthy()?;
+    if args || kwargs || !processor.getattr("fill")?.is_none() {
+        return Ok(None);
+    }
+    let get = |key: &str| -> PyResult<usize> {
+        plan.get_item(key)?
+            .expect("a window reduction's plan")
+            .extract()
+    };
+    // a stepped sum is numpy's: a few samples a window, it sums them faster
+    // than the runs are taken
+    let step = get("step")?;
+    if step > 1 && matches!(op, Reduction::Mean | Reduction::Sum) {
+        return Ok(None);
+    }
+    let windows = Windows {
+        op,
+        size: get("size")?,
+        step,
+        before: get("before")?,
+        first: get("first")?,
+        valid: get("valid")?,
+        total: get("total")?,
+        partial: processor.getattr("ends")?.extract::<String>()? == "partial",
+    };
+    Ok(Some(Step::Windows {
+        axis: get("axis")?,
+        windows,
+    }))
 }
 
 /// An operation the engine computes, dascore's numpy kernel (through the
@@ -125,6 +264,11 @@ impl Kernel {
         let Some(step) = step_of(self.op, processor, plan)? else {
             return Ok(None);
         };
+        // the dtype the step makes: float64 where it widens the data
+        let descr = match step.float_out(float) == float {
+            true => me.descr(py).clone(),
+            false => numpy::dtype::<f64>(py),
+        };
         // pending values chain the step, computing nothing
         if let Some(pending) = me.pending(py) {
             let dims = step.shape(me.dims());
@@ -135,7 +279,6 @@ impl Kernel {
                 bridge: self.bridge.clone_ref(py),
             };
             let next = pending.then(py, chained);
-            let descr = me.descr(py).clone();
             return Ok(Some(
                 Bound::new(py, Array::of_pending(next, dims, descr))?.into_any(),
             ));
@@ -144,7 +287,7 @@ impl Kernel {
         let Some(out) = py.detach(|| step.run(dense, float)) else {
             return Ok(None);
         };
-        let descr = array.get().descr(py).clone();
+        count::COMPUTED.add(1);
         Ok(Some(
             Bound::new(py, Array::of_dense(out, descr))?.into_any(),
         ))

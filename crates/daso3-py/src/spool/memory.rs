@@ -3,6 +3,7 @@
 //! the patches by instance.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use arrow_array::types::UInt8Type;
@@ -22,18 +23,21 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
 use crate::manager::Manager;
 
+/// Live patches by path.
+pub type Patches = HashMap<Arc<str>, Py<PyAny>, rustc_hash::FxBuildHasher>;
+
 /// The patches a memory spool holds, by `memorypatch://` path, and, for
 /// one built from patches, their paths in the order given and its base,
 /// built on first use.
 pub struct Live {
-    pub patches: HashMap<String, Py<PyAny>>,
-    pub given: Vec<String>,
+    pub patches: Patches,
+    pub given: Vec<Arc<str>>,
     pub deferred: Option<Arc<Deferred>>,
 }
 
 impl Live {
     /// The registry of patches whose base is built elsewhere.
-    pub fn held(patches: HashMap<String, Py<PyAny>>) -> Live {
+    pub fn held(patches: Patches) -> Live {
         Live {
             patches,
             given: vec![],
@@ -42,7 +46,7 @@ impl Live {
     }
 
     /// The patches as given, while the base is not built (`_cold_live_values`).
-    pub fn cold(&self) -> Option<&[String]> {
+    pub fn cold(&self) -> Option<&[Arc<str>]> {
         let deferred = self.deferred.as_ref()?;
         (!deferred.is_built()).then_some(&self.given[..])
     }
@@ -168,46 +172,82 @@ struct Fill {
     dtype: Vec<Option<Arc<str>>>,
 }
 
+/// The scheme of a live patch's path (`_patch_path`).
+const PATCH_SCHEME: &str = "memorypatch://";
+
 /// The registry of a memory spool's patches, each distinct instance once,
-/// in the order given, its base built on first use.
-pub fn registry(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<Live> {
+/// in the order given, its base built on first use; None where an item is
+/// no patch. One pass over the patches, which at a spool's sizes are mostly
+/// out of cache.
+pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<Option<Live>> {
     let daso3_patch = python!(py, "daso3.core.patch", "Patch")?;
-    let mut live: HashMap<String, Py<PyAny>> = HashMap::new();
-    let mut given: Vec<String> = vec![];
+    let dascore_patch = python!(py, "dascore", "Patch")?;
+    let size = patches.len()?;
+    let mut live = Patches::with_capacity_and_hasher(size, Default::default());
+    let mut given: Vec<Arc<str>> = Vec::with_capacity(size);
+    let mut path = String::new();
     // each instance once, a dascore patch converted once however often given
     let mut converted: HashMap<String, Bound<'_, PyAny>> = HashMap::new();
     let instance = pyo3::intern!(py, "_instance_id");
-    for p in patches {
-        let own: String = p.getattr(instance)?.extract()?;
-        let (p, id) = if p.is_instance(daso3_patch)? {
-            (p, own)
+    let mut checked = false;
+    for i in 0..size {
+        let p = patches.get_item(i)?;
+        let p = if p.get_type().is(daso3_patch) {
+            p
         } else {
-            let out = match converted.get(&own) {
-                Some(done) => done.clone(),
-                None => {
-                    let out = crate::patch::from_dascore(&p)?;
-                    converted.insert(own, out.clone());
-                    out
+            // every item is known to be a patch before any is converted
+            if !checked {
+                for k in i..size {
+                    if !patches
+                        .get_item(k)?
+                        .is_instance(dascore_patch)
+                        .unwrap_or(false)
+                    {
+                        return Ok(None);
+                    }
                 }
-            };
-            let id: String = out.getattr(instance)?.extract()?;
-            (out, id)
+                checked = true;
+            }
+            if p.is_instance(daso3_patch)? {
+                p
+            } else {
+                let own: String = p.getattr(instance)?.extract()?;
+                match converted.get(&own) {
+                    Some(done) => done.clone(),
+                    None => {
+                        let out = crate::patch::from_dascore(&p)?;
+                        converted.insert(own, out.clone());
+                        out
+                    }
+                }
+            }
         };
-        let path = format!("memorypatch://{id}");
-        if live.insert(path.clone(), p.unbind()).is_none() {
-            given.push(path);
+        let id = p.getattr(instance)?.cast_into::<PyString>()?;
+        let id = id.to_str()?;
+        path.clear();
+        path.push_str(PATCH_SCHEME);
+        path.push_str(id);
+        match live.entry(Arc::from(&*path)) {
+            Entry::Vacant(slot) => {
+                given.push(slot.key().clone());
+                slot.insert(p.unbind());
+            }
+            // a later copy of an instance stands for it, in its first place
+            Entry::Occupied(mut slot) => {
+                slot.insert(p.unbind());
+            }
         }
     }
-    Ok(Live {
+    Ok(Some(Live {
         patches: live,
         given,
         deferred: Some(Arc::new(Deferred::default())),
-    })
+    }))
 }
 
 /// The base of a memory spool's patches: a row for each, in the order given.
 fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
-    let order: Vec<(&String, Bound<'_, PyAny>)> = live
+    let order: Vec<(&Arc<str>, Bound<'_, PyAny>)> = live
         .given
         .iter()
         .map(|path| (path, live.patches[path].bind(py).clone()))
@@ -255,7 +295,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
                 name
             }
         };
-        fill.0.push(Some((*path).clone()));
+        fill.0.push(Some(path.to_string()));
         fill.1.push(Some(key));
         fill.2.push(Some(dims.join(",")));
         fill.3.push(Some(dtype));

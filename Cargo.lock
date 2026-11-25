@@ -280,6 +280,7 @@ dependencies = [
  "daso3-core",
  "numpy",
  "pyo3",
+ "rustc-hash",
 ]
 
 [[package]]

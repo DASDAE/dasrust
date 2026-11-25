@@ -830,6 +830,9 @@ dascore = "3b7c5a66a861922b3e3721b36da3c48b29a89b29"
 "dascore.lazy.columns._Column" = "d5eb6df6e94250e0b02657024ab43aee"
 "dascore.lazy.columns._Strings.at" = "f02004f8bcb873a9b951e5e6793078d3"
 
+["crates/daso3-py/src/spool/select.rs::coord_range"]
+"dascore.io.index.catalog._canonical_coord_selectors" = "d4d31cbba5c98f7ed00fe5ae1712d7de"
+
 ["crates/daso3-py/src/examples.rs::get_example_spool"]
 "dascore.examples.get_example_spool" = "58640d220ace1c0351efd6643797089d"
 "dascore.examples.random_directory_spool" = "a6be5c9d2787c207cac142538d9ac628"

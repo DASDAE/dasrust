@@ -343,8 +343,26 @@ fn coord_range(
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Range> {
     let query = py.import("dascore.io.index.query")?;
+    let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
+    // on durations alone, numbers, text and time quantities are durations
+    // (`_canonical_coord_selectors`)
+    let durations =
+        held().next().is_some() && held().all(|c| &*c.kind == "time" && c.relative == Some(true));
+    let as_durations;
+    let value = match durations
+        && python!(py, "dascore.utils.misc", "is_range")?
+            .call1((value,))?
+            .is_truthy()?
+    {
+        true => {
+            as_durations =
+                python!(py, "dascore.io.index.catalog", "_as_durations")?.call1((value,))?;
+            &as_durations
+        }
+        false => value,
+    };
     let mut kinds: Vec<String> = vec![];
-    for c in names.meta.coords.iter().filter(|c| &*c.name == name) {
+    for c in held() {
         if !kinds.contains(&c.kind.to_string()) {
             kinds.push(c.kind.to_string());
         }

@@ -127,3 +127,32 @@ class TestRemoteFile:
     def test_folder_refused(self, remote):
         """A remote folder of files is no spool."""
         both(lambda dc: dc.spool(UPath("memory://daso3_h1b/folder")))
+
+
+class TestDurationBounds:
+    """A spool of durations reads bounds as `Patch.select` does."""
+
+    @pytest.mark.parametrize(
+        "bounds",
+        [
+            ("1 seconds", "3 seconds"),
+            (np.timedelta64(1, "s"), 3),
+            (1.0, 3.0),
+        ],
+    )
+    def test_selected(self, tmp_path, bounds):
+        """Text, numbers and durations mixed select the one patch."""
+
+        def select(dc):
+            time = np.arange(5) * np.timedelta64(1, "s")
+            patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
+            path = tmp_path / dc.__name__
+            path.mkdir(exist_ok=True)
+            patch.io.write(path / "p.h5", "DASDAE")
+            spools = (dc.spool([patch]), dc.spool(path).update())
+            return [
+                (list(x.select(time=bounds)), x.select(time=bounds).get_contents())
+                for x in spools
+            ]
+
+        both(select)

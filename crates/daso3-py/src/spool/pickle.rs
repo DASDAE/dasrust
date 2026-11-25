@@ -94,7 +94,12 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                 let spool = spool_of_rows(py, cls, part.get(), &held)?;
                 parts.append((spool, PyBytes::new(py, &codec::encode(&held))))?;
             }
-            ("union", parts, origins).into_pyobject(py)?.into_any()
+            match &u.snap {
+                Some(snap) => ("union", parts, origins, snap)
+                    .into_pyobject(py)?
+                    .into_any(),
+                None => ("union", parts, origins).into_pyobject(py)?.into_any(),
+            }
         }
     })
 }
@@ -249,7 +254,15 @@ pub fn spool_restore<'py>(
                 .into_iter()
                 .map(|(part, row)| Origin { part, row })
                 .collect();
-            Source::Union(Arc::new(Union { parts, origins }))
+            let snap = match given.len()? {
+                4 => Some(given.get_item(3)?.cast_into::<PyTuple>()?.unbind()),
+                _ => None,
+            };
+            Source::Union(Arc::new(Union {
+                parts,
+                origins,
+                snap,
+            }))
         }
     };
     // the rows are what they were: a membership, which a root never is

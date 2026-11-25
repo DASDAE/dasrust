@@ -25,6 +25,9 @@ pub struct Union {
     pub parts: Vec<(Py<State>, Arc<Relation>)>,
     /// Each union row's part and position there, by the row's id less one.
     pub origins: Vec<Origin>,
+    /// The `snap_coords` arguments each row's patch is snapped with as it
+    /// loads, `(coords, kwargs)`.
+    pub snap: Option<Py<PyTuple>>,
 }
 
 /// A fresh plan token: sixteen hex digits, never repeated in a process.
@@ -135,7 +138,7 @@ pub fn union_of<'py>(
         .collect();
     let (rel, origins) = union(&taken);
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
-    let out = of_parts(cls, rel, parts, origins)?;
+    let out = of_parts(cls, rel, parts, origins, None)?;
     if let Some(on) = super::backend::of_union(spools)? {
         out.setattr(pyo3::intern!(py, "_backend"), on)?;
     }
@@ -148,9 +151,14 @@ pub fn of_parts<'py>(
     rel: Relation,
     parts: Vec<(Py<State>, Arc<Relation>)>,
     origins: Vec<Origin>,
+    snap: Option<Py<PyTuple>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let source = Union { parts, origins };
+    let source = Union {
+        parts,
+        origins,
+        snap,
+    };
     let view = View::new(Arc::new(Memory::of(rel)), Spec::default());
     let state = State::new(
         view,

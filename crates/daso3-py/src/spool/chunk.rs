@@ -506,7 +506,7 @@ impl Reads {
 /// where no selection, the spool's or one `whole` stands for, names another
 /// coordinate; a union's row as its part's. None where the row holds no
 /// `name` read alone.
-fn read_coords<'py>(
+pub(super) fn read_coords<'py>(
     py: Python<'py>,
     s: &State,
     rel: &Relation,

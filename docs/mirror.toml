@@ -1089,3 +1089,13 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 
 ["crates/daso3-py/src/patch.rs::patch_load"]
 "dascore.core.patch.Patch.load" = "f0aac2189be9a01f7d9b44ed48dcb050"
+
+["crates/daso3-py/src/spool/snap.rs"]
+"dascore.core.spool.Spool.snap_coords" = "9b40435c1f37ea4292746b2e6dd046e9"
+
+["crates/daso3-core/src/plan/snapping.rs"]
+"dascore.core.spool.Spool.snap_coords" = "9b40435c1f37ea4292746b2e6dd046e9"
+
+["crates/daso3-core/src/plan/derived.rs::with_cached_distance"]
+"dascore.io.index.planned._with_snapped" = "bad1b4a73b9bf35fa9927c02ed92a459"
+"dascore.io.index.backend.SQLiteIndexBackend.write_sources" = "f6f001e36f395e7d5324b645a9c66bb7"

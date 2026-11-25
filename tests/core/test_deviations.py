@@ -16,6 +16,7 @@ from pydantic_core import ValidationError
 
 import daso3
 from boundary import both, run, take_ledger
+from core.spool_cases import _step, build_spool, spool_chain
 
 
 class TestEmpty:
@@ -281,6 +282,23 @@ class TestPlanAccidents:
         assert ids[0] != ids[1]
         both(lambda dc: [p.data for p in planned(dc)])
         both(lambda dc: planned(dc).get_contents())
+
+    def test_distance_a_snap_turned_around(self):
+        """A chunk by feet along a distance a snap turned around (spool
+        chain 190): dascore states the second of two windows over the same
+        feet a few ulps from the first, daso3 states both alike.
+        """
+        case, steps = spool_chain(190)
+
+        def ends(dc):
+            spool = build_spool(dc, case, None)
+            rng = np.random.default_rng(3)
+            for step in steps[:3]:
+                spool, _ = _step(dc, spool, step, rng, None)
+            return spool.get_contents()["distance_max"].tolist()[:2]
+
+        assert ends(dascore) == [3.6575999999999995, 3.657600000000001]
+        assert ends(daso3) == [3.6575999999999995, 3.6575999999999995]
 
 
 class TestPlanSamples:

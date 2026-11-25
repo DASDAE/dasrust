@@ -3,6 +3,7 @@ Boundary tests for the spool verbs completing the MVP slice (MV1): each
 compares daso3 with dascore at the pin.
 """
 
+import functools
 import pickle
 import shutil
 
@@ -12,6 +13,7 @@ import pytest
 from dascore.backends import _BACKENDS, ArrayAPIBackend
 from dascore.utils.namespace import SpoolNameSpace, _MethodNameSpace
 
+import daso3
 from boundary import both
 
 
@@ -195,5 +197,62 @@ class TestSetBackend:
             numpy, dask = one.set_backend("numpy"), two.set_backend(kind())
             first = (one + numpy).backend, (numpy + one.set_backend("lazy")).backend
             return first, (numpy + dask).backend
+
+        both(run)
+
+
+@functools.cache
+def _wacky_patches():
+    """Patches with uneven, descending or even labels, drawn once."""
+    wacky = dascore.get_example_patch("wacky_dim_coords_patch")  # random labels
+    return wacky, wacky.flip("time"), dascore.get_example_patch()
+
+
+def _wacky(dc, where, root):
+    """A spool of the patches of uneven, descending or even labels."""
+    patches = _wacky_patches()
+    if where == "memory":
+        own = daso3._engine.from_dascore if dc is daso3 else lambda x: x
+        return dc.spool([own(x) for x in patches])
+    pristine, work = root / "wacky", root / "wacky_work"
+    if not pristine.exists():
+        for k, patch in enumerate(patches):
+            path = pristine / f"{k}.h5"
+            dascore.write(patch.update_attrs(tag=str(k)), path, "DASDAE")
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    return dc.spool(work).update(progress=None)
+
+
+SNAPS = {
+    "time": lambda s: s.snap_coords("time"),
+    "all": lambda s: s.snap_coords(),
+    "reverse": lambda s: s.snap_coords("time", reverse=True),
+    "step": lambda s: s.snap_coords("distance", step=2),
+    "shift": lambda s: s.snap_coords("time", max_shift=0.01),
+    "unknown": lambda s: s.snap_coords("nothing"),
+    "selected": lambda s: s.select(time=(None, "2020-01-03T00:00:05")).snap_coords(),
+    "chunked": lambda s: s.snap_coords("time").chunk(time=None),
+    "then_selected": lambda s: s.snap_coords("time").select(distance=(10, 100)),
+}
+
+
+class TestSnapCoords:
+    """Each patch snapped alone as it loads, its row stating the snap."""
+
+    @pytest.mark.parametrize("name", sorted(SNAPS))
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_snapped(self, tmp_path, where, name):
+        """The snapped spool's contents and patches."""
+        both(lambda dc: SNAPS[name](_wacky(dc, where, tmp_path)))
+
+    def test_equality_and_pickle(self, tmp_path):
+        """A snapped spool differs from its source; a pickle snaps too."""
+
+        def run(dc):
+            spool = _wacky(dc, "directory", tmp_path)
+            snapped = spool.snap_coords("time")
+            again = pickle.loads(pickle.dumps(snapped))
+            return snapped == spool, snapped == again, again
 
         both(run)

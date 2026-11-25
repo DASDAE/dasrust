@@ -87,7 +87,13 @@ pub fn spool_load_coords<'py>(
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();
-    let out = of_parts(&spool.get_type(), rel, vec![(s.unbind(), rows)], origins)?;
+    let out = of_parts(
+        &spool.get_type(),
+        rel,
+        vec![(s.unbind(), rows)],
+        origins,
+        None,
+    )?;
     super::backend::keep(spool, out)
 }
 

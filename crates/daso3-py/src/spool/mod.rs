@@ -16,6 +16,7 @@ mod pickle;
 mod report;
 mod riders;
 mod select;
+mod snap;
 mod split;
 mod union;
 
@@ -500,6 +501,7 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "load_coords": riders::spool_load_coords,
         "get_unread_sources": directory::spool_unread_sources,
         "set_backend": backend::spool_set_backend,
+        "snap_coords": snap::spool_snap_coords,
     }
 }
 

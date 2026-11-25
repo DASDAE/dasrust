@@ -13,7 +13,7 @@ use crate::coords::request::{Summary, summary_coord};
 use crate::ids::digest;
 use crate::relation::defs::{Bound, Def, Defs, FloatTerms, Terms};
 use crate::relation::side::Side;
-use crate::relation::{CoordCol, Family, Relation, Resolver, Rows};
+use crate::relation::{CoordCol, Family, Relation, Resolver, Rows, strings};
 use crate::values::{DType, FloatTy};
 
 /// The scheme of a plan's output rows' source paths.
@@ -222,9 +222,14 @@ pub fn identity(
         let unknown = rel.unknown(&c.name);
         let mut codes: Vec<Option<u32>> = vec![None; n];
         let mut bare: Vec<Option<u32>> = vec![None; n];
+        // read definitions of another kind than the column's
+        let mut read: Vec<(usize, &Def)> = vec![];
         for i in (0..n).filter(|&i| c.held(i)) {
             if let Some(def) = snapped.get(&(i, c.name.clone())) {
-                codes[i] = Some(defs.code(def.clone()));
+                match def.family == c.family {
+                    true => codes[i] = Some(defs.code(def.clone())),
+                    false => read.push((i, def)),
+                }
                 continue;
             }
             let def = rel.defs.get(c.def.value(i));
@@ -278,6 +283,19 @@ pub fn identity(
             out.family = Family::Num;
             out.def = UInt32Array::from(bare);
             out.dtype = StringArray::from(vec![Some("float64"); n]);
+            coords.push(out);
+        }
+        let kinds: Vec<Family> = distinct_families(read.iter().map(|(_, d)| d.family));
+        for family in kinds {
+            let (mut def, mut dtype) = (vec![None; n], vec![None; n]);
+            for &(i, d) in read.iter().filter(|(_, d)| d.family == family) {
+                def[i] = Some(defs.code(d.clone()));
+                dtype[i] = d.dtype.clone();
+            }
+            let mut out = c.clone();
+            out.family = family;
+            out.def = UInt32Array::from(def);
+            out.dtype = strings(dtype);
             coords.push(out);
         }
     }
@@ -393,6 +411,17 @@ impl Stated {
             runs: vec![],
         })
     }
+}
+
+/// The families met, in order of first meeting.
+fn distinct_families(families: impl Iterator<Item = Family>) -> Vec<Family> {
+    let mut out = vec![];
+    for f in families {
+        if !out.contains(&f) {
+            out.push(f);
+        }
+    }
+    out
 }
 
 /// Columns of one name and family joined, each row held by one of them.

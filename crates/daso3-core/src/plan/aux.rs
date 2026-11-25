@@ -329,7 +329,13 @@ pub fn aux(
             if is_dim || fed.is_empty() {
                 continue;
             }
-            let stated = distinct(fed.iter().map(|f| dims_at(f.row).filter(|d| !d.is_empty())));
+            // a scalar's dims are stated, as none
+            let stated = distinct(fed.iter().map(|f| {
+                let c = rel.coords_named(&name).find(|c| c.held(f.row))?;
+                c.dims
+                    .is_valid(f.row)
+                    .then(|| Arc::<str>::from(c.dims.value(f.row)))
+            }));
             let dims = match stated.len() {
                 1 => stated[0].clone(),
                 _ => first.clone(),

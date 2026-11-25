@@ -1547,6 +1547,7 @@ fn concatenated<'py>(
     let first = patches[0].clone();
     let new_dim = !first_dims.contains(dim)?;
     let (data, coords, dims) = if new_dim {
+        refuse_mixed(py, &patches, "Joining patches")?;
         let arrays: Vec<Bound<'py, PyAny>> = patches
             .iter()
             .map(|p| p.getattr("data"))

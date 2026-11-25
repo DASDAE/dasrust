@@ -199,6 +199,52 @@ class TestUnknownRiders:
 
         both(run_it)
 
+    @pytest.mark.parametrize("how", ["union", "chunk"])
+    def test_read_in_another_kind(self, how):
+        """A time rider with no step, stated unknown through a union or a
+        plan, reads back as times.
+        """
+
+        def run_it(dc):
+            clock = np.datetime64("2024-01-01", "ns") + np.cumsum([0, 1, 3, 4, 9, 10])
+            coords = {"x": np.arange(6), "clock": ("x", clock)}
+            patch = dc.Patch(data=np.zeros(6), coords=coords, dims=("x",))
+            view = dc.spool([patch]).select(x=(1, 4))
+            if how == "union":
+                view = view + dc.spool([patch.update_attrs(tag="other")])
+            else:
+                view = view.chunk(x=None)
+            known = view.load_coords("clock")
+            return view.unresolved_coords, known.unresolved_coords, known.get_contents()
+
+        both(run_it)
+
+
+class TestDimsByOutput:
+    """A plan states a rider on its own members' dims (`_dims_by_output`)."""
+
+    def test_scalar_beside_a_rider(self):
+        """A label riding x in one patch is a scalar in another, apart."""
+
+        def run_it(dc):
+            x = np.arange(6)
+            one = dc.Patch(
+                data=np.zeros(6),
+                coords={"x": x, "label": ("x", np.cumsum(x) * 1.0)},
+                dims=("x",),
+                attrs={"station": "a"},
+            )
+            two = dc.Patch(
+                data=np.zeros(6),
+                coords={"x": x, "label": ((), np.array(77.0))},
+                dims=("x",),
+                attrs={"station": "b"},
+            )
+            spool = dc.spool([one, two]).chunk(x=3).select(x=(1, 4))
+            return spool.unresolved_coords, spool.get_contents()
+
+        both(run_it)
+
 
 class TestRechunkAfterRiderSelection:
     """A re-chunk after a selection on a coordinate riding the plan's

@@ -3,7 +3,7 @@
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
 [pin]
-dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
+dascore = "763bbc16661347a83883ec639de4759e0ff047bb"
 
 ["crates/daso3-core/src/coords/exact_grid.rs"]
 "dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
@@ -39,7 +39,7 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.core.coords._exact_dtype" = "778975fd7053994060367a62e0893c76"
 "dascore.core.coords._exact_run" = "09ea84a2fa81cdb56423a5c520436165"
 "dascore.core.coords._float_run" = "096f1d12e289082569d4c1cdf8ea722f"
-"dascore.core.coords._range_run" = "5b7dd8a7354787cf7e2086025a812598"
+"dascore.core.coords._range_run" = "85f5f771e61f7323bd95303d0c0a174f"
 "dascore.core.coords._fractional_grid" = "100519d2d2ba862947fed26fabfa08fb"
 "dascore.core.coords._grid_holds" = "d1a88cb9605bd678aa11d801fbf9edf4"
 "dascore.core.coords._restated" = "68c885e3abd5d9e33fbef2341a63ce3d"

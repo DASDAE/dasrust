@@ -236,7 +236,7 @@ class TestWindows:
         np.testing.assert_array_equal(values, eager(large, call))
 
 
-# What the memory test runs, in a process of its own: a 1 GB file written,
+# What the memory test runs, in a process of its own: a 256 MB file written,
 # then a chain over it, and the most resident bytes the run added.
 MEMORY = """
 import gc, sys
@@ -276,13 +276,13 @@ class TestMemory:
     """A chain's run holds about a job's input per thread, not the patch."""
 
     def test_peak_over_a_large_file(self, tmp_path):
-        """Over a 1 GB file on four threads, the run adds under 128 MB."""
-        rows, columns = 1024, 1 << 18
+        """Over a 256 MB file on two threads, the run adds under 32 MB."""
+        rows, columns = 256, 1 << 18
         script = tmp_path / "memory.py"
         script.write_text(textwrap.dedent(MEMORY))
-        env = {**os.environ, "DASO3_NUM_THREADS": "4"}
+        env = {**os.environ, "DASO3_NUM_THREADS": "2"}
         path = tmp_path / "big.h5"
         args = [sys.executable, script, path, str(rows), str(columns)]
         ran = subprocess.run(args, env=env, capture_output=True, text=True, check=True)
         assert path.stat().st_size > rows * columns * 4
-        assert int(ran.stdout) < 128 * 2**20
+        assert int(ran.stdout) < 32 * 2**20

@@ -104,6 +104,12 @@ A spool's row is a patch whose data are a lazy array, read when its data are ask
 
 Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
+### A patch of the lazy backend computes when an operation asks
+
+A spool set to the lazy backend (`set_backend("lazy")`) hands out daso3's lazy patches stating that backend, unread, as dascore's are, and `load` reads them onto the backend it computes on in both. An operation that computes data (`abs`, `pass_filter`, `mean`) reads such a patch and gives a patch in memory of the backend computed on, where dascore's records the step lazily, keeping the lazy backend, or refuses one it cannot run lazily with `LazyOperationError` unless its `numpy_fallback` setting allows the read. Windows (`select`) stay lazy in both. Computing lazily is phase K's (`docs/design/processing-compat.md` §5).
+
+Test: `tests/lazy/test_deviations.py::TestLazyBackend`.
+
 ### A lazy array fills once and holds its array read-only
 
 `np.asarray` of daso3's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.

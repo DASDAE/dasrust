@@ -135,7 +135,11 @@ pub fn union_of<'py>(
         .collect();
     let (rel, origins) = union(&taken);
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
-    of_parts(cls, rel, parts, origins)
+    let out = of_parts(cls, rel, parts, origins)?;
+    if let Some(on) = super::backend::of_union(spools)? {
+        out.setattr(pyo3::intern!(py, "_backend"), on)?;
+    }
+    Ok(out)
 }
 
 /// A union of these parts, holding `rel` (`union`'s) with each row's origin.
@@ -646,6 +650,12 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
         return Ok(true);
     }
     let check = python!(py, "dascore.utils.misc", "deep_equality_check")?;
+    let on = pyo3::intern!(py, "_backend");
+    if other.is_instance(python!(py, "dascore", "Spool")?)?
+        && spool.getattr(on)?.ne(other.getattr(on)?)?
+    {
+        return Ok(false);
+    }
     if !other.is_instance(python!(py, "dascore", "Spool")?)? {
         let mine = spool.getattr("__dict__")?;
         let theirs = other

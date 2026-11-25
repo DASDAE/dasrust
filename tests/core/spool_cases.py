@@ -429,6 +429,11 @@ def s_map(rng, case):
     return ("map", None, {})
 
 
+def s_backend(rng, case):
+    """Set the spool's backend, or unset it."""
+    return ("backend", _pick(rng, ["numpy", "lazy", None]), {})
+
+
 OPERATIONS = [
     (s_select_attr, 4),
     (s_select_time, 4),
@@ -466,6 +471,11 @@ def spool_chain(seed: int):
     if again.random() < 0.2 and case["where"] == "memory":
         at = int(again.integers(len(steps) + 1))
         steps[at:at] = s_rechunk(again, case)
+    # and the steps of the verbs added since
+    later = np.random.default_rng([seed, 6])
+    for verb in (s_backend,):
+        if later.random() < 0.15:
+            steps.insert(int(later.integers(len(steps) + 1)), verb(later, case))
     return case, steps
 
 
@@ -542,6 +552,8 @@ def _step(dc, spool, step, rng, root):
         return spool, spool.get_coverage(args, **kwargs)
     if name == "map":
         return spool, spool.map(np.sum, progress=None)
+    if name == "backend":
+        return spool.set_backend(args), None
     return _index(spool, args, rng), None
 
 
@@ -560,13 +572,25 @@ def _plan_accident(case, done, step) -> bool:
     return any(p["time"][0] == "timedelta64[ns]" for p in held)
 
 
+def _lazy_accident(done, step) -> bool:
+    """
+    Whether a step computes on patches of the lazy backend, which daso3
+    reads where dascore's stay lazy or refuse (docs/deviations.md): a map,
+    or any step once a plan's members are joined as they are handed out.
+    """
+    seen = [*done, step]
+    backends = [s[1] for s in seen if s[0] == "backend"]
+    planned = any(s[0] in ("chunk", "concatenate") for s in seen)
+    return bool(backends) and backends[-1] == "lazy" and (planned or step[0] == "map")
+
+
 def run_spool_chain(dc, case, steps, root=None):
     """Build the case's spool with dc and run the chain; every step's result."""
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
-        if _plan_accident(case, steps[:k], step):
+        if _plan_accident(case, steps[:k], step) or _lazy_accident(steps[:k], step):
             out.append(_seen(spool))
             continue
         spool, report = _step(dc, spool, step, rng, root)

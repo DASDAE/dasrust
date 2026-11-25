@@ -3,6 +3,7 @@
 //! define is a stub refusing the verb, so a verb dascore adds later
 //! arrives closed rather than running dascore's catalog code.
 
+mod backend;
 pub mod chunk;
 mod directory;
 mod frame;
@@ -384,13 +385,13 @@ fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
     }
 }
 
-/// A new spool of the spool's class holding this state.
+/// A new spool of the spool's class holding this state, on its backend.
 fn spool_of<'py>(like: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, PyAny>> {
     let py = like.py();
     let cls = like.get_type();
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (&cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
-    Ok(out)
+    backend::keep(like, out)
 }
 
 /// A spool's method: the engine function, bound to the spool it is read
@@ -457,7 +458,8 @@ impl Stub {
     }
 }
 
-fn method<'py>(py: Python<'py>, func: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+/// A function bound as a method to the object it is read from.
+pub fn method<'py>(py: Python<'py>, func: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     Ok(Bound::new(
         py,
         Method {
@@ -497,6 +499,7 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "get_coverage": report::get_coverage,
         "load_coords": riders::spool_load_coords,
         "get_unread_sources": directory::spool_unread_sources,
+        "set_backend": backend::spool_set_backend,
     }
 }
 
@@ -528,6 +531,7 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
             "unresolved_coords",
             wrap_pyfunction!(riders::unresolved_coords, py)?,
         ),
+        ("backend", wrap_pyfunction!(backend::spool_backend, py)?),
     ] {
         ns.set_item(name, property.call1((getter,))?)?;
         defined.push(name);
@@ -739,6 +743,7 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
         py,
         Patches {
             state: s.unbind(),
+            backend: backend::of(spool)?.map(Bound::unbind),
             rows: rel,
             cold,
             next: Mutex::new(0),
@@ -751,6 +756,8 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
 #[pyclass(module = "daso3._engine")]
 pub struct Patches {
     state: Py<State>,
+    /// The backend the spool hands its patches out on.
+    backend: Option<Py<PyAny>>,
     /// The rows read, or for a cold spool none, its patches as given.
     rows: Option<Arc<daso3_core::relation::Relation>>,
     cold: Option<Vec<Py<PyAny>>>,
@@ -770,6 +777,7 @@ impl Patches {
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.state)?;
+        visit.call(&self.backend)?;
         for p in self.cold.iter().flatten() {
             visit.call(p)?;
         }
@@ -777,6 +785,7 @@ impl Patches {
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let backend = self.backend.as_ref().map(|b| b.bind(py));
         loop {
             let index = {
                 let mut next = locked(&self.next);
@@ -787,14 +796,19 @@ impl Patches {
             let rows = match (&self.rows, &self.cold) {
                 (Some(rows), _) => rows,
                 (None, cold) => {
-                    let found = cold.as_ref().and_then(|c| c.get(index));
-                    return Ok(found.map(|p| p.clone_ref(py)));
+                    let Some(found) = cold.as_ref().and_then(|c| c.get(index)) else {
+                        return Ok(None);
+                    };
+                    let patch = backend::handed_out(backend, || Ok(found.bind(py).clone()))?;
+                    return Ok(Some(patch.unbind()));
                 }
             };
             if index >= rows.len() {
                 return Ok(None);
             }
-            match load::presented(py, self.state.get(), rows, index) {
+            match backend::handed_out(backend, || {
+                load::presented(py, self.state.get(), rows, index)
+            }) {
                 Ok(p) => return Ok(Some(p.unbind())),
                 Err(e) if e.is_instance_of::<PyIndexError>(py) && load::missing(py, &e)? => {
                     let msg = format!(
@@ -848,9 +862,20 @@ fn spool_getitem<'py>(
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
     let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
+    let on = backend::of(spool)?;
+    backend::handed_out(on.as_ref(), || at_position(py, s.get(), item, index))
+}
+
+/// The patch at a position of the spool, as its source holds it.
+fn at_position<'py>(
+    py: Python<'py>,
+    s: &State,
+    item: &Bound<'py, PyAny>,
+    index: i64,
+) -> PyResult<Bound<'py, PyAny>> {
     let out_of_bounds =
         || PyIndexError::new_err(format!("index of [{}] is out of bounds for spool.", item));
-    if let Some((live, given)) = s.get().cold() {
+    if let Some((live, given)) = s.cold() {
         let n = given.len() as i64;
         let at = if index < 0 { index + n } else { index };
         let path = (0..n).contains(&at).then(|| &given[at as usize]);
@@ -858,20 +883,20 @@ fn spool_getitem<'py>(
             .map(|p| live.patches[p].bind(py).clone())
             .ok_or_else(out_of_bounds);
     }
-    if let Some(found) = by_position(py, s.get(), index)? {
+    if let Some(found) = by_position(py, s, index)? {
         return found.ok_or_else(out_of_bounds);
     }
-    let rel = s.get().read_rows(py)?;
-    let n = if s.get().view.is_realized() {
+    let rel = s.read_rows(py)?;
+    let n = if s.view.is_realized() {
         rel.len() as i64
     } else {
-        s.get().engine(py, |v| v.len())? as i64
+        s.engine(py, |v| v.len())? as i64
     };
     let at = if index < 0 { index + n } else { index };
     if at < 0 || at >= rel.len() as i64 {
         return Err(out_of_bounds());
     }
-    load::presented(py, s.get(), &rel, at as usize)
+    load::presented(py, s, &rel, at as usize)
 }
 
 /// A read by position of a directory's rows not read yet: the row's id,

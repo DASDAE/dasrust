@@ -917,7 +917,7 @@ fn loaded<'py>(
                 return Err(dascore(py, "MissingPatchError", msg));
             }
         }
-        patches.push(patch);
+        patches.push(super::backend::of_the_spool(patch)?);
     }
     Ok(patches)
 }
@@ -1646,7 +1646,7 @@ fn on_first_backend<'py>(
     if backend.is_none() {
         return Ok(out);
     }
-    out.call_method1("_with_backend", (backend,))
+    super::backend::on(out, &backend)
 }
 
 /// The coordinates riding the dimension, each joined along it as its

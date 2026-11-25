@@ -52,6 +52,27 @@ pub fn patch_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     }
 }
 
+/// Return the patch with its data read into memory, keeping its id; one the
+/// lazy backend holds is read onto the backend it computes on, as dascore's
+/// lazy patch is.
+///
+/// See <https://dascore.org/api/dascore/core/patch/Patch.html#load>.
+#[pyfunction]
+pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
+    let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    if data.is_instance_of::<LazyArray>()
+        && backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
+    {
+        let compute = backend.getattr("compute")?;
+        return patch.call_method1(pyo3::intern!(py, "_with_backend"), (compute,));
+    }
+    python!(py, "dascore", "Patch")?
+        .getattr("load")?
+        .call1((patch,))
+}
+
 /// A dascore patch method run with the patch's lazy data handed to its
 /// kernel unread, so the step-1 windows, transposes, squeezes and new axes
 /// of length 1 it takes compose on the recipe; anything else reads them.

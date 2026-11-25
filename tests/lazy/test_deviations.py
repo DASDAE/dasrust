@@ -6,14 +6,15 @@ import pickle
 import dascore
 import numpy as np
 import pytest
-from dascore.backends import LazyBackend, reading_onto
+from dascore.backends import LazyBackend, NumpyBackend, reading_onto
 from dascore.core.source import ArraySource
-from dascore.exceptions import PatchError
+from dascore.exceptions import LazyOperationError, PatchError
 from dascore.lazy.array import LazyArray as DascoreLazyArray
 from dascore.lazy.recipe import Recipe
+from dascore.utils.downloader import fetch
 
 import daso3
-from boundary import both
+from boundary import assert_same, both, run
 from daso3.lazy.array import LazyArray
 from h5edits import edited, set_attr
 
@@ -105,3 +106,24 @@ class TestZeroWidthText:
             np.asarray(DascoreLazyArray(recipe))
         out = np.asarray(LazyArray(recipe))
         assert out.dtype == np.dtype("U1") and out.tolist() == ["1"] * 3
+
+
+class TestLazyBackend:
+    """A patch a spool set to the lazy backend hands out."""
+
+    def test_operations_read_it(self):
+        """An operation computing data reads it, giving a patch in memory of
+        the backend computed on; dascore's keeps the step lazy, or refuses
+        one it cannot run lazily.
+        """
+        path = fetch("example_dasdae_event_1.h5")
+        ours = daso3.spool(path).set_backend("lazy")[0]
+        theirs = dascore.spool(path).set_backend("lazy")[0]
+        assert ours.backend == theirs.backend == LazyBackend()
+        assert theirs.abs().backend == LazyBackend()
+        assert ours.abs().backend == NumpyBackend()
+        assert_same(run(lambda: theirs.abs().load()), run(lambda: ours.abs()))
+        with pytest.raises(LazyOperationError):
+            theirs.mean("time")
+        mean = theirs.load().mean("time")
+        assert_same(run(lambda: mean), run(lambda: ours.mean("time")))

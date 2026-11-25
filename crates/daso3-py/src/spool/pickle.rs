@@ -145,7 +145,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
             None => dir.root.to_string_lossy().to_string(),
         };
         let args = (cls, "path", path);
-        return PyTuple::new(py, [restorer(py)?, args.into_pyobject(py)?.into_any()]);
+        return reduced(spool, args.into_pyobject(py)?.into_any());
     }
     let args = (
         &cls,
@@ -154,7 +154,22 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         s.residuals.bind(py),
         source(py, &cls, s)?,
     );
-    PyTuple::new(py, [restorer(py)?, args.into_pyobject(py)?.into_any()])
+    reduced(spool, args.into_pyobject(py)?.into_any())
+}
+
+/// The restorer and its arguments, and the backend the spool was set to,
+/// which restoring puts back.
+fn reduced<'py>(
+    spool: &Bound<'py, PyAny>,
+    args: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let py = spool.py();
+    let Some(on) = super::backend::of(spool)? else {
+        return PyTuple::new(py, [restorer(py)?, args]);
+    };
+    let kept = PyDict::new(py);
+    kept.set_item("_backend", on)?;
+    PyTuple::new(py, [restorer(py)?, args, kept.into_any()])
 }
 
 /// The refusal of a pickle that holds no spool.

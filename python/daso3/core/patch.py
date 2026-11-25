@@ -11,7 +11,6 @@ import dascore
 from dascore.core import provider
 
 from daso3 import _engine
-from daso3._engine import Lazily
 
 provider.NumericCoordLike.register(_engine.NumericCoord)
 provider.CoordManagerLike.register(_engine.CoordManager)
@@ -38,14 +37,15 @@ class Patch(dascore.Patch, PatchMeta):
     """
 
     data = property(_engine.patch_data)
-    select = Lazily(dascore.Patch.select)
-    unselect = Lazily(dascore.Patch.unselect)
-    order = Lazily(dascore.Patch.order)
-    isel = Lazily(dascore.Patch.isel)
-    sel = Lazily(dascore.Patch.sel)
-    transpose = Lazily(dascore.Patch.transpose)
-    squeeze = Lazily(dascore.Patch.squeeze)
-    append_dims = Lazily(dascore.Patch.append_dims)
+    load = _engine.patch_load
+    select = _engine.Lazily(dascore.Patch.select)
+    unselect = _engine.Lazily(dascore.Patch.unselect)
+    order = _engine.Lazily(dascore.Patch.order)
+    isel = _engine.Lazily(dascore.Patch.isel)
+    sel = _engine.Lazily(dascore.Patch.sel)
+    transpose = _engine.Lazily(dascore.Patch.transpose)
+    squeeze = _engine.Lazily(dascore.Patch.squeeze)
+    append_dims = _engine.Lazily(dascore.Patch.append_dims)
 
     def drop_data(self):
         """Return this patch's metadata, as daso3's PatchMeta."""

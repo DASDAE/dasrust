@@ -58,9 +58,17 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
             return Err(dascore(py, "InsufficientMemoryError", msg));
         }
     }
+    // everything is read, so a lazy backend's patches are read onto the
+    // backend it computes on
+    let mut reader = spool.clone();
+    if let Some(on) = super::backend::of(spool)?
+        && on.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
+    {
+        reader = reader.call_method1("set_backend", (on.getattr("compute")?,))?;
+    }
     let patches = PyList::empty(py);
     let mut seen = std::collections::HashSet::new();
-    for patch in spool.try_iter()? {
+    for patch in reader.try_iter()? {
         let patch = patch?.call_method0("load")?;
         let key: String = patch.getattr("_instance_id")?.str()?.extract()?;
         let patch = if seen.contains(&key) {

@@ -3,10 +3,13 @@ Boundary tests for the spool verbs completing the MVP slice (MV1): each
 compares daso3 with dascore at the pin.
 """
 
+import pickle
 import shutil
 
 import dascore
+import numpy as np
 import pytest
+from dascore.backends import _BACKENDS, ArrayAPIBackend
 from dascore.utils.namespace import SpoolNameSpace, _MethodNameSpace
 
 from boundary import both
@@ -73,3 +76,124 @@ class TestUnreadSources:
         path = _fresh(tmp_path) / "patch.h5"
         both(lambda dc: dc.spool(path).get_unread_sources())
         both(lambda dc: dc.spool([dc.get_example_patch()]).get_unread_sources())
+
+
+def _halves(dc, second_on=None):
+    """The example patch in two halves along time, the second's data made
+    by `second_on` where given.
+    """
+    patch = dc.get_example_patch()
+    time = patch.get_coord("time")
+    first = patch.select(time=(None, time[50]))
+    second = patch.select(time=(time[51], None))
+    if second_on is not None:
+        second = second.update(data=second_on(np.asarray(second.data)))
+    return first, second
+
+
+def _directory(dc, root):
+    """A spool of the example spool's files, copied afresh from the same
+    files for each library, so paths, stats and ids are alike.
+    """
+    pristine, work = root / "pristine", root / "work"
+    if not pristine.exists():
+        spool = dascore.get_example_spool()
+        dascore.examples.spool_to_directory(spool, pristine)
+        (pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    return dc.spool(work).update(progress=None)
+
+
+@pytest.fixture
+def dask_backend():
+    """A backend of dask arrays, registered for the test alone."""
+    dask = pytest.importorskip("dask.array")
+
+    class Dask(ArrayAPIBackend):
+        name = "mv1_dask"
+        array_type = "dask.array.Array"
+        module = "dask.array"
+
+    yield Dask, dask
+    _BACKENDS.pop(Dask.name)
+
+
+VIEWS = {
+    "select": lambda s: s.select(time=(None, "2020-01-03T00:00:05")),
+    "sort": lambda s: s.sort("time"),
+    "slice": lambda s: s[1:],
+    "chunk": lambda s: s.chunk(time=3),
+    "concatenate": lambda s: s.concatenate(time=None),
+    "split": lambda s: next(iter(s.split(size=1))),
+}
+
+
+class TestSetBackend:
+    """A spool set to a backend hands its patches out on it (#1737)."""
+
+    @pytest.mark.parametrize("backend", ["numpy", "lazy", None])
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_handed_out(self, tmp_path, backend, where):
+        """Each patch, by position or iteration, is on the backend."""
+
+        def run(dc):
+            spool = dc.get_example_spool()
+            if where == "directory":
+                spool = _directory(dc, tmp_path)
+            out = spool.set_backend(backend)
+            return out.backend, out, out[0].backend, out[-1].load()
+
+        both(run)
+
+    @pytest.mark.parametrize("name", sorted(VIEWS))
+    def test_views_keep_it(self, tmp_path, name):
+        """Every view and plan of the spool keeps its backend."""
+
+        def run(dc):
+            out = VIEWS[name](_directory(dc, tmp_path).set_backend("numpy"))
+            return out.backend, out
+
+        both(run)
+
+    def test_refused(self):
+        """A name nothing registered is refused at once."""
+        both(lambda dc: dc.get_example_spool().set_backend("dask"))
+        both(lambda dc: dc.get_example_spool().set_backend("lazy[lazy]"))
+
+    def test_load(self, tmp_path):
+        """A lazy spool loads onto the backend it computes on."""
+        both(lambda dc: _directory(dc, tmp_path).set_backend("lazy").load())
+
+    def test_equality_and_pickle(self, tmp_path):
+        """Spools on different backends differ; a pickle keeps it."""
+
+        def run(dc):
+            spool = _directory(dc, tmp_path)
+            numpy = spool.set_backend("numpy")
+            again = pickle.loads(pickle.dumps(numpy))
+            return spool == numpy, numpy == numpy.set_backend("numpy"), again.backend
+
+        both(run)
+
+    def test_members_put_on_it_first(self, dask_backend):
+        """Members of other libraries are put on the spool's before joining."""
+        _, dask = dask_backend
+
+        def run(dc):
+            spool = dc.spool(_halves(dc, dask.from_array))
+            return spool.set_backend("numpy").chunk(time=None)[0]
+
+        both(run)
+
+    def test_union(self, dask_backend):
+        """A union is on its operands' first backend; mixed libraries raise."""
+        kind, _ = dask_backend
+
+        def run(dc):
+            one, two = (dc.spool([x]) for x in _halves(dc))
+            numpy, dask = one.set_backend("numpy"), two.set_backend(kind())
+            first = (one + numpy).backend, (numpy + one.set_backend("lazy")).backend
+            return first, (numpy + dask).backend
+
+        both(run)

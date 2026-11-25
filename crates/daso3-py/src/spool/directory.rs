@@ -310,7 +310,7 @@ pub fn spool_update<'py>(
         // sniffed again: the file may now hold another version
         let cls = spool.get_type();
         let path = python!(py, "pathlib", "Path")?.call1((file,))?;
-        return file_spool(cls.as_any(), &path);
+        return super::backend::keep(spool, file_spool(cls.as_any(), &path)?);
     }
     let progress = progress.or(PyString::new(py, "standard").into_any());
     let progress =

@@ -1078,3 +1078,14 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 
 ["crates/daso3-core/src/index/base.rs::unread_sources"]
 "dascore.io.index.backend.SQLiteIndexBackend.unread_sources" = "c1cd2b36a44fd7e5dcd6d4041e306a78"
+
+["crates/daso3-py/src/spool/backend.rs"]
+"dascore.core.spool.Spool.backend" = "f922d755f972e00033601beb3853f9c9"
+"dascore.core.spool.Spool.set_backend" = "e56652d3f0334baa326b032a873d103b"
+"dascore.core.spool.Spool._handed_out" = "a2ba83d8b869a4788f8faec60d11b3a6"
+"dascore.core.spool.Spool._union" = "78ccda1944c586ed8d5c26f0c7a4e39d"
+"dascore.utils.patch_assembly._of_the_spool" = "8933d51314ffc533192c34cc7eebabcd"
+"dascore.core.patch.Patch._with_backend" = "034c13060e01a982806104407e4ca023"
+
+["crates/daso3-py/src/patch.rs::patch_load"]
+"dascore.core.patch.Patch.load" = "f0aac2189be9a01f7d9b44ed48dcb050"

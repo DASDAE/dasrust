@@ -3,6 +3,7 @@ Boundary tests for the spool verbs completing the MVP slice (MV1): each
 compares daso3 with dascore at the pin.
 """
 
+import functools
 import pickle
 import shutil
 
@@ -12,7 +13,9 @@ import pytest
 from dascore.backends import _BACKENDS, ArrayAPIBackend
 from dascore.utils.namespace import SpoolNameSpace, _MethodNameSpace
 
+import daso3
 from boundary import both
+from core.spool_cases import _read_now
 
 
 def _fresh(root):
@@ -190,10 +193,263 @@ class TestSetBackend:
         """A union is on its operands' first backend; mixed libraries raise."""
         kind, _ = dask_backend
 
-        def run(dc):
+        def spools(dc):
             one, two = (dc.spool([x]) for x in _halves(dc))
-            numpy, dask = one.set_backend("numpy"), two.set_backend(kind())
-            first = (one + numpy).backend, (numpy + one.set_backend("lazy")).backend
-            return first, (numpy + dask).backend
+            return one, one.set_backend("numpy"), two.set_backend(kind())
+
+        def first(dc):
+            one, numpy, _ = spools(dc)
+            return (one + numpy).backend, (numpy + one.set_backend("lazy")).backend
+
+        both(first)
+        out = both(lambda dc: (spools(dc)[1] + spools(dc)[2]).backend)
+        assert out.error is not None
+
+
+@functools.cache
+def _wacky_patches():
+    """Patches with uneven, descending or even labels, drawn once."""
+    wacky = dascore.get_example_patch("wacky_dim_coords_patch")  # random labels
+    return wacky, wacky.flip("time"), dascore.get_example_patch()
+
+
+def _wacky_dir(root):
+    """The uneven patches' files, copied afresh, with no index."""
+    pristine, work = root / "wacky", root / "wacky_work"
+    if not pristine.exists():
+        for k, patch in enumerate(_wacky_patches()):
+            path = pristine / f"{k}.h5"
+            dascore.write(patch.update_attrs(tag=str(k)), path, "DASDAE")
+    shutil.rmtree(work, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    return work
+
+
+def _wacky(dc, where, root):
+    """A spool of the patches of uneven, descending or even labels."""
+    if where == "memory":
+        own = daso3._engine.from_dascore if dc is daso3 else lambda x: x
+        return dc.spool([own(x) for x in _wacky_patches()])
+    return dc.spool(_wacky_dir(root)).update(progress=None)
+
+
+SNAPS = {
+    "time": lambda s: s.snap_coords("time"),
+    "all": lambda s: s.snap_coords(),
+    "reverse": lambda s: s.snap_coords("time", reverse=True),
+    "step": lambda s: s.snap_coords("distance", step=2),
+    "shift": lambda s: s.snap_coords("time", max_shift=0.01),
+    "unknown": lambda s: s.snap_coords("nothing"),
+    "selected": lambda s: s.select(time=(None, "2020-01-03T00:00:05")).snap_coords(),
+    "chunked": lambda s: s.snap_coords("time").chunk(time=None),
+    "then_selected": lambda s: s.snap_coords("time").select(distance=(10, 100)),
+}
+
+
+class TestSnapCoords:
+    """Each patch snapped alone as it loads, its row stating the snap."""
+
+    @pytest.mark.parametrize("name", sorted(SNAPS))
+    @pytest.mark.parametrize("where", ["memory", "directory"])
+    def test_snapped(self, tmp_path, where, name):
+        """The snapped spool's contents and patches."""
+        both(lambda dc: SNAPS[name](_wacky(dc, where, tmp_path)))
+
+    def test_equality_and_pickle(self, tmp_path):
+        """A snapped spool differs from its source; a pickle snaps too."""
+
+        def run(dc):
+            spool = _wacky(dc, "directory", tmp_path)
+            snapped = spool.snap_coords("time")
+            again = pickle.loads(pickle.dumps(snapped))
+            return snapped == spool, snapped == again, again
+
+        both(run)
+
+
+def _options_area(root):
+    """The example spool's files and an empty side folder, made anew, so
+    each library starts from the same files.
+    """
+    pristine, work, side = root / "pristine", root / "work", root / "side"
+    if not pristine.exists():
+        dascore.examples.spool_to_directory(dascore.get_example_spool(), pristine)
+        (pristine / ".dascore_index.sqlite3").unlink(missing_ok=True)
+    for folder in (work, side):
+        shutil.rmtree(folder, ignore_errors=True)
+    shutil.copytree(pristine, work)
+    side.mkdir()
+    return work, side
+
+
+def _file(work):
+    return sorted(work.rglob("*.hdf5"))[0]
+
+
+def _read_only(dc, work, **kwargs):
+    """The directory's index built, then opened read-only."""
+    dc.spool(work).update(progress=None)
+    return dc.spool(index=work / ".dascore_index.sqlite3", **kwargs)
+
+
+OPTIONS = {
+    "snap_false": lambda dc, w, s: _read_now(dc.spool(w, snap=False)),
+    "snap_time": lambda dc, w, s: _read_now(dc.spool(w, snap="time")),
+    "snap_changed": lambda dc, w, s: (
+        len(dc.spool(w, snap="time")),
+        _read_now(dc.spool(w)),
+    ),
+    "dir_unknown": lambda dc, w, s: dc.spool(w, file_format="DASDAE"),
+    "index": lambda dc, w, s: (
+        _read_now(dc.spool(w, index=s / "index.sqlite3")),
+        sorted(x.name for x in s.iterdir()),
+        (w / ".dascore_index.sqlite3").exists(),
+    ),
+    "index_path": lambda dc, w, s: _read_now(dc.spool(w, index_path=s / "i.sqlite3")),
+    "index_and_path": lambda dc, w, s: dc.spool(w, index=s / "a", index_path=s / "b"),
+    "read_only": lambda dc, w, s: _read_now(_read_only(dc, w)),
+    "read_only_unread": lambda dc, w, s: _read_only(dc, w).get_unread_sources(),
+    "read_only_update": lambda dc, w, s: _read_only(dc, w).update(),
+    "read_only_snap": lambda dc, w, s: _read_only(dc, w, snap="time"),
+    "read_only_missing": lambda dc, w, s: dc.spool(index=s / "none.sqlite3"),
+    "index_of_patch": lambda dc, w, s: dc.spool(dc.get_example_patch(), index=s / "i"),
+    "index_of_file": lambda dc, w, s: dc.spool(_file(w), index=s / "i"),
+    "index_unknown": lambda dc, w, s: dc.spool(w, index=s / "i", bogus=1),
+    "file_format": lambda dc, w, s: _read_now(
+        dc.spool(_file(w), file_format="DASDAE", file_version="1")
+    ),
+    "file_wrong": lambda dc, w, s: dc.spool(_file(w), file_format="TDMS"),
+    "file_snap": lambda dc, w, s: _read_now(dc.spool(_file(w), snap=False)),
+    "file_update": lambda dc, w, s: _read_now(dc.spool(_file(w), snap=False).update()),
+    "patch": lambda dc, w, s: dc.spool(dc.get_example_patch(), snap=False),
+    "patches": lambda dc, w, s: dc.spool([dc.get_example_patch()], snap=False),
+    "paths": lambda dc, w, s: _read_now(dc.spool([_file(w)], file_format="DASDAE")),
+    "nothing": lambda dc, w, s: dc.spool(None, snap=False),
+}
+
+
+class TestSpoolOptions:
+    """dc.spool's index and options, as dascore's dispatch passes them on."""
+
+    @pytest.mark.parametrize("name", sorted(OPTIONS))
+    def test_option(self, tmp_path, name):
+        """Each option, or its refusal."""
+
+        def run(dc):
+            work, side = _options_area(tmp_path)
+            with dascore.config_context(directory_index_map_dir=side / "map"):
+                return OPTIONS[name](dc, work, side)
+
+        both(run)
+
+    @pytest.mark.parametrize("how", ["snap", "read_only"])
+    def test_pickle(self, tmp_path, how):
+        """A pickle reopens the directory as it was opened."""
+
+        def run(dc):
+            work, _ = _options_area(tmp_path)
+            spool = dc.spool(work, snap=False).update(progress=None)
+            if how == "read_only":
+                spool = dc.spool(index=work / ".dascore_index.sqlite3", snap=False)
+            again = [pickle.loads(pickle.dumps(x)) for x in (spool, spool[1:])]
+            return [_read_now(x) for x in again]
+
+        both(run)
+
+    @pytest.mark.parametrize("snap", [None, "time", False])
+    def test_uneven_files_under_a_snap(self, tmp_path, snap):
+        """Files of uneven labels are scanned and read under the snap given."""
+        both(lambda dc: _read_now(dc.spool(_wacky_dir(tmp_path), snap=snap)))
+
+
+def _uneven(dc):
+    """A spool of one patch whose distance labels are off a step."""
+    patch = dc.get_example_patch().select(distance=(0, 2), samples=True)
+    return dc.spool([patch.update_coords(distance=[0.0, 1.1, 2.0])])
+
+
+class TestReviewMv1:
+    """The counterpart review's accepted findings, each against dascore."""
+
+    def test_snap_of_a_snap(self):
+        """A second snap reads the coordinates the first one states."""
+        both(
+            lambda dc: (
+                _uneven(dc)
+                .snap_coords("distance", step=1)
+                .snap_coords("distance", step=1, max_shift=0)
+            )
+        )
+
+    def test_snaps_compare_as_they_load(self):
+        """Spools snapped differently are not equal; alike, they are."""
+
+        def run(dc):
+            spool = dc.spool([dc.get_example_patch()])
+            one, two = spool.snap_coords("distance"), spool.snap_coords("distance")
+            return one == spool.snap_coords("distance", reverse=True), one == two
+
+        both(run)
+
+    def test_computed_spools_refuse_updates(self, tmp_path):
+        """A snapped, chunked or added spool is no root to update."""
+
+        def run(dc):
+            spool = _directory(dc, tmp_path)
+            made = [spool.snap_coords("time"), spool.chunk(time=None), spool + spool]
+            return [run_it(x.update) for x in made]
+
+        def run_it(call):
+            try:
+                call()
+            except Exception as exc:
+                return type(exc).__name__, str(exc)
+            return "updated"
+
+        both(run)
+
+    def test_paths(self, tmp_path):
+        """Snapped and restated views keep the spool's path; read-only has none."""
+
+        def run(dc):
+            spool = _directory(dc, tmp_path)
+            restated = spool.select(time=(None, "2020-01-03T00:00:05")).load_coords(
+                "time"
+            )
+            read_only = dc.spool(index=spool.spool_path / ".dascore_index.sqlite3")
+            return (
+                spool.snap_coords("time").spool_path,
+                restated.spool_path,
+                read_only.spool_path,
+            )
+
+        both(run)
+
+    def test_pickle_keeps_a_custom_index(self, tmp_path):
+        """A directory indexed elsewhere reopens from that index."""
+
+        def run(dc):
+            work, side = _options_area(tmp_path)
+            with dascore.config_context(directory_index_map_dir=side / "map"):
+                first = sorted(work.rglob("*.hdf5"))[0]
+                dc.spool(work).update(progress=None)
+                shutil.copy2(first, work / "extra.hdf5")
+                spool = dc.spool(work, index=side / "custom.sqlite3").update(
+                    progress=None
+                )
+                return len(pickle.loads(pickle.dumps(spool)))
+
+        both(run)
+
+    def test_pickle_keeps_max_shift(self, tmp_path):
+        """A read-only spool opened under another max_shift reopens under it."""
+
+        def run(dc):
+            work, _ = _options_area(tmp_path)
+            with dascore.config_context(max_shift=0.1):
+                dc.spool(work).update(progress=None)
+                spool = dc.spool(index=work / ".dascore_index.sqlite3")
+                dumped = pickle.dumps(spool)
+            return _read_now(pickle.loads(dumped))
 
         both(run)

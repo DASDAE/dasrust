@@ -506,7 +506,7 @@ impl Reads {
 /// where no selection, the spool's or one `whole` stands for, names another
 /// coordinate; a union's row as its part's. None where the row holds no
 /// `name` read alone.
-fn read_coords<'py>(
+pub(super) fn read_coords<'py>(
     py: Python<'py>,
     s: &State,
     rel: &Relation,
@@ -524,7 +524,13 @@ fn read_coords<'py>(
         Source::Union(u) => {
             let origin = u.origins[(rel.rows.patch_row.value(i) - 1) as usize];
             let (part, rows) = &u.parts[origin.part];
-            read_coords(py, part.get(), rows, origin.row, name, whole)?
+            // a snap takes the whole coordinates, snapped as the row loads
+            let whole = whole || u.snap.is_some();
+            let found = read_coords(py, part.get(), rows, origin.row, name, whole)?;
+            match (&u.snap, found) {
+                (Some(snap), Some(coords)) => Some(snapped(py, snap.bind(py), coords)?),
+                (_, found) => found,
+            }
         }
         _ => {
             return super::load::patch(py, s, rel, i)?
@@ -537,6 +543,34 @@ fn read_coords<'py>(
     };
     let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
     select.call1((coords, residuals)).map(Some)
+}
+
+/// Coordinates snapped as a `snap_coords` view snaps its rows' patches: the
+/// names it gives (every dimension where none) the coordinates hold, its
+/// warnings left to the load.
+fn snapped<'py>(
+    py: Python<'py>,
+    snap: &Bound<'py, PyTuple>,
+    coords: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (names, kwargs) = snap.extract::<(Bound<'py, PyTuple>, Bound<'py, PyDict>)>()?;
+    let dims = coords.getattr("dims")?;
+    let given: Vec<Bound<'py, PyAny>> = match names.is_empty() {
+        true => dims.try_iter()?.collect::<PyResult<_>>()?,
+        false => names.iter().collect(),
+    };
+    let mut held = vec![];
+    for name in given {
+        if dims.contains(&name)? {
+            held.push(name);
+        }
+    }
+    let quiet = python!(py, "dascore.utils.misc", "suppress_warnings")?
+        .call1((py.get_type::<pyo3::exceptions::PyUserWarning>(),))?;
+    let out = crate::py::within(&quiet, |_| {
+        coords.call_method("snap", PyTuple::new(py, held)?, Some(&kwargs))
+    })?;
+    out.get_item(0)
 }
 
 /// Whether a plan's outputs are recovered projected to `projection`: its

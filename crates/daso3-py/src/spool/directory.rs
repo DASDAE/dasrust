@@ -11,6 +11,7 @@ use daso3_core::index::records::Source as Record;
 use daso3_core::index::schema::INDEX_NAME;
 use daso3_core::index::update::{self, Update};
 use daso3_core::index::{ingest, order, write};
+use daso3_core::values::text::py_float;
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
@@ -29,7 +30,7 @@ fn max_shift(py: Python<'_>) -> PyResult<f64> {
 }
 
 /// The index file of a directory, by dascore's rules.
-fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
+pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let unit = python!(py, "dascore.io.index.indexer", "is_directory_format")?
         .call1((root,))?
@@ -62,16 +63,44 @@ fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     Ok(expected)
 }
 
-/// A spool over a directory's index; the index is brought up to date when
-/// its rows are first read, as dascore's is.
-pub fn directory_spool<'py>(cls: &Bound<'py, PyAny>, root: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+/// The JSON an index records a snap as (`snap_text`).
+fn snap_text(snap: &Bound<'_, PyAny>) -> PyResult<String> {
+    python!(snap.py(), "dascore.io.index.indexer", "snap_text")?
+        .call1((snap,))?
+        .extract()
+}
+
+/// A spool over a directory's index, kept at `index` where given (and
+/// recorded in the index map, as dascore's indexer records a custom one),
+/// its files read under `snap`; the index is brought up to date when its
+/// rows are first read, as dascore's is.
+pub fn directory_spool<'py>(
+    cls: &Bound<'py, PyAny>,
+    root: PathBuf,
+    index: Option<&Bound<'py, PyAny>>,
+    snap: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let path = index_path(py, &root)?;
+    let path = match index {
+        Some(given) => {
+            let given = python!(py, "pathlib", "Path")?
+                .call1((given,))?
+                .call_method0("absolute")?;
+            let map_dir = python!(py, "dascore", "get_config")?
+                .call0()?
+                .getattr("directory_index_map_dir")?;
+            python!(py, "dascore.io.index.indexer", "_set_mapped_index_path")?
+                .call1((&root, &given, map_dir))?;
+            given.extract()?
+        }
+        None => index_path(py, &root)?,
+    };
     let version: String = python!(py, "dascore", "__version__")?.extract()?;
     let shift = max_shift(py)?;
+    let text = snap_text(snap)?;
     let fresh = Fresh {
         version: &version,
-        snap: "null",
+        snap: &text,
         max_shift: shift,
     };
     let dir = py
@@ -103,7 +132,7 @@ pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<bool> {
         .syncing
         .lock_py_attached(py)
         .unwrap_or_else(|e| e.into_inner());
-    let mut host = PyHost::new(py, dir.decode.1);
+    let mut host = PyHost::of(py, dir)?;
     update::ensure_updated(dir, &mut host).map_err(|e| to_py(py, e, None))
 }
 
@@ -135,10 +164,14 @@ fn scopes<'py>(root: &Path, paths: Bound<'py, PyAny>) -> PyResult<Vec<(String, S
         .collect()
 }
 
-/// A spool over one file, scanned now into an index of its own in memory.
+/// A spool over one file, scanned now into an index of its own in memory,
+/// as the format and version `found` name it, its patches read under
+/// `snap`.
 pub fn file_spool<'py>(
     cls: &Bound<'py, PyAny>,
     path: &Bound<'py, PyAny>,
+    found: (String, String),
+    snap: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let exists = path.call_method0("exists")?.is_truthy()?;
@@ -148,8 +181,7 @@ pub fn file_spool<'py>(
             path.str()?
         )));
     }
-    let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
-    let (format, version): (String, String) = found.extract()?;
+    let (format, version) = found;
     let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
         .call1((path,))?
         .extract()?;
@@ -157,7 +189,11 @@ pub fn file_spool<'py>(
     // unmeasured rather than promised
     let stats = python!(py, "dascore.io.index.indexer", "scan_unit_stats")?;
     let before: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
-    let native = crate::io::ingest::file_record(py, path, &local, &format, &version)?;
+    // a kernel reads a file under its format's default snap
+    let native = match snap.is_none() {
+        true => crate::io::ingest::file_record(py, path, &local, &format, &version)?,
+        false => None,
+    };
     let summaries = match &native {
         Some(_) => None,
         None => {
@@ -165,7 +201,7 @@ pub fn file_spool<'py>(
             kwargs.set_item("file_format", &format)?;
             kwargs.set_item("file_version", &version)?;
             kwargs.set_item("progress", py.None())?;
-            kwargs.set_item("snap", py.None())?;
+            kwargs.set_item("snap", snap)?;
             Some(python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))?)
         }
     };
@@ -200,9 +236,10 @@ pub fn file_spool<'py>(
     };
     let shift = max_shift(py)?;
     let version_text: String = python!(py, "dascore", "__version__")?.extract()?;
+    let text = snap_text(snap)?;
     let fresh = Fresh {
         version: &version_text,
-        snap: "null",
+        snap: &text,
         max_shift: shift,
     };
     let root = local.parent().map_or_else(PathBuf::new, Path::to_path_buf);
@@ -231,12 +268,15 @@ pub fn file_spool<'py>(
         initial_done: true,
         reset: false,
     });
-    // each source read under the decode its format gives by default
+    // each source read under the snap given, else its format's default
     let snaps = PyDict::new(py);
     for record in &records {
         let io = crate::io::fiberio(py, &record.format, &record.version)?;
-        let snap = crate::io::eligible::default_snap(&io)?;
-        snaps.set_item(&record.path, snap)?;
+        let read = match snap.is_none() {
+            true => crate::io::eligible::default_snap(&io)?,
+            false => snap.clone(),
+        };
+        snaps.set_item(&record.path, read)?;
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("snaps", snaps)?;
@@ -264,10 +304,95 @@ pub fn spool_unread_sources<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     }
     ensure(py, dir)?;
     let stored = dir.unread_sources().map_err(|e| to_py(py, e, None))?;
-    let root = python!(py, "pathlib", "Path")?.call1((&dir.root,))?;
+    // a read-only index's rows resolve against its root as a UPath
+    let root = match dir.read_only() {
+        true => python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&dir.root,))?,
+        false => python!(py, "pathlib", "Path")?.call1((&dir.root,))?,
+    };
     let paths = stored.iter().map(|p| root.div(p.as_str()));
     PyList::new(py, paths.collect::<PyResult<Vec<_>>>()?)
 }
+
+/// A read-only spool over an index another update built, its rows read
+/// from `root` (the index's folder by default) under `snap`, which with
+/// dascore's `max_shift` must be what the index records.
+pub fn read_only<'py>(
+    cls: &Bound<'py, PyAny>,
+    index: &Bound<'py, PyAny>,
+    root: Option<&Bound<'py, PyAny>>,
+    snap: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let paths = py.import("dascore.utils.paths")?;
+    let index = paths.getattr("coerce_to_upath")?.call1((index,))?;
+    let local = paths.getattr("is_local_path")?;
+    let root = match root {
+        Some(root) => root.clone(),
+        None => index.getattr("parent")?,
+    };
+    if !(local.call1((&index,))?.is_truthy()? && local.call1((&root,))?.is_truthy()?) {
+        return Err(pyo3::exceptions::PyNotImplementedError::new_err(
+            "daso3's spool does not open remote indexes.",
+        ));
+    }
+    let to_local = paths.getattr("coerce_to_local_path")?;
+    let root: PathBuf = to_local
+        .call1((&root,))?
+        .call_method0("absolute")?
+        .extract()?;
+    let index = to_local.call1((&index,))?.call_method0("absolute")?;
+    let file: PathBuf = index.extract()?;
+    if !file.is_file() {
+        return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
+            "Spool index {} does not exist",
+            index.str()?
+        )));
+    }
+    let version: String = python!(py, "dascore", "__version__")?.extract()?;
+    let (text, shift) = (snap_text(snap)?, max_shift(py)?);
+    let fresh = Fresh {
+        version: &version,
+        snap: &text,
+        max_shift: shift,
+    };
+    let dir = py
+        .detach(|| Directory::open(&root, &file, true, &fresh))
+        .map_err(|e| to_py(py, e, None))?;
+    let meta = dir.metadata().map_err(|e| to_py(py, e, None))?;
+    if meta.last_indexed_ns <= 0 {
+        let msg = format!(
+            "The read-only index {} has not completed its first update.",
+            index.str()?
+        );
+        return Err(dascore(py, "InvalidIndexError", msg));
+    }
+    let same = meta.snap.as_deref() == Some(text.as_str()) && meta.max_shift == Some(shift);
+    if !same {
+        let msg = format!(
+            "The read-only index {} was scanned with snap={} and max_shift={}, but was \
+             opened with snap={text} and max_shift={}; open it with the values it records.",
+            index.str()?,
+            meta.snap.as_deref().unwrap_or("None"),
+            meta.max_shift.map_or("None".to_string(), py_float),
+            py_float(shift)
+        );
+        return Err(dascore(py, "ParameterError", msg));
+    }
+    dir.set_standing(Standing {
+        initial_done: true,
+        reset: false,
+    });
+    let dir = Arc::new(dir);
+    let view = View::new(dir.clone(), Spec::default());
+    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    spool_of_class(cls, state)
+}
+
+/// The refusal of an update of a spool an operation made.
+const DERIVED: &str = "update() is only allowed on a root spool; this spool is the result of \
+                       an operation (select/slice/sort/chunk/combine). Update the root spool \
+                       and re-apply the operations, e.g. root = root.update(); view = \
+                       root.select(...).";
 
 /// Whether a spec composes anything over its base.
 fn derived(spec: &Spec) -> bool {
@@ -290,17 +415,24 @@ pub fn spool_update<'py>(
     let py = spool.py();
     let s = state(spool)?;
     let s = s.get();
-    if derived(&s.view.spec) {
+    if matches!(&s.source, Source::Directory(dir) if dir.read_only()) {
         return Err(dascore(
             py,
             "InvalidSpoolError",
-            "update() is only allowed on a root spool; this spool is the result of an \
-             operation (select/slice/sort/chunk/combine). Update the root spool and re-apply \
-             the operations, e.g. root = root.update(); view = root.select(...).",
+            "A read-only spool cannot update; update its index where the data is local, then \
+             reopen it.",
         ));
     }
-    let Source::Directory(dir) = &s.source else {
-        return Ok(spool.clone());
+    if derived(&s.view.spec) {
+        return Err(dascore(py, "InvalidSpoolError", DERIVED));
+    }
+    let dir = match &s.source {
+        Source::Directory(dir) => dir,
+        // in-memory contents are current; a union or a plan is computed
+        Source::Live(_) => return Ok(spool.clone()),
+        Source::Union(_) | Source::Plan(_) => {
+            return Err(dascore(py, "InvalidSpoolError", DERIVED));
+        }
     };
     if let Some((file, format, version)) = &dir.file {
         let io = crate::io::fiberio(py, format, version)?;
@@ -310,7 +442,10 @@ pub fn spool_update<'py>(
         // sniffed again: the file may now hold another version
         let cls = spool.get_type();
         let path = python!(py, "pathlib", "Path")?.call1((file,))?;
-        return super::backend::keep(spool, file_spool(cls.as_any(), &path)?);
+        let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
+        let snap = super::host::snap_of(py, dir)?;
+        let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
+        return super::backend::keep(spool, fresh);
     }
     let progress = progress.or(PyString::new(py, "standard").into_any());
     let progress =
@@ -327,7 +462,7 @@ pub fn spool_update<'py>(
         None => None,
         Some(p) => Some(scopes(&dir.root, p)?),
     };
-    let mut host = PyHost::new(py, dir.decode.1);
+    let mut host = PyHost::of(py, dir)?;
     host.on_error = on_error;
     host.progress = progress;
     host.client = client.filter(|c| !c.is_none());

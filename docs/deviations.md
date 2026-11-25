@@ -90,6 +90,12 @@ A member window on a duration coordinate with units selects as a quantity in sec
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
+### A chunk along a distance a snap turned around states its windows alike
+
+`snap_coords` turning a descending distance around restates the row's coordinate as it loads, while the distance envelope the row caches stays the descending one, in both (dascore's `write_sources` restates only the time envelope; daso3 follows it). A later chunk along distance by a length in other units then states an end differently: in spool chain 190 dascore states two windows over the same 10 to 12 ft as ending at 3.6575999999999995 and 3.657600000000001 m, daso3 both at 3.6575999999999995. The data and coordinates the outputs load agree. Where dascore's planner takes the other spelling is not traced; the spool chains leave such steps out.
+
+Test: `tests/core/test_deviations.py::TestPlanAccidents::test_distance_a_snap_turned_around`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

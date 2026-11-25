@@ -13,7 +13,7 @@ use crate::coords::request::{Summary, summary_coord};
 use crate::ids::digest;
 use crate::relation::defs::{Bound, Def, Defs, FloatTerms, Terms};
 use crate::relation::side::Side;
-use crate::relation::{CoordCol, Family, Relation, Resolver, Rows, strings};
+use crate::relation::{Bounds, CoordCol, Family, Relation, Resolver, Rows, strings};
 use crate::values::{DType, FloatTy};
 
 /// The scheme of a plan's output rows' source paths.
@@ -201,6 +201,39 @@ impl Parents<'_> {
     }
 }
 
+/// The columns with each snapped row's distance envelope as the row stated
+/// it: a row caches its distance envelope, which dascore restates only for
+/// time when it writes a restated definition (`write_sources`).
+fn with_cached_distance(
+    mut coords: Vec<CoordCol>,
+    rel: &Relation,
+    snapped: &HashMap<(usize, Arc<str>), Def>,
+) -> Vec<CoordCol> {
+    for out in coords.iter_mut().filter(|c| &*c.name == "distance") {
+        let Some(old) = rel
+            .coords_named("distance")
+            .find(|c| c.family == out.family)
+        else {
+            continue;
+        };
+        let name = out.name.clone();
+        let restated = |i: usize| snapped.contains_key(&(i, name.clone()));
+        let kept = |now: &Bounds, was: &Bounds| {
+            let row = |i: usize| match restated(i) {
+                true => was.get(i),
+                false => now.get(i),
+            };
+            Bounds::of(out.family, (0..rel.len()).map(row))
+        };
+        (out.lo, out.hi, out.step) = (
+            kept(&out.lo, &old.lo),
+            kept(&out.hi, &old.hi),
+            kept(&out.step, &old.step),
+        );
+    }
+    coords
+}
+
 /// The rows of a relation restated as a plan's identity outputs (dascore's
 /// `_materialize_lossy`): each presented row one output, its envelopes its
 /// own as the frame shows them (a family the frame does not show states
@@ -319,6 +352,7 @@ pub fn identity(
             out
         })
         .collect();
+    let coords = with_cached_distance(coords, rel, snapped);
     let paths: Vec<String> = (0..n).map(|k| format!("{SCHEME}{token}/{k}")).collect();
     let keys: Vec<String> = (0..n).map(|k| k.to_string()).collect();
     let sizes: Vec<Option<i64>> = (0..n)
@@ -345,11 +379,13 @@ pub fn identity(
         emptied: BooleanArray::from(vec![false; n]),
         attrs_complete: BooleanArray::from(vec![false; n]),
     };
-    // a plan's outputs state no lineage of their own
+    // a plan's outputs state no lineage of their own, nor an attr of a kind
+    // no row holds a value of, as their records skip missing values
     let held: Vec<crate::relation::AttrCol> = rel
         .attrs
         .iter()
         .filter(|a| !matches!(&*a.name, "origin_id" | "data_id"))
+        .filter(|a| (0..a.values_len()).any(|i| a.values.is_valid(i)))
         .cloned()
         .collect();
     let attrs = first_seen(held, &rel.attrs);

@@ -78,10 +78,20 @@ pub fn source<'py>(
             let (part, rows) = &u.parts[origin.part];
             // a part with selections loads under them, as its identity
             // plan does; any other is its sources' rows
-            if hints.is_some() && part.get().residuals.bind(py).is_empty() {
-                return source(py, part.get(), rows, origin.row, hints);
+            let patch = if hints.is_some() && part.get().residuals.bind(py).is_empty() {
+                source(py, part.get(), rows, origin.row, hints)?
+            } else {
+                patch(py, part.get(), rows, origin.row)?
+            };
+            match &u.snap {
+                Some(snap) => {
+                    let (coords, kwargs) = snap
+                        .bind(py)
+                        .extract::<(Bound<'_, PyTuple>, Bound<'_, PyDict>)>()?;
+                    patch.call_method("snap_coords", coords, Some(&kwargs))
+                }
+                None => Ok(patch),
             }
-            patch(py, part.get(), rows, origin.row)
         }
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;

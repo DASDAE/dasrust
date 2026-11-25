@@ -434,6 +434,13 @@ def s_backend(rng, case):
     return ("backend", _pick(rng, ["numpy", "lazy", None]), {})
 
 
+def s_snap(rng, case):
+    """Snap each patch's coordinates as it loads."""
+    names = _pick(rng, [(), ("time",), ("distance",)])
+    kwargs = _pick(rng, [{}, {"reverse": True}, {"max_shift": 0.4}])
+    return ("snap", names, kwargs)
+
+
 OPERATIONS = [
     (s_select_attr, 4),
     (s_select_time, 4),
@@ -473,7 +480,7 @@ def spool_chain(seed: int):
         steps[at:at] = s_rechunk(again, case)
     # and the steps of the verbs added since
     later = np.random.default_rng([seed, 6])
-    for verb in (s_backend,):
+    for verb in (s_backend, s_snap):
         if later.random() < 0.15:
             steps.insert(int(later.integers(len(steps) + 1)), verb(later, case))
     return case, steps
@@ -554,6 +561,8 @@ def _step(dc, spool, step, rng, root):
         return spool, spool.map(np.sum, progress=None)
     if name == "backend":
         return spool.set_backend(args), None
+    if name == "snap":
+        return spool.snap_coords(*args, **kwargs), None
     return _index(spool, args, rng), None
 
 
@@ -584,13 +593,31 @@ def _lazy_accident(done, step) -> bool:
     return bool(backends) and backends[-1] == "lazy" and (planned or step[0] == "map")
 
 
+def _snap_accident(case, done, step) -> bool:
+    """
+    Whether a step plans along distance after a snap turned a descending
+    distance around, where dascore states a window's end apart from daso3's
+    by a float's last digits (docs/deviations.md).
+    """
+    if step[0] not in ("chunk", "concatenate") or "distance" not in step[1]:
+        return False
+    snapped = any(s[0] == "snap" and "time" not in s[1] for s in done)
+    held = [p for p, _ in _held(case, done) if "distance" in p["dims"]]
+    return snapped and any(p["distance"][0] < 0 for p in held)
+
+
 def run_spool_chain(dc, case, steps, root=None):
     """Build the case's spool with dc and run the chain; every step's result."""
     spool = build_spool(dc, case, root)
     out = [_seen(spool)]
     rng = np.random.default_rng(len(steps))
     for k, step in enumerate(steps):
-        if _plan_accident(case, steps[:k], step) or _lazy_accident(steps[:k], step):
+        done = steps[:k]
+        if (
+            _plan_accident(case, done, step)
+            or _lazy_accident(done, step)
+            or _snap_accident(case, done, step)
+        ):
             out.append(_seen(spool))
             continue
         spool, report = _step(dc, spool, step, rng, root)

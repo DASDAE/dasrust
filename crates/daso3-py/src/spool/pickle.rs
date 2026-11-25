@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use daso3_core::catalog::union::Origin;
 use daso3_core::catalog::view::{Memory, Spec, View};
+use daso3_core::index::base::Directory;
 use daso3_core::relation::codec;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -29,16 +30,60 @@ fn rows<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyBytes>> {
     Ok(PyBytes::new(py, &codec::encode(&rel)))
 }
 
+/// How a directory or file was opened, to open it again as it was: its
+/// root, its file, the snap and `max_shift` its index records, and its index
+/// where not the one the directory's own lookup finds, with whether it was
+/// opened read-only.
+fn opened_as<'py>(py: Python<'py>, dir: &Directory) -> PyResult<Bound<'py, PyTuple>> {
+    let file = dir.file.as_ref().map(|f| f.0.to_string_lossy().to_string());
+    let kept = match dir.read_only() || dir.file.is_some() {
+        true => dir.read_only().then(|| dir.path()),
+        false => Some(dir.path())
+            .filter(|p| *p != super::directory::index_path(py, &dir.root).unwrap_or_default()),
+    };
+    let snap = super::host::snap_of(py, dir)?;
+    let root = dir.root.to_string_lossy().to_string();
+    (root, file, snap, kept, dir.read_only(), dir.decode.1).into_pyobject(py)
+}
+
+/// A directory or file opened again as `opened_as` describes it, under the
+/// `max_shift` it was opened with.
+fn reopened<'py>(
+    cls: &Bound<'py, PyAny>,
+    given: &Bound<'py, PyTuple>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let root = given.get_item(0)?;
+    let file: Option<String> = given.get_item(1)?.extract()?;
+    let snap = given.get_item(2)?;
+    let kept = given.get_item(3)?.extract::<Option<Bound<'py, PyAny>>>()?;
+    let (read_only, shift): (bool, f64) =
+        (given.get_item(4)?.extract()?, given.get_item(5)?.extract()?);
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("max_shift", shift)?;
+    let context = python!(py, "dascore.config", "config_context")?.call((), Some(&kwargs))?;
+    crate::py::within(&context, |_| {
+        if let (true, Some(index)) = (read_only, &kept) {
+            return super::directory::read_only(cls, index, Some(&root), &snap);
+        }
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("snap", &snap)?;
+        kwargs.set_item("index", &kept)?;
+        let path = match file {
+            Some(file) => file.into_pyobject(py)?.into_any(),
+            None => root.clone(),
+        };
+        python!(py, "daso3", "spool")?.call((path,), Some(&kwargs))
+    })
+}
+
 /// What loads a state's rows, as Python values.
 fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<Bound<'py, PyAny>> {
     let rel = s.engine(py, |v| v.realized())?;
     Ok(match &s.source {
-        Source::Directory(dir) => {
-            let file = dir.file.as_ref().map(|f| f.0.to_string_lossy().to_string());
-            ("directory", dir.root.to_string_lossy().to_string(), file)
-                .into_pyobject(py)?
-                .into_any()
-        }
+        Source::Directory(dir) => ("directory", opened_as(py, dir)?)
+            .into_pyobject(py)?
+            .into_any(),
         Source::Live(live) => {
             // a view of patches keeps those its frame presents
             if s.is_view() {
@@ -94,7 +139,12 @@ fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<
                 let spool = spool_of_rows(py, cls, part.get(), &held)?;
                 parts.append((spool, PyBytes::new(py, &codec::encode(&held))))?;
             }
-            ("union", parts, origins).into_pyobject(py)?.into_any()
+            match u.restated {
+                true => ("union", parts, origins, &u.snap, true)
+                    .into_pyobject(py)?
+                    .into_any(),
+                false => ("union", parts, origins).into_pyobject(py)?.into_any(),
+            }
         }
     })
 }
@@ -140,11 +190,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         && s.view.spec.order.is_none()
         && s.view.spec.ids.is_none();
     if let (true, Source::Directory(dir)) = (root, &s.source) {
-        let path: String = match &dir.file {
-            Some(f) => f.0.to_string_lossy().to_string(),
-            None => dir.root.to_string_lossy().to_string(),
-        };
-        let args = (cls, "path", path);
+        let args = (cls, "opened", opened_as(py, dir)?);
         return reduced(spool, args.into_pyobject(py)?.into_any());
     }
     let args = (
@@ -203,8 +249,8 @@ pub fn spool_restore<'py>(
     args: &Bound<'py, PyTuple>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    if kind == "path" {
-        return python!(py, "daso3", "spool")?.call1((args.get_item(0)?,));
+    if kind == "opened" {
+        return reopened(cls, &args.get_item(0)?.cast_into::<PyTuple>()?);
     }
     let rel = relation(&args.get_item(0)?)?;
     let residuals = args.get_item(1)?.cast_into::<PyTuple>()?;
@@ -212,9 +258,7 @@ pub fn spool_restore<'py>(
     let tag: String = given.get_item(0)?.extract()?;
     let source = match tag.as_str() {
         "directory" => {
-            let root: String = given.get_item(1)?.extract()?;
-            let file: Option<String> = given.get_item(2)?.extract()?;
-            let opened = python!(py, "daso3", "spool")?.call1((file.unwrap_or(root),))?;
+            let opened = reopened(cls, &given.get_item(1)?.cast_into::<PyTuple>()?)?;
             let s = state(&opened)?;
             s.get().source.clone()
         }
@@ -249,7 +293,17 @@ pub fn spool_restore<'py>(
                 .into_iter()
                 .map(|(part, row)| Origin { part, row })
                 .collect();
-            Source::Union(Arc::new(Union { parts, origins }))
+            // one spool's rows restated, and the snap they load under
+            let (snap, restated) = match given.len()? {
+                5 => (given.get_item(3)?.extract::<Option<Py<PyTuple>>>()?, true),
+                _ => (None, false),
+            };
+            Source::Union(Arc::new(Union {
+                parts,
+                origins,
+                snap,
+                restated,
+            }))
         }
     };
     // the rows are what they were: a membership, which a root never is

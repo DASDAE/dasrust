@@ -186,9 +186,12 @@ class TestMemory:
         assert all(x is y for x, y in zip(spool, patches[::-1], strict=True))
 
     def test_spool_refusals(self):
-        """spool() refuses what dascore's refuses."""
+        """spool() refuses what dascore's refuses, a non-patch after patches
+        too.
+        """
         both(lambda dc: dc.spool())
         both(lambda dc: dc.spool([1, 2]))
+        both(lambda dc: dc.spool([*_patches(dc), dascore.get_example_patch(), 1]))
 
 
 class TestMemoryUnits:

@@ -261,7 +261,7 @@ impl State {
                 .call1((patch.bind(py).getattr("_data")?,))?
                 .is_truthy()?
             {
-                out.insert(path.clone());
+                out.insert(path.to_string());
             }
         }
         Ok(out)
@@ -306,7 +306,7 @@ impl State {
     /// A root spool of patches no view was made of, whose rows were never
     /// built: its patches' paths as given, which its length, iteration and
     /// reads by position answer from (`_cold_live_values`).
-    fn cold(&self) -> Option<(&Live, &[String])> {
+    fn cold(&self) -> Option<(&Live, &[Arc<str>])> {
         let Source::Live(live) = &self.source else {
             return None;
         };
@@ -559,16 +559,23 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     python!(py, "builtins", "type")?.call1(("Spool", PyTuple::new(py, [base])?, ns))
 }
 
-/// The state of a memory spool of these patches, its rows built on first use.
-fn memory_state(py: Python<'_>, patches: Vec<Bound<'_, PyAny>>) -> PyResult<State> {
-    let live = memory::registry(py, patches)?;
+/// The state of a memory spool of these patches, its rows built on first
+/// use; None where an item is no patch.
+fn memory_state<'py>(
+    py: Python<'py>,
+    patches: impl Iterator<Item = PyResult<Bound<'py, PyAny>>>,
+    size: usize,
+) -> PyResult<Option<State>> {
+    let Some(live) = memory::registry(py, patches, size)? else {
+        return Ok(None);
+    };
     let base = live.deferred.clone().expect("a registry defers its base");
     let view = View::new(base, Spec::default());
-    Ok(State::new(
+    Ok(Some(State::new(
         view,
         Source::Live(Arc::new(live)),
         PyTuple::empty(py).unbind(),
-    ))
+    )))
 }
 
 /// Spool(data=None): a spool of a patch, a sequence of patches, or another
@@ -582,33 +589,25 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     let patch_cls = python!(py, "dascore", "Patch")?;
     let spool_cls = python!(py, "dascore", "Spool")?;
     let state = match data.filter(|d| !d.is_none()) {
-        None => memory_state(py, vec![])?,
+        None => memory_state(py, std::iter::empty(), 0)?,
         Some(d) if d.is_instance(spool_cls)? => {
             state(d)?;
             let dict = d.getattr("__dict__")?;
             spool.getattr("__dict__")?.call_method1("update", (dict,))?;
             return Ok(());
         }
-        Some(d) if d.is_instance(patch_cls)? => memory_state(py, vec![d.clone()])?,
-        Some(d) => {
-            let seq = python!(py, "collections.abc", "Sequence")?;
-            let items: Option<Vec<Bound<'_, PyAny>>> = if d.is_instance(seq)? {
-                let v: Vec<Bound<'_, PyAny>> = d.try_iter()?.collect::<PyResult<_>>()?;
-                v.iter()
-                    .all(|x| x.is_instance(patch_cls).unwrap_or(false))
-                    .then_some(v)
-            } else {
-                None
-            };
-            match items {
-                Some(v) => memory_state(py, v)?,
-                None => {
-                    let msg =
-                        python!(py, "dascore.core.spool", "_spool_input_message")?.call1((d,))?;
-                    return Err(dascore(py, "InvalidSpoolError", msg.extract::<String>()?));
-                }
-            }
+        Some(d) if d.is_instance(patch_cls)? => {
+            memory_state(py, std::iter::once(Ok(d.clone())), 1)?
         }
+        Some(d) if d.is_instance(python!(py, "collections.abc", "Sequence")?)? => {
+            memory_state(py, d.try_iter()?, d.len()?)?
+        }
+        Some(_) => None,
+    };
+    let Some(state) = state else {
+        let given = data.expect("only a given sequence holds no patch");
+        let msg = python!(py, "dascore.core.spool", "_spool_input_message")?.call1((given,))?;
+        return Err(dascore(py, "InvalidSpoolError", msg.extract::<String>()?));
     };
     spool.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)
 }
@@ -1079,9 +1078,12 @@ pub fn spool<'py>(
         return path_spool(cls, obj);
     }
     // paths alone open one by one and combine in one union
-    if obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>() {
+    if (obj.is_instance_of::<PyList>() || obj.is_instance_of::<PyTuple>())
+        && obj.len()? > 0
+        && is_path(&obj.get_item(0)?)?
+    {
         let items: Vec<Bound<'py, PyAny>> = obj.try_iter()?.collect::<PyResult<_>>()?;
-        let mut paths = !items.is_empty();
+        let mut paths = true;
         for x in &items {
             paths = paths && is_path(x)?;
         }

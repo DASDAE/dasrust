@@ -205,9 +205,9 @@ pub fn spool_restore<'py>(
         }
         "live" => {
             let held = given.get_item(1)?.cast_into::<PyDict>()?;
-            let mut patches = std::collections::HashMap::new();
+            let mut patches = super::memory::Patches::default();
             for (k, v) in held.iter() {
-                patches.insert(k.extract::<String>()?, v.unbind());
+                patches.insert(k.extract::<String>()?.into(), v.unbind());
             }
             Source::Live(Arc::new(Live::held(patches)))
         }

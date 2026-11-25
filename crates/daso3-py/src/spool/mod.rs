@@ -561,12 +561,8 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
 
 /// The state of a memory spool of these patches, its rows built on first
 /// use; None where an item is no patch.
-fn memory_state<'py>(
-    py: Python<'py>,
-    patches: impl Iterator<Item = PyResult<Bound<'py, PyAny>>>,
-    size: usize,
-) -> PyResult<Option<State>> {
-    let Some(live) = memory::registry(py, patches, size)? else {
+fn memory_state<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<Option<State>> {
+    let Some(live) = memory::registry(py, patches)? else {
         return Ok(None);
     };
     let base = live.deferred.clone().expect("a registry defers its base");
@@ -589,18 +585,16 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     let patch_cls = python!(py, "dascore", "Patch")?;
     let spool_cls = python!(py, "dascore", "Spool")?;
     let state = match data.filter(|d| !d.is_none()) {
-        None => memory_state(py, std::iter::empty(), 0)?,
+        None => memory_state(py, PyTuple::empty(py).as_any())?,
         Some(d) if d.is_instance(spool_cls)? => {
             state(d)?;
             let dict = d.getattr("__dict__")?;
             spool.getattr("__dict__")?.call_method1("update", (dict,))?;
             return Ok(());
         }
-        Some(d) if d.is_instance(patch_cls)? => {
-            memory_state(py, std::iter::once(Ok(d.clone())), 1)?
-        }
+        Some(d) if d.is_instance(patch_cls)? => memory_state(py, PyTuple::new(py, [d])?.as_any())?,
         Some(d) if d.is_instance(python!(py, "collections.abc", "Sequence")?)? => {
-            memory_state(py, d.try_iter()?, d.len()?)?
+            memory_state(py, d)?
         }
         Some(_) => None,
     };

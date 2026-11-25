@@ -1,5 +1,6 @@
 """daso3's Spool: dascore's index opened by the engine, and the surface."""
 
+import copy
 import hashlib
 import shutil
 import sqlite3
@@ -192,6 +193,24 @@ class TestMemory:
         both(lambda dc: dc.spool())
         both(lambda dc: dc.spool([1, 2]))
         both(lambda dc: dc.spool([*_patches(dc), dascore.get_example_patch(), 1]))
+        # refused before a patch daso3 cannot hold is converted
+        coords = {"x": np.arange(3, dtype=np.longdouble)}
+        held = dascore.Patch(data=np.zeros(3), coords=coords, dims=("x",))
+        both(lambda dc: dc.spool([held, 1]))
+
+    def test_copies_of_an_instance(self):
+        """Copies sharing an instance's id are one patch, the last given
+        standing for it in the first's place.
+        """
+
+        def given(dc):
+            first, other = _patches(dc)[:2]
+            copied = copy.deepcopy(first).update_attrs(tag="c")
+            copied._instance_id = first._instance_id
+            spool = dc.spool([first, other, copied])
+            return len(spool), spool[0] is copied, spool.get_contents(), list(spool)
+
+        both(given)
 
 
 class TestMemoryUnits:

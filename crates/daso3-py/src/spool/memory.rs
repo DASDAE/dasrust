@@ -3,6 +3,7 @@
 //! the patches by instance.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use arrow_array::types::UInt8Type;
@@ -178,35 +179,46 @@ const PATCH_SCHEME: &str = "memorypatch://";
 /// in the order given, its base built on first use; None where an item is
 /// no patch. One pass over the patches, which at a spool's sizes are mostly
 /// out of cache.
-pub fn registry<'py>(
-    py: Python<'py>,
-    patches: impl Iterator<Item = PyResult<Bound<'py, PyAny>>>,
-    size: usize,
-) -> PyResult<Option<Live>> {
+pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<Option<Live>> {
     let daso3_patch = python!(py, "daso3.core.patch", "Patch")?;
     let dascore_patch = python!(py, "dascore", "Patch")?;
+    let size = patches.len()?;
     let mut live = Patches::with_capacity_and_hasher(size, Default::default());
     let mut given: Vec<Arc<str>> = Vec::with_capacity(size);
     let mut path = String::new();
     // each instance once, a dascore patch converted once however often given
     let mut converted: HashMap<String, Bound<'_, PyAny>> = HashMap::new();
     let instance = pyo3::intern!(py, "_instance_id");
-    for p in patches {
-        let p = p?;
+    let mut checked = false;
+    for i in 0..size {
+        let p = patches.get_item(i)?;
         let p = if p.get_type().is(daso3_patch) {
             p
-        } else if !p.is_instance(dascore_patch).unwrap_or(false) {
-            return Ok(None);
-        } else if p.is_instance(daso3_patch)? {
-            p
         } else {
-            let own: String = p.getattr(instance)?.extract()?;
-            match converted.get(&own) {
-                Some(done) => done.clone(),
-                None => {
-                    let out = crate::patch::from_dascore(&p)?;
-                    converted.insert(own, out.clone());
-                    out
+            // every item is known to be a patch before any is converted
+            if !checked {
+                for k in i..size {
+                    if !patches
+                        .get_item(k)?
+                        .is_instance(dascore_patch)
+                        .unwrap_or(false)
+                    {
+                        return Ok(None);
+                    }
+                }
+                checked = true;
+            }
+            if p.is_instance(daso3_patch)? {
+                p
+            } else {
+                let own: String = p.getattr(instance)?.extract()?;
+                match converted.get(&own) {
+                    Some(done) => done.clone(),
+                    None => {
+                        let out = crate::patch::from_dascore(&p)?;
+                        converted.insert(own, out.clone());
+                        out
+                    }
                 }
             }
         };
@@ -215,9 +227,15 @@ pub fn registry<'py>(
         path.clear();
         path.push_str(PATCH_SCHEME);
         path.push_str(id);
-        if let std::collections::hash_map::Entry::Vacant(slot) = live.entry(Arc::from(&*path)) {
-            given.push(slot.key().clone());
-            slot.insert(p.unbind());
+        match live.entry(Arc::from(&*path)) {
+            Entry::Vacant(slot) => {
+                given.push(slot.key().clone());
+                slot.insert(p.unbind());
+            }
+            // a later copy of an instance stands for it, in its first place
+            Entry::Occupied(mut slot) => {
+                slot.insert(p.unbind());
+            }
         }
     }
     Ok(Some(Live {

@@ -1,0 +1,476 @@
+//! Transforms along one axis through realfft and rustfft: dascore's `dft`
+//! and `idft` of one axis, the analytic signal (`hilbert`) and its
+//! magnitude (`envelope`). dascore plans each (`get_metadata`: its `Pad`,
+//! the scale, the trim); the engine transforms each lane, on the pool, and
+//! lays the result out in C order, as scipy's transforms do. rustfft and
+//! scipy's pocketfft split a transform into different butterflies, so the
+//! two agree within a bound (`docs/deviations.md`), not bit for bit.
+
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
+use realfft::num_complex::Complex;
+use realfft::num_traits::Zero;
+use realfft::{FftNum, RealFftPlanner, RealToComplex};
+use rustfft::{Fft, FftPlanner};
+
+use super::dense::Dense;
+use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, laid, view};
+use super::ops::Float;
+
+/// A transform along one axis.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spectral {
+    /// The analytic signal (`hilbert`), complex.
+    Hilbert,
+    /// The analytic signal's magnitude (`envelope`).
+    Envelope,
+    /// dascore's `dft` of one axis: `pad` zeros before and after, the
+    /// transform (one-sided where `real`) times `step`, centred where
+    /// two-sided.
+    Dft {
+        pad: (usize, usize),
+        real: bool,
+        step: f64,
+    },
+    /// dascore's `idft` of one axis: the spectrum divided by `step`,
+    /// uncentred where two-sided, transformed back to `size` samples
+    /// (scipy's default where None), of which `keep` stay (all where None).
+    Idft {
+        real: bool,
+        step: f64,
+        size: Option<usize>,
+        keep: Option<(usize, usize)>,
+    },
+}
+
+impl Spectral {
+    /// Whether it runs along `axis` of data of `shape` and `float`: real
+    /// data forward, a spectrum back, to a length it keeps some of. A
+    /// one-sided float32 spectrum, and a float32 spectrum along any axis but
+    /// the last, are scipy's: its FFTs run eight float32 lanes in a vector,
+    /// rustfft one lane at a time, and there the engine's was no quicker at
+    /// one thread (1.00-1.10 of scipy's).
+    pub fn accepts(&self, axis: usize, shape: &[usize], float: Float) -> bool {
+        let n = shape[axis];
+        let back = matches!(self, Spectral::Idft { .. });
+        let scipys = float == Float::F32
+            && matches!(self, Spectral::Dft { real, .. } if *real || axis + 1 != shape.len());
+        n > 0 && back == float.is_complex() && !scipys && self.span(n).is_some()
+    }
+
+    /// The float it makes of data of `float`.
+    pub fn float_out(&self, float: Float) -> Float {
+        match self {
+            Spectral::Envelope => float,
+            Spectral::Hilbert | Spectral::Dft { .. } => float.complex(),
+            Spectral::Idft { real: true, .. } => float.real(),
+            Spectral::Idft { real: false, .. } => float,
+        }
+    }
+
+    /// The length a lane of `n` samples becomes.
+    pub fn length(&self, n: usize) -> usize {
+        match self.span(n) {
+            Some((start, stop)) => stop - start,
+            None => n,
+        }
+    }
+
+    /// The samples a lane of `n` is transformed to, and the span of them
+    /// kept; None where they are none (scipy refuses those).
+    fn span(&self, n: usize) -> Option<(usize, usize)> {
+        let (made, keep) = match self {
+            Spectral::Hilbert | Spectral::Envelope => (n, None),
+            Spectral::Dft { pad, real, .. } => {
+                let m = pad.0 + n + pad.1;
+                (if *real { m / 2 + 1 } else { m }, None)
+            }
+            Spectral::Idft {
+                real, size, keep, ..
+            } => {
+                let default = if *real { 2 * n.saturating_sub(1) } else { n };
+                (size.unwrap_or(default), *keep)
+            }
+        };
+        let (start, stop) = keep.unwrap_or((0, made));
+        (made > 0 && start < stop && stop <= made).then_some((start, stop))
+    }
+
+    /// Each lane of `input`, of `float`, along `axis` transformed; None
+    /// where the engine declines it (samples not finite, a lane it does not
+    /// fit, bytes not of the float).
+    pub fn run(&self, input: &Dense, axis: usize, float: Float) -> Option<Dense> {
+        if axis >= input.ndim() || !self.accepts(axis, &input.shape, float) {
+            return None;
+        }
+        match float {
+            Float::F32 => self.forward(&view::<f32>(input)?, axis),
+            Float::F64 => self.forward(&view::<f64>(input)?, axis),
+            Float::C64 => self.inverse(&view::<Complex<f32>>(input)?, axis),
+            Float::C128 => self.inverse(&view::<Complex<f64>>(input)?, axis),
+        }
+    }
+
+    /// A transform of real data: the analytic signal, its magnitude, or a
+    /// spectrum.
+    fn forward<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<Dense> {
+        if x.is_empty() || !all_finite(x) {
+            return None;
+        }
+        let n = x.shape()[axis];
+        let mut shape = x.shape().to_vec();
+        shape[axis] = self.length(n);
+        let c_order: Vec<usize> = (0..shape.len()).collect();
+        match self {
+            Spectral::Hilbert | Spectral::Envelope => {
+                let forward = RealFftPlanner::<T>::new().plan_fft_forward(n);
+                let back = FftPlanner::<T>::new().plan_fft_inverse(n);
+                let need = forward
+                    .get_scratch_len()
+                    .max(back.get_inplace_scratch_len());
+                let init = || Buffers::new(n, n / 2 + 1, n, need);
+                let norm = T::narrow(1.0 / n as f64);
+                if *self == Spectral::Envelope {
+                    let mut out = laid::<T>(&shape, &c_order);
+                    in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                        analytic(&*forward, &*back, b, lane);
+                        for (o, v) in out.iter_mut().zip(&b.full) {
+                            *o = magnitude(*v * norm);
+                        }
+                    });
+                    return Some(dense_of(out));
+                }
+                let mut out = laid::<Complex<T>>(&shape, &c_order);
+                in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                    analytic(&*forward, &*back, b, lane);
+                    for (o, v) in out.iter_mut().zip(&b.full) {
+                        *o = *v * norm;
+                    }
+                });
+                Some(complex_dense_of(out))
+            }
+            Spectral::Dft { pad, real, step } => {
+                let m = pad.0 + n + pad.1;
+                let forward = RealFftPlanner::<T>::new().plan_fft_forward(m);
+                let step = T::narrow(*step);
+                let init = || Buffers::new(m, m / 2 + 1, 0, forward.get_scratch_len());
+                let mut out = laid::<Complex<T>>(&shape, &c_order);
+                in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                    let Buffers {
+                        input,
+                        half,
+                        scratch,
+                        ..
+                    } = b;
+                    input[..pad.0].fill(T::zero());
+                    input[pad.0 + n..].fill(T::zero());
+                    input[pad.0..pad.0 + n].copy_from_slice(lane);
+                    // scaled by the step once transformed, as scipy scales it
+                    // (before, a product could fall below the floats)
+                    let scaled = |c: Complex<T>| Complex::new(c.re * step, c.im * step);
+                    // one-sided, straight into the lane
+                    if *real {
+                        (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
+                        out.iter_mut().for_each(|c| *c = scaled(*c));
+                        return;
+                    }
+                    (forward.process_with_scratch(input, half, scratch)).expect("the lengths");
+                    // the other half the first's conjugates, as scipy fills
+                    // a real input's, then centred
+                    for k in 0..m {
+                        let c = half.get(k).copied().unwrap_or_else(|| half[m - k].conj());
+                        out[(k + m / 2) % m] = scaled(c);
+                    }
+                });
+                Some(complex_dense_of(out))
+            }
+            Spectral::Idft { .. } => None,
+        }
+    }
+
+    /// The inverse of a spectrum, real or complex, trimmed.
+    fn inverse<T: Sample + FftNum>(
+        &self,
+        x: &ArrayViewD<'_, Complex<T>>,
+        axis: usize,
+    ) -> Option<Dense> {
+        let Spectral::Idft { real, step, .. } = self else {
+            return None;
+        };
+        if x.is_empty() || !x.iter().all(|c| c.re.is_finite() && c.im.is_finite()) {
+            return None;
+        }
+        let n = x.shape()[axis];
+        let (start, stop) = self.span(n)?;
+        let size = match self {
+            Spectral::Idft { size: Some(s), .. } => *s,
+            _ if *real => 2 * (n - 1),
+            _ => n,
+        };
+        // numpy divides by a real as by a complex: times its reciprocal
+        let reciprocal = T::one() / T::narrow(*step);
+        let divided = |c: Complex<T>| Complex::new(c.re * reciprocal, c.im * reciprocal);
+        let norm = T::narrow(1.0 / size as f64);
+        let mut shape = x.shape().to_vec();
+        shape[axis] = stop - start;
+        let c_order: Vec<usize> = (0..shape.len()).collect();
+        let zero = Complex::new(T::zero(), T::zero());
+        if *real {
+            let back = RealFftPlanner::<T>::new().plan_fft_inverse(size);
+            let init = || Buffers::new(size, size / 2 + 1, 0, back.get_scratch_len());
+            let mut out = laid::<T>(&shape, &c_order);
+            in_blocks(x, &mut out, axis, init, |b, lane, out| {
+                // cut or padded with zeros to the bins `size` takes
+                let Buffers {
+                    input,
+                    half,
+                    scratch,
+                    ..
+                } = b;
+                half.fill(zero);
+                half.iter_mut()
+                    .zip(lane)
+                    .for_each(|(h, c)| *h = divided(*c));
+                // the parts a real signal's spectrum has none of, ignored
+                // as scipy ignores them
+                half[0].im = T::zero();
+                if size.is_multiple_of(2) {
+                    half[size / 2].im = T::zero();
+                }
+                (back.process_with_scratch(half, input, scratch)).expect("the lengths");
+                for (o, v) in out.iter_mut().zip(&input[start..stop]) {
+                    *o = *v * norm;
+                }
+            });
+            return Some(dense_of(out));
+        }
+        let back = FftPlanner::<T>::new().plan_fft_inverse(size);
+        let init = || Buffers::new(0, 0, size, back.get_inplace_scratch_len());
+        let mut out = laid::<Complex<T>>(&shape, &c_order);
+        in_blocks(x, &mut out, axis, init, |b, lane, out| {
+            // uncentred (sample j the centred lane's j + n/2), then cut or
+            // padded with zeros to `size`
+            b.full.fill(zero);
+            for (j, f) in b.full.iter_mut().take(n).enumerate() {
+                *f = divided(lane[(j + n / 2) % n]);
+            }
+            back.process_with_scratch(&mut b.full, &mut b.scratch);
+            for (o, v) in out.iter_mut().zip(&b.full[start..stop]) {
+                *o = *v * norm;
+            }
+        });
+        Some(complex_dense_of(out))
+    }
+}
+
+/// What a task transforms its lanes in, made once and reused lane after
+/// lane: a real lane, a one-sided spectrum, a two-sided one, and the FFTs'
+/// scratch.
+struct Buffers<T: Sample> {
+    input: Vec<T>,
+    half: Vec<Complex<T>>,
+    full: Vec<Complex<T>>,
+    scratch: Vec<Complex<T>>,
+}
+
+impl<T: Sample> Buffers<T> {
+    fn new(input: usize, half: usize, full: usize, scratch: usize) -> Buffers<T> {
+        let zero = Complex::new(T::zero(), T::zero());
+        Buffers {
+            input: vec![T::zero(); input],
+            half: vec![zero; half],
+            full: vec![zero; full],
+            scratch: vec![zero; scratch],
+        }
+    }
+}
+
+/// Lanes a task takes together, so its buffers serve many, and lanes
+/// strided in memory are read and written a block at a time.
+const BLOCK: usize = 64;
+
+/// `f(buffers, lane, out)` for each lane of `x` along `axis` and the lane
+/// of `out` beside it, both as slices, each task's buffers made once by
+/// `init`; on the
+/// engine's pool once the array is large. Lanes strided in memory (an axis
+/// not innermost) are gathered a block at a time into contiguous ones, a
+/// sample of each in turn, so a row of memory is read once for the block,
+/// and so are the results written back.
+fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
+    x: &ArrayViewD<'_, T>,
+    out: &mut ArrayD<U>,
+    axis: usize,
+    init: impl Fn() -> B + Sync + Send,
+    f: impl Fn(&mut B, &[T], &mut [U]) + Sync + Send,
+) {
+    let (n, made) = (x.shape()[axis], out.shape()[axis]);
+    let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
+    let gathers = ins.first().is_some_and(|l| l.as_slice().is_none());
+    let scatters = made > 1 && out.strides()[axis] != 1;
+    #[cfg(not(target_family = "wasm"))]
+    if scatters && crate::pool::splits(x.len()) {
+        // every task writes across all of the output's pages: fault them
+        // in first, a stretch a thread, or the tasks wait on each other's
+        use rayon::prelude::*;
+        let all = out.as_slice_memory_order_mut().expect("a new array");
+        let part = all.len().div_ceil(crate::pool::threads()).max(1);
+        crate::pool::install(|| all.par_chunks_mut(part).for_each(|c| c.fill(U::zero())));
+    }
+    let mut outs: Vec<ArrayViewMut1<'_, U>> = out.lanes_mut(Axis(axis)).into_iter().collect();
+    let staged = || {
+        let input = vec![T::zero(); if gathers { BLOCK * n } else { 0 }];
+        let output = vec![U::zero(); if scatters { BLOCK * made } else { 0 }];
+        (init(), input, output)
+    };
+    let block = |(buffers, input, output): &mut (B, Vec<T>, Vec<U>),
+                 (outs, ins): (&mut [ArrayViewMut1<'_, U>], &[ArrayView1<'_, T>])| {
+        if gathers {
+            let step = ins[0].strides()[0];
+            let firsts: Vec<*const T> = ins.iter().map(|l| l.as_ptr()).collect();
+            for k in 0..n {
+                for (g, first) in firsts.iter().enumerate() {
+                    // SAFETY: sample k of lane g, inside the array it views.
+                    input[g * n + k] = unsafe { *first.offset(k as isize * step) };
+                }
+            }
+        }
+        for (g, (o, i)) in outs.iter_mut().zip(ins).enumerate() {
+            let lane = match gathers {
+                true => &input[g * n..(g + 1) * n],
+                false => i.as_slice().expect("a contiguous lane"),
+            };
+            match scatters {
+                true => f(buffers, lane, &mut output[g * made..(g + 1) * made]),
+                false => f(buffers, lane, o.as_slice_mut().expect("a contiguous lane")),
+            }
+        }
+        if scatters {
+            let step = outs[0].strides()[0];
+            let firsts: Vec<*mut U> = outs.iter_mut().map(|l| l.as_mut_ptr()).collect();
+            for k in 0..made {
+                for (g, first) in firsts.iter().enumerate() {
+                    // SAFETY: sample k of lane g, inside the array it views,
+                    // which no other lane holds.
+                    unsafe { *first.offset(k as isize * step) = output[g * made + k] };
+                }
+            }
+        }
+    };
+    #[cfg(not(target_family = "wasm"))]
+    if crate::pool::splits(x.len()) {
+        use rayon::prelude::*;
+        crate::pool::install(|| {
+            (outs.par_chunks_mut(BLOCK).zip(ins.par_chunks(BLOCK))).for_each_init(staged, block)
+        });
+        return;
+    }
+    let mut buffers = staged();
+    for chunk in outs.chunks_mut(BLOCK).zip(ins.chunks(BLOCK)) {
+        block(&mut buffers, chunk);
+    }
+}
+
+/// A complex sample's magnitude: the root of its sum of squares, `hypot`
+/// where that sum overflows or falls below the normal numbers.
+fn magnitude<T: Sample>(c: Complex<T>) -> T {
+    let squares = c.re * c.re + c.im * c.im;
+    match squares.is_normal() {
+        true => squares.sqrt(),
+        false => c.re.hypot(c.im),
+    }
+}
+
+/// A lane's analytic signal, as scipy's `hilbert` makes it, unscaled, into
+/// `buffers.full`: the spectrum's negative frequencies zeroed and its
+/// positive ones doubled, transformed back.
+fn analytic<T: Sample + FftNum>(
+    forward: &dyn RealToComplex<T>,
+    back: &dyn Fft<T>,
+    buffers: &mut Buffers<T>,
+    lane: &[T],
+) {
+    let Buffers {
+        input,
+        half,
+        full,
+        scratch,
+    } = buffers;
+    let n = lane.len();
+    input.copy_from_slice(lane);
+    (forward.process_with_scratch(input, half, scratch)).expect("the lengths");
+    let two = T::one() + T::one();
+    full.fill(Complex::new(T::zero(), T::zero()));
+    full[0] = half[0];
+    for k in 1..n.div_ceil(2) {
+        full[k] = half[k] * two;
+    }
+    if n.is_multiple_of(2) {
+        full[n / 2] = half[n / 2];
+    }
+    back.process_with_scratch(full, scratch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lanes(values: Vec<f64>, shape: Vec<usize>) -> Dense {
+        Dense::from_values(values, shape)
+    }
+
+    #[test]
+    fn a_tone_lands_in_its_bin() {
+        // cos(2 pi k / 8) along time: its one-sided spectrum is n/2 at bin 1
+        let n = 8;
+        let tone: Vec<f64> = (0..n)
+            .map(|k| (2.0 * std::f64::consts::PI * k as f64 / n as f64).cos())
+            .collect();
+        let dft = Spectral::Dft {
+            pad: (0, 0),
+            real: true,
+            step: 0.5,
+        };
+        assert!(dft.accepts(1, &[1, n], Float::F64) && !dft.accepts(1, &[1, n], Float::C128));
+        // scipy's quicker for float32
+        assert!(!dft.accepts(1, &[1, n], Float::F32));
+        assert_eq!(dft.float_out(Float::F32), Float::C64);
+        let out = dft.run(&lanes(tone.clone(), vec![1, n]), 1, Float::F64);
+        let out: ArrayD<Complex<f64>> = view(&out.unwrap()).unwrap().to_owned();
+        assert_eq!(out.shape(), &[1, 5]);
+        assert!((out[[0, 1]].re - 2.0).abs() < 1e-12 && out[[0, 2]].norm() < 1e-12);
+        // and back: the spectrum's inverse is the tone
+        let idft = Spectral::Idft {
+            real: true,
+            step: 0.5,
+            size: Some(n),
+            keep: None,
+        };
+        let spectrum = complex_dense_of(out);
+        let back = idft.run(&spectrum, 1, Float::C128).unwrap();
+        let back = view::<f64>(&back).unwrap();
+        assert!(back.iter().zip(&tone).all(|(a, b)| (a - b).abs() < 1e-12));
+    }
+
+    #[test]
+    fn the_envelope_of_a_tone_is_flat() {
+        let n = 64;
+        let tone: Vec<f64> = (0..n)
+            .map(|k| 3.0 * (2.0 * std::f64::consts::PI * 4.0 * k as f64 / n as f64).sin())
+            .collect();
+        let out = Spectral::Envelope.run(&lanes(tone, vec![n]), 0, Float::F64);
+        let out = out.unwrap();
+        assert!(
+            view::<f64>(&out)
+                .unwrap()
+                .iter()
+                .all(|v| (v - 3.0).abs() < 1e-12)
+        );
+        // a spectrum back to no samples is scipy's to refuse
+        let idft = Spectral::Idft {
+            real: true,
+            step: 1.0,
+            size: None,
+            keep: None,
+        };
+        assert!(!idft.accepts(0, &[1], Float::C64) && idft.accepts(0, &[2], Float::C64));
+    }
+}

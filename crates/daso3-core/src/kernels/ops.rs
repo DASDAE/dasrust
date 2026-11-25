@@ -9,9 +9,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 
 use super::dense::Dense;
+use super::filter::Sections;
 use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, map_lanes, reduce_lanes, view, view_mut,
 };
+use super::spectral::Spectral;
 use super::sum::{self, Order};
 use super::windows::{self, Tiling, Windows};
 
@@ -71,13 +73,26 @@ pub enum Step {
         axis: usize,
         windows: Windows,
     },
+    /// A recursive filter run along `axis` (`pass_filter`).
+    Filter {
+        axis: usize,
+        sections: Sections,
+    },
+    /// A transform along `axis` (`dft`, `idft`, `hilbert`, `envelope`).
+    Spectral {
+        axis: usize,
+        op: Spectral,
+    },
 }
 
-/// The float type data hold, which the kernels compute in.
+/// The float type data hold, which the kernels compute in: real, or the
+/// complex samples of the spectra the transforms make and take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Float {
     F32,
     F64,
+    C64,
+    C128,
 }
 
 impl Float {
@@ -85,7 +100,28 @@ impl Float {
     pub fn itemsize(self) -> usize {
         match self {
             Float::F32 => 4,
-            Float::F64 => 8,
+            Float::F64 | Float::C64 => 8,
+            Float::C128 => 16,
+        }
+    }
+
+    pub fn is_complex(self) -> bool {
+        matches!(self, Float::C64 | Float::C128)
+    }
+
+    /// The complex type of the same precision.
+    pub fn complex(self) -> Float {
+        match self {
+            Float::F32 | Float::C64 => Float::C64,
+            Float::F64 | Float::C128 => Float::C128,
+        }
+    }
+
+    /// The real type of the same precision.
+    pub fn real(self) -> Float {
+        match self {
+            Float::F32 | Float::C64 => Float::F32,
+            Float::F64 | Float::C128 => Float::F64,
         }
     }
 }
@@ -94,9 +130,13 @@ impl Step {
     /// The step run on `input`, of `float`; None where it is numpy's to
     /// run (NaN present, an empty lane, bytes not of the float).
     pub fn run(&self, input: &Dense, float: Float) -> Option<Dense> {
+        if let Step::Spectral { axis, op } = self {
+            return op.run(input, *axis, float);
+        }
         match float {
             Float::F32 => self.typed::<f32>(input),
             Float::F64 => self.typed::<f64>(input),
+            Float::C64 | Float::C128 => None,
         }
     }
 
@@ -112,14 +152,36 @@ impl Step {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
                 windows::reduce(&x, *axis, windows).map(dense_of)
             }
+            Step::Filter { axis, sections } => {
+                let x = view::<T>(input)?;
+                sections.filtered(&x, *axis).map(dense_of)
+            }
+            Step::Spectral { .. } => None,
+        }
+    }
+
+    /// Whether the engine runs the step on data of `shape` and `float`; a
+    /// step it does not is dascore's from the start. A filter runs on data
+    /// of its sections' precision, along lanes it fits; a transform on the
+    /// data it takes; any other on real data.
+    pub fn accepts(&self, shape: &[usize], float: Float) -> bool {
+        match self {
+            Step::Filter { axis, sections } => {
+                let real = !float.is_complex();
+                real && sections.fits(shape[*axis]) && sections.single == (float == Float::F32)
+            }
+            Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
+            _ => !float.is_complex(),
         }
     }
 
     /// The float the step makes of data of `float`: float64 for the
-    /// reductions of windows, as dascore's are; the data's for any other.
+    /// reductions of windows, as dascore's are; a transform's own; the
+    /// data's for any other.
     pub fn float_out(&self, float: Float) -> Float {
         match self {
             Step::Windows { .. } => Float::F64,
+            Step::Spectral { op, .. } => op.float_out(float),
             _ => float,
         }
     }
@@ -130,6 +192,27 @@ impl Step {
         match float {
             Float::F32 => fused::<f32>(axis, ops, input),
             Float::F64 => fused::<f64>(axis, ops, input),
+            Float::C64 | Float::C128 => None,
+        }
+    }
+
+    /// A filter run along `axis` of the C-ordered `values` of `shape`, in
+    /// place; false where the engine declines it, the values then part
+    /// written.
+    pub fn filter_in_place(
+        axis: usize,
+        sections: &Sections,
+        values: &mut [u8],
+        shape: &[usize],
+        float: Float,
+    ) -> bool {
+        fn typed<T: Sample>(axis: usize, s: &Sections, values: &mut [u8], shape: &[usize]) -> bool {
+            view_mut::<T>(values, shape).is_some_and(|mut x| s.filter_in_place(&mut x, axis))
+        }
+        match float {
+            Float::F32 => typed::<f32>(axis, sections, values, shape),
+            Float::F64 => typed::<f64>(axis, sections, values, shape),
+            Float::C64 | Float::C128 => false,
         }
     }
 
@@ -146,6 +229,7 @@ impl Step {
         match float {
             Float::F32 => in_place::<f32>(axis, ops, values, shape),
             Float::F64 => in_place::<f64>(axis, ops, values, shape),
+            Float::C64 | Float::C128 => false,
         }
     }
 
@@ -162,6 +246,7 @@ impl Step {
                 }
             }
             Step::Windows { axis, windows } => out[*axis] = windows.total,
+            Step::Spectral { axis, op } => out[*axis] = op.length(out[*axis]),
             _ => {}
         }
         out

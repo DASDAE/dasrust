@@ -46,12 +46,24 @@ pub fn run(steps: &[Step], input: Dense, mut float: Float) -> (usize, Dense) {
     (at, held)
 }
 
+/// Whether a step runs in place on a slab: one along an axis.
+pub fn in_place_step(step: &Step) -> bool {
+    matches!(step, Step::Along { .. } | Step::Filter { .. })
+}
+
 /// The steps, each along an axis, run in place on the C-ordered `values`
 /// of `shape`, those along one axis that may fuse in one pass; false where
 /// the engine declined one, the values then part written.
 pub fn in_place(steps: &[Step], values: &mut [u8], shape: &[usize], float: Float) -> bool {
     let mut at = 0;
     while at < steps.len() {
+        if let Step::Filter { axis, sections } = &steps[at] {
+            if !Step::filter_in_place(*axis, sections, values, shape, float) {
+                return false;
+            }
+            at += 1;
+            continue;
+        }
         let Step::Along { axis, op } = &steps[at] else {
             return false;
         };

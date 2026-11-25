@@ -493,3 +493,28 @@ class TestIntegerOverflow:
         take_ledger()
         both(_shifted_past_int8)
         assert take_ledger()["integer overflow"] == 1
+
+
+class TestLeftAsTheyAre:
+    """Refusals whose class differs, left as they are (H1d)."""
+
+    def test_text_stop_on_a_time_grid(self):
+        """The class differs: CoordError in dascore, TypeError in daso3."""
+        t0 = np.datetime64("2020-01-01T00:00:00", "ns")
+        kwargs = dict(start=t0, stop="tomorrow", step=(1, 2))
+        with pytest.raises(dascore.exceptions.CoordError, match="not an integer"):
+            dascore.get_coord(**kwargs)
+        with pytest.raises(TypeError, match="as a number"):
+            daso3.get_coord(**kwargs)
+
+    def test_empty_duration_range(self):
+        """No members in either; listing raises TimeOverflowError or TypeError."""
+        bounds = ("10 seconds", "20 seconds")
+        errors = {dascore: dascore.exceptions.TimeOverflowError, daso3: TypeError}
+        for dc, error in errors.items():
+            time = np.arange(5) * np.timedelta64(1, "s")
+            patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
+            view = dc.spool([patch]).select(time=bounds)
+            assert len(view) == 0
+            with pytest.raises(error):
+                list(view)

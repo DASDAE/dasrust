@@ -4,6 +4,12 @@ Each deliberate difference between daso3 and dascore at the pinned commit (3b7c5
 
 ## Coordinates
 
+### A text stop on a time grid fails as numbers do
+
+`get_coord(start=T0, stop="tomorrow", step=(1, 2))` raises dascore's CoordError ("not an integer or time"); daso3 raises the TypeError its shared number reader raises for text, since giving that reader dascore's class would change it for every caller (lead, H1c/H1d).
+
+Test: `tests/core/test_deviations.py::TestLeftAsTheyAre::test_text_stop_on_a_time_grid`.
+
 ### `empty()` of a 0-d coordinate is a blank
 
 dascore builds `get_coord(data=np.empty((), dtype))`, which keeps the 0-d array's uninitialized value as one stored label, so its labels and id change from call to call. daso3 returns a 0-d blank of the dtype, with no units, as `empty()` gives for every other shape.
@@ -63,6 +69,12 @@ numpy wraps integer arithmetic past its type, silently on arrays and with a Runt
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
 ## Spool selection
+
+### An empty duration range fails as its numbers do
+
+A spool of durations selected by text bounds holding no sample (`select(time=("10 seconds", "20 seconds"))`) has no members in either library, and listing it or its contents raises: dascore's TimeOverflowError (its `_convert_times` reads the emptied frame's bounds as datetimes), daso3's TypeError, which dascore itself raises for `timedelta64` bounds. Left raising (lead, H1d).
+
+Test: `tests/core/test_deviations.py::TestLeftAsTheyAre::test_empty_duration_range`.
 
 ### Envelopes present as float64 after a relative selection
 

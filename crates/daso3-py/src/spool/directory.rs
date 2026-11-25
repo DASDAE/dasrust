@@ -13,7 +13,7 @@ use daso3_core::index::update::{self, Update};
 use daso3_core::index::{ingest, order, write};
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
-use pyo3::types::{PyDict, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use super::host::{PyHost, record};
 use super::{Source, State, spool_of, state};
@@ -247,6 +247,26 @@ pub fn file_spool<'py>(
     let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
     let _ = state.resolver.set(resolver.unbind());
     spool_of_class(cls, state)
+}
+
+/// Get the files a directory spool's index walked but got no patches from.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_unread_sources>.
+#[pyfunction]
+pub fn spool_unread_sources<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyList>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    let Source::Directory(dir) = &s.get().source else {
+        return Ok(PyList::empty(py));
+    };
+    if dir.file.is_some() {
+        return Ok(PyList::empty(py));
+    }
+    ensure(py, dir)?;
+    let stored = dir.unread_sources().map_err(|e| to_py(py, e, None))?;
+    let root = python!(py, "pathlib", "Path")?.call1((&dir.root,))?;
+    let paths = stored.iter().map(|p| root.div(p.as_str()));
+    PyList::new(py, paths.collect::<PyResult<Vec<_>>>()?)
 }
 
 /// Whether a spec composes anything over its base.

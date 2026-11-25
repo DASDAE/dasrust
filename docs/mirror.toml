@@ -261,6 +261,8 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 "dascore.io.index.catalog.PatchCatalog.from_file" = "38280d74586adc742eeba04dec4b9207"
 "dascore.io.index.indexer.DBDirectoryIndexer._find_index_path" = "b8d05115236b5e9a6af5eead2530ccf5"
 "dascore.io.index.indexer.DBDirectoryIndexer.__init__" = "34ea5c0f05bca2f56503589558d44dbf"
+"dascore.core.spool.Spool.get_unread_sources" = "16916169096fe03817349397cbf87a8d"
+"dascore.io.index.catalog.PatchCatalog.unread_sources" = "b46ac834f6990613501ada77f770772b"
 
 ["crates/daso3-core/src/catalog/view.rs"]
 "dascore.io.index.query.apply_residuals" = "2adb636a1939811c64b3c3ce00dad920"
@@ -1073,3 +1075,6 @@ dascore = "a9fcbcb17e5ecc2dfda692f844dcc97293f71fe1"
 
 ["crates/daso3-py/src/spool/mod.rs::registered_namespaces"]
 "dascore.utils.namespace.NamespaceOwner.get_registered_namespaces" = "c28bcf398c50a4738e4c411ce65d2098"
+
+["crates/daso3-core/src/index/base.rs::unread_sources"]
+"dascore.io.index.backend.SQLiteIndexBackend.unread_sources" = "c1cd2b36a44fd7e5dcd6d4041e306a78"

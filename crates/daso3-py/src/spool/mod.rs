@@ -496,6 +496,7 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "__reduce__": pickle::spool_reduce,
         "get_coverage": report::get_coverage,
         "load_coords": riders::spool_load_coords,
+        "get_unread_sources": directory::spool_unread_sources,
     }
 }
 

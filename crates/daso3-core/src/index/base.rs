@@ -154,6 +154,18 @@ impl Directory {
         }
     }
 
+    /// The stored paths of the sources whose scans gave no patches, sorted.
+    pub fn unread_sources(&self) -> Result<Vec<String>> {
+        self.with(|conn, _| {
+            let mut stmt = conn.conn.prepare(
+                "SELECT source_path FROM sources WHERE COALESCE(source_format, '') = '' \
+                 ORDER BY source_path",
+            )?;
+            let out = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(out.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
     pub fn read_only(&self) -> bool {
         self.with(|conn, _| Ok(conn.read_only)).unwrap_or(false)
     }
@@ -402,6 +414,28 @@ mod tests {
         })
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn unread_sources_are_those_stating_no_format() {
+        let dir = directory(7, 0);
+        let rows = [
+            (1, "b.txt", None),
+            (2, "a.h5", Some("DASDAE")),
+            (3, "a/c", Some("")),
+        ];
+        dir.write(|conn| {
+            for (row, path, format) in rows {
+                conn.execute(
+                    "INSERT INTO sources (source_row, base_uri, source_path, source_format, \
+                     ordinal) VALUES (?, '', ?, ?, 0)",
+                    rusqlite::params![row, path, format],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(dir.unread_sources().unwrap(), ["a/c", "b.txt"]);
     }
 
     #[test]

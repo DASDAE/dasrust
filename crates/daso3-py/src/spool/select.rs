@@ -280,6 +280,23 @@ fn bound_of(family: Family, v: &Bound<'_, PyAny>) -> PyResult<Option<End>> {
     }))
 }
 
+/// A duration range's ends in order: dascore keeps the members its overlap
+/// test keeps for reversed ends, and `Patch.select` then takes the samples
+/// between them.
+fn ordered(range: &CoordRange) -> CoordRange {
+    let Span { lo, hi } = &range.native;
+    match (range.family, lo, hi) {
+        (Family::Dur, Some(End::Ticks(a)), Some(End::Ticks(b))) if a > b => CoordRange {
+            native: Span {
+                lo: hi.clone(),
+                hi: lo.clone(),
+            },
+            ..range.clone()
+        },
+        _ => range.clone(),
+    }
+}
+
 /// A bare number range's bounds on a coordinate held as times, in
 /// nanoseconds (`_numbers_on_times`): `Patch.select` reads a number on a
 /// datetime as seconds since 1970 and on a duration as seconds, the same
@@ -420,8 +437,8 @@ fn coord_range(
             times,
         };
         return Ok(Range {
-            candidacy: range.clone(),
-            replay: range,
+            replay: ordered(&range),
+            candidacy: range,
         });
     }
     let first = query_units[0].clone();

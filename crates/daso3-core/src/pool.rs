@@ -57,10 +57,19 @@ pub fn threads() -> usize {
     if let Some(n) = started() {
         return n;
     }
-    let chosen = CHOSEN.load(Ordering::Relaxed);
-    let n = size_for((chosen > 0).then_some(chosen));
+    let n = wanted();
     let mut size = locked(&SIZE);
     size.get_or_insert((std::process::id(), n)).1
+}
+
+/// How many threads the pool runs, or would start with now, fixing neither.
+pub fn planned() -> usize {
+    started().unwrap_or_else(wanted)
+}
+
+fn wanted() -> usize {
+    let chosen = CHOSEN.load(Ordering::Relaxed);
+    size_for((chosen > 0).then_some(chosen))
 }
 
 fn size_for(chosen: Option<usize>) -> usize {

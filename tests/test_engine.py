@@ -39,6 +39,20 @@ class TestPool:
         with pytest.raises(ValueError, match="already runs"):
             daso3.set_num_threads(size + 1)
 
+    def test_a_fill_on_the_calling_thread_fixes_no_size(self):
+        """A small fill starts no pool, so another size can still be set."""
+        code = (
+            "import numpy as np, daso3; daso3.set_num_threads(2); "
+            "np.asarray(daso3.lazy.array.LazyArray(np.arange(4))); "
+            "daso3.set_num_threads(3); print(daso3.get_num_threads())"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "DASO3_NUM_THREADS"}
+        out = subprocess.run(
+            [sys.executable, "-c", code], env=env, capture_output=True, text=True
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == "3"
+
     def test_environment_sets_the_size(self):
         """DASO3_NUM_THREADS sizes the pool."""
         assert _threads_in_child({"DASO3_NUM_THREADS": "3"}) == 3

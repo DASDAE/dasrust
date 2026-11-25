@@ -190,7 +190,7 @@ impl Prepared {
         let block: &Block = &self.block;
         let expected = block.size() as usize * block.dtype.dtype.itemsize();
         assert_eq!(dest.len, expected, "the output holds the recipe's array");
-        let work = jobs::plan(block, readers, pool::threads());
+        let work = jobs::plan(block, readers, pool::planned());
         let layout = Layout::of(block);
         let declined: Mutex<Vec<usize>> = Mutex::new(vec![]);
         let natives = |band: usize| {

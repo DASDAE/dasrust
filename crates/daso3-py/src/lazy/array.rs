@@ -1,8 +1,6 @@
 //! The `LazyArray` pyclass: a recipe read once, then held, with numpy's
 //! protocol.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::Plain;
 use daso3_core::lazy::{fill, stride};
@@ -727,39 +725,8 @@ impl LazyPieces {
         self.piece(py, row as usize)
     }
 
-    /// The pieces in order, each made as it is reached.
-    fn __iter__(slf: Bound<'_, Self>) -> PiecesIter {
-        PiecesIter {
-            pieces: slf.unbind(),
-            next: AtomicUsize::new(0),
-        }
-    }
-
     fn __repr__(&self) -> String {
         format!("LazyPieces({} arrays)", self.cuts.len() - 1)
-    }
-}
-
-/// An iterator over a rechunk's pieces.
-#[pyclass(frozen, module = "daso3.lazy")]
-pub struct PiecesIter {
-    pieces: Py<LazyPieces>,
-    next: AtomicUsize,
-}
-
-#[pymethods]
-impl PiecesIter {
-    fn __iter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        slf
-    }
-
-    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        let pieces = self.pieces.get();
-        let row = self.next.fetch_add(1, Ordering::Relaxed);
-        match row + 1 < pieces.cuts.len() {
-            true => pieces.piece(py, row).map(Some),
-            false => Ok(None),
-        }
     }
 }
 

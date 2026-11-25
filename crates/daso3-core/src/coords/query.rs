@@ -223,7 +223,8 @@ pub fn next_index(
             if outside && !allow_out {
                 return Err(out_of_bounds(column));
             }
-            if outside && coord.step.is_some() {
+            // a zero step clamps, as a falsy step does in dascore
+            if outside && coord.step.is_some_and(Num::truthy) {
                 return out_of_bounds_indices(coord, &column);
             }
             let clamped: Vec<Num> = column

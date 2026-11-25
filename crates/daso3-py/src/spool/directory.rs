@@ -182,15 +182,31 @@ pub fn file_spool<'py>(
         )));
     }
     let (format, version) = found;
-    let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
+    let paths = py.import("dascore.utils.paths")?;
+    // a remote file is named by its URI and read through dascore
+    let remote = !paths
+        .getattr("is_local_path")?
         .call1((path,))?
-        .extract()?;
+        .is_truthy()?;
+    let local: PathBuf = match remote {
+        true => PathBuf::from(path.str()?.extract::<String>()?),
+        false => paths
+            .getattr("coerce_to_local_path")?
+            .call1((path,))?
+            .extract()?,
+    };
     // measured around the scan, so a source replaced meanwhile is left
     // unmeasured rather than promised
     let stats = python!(py, "dascore.io.index.indexer", "scan_unit_stats")?;
-    let before: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
-    // a kernel reads a file under its format's default snap
-    let native = match snap.is_none() {
+    let measure = |local: &PathBuf| -> PyResult<(Option<i64>, Option<i64>)> {
+        match remote {
+            true => Ok((None, None)),
+            false => stats.call1((local,))?.extract(),
+        }
+    };
+    let before = measure(&local)?;
+    // a kernel reads a local file under its format's default snap
+    let native = match snap.is_none() && !remote {
         true => crate::io::ingest::file_record(py, path, &local, &format, &version)?,
         false => None,
     };
@@ -205,7 +221,7 @@ pub fn file_spool<'py>(
             Some(python!(py, "dascore", "scan")?.call((path,), Some(&kwargs))?)
         }
     };
-    let after: (Option<i64>, Option<i64>) = stats.call1((&local,))?.extract()?;
+    let after = measure(&local)?;
     let measured = match before {
         (Some(m), Some(s)) if before == after => Some((m, s)),
         _ => None,
@@ -280,6 +296,16 @@ pub fn file_spool<'py>(
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("snaps", snaps)?;
+    if remote {
+        // loads open the path given, its storage options with it, and the
+        // file keeps it while it holds no patch
+        let upaths = PyDict::new(py);
+        upaths.set_item(local.to_string_lossy(), path)?;
+        for record in &records {
+            upaths.set_item(&record.path, path)?;
+        }
+        kwargs.set_item("upaths", upaths)?;
+    }
     let resolver =
         python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
     let dir = Arc::new(dir);
@@ -436,12 +462,12 @@ pub fn spool_update<'py>(
     };
     if let Some((file, format, version)) = &dir.file {
         let io = crate::io::fiberio(py, format, version)?;
+        let path = file_path(py, s, dir, file)?;
         if let Some(index) = io.getattr_opt("index")? {
-            index.call1((file,))?;
+            index.call1((&path,))?;
         }
         // sniffed again: the file may now hold another version
         let cls = spool.get_type();
-        let path = python!(py, "pathlib", "Path")?.call1((file,))?;
         let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
         let snap = super::host::snap_of(py, dir)?;
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
@@ -479,4 +505,24 @@ pub fn spool_update<'py>(
         .get()
         .map(|r| fresh.resolver.set(r.clone_ref(py)));
     spool_of(spool, fresh)
+}
+
+/// A file spool's path as Python names it: a URI as the UPath it was
+/// opened from, its storage options with it, else a path.
+pub fn file_path<'py>(
+    py: Python<'py>,
+    s: &State,
+    dir: &Directory,
+    file: &Path,
+) -> PyResult<Bound<'py, PyAny>> {
+    let text = file.to_string_lossy();
+    match text.contains("://") {
+        true => {
+            let given = s
+                .resolver(py, dir)?
+                .call_method1("resolve_path", (&*text,))?;
+            python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((given,))
+        }
+        false => python!(py, "pathlib", "Path")?.call1((file,)),
+    }
 }

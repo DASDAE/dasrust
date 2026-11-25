@@ -195,7 +195,7 @@ pub fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Colu
 
 /// A time in nanoseconds, refusing one a nanosecond time cannot represent
 /// (`to_int`'s check).
-fn ns_of(ticks: i64, ty: TimeTy, value: Num) -> Result<i128> {
+pub(crate) fn ns_of(ticks: i64, ty: TimeTy, value: Num) -> Result<i128> {
     let wide = ty.attos().map(|a| ticks as i128 * a / 1_000_000_000);
     match wide {
         Some(ns) if ticks != crate::values::NAT && !IntTy::I64.holds(ns) => Err(past_ns(value)),

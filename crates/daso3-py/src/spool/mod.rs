@@ -675,9 +675,8 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     fn of<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyAny>> {
         match &s.source {
             Source::Directory(dir) => match &dir.file {
-                Some((file, ..)) => {
-                    python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((file,))
-                }
+                Some((file, ..)) => python!(py, "dascore.utils.paths", "coerce_to_upath")?
+                    .call1((directory::file_path(py, s, dir, file)?,)),
                 // a read-only index has no indexer to name a path
                 None if dir.read_only() => Ok(py.None().into_bound(py)),
                 None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),
@@ -1066,7 +1065,8 @@ fn selector_array<'py>(
 fn is_path(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = obj.py();
     Ok(obj.is_instance_of::<pyo3::types::PyString>()
-        || obj.is_instance(python!(py, "pathlib", "Path")?)?)
+        || obj.is_instance(python!(py, "pathlib", "Path")?)?
+        || obj.is_instance(python!(py, "dascore.compat", "UPath")?)?)
 }
 
 /// The refusal of an option a constructor takes no keyword for, as
@@ -1087,7 +1087,16 @@ fn path_spool<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let given = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((obj,))?;
-    let given = python!(py, "pathlib", "Path")?.call1((given,))?;
+    let paths = py.import("dascore.utils.paths")?;
+    let upath = paths.getattr("coerce_to_upath")?.call1((&given,))?;
+    let remote = !paths
+        .getattr("is_local_path")?
+        .call1((&upath,))?
+        .is_truthy()?;
+    let given = match remote {
+        true => upath,
+        false => python!(py, "pathlib", "Path")?.call1((given,))?,
+    };
     let rest = options.copy()?;
     let snap = match rest.get_item("snap")? {
         Some(snap) => {
@@ -1096,7 +1105,7 @@ fn path_spool<'py>(
         }
         None => py.None().into_bound(py),
     };
-    if given.call_method0("is_dir")?.is_truthy()? {
+    if !remote && given.call_method0("is_dir")?.is_truthy()? {
         let index = rest.get_item("index_path")?.filter(|x| !x.is_none());
         if let Some(name) = rest
             .keys()
@@ -1111,7 +1120,24 @@ fn path_spool<'py>(
         return directory::directory_spool(cls, path, index.as_ref(), &snap);
     }
     if given.call_method0("exists")?.is_truthy()? {
-        let found = python!(py, "daso3._engine", "get_format")?.call((&given,), Some(&rest))?;
+        let found = python!(py, "daso3._engine", "get_format")?.call((&given,), Some(&rest));
+        let found = match found {
+            Err(e)
+                if remote
+                    && unreadable_store(py, &e)?
+                    && given.call_method0("is_dir")?.is_truthy()? =>
+            {
+                let msg = format!(
+                    "{} is not a single store DASCore reads (e.g. zarr); spools of a \
+                     directory of files need local filesystem paths.",
+                    given.str()?
+                );
+                let refused = dascore(py, "InvalidSpoolError", msg);
+                refused.set_cause(py, Some(e));
+                return Err(refused);
+            }
+            found => found?,
+        };
         return directory::file_spool(cls, &given, found.extract()?, &snap);
     }
     Err(dascore(
@@ -1122,6 +1148,16 @@ fn path_spool<'py>(
             given.str()?
         ),
     ))
+}
+
+/// Whether a format lookup failed as no reader claiming the path, or no
+/// remote cache allowed to look.
+fn unreadable_store(py: Python<'_>, error: &PyErr) -> PyResult<bool> {
+    let errors = py.import("dascore.exceptions")?;
+    Ok(
+        error.is_instance(py, &errors.getattr("UnknownFiberFormatError")?)
+            || error.is_instance(py, &errors.getattr("RemoteCacheError")?),
+    )
 }
 
 /// A spool of an index (`_spool_from_index`): a local directory is indexed

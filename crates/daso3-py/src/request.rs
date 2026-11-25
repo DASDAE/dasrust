@@ -122,12 +122,19 @@ pub fn items_in(values: &Bound<'_, PyAny>, unit: &Bound<'_, PyAny>) -> PyResult<
     values.try_iter()?.map(|x| segment(x?)).collect()
 }
 
-/// A shape: a sequence of lengths, or one length.
-fn shape_of(value: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
-    if is_int(value)? {
-        return length(value);
+/// A shape: a sequence of lengths, or one length, as `iterate` reads it.
+/// Beside a start, stop or step, one negative length is the count of a run,
+/// which dascore's `Grid` refuses.
+fn shape_of(value: &Bound<'_, PyAny>, ranged: bool) -> PyResult<Vec<usize>> {
+    let items = crate::py::iterate(value)?;
+    if let ([n], true) = (items.as_slice(), ranged)
+        && is_int(n)?
+        && n.lt(0)?
+    {
+        let msg = format!("A run cannot hold {n} samples.");
+        return Err(crate::errors::to_py(value.py(), Error::coord(msg), None));
     }
-    shape_in(value)
+    shape_in(PyTuple::new(value.py(), items)?.as_any())
 }
 
 /// The engine's request of a call's keyword arguments, `coord` the one
@@ -171,7 +178,13 @@ pub fn request_in(
                 out.step = unread.read("step", step);
             }
             "units" => out.units = unread.read("units", edge::units(&v)),
-            "shape" => out.shape = unread.read("shape", opt(&v, shape_of)),
+            "shape" => {
+                let mut ranged = false;
+                for key in ["start", "stop", "step"] {
+                    ranged |= kwargs.get_item(key)?.is_some_and(|x| !x.is_none());
+                }
+                out.shape = unread.read("shape", opt(&v, |x| shape_of(x, ranged)));
+            }
             "dtype" => {
                 let dtype = edge::dtype(&v).and_then(|d| d.map(|d| dtype_in(&d)).transpose());
                 out.dtype = unread.read("dtype", dtype);
@@ -211,12 +224,30 @@ pub fn request_in(
     Ok(out)
 }
 
+/// Whether a dtype is `datetime64` or `timedelta64` with no unit.
+fn generic_time(dtype: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let kind: String = dtype.getattr("kind")?.extract()?;
+    if kind != "M" && kind != "m" {
+        return Ok(false);
+    }
+    let unit = python!(dtype.py(), "numpy", "datetime_data")?.call1((dtype,))?;
+    Ok(unit.get_item(0)?.extract::<String>()? == "generic")
+}
+
 /// A summary's fields, as `CoordSummary.to_coord` reads them.
 pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
+    let py = summary.py();
     let get = |key: &str| summary.getattr(key);
-    let dtype = edge::dtype(&get("dtype")?)?
-        .map(|d| dtype_in(&d))
-        .transpose()?;
+    let dtype = match edge::dtype(&get("dtype")?)? {
+        // a time dtype of no unit takes the ends' unit, as `astype` keeps it
+        Some(d) if generic_time(&d)? => Some(
+            python!(py, "numpy", "asarray")?
+                .call1((get("min")?,))?
+                .getattr("dtype")?,
+        ),
+        other => other,
+    };
+    let dtype = dtype.map(|d| dtype_in(&d)).transpose()?;
     let range_like = get("is_range_like")?.is_truthy()?;
     // the engine refuses a summary that is no range before reading its ends
     let end = |key: &str| -> PyResult<Num> {

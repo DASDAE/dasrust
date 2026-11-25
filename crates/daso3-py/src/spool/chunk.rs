@@ -194,7 +194,7 @@ impl Host for PyHost<'_> {
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#chunk>.
 #[pyfunction]
-#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = None, group = None, on_missing_dim = None, max_shift = None, **kwargs))]
+#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = Maybe::Omitted, group = None, on_missing_dim = Maybe::Omitted, max_shift = None, **kwargs))]
 #[expect(clippy::too_many_arguments)]
 pub fn spool_chunk<'py>(
     spool: &Bound<'py, PyAny>,
@@ -202,9 +202,9 @@ pub fn spool_chunk<'py>(
     keep_partial: Option<Bound<'py, PyAny>>,
     snap_coords: Maybe<'py>,
     tolerance: Option<Bound<'py, PyAny>>,
-    conflict: Option<Bound<'py, PyAny>>,
+    conflict: Maybe<'py>,
     group: Option<Bound<'py, PyAny>>,
-    on_missing_dim: Option<Bound<'py, PyAny>>,
+    on_missing_dim: Maybe<'py>,
     max_shift: Option<Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -318,14 +318,15 @@ pub fn plan_chunk<'py>(
     s: &Bound<'py, State>,
     (name, value): (String, Bound<'py, PyAny>),
     (overlap, keep_partial): (Option<Bound<'py, PyAny>>, bool),
-    conflict: Option<Bound<'py, PyAny>>,
+    conflict: Maybe<'py>,
     (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
-    (group, on_missing_dim): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
+    (group, on_missing_dim): (Option<Bound<'py, PyAny>>, Maybe<'py>),
     fill: Option<Fill<'py>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let param = |m: String| dascore(py, "ParameterError", m);
-    let conflict = conflict.unwrap_or_else(|| PyString::new(py, "raise").into_any());
+    // an explicit None is refused, as dascore's validator refuses it
+    let conflict = conflict.or(PyString::new(py, "raise").into_any());
     python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
     let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift);
     let max_shift = tolerances.read()?;
@@ -361,7 +362,7 @@ pub fn plan_chunk<'py>(
             return Err(param("Chunk value must be greater than 0.".into()));
         }
     }
-    let on_missing_dim = on_missing_dim.unwrap_or_else(|| PyString::new(py, "raise").into_any());
+    let on_missing_dim = on_missing_dim.or(PyString::new(py, "raise").into_any());
     python!(py, "dascore.utils.chunk_plan", "_validate_on_missing_dim")?
         .call1((&on_missing_dim,))?;
     let quantity = python!(py, "dascore.units", "Quantity")?;

@@ -58,5 +58,6 @@ daso3 sits in that model as a reader, not as a backend: its patches state no bac
 - **Annotations:** `AnnotationSet`.
 - **Spool verbs:** `stack` and `chunk_plan` (the public plan object and its builders).
 - **Other:** `PatchProcessor` and processors, and `scan_payloads`.
+- **Pickle files:** dascore's PICKLE file format for daso3 objects. daso3's patches and spools pickle (`copy`, multiprocessing, `map`), but dascore's format does not detect their pickles (Derrick, 2026-11-25).
 - **Remote paths:** remote indexing was already dropped. Reads of a remote single file come through dascore.
 - **Processing outside the gate subset:** whatever fails is listed and comes later.

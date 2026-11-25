@@ -107,7 +107,13 @@ impl<'py> PyHost<'py> {
         client: &Bound<'py, PyAny>,
     ) -> PyResult<Vec<Record>> {
         let py = self.py;
-        let paths = PyList::new(py, units.iter().map(|u| u.abs.as_os_str()))?;
+        // as paths, which the client's batches hold, as dascore's indexer gives them
+        let path = python!(py, "pathlib", "Path")?;
+        let paths = units
+            .iter()
+            .map(|u| path.call1((u.abs.as_os_str(),)))
+            .collect::<PyResult<Vec<_>>>()?;
+        let paths = PyList::new(py, paths)?;
         let summaries = python!(py, "dascore.io.index.indexer", "_scan_with_client")?.call1((
             &paths,
             client,

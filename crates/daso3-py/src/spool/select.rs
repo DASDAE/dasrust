@@ -280,6 +280,23 @@ fn bound_of(family: Family, v: &Bound<'_, PyAny>) -> PyResult<Option<End>> {
     }))
 }
 
+/// A duration range's ends in order: dascore keeps the members its overlap
+/// test keeps for reversed ends, and `Patch.select` then takes the samples
+/// between them.
+fn ordered(range: &CoordRange) -> CoordRange {
+    let Span { lo, hi } = &range.native;
+    match (range.family, lo, hi) {
+        (Family::Dur, Some(End::Ticks(a)), Some(End::Ticks(b))) if a > b => CoordRange {
+            native: Span {
+                lo: hi.clone(),
+                hi: lo.clone(),
+            },
+            ..range.clone()
+        },
+        _ => range.clone(),
+    }
+}
+
 /// A bare number range's bounds on a coordinate held as times, in
 /// nanoseconds (`_numbers_on_times`): `Patch.select` reads a number on a
 /// datetime as seconds since 1970 and on a duration as seconds, the same
@@ -343,8 +360,26 @@ fn coord_range(
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Range> {
     let query = py.import("dascore.io.index.query")?;
+    let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
+    // on durations alone, numbers, text and time quantities are durations
+    // (`_canonical_coord_selectors`)
+    let durations =
+        held().next().is_some() && held().all(|c| &*c.kind == "time" && c.relative == Some(true));
+    let as_durations;
+    let value = match durations
+        && python!(py, "dascore.utils.misc", "is_range")?
+            .call1((value,))?
+            .is_truthy()?
+    {
+        true => {
+            as_durations =
+                python!(py, "dascore.io.index.catalog", "_as_durations")?.call1((value,))?;
+            &as_durations
+        }
+        false => value,
+    };
     let mut kinds: Vec<String> = vec![];
-    for c in names.meta.coords.iter().filter(|c| &*c.name == name) {
+    for c in held() {
         if !kinds.contains(&c.kind.to_string()) {
             kinds.push(c.kind.to_string());
         }
@@ -402,8 +437,8 @@ fn coord_range(
             times,
         };
         return Ok(Range {
-            candidacy: range.clone(),
-            replay: range,
+            replay: ordered(&range),
+            candidacy: range,
         });
     }
     let first = query_units[0].clone();
@@ -874,6 +909,18 @@ fn seconds_ticks(py: Python<'_>, x: &Bound<'_, PyAny>) -> Option<i64> {
         .ok()
 }
 
+/// Whether a duration is in years or months.
+fn calendar(py: Python<'_>, x: &Bound<'_, PyAny>) -> PyResult<bool> {
+    if !x.is_instance(python!(py, "numpy", "timedelta64")?)? {
+        return Ok(false);
+    }
+    let unit = python!(py, "numpy", "datetime_data")?.call1((x.getattr("dtype")?,))?;
+    Ok(matches!(
+        unit.get_item(0)?.extract::<String>()?.as_str(),
+        "Y" | "M"
+    ))
+}
+
 /// One end of a relative range, as dascore's `_relative_bound` reads it.
 fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>) -> PyResult<Rel> {
     if x.is_none() || x.is(py.Ellipsis()) {
@@ -918,6 +965,10 @@ fn relative_end(py: Python<'_>, stored: &[Option<String>], x: &Bound<'_, PyAny>)
     };
     let duration = x.is_instance(python!(py, "numpy", "timedelta64")?)?
         || x.is_instance(python!(py, "datetime", "timedelta")?)?;
+    // years and months have no fixed length: each member reads them
+    if duration && calendar(py, x)? {
+        return Ok(Rel::Unresolved);
+    }
     let amount = if duration {
         match seconds_ticks(py, x) {
             Some(t) => Amount::Duration(t),

@@ -24,8 +24,8 @@ use crate::edge;
 use crate::errors::{engine, engine_with, to_py};
 use crate::public::{coord_out, engine_of};
 use crate::py::{
-    Maybe, Truth, along, call_kw, max_index_runs, none, obj, slice_all, slice_in, slice_out,
-    time_like,
+    Maybe, Truth, along, call_kw, is_int, max_index_runs, none, obj, slice_all, slice_in,
+    slice_out, time_like,
 };
 use crate::request::{request_in, summary_in};
 use crate::twin::Twin;
@@ -442,6 +442,43 @@ macro_rules! doc_url {
 
 #[pymethods]
 impl Coord {
+    /// A coordinate of these runs over the arrays their labels window, as
+    /// dascore's model builds one from `runs`, `sources`, `dtype`, `units`
+    /// and `step`, other fields ignored. See
+    /// <https://dascore.org/api/dascore/core/coords/NumericCoord.html>.
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn __new__(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Coord> {
+        let given = |name: &str| -> PyResult<Option<Bound<'_, PyAny>>> {
+            let found = kwargs.map(|k| k.get_item(name)).transpose()?.flatten();
+            Ok(found.filter(|v| !v.is_none()))
+        };
+        // the runs as dascore's validator iterates them: one run alone, or
+        // an array's rows each a run
+        let runs = match given("runs")? {
+            Some(r) => python!(py, "dascore.utils.misc", "iterate")?.call1((r,))?,
+            None => PyTuple::empty(py).into_any(),
+        };
+        let runs = PyTuple::new(py, runs.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any();
+        let sources = given("sources")?.unwrap_or_else(|| PyDict::new(py).into_any());
+        let dtype = given("dtype")?
+            .map(|d| edge::dtype(&d))
+            .transpose()?
+            .flatten();
+        let units = given("units")?
+            .map(|u| edge::units(&u))
+            .transpose()?
+            .flatten();
+        built(
+            py,
+            &runs,
+            &sources,
+            dtype.as_ref(),
+            units,
+            given("step")?.as_ref(),
+        )
+    }
+
     /// The labels, as a read-only array.
     #[doc = doc_url!("values")]
     #[getter]
@@ -640,7 +677,16 @@ impl Coord {
 
     /// The coordinate with its length changed at the end.
     #[doc = doc_url!("change_length")]
-    fn change_length(slf: &Bound<'_, Self>, length: i128) -> PyResult<Py<PyAny>> {
+    fn change_length(slf: &Bound<'_, Self>, length: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        // an integer, never a bool, as `_validate_new_length` takes it
+        if length.is_instance_of::<pyo3::types::PyBool>() || !is_int(length)? {
+            let msg = format!(
+                "change_length requires an integer length, not {}.",
+                length.repr()?
+            );
+            return Err(crate::errors::dascore(slf.py(), "ParameterError", msg));
+        }
+        let length: i128 = length.extract()?;
         Coord::wrap(slf, Coord::call(slf, |c| change::change_length(c, length))?)
     }
 
@@ -982,7 +1028,7 @@ impl Coord {
                 query::sample_count(coord, bound, enforce)
             });
         }
-        let int = crate::py::is_int(value)?;
+        let int = is_int(value)?;
         if !int && coord.ndim() == 1 && coord.evenly_sampled() {
             let msg = "When samples==True values must be integers.";
             return Err(to_py(py, Error::parameter(msg), None));
@@ -1561,12 +1607,27 @@ pub fn coord_new(
     units: Option<String>,
     step: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Coord> {
+    let dtype = dtype.filter(|d| !d.is_none());
+    built(py, runs, sources, dtype, units.map(Arc::from), step)
+}
+
+/// The coordinate of these runs, refused as dascore's model validator
+/// refuses it.
+fn built(
+    py: Python<'_>,
+    runs: &Bound<'_, PyAny>,
+    sources: &Bound<'_, PyAny>,
+    dtype: Option<&Bound<'_, PyAny>>,
+    units: Option<Arc<str>>,
+    step: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Coord> {
     let runs = view::runs_in(runs, sources)?;
-    let dtype = dtype.filter(|d| !d.is_none()).map(dtype_in).transpose()?;
+    let dtype = dtype.map(dtype_in).transpose()?;
     let step = step_in(step)?;
-    let units = units.map(Arc::from);
     let out = engine(py, None, 0, || {
-        NumericCoord::new(runs, dtype, units, step.and_then(|s| s.num()))?.stating(step)
+        NumericCoord::new(runs, dtype, units, step.and_then(|s| s.num()))
+            .map_err(Error::validated)?
+            .stating(step)
     })?;
     Ok(Coord::new(Arc::new(out)))
 }

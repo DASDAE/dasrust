@@ -19,6 +19,37 @@ class TestExamples:
         """A patch an example returns beside something else is converted too."""
         both(lambda dc: dc.examples.inventory_patch_pair()[0])
 
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda dc: dc.examples.diverse_spool(),
+            lambda dc: dc.examples.random_spool(length=2, time_gap=1),
+            lambda dc: dc.examples.sparse_dss_spool(),
+        ],
+    )
+    def test_spool_example(self, make):
+        """An example function's memory spool is daso3's, its patches too."""
+        spool = both(make).value
+        assert isinstance(spool, daso3.BaseSpool)
+        assert all(isinstance(p, daso3.Patch) for p in spool)
+
+    def test_directory_example(self, tmp_path):
+        """random_directory_spool's files are indexed by daso3."""
+        made = iter(range(10))
+
+        def make(dc):
+            # a directory each run: the comparer reruns dascore for random ids
+            path = tmp_path / str(next(made))
+            return dc.examples.random_directory_spool(path, length=2)
+
+        assert isinstance(both(make).value, daso3.BaseSpool)
+
+    def test_directory_example_arguments(self, tmp_path):
+        """A path given twice is refused before anything is written."""
+        made = (tmp_path / "a", tmp_path / "b")
+        both(lambda dc: dc.examples.random_directory_spool(made[0], path=made[1]))
+        assert not any(x.exists() for x in made)
+
     def test_other_names(self):
         """What is not a function is dascore's own."""
         assert daso3.examples.EXAMPLE_PATCHES is dascore.examples.EXAMPLE_PATCHES

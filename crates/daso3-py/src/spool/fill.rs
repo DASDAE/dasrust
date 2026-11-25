@@ -11,6 +11,7 @@ use pyo3::types::{PyDict, PyTuple};
 use super::chunk::{Fill, Planned, assembled, plan_chunk, spec, value_of};
 use super::{spool_of, state};
 use crate::errors::dascore;
+use crate::py::Maybe;
 
 /// Fill the gaps within and between patches along a dimension.
 ///
@@ -85,9 +86,9 @@ pub fn spool_fill_gaps<'py>(
             &s,
             (pending.dim.clone(), py.None().into_bound(py)),
             (None, false),
-            Some(conflict),
+            Maybe::Given(conflict),
             (Some(tolerance), Some(max_shift)),
-            (None, None),
+            (None, Maybe::Omitted),
             Some(fill),
         )
     });

@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (a9fcbcb1, the `daso3-hooks-5` branch on dev 4da98a87), with the test that pins it.
+Each deliberate difference between daso3 and dascore at the pinned commit (3b7c5a66, the `daso3-hooks-5` branch on dev 4da98a87), with the test that pins it.
 
 ## Coordinates
 
@@ -202,6 +202,12 @@ Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::
 dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, time, x, y, z and a `dim_map` written time, trace, channel, x, y, z, and keeps the two orders apart until a change rebuilds it, so `list(patch.coords.dim_map)` of a read or spool row starts with time. daso3's manager holds one order for both, so its `dim_map` iterates channel first. The mappings are equal; only their iteration order differs.
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
+
+### DASDAE files tag daso3's coordinate classes
+
+dascore's DASDAE writer tags each stored coordinate with `get_model_tag(type(coord))`, so a file written from a daso3 patch tags its array coordinates `daso3:NumericCoord` or `daso3:CoordString` where a dascore patch writes `NumericCoord` (ranges write `CoordRange` either way). dascore's reader checks only that the tag names a coordinate (and whether it is `CoordRange`), so each library reads the files either writes. To be revisited when daso3 writes DASDAE natively.
+
+Tests: `tests/core/test_h1c.py::TestDasdaeTags`.
 
 ### A file mid-write is read as it is on disk
 

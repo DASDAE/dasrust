@@ -621,6 +621,12 @@ pub fn from_data(
 
 /// Which labels are null: NaN, or NaT for times (`np.isnat`, in any byte
 /// order).
+/// Whether labels hold no values: none at all, or every one null, so a
+/// dtype given for them is the coordinate's.
+pub fn valueless(store: &Store) -> bool {
+    store.size() == 0 || store.column().is_some_and(|c| nulls(c).iter().all(|x| *x))
+}
+
 fn nulls(values: &Column) -> Vec<bool> {
     match values {
         Column::F64(v) => v.iter().map(f64::is_nan).collect(),

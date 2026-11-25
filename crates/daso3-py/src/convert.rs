@@ -129,12 +129,8 @@ pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> 
     if array.cast::<PyUntypedArray>()?.is_c_contiguous() && !writeable {
         return store_held(array, Some(id));
     }
-    let mut copy = numpy(array.py())?
-        .getattr("ascontiguousarray")?
-        .call1((array,))?;
-    if copy.is(array) {
-        copy = copy.call_method0("copy")?;
-    }
+    // ndarray.copy is C-ordered and, unlike ascontiguousarray, keeps a 0-d shape
+    let copy = array.call_method0("copy")?;
     copy.getattr("flags")?.setattr("writeable", false)?;
     store_held(&copy, Some(id))
 }
@@ -285,8 +281,21 @@ pub fn size_out<'py>(py: Python<'py>, shape: &[usize]) -> PyResult<Bound<'py, Py
     }
 }
 
-/// A Python or numpy number (`_maybe_unpack` reads a 0-d array as its value).
+/// A Python or numpy number; a one-element array is its one value, as
+/// `_maybe_unpack` reads it.
 pub fn num_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
+    scalar_in(&unboxed(value)?)
+}
+
+/// A one-element array's one value; anything else as it is.
+fn unboxed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    match value.cast::<PyUntypedArray>() {
+        Ok(array) if array.len() == 1 => value.getattr("flat")?.get_item(0),
+        _ => Ok(value.clone()),
+    }
+}
+
+fn scalar_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
     let py = value.py();
     // SAFETY: numpy's scalar base type, read while attached.
     let generic = unsafe { get_type_object(py, NpyTypes::PyGenericArrType_Type) };
@@ -306,14 +315,6 @@ pub fn num_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
         };
         let column = Column::from_bytes(&dtype, false, &owned_buffer(bytes));
         return Ok(column.expect("a numeric dtype").get(0));
-    }
-    if let Ok(array) = value.cast::<PyUntypedArray>()
-        && array.len() == 1
-    {
-        let item = value.get_item(PyTuple::empty(value.py()))?;
-        if !item.is(value) {
-            return num_in(&item);
-        }
     }
     if value.is_instance_of::<PyBool>() {
         return Ok(Num::Bool(value.is_truthy()?));
@@ -343,6 +344,7 @@ pub fn step_in(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Step>> {
     let Some(value) = value.filter(|v| !v.is_none()) else {
         return Ok(None);
     };
+    let value = &unboxed(value)?;
     let fraction = python!(value.py(), "fractions", "Fraction")?;
     if let Ok(pair) = value.cast::<PyTuple>() {
         // Fraction(*pair) refuses what is no fraction, as dascore's does

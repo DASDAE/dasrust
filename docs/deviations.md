@@ -138,6 +138,10 @@ Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut 
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_on_a_rider`.
 
+### A live plan whose index file is replaced refuses to list its patches
+
+A plan of uncut members reads its merges' riders from the index when its patches are listed. If the index file is overwritten after the plan is made, daso3 raises `InvalidIndexError` there, where dascore loads from the rows it planned with. Keeping the planned rows' columns instead would grow each member's record, against the member-memory budget (`docs/plan.md` Measures), for a case dascore's suite doesn't reach: DAS files are written once, and an index replaced under a live plan is rarer still. Not pinned by a test.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

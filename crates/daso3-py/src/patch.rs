@@ -62,6 +62,17 @@ pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     let py = patch.py();
     let backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    if let Ok(array) = data.cast::<crate::array::Array>()
+        && array.get().pending(py).is_some()
+    {
+        // the chain run, its values held under the same id
+        let me = array.get();
+        let made = crate::array::Array::of_dense(me.dense(py)?.clone(), me.descr(py).clone());
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("data", Bound::new(py, made)?)?;
+        let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
+        return crate::py::within(&context, |_| patch.call_method("update", (), Some(&kwargs)));
+    }
     if data.is_instance_of::<LazyArray>()
         && backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
     {

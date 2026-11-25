@@ -2,12 +2,15 @@
 //! dascore's `register_kernel`: for each of dascore's operations that
 //! computes, a bridge that runs the kernel dascore runs on numpy data, on
 //! a view of the data, and wraps what it makes. Nothing is converted, so
-//! no `NumpyFallbackWarning` is raised; the kernel's own warnings are.
+//! no `NumpyFallbackWarning` is raised; the kernel's own warnings are. The
+//! operations the engine computes get its kernel instead (`kernels`).
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 
-use super::{unwrapped, wrapped};
+use super::kernels::{Kernel, OPS};
+use super::pending::Pending;
+use super::{Array, unwrapped, wrapped};
 
 /// dascore's numpy kernel of an operation, run on views of daso3 arrays.
 #[pyclass(frozen, module = "daso3")]
@@ -33,12 +36,22 @@ impl Bridge {
         let kernel = processor
             .get_type()
             .call_method1(pyo3::intern!(py, "kernel_for"), ("numpy",))?;
+        let chained = data
+            .cast::<Array>()
+            .is_ok_and(|a| a.get().pending(py).is_some());
         let view = unwrapped(data)?;
+        daso3_core::kernels::count::BRIDGED.add(1);
         let out = kernel.call((processor, &view), plan)?;
         // handed back unchanged still says "nothing to do"
-        match out.is(&view) {
-            true => Ok(data.clone()),
-            false => wrapped(out),
+        if out.is(&view) {
+            return Ok(data.clone());
+        }
+        let out = wrapped(out)?;
+        // made from pending values, what it made is pending too, so the
+        // engine steps after it chain again
+        match out.cast::<Array>() {
+            Ok(made) if chained => Ok(Bound::new(py, Pending::held(made)?)?.into_any()),
+            _ => Ok(out),
         }
     }
 }
@@ -60,9 +73,21 @@ impl Bridge {
     }
 }
 
+/// What the daso3 backend's kernels have done: `computed` steps the engine
+/// ran, `bridged` operations dascore's numpy kernels ran.
+#[pyfunction]
+pub fn kernel_counts(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let out = PyDict::new(py);
+    for (name, n) in daso3_core::kernels::count::counts() {
+        out.set_item(name, n)?;
+    }
+    Ok(out)
+}
+
 /// Register the daso3 backend's kernel for every operation of dascore's
-/// that computes: a bridge to its numpy kernel. Operations defined later,
-/// or outside dascore, run as dascore's `numpy_fallback` setting says.
+/// that computes: the engine's where it has one, else a bridge to its
+/// numpy kernel. Operations defined later, or outside dascore, run as
+/// dascore's `numpy_fallback` setting says.
 #[pyfunction]
 pub fn register_kernels(py: Python<'_>) -> PyResult<()> {
     let base = python!(py, "dascore.core.processor", "PatchProcessor")?;
@@ -72,13 +97,23 @@ pub fn register_kernels(py: Python<'_>) -> PyResult<()> {
     let every = python!(py, "dascore.core.processor", "_subclasses")?;
     for cls in every.call1((base,))?.try_iter()? {
         let cls = cls?.cast_into::<PyType>()?;
-        let ours = dascores.call1((&cls,))?.is_truthy()?;
-        if !ours || !computes.call1((&cls,))?.is_truthy()? {
+        if !dascores.call1((&cls,))?.is_truthy()? {
             continue;
         }
-        register
-            .call1((&cls, "daso3"))?
-            .call1((Bridge::of(&cls),))?;
+        // an engine kernel may answer for a class that inherits its kernel
+        let engine = OPS.iter().find_map(|(module, name, op)| {
+            let is = cls.qualname().ok()?.to_str().ok()? == *name
+                && cls.module().ok()?.to_str().ok()? == *module;
+            is.then_some(*op)
+        });
+        if engine.is_none() && !computes.call1((&cls,))?.is_truthy()? {
+            continue;
+        }
+        let kernel = match engine {
+            Some(op) => Bound::new(py, Kernel::new(py, op, &cls)?)?.into_any(),
+            None => Bound::new(py, Bridge::of(&cls))?.into_any(),
+        };
+        register.call1((&cls, "daso3"))?.call1((kernel,))?;
     }
     Ok(())
 }

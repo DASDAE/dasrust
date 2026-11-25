@@ -3,13 +3,18 @@
 //! through the PyCapsule interface, and dascore's processing through its
 //! `__array_namespace__`, which forwards to numpy over views of it and
 //! wraps what numpy makes. It is read-only, as dascore's patch data are.
+//! Its values may be pending: stored windows and engine steps chained on
+//! them, made in one engine call when they are first read (`pending`).
 
 mod arrow;
 mod bridge;
+mod kernels;
 mod namespace;
+mod pending;
 
-pub use bridge::register_kernels;
+pub use bridge::{kernel_counts, register_kernels};
 pub use namespace::{Forward, Namespace};
+pub use pending::{Origin, Pending};
 
 use std::ffi::{CStr, c_int, c_void};
 use std::panic::AssertUnwindSafe;
@@ -23,6 +28,7 @@ use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMet
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyBufferError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::buffer::layout;
@@ -31,13 +37,32 @@ use crate::convert::numpy;
 /// An array whose bytes lie in an Arrow buffer, with numpy's dtype.
 #[pyclass(frozen, module = "daso3", name = "Array")]
 pub struct Array {
-    dense: Dense,
+    /// The values, once made.
+    laid: PyOnceLock<Laid>,
+    /// What makes them, for an array whose values were pending.
+    pending: Option<Pending>,
     descr: Py<PyArrayDescr>,
     /// The buffer protocol's format, None for a dtype it cannot spell.
     format: Option<&'static CStr>,
-    /// The shape and strides as the buffer protocol hands them out.
+    dims: Vec<usize>,
+}
+
+/// Values made: their bytes and layout, with the shape and strides as the
+/// buffer protocol hands them out.
+pub struct Laid {
+    dense: Dense,
     shape: Vec<isize>,
     strides: Vec<isize>,
+}
+
+impl Laid {
+    fn of(dense: Dense) -> Laid {
+        Laid {
+            shape: dense.shape.iter().map(|&n| n as isize).collect(),
+            strides: dense.strides.clone(),
+            dense,
+        }
+    }
 }
 
 /// The struct format of a numpy dtype, as numpy spells it for a buffer.
@@ -76,15 +101,48 @@ fn format_of(descr: &Bound<'_, PyArrayDescr>) -> Option<&'static CStr> {
 
 impl Array {
     fn new(dense: Dense, descr: Bound<'_, PyArrayDescr>) -> Array {
-        let shape = dense.shape.iter().map(|&n| n as isize).collect();
-        let strides = dense.strides.clone();
+        let laid = PyOnceLock::new();
+        let dims = dense.shape.clone();
+        let _ = laid.set(descr.py(), Laid::of(dense));
         Array {
+            laid,
+            pending: None,
             format: format_of(&descr),
             descr: descr.unbind(),
-            dense,
-            shape,
-            strides,
+            dims,
         }
+    }
+
+    /// An array of pending values, of `dims` and `descr`.
+    pub fn of_pending(pending: Pending, dims: Vec<usize>, descr: Bound<'_, PyArrayDescr>) -> Array {
+        Array {
+            laid: PyOnceLock::new(),
+            pending: Some(pending),
+            format: format_of(&descr),
+            descr: descr.unbind(),
+            dims,
+        }
+    }
+
+    /// The values, made now where they were pending.
+    pub fn laid(&self, py: Python<'_>) -> PyResult<&Laid> {
+        self.laid.get_or_try_init(py, || {
+            let pending = self.pending.as_ref().expect("values made or pending");
+            let dense = pending.run(py, self.descr.bind(py))?;
+            daso3_core::kernels::count::MATERIALIZED.add(1);
+            Ok(Laid::of(dense))
+        })
+    }
+
+    /// What makes the values, while they are pending.
+    pub fn pending(&self, py: Python<'_>) -> Option<&Pending> {
+        self.pending
+            .as_ref()
+            .filter(|_| self.laid.get(py).is_none())
+    }
+
+    pub fn dims(&self) -> &[usize] {
+        &self.dims
     }
 
     /// The array a numpy array's bytes make, shared, not copied; the numpy
@@ -122,8 +180,8 @@ impl Array {
         Array::new(dense, descr)
     }
 
-    pub fn dense(&self) -> &Dense {
-        &self.dense
+    pub fn dense(&self, py: Python<'_>) -> PyResult<&Dense> {
+        Ok(&self.laid(py)?.dense)
     }
 
     pub fn descr<'py>(&self, py: Python<'py>) -> &Bound<'py, PyArrayDescr> {
@@ -134,9 +192,10 @@ impl Array {
     pub fn view<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
         let me = slf.get();
+        let laid = me.laid(py)?;
         let descr = me.descr.bind(py).clone();
-        let mut dims = me.shape.clone();
-        let mut steps = me.strides.clone();
+        let mut dims = laid.shape.clone();
+        let mut steps = laid.strides.clone();
         // SAFETY: the elements lie inside the buffer (`Dense::viewing`),
         // which the base keeps alive and nothing writes; flags of 0 make
         // the view read-only. NewFromDescr takes the descriptor's
@@ -150,7 +209,7 @@ impl Array {
                 dims.len() as c_int,
                 dims.as_mut_ptr(),
                 steps.as_mut_ptr(),
-                me.dense.ptr() as *mut c_void,
+                laid.dense.ptr() as *mut c_void,
                 0,
                 std::ptr::null_mut(),
             );
@@ -240,14 +299,14 @@ impl Array {
         let py = data.py();
         if let Ok(array) = data.cast::<Array>() {
             let me = array.get();
-            return Ok(Array::new(me.dense.clone(), me.descr.bind(py).clone()));
+            return Ok(Array::new(me.dense(py)?.clone(), me.descr.bind(py).clone()));
         }
         Array::of_numpy(&numpy(py)?.getattr("asarray")?.call1((data,))?)
     }
 
     #[getter]
     fn shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(py, &self.dense.shape)
+        PyTuple::new(py, &self.dims)
     }
 
     #[getter]
@@ -257,22 +316,22 @@ impl Array {
 
     #[getter]
     fn ndim(&self) -> usize {
-        self.dense.ndim()
+        self.dims.len()
     }
 
     #[getter]
     fn size(&self) -> usize {
-        self.dense.size()
+        self.dims.iter().product()
     }
 
     #[getter]
-    fn nbytes(&self) -> usize {
-        self.dense.size() * self.dense.itemsize
+    fn nbytes(&self, py: Python<'_>) -> usize {
+        self.size() * self.itemsize(py)
     }
 
     #[getter]
-    fn itemsize(&self) -> usize {
-        self.dense.itemsize
+    fn itemsize(&self, py: Python<'_>) -> usize {
+        self.descr.bind(py).itemsize()
     }
 
     /// The device the bytes are on: the host's.
@@ -347,6 +406,7 @@ impl Array {
     ) -> PyResult<()> {
         use pyo3::ffi::{PyBUF_FORMAT, PyBUF_ND, PyBUF_STRIDES, PyBUF_WRITABLE};
         let me = slf.get();
+        let laid = me.laid(slf.py())?;
         if flags & PyBUF_WRITABLE != 0 {
             return Err(PyBufferError::new_err("daso3 arrays are read-only."));
         }
@@ -355,18 +415,18 @@ impl Array {
             let msg = format!("A buffer cannot hold {dtype}; read it with numpy.asarray.");
             return Err(PyBufferError::new_err(msg));
         }
-        if flags & PyBUF_STRIDES != PyBUF_STRIDES && !me.dense.is_c_contiguous() {
+        if flags & PyBUF_STRIDES != PyBUF_STRIDES && !laid.dense.is_c_contiguous() {
             return Err(PyBufferError::new_err("The array is not C-contiguous."));
         }
-        let ndim = me.dense.ndim() as c_int;
+        let ndim = laid.dense.ndim() as c_int;
         // SAFETY: the protocol's struct, which the interpreter hands over
         // to be filled; the shape and strides live as long as the array,
         // which the view holds.
         unsafe {
-            (*view).buf = me.dense.ptr() as *mut c_void;
+            (*view).buf = laid.dense.ptr() as *mut c_void;
             (*view).obj = slf.clone().into_any().into_ptr();
-            (*view).len = (me.dense.size() * me.dense.itemsize) as isize;
-            (*view).itemsize = me.dense.itemsize as isize;
+            (*view).len = (laid.dense.size() * laid.dense.itemsize) as isize;
+            (*view).itemsize = laid.dense.itemsize as isize;
             (*view).readonly = 1;
             (*view).ndim = ndim;
             (*view).format = match flags & PyBUF_FORMAT != 0 {
@@ -377,11 +437,11 @@ impl Array {
             };
             let shaped = flags & PyBUF_ND != 0 && ndim > 0;
             (*view).shape = match shaped {
-                true => me.shape.as_ptr() as *mut isize,
+                true => laid.shape.as_ptr() as *mut isize,
                 false => std::ptr::null_mut(),
             };
             (*view).strides = match shaped && flags & PyBUF_STRIDES == PyBUF_STRIDES {
-                true => me.strides.as_ptr() as *mut isize,
+                true => laid.strides.as_ptr() as *mut isize,
                 false => std::ptr::null_mut(),
             };
             (*view).suboffsets = std::ptr::null_mut();
@@ -393,7 +453,7 @@ impl Array {
     unsafe fn __releasebuffer__(&self, _view: *mut pyo3::ffi::Py_buffer) {}
 
     fn __len__(&self) -> PyResult<usize> {
-        match self.dense.shape.first() {
+        match self.dims.first() {
             Some(&n) => Ok(n),
             None => Err(PyTypeError::new_err("len() of unsized object")),
         }
@@ -691,7 +751,9 @@ impl Array {
 
     /// numpy's array attributes and methods, on a view, their arrays wrapped.
     fn __getattr__<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-        if name.starts_with("__") {
+        // a probe of pending values (dascore's `_make_immutable`) reads none
+        let probe = name == "flags" && slf.get().pending(slf.py()).is_some();
+        if probe || name.starts_with("__") {
             let msg = format!("'daso3.Array' object has no attribute '{name}'");
             return Err(pyo3::exceptions::PyAttributeError::new_err(msg));
         }

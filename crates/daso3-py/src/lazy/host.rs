@@ -1,7 +1,9 @@
 //! The host of a fill: what the engine cannot read or convert itself, read
 //! through dascore's readers and converted with numpy, on the calling thread.
 
+use arrow_buffer::MutableBuffer;
 use daso3_core::error::Error;
+use daso3_core::kernels::dense::Dense;
 use daso3_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
@@ -120,6 +122,26 @@ pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'p
     let formats = prepared.stored().map(|s| (&*s.format, &*s.version));
     let readers = crate::io::natives(py, formats)?;
     run(py, recipe, &prepared, &readers)
+}
+
+/// The array a recipe describes, filled into an engine buffer with the
+/// interpreter released: no numpy array is made for it. Stored members of
+/// a native kernel's formats are read by the engine, the rest through
+/// dascore on this thread.
+pub fn fill_dense(py: Python<'_>, recipe: &Recipe) -> PyResult<Dense> {
+    let prepared = prepared(py, recipe)?;
+    let formats = prepared.stored().map(|s| (&*s.format, &*s.version));
+    let readers = crate::io::natives(py, formats)?;
+    let item = recipe.dtype().dtype.itemsize();
+    let shape: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
+    let len = shape.iter().product::<usize>() * item;
+    let mut bytes = MutableBuffer::from_len_zeroed(len);
+    // SAFETY: the buffer is `len` bytes, 64-byte aligned, and only the fill
+    // writes it until it returns.
+    let dest = unsafe { Dest::new(bytes.as_mut_ptr(), len) };
+    py.detach(|| prepared.run_with(&dest, &mut PyHost, &readers))
+        .map_err(|e| to_py(py, e, None))?;
+    Ok(Dense::contiguous(bytes.into(), shape, item))
 }
 
 /// Fill a new array with what a recipe describes, stored members `readers`

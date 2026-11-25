@@ -39,6 +39,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<array::Forward>()?;
     m.add_function(wrap_pyfunction!(array::as_array, m)?)?;
     m.add_function(wrap_pyfunction!(array::register_kernels, m)?)?;
+    m.add_function(wrap_pyfunction!(array::kernel_counts, m)?)?;
     m.add_class::<coord::Coord>()?;
     m.add_class::<string::StringCoord>()?;
     m.add_class::<manager::Manager>()?;

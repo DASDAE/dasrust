@@ -65,7 +65,7 @@ fn laid_out<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, Array>> {
     let py = slf.py();
     let me = slf.get();
     let native = me.descr(py).byteorder() != b'>';
-    if native && me.dense().is_c_contiguous() {
+    if native && me.dense(py)?.is_c_contiguous() {
         return Ok(slf.clone());
     }
     let kwargs = PyDict::new(py);
@@ -86,7 +86,7 @@ pub fn export<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyTuple>> {
         return Err(PyTypeError::new_err(msg));
     };
     let held = laid_out(slf)?;
-    let dense = held.get().dense();
+    let dense = held.get().dense(py)?;
     let n = dense.size();
     let bytes = dense
         .buffer

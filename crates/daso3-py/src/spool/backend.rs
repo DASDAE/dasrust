@@ -5,6 +5,10 @@
 
 use pyo3::prelude::*;
 
+use numpy::PyArrayDescrMethods;
+use pyo3::types::PyDict;
+
+use crate::array::{Array, Origin, Pending};
 use crate::lazy::LazyArray;
 use crate::py::within;
 
@@ -110,6 +114,17 @@ pub fn on<'py>(
     let py = patch.py();
     let lazy = backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?;
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    let unread = data
+        .cast::<LazyArray>()
+        .ok()
+        .filter(|x| !x.get().is_filled(py));
+    if let Some(unread) = unread.filter(|_| {
+        backend
+            .getattr("name")
+            .is_ok_and(|n| n.eq("daso3").unwrap_or(false))
+    }) {
+        return pending_on(&patch, unread, backend);
+    }
     if !(lazy && data.is_instance_of::<LazyArray>()) {
         return patch.call_method1(pyo3::intern!(py, "_with_backend"), (backend,));
     }
@@ -120,6 +135,42 @@ pub fn on<'py>(
     // another patch than the one it was made from
     let id = python!(py, "uuid", "uuid4")?.call0()?.getattr("hex")?;
     out.setattr(pyo3::intern!(py, "_instance_id"), id)?;
+    out.setattr(pyo3::intern!(py, "_backend"), backend)?;
+    Ok(out)
+}
+
+/// The patch on daso3's backend, its unread lazy array made pending values
+/// of the same recipe, nothing read: an operation on it chains its step.
+fn pending_on<'py>(
+    patch: &Bound<'py, PyAny>,
+    unread: &Bound<'py, LazyArray>,
+    backend: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let recipe = unread.get().recipe().slice(&[]);
+    let descr =
+        crate::convert::dtype_out(py, recipe.dtype())?.cast_into::<numpy::PyArrayDescr>()?;
+    let dims: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
+    let float = match (descr.kind(), descr.itemsize(), descr.byteorder() != b'>') {
+        (b'f', 4, true) => Some(daso3_core::kernels::ops::Float::F32),
+        (b'f', 8, true) => Some(daso3_core::kernels::ops::Float::F64),
+        _ => None,
+    };
+    let pending = Pending::new(Origin::Recipe(recipe), float);
+    let array = Bound::new(py, Array::of_pending(pending, dims, descr))?;
+    let out = python!(py, "copy", "copy")?.call1((patch,))?;
+    let id = python!(py, "uuid", "uuid4")?.call0()?.getattr("hex")?;
+    out.setattr(pyo3::intern!(py, "_instance_id"), id)?;
+    out.setattr(pyo3::intern!(py, "_backend"), py.None())?;
+    // inside an operation, so the attrs are taken to describe the array
+    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("data", array)?;
+    let out = within(&context, |_| out.call_method("update", (), Some(&kwargs)))?;
+    out.setattr(
+        pyo3::intern!(py, "_source"),
+        patch.getattr(pyo3::intern!(py, "_source"))?,
+    )?;
     out.setattr(pyo3::intern!(py, "_backend"), backend)?;
     Ok(out)
 }

@@ -34,8 +34,11 @@ fn rows<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyBytes>> {
 /// root, its file, the snap and `max_shift` its index records, and its index
 /// where not the one the directory's own lookup finds, with whether it was
 /// opened read-only.
-fn opened_as<'py>(py: Python<'py>, dir: &Directory) -> PyResult<Bound<'py, PyTuple>> {
-    let file = dir.file.as_ref().map(|f| f.0.to_string_lossy().to_string());
+fn opened_as<'py>(py: Python<'py>, s: &State, dir: &Directory) -> PyResult<Bound<'py, PyTuple>> {
+    let file = match &dir.file {
+        Some((file, ..)) => Some(super::directory::file_path(py, s, dir, file)?),
+        None => None,
+    };
     let kept = match dir.read_only() || dir.file.is_some() {
         true => dir.read_only().then(|| dir.path()),
         false => Some(dir.path())
@@ -54,7 +57,7 @@ fn reopened<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let root = given.get_item(0)?;
-    let file: Option<String> = given.get_item(1)?.extract()?;
+    let file = given.get_item(1)?.extract::<Option<Bound<'py, PyAny>>>()?;
     let snap = given.get_item(2)?;
     let kept = given.get_item(3)?.extract::<Option<Bound<'py, PyAny>>>()?;
     let (read_only, shift): (bool, f64) =
@@ -69,10 +72,7 @@ fn reopened<'py>(
         let kwargs = PyDict::new(py);
         kwargs.set_item("snap", &snap)?;
         kwargs.set_item("index", &kept)?;
-        let path = match file {
-            Some(file) => file.into_pyobject(py)?.into_any(),
-            None => root.clone(),
-        };
+        let path = file.unwrap_or_else(|| root.clone());
         python!(py, "daso3", "spool")?.call((path,), Some(&kwargs))
     })
 }
@@ -81,7 +81,7 @@ fn reopened<'py>(
 fn source<'py>(py: Python<'py>, cls: &Bound<'py, PyAny>, s: &State) -> PyResult<Bound<'py, PyAny>> {
     let rel = s.engine(py, |v| v.realized())?;
     Ok(match &s.source {
-        Source::Directory(dir) => ("directory", opened_as(py, dir)?)
+        Source::Directory(dir) => ("directory", opened_as(py, s, dir)?)
             .into_pyobject(py)?
             .into_any(),
         Source::Live(live) => {
@@ -190,7 +190,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         && s.view.spec.order.is_none()
         && s.view.spec.ids.is_none();
     if let (true, Source::Directory(dir)) = (root, &s.source) {
-        let args = (cls, "opened", opened_as(py, dir)?);
+        let args = (cls, "opened", opened_as(py, s, dir)?);
         return reduced(spool, args.into_pyobject(py)?.into_any());
     }
     let args = (
@@ -256,10 +256,13 @@ pub fn spool_restore<'py>(
     let residuals = args.get_item(1)?.cast_into::<PyTuple>()?;
     let given = args.get_item(2)?;
     let tag: String = given.get_item(0)?.extract()?;
+    let mut resolver = None;
     let source = match tag.as_str() {
         "directory" => {
             let opened = reopened(cls, &given.get_item(1)?.cast_into::<PyTuple>()?)?;
             let s = state(&opened)?;
+            // its resolver too, which holds a remote path's storage options
+            resolver = Some(s.get().resolver.clone());
             s.get().source.clone()
         }
         "live" => {
@@ -315,7 +318,10 @@ pub fn spool_restore<'py>(
             ..Spec::default()
         },
     );
-    let state = State::new(view, source, residuals.unbind());
+    let mut state = State::new(view, source, residuals.unbind());
+    if let Some(r) = resolver {
+        state.resolver = r;
+    }
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
     Ok(out)

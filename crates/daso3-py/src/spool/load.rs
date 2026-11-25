@@ -135,10 +135,22 @@ fn read<'py>(
     }
     let row = row_dict(py, rel, i)?;
     let resolver = s.resolver(py, dir)?;
-    let context = python!(py, "dascore.backends", "reading_onto")?.call1((late(py)?,))?;
-    let read_patch = within(&context, |_| {
+    let resolve = || {
         crate::io::provider::natively(py, || resolver.call_method("resolve", (&row,), Some(trim)))
-    })?;
+    };
+    // a remote file reads now, as dascore's spool of no backend reads it: a
+    // lazy source names its path as text, without the path's storage options
+    let remote = dir
+        .file
+        .as_ref()
+        .is_some_and(|f| f.0.to_string_lossy().contains("://"));
+    let read_patch = match remote {
+        true => resolve()?,
+        false => {
+            let context = python!(py, "dascore.backends", "reading_onto")?.call1((late(py)?,))?;
+            within(&context, |_| resolve())?
+        }
+    };
     crate::patch::from_dascore(&read_patch)
 }
 

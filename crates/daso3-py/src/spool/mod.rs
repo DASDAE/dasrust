@@ -668,7 +668,7 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         match &s.source {
             Source::Directory(dir) => match &dir.file {
                 Some((file, ..)) => python!(py, "dascore.utils.paths", "coerce_to_upath")?
-                    .call1((directory::file_path(py, file)?,)),
+                    .call1((directory::file_path(py, s, dir, file)?,)),
                 // a read-only index has no indexer to name a path
                 None if dir.read_only() => Ok(py.None().into_bound(py)),
                 None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),

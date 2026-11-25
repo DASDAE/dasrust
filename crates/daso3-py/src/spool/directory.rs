@@ -465,7 +465,7 @@ pub fn spool_update<'py>(
         }
         // sniffed again: the file may now hold another version
         let cls = spool.get_type();
-        let path = file_path(py, file)?;
+        let path = file_path(py, s, dir, file)?;
         let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
         let snap = super::host::snap_of(py, dir)?;
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
@@ -505,11 +505,22 @@ pub fn spool_update<'py>(
     spool_of(spool, fresh)
 }
 
-/// A file spool's path as Python names it: a URI as a UPath, else a path.
-pub fn file_path<'py>(py: Python<'py>, file: &Path) -> PyResult<Bound<'py, PyAny>> {
+/// A file spool's path as Python names it: a URI as the UPath it was
+/// opened from, its storage options with it, else a path.
+pub fn file_path<'py>(
+    py: Python<'py>,
+    s: &State,
+    dir: &Directory,
+    file: &Path,
+) -> PyResult<Bound<'py, PyAny>> {
     let text = file.to_string_lossy();
     match text.contains("://") {
-        true => python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&*text,)),
+        true => {
+            let given = s
+                .resolver(py, dir)?
+                .call_method1("resolve_path", (&*text,))?;
+            python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((given,))
+        }
         false => python!(py, "pathlib", "Path")?.call1((file,)),
     }
 }

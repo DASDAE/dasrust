@@ -8,6 +8,7 @@ use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 use super::dense::Dense;
 use super::lanes::{Sample, all_finite, around, dense_of, map_lanes, reduce_lanes, view};
 use super::sum::{self, Order};
+use crate::pool::PARALLEL;
 
 /// A norm a slice is divided by (`Patch.normalize`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +78,15 @@ impl Step {
 
     fn typed<T: Sample>(&self, input: &Dense) -> Option<Dense> {
         let x = view::<T>(input)?;
-        if x.is_empty() || !all_finite(&x) {
+        // an extreme skips NaN as numpy's does, in its one pass
+        let extreme = matches!(
+            self,
+            Step::Reduce {
+                op: Reduction::Max | Reduction::Min,
+                ..
+            }
+        );
+        if x.is_empty() || (!extreme && !all_finite(&x)) {
             return None;
         }
         match self {
@@ -95,10 +104,10 @@ impl Step {
                 for &(axis, keep) in axes {
                     let source = held.as_ref().map_or_else(|| x.view(), |h| h.view());
                     // an overflow made NaN, which numpy's next reduction skips
-                    if held.is_some() && !all_finite(&source) {
+                    if held.is_some() && !extreme && !all_finite(&source) {
                         return None;
                     }
-                    let mut out = reduced(*op, &source, axis);
+                    let mut out = reduced(*op, &source, axis)?;
                     if keep {
                         out.insert_axis_inplace(Axis(axis));
                     }
@@ -166,93 +175,181 @@ fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense>
     }
 }
 
-/// numpy's `fmax`/`fmin` reduction of a finite lane: the extreme value,
-/// found with the float's own max or min; where it is zero, the sign of
-/// the first zero, as a reduction keeping the earlier of equal samples
-/// gives it.
-fn extremum<T: Sample>(lane: ArrayView1<'_, T>, pick: impl Fn(T, T) -> T) -> T {
-    let found = match lane.as_slice() {
-        // finite, so any order gives the same value: sixteen at a time
-        Some(values) => {
-            let mut acc = [values[0]; 16];
-            let blocks = values.chunks_exact(16);
-            let rest = blocks.remainder();
-            for block in blocks {
-                acc.iter_mut()
-                    .zip(block)
-                    .for_each(|(a, &v)| *a = pick(*a, v));
+/// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which
+/// skip NaN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Extreme {
+    Max,
+    Min,
+}
+
+impl Extreme {
+    /// What every sample but NaN replaces.
+    fn start<T: Sample>(self) -> T {
+        match self {
+            Extreme::Max => T::neg_infinity(),
+            Extreme::Min => T::infinity(),
+        }
+    }
+
+    /// The more extreme of `held` and `x`, `held` where they are equal or
+    /// `x` is NaN.
+    fn pick<T: Sample>(self, held: T, x: T) -> T {
+        match self {
+            Extreme::Max => picked::<T, true>(held, x),
+            Extreme::Min => picked::<T, false>(held, x),
+        }
+    }
+
+    /// Each of `held` made the more extreme of it and `x`'s sample beside
+    /// it, the loop chosen outside so it runs as vector instructions.
+    fn into<T: Sample>(self, held: &mut [T], x: &[T]) {
+        fn run<T: Sample, const MAX: bool>(held: &mut [T], x: &[T]) {
+            for (a, &v) in held.iter_mut().zip(x) {
+                *a = picked::<T, MAX>(*a, v);
             }
-            rest.iter()
-                .fold(acc.into_iter().fold(values[0], &pick), |a, &v| pick(a, v))
         }
-        None => lane.iter().skip(1).fold(lane[0], |acc, &x| pick(acc, x)),
+        match self {
+            Extreme::Max => run::<T, true>(held, x),
+            Extreme::Min => run::<T, false>(held, x),
+        }
+    }
+
+    /// `into` of four rows in turn, each of `held`'s samples read and
+    /// written once for the four.
+    fn into_four<T: Sample>(self, held: &mut [T], rows: [&[T]; 4]) {
+        fn run<T: Sample, const MAX: bool>(held: &mut [T], rows: [&[T]; 4]) {
+            let n = held.len();
+            let [a, b, c, d] = rows.map(|r| &r[..n]);
+            for k in 0..n {
+                let h = picked::<T, MAX>(held[k], a[k]);
+                let h = picked::<T, MAX>(h, b[k]);
+                let h = picked::<T, MAX>(h, c[k]);
+                held[k] = picked::<T, MAX>(h, d[k]);
+            }
+        }
+        match self {
+            Extreme::Max => run::<T, true>(held, rows),
+            Extreme::Min => run::<T, false>(held, rows),
+        }
+    }
+
+    /// `found` as numpy's reduction gives it: NaN for a lane of NaN alone
+    /// (numpy's kernel warns of it), and where it is zero the sign of the
+    /// first zero, as a reduction keeping the earlier of equal samples
+    /// gives it.
+    fn settled<T: Sample>(self, found: T, mut lane: impl Iterator<Item = T>) -> T {
+        if found == T::zero() {
+            return lane.find(|x| *x == T::zero()).expect("a zero");
+        }
+        match found == self.start() && lane.all(|x| x.is_nan()) {
+            true => T::nan(),
+            false => found,
+        }
+    }
+
+    /// The extreme of a lane, its samples read in order.
+    fn of<T: Sample>(self, lane: ArrayView1<'_, T>) -> T {
+        let found = match lane.as_slice() {
+            Some(values) => self.of_values(values),
+            None => lane.iter().fold(self.start(), |a, &x| self.pick(a, x)),
+        };
+        self.settled(found, lane.iter().copied())
+    }
+
+    /// The extreme of contiguous values, sixteen running at a time.
+    fn of_values<T: Sample>(self, values: &[T]) -> T {
+        let mut acc = [self.start(); 16];
+        let blocks = values.chunks_exact(16);
+        let rest = blocks.remainder();
+        for block in blocks {
+            self.into(&mut acc, block);
+        }
+        let held = acc.into_iter().fold(self.start(), |a, x| self.pick(a, x));
+        rest.iter().fold(held, |a, &x| self.pick(a, x))
+    }
+}
+
+/// The more extreme of `held` and `x` (the larger for `MAX`), `held` where
+/// they are equal or `x` is NaN: a comparison the compiler makes one
+/// vector instruction.
+#[inline(always)]
+fn picked<T: Sample, const MAX: bool>(held: T, x: T) -> T {
+    let wins = if MAX { x > held } else { x < held };
+    if wins { x } else { held }
+}
+
+/// A reduction of `axis`; None where an extreme meets a lane of NaN alone,
+/// numpy's to warn of. An extreme across the rows of a C-ordered array
+/// runs a row into the next (`across`); anything else is reduced lane by
+/// lane.
+fn reduced<T: Sample>(op: Reduction, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+    let extreme = match op {
+        Reduction::Max => Extreme::Max,
+        Reduction::Min => Extreme::Min,
+        Reduction::Sum => return Some(summed(x, axis, sum::lane)),
+        Reduction::Mean => return Some(summed(x, axis, sum::mean)),
+        Reduction::Std => return Some(summed(x, axis, sum::std)),
     };
-    match found == T::zero() {
-        true => *lane.iter().find(|x| **x == T::zero()).expect("a zero"),
-        false => found,
-    }
+    let out = match x.as_slice().is_some() && around(x.shape(), axis).2 > 1 {
+        true => across(x, axis, extreme),
+        false => reduce_lanes(x, axis, |lane| extreme.of(lane)),
+    };
+    // only a lane of NaN alone settles as NaN
+    (!out.iter().any(|v| v.is_nan())).then_some(out)
 }
 
-/// Columns an extreme across rows takes at a time, one job on the pool.
-const COLUMNS: usize = 1 << 12;
-
-/// A reduction of `axis`. An extreme across the rows of a C-ordered array
-/// runs a row into the next over blocks of columns, as numpy's reduction
-/// across rows runs, and keeps the first zero's sign in a lane whose
-/// extreme is zero; anything else is reduced lane by lane.
-fn reduced<T: Sample>(op: Reduction, x: &ArrayViewD<'_, T>, axis: usize) -> ArrayD<T> {
-    let rows = x.as_slice().is_some() && around(x.shape(), axis).2 > 1;
-    match op {
-        Reduction::Max if rows => across(x, axis, T::max),
-        Reduction::Min if rows => across(x, axis, T::min),
-        _ => {
-            let order = Order::along(x, axis);
-            reduce_lanes(x, axis, |lane| reduce(op, lane, order))
-        }
-    }
-}
-
-/// An extreme across the rows of a C-ordered array, over blocks of
-/// columns, each a job on the pool.
-fn across<T: Sample>(
-    x: &ArrayViewD<'_, T>,
-    axis: usize,
-    pick: impl Fn(T, T) -> T + Sync + Send,
-) -> ArrayD<T> {
+/// An extreme across the rows of a C-ordered array: each row read whole,
+/// in memory's order, into a running row, as numpy's reduction across rows
+/// runs. A large array's rows are cut into runs, a job each on the pool,
+/// whose running rows are then taken in order.
+fn across<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize, extreme: Extreme) -> ArrayD<T> {
     let (outer, n, inner) = around(x.shape(), axis);
     let values = x.as_slice().expect("a C-ordered array");
-    let blocks = inner.div_ceil(COLUMNS);
-    let parts = crate::pool::each(outer * blocks, |job| {
-        let (o, b) = (job / blocks, job % blocks);
-        let (k0, k1) = (b * COLUMNS, ((b + 1) * COLUMNS).min(inner));
-        let row = |i: usize| &values[(o * n + i) * inner + k0..(o * n + i) * inner + k1];
-        let mut acc = row(0).to_vec();
-        for i in 1..n {
-            acc.iter_mut()
-                .zip(row(i))
-                .for_each(|(a, &v)| *a = pick(*a, v));
+    let runs = match x.len() >= PARALLEL {
+        true => crate::pool::threads().div_ceil(outer).clamp(1, n),
+        false => 1,
+    };
+    let row = |o: usize, i: usize| &values[(o * n + i) * inner..(o * n + i + 1) * inner];
+    let parts = crate::pool::each(outer * runs, |job| {
+        let (o, r) = (job / runs, job % runs);
+        let mut acc = vec![extreme.start(); inner];
+        let (first, last) = (r * n / runs, (r + 1) * n / runs);
+        let fours = first + (last - first) / 4 * 4;
+        for i in (first..fours).step_by(4) {
+            extreme.into_four(&mut acc, [i, i + 1, i + 2, i + 3].map(|i| row(o, i)));
         }
-        for (k, a) in acc.iter_mut().enumerate().filter(|(_, a)| **a == T::zero()) {
-            *a = *(0..n)
-                .map(|i| &row(i)[k])
-                .find(|v| **v == T::zero())
-                .expect("a zero");
+        for i in fours..last {
+            extreme.into(&mut acc, row(o, i));
         }
         acc
     });
+    let mut out = Vec::with_capacity(outer * inner);
+    for (o, mine) in parts.chunks(runs).enumerate() {
+        let mut acc = mine[0].clone();
+        for part in &mine[1..] {
+            extreme.into(&mut acc, part);
+        }
+        for (k, a) in acc.iter_mut().enumerate() {
+            if *a == T::zero() || *a == extreme.start() {
+                *a = extreme.settled(*a, (0..n).map(|i| row(o, i)[k]));
+            }
+        }
+        out.extend(acc);
+    }
     let mut shape = x.shape().to_vec();
     shape.remove(axis);
-    ArrayD::from_shape_vec(IxDyn(&shape), parts.concat()).expect("the reduced shape")
+    ArrayD::from_shape_vec(IxDyn(&shape), out).expect("the reduced shape")
 }
 
-fn reduce<T: Sample>(op: Reduction, lane: ArrayView1<'_, T>, order: Order) -> T {
-    match op {
-        Reduction::Sum => sum::lane(lane, order),
-        Reduction::Mean => sum::mean(lane, order),
-        Reduction::Std => sum::std(lane, order),
-        Reduction::Max => extremum(lane, T::max),
-        Reduction::Min => extremum(lane, T::min),
-    }
+/// Each lane along `axis` summed into `f`'s value, in numpy's order.
+fn summed<T: Sample>(
+    x: &ArrayViewD<'_, T>,
+    axis: usize,
+    f: fn(ArrayView1<'_, T>, Order) -> T,
+) -> ArrayD<T> {
+    let order = Order::along(x, axis);
+    reduce_lanes(x, axis, |lane| f(lane, order))
 }
 
 /// `x / divisor`, a zero divisor read as one, as dascore guards it.
@@ -278,7 +375,7 @@ fn along<T: Sample>(op: &Along, x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_,
             let divisor = match norm {
                 Norm::L1 => sum::lane_of(x, order, |v| v.abs()),
                 Norm::L2 => sum::lane_of(x, order, |v| v.abs() * v.abs()).sqrt(),
-                Norm::Max => extremum(x.mapv(|v| v.abs()).view(), T::max),
+                Norm::Max => Extreme::Max.of(x.mapv(|v| v.abs()).view()),
                 Norm::Bit => {
                     out.zip_mut_with(&x, |o, &v| *o = divided(v, v.abs()));
                     return;

@@ -104,6 +104,53 @@ class TestDetrend:
             assert np.all(np.abs(got - expected) <= bound)
 
 
+class TestExtremes:
+    """max and min skip NaN in their one pass, as numpy's nanmax and nanmin do."""
+
+    @staticmethod
+    def data(dim, length=300):
+        """Lanes along `dim` holding NaN, infinities and zeros of both signs."""
+        data = signal(dascore, length, "float64").data.copy()
+        lanes = data if dim == "time" else data.T
+        lanes[1, 5] = np.nan
+        lanes[2, :3] = np.nan
+        lanes[3, 2], lanes[3, 3] = np.inf, -np.inf
+        lanes[4, :] = -np.inf
+        lanes[4, 1] = np.nan
+        lanes[5, :] = 0.0
+        lanes[5, 4] = -0.0
+        return data
+
+    # the longer runs on the pool, its rows cut into runs
+    @pytest.mark.parametrize("length", [300, 10_000])
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    @pytest.mark.parametrize("name", ["max", "min"])
+    def test_nan_and_infinities(self, name, dim, length):
+        """Lanes with NaN, infinities or zeros are computed, as numpy's."""
+        data = self.data(dim, length)
+        expected = getattr(signal(dascore, length, "float64").new(data=data), name)(dim)
+        ours = signal(daso3, length, "float64").new(data=data)
+        got, ran = computed(lambda p: getattr(p, name)(dim), ours)
+        assert ran
+        np.testing.assert_array_equal(got, expected.data)
+        assert np.array_equal(np.signbit(got), np.signbit(expected.data))
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    @pytest.mark.parametrize("name", ["max", "min"])
+    def test_lane_of_nan_alone(self, name, dim):
+        """A lane of NaN alone is numpy's kernel's, which warns of it."""
+        data = self.data(dim)
+        (data if dim == "time" else data.T)[6, :] = np.nan
+        theirs = signal(dascore, 300, "float64").new(data=data)
+        ours = signal(daso3, 300, "float64").new(data=data)
+        with pytest.warns(RuntimeWarning, match="All-NaN"):
+            expected = getattr(theirs, name)(dim)
+        with pytest.warns(RuntimeWarning, match="All-NaN"):
+            got, ran = computed(lambda p: getattr(p, name)(dim), ours)
+        assert not ran
+        np.testing.assert_array_equal(got, expected.data)
+
+
 class TestLeftToNumpy:
     """What the engine does not compute is dascore's numpy kernel's."""
 

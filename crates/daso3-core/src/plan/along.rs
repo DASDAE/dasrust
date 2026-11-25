@@ -60,8 +60,8 @@ pub struct Read {
     pub env: Vec<Option<Env>>,
     pub units: Vec<Option<Arc<str>>>,
     pub coord_dtype: Vec<Option<Arc<str>>>,
-    /// An exact grid's `(num, den, phase, len)`, where the row's
-    /// definition states one its envelope cannot.
+    /// An exact grid's `(num, den, phase, len)`, where the row states one
+    /// its envelope cannot.
     pub grid: Vec<Option<Terms>>,
     /// The float grid the index records for the row's source, with its
     /// labels' dtype.
@@ -127,7 +127,7 @@ pub fn read(rel: &Relation, name: &str, families: &[Family]) -> Read {
             }
             out.row_family[i] = Some(col.family);
             let def = rel.defs.get(col.def.value(i));
-            out.grid[i] = def.grid();
+            out.grid[i] = col.grid(i);
             out.float[i] = def
                 .float_grid()
                 .zip(def.dtype.as_deref().and_then(DType::named));

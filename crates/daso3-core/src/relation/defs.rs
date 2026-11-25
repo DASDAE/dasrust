@@ -174,6 +174,16 @@ pub struct Terms {
 }
 
 impl Terms {
+    /// The terms, where an envelope's ends and step cannot state them.
+    pub fn stated(num: i64, den: i64, phase: i64, count: i64) -> Option<Terms> {
+        (den != 1 || phase != 0 || num < 0).then_some(Terms {
+            num,
+            den,
+            phase,
+            count,
+        })
+    }
+
     /// The terms of a grid, its count given.
     pub fn of(grid: &ExactGrid, count: i64) -> Terms {
         let narrow = |x: i128| x as i64;
@@ -189,17 +199,8 @@ impl Terms {
 impl Def {
     /// The exact grid the definition states where its envelope cannot.
     pub fn grid(&self) -> Option<Terms> {
-        match (self.terms, self.len) {
-            (Some((num, den, phase)), Some(count)) if den != 1 || phase != 0 || num < 0 => {
-                Some(Terms {
-                    num,
-                    den,
-                    phase,
-                    count,
-                })
-            }
-            _ => None,
-        }
+        let (num, den, phase) = self.terms?;
+        Terms::stated(num, den, phase, self.len?)
     }
 
     /// The float grid the definition records for its labels.

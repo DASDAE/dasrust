@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray, UInt32Array};
 
-use super::defs::{Bound, Def, Defs};
+use super::defs::{Bound, Def, Defs, Terms};
 use super::{ints, strings, take};
 
 /// What a coordinate's values are, as the index tells them apart.
@@ -196,6 +196,29 @@ impl CoordCol {
     /// Whether row `i` holds this coordinate in this family.
     pub fn held(&self, i: usize) -> bool {
         self.def.is_valid(i)
+    }
+
+    /// Row `i`'s exact grid (`_{name}_grid`): its definition's, or the
+    /// samples a selection kept of it.
+    pub fn grid(&self, i: usize) -> Option<Terms> {
+        let term = |a: &Int64Array| a.is_valid(i).then(|| a.value(i));
+        let (num, den) = (term(&self.num)?, term(&self.den)?);
+        Terms::stated(num, den, term(&self.phase)?, term(&self.len)?)
+    }
+
+    /// Give rows the exact grids of the samples they keep.
+    pub fn restate_grids(&mut self, grids: &[(usize, Terms)]) {
+        let column = |a: &Int64Array, pick: fn(&Terms) -> i64| {
+            let mut out: Vec<Option<i64>> = a.iter().collect();
+            for (i, g) in grids {
+                out[*i] = Some(pick(g));
+            }
+            ints(out)
+        };
+        self.num = column(&self.num, |g| g.num);
+        self.den = column(&self.den, |g| g.den);
+        self.phase = column(&self.phase, |g| g.phase);
+        self.len = column(&self.len, |g| g.count);
     }
 }
 

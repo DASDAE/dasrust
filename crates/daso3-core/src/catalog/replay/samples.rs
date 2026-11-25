@@ -3,6 +3,8 @@
 //! is known to keep where they are followed. It never drops a row; a row
 //! it empties states no envelope and is marked empty.
 
+use arrow_array::Array;
+
 use super::ends::Ends;
 use super::track::Tracker;
 use super::{Sel, State};
@@ -83,6 +85,7 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
         let col = &state.rel.coords[c];
         let (mut los, mut his, mut steps) =
             (Ends::of(&col.lo), Ends::of(&col.hi), Ends::of(&col.step));
+        let mut grids = vec![];
         for i in (0..n).filter(|&i| col.held(i)) {
             let ends = (col.lo.get(i), col.hi.get(i), col.step.get(i));
             let (new, old) = match ends {
@@ -109,14 +112,18 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
                 }
                 _ => continue,
             };
-            // a row whose samples are followed ends on the ones it keeps
-            let (a, b) = followed.get(&state.at[i]).cloned().unwrap_or(new);
+            // a row whose samples are followed ends on the ones it keeps,
+            // and states their exact grid where it stated one
+            let ((a, b), grid) = followed.get(&state.at[i]).cloned().unwrap_or((new, None));
             if !(a <= b && a <= old.1 && old.0 <= b) {
                 los.clear(i);
                 his.clear(i);
                 steps.clear(i);
                 state.emptied[i] = true;
                 continue;
+            }
+            if let Some(g) = grid.filter(|_| col.num.is_valid(i)) {
+                grids.push((i, g));
             }
             los.set(i, &clamp(a, &old));
             his.set(i, &clamp(b, &old));
@@ -125,6 +132,7 @@ pub fn replay(state: &mut State, tracker: &mut Tracker, name: &str, sel: &Sel) {
         col.lo = los.finish();
         col.hi = his.finish();
         col.step = steps.finish();
+        col.restate_grids(&grids);
     }
 }
 

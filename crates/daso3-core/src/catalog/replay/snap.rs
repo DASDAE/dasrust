@@ -144,7 +144,7 @@ fn ticks(state: &State, c: usize, i: usize, row: &Row, (lo, hi): (i64, i64)) -> 
         0
     };
     let (mut den, mut phase) = (1, 0);
-    if let Some(g) = state.rel.defs.get(col.def.value(i)).grid()
+    if let Some(g) = col.grid(i)
         && g.den > 1
     {
         if !row.whole {

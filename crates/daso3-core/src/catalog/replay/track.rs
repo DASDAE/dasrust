@@ -24,10 +24,13 @@ use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::plan::lattice::{exact_grid, grid_scale, outward, precision, sharp};
-use crate::relation::defs::Bound;
+use crate::relation::defs::{Bound, Terms};
 use crate::relation::{CoordCol, Family, Relation};
 use crate::values::tolerance::READ_PAD;
 use crate::values::{Num, NumTy};
+
+/// A followed row's new ends, and the exact grid of the samples it keeps.
+pub type Followed = ((Bound, Bound), Option<Terms>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -623,8 +626,9 @@ impl Tracker {
     }
 
     /// The ends of what the current rows keep of a name after a sample
-    /// selection moved them, by source position.
-    pub fn sample_ends(&mut self, state: &State, name: &str) -> HashMap<usize, (Bound, Bound)> {
+    /// selection moved them, by source position, with the exact grid of
+    /// the samples kept where neither end is in doubt.
+    pub fn sample_ends(&mut self, state: &State, name: &str) -> HashMap<usize, Followed> {
         let mut out = HashMap::new();
         if !self.watched(state, name) {
             return out;
@@ -639,10 +643,25 @@ impl Tracker {
                 .into_iter()
                 .filter(|&r| kept.status[r] == Status::Followed && kept.moved[r])
                 .collect();
+            let sure: Vec<Option<(i64, i64)>> = part
+                .iter()
+                .map(|&r| {
+                    let (lo, hi) = (kept.lo[r], kept.hi[r]);
+                    (lo == kept.in_lo[r] && hi == kept.in_hi[r]).then_some((lo, hi))
+                })
+                .collect();
             let ends = self.ends(state, name, &cell, &part);
-            for (r, e) in part.into_iter().zip(ends) {
+            for ((r, e), sure) in part.into_iter().zip(ends).zip(sure) {
+                let grid = sure.and_then(|(lo, hi)| {
+                    let coord = self.held(state, name).coords[r].clone()?;
+                    let samples = sliced(&coord, Slice::new(Some(lo), Some(hi + 1))).ok()?;
+                    match samples.grid() {
+                        Some(Run::Exact(g)) => Some(Terms::of(g, g.count)),
+                        _ => None,
+                    }
+                });
                 if let Some(e) = e {
-                    out.insert(r, e);
+                    out.insert(r, (e, grid));
                 }
             }
         }

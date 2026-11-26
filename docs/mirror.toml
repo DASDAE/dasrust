@@ -3,7 +3,7 @@
 # source hash at the pin. scripts/pin_diff.py writes the hashes.
 
 [pin]
-dascore = "cc20c0ecbc30dc1f3c5f67b7c1d353889851c18b"
+dascore = "d190d9597718029ef2e091844e67fd28105c0811"
 
 ["crates/daso3-core/src/coords/exact_grid.rs"]
 "dascore.core.coords.Grid.__post_init__" = "55b160afe9704c67a7cf1628a77d6e05"
@@ -78,7 +78,7 @@ dascore = "cc20c0ecbc30dc1f3c5f67b7c1d353889851c18b"
 
 ["crates/daso3-core/src/coords/change.rs"]
 "dascore.core.coords.NumericCoord.update_limits" = "2e1dae645251e3486bff76495abac1ca"
-"dascore.core.coords.NumericCoord._range_limits" = "66f370152adf66a60827b778c1d2995d"
+"dascore.core.coords.NumericCoord._range_limits" = "e78a0cd473734597e982ff52f9defa6f"
 "dascore.core.coords.NumericCoord._shifted" = "0549855b98a77d63a8ac51823fdb60cb"
 "dascore.core.coords.NumericCoord.change_length" = "8d585b15c239eabda66ee696fc9d51a8"
 "dascore.core.coords.NumericCoord.snap" = "f732e078a5bd159c381ad5dd501b7450"
@@ -1095,7 +1095,7 @@ dascore = "cc20c0ecbc30dc1f3c5f67b7c1d353889851c18b"
 "dascore.core.patch.Patch._with_backend" = "92886e3cac432dec92e6f2f1f0b534e6"
 
 ["crates/daso3-py/src/patch.rs::patch_load"]
-"dascore.core.patch.Patch.load" = "f0aac2189be9a01f7d9b44ed48dcb050"
+"dascore.core.patch.Patch.load" = "b016d3a059b195a3891c9442f8b173a8"
 
 ["crates/daso3-py/src/spool/snap.rs"]
 "dascore.core.spool.Spool.snap_coords" = "9b40435c1f37ea4292746b2e6dd046e9"

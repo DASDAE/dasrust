@@ -105,6 +105,15 @@ class TestUnread:
         assert not data.flags.writeable
         both(read, path)
 
+    def test_repr_reads_nothing(self, path):
+        """A lazy patch is described unread, as dascore's lazy patch is, but
+        for the operations pending, which only dascore's own lazy array states.
+        """
+        with reads(0):
+            text = repr(read(daso3, path))
+        theirs = repr(dascore.spool(path).set_backend("lazy")[0])
+        assert text == theirs.replace("; 0 operations pending", "")
+
     @pytest.mark.parametrize("name", UNREAD)
     def test_methods_read_nothing(self, path, name):
         """Windows, transposes and new or dropped axes compose on the recipe."""

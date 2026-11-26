@@ -52,15 +52,12 @@ pub fn patch_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     }
 }
 
-/// Return the patch with its data read into memory, keeping its id; one the
-/// lazy backend holds is read onto the backend it computes on, as dascore's
-/// lazy patch is.
+/// Return the patch with its data read into memory, keeping its id.
 ///
 /// See <https://dascore.org/api/dascore/core/patch/Patch.html#load>.
 #[pyfunction]
 pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
-    let backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
     if let Ok(array) = data.cast::<crate::array::Array>()
         && array.get().origin().is_some()
@@ -72,12 +69,6 @@ pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         kwargs.set_item("data", Bound::new(py, made)?)?;
         let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
         return crate::py::within(&context, |_| patch.call_method("update", (), Some(&kwargs)));
-    }
-    if data.is_instance_of::<LazyArray>()
-        && backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
-    {
-        let compute = backend.getattr("compute")?;
-        return patch.call_method1(pyo3::intern!(py, "_with_backend"), (compute,));
     }
     python!(py, "dascore", "Patch")?
         .getattr("load")?

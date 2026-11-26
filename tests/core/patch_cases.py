@@ -354,7 +354,8 @@ PATCH_OPS = (
     ),
     ("equals", 0.3, p_none, lambda p: (p.equals(p), p.equals(p.transpose()))),
     ("get_patch_name", 0.3, p_none, lambda p: p.get_patch_name()),
-    ("__repr__", 0.3, p_none, lambda p: repr(p)),
+    # dascore describes lazy data unread (TestUnread::test_repr_reads_nothing)
+    ("__repr__", 0.3, p_none, lambda p: repr(p.load())),
     ("properties", 0.3, p_none, _properties),
     ("drop_data", 0.3, p_none, lambda p: p.drop_data()),
     ("to_patch", 0.3, p_none, _to_patch),

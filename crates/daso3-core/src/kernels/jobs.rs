@@ -59,6 +59,12 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         Step::Interpolate(linear) => (linear.axis != axis).then_some(axis),
         Step::Pad { widths, .. } => (widths[axis] == (0, 0)).then_some(axis),
         Step::Map(_) | Step::Arith(_) => Some(axis),
+        // a gain that varies along the axis is of the whole array
+        Step::Gain(gains) => gains.broadcast_along(axis).then_some(axis),
+        Step::Median(median) => (median.size[axis] == 1).then_some(axis),
+        Step::Correlate(passes) => passes.iter().all(|p| p.axis != axis).then_some(axis),
+        Step::Hampel(hampel) => hampel.leaves(axis).then_some(axis),
+        Step::Notch(filters) => filters.iter().all(|f| f.axis != axis).then_some(axis),
         // its condition is of the whole array
         Step::Where(_) => None,
         Step::Reduce { axes, .. } => {
@@ -119,8 +125,11 @@ fn c_ordered(steps: &[Step], shape: &[usize]) -> bool {
             } => Some(l.axis),
             _ => None,
         };
+        // a filter run forward and back lies reversed along its axis
+        let reversed = matches!(step, Step::Notch(_));
         let across = innermost.is_some_and(|axis| axis + 1 != shape.len())
-            || slowest.is_some_and(|axis| axis != 0);
+            || slowest.is_some_and(|axis| axis != 0)
+            || reversed;
         shape = step.shape(&shape);
         !across
     })

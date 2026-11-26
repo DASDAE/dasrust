@@ -9,14 +9,18 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 
 use super::calculus::{self, Spacing};
+use super::correlate::{self, Correlation};
 use super::dense::Dense;
+use super::despike::Hampel;
 use super::filter::Sections;
+use super::iir::Filtfilt;
 use super::interpolate::Linear;
 use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, reduce_lanes,
     view, view_mut,
 };
-use super::pointwise::{Arith, Condition, Map, Other};
+use super::pointwise::{Arith, Condition, Gains, Map, Other};
+use super::rank::Median;
 use super::samples::{self, Ramps};
 use super::spectral::Spectral;
 use super::sum::{self, Order};
@@ -52,15 +56,18 @@ pub enum Along {
     Taper(Ramps),
     /// The samples rolled along the lane (`roll`).
     Roll(i64),
+    /// The lane's median taken out (`demedian`).
+    Demedian,
 }
 
 impl Along {
     /// Whether the op may make a finite lane overflow where numpy's kernel
     /// would warn of it, or where scipy's fit stays finite.
     fn may_overflow(&self) -> bool {
+        // a demedian whose median's sign is numpy's to decide makes NaN
         matches!(
             self,
-            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_)
+            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_) | Along::Demedian
         )
     }
 
@@ -93,7 +100,8 @@ impl Along {
     }
 }
 
-/// A reduction of an axis (`mean`, `sum`, ...), numpy's nan-skipping one.
+/// A reduction of an axis (`mean`, `sum`, ...), numpy's nan-skipping one,
+/// or a sample taken (`first`, `last`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reduction {
     Sum,
@@ -101,6 +109,20 @@ pub enum Reduction {
     Max,
     Min,
     Std,
+    Median,
+    First,
+    Last,
+}
+
+impl Reduction {
+    /// Whether it reads NaN and infinities as numpy does in one pass:
+    /// extremes skip NaN, a taken sample is what it is.
+    fn takes_nan(self) -> bool {
+        matches!(
+            self,
+            Reduction::Max | Reduction::Min | Reduction::First | Reduction::Last
+        )
+    }
 }
 
 /// One operation of a chain.
@@ -173,6 +195,19 @@ pub enum Step {
     Arith(Arith),
     /// The samples where a condition holds, others elsewhere (`where`).
     Where(Condition),
+    /// The samples times gains dascore planned, in turn (`taper_range`,
+    /// `line_mute`, `slope_mute`, `pow_coord`).
+    Gain(Gains),
+    /// Each sample's neighbourhood median (`median_filter`).
+    Median(Median),
+    /// Correlations along axes in turn (`gaussian_filter`, `sobel_filter`,
+    /// `savgol_filter`).
+    Correlate(Vec<Correlation>),
+    /// Outliers replaced by their neighbourhood's median (`hampel_filter`).
+    Hampel(Hampel),
+    /// Filters run forward and back along axes in turn, in float64
+    /// (`notch_filter`).
+    Notch(Vec<Filtfilt>),
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -293,6 +328,20 @@ impl Step {
                 }
             }
             Step::Where(condition) => condition.chosen(&view::<T>(input)?),
+            Step::Gain(gains) => gains.scaled(&view::<T>(input).filter(|x| !x.is_empty())?),
+            Step::Median(median) => median.filtered(&view::<T>(input)?).map(dense_of),
+            Step::Correlate(passes) => {
+                correlate::correlated(passes, &view::<T>(input)?).map(dense_of)
+            }
+            Step::Hampel(hampel) => hampel.despiked(&view::<T>(input)?).map(dense_of),
+            Step::Notch(filters) => {
+                let (first, rest) = filters.split_first()?;
+                let mut held = first.filtered(&view::<T>(input)?)?;
+                for filter in rest {
+                    held = filter.filtered(&held.view())?;
+                }
+                Some(dense_of(held))
+            }
             Step::Interpolate(linear) => {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
                 linear.interpolated(&x).map(dense_of)
@@ -305,14 +354,18 @@ impl Step {
         }
     }
 
-    /// Whether the engine runs the step on values already made. A step that
-    /// only copies or scales samples (a taper, a roll, a magnitude, an
-    /// unfiltered decimation, one product) runs no quicker than numpy's
-    /// kernel there (1.0-1.3 of its time), so the engine runs it only inside
-    /// a chain, where it saves running the chain in two.
-    pub fn eager(&self) -> bool {
+    /// Whether the engine runs the step on values of `float` already made.
+    /// A step that only copies or scales samples (a taper, a roll, a
+    /// magnitude, an unfiltered decimation, one product, a gain in the
+    /// data's float) runs no quicker than numpy's kernel there (1.0-1.3 of
+    /// its time), so the engine runs it only inside a chain, where it saves
+    /// running the chain in two. A float64 gain on float32 data is the
+    /// engine's (numpy makes a float64 copy and casts it back).
+    pub fn eager(&self, float: Float) -> bool {
         let single = matches!(self, Step::Arith(a) if a.single());
+        let gain = matches!(self, Step::Gain(g) if !(g.wide && float == Float::F32));
         !single
+            && !gain
             && !matches!(
                 self,
                 Step::Along {
@@ -354,10 +407,31 @@ impl Step {
                 ..
             } => real && filters(*axis, sections),
             Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
+            // numpy lays a median of more axes out by its path, which
+            // switches at 600 samples
+            Step::Along {
+                axis,
+                op: Along::Demedian,
+            } => real && shape.len() <= 2 && shape[*axis] > 0,
+            Step::Reduce {
+                op: Reduction::Median,
+                ..
+            } => real && shape.len() <= 2,
             Step::Along { axis, op } => real && op.fits(shape[*axis]),
             Step::Staggered { axis, lag, .. } => real && *lag > 0 && shape[*axis] > *lag,
             Step::Interpolate(linear) => real && shape[linear.axis] == linear.knots(),
             Step::Pad { widths, .. } => real && widths.len() == shape.len(),
+            Step::Gain(gains) => real && gains.fits(shape),
+            Step::Median(median) => real && median.fits(shape),
+            // scipy refits float32 ends in float32, in its own rounding
+            Step::Correlate(passes) => {
+                let ends = |p: &Correlation| p.ends.is_none() || float == Float::F64;
+                real && passes.iter().all(|p| p.fits(shape) && ends(p))
+            }
+            Step::Hampel(hampel) => real && hampel.fits(shape),
+            Step::Notch(filters) => {
+                real && !filters.is_empty() && filters.iter().all(|f| f.fits(shape))
+            }
             _ => real,
         }
     }
@@ -376,7 +450,7 @@ impl Step {
             }) => Float::F64,
             Step::Arith(arith) if arith.widens() => Float::F64,
             Step::Staggered { gauge, .. } if gauge.wide => Float::F64,
-            Step::Interpolate(_) => Float::F64,
+            Step::Interpolate(_) | Step::Notch(_) => Float::F64,
             _ => float,
         }
     }
@@ -421,6 +495,20 @@ impl Step {
         match float {
             Float::F32 => typed::<f32>(arith, values, shape),
             Float::F64 => typed::<f64>(arith, values, shape),
+            Float::C64 | Float::C128 => false,
+        }
+    }
+
+    /// Gains applied to each of the C-ordered `values` of `shape`, in
+    /// place; false where they are not of the float or a result is not
+    /// finite, the values then part written.
+    pub fn gain_in_place(gains: &Gains, values: &mut [u8], shape: &[usize], float: Float) -> bool {
+        fn typed<T: Sample>(gains: &Gains, values: &mut [u8], shape: &[usize]) -> bool {
+            view_mut::<T>(values, shape).is_some_and(|mut x| gains.in_place(&mut x))
+        }
+        match float {
+            Float::F32 => typed::<f32>(gains, values, shape),
+            Float::F64 => typed::<f64>(gains, values, shape),
             Float::C64 | Float::C128 => false,
         }
     }
@@ -492,7 +580,7 @@ impl Step {
 fn reduced_all<T: Sample>(op: Reduction, axes: &[(usize, bool)], input: &Dense) -> Option<Dense> {
     let x = view::<T>(input)?;
     // an extreme skips NaN as numpy's does, in its one pass
-    let extreme = matches!(op, Reduction::Max | Reduction::Min);
+    let extreme = op.takes_nan();
     if x.is_empty() || (!extreme && !all_finite(&x)) {
         return None;
     }
@@ -796,6 +884,19 @@ pub(super) fn reduced<T: Sample>(
         Reduction::Sum => return Some(summed(x, axis, sum::lane)),
         Reduction::Mean => return Some(summed(x, axis, sum::mean)),
         Reduction::Std => return Some(summed(x, axis, sum::std)),
+        Reduction::Median => return medians(x, axis),
+        Reduction::First | Reduction::Last => {
+            let at = if op == Reduction::First {
+                0
+            } else {
+                x.len_of(Axis(axis)) - 1
+            };
+            let taken = x.index_axis(Axis(axis), at);
+            let order: Vec<usize> = (0..taken.ndim()).collect();
+            let mut out = laid(taken.shape(), &order);
+            out.assign(&taken);
+            return Some(out);
+        }
     };
     let out = match x.as_slice().is_some() && around(x.shape(), axis).2 > 1 {
         true => across(x, axis, extreme),
@@ -803,6 +904,20 @@ pub(super) fn reduced<T: Sample>(
     };
     // only a lane of NaN alone settles as NaN
     (!out.iter().any(|v| v.is_nan())).then_some(out)
+}
+
+/// numpy's median of each lane along `axis`; None where one's sign is not
+/// the engine's to decide (`rank::lane_median`).
+fn medians<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+    let declined = AtomicBool::new(false);
+    let out = reduce_lanes(x, axis, |lane| {
+        let mut held = Vec::with_capacity(lane.len());
+        super::rank::lane_median(lane, &mut held).unwrap_or_else(|| {
+            declined.store(true, Relaxed);
+            T::zero()
+        })
+    });
+    (!declined.into_inner()).then_some(out)
 }
 
 /// An extreme across the rows of a C-ordered array: each row read whole,
@@ -918,6 +1033,11 @@ pub(super) fn along<T: Sample>(
         Along::Integrate(spacing) => calculus::cumulative(x, out, *spacing),
         Along::Taper(ramps) => samples::tapered(x, out, ramps),
         Along::Roll(shift) => samples::rolled(x, out, *shift),
+        Along::Demedian => {
+            let mut held = Vec::with_capacity(x.len());
+            let median = super::rank::lane_median(x, &mut held).unwrap_or_else(T::nan);
+            out.zip_mut_with(&x, |o, &v| *o = v - median);
+        }
     }
 }
 

@@ -501,3 +501,45 @@ class TestMemory:
         ran = subprocess.run(args, env=env, capture_output=True, text=True, check=True)
         assert path.stat().st_size > rows * columns * 4
         assert int(ran.stdout) < 32 * 2**20
+
+
+class TestK7Families:
+    """A chain across K7's families on a file's unread patch, in one call."""
+
+    @pytest.fixture(scope="class")
+    def record(self, tmp_path_factory):
+        """A DASDAE file of float32 traces, large enough for jobs."""
+        rng = np.random.default_rng(7)
+        data = rng.standard_normal((200, 6000)).astype("float32")
+        coords = {"distance": np.arange(200) * 2.0, "time": np.arange(6000) * 0.001}
+        patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+        out = tmp_path_factory.mktemp("k7") / "record.h5"
+        patch.io.write(out, "dasdae")
+        return out
+
+    @staticmethod
+    def flow(patch):
+        """Gain, despike, smooth, take the median out (unmuted: a column
+        of zeros of both signs makes the median numpy's).
+        """
+        return (
+            patch.pow_coord(time=1)
+            .pow_coord(distance=0.5)
+            .hampel_filter(time=5, threshold=3.5, samples=True)
+            .median_filter(time=3, samples=True)
+            .gaussian_filter(time=2.0, samples=True)
+            .savgol_filter(polyorder=2, time=9, mode="nearest", samples=True)
+            .demedian("time")
+            .median("distance")
+        )
+
+    def test_one_run(self, record):
+        """Eight steps, one run, no bridge, in jobs; dascore's values."""
+        before = daso3._engine.kernel_counts()
+        got = np.asarray(self.flow(daso3.spool(record)[0]).data)
+        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        assert (after["runs"], after["computed"], after["bridged"]) == (1, 8, 0)
+        assert after["jobs"] > 0
+        expected = self.flow(dascore.spool(record)[0]).data
+        assert got.dtype == expected.dtype
+        np.testing.assert_array_equal(got, expected)

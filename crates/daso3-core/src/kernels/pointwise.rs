@@ -257,6 +257,160 @@ fn zipped<T: Sync, U: Plain + Send>(
     zip.for_each(f);
 }
 
+/// Gains the samples are multiplied by in turn (`taper_range`, `line_mute`,
+/// `slope_mute`, `pow_coord`): each a C-ordered float64 array of the data's
+/// axes, of one sample along those it broadcasts along. Each product is
+/// numpy's in float64 rounded to the data's float: a float64 gain widens
+/// float32 data and dascore casts them back, and a float32 gain's product
+/// with float32 data is exact in float64, so rounding it once is float32's.
+#[derive(Clone, Debug)]
+pub struct Gains {
+    pub gains: Vec<Dense>,
+    /// Whether a gain is float64, so float32 data are widened and cast
+    /// back.
+    pub wide: bool,
+}
+
+impl Gains {
+    /// Whether each gain broadcasts to `shape`; several only where each
+    /// is of one axis, so the first lays the result out alone.
+    pub fn fits(&self, shape: &[usize]) -> bool {
+        let broadcasts = |g: &Dense| {
+            g.shape.len() == shape.len()
+                && (g.shape.iter().zip(shape)).all(|(&k, &n)| k == 1 || k == n)
+        };
+        let one_axis = |g: &Dense| g.shape.iter().filter(|&&k| k > 1).count() <= 1;
+        let many = self.gains.len() > 1;
+        let each = |g: &Dense| broadcasts(g) && (!many || one_axis(g));
+        !self.gains.is_empty() && self.gains.iter().all(each)
+    }
+
+    /// Whether every gain is of one sample along `axis`.
+    pub fn broadcast_along(&self, axis: usize) -> bool {
+        self.gains.iter().all(|g| g.shape[axis] == 1)
+    }
+
+    /// The samples times each gain in turn, laid out as numpy's iterator
+    /// lays the data and the first gain out (order K over the two); None
+    /// where a result is not finite, which numpy warns of or takes by its
+    /// NaN rules.
+    pub fn scaled<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<Dense> {
+        let first = view::<f64>(self.gains.first()?)?;
+        let first = first.broadcast(x.shape())?;
+        let order = iterated(x.shape(), &[x.strides(), first.strides()]);
+        let mut out: ArrayD<T> = laid(x.shape(), &order);
+        let axis = *order.last()?;
+        let made = scale_lanes(&mut out.view_mut(), Some(x), &first, axis);
+        (made && self.rest(&mut out.view_mut(), axis)).then(|| dense_of(out))
+    }
+
+    /// The C-ordered `values` times each gain in turn, in place; false
+    /// where a result is not finite, the values then part written.
+    pub fn in_place<T: Sample>(&self, values: &mut ArrayViewMutD<'_, T>) -> bool {
+        let (Some(axis), Some(first)) = (values.ndim().checked_sub(1), self.gains.first()) else {
+            return false;
+        };
+        let first = view::<f64>(first);
+        let Some(first) = first.as_ref().and_then(|g| g.broadcast(values.shape())) else {
+            return false;
+        };
+        scale_lanes(values, None, &first, axis) && self.rest(values, axis)
+    }
+
+    /// The gains after the first, in place.
+    fn rest<T: Sample>(&self, out: &mut ArrayViewMutD<'_, T>, axis: usize) -> bool {
+        self.gains[1..].iter().all(|g| {
+            let g = view::<f64>(g);
+            let g = g.as_ref().and_then(|g| g.broadcast(out.shape()));
+            g.is_some_and(|g| scale_lanes(out, None, &g, axis))
+        })
+    }
+}
+
+/// Each lane of `out` along `axis` made `x`'s samples (or its own) times
+/// the gain's, on the engine's pool once the array is large; whether every
+/// result is finite. A lane the gain is constant along reads one gain.
+fn scale_lanes<T: Sample>(
+    out: &mut ArrayViewMutD<'_, T>,
+    x: Option<&ArrayViewD<'_, T>>,
+    gain: &ArrayViewD<'_, f64>,
+    axis: usize,
+) -> bool {
+    use ndarray::{ArrayView1, ArrayViewMut1, Axis};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let times = |v: T, g: f64| T::narrow(v.wide() * g);
+    let bad = AtomicBool::new(false);
+    let finite = |o: &ArrayViewMut1<'_, T>| o.iter().fold(true, |ok, o| ok & o.is_finite());
+    let lane =
+        |mut o: ArrayViewMut1<'_, T>, v: Option<ArrayView1<'_, T>>, g: ArrayView1<'_, f64>| {
+            let constant = (g.len() < 2 || g.strides()[0] == 0).then(|| g[0]);
+            let ok = match (constant, v) {
+                (Some(g), None) => match o.as_slice_mut() {
+                    Some(o) => o.iter_mut().fold(true, |ok, o| {
+                        *o = times(*o, g);
+                        ok & o.is_finite()
+                    }),
+                    None => {
+                        o.map_inplace(|o| *o = times(*o, g));
+                        finite(&o)
+                    }
+                },
+                (Some(g), Some(v)) => match (o.as_slice_mut(), v.as_slice()) {
+                    (Some(o), Some(v)) => o.iter_mut().zip(v).fold(true, |ok, (o, &v)| {
+                        *o = times(v, g);
+                        ok & o.is_finite()
+                    }),
+                    _ => {
+                        o.zip_mut_with(&v, |o, &v| *o = times(v, g));
+                        finite(&o)
+                    }
+                },
+                (None, None) => {
+                    o.zip_mut_with(&g, |o, &g| *o = times(*o, g));
+                    finite(&o)
+                }
+                (None, Some(v)) => {
+                    Zip::from(&mut o)
+                        .and(&v)
+                        .and(&g)
+                        .for_each(|o, &v, &g| *o = times(v, g));
+                    finite(&o)
+                }
+            };
+            if !ok {
+                bad.store(true, Relaxed);
+            }
+        };
+    let large = crate::pool::splits(out.len());
+    let gains = gain.lanes(Axis(axis));
+    match x {
+        Some(x) => {
+            let zip = Zip::from(out.lanes_mut(Axis(axis)))
+                .and(x.lanes(Axis(axis)))
+                .and(gains);
+            let each = |o, v, g| lane(o, Some(v), g);
+            #[cfg(not(target_family = "wasm"))]
+            if large {
+                crate::pool::install(|| zip.par_for_each(each));
+                return !bad.into_inner();
+            }
+            zip.for_each(each);
+        }
+        None => {
+            let zip = Zip::from(out.lanes_mut(Axis(axis))).and(gains);
+            let each = |o, g| lane(o, None, g);
+            #[cfg(not(target_family = "wasm"))]
+            if large {
+                crate::pool::install(|| zip.par_for_each(each));
+                return !bad.into_inner();
+            }
+            zip.for_each(each);
+        }
+    }
+    let _ = large;
+    !bad.into_inner()
+}
+
 /// What fills the samples where the condition is false.
 #[derive(Clone, Debug)]
 pub enum Other {

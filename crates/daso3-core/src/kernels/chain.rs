@@ -53,7 +53,7 @@ pub fn in_place_step(step: &Step) -> bool {
         Step::Arith(arith) => !arith.widens(),
         _ => matches!(
             step,
-            Step::Along { .. } | Step::Filter { .. } | Step::Map(_)
+            Step::Along { .. } | Step::Filter { .. } | Step::Map(_) | Step::Gain(_)
         ),
     }
 }
@@ -70,6 +70,7 @@ pub fn in_place(steps: &[Step], values: &mut [u8], shape: &[usize], float: Float
             }
             Step::Map(map) => Some(Step::map_in_place(*map, values, shape, float)),
             Step::Arith(arith) => Some(Step::arith_in_place(*arith, values, shape, float)),
+            Step::Gain(gains) => Some(Step::gain_in_place(gains, values, shape, float)),
             _ => None,
         };
         if let Some(done) = done {

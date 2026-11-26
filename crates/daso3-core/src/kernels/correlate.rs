@@ -1,0 +1,416 @@
+//! Correlations with weights along one axis (`Patch.gaussian_filter`,
+//! `sobel_filter`, `savgol_filter`), as scipy's `correlate1d` runs them:
+//! each lane read into a line of float64 extended by the boundary mode, each
+//! output the weighted sum in scipy's order (paired about the middle for
+//! symmetric and antisymmetric weights, else from the first weight but
+//! the last), rounded to the data's float. So the results are scipy's bit
+//! for bit; the fitted ends of `savgol_filter`'s default mode are within a
+//! stated bound (`docs/deviations.md`). Hand-written: no crate sums a
+//! correlation in scipy's order.
+
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Zip};
+
+use super::edges::Mode;
+use super::lanes::{Sample, all_finite, laid};
+
+/// Weights two places apart by less than this are equal, as scipy reads a
+/// filter's symmetry.
+const SYMMETRIC: f64 = f64::EPSILON;
+
+/// The rows of weights that refit each end of a lane: `start[k]` over the
+/// first `window` samples gives the k-th sample, `end[k]` over the last
+/// `window` gives the k-th of the last `end.len()`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ends {
+    pub window: usize,
+    pub start: Vec<Vec<f64>>,
+    pub end: Vec<Vec<f64>>,
+}
+
+/// A correlation along `axis`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Correlation {
+    pub axis: usize,
+    pub weights: Vec<f64>,
+    pub mode: Mode,
+    /// The value past the ends, for `Mode::Constant`.
+    pub cval: f64,
+    /// The ends refitted, for `savgol_filter`'s `"interp"` mode.
+    pub ends: Option<Ends>,
+}
+
+/// How a correlation's weights pair about the middle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Symmetry {
+    Even,
+    Odd,
+    None,
+}
+
+impl Correlation {
+    fn symmetry(&self) -> Symmetry {
+        let w = &self.weights;
+        let half = w.len() / 2;
+        if w.len().is_multiple_of(2) {
+            return Symmetry::None;
+        }
+        let pairs = |f: fn(f64, f64) -> f64| {
+            (1..=half).all(|i| f(w[half + i], w[half - i]).abs() <= SYMMETRIC)
+        };
+        match (pairs(|a, b| a - b), pairs(|a, b| a + b)) {
+            (true, _) => Symmetry::Even,
+            (false, true) => Symmetry::Odd,
+            _ => Symmetry::None,
+        }
+    }
+
+    /// Whether the correlation runs on data of `shape`: weights given, a
+    /// finite constant, and the ends' window within the lane.
+    pub fn fits(&self, shape: &[usize]) -> bool {
+        let n = shape.get(self.axis).copied().unwrap_or(0);
+        let ends = self
+            .ends
+            .as_ref()
+            .is_none_or(|e| e.window <= n && e.start.len() + e.end.len() <= n);
+        !self.weights.is_empty() && self.cval.is_finite() && n > 0 && ends
+    }
+
+    /// Each lane of `out` along the axis made the correlation of `x`'s
+    /// lane beside it (or its own); false where a lane is not finite.
+    fn lanes<T: Sample>(
+        &self,
+        x: Option<&ArrayViewD<'_, T>>,
+        out: &mut ArrayViewMutD<'_, T>,
+    ) -> bool {
+        let symmetry = self.symmetry();
+        let bad = AtomicBool::new(false);
+        let lane = |o: ArrayViewMut1<'_, T>, v: Option<ArrayView1<'_, T>>| {
+            if !self.lane(o, v, symmetry) {
+                bad.store(true, Relaxed);
+            }
+        };
+        let axis = Axis(self.axis);
+        let large = crate::pool::splits(out.len() * self.weights.len());
+        match x {
+            Some(x) => {
+                let zip = Zip::from(out.lanes_mut(axis)).and(x.lanes(axis));
+                let each = |o, v| lane(o, Some(v));
+                #[cfg(not(target_family = "wasm"))]
+                if large {
+                    crate::pool::install(|| zip.par_for_each(each));
+                    return !bad.into_inner();
+                }
+                zip.for_each(each);
+            }
+            None => {
+                let zip = Zip::from(out.lanes_mut(axis));
+                let each = |o| lane(o, None);
+                #[cfg(not(target_family = "wasm"))]
+                if large {
+                    crate::pool::install(|| zip.par_for_each(each));
+                    return !bad.into_inner();
+                }
+                zip.for_each(each);
+            }
+        }
+        let _ = large;
+        !bad.into_inner()
+    }
+
+    /// One lane: read into a line of float64 extended by the mode, then
+    /// each output in scipy's order, `BLOCK` outputs side by side (each
+    /// summed in its own order, so the block changes no rounding); false
+    /// where a sample is not finite.
+    fn lane<T: Sample>(
+        &self,
+        mut out: ArrayViewMut1<'_, T>,
+        x: Option<ArrayView1<'_, T>>,
+        symmetry: Symmetry,
+    ) -> bool {
+        let n = out.len();
+        let w = &self.weights;
+        let (before, after) = (w.len() / 2, w.len() - w.len() / 2 - 1);
+        let mut line = Vec::with_capacity(n + before + after);
+        let edge = |at: isize, out: &ArrayViewMut1<'_, T>| match self.mode.source(at, n) {
+            Some(k) => x.as_ref().map_or_else(|| out[k], |x| x[k]).wide(),
+            None => self.cval,
+        };
+        line.extend((-(before as isize)..0).map(|at| edge(at, &out)));
+        let wide = |v: &T| v.wide();
+        match (&x, x.as_ref().and_then(|x| x.as_slice()), out.as_slice()) {
+            (Some(_), Some(values), _) | (None, _, Some(values)) => {
+                line.extend(values.iter().map(wide))
+            }
+            (Some(x), None, _) => line.extend(x.iter().map(wide)),
+            (None, _, None) => line.extend(out.iter().map(wide)),
+        }
+        line.extend((n as isize..(n + after) as isize).map(|at| edge(at, &out)));
+        if !line[before..before + n]
+            .iter()
+            .fold(true, |ok, v| ok & v.is_finite())
+        {
+            return false;
+        }
+        let blocks = n / BLOCK * BLOCK;
+        let put =
+            |out: &mut ArrayViewMut1<'_, T>, l: usize, values: &[f64]| match out.as_slice_mut() {
+                Some(o) => (o[l..l + values.len()].iter_mut().zip(values))
+                    .for_each(|(o, v)| *o = T::narrow(*v)),
+                None => values
+                    .iter()
+                    .enumerate()
+                    .for_each(|(i, v)| out[l + i] = T::narrow(*v)),
+            };
+        for l in (0..blocks).step_by(BLOCK) {
+            let acc = self.block(&line[l..], symmetry);
+            put(&mut out, l, &acc);
+        }
+        for l in blocks..n {
+            let one = self.one(&line[l..], symmetry);
+            put(&mut out, l, &[one]);
+        }
+        if let Some(ends) = &self.ends {
+            let samples = &line[before..before + n];
+            // scipy's fit squares and sums a window's samples, which can
+            // overflow where the map does not
+            let large = |w: &[f64]| w.iter().any(|v| v.abs() > FIT_LIMIT);
+            if large(&samples[..ends.window]) || large(&samples[n - ends.window..]) {
+                return false;
+            }
+            let fit = |rows: &[Vec<f64>], window: &[f64]| -> Vec<f64> {
+                let dot = |row: &Vec<f64>| row.iter().zip(window).map(|(c, v)| c * v).sum();
+                rows.iter().map(dot).collect()
+            };
+            put(&mut out, 0, &fit(&ends.start, &samples[..ends.window]));
+            let first = n - ends.end.len();
+            put(
+                &mut out,
+                first,
+                &fit(&ends.end, &samples[n - ends.window..]),
+            );
+        }
+        true
+    }
+
+    /// The output whose line starts at `line[0]` (its centre `before` on).
+    #[inline(always)]
+    fn one(&self, line: &[f64], symmetry: Symmetry) -> f64 {
+        let w = &self.weights;
+        let (before, after) = (w.len() / 2, w.len() - w.len() / 2 - 1);
+        let c = before;
+        match symmetry {
+            Symmetry::Even => (1..=before).rev().fold(line[c] * w[c], |acc, j| {
+                acc + (line[c - j] + line[c + j]) * w[c - j]
+            }),
+            Symmetry::Odd => (1..=before).rev().fold(line[c] * w[c], |acc, j| {
+                acc + (line[c - j] - line[c + j]) * w[c - j]
+            }),
+            Symmetry::None => (0..before + after).fold(line[c + after] * w[c + after], |acc, k| {
+                acc + line[k] * w[k]
+            }),
+        }
+    }
+
+    /// `BLOCK` outputs from the line starting at `line[0]`, side by side.
+    #[inline(always)]
+    fn block(&self, line: &[f64], symmetry: Symmetry) -> [f64; BLOCK] {
+        let w = &self.weights;
+        let (before, after) = (w.len() / 2, w.len() - w.len() / 2 - 1);
+        let c = before;
+        let at = |from: usize| -> &[f64; BLOCK] {
+            line[from..from + BLOCK].try_into().expect("a block")
+        };
+        let mut acc = [0.0; BLOCK];
+        match symmetry {
+            Symmetry::Even | Symmetry::Odd => {
+                let mid = at(c);
+                for i in 0..BLOCK {
+                    acc[i] = mid[i] * w[c];
+                }
+                for j in (1..=before).rev() {
+                    let (lo, hi, wk) = (at(c - j), at(c + j), w[c - j]);
+                    match symmetry {
+                        Symmetry::Even => (0..BLOCK).for_each(|i| acc[i] += (lo[i] + hi[i]) * wk),
+                        _ => (0..BLOCK).for_each(|i| acc[i] += (lo[i] - hi[i]) * wk),
+                    }
+                }
+            }
+            Symmetry::None => {
+                let (last, wl) = (at(c + after), w[c + after]);
+                for i in 0..BLOCK {
+                    acc[i] = last[i] * wl;
+                }
+                for (k, &wk) in w[..before + after].iter().enumerate() {
+                    let v = at(k);
+                    (0..BLOCK).for_each(|i| acc[i] += v[i] * wk);
+                }
+            }
+        }
+        acc
+    }
+
+    /// The correlation along axis 0 of two-axis data a row at a time: each
+    /// output row the weighted rows around it, each sample summed in the
+    /// lane order's turn, so bit for bit with `lane`; rows read in memory's
+    /// order, as numpy's whole-array slices are, where a lane at a time
+    /// reads across rows. `source` is the data (or a copy of `out`).
+    fn rows<T: Sample>(&self, source: &ArrayViewD<'_, T>, out: &mut ArrayViewMutD<'_, T>) -> bool {
+        let symmetry = self.symmetry();
+        let n = out.len_of(Axis(0));
+        let w = &self.weights;
+        let (before, after) = (w.len() / 2, w.len() - w.len() / 2 - 1);
+        // the rows' places along the axis, the constant's past its ends
+        let places: Vec<Option<usize>> = (-(before as isize)..(n + after) as isize)
+            .map(|at| self.mode.source(at, n))
+            .collect();
+        let bad = AtomicBool::new(false);
+        // a stretch of columns at a time, read into float64 once, so the
+        // rows each output reads stay in cache
+        let stretch = |mut block: ArrayViewMutD<'_, T>, x: ArrayViewD<'_, T>| {
+            let width = block.len_of(Axis(1));
+            let mut wide = vec![0.0; n * width];
+            for (r, row) in x.axis_iter(Axis(0)).enumerate() {
+                for (v, s) in wide[r * width..(r + 1) * width].iter_mut().zip(row.iter()) {
+                    *v = s.wide();
+                }
+            }
+            if !wide.iter().fold(true, |ok, v| ok & v.is_finite()) {
+                bad.store(true, Relaxed);
+                return;
+            }
+            let constant = vec![self.cval; width];
+            let row = |line: usize| match places[line] {
+                Some(k) => &wide[k * width..(k + 1) * width],
+                None => &constant[..],
+            };
+            let mut acc = vec![0.0; width];
+            for (i, mut o) in block.axis_iter_mut(Axis(0)).enumerate() {
+                let c = i + before;
+                match symmetry {
+                    Symmetry::Even | Symmetry::Odd => {
+                        let wc = w[before];
+                        acc.iter_mut().zip(row(c)).for_each(|(a, v)| *a = v * wc);
+                        for j in (1..=before).rev() {
+                            let (wk, lo, hi) = (w[before - j], row(c - j), row(c + j));
+                            let parts = acc.iter_mut().zip(lo.iter().zip(hi));
+                            match symmetry {
+                                Symmetry::Even => parts.for_each(|(a, (l, h))| *a += (l + h) * wk),
+                                _ => parts.for_each(|(a, (l, h))| *a += (l - h) * wk),
+                            }
+                        }
+                    }
+                    Symmetry::None => {
+                        let wl = w[before + after];
+                        acc.iter_mut()
+                            .zip(row(c + after))
+                            .for_each(|(a, v)| *a = v * wl);
+                        for (k, &wk) in w[..before + after].iter().enumerate() {
+                            acc.iter_mut()
+                                .zip(row(i + k))
+                                .for_each(|(a, v)| *a += v * wk);
+                        }
+                    }
+                }
+                o.iter_mut().zip(&acc).for_each(|(o, a)| *o = T::narrow(*a));
+            }
+        };
+        let width = out.len_of(Axis(1));
+        let blocks: Vec<_> = (out.axis_chunks_iter_mut(Axis(1), STRETCH))
+            .zip(source.axis_chunks_iter(Axis(1), STRETCH))
+            .collect();
+        #[cfg(not(target_family = "wasm"))]
+        if crate::pool::splits(n * width * w.len()) {
+            use rayon::prelude::*;
+            crate::pool::install(|| blocks.into_par_iter().for_each(|(b, x)| stretch(b, x)));
+            return !bad.into_inner();
+        }
+        blocks.into_iter().for_each(|(b, x)| stretch(b, x));
+        !bad.into_inner()
+    }
+}
+
+/// Columns a correlation by rows reads at a time.
+const STRETCH: usize = 64;
+
+/// The largest magnitude a refitted end's window may hold: far below
+/// where scipy's least squares could overflow.
+const FIT_LIMIT: f64 = 1e150;
+
+/// Outputs a lane computes side by side.
+const BLOCK: usize = 8;
+
+/// Correlations run in turn, each written in the data's float, the first
+/// into a C-ordered output (scipy's), the others in place on it; None where
+/// a sample is not finite.
+pub fn correlated<T: Sample>(passes: &[Correlation], x: &ArrayViewD<'_, T>) -> Option<ArrayD<T>> {
+    if x.is_empty() || !all_finite(x) {
+        return None;
+    }
+    let order: Vec<usize> = (0..x.ndim()).collect();
+    let mut out = laid(x.shape(), &order);
+    for (k, pass) in passes.iter().enumerate() {
+        let by_rows = x.ndim() == 2 && pass.axis == 0 && pass.ends.is_none();
+        let done = match (k, by_rows) {
+            (0, true) => pass.rows(x, &mut out.view_mut()),
+            (_, true) => {
+                let held = out.clone();
+                pass.rows(&held.view(), &mut out.view_mut())
+            }
+            (0, false) => pass.lanes(Some(x), &mut out.view_mut()),
+            (_, false) => pass.lanes(None, &mut out.view_mut()),
+        };
+        if !done {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::IxDyn;
+
+    fn run(weights: Vec<f64>, mode: Mode, values: Vec<f64>) -> Vec<f64> {
+        let n = values.len();
+        let x = ArrayD::from_shape_vec(IxDyn(&[1, n]), values).expect("one lane");
+        let pass = Correlation {
+            axis: 1,
+            weights,
+            mode,
+            cval: 0.0,
+            ends: None,
+        };
+        correlated(&[pass], &x.view())
+            .expect("finite")
+            .into_raw_vec_and_offset()
+            .0
+    }
+
+    #[test]
+    fn weights_pair_as_they_are_symmetric() {
+        let x = vec![1.0, 2.0, 4.0, 8.0];
+        // even: the reflected ends, [1 1 2 4 8 8]
+        assert_eq!(
+            run(vec![1.0, 2.0, 1.0], Mode::Reflect, x.clone()),
+            [5.0, 9.0, 18.0, 28.0]
+        );
+        // odd: a central difference, as a gradient's sign
+        assert_eq!(
+            run(vec![-1.0, 0.0, 1.0], Mode::Nearest, x.clone()),
+            [1.0, 3.0, 6.0, 4.0]
+        );
+        // neither: the weights in order
+        assert_eq!(
+            run(vec![1.0, 0.0, 3.0], Mode::Constant, x.clone()),
+            [6.0, 13.0, 26.0, 4.0]
+        );
+        // an even count reads one more before than after
+        assert_eq!(
+            run(vec![1.0, 1.0], Mode::Constant, x),
+            [1.0, 3.0, 6.0, 12.0]
+        );
+    }
+}

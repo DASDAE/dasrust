@@ -5,12 +5,17 @@
 //! reversed axis) go to the bridge.
 
 use daso3_core::kernels::calculus::Spacing;
+use daso3_core::kernels::correlate::{Correlation, Ends};
 use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
+use daso3_core::kernels::despike::{Hampel, Medians};
+use daso3_core::kernels::edges::Mode;
 use daso3_core::kernels::filter::Sections;
+use daso3_core::kernels::iir::Filtfilt;
 use daso3_core::kernels::interpolate::{Knots, Linear};
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
-use daso3_core::kernels::pointwise::{Arith, Condition, Map, Other, Term};
+use daso3_core::kernels::pointwise::{Arith, Condition, Gains, Map, Other, Term};
+use daso3_core::kernels::rank::Median;
 use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::windows::{Tiling, Windows};
@@ -57,10 +62,26 @@ pub enum Op {
     Resample,
     /// numpy's constant pad.
     Pad,
+    /// The data times gains dascore planned.
+    Gain,
+    /// Each sample's neighbourhood median.
+    Median,
+    /// The Gaussian's correlations along axes.
+    Gaussian,
+    /// Savitzky-Golay's correlations, their ends refitted.
+    Savgol,
+    /// Outliers replaced by their neighbourhood's median.
+    Hampel,
+    /// A notch filter forward and back along axes in turn.
+    Notch,
+    /// A reduction a method names.
+    Aggregate,
+    /// The median of each lane taken out.
+    Demedian,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 32] = [
+pub const OPS: [(&str, &str, Op); 46] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -109,6 +130,32 @@ pub const OPS: [(&str, &str, Op); 32] = [
     ("dascore.proc.resample", "Interpolate", Op::Interpolate),
     ("dascore.proc.resample", "Resample", Op::Resample),
     ("dascore.proc.basic", "Pad", Op::Pad),
+    ("dascore.proc.taper", "TaperRange", Op::Gain),
+    ("dascore.proc.mute", "LineMute", Op::Gain),
+    ("dascore.proc.mute", "SlopeMute", Op::Gain),
+    ("dascore.proc.basic", "PowCoord", Op::Gain),
+    ("dascore.proc.filter", "MedianFilter", Op::Median),
+    ("dascore.proc.filter", "GaussianFilter", Op::Gaussian),
+    ("dascore.proc.filter", "SavgolFilter", Op::Savgol),
+    ("dascore.proc.hampel", "HampelFilter", Op::Hampel),
+    ("dascore.proc.filter", "NotchFilter", Op::Notch),
+    (
+        "dascore.proc.aggregate",
+        "Median",
+        Op::Reduce(Reduction::Median),
+    ),
+    (
+        "dascore.proc.aggregate",
+        "First",
+        Op::Reduce(Reduction::First),
+    ),
+    (
+        "dascore.proc.aggregate",
+        "Last",
+        Op::Reduce(Reduction::Last),
+    ),
+    ("dascore.proc.aggregate", "Aggregate", Op::Aggregate),
+    ("dascore.proc.basic", "Demedian", Op::Demedian),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -189,6 +236,11 @@ pub fn step_of(
             let axes: Vec<(usize, bool)> = steps.extract()?;
             Ok(Some(Step::Reduce { op, axes }))
         }
+        Op::Aggregate => match method_of(&processor.getattr("method")?)? {
+            Some(op) => step_of(Op::Reduce(op), processor, plan, float),
+            None => Ok(None),
+        },
+        Op::Demedian => along(Along::Demedian),
         Op::Blend => blend_of(processor, plan, float),
         Op::Windows => windows_of(processor, plan),
         Op::Hilbert | Op::Envelope => {
@@ -276,7 +328,295 @@ pub fn step_of(
             let value = scalar_of(&processor.getattr("constant_values")?, float);
             Ok(value.map(|value| Step::Pad { widths, value }))
         }
+        Op::Gain => gains_of(plan),
+        Op::Median => median_of(processor, plan),
+        Op::Gaussian => gaussian_of(processor, plan),
+        Op::Savgol => savgol_of(processor, plan),
+        Op::Hampel => hampel_of(processor, plan),
+        Op::Notch => notch_of(plan),
     }
+}
+
+/// The reduction `aggregate`'s method names, by its name or as numpy's
+/// NaN-skipping function itself; None for any other (a callable of the
+/// user's).
+fn method_of(method: &Bound<'_, PyAny>) -> PyResult<Option<Reduction>> {
+    let py = method.py();
+    let named = |name: &str| -> Option<Reduction> {
+        Some(match name {
+            "mean" => Reduction::Mean,
+            "median" => Reduction::Median,
+            "min" => Reduction::Min,
+            "max" => Reduction::Max,
+            "sum" => Reduction::Sum,
+            "std" => Reduction::Std,
+            "first" => Reduction::First,
+            "last" => Reduction::Last,
+            _ => return None,
+        })
+    };
+    if let Ok(name) = method.extract::<String>() {
+        return Ok(named(&name));
+    }
+    let numpy = py.import("numpy")?;
+    for name in ["mean", "median", "min", "max", "sum", "std"] {
+        if method.is(numpy.getattr(format!("nan{name}"))?) {
+            return Ok(named(name));
+        }
+    }
+    Ok(None)
+}
+
+/// A filter's boundary mode and constant, named as one string for every
+/// axis and a Python number; None for any other.
+fn mode_of(processor: &Bound<'_, PyAny>) -> PyResult<Option<(Mode, f64)>> {
+    let mode = processor.getattr("mode")?.extract::<String>().ok();
+    let cval = scalar_of(&processor.getattr("cval")?, Float::F64);
+    Ok(mode.as_deref().and_then(Mode::named).zip(cval))
+}
+
+/// A window filter's sizes along every axis, from its plan.
+fn sizes_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Vec<usize>>> {
+    let size = plan.get_item("size")?.expect("a window filter's plan");
+    Ok(size.extract::<Vec<usize>>().ok())
+}
+
+/// The engine's step for `median_filter`: scipy's rank filter of the
+/// plan's sizes in one boundary mode.
+fn median_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let (Some(size), Some((mode, cval))) = (sizes_of(plan)?, mode_of(processor)?) else {
+        return Ok(None);
+    };
+    Ok(Some(Step::Median(Median { size, mode, cval })))
+}
+
+/// The engine's step for `gaussian_filter`: a correlation along each axis
+/// of the plan whose sigma scipy filters by, with scipy's weights for it
+/// (reversed, as scipy correlates), its radius `truncate` sigmas.
+fn gaussian_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let py = processor.py();
+    let Some((mode, cval)) = mode_of(processor)? else {
+        return Ok(None);
+    };
+    let sigmas: Vec<f64> = plan.get_item("size")?.expect("sigmas").extract()?;
+    let axes: Vec<usize> = plan.get_item("axes")?.expect("axes").extract()?;
+    let Ok(truncate) = processor.getattr("truncate")?.extract::<f64>() else {
+        return Ok(None);
+    };
+    let kernel = python!(py, "scipy.ndimage._filters", "_gaussian_kernel1d")?;
+    let mut passes = vec![];
+    for axis in axes {
+        let sigma = sigmas[axis];
+        if sigma <= 1e-15 {
+            continue;
+        }
+        // scipy's `int(truncate * sigma + 0.5)`, which it refuses below zero
+        let radius = (truncate * sigma + 0.5).trunc();
+        if !(radius.is_finite() && radius >= 0.0) {
+            return Ok(None);
+        }
+        let radius = radius as usize;
+        let weights: Vec<f64> = kernel
+            .call1((sigma, 0, radius))?
+            .call_method0("tolist")?
+            .extract()?;
+        let weights = weights.into_iter().rev().collect();
+        passes.push(Correlation {
+            axis,
+            weights,
+            mode,
+            cval,
+            ends: None,
+        });
+    }
+    Ok((!passes.is_empty()).then_some(Step::Correlate(passes)))
+}
+
+/// The engine's step for `savgol_filter`: scipy's convolution along each
+/// axis of the plan in turn, its weights from scipy (reversed, as scipy
+/// convolves); in the `"interp"` mode zeros past the ends and each end's
+/// samples refitted, by the map numpy's fit makes of a window, for a
+/// polynomial of order three at most.
+/// None for an even window, or one scipy refuses.
+fn savgol_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let py = processor.py();
+    let Some(size) = sizes_of(plan)? else {
+        return Ok(None);
+    };
+    let axes: Vec<usize> = plan.get_item("axes")?.expect("axes").extract()?;
+    let Ok(order) = processor.getattr("polyorder")?.extract::<usize>() else {
+        return Ok(None);
+    };
+    let name = processor.getattr("mode")?.extract::<String>().ok();
+    let interp = name.as_deref() == Some("interp");
+    // a refit of a higher order is too ill-conditioned to bound
+    if interp && order > 3 {
+        return Ok(None);
+    }
+    let (mode, cval) = match (interp, name.as_deref()) {
+        (true, _) => (Mode::Constant, 0.0),
+        (false, Some("mirror" | "constant" | "nearest" | "wrap")) => match mode_of(processor)? {
+            Some(found) => found,
+            None => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    let coefficients = python!(py, "scipy.signal", "savgol_coeffs")?;
+    let numpy = py.import("numpy")?;
+    // the fit of each place's unit sample, as numpy's polyfit (scaled)
+    // fits them, evaluated at each place it refits: the map it makes
+    let rows = |window: usize, from: usize, to: usize| -> PyResult<Vec<Vec<f64>>> {
+        let places = numpy.call_method1("arange", (window,))?;
+        let units = numpy.call_method1("eye", (window,))?;
+        let fit = numpy.call_method1("polyfit", (places, units, order))?;
+        let at = numpy
+            .call_method1("arange", (from, to))?
+            .call_method1("reshape", (-1, 1))?;
+        numpy
+            .call_method1("polyval", (fit, at))?
+            .call_method0("tolist")?
+            .extract()
+    };
+    let mut passes = vec![];
+    for axis in axes {
+        let window = size[axis];
+        if window % 2 == 0 {
+            return Ok(None);
+        }
+        let Ok(weights) = coefficients.call1((window, order)) else {
+            return Ok(None);
+        };
+        let weights: Vec<f64> = weights.call_method0("tolist")?.extract()?;
+        let half = window / 2;
+        let ends = match interp {
+            true => Some(Ends {
+                window,
+                start: rows(window, 0, half)?,
+                end: rows(window, window - half, window)?,
+            }),
+            false => None,
+        };
+        let weights = weights.into_iter().rev().collect();
+        passes.push(Correlation {
+            axis,
+            weights,
+            mode,
+            cval,
+            ends,
+        });
+    }
+    Ok((!passes.is_empty()).then_some(Step::Correlate(passes)))
+}
+
+/// The engine's step for `hampel_filter`: scipy's rank filter of the whole
+/// window in the reflect mode, or, approximately, dascore's moving median
+/// along each axis in turn (bottleneck's where it is installed); the
+/// threshold a Python number or a float64 scalar.
+fn hampel_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let py = processor.py();
+    let Some(size) = sizes_of(plan)? else {
+        return Ok(None);
+    };
+    let given = processor.getattr("threshold")?;
+    let float64 = python!(py, "numpy", "float64")?;
+    let (threshold, wide) = match scalar_of(&given, Float::F64) {
+        Some(value) => (value, false),
+        None if given.get_type().is(float64) => (given.extract::<f64>()?, true),
+        None => return Ok(None),
+    };
+    let medians = match processor.getattr("approximate")?.is_truthy()? {
+        true => {
+            let engine = python!(py, "dascore.utils.moving", "has_engine")?;
+            let trailing = engine.call1(("bottleneck",))?.is_truthy()?;
+            Medians::Separable {
+                sizes: size,
+                trailing,
+            }
+        }
+        false => Medians::Whole(Median {
+            size,
+            mode: Mode::Reflect,
+            cval: 0.0,
+        }),
+    };
+    Ok(Some(Step::Hampel(Hampel {
+        medians,
+        threshold,
+        wide,
+    })))
+}
+
+/// The engine's step for `notch_filter`: each of the plan's filters, run
+/// forward and back along its axis in turn, from scipy's start states.
+fn notch_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let py = plan.py();
+    let given: Vec<(usize, Bound<'_, PyAny>, Bound<'_, PyAny>)> =
+        match plan.get_item("filters")?.expect("filters").extract() {
+            Ok(given) => given,
+            Err(_) => return Ok(None),
+        };
+    let start = python!(py, "scipy.signal", "lfilter_zi")?;
+    let mut filters = vec![];
+    for (axis, b, a) in given {
+        let list = |c: &Bound<'_, PyAny>| -> Option<Vec<f64>> {
+            c.call_method0("tolist").ok()?.extract().ok()
+        };
+        let (Some(bs), Some(as_)) = (list(&b), list(&a)) else {
+            return Ok(None);
+        };
+        let Some(zi) = start.call1((&b, &a)).ok().as_ref().and_then(list) else {
+            return Ok(None);
+        };
+        filters.push(Filtfilt {
+            axis,
+            b: bs,
+            a: as_,
+            zi,
+        });
+    }
+    Ok((!filters.is_empty()).then_some(Step::Notch(filters)))
+}
+
+/// The engine's step for an operation that multiplies the data by gains
+/// dascore planned: an envelope's one (`env`) or `pow_coord`'s curves in
+/// turn (`curves`), each float32 or float64, held as float64, which holds
+/// either exactly; None for any other.
+fn gains_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let given: Vec<Bound<'_, PyAny>> = match (plan.get_item("env")?, plan.get_item("curves")?) {
+        (Some(env), _) => vec![env],
+        (None, Some(curves)) => curves.extract()?,
+        (None, None) => return Ok(None),
+    };
+    let mut gains = Vec::with_capacity(given.len());
+    let mut wide = false;
+    for gain in &given {
+        let held = match (
+            gain.cast::<numpy::PyArrayDyn<f64>>(),
+            gain.cast::<numpy::PyArrayDyn<f32>>(),
+        ) {
+            (Ok(g), _) => {
+                wide = true;
+                let g = g.readonly();
+                let g = g.as_array();
+                let values = match g.as_slice() {
+                    Some(values) => values.to_vec(),
+                    None => g.iter().copied().collect(),
+                };
+                Dense::from_values(values, g.shape().to_vec())
+            }
+            (_, Ok(g)) => {
+                let g = g.readonly();
+                let g = g.as_array();
+                Dense::from_values(
+                    g.iter().map(|&v| f64::from(v)).collect(),
+                    g.shape().to_vec(),
+                )
+            }
+            _ => return Ok(None),
+        };
+        gains.push(held);
+    }
+    Ok(Some(Step::Gain(Gains { gains, wide })))
 }
 
 /// The engine's step for `resample`: scipy's real path to the plan's
@@ -909,7 +1249,7 @@ impl Kernel {
                 Bound::new(py, Array::of_pending(next, dims, descr))?.into_any(),
             ));
         }
-        if !step.eager() {
+        if !step.eager(float) {
             return Ok(None);
         }
         let dense = me.dense(py)?;

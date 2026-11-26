@@ -1511,7 +1511,7 @@ pub fn simplest<'py>(py: Python<'py>, units: &Bound<'py, PyAny>) -> PyResult<Bou
 
 /// daso3's `CoordSummary` of these fields, not validated again.
 pub fn summary_out<'py>(fields: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-    let class = python!(fields.py(), "daso3.core._summary", "CoordSummary")?;
+    let class = python!(fields.py(), "daso3.core.coords", "CoordSummary")?;
     class.call_method("model_construct", (), Some(fields))
 }
 

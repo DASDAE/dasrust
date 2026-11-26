@@ -9,6 +9,7 @@ This is the slice of dascore dev's public API that daso3 implements, with each p
 - `Patch`, `Spool`, `BaseSpool`, `PatchAttrs`, `PatchSummary`
 - `CoordManager`, `get_coord`, `get_coord_manager`
 - `get_example_patch`, `get_example_spool`: these return daso3 objects.
+- The modules `core.coords`, with daso3's coordinate names in place of dascore's and the rest forwarded, and `core.spool`.
 
 **Coordinates: all of them**
 - Types, as at the pinned commit: `NumericCoord` (built from `Grid`, `Labels` and `Blank` runs), `CoordString`, `CoordSummary`, plus `get_coord` and `concat_coords`.

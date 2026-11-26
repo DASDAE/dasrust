@@ -11,6 +11,7 @@ import sys
 
 import daso3
 import dascore as dc
+from dascore.core.coords import CoordString
 from dascore.core.spool import Spool
 from dascore.examples import get_example_patch
 from dascore.utils.misc import register_func
@@ -20,6 +21,8 @@ def test_dascore_names_resolve_to_daso3():
     spool = dc.spool(get_example_patch())
     assert dc is daso3
     assert Spool is daso3.Spool
+    assert CoordString is daso3.CoordString
+    assert dc.core.coords.concat_coords is daso3.concat_coords
     assert type(spool) is daso3.Spool
     assert type(spool[0]) is daso3.Patch
 

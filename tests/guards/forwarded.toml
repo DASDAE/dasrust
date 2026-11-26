@@ -27,6 +27,6 @@ pure = [
     "inventory_loader", "provider",
 ]
 producers = [
-    "PatchSummary", "attrs", "coordmanager", "coords", "patch_meta", "processor",
+    "PatchSummary", "attrs", "coordmanager", "patch_meta", "processor",
     "source", "summary",
 ]

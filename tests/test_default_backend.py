@@ -8,9 +8,11 @@ import pickle
 import warnings
 from itertools import pairwise
 
+import dascore
 import numpy as np
 import pytest
 from dascore.backends import NumpyBackend, get_backend
+from dascore.config import config_context
 
 import daso3
 from daso3 import _engine
@@ -132,12 +134,13 @@ class TestSticky:
         view = patch.select(time=(1, 5), samples=True)
         assert np.shares_memory(np.asarray(view.data), np.asarray(patch.data))
 
-    def test_a_base_only_the_result_holds_is_not_copied(self):
-        """A view of a base nothing else holds is wrapped in place."""
+    def test_bytes_another_can_write_are_copied(self):
+        """A base, or an exported buffer, that can still write is not shared."""
         held = np.arange(12.0)[2:]
+        writer = memoryview(held)
         wrapped = daso3.Array(held)
-        assert np.shares_memory(np.asarray(wrapped), held)
-        assert not held.base.flags.writeable
+        writer[0] = 999
+        assert np.asarray(wrapped)[0] == 2.0
         shared = np.arange(12.0)
         copied = daso3.Array(shared[2:])
         assert not np.shares_memory(np.asarray(copied), shared)
@@ -159,6 +162,18 @@ class TestMixing:
         assert out.backend == DASO3
         np.testing.assert_array_equal(out.data, 2 * plain.data)
         assert np.sum(patch, axis=1).backend == DASO3
+        # a daso3 array as an operand, and results in a tuple
+        with config_context(numpy_fallback="raise"):
+            assert type(np.add(patch, patch.data, dtype="float64").data) is daso3.Array
+        assert [q.backend for q in np.gradient(patch)] == [DASO3, DASO3]
+
+    def test_the_first_operand_decides(self, files, plain):
+        """A reflected operator gives the backend of the operand on the left."""
+        patch = files[0]
+        theirs = dascore.Patch(plain)
+        assert (theirs - patch).backend is None and (theirs + patch).backend is None
+        assert (patch - theirs).backend == DASO3 and (1 - patch).backend == DASO3
+        np.testing.assert_array_equal((theirs - patch).data, np.zeros(plain.shape))
 
     def test_numpys_conversions_warn_of_nothing(self, files):
         """Functions and integer ufuncs of numpy convert nothing to warn of."""

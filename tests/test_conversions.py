@@ -9,6 +9,7 @@ dtype numpy's promotion gives; chained, they run in one engine call.
 import dascore
 import numpy as np
 import pytest
+from dascore.proc.units import ConvertUnits
 
 import daso3
 from test_kernels import VIEWS, computed
@@ -45,6 +46,10 @@ UNITS = {
     "convert_kelvin": lambda p: p.update_attrs(data_units="degC").convert_units("K"),
     "simplify_units": lambda p: p.update_attrs(data_units="mm/s").simplify_units(),
     "radians_to_strain": lambda p: p.update_attrs(data_units="rad").radians_to_strain(),
+    # a float64 scalar widens float32 data to float64, as numpy's
+    "radians_to_strain_wide": lambda p: p.update_attrs(
+        data_units="rad"
+    ).radians_to_strain(wave_length=np.float64(1550e-9)),
 }
 
 
@@ -64,17 +69,18 @@ class TestRows:
         matches(ROWS[name], theirs, ours)
 
     @pytest.mark.parametrize("name", [*ROWS, *CHAINED])
-    def test_three_axes(self, name):
-        """A middle axis strided in memory, a row of two axes at a time."""
-        theirs = velocity(dascore, "float64", rows=12).append_dims(shot=3)
-        theirs = theirs.transpose("shot", "distance", "time")
-        ours = velocity(daso3, "float64", rows=12).append_dims(shot=3)
-        ours = ours.transpose("shot", "distance", "time")
-        data = np.random.default_rng(3).standard_normal(theirs.shape)
-        theirs, ours = theirs.new(data=data), ours.new(data=data)
+    def test_three_axes(self, name, tmp_path):
+        """A middle axis strided in memory, on a file's unread patch."""
+        patch = velocity(daso3, "float64", rows=12).append_dims(shot=3)
+        patch = patch.transpose("shot", "distance", "time")
+        patch = patch.new(data=np.random.default_rng(3).standard_normal(patch.shape))
+        patch.io.write(tmp_path / "three.h5", "dasdae")
         call = {**ROWS, **CHAINED}[name]
-        got, _ = computed(call, ours)
-        np.testing.assert_array_equal(got, call(theirs).data)
+        before = daso3._engine.kernel_counts()["computed"]
+        got = np.asarray(call(daso3.spool(tmp_path / "three.h5")[0]).data)
+        assert daso3._engine.kernel_counts()["computed"] == before + 1
+        expected = call(dascore.spool(tmp_path / "three.h5")[0]).data
+        np.testing.assert_array_equal(got, expected)
 
     def test_nan_is_numpys(self):
         """A lane holding NaN runs numpy's kernel, which keeps quiet of it."""
@@ -132,7 +138,8 @@ class TestUnits:
 def velocity_file(tmp_path_factory):
     """A DASDAE file of velocity, written by daso3."""
     out = tmp_path_factory.mktemp("conversions") / "velocity.h5"
-    patch = velocity(daso3, "float32", rows=24, length=3000)
+    # large enough to be cut into jobs
+    patch = velocity(daso3, "float32", rows=200, length=6000)
     patch.io.write(out, "dasdae")
     return out
 
@@ -160,8 +167,28 @@ class TestChained:
         out = conversion(lazy)
         values = np.asarray(out.data)
         after = daso3._engine.kernel_counts()
-        done = {k: after[k] - before[k] for k in ("runs", "computed", "bridged")}
-        assert done == {"runs": 1, "computed": 7, "bridged": 0}
+        done = {
+            k: after[k] - before[k] for k in ("runs", "computed", "bridged", "jobs")
+        }
+        assert (done["runs"], done["computed"], done["bridged"]) == (1, 7, 0)
+        assert done["jobs"] > 1
         expected = conversion(dascore.spool(velocity_file)[0]).data
         assert values.dtype == expected.dtype
+        np.testing.assert_array_equal(values, expected)
+
+    def test_a_widening_term_in_jobs(self, velocity_file):
+        """A float64 scalar makes float32 slabs float64, in jobs, as numpy's."""
+        # no public call at the pin hands numpy one (pydantic and the attrs
+        # make Python floats), so the kernel is given the plan directly
+        kernel = ConvertUnits.kernel_for("daso3", "daso3")
+        data = daso3.spool(velocity_file)[0]._data
+        plan = {"mult1": np.float64(0.1), "add": 2.0, "mult2": np.float64(3.0)}
+        before = daso3._engine.kernel_counts()
+        out = kernel(ConvertUnits(data_units="mm/s"), data, **plan)
+        values = np.asarray(out)
+        after = daso3._engine.kernel_counts()
+        assert after["runs"] - before["runs"] == 1 and after["jobs"] > before["jobs"]
+        raw = np.asarray(daso3.spool(velocity_file).set_backend(None)[0].data)
+        expected = (raw * plan["mult1"] + plan["add"]) * plan["mult2"]
+        assert values.dtype == expected.dtype == np.float64
         np.testing.assert_array_equal(values, expected)

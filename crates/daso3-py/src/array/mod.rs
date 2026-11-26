@@ -152,13 +152,17 @@ impl Array {
         if descr.has_object() {
             return Err(PyTypeError::new_err("daso3 arrays do not hold objects."));
         }
+        // held by the caller alone: a fresh result, which nothing else
+        // (a view, an exported buffer) can write through
+        // SAFETY: the count of an object the caller keeps alive
+        let alone = unsafe { pyo3::ffi::Py_REFCNT(array.as_ptr()) } <= 1;
         let (ptr, shape, strides, writeable) = layout(array)?;
         if writeable {
             array.getattr("flags")?.setattr("writeable", false)?;
         }
         // bytes another array can still write are copied: the engine reads
         // them with the interpreter released
-        if written_elsewhere(array)? {
+        if written_elsewhere(array, alone)? {
             let copied = numpy(array.py())?.getattr("array")?.call1((array,))?;
             return Array::of_numpy(&copied);
         }
@@ -230,11 +234,12 @@ impl Array {
 }
 
 /// Whether an array's bytes belong to an array or buffer that can still be
-/// written through: a writable numpy array among its bases that something
-/// else holds, or a writable buffer at the end of them. A writable base
-/// only the array holds (what a kernel sliced its result from) is made
-/// read-only instead, as nothing else can write it.
-fn written_elsewhere(array: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// written through: a writable numpy array among its bases, or a writable
+/// buffer at the end of them. Where the array is held by its caller alone
+/// (`alone`, a kernel's fresh result), a writable base only it holds (what
+/// the kernel sliced its result from) is made read-only instead, as
+/// nothing else can write it.
+fn written_elsewhere(array: &Bound<'_, PyAny>, alone: bool) -> PyResult<bool> {
     let ndarray = numpy(array.py())?.getattr("ndarray")?;
     let mut base = array.getattr("base")?;
     while !base.is_none() {
@@ -248,7 +253,7 @@ fn written_elsewhere(array: &Bound<'_, PyAny>) -> PyResult<bool> {
         if base.getattr("flags")?.getattr("writeable")?.is_truthy()? {
             // held by the array below it and by `base` alone; SAFETY: the
             // count of an object `base` keeps alive
-            if unsafe { pyo3::ffi::Py_REFCNT(base.as_ptr()) } > 2 {
+            if !alone || unsafe { pyo3::ffi::Py_REFCNT(base.as_ptr()) } > 2 {
                 return Ok(true);
             }
             base.getattr("flags")?.setattr("writeable", false)?;

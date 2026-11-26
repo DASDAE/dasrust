@@ -53,9 +53,12 @@ fn on_daso3(patch: &Bound<'_, PyAny>) -> PyResult<bool> {
 }
 
 /// The patch as numpy's: its daso3 array as a numpy view, no copy, of no
-/// backend; any other patch, or any other value, as it is.
+/// backend; a daso3 array as a numpy view; anything else as it is.
 pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
+    if let Ok(array) = value.cast::<Array>() {
+        return Array::view(array);
+    }
     if !value.is_instance(python!(py, "dascore", "Patch")?)? {
         return Ok(value.clone());
     }
@@ -80,9 +83,18 @@ pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     Ok(out)
 }
 
-/// `out` on daso3's backend where it is a patch.
+/// `out` on daso3's backend where it is a patch, or each patch of a tuple
+/// or list of them.
 pub fn on_daso3_again<'py>(out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = out.py();
+    if let Ok(t) = out.cast::<PyTuple>() {
+        let items = t.iter().map(on_daso3_again).collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyTuple::new(py, items)?.into_any());
+    }
+    if let Ok(l) = out.cast::<PyList>() {
+        let items = l.iter().map(on_daso3_again).collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyList::new(py, items)?.into_any());
+    }
     if !out.is_instance(python!(py, "dascore", "Patch")?)? {
         return Ok(out);
     }
@@ -97,7 +109,8 @@ pub fn on_daso3_again<'py>(out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>
 pub struct Viewed {
     method: Py<PyAny>,
     /// Whether the operands decide the result's backend (a ufunc's inputs,
-    /// a function's arguments), else `self` does (an operator).
+    /// a function's arguments, a reflected operator's other operand, which
+    /// comes first), else `self` does (an operator).
     operands: bool,
 }
 
@@ -203,6 +216,12 @@ impl Viewed {
     }
 }
 
+/// Whether an operator is reflected: Python calls it with the other
+/// operand on the left, which comes first where it is a patch.
+fn is_reflected(name: &str) -> bool {
+    name.starts_with("__r")
+}
+
 /// Give daso3's patch class dascore's operators, ufuncs and functions run
 /// on numpy views of daso3 patches.
 #[pyfunction]
@@ -212,7 +231,7 @@ pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
     for name in METHODS {
         let viewed = Viewed {
             method: base.getattr(name)?.unbind(),
-            operands: name.starts_with("__array_"),
+            operands: name.starts_with("__array_") || is_reflected(name),
         };
         cls.setattr(name, Bound::new(py, viewed)?)?;
     }

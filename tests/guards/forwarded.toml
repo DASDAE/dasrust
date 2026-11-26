@@ -11,7 +11,7 @@ pure = [
     "get_config",
     "get_example_inventory", "get_quantity", "get_unit",
     "inventory", "models", "patch_function", "print", "read_array",
-    "reset_config", "set_config", "std_warnings",
+    "reset_config", "set_config", "std_warnings", "testing",
     "to_datetime64", "to_float", "to_timedelta64", "units", "utils",
     "version", "viz", "warnings",
 ]

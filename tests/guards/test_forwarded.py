@@ -6,6 +6,7 @@ from pathlib import Path
 import dascore
 import dascore.cli  # imported by a test of the namespace, so always listed
 import dascore.core
+import dascore.testing  # imported by the interface tests, so always listed
 import dascore.viz  # imported by any patch's viz, so always listed
 import pytest
 

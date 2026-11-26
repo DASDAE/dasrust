@@ -161,3 +161,269 @@ class TestIndexer:
         spool.indexer.close()
         with pytest.raises(dascore.exceptions.InvalidIndexError, match="is closed"):
             spool.get_contents()
+
+
+def _described(array):
+    """What a DataArray states: data, coordinates, attrs, indexes and blocks."""
+    coords = {k: np.asarray(v.values) for k, v in array.coords.items()}
+    units = {k: v.attrs.get("units") for k, v in array.coords.items()}
+    indexes = {k: type(v).__name__ for k, v in array.xindexes.items()}
+    chunks = getattr(array.data, "chunks", None)
+    return (
+        array.dims,
+        np.asarray(array.values),
+        coords,
+        units,
+        dict(array.attrs),
+        indexes,
+        chunks,
+    )
+
+
+def _leaves(tree):
+    """Each leaf's path and data variable, described."""
+    return {
+        node.path: _described(node.dataset["data"])
+        for node in tree.subtree
+        if "data" in node.dataset
+    }
+
+
+@pytest.fixture(scope="module")
+def xarray():
+    """The xarray module, skipping without it or dask."""
+    pytest.importorskip("dask")
+    return pytest.importorskip("xarray")
+
+
+class TestPatchToXarray:
+    """A patch converts to a DataArray and back as dascore's does."""
+
+    @pytest.mark.parametrize("lazy", [False, True, ("time",)])
+    def test_converts(self, xarray, lazy):
+        """Data, coordinates, CF units, attrs and the lazy indexes agree."""
+
+        def converted(dc):
+            patch = dc.get_example_patch().update_attrs(data_units="m/s")
+            return _described(patch.io.to_xarray(lazy_coords=lazy))
+
+        both(converted)
+
+    @pytest.mark.parametrize("lazy", [False, True])
+    def test_round_trip(self, xarray, lazy):
+        """The DataArray converts back to the patch, a lazy grid exactly."""
+
+        def back(dc):
+            patch = dc.get_example_patch()
+            return dc.xarray.xarray_to_patch(patch.io.to_xarray(lazy_coords=lazy))
+
+        both(back)
+
+    def test_lazy_index_serves_the_coordinate(self, xarray):
+        """A lazy index holds the patch's own coordinate."""
+
+        def served(dc):
+            patch = dc.get_example_patch()
+            return patch.io.to_xarray(lazy_coords=True).xindexes["time"].coordinate
+
+        both(served)
+
+    def test_stacked_dimension_refused(self, xarray):
+        """A stacked dimension has no patch dimension to be."""
+
+        def stacked(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            return dc.xarray.xarray_to_patch(array.stack(both=("distance", "time")))
+
+        both(stacked)
+
+
+class TestCoordIndex:
+    """daso3's lazy index answers as dascore's over a segmented coordinate."""
+
+    @staticmethod
+    def _segmented(dc):
+        start, step = np.datetime64("2020-01-01", "ns"), np.timedelta64(1, "ms")
+        grid = dc.get_coord(start=start, step=step, shape=(100,))
+        return dc.core.coords.concat_coords(grid[:30], grid[50:])
+
+    def _array(self, dc):
+        index = dc.xarray.index
+        coord = self._segmented(dc)
+        made = index.CoordIndex.from_coord("x", coord)
+        data = np.arange(len(coord))
+        return xarray_module().DataArray(
+            data, dims=("x",), coords=xarray_module().Coordinates.from_xindex(made)
+        )
+
+    def test_segmented_is_servable(self, xarray):
+        """A segmented coordinate is served lazily."""
+        both(lambda dc: dc.xarray.index.is_servable(self._segmented(dc)))
+
+    @pytest.mark.parametrize("key", [slice(5, 40), slice(None, None, 3), [1, 40, 7]])
+    def test_isel(self, xarray, key):
+        """A selection by position keeps the labels, lazily where it can."""
+
+        def picked(dc):
+            out = self._array(dc).isel(x=key)
+            return _described(out), out.xindexes["x"].coordinate
+
+        both(picked)
+
+    def test_sel(self, xarray):
+        """A selection by label answers as Patch.sel does."""
+
+        def picked(dc):
+            labels = self._segmented(dc).values
+            return _described(self._array(dc).sel(x=slice(labels[3], labels[40])))
+
+        both(picked)
+
+    def test_concat_chains(self, xarray):
+        """Abutting pieces concatenate to one lazy coordinate."""
+
+        def joined(dc):
+            array = self._array(dc)
+            out = xarray_module().concat(
+                [array.isel(x=slice(0, 20)), array.isel(x=slice(20, None))], "x"
+            )
+            return _described(out), out.xindexes["x"].coordinate
+
+        both(joined)
+
+    def test_alignment(self, xarray):
+        """Two lazy arrays of the same labels align without reading them."""
+
+        def aligned(dc):
+            first, second = self._array(dc), self._array(dc)
+            return _described(first + second)
+
+        both(aligned)
+
+
+def xarray_module():
+    """xarray, imported where a test asks for it."""
+    return pytest.importorskip("xarray")
+
+
+class TestSpoolToXarray:
+    """A spool converts to a DataTree as dascore's does."""
+
+    @pytest.mark.parametrize("block", [None, 0, "quarter"])
+    def test_directory(self, xarray, tmp_path, block):
+        """Segments, node names, values, coordinates, attrs and blocks agree."""
+
+        def tree(dc):
+            spool = dc.spool(_folder(dc, tmp_path, count=3)).update(progress=None)
+            size = spool[0].data.nbytes // 4 if block == "quarter" else block
+            return _leaves(spool.io.to_xarray(block_size=size))
+
+        both(tree)
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason="a merged output of loaded members is one block, where dascore "
+        "cuts a block per member (H2, a question for the lead)",
+    )
+    def test_memory(self, xarray):
+        """A memory spool's segments, one block per member."""
+        both(lambda dc: _leaves(dc.get_example_spool("random_das").io.to_xarray()))
+
+    def test_groups(self, xarray):
+        """Groups name the nodes as the spool names them."""
+
+        def grouped(dc):
+            patch = dc.get_example_patch()
+            spool = dc.spool([patch.update_attrs(tag=x) for x in ("a", "b")])
+            tree = spool.io.to_xarray(group="tag")
+            return sorted(tree.children), _leaves(tree)
+
+        both(grouped)
+
+    def test_selection_reads_a_window(self, xarray, tmp_path):
+        """A selection of the tree reads what it names."""
+
+        def selected(dc):
+            spool = dc.spool(_folder(dc, tmp_path, count=3)).update(progress=None)
+            node = next(x for x in spool.io.to_xarray().subtree if "data" in x.dataset)
+            data = node.dataset["data"]
+            return np.asarray(data.isel(time=slice(3, 11), distance=[0, 4]).values)
+
+        both(selected)
+
+    @pytest.mark.parametrize(
+        "select",
+        [
+            dict(time=(None, np.datetime64("2017-09-18T00:00:04"))),
+            dict(distance=(0, 50)),
+        ],
+    )
+    def test_pending_value_selection_refused(self, xarray, select):
+        """A value selection cannot size the arrays."""
+        both(
+            lambda dc: (
+                dc.get_example_spool("random_das").select(**select).io.to_xarray()
+            )
+        )
+
+    def test_samples_selection_converts(self, xarray):
+        """A sample selection on dimensions sizes the arrays exactly."""
+
+        def converted(dc):
+            spool = dc.get_example_spool("random_das").select(
+                time=(2, 100), samples=True
+            )
+            return _leaves(spool.io.to_xarray())
+
+        both(converted)
+
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    def test_stepless_rows_refused(self, xarray, dim):
+        """A patch of labels stating no step cannot be sized."""
+
+        def stepless(dc):
+            patch = dc.get_example_patch()
+            values = patch.get_coord(dim).values.copy()
+            values[1] = values[1] + (values[2] - values[1]) / 2
+            spool = dc.spool([patch.update_coords(**{dim: values})])
+            return _leaves(spool.io.to_xarray())
+
+        both(stepless)
+
+    def test_tolerance_joins_recorded_labels(self, xarray, tmp_path):
+        """Files joined across a gap keep their labels, and convert."""
+
+        def joined(dc):
+            root = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
+            patch = dascore.get_example_patch()
+            coord = patch.get_coord("distance")
+            gap = patch.update_coords(distance_min=coord.max() + 5 * coord.step)
+            patch.io.write(root / "a.h5", "DASDAE")
+            gap.io.write(root / "b.h5", "DASDAE")
+            spool = dc.spool(root).update(progress=None)
+            tolerance = dc.get_quantity("10 m")
+            return _leaves(spool.io.to_xarray(dim="distance", tolerance=tolerance))
+
+        both(joined)
+
+    def test_empty(self, xarray):
+        """An empty spool is an empty tree."""
+        both(lambda dc: len(dc.spool([]).io.to_xarray().children))
+
+
+class TestAccessor:
+    """The ``.dc`` accessor runs daso3's patch methods on daso3's arrays."""
+
+    def test_method_round_trips(self, xarray):
+        """A method's patch comes back as a DataArray, its lazy index kept."""
+
+        def ran(dc):
+            array = dc.get_example_patch().io.to_xarray(lazy_coords=True)
+            out = array.dc.select(time=(None, np.datetime64("2017-09-18T00:00:01")))
+            return _described(out)
+
+        both(ran)
+
+    def test_to_patch(self, xarray):
+        """The patch an array describes is the library's own."""
+        both(lambda dc: dc.get_example_patch().io.to_xarray().dc.to_patch())

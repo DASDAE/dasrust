@@ -17,8 +17,8 @@ pure = [
 ]
 producers = [
     "PatchAttrs", "PatchProcessor", "PatchSummary",
-    "io", "proc",
-    "scan_payloads", "transform", "xarray",
+    "proc",
+    "scan_payloads", "transform",
 ]
 
 [core]

@@ -54,6 +54,12 @@ daso3 sits in that model as a reader, not as a backend: its patches state no bac
 - `read`, `scan`, `scan_to_df` and `get_format` for every format, natively where a kernel exists and through dascore's FiberIO otherwise.
 - `write` through dascore's writers.
 
+**xarray** (Derrick, 2026-11-26), daso3's own and matching dascore's at the boundary:
+- `Patch.io.to_xarray` and `xarray.patch_to_xarray`, `xarray.xarray_to_patch` (also as `io.xarray_to_patch`), daso3's patches in and out;
+- `Spool.io.to_xarray` and `xarray.spool_to_xarray`: the DataTree of the outputs daso3's `chunk` merges, a dask block per member;
+- `xarray.index`: dascore's `CoordIndex` and `CoordTransform`, serving daso3's coordinates;
+- the `.dc` accessor, through daso3's patches.
+
 ## Deferred
 
 - **Inventory:** `Inventory`, `get_example_inventory`, and the spool verbs `attach_inventory`, `conform_to_inventory`, `remove_inventory`, `enrich`, `expand_by` and `cut`.

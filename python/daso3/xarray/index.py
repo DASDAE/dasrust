@@ -1,0 +1,146 @@
+"""
+dascore's lazy xarray index, serving daso3's coordinates.
+
+dascore's `CoordIndex` asks the coordinate it holds for labels; daso3's
+builds, compares and joins daso3's coordinates where dascore's builds its
+own. Importing this module imports xarray.
+"""
+
+from itertools import pairwise
+
+import numpy as np
+from dascore.exceptions import CoordError
+from dascore.xarray import index
+
+from daso3.core.coords import NumericCoord, concat_coords, get_coord
+
+
+def is_servable(coord) -> bool:
+    """Whether `CoordIndex` can serve a coordinate's labels."""
+    if isinstance(coord, NumericCoord) and coord.runs_count > 1:
+        return True
+    # one label repeated is no index
+    return bool(getattr(coord, "evenly_sampled", False) and coord.step)
+
+
+def _twin(coord):
+    """The dascore coordinate of the same runs, which dascore's lookups read."""
+    if not isinstance(coord, NumericCoord):
+        return coord
+    return index.NumericCoord(
+        runs=coord.runs,
+        sources=coord.sources,
+        dtype=coord.dtype,
+        units=coord.unit_str,
+        step=coord.step,
+    )
+
+
+def _held(labels, units):
+    """A coordinate holding these labels as they are."""
+    if np.asarray(labels).dtype.kind in "USO":
+        return get_coord(data=labels, units=units)
+    return NumericCoord.from_labels(labels, units=units)
+
+
+def _same_labels(first, second) -> bool:
+    """Whether two coordinates label their samples alike, as dascore compares."""
+    return index._same_labels(_twin(first), _twin(second))
+
+
+def _chained(coords):
+    """The coordinates end to end, or None where they do not chain in order."""
+    try:
+        out = concat_coords(*coords)
+    except CoordError:
+        return None
+    spans = [(x.min(), x.max()) for x in coords]
+    spans = spans if out.sorted else spans[::-1]
+    ordered = all(a[1] < b[0] for a, b in pairwise(spans))
+    exact = all(getattr(x, "exact", True) for x in out.runs)
+    return out if ordered and exact and is_servable(out) else None
+
+
+class CoordTransform(index.CoordTransform):
+    """
+    dascore's positions-to-labels transform, over a daso3 coordinate.
+
+    See <https://dascore.org/api/dascore/xarray/index/CoordTransform.html>.
+    """
+
+    def reverse(self, coord_labels) -> dict:
+        """The positions of the samples nearest the labels, as dascore finds them."""
+        name, twin = self.coord_names[0], _twin(self.coord)
+        return index.CoordTransform(name, twin, self.dim).reverse(coord_labels)
+
+    def equals(self, other, exclude=None, **kwargs) -> bool:
+        """Two transforms are equal when they label every sample alike."""
+        return (
+            isinstance(other, index.CoordTransform)
+            and self.dims == other.dims
+            and _same_labels(self.coord, other.coord)
+        )
+
+
+class CoordIndex(index.CoordIndex):
+    """
+    dascore's lazy xarray index, serving a daso3 coordinate.
+
+    See <https://dascore.org/api/dascore/xarray/index/CoordIndex.html>.
+    """
+
+    @classmethod
+    def from_variables(cls, variables, *, options):
+        """Build from one coordinate variable, as ``set_xindex`` asks."""
+        if len(variables) != 1:
+            msg = f"CoordIndex serves one coordinate, got {list(variables)}."
+            raise ValueError(msg)
+        ((name, variable),) = variables.items()
+        if variable.ndim != 1:
+            msg = f"CoordIndex serves a one-dimensional coordinate, not {name!r}."
+            raise ValueError(msg)
+        coord = get_coord(data=np.asarray(variable.values), snap=False)
+        if (units := variable.attrs.get("units")) and coord.dtype.kind not in "mM":
+            coord = coord.set_units(units)
+        return cls(CoordTransform(name, coord, variable.dims[0]))
+
+    @classmethod
+    def from_coord(cls, name, coord):
+        """Serve a range or segmented daso3 coordinate as ``name``."""
+        assert is_servable(coord), f"{type(coord).__name__} is not servable"
+        return cls(CoordTransform(name, coord))
+
+    def _with(self, coord):
+        """An index serving another coordinate under these names."""
+        name = self.transform.coord_names[0]
+        return type(self)(CoordTransform(name, coord, self.dim))
+
+    def sel(self, labels, method=None, tolerance=None):
+        """Resolve label selection as `Patch.sel` does, by dascore's lookup."""
+        name, twin = self.transform.coord_names[0], _twin(self.coordinate)
+        looked = index.CoordIndex(index.CoordTransform(name, twin, self.dim))
+        return looked.sel(labels, method, tolerance)
+
+    def _picked(self, positions):
+        """An index holding the labels at these positions."""
+        return self._with(_held(self._labels(positions), self.coordinate.units))
+
+    @classmethod
+    def concat(cls, indexes, dim, positions=None):
+        """Concatenate indexes, staying lazy where their coordinates chain."""
+        if not all(isinstance(x, CoordIndex) for x in indexes):
+            return super().concat(indexes, dim, positions)
+        first, coords = indexes[0], [x.coordinate for x in indexes]
+        if positions is None and (out := _chained(coords)) is not None:
+            return first._with(out)
+        labels = np.concatenate(
+            [x._labels(np.arange(len(x.coordinate))) for x in indexes]
+        )
+        if positions is not None:
+            labels = labels[np.argsort(np.concatenate([list(x) for x in positions]))]
+        return first._with(_held(labels, first.coordinate.units))
+
+
+def __getattr__(name: str):
+    """Forward a name daso3 doesn't define to dascore.xarray.index."""
+    return getattr(index, name)

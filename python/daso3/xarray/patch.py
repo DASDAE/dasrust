@@ -1,0 +1,112 @@
+"""Conversions between daso3's patches and xarray DataArrays, as dascore's."""
+
+import importlib
+
+import numpy as np
+from dascore.exceptions import PatchConversionError
+from dascore.units import get_quantity_str
+from dascore.utils.identity import operation_context
+from dascore.utils.misc import optional_import
+from dascore.xarray import patch as cf
+
+from daso3.core.coords import get_coord
+from daso3.core.patch import Patch
+
+
+def _lazy_index(name, coord, held: bool):
+    """daso3's lazy index of a coordinate, or None where it serves none."""
+    index = importlib.import_module("daso3.xarray.index")
+    if held or index.is_servable(coord):
+        return index.CoordIndex(index.CoordTransform(name, coord))
+    return None
+
+
+def patch_to_xarray(patch, lazy_coords=False):
+    """
+    Convert a patch to an xarray DataArray.
+
+    See <https://dascore.org/api/dascore/xarray/patch/patch_to_xarray.html>.
+    """
+    named = not isinstance(lazy_coords, bool)
+    if not named:
+        lazy_coords = patch.dims if lazy_coords else ()
+    return to_dataarray(patch.data, patch.coords, patch.attrs, lazy_coords, named)
+
+
+def _store_attrs(attrs) -> dict:
+    """Attrs as a DataArray states them: none unset, units as CF writes them."""
+    out = {key: value for key, value in dict(attrs).items() if value is not None}
+    if "data_units" in out:
+        out["units"] = cf._cf_unit_str(out["data_units"])
+        out["data_units"] = get_quantity_str(out["data_units"])
+    return out
+
+
+def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
+    """A DataArray of data, a coordinate manager and attrs (patch_to_xarray)."""
+    xr = optional_import("xarray")
+    importlib.import_module("daso3.xarray.methods")
+    full = {k: v for k, v in manager.coord_map.items() if not v._partial}
+    served = {
+        name: index
+        for name in lazy_coords
+        if name in full and manager.dim_map[name] == (name,)
+        if (index := _lazy_index(name, full[name], held)) is not None
+    }
+    labels = {
+        k: (manager.dim_map[k], v.values) for k, v in full.items() if k not in served
+    }
+    out = xr.DataArray(
+        data, attrs=_store_attrs(attrs), dims=manager.dims, coords=labels
+    )
+    for index in served.values():
+        out = out.assign_coords(xr.Coordinates.from_xindex(index))
+    for name, coord in full.items():
+        if coord.units is not None and not cf._is_temporal(coord.dtype):
+            out.coords[name].attrs["units"] = cf._cf_unit_str(coord.units)
+    return out
+
+
+def _refuse_stacked(data_array):
+    """Refuse a stacked dimension, whose labels no patch dimension holds."""
+    xr = optional_import("xarray")
+    for index in data_array.xindexes.values():
+        dim = getattr(index, "dim", None)
+        stacked = isinstance(index, xr.indexes.PandasMultiIndex)
+        if stacked and data_array.xindexes.get(dim) is index:
+            msg = (
+                f"Cannot convert the stacked dimension {dim!r} to a patch; "
+                f"call .unstack({dim!r}) first, or .reset_index({dim!r}) to "
+                "keep its levels as coordinates along it."
+            )
+            raise PatchConversionError(msg)
+
+
+def _coord_from(data_array, name, coord):
+    """A coordinate's dims and daso3 coordinate: one served lazily as it is."""
+    units = None
+    if not cf._is_temporal(coord.dtype):
+        units = cf._cf_units(coord.attrs.get("units"), name)
+    served = getattr(data_array.xindexes.get(name), "coordinate", None)
+    if served is None:
+        return coord.dims, get_coord(
+            data=np.asarray(coord.values), units=units, snap=True
+        )
+    if not cf._is_temporal(served.dtype):
+        served = served.set_units(units)
+    return coord.dims, served
+
+
+def xarray_to_patch(data_array):
+    """
+    Convert an xarray DataArray to a daso3 patch.
+
+    See <https://dascore.org/api/dascore/xarray/patch/xarray_to_patch.html>.
+    """
+    _refuse_stacked(data_array)
+    coords = {k: _coord_from(data_array, k, v) for k, v in data_array.coords.items()}
+    attrs = cf._cf_attrs(data_array.attrs, data_array.name)
+    with operation_context():
+        return Patch(
+            coords=coords, attrs=attrs, dims=data_array.dims, data=data_array.data
+        )

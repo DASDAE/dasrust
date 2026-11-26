@@ -14,6 +14,7 @@ import dascore as dc
 from dascore.core.coords import CoordString
 from dascore.core.spool import Spool
 from dascore.examples import get_example_patch
+from dascore.xarray import spool_to_xarray
 from dascore.utils.misc import register_func
 
 
@@ -23,6 +24,7 @@ def test_dascore_names_resolve_to_daso3():
     assert Spool is daso3.Spool
     assert CoordString is daso3.CoordString
     assert dc.core.coords.concat_coords is daso3.concat_coords
+    assert spool_to_xarray is daso3.xarray.spool_to_xarray
     assert type(spool) is daso3.Spool
     assert type(spool[0]) is daso3.Patch
 
@@ -51,7 +53,7 @@ class TestSwap:
         """Under the plugin, the suite's dascore names are daso3's."""
         result = suite.runpytest_subprocess("-p", "daso3_swap")
         result.assert_outcomes(passed=3)
-        result.stdout.fnmatch_lines(["daso3_swap: daso3's *Patch*Spool*spool"])
+        result.stdout.fnmatch_lines(["daso3_swap: daso3's *Patch*Spool*spool*"])
 
     def test_without_plugin_dascore_stays(self, suite):
         """Without it, the same suite meets dascore."""

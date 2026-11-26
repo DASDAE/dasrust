@@ -60,6 +60,7 @@ pub struct State {
     pub view: Arc<View>,
     pub source: Source,
     /// `(coords, samples, relative)` per selection, as dascore holds them.
+    #[pyo3(get)]
     pub residuals: Py<PyTuple>,
     frame: OnceLock<Py<PyAny>>,
     /// dascore's reader of the directory's files, made once per base.

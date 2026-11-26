@@ -16,7 +16,15 @@ import os
 from types import ModuleType
 
 # The modules daso3 mirrors whole, forwarding the names it does not define.
-MIRRORED = ("", ".core", ".core.coords", ".examples", ".lazy")
+MIRRORED = (
+    "",
+    ".core",
+    ".core.coords",
+    ".examples",
+    ".lazy",
+    ".xarray",
+    ".xarray.index",
+)
 
 _real_import = builtins.__import__
 _root = ""

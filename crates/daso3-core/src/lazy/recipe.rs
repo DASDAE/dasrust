@@ -431,6 +431,27 @@ impl Recipe {
         self.base.members.parts_in(self.rows, moved, via, out);
     }
 
+    /// Where the members the view shows start and stop along output axis
+    /// `axis`, in order, and whether each reads a stored array: the pieces
+    /// a read of the view can be cut into without one reading two members.
+    pub fn spans_along(&self, axis: usize) -> Result<Vec<(i64, i64, bool)>> {
+        let block = self.block()?;
+        let mut spans: Vec<(i64, i64, bool)> = (0..block.len())
+            .map(|m| {
+                let stored = matches!(block.source_of(m), Source::Stored(_));
+                (block.out_start(m)[axis], block.out_stop(m)[axis], stored)
+            })
+            .collect();
+        spans.sort_by_key(|&(start, stop, _)| (start, stop));
+        // members tiling the other axes share a span
+        spans.dedup_by(|later, kept| {
+            let same = (later.0, later.1) == (kept.0, kept.1);
+            kept.2 &= !same || later.2;
+            same
+        });
+        Ok(spans)
+    }
+
     /// How many members the view can touch.
     pub fn touched(&self) -> usize {
         self.rows.1 - self.rows.0

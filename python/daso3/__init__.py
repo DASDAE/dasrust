@@ -6,7 +6,9 @@ import dascore
 
 from daso3 import core as core
 from daso3 import examples as examples
+from daso3 import io as io
 from daso3 import lazy as lazy
+from daso3 import xarray as xarray
 from daso3._engine import Array as Array
 from daso3._engine import __version__ as __version__
 from daso3._engine import get_format as get_format

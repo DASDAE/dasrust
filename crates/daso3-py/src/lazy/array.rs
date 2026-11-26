@@ -612,6 +612,22 @@ impl LazyArray {
     /// The array cut at `bounds` along `axis`, as dascore's
     /// `Recipe.rechunk` cuts it: a sequence of `len(bounds) - 1` arrays,
     /// each made when it is asked for.
+    /// The members the array reads along `axis`, in order: where each
+    /// starts and stops, and whether it reads a stored array, which a read
+    /// can take a window of.
+    #[pyo3(signature = (axis=0))]
+    fn member_spans(&self, py: Python<'_>, axis: usize) -> PyResult<Vec<(i64, i64, bool)>> {
+        if axis >= self.recipe().ndim() {
+            return Err(pyo3::exceptions::PyIndexError::new_err(format!(
+                "axis {axis} is out of bounds for an array of {} dimensions",
+                self.recipe().ndim()
+            )));
+        }
+        self.recipe()
+            .spans_along(axis)
+            .map_err(|e| to_py(py, e, None))
+    }
+
     #[pyo3(signature = (bounds, axis=0))]
     fn rechunk(
         &self,

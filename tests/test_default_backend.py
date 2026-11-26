@@ -234,6 +234,20 @@ class TestLazyDaso3:
             expected = opted_out.detrend("time").abs()
             np.testing.assert_allclose(np.asarray(loaded.data), expected.data)
 
+    def test_a_concatenation_stays_unread(self, files):
+        """A concatenation's patch, and dropping private coordinates, read
+        nothing until loaded, as on dascore's lazy[daso3] spool.
+        """
+        out, counts = counted(lambda: files.concatenate(time=None)[0])
+        assert counts == {} and out.backend == LAZY_DASO3
+        held = files[0].update_coords(_private=("time", np.arange(100)))
+        dropped, counts = counted(held.drop_private_coords)
+        assert counts == {} and dropped.backend == LAZY_DASO3
+        theirs = dascore.spool(files.spool_path).set_backend("lazy[daso3]")
+        expected = theirs.concatenate(time=None)[0]
+        assert expected.backend == LAZY_DASO3
+        np.testing.assert_array_equal(out.load().data, expected.load().data)
+
 
 class TestSticky:
     """Results stay daso3's, without copies."""

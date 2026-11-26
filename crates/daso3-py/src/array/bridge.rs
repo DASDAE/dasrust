@@ -17,14 +17,16 @@ use crate::lazy::LazyArray;
 use daso3_core::lazy::recipe::Recipe;
 
 /// The operations whose kernel takes a view of the data, which composes on
-/// an unread recipe: those daso3's patch runs on lazy data unread.
-const VIEWS: [(&str, &str); 6] = [
+/// an unread recipe: those daso3's patch runs on lazy data unread, and
+/// dropping private coordinates, which a concatenation does to each member.
+const VIEWS: [(&str, &str); 7] = [
     ("dascore.proc.coords", "_Query"),
     ("dascore.proc.coords", "Isel"),
     ("dascore.proc.coords", "Sel"),
     ("dascore.proc.coords", "Transpose"),
     ("dascore.proc.coords", "Squeeze"),
     ("dascore.proc.coords", "AppendDims"),
+    ("dascore.proc.coords", "DropPrivateCoords"),
 ];
 
 /// dascore's numpy kernel of an operation, run on views of daso3 arrays.

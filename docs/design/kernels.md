@@ -184,8 +184,8 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | operations (class) | why |
 |---|---|
 | `rename_coords`, `update_coords`, `drop_coords`, `set_units`, `add_distance_to`, `coords_from_df`, `enrich` (`RenameCoords`, `UpdateCoords`, `DropCoords`, `SetUnits`, `AddDistanceTo`, `CoordsFromDf`, `Enrich`) | metadata only: no kernel, the array handed on |
-| `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims` (`Select`, `Unselect`, `Order`, `Isel`, `Sel`, `Transpose`, `Squeeze`, `AppendDims`) | a view of the values; of unread values, composed on the recipe (§8) |
-| `make_broadcastable_to`, `drop_private_coords`, `flip` (`MakeBroadcastableTo`, `DropPrivateCoords`, `Flip`) | numpy's broadcast, slice or reversed view, wrapped without a copy |
+| `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims`, `drop_private_coords` (`Select`, `Unselect`, `Order`, `Isel`, `Sel`, `Transpose`, `Squeeze`, `AppendDims`, `DropPrivateCoords`) | a view of the values; of unread values, composed on the recipe (§8), so a concatenation of unread members reads none |
+| `make_broadcastable_to`, `flip` (`MakeBroadcastableTo`, `Flip`) | numpy's broadcast or reversed view, wrapped without a copy |
 | `Impulsed` (dascore's wrapper of an operation over cut data) | runs its operation's own daso3 kernel |
 | `real`, `imag` (`Real`, `Imag`) | numpy's real and imaginary parts of complex data are views of its samples, which the bridge wraps; of real data, the data themselves, and zeros numpy fills (K7) |
 

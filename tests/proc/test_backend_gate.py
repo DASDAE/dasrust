@@ -5,6 +5,8 @@ its data a daso3 array read alike through numpy and through Arrow: bit for
 bit, except a linear detrend and the transforms, held to their stated bounds.
 """
 
+import warnings
+
 import dascore
 import numpy as np
 import pyarrow as pa
@@ -20,8 +22,8 @@ from test_spectral import FFT_EPSILONS
 
 # The forms whose engine kernel is held to a bound rather than to dascore's
 # bits: a linear detrend (test_kernels.py states why), and the transforms
-# (test_spectral.py), each lane along the transformed axis by its own
-# largest magnitude and length.
+# and resampling (test_spectral.py, test_resampling.py), each lane along the
+# transformed axis by its own largest magnitude and length.
 DETRENDS = frozenset({("detrend", "linear"), ("detrend", "other")})
 TRANSFORMS = frozenset({"dft", "idft", "hilbert", "envelope"})
 
@@ -32,6 +34,8 @@ def bound_of(name, form):
         return "detrend"
     if name in TRANSFORMS:
         return "fft-other" if form == "other" else "fft-time"
+    if name == "resample":
+        return "resample-other" if form == "distance" else "resample-time"
     return None
 
 
@@ -39,7 +43,7 @@ def transformed_axis(patch, kind):
     """The axis a transform form worked along: time, or the other one."""
     names = [d.removeprefix("ft_") for d in patch.dims]
     other = next((d for d in names if d != "time"), "time")
-    return names.index("time" if kind == "fft-time" else other)
+    return names.index("time" if kind.endswith("time") else other)
 
 
 def read_by_arrow(data) -> np.ndarray | None:
@@ -69,17 +73,27 @@ def checked(out):
     return out.set_backend(None)
 
 
-def bounded(out, reference, kind):
-    """The engine's result, within the bound of numpy's, holding numpy's data."""
+def bounded(out, reference, kind, given):
+    """
+    The engine's result, within the bound of numpy's, holding numpy's data;
+    a resampling's by the data `given`'s float and lane magnitudes too.
+    """
     got, expected = np.asarray(out.data), np.asarray(reference.data)
     finite = np.isfinite(expected)
     magnitudes = np.where(finite, np.abs(expected), 0)
     scale, epsilons = np.max(magnitudes, initial=0.0), DETREND_EPSILONS
-    if kind.startswith("fft"):
+    eps = np.finfo(expected.dtype).eps
+    if kind.startswith(("fft", "resample")):
         axis = transformed_axis(reference, kind)
         scale = np.max(magnitudes, axis=axis, keepdims=True, initial=0.0)
-        epsilons = FFT_EPSILONS * max(1.0, np.log2(expected.shape[axis]))
-    bound = epsilons * np.finfo(expected.dtype).eps * scale
+        length = expected.shape[axis]
+        if kind.startswith("resample"):
+            data = np.asarray(given.data)
+            lanes = np.max(np.abs(data), axis=axis, keepdims=True, initial=0.0)
+            scale, eps = np.maximum(scale, lanes), np.finfo(data.dtype).eps
+            length = max(length, data.shape[axis])
+        epsilons = FFT_EPSILONS * max(1.0, np.log2(length))
+    bound = epsilons * eps * scale
     assert got.dtype == expected.dtype
     np.testing.assert_array_equal(got[~finite], expected[~finite])
     within = np.abs(got - expected) <= bound
@@ -101,7 +115,13 @@ def on_backend(call, make, bound=None):
         if dc is not daso3:
             return call(patch)
         out = checked(call(patch.set_backend("daso3")))
-        return bounded(out, call(patch), bound) if bound else out
+        if not bound:
+            return out
+        # numpy's reference, its warnings given once already, by the call above
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            reference = call(patch)
+        return bounded(out, reference, bound, patch)
 
     return run
 

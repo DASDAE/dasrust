@@ -1,10 +1,10 @@
-//! Samples moved, scaled at the ends or taken along an axis: `Patch.roll`,
-//! `Patch.taper` and the samples `Patch.decimate` keeps, each as numpy
-//! computes it, bit for bit.
+//! Samples moved, scaled at the ends, taken or padded along an axis:
+//! `Patch.roll`, `Patch.taper`, the samples `Patch.decimate` keeps and
+//! `Patch.pad`'s constant, each as numpy computes it, bit for bit.
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, Slice};
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Slice};
 
-use super::lanes::{Plain, Sample, like};
+use super::lanes::{Plain, Sample, laid, like};
 
 /// The ends of a lane scaled by ramps (`Patch.taper`): the first
 /// `head.len()` samples by `head`, the last `tail.len()` by `tail`.
@@ -60,6 +60,53 @@ pub fn taken<T: Plain>(x: &ArrayViewD<'_, T>, axis: usize, factor: usize) -> Arr
     out
 }
 
+/// numpy's `pad` with a constant (`Patch.pad`): a new array, C-ordered
+/// (F-ordered where the data lie so alone, as numpy's), holding the data
+/// with `value` around them, `widths[a]` samples before and after along
+/// axis `a`.
+pub fn padded<T: Sample>(
+    x: &ArrayViewD<'_, T>,
+    widths: &[(usize, usize)],
+    value: f64,
+) -> ArrayD<T> {
+    let shape: Vec<usize> = (x.shape().iter().zip(widths))
+        .map(|(n, (before, after))| before + n + after)
+        .collect();
+    let fortran = !x.is_standard_layout() && x.t().is_standard_layout();
+    let order: Vec<usize> = match fortran {
+        true => (0..shape.len()).rev().collect(),
+        false => (0..shape.len()).collect(),
+    };
+    let mut out = laid::<T>(&shape, &order);
+    padded_into(x, widths, value, true, out.view_mut());
+    out
+}
+
+/// The data with `value` around them into `out`, of the padded shape,
+/// which the engine hands it: the value cast to the data's float, as numpy
+/// casts it, written along each axis's margins only, and not at all where
+/// `out` holds zeros already and the value is zero.
+pub fn padded_into<T: Sample>(
+    x: &ArrayViewD<'_, T>,
+    widths: &[(usize, usize)],
+    value: f64,
+    zeroed: bool,
+    mut out: ArrayViewMutD<'_, T>,
+) {
+    let inner = |a: usize| widths[a].0..widths[a].0 + x.len_of(Axis(a));
+    if !(zeroed && value == 0.0 && value.is_sign_positive()) {
+        for a in 0..x.ndim() {
+            let (before, after) = (inner(a).start, inner(a).end);
+            out.slice_axis_mut(Axis(a), Slice::from(..before))
+                .fill(T::narrow(value));
+            out.slice_axis_mut(Axis(a), Slice::from(after..))
+                .fill(T::narrow(value));
+        }
+    }
+    out.slice_each_axis_mut(|ax| Slice::from(inner(ax.axis.index())))
+        .assign(x);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +125,24 @@ mod tests {
         assert!(ramps.fits(2) && !ramps.fits(1));
         tapered(x.view(), out.view_mut(), &ramps);
         assert_eq!(out.to_vec(), [0.5, 2.0, 3.0, 1.0]);
+    }
+
+    #[test]
+    fn pads_with_the_constant() {
+        let x = arr2(&[[1f32, 2.0], [3.0, 4.0]]).into_dyn();
+        let out = padded(&x.view(), &[(1, 0), (0, 2)], 9.0);
+        let rows: Vec<f32> = out.iter().copied().collect();
+        assert_eq!(
+            rows,
+            [9.0, 9.0, 9.0, 9.0, 1.0, 2.0, 9.0, 9.0, 3.0, 4.0, 9.0, 9.0]
+        );
+        // F-ordered data come out F-ordered, as numpy's
+        let f = x.t().to_owned();
+        assert!(
+            padded(&f.view(), &[(0, 0), (1, 1)], 0.0)
+                .t()
+                .is_standard_layout()
+        );
     }
 
     #[test]

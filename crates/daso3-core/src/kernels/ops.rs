@@ -11,8 +11,10 @@ use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 use super::calculus::{self, Spacing};
 use super::dense::Dense;
 use super::filter::Sections;
+use super::interpolate::Linear;
 use super::lanes::{
-    Sample, all_finite, around, dense_of, each_lane, like, map_lanes, reduce_lanes, view, view_mut,
+    Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, reduce_lanes,
+    view, view_mut,
 };
 use super::pointwise::{Arith, Condition, Map, Other};
 use super::samples::{self, Ramps};
@@ -149,6 +151,21 @@ pub enum Step {
         factor: usize,
         sections: Option<Sections>,
     },
+    /// scipy's linear interpolation along an axis (`interpolate`).
+    Interpolate(Linear),
+    /// A constant around the samples, `widths[a]` before and after along
+    /// each axis `a` (`pad`).
+    Pad {
+        widths: Vec<(usize, usize)>,
+        value: f64,
+    },
+    /// The difference of samples `lag` apart along `axis` over the gauge
+    /// length (`velocity_to_strain_rate_edgeless`).
+    Staggered {
+        axis: usize,
+        lag: usize,
+        gauge: Spacing,
+    },
     /// An operation on each sample alone (`abs`, `fillna`).
     Map(Map),
     /// Products and sums with scalars, each sample alone (`convert_units`,
@@ -205,6 +222,14 @@ impl Step {
     pub fn run(&self, input: &Dense, float: Float) -> Option<Dense> {
         if let Step::Spectral { axis, op } = self {
             return op.run(input, *axis, float);
+        }
+        if let Step::Staggered { axis, lag, gauge } = self {
+            return match float {
+                Float::F32 if gauge.wide => staggered::<f32, f64>(input, *axis, *lag, gauge.dx),
+                Float::F32 => staggered::<f32, f32>(input, *axis, *lag, gauge.dx),
+                Float::F64 => staggered::<f64, f64>(input, *axis, *lag, gauge.dx),
+                Float::C64 | Float::C128 => None,
+            };
         }
         if let Step::Arith(arith) = self {
             return match float {
@@ -268,7 +293,15 @@ impl Step {
                 }
             }
             Step::Where(condition) => condition.chosen(&view::<T>(input)?),
-            Step::Arith(_) => None,
+            Step::Interpolate(linear) => {
+                let x = view::<T>(input).filter(|x| !x.is_empty())?;
+                linear.interpolated(&x).map(dense_of)
+            }
+            Step::Pad { widths, value } => {
+                let x = view::<T>(input)?;
+                Some(dense_of(samples::padded(&x, widths, *value)))
+            }
+            Step::Arith(_) | Step::Staggered { .. } => None,
         }
     }
 
@@ -287,6 +320,7 @@ impl Step {
                     ..
                 } | Step::Map(Map::Abs)
                     | Step::Decimate { sections: None, .. }
+                    | Step::Pad { .. }
             )
     }
 
@@ -321,6 +355,9 @@ impl Step {
             } => real && filters(*axis, sections),
             Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
             Step::Along { axis, op } => real && op.fits(shape[*axis]),
+            Step::Staggered { axis, lag, .. } => real && *lag > 0 && shape[*axis] > *lag,
+            Step::Interpolate(linear) => real && shape[linear.axis] == linear.knots(),
+            Step::Pad { widths, .. } => real && widths.len() == shape.len(),
             _ => real,
         }
     }
@@ -338,6 +375,8 @@ impl Step {
                 ..
             }) => Float::F64,
             Step::Arith(arith) if arith.widens() => Float::F64,
+            Step::Staggered { gauge, .. } if gauge.wide => Float::F64,
+            Step::Interpolate(_) => Float::F64,
             _ => float,
         }
     }
@@ -436,6 +475,13 @@ impl Step {
             Step::Spectral { axis, op } => out[*axis] = op.length(out[*axis]),
             Step::Integral { axis, .. } => out[*axis] = 1,
             Step::Decimate { axis, factor, .. } => out[*axis] = out[*axis].div_ceil(*factor),
+            Step::Staggered { axis, lag, .. } => out[*axis] -= lag,
+            Step::Interpolate(linear) => out[linear.axis] = linear.len(),
+            Step::Pad { widths, .. } => {
+                for (n, (before, after)) in out.iter_mut().zip(widths) {
+                    *n += before + after;
+                }
+            }
             _ => {}
         }
         out
@@ -464,6 +510,21 @@ fn reduced_all<T: Sample>(op: Reduction, axes: &[(usize, bool)], input: &Dense) 
         held = Some(out);
     }
     held.map(dense_of)
+}
+
+/// The difference of samples `lag` apart along `axis` over the gauge, `T`
+/// data made `U`, into an output laid out as the data are.
+fn staggered<T: Sample, U: Sample>(
+    input: &Dense,
+    axis: usize,
+    lag: usize,
+    gauge: f64,
+) -> Option<Dense> {
+    let x = view::<T>(input).filter(|x| !x.is_empty())?;
+    let mut shape = x.shape().to_vec();
+    shape[axis] -= lag;
+    let mut out = laid::<U>(&shape, &k_order(x.strides()));
+    calculus::staggered(&x, axis, lag, gauge, out.view_mut()).then(|| dense_of(out))
 }
 
 /// Whether the lanes along `axis` lie end to end in memory.

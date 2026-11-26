@@ -6,6 +6,7 @@ pub mod chain;
 pub mod count;
 pub mod dense;
 pub mod filter;
+pub mod interpolate;
 pub mod jobs;
 pub mod lanes;
 pub mod ops;

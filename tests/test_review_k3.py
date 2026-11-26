@@ -79,4 +79,4 @@ class TestGateBound:
         off[1, 3] += 1e-4
         out = dascore.Patch(data=off, coords=coords, dims=("distance", "time"))
         with pytest.raises(AssertionError):
-            bounded(out, reference, "fft-time")
+            bounded(out, reference, "fft-time", reference)

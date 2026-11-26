@@ -35,6 +35,9 @@ ROWS = {
     "differentiate_step": lambda p: p.differentiate("distance", step=2),
     "strain_rate": lambda p: p.velocity_to_strain_rate(),
     "strain_rate_4": lambda p: p.velocity_to_strain_rate(step_multiple=4),
+    # samples a gauge apart, over its length: float64, as the step is
+    "edgeless": lambda p: p.velocity_to_strain_rate_edgeless(),
+    "edgeless_3": lambda p: p.velocity_to_strain_rate_edgeless(step_multiple=3),
 }
 # a taper and a roll run in the engine only inside a chain
 CHAINED = {
@@ -82,17 +85,16 @@ class TestRows:
         expected = call(dascore.spool(tmp_path / "three.h5")[0]).data
         np.testing.assert_array_equal(got, expected)
 
-    def test_nan_is_numpys(self):
+    @pytest.mark.parametrize("name", ["strain_rate", "edgeless"])
+    def test_nan_is_numpys(self, name):
         """A lane holding NaN runs numpy's kernel, which keeps quiet of it."""
         patch = velocity(dascore, "float64")
         data = patch.data.copy()
         data[3, 4] = np.nan
         ours = velocity(daso3, "float64").new(data=data)
-        got, ran = computed(ROWS["strain_rate"], ours)
+        got, ran = computed(ROWS[name], ours)
         assert not ran
-        np.testing.assert_array_equal(
-            got, ROWS["strain_rate"](patch.new(data=data)).data
-        )
+        np.testing.assert_array_equal(got, ROWS[name](patch.new(data=data)).data)
 
     def test_short_runs_are_numpys(self):
         """Runs of fewer than three rows raise numpy's error."""

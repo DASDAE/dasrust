@@ -8,14 +8,15 @@ use daso3_core::kernels::calculus::Spacing;
 use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::filter::Sections;
+use daso3_core::kernels::interpolate::{Knots, Linear};
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
 use daso3_core::kernels::pointwise::{Arith, Condition, Map, Other, Term};
 use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::windows::{Tiling, Windows};
-use numpy::PyArrayDescrMethods;
+use numpy::{PyArrayDescrMethods, PyArrayMethods};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyType};
+use pyo3::types::{PyDict, PyFloat, PyInt, PySlice, PyType};
 
 use super::Array;
 use super::bridge::Bridge;
@@ -48,10 +49,18 @@ pub enum Op {
     Where,
     /// Products and sums with the scalars that convert units.
     Units,
+    /// The difference of samples a gauge apart, over its length.
+    Staggered,
+    /// scipy's linear interpolation along an axis.
+    Interpolate,
+    /// scipy's FFT resampling, then its interpolation where dascore asks.
+    Resample,
+    /// numpy's constant pad.
+    Pad,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 28] = [
+pub const OPS: [(&str, &str, Op); 32] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -92,6 +101,14 @@ pub const OPS: [(&str, &str, Op); 28] = [
     ("dascore.proc.units", "ConvertUnits", Op::Units),
     ("dascore.proc.units", "SimplifyUnits", Op::Units),
     ("dascore.transform.strain", "RadiansToStrain", Op::Units),
+    (
+        "dascore.transform.strain",
+        "VelocityToStrainRateEdgeless",
+        Op::Staggered,
+    ),
+    ("dascore.proc.resample", "Interpolate", Op::Interpolate),
+    ("dascore.proc.resample", "Resample", Op::Resample),
+    ("dascore.proc.basic", "Pad", Op::Pad),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -245,7 +262,124 @@ pub fn step_of(
         }
         Op::Where => where_of(processor, plan, float),
         Op::Units => Ok(units_of(plan)?.and_then(|terms| Arith::new(&terms).map(Step::Arith))),
+        Op::Staggered => staggered_of(plan),
+        Op::Interpolate => {
+            let kind = processor.getattr("kind")?;
+            Ok(linear_of(&kind, plan)?.map(Step::Interpolate))
+        }
+        Op::Resample => resample_of(processor, plan),
+        Op::Pad => {
+            let widths = plan.get_item("pad_width")?.expect("a pad's widths");
+            let Ok(widths) = widths.extract::<Vec<(usize, usize)>>() else {
+                return Ok(None);
+            };
+            let value = scalar_of(&processor.getattr("constant_values")?, float);
+            Ok(value.map(|value| Step::Pad { widths, value }))
+        }
     }
+}
+
+/// The engine's step for `resample`: scipy's real path to the plan's
+/// `num` samples, with no window, then the plan's interpolation where it
+/// has one; None for any other.
+fn resample_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a resampling's plan"));
+    if !processor.getattr("window")?.is_none() {
+        return Ok(None);
+    }
+    let axis: usize = item("axis")?.extract()?;
+    // a length scipy refuses is scipy's to refuse
+    let Ok(num) = usize::try_from(item("num")?.extract::<i64>()?) else {
+        return Ok(None);
+    };
+    let then = match item("coord")?.is_none() {
+        true => None,
+        false => match linear_of(&processor.getattr("interp_kind")?, plan)? {
+            Some(linear) => Some(linear),
+            None => return Ok(None),
+        },
+    };
+    let op = Spectral::Resample { num, then };
+    Ok(Some(Step::Spectral { axis, op }))
+}
+
+/// scipy's linear interpolation of a plan's `coord` at its `samples`
+/// along its `axis`, each an int64 or float64 array of one axis (the
+/// samples taken as floats, as scipy takes them); None for another kind,
+/// or positions the engine does not take.
+fn linear_of(kind: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Linear>> {
+    let item = |key: &str| {
+        plan.get_item(key)
+            .map(|v| v.expect("an interpolation's plan"))
+    };
+    if kind.extract::<String>().ok().as_deref() != Some("linear") {
+        return Ok(None);
+    }
+    let axis: usize = item("axis")?.extract()?;
+    let (coord, samples) = (item("coord")?, item("samples")?);
+    let new: Vec<f64> = match (ints(&samples), floats(&samples)) {
+        (Some(v), _) => v.iter().map(|&x| x as f64).collect(),
+        (None, Some(v)) => v,
+        (None, None) => return Ok(None),
+    };
+    let linear = match (ints(&coord), floats(&coord)) {
+        (Some(x), _) => Linear::new(axis, Knots::Int(&x), &new),
+        (None, Some(x)) => Linear::new(axis, Knots::Float(&x), &new),
+        (None, None) => None,
+    };
+    Ok(linear)
+}
+
+/// The values of an int64 array of one axis.
+fn ints(value: &Bound<'_, PyAny>) -> Option<Vec<i64>> {
+    let array = value.cast::<numpy::PyArray1<i64>>().ok()?;
+    Some(array.readonly().as_array().to_vec())
+}
+
+/// The values of a float64 array of one axis.
+fn floats(value: &Bound<'_, PyAny>) -> Option<Vec<f64>> {
+    let array = value.cast::<numpy::PyArray1<f64>>().ok()?;
+    Some(array.readonly().as_array().to_vec())
+}
+
+/// The engine's step for `velocity_to_strain_rate_edgeless`: the plan's
+/// two cuts along one axis, `lag` apart (`x[lag:]` and `x[:-lag]`, dascore
+/// spelling each as a slice with its ends), and the gauge length as numpy
+/// is handed it; None for any other.
+fn staggered_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a difference's plan"));
+    let cuts = |key: &str| -> PyResult<Vec<[Option<i64>; 3]>> {
+        let given: Vec<Bound<'_, PySlice>> = item(key)?.extract()?;
+        given
+            .iter()
+            .map(|c| {
+                let end = |k: &str| c.getattr(k)?.extract::<Option<i64>>();
+                Ok([end("start")?, end("stop")?, end("step")?])
+            })
+            .collect()
+    };
+    let (Ok(ahead), Ok(behind)) = (cuts("ahead"), cuts("behind")) else {
+        return Ok(None);
+    };
+    let whole = [None, None, None];
+    let cut: Vec<usize> = (0..ahead.len()).filter(|&a| ahead[a] != whole).collect();
+    let ([axis], true) = (cut.as_slice(), ahead.len() == behind.len()) else {
+        return Ok(None);
+    };
+    let others = (0..ahead.len()).all(|a| a == *axis || behind[a] == whole);
+    let (lag, stop, count) = match (ahead[*axis], behind[*axis]) {
+        ([Some(lag), Some(stop), Some(1)], [Some(0), Some(count), Some(1)]) => (lag, stop, count),
+        _ => return Ok(None),
+    };
+    let Some(gauge) = scale_of(&item("gauge_length")?)? else {
+        return Ok(None);
+    };
+    let fits = others && lag > 0 && count >= 0 && stop - lag == count;
+    Ok(fits.then_some(Step::Staggered {
+        axis: *axis,
+        lag: lag as usize,
+        gauge,
+    }))
 }
 
 /// The terms a unit conversion's plan multiplies and adds in turn:
@@ -317,17 +451,21 @@ fn spacing_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<(usize, Spacing)>> {
     let ([axis], [dx]) = (axes.as_slice(), spacing.as_slice()) else {
         return Ok(None);
     };
-    let axis = *axis;
+    Ok(scale_of(dx)?.map(|spacing| (*axis, spacing)))
+}
+
+/// A step or a length as numpy is handed it: a Python float, or numpy's
+/// float64, which widens float32 data; None for any other.
+fn scale_of(dx: &Bound<'_, PyAny>) -> PyResult<Option<Spacing>> {
     let wide = match dx.is_exact_instance_of::<PyFloat>() {
         true => false,
         false if dx.get_type().is(python!(dx.py(), "numpy", "float64")?) => true,
         false => return Ok(None),
     };
-    let spacing = Spacing {
+    Ok(Some(Spacing {
         dx: dx.extract()?,
         wide,
-    };
-    Ok(Some((axis, spacing)))
+    }))
 }
 
 /// The engine's step for `decimate`: every factor-th sample from the

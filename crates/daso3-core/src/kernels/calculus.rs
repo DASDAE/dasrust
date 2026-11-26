@@ -1,10 +1,11 @@
 //! Derivatives and integrals along an axis of evenly sampled data, as
 //! numpy computes dascore's: `gradient` with second-order ends
-//! (`Patch.differentiate`), and the trapezoids summed in turn or all
-//! together (`Patch.integrate`). Each operation is numpy's, in its order and
-//! precision, so the results are numpy's bit for bit.
+//! (`Patch.differentiate`), the trapezoids summed in turn or all together
+//! (`Patch.integrate`), and the difference of samples a gauge apart
+//! (`Patch.velocity_to_strain_rate_edgeless`). Each operation is numpy's, in
+//! its order and precision, so the results are numpy's bit for bit.
 
-use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, Slice, Zip};
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Slice, Zip};
 
 use super::dense::Dense;
 use super::lanes::{Sample, dense_of, k_order, laid};
@@ -124,6 +125,38 @@ fn definite_in<T: Sample, C: Sample>(
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
+/// The difference of samples `lag` apart along `axis` over the gauge
+/// length (`(x[lag:] - x[:-lag]) / gauge`, dascore's edgeless strain rate),
+/// into `out`, of `x`'s shape with `lag` fewer samples along `axis`, which
+/// the engine hands it: the difference in the data's float `T`, divided in
+/// `U`, float64 where the gauge is numpy's float64, as numpy promotes;
+/// false where a result is not finite (a sample was not, or the difference
+/// overflowed), which numpy warns of.
+pub fn staggered<T: Sample, U: Sample>(
+    x: &ArrayViewD<'_, T>,
+    axis: usize,
+    lag: usize,
+    gauge: f64,
+    out: ArrayViewMutD<'_, U>,
+) -> bool {
+    let n = x.len_of(Axis(axis));
+    let ahead = x.slice_axis(Axis(axis), Slice::from(lag..));
+    let behind = x.slice_axis(Axis(axis), Slice::from(..n - lag));
+    let gauge = U::narrow(gauge);
+    let large = crate::pool::splits(out.len());
+    let zip = Zip::from(out).and(&ahead).and(&behind);
+    let each = |finite: bool, o: &mut U, &a: &T, &b: &T| {
+        *o = up::<T, U>(a - b) / gauge;
+        finite & o.is_finite()
+    };
+    #[cfg(not(target_family = "wasm"))]
+    if large {
+        return crate::pool::install(|| zip.par_fold(|| true, each, |a, b| a & b));
+    }
+    let _ = large;
+    zip.fold(true, each)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +192,25 @@ mod tests {
         let whole = definite(&x.view().into_dyn(), 0, spacing).unwrap();
         assert_eq!(whole.shape, [1]);
         assert_eq!(whole.values::<f64>(), Some(&[12.0][..]));
+    }
+
+    #[test]
+    fn a_staggered_difference_is_numpys() {
+        // (x[2:] - x[:-2]) / 0.5 along either axis, in float64 for a wide gauge
+        let x = ndarray::Array2::from_shape_fn((4, 5), |(i, j)| (i * 5 + j * j) as f32).into_dyn();
+        for axis in 0..2 {
+            let mut shape = x.shape().to_vec();
+            shape[axis] -= 2;
+            let mut out = ArrayD::<f64>::zeros(shape);
+            assert!(staggered(&x.view(), axis, 2, 0.5, out.view_mut()));
+            let n = x.len_of(Axis(axis));
+            let a = x.slice_axis(Axis(axis), Slice::from(2..));
+            let b = x.slice_axis(Axis(axis), Slice::from(..n - 2));
+            let expected = (&a - &b).mapv(|v| f64::from(v) / 0.5);
+            assert_eq!(out, expected);
+        }
+        let mut out = ArrayD::<f32>::zeros(vec![4, 4]);
+        let infinite = x.mapv(|v| if v == 4.0 { f32::INFINITY } else { v });
+        assert!(!staggered(&infinite.view(), 1, 1, 0.5, out.view_mut()));
     }
 }

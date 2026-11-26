@@ -1,8 +1,9 @@
 //! Transforms along one axis through realfft and rustfft: dascore's `dft`
 //! and `idft` of one axis, the analytic signal (`hilbert`) and its
-//! magnitude (`envelope`). dascore plans each (`get_metadata`: its `Pad`,
-//! the scale, the trim); the engine transforms each lane, on the pool, and
-//! lays the result out in C order, as scipy's transforms do. rustfft and
+//! magnitude (`envelope`), and scipy's FFT `resample`. dascore plans each
+//! (`get_metadata`: its `Pad`, the scale, the trim, the new length); the
+//! engine transforms each lane, on the pool, and lays the result out as
+//! scipy does: C order, the resampled axis innermost. rustfft and
 //! scipy's pocketfft split a transform into different butterflies, so the
 //! two agree within a bound (`docs/deviations.md`), not bit for bit.
 
@@ -13,6 +14,7 @@ use realfft::{FftNum, RealFftPlanner, RealToComplex};
 use rustfft::{Fft, FftPlanner};
 
 use super::dense::Dense;
+use super::interpolate::Linear;
 use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, laid, view};
 use super::ops::Float;
 
@@ -40,6 +42,10 @@ pub enum Spectral {
         size: Option<usize>,
         keep: Option<(usize, usize)>,
     },
+    /// scipy's `resample` of real data to `num` samples (its real path, no
+    /// window), then interpolated linearly where dascore's new step is not
+    /// exact (`then`).
+    Resample { num: usize, then: Option<Linear> },
 }
 
 impl Spectral {
@@ -51,6 +57,15 @@ impl Spectral {
     /// one thread (1.00-1.10 of scipy's).
     pub fn accepts(&self, axis: usize, shape: &[usize], float: Float) -> bool {
         let n = shape[axis];
+        // float32 along any axis but the last is scipy's, as a spectrum is
+        // (1.09-1.11 of its time at one thread)
+        if let Spectral::Resample { num, then } = self {
+            let fits = then
+                .as_ref()
+                .is_none_or(|l| l.axis == axis && l.knots() == *num);
+            let scipys = float == Float::F32 && axis + 1 != shape.len();
+            return n > 0 && *num > 0 && !float.is_complex() && fits && !scipys;
+        }
         let back = matches!(self, Spectral::Idft { .. });
         let scipys = float == Float::F32
             && matches!(self, Spectral::Dft { real, .. } if *real || axis + 1 != shape.len());
@@ -64,11 +79,16 @@ impl Spectral {
             Spectral::Hilbert | Spectral::Dft { .. } => float.complex(),
             Spectral::Idft { real: true, .. } => float.real(),
             Spectral::Idft { real: false, .. } => float,
+            Spectral::Resample { then: Some(_), .. } => Float::F64,
+            Spectral::Resample { then: None, .. } => float,
         }
     }
 
     /// The length a lane of `n` samples becomes.
     pub fn length(&self, n: usize) -> usize {
+        if let Spectral::Resample { num, then } = self {
+            return then.as_ref().map_or(*num, |l| l.len());
+        }
         match self.span(n) {
             Some((start, stop)) => stop - start,
             None => n,
@@ -90,6 +110,7 @@ impl Spectral {
                 let default = if *real { 2 * n.saturating_sub(1) } else { n };
                 (size.unwrap_or(default), *keep)
             }
+            Spectral::Resample { num, .. } => (*num, None),
         };
         let (start, stop) = keep.unwrap_or((0, made));
         (made > 0 && start < stop && stop <= made).then_some((start, stop))
@@ -115,6 +136,14 @@ impl Spectral {
     fn forward<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<Dense> {
         if x.is_empty() || !all_finite(x) {
             return None;
+        }
+        if let Spectral::Resample { num, then } = self {
+            // an FFT that overflowed is scipy's, which keeps it finite
+            let made = Some(resampled(x, axis, *num)).filter(|m| all_finite(&m.view()))?;
+            return match then {
+                Some(linear) => linear.interpolated(&made.view()).map(dense_of),
+                None => Some(dense_of(made)),
+            };
         }
         let n = x.shape()[axis];
         let mut shape = x.shape().to_vec();
@@ -183,7 +212,7 @@ impl Spectral {
                 });
                 Some(complex_dense_of(out))
             }
-            Spectral::Idft { .. } => None,
+            Spectral::Idft { .. } | Spectral::Resample { .. } => None,
         }
     }
 
@@ -260,6 +289,62 @@ impl Spectral {
         });
         Some(complex_dense_of(out))
     }
+}
+
+/// scipy's `resample` of each lane along `axis` to `num` samples, laid out
+/// as scipy's (the axis innermost, the others in order): the real FFT, the
+/// first `min(num, n) // 2 + 1` bins, the unpaired bin at `m // 2` doubled
+/// when down-sampling and halved when up-sampling where `m` is even, the
+/// spectrum divided by `n / num` (times its reciprocal, as numpy divides a
+/// complex by a real), the inverse real FFT to `num` samples times `1 / num`.
+fn resampled<T: Sample + FftNum>(x: &ArrayViewD<'_, T>, axis: usize, num: usize) -> ArrayD<T> {
+    let n = x.shape()[axis];
+    let mut shape = x.shape().to_vec();
+    shape[axis] = num;
+    let order: Vec<usize> = (0..shape.len())
+        .filter(|&a| a != axis)
+        .chain(std::iter::once(axis))
+        .collect();
+    let mut out = laid::<T>(&shape, &order);
+    let forward = RealFftPlanner::<T>::new().plan_fft_forward(n);
+    let back = RealFftPlanner::<T>::new().plan_fft_inverse(num);
+    let need = forward.get_scratch_len().max(back.get_scratch_len());
+    // `half` the input's spectrum, `full` the output's one-sided one
+    let init = || Buffers::new(n.max(num), n / 2 + 1, num / 2 + 1, need);
+    let m = n.min(num);
+    let unpaired = m.is_multiple_of(2) && num != n;
+    let scale = T::narrow(if num < n { 2.0 } else { 0.5 });
+    let reciprocal = T::one() / T::narrow(n as f64 / num as f64);
+    let norm = T::narrow(1.0 / num as f64);
+    in_blocks(x, &mut out, axis, init, |b, lane, out| {
+        let Buffers {
+            input,
+            half,
+            full,
+            scratch,
+        } = b;
+        input[..n].copy_from_slice(lane);
+        (forward.process_with_scratch(&mut input[..n], half, scratch)).expect("the lengths");
+        full.fill(Complex::zero());
+        full[..m / 2 + 1].copy_from_slice(&half[..m / 2 + 1]);
+        if unpaired {
+            full[m / 2] = full[m / 2] * scale;
+        }
+        for c in full.iter_mut() {
+            *c = Complex::new(c.re * reciprocal, c.im * reciprocal);
+        }
+        // the parts a real signal's spectrum has none of, ignored as scipy
+        // ignores them
+        full[0].im = T::zero();
+        if num.is_multiple_of(2) {
+            full[num / 2].im = T::zero();
+        }
+        (back.process_with_scratch(full, &mut input[..num], scratch)).expect("the lengths");
+        for (o, v) in out.iter_mut().zip(&input[..num]) {
+            *o = *v * norm;
+        }
+    });
+    out
 }
 
 /// What a task transforms its lanes in, made once and reused lane after

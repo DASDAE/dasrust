@@ -53,6 +53,43 @@ class TestReductions:
         ours = shape(traces(daso3, dtype, length=length))
         matches(REDUCTIONS[name], theirs, ours)
 
+    @pytest.mark.parametrize("length", [3, 4, 700])
+    @pytest.mark.parametrize("name", ["median", "demedian"])
+    def test_negative_zeros_are_numpys(self, name, length):
+        """A zero median is numpy's: of negative zeros alone it is +0."""
+        data = np.full((2, length), -0.0)
+        patch = traces(dascore, "float64", rows=2, length=length)
+        expected = outcome(REDUCTIONS[name], patch.new(data=data))
+        ours = traces(daso3, "float64", rows=2, length=length).new(data=data)
+        got, ran = computed(REDUCTIONS[name], ours)
+        assert not ran
+        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+
+    @pytest.mark.parametrize("length", [50, 600])
+    def test_three_axes_are_numpys(self, length):
+        """A median of three axes is numpy's, laid out as its path lays it."""
+        rng = np.random.default_rng(12)
+        data = rng.normal(size=(3, 17, length)).astype("float32").transpose(1, 0, 2)
+        coords = {
+            "x": np.arange(17.0),
+            "y": np.arange(3.0),
+            "z": np.arange(length * 1.0),
+        }
+
+        def build(dc):
+            return dc.Patch(data=data.copy(), coords=coords, dims=("x", "y", "z"))
+
+        def call(patch):
+            return patch.median("z", dim_reduce="squeeze")
+
+        matches(call, build(dascore), build(daso3), run=False)
+        # laid out as numpy's, so a sum after it is numpy's too
+        ours = call(build(daso3).set_backend("daso3"))
+        assert np.asarray(ours.data).strides == call(build(dascore)).data.strides
+        np.testing.assert_array_equal(
+            np.asarray(ours.sum("x").data), call(build(dascore)).sum("x").data
+        )
+
     def test_mixed_zeros_are_numpys(self):
         """A zero median of a lane holding zeros of both signs is numpy's."""
         data = np.zeros((3, 7))

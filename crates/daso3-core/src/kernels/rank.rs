@@ -165,8 +165,8 @@ impl Median {
 
 /// numpy's median of a finite lane: its middle sample, or the mean of the
 /// two middle ones in the data's float (`(low + high) / 2`); None where it
-/// is a zero and the lane holds zeros of both signs, whose sign numpy's
-/// selection decides.
+/// is a zero, whose sign numpy's selection and mean decide (a lane of
+/// negative zeros has numpy's median +0).
 pub fn lane_median<T: Sample>(lane: ndarray::ArrayView1<'_, T>, held: &mut Vec<T>) -> Option<T> {
     held.clear();
     held.extend(lane.iter().copied());
@@ -185,12 +185,7 @@ pub fn lane_median<T: Sample>(lane: ndarray::ArrayView1<'_, T>, held: &mut Vec<T
             (low + high) / (T::one() + T::one())
         }
     };
-    let signs = |zero: bool| {
-        lane.iter()
-            .any(|v| *v == T::zero() && v.is_sign_negative() == zero)
-    };
-    let mixed = median == T::zero() && signs(true) && signs(false);
-    (!mixed).then_some(median)
+    (median != T::zero()).then_some(median)
 }
 
 /// A sorted window's sample `old` replaced by `new`, moving only the

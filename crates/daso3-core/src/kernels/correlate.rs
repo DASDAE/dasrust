@@ -173,6 +173,12 @@ impl Correlation {
         }
         if let Some(ends) = &self.ends {
             let samples = &line[before..before + n];
+            // scipy's fit squares and sums a window's samples, which can
+            // overflow where the map does not
+            let large = |w: &[f64]| w.iter().any(|v| v.abs() > FIT_LIMIT);
+            if large(&samples[..ends.window]) || large(&samples[n - ends.window..]) {
+                return false;
+            }
             let fit = |rows: &[Vec<f64>], window: &[f64]| -> Vec<f64> {
                 let dot = |row: &Vec<f64>| row.iter().zip(window).map(|(c, v)| c * v).sum();
                 rows.iter().map(dot).collect()
@@ -327,6 +333,10 @@ impl Correlation {
 
 /// Columns a correlation by rows reads at a time.
 const STRETCH: usize = 64;
+
+/// The largest magnitude a refitted end's window may hold: far below
+/// where scipy's least squares could overflow.
+const FIT_LIMIT: f64 = 1e150;
 
 /// Outputs a lane computes side by side.
 const BLOCK: usize = 8;

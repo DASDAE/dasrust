@@ -63,16 +63,33 @@ HAMPEL = {
 }
 # the default mode refits each end, within the bound
 FITTED = {
-    "savgol": lambda p: p.savgol_filter(polyorder=3, time=11, **S),
-    "savgol_both": lambda p: p.savgol_filter(polyorder=2, time=9, distance=5, **S),
+    "savgol_1": lambda p: p.savgol_filter(polyorder=1, time=5, **S),
+    "savgol_2": lambda p: p.savgol_filter(polyorder=2, time=9, **S),
+    "savgol_3": lambda p: p.savgol_filter(polyorder=3, time=11, **S),
 }
 
 
-def within_fit(got, expected):
-    """The refitted ends' bound: 512 epsilons of the largest magnitude."""
+def scaled(dc):
+    """A record whose rows span twelve decades of magnitude, no zeros."""
+    patch = record(dc, "float64", zeros=False)
+    gains = 10.0 ** np.linspace(-6, 6, patch.shape[0])[:, None]
+    return patch.new(data=patch.data * gains)
+
+
+def within_fit(got, expected, data, window):
+    """The refitted ends' bound: 512 epsilons of float64 times the largest
+    magnitude in each lane's end window; the rest exact. Lanes along the
+    last axis.
+    """
     assert got.dtype == expected.dtype and got.shape == expected.shape
-    bound = 512 * np.finfo(np.float64).eps * np.max(np.abs(expected))
-    assert np.all(np.abs(got - expected) <= bound)
+    half, eps = window // 2, np.finfo(np.float64).eps
+    for end, cut in (
+        (slice(None, half), slice(None, window)),
+        (slice(-half, None), slice(-window, None)),
+    ):
+        scale = np.max(np.abs(data[..., cut]), axis=-1, keepdims=True)
+        assert np.all(np.abs(got[..., end] - expected[..., end]) <= 512 * eps * scale)
+    np.testing.assert_array_equal(got[..., half:-half], expected[..., half:-half])
 
 
 class TestExact:
@@ -134,37 +151,72 @@ class TestHampel:
 class TestFitted:
     """`savgol_filter`'s default mode: the middle exact, the ends bounded."""
 
-    @pytest.mark.parametrize("view", VIEWS)
+    @pytest.mark.parametrize("view", ["whole", "selected", "flipped"])
     @pytest.mark.parametrize("name", FITTED)
     def test_within_bound(self, name, view):
-        """Within the bound everywhere, and exact away from the ends."""
+        """Within each end window's bound, lanes of every magnitude."""
         shape = VIEWS[view]
-        expected = FITTED[name](shape(record(dascore, "float64"))).data
-        got, ran = computed(FITTED[name], shape(record(daso3, "float64")))
+        data = shape(scaled(dascore)).data
+        expected = FITTED[name](shape(scaled(dascore))).data
+        got, ran = computed(FITTED[name], shape(scaled(daso3)))
         assert ran
-        within_fit(got, expected)
-        middle = (
-            (slice(None), slice(20, -20)) if view != "transposed" else (slice(20, -20),)
-        )
-        if name == "savgol":
-            np.testing.assert_array_equal(got[middle], expected[middle])
+        window = {"savgol_1": 5, "savgol_2": 9, "savgol_3": 11}[name]
+        within_fit(got, expected, data, window)
+
+    def test_transposed(self):
+        """Lanes along the first axis, as the second of a transposed patch."""
+        call = FITTED["savgol_3"]
+        data = scaled(dascore).data
+        expected = call(scaled(dascore).transpose("time", "distance")).data
+        got, ran = computed(call, scaled(daso3).transpose("time", "distance"))
+        assert ran
+        within_fit(got.T, expected.T, data, 11)
+
+    def test_two_axes(self):
+        """Along time, then along distance on its result, within the bound."""
+        call = lambda p: p.savgol_filter(polyorder=2, time=9, distance=5, **S)  # noqa: E731
+        expected = call(record(dascore, "float64")).data
+        got, ran = computed(call, record(daso3, "float64"))
+        assert ran
+        bound = 512 * np.finfo(np.float64).eps * np.max(np.abs(expected))
+        assert np.all(np.abs(got - expected) <= bound)
 
     @pytest.mark.parametrize(
         "call",
         [
-            FITTED["savgol"],
-            lambda p: p.savgol_filter(polyorder=5, time=11, **S),
+            FITTED["savgol_3"],
+            lambda p: p.savgol_filter(polyorder=4, time=11, **S),
+            lambda p: p.savgol_filter(polyorder=4, time=7, **S),
         ],
     )
-    def test_float32_and_high_orders_are_scipys(self, call):
-        """Float32 ends scipy refits in float32; a high order is ill-conditioned."""
-        dtype = "float32" if call is FITTED["savgol"] else "float64"
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    def test_float32_and_high_orders_are_scipys(self, call, dtype):
+        """Float32 ends scipy refits in float32; an order past three is
+        ill-conditioned (order four on seven samples was 651 epsilons off).
+        """
+        if call is FITTED["savgol_3"] and dtype == "float64":
+            pytest.skip("the engine's")
         matches(call, record(dascore, dtype), record(daso3, dtype), run=False)
+
+    def test_huge_windows_are_scipys(self):
+        """Samples near the float's limit overflow scipy's fit, as it reports."""
+        data = np.full((20, 200), 1e308)
+        call = FITTED["savgol_1"]
+        expected = call(record(dascore, "float64").new(data=data)).data
+        got, ran = computed(call, record(daso3, "float64").new(data=data))
+        assert not ran and np.isinf(expected).any()
+        np.testing.assert_array_equal(got, expected)
 
     def test_long_windows_are_scipys(self):
         """A window longer than the lane raises scipy's error."""
         call = lambda p: p.savgol_filter(polyorder=2, distance=31, **S)  # noqa: E731
         matches(call, record(dascore, "float64"), record(daso3, "float64"))
+
+
+def test_a_negative_radius_is_scipys():
+    """A truncation making the Gaussian's radius negative raises scipy's error."""
+    call = lambda p: p.gaussian_filter(time=1, truncate=-10, **S)  # noqa: E731
+    matches(call, record(dascore, "float64"), record(daso3, "float64"))
 
 
 @pytest.fixture(scope="module")

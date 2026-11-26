@@ -410,7 +410,12 @@ fn gaussian_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResu
         if sigma <= 1e-15 {
             continue;
         }
-        let radius = (truncate * sigma + 0.5).trunc() as usize;
+        // scipy's `int(truncate * sigma + 0.5)`, which it refuses below zero
+        let radius = (truncate * sigma + 0.5).trunc();
+        if !(radius.is_finite() && radius >= 0.0) {
+            return Ok(None);
+        }
+        let radius = radius as usize;
         let weights: Vec<f64> = kernel
             .call1((sigma, 0, radius))?
             .call_method0("tolist")?
@@ -431,7 +436,7 @@ fn gaussian_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResu
 /// axis of the plan in turn, its weights from scipy (reversed, as scipy
 /// convolves); in the `"interp"` mode zeros past the ends and each end's
 /// samples refitted, by the map numpy's fit makes of a window, for a
-/// polynomial of order four at most.
+/// polynomial of order three at most.
 /// None for an even window, or one scipy refuses.
 fn savgol_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     let py = processor.py();
@@ -445,7 +450,7 @@ fn savgol_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
     let name = processor.getattr("mode")?.extract::<String>().ok();
     let interp = name.as_deref() == Some("interp");
     // a refit of a higher order is too ill-conditioned to bound
-    if interp && order > 4 {
+    if interp && order > 3 {
         return Ok(None);
     }
     let (mode, cval) = match (interp, name.as_deref()) {

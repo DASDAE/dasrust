@@ -407,6 +407,16 @@ impl Step {
                 ..
             } => real && filters(*axis, sections),
             Step::Spectral { axis, op } => op.accepts(*axis, shape, float),
+            // numpy lays a median of more axes out by its path, which
+            // switches at 600 samples
+            Step::Along {
+                axis,
+                op: Along::Demedian,
+            } => real && shape.len() <= 2 && shape[*axis] > 0,
+            Step::Reduce {
+                op: Reduction::Median,
+                ..
+            } => real && shape.len() <= 2,
             Step::Along { axis, op } => real && op.fits(shape[*axis]),
             Step::Staggered { axis, lag, .. } => real && *lag > 0 && shape[*axis] > *lag,
             Step::Interpolate(linear) => real && shape[linear.axis] == linear.knots(),

@@ -54,6 +54,7 @@ daso3 sits in that model as a reader, not as a backend: its patches state no bac
 **IO**
 - `read`, `scan`, `scan_to_df` and `get_format` for every format, natively where a kernel exists and through dascore's FiberIO otherwise.
 - `write` through dascore's writers.
+- `io.obspy_to_patch`, dascore's conversion handing back daso3's patch (Derrick, 2026-11-26).
 
 **xarray** (Derrick, 2026-11-26), daso3's own and matching dascore's at the boundary:
 - `Patch.io.to_xarray` and `xarray.patch_to_xarray`, `xarray.xarray_to_patch` (also as `io.xarray_to_patch`), daso3's patches in and out;

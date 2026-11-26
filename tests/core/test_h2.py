@@ -480,3 +480,13 @@ class TestPydantic:
                 dc.get_coord(data=np.array(["a", "b"])).to_summary().model_fields_set
             )
         )
+
+
+class TestObspy:
+    """`dc.io.obspy_to_patch` hands back the library's own patch."""
+
+    def test_converts(self):
+        """A stream converts to the patch dascore's conversion makes."""
+        pytest.importorskip("obspy")
+        stream = dascore.get_example_patch().io.to_obspy()
+        both(lambda dc: dc.io.obspy_to_patch(stream))

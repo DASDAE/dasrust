@@ -7,12 +7,14 @@
 //! leaves both out, scaling by the step only where dascore keeps it. Within
 //! a bound (`docs/deviations.md`): the FFTs' rounding times the energies.
 
-use ndarray::{ArrayD, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Ix1};
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, Ix1};
 use realfft::num_complex::Complex;
 use realfft::{FftNum, RealFftPlanner};
 
+use super::describe::magnitude;
 use super::lanes::{Sample, all_finite, laid};
 use super::spectral::in_blocks;
+use super::sum::{self, Order};
 
 /// A correlation of each trace with sources along `source_axis`, of two-axis
 /// data.
@@ -86,6 +88,11 @@ impl Lags {
         let scratch = forward.get_scratch_len();
         let zero = Complex::new(T::zero(), T::zero());
         let init = || (vec![T::zero(); m], vec![zero; scratch]);
+        // dascore's spectra lie C-ordered, the axis last or first
+        let order = match self.axis == 1 {
+            true => Order::Pairwise,
+            false => Order::InOrder,
+        };
         in_blocks(
             x,
             &mut spectra,
@@ -96,7 +103,7 @@ impl Lags {
                 input[self.pad.0..self.pad.0 + n].copy_from_slice(lane);
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
                 if self.normalize {
-                    unit_energy(out, m);
+                    unit_energy(out, m, order);
                 }
             },
         );
@@ -138,14 +145,21 @@ impl Lags {
                     .enumerate()
                     .for_each_init(init, |held, (t, lags)| each(held, t, lags))
             });
-            return Some(out);
+            return finite(out);
         }
         let mut held = init();
         for (t, lags) in rows.enumerate() {
             each(&mut held, t, lags);
         }
-        Some(out)
+        finite(out)
     }
+}
+
+/// The lags where every one is finite: the engine leaves out the step
+/// dascore scales each spectrum by, so a product it keeps finite can
+/// overflow here; numpy's then.
+fn finite<T: Sample>(out: ArrayD<T>) -> Option<ArrayD<T>> {
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 /// `lane` times `norm` into `out`, rolled `shift` samples on (numpy's
@@ -160,16 +174,17 @@ fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, no
 /// A one-sided spectrum of a real trace of `m` samples divided by the
 /// root of its energy (Parseval's, in float64: the bins but the zeroth and,
 /// for even `m`, the last stand for two), as dascore's `_unit_energy`
-/// scales it; a trace of no energy left zeros.
-fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize) {
-    let power = |c: &Complex<T>| {
-        let (re, im) = (c.re.wide(), c.im.wide());
-        re * re + im * im
-    };
-    let total: f64 = spectrum.iter().map(power).sum();
-    let mut edges = power(&spectrum[0]);
+/// scales it; a trace of no energy left zeros. `order` is numpy's along the
+/// spectrum's axis.
+fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order) {
+    // numpy's magnitude in the spectrum's float, squared in float64, summed
+    // in numpy's order of the spectrum's layout
+    let power = |c: &Complex<T>| magnitude(*c).wide().powi(2);
+    let powers: Vec<f64> = spectrum.iter().map(power).collect();
+    let total = sum::lane(ArrayView1::from(&powers[..]), order);
+    let mut edges = powers[0];
     if m.is_multiple_of(2) {
-        edges += power(&spectrum[m / 2]);
+        edges += powers[m / 2];
     }
     let energy = (2.0 * total - edges) / m as f64;
     let norm = T::narrow(energy.sqrt());

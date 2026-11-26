@@ -319,7 +319,9 @@ Under the daso3 backend (K8), `whiten`, `correlate` (sources among the traces), 
 
 `fbe`'s rolling mean is the window reductions' (above): its energy is within the mean's bound through the root and the logarithm (measured at most 0.08 of it); its filter is `pass_filter`'s, bit for bit. So are `stalta`'s two: its ratio within their bounds carried through the quotient, `(b_short + |ratio| b_long) / |long-term mean|` (measured at most 0.37 of it); `kurtosis` is dascore's numba loops' bit for bit. The spectral entropy, kurtosis and flatness take logarithms, exponentials and powers, which numpy's vector loops round their own way: within 64 epsilons of the power's float times the result's magnitude, at least one (measured at most 0.02 of it); the centroid, the median and peak frequencies and the peak amplitude are numpy's bit for bit.
 
-Tests: `tests/test_spectral_analyses.py`.
+Where the engine's own rounding, or its leaving dascore's step out, would not follow dascore's past the floats, dascore's kernel runs (the counterpart review, K8): an unsmoothed whitening of a zero bin, a whitened lane whose spectrum times the step would be subnormal or near the largest float, lags past the float, a float32 slope filter whose transform could overflow, descriptors of powers past the float, and a `stalta` long-term mean within its bound of zero.
+
+Tests: `tests/test_spectral_analyses.py` (`TestReview` for those).
 
 
 ### `savgol_filter`'s refitted ends are within a bound

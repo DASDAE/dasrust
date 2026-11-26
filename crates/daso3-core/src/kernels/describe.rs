@@ -187,6 +187,10 @@ impl Descriptor {
     fn lane<P: Sample>(&self, p: &[P], order: Order) -> Option<Out<P>> {
         let view = ArrayView1::from(p);
         let total = sum::lane(view, order);
+        // a power or total past the float: numpy's, which warns
+        if !(total.is_finite() && p.iter().all(|v| v.is_finite())) {
+            return None;
+        }
         let freq = |k: usize| self.freqs[k];
         Some(match self.kind {
             Kind::Centroid => {

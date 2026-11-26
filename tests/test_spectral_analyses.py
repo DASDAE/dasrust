@@ -5,6 +5,8 @@ pocketfft round their transforms differently, and the bound carries that
 rounding through each operation as its conditioning says.
 """
 
+import warnings
+
 import dascore
 import numpy as np
 import pytest
@@ -535,3 +537,109 @@ class TestKurtosis:
         got, ran = computed(call, record(daso3, "float64").new(data=data))
         assert ran
         np.testing.assert_array_equal(got, expected)
+
+
+def plain(dc, data, dims=("distance", "time"), step=0.004):
+    """A patch of `data`, distance by time unless told."""
+    coords = {
+        dims[0]: np.arange(data.shape[0]) * (2.0 if dims[0] == "distance" else step),
+        dims[1]: np.arange(data.shape[1]) * (step if dims[1] == "time" else 2.0),
+    }
+    return dc.Patch(data=data, coords=coords, dims=dims)
+
+
+def numpys(call, data, **kwargs):
+    """`call` of `data` is numpy's on the daso3 backend: the engine
+    declines it, and the values and warnings are dascore's.
+    """
+    with warnings.catch_warnings(record=True) as theirs:
+        warnings.simplefilter("always")
+        expected = np.asarray(call(plain(dascore, data, **kwargs)).data)
+    with warnings.catch_warnings(record=True) as ours:
+        warnings.simplefilter("always")
+        got, ran = computed(call, plain(daso3, data, **kwargs))
+    assert not ran
+    assert [type(w.message) for w in ours] == [type(w.message) for w in theirs]
+    assert got.dtype == expected.dtype
+    np.testing.assert_array_equal(got, expected)
+
+
+class TestReview:
+    """The counterpart review's cases (K8), each failing before its fix."""
+
+    def test_long_stack_sums_in_numpys_order(self):
+        """A stack along a long contiguous axis sums as numpy's pairwise."""
+        data = np.full((4, 100_000), 1.0001, dtype="f4")
+        call = lambda p: p.phase_weighted_stack("distance")  # noqa: E731
+        dims = ("time", "distance")
+        expected = np.asarray(call(plain(dascore, data, dims=dims)).data)
+        got, ran = computed(call, plain(daso3, data, dims=dims))
+        assert ran
+        np.testing.assert_allclose(got, expected, rtol=8 * eps("float32"))
+
+    def test_normalized_energy_sums_in_numpys_order(self):
+        """A normalized correlation's energy is summed as numpy sums it."""
+        data = np.zeros((2, 10_000))
+        data[:, 5000] = 0.1
+        call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
+        expected = np.asarray(call(plain(dascore, data)).data)
+        got, ran = computed(call, plain(daso3, data))
+        assert ran
+        m = expected.shape[1]
+        within(got, expected, 4 * eps("float64") * np.log2(m) + 0 * expected)
+
+    def test_correlation_past_the_float_is_numpys(self):
+        """Products the step would have kept finite overflow: numpy's."""
+        data = np.zeros((2, 64), dtype="f4")
+        data[:, 32] = 1e19
+        numpys(lambda p: p.correlate(distance=[0, 1], samples=True), data)
+
+    def test_stalta_near_zero_is_numpys(self):
+        """A long-term mean within its bound of zero is numpy's to divide by."""
+        row = np.array([1, 1e-8, -1, 1, 1e-8, -1], dtype="f4")
+        call = lambda p: p.stalta(time=(1, 3), samples=True)  # noqa: E731
+        numpys(call, np.tile(row, (2, 1)))
+
+    def test_entropy_past_the_float_is_numpys(self):
+        """Powers past the float are numpy's, which warns of them."""
+        call = lambda p: p.spectral_entropy(spectral_format="amplitude")  # noqa: E731
+
+        def spectrum(dc):
+            coords = {"distance": [0.0], "ft_time": [0.0, 1.0]}
+            data = np.array([[1e200, 1.0]])
+            return dc.Patch(data=data, coords=coords, dims=("distance", "ft_time"))
+
+        with warnings.catch_warnings(record=True) as theirs:
+            warnings.simplefilter("always")
+            expected = np.asarray(call(spectrum(dascore)).data)
+        with warnings.catch_warnings(record=True) as ours:
+            warnings.simplefilter("always")
+            got, ran = computed(call, spectrum(daso3))
+        assert not ran and len(ours) == len(theirs) > 0
+        np.testing.assert_array_equal(got, expected)
+
+    def test_float32_slope_overflow_is_numpys(self):
+        """A float32 transform that overflows in dascore is numpy's."""
+        call = lambda p: p.slope_filter(filt=[100, 200, 800, 1000])  # noqa: E731
+        numpys(call, np.full((8, 64), 1e37, dtype="f4"))
+
+    @pytest.mark.parametrize("power", [np.float64(1.5), np.int64(2)])
+    def test_numpy_scalar_powers_are_numpys(self, power):
+        """A numpy scalar's power promotes float32 data, as numpy's does."""
+        call = lambda p: p.phase_weighted_stack("distance", power=power)  # noqa: E731
+        data = np.random.default_rng(3).standard_normal((6, 200)).astype("f4")
+        numpys(call, data)
+
+    @pytest.mark.parametrize("kwargs", [{}, {"smooth_size": 5.0}])
+    def test_subnormal_whitening_is_numpys(self, kwargs):
+        """Spectra the step makes subnormal are numpy's, whose rounding
+        the engine, leaving the step out, would not follow.
+        """
+        data = (np.random.default_rng(2).standard_normal((3, 64)) * 1e-40).astype("f4")
+        numpys(lambda p: p.whiten(**kwargs), data)
+
+    def test_unsmoothed_zero_bins_are_numpys(self):
+        """Unsmoothed, a zero bin's phase is its signed parts' angle, which
+        the FFT's rounding decides: numpy's.
+        """
+        numpys(lambda p: p.whiten(), -np.zeros((2, 4)))

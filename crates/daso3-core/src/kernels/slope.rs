@@ -32,6 +32,8 @@ pub struct SlopeMask {
     pub sizes: [usize; 2],
     /// The mask, C-ordered over the centred spectrum (`fftshift`'s order).
     pub mask: Vec<f64>,
+    /// The step dascore scales the spectrum by (in the data's float).
+    pub step: f64,
 }
 
 /// A raw pointer the tasks write through at once, each its own samples.
@@ -91,6 +93,14 @@ impl SlopeMask {
             return None;
         }
         let [m0, m1] = self.sizes;
+        // dascore transforms float32 data in single precision, times the
+        // step: where that could overflow, its result is numpy's (the bins
+        // are at most the samples' sum)
+        let top = x.iter().fold(0.0f64, |a, v| a.max(v.wide().abs()));
+        let reach = (m0 * m1) as f64 * top * self.step.abs().max(1.0);
+        if size_of::<T>() == 4 && reach > f64::from(f32::MAX) / 2.0 {
+            return None;
+        }
         let bins = m1 / 2 + 1;
         let zero = Complex::new(0.0, 0.0);
         let mut half = vec![zero; m0 * bins];

@@ -83,7 +83,7 @@ impl Whitening {
         let mut shape = x.shape().to_vec();
         shape[axis] = self.length();
         let mut out = laid::<T>(&shape, &c_order(&shape));
-        let zero = AtomicBool::new(false);
+        let declined = AtomicBool::new(false);
         let floor = match self.water {
             None => None,
             Some(water) => {
@@ -94,7 +94,9 @@ impl Whitening {
                 let mut spectra = laid::<Complex<T>>(&spectra_shape, &order);
                 let largest = AtomicU64::new(0);
                 in_blocks(x, &mut spectra, axis, init, |b, lane, out| {
-                    b.transform(&*forward, self.pad.0, lane);
+                    if !b.transform(&*forward, self.pad.0, lane, self.step) {
+                        declined.store(true, Relaxed);
+                    }
                     out.copy_from_slice(&b.half);
                     if let Some(w) = self.window {
                         let top = b.smoothed(w);
@@ -107,19 +109,20 @@ impl Whitening {
                 in_blocks(&spectra.view(), &mut out, axis, init, |b, lane, out| {
                     b.half.copy_from_slice(lane);
                     if !b.finish(&*back, self, Some(floor), out) {
-                        zero.store(true, Relaxed);
+                        declined.store(true, Relaxed);
                     }
                 });
-                return (!zero.into_inner()).then_some(out);
+                return (!declined.into_inner()).then_some(out);
             }
         };
         in_blocks(x, &mut out, axis, init, |b, lane, out| {
-            b.transform(&*forward, self.pad.0, lane);
-            if !b.finish(&*back, self, floor, out) {
-                zero.store(true, Relaxed);
+            if !b.transform(&*forward, self.pad.0, lane, self.step)
+                || !b.finish(&*back, self, floor, out)
+            {
+                declined.store(true, Relaxed);
             }
         });
-        (!zero.into_inner()).then_some(out)
+        (!declined.into_inner()).then_some(out)
     }
 }
 
@@ -144,13 +147,27 @@ impl<T: Sample + FftNum> Lane<T> {
         }
     }
 
-    /// The lane's one-sided spectrum into `half`, padded with zeros.
-    fn transform(&mut self, forward: &dyn realfft::RealToComplex<T>, before: usize, lane: &[T]) {
+    /// The lane's one-sided spectrum into `half`, padded with zeros;
+    /// false where dascore's spectrum, times the step, would leave the
+    /// normal floats (its largest bin within a mantissa of the smallest
+    /// normal, or near the largest), whose rounding the engine, leaving the
+    /// step out, would not follow.
+    fn transform(
+        &mut self,
+        forward: &dyn realfft::RealToComplex<T>,
+        before: usize,
+        lane: &[T],
+        step: f64,
+    ) -> bool {
         let n = lane.len();
         self.input.fill(T::zero());
         self.input[before..before + n].copy_from_slice(lane);
         (forward.process_with_scratch(&mut self.input, &mut self.half, &mut self.scratch))
             .expect("the lengths");
+        let top = (self.half.iter()).fold(0.0f64, |a, z| a.max(magnitude(*z).wide()));
+        let scaled = top * step.abs();
+        let (least, most) = (T::min_positive_value().wide(), T::max_value().wide());
+        scaled == 0.0 || (scaled >= least / T::epsilon().wide() && scaled <= most / 16.0)
     }
 
     /// `half`'s amplitudes smoothed over `window` bins into `smooth`, as
@@ -181,7 +198,7 @@ impl<T: Sample + FftNum> Lane<T> {
     /// The whitened lane from `half` into `out`: each bin's phase, times its
     /// amplitude over its smoothing (floored) where there is a window, times
     /// the bin's gain, transformed back, the span kept; false where a
-    /// smoothed amplitude is zero.
+    /// smoothed amplitude is zero, or, unsmoothed, a bin is.
     fn finish(
         &mut self,
         back: &dyn realfft::ComplexToReal<T>,
@@ -198,12 +215,14 @@ impl<T: Sample + FftNum> Lane<T> {
                 return false;
             }
         }
-        let one = Complex::new(T::one(), T::zero());
         for (k, z) in self.half.iter_mut().enumerate() {
             let a = magnitude(*z);
+            // unsmoothed, a zero bin's phase is the angle of its signed
+            // parts, which the FFT's own rounding decides: numpy's then
             let phase = match a > T::zero() {
                 true => Complex::new(z.re / a, z.im / a),
-                false => one,
+                false if plan.window.is_none() => return false,
+                false => Complex::new(T::zero(), T::zero()),
             };
             let gain = match plan.window {
                 Some(_) => a / self.smooth[k],

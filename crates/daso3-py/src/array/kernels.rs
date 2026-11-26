@@ -429,7 +429,8 @@ pub fn step_of(
         }
         Op::Stack => {
             let item = |key: &str| plan.get_item(key).map(|v| v.expect("a stack's plan"));
-            let Ok(power) = processor.getattr("power")?.extract::<f64>() else {
+            // a numpy scalar's power promotes float32 data: numpy's
+            let Some(power) = scalar_of(&processor.getattr("power")?, Float::F64) else {
                 return Ok(None);
             };
             Ok(Some(Step::Stack(PhaseStack {
@@ -986,6 +987,7 @@ fn slope_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
         keep,
         sizes,
         mask: mask.iter().copied().collect(),
+        step: get(&dft, "step")?.extract()?,
     })))
 }
 

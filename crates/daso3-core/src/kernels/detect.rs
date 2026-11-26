@@ -26,22 +26,28 @@ pub struct Stalta {
 
 impl Stalta {
     /// The ratio along `axis`, float64, C-ordered; None where a lane is not
-    /// finite, or a long-term mean is zero (numpy divides by it, and warns).
+    /// finite, or a long-term mean lies within its own bound of zero: numpy's
+    /// mean may be zero there, which it divides by, and warns.
     pub fn ratio<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<f64>> {
         let n = x.shape()[axis];
         let (short, long) = (rolling(n, self.short, 1)?, rolling(n, self.long, 1)?);
         let mut ratio = windows::reduce(x, axis, &short)?;
         let lta = windows::reduce(x, axis, &long)?;
-        let mut zero = false;
+        // the window means' bound (§5): log2 of the length plus three
+        // epsilons of the data's float times their largest magnitude
+        let top = x.iter().fold(0.0f64, |a, v| a.max(v.wide().abs()));
+        let scale = self.scale.unwrap_or(1.0).abs();
+        let floor = ((self.long as f64).log2() + 3.0) * T::epsilon().wide() * top * scale;
+        let mut near = false;
         Zip::from(&mut ratio).and(&lta).for_each(|s, &l| {
             let (s2, l2) = match self.scale {
                 Some(k) => (*s * k, l * k),
                 None => (*s, l),
             };
-            zero |= l2 == 0.0;
+            near |= l2.abs() <= floor;
             *s = s2 / l2;
         });
-        (!zero).then_some(ratio)
+        (!near).then_some(ratio)
     }
 }
 

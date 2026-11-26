@@ -427,3 +427,56 @@ class TestAccessor:
     def test_to_patch(self, xarray):
         """The patch an array describes is the library's own."""
         both(lambda dc: dc.get_example_patch().io.to_xarray().dc.to_patch())
+
+
+class TestPydantic:
+    """dascore's pydantic API on coordinates and managers, through dascore."""
+
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda dc: dc.get_coord(start=0, stop=10, step=1, units="m"),
+            lambda dc: dc.get_coord(data=np.array(["a", "b"])),
+            lambda dc: dc.get_example_patch().coords,
+        ],
+        ids=["numeric", "string", "manager"],
+    )
+    def test_dumps(self, make):
+        """A dump is dascore's dump of the same object."""
+        both(lambda dc: (make(dc).model_dump(), make(dc).model_dump_json()))
+
+    def test_copy_updates(self):
+        """A copy takes its update, and its id is the updated coordinate's."""
+
+        def copied(dc):
+            coord = dc.get_coord(start=0, stop=10, step=1, units="m")
+            out = coord.model_copy(update={"units": dc.get_quantity("ft")})
+            return out, out.data_id, coord.model_copy(deep=True)
+
+        both(copied)
+
+    def test_manager_copy_and_validate(self):
+        """A manager copies and validates from its dump as dascore's does."""
+
+        def made(dc):
+            coords = dc.get_example_patch().coords
+            return coords.model_copy(), type(coords).model_validate(coords.model_dump())
+
+        both(made)
+
+    @pytest.mark.parametrize("name", ["start", "bob"])
+    def test_frozen(self, name):
+        """Setting a field, or a new one, is refused as dascore refuses it."""
+
+        def assigned(dc):
+            setattr(dc.get_coord(start=0, stop=10, step=1), name, 10)
+
+        both(assigned)
+
+    def test_string_summary_states_what_dascore_sets(self):
+        """A string coordinate's summary sets the fields dascore's sets."""
+        both(
+            lambda dc: (
+                dc.get_coord(data=np.array(["a", "b"])).to_summary().model_fields_set
+            )
+        )

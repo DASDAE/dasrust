@@ -424,11 +424,10 @@ impl StringCoord {
         let py = slf.py();
         let dims = dims.or(PyTuple::empty(py).into_any());
         let summary = StringCoord::base(slf, "to_summary", &PyTuple::new(py, [dims])?, None)?;
-        summary_out(
-            python!(py, "builtins", "dict")?
-                .call1((summary,))?
-                .cast::<PyDict>()?,
-        )
+        let fields = python!(py, "builtins", "dict")?.call1((&summary,))?;
+        let fields = fields.cast::<PyDict>()?;
+        fields.set_item("_fields_set", summary.getattr("model_fields_set")?)?;
+        summary_out(fields)
     }
 
     fn _seams<'py>(&self, py: Python<'py>) -> Bound<'py, PyList> {
@@ -683,5 +682,28 @@ impl StringCoord {
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         StringCoord::twin(slf)?.call_method("model_dump", (), kwargs)
+    }
+
+    /// The coordinate's fields as JSON, in dascore's layout.
+    #[pyo3(signature = (**kwargs))]
+    fn model_dump_json<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        StringCoord::twin(slf)?.call_method("model_dump_json", (), kwargs)
+    }
+
+    /// A copy, its fields updated as dascore's `model_copy` updates them.
+    #[pyo3(signature = (**kwargs))]
+    fn model_copy<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        view::copied(StringCoord::twin(slf)?, kwargs)
+    }
+
+    /// Refused as dascore's frozen model refuses it.
+    fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        StringCoord::twin(slf)?.setattr(name, value)
     }
 }

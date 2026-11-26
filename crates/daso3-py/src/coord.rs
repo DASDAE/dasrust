@@ -1380,6 +1380,29 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         Coord::twin(slf)?.call_method("model_dump", (), kwargs)
     }
+
+    /// The coordinate's fields as JSON, in dascore's layout.
+    #[pyo3(signature = (**kwargs))]
+    fn model_dump_json<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Coord::twin(slf)?.call_method("model_dump_json", (), kwargs)
+    }
+
+    /// A copy, its fields updated as dascore's `model_copy` updates them.
+    #[pyo3(signature = (**kwargs))]
+    fn model_copy<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        view::copied(Coord::twin(slf)?, kwargs)
+    }
+
+    /// Refused as dascore's frozen model refuses it.
+    fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        Coord::twin(slf)?.setattr(name, value)
+    }
 }
 
 impl Coord {

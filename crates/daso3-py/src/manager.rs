@@ -1154,6 +1154,53 @@ impl Manager {
         Ok(out)
     }
 
+    /// The manager's fields, in dascore's layout.
+    #[pyo3(signature = (**kwargs))]
+    fn model_dump<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Manager::twin(slf)?.call_method("model_dump", (), kwargs)
+    }
+
+    /// The manager's fields as JSON, in dascore's layout.
+    #[pyo3(signature = (**kwargs))]
+    fn model_dump_json<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Manager::twin(slf)?.call_method("model_dump_json", (), kwargs)
+    }
+
+    /// A copy, its fields updated as dascore's `model_copy` updates them.
+    #[pyo3(signature = (**kwargs))]
+    fn model_copy<'py>(
+        slf: &Bound<'py, Self>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Py<Manager>> {
+        let theirs = Manager::twin(slf)?.call_method("model_copy", (), kwargs)?;
+        get_coord_manager(slf.py(), Some(theirs), None, None)
+    }
+
+    /// The manager fields describe, validated as dascore validates them.
+    #[classmethod]
+    #[pyo3(signature = (obj, **kwargs))]
+    fn model_validate<'py>(
+        cls: &Bound<'py, pyo3::types::PyType>,
+        obj: &Bound<'py, PyAny>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Py<Manager>> {
+        let py = cls.py();
+        let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
+        let theirs = class.call_method("model_validate", (obj,), kwargs)?;
+        get_coord_manager(py, Some(theirs), None, None)
+    }
+
+    /// Refused as dascore's frozen model refuses it.
+    fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        Manager::twin(slf)?.setattr(name, value)
+    }
+
     fn _get_dim_summary<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
         let dims = &slf.get().inner.dims;
         let info = PyDict::new(slf.py());

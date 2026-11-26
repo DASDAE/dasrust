@@ -338,6 +338,15 @@ pub fn string_twin<'py>(slf: &Bound<'py, StringCoord>) -> PyResult<Bound<'py, Py
     )
 }
 
+/// dascore's `model_copy` of a coordinate's twin, as a daso3 coordinate.
+pub fn copied<'py>(
+    twin: Bound<'py, PyAny>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let out = twin.call_method("model_copy", (), kwargs)?;
+    Ok(crate::public::public(&out)?.expect("a copy of a coordinate is one"))
+}
+
 /// The dascore twin of either coordinate.
 pub fn twin_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(c) = coord.cast::<Coord>() {

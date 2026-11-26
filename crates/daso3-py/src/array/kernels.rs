@@ -8,16 +8,22 @@ use daso3_core::kernels::calculus::Spacing;
 use daso3_core::kernels::correlate::{Correlation, Ends};
 use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
+use daso3_core::kernels::describe::{Descriptor, Format, Kind};
 use daso3_core::kernels::despike::{Hampel, Medians};
 use daso3_core::kernels::edges::Mode;
+use daso3_core::kernels::energy::Energy;
 use daso3_core::kernels::filter::Sections;
 use daso3_core::kernels::iir::Filtfilt;
 use daso3_core::kernels::interpolate::{Knots, Linear};
+use daso3_core::kernels::lags::Lags;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
 use daso3_core::kernels::pointwise::{Arith, Condition, Gains, Map, Other, Term};
 use daso3_core::kernels::rank::Median;
 use daso3_core::kernels::samples::Ramps;
+use daso3_core::kernels::slope::SlopeMask;
 use daso3_core::kernels::spectral::Spectral;
+use daso3_core::kernels::stack::PhaseStack;
+use daso3_core::kernels::whiten::Whitening;
 use daso3_core::kernels::windows::{Tiling, Windows};
 use numpy::{PyArrayDescrMethods, PyArrayMethods};
 use pyo3::prelude::*;
@@ -82,10 +88,22 @@ pub enum Op {
     PowCoord,
     /// The Sobel gradient's correlations, a step of a chain only.
     Sobel,
+    /// Spectral whitening.
+    Whiten,
+    /// Correlation with sources among the traces.
+    Correlate,
+    /// A mask of slopes in the 2-D frequency domain.
+    Slope,
+    /// A spectral descriptor of the power along a frequency axis.
+    Describe(Kind),
+    /// A frequency band's energy in rolling windows.
+    Energy,
+    /// A stack weighted by the coherence of its phases.
+    Stack,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 47] = [
+pub const OPS: [(&str, &str, Op); 59] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -144,6 +162,42 @@ pub const OPS: [(&str, &str, Op); 47] = [
     ("dascore.proc.hampel", "HampelFilter", Op::Hampel),
     ("dascore.proc.filter", "NotchFilter", Op::Notch),
     ("dascore.proc.filter", "SobelFilter", Op::Sobel),
+    ("dascore.proc.whiten", "Whiten", Op::Whiten),
+    ("dascore.proc.correlate", "Correlate", Op::Correlate),
+    ("dascore.proc.filter", "SlopeFilter", Op::Slope),
+    (
+        DESCRIPTORS,
+        "SpectralCentroid",
+        Op::Describe(Kind::Centroid),
+    ),
+    (DESCRIPTORS, "MedianFrequency", Op::Describe(Kind::Median)),
+    (
+        DESCRIPTORS,
+        "SpectralPeakFrequency",
+        Op::Describe(Kind::PeakFrequency),
+    ),
+    (
+        DESCRIPTORS,
+        "SpectralPeakAmplitude",
+        Op::Describe(Kind::PeakAmplitude),
+    ),
+    (
+        DESCRIPTORS,
+        "SpectralEntropy",
+        Op::Describe(Kind::Entropy { normalize: false }),
+    ),
+    (
+        DESCRIPTORS,
+        "SpectralKurtosis",
+        Op::Describe(Kind::Kurtosis),
+    ),
+    (
+        DESCRIPTORS,
+        "SpectralFlatness",
+        Op::Describe(Kind::Flatness),
+    ),
+    ("dascore.transform.fbe", "Fbe", Op::Energy),
+    ("dascore.transform.hilbert", "PhaseWeightedStack", Op::Stack),
     (
         "dascore.proc.aggregate",
         "Median",
@@ -162,6 +216,9 @@ pub const OPS: [(&str, &str, Op); 47] = [
     ("dascore.proc.aggregate", "Aggregate", Op::Aggregate),
     ("dascore.proc.basic", "Demedian", Op::Demedian),
 ];
+
+/// The module of dascore's spectral descriptors.
+const DESCRIPTORS: &str = "dascore.transform.spectral_descriptors";
 
 /// The engine's operation for a class of dascore's, by its own name: a
 /// subclass is not the class it inherits from.
@@ -337,6 +394,40 @@ pub fn step_of(
         Op::Gain => gains_of(plan),
         Op::PowCoord => Ok(gains_of(plan)?.filter(along_last)),
         Op::Sobel => sobel_of(processor, plan, ndim),
+        Op::Whiten => whiten_of(processor, plan),
+        Op::Correlate => correlate_of(plan),
+        Op::Slope => slope_of(plan),
+        Op::Describe(kind) => describe_of(kind, processor, plan),
+        Op::Stack => {
+            let item = |key: &str| plan.get_item(key).map(|v| v.expect("a stack's plan"));
+            let Ok(power) = processor.getattr("power")?.extract::<f64>() else {
+                return Ok(None);
+            };
+            Ok(Some(Step::Stack(PhaseStack {
+                transform: item("transform_axis")?.extract()?,
+                stack: item("stack_axis")?.extract()?,
+                power,
+                squeeze: item("squeeze")?.is_truthy()?,
+            })))
+        }
+        Op::Energy => {
+            let item = |key: &str| plan.get_item(key).map(|v| v.expect("an energy's plan"));
+            let sos = python!(processor.py(), "numpy", "asarray")?.call1((item("sos")?,))?;
+            // `PassFilter()` runs forward and back
+            let Some(sections) = sections_from(&sos, true)? else {
+                return Ok(None);
+            };
+            let energy = Energy {
+                sections,
+                window: item("window")?.extract()?,
+                step: item("step")?.extract()?,
+                db: processor.getattr("db")?.is_truthy()?,
+            };
+            Ok(Some(Step::Energy {
+                axis: axis()?,
+                energy,
+            }))
+        }
         Op::Median => median_of(processor, plan),
         Op::Gaussian => gaussian_of(processor, plan),
         Op::Savgol => savgol_of(processor, plan),
@@ -668,6 +759,250 @@ fn sobel_of(
             .map(|a| pass(a, vec![1.0, 2.0, 1.0])),
     );
     Ok(Some(Step::Correlate(passes)))
+}
+
+/// The engine's step for `whiten` of real data along one axis: dascore's
+/// one-sided transform padded along that axis alone, the smoothing's
+/// window and water level (which does nothing with no window), the taper's
+/// gains, and the inverse to the padded length, trimmed of the padding;
+/// None for a spectrum given (`transform` false) or any other plan.
+fn whiten_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a whitening's plan"));
+    if !item("transform")?.is_truthy()? {
+        return Ok(None);
+    }
+    let axis: usize = item("axis")?.extract()?;
+    let dft = dft_of(&item("dft")?.cast_into::<PyDict>()?)?;
+    let idft = idft_of(&item("idft")?.cast_into::<PyDict>()?)?;
+    let (
+        Some(Step::Spectral {
+            axis: forward,
+            op: Spectral::Dft {
+                pad, real: true, ..
+            },
+        }),
+        Some(Step::Spectral {
+            axis: back,
+            op:
+                Spectral::Idft {
+                    real: true,
+                    size: Some(size),
+                    keep,
+                    step,
+                },
+        }),
+    ) = (dft, idft)
+    else {
+        return Ok(None);
+    };
+    if forward != axis || back != axis {
+        return Ok(None);
+    }
+    let window: Option<usize> = item("window")?.extract()?;
+    let water = match window {
+        Some(_) => processor.getattr("water_level")?.extract::<Option<f64>>()?,
+        None => None,
+    };
+    let env = item("env")?;
+    let env = match env.is_none() {
+        true => None,
+        false => {
+            let flat = python!(env.py(), "numpy", "ravel")?.call1((env,))?;
+            Some(flat.call_method0("tolist")?.extract::<Vec<f64>>()?)
+        }
+    };
+    let whitening = Whitening {
+        pad,
+        size,
+        keep: keep.unwrap_or((0, size)),
+        window,
+        water,
+        env,
+        step,
+    };
+    if !(step.is_finite() && step != 0.0) {
+        return Ok(None);
+    }
+    Ok(Some(Step::Spectral {
+        axis,
+        op: Spectral::Whiten(whitening),
+    }))
+}
+
+/// The engine's step for `correlate` with sources among the traces: the
+/// correlation's padding and the transform's along the axis correlated,
+/// the one-sided transform, the sources' indices, unit energies where
+/// asked, the inverse to the padded length, and the lags rolled, divided
+/// by the step or not; None for another patch's traces (`other`), a
+/// spectrum given, or any other plan.
+fn correlate_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a correlation's plan"));
+    if plan.get_item("pair")?.is_some() || !item("transform")?.is_truthy()? {
+        return Ok(None);
+    }
+    let dft = item("dft")?.cast_into::<PyDict>()?;
+    let Some(Step::Spectral {
+        axis,
+        op: Spectral::Dft {
+            pad, real: true, ..
+        },
+    }) = dft_of(&dft)?
+    else {
+        return Ok(None);
+    };
+    let widths: Vec<(usize, usize)> = item("pad_width")?.extract()?;
+    let elsewhere = (widths.iter().enumerate()).any(|(a, w)| a != axis && *w != (0, 0));
+    let Some(&(before, after)) = widths.get(axis).filter(|_| !elsewhere) else {
+        return Ok(None);
+    };
+    let idft = idft_of(&item("idft")?.cast_into::<PyDict>()?)?;
+    let Some(Step::Spectral {
+        axis: back,
+        op:
+            Spectral::Idft {
+                real: true,
+                size: Some(length),
+                keep: None,
+                ..
+            },
+    }) = idft
+    else {
+        return Ok(None);
+    };
+    let shift = item("shift")?.cast_into::<PyDict>()?;
+    let shifted: usize = shift.get_item("axis")?.expect("a shift's axis").extract()?;
+    if back != axis || shifted != axis {
+        return Ok(None);
+    }
+    // dascore's lags times the step, where it does not divide it out
+    let scale = match shift.get_item("step")?.is_none_or(|s| s.is_none()) {
+        true => dft.get_item("step")?.expect("a step").extract::<f64>()?,
+        false => 1.0,
+    };
+    let index = item("index")?;
+    let Some(sources) = ints(&index) else {
+        return Ok(None);
+    };
+    let Ok(sources) = sources.into_iter().map(usize::try_from).collect() else {
+        return Ok(None);
+    };
+    Ok(Some(Step::Lags(Lags {
+        axis,
+        source_axis: item("source_axis")?.extract()?,
+        pad: (before + pad.0, after + pad.1),
+        length,
+        sources,
+        normalize: plan.get_item("energy")?.is_some(),
+        scale,
+    })))
+}
+
+/// The engine's step for `slope_filter` of two-axis data: dascore's
+/// padding and its mask over the centred 2-D spectrum, and the span of the
+/// inverse kept along each axis; None for a spectrum given, or any other
+/// plan.
+fn slope_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let item = |key: &str| {
+        plan.get_item(key)
+            .map(|v| v.expect("a slope filter's plan"))
+    };
+    if !item("transform")?.is_truthy()? {
+        return Ok(None);
+    }
+    let dft = item("dft")?.cast_into::<PyDict>()?;
+    let idft = item("idft")?.cast_into::<PyDict>()?;
+    fn get<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
+        d.get_item(key).map(|v| v.expect("a plan"))
+    }
+    let axes: Vec<usize> = get(&dft, "axes")?.extract()?;
+    let back: Vec<usize> = get(&idft, "axes")?.extract()?;
+    let both = |a: &[usize]| a.len() == 2 && a.contains(&0) && a.contains(&1);
+    let real = get(&dft, "real")?.is_truthy()? || get(&idft, "real")?.is_truthy()?;
+    if !(both(&axes) && both(&back)) || real || !get(&dft, "divisor")?.is_none() {
+        return Ok(None);
+    }
+    let widths = get(&dft, "pad_width")?;
+    let pad: Vec<(usize, usize)> = match widths.is_none() {
+        true => vec![(0, 0); 2],
+        false => widths.extract()?,
+    };
+    let given: Vec<usize> = get(&idft, "sizes")?.extract()?;
+    let mut sizes = [0; 2];
+    for (a, size) in back.iter().zip(given) {
+        sizes[*a] = size;
+    }
+    let indexer = get(&idft, "indexer")?;
+    let mut keep = [(0, sizes[0]), (0, sizes[1])];
+    if !indexer.is_none() {
+        let slices: Vec<Bound<'_, PyAny>> = indexer.extract()?;
+        for (a, cut) in slices.iter().enumerate().take(2) {
+            let (start, stop, stride): (isize, isize, isize) =
+                cut.call_method1("indices", (sizes[a],))?.extract()?;
+            if stride != 1 || start >= stop {
+                return Ok(None);
+            }
+            keep[a] = (start as usize, stop as usize);
+        }
+    }
+    let Ok(mask) = item("mask")?.cast_into::<numpy::PyArrayDyn<f64>>() else {
+        return Ok(None);
+    };
+    let mask = mask.readonly();
+    let mask = mask.as_array();
+    if mask.shape() != sizes || pad.len() != 2 {
+        return Ok(None);
+    }
+    Ok(Some(Step::Slope(SlopeMask {
+        pad: [pad[0], pad[1]],
+        keep,
+        sizes,
+        mask: mask.iter().copied().collect(),
+    })))
+}
+
+/// The engine's step for a spectral descriptor: the plan's frequency
+/// axis, the format the power is read in, the bins' order and those kept,
+/// and their frequencies; None where dascore checks the power's symmetry
+/// first (negative frequencies, `"auto"`), which it may refuse.
+fn describe_of(
+    kind: Kind,
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("a descriptor's plan"));
+    if !item("symmetric")?.is_none() {
+        return Ok(None);
+    }
+    let format = match item("fmt")?.extract::<usize>()? {
+        0 => Format::Fft,
+        1 => Format::Amplitude,
+        _ => Format::Power,
+    };
+    let order = item("order")?;
+    let order = match order.is_none() {
+        true => None,
+        false => match ints(&order) {
+            Some(o) => Some(o.into_iter().map(|k| k as usize).collect()),
+            None => return Ok(None),
+        },
+    };
+    let (Some(keep), Some(freqs)) = (ints(&item("keep")?), floats(&item("freqs")?)) else {
+        return Ok(None);
+    };
+    let kind = match kind {
+        Kind::Entropy { .. } => Kind::Entropy {
+            normalize: processor.getattr("normalize")?.is_truthy()?,
+        },
+        other => other,
+    };
+    Ok(Some(Step::Describe(Descriptor {
+        axis: item("axis")?.extract()?,
+        kind,
+        format,
+        order,
+        keep: keep.into_iter().map(|k| k as usize).collect(),
+        freqs,
+    })))
 }
 
 /// The engine's step for `resample`: scipy's real path to the plan's

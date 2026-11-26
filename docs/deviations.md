@@ -308,6 +308,20 @@ Under `set_backend("daso3")`, `dft` and `idft` of one axis, `hilbert` and `envel
 Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
 
 
+### Spectral analyses are within the FFT bound carried through them
+
+Under the daso3 backend (K8), `whiten`, `correlate` (sources among the traces), `slope_filter` and `phase_weighted_stack` transform through realfft and rustfft where dascore's numpy kernels call scipy's pocketfft, so each carries the transforms' rounding (4 epsilons of the data's float times log2 of the length times a magnitude, as above) through what follows it:
+
+- `whiten`: each bin is divided by its smoothed amplitude (its own magnitude with no smoothing), so a bin's error is the FFT's (4 epsilons of the data's float times log2 of the padded length times the lane's root sum of squares, in the spectrum's scale) over that amplitude, times one and the bin's whitened magnitude; each sample of a lane is within twice the mean of those over the bins, plus the bins' own rounding and the inverse's, over the step the inverse divides by (measured at most 0.008 of it). A bin whose amplitude is near the transform's rounding has a phase set by rounding alone, in dascore as here; the bound grows with the lane's dynamic range.
+- `correlate`: each lag within 4 epsilons times log2 of the padded length times the root of the trace's and the source's energies (one for normalized traces; measured at most 0.32 of it).
+- `slope_filter`: each sample within 4 epsilons of the data's float times log2 of the padded size times the input's largest magnitude (measured at most 0.06 of it). The engine works in float64 throughout, where dascore transforms float32 data in single precision before its double mask.
+- `phase_weighted_stack`: each sample's analytic signal over its magnitude (at least the float's epsilon) carries the FFT's error over that magnitude into the phasors' mean, its power and the product with the data's mean (measured at most 0.03 of it).
+
+`fbe`'s rolling mean is the window reductions' (above): its energy is within the mean's bound through the root and the logarithm (measured at most 0.08 of it); its filter is `pass_filter`'s, bit for bit. The spectral entropy, kurtosis and flatness take logarithms, exponentials and powers, which numpy's vector loops round their own way: within 64 epsilons of the power's float times the result's magnitude, at least one (measured at most 0.02 of it); the centroid, the median and peak frequencies and the peak amplitude are numpy's bit for bit.
+
+Tests: `tests/test_spectral_analyses.py`.
+
+
 ### `savgol_filter`'s refitted ends are within a bound
 
 In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order three at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 111 over random, alternating and offset lanes of five to 101 samples; the error grows about fourfold an order with the fit's conditioning, and order four on seven samples was 651 epsilons off, so higher orders run scipy's). A window holding a sample past 1e150 runs scipy's, whose fit then overflows where the map would not. The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run scipy's: scipy fits their ends in float32, in its own rounding. Tests: `tests/test_smoothing.py::TestFitted`.

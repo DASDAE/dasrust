@@ -17,6 +17,7 @@ use super::dense::Dense;
 use super::interpolate::Linear;
 use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, laid, view};
 use super::ops::Float;
+use super::whiten::Whitening;
 
 /// A transform along one axis.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +47,8 @@ pub enum Spectral {
     /// window), then interpolated linearly where dascore's new step is not
     /// exact (`then`).
     Resample { num: usize, then: Option<Linear> },
+    /// dascore's `whiten` of real data (`kernels::whiten`).
+    Whiten(Whitening),
 }
 
 impl Spectral {
@@ -66,6 +69,9 @@ impl Spectral {
             let scipys = float == Float::F32 && axis + 1 != shape.len();
             return n > 0 && *num > 0 && !float.is_complex() && fits && !scipys;
         }
+        if let Spectral::Whiten(whitening) = self {
+            return !float.is_complex() && whitening.fits(n);
+        }
         let back = matches!(self, Spectral::Idft { .. });
         let scipys = float == Float::F32
             && matches!(self, Spectral::Dft { real, .. } if *real || axis + 1 != shape.len());
@@ -75,7 +81,7 @@ impl Spectral {
     /// The float it makes of data of `float`.
     pub fn float_out(&self, float: Float) -> Float {
         match self {
-            Spectral::Envelope => float,
+            Spectral::Envelope | Spectral::Whiten(_) => float,
             Spectral::Hilbert | Spectral::Dft { .. } => float.complex(),
             Spectral::Idft { real: true, .. } => float.real(),
             Spectral::Idft { real: false, .. } => float,
@@ -88,6 +94,9 @@ impl Spectral {
     pub fn length(&self, n: usize) -> usize {
         if let Spectral::Resample { num, then } = self {
             return then.as_ref().map_or(*num, |l| l.len());
+        }
+        if let Spectral::Whiten(whitening) = self {
+            return whitening.length();
         }
         match self.span(n) {
             Some((start, stop)) => stop - start,
@@ -111,6 +120,7 @@ impl Spectral {
                 (size.unwrap_or(default), *keep)
             }
             Spectral::Resample { num, .. } => (*num, None),
+            Spectral::Whiten(whitening) => (n, Some(whitening.keep)),
         };
         let (start, stop) = keep.unwrap_or((0, made));
         (made > 0 && start < stop && stop <= made).then_some((start, stop))
@@ -134,6 +144,9 @@ impl Spectral {
     /// A transform of real data: the analytic signal, its magnitude, or a
     /// spectrum.
     fn forward<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<Dense> {
+        if let Spectral::Whiten(whitening) = self {
+            return whitening.whitened(x, axis).map(dense_of);
+        }
         if x.is_empty() || !all_finite(x) {
             return None;
         }
@@ -212,7 +225,7 @@ impl Spectral {
                 });
                 Some(complex_dense_of(out))
             }
-            Spectral::Idft { .. } | Spectral::Resample { .. } => None,
+            Spectral::Idft { .. } | Spectral::Resample { .. } | Spectral::Whiten(_) => None,
         }
     }
 
@@ -380,7 +393,7 @@ const BLOCK: usize = 64;
 /// not innermost) are gathered a block at a time into contiguous ones, a
 /// sample of each in turn, so a row of memory is read once for the block,
 /// and so are the results written back.
-fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
+pub(super) fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
     x: &ArrayViewD<'_, T>,
     out: &mut ArrayD<U>,
     axis: usize,
@@ -456,7 +469,7 @@ fn in_blocks<T: Copy + Zero + Sync, U: Copy + Zero + Send, B>(
 
 /// A complex sample's magnitude: the root of its sum of squares, `hypot`
 /// where that sum overflows or falls below the normal numbers.
-fn magnitude<T: Sample>(c: Complex<T>) -> T {
+pub(super) fn magnitude<T: Sample>(c: Complex<T>) -> T {
     let squares = c.re * c.re + c.im * c.im;
     match squares.is_normal() {
         true => squares.sqrt(),

@@ -7,14 +7,18 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
+use realfft::num_complex::Complex;
 
 use super::calculus::{self, Spacing};
 use super::correlate::{self, Correlation};
 use super::dense::Dense;
+use super::describe::{Descriptor, Format};
 use super::despike::Hampel;
+use super::energy::Energy;
 use super::filter::Sections;
 use super::iir::Filtfilt;
 use super::interpolate::Linear;
+use super::lags::Lags;
 use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, reduce_lanes,
     view, view_mut,
@@ -22,7 +26,9 @@ use super::lanes::{
 use super::pointwise::{Arith, Condition, Gains, Map, Other};
 use super::rank::Median;
 use super::samples::{self, Ramps};
+use super::slope::SlopeMask;
 use super::spectral::Spectral;
+use super::stack::PhaseStack;
 use super::sum::{self, Order};
 use super::windows::{self, Tiling, Windows};
 
@@ -208,6 +214,22 @@ pub enum Step {
     /// Filters run forward and back along axes in turn, in float64
     /// (`notch_filter`).
     Notch(Vec<Filtfilt>),
+    /// Each trace correlated with sources among them, the sources along a
+    /// new last axis (`correlate`).
+    Lags(Lags),
+    /// Two-axis data masked in the 2-D frequency domain, in float64
+    /// (`slope_filter`).
+    Slope(SlopeMask),
+    /// A spectrum's power described along its frequency axis, the axis
+    /// reduced (`spectral_centroid` and the other descriptors).
+    Describe(Descriptor),
+    /// A band's energy in rolling windows, in float64 (`fbe`).
+    Energy {
+        axis: usize,
+        energy: Energy,
+    },
+    /// A stack weighted by its phases' coherence (`phase_weighted_stack`).
+    Stack(PhaseStack),
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -263,6 +285,44 @@ impl Step {
                 Float::F32 if gauge.wide => staggered::<f32, f64>(input, *axis, *lag, gauge.dx),
                 Float::F32 => staggered::<f32, f32>(input, *axis, *lag, gauge.dx),
                 Float::F64 => staggered::<f64, f64>(input, *axis, *lag, gauge.dx),
+                Float::C64 | Float::C128 => None,
+            };
+        }
+        if let Step::Lags(lags) = self {
+            return match float {
+                Float::F32 => lags.correlated(&view::<f32>(input)?).map(dense_of),
+                Float::F64 => lags.correlated(&view::<f64>(input)?).map(dense_of),
+                Float::C64 | Float::C128 => None,
+            };
+        }
+        if let Step::Describe(d) = self {
+            return match (float, d.format) {
+                (Float::C64, Format::Fft) => d
+                    .of_coefficients(&view::<Complex<f32>>(input)?)
+                    .map(|o| o.dense()),
+                (Float::C128, Format::Fft) => d
+                    .of_coefficients(&view::<Complex<f64>>(input)?)
+                    .map(|o| o.dense()),
+                (Float::F32, Format::Amplitude | Format::Power) => {
+                    d.of_real(&view::<f32>(input)?).map(|o| o.dense())
+                }
+                (Float::F64, Format::Amplitude | Format::Power) => {
+                    d.of_real(&view::<f64>(input)?).map(|o| o.dense())
+                }
+                _ => None,
+            };
+        }
+        if let Step::Stack(stack) = self {
+            return match float {
+                Float::F32 => stack.stacked::<f32>(input, float).map(dense_of),
+                Float::F64 => stack.stacked::<f64>(input, float).map(dense_of),
+                Float::C64 | Float::C128 => None,
+            };
+        }
+        if let Step::Slope(slope) = self {
+            return match float {
+                Float::F32 => slope.filtered(&view::<f32>(input)?).map(dense_of),
+                Float::F64 => slope.filtered(&view::<f64>(input)?).map(dense_of),
                 Float::C64 | Float::C128 => None,
             };
         }
@@ -350,7 +410,13 @@ impl Step {
                 let x = view::<T>(input)?;
                 Some(dense_of(samples::padded(&x, widths, *value)))
             }
-            Step::Arith(_) | Step::Staggered { .. } => None,
+            Step::Arith(_)
+            | Step::Staggered { .. }
+            | Step::Lags(_)
+            | Step::Slope(_)
+            | Step::Describe(_)
+            | Step::Stack(_) => None,
+            Step::Energy { axis, energy } => energy.of(&view::<T>(input)?, *axis).map(dense_of),
         }
     }
 
@@ -432,6 +498,14 @@ impl Step {
             Step::Notch(filters) => {
                 real && !filters.is_empty() && filters.iter().all(|f| f.fits(shape))
             }
+            Step::Lags(lags) => real && lags.fits(shape),
+            Step::Slope(slope) => real && slope.fits(shape),
+            Step::Describe(d) => {
+                d.fits(shape) && (d.format == Format::Fft) == float.is_complex() && d.quicker(float)
+            }
+            Step::Energy { axis, energy } => real && filters(*axis, &energy.sections),
+            Step::Stack(stack) => real && stack.fits(shape),
+
             _ => real,
         }
     }
@@ -450,7 +524,9 @@ impl Step {
             }) => Float::F64,
             Step::Arith(arith) if arith.widens() => Float::F64,
             Step::Staggered { gauge, .. } if gauge.wide => Float::F64,
-            Step::Interpolate(_) | Step::Notch(_) => Float::F64,
+            Step::Interpolate(_) | Step::Notch(_) | Step::Slope(_) => Float::F64,
+            Step::Describe(d) if d.in_power() && d.format == Format::Fft => float.real(),
+            Step::Describe(_) | Step::Energy { .. } => Float::F64,
             _ => float,
         }
     }
@@ -565,6 +641,14 @@ impl Step {
             Step::Decimate { axis, factor, .. } => out[*axis] = out[*axis].div_ceil(*factor),
             Step::Staggered { axis, lag, .. } => out[*axis] -= lag,
             Step::Interpolate(linear) => out[linear.axis] = linear.len(),
+            Step::Lags(lags) => return lags.shape(shape),
+            Step::Slope(slope) => return slope.shape(),
+            Step::Describe(d) => drop(out.remove(d.axis)),
+            Step::Stack(stack) => return stack.shape(shape),
+            Step::Energy { axis, energy } => {
+                let windows = windows::rolling(out[*axis], energy.window, energy.step);
+                out[*axis] = windows.map_or(out[*axis], |w| w.total);
+            }
             Step::Pad { widths, .. } => {
                 for (n, (before, after)) in out.iter_mut().zip(widths) {
                     *n += before + after;

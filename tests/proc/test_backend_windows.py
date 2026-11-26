@@ -170,6 +170,52 @@ class TestEngineWindows:
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
+    # windows far enough apart are each read whole, closer ones from the
+    # runs: shorter steps than windows, equal and longer, incomplete ends,
+    # windows past a block of the read, a short step, and lanes along
+    # distance (strided)
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("name", ["max", "min"])
+    @pytest.mark.parametrize(
+        "window",
+        [
+            {"time": 16, "step": 4},
+            {"time": 16, "step": 16},
+            {"time": 8, "step": 12},
+            {"time": 16, "step": 5, "ends": "partial"},
+            {"time": 16, "step": 6, "ends": "drop", "align": "right"},
+            {"time": 200, "step": 100},
+            {"time": 200, "step": 20},
+            {"time": 200, "step": 2},
+            {"distance": 4, "step": 2},
+        ],
+    )
+    def test_stepped_extremes(self, window, name, dtype):
+        """Stepped window extremes are dascore's exactly."""
+
+        def call(p):
+            return getattr(p.window(samples=True, **window), name)()
+
+        expected = call(signal(dascore, 1001, dtype)).data
+        got, ran = computed(call, signal(daso3, 1001, dtype))
+        assert ran and got.dtype == expected.dtype
+        np.testing.assert_array_equal(got, expected)
+
+    @pytest.mark.parametrize("value", [np.nan, np.inf])
+    @pytest.mark.parametrize("name", ["max", "min"])
+    def test_stepped_extremes_not_finite(self, name, value):
+        """Stepped extremes of data not finite are numpy's, as its NaN rules."""
+
+        def call(p):
+            return getattr(p.window(time=16, step=8, samples=True), name)()
+
+        data = signal(dascore, 300, "float32").data.copy()
+        data[2, 40] = value
+        expected = call(signal(dascore, 300, "float32").new(data=data)).data
+        got, ran = computed(call, signal(daso3, 300, "float32").new(data=data))
+        assert not ran
+        np.testing.assert_array_equal(got, expected)
+
     def test_stepped_sum_is_numpys(self):
         """A sum of windows a step apart is numpy's, which sums a few faster."""
 

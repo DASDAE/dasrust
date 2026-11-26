@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 
 use super::lanes::{Sample, k_order, laid, lanes_into};
-use super::ops::{Along, Reduction, along, finite};
+use super::ops::{Along, Reduction, along, finite, picked};
 use super::sum::Order;
 
 /// How the windows of a blend tile an axis of `length` samples: `count`
@@ -112,11 +112,13 @@ pub fn blend<T: Sample>(
 /// The reduction of each window of each lane along `axis`, in float64 as
 /// dascore's are, laid out as dascore's numpy kernel lays it out: as the
 /// windows it reduces where every output is a complete window, else in C
-/// order. Sums and extremes are taken from runs within blocks of `size`
-/// samples (van Herk and Gil-Werman's way): every window is the end of one
-/// block and the start of the next, so each output costs two lookups
-/// however long the window. None where a lane is not finite, or its sums
-/// could overflow the data's dtype, as numpy's would.
+/// order. Extremes of windows far enough apart on a contiguous lane are
+/// each read whole (`whole`). Other sums and extremes are taken from runs
+/// within blocks of `size` samples (van Herk and Gil-Werman's way): every
+/// window is the end of one block and the start of the next, so each
+/// output costs two lookups however long the window. None where a lane
+/// is not finite, or its sums could overflow the data's dtype, as numpy's
+/// would.
 pub fn reduce<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
@@ -150,27 +152,118 @@ fn reduce_lane<T: Sample>(
     out: ArrayViewMut1<'_, f64>,
     w: &Windows,
 ) -> bool {
+    let n = lane.len();
+    let max = w.op == Reduction::Max;
+    if matches!(w.op, Reduction::Max | Reduction::Min)
+        && SETUP + w.size < RUNS * w.step
+        && let Some(values) = lane.as_slice()
+    {
+        return match max {
+            true => whole::<T, true>(values, out, w),
+            false => whole::<T, false>(values, out, w),
+        };
+    }
     // the join chosen once, so the runs' loops are the compiler's to unroll
     match w.op {
-        Reduction::Max => windows_of(Runs::extremes(lane, w.size, f64::max), out, w, f64::max),
-        Reduction::Min => windows_of(Runs::extremes(lane, w.size, f64::min), out, w, f64::min),
+        Reduction::Max => {
+            let runs = Runs::extremes(lane, w.size, f64::max);
+            windows_of(n, out, w, |low, high| runs.over(low, high, f64::max))
+        }
+        Reduction::Min => {
+            let runs = Runs::extremes(lane, w.size, f64::min);
+            windows_of(n, out, w, |low, high| runs.over(low, high, f64::min))
+        }
         _ => {
             let (runs, largest) = Runs::sums(lane, w.size);
             // numpy's sum in the data's dtype could overflow where these
             // do not, or the other way: numpy's to run
             largest * w.size as f64 <= T::max_value().wide()
-                && windows_of(runs, out, w, |a, b| a + b)
+                && windows_of(n, out, w, |low, high| runs.over(low, high, |a, b| a + b))
         }
     }
 }
 
+// A window's extreme read whole costs about `SETUP` samples of its read,
+// then one a sample; the runs cost about `RUNS` of those a sample of the
+// lane, so windows `step` apart are read whole where `SETUP + size < RUNS
+// * step` (measured at one thread, float32 and float64 alike).
+const SETUP: usize = 84;
+const RUNS: usize = 56;
+
+/// Extremes of a window held at once, joined pairwise at its end.
+const HELD: usize = 16;
+
+/// The extremes (the largest for `MAX`) of the windows of a contiguous
+/// lane, each window read whole and compared in the data's float; in the
+/// processor's wider vectors where it has them.
+fn whole<T: Sample, const MAX: bool>(
+    values: &[T],
+    out: ArrayViewMut1<'_, f64>,
+    w: &Windows,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        /// `run` compiled for AVX2.
+        #[target_feature(enable = "avx2")]
+        fn wide<T: Sample, const MAX: bool>(
+            values: &[T],
+            out: ArrayViewMut1<'_, f64>,
+            w: &Windows,
+        ) -> bool {
+            run::<T, MAX>(values, out, w)
+        }
+        // SAFETY: the processor has AVX2.
+        return unsafe { wide::<T, MAX>(values, out, w) };
+    }
+    #[inline(always)]
+    fn run<T: Sample, const MAX: bool>(
+        values: &[T],
+        out: ArrayViewMut1<'_, f64>,
+        w: &Windows,
+    ) -> bool {
+        windows_of(values.len(), out, w, |low, high| {
+            extreme_of::<T, MAX>(&values[low..high]).wide()
+        })
+    }
+    run::<T, MAX>(values, out, w)
+}
+
+/// The extreme of a finite window, `HELD` side by side, then joined
+/// pairwise so no comparison waits on more than a few others.
+#[inline(always)]
+fn extreme_of<T: Sample, const MAX: bool>(window: &[T]) -> T {
+    let mut held = [window[0]; HELD];
+    let blocks = window.chunks_exact(HELD);
+    let rest = blocks.remainder();
+    for block in blocks {
+        let block: &[T; HELD] = block.try_into().expect("a whole block");
+        for k in 0..HELD {
+            held[k] = picked::<T, MAX>(held[k], block[k]);
+        }
+    }
+    for (k, &x) in rest.iter().enumerate() {
+        held[k] = picked::<T, MAX>(held[k], x);
+    }
+    let mut half = HELD / 2;
+    while half > 0 {
+        for k in 0..half {
+            held[k] = picked::<T, MAX>(held[k], held[k + half]);
+        }
+        half /= 2;
+    }
+    held[0]
+}
+
+/// Each window of a lane of `n` samples reduced into `out`, `over(low,
+/// high)` the reduction of the samples `[low, high)`; false where a
+/// partial window holds no sample.
+#[inline(always)]
 fn windows_of(
-    runs: Runs,
+    n: usize,
     mut out: ArrayViewMut1<'_, f64>,
     w: &Windows,
-    join: impl Fn(f64, f64) -> f64 + Copy,
+    over: impl Fn(usize, usize) -> f64,
 ) -> bool {
-    let n = runs.to_end.len();
     let skip = if w.total == w.valid { w.first } else { 0 };
     for (o, slot) in out.iter_mut().enumerate() {
         let k = o + skip;
@@ -185,7 +278,7 @@ fn windows_of(
         if high <= low {
             return false;
         }
-        let joined = runs.over(low, high, join);
+        let joined = over(low, high);
         *slot = match w.op {
             Reduction::Mean => joined / (high - low) as f64,
             _ => joined,
@@ -360,9 +453,14 @@ mod tests {
             Reduction::Max,
             Reduction::Min,
         ] {
-            for (size, step, before) in
-                [(5usize, 1usize, 2usize), (8, 3, 7), (4, 4, 0), (53, 2, 26)]
-            {
+            for (size, step, before) in [
+                (5usize, 1usize, 2usize),
+                (8, 3, 7),
+                (4, 4, 0),
+                (53, 2, 26),
+                (3, 5, 1),
+                (40, 10, 20),
+            ] {
                 for partial in [false, true] {
                     let first = before.div_ceil(step);
                     let last = (53 + before - size) / step;

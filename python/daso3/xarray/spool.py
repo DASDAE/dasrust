@@ -112,6 +112,21 @@ def _stated_attrs(patch, selected: bool) -> dict:
     return attrs
 
 
+class _Made:
+    """
+    A lazy array as dask reads it, each block made where it is read: dask
+    leaves an array-like block as it is, so it would hold lazy pieces and
+    make them all only where it joins them.
+    """
+
+    def __init__(self, data):
+        self.data, self.shape, self.dtype = data, data.shape, data.dtype
+        self.ndim = data.ndim
+
+    def __getitem__(self, key):
+        return np.asarray(self.data[key])
+
+
 def _segment(patch, dim, block_size, name, selected):
     """One output's dask-backed DataArray."""
     da = optional_import("dask.array")
@@ -122,7 +137,7 @@ def _segment(patch, dim, block_size, name, selected):
     along = _pieces(spans, data.shape[axis], limit)
     chunks = tuple(tuple(along) if d == dim else (sizes[d],) for d in patch.dims)
     meta = np.empty((0,) * data.ndim, dtype=data.dtype)
-    array = da.from_array(data, chunks=chunks, meta=meta, asarray=True, name=name)
+    array = da.from_array(_Made(data), chunks=chunks, meta=meta, name=name)
     riders = [x for x in patch.coords.coord_map if x not in patch.dims]
     coords = patch.coords.drop_coords(*riders)[0]
     attrs = _stated_attrs(patch, selected)

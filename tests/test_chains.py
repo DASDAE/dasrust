@@ -524,7 +524,7 @@ class TestK7Families:
         """
         return (
             patch.pow_coord(time=1)
-            .pow_coord(distance=0.5)
+            .pow_coord(time=0.5, distance=0.5)
             .hampel_filter(time=5, threshold=3.5, samples=True)
             .median_filter(time=3, samples=True)
             .gaussian_filter(time=2.0, samples=True)
@@ -543,3 +543,64 @@ class TestK7Families:
         expected = self.flow(dascore.spool(record)[0]).data
         assert got.dtype == expected.dtype
         np.testing.assert_array_equal(got, expected)
+
+
+K8_FLOWS = {
+    # demean, whiten (in jobs), the 2-D slope filter, correlate
+    "spectral": lambda p: (
+        p.detrend("time", type="constant")
+        .whiten(smooth_size=5.0)
+        .slope_filter(filt=[500, 800, 4000, 6000])
+        .correlate(distance=[0, 50], samples=True)
+    ),
+    # a band's energy, its kurtosis and the ratio of its means
+    "detection": lambda p: (
+        p.fbe(window=0.02, db=False, time=(10, 100))
+        .fillna(0)
+        .kurtosis(time=0.05)
+        .stalta(time=(0.01, 0.05))
+    ),
+    # the transform, a stack, a descriptor
+    "described": lambda p: (
+        p.taper(time=0.05).dft("time", real=True).spectral_centroid(fmin=5)
+    ),
+    "stacked": lambda p: p.detrend("time", type="constant").phase_weighted_stack(
+        stack_dim="distance"
+    ),
+}
+
+
+class TestK8Families:
+    """Chains across K8's families on a file's unread patch, each in one call."""
+
+    @pytest.fixture(scope="class")
+    def record(self, tmp_path_factory):
+        """A DASDAE file of float64 traces with units, large enough for jobs."""
+        rng = np.random.default_rng(8)
+        t = np.arange(6000) * 0.001
+        data = np.sin(2 * np.pi * 40 * t) + rng.standard_normal((200, 6000))
+        coords = {"distance": np.arange(200) * 2.0, "time": t}
+        patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+        out = tmp_path_factory.mktemp("k8") / "record.h5"
+        patch.set_units(time="s", distance="m").io.write(out, "dasdae")
+        return out
+
+    @pytest.mark.parametrize("name", K8_FLOWS)
+    def test_one_run(self, record, name):
+        """Each flow one run, no bridge; dascore's values within the bounds
+        their steps compose.
+        """
+        flow = K8_FLOWS[name]
+        before = daso3._engine.kernel_counts()
+        got = np.asarray(flow(daso3.spool(record)[0]).data)
+        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        steps = {"spectral": 4, "detection": 4, "described": 3, "stacked": 2}[name]
+        assert (after["runs"], after["computed"], after["bridged"]) == (1, steps, 0)
+        expected = np.asarray(flow(dascore.spool(record)[0]).data)
+        assert got.dtype == expected.dtype and got.shape == expected.shape
+        assert np.array_equal(np.isnan(got), np.isnan(expected))
+        finite = ~np.isnan(expected)
+        scale = np.abs(expected[finite]).max()
+        np.testing.assert_allclose(
+            got[finite], expected[finite], rtol=0, atol=1e-9 * scale
+        )

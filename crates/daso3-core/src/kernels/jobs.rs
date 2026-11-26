@@ -48,6 +48,11 @@ fn leaving(steps: &[Step], axis: usize) -> impl Iterator<Item = usize> {
 /// Where `axis` lies after `step`; None where the step works along it.
 fn moved(step: &Step, axis: usize) -> Option<usize> {
     match step {
+        // a floor of the whole array's largest smoothing
+        Step::Spectral {
+            op: Spectral::Whiten(whitening),
+            ..
+        } if whitening.water.is_some() => None,
         Step::Along { axis: along, .. }
         | Step::Blend { axis: along, .. }
         | Step::Windows { axis: along, .. }
@@ -55,7 +60,10 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         | Step::Spectral { axis: along, .. }
         | Step::Integral { axis: along, .. }
         | Step::Decimate { axis: along, .. }
-        | Step::Staggered { axis: along, .. } => (*along != axis).then_some(axis),
+        | Step::Staggered { axis: along, .. }
+        | Step::Energy { axis: along, .. }
+        | Step::Stalta { axis: along, .. }
+        | Step::Kurtosis { axis: along, .. } => (*along != axis).then_some(axis),
         Step::Interpolate(linear) => (linear.axis != axis).then_some(axis),
         Step::Pad { widths, .. } => (widths[axis] == (0, 0)).then_some(axis),
         Step::Map(_) | Step::Arith(_) => Some(axis),
@@ -65,8 +73,19 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         Step::Correlate(passes) => passes.iter().all(|p| p.axis != axis).then_some(axis),
         Step::Hampel(hampel) => hampel.leaves(axis).then_some(axis),
         Step::Notch(filters) => filters.iter().all(|f| f.axis != axis).then_some(axis),
-        // its condition is of the whole array
-        Step::Where(_) => None,
+        // its condition is of the whole array; the sources are other traces
+        Step::Where(_) | Step::Lags(_) | Step::Slope(_) => None,
+        Step::Stack(s) if axis == s.stack || axis == s.transform => None,
+        Step::Stack(s) => Some(if s.squeeze && axis > s.stack {
+            axis - 1
+        } else {
+            axis
+        }),
+        Step::Describe(d) => match d.axis.cmp(&axis) {
+            Ordering::Equal => None,
+            Ordering::Less => Some(axis - 1),
+            Ordering::Greater => Some(axis),
+        },
         Step::Reduce { axes, .. } => {
             axes.iter()
                 .try_fold(axis, |at, &(a, keep)| match a.cmp(&at) {

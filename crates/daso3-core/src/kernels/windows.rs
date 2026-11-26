@@ -296,6 +296,32 @@ impl Runs {
     }
 }
 
+/// The windows of an uncentred rolling mean of `size` samples `step`
+/// apart over `n`, as dascore's numpy `rolling` lays them out: each output
+/// the window ending at its position, those not yet complete NaN (K8:
+/// `fbe`, `stalta`).
+pub fn rolling(n: usize, size: usize, step: usize) -> Option<Windows> {
+    if size == 0 || size > n || step == 0 {
+        return None;
+    }
+    let first = match size {
+        1 => 0,
+        _ => 1 + (size - 2) / step,
+    };
+    let start = first * step - (size - 1);
+    let valid = (n + 1 - size).saturating_sub(start).div_ceil(step);
+    Some(Windows {
+        op: Reduction::Mean,
+        size,
+        step,
+        before: size - 1,
+        first,
+        valid,
+        total: first + valid,
+        partial: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

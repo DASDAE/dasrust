@@ -137,7 +137,9 @@ class TestChained:
 
         def call(patch):
             return (
-                patch.pow_coord(distance=1).taper_range(time=(1, 55)).mean("distance")
+                patch.taper_range(distance=(100, 800))
+                .taper_range(time=(1, 55))
+                .mean("distance")
             )
 
         before = daso3._engine.kernel_counts()
@@ -147,4 +149,19 @@ class TestChained:
             after["runs"] - before["runs"],
             after["computed"] - before["computed"],
         ) == (1, 3)
+        np.testing.assert_array_equal(values, call(dascore.spool(shot_file)[0]).data)
+
+    def test_pow_coord_along_distance_is_numpys(self, shot_file):
+        """A curve along distance alone ties with the chain split at it, so it
+        is numpy's: the chain runs twice, the curve bridged between.
+        """
+
+        def call(patch):
+            demeaned = patch.detrend("time", type="constant")
+            return demeaned.pow_coord(distance=1).mean("distance")
+
+        before = daso3._engine.kernel_counts()
+        values = np.asarray(call(daso3.spool(shot_file)[0]).data)
+        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        assert (after["runs"], after["computed"], after["bridged"]) == (2, 2, 1)
         np.testing.assert_array_equal(values, call(dascore.spool(shot_file)[0]).data)

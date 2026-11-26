@@ -4,7 +4,9 @@
 //! one pydantic call per class, and typed here), every other unit scanned
 //! by dascore and made into records by its `summaries_to_records`; then
 //! each source's path made relative to the root and its hive attrs
-//! applied, as `summaries_to_records` applies them, over all of them.
+//! applied, as `summaries_to_records` applies them, over all of them. The
+//! files are opened, detected and parsed on the pool, the interpreter
+//! released, and their payloads made after on the calling thread.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,14 +16,17 @@ use daso3_core::coords::Coord as Held;
 use daso3_core::ids::read::SnapNames;
 use daso3_core::index::host::Scan;
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
-use daso3_core::io::h5::File;
-use daso3_core::io::kernels::found::{Make, Named};
+use daso3_core::io::h5::{Decline, File};
+use daso3_core::io::kernels::found::{Make, NameSet, Named};
 use daso3_core::relation::defs::Def as Defined;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
+use daso3_core::io::detect::steps::Step;
+use daso3_core::pool;
+
 use super::attrs::{Classes, Warnings, give};
-use super::format::{Detected, Orders, open};
+use super::format::{Detected, Orders, extension, open, walked};
 use super::{kernel_io, meta, stamp};
 use crate::spool::host::record;
 
@@ -39,15 +44,7 @@ pub fn records<'py>(
     let mut native: Vec<Option<Record>> = vec![None; units.len()];
     if natively && super::switch::enabled(py)? {
         let mut ingest = Ingest::new(py)?;
-        let mut read = vec![];
-        for unit in units {
-            // a unit the engine cannot settle is dascore's to scan and report
-            read.push(match ingest.unit(unit) {
-                Ok(made) => made,
-                Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => None,
-                Err(e) => return Err(e),
-            });
-        }
+        let read = ingest.units(units)?;
         native = ingest.records(read)?;
     }
     let others: Vec<&Scan> = units
@@ -112,6 +109,72 @@ pub fn file_record(
     Ok(ingest.records(vec![read])?.pop().flatten())
 }
 
+/// What a call gave, None where it raised an `Exception`.
+fn asked<T>(py: Python<'_>, called: PyResult<T>) -> PyResult<Option<T>> {
+    match called {
+        Ok(x) => Ok(Some(x)),
+        Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A walked unit's stat.
+fn stat(unit: &Scan) -> Option<(i64, i64)> {
+    Some((unit.mtime_ns, unit.size_bytes))
+}
+
+/// A unit opened, detected under `orders` (by extension) and parsed by the
+/// kernel of a reader `readers` judged, as `Ingest::unit` reads it, with no
+/// call of Python: None where its parse asks a unit spelling or set order
+/// the cache does not hold.
+fn ahead(
+    unit: &Scan,
+    orders: &HashMap<Option<String>, Option<Vec<Step>>>,
+    readers: &HashMap<(String, String), Option<meta::Under>>,
+    cache: &meta::Cache,
+) -> Option<Ahead> {
+    if !unit.abs.is_file() {
+        return Some(Ahead::Dascore);
+    }
+    let Ok(Some(file)) = File::open(&unit.abs) else {
+        return Some(Ahead::Dascore);
+    };
+    let Some(steps) = orders.get(&extension(&unit.abs))?.as_deref() else {
+        return Some(Ahead::Dascore);
+    };
+    let Detected::Format(format, version) = walked(&file, steps) else {
+        return Some(Ahead::Dascore);
+    };
+    let read = match readers.get(&(format.clone(), version.clone())) {
+        None => Read::Unjudged,
+        Some(None) => Read::Declined,
+        Some(Some(under)) => {
+            let asked = std::cell::Cell::new(false);
+            let mut units = |text: &str| {
+                cache.spelled_before(text).unwrap_or_else(|| {
+                    asked.set(true);
+                    Err(Decline::new("units not spelled yet"))
+                })
+            };
+            let mut sets = |set: NameSet<'_>| {
+                cache.ordered_before(set).ok_or_else(|| {
+                    asked.set(true);
+                    Decline::new("a set not ordered yet")
+                })
+            };
+            let parsed = meta::parse(&file, None, under, &mut units, &mut sets);
+            if asked.get() {
+                return None;
+            }
+            match parsed {
+                Some(parsed) => Read::Parsed(stamp::Place::of(&file), parsed),
+                None => Read::Declined,
+            }
+        }
+    };
+    Some(Ahead::Claimed(format, version, read))
+}
+
 fn posix(path: &Path) -> String {
     path.to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
@@ -124,6 +187,26 @@ struct Reader<'py> {
     /// Whether a scan's next file tries it first (not a catch-all).
     hints: bool,
     input_type: Bound<'py, PyAny>,
+}
+
+/// A unit as the pool read it ahead, under the reader hint a scan held
+/// when it started.
+enum Ahead {
+    /// Not a file a kernel's reader claims: dascore's to scan.
+    Dascore,
+    /// The format and version a reader claims it as, and what the pool
+    /// made of it.
+    Claimed(String, String, Read),
+}
+
+/// What the pool made of a unit a reader claims.
+enum Read {
+    /// Its reader not judged yet, so it is read on the calling thread.
+    Unjudged,
+    /// Its reader or kernel declines it: dascore's to scan.
+    Declined,
+    /// Its kernel's parse, and where the file is.
+    Parsed(stamp::Place, meta::Parsed),
 }
 
 /// An attrs class, the way it is made, and the payloads of it, as (unit,
@@ -189,6 +272,123 @@ impl<'py> Ingest<'py> {
         Ok(&self.readers[&key])
     }
 
+    /// The walked units read natively, in order, each None where it is
+    /// dascore's to scan: those up to the first a kernel reads on this
+    /// thread, the rest read ahead on the pool under the reader hint it
+    /// left, while each unit before leaves that hint as it was.
+    fn units(&mut self, units: &[Scan]) -> PyResult<Vec<Option<Unit<'py>>>> {
+        let mut out = vec![];
+        let mut rest = units;
+        while let Some((unit, tail)) = rest.split_first() {
+            let made = self.settled(unit)?;
+            let read = made.is_some();
+            out.push(made);
+            rest = tail;
+            if read {
+                break;
+            }
+        }
+        let hinted = self.hint.get_item("file")?;
+        let same = |ingest: &Self| -> PyResult<bool> {
+            Ok(match (ingest.hint.get_item("file")?, &hinted) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.is(b),
+                _ => false,
+            })
+        };
+        let ahead = match rest.is_empty() {
+            true => vec![],
+            false => self.ahead(rest)?,
+        };
+        let mut held = true;
+        for (unit, ahead) in rest.iter().zip(ahead) {
+            let made = match ahead {
+                Some(ahead) if held => self.claimed(unit, ahead),
+                _ => self.settled(unit),
+            }?;
+            held = held && same(self)?;
+            out.push(made);
+        }
+        Ok(out)
+    }
+
+    /// A unit read on this thread; one the engine cannot settle is
+    /// dascore's to scan and report.
+    fn settled(&mut self, unit: &Scan) -> PyResult<Option<Unit<'py>>> {
+        Ok(asked(self.py, self.unit(unit))?.flatten())
+    }
+
+    /// Each unit opened, detected and parsed on the pool, the interpreter
+    /// released, under the reader hint held now: None for one whose parse
+    /// asks Python what it has not answered yet.
+    fn ahead(&mut self, units: &[Scan]) -> PyResult<Vec<Option<Ahead>>> {
+        let py = self.py;
+        // what raises here is left to each unit's read on this thread
+        let mut orders: HashMap<Option<String>, Option<Vec<Step>>> = HashMap::new();
+        for unit in units {
+            let ext = extension(&unit.abs);
+            if !orders.contains_key(&ext)
+                && let Some(steps) = asked(py, self.orders.steps(py, ext.clone(), &self.hint))?
+            {
+                orders.insert(ext, steps.map(<[Step]>::to_vec));
+            }
+        }
+        let mut readers: HashMap<(String, String), Option<meta::Under>> = HashMap::new();
+        for ((format, version), reader) in &self.readers {
+            let under = match reader.native {
+                true => asked(py, {
+                    let snap = super::eligible::default_snap(&reader.io);
+                    snap.and_then(|snap| meta::Under::of(py, (format, version), &snap))
+                })?,
+                false => Some(None),
+            };
+            if let Some(under) = under {
+                readers.insert((format.clone(), version.clone()), under);
+            }
+        }
+        let cache = &self.cache;
+        let read = |i: usize| ahead(&units[i], &orders, &readers, cache);
+        Ok(py.detach(|| pool::each(units.len(), read)))
+    }
+
+    /// A unit the pool read ahead, made into its unit as `unit` makes it,
+    /// or None where it is dascore's to scan.
+    fn claimed(&mut self, unit: &Scan, ahead: Ahead) -> PyResult<Option<Unit<'py>>> {
+        let Ahead::Claimed(format, version, read) = ahead else {
+            return Ok(None);
+        };
+        let py = self.py;
+        let made = (|| -> PyResult<Option<Unit<'py>>> {
+            self.hinted(&format, &version)?;
+            match read {
+                Read::Unjudged => match open(self.py, &unit.abs) {
+                    Some(file) => self.read(file, &format, &version, &posix(&unit.abs), stat(unit)),
+                    None => Ok(None),
+                },
+                Read::Declined => Ok(None),
+                Read::Parsed(place, parsed) => {
+                    let opened = unit.abs.to_string_lossy();
+                    let found = meta::payloads(self.py, &mut self.cache, &opened, parsed)?;
+                    let at = (posix(&unit.abs), stat(unit));
+                    self.made(found, (&format, &version), place, (&at.0, at.1))
+                }
+            }
+        })();
+        Ok(asked(py, made)?.flatten())
+    }
+
+    /// The reader a unit's detection chose, hinted to the next files.
+    fn hinted(&mut self, format: &str, version: &str) -> PyResult<()> {
+        let reader = self.reader(format, version)?;
+        let hinted = reader
+            .hints
+            .then(|| (reader.input_type.clone(), reader.io.clone()));
+        if let Some((input_type, io)) = hinted {
+            self.hint.set_item(input_type, io)?;
+        }
+        Ok(())
+    }
+
     /// A walked unit read natively, or None where it is dascore's to scan.
     fn unit(&mut self, unit: &Scan) -> PyResult<Option<Unit<'py>>> {
         if !unit.abs.is_file() {
@@ -201,15 +401,8 @@ impl<'py> Ingest<'py> {
         let Detected::Format(format, version) = detected else {
             return Ok(None);
         };
-        let reader = self.reader(&format, &version)?;
-        let hinted = reader
-            .hints
-            .then(|| (reader.input_type.clone(), reader.io.clone()));
-        if let Some((input_type, io)) = hinted {
-            self.hint.set_item(input_type, io)?;
-        }
-        let stat = Some((unit.mtime_ns, unit.size_bytes));
-        self.read(file, &format, &version, &posix(&unit.abs), stat)
+        self.hinted(&format, &version)?;
+        self.read(file, &format, &version, &posix(&unit.abs), stat(unit))
     }
 
     /// A file a kernel reads, read under its format's default snap, or None
@@ -229,9 +422,23 @@ impl<'py> Ingest<'py> {
         }
         let snap = super::eligible::default_snap(&reader.io.clone())?;
         let found = meta::found(py, &mut self.cache, (format, version), &file, None, &snap)?;
+        let at = (shown, stat);
+        self.made(found, (format, version), stamp::Place::of(&file), at)
+    }
+
+    /// The unit of a file a kernel read, at `place`, shown and of the stat
+    /// given; None where it is dascore's to scan.
+    fn made(
+        &mut self,
+        found: Option<(Vec<meta::Found<'py>>, Warnings)>,
+        (format, version): (&str, &str),
+        place: stamp::Place,
+        (shown, stat): (&str, Option<(i64, i64)>),
+    ) -> PyResult<Option<Unit<'py>>> {
         let Some((patches, held)) = found else {
             return Ok(None);
         };
+        let snap = super::eligible::default_snap(&self.reader(format, version)?.io.clone())?;
         // a name the default snap gives that a patch cannot snap is dascore's
         // error to raise
         if !patches.iter().all(|p| snaps(p, &snap).unwrap_or(false)) || patches.is_empty() {
@@ -248,7 +455,7 @@ impl<'py> Ingest<'py> {
         };
         Ok(Some(Unit {
             record,
-            place: stamp::Place::of(&file),
+            place,
             patches,
             held,
             snap: snap_names(&snap)?,

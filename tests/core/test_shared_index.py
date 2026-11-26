@@ -9,6 +9,7 @@ through one SQLite, and the files are read by a third.
 import hashlib
 import json
 import multiprocessing
+import os
 import pickle
 import shutil
 import sqlite3
@@ -135,6 +136,39 @@ class TestFreshIndex:
         (tmp_path / INDEX).unlink()
         len(daso3.spool(tmp_path))
         assert _dump(tmp_path) == theirs
+
+    @pytest.mark.parametrize("others", [False, True], ids=["dasdae", "formats"])
+    def test_read_ahead(self, tmp_path, others):
+        """DASDAE files stating their distances in two units, which the
+        engine's pool reads only once the first file of each has been read,
+        and with a file of each other format a kernel reads, whose readers
+        the pool has not judged: equal tables, ids included, indexed on the
+        pool and on one thread, and no file scanned by dascore.
+        """
+        if others:
+            for name in NATIVE_FILES:
+                (tmp_path / name).hardlink_to(fetch(name))
+        patch = dascore.get_example_patch()
+        start = patch.get_coord("time").min()
+        for i in range(6):
+            moved = patch.update_coords(time_min=start + np.timedelta64(60 * i, "s"))
+            if i % 2:
+                moved = moved.set_units(distance="ft")
+            dascore.write(moved, tmp_path / f"p{i}.h5", "DASDAE")
+        _dascore(tmp_path)
+        theirs = _dump(tmp_path)
+        code = (
+            "import dascore, daso3\n"
+            "def refused(*args, **kwargs):\n"
+            "    raise AssertionError('a file was scanned by dascore')\n"
+            "dascore.scan = refused\n"
+            f"len(daso3.spool({str(tmp_path)!r}))\n"
+        )
+        for threads in ("4", "1"):
+            (tmp_path / INDEX).unlink()
+            env = {**os.environ, "DASO3_NUM_THREADS": threads}
+            subprocess.run([sys.executable, "-c", code], check=True, env=env)
+            assert _dump(tmp_path) == theirs, f"{threads} threads"
 
 
 class TestOpenTheOther:

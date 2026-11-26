@@ -6,13 +6,18 @@
 //! decoded as dascore's attr decoding decodes them, for the class its group
 //! names. A payload is validated by its class later: alone, into a
 //! `PatchMeta` (`metadata`), or with every other of its class (an update).
+//! The kernel's parse asks Python nothing but through its callbacks, so an
+//! update can run it on the pool (`parse`), its payloads made after
+//! (`payloads`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use daso3_core::io::h5::{Decline, File, Value};
 use daso3_core::io::kernels::dasdae::{self, DASDAE};
-use daso3_core::io::kernels::found::{Ctx, Field, Fields, Make, NameSet, Named, Snap, Then};
+use daso3_core::io::kernels::found::{
+    self, Ctx, Field, Fields, Make, NameSet, Named, SetOrder, Snap, Then, Units,
+};
 use daso3_core::io::kernels::{self, Kernel};
 use daso3_core::manager::CoordManager;
 use pyo3::prelude::*;
@@ -43,6 +48,8 @@ pub type Made<'py> = (Bound<'py, PyAny>, Named);
 pub struct Cache {
     /// Unit text as dascore spells it, None where it does not parse.
     spelled: HashMap<String, Option<Option<Arc<str>>>>,
+    /// The order Python iterates each set dascore holds, by its name.
+    sets: HashMap<String, Vec<String>>,
     /// Whether `parse_units` keeps a text.
     parses: HashMap<String, bool>,
     quantities: HashMap<String, Py<PyAny>>,
@@ -52,15 +59,16 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// Unit text as dascore spells it; declined where it does not parse.
-    fn spelled(&mut self, py: Python<'_>, text: &str) -> Result<Option<Arc<str>>, Decline> {
-        let found = self
-            .spelled
-            .entry(text.to_string())
-            .or_insert_with(|| crate::edge::units(&PyString::new(py, text)).ok());
-        found
-            .clone()
-            .ok_or_else(|| Decline::new(format!("units {text} do not parse")))
+    /// Unit text as dascore spells it, where it was asked already.
+    pub fn spelled_before(&self, text: &str) -> Option<Result<Option<Arc<str>>, Decline>> {
+        let found = self.spelled.get(text)?;
+        Some(unspelled(text, found.clone()))
+    }
+
+    /// The order Python iterates a set in, where it was asked already.
+    pub fn ordered_before(&self, set: NameSet<'_>) -> Option<Vec<String>> {
+        let NameSet::Held(name) = set;
+        self.sets.get(name).cloned()
     }
 
     /// Whether `parse_units` keeps a text: whether it reads as units.
@@ -173,6 +181,101 @@ impl Cache {
     }
 }
 
+/// Unit text spelled, or declined where it does not parse.
+fn unspelled(text: &str, found: Option<Option<Arc<str>>>) -> Result<Option<Arc<str>>, Decline> {
+    found.ok_or_else(|| Decline::new(format!("units {text} do not parse")))
+}
+
+/// What a kernel reads a file's metadata under: its reader's snap as the
+/// kernel takes it, and the `max_shift` and `max_index_runs` in force.
+pub struct Under {
+    kernel: &'static dyn Kernel,
+    snap: Snapped,
+    max_shift: (f64, String),
+    limit: usize,
+}
+
+enum Snapped {
+    Dasdae(dasdae::Snap),
+    Found(Snap),
+}
+
+impl Under {
+    /// What the reader `(format, version)` reads under `snap`; None where
+    /// no kernel stands for it or its kernel takes no such snap.
+    pub fn of(
+        py: Python<'_>,
+        reader: (&str, &str),
+        snap: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Under>> {
+        let Some(kernel) = kernels::kernel(reader.0, reader.1) else {
+            return Ok(None);
+        };
+        let snap = match kernel.name() == DASDAE.name() {
+            true => dasdae_snap(snap)?.map(Snapped::Dasdae),
+            false => snap_of(snap)?.map(Snapped::Found),
+        };
+        let Some(snap) = snap else {
+            return Ok(None);
+        };
+        Ok(Some(Under {
+            kernel,
+            snap,
+            max_shift: max_shift(py)?,
+            limit: crate::py::max_index_runs(py)?,
+        }))
+    }
+}
+
+/// A file's metadata as its kernel parsed it, none of it Python's yet.
+pub enum Parsed {
+    Groups(Vec<dasdae::Group>),
+    /// The patches, the snap warnings and whether the shared attrs drop
+    /// those no class holds.
+    Found(found::Found, Vec<(String, String)>, bool),
+}
+
+/// A file's metadata as its kernel parses it under `under`, of `keys` only
+/// where the reader reads by key, units spelled and sets ordered as the
+/// callers say; None where the kernel declines the file.
+pub fn parse(
+    file: &File,
+    keys: Option<&HashSet<String>>,
+    under: &Under,
+    units: &mut Units<'_>,
+    sets: &mut SetOrder<'_>,
+) -> Option<Parsed> {
+    match &under.snap {
+        Snapped::Dasdae(snap) => {
+            let shift = dasdae::Shift {
+                max_shift: under.max_shift.0,
+                limit: under.limit,
+            };
+            dasdae::metadata(file, keys, *snap, shift, units)
+                .ok()
+                .map(Parsed::Groups)
+        }
+        Snapped::Found(snap) => {
+            let mut ctx = Ctx {
+                snap: snap.clone(),
+                max_shift: under.max_shift.0,
+                max_shift_text: under.max_shift.1.clone(),
+                limit: under.limit,
+                units,
+                sets,
+                kept: vec![],
+                held: false,
+            };
+            let found = kernels::found(under.kernel, file, &mut ctx).ok()?;
+            Some(Parsed::Found(
+                found,
+                std::mem::take(&mut ctx.kept),
+                ctx.held,
+            ))
+        }
+    }
+}
+
 /// The patches of a file the reader `(format, version)` stands for, of
 /// `keys` only where the reader reads by key, and the warnings reading them
 /// gives; None where the kernel declines the file, or dascore's reader would
@@ -185,10 +288,58 @@ pub fn found<'py>(
     keys: Option<&HashSet<String>>,
     snap: &Bound<'py, PyAny>,
 ) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
-    match kernels::kernel(reader.0, reader.1) {
-        Some(k) if k.name() == DASDAE.name() => dasdae_found(py, cache, file, keys, snap),
-        Some(k) => kernel_found(py, cache, k, file, snap),
+    let Some(under) = Under::of(py, reader, snap)? else {
+        return Ok(None);
+    };
+    let parsed = {
+        let Cache { spelled, sets, .. } = &mut *cache;
+        let mut units = |text: &str| {
+            let found = spelled
+                .entry(text.to_string())
+                .or_insert_with(|| crate::edge::units(&PyString::new(py, text)).ok());
+            unspelled(text, found.clone())
+        };
+        let mut order = |set: NameSet<'_>| {
+            let NameSet::Held(name) = set;
+            if let Some(order) = sets.get(name) {
+                return Ok(order.clone());
+            }
+            let order = set_order(py, set)?;
+            sets.insert(name.to_string(), order.clone());
+            Ok(order)
+        };
+        parse(file, keys, &under, &mut units, &mut order)
+    };
+    match parsed {
+        Some(parsed) => payloads(py, cache, &file.path.to_string_lossy(), parsed),
         None => Ok(None),
+    }
+}
+
+/// A file's parsed metadata made into the payloads its reader validates,
+/// and the warnings making them gives; `place` is where the file is, as
+/// warnings name it. None where dascore's reader would raise on it.
+pub fn payloads<'py>(
+    py: Python<'py>,
+    cache: &mut Cache,
+    place: &str,
+    parsed: Parsed,
+) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
+    match parsed {
+        Parsed::Groups(groups) => {
+            let mut out = vec![];
+            for group in groups {
+                match dasdae_group(py, cache, group) {
+                    Ok(Some(found)) => out.push(found),
+                    // dascore's reader raises on this group, or the kernel declines it
+                    _ => return Ok(None),
+                }
+            }
+            Ok(Some((out, vec![])))
+        }
+        Parsed::Found(found, kept, drops_unheld) => {
+            kernel_made(py, cache, place, found, kept, drops_unheld)
+        }
     }
 }
 
@@ -319,41 +470,16 @@ pub fn max_shift(py: Python<'_>) -> PyResult<(f64, String)> {
     Ok((shift.extract()?, shift.str()?.to_string()))
 }
 
-/// A kernel's patches of a file, or None where it declines the file or
-/// dascore's reader would raise on it.
-fn kernel_found<'py>(
+/// A kernel's parsed patches of the file at `place` made into payloads, or
+/// None where dascore's reader would raise on them.
+fn kernel_made<'py>(
     py: Python<'py>,
     cache: &mut Cache,
-    kernel: &dyn Kernel,
-    file: &File,
-    snap: &Bound<'py, PyAny>,
+    place: &str,
+    found: found::Found,
+    kept: Vec<(String, String)>,
+    drops_unheld: bool,
 ) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
-    let Some(snap) = snap_of(snap)? else {
-        return Ok(None);
-    };
-    let (shift, shift_text) = max_shift(py)?;
-    let limit = crate::py::max_index_runs(py)?;
-    let found = {
-        let mut units = |text: &str| cache.spelled(py, text);
-        let mut sets = |set: NameSet<'_>| set_order(py, set);
-        let mut ctx = Ctx {
-            snap,
-            max_shift: shift,
-            max_shift_text: shift_text,
-            limit,
-            units: &mut units,
-            sets: &mut sets,
-            kept: vec![],
-            held: false,
-        };
-        // attached: units are dascore's to spell
-        match kernels::found(kernel, file, &mut ctx) {
-            Ok(found) => (found, std::mem::take(&mut ctx.kept), ctx.held),
-            Err(_) => return Ok(None),
-        }
-    };
-    let (found, kept, drops_unheld) = found;
-    let place = file.path.to_string_lossy().to_string();
     let mut held: Warnings = vec![];
     let made = (|| -> PyResult<Option<Vec<Found<'py>>>> {
         let Some(mut shared) = dict_of(py, cache, &found.shared)? else {
@@ -518,41 +644,6 @@ fn dasdae_snap(snap: &Bound<'_, PyAny>) -> PyResult<Option<dasdae::Snap>> {
         return Ok(Some(dasdae::Snap::Off));
     }
     Ok(None)
-}
-
-/// The patch groups of a DASDAE file, as dascore's `get_metadata` reads
-/// them (of `keys` only, where given), or None where the kernel declines
-/// the file or dascore's reader would raise on a group.
-fn dasdae_found<'py>(
-    py: Python<'py>,
-    cache: &mut Cache,
-    file: &File,
-    keys: Option<&HashSet<String>>,
-    snap: &Bound<'py, PyAny>,
-) -> PyResult<Option<(Vec<Found<'py>>, Warnings)>> {
-    let Some(snap) = dasdae_snap(snap)? else {
-        return Ok(None);
-    };
-    let shift = dasdae::Shift {
-        max_shift: max_shift(py)?.0,
-        limit: crate::py::max_index_runs(py)?,
-    };
-    let groups = {
-        let mut units = |text: &str| cache.spelled(py, text);
-        match dasdae::metadata(file, keys, snap, shift, &mut units) {
-            Ok(groups) => groups,
-            Err(_) => return Ok(None),
-        }
-    };
-    let mut out = vec![];
-    for group in groups {
-        match dasdae_group(py, cache, group) {
-            Ok(Some(found)) => out.push(found),
-            // dascore's reader raises on this group, or the kernel declines it
-            _ => return Ok(None),
-        }
-    }
-    Ok(Some((out, vec![])))
 }
 
 /// One group's attrs payload, as `_get_metadata_from_group` decodes it.

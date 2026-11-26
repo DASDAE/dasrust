@@ -101,6 +101,27 @@ pub struct Orders {
 /// where the order is dascore's to walk.
 type Order = (Option<String>, Option<Py<PyAny>>, Option<Vec<Step>>);
 
+/// A file's extension, as detection orders know it.
+pub fn extension(local: &std::path::Path) -> Option<String> {
+    local
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .map(String::from)
+}
+
+/// Walk detection steps over an open file, the interpreter not needed.
+pub fn walked(file: &File, steps: &[Step]) -> Detected {
+    for step in steps {
+        match walk(file, std::slice::from_ref(step)) {
+            Found::Format(name, version) => return Detected::Format(name, version),
+            Found::Unknown => continue,
+            Found::Dascore(_) => return Detected::Dascore,
+        }
+    }
+    Detected::Unknown
+}
+
 impl Orders {
     /// Walk the detection order of a file of a scan, `hint` the readers its
     /// earlier files chose.
@@ -111,11 +132,22 @@ impl Orders {
         local: &std::path::Path,
         hint: &Bound<'_, PyDict>,
     ) -> PyResult<Detected> {
-        let ext = local
-            .extension()
-            .and_then(|e| e.to_str())
-            .filter(|e| !e.is_empty())
-            .map(String::from);
+        let found = match self.steps(py, extension(local), hint)? {
+            Some(steps) => py.detach(|| walked(file, steps)),
+            None => Detected::Dascore,
+        };
+        Ok(found)
+    }
+
+    /// The steps of the detection order of files of an extension, `hint`
+    /// the readers a scan's earlier files chose; None where the order is
+    /// dascore's to walk.
+    pub fn steps(
+        &mut self,
+        py: Python<'_>,
+        ext: Option<String>,
+        hint: &Bound<'_, PyDict>,
+    ) -> PyResult<Option<&[Step]>> {
         let hinted = hint.get_item("file")?;
         let same = |h: &Option<Py<PyAny>>| match (h, &hinted) {
             (None, None) => true,
@@ -131,17 +163,7 @@ impl Orders {
                 self.known.len() - 1
             }
         };
-        let Some(steps) = &self.known[at].2 else {
-            return Ok(Detected::Dascore);
-        };
-        for step in steps {
-            match py.detach(|| walk(file, std::slice::from_ref(step))) {
-                Found::Format(name, version) => return Ok(Detected::Format(name, version)),
-                Found::Unknown => continue,
-                Found::Dascore(_) => return Ok(Detected::Dascore),
-            }
-        }
-        Ok(Detected::Unknown)
+        Ok(self.known[at].2.as_deref())
     }
 }
 

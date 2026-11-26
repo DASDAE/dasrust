@@ -204,7 +204,9 @@ Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
 A spool set to the lazy backend (`set_backend("lazy")`) hands out daso3's lazy patches stating that backend, unread, as dascore's are, and `load` reads them onto the backend it computes on in both. An operation that computes data (`abs`, `pass_filter`, `mean`) reads such a patch and gives a patch in memory of the backend computed on, where dascore's records the step lazily, keeping the lazy backend, or refuses one it cannot run lazily with `LazyOperationError` unless its `numpy_fallback` setting allows the read. Windows (`select`) stay lazy in both. Computing lazily is phase K's (`docs/design/processing-compat.md` §5).
 
-Test: `tests/lazy/test_deviations.py::TestLazyBackend`.
+A `lazy[daso3]` patch with the engine's steps chained on it, set to a lazy backend computing elsewhere (`"lazy"`, `"lazy[jax]"`), runs its chain then and is a patch in memory of the backend computed on, where dascore's lazy patch keeps its pending steps: daso3's lazy array holds stored windows, not the engine's steps (H3, for Derrick).
+
+Tests: `tests/lazy/test_deviations.py::TestLazyBackend`; the chain, `tests/test_default_backend.py::TestLazyDaso3::test_a_chain_set_to_another_lazy_backend_runs`.
 
 ### A lazy array fills once and holds its array read-only
 

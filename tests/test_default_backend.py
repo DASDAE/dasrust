@@ -13,10 +13,12 @@ import numpy as np
 import pytest
 from dascore.backends import LazyBackend, NumpyBackend, get_backend
 from dascore.config import config_context
+from dascore.lazy.array import LazyArray as DascoreLazyArray
 
 import daso3
 from boundary import both
 from daso3 import _engine
+from daso3.backend import Daso3Backend
 
 DASO3 = get_backend("daso3")
 LAZY_DASO3 = get_backend("lazy[daso3]")
@@ -49,12 +51,23 @@ def plain(files):
     )
 
 
+def counts():
+    """The engine's counts, the lazy arrays' reads among them."""
+    return _engine.kernel_counts() | {"reads": _engine.lazy_reads()}
+
+
 def counted(f):
     """What `f` returns, and the engine's counts it moved."""
-    before = _engine.kernel_counts()
+    before = counts()
     out = f()
-    after = _engine.kernel_counts()
+    after = counts()
     return out, {k: after[k] - before[k] for k in after if after[k] != before[k]}
+
+
+class Fast(Daso3Backend):
+    """daso3's backend under another name."""
+
+    name = "h3_fast"
 
 
 class TestDefault:
@@ -181,6 +194,33 @@ class TestLazyDaso3:
         assert files.set_backend("lazy").backend == LazyBackend()
         out, counts = counted(lambda: files.set_backend("daso3")[0])
         assert counts["fills"] == 1 and out.backend == DASO3
+
+    def test_a_backend_made_from_daso3s(self, files):
+        """A backend subclassing daso3's reads, its lazy one keeps unread."""
+        out = files[0].set_backend(Fast())
+        assert out.backend == Fast() and counted(lambda: np.asarray(out.data))[1] == {}
+        lazy, counts = counted(lambda: files.set_backend("lazy[h3_fast]")[0])
+        assert counts == {} and str(lazy.backend) == "lazy[h3_fast]"
+        assert lazy.load().backend == Fast()
+
+    def test_dascores_lazy_array_stays_unread(self, tmp_path):
+        """A dascore lazy array set to lazy[daso3] stays dascore's, unread."""
+        theirs = written(dascore, tmp_path).set_backend("lazy")[0]
+        out = daso3.Patch(theirs).set_backend("lazy[daso3]")
+        assert type(out._data) is DascoreLazyArray and out.backend == LAZY_DASO3
+        assert theirs.set_backend("lazy[daso3]").backend == LAZY_DASO3
+        expected = theirs.load().data
+        np.testing.assert_array_equal(np.asarray(out.load().data), expected)
+
+    def test_a_chain_set_to_another_lazy_backend_runs(self, files):
+        """A chained patch set to "lazy" runs its chain onto numpy, where
+        dascore's keeps the steps lazy (docs/deviations.md).
+        """
+        chained = files[0].abs()
+        out, counts = counted(lambda: chained.set_backend("lazy"))
+        assert counts["runs"] == 1 and out.backend == NumpyBackend()
+        expected = files.set_backend(None)[0].abs().data
+        np.testing.assert_array_equal(out.data, expected)
 
     def test_operations_chain_in_the_engine(self, files):
         """Operations on a lazy[daso3] patch chain, and load in one run."""

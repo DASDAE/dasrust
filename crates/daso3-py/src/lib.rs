@@ -52,6 +52,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<spool::Stub>()?;
     m.add_class::<spool::Patches>()?;
     m.add_class::<spool::Split>()?;
+    m.add_class::<spool::DirectoryIndexer>()?;
     m.add_function(wrap_pyfunction!(coord::coord_new, m)?)?;
     m.add_function(wrap_pyfunction!(coord::concat_coords, m)?)?;
     m.add_function(wrap_pyfunction!(coord::get_coord, m)?)?;

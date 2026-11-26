@@ -102,6 +102,7 @@ impl Directory {
     fn with<T>(&self, f: impl FnOnce(&Conn, &mut Meta) -> Result<T>) -> Result<T> {
         let mut guard = locked(&self.db);
         let (conn, meta) = &mut *guard;
+        conn.check_open()?;
         f(conn, meta)
     }
 
@@ -113,6 +114,7 @@ impl Directory {
     /// Run `f` in one write transaction.
     pub fn write<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> Result<T>) -> Result<T> {
         let mut guard = locked(&self.db);
+        guard.0.check_open()?;
         self.revision.fetch_add(1, Ordering::Relaxed);
         guard.0.transaction(f)
     }
@@ -166,8 +168,12 @@ impl Directory {
     }
 
     pub fn path(&self) -> PathBuf {
-        self.with(|conn, _| Ok(conn.path.clone()))
-            .expect("the path is always there")
+        locked(&self.db).0.path.clone()
+    }
+
+    /// Close the index file; every view of the base then refuses its reads.
+    pub fn close(&self) -> Result<()> {
+        locked(&self.db).0.close()
     }
 
     /// A file row's stored path against the root, as `resolve_against_root`
@@ -193,7 +199,7 @@ impl Directory {
     }
 
     pub fn read_only(&self) -> bool {
-        self.with(|conn, _| Ok(conn.read_only)).unwrap_or(false)
+        locked(&self.db).0.read_only
     }
 
     /// The distinct texts an attr holds, for a pattern matched at the edge.

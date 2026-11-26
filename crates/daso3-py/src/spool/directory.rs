@@ -483,6 +483,28 @@ pub fn spool_update<'py>(
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
         return super::backend::keep(spool, fresh);
     }
+    update_index(py, dir, paths, progress, client, retry_unreadable, on_error)?;
+    let view = View::new(s.view.base.clone(), Spec::default());
+    let mut fresh = State::new(view, s.source.clone(), PyTuple::empty(py).unbind());
+    let _ = s
+        .resolver
+        .get()
+        .map(|r| fresh.resolver.set(r.clone_ref(py)));
+    fresh.indexer = s.indexer.clone();
+    spool_of(spool, fresh)
+}
+
+/// Bring a directory's index up to date: the update `Spool.update` and its
+/// indexer's run.
+pub fn update_index<'py>(
+    py: Python<'py>,
+    dir: &Directory,
+    paths: Option<Bound<'py, PyAny>>,
+    progress: Maybe<'py>,
+    client: Option<Bound<'py, PyAny>>,
+    retry_unreadable: bool,
+    on_error: Maybe<'py>,
+) -> PyResult<()> {
     let progress = progress.or(PyString::new(py, "standard").into_any());
     let progress =
         python!(py, "dascore.utils.progress", "validate_progress_level")?.call1((progress,))?;
@@ -507,14 +529,7 @@ pub fn spool_update<'py>(
         retry: retry_unreadable,
         ext: None,
     };
-    update::update(dir, &opts, &mut host).map_err(|e| to_py(py, e, None))?;
-    let view = View::new(s.view.base.clone(), Spec::default());
-    let fresh = State::new(view, s.source.clone(), PyTuple::empty(py).unbind());
-    let _ = s
-        .resolver
-        .get()
-        .map(|r| fresh.resolver.set(r.clone_ref(py)));
-    spool_of(spool, fresh)
+    update::update(dir, &opts, &mut host).map_err(|e| to_py(py, e, None))
 }
 
 /// A file spool's path as Python names it: a URI as the UPath it was

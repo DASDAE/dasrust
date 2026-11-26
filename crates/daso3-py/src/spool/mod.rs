@@ -10,6 +10,7 @@ mod fill;
 mod frame;
 pub(crate) mod host;
 mod indexed;
+mod indexer;
 mod iterate;
 mod load;
 mod memory;
@@ -38,6 +39,7 @@ use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 use crate::errors::{dascore, to_py};
 use daso3_core::pool::locked;
 
+pub use indexer::DirectoryIndexer;
 pub use memory::Live;
 pub use pickle::spool_restore;
 pub use split::Split;
@@ -62,6 +64,8 @@ pub struct State {
     frame: OnceLock<Py<PyAny>>,
     /// dascore's reader of the directory's files, made once per base.
     resolver: Arc<OnceLock<Py<PyAny>>>,
+    /// The directory's indexer, made once per base, so its views share it.
+    indexer: Arc<OnceLock<Py<PyAny>>>,
     /// A selector dascore judges only once the rows are asked for, which
     /// failed; every read of the rows raises it.
     pub failed: Option<Py<PyAny>>,
@@ -111,6 +115,7 @@ impl State {
             residuals,
             frame: OnceLock::new(),
             resolver: Arc::new(OnceLock::new()),
+            indexer: Arc::new(OnceLock::new()),
             failed: None,
             warned: Arc::new(Mutex::new(vec![])),
             viewed: Arc::new(AtomicBool::new(false)),
@@ -176,6 +181,7 @@ impl State {
             residuals: residuals.unwrap_or_else(|| self.residuals.clone_ref(py)),
             frame: OnceLock::new(),
             resolver: self.resolver.clone(),
+            indexer: self.indexer.clone(),
             failed: self.failed.as_ref().map(|e| e.clone_ref(py)),
             warned: self.warned.clone(),
             viewed: self.viewed.clone(),
@@ -579,6 +585,7 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
             wrap_pyfunction!(riders::unresolved_coords, py)?,
         ),
         ("backend", wrap_pyfunction!(backend::spool_backend, py)?),
+        ("indexer", wrap_pyfunction!(indexer::spool_indexer, py)?),
     ] {
         ns.set_item(name, property.call1((getter,))?)?;
         defined.push(name);

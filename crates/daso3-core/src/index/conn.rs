@@ -27,6 +27,8 @@ pub struct Conn {
     pub read_only: bool,
     /// Write statements and rollbacks run, for the metadata cache.
     pub writes: u64,
+    /// Set by `close`: the file is released, and nothing more is asked of it.
+    pub closed: bool,
 }
 
 impl Conn {
@@ -48,6 +50,7 @@ impl Conn {
             path: path.to_path_buf(),
             read_only,
             writes: 0,
+            closed: false,
         };
         out.ensure_schema(fresh)?;
         Ok(out)
@@ -223,6 +226,24 @@ impl Conn {
         Ok(())
     }
 
+    /// Release the file, as dascore's indexer closes its connection.
+    pub fn close(&mut self) -> Result<()> {
+        let open = std::mem::replace(&mut self.conn, Connection::open_in_memory()?);
+        self.closed = true;
+        open.close().map_err(|(_, e)| e.into())
+    }
+
+    /// Refuse a closed connection.
+    pub fn check_open(&self) -> Result<()> {
+        match self.closed {
+            false => Ok(()),
+            true => Err(Error::text(
+                Kind::InvalidIndex,
+                format!("The index {} is closed.", self.path.display()),
+            )),
+        }
+    }
+
     /// Run `f` in one write transaction, committing what it did, or rolling
     /// it back where it fails.
     pub fn transaction<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
@@ -351,5 +372,23 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn a_closed_index_releases_its_file_and_refuses() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let mut conn = Conn::open(&path, false, &fresh).unwrap();
+        conn.close().unwrap();
+        let e = conn.check_open().unwrap_err();
+        assert_eq!(e.kind, Kind::InvalidIndex);
+        assert!(e.message().ends_with("is closed."));
+        // the connection left holds no file
+        assert!(conn.conn.path().is_none_or(str::is_empty));
     }
 }

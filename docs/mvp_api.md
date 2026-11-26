@@ -36,7 +36,8 @@ The other processing methods are attached too and measured. Failures are listed,
 
 **Spool**
 - Construction: `spool(path | list of paths | patch | list of patches | spool, index=None, **kwargs)`: an index path (a directory indexed there, or with no directory the index opened read-only), and a path's `snap`, `file_format` and `file_version`.
-- Methods: `select` (explicit windows too), `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, and the properties `unresolved_coords` and `backend`.
+- Methods: `select` (explicit windows too), `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, and the properties `unresolved_coords`, `backend` and `indexer`.
+- Indexer: a directory spool's, over daso3's index, with dascore's public members (its paths and decode, update, first update and close).
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
 **Backends**, dascore's model at the pin (#1737):

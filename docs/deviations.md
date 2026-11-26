@@ -40,6 +40,18 @@ A glob selecting string labels (a string coordinate's `select`, a spool's string
 
 Test: `tests/core/test_deviations.py::TestGlobs`.
 
+### float16 and float128 coordinates hold values only
+
+A float16 or float128 coordinate holds its values, indexing and id; selecting on one, or computing with it, raises NotImplementedError ("daso3 coordinates of dtype float16 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). dascore computes with both (Derrick, 2026-11-26: out of scope).
+
+Tests: `tests/core/test_h2.py::TestLogged::test_float16_coordinates_hold_values_only`, `::test_float128_scalars_refused`.
+
+### `datetime` ends make a datetime64 grid
+
+`get_coord(start=datetime.datetime(...), stop=..., step=datetime.timedelta(...))` builds the `datetime64[ns]` grid numpy's nanosecond scalars of the same instants give, and `timedelta` ends a `timedelta64[ns]` one; dascore keeps a grid of the Python objects (object dtype), whose labels print as Python's (Derrick, 2026-11-26).
+
+Test: `tests/core/test_h2.py::TestDatetimeEnds`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -53,6 +65,20 @@ Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction
 `cm._x` for a name the manager does not hold raises `AttributeError` with "dascore private `_x` is not provided by daso3" where dascore's names the coordinates it holds, so a dascore path reaching a private name daso3 lacks says which. A private coordinate the manager holds is returned, as in dascore.
 
 Test: `tests/core/test_deviations.py::TestManager::test_unknown_private_says_so`.
+
+### `merge_coord_managers` merges into dascore's managers
+
+dascore's `dascore.utils.coordmanager.merge_coord_managers` builds dascore's manager and coordinates from daso3's; daso3 does not wrap it (Derrick, 2026-11-26: out of scope).
+
+Test: `tests/core/test_h2.py::TestLogged::test_merge_coord_managers_is_dascores`.
+
+## Patches
+
+### A patch never equals another library's
+
+`Patch.equals`, and `==`, between a daso3 patch and a dascore one is False whatever they hold, since their managers and attrs compare by class. A dascore reader's own output is dascore's patch, so dascore's tests comparing it with a daso3 patch fail under the swap (Derrick, 2026-11-26: a swap artefact).
+
+Test: `tests/core/test_h2.py::TestLogged::test_equals_across_libraries`.
 
 ## Errors and warnings
 

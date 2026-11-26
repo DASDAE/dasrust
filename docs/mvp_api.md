@@ -62,6 +62,15 @@ daso3 sits in that model as a reader, not as a backend: its patches state no bac
 - `xarray.index`: dascore's `CoordIndex` and `CoordTransform`, serving daso3's coordinates;
 - the `.dc` accessor, through daso3's patches.
 
+## Out of scope
+
+Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
+- `merge_coord_managers`, dascore's helper, which merges into dascore's managers;
+- `Patch.equals` across libraries: a daso3 patch never equals a dascore one;
+- float16 and float128 coordinates beyond their values, indexing and ids.
+
+`get_coord` takes `datetime.datetime` and `timedelta` ends as numpy's nanosecond scalars (a datetime64 grid, logged). `isinstance` against dascore's classes waits for the interfaces plan.
+
 ## Deferred
 
 - **Inventory:** `Inventory`, `get_example_inventory`, and the spool verbs `attach_inventory`, `conform_to_inventory`, `remove_inventory`, `enrich`, `expand_by` and `cut`.

@@ -4,6 +4,7 @@ daso3 with dascore at the pin, through the public names they reach.
 """
 
 import copy
+import datetime as dt
 import tempfile
 import types
 from pathlib import Path
@@ -11,9 +12,10 @@ from pathlib import Path
 import dascore
 import numpy as np
 import pytest
+from dascore.utils.coordmanager import merge_coord_managers
 
 import daso3
-from boundary import both
+from boundary import assert_same, both, run
 
 
 def _folder(dc, tmp_path, count=2) -> Path:
@@ -490,3 +492,56 @@ class TestObspy:
         pytest.importorskip("obspy")
         stream = dascore.get_example_patch().io.to_obspy()
         both(lambda dc: dc.io.obspy_to_patch(stream))
+
+
+class TestDatetimeEnds:
+    """`get_coord` takes `datetime` and `timedelta` ends as numpy's (deviation)."""
+
+    @pytest.mark.parametrize(
+        "ends",
+        [
+            ("2017-09-18T01", "2017-09-18T02", dt.timedelta(minutes=1)),
+            (dt.timedelta(0), dt.timedelta(hours=1), dt.timedelta(minutes=1)),
+        ],
+    )
+    def test_as_nanoseconds(self, ends):
+        """The grid is the one numpy's nanosecond scalars give in dascore."""
+        start, stop, step = (
+            dt.datetime.fromisoformat(x) if isinstance(x, str) else x for x in ends
+        )
+        scalar = {dt.datetime: np.datetime64, dt.timedelta: np.timedelta64}
+        expected = run(
+            dascore.get_coord,
+            **{
+                k: scalar[type(v)](v, "ns")
+                for k, v in dict(start=start, stop=stop, step=step).items()
+            },
+        )
+        assert_same(expected, run(daso3.get_coord, start=start, stop=stop, step=step))
+
+
+class TestLogged:
+    """The scope items Derrick left out, as they stand (docs/deviations.md)."""
+
+    def test_float16_coordinates_hold_values_only(self):
+        """A float16 coordinate holds its values; selecting on it is refused."""
+        coord = daso3.get_coord(data=np.arange(5, dtype="float16"))
+        assert coord.values.dtype == np.float16 and len(coord.data_id) == 32
+        with pytest.raises(NotImplementedError, match="float16 support values"):
+            coord.select((1, 3))
+
+    def test_float128_scalars_refused(self):
+        """A float128 number is not read."""
+        ends = (np.float128(x) for x in (0, 5, 1))
+        with pytest.raises(TypeError, match="float128 scalars"):
+            daso3.get_coord(**dict(zip(("start", "stop", "step"), ends, strict=True)))
+
+    def test_merge_coord_managers_is_dascores(self):
+        """The dascore helper merges daso3's managers into its own."""
+        coords = daso3.get_example_patch().coords
+        merged = merge_coord_managers([coords, coords], dim="time")
+        assert type(merged) is dascore.core.CoordManager
+
+    def test_equals_across_libraries(self):
+        """A patch never equals another library's, whatever they hold."""
+        assert not daso3.get_example_patch().equals(dascore.get_example_patch())

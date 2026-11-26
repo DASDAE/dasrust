@@ -1554,6 +1554,29 @@ fn known_keyword(key: &Bound<'_, PyAny>) -> PyResult<()> {
     Err(PyTypeError::new_err(msg))
 }
 
+/// A `datetime` or `timedelta` end or step as numpy's nanosecond scalar of
+/// it, where dascore keeps a grid of Python objects (docs/deviations.md).
+fn time_end_in<'py>(
+    key: &Bound<'py, PyAny>,
+    value: Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    if !matches!(
+        key.extract::<&str>()?,
+        "start" | "min" | "stop" | "max" | "step"
+    ) {
+        return Ok(value);
+    }
+    let scalar = if value.is_instance(python!(py, "datetime", "datetime")?)? {
+        "datetime64"
+    } else if value.is_instance(python!(py, "datetime", "timedelta")?)? {
+        "timedelta64"
+    } else {
+        return Ok(value);
+    };
+    numpy(py)?.getattr(scalar)?.call1((value, "ns"))
+}
+
 /// `get_coord(**kwargs)`, Nones left out; a coordinate given as data comes
 /// back as the same object.
 pub fn get_coord_with<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
@@ -1562,7 +1585,7 @@ pub fn get_coord_with<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, P
     for (key, value) in kwargs.iter() {
         known_keyword(&key)?;
         if !value.is_none() {
-            given.set_item(key, value)?;
+            given.set_item(&key, time_end_in(&key, value)?)?;
         }
     }
     let req = request_in(&given, None, false)?;

@@ -66,6 +66,7 @@ Each kernel takes `(processor, data, **plan)`, the plan dascore's `get_metadata`
 | `fillna` | NaN, and infinities where asked, replaced by the value cast to the data's float; data with nothing to fill handed back as they are and as they lie (so dascore records nothing for values already made, as for its own kernel) | bit for bit |
 | `where` (a condition of the data's shape, aligned already; a Python number or a patch of the data's float) | the data where the condition holds, the other elsewhere: float64 for a Python number, which numpy reads as a float64 array of no axes; laid out as numpy's iterator lays it (order K over the operands: the axes they order alike kept so, C order where they conflict) | bit for bit |
 | `velocity_to_strain_rate` (order 2) | `differentiate`'s gradient along distance of every `step_multiple / 2`-th sample, the step times the spacing, as dascore's `_strided_diff` runs numpy's | bit for bit |
+| `velocity_to_strain_rate_edgeless` | the difference of samples `step_multiple` apart along distance in the data's float, divided by the gauge length (a float64 step, so float32 data become float64, as numpy's do), in one pass over the input's layout, its finite check in it (`Step::Staggered`, K6) | bit for bit |
 | `convert_units`, `simplify_units`, `radians_to_strain` | the products and sums with scalars in turn (`(x * m1 + add) * m2`; `x * factor`; `x * const * factor`), each numpy's in its precision: a Python number in the data's float, a float64 scalar in float64 from there on, so float32 data become float64 as numpy's do; one pass, its finite check in it | bit for bit |
 | `idft` (one axis) | dascore's plan: divided by the step (times its reciprocal, as numpy divides by a real promoted to complex), uncentred where two-sided, cut or padded with zeros to the size it states, the inverse FFT (realfft's complex-to-real, the imaginary parts a real signal's spectrum lacks ignored as scipy ignores them, or rustfft's) times 1/size, trimmed of `dft`'s padding | within the FFT bound |
 
@@ -122,7 +123,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 
 **Order of the to-do rows.** By how often a processing chain uses an operation, then by cost per sample, dearest first. A chain over raw DAS data starts by converting what the data are (strain rate from velocity, strain from phase, units), then resamples, mutes and smooths; spectral analyses (whitening, correlation, slope filters, STFTs) end their chains, as their results are spectra or lags; reductions end them too. Uses in dascore's own guides and recipes (`docs/`, outside the API pages) bear the order out where they count: `whiten` 6, `fill_gaps` 6, `slope_filter` 4, `correlate` 4, `convert_units` 4, `velocity_to_strain_rate` 2 and `_edgeless` 3, `median_filter`, `savgol_filter`, `gaussian_filter`, `hampel_filter`, `interpolate` and `median` 2 each, `resample` and `stft` 1, against `select` 76, `pass_filter` 33, `detrend` 15, `dft` 8 and `taper` and `decimate` 7 each, which the engine computes. Each batch is a family, in this order.
 
-### kernel (done): 28
+### kernel (done): 29
 
 | operation | class | note |
 |---|---|---|
@@ -133,10 +134,11 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `differentiate`, `integrate` | `Differentiate`, `Integrate` | §3; strided lanes a row at a time (batch 1), but a definite integral's |
 | `taper`, `roll`, `abs`, `fillna`, `where` | `Taper`, `Roll`, `Abs`, `Fillna`, `Where` | §3; strided `taper` and `roll` a row at a time (batch 1) |
 | `velocity_to_strain_rate` (order 2) | `VelocityToStrainRate` | batch 1 |
+| `velocity_to_strain_rate_edgeless` | `VelocityToStrainRateEdgeless` | batch 1's last row (K6) |
 | `convert_units`, `simplify_units`, `radians_to_strain` | `ConvertUnits`, `SimplifyUnits`, `RadiansToStrain` | batch 1; one product a chain step only |
 | `window(...)` blends and reductions | `Windowed`, `WindowReduce` | §5 |
 
-### kernel (to do): 45 classes, in order (rows 1, 2 and 4 done in batch 1)
+### kernel (to do): 44 classes, in order (batch 1 done: rows 1, 2 and 4 in K5, row 3 in K6)
 
 | # | batch (family) | operations (class) | the engine's work |
 |---|---|---|---|

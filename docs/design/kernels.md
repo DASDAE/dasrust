@@ -151,7 +151,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `median_filter`, `hampel_filter`, `gaussian_filter`, `savgol_filter`, `notch_filter` | `MedianFilter`, `HampelFilter`, `GaussianFilter`, `SavgolFilter`, `NotchFilter` | batch 4 (K7); `savgol_filter`'s float32 refits scipy's |
 | `window(...)` blends and reductions | `Windowed`, `WindowReduce` | §5 |
 
-### kernel (to do): 21 classes, in order (batches 1 to 4 and 6 done: rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7 but `sobel_filter`; it and row 13 moved to bridge; batch 6 (rows 20 and 21) done ahead of batch 5, but `any`, `all`, `idxmax` and `idxmin`, moved to bridge)
+### kernel (to do): 17 classes, in order (batches 1 to 4 and 6 done: rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7 but `sobel_filter`; it and row 13 moved to bridge; batch 6 (rows 20 and 21) done ahead of batch 5, but `any`, `all`, `idxmax` and `idxmin`, moved to bridge; batch 7's row 23 settled as pass-through and bridge)
 
 | # | batch (family) | operations (class) | the engine's work |
 |---|---|---|---|
@@ -179,7 +179,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | 22 | 7, detection | `stalta`, `kurtosis` (`Stalta`, `Kurtosis`) | running means; the recursive kurtosis |
 | 23 | 7 | `angle`, `imag`, `conj`, `real` of complex data (`Angle`, `Imag`, `Conj`, `Real`) | elementwise over a spectrum, as steps of a spectral chain (real data: pass-through or zeros) |
 
-### pass-through: 19
+### pass-through: 21
 
 | operations (class) | why |
 |---|---|
@@ -187,8 +187,9 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims` (`Select`, `Unselect`, `Order`, `Isel`, `Sel`, `Transpose`, `Squeeze`, `AppendDims`) | a view of the values; of unread values, composed on the recipe (§8) |
 | `make_broadcastable_to`, `drop_private_coords`, `flip` (`MakeBroadcastableTo`, `DropPrivateCoords`, `Flip`) | numpy's broadcast, slice or reversed view, wrapped without a copy |
 | `Impulsed` (dascore's wrapper of an operation over cut data) | runs its operation's own daso3 kernel |
+| `real`, `imag` (`Real`, `Imag`) | numpy's real and imaginary parts of complex data are views of its samples, which the bridge wraps; of real data, the data themselves, and zeros numpy fills (K7) |
 
-### bridge: 17
+### bridge: 19
 
 | operations (class) | reason |
 |---|---|
@@ -203,6 +204,8 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `wiener_filter` (`WienerFilter`) | no established crate, and too large to hand-write for what it buys (K7): scipy's `wiener` takes local means and variances through `scipy.signal.correlate`, whose method (FFT or direct) scipy picks by a timing estimate for each shape, so its rounding follows no one order; the variance is a difference of two such means, which magnifies any rounding where the variance is small, and the noise is the mean of the whole array's local variances, so it ends a chain's jobs |
 | `any`, `all` (`AnyTrue`, `AllTrue`) | saves no chain split and its cost is a pass numpy makes at memory speed (K7): their data are booleans (a comparison numpy makes), which the engine's kernels do not take, and of float data `any` and `all` are one pass of comparisons |
 | `idxmax`, `idxmin` (`Idxmax`, `Idxmin`) | its cost is Python-side metadata work (K7): its kernel's result is a pair, the extremes' indices and the empty slices, that dascore's `reconcile` turns into coordinate values in Python, so it ends a chain as `dropna` does; the argument of an extreme is one pass numpy makes at memory speed |
+| `conj` (`Conj`) | not built (K7): a copy with the imaginary parts negated, which numpy makes at memory speed (1.17 ns a complex64 sample against a copy's 1.04, 2.35 against 2.07 for complex128, one thread), so at best it ties; it saves a chain split only between two spectral steps, which no guide chains; real data are handed back |
+| `angle` (`Angle`) | not built (K7): numpy's `arctan2` runs in AVX-512 vectors on this processor (1.61 ns a complex64 sample, 4.28 complex128, one thread), which a scalar `atan2` does not meet, and its results carry those vectors' own rounding (14,657 of 200,000 float64 samples differ from the platform's `atan2`), so it would be a bound against a machine-dependent result |
 | `tau_p` (`TauP`) | no established crate, too large to hand-write for what it buys: dascore's numba slant stack over slownesses |
 | `dispersion_phase_shift` (`DispersionPhaseShift`) | no established crate, too large to hand-write for what it buys: a phase-shift dispersion image over velocities and frequencies |
 

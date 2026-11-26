@@ -176,11 +176,14 @@ impl Lazily {
     }
 }
 
-/// The daso3 patch of a dascore one: its data, attrs and source as they are.
+/// The daso3 patch of a dascore one: its data, attrs, source and identity
+/// as they are, so a spool keys it as dascore's keys the patch given.
 #[pyfunction]
 pub fn from_dascore<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let out = python!(patch.py(), "daso3.core.patch", "Patch")?.call1((patch,))?;
-    out.setattr("_source", patch.getattr("_source")?)?;
+    for name in ["_source", "_instance_id"] {
+        out.setattr(name, patch.getattr(name)?)?;
+    }
     Ok(out)
 }
 

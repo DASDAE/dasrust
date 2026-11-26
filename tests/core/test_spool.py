@@ -206,6 +206,18 @@ class TestMemory:
 
         both(given)
 
+    def test_dascore_patches_keep_their_identity(self):
+        """Patches of dascore's given twice are one patch in a union, and the
+        contents name each as dascore's spool names it.
+        """
+        patches = list(dascore.get_example_spool("random_das"))
+
+        def given(dc):
+            spool = dc.spool(patches)
+            return len(spool + dc.spool(patches[:1])), spool.get_contents()
+
+        both(given)
+
 
 class TestMemoryUnits:
     """Memory attrs whose units do not convert stay out of their column."""

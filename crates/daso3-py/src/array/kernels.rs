@@ -78,10 +78,14 @@ pub enum Op {
     Aggregate,
     /// The median of each lane taken out.
     Demedian,
+    /// `pow_coord`'s curves, where one varies along the last axis.
+    PowCoord,
+    /// The Sobel gradient's correlations, a step of a chain only.
+    Sobel,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 46] = [
+pub const OPS: [(&str, &str, Op); 47] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -133,12 +137,13 @@ pub const OPS: [(&str, &str, Op); 46] = [
     ("dascore.proc.taper", "TaperRange", Op::Gain),
     ("dascore.proc.mute", "LineMute", Op::Gain),
     ("dascore.proc.mute", "SlopeMute", Op::Gain),
-    ("dascore.proc.basic", "PowCoord", Op::Gain),
+    ("dascore.proc.basic", "PowCoord", Op::PowCoord),
     ("dascore.proc.filter", "MedianFilter", Op::Median),
     ("dascore.proc.filter", "GaussianFilter", Op::Gaussian),
     ("dascore.proc.filter", "SavgolFilter", Op::Savgol),
     ("dascore.proc.hampel", "HampelFilter", Op::Hampel),
     ("dascore.proc.filter", "NotchFilter", Op::Notch),
+    ("dascore.proc.filter", "SobelFilter", Op::Sobel),
     (
         "dascore.proc.aggregate",
         "Median",
@@ -190,13 +195,14 @@ pub fn dtype_of(py: Python<'_>, float: Float) -> Bound<'_, numpy::PyArrayDescr> 
     }
 }
 
-/// The step an operation's plan makes for data of `float`, or None where
-/// the plan is one the engine does not compute.
+/// The step an operation's plan makes for data of `float` with `ndim`
+/// axes, or None where the plan is one the engine does not compute.
 pub fn step_of(
     op: Op,
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
     float: Float,
+    ndim: usize,
 ) -> PyResult<Option<Step>> {
     let axis = || -> PyResult<usize> {
         let found = plan.get_item("axis")?.expect("an axis in the plan");
@@ -237,11 +243,11 @@ pub fn step_of(
             Ok(Some(Step::Reduce { op, axes }))
         }
         Op::Aggregate => match method_of(&processor.getattr("method")?)? {
-            Some(op) => step_of(Op::Reduce(op), processor, plan, float),
+            Some(op) => step_of(Op::Reduce(op), processor, plan, float, ndim),
             None => Ok(None),
         },
         Op::Demedian => along(Along::Demedian),
-        Op::Blend => blend_of(processor, plan, float),
+        Op::Blend => blend_of(processor, plan, float, ndim),
         Op::Windows => windows_of(processor, plan),
         Op::Hilbert | Op::Envelope => {
             let op = match op {
@@ -329,6 +335,8 @@ pub fn step_of(
             Ok(value.map(|value| Step::Pad { widths, value }))
         }
         Op::Gain => gains_of(plan),
+        Op::PowCoord => Ok(gains_of(plan)?.filter(along_last)),
+        Op::Sobel => sobel_of(processor, plan, ndim),
         Op::Median => median_of(processor, plan),
         Op::Gaussian => gaussian_of(processor, plan),
         Op::Savgol => savgol_of(processor, plan),
@@ -617,6 +625,49 @@ fn gains_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
         gains.push(held);
     }
     Ok(Some(Step::Gain(Gains { gains, wide })))
+}
+
+/// Whether a gain varies along the last axis. Curves along the others alone
+/// (`pow_coord` along distance) chained tie with the chain split at them
+/// (1.01-1.02 of its time at one thread), so they are numpy's.
+fn along_last(step: &Step) -> bool {
+    let Step::Gain(gains) = step else {
+        return false;
+    };
+    (gains.gains.iter()).any(|g| g.shape.last().is_some_and(|&n| n > 1))
+}
+
+/// The engine's step for `sobel_filter`, a step of a chain only: scipy's
+/// `sobel`, the difference `[-1, 0, 1]` along the plan's axis, then the
+/// smoothing `[1, 2, 1]` along each other axis in turn, in one boundary
+/// mode. Along the last axis it is scipy's: chained, the run took 1.13-1.15
+/// of the chain split at it at one thread (0.93-0.94 along the first).
+fn sobel_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    ndim: usize,
+) -> PyResult<Option<Step>> {
+    let Some((mode, cval)) = mode_of(processor)? else {
+        return Ok(None);
+    };
+    let axis: usize = plan.get_item("axis")?.expect("an axis").extract()?;
+    if axis + 1 >= ndim {
+        return Ok(None);
+    }
+    let pass = |axis: usize, weights: Vec<f64>| Correlation {
+        axis,
+        weights,
+        mode,
+        cval,
+        ends: None,
+    };
+    let mut passes = vec![pass(axis, vec![-1.0, 0.0, 1.0])];
+    passes.extend(
+        (0..ndim)
+            .filter(|&a| a != axis)
+            .map(|a| pass(a, vec![1.0, 2.0, 1.0])),
+    );
+    Ok(Some(Step::Correlate(passes)))
 }
 
 /// The engine's step for `resample`: scipy's real path to the plan's
@@ -1070,6 +1121,7 @@ fn blend_of(
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
     float: Float,
+    ndim: usize,
 ) -> PyResult<Option<Step>> {
     let py = processor.py();
     let item = |key: &str| -> PyResult<Bound<'_, PyAny>> {
@@ -1100,7 +1152,8 @@ fn blend_of(
         return Ok(None);
     };
     let inner = item("inner")?.cast_into::<PyDict>()?;
-    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float)? else {
+    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float, ndim)?
+    else {
         return Ok(None);
     };
     let blends = matches!(
@@ -1224,7 +1277,7 @@ impl Kernel {
         if matches!(self.op, Op::Units) && units_of(plan)?.is_some_and(|t| t.is_empty()) {
             return Ok(Some(data.clone()));
         }
-        let Some(step) = step_of(self.op, processor, plan, float)? else {
+        let Some(step) = step_of(self.op, processor, plan, float, me.dims().len())? else {
             return Ok(None);
         };
         if !step.accepts(me.dims(), float) {
@@ -1249,7 +1302,9 @@ impl Kernel {
                 Bound::new(py, Array::of_pending(next, dims, descr))?.into_any(),
             ));
         }
-        if !step.eager(float) {
+        // the Sobel gradient's two short correlations lose to scipy's on
+        // values made (1.23-1.37 of its time at one thread)
+        if !step.eager(float) || matches!(self.op, Op::Sobel) {
             return Ok(None);
         }
         let dense = me.dense(py)?;

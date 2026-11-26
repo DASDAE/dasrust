@@ -524,7 +524,7 @@ class TestK7Families:
         """
         return (
             patch.pow_coord(time=1)
-            .pow_coord(distance=0.5)
+            .pow_coord(time=0.5, distance=0.5)
             .hampel_filter(time=5, threshold=3.5, samples=True)
             .median_filter(time=3, samples=True)
             .gaussian_filter(time=2.0, samples=True)

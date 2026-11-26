@@ -254,3 +254,23 @@ class TestChained:
         expected = smoothed(dascore.spool(record_file)[0]).data
         assert values.dtype == expected.dtype
         np.testing.assert_array_equal(values, expected)
+
+    @pytest.mark.parametrize("mode", ["reflect", "nearest", "constant", "wrap"])
+    def test_sobel_along_distance(self, record_file, mode):
+        """The Sobel gradient along distance chains, bit for bit; along time
+        (the last axis) it is scipy's, the chain split at it, as it lost there.
+        """
+        steps = {"distance": (1, 3, 0), "time": (2, 2, 1)}
+        for dim, counts in steps.items():
+
+            def call(patch):
+                demeaned = patch.detrend("time", type="constant")
+                return demeaned.sobel_filter(dim, mode=mode).mean("distance")
+
+            before = daso3._engine.kernel_counts()
+            values = np.asarray(call(daso3.spool(record_file)[0]).data)
+            after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+            assert (after["runs"], after["computed"], after["bridged"]) == counts
+            expected = call(dascore.spool(record_file)[0]).data
+            assert values.dtype == expected.dtype
+            np.testing.assert_array_equal(values, expected)

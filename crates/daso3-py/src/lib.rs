@@ -22,7 +22,7 @@ mod request;
 mod spool;
 mod string;
 mod twin;
-mod viewed;
+pub(crate) mod viewed;
 
 // Python values as the engine reads them, and the dascore view.
 mod edge;

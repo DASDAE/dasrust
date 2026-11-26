@@ -1,6 +1,7 @@
 //! numpy's operators, ufuncs and functions on daso3 patches, and dascore's
-//! own code that writes into numpy arrays (a fill onto a grid), run as on
-//! numpy patches: each daso3 patch among the operands is handed over as a
+//! own code that writes into numpy arrays (a fill onto a grid) or hands
+//! them to writers and other libraries (`dc.write`, the `io` namespaces),
+//! run as on numpy patches: each daso3 patch among the operands is handed over as a
 //! patch of a numpy view of its array, no copy and of no backend, so
 //! dascore takes its numpy path, with nothing converted to warn of and no
 //! second array library to refuse; a result of a daso3 patch first among
@@ -53,13 +54,18 @@ fn on_daso3(patch: &Bound<'_, PyAny>) -> PyResult<bool> {
 }
 
 /// The patch as numpy's: its daso3 array as a numpy view, no copy, of no
-/// backend; a daso3 array as a numpy view; anything else as it is.
+/// backend; a daso3 array as a numpy view; a daso3 spool handing its
+/// patches out on numpy's backend, each as it is read; anything else as it
+/// is.
 pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
     if let Ok(array) = value.cast::<Array>() {
         return Array::view(array);
     }
     if !value.is_instance(python!(py, "dascore", "Patch")?)? {
+        if value.is_instance(python!(py, "daso3.core.spool", "Spool")?)? {
+            return value.call_method1("set_backend", ("numpy",));
+        }
         return Ok(value.clone());
     }
     let data = value.getattr(pyo3::intern!(py, "_data"))?;
@@ -222,6 +228,37 @@ fn is_reflected(name: &str) -> bool {
     name.starts_with("__r")
 }
 
+/// dascore's namespace class `base` (its `io`) with each method run on
+/// numpy views of the daso3 patch or spool it hangs from, as an attribute
+/// of daso3's class: a subclass of no name, so nothing is registered.
+pub fn viewed_namespace<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = base.py();
+    let ns = PyDict::new(py);
+    ns.set_item("name", py.None())?;
+    ns.set_item("__module__", "daso3.core")?;
+    let callable = python!(py, "builtins", "callable")?;
+    for item in base
+        .getattr("__dict__")?
+        .call_method0("items")?
+        .try_iter()?
+    {
+        let (key, value): (String, Bound<'_, PyAny>) = item?.extract()?;
+        if key.starts_with('_') || !callable.call1((&value,))?.is_truthy()? {
+            continue;
+        }
+        // dascore's class holds each method wrapped to take the host
+        let method = value.getattr_opt("__wrapped__")?.unwrap_or(value);
+        let viewed = Viewed {
+            method: method.unbind(),
+            operands: false,
+        };
+        ns.set_item(key, Bound::new(py, viewed)?)?;
+    }
+    let name = base.getattr("__name__")?;
+    let kind = python!(py, "builtins", "type")?.call1((name, PyTuple::new(py, [base])?, ns))?;
+    python!(py, "builtins", "property")?.call1((kind,))
+}
+
 /// Give daso3's patch class dascore's operators, ufuncs and functions run
 /// on numpy views of daso3 patches.
 #[pyfunction]
@@ -235,6 +272,10 @@ pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
         };
         cls.setattr(name, Bound::new(py, viewed)?)?;
     }
+    cls.setattr(
+        "io",
+        viewed_namespace(python!(py, "dascore.io", "PatchIO")?)?,
+    )?;
     Ok(())
 }
 
@@ -253,10 +294,7 @@ pub fn write<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = path.py();
-    let given = match patch_or_spool.is_instance(python!(py, "daso3.core.spool", "Spool")?)? {
-        true => patch_or_spool.call_method1("set_backend", ("numpy",))?,
-        false => as_numpy(patch_or_spool)?,
-    };
+    let given = as_numpy(patch_or_spool)?;
     let write = python!(py, "dascore.io.core", "write")?;
     write.call((given, path, file_format, file_version), kwargs)
 }

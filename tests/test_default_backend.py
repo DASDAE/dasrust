@@ -205,3 +205,50 @@ class TestMixing:
         assert len(merged) == 1 and merged[0].backend == DASO3
         expected = np.concatenate([np.asarray(patch.data), after.data], axis=1)
         np.testing.assert_array_equal(merged[0].data, expected)
+
+
+FORMATS = [("NETCDF_CF", "out.nc"), ("DASDAE", "out.h5")]
+
+
+class TestWrites:
+    """dascore's writers and conversions are given numpy's arrays."""
+
+    def back(self, path):
+        """The one patch a written file reads back as."""
+        (patch,) = daso3.spool(path)
+        return patch
+
+    def same(self, got, expected):
+        """Data, dimensions and coordinates alike."""
+        assert got.dims == expected.dims
+        np.testing.assert_array_equal(np.asarray(got.data), np.asarray(expected.data))
+        for dim in expected.dims:
+            np.testing.assert_array_equal(
+                got.get_coord(dim).values, expected.get_coord(dim).values
+            )
+
+    @pytest.mark.parametrize(("file_format", "name"), FORMATS)
+    def test_patch_io_write(self, files, tmp_path, file_format, name):
+        """A file spool's patch, written through its io namespace, reads back."""
+        patch = files[0]
+        assert patch.backend == DASO3
+        patch.io.write(tmp_path / name, file_format)
+        self.same(self.back(tmp_path / name), patch)
+
+    @pytest.mark.parametrize(("file_format", "name"), FORMATS)
+    def test_write(self, files, tmp_path, file_format, name):
+        """dc.write of a patch and of a spool of one, on the default backend."""
+        merged = files.chunk(time=None)
+        daso3.write(merged, tmp_path / name, file_format)
+        self.same(self.back(tmp_path / name), merged[0])
+        daso3.write(merged[0], tmp_path / f"again_{name}", file_format)
+        self.same(self.back(tmp_path / f"again_{name}"), merged[0])
+
+    def test_conversions(self, files):
+        """The io namespaces' conversions hold numpy's arrays."""
+        patch = files[0]
+        assert type(patch.io.to_xarray().data) is np.ndarray
+        assert patch.io.to_dataframe().shape == patch.shape
+        # a spool's conversion reads dascore's catalog, outside the slice;
+        # its namespace hands the patches out on numpy's backend all the same
+        assert type(files.io).__module__ == "daso3.core"

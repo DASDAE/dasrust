@@ -75,6 +75,7 @@ Each kernel takes `(processor, data, **plan)`, the plan dascore's `get_metadata`
 | `hampel_filter` | the neighbourhood's median (scipy's rank filter in the reflect mode, or, approximately, dascore's moving median along each axis in turn: bottleneck's windows where it is installed, the first ones short and the last ending where they lie, kept sorted as they move), the median of the absolute deviations (a zero read as the float's epsilon), and each sample past the threshold replaced by its median, in the data's float; an outlier bottleneck would replace by a zero median is dascore's, as its heaps choose among zeros of both signs (`kernels::despike`, K7) | bit for bit |
 | `gaussian_filter`, `savgol_filter` | scipy's `correlate1d` along each axis in turn, with scipy's weights (`_gaussian_kernel1d` reversed, `savgol_coeffs` reversed): each lane read into a line of float64 extended by the mode, each output summed in scipy's order (paired about the middle for symmetric or antisymmetric weights), eight outputs side by side; along the first of two axes a row at a time, each sample summed in the same order; `savgol_filter`'s default mode refits each end by the map numpy's fit makes of a window (`kernels::correlate`, K7) | bit for bit; `savgol_filter`'s refitted ends within 512 epsilons of float64 times the window's largest magnitude (`docs/deviations.md`); float32 refits and orders past four are scipy's |
 | `notch_filter` | scipy's `filtfilt` of each filter in turn: the odd extension in the data's float, then `lfilter`'s direct form II transposed recurrence in float64 from scipy's start states (`lfilter_zi`, asked of scipy when the step is made), forward and back, each operation in scipy's order; float64, laid out as scipy's (the filtered axis reversed in memory) (`kernels::iir`, K7) | bit for bit |
+| `median`, `demedian`, `first`, `last`, `aggregate` (by a method's name, or numpy's NaN-skipping function itself) | numpy's median of each lane: its middle sample by selection, or the two middle ones' mean in the data's float, `(low + high) / 2`, as numpy's `nanmedian` gives it; a zero median of a lane holding zeros of both signs, whose sign numpy's selection decides, is numpy's; `demedian` the lane less it; `first` and `last` the lane's first or last sample, NaN included, C-ordered as `take` lays it (`rank::lane_median`, `Reduction::{Median, First, Last}`, `Along::Demedian`, K7) | bit for bit |
 | `pad` (constant) | numpy's `pad`: the data in the middle, the value cast to the data's float along each axis's margins, laid out C-ordered (F-ordered for data laid out so alone), as numpy's; a step of a chain only (`samples::padded`, K6) | bit for bit |
 | `idft` (one axis) | dascore's plan: divided by the step (times its reciprocal, as numpy divides by a real promoted to complex), uncentred where two-sided, cut or padded with zeros to the size it states, the inverse FFT (realfft's complex-to-real, the imaginary parts a real signal's spectrum lacks ignored as scipy ignores them, or rustfft's) times 1/size, trimmed of `dft`'s padding | within the FFT bound |
 
@@ -131,7 +132,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 
 **Order of the to-do rows.** By how often a processing chain uses an operation, then by cost per sample, dearest first. A chain over raw DAS data starts by converting what the data are (strain rate from velocity, strain from phase, units), then resamples, mutes and smooths; spectral analyses (whitening, correlation, slope filters, STFTs) end their chains, as their results are spectra or lags; reductions end them too. Uses in dascore's own guides and recipes (`docs/`, outside the API pages) bear the order out where they count: `whiten` 6, `fill_gaps` 6, `slope_filter` 4, `correlate` 4, `convert_units` 4, `velocity_to_strain_rate` 2 and `_edgeless` 3, `median_filter`, `savgol_filter`, `gaussian_filter`, `hampel_filter`, `interpolate` and `median` 2 each, `resample` and `stft` 1, against `select` 76, `pass_filter` 33, `detrend` 15, `dft` 8 and `taper` and `decimate` 7 each, which the engine computes. Each batch is a family, in this order.
 
-### kernel (done): 41
+### kernel (done): 46
 
 | operation | class | note |
 |---|---|---|
@@ -146,10 +147,11 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `interpolate` (linear), `resample` (no window), `pad` (constant, a chain step) | `Interpolate`, `Resample`, `Pad` | batch 2 (K6); float32 resampling off the last axis stays scipy's |
 | `convert_units`, `simplify_units`, `radians_to_strain` | `ConvertUnits`, `SimplifyUnits`, `RadiansToStrain` | batch 1; one product a chain step only |
 | `taper_range`, `line_mute`, `slope_mute`, `pow_coord` | `TaperRange`, `LineMute`, `SlopeMute`, `PowCoord` | batch 3 (K7); a gain in the data's float a chain step only |
+| `median`, `demedian`, `first`, `last`, `aggregate` | `Median`, `Demedian`, `First`, `Last`, `Aggregate` | batch 6 (K7), ahead of batch 5; a method of the user's stays numpy's |
 | `median_filter`, `hampel_filter`, `gaussian_filter`, `savgol_filter`, `notch_filter` | `MedianFilter`, `HampelFilter`, `GaussianFilter`, `SavgolFilter`, `NotchFilter` | batch 4 (K7); `savgol_filter`'s float32 refits scipy's |
 | `window(...)` blends and reductions | `Windowed`, `WindowReduce` | §5 |
 
-### kernel (to do): 30 classes, in order (batches 1 to 4 done: rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7 but `sobel_filter`; it and row 13 moved to bridge)
+### kernel (to do): 21 classes, in order (batches 1 to 4 and 6 done: rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7 but `sobel_filter`; it and row 13 moved to bridge; batch 6 (rows 20 and 21) done ahead of batch 5, but `any`, `all`, `idxmax` and `idxmin`, moved to bridge)
 
 | # | batch (family) | operations (class) | the engine's work |
 |---|---|---|---|
@@ -186,7 +188,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `make_broadcastable_to`, `drop_private_coords`, `flip` (`MakeBroadcastableTo`, `DropPrivateCoords`, `Flip`) | numpy's broadcast, slice or reversed view, wrapped without a copy |
 | `Impulsed` (dascore's wrapper of an operation over cut data) | runs its operation's own daso3 kernel |
 
-### bridge: 13
+### bridge: 17
 
 | operations (class) | reason |
 |---|---|
@@ -199,6 +201,8 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `adaptive_spectral_filter` (`AdaptiveSpectralFilter`) | no established crate, too large to hand-write for what it buys: batched short-time spectra weighted by their own power and overlap-added, with dascore's optional numba engine |
 | `sobel_filter` (`SobelFilter`) | loses at one thread (K7): built as scipy's two three-sample correlations, bit for bit, it took 1.23-1.37 of scipy's time at one thread (0.32-0.38 at sixteen), a pass each that scipy's line buffers make as quickly; not timed as a step of a chain |
 | `wiener_filter` (`WienerFilter`) | no established crate, and too large to hand-write for what it buys (K7): scipy's `wiener` takes local means and variances through `scipy.signal.correlate`, whose method (FFT or direct) scipy picks by a timing estimate for each shape, so its rounding follows no one order; the variance is a difference of two such means, which magnifies any rounding where the variance is small, and the noise is the mean of the whole array's local variances, so it ends a chain's jobs |
+| `any`, `all` (`AnyTrue`, `AllTrue`) | saves no chain split and its cost is a pass numpy makes at memory speed (K7): their data are booleans (a comparison numpy makes), which the engine's kernels do not take, and of float data `any` and `all` are one pass of comparisons |
+| `idxmax`, `idxmin` (`Idxmax`, `Idxmin`) | its cost is Python-side metadata work (K7): its kernel's result is a pair, the extremes' indices and the empty slices, that dascore's `reconcile` turns into coordinate values in Python, so it ends a chain as `dropna` does; the argument of an extreme is one pass numpy makes at memory speed |
 | `tau_p` (`TauP`) | no established crate, too large to hand-write for what it buys: dascore's numba slant stack over slownesses |
 | `dispersion_phase_shift` (`DispersionPhaseShift`) | no established crate, too large to hand-write for what it buys: a phase-shift dispersion image over velocities and frequencies |
 

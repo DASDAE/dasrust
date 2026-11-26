@@ -163,6 +163,36 @@ impl Median {
     }
 }
 
+/// numpy's median of a finite lane: its middle sample, or the mean of the
+/// two middle ones in the data's float (`(low + high) / 2`); None where it
+/// is a zero and the lane holds zeros of both signs, whose sign numpy's
+/// selection decides.
+pub fn lane_median<T: Sample>(lane: ndarray::ArrayView1<'_, T>, held: &mut Vec<T>) -> Option<T> {
+    held.clear();
+    held.extend(lane.iter().copied());
+    let n = held.len();
+    if n == 0 {
+        return None;
+    }
+    let k = n / 2;
+    let order = |a: &T, b: &T| a.partial_cmp(b).expect("finite samples");
+    let (left, mid, _) = held.select_nth_unstable_by(k, order);
+    let high = *mid;
+    let median = match n % 2 {
+        1 => high,
+        _ => {
+            let low = left.iter().copied().fold(T::neg_infinity(), T::max);
+            (low + high) / (T::one() + T::one())
+        }
+    };
+    let signs = |zero: bool| {
+        lane.iter()
+            .any(|v| *v == T::zero() && v.is_sign_negative() == zero)
+    };
+    let mixed = median == T::zero() && signs(true) && signs(false);
+    (!mixed).then_some(median)
+}
+
 /// A sorted window's sample `old` replaced by `new`, moving only the
 /// samples between their places: found by a scan in a short window (a
 /// few samples, where a scan's branches are predicted), else by bisection.

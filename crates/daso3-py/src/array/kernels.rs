@@ -74,10 +74,14 @@ pub enum Op {
     Hampel,
     /// A notch filter forward and back along axes in turn.
     Notch,
+    /// A reduction a method names.
+    Aggregate,
+    /// The median of each lane taken out.
+    Demedian,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 41] = [
+pub const OPS: [(&str, &str, Op); 46] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -135,6 +139,23 @@ pub const OPS: [(&str, &str, Op); 41] = [
     ("dascore.proc.filter", "SavgolFilter", Op::Savgol),
     ("dascore.proc.hampel", "HampelFilter", Op::Hampel),
     ("dascore.proc.filter", "NotchFilter", Op::Notch),
+    (
+        "dascore.proc.aggregate",
+        "Median",
+        Op::Reduce(Reduction::Median),
+    ),
+    (
+        "dascore.proc.aggregate",
+        "First",
+        Op::Reduce(Reduction::First),
+    ),
+    (
+        "dascore.proc.aggregate",
+        "Last",
+        Op::Reduce(Reduction::Last),
+    ),
+    ("dascore.proc.aggregate", "Aggregate", Op::Aggregate),
+    ("dascore.proc.basic", "Demedian", Op::Demedian),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -215,6 +236,11 @@ pub fn step_of(
             let axes: Vec<(usize, bool)> = steps.extract()?;
             Ok(Some(Step::Reduce { op, axes }))
         }
+        Op::Aggregate => match method_of(&processor.getattr("method")?)? {
+            Some(op) => step_of(Op::Reduce(op), processor, plan, float),
+            None => Ok(None),
+        },
+        Op::Demedian => along(Along::Demedian),
         Op::Blend => blend_of(processor, plan, float),
         Op::Windows => windows_of(processor, plan),
         Op::Hilbert | Op::Envelope => {
@@ -309,6 +335,36 @@ pub fn step_of(
         Op::Hampel => hampel_of(processor, plan),
         Op::Notch => notch_of(plan),
     }
+}
+
+/// The reduction `aggregate`'s method names, by its name or as numpy's
+/// NaN-skipping function itself; None for any other (a callable of the
+/// user's).
+fn method_of(method: &Bound<'_, PyAny>) -> PyResult<Option<Reduction>> {
+    let py = method.py();
+    let named = |name: &str| -> Option<Reduction> {
+        Some(match name {
+            "mean" => Reduction::Mean,
+            "median" => Reduction::Median,
+            "min" => Reduction::Min,
+            "max" => Reduction::Max,
+            "sum" => Reduction::Sum,
+            "std" => Reduction::Std,
+            "first" => Reduction::First,
+            "last" => Reduction::Last,
+            _ => return None,
+        })
+    };
+    if let Ok(name) = method.extract::<String>() {
+        return Ok(named(&name));
+    }
+    let numpy = py.import("numpy")?;
+    for name in ["mean", "median", "min", "max", "sum", "std"] {
+        if method.is(numpy.getattr(format!("nan{name}"))?) {
+            return Ok(named(name));
+        }
+    }
+    Ok(None)
 }
 
 /// A filter's boundary mode and constant, named as one string for every

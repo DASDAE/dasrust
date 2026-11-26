@@ -56,15 +56,18 @@ pub enum Along {
     Taper(Ramps),
     /// The samples rolled along the lane (`roll`).
     Roll(i64),
+    /// The lane's median taken out (`demedian`).
+    Demedian,
 }
 
 impl Along {
     /// Whether the op may make a finite lane overflow where numpy's kernel
     /// would warn of it, or where scipy's fit stays finite.
     fn may_overflow(&self) -> bool {
+        // a demedian whose median's sign is numpy's to decide makes NaN
         matches!(
             self,
-            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_)
+            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_) | Along::Demedian
         )
     }
 
@@ -97,7 +100,8 @@ impl Along {
     }
 }
 
-/// A reduction of an axis (`mean`, `sum`, ...), numpy's nan-skipping one.
+/// A reduction of an axis (`mean`, `sum`, ...), numpy's nan-skipping one,
+/// or a sample taken (`first`, `last`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reduction {
     Sum,
@@ -105,6 +109,20 @@ pub enum Reduction {
     Max,
     Min,
     Std,
+    Median,
+    First,
+    Last,
+}
+
+impl Reduction {
+    /// Whether it reads NaN and infinities as numpy does in one pass:
+    /// extremes skip NaN, a taken sample is what it is.
+    fn takes_nan(self) -> bool {
+        matches!(
+            self,
+            Reduction::Max | Reduction::Min | Reduction::First | Reduction::Last
+        )
+    }
 }
 
 /// One operation of a chain.
@@ -552,7 +570,7 @@ impl Step {
 fn reduced_all<T: Sample>(op: Reduction, axes: &[(usize, bool)], input: &Dense) -> Option<Dense> {
     let x = view::<T>(input)?;
     // an extreme skips NaN as numpy's does, in its one pass
-    let extreme = matches!(op, Reduction::Max | Reduction::Min);
+    let extreme = op.takes_nan();
     if x.is_empty() || (!extreme && !all_finite(&x)) {
         return None;
     }
@@ -856,6 +874,19 @@ pub(super) fn reduced<T: Sample>(
         Reduction::Sum => return Some(summed(x, axis, sum::lane)),
         Reduction::Mean => return Some(summed(x, axis, sum::mean)),
         Reduction::Std => return Some(summed(x, axis, sum::std)),
+        Reduction::Median => return medians(x, axis),
+        Reduction::First | Reduction::Last => {
+            let at = if op == Reduction::First {
+                0
+            } else {
+                x.len_of(Axis(axis)) - 1
+            };
+            let taken = x.index_axis(Axis(axis), at);
+            let order: Vec<usize> = (0..taken.ndim()).collect();
+            let mut out = laid(taken.shape(), &order);
+            out.assign(&taken);
+            return Some(out);
+        }
     };
     let out = match x.as_slice().is_some() && around(x.shape(), axis).2 > 1 {
         true => across(x, axis, extreme),
@@ -863,6 +894,20 @@ pub(super) fn reduced<T: Sample>(
     };
     // only a lane of NaN alone settles as NaN
     (!out.iter().any(|v| v.is_nan())).then_some(out)
+}
+
+/// numpy's median of each lane along `axis`; None where one's sign is not
+/// the engine's to decide (`rank::lane_median`).
+fn medians<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+    let declined = AtomicBool::new(false);
+    let out = reduce_lanes(x, axis, |lane| {
+        let mut held = Vec::with_capacity(lane.len());
+        super::rank::lane_median(lane, &mut held).unwrap_or_else(|| {
+            declined.store(true, Relaxed);
+            T::zero()
+        })
+    });
+    (!declined.into_inner()).then_some(out)
 }
 
 /// An extreme across the rows of a C-ordered array: each row read whole,
@@ -978,6 +1023,11 @@ pub(super) fn along<T: Sample>(
         Along::Integrate(spacing) => calculus::cumulative(x, out, *spacing),
         Along::Taper(ramps) => samples::tapered(x, out, ramps),
         Along::Roll(shift) => samples::rolled(x, out, *shift),
+        Along::Demedian => {
+            let mut held = Vec::with_capacity(x.len());
+            let median = super::rank::lane_median(x, &mut held).unwrap_or_else(T::nan);
+            out.zip_mut_with(&x, |o, &v| *o = v - median);
+        }
     }
 }
 

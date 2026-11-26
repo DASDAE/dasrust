@@ -61,7 +61,9 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         | Step::Integral { axis: along, .. }
         | Step::Decimate { axis: along, .. }
         | Step::Staggered { axis: along, .. }
-        | Step::Energy { axis: along, .. } => (*along != axis).then_some(axis),
+        | Step::Energy { axis: along, .. }
+        | Step::Stalta { axis: along, .. }
+        | Step::Kurtosis { axis: along, .. } => (*along != axis).then_some(axis),
         Step::Interpolate(linear) => (linear.axis != axis).then_some(axis),
         Step::Pad { widths, .. } => (widths[axis] == (0, 0)).then_some(axis),
         Step::Map(_) | Step::Arith(_) => Some(axis),

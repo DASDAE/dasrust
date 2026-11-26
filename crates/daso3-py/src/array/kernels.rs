@@ -10,6 +10,7 @@ use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::describe::{Descriptor, Format, Kind};
 use daso3_core::kernels::despike::{Hampel, Medians};
+use daso3_core::kernels::detect::{Kurtosis, Stalta};
 use daso3_core::kernels::edges::Mode;
 use daso3_core::kernels::energy::Energy;
 use daso3_core::kernels::filter::Sections;
@@ -100,10 +101,14 @@ pub enum Op {
     Energy,
     /// A stack weighted by the coherence of its phases.
     Stack,
+    /// The ratio of two rolling means.
+    Stalta,
+    /// The kurtosis along an axis.
+    Kurtosis,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 59] = [
+pub const OPS: [(&str, &str, Op); 61] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -198,6 +203,8 @@ pub const OPS: [(&str, &str, Op); 59] = [
     ),
     ("dascore.transform.fbe", "Fbe", Op::Energy),
     ("dascore.transform.hilbert", "PhaseWeightedStack", Op::Stack),
+    ("dascore.transform.stalta", "Stalta", Op::Stalta),
+    ("dascore.transform.kurtosis", "Kurtosis", Op::Kurtosis),
     (
         "dascore.proc.aggregate",
         "Median",
@@ -398,6 +405,28 @@ pub fn step_of(
         Op::Correlate => correlate_of(plan),
         Op::Slope => slope_of(plan),
         Op::Describe(kind) => describe_of(kind, processor, plan),
+        Op::Stalta => {
+            let item = |key: &str| plan.get_item(key).map(|v| v.expect("a ratio's plan"));
+            let (short, long): (usize, usize) = item("sizes")?.extract()?;
+            let scale: Option<f64> = item("scale")?.extract()?;
+            let stalta = Stalta { short, long, scale };
+            Ok(Some(Step::Stalta {
+                axis: axis()?,
+                stalta,
+            }))
+        }
+        Op::Kurtosis => {
+            let item = |key: &str| plan.get_item(key).map(|v| v.expect("a kurtosis' plan"));
+            let kurtosis = Kurtosis {
+                window: item("nwin")?.extract()?,
+                step: item("step")?.extract()?,
+                recursive: processor.getattr("recursive")?.is_truthy()?,
+            };
+            Ok(Some(Step::Kurtosis {
+                axis: axis()?,
+                kurtosis,
+            }))
+        }
         Op::Stack => {
             let item = |key: &str| plan.get_item(key).map(|v| v.expect("a stack's plan"));
             let Ok(power) = processor.getattr("power")?.extract::<f64>() else {

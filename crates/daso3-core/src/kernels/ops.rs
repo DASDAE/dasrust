@@ -14,6 +14,7 @@ use super::correlate::{self, Correlation};
 use super::dense::Dense;
 use super::describe::{Descriptor, Format};
 use super::despike::Hampel;
+use super::detect::{Kurtosis, Stalta};
 use super::energy::Energy;
 use super::filter::Sections;
 use super::iir::Filtfilt;
@@ -230,6 +231,17 @@ pub enum Step {
     },
     /// A stack weighted by its phases' coherence (`phase_weighted_stack`).
     Stack(PhaseStack),
+    /// The short-term rolling mean over the long-term one (`stalta`).
+    Stalta {
+        axis: usize,
+        stalta: Stalta,
+    },
+    /// The kurtosis along an axis, recursive or of moving windows
+    /// (`kurtosis`).
+    Kurtosis {
+        axis: usize,
+        kurtosis: Kurtosis,
+    },
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -417,6 +429,10 @@ impl Step {
             | Step::Describe(_)
             | Step::Stack(_) => None,
             Step::Energy { axis, energy } => energy.of(&view::<T>(input)?, *axis).map(dense_of),
+            Step::Stalta { axis, stalta } => stalta.ratio(&view::<T>(input)?, *axis).map(dense_of),
+            Step::Kurtosis { axis, kurtosis } => {
+                kurtosis.of(&view::<T>(input)?, *axis).map(dense_of)
+            }
         }
     }
 
@@ -505,6 +521,7 @@ impl Step {
             }
             Step::Energy { axis, energy } => real && filters(*axis, &energy.sections),
             Step::Stack(stack) => real && stack.fits(shape),
+            Step::Kurtosis { axis, kurtosis } => real && kurtosis.fits(shape, *axis),
 
             _ => real,
         }
@@ -526,7 +543,10 @@ impl Step {
             Step::Staggered { gauge, .. } if gauge.wide => Float::F64,
             Step::Interpolate(_) | Step::Notch(_) | Step::Slope(_) => Float::F64,
             Step::Describe(d) if d.in_power() && d.format == Format::Fft => float.real(),
-            Step::Describe(_) | Step::Energy { .. } => Float::F64,
+            Step::Describe(_)
+            | Step::Energy { .. }
+            | Step::Stalta { .. }
+            | Step::Kurtosis { .. } => Float::F64,
             _ => float,
         }
     }

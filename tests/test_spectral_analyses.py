@@ -14,6 +14,7 @@ from dascore.proc.rolling import _rolling_mean
 from dascore.proc.whiten import Whiten
 from dascore.transform.fbe import Fbe
 from dascore.transform.fourier import _dft_kernel
+from dascore.transform.stalta import Stalta
 from scipy.ndimage import uniform_filter1d
 from scipy.signal import hilbert
 
@@ -448,3 +449,89 @@ class TestPhaseWeightedStack:
         if kwargs.get("dim_reduce") == "squeeze":
             bound = bound.squeeze(axis=s_axis)
         within(got, expected, bound)
+
+
+STALTA = {
+    "short": lambda p: p.stalta(time=(0.02, 0.1)),
+    "samples": lambda p: p.stalta(time=(3, 40), samples=True),
+}
+
+
+class TestStalta:
+    """The ratio of rolling means is dascore's within the window means'
+    bound (§5) carried through the quotient.
+    """
+
+    @pytest.mark.parametrize("view", VIEWS)
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("name", STALTA)
+    @pytest.mark.parametrize("energy", [False, True])
+    @pytest.mark.parametrize("rows", [6, 1])
+    def test_within_bound(self, name, dtype, view, energy, rows):
+        """Each ratio within (b_s + |r| b_l) / |lta|, b_w the bound on a
+        window's mean: log2 of its length plus three epsilons of the data's
+        float times the data's largest magnitude.
+        """
+        shape, call = VIEWS[view], STALTA[name]
+        # one trace rolls through pandas
+        make = lambda dc: shape(record(dc, dtype, rows))  # noqa: E731
+        theirs, ours = make(dascore), make(daso3)
+        if energy:  # an envelope's square, as detection runs it
+            squared = (p.new(data=np.asarray(p.data) ** 2) for p in (theirs, ours))
+            theirs, ours = squared
+        if raised(call, theirs, ours):
+            return
+        expected = np.asarray(call(theirs).data)
+        got, ran = computed(call, ours)
+        assert ran
+        kwargs = {"time": (0.02, 0.1)}
+        if name == "samples":
+            kwargs = {"time": (3, 40), "samples": True}
+        _, plan = Stalta(**kwargs).get_metadata(theirs.drop_data())
+        data = np.asarray(theirs.data)
+        roll = dict(step=1, axis=plan["axis"], pandas=plan["pandas"])
+        lta = _rolling_mean(data, window=plan["sizes"][1], **roll)
+        e, top = eps(dtype), np.abs(data).max()
+        b_s, b_l = ((np.log2(w) + 3) * e * top for w in plan["sizes"])
+        bound = (b_s + np.abs(expected) * b_l) / np.abs(lta)
+        bound = np.where(np.isnan(expected), 1.0, bound)
+        within(got, expected, bound)
+        assert np.array_equal(np.isnan(got), np.isnan(expected))
+
+
+KURTOSIS = {
+    "recursive": lambda p: p.kurtosis(time=0.05),
+    "recursive_distance": lambda p: p.kurtosis(distance=4.0),
+    "windowed": lambda p: p.kurtosis(time=0.05, recursive=False),
+    "windowed_even": lambda p: p.kurtosis(time=8, samples=True, recursive=False),
+}
+
+
+class TestKurtosis:
+    """The kurtosis is dascore's numba loop's, bit for bit, laid out alike."""
+
+    @pytest.mark.parametrize("view", VIEWS)
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("name", KURTOSIS)
+    def test_matches(self, name, dtype, view):
+        """The values, dtype, shape and strides dascore gives."""
+        shape, call = VIEWS[view], KURTOSIS[name]
+        theirs, ours = shape(record(dascore, dtype)), shape(record(daso3, dtype))
+        if raised(call, theirs, ours):
+            return
+        expected = np.asarray(call(theirs).data)
+        got, ran = computed(call, ours)
+        assert ran
+        assert got.dtype == expected.dtype and got.shape == expected.shape
+        np.testing.assert_array_equal(got, expected)
+        assert got.strides == expected.strides
+
+    def test_constant_is_nan(self):
+        """A constant channel has no variance: NaN, as numba's loop gives."""
+        data = record(dascore, "float64").data.copy()
+        data[1] = 3.0
+        call = KURTOSIS["recursive"]
+        expected = call(record(dascore, "float64").new(data=data)).data
+        got, ran = computed(call, record(daso3, "float64").new(data=data))
+        assert ran
+        np.testing.assert_array_equal(got, expected)

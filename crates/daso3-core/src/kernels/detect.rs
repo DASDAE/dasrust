@@ -1,0 +1,196 @@
+//! dascore's detection transforms along one axis: `stalta`, the ratio of
+//! two uncentred rolling means (the window reductions' sums, §5 of
+//! `docs/design/kernels.md`, so within their bound), and `kurtosis`, the
+//! recursive pseudo-kurtosis or the kurtosis of moving windows, each as
+//! dascore's numba loops compute it in float64, bit for bit: each lane's
+//! recursion run eight lanes side by side, each window's sums from the
+//! first sample in turn, eight windows side by side.
+
+use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, Zip};
+
+use super::lanes::{Sample, all_finite, k_order, laid, lanes_into};
+use super::sum::{self, Order};
+use super::windows::{self, rolling};
+
+/// Lanes a recursion runs side by side, or windows summed side by side.
+const SIDE: usize = 8;
+
+/// `stalta`: the short-term rolling mean over the long-term one, both
+/// scaled first where the data's units carry a scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stalta {
+    pub short: usize,
+    pub long: usize,
+    pub scale: Option<f64>,
+}
+
+impl Stalta {
+    /// The ratio along `axis`, float64, C-ordered; None where a lane is not
+    /// finite, or a long-term mean is zero (numpy divides by it, and warns).
+    pub fn ratio<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<f64>> {
+        let n = x.shape()[axis];
+        let (short, long) = (rolling(n, self.short, 1)?, rolling(n, self.long, 1)?);
+        let mut ratio = windows::reduce(x, axis, &short)?;
+        let lta = windows::reduce(x, axis, &long)?;
+        let mut zero = false;
+        Zip::from(&mut ratio).and(&lta).for_each(|s, &l| {
+            let (s2, l2) = match self.scale {
+                Some(k) => (*s * k, l * k),
+                None => (*s, l),
+            };
+            zero |= l2 == 0.0;
+            *s = s2 / l2;
+        });
+        (!zero).then_some(ratio)
+    }
+}
+
+/// `kurtosis` along an axis: the recursive pseudo-kurtosis, its memory
+/// `1 - step / (window * step)`, or that of moving windows of `window`
+/// samples.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kurtosis {
+    pub window: usize,
+    pub step: f64,
+    pub recursive: bool,
+}
+
+impl Kurtosis {
+    /// Whether it runs on data of `shape`: two axes at most, the window two
+    /// samples or more.
+    pub fn fits(&self, shape: &[usize], axis: usize) -> bool {
+        shape.len() <= 2 && shape[axis] > 0 && self.window >= 2
+    }
+
+    /// The kurtosis along `axis`, float64, laid out as dascore's numba
+    /// kernel lays it (the axis fastest where the float64 data are
+    /// contiguous with it fastest, else slowest); None where a sample is
+    /// not finite. `single` data are float32, which dascore copies to
+    /// float64 first (contiguous).
+    pub fn of<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<f64>> {
+        if !self.fits(x.shape(), axis) || x.is_empty() || !all_finite(x) {
+            return None;
+        }
+        let order = k_order(x.strides());
+        let contiguous =
+            size_of::<T>() == 4 || x.is_standard_layout() || x.t().is_standard_layout();
+        let fastest = order.last() == Some(&axis);
+        let laid_as: Vec<usize> = match contiguous && fastest {
+            true => order,
+            false => std::iter::once(axis)
+                .chain((0..x.ndim()).filter(|&a| a != axis))
+                .collect(),
+        };
+        let mut out = laid::<f64>(x.shape(), &laid_as);
+        match self.recursive {
+            true => self.recursions(x, axis, &mut out),
+            false => lanes_into(x, &mut out, axis, |lane, out| self.windowed(lane, out)),
+        }
+        Some(out)
+    }
+
+    /// The recursions, `SIDE` lanes side by side, each lane's variance as
+    /// numpy's `var` sums it.
+    fn recursions<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize, out: &mut ArrayD<f64>) {
+        let order = Order::along(x, axis);
+        let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
+        let mut outs: Vec<ArrayViewMut1<'_, f64>> = out.lanes_mut(Axis(axis)).into_iter().collect();
+        let c = 1.0 - self.step / (self.window as f64 * self.step);
+        let group = |(ins, outs): (&[ArrayView1<'_, T>], &mut [ArrayViewMut1<'_, f64>])| {
+            recursion(ins, outs, c, order)
+        };
+        #[cfg(not(target_family = "wasm"))]
+        if crate::pool::splits(x.len()) {
+            use rayon::prelude::*;
+            crate::pool::install(|| {
+                (ins.par_chunks(SIDE).zip(outs.par_chunks_mut(SIDE))).for_each(group)
+            });
+            return;
+        }
+        ins.chunks(SIDE).zip(outs.chunks_mut(SIDE)).for_each(group);
+    }
+
+    /// One lane's kurtosis of moving windows into `out`: the windows
+    /// centred, clipped at the ends; their sums of the samples' powers from
+    /// each window's first sample in turn, `SIDE` windows side by side.
+    fn windowed<T: Sample>(&self, lane: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, f64>) {
+        let n = lane.len();
+        let x: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
+        // numba's powers of a constant exponent: products, by squaring
+        let powers: [Vec<f64>; 4] = [
+            x.clone(),
+            x.iter().map(|v| v * v).collect(),
+            x.iter().map(|v| v * (v * v)).collect(),
+            x.iter().map(|v| (v * v) * (v * v)).collect(),
+        ];
+        let left = self.window / 2;
+        let right = self.window - left;
+        let span = |i: usize| (i.saturating_sub(left), (i + right).min(n));
+        let mut i = 0;
+        while i < n {
+            let count = SIDE.min(n - i);
+            let mut sums = [[0.0f64; SIDE]; 4];
+            let spans: Vec<(usize, usize)> = (i..i + count).map(span).collect();
+            let longest = spans.iter().map(|(a, b)| b - a).max().unwrap_or(0);
+            for (p, values) in powers.iter().enumerate() {
+                for t in 0..longest {
+                    for (k, &(a, b)) in spans.iter().enumerate() {
+                        if a + t < b {
+                            sums[p][k] += values[a + t];
+                        }
+                    }
+                }
+            }
+            for (k, &(a, b)) in spans.iter().enumerate() {
+                let count = (b - a) as f64;
+                let [m1, m2, m3, m4] = [0, 1, 2, 3].map(|p| sums[p][k] / count);
+                let mu2 = m2 - m1 * m1;
+                let m1_4 = (m1 * m1) * (m1 * m1);
+                let mu4 = m4 - 4.0 * m1 * m3 + 6.0 * (m1 * m1) * m2 - 3.0 * m1_4;
+                out[i + k] = match mu2 > 0.0 {
+                    true => mu4 / (mu2 * mu2),
+                    false => f64::NAN,
+                };
+            }
+            i += count;
+        }
+    }
+}
+
+/// The recursive pseudo-kurtosis of up to `SIDE` lanes side by side, as
+/// dascore's numba loop runs it, each operation in its order.
+fn recursion<T: Sample>(
+    ins: &[ArrayView1<'_, T>],
+    outs: &mut [ArrayViewMut1<'_, f64>],
+    c: f64,
+    order: Order,
+) {
+    let lanes = ins.len();
+    let n = ins[0].len();
+    let mut varx = [0.0f64; SIDE];
+    for (k, lane) in ins.iter().enumerate() {
+        let wide: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
+        let wide = ArrayView1::from(&wide[..]);
+        let m = sum::lane(wide, order) / n as f64;
+        varx[k] = sum::lane_of(wide, order, |x| (x - m) * (x - m)) / n as f64;
+    }
+    let (mut mean, mut var, mut kurt) = ([0.0f64; SIDE], [0.0f64; SIDE], [0.0f64; SIDE]);
+    let one = 1.0 - c;
+    for i in 0..n {
+        for k in 0..lanes {
+            let xi = ins[k][i].wide();
+            mean[k] = c * mean[k] + one * xi;
+            let d = xi - mean[k];
+            var[k] = c * var[k] + one * (d * d);
+            let norm = match var[k] > varx[k] {
+                true => var[k] * var[k],
+                false => varx[k] * varx[k],
+            };
+            kurt[k] = match norm > 0.0 {
+                true => c * kurt[k] + one * ((d * d) * (d * d)) / norm,
+                false => f64::NAN,
+            };
+            outs[k][i] = kurt[k];
+        }
+    }
+}

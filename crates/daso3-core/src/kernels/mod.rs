@@ -8,6 +8,7 @@ pub mod count;
 pub mod dense;
 pub mod describe;
 pub mod despike;
+pub mod detect;
 pub mod edges;
 pub mod energy;
 pub mod filter;

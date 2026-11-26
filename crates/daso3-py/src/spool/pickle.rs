@@ -225,18 +225,15 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
     reduced(spool, args.into_pyobject(py)?.into_any())
 }
 
-/// The restorer and its arguments, and the backend the spool was set to,
-/// which restoring puts back.
+/// The restorer and its arguments, and the backend the spool is on, none
+/// included, which restoring puts back.
 fn reduced<'py>(
     spool: &Bound<'py, PyAny>,
     args: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let py = spool.py();
-    let Some(on) = super::backend::of(spool)? else {
-        return PyTuple::new(py, [restorer(py)?, args]);
-    };
     let kept = PyDict::new(py);
-    kept.set_item("_backend", on)?;
+    kept.set_item("_backend", spool.getattr(pyo3::intern!(py, "_backend"))?)?;
     PyTuple::new(py, [restorer(py)?, args, kept.into_any()])
 }
 

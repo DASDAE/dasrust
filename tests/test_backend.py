@@ -11,7 +11,6 @@ import pytest
 from dascore.backends import LazyBackend, NumpyBackend, get_backend
 from dascore.config import config_context
 from dascore.core.processor import PatchProcessor, register_kernel
-from dascore.exceptions import IncompatiblePatchError
 from dascore.proc.detrend import Detrend
 from dascore.warnings import NumpyFallbackWarning
 
@@ -115,14 +114,16 @@ class TestTheBackend:
             out = Whole()(patch)
         assert type(out.data) is daso3.Array
 
-    def test_arrays_of_another_library_are_not_joined(self):
-        """A merge of daso3 data and numpy data is refused, as dascore refuses."""
+    def test_numpy_members_are_taken_in(self):
+        """A merge of daso3 data and numpy data takes the numpy members in."""
         patch = daso3.get_example_patch()
         after = patch.get_coord("time").max() + patch.get_coord("time").step
         later = patch.update_coords(time_min=after)
         spool = daso3.spool([patch.set_backend("daso3"), later])
-        with pytest.raises(IncompatiblePatchError, match="daso3, numpy"):
-            spool.chunk(time=None)[0]
+        merged = spool.chunk(time=None)[0]
+        assert type(merged.data) is daso3.Array
+        expected = np.concatenate([patch.data, later.data], axis=1)
+        np.testing.assert_array_equal(merged.data, expected)
 
     def test_arithmetic_takes_numpy_in(self):
         """A numpy patch of no backend is taken in by arithmetic, as dascore's is."""

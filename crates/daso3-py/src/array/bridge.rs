@@ -3,7 +3,9 @@
 //! computes, a bridge that runs the kernel dascore runs on numpy data, on
 //! a view of the data, and wraps what it makes. Nothing is converted, so
 //! no `NumpyFallbackWarning` is raised; the kernel's own warnings are. The
-//! operations the engine computes get its kernel instead (`kernels`).
+//! operations the engine computes get its kernel instead (`kernels`). The
+//! views daso3's patch takes of unread data (selections, transposes,
+//! squeezes, new axes) compose on the recipe here too, reading nothing.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple, PyType};
@@ -11,18 +13,44 @@ use pyo3::types::{PyDict, PyTuple, PyType};
 use super::kernels::{Kernel, op_for};
 use super::pending::Pending;
 use super::{Array, unwrapped, wrapped};
+use crate::lazy::LazyArray;
+use daso3_core::lazy::recipe::Recipe;
+
+/// The operations whose kernel takes a view of the data, which composes on
+/// an unread recipe: those daso3's patch runs on lazy data unread.
+const VIEWS: [(&str, &str); 6] = [
+    ("dascore.proc.coords", "_Query"),
+    ("dascore.proc.coords", "Isel"),
+    ("dascore.proc.coords", "Sel"),
+    ("dascore.proc.coords", "Transpose"),
+    ("dascore.proc.coords", "Squeeze"),
+    ("dascore.proc.coords", "AppendDims"),
+];
 
 /// dascore's numpy kernel of an operation, run on views of daso3 arrays.
 #[pyclass(frozen, module = "daso3")]
 pub struct Bridge {
     owner: Py<PyType>,
+    /// Whether the kernel takes a view, composed on an unread recipe.
+    views: bool,
 }
 
 impl Bridge {
     pub fn of(owner: &Bound<'_, PyType>) -> Bridge {
+        let named = |m: &str, n: &str| {
+            owner.module().is_ok_and(|x| x == m) && owner.qualname().is_ok_and(|x| x == n)
+        };
         Bridge {
             owner: owner.clone().unbind(),
+            views: VIEWS.iter().any(|(m, n)| named(m, n)),
         }
+    }
+
+    /// The recipe of unread values, for a kernel that takes a view.
+    fn unread(&self, data: &Bound<'_, PyAny>) -> Option<Recipe> {
+        let array = data.cast::<Array>().ok().filter(|_| self.views)?;
+        let pending = array.get().pending(data.py())?;
+        pending.unread().map(|recipe| recipe.slice(&[]))
     }
 
     /// dascore's numpy kernel of the processor's class, on a view.
@@ -36,15 +64,29 @@ impl Bridge {
         let kernel = processor
             .get_type()
             .call_method1(pyo3::intern!(py, "kernel_for"), ("numpy",))?;
+        // a view of unread values is taken of a lazy array of their recipe,
+        // which composes it, reading nothing
         let chained = data
             .cast::<Array>()
             .is_ok_and(|a| a.get().pending(py).is_some());
-        let view = unwrapped(data)?;
-        daso3_core::kernels::count::BRIDGED.add(1);
+        let unread = self.unread(data);
+        let view = match unread {
+            Some(recipe) => LazyArray::lazy(py, recipe)?.into_bound(py),
+            None => {
+                daso3_core::kernels::count::BRIDGED.add(1);
+                unwrapped(data)?
+            }
+        };
         let out = kernel.call((processor, &view), plan)?;
         // handed back unchanged still says "nothing to do"
         if out.is(&view) {
             return Ok(data.clone());
+        }
+        if let Ok(lazy) = out.cast::<LazyArray>()
+            && !lazy.get().is_filled(py)
+        {
+            let recipe = lazy.get().recipe().slice(&[]);
+            return Ok(Bound::new(py, Pending::of_recipe(py, recipe)?)?.into_any());
         }
         let out = wrapped(out)?;
         if !chained {

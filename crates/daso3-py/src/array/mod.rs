@@ -14,7 +14,7 @@ mod pending;
 
 pub use bridge::{kernel_counts, register_kernels};
 pub use namespace::{Forward, Namespace};
-pub use pending::{Origin, Pending};
+pub use pending::Pending;
 
 use std::ffi::{CStr, c_int, c_void};
 use std::panic::AssertUnwindSafe;
@@ -230,8 +230,10 @@ impl Array {
 }
 
 /// Whether an array's bytes belong to an array or buffer that can still be
-/// written through: a writable numpy array among its bases, or a writable
-/// buffer at the end of them.
+/// written through: a writable numpy array among its bases that something
+/// else holds, or a writable buffer at the end of them. A writable base
+/// only the array holds (what a kernel sliced its result from) is made
+/// read-only instead, as nothing else can write it.
 fn written_elsewhere(array: &Bound<'_, PyAny>) -> PyResult<bool> {
     let ndarray = numpy(array.py())?.getattr("ndarray")?;
     let mut base = array.getattr("base")?;
@@ -244,7 +246,12 @@ fn written_elsewhere(array: &Bound<'_, PyAny>) -> PyResult<bool> {
             }));
         }
         if base.getattr("flags")?.getattr("writeable")?.is_truthy()? {
-            return Ok(true);
+            // held by the array below it and by `base` alone; SAFETY: the
+            // count of an object `base` keeps alive
+            if unsafe { pyo3::ffi::Py_REFCNT(base.as_ptr()) } > 2 {
+                return Ok(true);
+            }
+            base.getattr("flags")?.setattr("writeable", false)?;
         }
         base = base.getattr("base")?;
     }
@@ -298,6 +305,23 @@ pub fn wrapped<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         return Ok(PyList::new(py, items)?.into_any());
     }
     Ok(value)
+}
+
+/// A daso3 array whose values nothing has read or chained on as daso3's
+/// lazy array of their recipe, so a join composes it, reading nothing;
+/// anything else as it is.
+pub fn as_lazy<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    let recipe = value.cast::<Array>().ok().and_then(|a| {
+        a.get()
+            .pending(py)
+            .and_then(|p| p.unread())
+            .map(|r| r.slice(&[]))
+    });
+    match recipe {
+        Some(recipe) => Ok(crate::lazy::LazyArray::lazy(py, recipe)?.into_bound(py)),
+        None => Ok(value),
+    }
 }
 
 /// The array any value makes: a daso3 array as it is, anything else read

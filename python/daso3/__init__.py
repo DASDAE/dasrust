@@ -18,6 +18,7 @@ from daso3._engine import scan as scan
 from daso3._engine import scan_to_df as scan_to_df
 from daso3._engine import set_integer_wrapping as set_integer_wrapping
 from daso3._engine import set_num_threads as set_num_threads
+from daso3._engine import write as write
 from daso3.core import BaseSpool as BaseSpool
 from daso3.core import CoordManager as CoordManager
 from daso3.core import CoordString as CoordString

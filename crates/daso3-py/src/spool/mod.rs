@@ -3,7 +3,7 @@
 //! define is a stub refusing the verb, so a verb dascore adds later
 //! arrives closed rather than running dascore's catalog code.
 
-mod backend;
+pub(crate) mod backend;
 pub mod chunk;
 mod directory;
 mod fill;
@@ -595,6 +595,9 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         )?;
     }
     ns.set_item("__hash__", py.None())?;
+    // a spool's reads are daso3's until set_backend says otherwise
+    let default = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    ns.set_item("_backend", default)?;
     let namespaces = wrap_pyfunction!(registered_namespaces, py)?;
     let namespaces = python!(py, "builtins", "classmethod")?.call1((namespaces,))?;
     ns.set_item("get_registered_namespaces", namespaces)?;
@@ -676,6 +679,21 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
         let msg = python!(py, "dascore.core.spool", "_spool_input_message")?.call1((given,))?;
         return Err(dascore(py, "InvalidSpoolError", msg.extract::<String>()?));
     };
+    // a spool of patches hands each back as it was given: on daso3's
+    // backend where every one is, else on none
+    let given: Vec<Bound<'_, PyAny>> = match data.filter(|d| !d.is_none()) {
+        Some(d) if d.is_instance(patch_cls)? => vec![d.clone()],
+        Some(d) => d.try_iter()?.collect::<PyResult<_>>()?,
+        None => vec![],
+    };
+    let daso3 = spool.get_type().getattr(pyo3::intern!(py, "_backend"))?;
+    let on = pyo3::intern!(py, "_backend");
+    let mut all = !given.is_empty();
+    for patch in &given {
+        all &= patch.getattr(on)?.eq(&daso3)?;
+    }
+    let backend = if all { daso3 } else { py.None().into_bound(py) };
+    spool.setattr(on, backend)?;
     spool.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)
 }
 

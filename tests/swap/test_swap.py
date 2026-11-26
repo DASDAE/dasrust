@@ -48,7 +48,7 @@ class TestSwap:
         """Under the plugin, the suite's dascore names are daso3's."""
         result = suite.runpytest_subprocess("-p", "daso3_swap")
         result.assert_outcomes(passed=3)
-        result.stdout.fnmatch_lines(["daso3_swap: daso3's *Patch*Spool*spool"])
+        result.stdout.fnmatch_lines(["daso3_swap: daso3's *Patch*Spool*spool*"])
 
     def test_without_plugin_dascore_stays(self, suite):
         """Without it, the same suite meets dascore."""

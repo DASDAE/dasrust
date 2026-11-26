@@ -387,7 +387,12 @@ class _Comparer:
         self.compare(a.dims, b.dims, f"{path}.dims")
         self.compare(a.coords, b.coords, f"{path}.coords")
         self._array(np.asarray(a.data), np.asarray(b.data), f"{path}.data")
-        self.compare(a.backend, b.backend, f"{path}.backend")
+        # a daso3 spool's patches are on daso3's backend where dascore's are
+        # on none (docs/deviations.md)
+        on = b.backend
+        if a.backend is None and on is not None and on.name == "daso3":
+            on = None
+        self.compare(a.backend, on, f"{path}.backend")
         self.compare(a.attrs, b.attrs, f"{path}.attrs")
 
     def _meta(self, a, b, path):

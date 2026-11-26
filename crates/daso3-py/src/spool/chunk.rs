@@ -1114,7 +1114,7 @@ fn loaded<'py>(
         }
         patches.push(super::backend::of_the_spool(patch)?);
     }
-    Ok(patches)
+    super::backend::taken_in(patches)
 }
 
 /// Output `output`'s coordinates as dascore's planning recovers them
@@ -2390,9 +2390,10 @@ fn join<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let np = numpy(py)?;
     let lazy = python!(py, "daso3._engine", "LazyArray")?;
+    // unread daso3 arrays join as the recipes they are
     let data: Vec<Bound<'py, PyAny>> = patches
         .iter()
-        .map(|p| p.getattr("_data"))
+        .map(|p| crate::array::as_lazy(p.getattr("_data")?))
         .collect::<PyResult<_>>()?;
     let dtypes = data
         .iter()
@@ -2431,7 +2432,7 @@ fn join<'py>(
             if d.is_instance(lazy)? {
                 Ok(d)
             } else {
-                lazy.call1((d,))
+                lazy.call1((np.getattr("asarray")?.call1((d,))?,))
             }
         })
         .collect::<PyResult<_>>()?;

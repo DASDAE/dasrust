@@ -204,13 +204,21 @@ pub fn load<'py>(
             .call1((what, "its data were read into memory"))?;
         patch = patch.call_method0("load")?;
     }
-    python!(py, "dascore.utils.patch_assembly", "fill_on_grid")?.call1((
-        patch,
+    // written into numpy's array: a daso3 patch's view, the result daso3's
+    let daso3 = patch
+        .getattr("data")?
+        .is_instance_of::<crate::array::Array>();
+    let filled = python!(py, "dascore.utils.patch_assembly", "fill_on_grid")?.call1((
+        crate::viewed::as_numpy(&patch)?,
         dim,
         grid,
         planned.merge.bind(py),
         dtype,
-    ))
+    ))?;
+    match daso3 {
+        true => crate::viewed::on_daso3_again(filled),
+        false => Ok(filled),
+    }
 }
 
 /// Output `output`'s slice of its stretch's grid, in its members' units.

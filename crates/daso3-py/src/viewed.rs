@@ -1,0 +1,243 @@
+//! numpy's operators, ufuncs and functions on daso3 patches, and dascore's
+//! own code that writes into numpy arrays (a fill onto a grid), run as on
+//! numpy patches: each daso3 patch among the operands is handed over as a
+//! patch of a numpy view of its array, no copy and of no backend, so
+//! dascore takes its numpy path, with nothing converted to warn of and no
+//! second array library to refuse; a result of a daso3 patch first among
+//! them is put back on daso3's backend, wrapped without a copy.
+
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyTuple, PyType};
+
+use crate::array::Array;
+use crate::py::within;
+
+/// The dascore patch methods run on numpy views of daso3 patches.
+const METHODS: [&str; 30] = [
+    "__add__",
+    "__sub__",
+    "__floordiv__",
+    "__truediv__",
+    "__mul__",
+    "__pow__",
+    "__mod__",
+    "__gt__",
+    "__ge__",
+    "__lt__",
+    "__le__",
+    "__and__",
+    "__or__",
+    "__xor__",
+    "__invert__",
+    "__abs__",
+    "__radd__",
+    "__rsub__",
+    "__rmul__",
+    "__rpow__",
+    "__rtruediv__",
+    "__rfloordiv__",
+    "__rmod__",
+    "__rand__",
+    "__ror__",
+    "__rxor__",
+    "__neg__",
+    "__bool__",
+    "__array_ufunc__",
+    "__array_function__",
+];
+
+/// Whether a patch is daso3's backend's.
+fn on_daso3(patch: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let backend = patch.getattr(pyo3::intern!(patch.py(), "_backend"))?;
+    Ok(!backend.is_none() && backend.getattr("name")?.eq("daso3")?)
+}
+
+/// The patch as numpy's: its daso3 array as a numpy view, no copy, of no
+/// backend; any other patch, or any other value, as it is.
+pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    if !value.is_instance(python!(py, "dascore", "Patch")?)? {
+        return Ok(value.clone());
+    }
+    let data = value.getattr(pyo3::intern!(py, "_data"))?;
+    let Ok(array) = data.cast::<Array>() else {
+        return Ok(value.clone());
+    };
+    let view = Array::view(array)?;
+    let out = python!(py, "copy", "copy")?.call1((value,))?;
+    let id = python!(py, "uuid", "uuid4")?.call0()?.getattr("hex")?;
+    out.setattr(pyo3::intern!(py, "_instance_id"), id)?;
+    out.setattr(pyo3::intern!(py, "_backend"), py.None())?;
+    // inside an operation, so the attrs are taken to describe the array
+    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("data", view)?;
+    let out = within(&context, |_| out.call_method("update", (), Some(&kwargs)))?;
+    out.setattr(
+        pyo3::intern!(py, "_source"),
+        value.getattr(pyo3::intern!(py, "_source"))?,
+    )?;
+    Ok(out)
+}
+
+/// `out` on daso3's backend where it is a patch.
+pub fn on_daso3_again<'py>(out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = out.py();
+    if !out.is_instance(python!(py, "dascore", "Patch")?)? {
+        return Ok(out);
+    }
+    let backend = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    crate::spool::backend::on(out, &backend)
+}
+
+/// A dascore patch method run on numpy views of the daso3 patches it is
+/// given (`self`, operands, and the patches in a tuple, list or dict of
+/// them).
+#[pyclass(frozen, module = "daso3.core")]
+pub struct Viewed {
+    method: Py<PyAny>,
+    /// Whether the operands decide the result's backend (a ufunc's inputs,
+    /// a function's arguments), else `self` does (an operator).
+    operands: bool,
+}
+
+/// A value with each daso3 patch in it, a level of tuple, list or dict
+/// deep, as numpy's.
+fn viewed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    if let Ok(t) = value.cast::<PyTuple>() {
+        let items = t
+            .iter()
+            .map(|x| as_numpy(&x))
+            .collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyTuple::new(py, items)?.into_any());
+    }
+    if let Ok(l) = value.cast::<PyList>() {
+        let items = l
+            .iter()
+            .map(|x| as_numpy(&x))
+            .collect::<PyResult<Vec<_>>>()?;
+        return Ok(PyList::new(py, items)?.into_any());
+    }
+    if let Ok(d) = value.cast::<PyDict>() {
+        let out = PyDict::new(py);
+        for (key, item) in d.iter() {
+            out.set_item(key, as_numpy(&item)?)?;
+        }
+        return Ok(out.into_any());
+    }
+    as_numpy(value)
+}
+
+/// The first patch among values, a level of tuple, list or dict deep.
+fn first_patch<'py>(values: &[Bound<'py, PyAny>]) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let Some(py) = values.first().map(|v| v.py()) else {
+        return Ok(None);
+    };
+    let patch = python!(py, "dascore", "Patch")?;
+    for value in values {
+        let items: Vec<Bound<'py, PyAny>> = if let Ok(t) = value.cast::<PyTuple>() {
+            t.iter().collect()
+        } else if let Ok(l) = value.cast::<PyList>() {
+            l.iter().collect()
+        } else if let Ok(d) = value.cast::<PyDict>() {
+            d.values().iter().collect()
+        } else {
+            vec![value.clone()]
+        };
+        if let Some(found) = items
+            .into_iter()
+            .find(|x| x.is_instance(patch).unwrap_or(false))
+        {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+#[pymethods]
+impl Viewed {
+    fn __get__(
+        slf: &Bound<'_, Self>,
+        patch: Option<&Bound<'_, PyAny>>,
+        _owner: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let py = slf.py();
+        match patch.filter(|x| !x.is_none()) {
+            Some(patch) => Ok(python!(py, "types", "MethodType")?
+                .call1((slf, patch))?
+                .unbind()),
+            None => Ok(slf.clone().into_any().unbind()),
+        }
+    }
+
+    #[pyo3(signature = (patch, *args, **kwargs))]
+    fn __call__<'py>(
+        &self,
+        patch: &Bound<'py, PyAny>,
+        args: &Bound<'py, PyTuple>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = patch.py();
+        // dascore gives a result the backend of the first patch it meets
+        let given: Vec<Bound<'py, PyAny>> = args.iter().collect();
+        let first = match self.operands {
+            true => first_patch(&given)?.unwrap_or_else(|| patch.clone()),
+            false => patch.clone(),
+        };
+        let back = on_daso3(&first)?;
+        let mut items = vec![as_numpy(patch)?];
+        for value in &given {
+            items.push(viewed(value)?);
+        }
+        let kwargs = kwargs.map(|k| viewed(k.as_any())).transpose()?;
+        let kwargs = kwargs.as_ref().map(|k| k.cast::<PyDict>()).transpose()?;
+        let out = self
+            .method
+            .bind(py)
+            .call(PyTuple::new(py, items)?, kwargs)?;
+        match back {
+            true => on_daso3_again(out),
+            false => Ok(out),
+        }
+    }
+}
+
+/// Give daso3's patch class dascore's operators, ufuncs and functions run
+/// on numpy views of daso3 patches.
+#[pyfunction]
+pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
+    let py = cls.py();
+    let base = python!(py, "dascore", "Patch")?;
+    for name in METHODS {
+        let viewed = Viewed {
+            method: base.getattr(name)?.unbind(),
+            operands: name.starts_with("__array_"),
+        };
+        cls.setattr(name, Bound::new(py, viewed)?)?;
+    }
+    Ok(())
+}
+
+/// Write a patch or a spool to a file, dascore's writer given numpy's
+/// arrays: a daso3 patch as a numpy view of its array, a daso3 spool's
+/// patches each handed out on numpy's backend as the writer reads it.
+///
+/// See <https://dascore.org/api/dascore/io/core/write.html>.
+#[pyfunction]
+#[pyo3(signature = (patch_or_spool, path, file_format, file_version = None, **kwargs))]
+pub fn write<'py>(
+    patch_or_spool: &Bound<'py, PyAny>,
+    path: &Bound<'py, PyAny>,
+    file_format: &Bound<'py, PyAny>,
+    file_version: Option<&Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = path.py();
+    let given = match patch_or_spool.is_instance(python!(py, "daso3.core.spool", "Spool")?)? {
+        true => patch_or_spool.call_method1("set_backend", ("numpy",))?,
+        false => as_numpy(patch_or_spool)?,
+    };
+    let write = python!(py, "dascore.io.core", "write")?;
+    write.call((given, path, file_format, file_version), kwargs)
+}

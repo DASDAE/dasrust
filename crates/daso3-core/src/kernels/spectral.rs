@@ -138,7 +138,8 @@ impl Spectral {
             return None;
         }
         if let Spectral::Resample { num, then } = self {
-            let made = resampled(x, axis, *num);
+            // an FFT that overflowed is scipy's, which keeps it finite
+            let made = Some(resampled(x, axis, *num)).filter(|m| all_finite(&m.view()))?;
             return match then {
                 Some(linear) => linear.interpolated(&made.view()).map(dense_of),
                 None => Some(dense_of(made)),

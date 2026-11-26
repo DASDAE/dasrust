@@ -29,9 +29,13 @@ def sampled(dc, dtype, clock=False, rows=7, length=400):
 
 
 def between(patch):
-    """Every third time, 37% of a step past it."""
+    """Every third time, 37% of a step past it: never a sample's own."""
     time = patch.get_coord("time").values
-    return time[2:-3:3] + (time[1] - time[0]) * 37 // 100
+    step = time[1] - time[0]
+    offset = step * 37 // 100 if time.dtype.kind == "M" else step * 0.37
+    out = time[2:-3:3] + offset
+    assert not np.isin(out, time).any()
+    return out
 
 
 INTERPOLATIONS = {
@@ -116,6 +120,13 @@ class TestResample:
         ]
         bound = FFT_EPSILONS * np.log2(length) * eps * np.maximum(*lanes)
         assert np.all(np.abs(got - expected) <= bound)
+
+    def test_overflow_is_scipys(self):
+        """An FFT that would overflow runs scipy's, which stays finite."""
+        data = np.array([2, -1, -1, 2, 0, -1, 2], dtype="float32") * np.float32(1e38)
+        kwargs = dict(data=data, coords={"time": np.arange(7.0)}, dims=("time",))
+        call = lambda p: p.resample(time=3, samples=True)  # noqa: E731
+        matches(call, dascore.Patch(**kwargs), daso3.Patch(**kwargs), run=False)
 
     def test_a_window_is_scipys(self):
         """A Fourier window runs scipy's resample."""

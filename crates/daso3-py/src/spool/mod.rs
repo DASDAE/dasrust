@@ -603,9 +603,6 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         )?;
     }
     ns.set_item("__hash__", py.None())?;
-    // dascore's io namespace given numpy's arrays
-    let io = python!(py, "dascore.io", "SpoolIO")?;
-    ns.set_item("io", crate::viewed::viewed_namespace(io)?)?;
     // a spool's reads are daso3's until set_backend says otherwise
     let default = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
     ns.set_item("_backend", default)?;

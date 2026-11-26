@@ -245,10 +245,11 @@ class TestWrites:
         self.same(self.back(tmp_path / f"again_{name}"), merged[0])
 
     def test_conversions(self, files):
-        """The io namespaces' conversions hold numpy's arrays."""
+        """The conversions hold numpy's arrays, through the io namespaces or not."""
         patch = files[0]
         assert type(patch.io.to_xarray().data) is np.ndarray
+        assert type(daso3.xarray.patch_to_xarray(patch).data) is np.ndarray
         assert patch.io.to_dataframe().shape == patch.shape
-        # a spool's conversion reads dascore's catalog, outside the slice;
-        # its namespace hands the patches out on numpy's backend all the same
-        assert type(files.io).__module__ == "daso3.core"
+        # a spool's: a block per member, read through the recipe
+        (leaf,) = (x for x in files.io.to_xarray().subtree if "data" in x.dataset)
+        assert leaf.dataset["data"].chunksizes["time"] == (100,) * 4

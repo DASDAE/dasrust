@@ -59,9 +59,9 @@ def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     labels = {
         k: (manager.dim_map[k], v.values) for k, v in full.items() if k not in served
     }
-    out = xr.DataArray(
-        data, attrs=_store_attrs(attrs), dims=manager.dims, coords=labels
-    )
+    # xarray keeps a daso3 array as a duck array; it is numpy's memory
+    data, attrs = daso3._engine.as_numpy(data), _store_attrs(attrs)
+    out = xr.DataArray(data, attrs=attrs, dims=manager.dims, coords=labels)
     for index in served.values():
         out = out.assign_coords(xr.Coordinates.from_xindex(index))
     for name, coord in full.items():

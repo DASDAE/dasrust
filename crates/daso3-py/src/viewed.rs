@@ -57,6 +57,7 @@ fn on_daso3(patch: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// backend; a daso3 array as a numpy view; a daso3 spool handing its
 /// patches out on numpy's backend, each as it is read; anything else as it
 /// is.
+#[pyfunction]
 pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
     if let Ok(array) = value.cast::<Array>() {
@@ -228,22 +229,27 @@ fn is_reflected(name: &str) -> bool {
     name.starts_with("__r")
 }
 
-/// dascore's namespace class `base` (its `io`) with each method run on
-/// numpy views of the daso3 patch or spool it hangs from, as an attribute
-/// of daso3's class: a subclass of no name, so nothing is registered.
-pub fn viewed_namespace<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let py = base.py();
+/// daso3's namespace class `cls` (its `io`, a subclass of dascore's) with
+/// each method it takes from dascore's class run on numpy views of the
+/// daso3 patch or spool it hangs from, and its own methods as they are, as
+/// a property of daso3's class: a subclass of no name, so nothing is
+/// registered.
+#[pyfunction]
+pub fn viewed_namespace<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    let own = cls.getattr("__dict__")?;
     let ns = PyDict::new(py);
-    ns.set_item("name", py.None())?;
     ns.set_item("__module__", "daso3.core")?;
     let callable = python!(py, "builtins", "callable")?;
-    for item in base
+    for item in cls
+        .getattr("__base__")?
         .getattr("__dict__")?
         .call_method0("items")?
         .try_iter()?
     {
         let (key, value): (String, Bound<'_, PyAny>) = item?.extract()?;
-        if key.starts_with('_') || !callable.call1((&value,))?.is_truthy()? {
+        let skip = key.starts_with('_') || own.contains(&key)?;
+        if skip || !callable.call1((&value,))?.is_truthy()? {
             continue;
         }
         // dascore's class holds each method wrapped to take the host
@@ -254,8 +260,8 @@ pub fn viewed_namespace<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Py
         };
         ns.set_item(key, Bound::new(py, viewed)?)?;
     }
-    let name = base.getattr("__name__")?;
-    let kind = python!(py, "builtins", "type")?.call1((name, PyTuple::new(py, [base])?, ns))?;
+    let kind =
+        python!(py, "builtins", "type")?.call1((cls.name()?, PyTuple::new(py, [cls])?, ns))?;
     python!(py, "builtins", "property")?.call1((kind,))
 }
 
@@ -272,10 +278,6 @@ pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
         };
         cls.setattr(name, Bound::new(py, viewed)?)?;
     }
-    cls.setattr(
-        "io",
-        viewed_namespace(python!(py, "dascore.io", "PatchIO")?)?,
-    )?;
     Ok(())
 }
 

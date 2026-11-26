@@ -1,9 +1,9 @@
 """
 A spool as a lazy, dask-backed xarray DataTree, as dascore converts one.
 
-The segments are the outputs daso3's `chunk` merges along the dimension.
-Each reads through its output's array: a block per member, a member read
-from a stored array cut where the block size asks.
+The segments are the outputs daso3's `chunk` merges along the dimension, each
+read through its lazy array (no backend, as dascore reads its own source): a
+block per member, a member read from a stored array cut where the block size asks.
 """
 
 import uuid
@@ -155,7 +155,7 @@ def spool_to_xarray(
     kwargs = {k: v for k, v in given.items() if v is not None}
     if conflict != "raise":
         kwargs["conflict"] = conflict
-    chunked = spool.chunk(**{dim: None}, **kwargs)
+    chunked = spool.set_backend(None).chunk(**{dim: None}, **kwargs)
     outputs = chunked.get_contents().reset_index(drop=True)
     names, codes = blocks._xarray_group_nodes(outputs, attrs)
     token, tree = uuid.uuid4().hex, {}

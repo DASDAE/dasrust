@@ -23,7 +23,7 @@ def obspy_to_patch(stream, dim="distance"):
 
 
 class PatchIO(dascore.io.PatchIO):
-    """dascore's patch IO namespace, converting to xarray through daso3."""
+    """dascore's patch IO namespace on numpy views, to xarray through daso3."""
 
     name = None
     to_xarray = patch_to_xarray
@@ -36,8 +36,8 @@ class SpoolIO(dascore.io.SpoolIO):
     to_xarray = spool_to_xarray
 
 
-Patch.io = property(PatchIO, doc="dascore's IO methods, through daso3.")
-Spool.io = property(SpoolIO, doc="dascore's IO methods, through daso3.")
+Patch.io = _engine.viewed_namespace(PatchIO)
+Spool.io = _engine.viewed_namespace(SpoolIO)
 
 
 def __getattr__(name: str):

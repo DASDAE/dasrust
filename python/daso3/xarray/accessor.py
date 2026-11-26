@@ -1,22 +1,37 @@
 """
-The ``.dc`` accessor's patch methods on an xarray DataArray, through daso3.
+The ``.dc`` accessor: patch methods on an xarray DataArray, through daso3.
 
-dascore's accessor (`dascore.xarray.accessor`) converts a DataArray to
-dascore's patch; daso3's takes its place when this module is imported,
-which any daso3 conversion does, and converts to daso3's patch and back.
-Importing it imports xarray.
+dascore's accessor converts a DataArray to dascore's patch; daso3's takes
+its place when this module is imported, which any daso3 conversion does,
+and converts to daso3's patch and back. Importing it imports xarray.
 """
 
 import functools
 import warnings
 
-from dascore.utils.misc import optional_import
+from dascore.utils.array_api import is_foreign
+from dascore.utils.misc import available_memory, optional_import
 from dascore.xarray import accessor
 
 from daso3.core.patch import Patch
 from daso3.xarray.patch import patch_to_xarray, xarray_to_patch
 
 _WINDOWS = (accessor.PatchWindow, accessor.PatchImpulseWindow)
+
+
+def _too_large_to_materialize(data) -> int | None:
+    """The size of an array off memory which would not fit in it, else None."""
+    size, free = getattr(data, "nbytes", None), available_memory()
+    if not is_foreign(data) or size is None or free is None:
+        return None
+    return int(size) if int(size) > free else None
+
+
+def _largest_to_materialize(values) -> int | None:
+    """The size of the largest array in a call which would not fit, else None."""
+    arrays = (x.data if isinstance(x, Patch) else x for x in values)
+    found = [x for x in map(_too_large_to_materialize, arrays) if x is not None]
+    return max(found, default=None)
 
 
 def _as_patch(value):
@@ -63,7 +78,7 @@ class PatchMethods(accessor._PatchMethods):
             args = [_as_patch(x) for x in args]
             kwargs = {k: _as_patch(v) for k, v in kwargs.items()}
             run = functools.partial(bound, *args, **kwargs)
-            size = accessor._largest_to_materialize([patch, *args, *kwargs.values()])
+            size = _largest_to_materialize([patch, *args, *kwargs.values()])
             out = run() if size is None else accessor._guarded(run, name, size)
             if isinstance(out, _WINDOWS):
                 return accessor._Windowed(self, patch, out)
@@ -96,3 +111,8 @@ def register() -> None:
 
 
 register()
+
+
+def __getattr__(name: str):
+    """Forward a name daso3 doesn't define to dascore.xarray.accessor."""
+    return getattr(accessor, name)

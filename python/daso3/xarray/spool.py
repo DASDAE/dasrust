@@ -123,8 +123,10 @@ def _segment(patch, dim, block_size, name, selected):
     chunks = tuple(tuple(along) if d == dim else (sizes[d],) for d in patch.dims)
     meta = np.empty((0,) * data.ndim, dtype=data.dtype)
     array = da.from_array(data, chunks=chunks, meta=meta, asarray=True, name=name)
+    riders = [x for x in patch.coords.coord_map if x not in patch.dims]
+    coords = patch.coords.drop_coords(*riders)[0]
     attrs = _stated_attrs(patch, selected)
-    return to_dataarray(array, patch.coords, attrs, (dim,), False)
+    return to_dataarray(array, coords, attrs, (dim,), False)
 
 
 def spool_to_xarray(

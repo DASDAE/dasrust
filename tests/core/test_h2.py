@@ -313,10 +313,13 @@ class TestSpoolToXarray:
 
     @pytest.mark.parametrize("block", [None, 0, "quarter"])
     def test_directory(self, xarray, tmp_path, block):
-        """Segments, node names, values, coordinates, attrs and blocks agree."""
+        """Merged files' segments, names, values, coordinates, attrs and blocks."""
 
         def tree(dc):
-            spool = dc.spool(_folder(dc, tmp_path, count=3)).update(progress=None)
+            root = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
+            for num, patch in enumerate(dascore.get_example_spool("random_das")):
+                patch.new(data=patch.data + num).io.write(root / f"{num}.h5", "DASDAE")
+            spool = dc.spool(root).update(progress=None)
             size = spool[0].data.nbytes // 4 if block == "quarter" else block
             return _leaves(spool.io.to_xarray(block_size=size))
 
@@ -408,6 +411,31 @@ class TestSpoolToXarray:
 
         both(joined)
 
+    def test_riders_left_out(self, xarray):
+        """A segment states its dimensions' coordinates only."""
+
+        def tree(dc):
+            patch = dc.get_example_patch()
+            lat = ("distance", np.linspace(10, 11, patch.shape[0]))
+            return _leaves(dc.spool([patch.update_coords(latitude=lat)]).io.to_xarray())
+
+        both(tree)
+
+    def test_string_lazy_index(self, xarray):
+        """A string coordinate served lazily spells and selects its labels."""
+
+        def served(dc):
+            patch = dc.get_example_patch()
+            labels = np.array([f"c{x:03d}" for x in range(patch.shape[0])])
+            array = patch.update_coords(distance=labels).io.to_xarray(
+                lazy_coords=("distance",)
+            )
+            index = array.xindexes["distance"]
+            picked = array.isel(distance=[3, 1]).sel(distance="c003")
+            return list(index.to_pandas_index()), _described(picked)
+
+        both(served)
+
     def test_empty(self, xarray):
         """An empty spool is an empty tree."""
         both(lambda dc: len(dc.spool([]).io.to_xarray().children))
@@ -416,19 +444,44 @@ class TestSpoolToXarray:
 class TestAccessor:
     """The ``.dc`` accessor runs daso3's patch methods on daso3's arrays."""
 
+    @staticmethod
+    def _methods(dc, array):
+        """The library's own accessor on an array, whichever ``.dc`` names."""
+        if dc is dascore:
+            return dascore.xarray.accessor._PatchMethods(array)
+        return daso3.xarray.accessor.PatchMethods(array)
+
     def test_method_round_trips(self, xarray):
         """A method's patch comes back as a DataArray, its lazy index kept."""
 
         def ran(dc):
             array = dc.get_example_patch().io.to_xarray(lazy_coords=True)
-            out = array.dc.select(time=(None, np.datetime64("2017-09-18T00:00:01")))
-            return _described(out)
+            end = np.datetime64("2017-09-18T00:00:01")
+            return _described(self._methods(dc, array).select(time=(None, end)))
 
         both(ran)
 
+    def test_argument_converts(self, xarray):
+        """A DataArray argument converts as the array called on does."""
+
+        def added(dc):
+            array = dc.get_example_patch().io.to_xarray(lazy_coords=True)
+            return _described(self._methods(dc, array).__add__(array))
+
+        both(added)
+
     def test_to_patch(self, xarray):
         """The patch an array describes is the library's own."""
-        both(lambda dc: dc.get_example_patch().io.to_xarray().dc.to_patch())
+        both(
+            lambda dc: self._methods(
+                dc, dc.get_example_patch().io.to_xarray()
+            ).to_patch()
+        )
+
+    def test_registered_once(self, xarray):
+        """daso3's accessor names ``.dc``, and registering it again is silent."""
+        daso3.xarray.accessor.register()
+        assert xarray.DataArray.dc is daso3.xarray.accessor.PatchMethods
 
 
 class TestPydantic:
@@ -457,14 +510,18 @@ class TestPydantic:
 
         both(copied)
 
-    def test_manager_copy_and_validate(self):
-        """A manager copies and validates from its dump as dascore's does."""
+    def test_manager_copy(self):
+        """A manager copies as dascore's does."""
+        both(lambda dc: dc.get_example_patch().coords.model_copy())
 
-        def made(dc):
+    def test_manager_validates_itself(self):
+        """A manager validates as itself, as a pydantic model does."""
+
+        def validated(dc):
             coords = dc.get_example_patch().coords
-            return coords.model_copy(), type(coords).model_validate(coords.model_dump())
+            return type(coords).model_validate(coords) is coords
 
-        both(made)
+        both(validated)
 
     @pytest.mark.parametrize("name", ["start", "bob"])
     def test_frozen(self, name):

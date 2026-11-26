@@ -1191,6 +1191,10 @@ impl Manager {
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Py<Manager>> {
         let py = cls.py();
+        // an instance validates as itself, as pydantic's does
+        if let Ok(manager) = obj.cast::<Manager>() {
+            return Ok(manager.clone().unbind());
+        }
         let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
         let theirs = class.call_method("model_validate", (obj,), kwargs)?;
         get_coord_manager(py, Some(theirs), None, None)

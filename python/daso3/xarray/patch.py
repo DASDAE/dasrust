@@ -1,6 +1,8 @@
 """Conversions between daso3's patches and xarray DataArrays, as dascore's."""
 
 import importlib
+import warnings
+from pathlib import Path
 
 import numpy as np
 from dascore.exceptions import PatchConversionError
@@ -9,6 +11,7 @@ from dascore.utils.identity import operation_context
 from dascore.utils.misc import optional_import
 from dascore.xarray import patch as cf
 
+import daso3
 from daso3.core.coords import get_coord
 from daso3.core.patch import Patch
 
@@ -45,7 +48,7 @@ def _store_attrs(attrs) -> dict:
 def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     """A DataArray of data, a coordinate manager and attrs (patch_to_xarray)."""
     xr = optional_import("xarray")
-    importlib.import_module("daso3.xarray.methods")
+    importlib.import_module("daso3.xarray.accessor")
     full = {k: v for k, v in manager.coord_map.items() if not v._partial}
     served = {
         name: index
@@ -104,8 +107,16 @@ def xarray_to_patch(data_array):
     See <https://dascore.org/api/dascore/xarray/patch/xarray_to_patch.html>.
     """
     _refuse_stacked(data_array)
-    coords = {k: _coord_from(data_array, k, v) for k, v in data_array.coords.items()}
-    attrs = cf._cf_attrs(data_array.attrs, data_array.name)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        coords = {
+            k: _coord_from(data_array, k, v) for k, v in data_array.coords.items()
+        }
+        attrs = cf._cf_attrs(data_array.attrs, data_array.name)
+    # dascore points its units warnings at its caller; so does daso3
+    own = tuple(str(Path(x.__file__).parent) for x in (cf.dc, daso3))
+    for found in caught:
+        warnings.warn(found.message, found.category, skip_file_prefixes=own)
     with operation_context():
         return Patch(
             coords=coords, attrs=attrs, dims=data_array.dims, data=data_array.data

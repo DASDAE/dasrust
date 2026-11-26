@@ -24,6 +24,7 @@ MIRRORED = (
     ".lazy",
     ".xarray",
     ".xarray.index",
+    ".xarray.accessor",
 )
 
 _real_import = builtins.__import__

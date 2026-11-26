@@ -1,7 +1,7 @@
 """
 dascore's `dascore.xarray`, converting to and from daso3's objects.
 
-`index` and `methods` (daso3's ``.dc`` accessor) import xarray, so they are
+`index` and `accessor` import xarray, so they are
 imported when asked for; a submodule daso3 does not define is dascore's.
 """
 

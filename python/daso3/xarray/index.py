@@ -9,6 +9,7 @@ own. Importing this module imports xarray.
 from itertools import pairwise
 
 import numpy as np
+from dascore.core import coords
 from dascore.exceptions import CoordError
 from dascore.xarray import index
 
@@ -24,9 +25,9 @@ def is_servable(coord) -> bool:
 
 
 def _twin(coord):
-    """The dascore coordinate of the same runs, which dascore's lookups read."""
+    """The dascore coordinate of the same labels, which dascore's lookups read."""
     if not isinstance(coord, NumericCoord):
-        return coord
+        return coords.CoordString(values=coord.values)
     return index.NumericCoord(
         runs=coord.runs,
         sources=coord.sources,
@@ -68,10 +69,17 @@ class CoordTransform(index.CoordTransform):
     See <https://dascore.org/api/dascore/xarray/index/CoordTransform.html>.
     """
 
+    def _theirs(self):
+        """The dascore transform over the twin of the coordinate."""
+        return index.CoordTransform(self.coord_names[0], _twin(self.coord), self.dim)
+
+    def forward(self, dim_positions) -> dict:
+        """The labels at these positions."""
+        return self._theirs().forward(dim_positions)
+
     def reverse(self, coord_labels) -> dict:
         """The positions of the samples nearest the labels, as dascore finds them."""
-        name, twin = self.coord_names[0], _twin(self.coord)
-        return index.CoordTransform(name, twin, self.dim).reverse(coord_labels)
+        return self._theirs().reverse(coord_labels)
 
     def equals(self, other, exclude=None, **kwargs) -> bool:
         """Two transforms are equal when they label every sample alike."""
@@ -117,9 +125,7 @@ class CoordIndex(index.CoordIndex):
 
     def sel(self, labels, method=None, tolerance=None):
         """Resolve label selection as `Patch.sel` does, by dascore's lookup."""
-        name, twin = self.transform.coord_names[0], _twin(self.coordinate)
-        looked = index.CoordIndex(index.CoordTransform(name, twin, self.dim))
-        return looked.sel(labels, method, tolerance)
+        return index.CoordIndex(self.transform._theirs()).sel(labels, method, tolerance)
 
     def _picked(self, positions):
         """An index holding the labels at these positions."""

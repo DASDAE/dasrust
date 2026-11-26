@@ -9,7 +9,7 @@ use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::ops::{Float, Step};
 use daso3_core::lazy::recipe::Recipe;
-use numpy::PyArrayDescr;
+use numpy::{PyArrayDescr, PyArrayDescrMethods};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -54,6 +54,30 @@ impl Pending {
             origin,
             steps: vec![],
             float,
+        }
+    }
+
+    /// The array of a recipe's values, nothing read: pending, with no step.
+    pub fn of_recipe(py: Python<'_>, recipe: Recipe) -> PyResult<Array> {
+        let descr = crate::convert::dtype_out(py, recipe.dtype())?.cast_into::<PyArrayDescr>()?;
+        let dims: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
+        let float = match (descr.kind(), descr.itemsize(), descr.byteorder() != b'>') {
+            (b'f', 4, true) => Some(Float::F32),
+            (b'f', 8, true) => Some(Float::F64),
+            _ => None,
+        };
+        Ok(Array::of_pending(
+            Pending::new(Origin::Recipe(recipe), float),
+            dims,
+            descr,
+        ))
+    }
+
+    /// The recipe of values nothing has been chained on or read from yet.
+    pub fn unread(&self) -> Option<&Recipe> {
+        match (&self.origin, self.steps.is_empty()) {
+            (Origin::Recipe(recipe), true) => Some(recipe),
+            _ => None,
         }
     }
 

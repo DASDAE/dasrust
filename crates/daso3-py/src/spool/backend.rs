@@ -1,14 +1,14 @@
 //! The backend a spool hands its patches out on (`Spool.set_backend`): held
 //! as dascore holds it, in the spool's `_backend`, which every view of the
 //! spool keeps; each patch read under it and made its own, and the members
-//! a plan joins put on it first.
+//! a plan joins put on it first. A daso3 spool is on daso3's backend until
+//! it is set to another, or to none.
 
 use pyo3::prelude::*;
 
-use numpy::PyArrayDescrMethods;
 use pyo3::types::PyDict;
 
-use crate::array::{Array, Origin, Pending};
+use crate::array::Pending;
 use crate::lazy::LazyArray;
 use crate::py::within;
 
@@ -18,15 +18,16 @@ pub fn of<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>>
     Ok((!backend.is_none()).then_some(backend))
 }
 
-/// `out` on the backend `like` was set to, as each view of a spool is.
+/// `out` on the backend `like` is on, none included, as each view of a
+/// spool is.
 pub fn keep<'py>(like: &Bound<'py, PyAny>, out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(on) = of(like)? {
-        out.setattr(pyo3::intern!(like.py(), "_backend"), on)?;
-    }
+    let on = pyo3::intern!(like.py(), "_backend");
+    out.setattr(on, like.getattr(on)?)?;
     Ok(out)
 }
 
-/// Return the backend the spool was set to, or None if it was set to none.
+/// Return the backend the spool is on: daso3's unless it was set to
+/// another, None if it was set to none.
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#backend>.
 #[pyfunction]
@@ -103,6 +104,36 @@ pub fn of_the_spool<'py>(patch: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>
     }
 }
 
+/// Members to join: where any holds a daso3 array, those of no backend
+/// holding another (numpy's, or a lazy array of the opt-out) are taken in
+/// by daso3's backend, wrapped without a copy, so the join is of one array
+/// library (`docs/design/kernels.md` §8).
+pub fn taken_in<'py>(patches: Vec<Bound<'py, PyAny>>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let Some(py) = patches.first().map(|p| p.py()) else {
+        return Ok(patches);
+    };
+    let data = pyo3::intern!(py, "_data");
+    let daso3s = |p: &Bound<'py, PyAny>| -> PyResult<bool> {
+        Ok(p.getattr(data)?.is_instance_of::<crate::array::Array>())
+    };
+    if !patches
+        .iter()
+        .try_fold(false, |any, p| Ok::<_, PyErr>(any || daso3s(p)?))?
+    {
+        return Ok(patches);
+    }
+    let backend = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    patches
+        .into_iter()
+        .map(
+            |p| match p.getattr(pyo3::intern!(py, "_backend"))?.is_none() && !daso3s(&p)? {
+                true => on(p, &backend),
+                false => Ok(p),
+            },
+        )
+        .collect()
+}
+
 /// The patch as one of the backend's (`Patch._with_backend`). daso3's lazy
 /// array is the lazy backend's own: such a patch takes the backend unread,
 /// as dascore's lazy patch does.
@@ -147,16 +178,7 @@ fn pending_on<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
     let recipe = unread.get().recipe().slice(&[]);
-    let descr =
-        crate::convert::dtype_out(py, recipe.dtype())?.cast_into::<numpy::PyArrayDescr>()?;
-    let dims: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
-    let float = match (descr.kind(), descr.itemsize(), descr.byteorder() != b'>') {
-        (b'f', 4, true) => Some(daso3_core::kernels::ops::Float::F32),
-        (b'f', 8, true) => Some(daso3_core::kernels::ops::Float::F64),
-        _ => None,
-    };
-    let pending = Pending::new(Origin::Recipe(recipe), float);
-    let array = Bound::new(py, Array::of_pending(pending, dims, descr))?;
+    let array = Bound::new(py, Pending::of_recipe(py, recipe)?)?;
     let out = python!(py, "copy", "copy")?.call1((patch,))?;
     let id = python!(py, "uuid", "uuid4")?.call0()?.getattr("hex")?;
     out.setattr(pyo3::intern!(py, "_instance_id"), id)?;

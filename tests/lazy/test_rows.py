@@ -53,7 +53,8 @@ def folder(tmp_path):
 
 def _merged(folder):
     """The folder's files merged into one patch, unread."""
-    (patch,) = daso3.spool(folder).update(progress=None).chunk(time=None)
+    spool = daso3.spool(folder).update(progress=None).set_backend(None)
+    (patch,) = spool.chunk(time=None)
     return patch
 
 

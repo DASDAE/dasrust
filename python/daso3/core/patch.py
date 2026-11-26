@@ -51,3 +51,4 @@ class Patch(dascore.Patch, PatchMeta):
 
 
 PatchMeta._patch_type = Patch
+_engine.viewed_methods(Patch)

@@ -9,7 +9,7 @@ use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::filter::Sections;
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
-use daso3_core::kernels::pointwise::{Condition, Map, Other};
+use daso3_core::kernels::pointwise::{Arith, Condition, Map, Other, Term};
 use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::windows::{Tiling, Windows};
@@ -46,10 +46,12 @@ pub enum Op {
     Roll,
     Fillna,
     Where,
+    /// Products and sums with the scalars that convert units.
+    Units,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 24] = [
+pub const OPS: [(&str, &str, Op); 28] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -82,6 +84,14 @@ pub const OPS: [(&str, &str, Op); 24] = [
     ("dascore.proc.basic", "Roll", Op::Roll),
     ("dascore.proc.basic", "Fillna", Op::Fillna),
     ("dascore.proc.basic", "Where", Op::Where),
+    (
+        "dascore.transform.strain",
+        "VelocityToStrainRate",
+        Op::Differentiate,
+    ),
+    ("dascore.proc.units", "ConvertUnits", Op::Units),
+    ("dascore.proc.units", "SimplifyUnits", Op::Units),
+    ("dascore.transform.strain", "RadiansToStrain", Op::Units),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -234,7 +244,52 @@ pub fn step_of(
             Ok(value.map(|value| Step::Map(Map::Fill { value, inf })))
         }
         Op::Where => where_of(processor, plan, float),
+        Op::Units => Ok(units_of(plan)?.and_then(|terms| Arith::new(&terms).map(Step::Arith))),
     }
+}
+
+/// The terms a unit conversion's plan multiplies and adds in turn:
+/// `convert_units`' `(x * mult1 + add) * mult2`, `simplify_units`' `x *
+/// factor`, `radians_to_strain`'s `x * const * factor`; none where it does
+/// nothing (`Some(vec![])`), None where a scalar is not one numpy reads as
+/// a float the engine takes.
+fn units_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Vec<Term>>> {
+    let get = |key: &str| plan.get_item(key).map(|v| v.filter(|v| !v.is_none()));
+    let spelled: Vec<(bool, Bound<'_, PyAny>)> =
+        match (get("mult1")?, get("const")?, get("factor")?) {
+            (Some(m1), _, _) => vec![
+                (false, m1),
+                (true, get("add")?.expect("a conversion's sum")),
+                (false, get("mult2")?.expect("a conversion's product")),
+            ],
+            (None, Some(c), Some(f)) => vec![(false, c), (false, f)],
+            (None, None, Some(f)) if plan.len() == 1 && !f.eq(1)? => vec![(false, f)],
+            _ => return Ok(Some(vec![])),
+        };
+    Ok(spelled.iter().map(|(add, v)| term_of(v, *add)).collect())
+}
+
+/// A scalar as numpy takes it with float data: a Python float, or an
+/// integer float64 holds exactly, in the data's float; a float64 scalar in
+/// float64; a float32 scalar as float32. None for any other.
+fn term_of(value: &Bound<'_, PyAny>, add: bool) -> Option<Term> {
+    let py = value.py();
+    let kind = value.get_type();
+    let float64 = python!(py, "numpy", "float64").is_ok_and(|k| kind.is(k));
+    let float32 = python!(py, "numpy", "float32").is_ok_and(|k| kind.is(k));
+    let (value, wide) = if value.is_exact_instance_of::<PyFloat>() {
+        (value.extract::<f64>().ok()?, false)
+    } else if value.is_exact_instance_of::<PyInt>() {
+        let v = value.extract::<i64>().ok()?;
+        (v.unsigned_abs() <= 1 << 53).then_some((v as f64, false))?
+    } else if float64 {
+        (value.extract::<f64>().ok()?, true)
+    } else if float32 {
+        (value.extract::<f64>().ok()?, false)
+    } else {
+        return None;
+    };
+    Some(Term { add, value, wide })
 }
 
 /// A Python number as numpy casts it to `float`: a float, or an integer
@@ -687,6 +742,10 @@ impl Kernel {
             return Ok(None);
         };
         let me = array.get();
+        // a conversion with nothing to do hands the data back, unread
+        if matches!(self.op, Op::Units) && units_of(plan)?.is_some_and(|t| t.is_empty()) {
+            return Ok(Some(data.clone()));
+        }
         let Some(step) = step_of(self.op, processor, plan, float)? else {
             return Ok(None);
         };

@@ -47,12 +47,15 @@ pub fn run(steps: &[Step], input: Dense, mut float: Float) -> (usize, Dense) {
 }
 
 /// Whether a step runs in place on a slab: one along an axis, or on each
-/// sample alone.
+/// sample alone keeping its float.
 pub fn in_place_step(step: &Step) -> bool {
-    matches!(
-        step,
-        Step::Along { .. } | Step::Filter { .. } | Step::Map(_)
-    )
+    match step {
+        Step::Arith(arith) => !arith.widens(),
+        _ => matches!(
+            step,
+            Step::Along { .. } | Step::Filter { .. } | Step::Map(_)
+        ),
+    }
 }
 
 /// The steps, each along an axis, run in place on the C-ordered `values`
@@ -66,6 +69,7 @@ pub fn in_place(steps: &[Step], values: &mut [u8], shape: &[usize], float: Float
                 Some(Step::filter_in_place(*axis, sections, values, shape, float))
             }
             Step::Map(map) => Some(Step::map_in_place(*map, values, shape, float)),
+            Step::Arith(arith) => Some(Step::arith_in_place(*arith, values, shape, float)),
             _ => None,
         };
         if let Some(done) = done {

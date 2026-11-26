@@ -44,9 +44,9 @@ STEPS = {
 # values already made: the engine runs them only inside a chain.
 CHAIN_ONLY = {n for n in STEPS if n.startswith(("taper", "roll", "abs"))}
 CHAIN_ONLY |= {"decimate_unfiltered", "decimate_distance"}
-# The steps the engine runs only along lanes that lie end to end in memory.
-CONTIGUOUS = {n for n in STEPS if n.startswith(("differentiate", "definite"))}
-CONTIGUOUS |= {n for n in STEPS if n.startswith(("taper", "roll"))}
+# The steps the engine runs only along lanes that lie end to end in memory;
+# derivatives, tapers and rolls run a row at a time along any other.
+CONTIGUOUS = {n for n in STEPS if n.startswith("definite")}
 # The steps whose numpy kernels have NaN rules of their own (a skipping
 # integral, warnings), which the engine leaves to them; it runs the others.
 NUMPYS_NAN = {*CALCULUS, "decimate", "decimate_5", *(n for n in STEPS if "taper" in n)}

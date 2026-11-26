@@ -204,9 +204,8 @@ pub fn union_of<'py>(
         decodes.set_item(&path, held.call_method1("decode", (&path,))?)?;
     }
     let out = of_parts(cls, rel, parts, origins, None, false, decodes)?;
-    if let Some(on) = super::backend::of_union(spools)? {
-        out.setattr(pyo3::intern!(py, "_backend"), on)?;
-    }
+    let on = super::backend::of_union(spools)?;
+    out.setattr(pyo3::intern!(py, "_backend"), on)?;
     Ok(out)
 }
 
@@ -741,8 +740,18 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     }
     let check = python!(py, "dascore.utils.misc", "deep_equality_check")?;
     let on = pyo3::intern!(py, "_backend");
+    // daso3's backend, a spool's default, and none compare as one
+    let daso3 = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    let backend = |s: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
+        let b = s.getattr(on)?;
+        Ok(if b.eq(&daso3)? {
+            py.None().into_bound(py)
+        } else {
+            b
+        })
+    };
     if other.is_instance(python!(py, "dascore", "Spool")?)?
-        && spool.getattr(on)?.ne(other.getattr(on)?)?
+        && backend(spool)?.ne(backend(other)?)?
     {
         return Ok(false);
     }

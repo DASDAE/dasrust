@@ -390,6 +390,7 @@ class TestUnread:
     def test_until_its_data(self, tmp_path, route):
         """Merged from rows, or from members loaded under a sample selection."""
         spool = _indexed(daso3, tmp_path, [_patch(k) for k in range(3)])
+        spool = spool.set_backend(None)
         if route == "patches":
             spool = spool.select(time=(0, 20), samples=True)
         before = daso3._engine.lazy_reads()

@@ -50,7 +50,7 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         | Step::Spectral { axis: along, .. }
         | Step::Integral { axis: along, .. }
         | Step::Decimate { axis: along, .. } => (*along != axis).then_some(axis),
-        Step::Map(_) => Some(axis),
+        Step::Map(_) | Step::Arith(_) => Some(axis),
         // its condition is of the whole array
         Step::Where(_) => None,
         Step::Reduce { axes, .. } => {

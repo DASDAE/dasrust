@@ -22,6 +22,7 @@ mod request;
 mod spool;
 mod string;
 mod twin;
+pub(crate) mod viewed;
 
 // Python values as the engine reads them, and the dascore view.
 mod edge;
@@ -46,6 +47,9 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<lazy::LazyArray>()?;
     m.add_class::<lazy::LazyPieces>()?;
     m.add_class::<patch::Lazily>()?;
+    m.add_class::<viewed::Viewed>()?;
+    m.add_function(wrap_pyfunction!(viewed::viewed_methods, m)?)?;
+    m.add_function(wrap_pyfunction!(viewed::write, m)?)?;
     m.add_class::<examples::Example>()?;
     m.add_class::<spool::State>()?;
     m.add_class::<spool::Method>()?;

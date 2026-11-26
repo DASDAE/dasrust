@@ -169,7 +169,7 @@ class TestRestore:
         """An origin past the union's parts is a ValueError, not a panic."""
         first = daso3.spool([daso3.get_example_patch()])
         other = daso3.spool([daso3.get_example_patch().update_attrs(station="x")])
-        restore, args = (first + other)[0:2].__reduce__()
+        restore, args, _ = (first + other)[0:2].__reduce__()
         tag, parts, origins, *rest = args[4]
         tampered = (tag, parts, [(9, 0), *origins[1:]], *rest)
         with pytest.raises(ValueError, match="no pickled spool"):

@@ -107,6 +107,80 @@ Every other window form runs through its bridge as in K1: dascore's numpy kernel
 
 The backend class and its entry point are the only Python added: `python/daso3/backend.py` (26 lines) and the `Array` export in `daso3/__init__.py` (1). `Patch.drop_data` moved into the engine (`patch_drop_data`, 10 lines fewer in `core/patch.py`), so `python/daso3` is 212 lines (195 before).
 
+## 7. Every dascore operation (K5 inventory)
+
+Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore/proc`, 24 in `dascore/transform`; `dascore/core/processor.py` defines only the base), with what the daso3 backend runs for it. Marks:
+
+- **kernel (done)**: the engine computes it (§3, §5);
+- **kernel (to do)**: the engine could compute it, and should, in the order below;
+- **pass-through**: metadata only, or a view, with no copy: the array is handed on as it is (a view of unread values composes on the recipe, §8);
+- **bridge**: dascore's numpy kernel on a view, its result wrapped without a copy, for one of the reasons stated. "Not feasible" means no established crate and too large to hand-write for what it buys, or it loses at one thread and saves no chain split, or its cost is Python-side metadata work, not compute.
+
+**Order of the to-do rows.** By how often a processing chain uses an operation, then by cost per sample, dearest first. A chain over raw DAS data starts by converting what the data are (strain rate from velocity, strain from phase, units), then resamples, mutes and smooths; spectral analyses (whitening, correlation, slope filters, STFTs) end their chains, as their results are spectra or lags; reductions end them too. Uses in dascore's own guides and recipes (`docs/`, outside the API pages) bear the order out where they count: `whiten` 6, `fill_gaps` 6, `slope_filter` 4, `correlate` 4, `convert_units` 4, `velocity_to_strain_rate` 2 and `_edgeless` 3, `median_filter`, `savgol_filter`, `gaussian_filter`, `hampel_filter`, `interpolate` and `median` 2 each, `resample` and `stft` 1, against `select` 76, `pass_filter` 33, `detrend` 15, `dft` 8 and `taper` and `decimate` 7 each, which the engine computes. Each batch is a family, in this order.
+
+### kernel (done): 24
+
+| operation | class | note |
+|---|---|---|
+| `mean`, `sum`, `max`, `min`, `std` | `Mean`, `Sum`, `Max`, `Min`, `Std` | §3 |
+| `detrend`, `demean`, `standardize`, `normalize` | `Detrend`, `Demean`, `Standardize`, `Normalize` | §3 |
+| `pass_filter`, `decimate` | `PassFilter`, `Decimate` | §3; `decimate`'s FIR stays scipy's |
+| `dft`, `idft`, `hilbert`, `envelope` | `Dft`, `Idft`, `Hilbert`, `Envelope` | §3 |
+| `differentiate`, `integrate` | `Differentiate`, `Integrate` | §3; strided lanes in batch 1 |
+| `taper`, `roll`, `abs`, `fillna`, `where` | `Taper`, `Roll`, `Abs`, `Fillna`, `Where` | §3; strided `taper` and `roll` in batch 1 |
+| `window(...)` blends and reductions | `Windowed`, `WindowReduce` | §5 |
+
+### kernel (to do): 49 classes, in order
+
+| # | batch (family) | operations (class) | the engine's work |
+|---|---|---|---|
+| 1 | 1, differences and conversions | `velocity_to_strain_rate` (`VelocityToStrainRate`, order 2) | `differentiate`'s gradient along distance, strided lanes |
+| 2 | 1 | strided lanes of `differentiate`, `taper`, `roll`, definite `integrate` | rows in memory's order, as numpy's whole-array slices read them |
+| 3 | 1 | `velocity_to_strain_rate_edgeless` (`VelocityToStrainRateEdgeless`) | the difference of two shifted views over the gauge length |
+| 4 | 1 | `convert_units`, `simplify_units`, `radians_to_strain` (`ConvertUnits`, `SimplifyUnits`, `RadiansToStrain`) | an affine map or a scale, as a chain step |
+| 5 | 2, resampling | `resample` (`Resample`) | scipy's FFT resample (realfft), then its interpolation where the new step is not exact |
+| 6 | 2 | `interpolate` (`Interpolate`) | linear interpolation per lane |
+| 7 | 2 | `pad` (`Pad`) | the jobs' output laid out padded, so a chain copies once |
+| 8 | 3, envelopes | `taper_range`, `line_mute`, `slope_mute`, `pow_coord` (`TaperRange`, `LineMute`, `SlopeMute`, `PowCoord`) | the data times an envelope dascore builds |
+| 9 | 4, smoothing | `median_filter` (`MedianFilter`) | a running median per window (selection), ndimage's modes |
+| 10 | 4 | `hampel_filter` (`HampelFilter`) | running median and median absolute deviation |
+| 11 | 4 | `savgol_filter`, `gaussian_filter`, `sobel_filter` (`SavgolFilter`, `GaussianFilter`, `SobelFilter`) | ndimage's `correlate1d` per axis with scipy's weights, in its order |
+| 12 | 4 | `notch_filter` (`NotchFilter`) | scipy's `filtfilt` of (b, a): `lfilter`'s recurrence from `lfilter_zi` over the odd extension |
+| 13 | 4 | `wiener_filter` (`WienerFilter`) | local mean and variance in windows |
+| 14 | 5, spectral | `whiten` (`Whiten`) | the FFT, an amplitude envelope, the inverse |
+| 15 | 5 | `slope_filter` (`SlopeFilter`) | the 2-D FFT, a mask, the inverse |
+| 16 | 5 | `correlate`, `correlate_shift` (`Correlate`, `CorrelateShift`) | products of spectra and the inverse, the lags rolled |
+| 17 | 5 | `stft`, `istft` (`Stft`, `Istft`) | windowed FFTs and their overlap-add |
+| 18 | 5 | `fbe` and the seven spectral descriptors (`Fbe`, `MedianFrequency`, `SpectralCentroid`, `SpectralEntropy`, `SpectralFlatness`, `SpectralKurtosis`, `SpectralPeakAmplitude`, `SpectralPeakFrequency`) | power spectra reduced per lane |
+| 19 | 5 | `phase_weighted_stack` (`PhaseWeightedStack`) | `hilbert`'s analytic signal, the phases' mean |
+| 20 | 6, reductions | `median`, `demedian` (`Median`, `Demedian`) | numpy's `nanmedian` by selection (exact) |
+| 21 | 6 | `any`, `all`, `first`, `last`, `aggregate`, `idxmax`, `idxmin` (`AnyTrue`, `AllTrue`, `First`, `Last`, `Aggregate`, `Idxmax`, `Idxmin`) | per-lane reductions and arg-extremes |
+| 22 | 7, detection | `stalta`, `kurtosis` (`Stalta`, `Kurtosis`) | running means; the recursive kurtosis |
+| 23 | 7 | `angle`, `imag`, `conj`, `real` of complex data (`Angle`, `Imag`, `Conj`, `Real`) | elementwise over a spectrum, as steps of a spectral chain (real data: pass-through or zeros) |
+
+### pass-through: 19
+
+| operations (class) | why |
+|---|---|
+| `rename_coords`, `update_coords`, `drop_coords`, `set_units`, `add_distance_to`, `coords_from_df`, `enrich` (`RenameCoords`, `UpdateCoords`, `DropCoords`, `SetUnits`, `AddDistanceTo`, `CoordsFromDf`, `Enrich`) | metadata only: no kernel, the array handed on |
+| `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims` (`Select`, `Unselect`, `Order`, `Isel`, `Sel`, `Transpose`, `Squeeze`, `AppendDims`) | a view of the values; of unread values, composed on the recipe (§8) |
+| `make_broadcastable_to`, `drop_private_coords`, `flip` (`MakeBroadcastableTo`, `DropPrivateCoords`, `Flip`) | numpy's broadcast, slice or reversed view, wrapped without a copy |
+| `Impulsed` (dascore's wrapper of an operation over cut data) | runs its operation's own daso3 kernel |
+
+### bridge: 11
+
+| operations (class) | reason |
+|---|---|
+| `fill_gaps` (`FillGaps`) | Python-side metadata work: the gaps' layout is planned from the coordinates; the compute is block copies numpy makes at memory speed |
+| `align_to_coord` (`AlignToCoord`) | Python-side metadata work: each channel's shift is planned from the coordinates; the compute is shifted copies |
+| `sort_coords`, `snap_coords` (`SortCoords`, `SnapCoords`) | Python-side metadata work: the order is the coordinates'; the data take numpy's gather by those keys |
+| `dropna` (`Dropna`) | the values decide the labels, which dascore's `reconcile` builds in Python; it ends a chain (§4) |
+| `full` (`Full`) | saves no chain split (it reads no data) and loses at one thread: a fill numpy makes at memory speed |
+| `tile_apply`, `reassemble` (`TileApply`, `Reassemble`) | run a user's Python function per tile: nothing for the engine to compute |
+| `adaptive_spectral_filter` (`AdaptiveSpectralFilter`) | no established crate, too large to hand-write for what it buys: batched short-time spectra weighted by their own power and overlap-added, with dascore's optional numba engine |
+| `tau_p` (`TauP`) | no established crate, too large to hand-write for what it buys: dascore's numba slant stack over slownesses |
+| `dispersion_phase_shift` (`DispersionPhaseShift`) | no established crate, too large to hand-write for what it buys: a phase-shift dispersion image over velocities and frequencies |
+
 ## 8. The default backend for a daso3 spool (K5)
 
 Derrick (2026-11-26): the daso3 backend is a daso3 spool's default. A spool over files (a directory, a file, an index) is on daso3's backend (`daso3.Spool`'s `_backend`), so every patch it hands out (indexing, iteration, `chunk`, `select`, `load` and the rest) holds a daso3 array without `set_backend`: unread values of its recipe, nothing read until asked. `spool.backend` says so. `set_backend` still chooses: another backend, or `None`, which hands patches out as their readers return them (daso3's lazy array, read once when asked for), the opt-out. Views of a spool, unions and pickles keep the backend it is on, none included.

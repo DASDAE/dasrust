@@ -14,7 +14,7 @@ mod pending;
 
 pub use bridge::{kernel_counts, register_kernels};
 pub use namespace::{Forward, Namespace};
-pub use pending::Pending;
+pub use pending::{Origin, Pending};
 
 use std::ffi::{CStr, c_int, c_void};
 use std::panic::AssertUnwindSafe;
@@ -139,6 +139,12 @@ impl Array {
         self.pending
             .as_ref()
             .filter(|_| self.laid.get(py).is_none())
+    }
+
+    /// What the values are made from, made yet or not; None for values
+    /// that were given.
+    pub fn origin(&self) -> Option<&Origin> {
+        self.pending.as_ref().map(|p| &p.origin)
     }
 
     pub fn dims(&self) -> &[usize] {

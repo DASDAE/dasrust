@@ -228,7 +228,7 @@ class TestChained:
         call, path = STEPS[name], files(length, dtype)
         expected = outcome(call, dascore.read(path)[0])
         before = daso3._engine.kernel_counts()
-        got = outcome(call, daso3.spool(path).set_backend("daso3")[0])
+        got = outcome(call, daso3.spool(path)[0])
         after = daso3._engine.kernel_counts()
         if isinstance(expected, type):
             assert got is expected

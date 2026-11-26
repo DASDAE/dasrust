@@ -63,7 +63,7 @@ pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     let backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
     if let Ok(array) = data.cast::<crate::array::Array>()
-        && array.get().pending(py).is_some()
+        && array.get().origin().is_some()
     {
         // the chain run, its values held under the same id
         let me = array.get();

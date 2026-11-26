@@ -45,8 +45,8 @@ def path(tmp_path_factory):
 
 
 def lazy(path):
-    """The file's patch on the daso3 backend, its data unread."""
-    return daso3.spool(path).set_backend("daso3")[0]
+    """The file's patch, of lazy[daso3]: its data unread."""
+    return daso3.spool(path)[0]
 
 
 def chain(patch):
@@ -95,7 +95,7 @@ class TestPushedDown:
         out = chain(lazy(path))
         loaded = out.load()
         assert loaded.attrs.data_id == out.attrs.data_id
-        assert loaded.backend == out.backend
+        assert str(out.backend) == "lazy[daso3]" and str(loaded.backend) == "daso3"
         np.testing.assert_array_equal(np.asarray(loaded.data), np.asarray(out.data))
 
 
@@ -382,7 +382,7 @@ def status(key):
         return next(int(x.split()[1]) * 1024 for x in f if x.startswith(key))
 
 
-patch = daso3.spool(path).set_backend("daso3")[0]
+patch = daso3.spool(path)[0]
 out = patch.detrend("time").normalize("time").mean("time")
 before = status("VmRSS:")
 with open("/proc/self/clear_refs", "w") as f:  # the peak starts again here

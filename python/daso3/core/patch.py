@@ -2,9 +2,8 @@
 daso3's Patch and PatchMeta: dascore's, holding daso3's coordinate manager.
 
 dascore builds a patch's manager, and an operation's coordinates, with the
-patch class's provider, which is daso3's (`dascore.core.provider`). A
-patch's data may be a lazy array, read once when asked for; the methods
-that take windows of it or move its axes run on it unread.
+patch class's provider, which is daso3's (`dascore.core.provider`). Data
+may be unread, of `lazy[daso3]`: windows compose and steps chain on them.
 """
 
 import dascore
@@ -33,7 +32,10 @@ class Patch(dascore.Patch, PatchMeta):
     """
 
     data = property(_engine.patch_data)
+    backend = property(_engine.patch_backend)
+    set_backend = _engine.patch_set_backend
     load = _engine.patch_load
+    drop_data = _engine.patch_drop_data
     select = _engine.Lazily(dascore.Patch.select)
     unselect = _engine.Lazily(dascore.Patch.unselect)
     order = _engine.Lazily(dascore.Patch.order)
@@ -42,8 +44,6 @@ class Patch(dascore.Patch, PatchMeta):
     transpose = _engine.Lazily(dascore.Patch.transpose)
     squeeze = _engine.Lazily(dascore.Patch.squeeze)
     append_dims = _engine.Lazily(dascore.Patch.append_dims)
-
-    drop_data = _engine.patch_drop_data
 
 
 PatchMeta._patch_type = Patch

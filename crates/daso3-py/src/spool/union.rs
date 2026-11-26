@@ -740,11 +740,11 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     }
     let check = python!(py, "dascore.utils.misc", "deep_equality_check")?;
     let on = pyo3::intern!(py, "_backend");
-    // daso3's backend, a spool's default, and none compare as one
-    let daso3 = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    // a spool's default, lazy[daso3], and none compare as one
+    let default = python!(py, "daso3.core.spool", "Spool")?.getattr(on)?;
     let backend = |s: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
         let b = s.getattr(on)?;
-        Ok(if b.eq(&daso3)? {
+        Ok(if b.eq(&default)? {
             py.None().into_bound(py)
         } else {
             b

@@ -263,9 +263,9 @@ h5py's file locking refuses a file another process holds open for writing; the e
 
 ## The daso3 array backend
 
-### A daso3 spool's patches are on the daso3 backend
+### A daso3 spool's patches are on `lazy[daso3]`
 
-A spool over files is on daso3's backend until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` and holds a `daso3.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes daso3's backend and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a daso3 patch of this default with a dascore patch of no backend.
+A spool over files is on `lazy[daso3]` until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `daso3`, and holds a `daso3.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[daso3]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a daso3 patch of this default, loaded or not, with a dascore patch of no backend.
 
 Tests: `tests/test_default_backend.py`.
 

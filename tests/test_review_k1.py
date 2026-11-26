@@ -117,7 +117,7 @@ class TestOverflow:
         data = np.array([[BIG32, -BIG32, BIG32]], dtype=np.float32)
         patch = patch_of(daso3, data)
         patch.io.write(tmp_path / "big.h5", "dasdae")
-        lazy = daso3.spool(tmp_path / "big.h5").set_backend("daso3")[0]
+        lazy = daso3.spool(tmp_path / "big.h5")[0]
 
         def chain(p):
             return p.detrend("time").normalize("time", norm="max").demean("time")

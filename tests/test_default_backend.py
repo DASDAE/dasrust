@@ -1,7 +1,7 @@
 """
 The daso3 backend as a daso3 spool's default: every patch a spool hands out
-holds a daso3 array, results stay on it without copies, and numpy data
-meeting it are taken in.
+holds a daso3 array, stating `lazy[daso3]` until it is loaded, results stay
+on it without copies, and numpy data meeting it are taken in.
 """
 
 import pickle
@@ -11,23 +11,32 @@ from itertools import pairwise
 import dascore
 import numpy as np
 import pytest
-from dascore.backends import NumpyBackend, get_backend
+from dascore.backends import LazyBackend, NumpyBackend, get_backend
 from dascore.config import config_context
 
 import daso3
+from boundary import both
 from daso3 import _engine
 
 DASO3 = get_backend("daso3")
+LAZY_DASO3 = get_backend("lazy[daso3]")
+NAMES = ["lazy", "lazy[daso3]", "daso3", None]
+
+
+def written(dc, directory):
+    """A spool of four DASDAE files abutting along time, read with dc."""
+    whole = dc.get_example_patch("random_das", shape=(6, 400))
+    directory.mkdir(exist_ok=True)
+    for index, (start, stop) in enumerate(pairwise([0, 100, 200, 300, 400])):
+        part = whole.select(time=(start, stop), samples=True)
+        dc.write(part, directory / f"part_{index}.h5", "dasdae")
+    return dc.spool(directory).update()
 
 
 @pytest.fixture
 def files(tmp_path):
     """A spool of four DASDAE files abutting along time."""
-    whole = daso3.get_example_patch("random_das", shape=(6, 400))
-    for index, (start, stop) in enumerate(pairwise([0, 100, 200, 300, 400])):
-        part = whole.select(time=(start, stop), samples=True)
-        part.io.write(tmp_path / f"part_{index}.h5", "dasdae")
-    return daso3.spool(tmp_path).update()
+    return written(daso3, tmp_path)
 
 
 @pytest.fixture
@@ -53,19 +62,21 @@ class TestDefault:
 
     def test_spool_and_its_patches(self, files):
         """Every patch a file spool hands out holds a daso3 array."""
-        assert files.backend == DASO3
-        for patch in [files[0], *files, files.chunk(time=None)[0], *files.load()]:
+        assert files.backend == LAZY_DASO3
+        for patch in [files[0], *files, files.chunk(time=None)[0]]:
+            assert patch.backend == LAZY_DASO3 and type(patch.data) is daso3.Array
+        for patch in [files[0].load(), *files.load()]:
             assert patch.backend == DASO3 and type(patch.data) is daso3.Array
 
     def test_memory_spool(self, files, plain):
         """A spool of patches hands each back as it was given, as dascore's."""
         spool = daso3.spool([plain, files[0]])
         assert spool.backend is None and spool[0] is plain
-        assert spool[1].backend == DASO3
+        assert spool[1].backend == LAZY_DASO3
         assert daso3.spool([plain]).set_backend("daso3")[0].backend == DASO3
-        # a spool of daso3 patches is on daso3's backend, and equals its source
+        # a spool of daso3 patches is on a file spool's backend, and equals it
         held = daso3.spool(list(files))
-        assert held.backend == DASO3 and held[0] is held[0] and held == files
+        assert held.backend == LAZY_DASO3 and held[0] is held[0] and held == files
 
     def test_another_backend_compares_unequal(self, files):
         """A spool set to another backend is another spool, as in dascore."""
@@ -101,7 +112,7 @@ class TestDefault:
             lambda: patch.select(distance=(1, 3)).transpose().squeeze(),
         ):
             out, counts = counted(take)
-            assert counts == {} and out.backend == DASO3
+            assert counts == {} and out.backend == LAZY_DASO3
         out = patch.select(distance=(1, 3)).demean("time")
         expected = files.set_backend(None)[0].select(distance=(1, 3)).demean("time")
         _, counts = counted(lambda: np.asarray(out.data))
@@ -112,9 +123,76 @@ class TestDefault:
         """Members cut by samples join as the recipes they are."""
         selected = files.select(distance=(1, 4), samples=True)
         (merged,), counts = counted(lambda: list(selected.chunk(time=None)))
-        assert counts == {} and merged.backend == DASO3
+        assert counts == {} and merged.backend == LAZY_DASO3
         expected = files.set_backend(None).select(distance=(1, 4), samples=True)
         np.testing.assert_array_equal(merged.data, expected.chunk(time=None)[0].data)
+
+
+class TestLazyDaso3:
+    """A spool's patch states lazy[daso3] until it is loaded, then daso3."""
+
+    def test_before_and_after_load(self, files):
+        """Unread values state lazy[daso3], made or not; loaded ones daso3."""
+        patch, counts = counted(lambda: files[0])
+        assert counts == {} and str(patch.backend) == "lazy[daso3]"
+        np.asarray(patch.data)
+        assert patch.backend == LAZY_DASO3
+        loaded = patch.load()
+        assert loaded.backend == DASO3 and loaded.attrs.data_id == patch.attrs.data_id
+        assert loaded.load() is loaded
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_a_patch_set_to(self, tmp_path, name):
+        """An unread patch set to each, as dascore's lazy patch is."""
+
+        def run(dc):
+            spool = written(dc, tmp_path / dc.__name__).set_backend("lazy")
+            out = spool[0].set_backend(name)
+            return str(out.backend), out.load()
+
+        both(run)
+
+    @pytest.mark.parametrize("name", NAMES)
+    def test_a_spool_set_to(self, tmp_path, name):
+        """A spool set to each hands its patches out as dascore's does."""
+
+        def run(dc):
+            spool = written(dc, tmp_path / dc.__name__).set_backend(name)
+            return str(spool.backend), str(spool[0].backend), spool[0].load()
+
+        both(run)
+
+    def test_what_each_reads(self, files):
+        """Lazy ones read nothing; daso3's reads the values once."""
+        patch = files[0]
+        for name in ("lazy", "lazy[daso3]", None):
+            _, counts = counted(lambda: patch.set_backend(name))
+            assert counts == {}, name
+        assert patch.set_backend("lazy[daso3]") is patch
+        assert type(patch.set_backend("lazy")._data) is daso3.lazy.LazyArray
+        assert patch.set_backend(None).data is patch.data
+        loaded, counts = counted(lambda: patch.set_backend("daso3"))
+        assert counts["fills"] == 1 and loaded.backend == DASO3
+        assert counted(lambda: np.asarray(loaded.data))[1] == {}
+        for name in ("lazy", "lazy[daso3]", None):
+            _, counts = counted(lambda: files.set_backend(name)[0])
+            assert counts == {}, name
+        assert files.set_backend("lazy[daso3]") == files
+        assert files.set_backend("lazy").backend == LazyBackend()
+        out, counts = counted(lambda: files.set_backend("daso3")[0])
+        assert counts["fills"] == 1 and out.backend == DASO3
+
+    def test_operations_chain_in_the_engine(self, files):
+        """Operations on a lazy[daso3] patch chain, and load in one run."""
+        opted_out = files.set_backend(None)[0]
+        for patch in (files[0], opted_out.set_backend("lazy[daso3]")):
+            out, counts = counted(lambda: patch.detrend("time").abs())
+            assert counts == {} and out.backend == LAZY_DASO3
+            loaded, counts = counted(out.load)
+            assert counts["runs"] == 1 and counts["computed"] == 2
+            assert loaded.backend == DASO3
+            expected = opted_out.detrend("time").abs()
+            np.testing.assert_allclose(np.asarray(loaded.data), expected.data)
 
 
 class TestSticky:
@@ -188,7 +266,7 @@ class TestMixing:
         """Numpy operands of operations are read where they are."""
         patch = files[0]
         out = patch.where(plain > 0, other=plain)
-        assert out.backend == DASO3
+        assert out.backend == LAZY_DASO3
         np.testing.assert_array_equal(out.data, plain.data)
         template = plain.select(time=(0, 20), samples=True)
         cc = patch.correlate(other=template, lag_dim="time")
@@ -202,7 +280,7 @@ class TestMixing:
         step = patch.get_coord("time").step
         after = plain.update_coords(time_min=patch.get_coord("time").max() + step)
         merged = daso3.spool([patch, after]).chunk(time=None)
-        assert len(merged) == 1 and merged[0].backend == DASO3
+        assert len(merged) == 1 and merged[0].backend == LAZY_DASO3
         expected = np.concatenate([np.asarray(patch.data), after.data], axis=1)
         np.testing.assert_array_equal(merged[0].data, expected)
 
@@ -231,7 +309,7 @@ class TestWrites:
     def test_patch_io_write(self, files, tmp_path, file_format, name):
         """A file spool's patch, written through its io namespace, reads back."""
         patch = files[0]
-        assert patch.backend == DASO3
+        assert patch.backend == LAZY_DASO3
         patch.io.write(tmp_path / name, file_format)
         self.same(self.back(tmp_path / name), patch)
 

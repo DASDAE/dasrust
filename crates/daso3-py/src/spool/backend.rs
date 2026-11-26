@@ -1,14 +1,16 @@
 //! The backend a spool hands its patches out on (`Spool.set_backend`): held
 //! as dascore holds it, in the spool's `_backend`, which every view of the
 //! spool keeps; each patch read under it and made its own, and the members
-//! a plan joins put on it first. A daso3 spool is on daso3's backend until
-//! it is set to another, or to none.
+//! a plan joins put on it first. A daso3 spool is on `lazy[daso3]` until it
+//! is set to another, or to none: its patches hold their stored windows
+//! unread on daso3's backend, the engine's steps chained on them, and state
+//! `lazy[daso3]` until they are loaded, then `daso3`.
 
 use pyo3::prelude::*;
 
 use pyo3::types::PyDict;
 
-use crate::array::Pending;
+use crate::array::{Array, Origin, Pending};
 use crate::lazy::LazyArray;
 use crate::py::within;
 
@@ -68,9 +70,86 @@ pub fn handed_out<'py>(
         return read();
     };
     let py = backend.py();
-    let context = python!(py, "dascore.backends", "reading_onto")?.call1((backend,))?;
+    let context = python!(py, "dascore.backends", "reading_onto")?.call1((put_on(backend)?,))?;
     let patch = within(&context, |_| read())?;
-    on(patch, backend)
+    made_its_own(patch, backend)
+}
+
+/// The patch as one of the backend's, as a spool on it hands it out:
+/// daso3's own backend, like any in memory, reads it.
+fn made_its_own<'py>(
+    patch: Bound<'py, PyAny>,
+    backend: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let out = on(patch, backend)?;
+    match is_daso3(backend)? {
+        true => out.call_method0(pyo3::intern!(backend.py(), "load")),
+        false => Ok(out),
+    }
+}
+
+/// Whether a backend is daso3's own, not a lazy one computing on it.
+fn is_daso3(backend: &Bound<'_, PyAny>) -> PyResult<bool> {
+    backend
+        .getattr(pyo3::intern!(backend.py(), "name"))?
+        .eq("daso3")
+}
+
+/// The backend a patch is put on: daso3's for the lazy backend computing on
+/// it, the patch stating `lazy[daso3]` while its values are unread; any
+/// other as it is.
+fn put_on<'py>(backend: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = backend.py();
+    if backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)? {
+        let compute = backend.getattr(pyo3::intern!(py, "compute"))?;
+        if is_daso3(&compute)? {
+            return Ok(compute);
+        }
+    }
+    Ok(backend.clone())
+}
+
+/// Return the backend the patch is of, or None if it was given none: a
+/// patch on daso3's backend whose values are stored windows, not yet
+/// loaded, is of `lazy[daso3]`.
+///
+/// See <https://dascore.org/api/dascore/core/patch/Patch.html#backend>.
+#[pyfunction]
+pub fn patch_backend<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
+    let data = patch.getattr(pyo3::intern!(py, "_data"))?;
+    let stored = data
+        .cast::<Array>()
+        .is_ok_and(|a| matches!(a.get().origin(), Some(Origin::Recipe(_))));
+    if !stored || backend.is_none() || !is_daso3(&backend)? {
+        return Ok(backend);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("compute", backend)?;
+    python!(py, "dascore.backends", "LazyBackend")?.call((), Some(&kwargs))
+}
+
+/// Return the patch as one of a backend's: `lazy[daso3]` keeps unread
+/// values unread, their steps chained in the engine, `daso3` reads them,
+/// and another lazy backend holds unread stored windows as daso3's lazy
+/// array; None leaves the data as they are.
+///
+/// See <https://dascore.org/api/dascore/core/patch/Patch.html#set_backend>.
+#[pyfunction]
+pub fn patch_set_backend<'py>(
+    patch: &Bound<'py, PyAny>,
+    backend: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    if backend.is_none() {
+        let theirs = python!(py, "dascore", "Patch")?.getattr("set_backend")?;
+        return theirs.call1((patch, backend));
+    }
+    let found = python!(py, "dascore.backends", "get_backend")?.call1((backend,))?;
+    // refused here, if it cannot be used
+    found.call_method0("_check")?;
+    made_its_own(patch.clone(), &found)
 }
 
 /// Whether the backend reads are handed to (`read_backend`), or the one a
@@ -114,7 +193,7 @@ pub fn taken_in<'py>(patches: Vec<Bound<'py, PyAny>>) -> PyResult<Vec<Bound<'py,
     };
     let data = pyo3::intern!(py, "_data");
     let daso3s = |p: &Bound<'py, PyAny>| -> PyResult<bool> {
-        Ok(p.getattr(data)?.is_instance_of::<crate::array::Array>())
+        Ok(p.getattr(data)?.is_instance_of::<Array>())
     };
     if !patches
         .iter()
@@ -136,24 +215,32 @@ pub fn taken_in<'py>(patches: Vec<Bound<'py, PyAny>>) -> PyResult<Vec<Bound<'py,
 
 /// The patch as one of the backend's (`Patch._with_backend`). daso3's lazy
 /// array is the lazy backend's own: such a patch takes the backend unread,
-/// as dascore's lazy patch does.
+/// as dascore's lazy patch does, and so does a daso3 array of stored
+/// windows nothing has read or chained on, as daso3's lazy array of them.
 pub fn on<'py>(
     patch: Bound<'py, PyAny>,
     backend: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
+    let backend = &put_on(backend)?;
     let lazy = backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?;
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
     let unread = data
         .cast::<LazyArray>()
         .ok()
         .filter(|x| !x.get().is_filled(py));
-    if let Some(unread) = unread.filter(|_| {
-        backend
-            .getattr("name")
-            .is_ok_and(|n| n.eq("daso3").unwrap_or(false))
-    }) {
-        return pending_on(&patch, unread, backend);
+    if let Some(unread) = unread
+        && is_daso3(backend)?
+    {
+        let recipe = unread.get().recipe().slice(&[]);
+        let array = Bound::new(py, Pending::of_recipe(py, recipe)?)?;
+        return holding(&patch, array.into_any(), backend);
+    }
+    if lazy && data.is_instance_of::<Array>() {
+        let again = crate::array::as_lazy(data.clone())?;
+        if !again.is(&data) {
+            return holding(&patch, again, backend);
+        }
     }
     if !(lazy && data.is_instance_of::<LazyArray>()) {
         return patch.call_method1(pyo3::intern!(py, "_with_backend"), (backend,));
@@ -169,16 +256,15 @@ pub fn on<'py>(
     Ok(out)
 }
 
-/// The patch on daso3's backend, its unread lazy array made pending values
-/// of the same recipe, nothing read: an operation on it chains its step.
-fn pending_on<'py>(
+/// The patch on a backend, holding another array of the same values,
+/// nothing read: daso3's backend's pending values, on which an operation
+/// chains its step, or a lazy backend's lazy array.
+fn holding<'py>(
     patch: &Bound<'py, PyAny>,
-    unread: &Bound<'py, LazyArray>,
+    array: Bound<'py, PyAny>,
     backend: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
-    let recipe = unread.get().recipe().slice(&[]);
-    let array = Bound::new(py, Pending::of_recipe(py, recipe)?)?;
     let out = python!(py, "copy", "copy")?.call1((patch,))?;
     let id = python!(py, "uuid", "uuid4")?.call0()?.getattr("hex")?;
     out.setattr(pyo3::intern!(py, "_instance_id"), id)?;

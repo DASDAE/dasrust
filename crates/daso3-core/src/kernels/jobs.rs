@@ -59,6 +59,8 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         Step::Interpolate(linear) => (linear.axis != axis).then_some(axis),
         Step::Pad { widths, .. } => (widths[axis] == (0, 0)).then_some(axis),
         Step::Map(_) | Step::Arith(_) => Some(axis),
+        // a gain that varies along the axis is of the whole array
+        Step::Gain(gains) => gains.broadcast_along(axis).then_some(axis),
         // its condition is of the whole array
         Step::Where(_) => None,
         Step::Reduce { axes, .. } => {

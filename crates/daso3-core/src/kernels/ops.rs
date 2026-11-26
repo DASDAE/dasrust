@@ -16,7 +16,7 @@ use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, reduce_lanes,
     view, view_mut,
 };
-use super::pointwise::{Arith, Condition, Map, Other};
+use super::pointwise::{Arith, Condition, Gains, Map, Other};
 use super::samples::{self, Ramps};
 use super::spectral::Spectral;
 use super::sum::{self, Order};
@@ -173,6 +173,9 @@ pub enum Step {
     Arith(Arith),
     /// The samples where a condition holds, others elsewhere (`where`).
     Where(Condition),
+    /// The samples times gains dascore planned, in turn (`taper_range`,
+    /// `line_mute`, `slope_mute`, `pow_coord`).
+    Gain(Gains),
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -293,6 +296,7 @@ impl Step {
                 }
             }
             Step::Where(condition) => condition.chosen(&view::<T>(input)?),
+            Step::Gain(gains) => gains.scaled(&view::<T>(input).filter(|x| !x.is_empty())?),
             Step::Interpolate(linear) => {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
                 linear.interpolated(&x).map(dense_of)
@@ -305,14 +309,18 @@ impl Step {
         }
     }
 
-    /// Whether the engine runs the step on values already made. A step that
-    /// only copies or scales samples (a taper, a roll, a magnitude, an
-    /// unfiltered decimation, one product) runs no quicker than numpy's
-    /// kernel there (1.0-1.3 of its time), so the engine runs it only inside
-    /// a chain, where it saves running the chain in two.
-    pub fn eager(&self) -> bool {
+    /// Whether the engine runs the step on values of `float` already made.
+    /// A step that only copies or scales samples (a taper, a roll, a
+    /// magnitude, an unfiltered decimation, one product, a gain in the
+    /// data's float) runs no quicker than numpy's kernel there (1.0-1.3 of
+    /// its time), so the engine runs it only inside a chain, where it saves
+    /// running the chain in two. A float64 gain on float32 data is the
+    /// engine's (numpy makes a float64 copy and casts it back).
+    pub fn eager(&self, float: Float) -> bool {
         let single = matches!(self, Step::Arith(a) if a.single());
+        let gain = matches!(self, Step::Gain(g) if !(g.wide && float == Float::F32));
         !single
+            && !gain
             && !matches!(
                 self,
                 Step::Along {
@@ -358,6 +366,7 @@ impl Step {
             Step::Staggered { axis, lag, .. } => real && *lag > 0 && shape[*axis] > *lag,
             Step::Interpolate(linear) => real && shape[linear.axis] == linear.knots(),
             Step::Pad { widths, .. } => real && widths.len() == shape.len(),
+            Step::Gain(gains) => real && gains.fits(shape),
             _ => real,
         }
     }
@@ -421,6 +430,20 @@ impl Step {
         match float {
             Float::F32 => typed::<f32>(arith, values, shape),
             Float::F64 => typed::<f64>(arith, values, shape),
+            Float::C64 | Float::C128 => false,
+        }
+    }
+
+    /// Gains applied to each of the C-ordered `values` of `shape`, in
+    /// place; false where they are not of the float or a result is not
+    /// finite, the values then part written.
+    pub fn gain_in_place(gains: &Gains, values: &mut [u8], shape: &[usize], float: Float) -> bool {
+        fn typed<T: Sample>(gains: &Gains, values: &mut [u8], shape: &[usize]) -> bool {
+            view_mut::<T>(values, shape).is_some_and(|mut x| gains.in_place(&mut x))
+        }
+        match float {
+            Float::F32 => typed::<f32>(gains, values, shape),
+            Float::F64 => typed::<f64>(gains, values, shape),
             Float::C64 | Float::C128 => false,
         }
     }

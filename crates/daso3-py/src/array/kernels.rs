@@ -10,7 +10,7 @@ use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::filter::Sections;
 use daso3_core::kernels::interpolate::{Knots, Linear};
 use daso3_core::kernels::ops::{Along, Float, Norm, Reduction, Step};
-use daso3_core::kernels::pointwise::{Arith, Condition, Map, Other, Term};
+use daso3_core::kernels::pointwise::{Arith, Condition, Gains, Map, Other, Term};
 use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::windows::{Tiling, Windows};
@@ -57,10 +57,12 @@ pub enum Op {
     Resample,
     /// numpy's constant pad.
     Pad,
+    /// The data times gains dascore planned.
+    Gain,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 32] = [
+pub const OPS: [(&str, &str, Op); 36] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -109,6 +111,10 @@ pub const OPS: [(&str, &str, Op); 32] = [
     ("dascore.proc.resample", "Interpolate", Op::Interpolate),
     ("dascore.proc.resample", "Resample", Op::Resample),
     ("dascore.proc.basic", "Pad", Op::Pad),
+    ("dascore.proc.taper", "TaperRange", Op::Gain),
+    ("dascore.proc.mute", "LineMute", Op::Gain),
+    ("dascore.proc.mute", "SlopeMute", Op::Gain),
+    ("dascore.proc.basic", "PowCoord", Op::Gain),
 ];
 
 /// The engine's operation for a class of dascore's, by its own name: a
@@ -276,7 +282,50 @@ pub fn step_of(
             let value = scalar_of(&processor.getattr("constant_values")?, float);
             Ok(value.map(|value| Step::Pad { widths, value }))
         }
+        Op::Gain => gains_of(plan),
     }
+}
+
+/// The engine's step for an operation that multiplies the data by gains
+/// dascore planned: an envelope's one (`env`) or `pow_coord`'s curves in
+/// turn (`curves`), each float32 or float64, held as float64, which holds
+/// either exactly; None for any other.
+fn gains_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+    let given: Vec<Bound<'_, PyAny>> = match (plan.get_item("env")?, plan.get_item("curves")?) {
+        (Some(env), _) => vec![env],
+        (None, Some(curves)) => curves.extract()?,
+        (None, None) => return Ok(None),
+    };
+    let mut gains = Vec::with_capacity(given.len());
+    let mut wide = false;
+    for gain in &given {
+        let held = match (
+            gain.cast::<numpy::PyArrayDyn<f64>>(),
+            gain.cast::<numpy::PyArrayDyn<f32>>(),
+        ) {
+            (Ok(g), _) => {
+                wide = true;
+                let g = g.readonly();
+                let g = g.as_array();
+                let values = match g.as_slice() {
+                    Some(values) => values.to_vec(),
+                    None => g.iter().copied().collect(),
+                };
+                Dense::from_values(values, g.shape().to_vec())
+            }
+            (_, Ok(g)) => {
+                let g = g.readonly();
+                let g = g.as_array();
+                Dense::from_values(
+                    g.iter().map(|&v| f64::from(v)).collect(),
+                    g.shape().to_vec(),
+                )
+            }
+            _ => return Ok(None),
+        };
+        gains.push(held);
+    }
+    Ok(Some(Step::Gain(Gains { gains, wide })))
 }
 
 /// The engine's step for `resample`: scipy's real path to the plan's
@@ -909,7 +958,7 @@ impl Kernel {
                 Bound::new(py, Array::of_pending(next, dims, descr))?.into_any(),
             ));
         }
-        if !step.eager() {
+        if !step.eager(float) {
             return Ok(None);
         }
         let dense = me.dense(py)?;

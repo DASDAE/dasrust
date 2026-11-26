@@ -14,7 +14,7 @@ import pickle
 import dascore
 import numpy as np
 import pytest
-from dascore.backends import NumpyBackend
+from dascore.backends import LazyBackend, NumpyBackend
 from dascore.lazy.recipe import Recipe
 from dascore.utils.identity import operation_context
 
@@ -231,8 +231,8 @@ class TestPatch:
     @pytest.mark.parametrize("stored", [True, False], ids=["file", "memory"])
     def test_lazy_backend_keeps_it(self, path, stored):
         """
-        The lazy backend keeps another package's lazy array as it is, of no
-        backend, as dascore's interfaces have it (#1755), reading nothing.
+        The lazy backend holds daso3's lazy array as its own, unread, as it
+        holds any registered lazy array, reading nothing.
         """
         patch = read(daso3, path)
         if not stored:
@@ -242,7 +242,7 @@ class TestPatch:
             )
         with reads(0):
             out = patch.set_backend("lazy")
-        assert out._data is patch._data and out.backend is None
+        assert out._data is patch._data and out.backend == LazyBackend()
         assert np.array_equal(out.data, patch.data)
 
     @pytest.mark.parametrize("name", ["select", "transpose", "squeeze"])

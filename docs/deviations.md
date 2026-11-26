@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (5ca0205e, the `daso3-hooks-6` branch on dev cf323c87), with the test that pins it.
+Each deliberate difference between daso3 and dascore at the pinned commit (cc20c0ec, the `daso3-hooks-7` branch on dev cf323c87), with the test that pins it.
 
 ## Coordinates
 

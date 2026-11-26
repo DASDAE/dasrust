@@ -36,9 +36,23 @@ class _StringCoord(_StandIn):
     """Another package's text coordinate."""
 
 
+class _Bare(_NumericCoord):
+    """A numeric stand-in with no `unit_str`, which the interface does not state."""
+
+    def __getattr__(self, name):
+        if name == "unit_str":
+            raise AttributeError(name)
+        return super().__getattr__(name)
+
+
 @interfaces.BaseCoordManager.register
 class _Manager(_StandIn):
     """Another package's coordinate manager."""
+
+
+@interfaces.BaseSpool.register
+class _Spool(_StandIn):
+    """Another package's spool."""
 
 
 def _coords(dc):
@@ -148,6 +162,16 @@ class TestRebuilt:
 
         both(rebuilt)
 
+    def test_compared_and_aligned(self):
+        """approx_equal and align_to read a stand-in by the interface alone."""
+
+        def compared(dc):
+            coord = dc.get_coord(start=0, stop=10, step=1, units="m")
+            other = _Bare(dc.get_coord(start=2, stop=12, step=1, units="m"))
+            return coord.approx_equal(other), coord.align_to(other)
+
+        both(compared)
+
     @pytest.mark.parametrize("theirs", [False, True], ids=["other library", "stand-in"])
     def test_concat_coords(self, theirs):
         """concat_coords joins the other library's or a stand-in's pieces."""
@@ -183,3 +207,38 @@ class TestManagerEquality:
         assert mine.equals(_Manager(coords))
         built = daso3.get_coord_manager(_Manager(coords))
         assert type(built) is daso3.CoordManager and built == mine
+
+
+class TestStringConstruction:
+    """CoordString builds and validates as dascore's model does."""
+
+    @pytest.mark.parametrize(
+        "values", [np.array(["a", "b"]), np.array([b"a", b"b"]), np.array([1, 2])]
+    )
+    def test_values(self, values):
+        """Texts and bytes build one; numbers are refused as pydantic refuses."""
+        both(lambda dc: dc.core.coords.CoordString(values=values))
+
+    @pytest.mark.parametrize("given", ["dump", "array"])
+    def test_model_validate(self, given):
+        """A dump validates to a coordinate; an array is refused."""
+
+        def validated(dc):
+            coord = dc.get_coord(data=np.array(["a", "b"]))
+            obj = coord.model_dump() if given == "dump" else np.array(["a"])
+            return dc.core.coords.CoordString.model_validate(obj)
+
+        both(validated)
+
+
+class TestSpoolDispatch:
+    """dc.spool hands another package's spool back as it is."""
+
+    def test_stand_in(self):
+        """A registered spool is returned unchanged by either library."""
+
+        def handed(dc):
+            spool = _Spool(dc.spool(dc.get_example_patch()))
+            return dc.spool(spool) is spool
+
+        both(handed)

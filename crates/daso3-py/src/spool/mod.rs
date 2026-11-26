@@ -1278,6 +1278,10 @@ pub fn spool<'py>(
             "daso3.spool does not convert dascore spools.",
         ));
     }
+    // another package's spool, as dascore's dispatch returns it
+    if obj.is_instance(python!(py, "dascore", "BaseSpool")?)? {
+        return Ok(obj.clone());
+    }
     if is_path(obj)? {
         return path_spool(cls, obj, &options);
     }

@@ -419,13 +419,18 @@ impl Coord {
         Ok(out)
     }
 
-    /// The engine coordinate of another numeric coordinate, daso3's or
-    /// dascore's.
+    /// The engine coordinate of another numeric coordinate: daso3's,
+    /// dascore's or another package's registered one.
     fn other<'py>(other: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Coord>> {
         if let Ok(c) = other.cast::<Coord>() {
             return Ok(c.clone());
         }
-        Ok(view::from_dascore(other)?.cast_into::<Coord>()?)
+        // what is no coordinate fails where dascore's reading of one fails
+        let public = match crate::public::public(other)? {
+            Some(coord) => coord,
+            None => view::from_dascore(other)?,
+        };
+        Ok(public.cast_into::<Coord>()?)
     }
 }
 

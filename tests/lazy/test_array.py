@@ -8,6 +8,7 @@ through dascore's `LazyArray` where it has the operation, and otherwise
 through numpy on the array dascore loads.
 """
 
+import dataclasses
 import pickle
 
 import dascore
@@ -15,7 +16,7 @@ import numpy as np
 import pytest
 from dascore.core.source import ArraySource
 from dascore.lazy.array import LazyArray as DascoreLazyArray
-from dascore.lazy.recipe import Recipe, concat, stack
+from dascore.lazy.recipe import Recipe, RecipeTable, concat, stack
 
 import daso3
 from boundary import assert_same, both, run
@@ -460,51 +461,60 @@ class TestProtocol:
         assert LazyArray(base).data_id != LazyArray(base + 1).data_id
 
 
-def _frame(files):
-    """The frame of a valid recipe of four members, and its shape and dtype."""
-    recipe = concat(
+def _valid(files):
+    """A valid recipe of three members, two read and one constant."""
+    return concat(
         [
             Recipe.from_source(files[0][:5, :4]),
             Recipe.from_source(ArraySource.full((3, 4), 1.0)),
             Recipe.from_source(files[1][5:7, 2:6]),
         ]
     )
-    return recipe.to_frame(), recipe.shape, recipe.dtype
 
 
-def _broken(frame, how):
-    """The frame broken one way: overlap, hole, order, outside or empty."""
-    frame = frame.copy()
-    last = frame["ordinal"] == frame["ordinal"].max()
-    first_axis = frame["out_axis"] == 0
+def _broken(recipe, how):
+    """
+    The recipe broken one way, its table's placement edited: overlap, hole,
+    order, outside or window. No constructor makes such an array, so it
+    claims no axis its members are stacked along.
+    """
+    table = RecipeTable.from_arrays([recipe])
+    axes = {name: np.array(values) for name, values in table.axes.items()}
+    members = table.members
+    last = (len(members) - 1) * recipe.ndim  # the last member's first axis
     if how == "overlap":
-        frame.loc[last & first_axis, "out_start"] -= 1
+        axes["out_start"][last] -= 1
     elif how == "hole":
-        frame.loc[last & first_axis, "out_start"] += 1
+        axes["out_start"][last] += 1
     elif how == "order":
-        frame["ordinal"] = frame["ordinal"].max() - frame["ordinal"]
+        rows = np.arange(len(members))[::-1]
+        axes = {k: v.reshape(len(members), -1)[rows].ravel() for k, v in axes.items()}
+        members = members.take(rows)
     elif how == "outside":
-        frame.loc[last & first_axis, "out_stop"] += 1
+        axes["out_stop"][last] += 1
     elif how == "window":
-        frame.loc[last & first_axis, "src_start"] += 100
-    return frame
+        axes["src_start"][last] += 100
+    unclaimed = np.full_like(table.concat_axes, -1)
+    kept = {"axes": axes, "members": members, "concat_axes": unclaimed, "_ids": {}}
+    return dataclasses.replace(table, **kept)[0]
 
 
 class TestRefusals:
     """Broken recipes are refused in dascore's words."""
 
+    def test_valid_recipe_loads(self, files):
+        """The recipe the broken ones are made from loads in both."""
+        recipe = _valid(files)
+        assert (
+            both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe))).error is None
+        )
+
     @pytest.mark.parametrize("how", ["overlap", "hole", "order", "outside", "window"])
-    def test_broken_frames(self, files, how):
+    def test_broken_recipes(self, files, how):
         """Each broken rule fails as dascore's load fails."""
-        frame, shape, dtype = _frame(files)
-        broken = _broken(frame, how)
-
-        def read(dc):
-            return np.asarray(
-                dc.lazy.array.LazyArray(Recipe.from_frame(broken, shape, dtype))
-            )
-
-        assert both(read).error is not None
+        broken = _broken(_valid(files), how)
+        error = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(broken))).error
+        assert isinstance(error, dascore.exceptions.ParameterError | ValueError)
 
     def test_pending_operations_are_refused(self, files):
         """A lazy array of dascore's with operations pending is not taken."""

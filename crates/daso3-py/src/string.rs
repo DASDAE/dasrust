@@ -199,6 +199,33 @@ const GENERIC: [&str; 18] = [
 
 #[pymethods]
 impl StringCoord {
+    /// A string coordinate of these labels, validated as dascore's model
+    /// validates them. See
+    /// <https://dascore.org/api/dascore/core/coords/CoordString.html>.
+    #[new]
+    #[pyo3(signature = (**kwargs))]
+    fn __new__(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<StringCoord> {
+        let theirs = python!(py, "dascore.core.coords", "CoordString")?.call((), kwargs)?;
+        string_coord(&theirs.getattr("values")?)
+    }
+
+    /// The coordinate fields describe, validated as dascore validates them.
+    #[classmethod]
+    #[pyo3(signature = (obj, **kwargs))]
+    fn model_validate<'py>(
+        cls: &Bound<'py, pyo3::types::PyType>,
+        obj: &Bound<'py, PyAny>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        // an instance validates as itself, as pydantic's does
+        if obj.cast::<StringCoord>().is_ok() {
+            return Ok(obj.clone());
+        }
+        let class = python!(cls.py(), "dascore.core.coords", "CoordString")?;
+        let theirs = class.call_method("model_validate", (obj,), kwargs)?;
+        view::from_dascore(&theirs)
+    }
+
     /// dascore's generic methods (`GENERIC`), bound to this coordinate.
     fn __getattr__<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();

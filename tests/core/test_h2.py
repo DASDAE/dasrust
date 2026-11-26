@@ -60,7 +60,7 @@ class TestImportPaths:
         assert isinstance(module, types.ModuleType)
         assert module.Spool is daso3.Spool
         assert module.spool is daso3.spool
-        assert daso3.BaseSpool is dascore.BaseSpool
+        assert module.BaseSpool is daso3.BaseSpool is dascore.BaseSpool
 
 
 class TestIndexer:

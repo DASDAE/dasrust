@@ -204,3 +204,15 @@ A spool of patches (`dc.spool([patch, ...])`) hands each back as it was given, a
 - A patch of another array library (dask, jax) still meets dascore's refusal (`IncompatiblePatchError`).
 
 Wrapping a numpy array makes it read-only, as dascore's `Patch.data` is to be treated ("an immutable n-dimensional array").
+
+## 9. Where a long chain spends its time (K5)
+
+The lead's measured step (2026-11-26): the eight-step flow `fillna(0).detrend("time", type="constant").taper(time=0.05).pass_filter(time=(1, 100)).decimate(time=2).differentiate("time").abs().mean("distance")` over a 40 MB DASDAE file (500 x 20,000 float32), lazy, in jobs along distance, light mode. `perf` is not open to users on this box (`perf_event_paranoid` 4), so timers: the chain cut after each step (each prefix's values made), page faults from `getrusage`, and the same run with glibc told to keep freed memory (`MALLOC_MMAP_THRESHOLD_`, `MALLOC_TRIM_THRESHOLD_`), which stands for buffers reused across allocations (`.scratch/timing-k5/profile.py`, `flow.py`, `profile_*.json`, `alloc-ab.txt`).
+
+| share | 1 thread (105-114 ms) | 16 threads (39-45 ms) |
+|---|---|---|
+| allocation and page faults (kept heap against default, two interleaved runs) | 5-10% (100-103 ms against 105-114); 3-4 faults a run, huge pages | none (38.7-39.6 against 39.0) |
+| filter recurrences (`pass_filter` 33 ms, `decimate`'s filter and take 40 ms) | about 64% | about 47% |
+| memory passes: the fill (13 ms), `fillna`, `detrend`, `taper`, `differentiate`, `abs` (4-5 ms each) and the whole-array `mean` (9 ms) | about 36%, all but the mean on job slabs | about 55% (fill 11 ms, the passes 3-5 ms each) |
+
+Outcome: no change. Allocation and faults stay under about 10% (at most 10% in one run at one thread, none at sixteen), so buffers are not reused yet; the engine owning allocation (§3) leaves room for it. The whole-array part is the mean alone (about 8% at one thread): every other step runs on a job's slab, so widening lane fusion would not cut a pass over memory there; the recurrences of the two filters are the cost, and they are compute.

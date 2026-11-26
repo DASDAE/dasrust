@@ -269,7 +269,7 @@ As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` 
 
 ### 3.11 `map` and `get_patch_names`
 
-These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascore.utils.patch.get_patch_names`). They use only the public spool surface: iteration, `split`, `get_contents` through `scan_to_df`. That works because `daso3.Spool` subclasses `dascore.Spool` (as `daso3.Patch` subclasses `dascore.Patch`), which keeps dascore's `isinstance(x, Spool)` checks true: `dascore.io.core.scan_to_df`, `dascore.io.core.write`, `dascore.utils.patch._record_members` and the `patch_function` wrapper. No public method is inherited. At class creation, every public callable of `dascore.Spool` that daso3 does not define gets a stub raising `NotImplementedError` naming the verb, so a verb dascore adds later arrives closed rather than running dascore's catalog code on a spool that has none. A test asserts that no public callable is inherited.
+These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascore.utils.patch.get_patch_names`). They use only the public spool surface: iteration, `split`, `get_contents` through `scan_to_df`. That works because `daso3.Spool` subclasses dascore's spool interface, `BaseSpool` (P5, #1755), with dascore's namespace mixin and display, which dascore's checks of any spool ask: `dascore.io.core.scan_to_df`, `dascore.io.core.write`, `dc.spool`'s dispatch and the `patch_function` wrapper. `isinstance(x, dascore.Spool)` asks for dascore's own spool and is False for daso3's (Derrick, 2026-11-26). Nothing of dascore's `Spool` is inherited, so a verb daso3 does not define is missing rather than a stub, and a verb dascore adds later never runs dascore's catalog code on a spool that has none.
 
 ### 3.12 Construction and equality
 
@@ -430,3 +430,7 @@ Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`,
 - A realization is batches filled on demand by keyset paging; count, `LIMIT` and `OFFSET` reach SQL only for an exact plan (§1.5, §3.9).
 - Every public callable daso3 does not define is a generated stub (§3.11).
 - Shared-index tests run dascore in a subprocess, and `boundary.both` gives each library its own copy of a directory (§7).
+
+### Revised for P5 (2026-11-26)
+
+- `daso3.Spool` subclasses dascore's `BaseSpool` interface and namespace mixin, not `dascore.Spool`, borrowing dascore's display members; the generated stubs are gone (§3.11).

@@ -13,7 +13,6 @@ from daso3.core.coords import concat_coords as concat_coords
 from daso3.core.coords import get_coord as get_coord
 from daso3.core.patch import Patch as Patch
 from daso3.core.patch import PatchMeta as PatchMeta
-from daso3.core.spool import BaseSpool as BaseSpool
 from daso3.core.spool import Spool as Spool
 
 

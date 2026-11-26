@@ -91,7 +91,7 @@ class TestConversion:
 
 
 class TestDascorePatch:
-    """dascore's own Patch takes a daso3 manager through its conversion."""
+    """dascore's own Patch holds a daso3 manager as it is."""
 
     def test_patch_of_daso3_manager(self):
         """With dims given, dascore builds the Patch it builds from its own."""
@@ -104,7 +104,7 @@ class TestDascorePatch:
 
         out = made(daso3)
         assert_same(made(dascore), out, lambda: made(dascore), provenance=False)
-        assert isinstance(out.value.coords, dascore.core.CoordManager)
+        assert type(out.value.coords) is daso3.CoordManager
 
 
 class TestReviewD1c:

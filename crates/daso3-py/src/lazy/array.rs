@@ -592,9 +592,10 @@ impl LazyArray {
         numpy(py)?.getattr("array")?.call((data,), Some(&kwargs))
     }
 
-    /// The array dascore's `Recipe.from_columns` describes: one member per
-    /// row of the columns, laid end to end along `axis`, nothing made per
-    /// member. See <https://dascore.org/api/dascore/lazy/recipe/Recipe.html>.
+    /// The array dascore's `Recipe.from_sources` makes of the sources the
+    /// columns describe: one member per row, laid end to end along `axis`,
+    /// nothing made per member. See
+    /// <https://dascore.org/api/dascore/lazy/recipe/Recipe.html>.
     #[staticmethod]
     #[pyo3(signature = (path, shape, **kwargs))]
     fn from_columns(

@@ -376,7 +376,7 @@ def _concat(coord, cuts, gaps, order):
         pieces.append(coord[start:cut])
         start = cut + gap
     pieces.append(coord[start:])
-    module = dascore if isinstance(coord, dascore.core.coords.BaseCoord) else daso3
+    module = daso3 if type(coord).__module__.startswith("daso3") else dascore
     return module.core.concat_coords(*[pieces[i] for i in order])
 
 
@@ -441,11 +441,7 @@ OPS = (
 BY_NAME = {op.name: op for op in OPS}
 
 
-COORDS = (
-    dascore.core.coords.BaseCoord,
-    daso3.core.NumericCoord,
-    daso3.core.CoordString,
-)
+COORDS = dascore.core.coords.BaseCoord
 
 
 def _coord_of(result):

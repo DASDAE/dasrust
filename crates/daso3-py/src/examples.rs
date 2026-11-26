@@ -17,7 +17,7 @@ fn converted<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if value.is_instance(python!(py, "dascore", "Patch")?)? {
         return from_dascore(&value);
     }
-    if value.is_instance(python!(py, "dascore", "BaseSpool")?)? {
+    if value.is_instance(python!(py, "dascore", "Spool")?)? {
         return crate::io::read::converted(py, &value);
     }
     Ok(value)

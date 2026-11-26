@@ -55,7 +55,6 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<examples::Example>()?;
     m.add_class::<spool::State>()?;
     m.add_class::<spool::Method>()?;
-    m.add_class::<spool::Stub>()?;
     m.add_class::<spool::Patches>()?;
     m.add_class::<spool::Split>()?;
     m.add_class::<spool::DirectoryIndexer>()?;
@@ -109,7 +108,25 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(view::run_fields, m)?)?;
     m.add_function(wrap_pyfunction!(view::check_fields, m)?)?;
     view::check_fields(m.py(), None)?;
+    register(m.py())?;
     pool::note_worker(m.py())?;
     io::eligible::check_pin(m.py())?;
+    Ok(())
+}
+
+/// Register daso3's classes with the interfaces dascore checks the objects
+/// it did not build against.
+fn register(py: Python<'_>) -> PyResult<()> {
+    let interfaces = py.import("dascore.core.interfaces")?;
+    for (interface, class) in [
+        ("BaseNumericCoord", py.get_type::<coord::Coord>()),
+        ("BaseStringCoord", py.get_type::<string::StringCoord>()),
+        ("BaseCoordManager", py.get_type::<manager::Manager>()),
+        ("BaseLazyArray", py.get_type::<lazy::LazyArray>()),
+    ] {
+        interfaces
+            .getattr(interface)?
+            .call_method1("register", (class,))?;
+    }
     Ok(())
 }

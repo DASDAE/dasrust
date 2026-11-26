@@ -1,12 +1,13 @@
 """
 Lazy arrays made natively from columns, cut into pieces when asked for,
-and joined by sharing their members: dascore's `Recipe.from_columns`,
-`Recipe.rechunk` and `concat` at the boundary.
+and joined by sharing their members: the array dascore's
+`Recipe.from_sources` makes of the same sources, `Recipe.rechunk` and
+`concat` at the boundary.
 """
 
+import dataclasses
 import pickle
 from pathlib import Path
-from unittest import mock
 
 import dascore
 import numpy as np
@@ -61,22 +62,19 @@ def _described(array):
     return (array.shape, array.dtype, array.data_id, np.asarray(array))
 
 
-def _both(columns, native=True):
-    """
-    The array dascore and daso3 make of the same columns; daso3 making it
-    without dascore's recipe where native.
-    """
-    columns = dict(columns)
-    path, shape = columns.pop("path"), columns.pop("shape")
-    expected = run(
-        lambda: _described(
-            DascoreLazyArray(Recipe.from_columns(path, shape, **columns))
-        )
-    )
-    made = Recipe.from_columns
-    with mock.patch.object(Recipe, "from_columns", wraps=made) as dascore_s:
-        actual = run(lambda: _described(LazyArray.from_columns(path, shape, **columns)))
-    assert dascore_s.called != native
+# the columns a source states for each of its own fields
+_FIELDS = ("key", "origin_id")
+
+
+def _both(sources, **given):
+    """The array dascore makes of these sources, and daso3 of their columns."""
+    columns = _columns(sources, **given)
+    stated = {k: v for k, v in given.items() if k in _FIELDS}
+    sources = [dataclasses.replace(x, **stated) for x in sources]
+    placed = {k: columns[k] for k in ("axis", "base_uri", "dtype") if k in columns}
+    recipe = Recipe.from_sources(sources, **placed)
+    expected = run(lambda: _described(DascoreLazyArray(recipe)))
+    actual = run(lambda: _described(LazyArray.from_columns(**columns)))
     assert_same(expected, actual, provenance=False)
 
 
@@ -86,7 +84,7 @@ def _windows(sources, lengths):
 
 
 class TestFromColumns:
-    """An array made from columns is dascore's, made natively."""
+    """An array made from columns is dascore's of the same sources."""
 
     @pytest.mark.parametrize(
         "given",
@@ -101,39 +99,37 @@ class TestFromColumns:
     )
     def test_laid_along_an_axis(self, stored, given):
         """Members laid end to end, each column given in each form."""
-        _both(_columns(stored, **given))
+        _both(stored, **given)
 
-    @pytest.mark.parametrize("given", [{"dtype": "S0"}, {"key": None}])
-    def test_as_a_recipe_of_them(self, stored, given):
+    def test_text_of_no_width(self, stored):
+        """A text dtype of no width is held at the width numpy allocates, as
+        a lazy array of dascore's recipe of the sources is.
         """
-        A text dtype of no width held at the width numpy allocates, and a
-        None given where a text is, as a lazy array of dascore's recipe is.
-        """
-        columns = _columns(stored, **given)
-        path, shape = columns.pop("path"), columns.pop("shape")
-        recipe = Recipe.from_columns(path, shape, **columns)
+        recipe = Recipe.from_sources(stored, axis=1, dtype="S0")
         expected = run(lambda: _described(LazyArray(recipe)))
-        actual = run(lambda: _described(LazyArray.from_columns(path, shape, **columns)))
+        columns = _columns(stored, dtype="S0")
+        actual = run(lambda: _described(LazyArray.from_columns(**columns)))
         assert_same(expected, actual, provenance=False)
 
     def test_one_shape_every_member_shares(self, stored):
         """A flat shape is every member's."""
-        _both(_columns(stored, shape=stored[0].shape, start=None, extent=None))
+        columns = _columns(stored, shape=stored[0].shape, start=None, extent=None)
+        expected = run(lambda: _described(LazyArray.from_columns(**_columns(stored))))
+        actual = run(lambda: _described(LazyArray.from_columns(**columns)))
+        assert_same(expected, actual, provenance=False)
 
     def test_members_of_differing_lengths(self, stored):
         """Members of irregular lengths, read from windows of their arrays."""
         rng = np.random.default_rng(3)
-        sources = _windows(stored, rng.integers(1, 31, COUNT))
-        _both(_columns(sources))
+        _both(_windows(stored, rng.integers(1, 31, COUNT)))
 
     def test_one_member(self, stored):
         """A single member is the whole array."""
-        _both(_columns(stored[:1]))
+        _both(stored[:1])
 
     def test_neighbours_reading_one_source(self, stored):
         """Members reading the same array, one after another."""
-        sources = [stored[0], stored[0], stored[1], stored[1], stored[0]]
-        _both(_columns(sources))
+        _both([stored[0], stored[0], stored[1], stored[1], stored[0]])
 
     @pytest.mark.parametrize(
         "given",
@@ -142,19 +138,7 @@ class TestFromColumns:
             {"source_dtype": ["f8"] * COUNT},
             {"shape": [(20, 30)] * (COUNT - 1) + [(20, 0)]},
             {"shape": [(20, 30)] * (COUNT - 1) + [(19, 30)]},
-        ],
-    )
-    def test_dascore_makes_what_columns_do_not_hold(self, stored, given):
-        """Casts, per member dtypes, empty and uneven members: dascore's."""
-        columns = _columns(stored, **given)
-        if "shape" in given:
-            columns.pop("start")
-            columns.pop("extent")
-        _both(columns, native=False)
-
-    @pytest.mark.parametrize(
-        "given",
-        [
+            {"key": None},
             {"path": [""] * COUNT},
             {"path": []},
             {"start": [(0, 5)] * COUNT},
@@ -163,16 +147,19 @@ class TestFromColumns:
             {"axis": None},
         ],
     )
-    def test_refused_as_dascore_refuses(self, stored, given):
-        """Blank paths, no members, windows past their arrays, bad axes."""
+    def test_refused(self, stored, given):
+        """
+        Casts, per member dtypes, empty and uneven members, blank texts, no
+        members, windows past their arrays and bad axes: what the columns
+        do not hold, which dascore's `from_sources` makes from sources.
+        """
         columns = _columns(stored, **given)
+        if "shape" in given:
+            columns |= {"start": None, "extent": None}
         if given.get("path") == []:
-            columns |= {"shape": np.zeros((0, 2), int), "start": None, "extent": None}
-            columns |= {"key": "", "origin_id": ""}
-        path, shape = columns.pop("path"), columns.pop("shape")
-        expected = run(lambda: Recipe.from_columns(path, shape, **columns))
-        actual = run(lambda: LazyArray.from_columns(path, shape, **columns))
-        assert_same(expected, actual, provenance=False)
+            columns |= {"shape": np.zeros((0, 2), int), "key": "", "origin_id": ""}
+        with pytest.raises(ParameterError, match="from_columns takes"):
+            LazyArray.from_columns(**columns)
 
 
 def _pieces(array, cuts, axis=1):
@@ -188,9 +175,7 @@ class TestRechunk:
     )
     def test_pieces(self, stored, cuts):
         """Each piece is dascore's: its samples and its id."""
-        columns = _columns(stored)
-        path, shape = columns.pop("path"), columns.pop("shape")
-        recipe = Recipe.from_columns(path, shape, **columns)
+        recipe = Recipe.from_sources(stored, axis=1)
         expected = run(
             lambda: [
                 _described(DascoreLazyArray(x)) for x in recipe.rechunk(cuts, axis=1)
@@ -233,9 +218,7 @@ class TestRechunk:
         Too few bounds, empty pieces, bounds outside, axes outside, and an
         axis the members are not slabs along.
         """
-        columns = _columns(stored)
-        path, shape = columns.pop("path"), columns.pop("shape")
-        recipe = Recipe.from_columns(path, shape, **columns)
+        recipe = Recipe.from_sources(stored, axis=1)
         expected = run(lambda: recipe.rechunk(cuts, axis=axis))
         actual = run(lambda: LazyArray(recipe).rechunk(cuts, axis=axis))
         assert_same(expected, actual, provenance=False)
@@ -249,12 +232,9 @@ class TestJoins:
     def test_steady_members_beside_irregular_ones(self, stored):
         """Members of one length, then of many, then a window of the first."""
         rng = np.random.default_rng(5)
-        steady = _columns(stored[:40])
-        uneven = _columns(_windows(stored[40:], rng.integers(1, 31, COUNT - 40)))
-        made = []
-        for columns in (steady, uneven):
-            path, shape = columns.pop("path"), columns.pop("shape")
-            made.append(Recipe.from_columns(path, shape, **columns))
+        steady = stored[:40]
+        uneven = _windows(stored[40:], rng.integers(1, 31, COUNT - 40))
+        made = [Recipe.from_sources(x, axis=1) for x in (steady, uneven)]
         window = made[0][:, 25:200]
         joined = concat([made[0], made[1], window], axis=1)
         ours = [LazyArray(made[0]), LazyArray(made[1]), LazyArray(made[0])[:, 25:200]]

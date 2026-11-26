@@ -66,14 +66,14 @@ impl StringCoord {
         }
     }
 
-    /// dascore's generic `BaseCoord` method of this name, on this coordinate.
+    /// dascore's generic `_CoordModel` method of this name, on this coordinate.
     fn base<'py>(
         slf: &Bound<'py, Self>,
         name: &str,
         args: &Bound<'py, PyTuple>,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        base_method(slf.as_any(), "BaseCoord", name, args, kwargs)
+        base_method(slf.as_any(), "_CoordModel", name, args, kwargs)
     }
 
     /// The labels a value, glob or compiled regex selects.
@@ -174,10 +174,13 @@ macro_rules! doc_url {
     };
 }
 
-/// The methods dascore's generic `BaseCoord` implementation serves on a
+/// The methods dascore's generic `_CoordModel` implementation serves on a
 /// string coordinate, reading only its public surface.
-const GENERIC: [&str; 15] = [
+const GENERIC: [&str; 18] = [
     "order",
+    "_get_slice_tuple",
+    "_get_index_values",
+    "_samples_in",
     "_order_by_value_array",
     "_order_by_sample_array",
     "_get_value_index",
@@ -203,7 +206,7 @@ impl StringCoord {
             let msg = format!("'CoordString' object has no attribute '{name}'");
             return Err(PyAttributeError::new_err(msg));
         }
-        let method = python!(py, "dascore.core.coords", "BaseCoord")?.getattr(name)?;
+        let method = python!(py, "dascore.core.coords", "_CoordModel")?.getattr(name)?;
         python!(py, "types", "MethodType")?.call1((method, slf))
     }
 
@@ -653,6 +656,17 @@ impl StringCoord {
 
     fn __rich__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         StringCoord::twin(slf)?.call_method0("__rich__")
+    }
+
+    /// The facts the coordinate's display states, as the twin states them.
+    fn _repr_fields<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        StringCoord::twin(slf)?.call_method0("_repr_fields")
+    }
+
+    /// The colour the coordinate's display takes, as the twin's.
+    #[getter]
+    fn _rich_style<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        StringCoord::twin(slf)?.getattr("_rich_style")
     }
 
     fn __str__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {

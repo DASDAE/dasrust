@@ -99,7 +99,7 @@ Once filled, an array answers from its cache: the recipe operations the patch me
 | `patch._source` | dascore's `ArraySource`, given at construction as dascore's readers give it; `select` narrows it as dascore's does |
 | metadata-only operations (`update_attrs`, `rename_coords`, `set_units`, `drop_coords`, `update` without data, ...) | carry `_data` through `Patch._reattach`/`Patch._new_like` (from `PatchProcessor._run`), still lazy |
 | `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims` | `daso3.Patch` holds them as `_engine.Lazily(dascore's method)`: on unread data, dascore's own operation runs once with its kernel handed the unread `LazyArray`. The kernels' step-1 windows (and one index array of consecutive positions), `np.transpose`, `np.squeeze`, `np.reshape` adding trailing axes of length 1 and `np.broadcast_to` its own shape compose on the recipe, through `__getitem__`, the methods and `__array_function__`; any other index or shape reads once. Read: numpy views of the cached array (§3.1), so nothing is read again |
-| `load()` | dascore's: `_is_lazy` asks `LazyArrayLike` (hook on `daso3-hooks`), so `load` reads and returns the patch in memory under the same id |
+| `load()` | dascore's: `_is_lazy` asks `BaseLazyArray` (dascore's interface), so `load` reads and returns the patch in memory under the same id |
 | `set_backend("numpy")` | `to_backend` sees a numpy array-like and hands the patch back, unread |
 | `set_backend("lazy")` | dascore's own path: `LazyArray(Recipe.from_source(self._lazy_source()))` over `_source`. It reads through dascore's readers (correct, slow); native recipes for the lazy backend come later (decisions) |
 | `equals`, `repr`, pickling | read the data, as dascore's do |

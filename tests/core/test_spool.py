@@ -89,26 +89,20 @@ class TestSchema:
 
 
 class TestSurface:
-    """The class subclasses dascore's and inherits none of its verbs."""
+    """The class is a spool by dascore's interface, with daso3's verbs alone."""
 
-    def test_no_public_callable_inherited(self):
-        """Every public callable of dascore's Spool is daso3's own."""
-        for name in dir(dascore.Spool):
-            attr = getattr(dascore.Spool, name)
-            if name.startswith("_") or not callable(attr):
-                continue
-            assert name in vars(daso3.Spool), name
-
-    def test_stub_names_the_verb(self):
-        """A verb daso3 does not make says so."""
-        spool = daso3.spool(daso3.get_example_patch())
-        with pytest.raises(NotImplementedError, match="stack"):
-            spool.stack()
-
-    def test_isinstance(self):
-        """The class passes dascore's isinstance checks."""
+    def test_interface(self):
+        """The interface accepts the spool; dascore's concrete class does not."""
         spool = daso3.spool([daso3.get_example_patch()])
-        assert isinstance(spool, dascore.Spool) and isinstance(spool, daso3.Spool)
+        assert isinstance(spool, dascore.BaseSpool) and isinstance(spool, daso3.Spool)
+        assert not isinstance(spool, dascore.Spool)
+        assert dascore.spool(spool) is spool
+
+    def test_no_dascore_verb_inherited(self):
+        """A verb daso3 does not make is missing, not dascore's."""
+        assert dascore.Spool not in daso3.Spool.__mro__
+        spool = daso3.spool(daso3.get_example_patch())
+        assert not hasattr(spool, "stack")
 
 
 # a value no attr kind holds, the same object for both libraries' messages

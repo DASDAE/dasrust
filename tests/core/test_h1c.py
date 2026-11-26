@@ -157,25 +157,30 @@ class TestCoordinateValidation:
 
 
 class TestDasdaeTags:
-    """DASDAE files name daso3's coordinate classes and read both ways."""
+    """DASDAE files name each coordinate's kind, whichever library wrote them."""
 
     @pytest.fixture
     def written(self, tmp_path):
-        """A DASDAE file of a patch with uneven time, written from each library."""
+        """A DASDAE file of a patch with uneven time and text, from each library."""
         out = {}
         for dc in (dascore, daso3):
             coords = {"distance": [0, 1], "time": [0.0, 1.0, 3.0]}
             patch = dc.Patch(data=np.ones((2, 3)), coords=coords, dims=tuple(coords))
+            patch = patch.update_coords(station=("distance", np.array(["a", "b"])))
             out[dc.__name__] = tmp_path / f"{dc.__name__}.h5"
             dc.write(patch, out[dc.__name__], "DASDAE")
         return out
 
     def test_tags(self, written):
-        """A daso3 patch's coordinates are tagged with daso3's classes."""
-        with h5py.File(written["daso3"]) as h5:
-            tags = set()
-            h5.visititems(lambda _, x: tags.add(x.attrs.get("object_type")))
-        assert "daso3:NumericCoord" in tags
+        """Both libraries tag the coordinates dascore's kinds."""
+        tags = {}
+        for name, path in written.items():
+            with h5py.File(path) as h5:
+                found = set()
+                h5.visititems(lambda _, x: found.add(x.attrs.get("object_type")))
+            tags[name] = found
+        assert {"NumericCoord", "CoordString"} <= tags["dascore"]
+        assert tags["daso3"] == tags["dascore"]
 
     @pytest.mark.parametrize("writer", ["dascore", "daso3"])
     def test_read_both_ways(self, written, writer):

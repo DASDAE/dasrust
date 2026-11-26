@@ -1134,7 +1134,7 @@ impl Coord {
         slf: &Bound<'py, Self>,
         tolerance: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let base = python!(slf.py(), "dascore.core.coords", "BaseCoord")?;
+        let base = python!(slf.py(), "dascore.core.coords", "_CoordModel")?;
         base.getattr("_gap_tolerance")?.call1((slf, tolerance))
     }
 
@@ -1168,8 +1168,7 @@ impl Coord {
             let other = &other.get().inner;
             return Ok(obj(py, Coord::call(slf, |c| query::equal(c, other))?)?.unbind());
         }
-        let coord = other.cast::<crate::string::StringCoord>().is_ok()
-            || other.is_instance(python!(py, "dascore.core.coords", "BaseCoord")?)?;
+        let coord = other.is_instance(python!(py, "dascore.core.coords", "BaseCoord")?)?;
         not_equal(other, coord)
     }
 
@@ -1185,7 +1184,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            "BaseCoord",
+            "_CoordModel",
             "_get_compatible_value",
             args,
             kwargs,
@@ -1200,11 +1199,56 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            "BaseCoord",
+            "_CoordModel",
             "_get_relative_values",
             args,
             kwargs,
         )
+    }
+
+    /// 1 where the labels ascend, -1 where they descend, else 0.
+    fn _direction(slf: &Bound<'_, Self>) -> PyResult<i8> {
+        Coord::call(slf, |c| c.direction())
+    }
+
+    /// The `(start, stop)` a selection's bounds give, in the labels' terms.
+    #[pyo3(signature = (*args, **kwargs))]
+    fn _get_slice_tuple<'py>(
+        slf: &Bound<'py, Self>,
+        args: &Bound<'py, PyTuple>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        base_method(
+            slf.as_any(),
+            "_CoordModel",
+            "_get_slice_tuple",
+            args,
+            kwargs,
+        )
+    }
+
+    /// How many steps a duration spans, unrounded, as the twin counts them.
+    fn _samples_in<'py>(
+        slf: &Bound<'py, Self>,
+        duration: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Coord::twin(slf)?.call_method1("_samples_in", (duration,))
+    }
+
+    /// Each run as a spool index records it, as the twin states them.
+    fn _run_records<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Coord::twin(slf)?.call_method0("_run_records")
+    }
+
+    /// The facts the coordinate's display states, as the twin states them.
+    fn _repr_fields<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Coord::twin(slf)?.call_method0("_repr_fields")
+    }
+
+    /// The colour the coordinate's display takes, as the twin's.
+    #[getter]
+    fn _rich_style<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        Coord::twin(slf)?.getattr("_rich_style")
     }
 
     fn _get_index_values<'py>(

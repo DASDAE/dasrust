@@ -247,10 +247,10 @@ pub fn spool_add<'py>(
     other: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
-    if !other.is_instance(python!(py, "dascore", "Spool")?)? {
+    let cls = python!(py, "daso3.core.spool", "Spool")?;
+    if !other.is_instance(cls)? {
         return Ok(py.NotImplemented().into_bound(py));
     }
-    let cls = python!(py, "daso3.core.spool", "Spool")?;
     union_of(cls, &[spool.clone(), other.clone()])
 }
 
@@ -750,12 +750,11 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
             b
         })
     };
-    if other.is_instance(python!(py, "dascore", "Spool")?)?
-        && backend(spool)?.ne(backend(other)?)?
-    {
+    let ours = other.is_instance(python!(py, "daso3.core.spool", "Spool")?)?;
+    if ours && backend(spool)?.ne(backend(other)?)? {
         return Ok(false);
     }
-    if !other.is_instance(python!(py, "dascore", "Spool")?)? {
+    if !ours {
         let mine = spool.getattr("__dict__")?;
         let theirs = other
             .getattr_opt("__dict__")?

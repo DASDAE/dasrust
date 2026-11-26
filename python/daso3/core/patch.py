@@ -8,13 +8,9 @@ that take windows of it or move its axes run on it unread.
 """
 
 import dascore
-from dascore.core import provider
+from dascore.core.provider import Provider
 
 from daso3 import _engine
-
-provider.NumericCoordLike.register(_engine.NumericCoord)
-provider.CoordManagerLike.register(_engine.CoordManager)
-provider.LazyArrayLike.register(_engine.LazyArray)
 
 
 class PatchMeta(dascore.PatchMeta):
@@ -24,7 +20,7 @@ class PatchMeta(dascore.PatchMeta):
     See <https://dascore.org/api/dascore/core/patch_meta/PatchMeta.html>.
     """
 
-    _provider = provider.Provider(
+    _provider = Provider(
         _engine.get_coord, _engine.get_coord_manager, _engine.LazyArray
     )
 

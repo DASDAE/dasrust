@@ -30,7 +30,7 @@ class TestExamples:
     def test_spool_example(self, make):
         """An example function's memory spool is daso3's, its patches too."""
         spool = both(make).value
-        assert isinstance(spool, daso3.BaseSpool)
+        assert isinstance(spool, daso3.Spool)
         assert all(isinstance(p, daso3.Patch) for p in spool)
 
     def test_directory_example(self, tmp_path):
@@ -42,7 +42,7 @@ class TestExamples:
             path = tmp_path / str(next(made))
             return dc.examples.random_directory_spool(path, length=2)
 
-        assert isinstance(both(make).value, daso3.BaseSpool)
+        assert isinstance(both(make).value, daso3.Spool)
 
     def test_directory_example_arguments(self, tmp_path):
         """A path given twice is refused before anything is written."""
@@ -62,7 +62,7 @@ class TestExampleSpool:
     def test_memory(self, name):
         """A memory example's patches, converted."""
         spool = both(lambda dc: dc.get_example_spool(name)).value
-        assert isinstance(spool, daso3.BaseSpool)
+        assert isinstance(spool, daso3.Spool)
         assert all(isinstance(p, daso3.Patch) for p in spool)
 
     def test_default_and_kwargs(self):

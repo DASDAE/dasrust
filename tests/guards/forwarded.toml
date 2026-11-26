@@ -6,7 +6,7 @@
 
 [top]
 pure = [
-    "AnnotationSet", "DascoreConfig", "Inventory", "annotations", "backends",
+    "AnnotationSet", "BaseSpool", "DascoreConfig", "Inventory", "annotations", "backends",
     "cli", "compat", "config", "config_context", "constants", "exceptions",
     "get_config",
     "get_example_inventory", "get_quantity", "get_unit",
@@ -23,7 +23,7 @@ producers = [
 
 [core]
 pure = [
-    "Inventory", "annotation_loader", "annotations", "inventory",
+    "Inventory", "annotation_loader", "annotations", "interfaces", "inventory",
     "inventory_loader", "provider",
 ]
 producers = [

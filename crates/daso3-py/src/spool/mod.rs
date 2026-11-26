@@ -31,7 +31,7 @@ use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
 use daso3_core::values::text::{py_list, py_repr};
 use pyo3::PyTraverseError;
-use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
@@ -475,41 +475,6 @@ impl Method {
     }
 }
 
-/// A verb daso3 does not implement: calling it says so.
-#[pyclass(frozen, module = "daso3._engine")]
-pub struct Stub {
-    name: String,
-}
-
-#[pymethods]
-impl Stub {
-    #[pyo3(signature = (*_args, **_kwargs))]
-    fn __call__(
-        &self,
-        _args: &Bound<'_, PyTuple>,
-        _kwargs: Option<&Bound<'_, PyDict>>,
-    ) -> PyResult<()> {
-        Err(PyNotImplementedError::new_err(format!(
-            "daso3's Spool does not implement {}.",
-            self.name
-        )))
-    }
-
-    fn __get__(
-        slf: &Bound<'_, Self>,
-        obj: Option<&Bound<'_, PyAny>>,
-        _owner: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        let py = slf.py();
-        match obj.filter(|x| !x.is_none()) {
-            Some(obj) => Ok(python!(py, "types", "MethodType")?
-                .call1((slf, obj))?
-                .unbind()),
-            None => Ok(slf.clone().into_any().unbind()),
-        }
-    }
-}
-
 /// A function bound as a method to the object it is read from.
 pub fn method<'py>(py: Python<'py>, func: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     Ok(Bound::new(
@@ -557,24 +522,35 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
     }
 }
 
-/// The dunder methods dascore's class defines that daso3 refuses for now.
-const REFUSED_DUNDERS: &[&str] = &["__getstate__"];
+/// dascore's display of a spool, which reads its frame (`_df`), its path
+/// and its length, so a daso3 spool prints as dascore's does.
+const DISPLAY: &[&str] = &[
+    "_rich_style",
+    "_repr_node",
+    "_summary_blocks",
+    "_stated_dims",
+    "_measured",
+    "_comparable",
+    "_value_kinds",
+    "_dims_text",
+    "_dim_units",
+    "_span_text",
+    "_tracks_text",
+];
 
-/// Make `daso3.Spool`, a subclass of dascore's.
+/// Make `daso3.Spool`: a spool by dascore's interface, with dascore's
+/// namespaces and display and daso3's verbs.
 #[pyfunction]
-pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let py = base.py();
+pub fn spool_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     let ns = PyDict::new(py);
     ns.set_item("__module__", "daso3.core.spool")?;
     ns.set_item(
         "__doc__",
-        "A container of patches, dascore's `Spool` with daso3's engine.\n\n\
+        "A container of patches, as dascore's `Spool` is, run by daso3's engine.\n\n\
          See <https://dascore.org/api/dascore/core/spool/Spool.html>.",
     )?;
-    let mut defined: Vec<&str> = vec![];
     for (name, func) in verbs(py)? {
         ns.set_item(name, method(py, func)?)?;
-        defined.push(name);
     }
     // what dascore's repr reads
     let property = python!(py, "builtins", "property")?;
@@ -589,18 +565,6 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         ("indexer", wrap_pyfunction!(indexer::spool_indexer, py)?),
     ] {
         ns.set_item(name, property.call1((getter,))?)?;
-        defined.push(name);
-    }
-    for name in REFUSED_DUNDERS {
-        ns.set_item(
-            *name,
-            Bound::new(
-                py,
-                Stub {
-                    name: name.to_string(),
-                },
-            )?,
-        )?;
     }
     ns.set_item("__hash__", py.None())?;
     // a spool's reads are daso3's until set_backend says otherwise
@@ -609,27 +573,25 @@ pub fn spool_class<'py>(base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     let namespaces = wrap_pyfunction!(registered_namespaces, py)?;
     let namespaces = python!(py, "builtins", "classmethod")?.call1((namespaces,))?;
     ns.set_item("get_registered_namespaces", namespaces)?;
-    defined.push("get_registered_namespaces");
     // dascore's function, which reads only the spool's contents
     let names = python!(py, "dascore.utils.patch", "get_patch_names")?;
     ns.set_item("get_patch_names", names)?;
-    defined.push("get_patch_names");
-    let names: Vec<String> = python!(py, "builtins", "dir")?.call1((base,))?.extract()?;
-    let builtins_callable = python!(py, "builtins", "callable")?;
-    for name in names {
-        if name.starts_with('_') || defined.contains(&name.as_str()) {
-            continue;
-        }
-        let attr = base.getattr(&*name)?;
-        let property = attr.is_instance(&python!(py, "builtins", "property")?.clone())?;
-        if builtins_callable.call1((&attr,))?.is_truthy()? {
-            ns.set_item(&*name, Bound::new(py, Stub { name: name.clone() })?)?;
-        } else if property {
-            let stub = Bound::new(py, Stub { name: name.clone() })?;
-            ns.set_item(&*name, python!(py, "builtins", "property")?.call1((stub,))?)?;
-        }
+    let theirs = python!(py, "dascore", "Spool")?;
+    let group = pyo3::intern!(py, "_namespace_entry_point_group");
+    ns.set_item(group, theirs.getattr(group)?)?;
+    let members = theirs.getattr("__dict__")?;
+    for name in DISPLAY {
+        ns.set_item(*name, members.get_item(*name)?)?;
     }
-    python!(py, "builtins", "type")?.call1(("Spool", PyTuple::new(py, [base])?, ns))
+    let interface = python!(py, "dascore", "BaseSpool")?;
+    let bases = [
+        python!(py, "dascore.utils.display", "NodeRepr")?.clone(),
+        python!(py, "dascore.utils.namespace", "NamespaceOwner")?.clone(),
+        interface.clone(),
+    ];
+    interface
+        .get_type()
+        .call1(("Spool", PyTuple::new(py, bases)?, ns))
 }
 
 /// Return registered method namespaces on the class, from dascore's
@@ -667,7 +629,7 @@ fn memory_state<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
 fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
     let py = spool.py();
     let patch_cls = python!(py, "dascore", "Patch")?;
-    let spool_cls = python!(py, "dascore", "Spool")?;
+    let spool_cls = python!(py, "daso3.core.spool", "Spool")?;
     let state = match data.filter(|d| !d.is_none()) {
         None => memory_state(py, PyTuple::empty(py).as_any())?,
         Some(d) if d.is_instance(spool_cls)? => {

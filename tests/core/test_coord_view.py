@@ -87,12 +87,11 @@ class TestConversion:
 
     @pytest.mark.parametrize("case", range(300))
     def test_to_dascore(self, case):
-        """Dascore's get_coord_manager reads a daso3 coordinate through its dump."""
+        """Dascore's get_coord_manager reads a daso3 coordinate as its own."""
         expected, actual = _built(case)
         if len(expected.shape) != 1:
             pytest.skip("a dimension is 1-D")
-        dump = expected.model_dump(exclude_defaults=True)
-        want = run(dascore.get_coord_manager, {"x": dump}, dims=("x",))
+        want = run(dascore.get_coord_manager, {"x": expected}, dims=("x",))
         made = run(dascore.get_coord_manager, {"x": actual}, dims=("x",))
         assert_same(want, made, provenance=False)
 

@@ -954,7 +954,7 @@ impl Manager {
     /// Whether another manager's coordinates are approximately equal.
     #[doc = doc_url!("equals")]
     fn equals(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let Ok(other) = other.cast::<Manager>() else {
+        let Some(other) = manager_of(other)? else {
             return Ok(false);
         };
         let other = other.get().inner.clone();
@@ -1298,14 +1298,14 @@ pub fn manager_new<'py>(
     cls.call((), Some(kwargs))
 }
 
-/// A daso3 manager as it is, a dascore one converted (its coordinates
-/// borrowed); else None.
+/// A daso3 manager as it is, another one converted from the fields its
+/// interface states (dascore's coordinates borrowed); else None.
 fn manager_of<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Manager>>> {
     if let Ok(cm) = value.cast::<Manager>() {
         return Ok(Some(cm.clone()));
     }
     let py = value.py();
-    if !value.is_instance(python!(py, "dascore.core.coordmanager", "CoordManager")?)? {
+    if !value.is_instance(python!(py, "dascore.core.interfaces", "BaseCoordManager")?)? {
         return Ok(None);
     }
     let names = ["dims", "coord_map", "dim_map", "scalar"];

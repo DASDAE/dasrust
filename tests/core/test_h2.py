@@ -60,7 +60,7 @@ class TestImportPaths:
         assert isinstance(module, types.ModuleType)
         assert module.Spool is daso3.Spool
         assert module.spool is daso3.spool
-        assert module.BaseSpool is daso3.BaseSpool
+        assert daso3.BaseSpool is dascore.BaseSpool
 
 
 class TestIndexer:
@@ -600,5 +600,7 @@ class TestLogged:
         assert type(merged) is dascore.core.CoordManager
 
     def test_equals_across_libraries(self):
-        """A patch never equals another library's, whatever they hold."""
-        assert not daso3.get_example_patch().equals(dascore.get_example_patch())
+        """A daso3 patch never equals a dascore one; only dascore's equals says so."""
+        mine, theirs = daso3.get_example_patch(), dascore.get_example_patch()
+        assert not mine.equals(theirs) and not mine == theirs and not theirs == mine
+        assert theirs.equals(mine)

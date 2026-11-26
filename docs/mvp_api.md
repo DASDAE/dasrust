@@ -6,7 +6,7 @@ This is the slice of dascore dev's public API that daso3 implements, with each p
 
 **Top level**
 - `spool`, `read`, `scan`, `scan_to_df`, `get_format`
-- `Patch`, `Spool`, `BaseSpool`, `PatchAttrs`, `PatchSummary`
+- `Patch`, `Spool`, `PatchAttrs`, `PatchSummary`; `BaseSpool` is dascore's interface, which daso3's `Spool` subclasses.
 - `CoordManager`, `get_coord`, `get_coord_manager`
 - `get_example_patch`, `get_example_spool`: these return daso3 objects.
 - The modules `core.coords`, with daso3's coordinate names in place of dascore's and the rest forwarded, and `core.spool`.
@@ -69,7 +69,9 @@ Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
 - `Patch.equals` across libraries: a daso3 patch never equals a dascore one;
 - float16 and float128 coordinates beyond their values, indexing and ids.
 
-`get_coord` takes `datetime.datetime` and `timedelta` ends as numpy's nanosecond scalars (a datetime64 grid, logged). `isinstance` against dascore's classes waits for the interfaces plan.
+`get_coord` takes `datetime.datetime` and `timedelta` ends as numpy's nanosecond scalars (a datetime64 grid, logged).
+
+**Interfaces** (`dascore.core.interfaces`): daso3's coordinates, manager and lazy array register with `BaseNumericCoord`, `BaseStringCoord`, `BaseCoordManager` and `BaseLazyArray`, and its `Spool` subclasses `BaseSpool`, so they pass every check dascore makes with an interface. A check against one of dascore's concrete classes (`NumericCoord`, `CoordString`, `CoordManager`, `LazyArray`, `Spool`) asks for dascore's own and fails on daso3's objects (Derrick, 2026-11-26).
 
 ## Deferred
 

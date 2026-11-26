@@ -1,7 +1,7 @@
-//! A lazy array made straight from columns, one member per row, as
-//! dascore's `Recipe.from_columns` describes it, with nothing made per
-//! member: a column of one value stays one value, and texts are held in
-//! one buffer each.
+//! A lazy array made straight from columns, one member per row: the array
+//! dascore's `Recipe.from_sources` makes of the sources the rows describe,
+//! with nothing made per member. A column of one value stays one value, and
+//! texts are held in one buffer each.
 
 use daso3_core::lazy::chunk::{Kept, Stores};
 use daso3_core::lazy::columns::{Coded, Ints, Texts};
@@ -14,7 +14,7 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 use super::sample_dtype;
 use crate::convert::{numpy, positions_in};
 
-/// The keywords `Recipe.from_columns` takes.
+/// The keywords `from_columns` takes.
 const KEYWORDS: [&str; 11] = [
     "format",
     "version",
@@ -29,28 +29,22 @@ const KEYWORDS: [&str; 11] = [
     "cast_via",
 ];
 
-/// The array dascore's `Recipe.from_columns` describes: made from the
-/// columns where they are what callers give in practice (texts, integers,
-/// no casts, every member whole along the axis it is laid on), else from
-/// dascore's recipe.
+/// The array of these columns, where they are what callers give in
+/// practice: texts, integers, one stored dtype, no casts, every member
+/// whole along the axis it is laid on and inside its array.
 pub(super) fn from_columns(
     path: &Bound<'_, PyAny>,
     shape: &Bound<'_, PyAny>,
     kwargs: &Bound<'_, PyDict>,
 ) -> PyResult<Recipe> {
-    // anything the columns cannot be read as, dascore reads, and refuses
-    // in its own words
     let native = Columns::read(path, shape, kwargs).ok().flatten();
     if let Some(recipe) = native.and_then(Columns::recipe) {
         return Ok(recipe);
     }
-    let py = path.py();
-    let recipe = python!(py, "dascore.lazy.recipe", "Recipe")?.call_method(
-        "from_columns",
-        (path, shape),
-        Some(kwargs),
-    )?;
-    super::dascore::recipe_of(&recipe)
+    let msg = "from_columns takes texts and integers of one stored dtype and no casts, \
+               each member whole along the axis it is laid on and inside its array; \
+               dascore's Recipe.from_sources makes the others.";
+    Err(crate::errors::dascore(path.py(), "ParameterError", msg))
 }
 
 /// A text column: one text for every member, or one each.

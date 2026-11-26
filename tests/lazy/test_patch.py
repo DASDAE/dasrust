@@ -203,8 +203,7 @@ class TestPatch:
         assert loaded.backend is None and loaded.load() is loaded
         assert_same(run(lambda: lazy.load().set_backend(None)), run(lambda: loaded))
 
-    @pytest.mark.parametrize("backend", ["numpy", "lazy"])
-    def test_set_backend(self, path, backend):
+    def test_set_backend(self, path):
         """As dascore sets the backend of the patch it read: read, and on
         the backend; none leaves it unread.
         """
@@ -212,8 +211,8 @@ class TestPatch:
             patch = read(daso3, path)
             assert patch.set_backend(None) is patch
         with reads(1):
-            out = patch.set_backend(backend)
-        both(lambda dc: read(dc, path).set_backend(backend))
+            out = patch.set_backend("numpy")
+        both(lambda dc: read(dc, path).set_backend("numpy"))
         assert out.backend == NumpyBackend()
 
     def test_unregistered_backend_refused(self, path):
@@ -229,18 +228,22 @@ class TestPatch:
             )
         )
 
-    def test_memory_patches_stay_in_memory(self, path):
-        """A lazy array over memory set to a lazy backend stays in memory, as
-        dascore's array in memory does.
+    @pytest.mark.parametrize("stored", [True, False], ids=["file", "memory"])
+    def test_lazy_backend_keeps_it(self, path, stored):
         """
-        data = dascore.read(path)[0].data
-
-        def lazy(dc):
-            array = data if dc is dascore else LazyArray(data)
+        The lazy backend keeps another package's lazy array as it is, of no
+        backend, as dascore's interfaces have it (#1755), reading nothing.
+        """
+        patch = read(daso3, path)
+        if not stored:
             coords = {"x": range(300), "y": range(2000)}
-            return dc.Patch(data=array, coords=coords, dims=("x", "y"))
-
-        both(lambda dc: lazy(dc).set_backend("lazy"))
+            patch = daso3.Patch(
+                data=LazyArray(patch.data), coords=coords, dims=("x", "y")
+            )
+        with reads(0):
+            out = patch.set_backend("lazy")
+        assert out._data is patch._data and out.backend is None
+        assert np.array_equal(out.data, patch.data)
 
     @pytest.mark.parametrize("name", ["select", "transpose", "squeeze"])
     def test_methods_refuse_metadata(self, name):

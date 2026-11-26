@@ -6,6 +6,7 @@ use std::sync::Arc;
 use daso3_core::coords::Coord;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use crate::coord::Coord as Numeric;
 use crate::string::StringCoord;
@@ -19,15 +20,24 @@ pub fn engine_of(value: &Bound<'_, PyAny>) -> Option<Coord> {
     Some(Coord::Text(text.get().inner.clone()))
 }
 
-/// A daso3 coordinate as it is, a dascore one converted; else None.
+/// A daso3 coordinate as it is; a dascore one converted, its labels
+/// borrowed; another package's rebuilt from its `model_dump`, as dascore's
+/// `get_coord` rebuilds one; else None.
 pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     if value.cast::<Numeric>().is_ok() || value.cast::<StringCoord>().is_ok() {
         return Ok(Some(value.clone()));
     }
-    if value.is_instance(python!(value.py(), "dascore.core.coords", "BaseCoord")?)? {
+    let py = value.py();
+    if value.is_instance(python!(py, "dascore.core.coords", "_CoordModel")?)? {
         return crate::view::from_dascore(value).map(Some);
     }
-    Ok(None)
+    if !value.is_instance(python!(py, "dascore.core.coords", "BaseCoord")?)? {
+        return Ok(None);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("exclude_defaults", true)?;
+    let fields = value.call_method("model_dump", (), Some(&kwargs))?;
+    crate::coord::get_coord_with(fields.cast()?).map(Some)
 }
 
 /// The engine coordinate of a daso3 or dascore coordinate, else None.

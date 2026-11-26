@@ -291,11 +291,11 @@ class Dascore:
         self.source, self.refused = ArraySource, ParameterError
 
     def columns(self, paths, ids, shape):
-        """The array of synthetic sources, from columns."""
-        return self.recipe.from_columns(
-            paths, shape, format="PRODML", version="2.1", source_dtype="float32",
-            key="Raw[0]", origin_id=ids, axis=1,
-        )  # fmt: skip
+        """The array of synthetic sources: dascore builds it of the sources."""
+        sources = [
+            _source(self.source, p, i, shape) for p, i in zip(paths, ids, strict=True)
+        ]
+        return self.recipe.from_sources(sources, axis=1)
 
     def files(self, sources, paths, shape):
         """The array of the files' sources."""

@@ -186,11 +186,7 @@ _PATCH = _types("Patch")
 _META = _types("PatchMeta")
 _SPOOL = _types("BaseSpool")
 _COORDS = _types("CoordManager")
-_COORD = (
-    dascore.core.coords.BaseCoord,
-    daso3.core.NumericCoord,
-    daso3.core.CoordString,
-)
+_COORD = dascore.core.coords.BaseCoord
 # What daso3 must make itself rather than forward.
 _PRODUCED = (
     dascore.PatchMeta,

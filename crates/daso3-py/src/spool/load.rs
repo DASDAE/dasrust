@@ -122,10 +122,10 @@ pub fn source<'py>(
     }
 }
 
-/// A file row read with read hints: natively where a kernel reads it,
-/// nothing trims it and the backend reads none its own way, else through dascore's resolver, lazily where the
-/// reader leaves one stored window, the engine reading the formats its
-/// kernels read; the patch as daso3's.
+/// A file row read with read hints: natively where a kernel reads it and
+/// the backend reads none its own way, else through dascore's resolver,
+/// lazily where the reader leaves one stored window, the engine reading the
+/// formats its kernels read; the patch as daso3's.
 fn read<'py>(
     py: Python<'py>,
     s: &State,
@@ -183,9 +183,9 @@ fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
 }
 
 /// A file row's patch read natively, as `FileResolver.resolve` reads it
-/// (the recorded format, version and key, the directory's decode), where a
-/// kernel reads the file and no trim is passed down (a positional key reads
-/// its whole source); None where it is dascore's to read.
+/// (the recorded format, version and key, the directory's decode, the
+/// trims; a positional key reads its whole source), where a kernel reads
+/// the file; None where it is dascore's to read.
 fn native<'py>(
     py: Python<'py>,
     dir: &Directory,
@@ -207,7 +207,7 @@ fn native<'py>(
     let key = text(&r.source_patch_key, i).unwrap_or("");
     let positional = !key.is_empty() && key.chars().all(|c| c.is_ascii_digit());
     let plain = !format.is_empty() && !version.is_empty() && !stored.contains("://");
-    if !plain || !(trim.is_empty() || positional) || dir.decode.0 != "null" {
+    if !plain || dir.decode.0 != "null" {
         return Ok(None);
     }
     if !crate::io::switch::enabled(py)? {
@@ -215,7 +215,10 @@ fn native<'py>(
     }
     let path = dir.file_path(stored);
     let shown = path.to_string_lossy();
-    let read = crate::io::row::patch(py, (&path, &shown), (format, version), key, dir.decode.1)?;
+    let whole = PyDict::new(py);
+    let trim = if positional { &whole } else { trim };
+    let reader = (format, version);
+    let read = crate::io::row::patch(py, (&path, &shown), reader, (key, trim), dir.decode.1)?;
     let Some(patch) = read else {
         return Ok(None);
     };

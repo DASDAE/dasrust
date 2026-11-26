@@ -135,6 +135,25 @@ class TestNativeRows:
         assert expected.error is None and len(expected.value) == 2
         assert_same(expected, actual)
 
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"distance": (5, 100)},
+            {"time": ("2016-03-08T17:40:35", "2023-04-26T16:30:00")},
+        ],
+        ids=["distance", "time"],
+    )
+    def test_trimmed_rows(self, folder, monkeypatch, query):
+        """Rows a value range trims read natively, cut as dascore's read
+        cuts them.
+        """
+        spool = daso3.spool(folder).update(progress=None).select(**query)
+        expected = _rows(spool, native=False)
+        _natively(monkeypatch)
+        actual = _rows(spool, native=True)
+        assert expected.error is None and len(expected.value) > 5
+        assert_same(expected, actual)
+
     def test_file_split_since(self, tmp_path):
         """A row whose file has split into more patches since it was indexed
         is refused, as dascore's read refuses it.

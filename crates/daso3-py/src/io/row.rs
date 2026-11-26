@@ -1,9 +1,10 @@
 //! A spool row's patch read natively, as dascore's `FileResolver` reads a
-//! row it gives no trims (`dc.read` of the file under the recorded format,
-//! version and key): the kernel's metadata, as an update reads it; the
-//! attrs validated by the reader's class, with the ids an update stamps;
-//! the data a lazy array of the stored array, read when asked for. A file
-//! no kernel reads, or whose read dascore would refuse, is dascore's.
+//! row (`dc.read` of the file under the recorded format, version, key and
+//! trims): the kernel's metadata, as an update reads it; the attrs
+//! validated by the reader's class, with the ids an update stamps; the data
+//! a lazy array of the stored array, read when asked for; then cut to the
+//! trims. A file no kernel reads, or whose read dascore would refuse, is
+//! dascore's.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -17,29 +18,68 @@ use crate::lazy::LazyArray;
 use crate::manager::Manager;
 
 /// The patch `key` names (the only one, where empty) in the file at
-/// `path`, as `dc.read(shown, format, version, source_patch_key=key)` reads
-/// it under `max_shift`, its data lazy; None where it is dascore's to read.
+/// `path`, as `dc.read(shown, format, version, source_patch_key=key,
+/// **trim)` reads it under `max_shift`, its data lazy; None where it is
+/// dascore's to read.
 pub fn patch<'py>(
     py: Python<'py>,
     (path, shown): (&Path, &str),
     reader: (&str, &str),
-    key: &str,
+    (key, trim): (&str, &Bound<'py, PyDict>),
     max_shift: f64,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let configured: f64 = python!(py, "dascore", "get_config")?
         .call0()?
         .getattr("max_shift")?
         .extract()?;
+    let cut = || match read(py, (path, shown), reader, key, max_shift)? {
+        Some(patch) => trimmed(py, patch, trim),
+        None => Ok(None),
+    };
     if configured == max_shift {
-        return read(py, (path, shown), reader, key, max_shift);
+        return cut();
     }
     // the whole read, its validators included, as the resolver reads it
     let kwargs = PyDict::new(py);
     kwargs.set_item("max_shift", max_shift)?;
     let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
-    crate::py::within(&context, |_| {
-        read(py, (path, shown), reader, key, max_shift)
-    })
+    crate::py::within(&context, |_| cut())
+}
+
+/// A patch cut to a read's trims, as `FiberIO.read` cuts it: each value
+/// range on a one-dimensional coordinate the patch has, none where a trim
+/// names an attribute, whose filter is dascore's; a cut leaving no sample is
+/// no patch.
+fn trimmed<'py>(
+    py: Python<'py>,
+    patch: Bound<'py, PyAny>,
+    trim: &Bound<'py, PyDict>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    if trim.is_empty() {
+        return Ok(Some(patch));
+    }
+    let attrs = patch.getattr("attrs")?.call_method0("flat_dump")?;
+    let map = patch.getattr("coords")?.getattr("coord_map")?;
+    let queries = PyDict::new(py);
+    for (name, value) in trim.iter() {
+        if attrs.contains(&name)? {
+            return Ok(None);
+        }
+        let coord = map.call_method1("get", (&name,))?;
+        if !value.is_none() && !coord.is_none() && coord.getattr("ndim")?.extract::<usize>()? == 1 {
+            queries.set_item(name, value)?;
+        }
+    }
+    if queries.is_empty() {
+        return Ok(Some(patch));
+    }
+    let cut = patch.call_method("select", (), Some(&queries))?;
+    if cut.getattr("coords")?.getattr("size")?.extract::<usize>()? == 0 {
+        let msg = "No patch remained after applying load filters; the requested range may have \
+                   trimmed it to nothing.";
+        return Err(crate::errors::dascore(py, "MissingPatchError", msg));
+    }
+    Ok(Some(cut))
 }
 
 /// `patch`, read under the config in force.

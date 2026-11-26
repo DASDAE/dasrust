@@ -235,18 +235,33 @@ class TestLazyDaso3:
             np.testing.assert_allclose(np.asarray(loaded.data), expected.data)
 
     def test_a_concatenation_stays_unread(self, files):
-        """A concatenation's patch, and dropping private coordinates, read
-        nothing until loaded, as on dascore's lazy[daso3] spool.
+        """A concatenation's patch reads nothing until loaded, as on dascore's
+        lazy[daso3] spool.
         """
         out, counts = counted(lambda: files.concatenate(time=None)[0])
         assert counts == {} and out.backend == LAZY_DASO3
-        held = files[0].update_coords(_private=("time", np.arange(100)))
-        dropped, counts = counted(held.drop_private_coords)
-        assert counts == {} and dropped.backend == LAZY_DASO3
         theirs = dascore.spool(files.spool_path).set_backend("lazy[daso3]")
         expected = theirs.concatenate(time=None)[0]
         assert expected.backend == LAZY_DASO3
         np.testing.assert_array_equal(out.load().data, expected.load().data)
+
+    @pytest.mark.parametrize("private", ["coordinate", "dimension"])
+    def test_private_coordinates_drop_unread(self, tmp_path, private):
+        """Private coordinates drop on the recipe, as dascore drops them; a
+        private dimension raises in both.
+        """
+
+        def held(dc, name):
+            patch = written(dc, tmp_path / name)[0]
+            if private == "coordinate":
+                return patch.update_coords(_private=("time", np.arange(100)))
+            return patch.rename_coords(distance="_distance")
+
+        both(lambda dc: held(dc, dc.__name__).drop_private_coords())
+        if private == "coordinate":
+            out, counts = counted(held(daso3, "counted").drop_private_coords)
+            assert counts == {} and out.backend == LAZY_DASO3
+            assert "_private" not in out.coords.coord_map
 
 
 class TestSticky:

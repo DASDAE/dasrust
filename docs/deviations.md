@@ -80,6 +80,12 @@ A daso3 patch's `equals` given a dascore one is False whatever they hold, since 
 
 Test: `tests/core/test_h2.py::TestLogged::test_equals_across_libraries`.
 
+### A patch function hands daso3's spool back as it is
+
+A function made with `patch_function` (dascore's, which daso3 forwards) that returns a daso3 spool hands that spool back as it is, its members keeping the ids they were made with, where dascore stamps each member of a spool of its own with an id derived from the input's, the call's and its position. dascore keeps another package's spool as it is (#1755), and daso3 leaves the decorator dascore's (Derrick, 2026-11-26).
+
+Test: `tests/core/test_h2.py::TestLogged::test_patch_function_hands_daso3s_spool_back`.
+
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure
@@ -225,6 +231,12 @@ A chunk's output merged from one index's rows holds, for each member, only its r
 Test: `tests/lazy/test_rows.py::TestRowsChanged`.
 
 ## Spool index
+
+### `PatchCatalog` builds dascore's patches
+
+dascore's `PatchCatalog` (`dascore.io.index.catalog`), which daso3 does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, daso3.Patch)` is false for them; daso3's spool over the same files hands out daso3's (Derrick, 2026-11-26).
+
+Test: `tests/core/test_h2.py::TestLogged::test_patch_catalog_builds_dascores_patches`.
 
 ### The walk reports what dascore's walk raises or stops on
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import dascore
 import numpy as np
 import pytest
+from dascore.io.index.catalog import PatchCatalog
 from dascore.utils.coordmanager import merge_coord_managers
 
 import daso3
@@ -604,3 +605,25 @@ class TestLogged:
         mine, theirs = daso3.get_example_patch(), dascore.get_example_patch()
         assert not mine.equals(theirs) and not mine == theirs and not theirs == mine
         assert theirs.equals(mine)
+
+    def test_patch_function_hands_daso3s_spool_back(self):
+        """A patch function hands daso3's spool back as it is, its member
+        keeping the id it was made with.
+        """
+        patch = daso3.get_example_patch()
+
+        @daso3.patch_function()
+        def as_spool(patch):
+            """Return a spool of a new patch."""
+            return daso3.spool([patch.new(data=patch.data)])
+
+        out = as_spool(patch)
+        assert isinstance(out, daso3.Spool)
+        assert out[0].attrs.data_id == patch.new(data=patch.data).attrs.data_id
+
+    def test_patch_catalog_builds_dascores_patches(self, tmp_path):
+        """A PatchCatalog over a folder hands out dascore's patches."""
+        catalog = PatchCatalog.from_directory(_folder(daso3, tmp_path))
+        patches = list(catalog.update(progress=None))
+        catalog.close()
+        assert patches and all(type(x) is dascore.Patch for x in patches)

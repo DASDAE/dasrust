@@ -67,7 +67,9 @@ daso3 is in that model as the `daso3` backend, and a spool over files is on `laz
 Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
 - `merge_coord_managers`, dascore's helper, which merges into dascore's managers;
 - `Patch.equals` across libraries: a daso3 patch never equals a dascore one;
-- float16 and float128 coordinates beyond their values, indexing and ids.
+- float16 and float128 coordinates beyond their values, indexing and ids;
+- `patch_function` stamping the members of a daso3 spool it returns: dascore keeps another package's spool as it is;
+- `PatchCatalog`, dascore's, which builds dascore's patches.
 
 `get_coord` takes `datetime.datetime` and `timedelta` ends as numpy's nanosecond scalars (a datetime64 grid, logged).
 

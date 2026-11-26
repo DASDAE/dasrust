@@ -1,5 +1,6 @@
-//! Operations on each sample alone: `Patch.abs`, `Patch.fillna` and
-//! `Patch.where`, as numpy computes them, NaN included, bit for bit.
+//! Operations on each sample alone: `Patch.abs`, `Patch.fillna`,
+//! `Patch.where`, and the products and sums with scalars that convert
+//! units, as numpy computes them, NaN included, bit for bit.
 
 use ndarray::{ArrayD, ArrayViewD, ArrayViewMutD, Zip};
 
@@ -63,6 +64,179 @@ impl Map {
         let _ = large;
         zip.for_each(|v| *v = self.sample(*v));
     }
+}
+
+/// A product or a sum with a scalar, as numpy takes it: a Python number
+/// (`wide` false) in the float of what it meets, a float64 scalar in
+/// float64, which widens float32 data from there on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Term {
+    pub add: bool,
+    pub value: f64,
+    pub wide: bool,
+}
+
+/// Terms applied in turn to every sample: products (`simplify_units`' and
+/// `radians_to_strain`'s, at most two) or `convert_units`' `(x * m1 + add) *
+/// m2`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arith {
+    terms: [Term; 3],
+    len: usize,
+}
+
+impl Arith {
+    /// Terms of one of the two shapes; None for any other.
+    pub fn new(terms: &[Term]) -> Option<Arith> {
+        let adds: Vec<bool> = terms.iter().map(|t| t.add).collect();
+        if !matches!(adds[..], [false] | [false, false] | [false, true, false]) {
+            return None;
+        }
+        let mut held = [terms[0]; 3];
+        held[..terms.len()].copy_from_slice(terms);
+        Some(Arith {
+            terms: held,
+            len: terms.len(),
+        })
+    }
+
+    /// Whether it is one product, which numpy's one pass makes as quickly.
+    pub fn single(&self) -> bool {
+        self.len == 1
+    }
+
+    /// Whether a term makes float32 data float64.
+    pub fn widens(&self) -> bool {
+        self.terms[..self.len].iter().any(|t| t.wide)
+    }
+
+    /// `pass` run with the map of one sample, the terms in the data's float
+    /// `T` until the first float64 one and in float64 from there, chosen
+    /// once so each map is straight-line code the compiler vectorizes.
+    fn with<T: Sample, U: Sample, P: Pass<T, U>>(&self, pass: P) -> bool {
+        let split = (self.terms[..self.len].iter())
+            .position(|t| t.wide)
+            .unwrap_or(self.len);
+        let [a, b, c] = self.terms.map(|t| t.value);
+        let (ta, tb, tc) = (T::narrow(a), T::narrow(b), T::narrow(c));
+        let w = |v: T| v.wide();
+        match (self.len, split) {
+            (1, 0) => pass.run(move |v| U::narrow(w(v) * a)),
+            (1, _) => pass.run(move |v| U::narrow(w(v * ta))),
+            (2, 0) => pass.run(move |v| U::narrow(w(v) * a * b)),
+            (2, 1) => pass.run(move |v| U::narrow(w(v * ta) * b)),
+            (2, _) => pass.run(move |v| U::narrow(w(v * ta * tb))),
+            (_, 0) => pass.run(move |v| U::narrow((w(v) * a + b) * c)),
+            (_, 1) => pass.run(move |v| U::narrow((w(v * ta) + b) * c)),
+            (_, 2) => pass.run(move |v| U::narrow(w(v * ta + tb) * c)),
+            _ => pass.run(move |v| U::narrow(w((v * ta + tb) * tc))),
+        }
+    }
+
+    /// The terms applied to every sample, laid out as the input (numpy's
+    /// ufuncs' order K), in `U` (float64 where a term widens), in an output
+    /// the engine lays out; None where a result is not finite, which numpy
+    /// warns of or takes by its NaN rules.
+    pub fn mapped<T: Sample, U: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<Dense> {
+        let mut out = like_as::<T, U>(x);
+        self.into(x, out.view_mut()).then(|| dense_of(out))
+    }
+
+    /// The terms applied to every sample of `x`, into `out`, of its shape
+    /// and layout; false where a result is not finite.
+    pub fn into<T: Sample, U: Sample>(
+        &self,
+        x: &ArrayViewD<'_, T>,
+        out: ArrayViewMutD<'_, U>,
+    ) -> bool {
+        self.with(Into { x, out })
+    }
+
+    /// The terms applied to each of the C-ordered `values`, in place, where
+    /// none widens; false where a result is not finite, the values then
+    /// written.
+    pub fn in_place<T: Sample>(&self, values: &mut ArrayViewMutD<'_, T>) -> bool {
+        self.with(InPlace { values })
+    }
+}
+
+/// A pass over samples, given the map of one.
+trait Pass<T, U> {
+    fn run(self, f: impl Fn(T) -> U + Sync) -> bool;
+}
+
+/// Samples mapped into an output; whether every result is finite.
+struct Into<'a, 'b, T, U> {
+    x: &'a ArrayViewD<'b, T>,
+    out: ArrayViewMutD<'a, U>,
+}
+
+impl<T: Sample, U: Sample> Pass<T, U> for Into<'_, '_, T, U> {
+    fn run(mut self, f: impl Fn(T) -> U + Sync) -> bool {
+        let alike = self.x.strides() == self.out.strides();
+        match (
+            alike,
+            self.x.as_slice_memory_order(),
+            self.out.as_slice_memory_order_mut(),
+        ) {
+            (true, Some(x), Some(out)) => in_chunks(out, |at, o| {
+                let x = &x[at..at + o.len()];
+                o.iter_mut().zip(x).fold(true, |ok, (o, &v)| {
+                    *o = f(v);
+                    ok & o.is_finite()
+                })
+            }),
+            _ => {
+                Zip::from(&mut self.out)
+                    .and(self.x)
+                    .for_each(|o, &v| *o = f(v));
+                super::lanes::all_finite(&self.out.view())
+            }
+        }
+    }
+}
+
+/// Samples mapped where they lie; whether every result is finite.
+struct InPlace<'a, 'b, T> {
+    values: &'a mut ArrayViewMutD<'b, T>,
+}
+
+impl<T: Sample> Pass<T, T> for InPlace<'_, '_, T> {
+    fn run(self, f: impl Fn(T) -> T + Sync) -> bool {
+        match self.values.as_slice_memory_order_mut() {
+            Some(values) => in_chunks(values, |_, o| {
+                o.iter_mut().fold(true, |ok, v| {
+                    *v = f(*v);
+                    ok & v.is_finite()
+                })
+            }),
+            None => {
+                self.values.map_inplace(|v| *v = f(*v));
+                super::lanes::all_finite(&self.values.view())
+            }
+        }
+    }
+}
+
+/// `f(at, chunk)` for chunks of `values` from sample `at`, on the engine's
+/// pool once they are many, and whether every call said true.
+fn in_chunks<U: Send>(values: &mut [U], f: impl Fn(usize, &mut [U]) -> bool + Sync) -> bool {
+    const CHUNK: usize = 1 << 16;
+    #[cfg(not(target_family = "wasm"))]
+    if crate::pool::splits(values.len()) {
+        use rayon::prelude::*;
+        return crate::pool::install(|| {
+            (values.par_chunks_mut(CHUNK).enumerate())
+                .map(|(k, c)| f(k * CHUNK, c))
+                .reduce(|| true, |a, b| a & b)
+        });
+    }
+    (values.chunks_mut(CHUNK).enumerate()).fold(true, |ok, (k, c)| ok & f(k * CHUNK, c))
+}
+
+/// A new array laid out as `x`, of another float.
+fn like_as<T: Plain, U: Plain>(x: &ArrayViewD<'_, T>) -> ArrayD<U> {
+    laid(x.shape(), &super::lanes::k_order(x.strides()))
 }
 
 /// `f(out, x)` for each sample of `x` and its place in `out`, on the
@@ -200,6 +374,37 @@ mod tests {
         assert_eq!(all.mapped(&x.view())[[1, 0]], 0.5);
         assert!(Map::Abs.mapped(&x.view())[[0, 1]].is_nan());
         assert_eq!(Map::Abs.mapped(&x.view())[[1, 1]], 2.0);
+    }
+
+    #[test]
+    fn terms_run_as_numpy_promotes() {
+        let x = shaped(vec![1.5f32, -3.25], &[2]);
+        let term = |add, value, wide| Term { add, value, wide };
+        // a Python number stays float32: 0.1 rounded to float32 first
+        let terms = [
+            term(false, 0.1, false),
+            term(true, 2.0, false),
+            term(false, 3.0, false),
+        ];
+        let weak = Arith::new(&terms).unwrap();
+        let out = weak.mapped::<f32, f32>(&x.view()).unwrap();
+        assert_eq!(
+            out.values::<f32>().unwrap()[0],
+            (1.5f32 * 0.1f32 + 2.0f32) * 3.0
+        );
+        assert!(!weak.widens());
+        // a float64 scalar widens from there on
+        let wide = Arith::new(&[term(false, 0.1, false), term(false, 3.0, true)]).unwrap();
+        let out = wide.mapped::<f32, f64>(&x.view()).unwrap();
+        assert_eq!(
+            out.values::<f64>().unwrap()[1],
+            f64::from(-3.25f32 * 0.1f32) * 3.0
+        );
+        assert!(wide.widens());
+        let huge = Arith::new(&[term(false, 1e300, true), term(false, 1e300, true)]).unwrap();
+        assert!(huge.mapped::<f32, f64>(&x.view()).is_none());
+        assert!(Arith::new(&[term(true, 1.0, false)]).is_none());
+        assert!(Arith::new(&[term(false, 1.0, false); 3]).is_none());
     }
 
     #[test]

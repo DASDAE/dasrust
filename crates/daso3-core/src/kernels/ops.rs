@@ -12,9 +12,9 @@ use super::calculus::{self, Spacing};
 use super::dense::Dense;
 use super::filter::Sections;
 use super::lanes::{
-    Sample, all_finite, around, dense_of, each_lane, map_lanes, reduce_lanes, view, view_mut,
+    Sample, all_finite, around, dense_of, each_lane, like, map_lanes, reduce_lanes, view, view_mut,
 };
-use super::pointwise::{Condition, Map, Other};
+use super::pointwise::{Arith, Condition, Map, Other};
 use super::samples::{self, Ramps};
 use super::spectral::Spectral;
 use super::sum::{self, Order};
@@ -68,10 +68,11 @@ impl Along {
         matches!(self, Along::Roll(_))
     }
 
-    /// Whether the op runs on lanes strided in memory: a derivative, a
-    /// taper and a roll read a lane at a time, where numpy's whole-array
-    /// slices read rows in memory's order, and lose to them (1.5-5 times
-    /// numpy's time at one thread along distance).
+    /// Whether the op runs a lane at a time on lanes strided in memory: a
+    /// derivative, a taper and a roll run a row at a time there instead
+    /// (`rows`), reading memory in order as numpy's whole-array slices do; a
+    /// lane at a time they lost to them (1.5-5 times numpy's time at one
+    /// thread along distance).
     fn strided(&self) -> bool {
         !matches!(
             self,
@@ -150,6 +151,9 @@ pub enum Step {
     },
     /// An operation on each sample alone (`abs`, `fillna`).
     Map(Map),
+    /// Products and sums with scalars, each sample alone (`convert_units`,
+    /// `simplify_units`, `radians_to_strain`).
+    Arith(Arith),
     /// The samples where a condition holds, others elsewhere (`where`).
     Where(Condition),
 }
@@ -201,6 +205,14 @@ impl Step {
     pub fn run(&self, input: &Dense, float: Float) -> Option<Dense> {
         if let Step::Spectral { axis, op } = self {
             return op.run(input, *axis, float);
+        }
+        if let Step::Arith(arith) = self {
+            return match float {
+                Float::F32 if arith.widens() => arith.mapped::<f32, f64>(&view(input)?),
+                Float::F32 => arith.mapped::<f32, f32>(&view(input)?),
+                Float::F64 => arith.mapped::<f64, f64>(&view(input)?),
+                Float::C64 | Float::C128 => None,
+            };
         }
         match float {
             Float::F32 => self.typed::<f32>(input),
@@ -256,23 +268,26 @@ impl Step {
                 }
             }
             Step::Where(condition) => condition.chosen(&view::<T>(input)?),
+            Step::Arith(_) => None,
         }
     }
 
     /// Whether the engine runs the step on values already made. A step that
     /// only copies or scales samples (a taper, a roll, a magnitude, an
-    /// unfiltered decimation) runs no quicker than numpy's kernel there
-    /// (1.0-1.3 of its time), so the engine runs it only inside a chain,
-    /// where it saves running the chain in two.
+    /// unfiltered decimation, one product) runs no quicker than numpy's
+    /// kernel there (1.0-1.3 of its time), so the engine runs it only inside
+    /// a chain, where it saves running the chain in two.
     pub fn eager(&self) -> bool {
-        !matches!(
-            self,
-            Step::Along {
-                op: Along::Taper(_) | Along::Roll(_),
-                ..
-            } | Step::Map(Map::Abs)
-                | Step::Decimate { sections: None, .. }
-        )
+        let single = matches!(self, Step::Arith(a) if a.single());
+        !single
+            && !matches!(
+                self,
+                Step::Along {
+                    op: Along::Taper(_) | Along::Roll(_),
+                    ..
+                } | Step::Map(Map::Abs)
+                    | Step::Decimate { sections: None, .. }
+            )
     }
 
     /// Whether the step changes the values of `input`, of `float`: one
@@ -322,6 +337,7 @@ impl Step {
                 other: Other::Value(_),
                 ..
             }) => Float::F64,
+            Step::Arith(arith) if arith.widens() => Float::F64,
             _ => float,
         }
     }
@@ -352,6 +368,20 @@ impl Step {
         match float {
             Float::F32 => typed::<f32>(axis, sections, values, shape),
             Float::F64 => typed::<f64>(axis, sections, values, shape),
+            Float::C64 | Float::C128 => false,
+        }
+    }
+
+    /// Terms that do not widen applied to each of the C-ordered `values` of
+    /// `shape`, in place; false where they are not of the float or a result
+    /// is not finite, the values then written.
+    pub fn arith_in_place(arith: Arith, values: &mut [u8], shape: &[usize], float: Float) -> bool {
+        fn typed<T: Sample>(arith: Arith, values: &mut [u8], shape: &[usize]) -> bool {
+            view_mut::<T>(values, shape).is_some_and(|mut x| arith.in_place(&mut x))
+        }
+        match float {
+            Float::F32 => typed::<f32>(arith, values, shape),
+            Float::F64 => typed::<f64>(arith, values, shape),
             Float::C64 | Float::C128 => false,
         }
     }
@@ -443,8 +473,11 @@ fn contiguous<T>(x: &ArrayViewD<'_, T>, axis: usize) -> bool {
 
 fn fused<T: Sample>(axis: usize, ops: &[&Along], input: &Dense) -> Option<Dense> {
     let x = view::<T>(input)?;
-    if x.is_empty() || !(contiguous(&x, axis) || ops.iter().all(|op| op.strided())) {
+    if x.is_empty() {
         return None;
+    }
+    if !(contiguous(&x, axis) || ops.iter().all(|op| op.strided())) {
+        return by_rows(axis, ops, &x).map(dense_of);
     }
     // each op reads a lane laid out as the input's (`like`), so in its order
     let order = Order::along(&x, axis);
@@ -461,8 +494,15 @@ fn in_place<T: Sample>(axis: usize, ops: &[&Along], values: &mut [u8], shape: &[
     let Some(mut x) = view_mut::<T>(values, shape) else {
         return false;
     };
-    if x.is_empty() || !(contiguous(&x.view(), axis) || ops.iter().all(|op| op.strided())) {
+    if x.is_empty() {
         return false;
+    }
+    if !(contiguous(&x.view(), axis) || ops.iter().all(|op| op.strided())) {
+        let Some(out) = by_rows(axis, ops, &x.view()) else {
+            return false;
+        };
+        x.assign(&out);
+        return true;
     }
     let order = Order::along(&x.view(), axis);
     let declined = AtomicBool::new(false);
@@ -472,6 +512,37 @@ fn in_place<T: Sample>(axis: usize, ops: &[&Along], values: &mut [u8], shape: &[
         }
     });
     !declined.into_inner()
+}
+
+/// `ops` run in turn along an axis strided in memory: a derivative, a taper
+/// or a roll a row at a time, any other a lane at a time; None where the
+/// engine declines, as `along_all` declines a lane.
+fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Option<ArrayD<T>> {
+    let mut held: Option<ArrayD<T>> = None;
+    for op in ops {
+        let x = held.as_ref().map_or_else(|| x.view(), |h| h.view());
+        if !op.moves_only() && !all_finite(&x) {
+            return None;
+        }
+        let out = match op.strided() {
+            true => {
+                let order = Order::along(&x, axis);
+                map_lanes(&x, axis, |lane, out| along(op, lane, out, order))
+            }
+            false => {
+                let mut out = like(&x);
+                if !super::rows::along(op, &x, axis, out.view_mut()) {
+                    return None;
+                }
+                out
+            }
+        };
+        if op.may_overflow() && !all_finite(&out.view()) {
+            return None;
+        }
+        held = Some(out);
+    }
+    held
 }
 
 /// Whether every sample of a lane is finite.

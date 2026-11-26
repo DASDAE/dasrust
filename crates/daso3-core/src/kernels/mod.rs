@@ -10,6 +10,7 @@ pub mod jobs;
 pub mod lanes;
 pub mod ops;
 pub mod pointwise;
+pub mod rows;
 pub mod samples;
 pub mod spectral;
 pub mod sum;

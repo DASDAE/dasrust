@@ -21,13 +21,13 @@ pub struct Spacing {
 
 /// A sample of the data's float `T` in the float `C` numpy computes in.
 #[inline(always)]
-fn up<T: Sample, C: Sample>(v: T) -> C {
+pub(super) fn up<T: Sample, C: Sample>(v: T) -> C {
     C::narrow(v.wide())
 }
 
 /// A value numpy computed in `C`, stored in the data's float `T`.
 #[inline(always)]
-fn down<C: Sample, T: Sample>(v: C) -> T {
+pub(super) fn down<C: Sample, T: Sample>(v: C) -> T {
     T::narrow(v.wide())
 }
 

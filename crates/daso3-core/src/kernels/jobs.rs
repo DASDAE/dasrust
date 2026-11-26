@@ -9,9 +9,14 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use arrow_buffer::MutableBuffer;
 
+use ndarray::{ArrayViewD, ArrayViewMutD, Axis, IxDyn, ShapeBuilder};
+
 use super::chain;
 use super::dense::{Dense, advise_huge};
+use super::lanes::{Sample, view};
 use super::ops::{Float, Step};
+use super::samples;
+use super::spectral::Spectral;
 use crate::error::Error;
 use crate::lazy::fill::{Dest, Prepared, Readers, prepare};
 use crate::lazy::recipe::Recipe;
@@ -51,6 +56,8 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         | Step::Integral { axis: along, .. }
         | Step::Decimate { axis: along, .. }
         | Step::Staggered { axis: along, .. } => (*along != axis).then_some(axis),
+        Step::Interpolate(linear) => (linear.axis != axis).then_some(axis),
+        Step::Pad { widths, .. } => (widths[axis] == (0, 0)).then_some(axis),
         Step::Map(_) | Step::Arith(_) => Some(axis),
         // its condition is of the whole array
         Step::Where(_) => None,
@@ -84,22 +91,36 @@ fn spans(shape: &[usize], item: usize, axis: usize) -> Option<Vec<(usize, usize)
 
 /// Whether every step lays its result out in C order, as the jobs' output
 /// lies: a filter along any axis but the innermost (a decimation's
-/// included) lays its own out as scipy's (the filtered axis innermost),
-/// which what reads it next follows in its order of operations; the whole
-/// array then, as eager runs it.
+/// included) and a resampling lay their own out as scipy's (the axis
+/// innermost), and an interpolation along any axis but the first as
+/// scipy's (the axis slowest), which what reads them next follows in its
+/// order of operations; the whole array then, as eager runs it.
 fn c_ordered(steps: &[Step], shape: &[usize]) -> bool {
     let mut shape = shape.to_vec();
     steps.iter().all(|step| {
-        let filtered = match step {
+        let innermost = match step {
             Step::Filter { axis, .. } => Some(*axis),
             Step::Decimate {
                 axis,
                 sections: Some(_),
                 ..
             } => Some(*axis),
+            Step::Spectral {
+                axis,
+                op: Spectral::Resample { then: None, .. },
+            } => Some(*axis),
             _ => None,
         };
-        let across = filtered.is_some_and(|axis| axis + 1 != shape.len());
+        let slowest = match step {
+            Step::Interpolate(linear) => Some(linear.axis),
+            Step::Spectral {
+                op: Spectral::Resample { then: Some(l), .. },
+                ..
+            } => Some(l.axis),
+            _ => None,
+        };
+        let across = innermost.is_some_and(|axis| axis + 1 != shape.len())
+            || slowest.is_some_and(|axis| axis != 0);
         shape = step.shape(&shape);
         !across
     })
@@ -156,13 +177,19 @@ pub fn run(
     let made = steps.iter().fold(float, |f, step| step.float_out(f));
     let inner = out_shape[at + 1..].iter().product::<usize>() * made.itemsize();
     let len = outer * shape[axis] * inner;
+    let along = steps.iter().take_while(|s| chain::in_place_step(s)).count();
+    let (leading, rest) = steps.split_at(along);
+    // a pad last lands each job's values where they lie in the padded
+    // output, so they are copied once, as without it
+    let (rest, pad) = match rest.split_last() {
+        Some((Step::Pad { widths, value }, before)) => (before, Some((widths, *value))),
+        _ => (rest, None),
+    };
     let mut out = MutableBuffer::with_capacity(len);
     // SAFETY: the buffer's allocation holds `len` bytes.
     unsafe { advise_huge(out.as_ptr(), len) };
     let place = Out(out.as_mut_ptr());
-    let along = steps.iter().take_while(|s| chain::in_place_step(s)).count();
-    let (leading, rest) = steps.split_at(along);
-    let landing = rest.is_empty() && axis == 0;
+    let landing = rest.is_empty() && axis == 0 && pad.is_none();
     let declined = AtomicBool::new(false);
     let job = |&(start, stop): &(usize, usize)| -> Result<bool, Error> {
         if declined.load(Relaxed) {
@@ -199,7 +226,15 @@ pub fn run(
         }
         let input = Dense::contiguous(held.into(), lengths, item);
         let (done, made) = chain::run(rest, input, float);
-        let Some(values) = made.bytes().filter(|_| done == rest.len()) else {
+        if done != rest.len() {
+            return Ok(false);
+        }
+        if let Some((widths, value)) = pad {
+            // SAFETY: the span's samples of the output, written by this job alone.
+            unsafe { padded(&place, &out_shape, at, start, &made, widths, value) };
+            return Ok(true);
+        }
+        let Some(values) = made.bytes() else {
             return Ok(false);
         };
         let length = (stop - start) * inner;
@@ -237,6 +272,54 @@ pub fn run(
         out_shape,
         made.itemsize(),
     )))
+}
+
+/// A job's `values` padded into its span from `start` along `at` of the
+/// C-ordered output of `out_shape`: the other axes from their pad's width
+/// before, the margins the pad's value.
+///
+/// # Safety
+/// The span lies inside the output, and no other job writes or reads it.
+unsafe fn padded(
+    place: &Out,
+    out_shape: &[usize],
+    at: usize,
+    start: usize,
+    values: &Dense,
+    widths: &[(usize, usize)],
+    value: f64,
+) {
+    unsafe fn typed<T: Sample>(
+        place: &Out,
+        out_shape: &[usize],
+        at: usize,
+        start: usize,
+        x: ArrayViewD<'_, T>,
+        widths: &[(usize, usize)],
+        value: f64,
+    ) {
+        let mut strides = vec![1; out_shape.len()];
+        for a in (0..out_shape.len().saturating_sub(1)).rev() {
+            strides[a] = strides[a + 1] * out_shape[a + 1];
+        }
+        let mut span = out_shape.to_vec();
+        span[at] = x.len_of(Axis(at));
+        // SAFETY: the caller's contract; the span's samples, every stride
+        // the output's own.
+        let out = unsafe {
+            let first = place.at(start * strides[at] * size_of::<T>()).cast::<T>();
+            ArrayViewMutD::from_shape_ptr(IxDyn(&span).strides(IxDyn(&strides)), first)
+        };
+        samples::padded_into(&x, widths, value, false, out);
+    }
+    // SAFETY: the caller's contract.
+    unsafe {
+        if let Some(x) = view::<f32>(values) {
+            typed(place, out_shape, at, start, x, widths, value);
+        } else if let Some(x) = view::<f64>(values) {
+            typed(place, out_shape, at, start, x, widths, value);
+        }
+    }
 }
 
 #[cfg(test)]

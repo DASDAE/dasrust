@@ -3,8 +3,8 @@ daso3's lazy arrays beside dascore's and xdas's tiled and virtual arrays.
 
 The contenders, each run in its own subprocess from its own venv:
 - daso3: its LazyArray, an engine recipe filled on the engine's pool and
-  then held, built from columns natively and from files' sources through
-  dascore's recipes; "daso3 1t" is the same with the pool at one thread;
+  then held, built from sources through dascore's recipes; "daso3 1t" is
+  the same with the pool at one thread;
 - dascore: its Recipe and LazyArray, at the pin;
 - xdas tiles: xdas's TileArray, a manifest of per-axis tile sizes, each tile
   read through the PRODML engine's load_tile;
@@ -207,7 +207,7 @@ class UnsupportedError(Exception):
 
 
 class Daso3:
-    """daso3's LazyArray, built from columns, or from dascore's sources."""
+    """daso3's LazyArray, of dascore's recipes of the sources."""
 
     notes: ClassVar[dict[str, str]] = {
         "every 10th sample [:, ::10]": "reads every sample, then strides",
@@ -228,11 +228,11 @@ class Daso3:
         self.threads = daso3.get_num_threads()
 
     def columns(self, paths, ids, shape):
-        """The array of synthetic sources, from columns."""
-        return self.lazy.from_columns(
-            paths, shape, format="PRODML", version="2.1", source_dtype="float32",
-            key="Raw[0]", origin_id=ids, axis=1,
-        )  # fmt: skip
+        """The array of synthetic sources, of dascore's recipe of them."""
+        sources = [
+            _source(self.source, p, i, shape) for p, i in zip(paths, ids, strict=True)
+        ]
+        return self.lazy(self.recipe.from_sources(sources, axis=1))
 
     def files(self, sources, paths, shape):
         """The array of the files' sources, as a spool's merge reads them."""

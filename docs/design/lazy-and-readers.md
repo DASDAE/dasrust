@@ -7,7 +7,7 @@ What this covers: dascore's lazy arrays and array sources at the pinned dev comm
 | piece | role | what it supports |
 |---|---|---|
 | `ArraySource` (source.py 36) | where one stored array is, or the constant that fills it | path, format, version, key; `windows` (half-open per axis), `shape`, `dtype`, `extent`; `filled` + `value` (constant; NaN allowed); `origin_id`; byte layout (`offsets`, `chunk_rows`, `mtime_ns`, `size_bytes`, excluded from equality); `[...]` composes step-1 slices; `data_id` (`H("window", [base, windows])`, a constant hashes its contents); `load`, `__array__`, `to_dict`/`from_dict` |
-| `Recipe` (recipe.py 248) | an array made of members, each "this window of this source fills this box" | `from_source`, `from_sources(starts, axis, shape, dtype, cast_via)`, `from_columns`, `from_frame`; `[...]` (step-1 slices, clipped lazily through a view); `transpose`; `concat`, `stack`; `rechunk(bounds, axis)`; `validate` (boxes inside, no overlap, full cover, windows inside sources, canonical order); `load`; `data_id` invariant to how the array is cut (identity.py, at most 16 cut axes) |
+| `Recipe` (recipe.py 248) | an array made of members, each "this window of this source fills this box" | `from_source`, `from_sources(starts, axis, shape, dtype, cast_via)`; `[...]` (step-1 slices, clipped lazily through a view); `transpose`; `concat`, `stack`; `rechunk(bounds, axis)`; `validate` (boxes inside, no overlap, full cover, windows inside sources, canonical order); `load`; `data_id` invariant to how the array is cut (identity.py, at most 16 cut axes) |
 | `RecipeTable` | the columnar storage many recipes share | members (source row, cast) and a flat ragged placement table (`out_start`, `out_stop`, `src_axis`, `src_start`, `src_extent`), dictionary-encoded sources |
 | `Recipe.load` | the read | validate; coalesce abutting windows of one source (read.py 66, runs cut every 16 MB); constants first; then one resource at a time through `_open_array_reader`; each member cast once (`cast_via` when stated), placed with numpy assignment |
 | `LazyArray` (array.py 54) | a recipe plus pending operations, under the `lazy` backend | shape, dtype, `data_id` of the last step; `load` and `__array__` (each call reads again); `__bool__` loads; no indexing or transpose of its own; `join` by recipes when nothing is pending and dtypes agree, otherwise the `numpy_fallback` setting decides |
@@ -53,7 +53,7 @@ A recipe's base holds its members as a list of shared chunks (`lazy/members.rs`)
 | `transpose(order)` | permutes the output axes; members untouched | O(1) |
 | `squeeze(axis)`, `expand(axis)` | drop or insert a length-1 axis through `src_axis` (new: dascore's recipe has neither, so `Patch.squeeze` and `append_dims` stay lazy) | O(1) |
 | `concat(recipes, axis)` | boxes offset along `axis`; output dtype the members' promotion (`np.result_type` order stated). Arrays whose members are whole slabs laid along `axis` share their chunks, each narrowed to the view, moved and clipped along `axis`; an array of fewer than 16 members is copied into a chunk with its neighbours | O(chunks) for slabs, else O(members) |
-| `from_columns` | one member per row of columns, laid end to end (`LazyArray.from_columns`, dascore's `Recipe.from_columns`); made from the columns where they are texts and integers, with no casts and every member whole along the axis, else from dascore's recipe. A merge from index rows builds the same way (`lazy/laid.rs`) | O(members), nothing made per member |
+| merges from index rows | one member per row of an index, laid end to end, built from the rows' columns (`lazy/laid.rs`) | O(members), nothing made per member |
 | `stack(recipes, axis)` | `expand` and then `concat` | O(members) |
 | `rechunk(bounds, axis)` | cut at ascending bounds into a sequence of pieces (`LazyArray.rechunk`), each a slice made when asked for; overlapping or empty pieces refused (`NotImplementedError`), out-of-range bounds refused (`ParameterError`). dascore's cuts full-width slabs only; daso3's any layout | O(1), and O(log members) a piece |
 | `validate` | boxes inside the output, pairwise disjoint (the sweep in `fill.rs`), covering every sample, windows inside their sources, canonical order; first failure → `ParameterError` with dascore's text | O(m log m) |
@@ -244,7 +244,7 @@ dascore's `Readers` hook (`dascore.core.provider`, on the hooks branch) is where
 
 ```
 daso3-core/src/lazy/   source.rs, block.rs (members made plain), columns.rs, chunk.rs (members as columns), members.rs
-                       (a recipe's chunks), laid.rs (members laid from columns), rows.rs (members as index rows),
+                       (a recipe's chunks), laid.rs (members laid from index rows' columns), rows.rs (members as index rows),
                        recipe.rs (view, slice, transpose, squeeze/expand),
                        join.rs (concat; stack, rechunk to come), validate.rs, coalesce.rs, identity.rs, cast.rs,
                        jobs.rs, fill.rs, error.rs, prefetch.rs (to come)

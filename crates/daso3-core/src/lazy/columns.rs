@@ -178,11 +178,6 @@ pub enum Texts {
 }
 
 impl Texts {
-    /// One text for every member.
-    pub fn same(text: &str) -> Texts {
-        Texts::Coded(Coded::same(Arc::from(text)))
-    }
-
     /// The texts, held as codes where few are distinct, as digests where
     /// each is one, else in one buffer under their shared root.
     pub fn of<'a>(items: impl ExactSizeIterator<Item = &'a str>) -> Texts {

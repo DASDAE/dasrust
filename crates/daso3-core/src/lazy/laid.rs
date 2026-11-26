@@ -1,6 +1,6 @@
 //! An array of whole stored windows laid end to end along one axis, made
-//! from columns: what dascore's `from_columns` and its merges from index
-//! rows build, with nothing made per member.
+//! from columns: what a merge from index rows builds, with nothing made per
+//! member.
 
 use std::sync::Arc;
 

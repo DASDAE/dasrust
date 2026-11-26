@@ -1,17 +1,15 @@
 """
-Lazy arrays made natively from columns, cut into pieces when asked for,
-and joined by sharing their members: the array dascore's
-`Recipe.from_sources` makes of the same sources, `Recipe.rechunk` and
-`concat` at the boundary.
+Lazy arrays of many sources, cut into pieces when asked for, and joined by
+sharing their members: dascore's `Recipe.rechunk` and `concat` at the
+boundary.
 """
 
-import dataclasses
 import pickle
-from pathlib import Path
 
 import dascore
 import numpy as np
 import pytest
+from dascore.core.source import ArraySource
 from dascore.exceptions import ParameterError
 from dascore.lazy.array import LazyArray as DascoreLazyArray
 from dascore.lazy.recipe import Recipe, concat
@@ -28,7 +26,7 @@ TOTAL = COUNT * 30
 @pytest.fixture(scope="module")
 def stored(tmp_path_factory):
     """The sources of DASDAE files of (distance, time) windows, 20 by 30."""
-    folder = tmp_path_factory.mktemp("columns")
+    folder = tmp_path_factory.mktemp("sources")
     patch = dascore.get_example_patch()
     out = []
     for i in range(COUNT):
@@ -39,22 +37,9 @@ def stored(tmp_path_factory):
     return out
 
 
-def _columns(sources, **given):
-    """The columns of these sources, as from_columns takes them."""
-    first = sources[0]
-    out = {
-        "path": [s.path for s in sources],
-        "shape": [s.shape for s in sources],
-        "format": first.format,
-        "version": first.version,
-        "source_dtype": first.dtype,
-        "key": [s.key for s in sources],
-        "origin_id": [s.origin_id for s in sources],
-        "extent": [s.extent for s in sources],
-        "start": [[w[0] for w in s.windows] for s in sources],
-        "axis": 1,
-    }
-    return out | given
+def _laid(sources):
+    """daso3's array of the sources, laid end to end along time."""
+    return LazyArray(Recipe.from_sources(sources, axis=1))
 
 
 def _described(array):
@@ -62,104 +47,9 @@ def _described(array):
     return (array.shape, array.dtype, array.data_id, np.asarray(array))
 
 
-# the columns a source states for each of its own fields
-_FIELDS = ("key", "origin_id")
-
-
-def _both(sources, **given):
-    """The array dascore makes of these sources, and daso3 of their columns."""
-    columns = _columns(sources, **given)
-    stated = {k: v for k, v in given.items() if k in _FIELDS}
-    sources = [dataclasses.replace(x, **stated) for x in sources]
-    placed = {k: columns[k] for k in ("axis", "base_uri", "dtype") if k in columns}
-    recipe = Recipe.from_sources(sources, **placed)
-    expected = run(lambda: _described(DascoreLazyArray(recipe)))
-    actual = run(lambda: _described(LazyArray.from_columns(**columns)))
-    assert_same(expected, actual, provenance=False)
-
-
 def _windows(sources, lengths):
     """The sources cut along time to these lengths, from their starts."""
     return [s[:, : int(n)] for s, n in zip(sources, lengths, strict=False)]
-
-
-class TestFromColumns:
-    """An array made from columns is dascore's of the same sources."""
-
-    @pytest.mark.parametrize(
-        "given",
-        [
-            {},
-            {"axis": 0},
-            {"axis": -1, "dtype": "f4"},
-            {"axis": -2},
-            {"origin_id": ""},
-            {"key": "", "origin_id": "", "base_uri": "/"},
-        ],
-    )
-    def test_laid_along_an_axis(self, stored, given):
-        """Members laid end to end, each column given in each form."""
-        _both(stored, **given)
-
-    def test_text_of_no_width(self, stored):
-        """A text dtype of no width is held at the width numpy allocates, as
-        a lazy array of dascore's recipe of the sources is.
-        """
-        recipe = Recipe.from_sources(stored, axis=1, dtype="S0")
-        expected = run(lambda: _described(LazyArray(recipe)))
-        columns = _columns(stored, dtype="S0")
-        actual = run(lambda: _described(LazyArray.from_columns(**columns)))
-        assert_same(expected, actual, provenance=False)
-
-    def test_one_shape_every_member_shares(self, stored):
-        """A flat shape is every member's."""
-        columns = _columns(stored, shape=stored[0].shape, start=None, extent=None)
-        expected = run(lambda: _described(LazyArray.from_columns(**_columns(stored))))
-        actual = run(lambda: _described(LazyArray.from_columns(**columns)))
-        assert_same(expected, actual, provenance=False)
-
-    def test_members_of_differing_lengths(self, stored):
-        """Members of irregular lengths, read from windows of their arrays."""
-        rng = np.random.default_rng(3)
-        _both(_windows(stored, rng.integers(1, 31, COUNT)))
-
-    def test_one_member(self, stored):
-        """A single member is the whole array."""
-        _both(stored[:1])
-
-    def test_neighbours_reading_one_source(self, stored):
-        """Members reading the same array, one after another."""
-        _both([stored[0], stored[0], stored[1], stored[1], stored[0]])
-
-    @pytest.mark.parametrize(
-        "given",
-        [
-            {"cast_via": "f4"},
-            {"source_dtype": ["f8"] * COUNT},
-            {"shape": [(20, 30)] * (COUNT - 1) + [(20, 0)]},
-            {"shape": [(20, 30)] * (COUNT - 1) + [(19, 30)]},
-            {"key": None},
-            {"path": [""] * COUNT},
-            {"path": []},
-            {"start": [(0, 5)] * COUNT},
-            {"format": None},
-            {"axis": 2},
-            {"axis": None},
-        ],
-    )
-    def test_refused(self, stored, given):
-        """
-        Casts, per member dtypes, empty and uneven members, blank texts, no
-        members, windows past their arrays and bad axes: what the columns
-        do not hold, which dascore's `from_sources` makes from sources.
-        """
-        columns = _columns(stored, **given)
-        if "shape" in given:
-            columns |= {"start": None, "extent": None}
-        if given.get("path") == []:
-            columns |= {"shape": np.zeros((0, 2), int), "key": "", "origin_id": ""}
-        with pytest.raises(ParameterError, match="from_columns takes"):
-            LazyArray.from_columns(**columns)
 
 
 def _pieces(array, cuts, axis=1):
@@ -186,7 +76,7 @@ class TestRechunk:
 
     def test_a_sequence(self, stored):
         """Its length, positions as int makes them, and positions past it."""
-        pieces = LazyArray.from_columns(**_columns(stored)).rechunk([0, 10, 20, 30], 1)
+        pieces = _laid(stored).rechunk([0, 10, 20, 30], 1)
         assert len(pieces) == 3
         assert pieces[-1].shape == pieces[2].shape == pieces[2.0].shape == (20, 10)
         assert [x.shape[1] for x in pieces] == [10, 10, 10]
@@ -196,7 +86,7 @@ class TestRechunk:
 
     def test_pieces_of_a_read_array_are_its_views(self, stored):
         """An array already read gives views of what it holds."""
-        array = LazyArray.from_columns(**_columns(stored))
+        array = _laid(stored)
         held = np.asarray(array)
         (piece,) = array.rechunk([5, 50], axis=-1)
         assert isinstance(piece, np.ndarray) and piece.base is not None
@@ -250,30 +140,43 @@ class TestJoins:
 
     def test_halves_join_back(self, stored):
         """An array's two halves joined are the array, its id too."""
-        array = LazyArray.from_columns(**_columns(stored))
+        array = _laid(stored)
         halves = [array[:, :333], array[:, 333:]]
         joined = daso3._engine.lazy_concat(halves, 1)
         assert_same(run(lambda: _described(array)), run(lambda: _described(joined)))
 
 
 class TestHeld:
-    """An array made from columns holds a few bytes a member."""
+    """An array of many sources holds a few bytes a member."""
 
-    def test_paths_and_ids_are_most_of_it(self, stored):
+    def test_paths_and_ids_are_most_of_it(self):
         """Each member's file name, at most, after the root its path shares
-        with the others, and its id's 16 bytes.
+        with the others, and its id's 16 bytes, where the sources state no
+        layout or file stats.
         """
-        array = LazyArray.from_columns(**_columns(stored))
-        each = daso3._engine.lazy_held(array) / COUNT
-        assert each < len(Path(stored[0].path).name) + 16 + 32
+        box = {"windows": ((0, 20), (0, 30)), "shape": (20, 30), "extent": (20, 30)}
+        sources = [
+            ArraySource(
+                path=f"/data/f_{i:03d}.h5",
+                format="DASDAE",
+                version="2",
+                key="data",
+                dtype=np.dtype("f4"),
+                origin_id=f"{i:032x}",
+                **box,
+            )
+            for i in range(COUNT)
+        ]
+        each = daso3._engine.lazy_held(_laid(sources)) / COUNT
+        assert each < len("f_000.h5") + 16 + 32
 
 
 class TestPickling:
-    """An array made from columns pickles as the array it holds."""
+    """An array of many sources pickles as the array it holds."""
 
     def test_round_trip(self, stored):
         """Unpickled, it holds the samples, read-only."""
-        array = LazyArray.from_columns(**_columns(stored))
+        array = _laid(stored)
         back = pickle.loads(pickle.dumps(array))
         assert np.array_equal(np.asarray(back), np.asarray(array))
         assert not np.asarray(back).flags.writeable

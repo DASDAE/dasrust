@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from dascore.backends import LazyBackend, reading_onto
 from dascore.exceptions import PatchError
+from dascore.lazy.recipe import Recipe
 
 import daso3
 from boundary import assert_same, run
@@ -74,17 +75,13 @@ class TestRowsKept:
         )
         assert np.array_equal(patch.data, _expected())
 
-    def test_holds_less_than_its_columns(self, folder):
-        """Rows held, a few bytes a member, below the columns' bytes."""
+    def test_holds_less_than_its_sources(self, folder):
+        """Rows held, a few bytes a member, below its sources' columns."""
         patch = _merged(folder)
         rows = daso3._engine.lazy_held(patch._data)
         sources = [dascore.read(p)[0]._source for p in sorted(folder.glob("*.h5"))]
-        columns = LazyArray.from_columns(
-            [s.path for s in sources], [s.shape for s in sources], format="DASDAE",
-            version=sources[0].version, source_dtype="float32", axis=1,
-            origin_id=[s.origin_id for s in sources],
-        )  # fmt: skip
-        assert rows < daso3._engine.lazy_held(columns) / 2
+        laid = LazyArray(Recipe.from_sources(sources, axis=1))
+        assert rows < daso3._engine.lazy_held(laid) / 2
 
     def test_outlives_its_spool(self, folder):
         """The index the rows are in stays open for the array."""

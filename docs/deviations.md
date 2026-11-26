@@ -168,11 +168,23 @@ Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_on_a_rider
 
 A plan of uncut members reads its merges' riders from the index when its patches are listed. If the index file is overwritten after the plan is made, daso3 raises `InvalidIndexError` there, where dascore loads from the rows it planned with. Keeping the planned rows' columns instead would grow each member's record, against the member-memory budget (`docs/plan.md` Measures), for a case dascore's suite doesn't reach: DAS files are written once, and an index replaced under a live plan is rarer still. Not pinned by a test.
 
+### A re-chunked selection converts to xarray
+
+`spool_to_xarray` of a chunk along its dimension made after a sample or relative selection, or of a sample selection of a chunk that snapped its members, builds the tree where dascore refuses with PatchConversionError: dascore re-plans the chunk from its source rows and would lose the selection, while daso3's tree is made from the outputs its `chunk` merges. Each segment holds the values and coordinates loading the chunk gives, in both libraries (lead, H2; checked for memory and DASDAE spools, on and off the dimension, whole and windowed, relative, and snapped).
+
+Swapped: `tests/test_xarray/test_xr_spool.py::TestTreeMatchesChunk::test_rechunked_sample_selection_refused`, `::test_rechunked_relative_selection_refused`, `::test_selection_of_a_snapped_chunk_refused`.
+
+### A merged output of loaded members is one dask block
+
+In `spool_to_xarray`, an output merged from members loaded as patches (a memory spool's) is one dask block, where dascore's is a block per member, and an output with a trimmed or unit-converted member states the data id its merge gives, where dascore's rows know none and state none. A selection still reads only what it names. To fix if a user meets it (lead, H2).
+
+Tests: `tests/core/test_h2.py::TestSpoolToXarray::test_memory` (strict xfail); swapped `TestToXarrayBlockSize::test_a_member_the_index_cannot_window_stays_whole`, `TestTreeMatchesChunk::test_trimmed_member_off_grid`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read
 
-A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does.
+A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does. Building an xarray tree does not measure the files first, as dascore's `spool_to_xarray` does to refuse a changed one with PatchConversionError: DAS files are written once, and the read refuses one that changed (lead, H2; swapped `TestToXarrayReadArray::test_a_changed_local_file_is_refused` and its four siblings).
 
 Tests: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`; a DASDAE row, now that dascore's reader states its offsets, `tests/lazy/test_fill.py::TestOffsets::test_rewritten_dasdae_file_is_refused`.
 

@@ -328,7 +328,7 @@ class TestSpoolToXarray:
     @pytest.mark.xfail(
         strict=True,
         reason="a merged output of loaded members is one block, where dascore "
-        "cuts a block per member (H2, a question for the lead)",
+        "cuts a block per member (docs/deviations.md)",
     )
     def test_memory(self, xarray):
         """A memory spool's segments, one block per member."""

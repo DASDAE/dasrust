@@ -1,0 +1,204 @@
+"""
+The engine's K7 smoothing: `median_filter`, `hampel_filter`,
+`gaussian_filter`, `savgol_filter` and `notch_filter`.
+Each gives dascore's result bit for bit, float32 and float64, on every
+view, a zero's sign included, but `savgol_filter`'s refitted ends in its
+default mode (within the bound in `docs/deviations.md`); chained, in one
+engine call.
+"""
+
+import dascore
+import numpy as np
+import pytest
+
+import daso3
+from test_filters import outcome
+from test_kernels import VIEWS, computed
+from test_steps import matches
+
+
+def record(dc, dtype, rows=20, length=200, zeros=True):
+    """A record, distance by time at 1 kHz, a fifth of it zeros of both signs."""
+    rng = np.random.default_rng(rows + length)
+    data = rng.standard_normal((rows, length)) * 100 + 3
+    if zeros:
+        data[:, : length // 5] *= 0.0
+    data[rows // 2, length // 2] = 5000.0  # a spike
+    coords = {"distance": np.arange(rows) * 2.0, "time": np.arange(length) * 0.001}
+    return dc.Patch(data=data.astype(dtype), coords=coords, dims=("distance", "time"))
+
+
+S = {"samples": True}
+EXACT = {
+    "median": lambda p: p.median_filter(time=5, **S),
+    "median_both": lambda p: p.median_filter(time=5, distance=3, **S),
+    "median_even": lambda p: p.median_filter(time=4, distance=2, **S),
+    "median_constant": lambda p: p.median_filter(
+        time=3, distance=3, mode="constant", cval=1.5, **S
+    ),
+    "median_nearest": lambda p: p.median_filter(distance=5, mode="nearest", **S),
+    "median_mirror": lambda p: p.median_filter(time=7, mode="mirror", **S),
+    "median_wrap": lambda p: p.median_filter(time=3, distance=3, mode="wrap", **S),
+    "hampel_exact": lambda p: p.hampel_filter(
+        time=5, distance=3, threshold=3, approximate=False, **S
+    ),
+    "gaussian": lambda p: p.gaussian_filter(time=2.5, **S),
+    "gaussian_both": lambda p: p.gaussian_filter(time=1.5, distance=0.8, **S),
+    "gaussian_constant": lambda p: p.gaussian_filter(
+        time=2, mode="constant", cval=0.25, truncate=3.0, **S
+    ),
+    "savgol_nearest": lambda p: p.savgol_filter(
+        polyorder=3, time=11, mode="nearest", **S
+    ),
+    "savgol_mirror": lambda p: p.savgol_filter(
+        polyorder=2, distance=5, mode="mirror", **S
+    ),
+    "notch": lambda p: p.notch_filter(time=60, q=30),
+    "notch_both": lambda p: p.notch_filter(time=60, distance=0.1, q=10),
+}
+# approximately, dascore's moving median along each axis in turn
+HAMPEL = {
+    "hampel": lambda p: p.hampel_filter(time=5, distance=3, threshold=3, **S),
+    "hampel_time": lambda p: p.hampel_filter(time=7, threshold=3.5, **S),
+}
+# the default mode refits each end, within the bound
+FITTED = {
+    "savgol": lambda p: p.savgol_filter(polyorder=3, time=11, **S),
+    "savgol_both": lambda p: p.savgol_filter(polyorder=2, time=9, distance=5, **S),
+}
+
+
+def within_fit(got, expected):
+    """The refitted ends' bound: 512 epsilons of the largest magnitude."""
+    assert got.dtype == expected.dtype and got.shape == expected.shape
+    bound = 512 * np.finfo(np.float64).eps * np.max(np.abs(expected))
+    assert np.all(np.abs(got - expected) <= bound)
+
+
+class TestExact:
+    """Each filter is dascore's, sample for sample."""
+
+    @pytest.mark.parametrize("view", VIEWS)
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("name", EXACT)
+    def test_matches(self, name, dtype, view):
+        """The values, signs, dtype and shape dascore gives, run by the engine."""
+        shape = VIEWS[view]
+        matches(EXACT[name], shape(record(dascore, dtype)), shape(record(daso3, dtype)))
+
+    @pytest.mark.parametrize("name", ["median", "hampel_exact", "gaussian", "notch"])
+    def test_nan_is_numpys(self, name):
+        """Data holding NaN run dascore's kernel."""
+        data = record(dascore, "float64").data.copy()
+        data[3, 40] = np.nan
+        expected = outcome(EXACT[name], record(dascore, "float64").new(data=data))
+        got, ran = computed(EXACT[name], record(daso3, "float64").new(data=data))
+        assert not ran
+        np.testing.assert_array_equal(got, expected)
+
+    def test_sobel_is_scipys(self):
+        """The Sobel gradient's two short correlations lose to scipy's at one thread."""
+        call = lambda p: p.sobel_filter("time")  # noqa: E731
+        matches(call, record(dascore, "float64"), record(daso3, "float64"), run=False)
+
+    def test_short_lanes_are_scipys(self):
+        """A notch along lanes no longer than its extension raises scipy's error."""
+        call = lambda p: p.notch_filter(distance=0.1, q=10)  # noqa: E731
+        matches(
+            call, record(dascore, "float64", rows=8), record(daso3, "float64", rows=8)
+        )
+
+
+class TestHampel:
+    """The approximate despiking, dascore's moving medians in turn."""
+
+    @pytest.mark.parametrize("view", VIEWS)
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("name", HAMPEL)
+    def test_matches(self, name, dtype, view):
+        """The values dascore gives, run by the engine."""
+        shape = VIEWS[view]
+        theirs = shape(record(dascore, dtype, zeros=False))
+        ours = shape(record(daso3, dtype, zeros=False))
+        matches(HAMPEL[name], theirs, ours)
+
+    def test_a_zero_median_is_dascores(self):
+        """An outlier replaced by a zero median: its sign is bottleneck's to pick."""
+        call = HAMPEL["hampel_time"]
+        expected = outcome(call, record(dascore, "float64"))
+        got, ran = computed(call, record(daso3, "float64"))
+        assert not ran
+        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+
+
+class TestFitted:
+    """`savgol_filter`'s default mode: the middle exact, the ends bounded."""
+
+    @pytest.mark.parametrize("view", VIEWS)
+    @pytest.mark.parametrize("name", FITTED)
+    def test_within_bound(self, name, view):
+        """Within the bound everywhere, and exact away from the ends."""
+        shape = VIEWS[view]
+        expected = FITTED[name](shape(record(dascore, "float64"))).data
+        got, ran = computed(FITTED[name], shape(record(daso3, "float64")))
+        assert ran
+        within_fit(got, expected)
+        middle = (
+            (slice(None), slice(20, -20)) if view != "transposed" else (slice(20, -20),)
+        )
+        if name == "savgol":
+            np.testing.assert_array_equal(got[middle], expected[middle])
+
+    @pytest.mark.parametrize(
+        "call",
+        [
+            FITTED["savgol"],
+            lambda p: p.savgol_filter(polyorder=5, time=11, **S),
+        ],
+    )
+    def test_float32_and_high_orders_are_scipys(self, call):
+        """Float32 ends scipy refits in float32; a high order is ill-conditioned."""
+        dtype = "float32" if call is FITTED["savgol"] else "float64"
+        matches(call, record(dascore, dtype), record(daso3, dtype), run=False)
+
+    def test_long_windows_are_scipys(self):
+        """A window longer than the lane raises scipy's error."""
+        call = lambda p: p.savgol_filter(polyorder=2, distance=31, **S)  # noqa: E731
+        matches(call, record(dascore, "float64"), record(daso3, "float64"))
+
+
+@pytest.fixture(scope="module")
+def record_file(tmp_path_factory):
+    """A DASDAE file of a record, large enough to be cut into jobs."""
+    out = tmp_path_factory.mktemp("smoothing") / "record.h5"
+    record(daso3, "float32", rows=200, length=6000).io.write(out, "dasdae")
+    return out
+
+
+def smoothed(patch):
+    """Despiked and smoothed along time, then a gradient and a mean."""
+    return (
+        patch.detrend("time", type="constant")
+        .hampel_filter(time=5, threshold=3, **S)
+        .median_filter(time=3, **S)
+        .gaussian_filter(time=2, **S)
+        .savgol_filter(polyorder=2, time=7, mode="nearest", **S)
+        .gaussian_filter(distance=1.5, **S)
+        .mean("time")
+    )
+
+
+class TestChained:
+    """The smoothing chains on a file's unread patch, in one run."""
+
+    def test_one_run(self, record_file):
+        """Seven steps in one engine call, those along time in jobs."""
+        before = daso3._engine.kernel_counts()
+        values = np.asarray(smoothed(daso3.spool(record_file)[0]).data)
+        after = daso3._engine.kernel_counts()
+        done = {k: after[k] - before[k] for k in ("runs", "computed", "bridged")}
+        assert done == {"runs": 1, "computed": 7, "bridged": 0}
+        assert after["jobs"] > before["jobs"]
+        expected = smoothed(dascore.spool(record_file)[0]).data
+        assert values.dtype == expected.dtype
+        np.testing.assert_array_equal(values, expected)

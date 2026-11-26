@@ -293,3 +293,7 @@ Under `set_backend("daso3")`, `dft` and `idft` of one axis, `hilbert` and `envel
 
 Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
 
+
+### `savgol_filter`'s refitted ends are within a bound
+
+In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to the first and last windows of each lane (scipy's scaled least squares, `polyfit`) and evaluates it at the samples within half a window of each end. The engine (K7, float64 data, a polynomial of order four at most) applies the linear map that fit makes of a window instead, the fit of each unit sample worked out once by numpy's `polyfit` when the step is made, so each refitted sample agrees within 512 epsilons of float64 times the largest magnitude in its window (measured at most 261, at order four; the error grows about fourfold an order with the fit's conditioning, so higher orders run scipy's). The samples away from the ends, and every other mode, are scipy's bit for bit. Float32 data in this mode run scipy's: scipy fits their ends in float32, in its own rounding. Tests: `tests/test_smoothing.py::TestFitted`.

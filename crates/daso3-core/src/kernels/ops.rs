@@ -9,14 +9,18 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, IxDyn};
 
 use super::calculus::{self, Spacing};
+use super::correlate::{self, Correlation};
 use super::dense::Dense;
+use super::despike::Hampel;
 use super::filter::Sections;
+use super::iir::Filtfilt;
 use super::interpolate::Linear;
 use super::lanes::{
     Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, reduce_lanes,
     view, view_mut,
 };
 use super::pointwise::{Arith, Condition, Gains, Map, Other};
+use super::rank::Median;
 use super::samples::{self, Ramps};
 use super::spectral::Spectral;
 use super::sum::{self, Order};
@@ -176,6 +180,16 @@ pub enum Step {
     /// The samples times gains dascore planned, in turn (`taper_range`,
     /// `line_mute`, `slope_mute`, `pow_coord`).
     Gain(Gains),
+    /// Each sample's neighbourhood median (`median_filter`).
+    Median(Median),
+    /// Correlations along axes in turn (`gaussian_filter`, `sobel_filter`,
+    /// `savgol_filter`).
+    Correlate(Vec<Correlation>),
+    /// Outliers replaced by their neighbourhood's median (`hampel_filter`).
+    Hampel(Hampel),
+    /// Filters run forward and back along axes in turn, in float64
+    /// (`notch_filter`).
+    Notch(Vec<Filtfilt>),
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -297,6 +311,19 @@ impl Step {
             }
             Step::Where(condition) => condition.chosen(&view::<T>(input)?),
             Step::Gain(gains) => gains.scaled(&view::<T>(input).filter(|x| !x.is_empty())?),
+            Step::Median(median) => median.filtered(&view::<T>(input)?).map(dense_of),
+            Step::Correlate(passes) => {
+                correlate::correlated(passes, &view::<T>(input)?).map(dense_of)
+            }
+            Step::Hampel(hampel) => hampel.despiked(&view::<T>(input)?).map(dense_of),
+            Step::Notch(filters) => {
+                let (first, rest) = filters.split_first()?;
+                let mut held = first.filtered(&view::<T>(input)?)?;
+                for filter in rest {
+                    held = filter.filtered(&held.view())?;
+                }
+                Some(dense_of(held))
+            }
             Step::Interpolate(linear) => {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
                 linear.interpolated(&x).map(dense_of)
@@ -367,6 +394,16 @@ impl Step {
             Step::Interpolate(linear) => real && shape[linear.axis] == linear.knots(),
             Step::Pad { widths, .. } => real && widths.len() == shape.len(),
             Step::Gain(gains) => real && gains.fits(shape),
+            Step::Median(median) => real && median.fits(shape),
+            // scipy refits float32 ends in float32, in its own rounding
+            Step::Correlate(passes) => {
+                let ends = |p: &Correlation| p.ends.is_none() || float == Float::F64;
+                real && passes.iter().all(|p| p.fits(shape) && ends(p))
+            }
+            Step::Hampel(hampel) => real && hampel.fits(shape),
+            Step::Notch(filters) => {
+                real && !filters.is_empty() && filters.iter().all(|f| f.fits(shape))
+            }
             _ => real,
         }
     }
@@ -385,7 +422,7 @@ impl Step {
             }) => Float::F64,
             Step::Arith(arith) if arith.widens() => Float::F64,
             Step::Staggered { gauge, .. } if gauge.wide => Float::F64,
-            Step::Interpolate(_) => Float::F64,
+            Step::Interpolate(_) | Step::Notch(_) => Float::F64,
             _ => float,
         }
     }

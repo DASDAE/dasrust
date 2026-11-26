@@ -127,3 +127,13 @@ class TestLazyBackend:
             theirs.mean("time")
         mean = theirs.load().mean("time")
         assert_same(run(lambda: mean), run(lambda: ours.mean("time")))
+
+    def test_data_reads_it(self):
+        """Its data are the values read, where dascore's are its lazy array."""
+        path = fetch("example_dasdae_event_1.h5")
+        ours = daso3.spool(path).set_backend("lazy")[0]
+        theirs = dascore.spool(path).set_backend("lazy")[0]
+        assert isinstance(ours._data, LazyArray)
+        assert isinstance(theirs.data, DascoreLazyArray)
+        assert not isinstance(ours.data, LazyArray | DascoreLazyArray)
+        np.testing.assert_array_equal(ours.data, theirs.load().data)

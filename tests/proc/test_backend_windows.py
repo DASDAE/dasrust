@@ -216,6 +216,37 @@ class TestEngineWindows:
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
+    # read whole (a step of 8) and from the runs (a step of 1)
+    @pytest.mark.parametrize("step", [8, 1])
+    @pytest.mark.parametrize("name", ["max", "min"])
+    def test_extremes_of_signed_zeros(self, name, step):
+        """
+        A window whose extreme is zero gives dascore's zero, signed as it
+        is: a window holding zeros of both signs is numpy's.
+        """
+
+        def call(p):
+            return getattr(p.window(time=16, step=step, samples=True), name)()
+
+        data = signal(dascore, 300, "float64").data.copy()
+        sign = -1.0 if name == "max" else 1.0
+        data[:, 32:48] = sign * np.abs(data[:, 32:48])
+        data[1, 40] = -0.0
+        data[2, 40], data[2, 42] = 0.0, -0.0
+        data[3, 40], data[3, 42] = -0.0, 0.0
+        expected = call(signal(dascore, 300, "float64").new(data=data)).data
+        one_sign = data.copy()
+        one_sign[2:4, 32:48] = sign
+        ours = signal(daso3, 300, "float64")
+        got, ran = computed(call, ours.new(data=data))
+        assert not ran
+        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+        theirs = call(signal(dascore, 300, "float64").new(data=one_sign)).data
+        got, ran = computed(call, ours.new(data=one_sign))
+        assert ran
+        np.testing.assert_array_equal(got, theirs)
+        np.testing.assert_array_equal(np.signbit(got), np.signbit(theirs))
+
     def test_stepped_sum_is_numpys(self):
         """A sum of windows a step apart is numpy's, which sums a few faster."""
 

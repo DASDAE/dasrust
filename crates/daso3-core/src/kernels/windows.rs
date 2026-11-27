@@ -167,11 +167,11 @@ fn reduce_lane<T: Sample>(
     match w.op {
         Reduction::Max => {
             let runs = Runs::extremes(lane, w.size, f64::max);
-            windows_of(n, out, w, runs.joins(f64::max))
+            settled(lane, out, w, runs.joins(f64::max))
         }
         Reduction::Min => {
             let runs = Runs::extremes(lane, w.size, f64::min);
-            windows_of(n, out, w, runs.joins(f64::min))
+            settled(lane, out, w, runs.joins(f64::min))
         }
         _ => {
             let (runs, largest) = match lane.as_slice() {
@@ -184,6 +184,36 @@ fn reduce_lane<T: Sample>(
                 && windows_of(n, out, w, runs.joins(|a, b| a + b))
         }
     }
+}
+
+/// The windows' extremes, `over(low, high)` of the samples `[low,
+/// high)`; false where one is zero and its window holds zeros of both
+/// signs, whose order numpy's own loops choose.
+fn settled<T: Sample>(
+    lane: ArrayView1<'_, T>,
+    out: ArrayViewMut1<'_, f64>,
+    w: &Windows,
+    mut over: impl FnMut(usize, usize) -> f64,
+) -> bool {
+    let mut zeros = false;
+    let placed = windows_of(lane.len(), out, w, |low, high| {
+        let found = over(low, high);
+        zeros |= found == 0.0 && both_zeros((low..high).map(|i| lane[i]));
+        found
+    });
+    placed && !zeros
+}
+
+/// Whether `samples` hold a zero of each sign.
+fn both_zeros<T: Sample>(mut samples: impl Iterator<Item = T>) -> bool {
+    let zero = T::zero();
+    let mut signs = [false; 2];
+    samples.any(|v| {
+        if v == zero {
+            signs[v.is_sign_negative() as usize] = true;
+        }
+        signs == [true; 2]
+    })
 }
 
 // A window's extreme read whole costs about `SETUP` samples of its read,
@@ -224,9 +254,14 @@ fn whole<T: Sample, const MAX: bool>(
         out: ArrayViewMut1<'_, f64>,
         w: &Windows,
     ) -> bool {
-        windows_of(values.len(), out, w, |low, high| {
-            extreme_of::<T, MAX>(&values[low..high]).wide()
-        })
+        let mut zeros = false;
+        let placed = windows_of(values.len(), out, w, |low, high| {
+            let window = &values[low..high];
+            let found = extreme_of::<T, MAX>(window);
+            zeros |= found == T::zero() && both_zeros(window.iter().copied());
+            found.wide()
+        });
+        placed && !zeros
     }
     run::<T, MAX>(values, out, w)
 }

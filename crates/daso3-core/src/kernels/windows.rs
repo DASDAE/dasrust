@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 
 use super::lanes::{Sample, k_order, laid, lanes_into};
-use super::ops::{Along, Reduction, along, finite};
+use super::ops::{Along, Reduction, along, finite, picked};
 use super::sum::Order;
 
 /// How the windows of a blend tile an axis of `length` samples: `count`
@@ -112,11 +112,13 @@ pub fn blend<T: Sample>(
 /// The reduction of each window of each lane along `axis`, in float64 as
 /// dascore's are, laid out as dascore's numpy kernel lays it out: as the
 /// windows it reduces where every output is a complete window, else in C
-/// order. Sums and extremes are taken from runs within blocks of `size`
-/// samples (van Herk and Gil-Werman's way): every window is the end of one
-/// block and the start of the next, so each output costs two lookups
-/// however long the window. None where a lane is not finite, or its sums
-/// could overflow the data's dtype, as numpy's would.
+/// order. Extremes of windows far enough apart on a contiguous lane are
+/// each read whole (`whole`). Other sums and extremes are taken from runs
+/// within blocks of `size` samples (van Herk and Gil-Werman's way): every
+/// window is the end of one block and the start of the next, so each
+/// output costs two lookups however long the window. None where a lane
+/// is not finite, or its sums could overflow the data's dtype, as numpy's
+/// would.
 pub fn reduce<T: Sample>(
     x: &ArrayViewD<'_, T>,
     axis: usize,
@@ -150,27 +152,156 @@ fn reduce_lane<T: Sample>(
     out: ArrayViewMut1<'_, f64>,
     w: &Windows,
 ) -> bool {
+    let n = lane.len();
+    let max = w.op == Reduction::Max;
+    if matches!(w.op, Reduction::Max | Reduction::Min)
+        && SETUP + w.size < RUNS * w.step
+        && let Some(values) = lane.as_slice()
+    {
+        return match max {
+            true => whole::<T, true>(values, out, w),
+            false => whole::<T, false>(values, out, w),
+        };
+    }
     // the join chosen once, so the runs' loops are the compiler's to unroll
     match w.op {
-        Reduction::Max => windows_of(Runs::extremes(lane, w.size, f64::max), out, w, f64::max),
-        Reduction::Min => windows_of(Runs::extremes(lane, w.size, f64::min), out, w, f64::min),
+        Reduction::Max => {
+            let runs = Runs::extremes(lane, w.size, f64::max);
+            settled(lane, out, w, runs.joins(f64::max))
+        }
+        Reduction::Min => {
+            let runs = Runs::extremes(lane, w.size, f64::min);
+            settled(lane, out, w, runs.joins(f64::min))
+        }
         _ => {
-            let (runs, largest) = Runs::sums(lane, w.size);
+            let (runs, largest) = match lane.as_slice() {
+                Some(values) => Runs::sums(values, w.size),
+                None => Runs::sums(&lane.to_vec(), w.size),
+            };
             // numpy's sum in the data's dtype could overflow where these
             // do not, or the other way: numpy's to run
             largest * w.size as f64 <= T::max_value().wide()
-                && windows_of(runs, out, w, |a, b| a + b)
+                && windows_of(n, out, w, runs.joins(|a, b| a + b))
         }
     }
 }
 
+/// The windows' extremes, `over(low, high)` of the samples `[low,
+/// high)`; false where one is zero and its window holds zeros of both
+/// signs, whose order numpy's own loops choose.
+fn settled<T: Sample>(
+    lane: ArrayView1<'_, T>,
+    out: ArrayViewMut1<'_, f64>,
+    w: &Windows,
+    mut over: impl FnMut(usize, usize) -> f64,
+) -> bool {
+    let mut zeros = false;
+    let placed = windows_of(lane.len(), out, w, |low, high| {
+        let found = over(low, high);
+        zeros |= found == 0.0 && both_zeros((low..high).map(|i| lane[i]));
+        found
+    });
+    placed && !zeros
+}
+
+/// Whether `samples` hold a zero of each sign.
+fn both_zeros<T: Sample>(mut samples: impl Iterator<Item = T>) -> bool {
+    let zero = T::zero();
+    let mut signs = [false; 2];
+    samples.any(|v| {
+        if v == zero {
+            signs[v.is_sign_negative() as usize] = true;
+        }
+        signs == [true; 2]
+    })
+}
+
+// A window's extreme read whole costs about `SETUP` samples of its read,
+// then one a sample; the runs cost about `RUNS` of those a sample of the
+// lane, so windows `step` apart are read whole where `SETUP + size < RUNS
+// * step` (measured at one thread, float32 and float64 alike).
+const SETUP: usize = 84;
+const RUNS: usize = 56;
+
+/// Extremes of a window held at once, joined pairwise at its end.
+const HELD: usize = 16;
+
+/// The extremes (the largest for `MAX`) of the windows of a contiguous
+/// lane, each window read whole and compared in the data's float; in the
+/// processor's wider vectors where it has them.
+fn whole<T: Sample, const MAX: bool>(
+    values: &[T],
+    out: ArrayViewMut1<'_, f64>,
+    w: &Windows,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        /// `run` compiled for AVX2.
+        #[target_feature(enable = "avx2")]
+        fn wide<T: Sample, const MAX: bool>(
+            values: &[T],
+            out: ArrayViewMut1<'_, f64>,
+            w: &Windows,
+        ) -> bool {
+            run::<T, MAX>(values, out, w)
+        }
+        // SAFETY: the processor has AVX2.
+        return unsafe { wide::<T, MAX>(values, out, w) };
+    }
+    #[inline(always)]
+    fn run<T: Sample, const MAX: bool>(
+        values: &[T],
+        out: ArrayViewMut1<'_, f64>,
+        w: &Windows,
+    ) -> bool {
+        let mut zeros = false;
+        let placed = windows_of(values.len(), out, w, |low, high| {
+            let window = &values[low..high];
+            let found = extreme_of::<T, MAX>(window);
+            zeros |= found == T::zero() && both_zeros(window.iter().copied());
+            found.wide()
+        });
+        placed && !zeros
+    }
+    run::<T, MAX>(values, out, w)
+}
+
+/// The extreme of a finite window, `HELD` side by side, then joined
+/// pairwise so no comparison waits on more than a few others.
+#[inline(always)]
+fn extreme_of<T: Sample, const MAX: bool>(window: &[T]) -> T {
+    let mut held = [window[0]; HELD];
+    let blocks = window.chunks_exact(HELD);
+    let rest = blocks.remainder();
+    for block in blocks {
+        let block: &[T; HELD] = block.try_into().expect("a whole block");
+        for k in 0..HELD {
+            held[k] = picked::<T, MAX>(held[k], block[k]);
+        }
+    }
+    for (k, &x) in rest.iter().enumerate() {
+        held[k] = picked::<T, MAX>(held[k], x);
+    }
+    let mut half = HELD / 2;
+    while half > 0 {
+        for k in 0..half {
+            held[k] = picked::<T, MAX>(held[k], held[k + half]);
+        }
+        half /= 2;
+    }
+    held[0]
+}
+
+/// Each window of a lane of `n` samples reduced into `out`, `over(low,
+/// high)` the reduction of the samples `[low, high)`; false where a
+/// partial window holds no sample.
+#[inline(always)]
 fn windows_of(
-    runs: Runs,
+    n: usize,
     mut out: ArrayViewMut1<'_, f64>,
     w: &Windows,
-    join: impl Fn(f64, f64) -> f64 + Copy,
+    mut over: impl FnMut(usize, usize) -> f64,
 ) -> bool {
-    let n = runs.to_end.len();
     let skip = if w.total == w.valid { w.first } else { 0 };
     for (o, slot) in out.iter_mut().enumerate() {
         let k = o + skip;
@@ -185,7 +316,7 @@ fn windows_of(
         if high <= low {
             return false;
         }
-        let joined = runs.over(low, high, join);
+        let joined = over(low, high);
         *slot = match w.op {
             Reduction::Mean => joined / (high - low) as f64,
             _ => joined,
@@ -255,11 +386,10 @@ impl Runs {
     }
 
     /// Running sums, each its samples' sum within about two epsilons of
-    /// float64 times their magnitudes' sum (compensated for float64 data);
-    /// and the largest magnitude.
-    fn sums<T: Sample>(lane: ArrayView1<'_, T>, size: usize) -> (Runs, f64) {
+    /// float64 times their magnitudes' sum (compensated for float64 data),
+    /// each sample widened as it is read; and the largest magnitude.
+    fn sums<T: Sample>(values: &[T], size: usize) -> (Runs, f64) {
         let carry = size_of::<T>() == size_of::<f64>();
-        let values: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
         let n = values.len();
         let (mut to_end, mut from_start) = (vec![0.0; n], vec![0.0; n]);
         let mut largest = 0.0f64;
@@ -270,9 +400,10 @@ impl Runs {
             let (mut ahead, mut back) = (Compensated::default(), Compensated::default());
             let last = block.len() - 1;
             for k in 0..block.len() {
-                largest = largest.max(block[k].abs());
-                from_start[k] = ahead.add(block[k], carry);
-                to_end[last - k] = back.add(block[last - k], carry);
+                let (x, y) = (block[k].wide(), block[last - k].wide());
+                largest = largest.max(x.abs());
+                from_start[k] = ahead.add(x, carry);
+                to_end[last - k] = back.add(y, carry);
             }
         }
         let runs = Runs {
@@ -283,11 +414,27 @@ impl Runs {
         (runs, largest)
     }
 
-    /// The join of `[low, high)`, at most `size` samples long: the run to
-    /// the end of `low`'s block, and the run in the next to `high`; or,
-    /// for a window cut short at the lane's start, the run from it.
-    fn over(&self, low: usize, high: usize, join: impl Fn(f64, f64) -> f64) -> f64 {
-        let end = (low / self.size + 1) * self.size;
+    /// `join` of the runs over each window `[low, high)` asked for, the
+    /// windows in order: the end of `low`'s block kept as they go, so no
+    /// window divides to find it.
+    fn joins<'a>(
+        &'a self,
+        join: impl Fn(f64, f64) -> f64 + 'a,
+    ) -> impl FnMut(usize, usize) -> f64 + 'a {
+        let mut end = self.size;
+        move |low, high| {
+            while end <= low {
+                end += self.size;
+            }
+            self.over(low, high, end, &join)
+        }
+    }
+
+    /// The join of `[low, high)`, at most `size` samples long, `end` the
+    /// end of `low`'s block: the run to it, and the run in the next to
+    /// `high`; or, for a window cut short at the lane's start, the run from
+    /// it.
+    fn over(&self, low: usize, high: usize, end: usize, join: impl Fn(f64, f64) -> f64) -> f64 {
         match high.cmp(&end) {
             std::cmp::Ordering::Greater => join(self.to_end[low], self.from_start[high - 1]),
             _ if high == end || high == self.to_end.len() => self.to_end[low],
@@ -360,9 +507,14 @@ mod tests {
             Reduction::Max,
             Reduction::Min,
         ] {
-            for (size, step, before) in
-                [(5usize, 1usize, 2usize), (8, 3, 7), (4, 4, 0), (53, 2, 26)]
-            {
+            for (size, step, before) in [
+                (5usize, 1usize, 2usize),
+                (8, 3, 7),
+                (4, 4, 0),
+                (53, 2, 26),
+                (3, 5, 1),
+                (40, 10, 20),
+            ] {
                 for partial in [false, true] {
                     let first = before.div_ceil(step);
                     let last = (53 + before - size) / step;

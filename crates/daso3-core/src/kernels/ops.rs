@@ -968,7 +968,7 @@ const RUNNING: usize = 32;
 /// they are equal or `x` is NaN: a comparison the compiler makes one
 /// vector instruction.
 #[inline(always)]
-fn picked<T: Sample, const MAX: bool>(held: T, x: T) -> T {
+pub(super) fn picked<T: Sample, const MAX: bool>(held: T, x: T) -> T {
     let wins = if MAX { x > held } else { x < held };
     if wins { x } else { held }
 }

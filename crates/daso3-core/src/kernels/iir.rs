@@ -8,11 +8,9 @@
 //! recurrence is a few lines, and the section filter (`filter`) sums its
 //! terms in another order.
 
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
-use super::lanes::{Sample, laid};
+use super::lanes::{Sample, in_blocks, laid};
 use super::ops::finite;
 
 /// A filter's coefficients and start states.
@@ -58,21 +56,10 @@ impl Filtfilt {
         let axis = Axis(self.axis);
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(axis).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, f64>> = out.lanes_mut(axis).into_iter().collect();
-        let bad = AtomicBool::new(false);
-        let each = |(k, block): (usize, &mut [ArrayViewMut1<'_, f64>])| {
-            let lanes = &ins[k * LANES..k * LANES + block.len()];
-            if !self.block(&b, &a, lanes, block) {
-                bad.store(true, Relaxed);
-            }
-        };
-        #[cfg(not(target_family = "wasm"))]
-        if crate::pool::splits(x.len()) {
-            use rayon::prelude::*;
-            crate::pool::install(|| outs.par_chunks_mut(LANES).enumerate().for_each(each));
-            return (!bad.into_inner()).then_some(out);
-        }
-        outs.chunks_mut(LANES).enumerate().for_each(each);
-        (!bad.into_inner()).then_some(out)
+        let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
+            self.block(&b, &a, &ins[at..at + block.len()], block)
+        });
+        fine.then_some(out)
     }
 
     /// Coefficients divided by the first denominator coefficient, as scipy

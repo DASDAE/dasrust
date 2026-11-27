@@ -2,6 +2,8 @@
 //! along the axis worked on the engine's pool once the array is large.
 
 use std::fmt::Debug;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 
 use ndarray::{
     ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis, IxDyn, ShapeBuilder, Zip,
@@ -271,6 +273,33 @@ pub fn reduce_lanes<T: Sample>(
     let _ = large;
     zip.for_each(|o, i| *o = f(i));
     out
+}
+
+/// `f(first, block)` for each block of `width` of `lanes` (the last maybe
+/// fewer), `first` the index of the block's first lane, on the engine's
+/// pool once the `len` samples they hold are many; false where any gave
+/// false, the blocks after it then skipped.
+pub fn in_blocks<L: Send>(
+    lanes: &mut [L],
+    width: usize,
+    len: usize,
+    f: impl Fn(usize, &mut [L]) -> bool + Sync + Send,
+) -> bool {
+    let declined = AtomicBool::new(false);
+    let each = |(k, block): (usize, &mut [L])| {
+        if !declined.load(Relaxed) && !f(k * width, block) {
+            declined.store(true, Relaxed);
+        }
+    };
+    #[cfg(not(target_family = "wasm"))]
+    if crate::pool::splits(len) {
+        use rayon::prelude::*;
+        crate::pool::install(|| lanes.par_chunks_mut(width).enumerate().for_each(each));
+        return !declined.into_inner();
+    }
+    let _ = len;
+    lanes.chunks_mut(width).enumerate().for_each(each);
+    !declined.into_inner()
 }
 
 /// Samples a finite-check reads at a time, with no early exit, so it runs

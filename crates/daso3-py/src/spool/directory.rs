@@ -484,7 +484,10 @@ pub fn spool_update<'py>(
         let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
         let snap = super::host::snap_of(py, dir)?;
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
-        return super::keep(spool, fresh);
+        // a new spool of the file, which says again what goes undescribed
+        let fresh = super::keep(spool, fresh)?;
+        fresh.setattr("_warned_unresolved", false)?;
+        return Ok(fresh);
     }
     update_index(py, dir, paths, progress, client, retry_unreadable, on_error)?;
     let view = View::new(s.view.base.clone(), Spec::default());

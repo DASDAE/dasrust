@@ -132,11 +132,21 @@ class TestEnrich:
         both(run)
 
     def test_lazy_patches_stay_unread(self, tmp_path_factory):
-        """Enrichment is metadata only: a directory's patches stay lazy."""
+        """Enrichment is metadata only: a directory's patches stay unread."""
         root = tmp_path_factory.getbasetemp() / "inventory_directory"
-        patch = _spool(daso3, "zones", root).enrich()[0]
+        spool = _spool(daso3, "zones", root).enrich()
+        before = _reads()
+        patch = spool[0]
+        assert _reads() == before
         assert str(patch.backend) == "lazy[daso3]"
         assert "zone" in patch.coords.coord_map
+        np.asarray(patch.data)
+        assert _reads() != before
+
+
+def _reads():
+    """The engine's counts of stored members read and of windows decoded."""
+    return daso3._engine.lazy_reads(), daso3._engine.native_counts()[1]
 
 
 def _mixed(dc):
@@ -166,6 +176,33 @@ class TestUnresolved:
             spool = _mixed(dc).enrich(_inventory("pair"))
             first = list(spool)
             return first, list(spool.sort("time")), list(spool.enrich())
+
+        both(run)
+
+    def test_iteration_ends_at_a_refusal(self):
+        """A patch refused ends the iteration, as a generator's error does."""
+
+        def run(dc):
+            spool = _mixed(dc).enrich(_inventory("pair"), on_unresolved="raise")
+            patches = iter(spool)
+            out = [next(patches)]
+            try:
+                next(patches)
+            except dascore.exceptions.UnresolvedPatchError as error:
+                out.append(error)
+            return out, list(patches)
+
+        both(run)
+
+    def test_a_file_update_says_it_again(self, tmp_path_factory):
+        """A file's update is a new spool of it; a directory's, a view."""
+        path = tmp_path_factory.getbasetemp() / "inventory_stranger.h5"
+        if not path.exists():
+            _mixed(dascore)[1].io.write(path, "DASDAE")
+
+        def run(dc):
+            spool = dc.spool(path).enrich(_inventory("pair"))
+            return list(spool), list(spool.update())
 
         both(run)
 

@@ -942,8 +942,8 @@ impl Patches {
                         return Ok(None);
                     };
                     let found = || Ok(found.bind(py).clone());
-                    let patch = backend::handed_out(backend, enrichment, found)?;
-                    return Ok(Some(patch.unbind()));
+                    let patch = backend::handed_out(backend, enrichment, found);
+                    return Ok(Some(patch.inspect_err(|_| self.close())?.unbind()));
                 }
             };
             if index >= rows.len() {
@@ -961,7 +961,11 @@ impl Patches {
                     let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
                     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
                 }
-                Err(e) => return Err(e),
+                // the iteration ends at the error, as a generator's does
+                Err(e) => {
+                    self.close();
+                    return Err(e);
+                }
             }
         }
     }

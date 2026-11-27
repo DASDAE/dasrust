@@ -191,6 +191,7 @@ def _group(start):
 # another read as the member of a plan over it, which then states the
 # latter's; daso3's states the one id (reported to the lead, IN-ab)
 DATA_ID = "a plan over an annotation cut of files: dascore's member data id"
+RESTAMPED = ("chunked", "then_windows")
 
 ANNOTATIONS = {
     "ranges": lambda s, t: s.cut(_ranges(t, (2, 6), (0.5, 1))),
@@ -240,23 +241,30 @@ class TestCutAnnotations:
 
         both(run)
 
-    @pytest.mark.parametrize(
-        "name",
-        [
-            pytest.param(x, marks=pytest.mark.xfail(strict=True, reason=DATA_ID))
-            if x in ("chunked", "then_windows")
-            else x
-            for x in sorted(ANNOTATIONS)
-        ],
-    )
+    @pytest.mark.parametrize("name", sorted(ANNOTATIONS))
     @pytest.mark.parametrize("kind", ["epochs", "zones"])
     def test_directory(self, kind, name, tmp_path_factory):
-        """DASDAE files indexed by each library."""
+        """DASDAE files indexed by each library, data ids aside where DATA_ID."""
         root = tmp_path_factory.getbasetemp() / "cut_directory"
 
         def run(dc):
             spool = _spool(dc, kind, root)
-            return _seen(ANNOTATIONS[name](spool, _start(spool[0])))
+            count, contents, patches = _seen(ANNOTATIONS[name](spool, _start(spool[0])))
+            if name in RESTAMPED:
+                patches = [x.update_attrs(data_id="") for x in patches]
+            return count, contents, patches
+
+        both(run)
+
+    @pytest.mark.xfail(strict=True, reason=DATA_ID)
+    def test_restamped_data_ids(self, tmp_path_factory):
+        """The data ids dascore's plans over an annotation cut of files state."""
+        root = tmp_path_factory.getbasetemp() / "cut_directory"
+
+        def run(dc):
+            spool = _spool(dc, "epochs", root)
+            out = ANNOTATIONS["chunked"](spool, _start(spool[0]))
+            return [x.attrs.data_id for x in out]
 
         both(run)
 
@@ -278,5 +286,71 @@ class TestCutAnnotations:
             finally:
                 for path in files:
                     (folder / f"{path}.aside").rename(folder / path)
+
+        both(run)
+
+
+class TestReview:
+    """Cases the counterpart review raised."""
+
+    def test_overlap_in_other_units(self):
+        """Overlapping rows in other units: the earlier owns its samples."""
+
+        def run(dc):
+            def patch(values, units, value):
+                x = dc.get_coord(data=np.asarray(values, dtype=np.float64), units=units)
+                data = np.full(len(values), value, dtype=np.float64)
+                return dc.Patch(data=data, coords={"x": x}, dims=("x",))
+
+            late = patch([50, 75, 100, 125, 150], "cm", 2)
+            early = patch([0, 0.25, 0.5, 0.75, 1], "m", 1)
+            metre = dascore.get_unit("m")
+            windows = np.array([[0.75 * metre, 1 * metre]], dtype=object)
+            return _seen(dc.spool([late, early]).cut(x=windows))
+
+        both(run)
+
+    def test_holes_between_grids(self):
+        """A row of two grids with a hole between is cut on each grid's step."""
+
+        def run(dc):
+            x = dc.core.coords.concat_coords(
+                dc.get_coord(data=np.arange(3.0)),
+                dc.get_coord(data=np.arange(10.0, 13)),
+            )
+            patch = dc.Patch(data=np.ones(6), coords={"x": x}, dims=("x",))
+            return _seen(dc.spool(patch).cut(x=[[0, 2], [0, 12]]))
+
+        both(run)
+
+    def test_selection_beside_reads_no_file(self, tmp_path_factory):
+        """A selection on another dimension leaves a cut's grids to the index."""
+        root = tmp_path_factory.getbasetemp() / "cut_beside"
+
+        def run(dc):
+            spool = _spool(dc, "epochs", root)
+            start = _start(spool[0])
+            files = sorted(spool.get_contents()["source_path"])
+            folder = root / f"epochs_{dc.__name__}"
+            for path in files:
+                (folder / path).rename(folder / f"{path}.aside")
+            try:
+                beside = spool.select(distance=(10, 20))
+                return beside.cut(time=_times(start, (2, 6))).get_contents()
+            finally:
+                for path in files:
+                    (folder / f"{path}.aside").rename(folder / path)
+
+        both(run)
+
+    def test_union_of_unlike_stamps(self):
+        """A union of cuts stating different attrs types them as attrs."""
+
+        def run(dc):
+            spool = _spool(dc, "epochs")
+            start = _start(spool[0])
+            windows = spool.cut(time=_times(start, (1, 7)))
+            both_kinds = windows.cut(_ranges(start, (2, 3)))
+            return (windows + both_kinds).get_contents().dtypes.to_dict()
 
         both(run)

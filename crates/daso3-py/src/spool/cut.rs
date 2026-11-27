@@ -328,12 +328,12 @@ impl<'py> Cut<'py> {
         have: &[String],
         asks: &[usize],
     ) -> PyResult<Option<Made>> {
-        let (over, mut reads) = unemptied(py, s, presented(py, s, &have[0])?)?;
         let bounded: Vec<usize> = have
             .iter()
             .map(|x| asks.iter().filter(|&&w| self.bounds(w, x)).count())
             .collect();
-        let main = &have[cut::main_dim(&over.rel, have, &bounded)];
+        let main = &have[cut::main_dim(&*s.get().framed_rows(py)?, have, &bounded)];
+        let (over, mut reads) = unemptied(py, s, presented(py, s, main)?)?;
         let mut names = vec![main.clone()];
         names.extend(have.iter().filter(|x| *x != main).cloned());
         // pieces never span a hole: rows are cut between their runs first;
@@ -404,27 +404,34 @@ impl<'py> Cut<'py> {
             sets.entry((rows, spans[w])).or_default().push(w);
         }
         let envelope = |i: usize| core_windows::envelope(rel, main, i);
+        let units = |i: usize| {
+            let col = rel.coords_named(main).find(|c| c.held(i));
+            col.filter(|c| c.units.is_valid(i))
+                .map(|c| c.units.value(i))
+        };
+        let mut group = kinds_of(py, rel, cands)?;
+        group.extend(alike(names, main));
         let mut owned: HashMap<(usize, usize), Option<(End, End)>> = HashMap::new();
         for ((rows, spanned), windows) in sets {
-            if !cut::overlapping(rows.iter().filter_map(|&i| envelope(i)).collect()) {
+            // envelopes compare as they stand only in one unit
+            let one = rows.iter().all(|&i| units(i) == units(rows[0]));
+            if one && !cut::overlapping(rows.iter().filter_map(|&i| envelope(i)).collect()) {
                 continue;
             }
-            let keep: Vec<bool> = (0..rel.len()).map(|i| rows.contains(&i)).collect();
-            let mut group = kinds_of(py, rel, cands)?;
-            group.extend(alike(names, main));
+            let sub = rel.take(&rows);
             let shift = (!spanned).then(|| self.max_shift.clone()).flatten();
-            let starts = vec![daso3_core::plan::along::Origin::Unknown; rel.len()];
+            let starts = vec![daso3_core::plan::along::Origin::Unknown; rows.len()];
             let (plan, _) = merge_plan(
                 py,
-                (&cut::among(rel, &keep), cands),
+                (&sub, cands),
                 (main, &starts, &[]),
                 (&group, &self.conflict),
                 (None, shift),
             )?;
             let mut kept: HashMap<usize, (End, End)> = HashMap::new();
             for m in &plan.members {
-                let (lo, hi) = in_own_units(py, rel, main, m)?;
-                let e = kept.entry(m.row).or_insert((lo.clone(), hi.clone()));
+                let (lo, hi) = in_own_units(py, &sub, main, m)?;
+                let e = kept.entry(rows[m.row]).or_insert((lo.clone(), hi.clone()));
                 (e.0, e.1) = (e.0.clone().min(lo), e.1.clone().max(hi));
             }
             for (&w, &i) in windows
@@ -715,9 +722,17 @@ fn segmented(
         if segments.iter().all(|(_, c)| c.is_none()) {
             continue;
         }
-        let (positions, cuts): (Vec<usize>, Vec<_>) = segments.into_iter().unzip();
+        let (positions, runs): (Vec<usize>, Vec<_>) = segments.into_iter().unzip();
         over = over.taking(&positions);
-        over.rel = Arc::new(core_windows::narrowed((*over.rel).clone(), x, &cuts));
+        over.rel = Arc::new(cut::split((*over.rel).clone(), x, &runs));
+        // along the plan's dimension a segment's samples count from its
+        // run's first label
+        for (k, run) in runs.iter().enumerate().filter(|_| *x == names[0]) {
+            if let Some(run) = run {
+                let first = daso3_core::plan::along::Origin::Label(run.first.clone());
+                (over.starts[k], over.origins[k]) = (first.clone(), first);
+            }
+        }
         held.insert(x.clone());
     }
     Ok((over, held))

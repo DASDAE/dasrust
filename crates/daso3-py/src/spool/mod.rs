@@ -86,7 +86,16 @@ pub struct State {
     /// For a spool `fill_gaps` made, not its views: what a chunk along the
     /// fill's dimension plans over again (`_PendingFill`).
     pub pending: Option<Arc<fill::Pending>>,
+    /// A plan's own rows of its outputs, by output, read once for the
+    /// stamps each output states as it loads.
+    outputs: OnceLock<Outputs>,
 }
+
+/// A plan's rows of its outputs, and each output's row among them.
+type Outputs = (
+    daso3_core::relation::Relation,
+    std::collections::HashMap<i64, usize>,
+);
 
 #[pymethods]
 impl State {
@@ -124,6 +133,7 @@ impl State {
             is_view: false,
             item_read: AtomicBool::new(false),
             pending: None,
+            outputs: OnceLock::new(),
         }
     }
 
@@ -190,6 +200,7 @@ impl State {
             is_view: true,
             item_read: AtomicBool::new(false),
             pending: None,
+            outputs: OnceLock::new(),
         }
     }
 
@@ -342,18 +353,45 @@ impl State {
         Ok(self.frame.get_or_init(|| frame.unbind()).bind(py).clone())
     }
 
+    /// The base's rows of a plan's outputs, and the row of output `output`
+    /// among them.
+    pub fn output_row(
+        &self,
+        py: Python<'_>,
+        output: usize,
+    ) -> PyResult<(&daso3_core::relation::Relation, usize)> {
+        if self.outputs.get().is_none() {
+            let rel = self.view.base.candidates(&[], None);
+            let rel = rel.map_err(|e| to_py(py, e, None))?;
+            let at = (0..rel.len())
+                .map(|k| (rel.rows.patch_row.value(k), k))
+                .collect();
+            let _ = self.outputs.set((rel, at));
+        }
+        let (rel, at) = self.outputs.get().expect("set above");
+        Ok((rel, at[&(output as i64 + 1)]))
+    }
+
     /// The attrs a cut stated on the rows, which the frame types as the
-    /// cut does: a plan's own and those of the spool it plans over, and
-    /// those every part of a union states.
+    /// cut does: a plan's own and those of the spool it plans over, and a
+    /// union's where every part states the same.
     pub fn stamped(&self, py: Python<'_>) -> Vec<String> {
         match &self.source {
             Source::Plan(p) => p.stamped(py),
             Source::Union(u) => {
-                let mut parts = u.parts.iter().map(|(p, _)| p.get().stamped(py));
-                let first = parts.next().unwrap_or_default();
-                parts.fold(first, |all, part| {
-                    all.into_iter().filter(|x| part.contains(x)).collect()
-                })
+                let sorted = |mut x: Vec<String>| {
+                    x.sort();
+                    x
+                };
+                let parts: Vec<_> = u
+                    .parts
+                    .iter()
+                    .map(|(p, _)| sorted(p.get().stamped(py)))
+                    .collect();
+                match parts.iter().all(|x| *x == parts[0]) {
+                    true => parts.into_iter().next().unwrap_or_default(),
+                    false => vec![],
+                }
             }
             Source::Directory(_) | Source::Live(_) => vec![],
         }

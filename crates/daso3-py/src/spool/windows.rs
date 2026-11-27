@@ -302,7 +302,27 @@ pub(super) fn pieces(
     own(&rel, &dims, &mut pieces)?;
     // each cut is the samples its row holds, read where the index has no grid
     let mut coords: HashMap<(usize, usize), Option<Coord>> = HashMap::new();
-    let unselected = s.residuals.bind(py).is_empty();
+    let mut selected: Vec<String> = vec![];
+    for r in s.residuals.bind(py).iter() {
+        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
+            selected.push(n.extract()?);
+        }
+    }
+    // a selection sharing no dimension with the coordinate leaves it whole
+    let dims_of = |i: usize, n: &str| -> Vec<String> {
+        let col = rel
+            .coords_named(n)
+            .find(|c| c.held(i) && c.dims.is_valid(i));
+        col.map_or(vec![], |c| {
+            c.dims.value(i).split(',').map(String::from).collect()
+        })
+    };
+    let unselected = |i: usize, x: &str| {
+        let on = dims_of(i, x);
+        !selected
+            .iter()
+            .any(|n| dims_of(i, n).iter().any(|d| on.contains(d)))
+    };
     let mut keep = vec![true; pieces.len()];
     for (d, x) in names.iter().enumerate() {
         for (k, p) in pieces.iter_mut().enumerate() {
@@ -313,7 +333,7 @@ pub(super) fn pieces(
                 Some(c) => c.clone(),
                 None => {
                     // a file's grid of integers or ticks the index holds exactly
-                    let held = (matches!(s.source, Source::Directory(_)) && unselected)
+                    let held = (matches!(s.source, Source::Directory(_)) && unselected(p.row, x))
                         .then(|| indexed_coord(&rel, p.row, x))
                         .flatten();
                     let c = match held {

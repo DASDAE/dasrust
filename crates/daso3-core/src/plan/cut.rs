@@ -68,25 +68,32 @@ pub fn shared(keys: &[Vec<Key>]) -> Vec<bool> {
     keys.iter().map(|k| count[k.as_slice()] > 1).collect()
 }
 
+/// One run of a row a hole cuts it at: its envelope clipped to the row's,
+/// its step, and its first label, which its samples count from.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub lo: Bound,
+    pub hi: Bound,
+    pub step: Option<Bound>,
+    pub first: Bound,
+}
+
 /// Each row's pieces between the holes of its runs along `name`: per
-/// piece, its row and, where the row has several runs, the run's envelope
-/// clipped to the row's. A row lying in a hole has none.
+/// piece, its row and, where the row has several runs, the run it is
+/// (`with_runs`). A row lying in a hole has none.
 pub fn segments(
     rel: &Relation,
     name: &str,
     read: &HashMap<usize, Vec<RunRow>>,
-) -> Vec<(usize, Option<(Bound, Bound)>)> {
+) -> Vec<(usize, Option<Segment>)> {
     let mut out = vec![];
     for i in 0..rel.len() {
         let col = rel.coords_named(name).find(|c| c.held(i));
         let runs = read
             .get(&i)
             .or_else(|| col.map(|c| &rel.defs.get(c.def.value(i)).runs));
-        let (Some(col), Some(runs)) = (col, runs.filter(|r| r.len() >= 2)) else {
-            out.push((i, None));
-            continue;
-        };
-        let (Some(lo), Some(hi)) = (col.lo.get(i), col.hi.get(i)) else {
+        let held = col.and_then(|c| Some((c.lo.get(i)?, c.hi.get(i)?)));
+        let (Some((lo, hi)), Some(runs)) = (held, runs.filter(|r| r.len() >= 2)) else {
             out.push((i, None));
             continue;
         };
@@ -94,13 +101,40 @@ pub fn segments(
             let (Some(a), Some(b)) = (&run.min, &run.max) else {
                 continue;
             };
-            let (a, b) = (a.clone().max(lo.clone()), b.clone().min(hi.clone()));
-            if a <= b {
-                out.push((i, Some((a, b))));
+            let (first, step) = (a.clone(), run.step.clone());
+            let (lo, hi) = (a.clone().max(lo.clone()), b.clone().min(hi.clone()));
+            if lo <= hi {
+                out.push((
+                    i,
+                    Some(Segment {
+                        lo,
+                        hi,
+                        step,
+                        first,
+                    }),
+                ));
             }
         }
     }
     out
+}
+
+/// The rows with `name`'s envelope and step those of the run each was cut
+/// to, where it was, and those marked cut.
+pub fn split(rel: Relation, name: &str, runs: &[Option<Segment>]) -> Relation {
+    let cuts: Vec<_> = runs
+        .iter()
+        .map(|r| r.as_ref().map(|s| (s.lo.clone(), s.hi.clone())))
+        .collect();
+    let mut rel = super::windows::narrowed(rel, name, &cuts);
+    for col in rel.coords.iter_mut().filter(|c| &*c.name == name) {
+        let step = (0..runs.len()).map(|k| match &runs[k] {
+            Some(s) if col.held(k) => s.step.clone(),
+            _ => col.step.get(k),
+        });
+        col.step = crate::relation::Bounds::of(col.family, step);
+    }
+    rel
 }
 
 /// Plans of parts of one relation's rows as one plan, each part's outputs

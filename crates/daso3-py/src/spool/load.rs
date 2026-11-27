@@ -106,19 +106,10 @@ pub fn source<'py>(
                 return Ok(patch);
             }
             // as the plan's own row of the output states them
-            let outputs = s.view.base.candidates(&[], None);
-            let outputs = outputs.map_err(|e| crate::errors::to_py(py, e, None))?;
-            let id = output as i64 + 1;
-            let ids = &outputs.rows.patch_row;
-            let at = match output < ids.len() && ids.value(output) == id {
-                true => output,
-                false => (0..ids.len())
-                    .find(|&k| ids.value(k) == id)
-                    .expect("its own row"),
-            };
+            let (outputs, at) = s.output_row(py, output)?;
             let attrs = PyDict::new(py);
             for name in &stamped {
-                attrs.set_item(name, stated(py, &outputs, name, at)?)?;
+                attrs.set_item(name, stated(py, outputs, name, at)?)?;
             }
             patch.call_method("update_attrs", (), Some(&attrs))
         }

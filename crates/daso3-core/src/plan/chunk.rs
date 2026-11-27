@@ -244,6 +244,9 @@ pub struct Plan {
     /// The group attrs it partitions by.
     pub group: Vec<String>,
     pub outputs: Vec<Output>,
+    /// Where the outputs of each kind but the first begin, where kinds
+    /// plan apart.
+    pub kinds: Vec<usize>,
     pub members: Vec<Member>,
     pub warnings: Vec<Warning>,
     /// A seam only `tolerance` joins is wider than 1.5 steps.
@@ -438,6 +441,8 @@ pub fn plan(
         // the first plan's params (`stack_plans`)
         if out.outputs.is_empty() {
             out.sizes = plan.sizes;
+        } else if !plan.outputs.is_empty() {
+            out.kinds.push(out.outputs.len());
         }
         out.outputs.extend(plan.outputs.into_iter().map(|o| Output {
             id: o.id + offset,

@@ -3,14 +3,17 @@
 //! reduced to the columns dascore's plan carries; its members are the
 //! engine's, each with why it starts where it does.
 
+use std::collections::HashMap;
+
 use daso3_core::plan::chunk::{Member, Plan};
-use daso3_core::relation::Relation;
 use daso3_core::relation::defs::Bound as End;
+use daso3_core::relation::{Family, Relation};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyList, PyTuple};
 
 use super::chunk::spec;
 use super::frame::{floats, object_series, written};
+use crate::convert::numpy;
 
 /// What a plan records of the call beyond what the engine resolved, in
 /// dascore's order.
@@ -105,7 +108,9 @@ fn params<'py>(
 }
 
 /// The outputs: each one's envelope and step along `name`, the columns it
-/// carries (as objects, as dascore's plan holds them), and its id.
+/// carries (as objects, as dascore's plan holds them), and its id; where
+/// kinds plan apart, the columns only a later kind carries follow the id,
+/// as dascore stacks the kinds' plans.
 fn outputs<'py>(
     chunked: &Bound<'py, PyAny>,
     plan: &Plan,
@@ -114,35 +119,47 @@ fn outputs<'py>(
     let py = chunked.py();
     let frame = chunked.getattr("_df")?;
     let columns: Vec<String> = frame.getattr("columns")?.extract()?;
-    // a column no output carries is left out
-    let carried: Vec<&String> = plan
-        .policed
-        .iter()
-        .enumerate()
-        .filter(|(c, x)| columns.contains(x) && plan.outputs.iter().any(|o| o.carried[*c]))
-        .map(|(_, x)| x)
-        .collect();
-    let mut kept: Vec<String> = ["_min", "_max", "_step"]
+    let mut order: Vec<String> = ["_min", "_max", "_step"]
         .iter()
         .map(|end| format!("{name}{end}"))
         .collect();
-    kept.extend(carried.iter().map(|x| x.to_string()));
-    let out = frame.get_item(PyList::new(py, &kept)?)?;
+    // a column no output of a kind carries is not its; a cut's stamps are
+    // carried as attrs, though none states one
+    let stamps = super::state(chunked)?.get().stamped(py);
+    let mut starts = vec![0];
+    starts.extend(&plan.kinds);
+    starts.push(plan.outputs.len());
+    for (k, kind) in starts.windows(2).enumerate() {
+        let outs = &plan.outputs[kind[0]..kind[1]];
+        let held = |c: usize| outs.iter().any(|o| o.carried[c]);
+        let carried = plan.policed.iter().enumerate().filter(|(c, _)| held(*c));
+        let carried = carried.map(|(_, x)| x).chain(stamps.iter());
+        for x in carried {
+            if columns.contains(x) && !order.contains(x) {
+                order.push(x.clone());
+            }
+        }
+        if k == 0 {
+            order.push("output_id".into());
+        }
+    }
+    let carried: Vec<&String> = order[3..].iter().filter(|x| *x != "output_id").collect();
+    let out = frame.get_item(PyList::new(py, &order[..3])?.add(PyList::new(py, &carried)?)?)?;
+    // "" and null are one missing value, which the plan holds as null
+    let held = PyList::new(py, &carried)?;
+    let known = python!(py, "dascore.utils.attrs", "known_only")?;
+    out.set_item(&held, known.call1((out.get_item(&held)?,))?)?;
     let objects = PyDict::new(py);
     for x in &carried {
         objects.set_item(x, "object")?;
     }
     let out = out.call_method1("astype", (objects,))?;
-    // "" and null are one missing value, which the plan holds as null
-    let held = PyList::new(py, &carried)?;
-    let known = python!(py, "dascore.utils.attrs", "known_only")?;
-    out.set_item(&held, known.call1((out.get_item(&held)?,))?)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("drop", true)?;
     let out = out.call_method("reset_index", (), Some(&kwargs))?;
     let ids = plan.outputs.iter().map(|o| o.id.to_ne_bytes());
     out.set_item("output_id", written(py, ids, "int64")?)?;
-    Ok(out)
+    out.get_item(PyList::new(py, &order)?)
 }
 
 /// The members: each one's output, row (numbered by `rows`), trim along
@@ -156,7 +173,14 @@ fn members<'py>(
     outputs: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let ms = &plan.members;
+    let family: HashMap<i64, Family> = plan.outputs.iter().map(|o| (o.id, o.family)).collect();
+    let families: Vec<Family> = ms.iter().map(|m| family[&m.output]).collect();
+    let mixed = families.windows(2).any(|x| x[0] != x[1]);
     let as_of = |values: Vec<Option<&End>>, column: String| -> PyResult<Bound<'py, PyAny>> {
+        if mixed {
+            let step = column.ends_with("_step");
+            return scalars(py, values.into_iter().zip(&families), step);
+        }
         let dtype = outputs.get_item(column)?.getattr("dtype")?;
         let mut held = values.iter().flatten().peekable();
         let ticks = held.peek().is_some() && held.all(|x| matches!(x, End::Ticks(_)));
@@ -180,7 +204,7 @@ fn members<'py>(
         };
         column.call_method1("astype", (dtype,))
     };
-    let stretches: std::collections::HashMap<i64, _> = plan
+    let stretches: HashMap<i64, _> = plan
         .outputs
         .iter()
         .map(|o| (o.id, o.stretch.as_ref()))
@@ -218,10 +242,9 @@ fn members<'py>(
         format!("_{name}_units"),
         object_series(py, units.collect::<PyResult<_>>()?)?,
     )?;
-    data.set_item(
-        format!("_{name}_stretch"),
-        object_series(py, stretch.collect::<PyResult<_>>()?)?,
-    )?;
+    // typed as pandas infers it, as dascore's is
+    let stretch = PyList::new(py, stretch.collect::<PyResult<Vec<_>>>()?)?;
+    data.set_item(format!("_{name}_stretch"), stretch)?;
     data.set_item("reason", PyList::new(py, reasons)?)?;
     let dropped = ms.iter().map(|m| record(m).dropped.to_ne_bytes());
     data.set_item("dropped", written(py, dropped, "int64")?)?;
@@ -230,4 +253,30 @@ fn members<'py>(
         floats(py, ms.iter().map(|m| Some(record(m).shift)))?,
     )?;
     python!(py, "pandas", "DataFrame")?.call1((data,))
+}
+
+/// Values of several kinds as pandas stacks their columns into objects:
+/// times and durations as its scalars, numbers as floats; a missing one
+/// as its kind's null.
+fn scalars<'a, 'py>(
+    py: Python<'py>,
+    values: impl Iterator<Item = (Option<&'a End>, &'a Family)>,
+    step: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let pd = py.import("pandas")?;
+    let items = values.map(|(x, family)| {
+        let time = matches!(family, Family::Time | Family::Dur);
+        let instant = *family == Family::Time && !step;
+        let unit = |ty: &str, t: i64| numpy(py)?.getattr(ty)?.call1((t, "ns"));
+        match x {
+            Some(End::Ticks(t)) if instant => {
+                pd.getattr("Timestamp")?.call1((unit("datetime64", *t)?,))
+            }
+            Some(End::Ticks(t)) => pd.getattr("Timedelta")?.call1((unit("timedelta64", *t)?,)),
+            Some(End::Num(v)) => Ok(PyFloat::new(py, *v).into_any()),
+            _ if time => pd.getattr("NaT"),
+            _ => Ok(PyFloat::new(py, f64::NAN).into_any()),
+        }
+    });
+    object_series(py, items.collect::<PyResult<_>>()?)
 }

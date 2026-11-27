@@ -10,6 +10,7 @@ import shutil
 
 import dascore
 import numpy as np
+import pandas as pd
 import pytest
 
 import daso3
@@ -99,15 +100,19 @@ class TestChunkPlan:
         root = tmp_path_factory.getbasetemp() / "chunk_plan_directory"
         both(lambda dc: _plan(_spool(dc, kind, root).chunk_plan(**CALLS[name])))
 
-    def test_matches_chunk(self):
-        """The plan's outputs are the chunk's patches."""
-
-        def run(dc):
-            spool = _spool(dc, "epochs")
-            plan, chunked = spool.chunk_plan(time=SEC), spool.chunk(time=SEC)
-            return len(plan.outputs) == len(chunked), plan.outputs["time_min"]
-
-        both(run)
+    @pytest.mark.parametrize("name", ["merge", "length", "overlap", "size"])
+    def test_matches_chunk(self, name):
+        """Each output spans what its patch loads, its members' samples."""
+        spool = _spool(daso3, "epochs")
+        plan, chunked = spool.chunk_plan(**CALLS[name]), spool.chunk(**CALLS[name])
+        assert len(plan.outputs) == len(chunked)
+        members = plan.members.groupby("output_id")
+        for (_, row), patch in zip(plan.outputs.iterrows(), chunked, strict=True):
+            time = patch.get_coord("time")
+            assert (row["time_min"], row["time_max"]) == (time.min(), time.max())
+            held = members.get_group(row["output_id"])
+            assert held["time_min"].min() == time.min()
+            assert held["time_max"].max() == time.max()
 
     def test_reads_no_file(self, tmp_path_factory):
         """Planning a directory's chunk opens no file."""
@@ -163,15 +168,69 @@ class TestRecords:
 
         both(run)
 
-    def test_kinds(self):
-        """Kinds plan apart and number on; sizes are the first kind's."""
+    def test_groups(self):
+        """Groups of one kind plan as partitions, each with its size."""
 
         def run(dc):
             first = _at(dc, 0, 400)
             other = _at(dc, 0, 400).update_attrs(tag="other")
-            return _plan(
-                dc.spool([first, other]).chunk_plan(time=dascore.get_quantity("1 kB"))
-            )
+            size = dascore.get_quantity("1 kB")
+            return _plan(dc.spool([first, other]).chunk_plan(time=size))
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            dict(time=None),
+            dict(time=None, conflict="drop"),
+            dict(time=dascore.get_quantity("320 B"), conflict="drop"),
+        ],
+    )
+    def test_kinds(self, kwargs):
+        """
+        Times as numbers and as instants plan apart and number on: the
+        members' trims as each kind's values, the columns only a later kind
+        carries after the id, sizes the first kind's.
+        """
+
+        def run(dc):
+            # the numbers' kind drops a quality they differ in, which the
+            # instants' carries; a size gives each kind its own length
+            times = [np.arange(40.0), np.arange(40.0) + 40, np.arange(80) * MS + T0]
+            patches = [
+                dc.Patch(
+                    data=np.ones((channels, len(x))),
+                    coords={"distance": np.arange(channels), "time": x},
+                    dims=("distance", "time"),
+                ).update_attrs(quality=quality)
+                for x, quality, channels in zip(
+                    times, [1, 2, 3], [2, 2, 4], strict=True
+                )
+            ]
+            return _plan(dc.spool(patches).chunk_plan(**kwargs))
+
+        both(run)
+
+    @pytest.mark.parametrize("dtype", ["float64", "int64"])
+    def test_other_dimension(self, dtype):
+        """Along a dimension but time, a missing time envelope stays a time."""
+
+        def run(dc):
+            patch = _at(dc, 0).rename_coords(time="x")
+            x = np.arange(10, dtype=dtype)
+            spool = dc.spool([patch.update_coords(x=x), patch.update_coords(x=x + 10)])
+            return _plan(spool.chunk_plan(x=3))
+
+        both(run)
+
+    def test_labels(self):
+        """A stretch with no grid keeps its labels."""
+
+        def run(dc):
+            coords = {"x": np.array([0.0, 0.5, 3.0])}
+            patch = dc.Patch(data=np.ones(3), coords=coords, dims=("x",))
+            return _plan(dc.spool([patch]).chunk_plan(x=None))
 
         both(run)
 
@@ -220,6 +279,23 @@ class TestEdges:
     def test_refused(self, kwargs):
         """The plan refuses what chunk refuses."""
         both(lambda dc: _spool(dc, "pair").chunk_plan(**kwargs))
+
+    @pytest.mark.parametrize("by", ["windows", "annotations"])
+    def test_plan_of_a_cut(self, by):
+        """A plan over a cut carries its stamps."""
+
+        def run(dc):
+            spool = _spool(dc, "epochs")
+            start = spool[0].get_coord("time").min()
+            ends = [[start + SEC, start + 3 * SEC], [start + 4 * SEC, start + 6 * SEC]]
+            if by == "windows":
+                cut = spool.cut(time=np.array(ends))
+            else:
+                frame = pd.DataFrame(ends, columns=["time_min", "time_max"])
+                cut = spool.cut(dascore.AnnotationSet(frame, dims=("distance", "time")))
+            return _plan(cut.chunk_plan(time=None, conflict="drop"))
+
+        both(run)
 
     def test_public_columns(self):
         """The outputs hold dascore's public columns, none of its private."""

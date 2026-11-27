@@ -4,7 +4,7 @@ import re
 
 import numpy as np
 import pytest
-from dascore.units import get_quantity
+from dascore.units import get_quantity, get_unit
 
 from boundary import both
 from core.rider_cases import materialize, rider_chain, run_rider_chain, seen
@@ -146,3 +146,49 @@ class TestCounterpart:
             return seen(spool if then is None else spool.select(x=then))
 
         both(run)
+
+
+class TestUnitAttrs:
+    """A unit attr's selector reads as units: any spelling of the unit."""
+
+    VALUES = (
+        "strain",
+        "ϵ",
+        get_quantity("strain"),
+        get_unit("strain"),
+        "meter/second",
+        get_quantity("m/s"),
+        ["strain", "meter/second", "K"],
+        "foo",
+        "m*",
+        "m*s",
+    )
+
+    @pytest.mark.parametrize("kind", ["memory", "directory"])
+    def test_spellings(self, tmp_path, kind):
+        """Each spelling selects and unselects as dascore's does."""
+
+        def tags(dc):
+            base = dc.get_example_patch()
+            patches = [
+                base.update_attrs(data_units="strain", tag="strain"),
+                base.update_attrs(data_units="m/s", tag="velocity"),
+                base.update_attrs(tag="unitless"),
+            ]
+            spool = dc.spool(patches)
+            if kind == "directory":
+                path = tmp_path / dc.__name__
+                path.mkdir(exist_ok=True)
+                for patch in patches:
+                    patch.io.write(path / f"{patch.attrs.tag}.h5", "DASDAE")
+                spool = dc.spool(path).update(progress=None)
+            return [
+                [
+                    sorted(x.attrs.tag for x in how(data_units=value))
+                    for how in (spool.select, spool.unselect)
+                ]
+                for value in self.VALUES
+            ]
+
+        found = both(tags).value
+        assert found[0] == found[2] == [["strain"], ["unitless", "velocity"]]

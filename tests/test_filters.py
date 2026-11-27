@@ -59,6 +59,31 @@ class TestPassFilter:
         assert got.dtype == expected.dtype and got.shape == expected.shape
         np.testing.assert_array_equal(got, expected)
 
+    # blocks of lanes filtered side by side, the last one short; along
+    # time (contiguous lanes) and distance (strided)
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("name", ["band", "lowpass", "one_pass"])
+    @pytest.mark.parametrize("dim", ["time", "distance"])
+    def test_many_lanes(self, name, dim, dtype):
+        """Many lanes filtered are scipy's, sample for sample."""
+        rng = np.random.default_rng(1)
+        shape = (37, 400) if dim == "time" else (400, 37)
+        data = rng.standard_normal(shape).astype(dtype)
+        # both sampled as time is, so one filter fits either
+        coords = {d: np.arange(n) * 0.01 for d, n in zip(("distance", "time"), shape)}
+        given = {dim: FILTERS[name]["time"]}
+        given |= {k: v for k, v in FILTERS[name].items() if k != "time"}
+
+        def call(p):
+            return p.pass_filter(**given)
+
+        def make(dc):
+            return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+        got, ran = computed(call, make(daso3))
+        assert ran
+        np.testing.assert_array_equal(got, call(make(dascore)).data)
+
     def test_nan_is_scipys(self):
         """Data holding NaN run scipy's filter."""
         patch = signal(dascore, 300, "float64")

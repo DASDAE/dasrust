@@ -11,12 +11,9 @@
 //! side by side instead, their samples interleaved, so each step is one
 //! vector operation over the lanes and no lane waits on another.
 
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::Relaxed;
-
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis};
 
-use super::lanes::{Sample, laid};
+use super::lanes::{Sample, in_blocks, laid};
 use super::ops::finite;
 
 /// Lanes filtered side by side.
@@ -54,7 +51,7 @@ impl Sections {
         let mut out = laid(x.shape(), &axes);
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, T>> = out.lanes_mut(Axis(axis)).into_iter().collect();
-        let fine = self.blocks(&mut outs, x.len(), |block, at| {
+        let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
             let mut buffer = vec![];
             if !self.block(&ins[at..at + block.len()], &mut buffer) {
                 return false;
@@ -70,7 +67,7 @@ impl Sections {
     pub fn filter_in_place<T: Sample>(&self, x: &mut ArrayViewMutD<'_, T>, axis: usize) -> bool {
         let len = x.len();
         let mut lanes: Vec<ArrayViewMut1<'_, T>> = x.lanes_mut(Axis(axis)).into_iter().collect();
-        self.blocks(&mut lanes, len, |block, _| {
+        in_blocks(&mut lanes, LANES, len, |_, block| {
             let views: Vec<ArrayView1<'_, T>> = block.iter().map(|l| l.view()).collect();
             let mut buffer = vec![];
             if !self.block(&views, &mut buffer) {
@@ -80,32 +77,6 @@ impl Sections {
             self.scatter(&buffer, block);
             true
         })
-    }
-
-    /// `f(block, first)` for each block of `LANES` lanes (the last maybe
-    /// fewer) of an array of `len` samples, on the engine's pool once it
-    /// is large; false where any gave false.
-    fn blocks<T: Sample>(
-        &self,
-        lanes: &mut [ArrayViewMut1<'_, T>],
-        len: usize,
-        f: impl Fn(&mut [ArrayViewMut1<'_, T>], usize) -> bool + Sync + Send,
-    ) -> bool {
-        let declined = AtomicBool::new(false);
-        let each = |(k, block): (usize, &mut [ArrayViewMut1<'_, T>])| {
-            if !declined.load(Relaxed) && !f(block, k * LANES) {
-                declined.store(true, Relaxed);
-            }
-        };
-        #[cfg(not(target_family = "wasm"))]
-        if crate::pool::splits(len) {
-            use rayon::prelude::*;
-            crate::pool::install(|| lanes.par_chunks_mut(LANES).enumerate().for_each(each));
-            return !declined.into_inner();
-        }
-        let _ = len;
-        lanes.chunks_mut(LANES).enumerate().for_each(each);
-        !declined.into_inner()
     }
 
     /// A block of lanes extended and filtered into `buffer`, their samples

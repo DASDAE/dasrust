@@ -5,6 +5,7 @@ An update's records and spool rows, the engine's to stamp, take the same
 ids.
 """
 
+import functools
 import shutil
 import sys
 import warnings
@@ -14,13 +15,14 @@ from dataclasses import asdict
 import dascore
 import numpy as np
 import pytest
+from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 from pydantic import ConfigDict, model_validator
 
 import daso3
 from boundary import Outcome, assert_same, both, run
 from h5edits import edited, set_attr
-from parity import NATIVE_FILES, counted
+from parity import NATIVE_FILES
 
 FIBERIO = "etna_9n_3chan_10s.mseed"
 NOKIA = "nokia_ofdr_downsampled_1.h5"
@@ -74,6 +76,22 @@ def folder(tmp_path):
     return tmp_path
 
 
+def _refuse_reader(monkeypatch, path):
+    """Make the methods of the reader of `path` raise, their signatures, and
+    so the default snap, kept: a call then passes only where the engine read
+    the file.
+    """
+    format_, version = dascore.get_format(path)
+    cls = type(FiberIO.manager.get_fiberio(format=format_, version=version))
+    for name in ("get_metadata", "read_array"):
+
+        @functools.wraps(getattr(cls, name))
+        def refused(*args, **kwargs):
+            raise AssertionError(f"dascore's reader read {path.name}")
+
+        monkeypatch.setattr(cls, name, refused)
+
+
 def _stamped(found):
     """Each patch read with every field of its source, or each summary."""
     meta = dascore.PatchMeta
@@ -88,21 +106,19 @@ class TestStamp:
         "config", [{}, {"max_shift": 0.3}, {"patch_provenance": "disabled"}]
     )
     @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
-    def test_as_dascore(self, folder, config, call):
+    def test_as_dascore(self, folder, monkeypatch, config, call):
         """Each file read or scanned under a config, or its last patch read
         by key; the engine reads every file but that of the reader it does
         not stand for.
         """
         for path in sorted(folder.iterdir()):
             key = dascore.scan(path, progress=None)[-1].source_patch_key
-            with dascore.config_context(**config):
+            with dascore.config_context(**config), monkeypatch.context() as patched:
                 expected = run(lambda: _stamped(call(dascore, path, key)))
-                found = []
-                decoded, _ = counted(
-                    lambda: found.append(run(lambda: _stamped(call(daso3, path, key))))
-                )
-            assert_same(expected, found[0])
-            assert bool(decoded) == (path.name != FIBERIO), path.name
+                if path.name != FIBERIO:
+                    _refuse_reader(patched, path)
+                actual = run(lambda: _stamped(call(daso3, path, key)))
+            assert_same(expected, actual)
 
     def test_spool(self, folder):
         """The folder indexed and its rows read by each library in turn, in
@@ -139,23 +155,19 @@ class TestStamp:
         assert validations(daso3, "once") == 1
         assert validations(dascore, "each") > 1
 
-    def test_threads(self, folder):
+    def test_threads(self, folder, monkeypatch):
         """Reads on several threads at once, switching often, each of a file
         the engine reads.
         """
         paths = [x for x in sorted(folder.iterdir()) if x.name != FIBERIO] * 3
         expected = [_stamped(dascore.read(x)) for x in paths]
+        for path in set(paths):
+            _refuse_reader(monkeypatch, path)
         interval = sys.getswitchinterval()
         sys.setswitchinterval(1e-6)
-        actual = []
         try:
             with ThreadPoolExecutor(4) as pool:
-                decoded, _ = counted(
-                    lambda: actual.extend(
-                        pool.map(lambda x: _stamped(daso3.read(x)), paths)
-                    )
-                )
+                actual = list(pool.map(lambda x: _stamped(daso3.read(x)), paths))
         finally:
             sys.setswitchinterval(interval)
         assert_same(Outcome(expected), Outcome(actual))
-        assert decoded >= len(paths)

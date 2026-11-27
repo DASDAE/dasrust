@@ -265,7 +265,9 @@ class TestReaders:
     def test_replaced_default_snap_followed(self, monkeypatch):
         """The snap a read takes by default is the one dascore finds on the
         metadata method the class holds, a replacement's too: daso3 reads
-        under it natively, the replacement not run.
+        under it natively, the replacement not run. A single-file spool's
+        row daso3 reads takes the default in force at its read, where
+        dascore's takes the one in force when the spool was made.
         """
         path = fetch("terra15_das_1_trimmed.hdf5")
         io = dascore.io.core.FiberIO.manager.get_fiberio(format="TERRA15", version="4")
@@ -276,13 +278,18 @@ class TestReaders:
             ran.append(snap)
             return original(self, resource, snap=snap)
 
-        monkeypatch.setattr(cls, "get_metadata", get_metadata)
-        expected = run(lambda: list(dascore.read(path)))
-        assert ran == [False]
-        before = daso3._engine.native_counts()[0]
-        assert_same(expected, run(lambda: list(daso3.read(path))))
-        assert ran == [False]
-        assert daso3._engine.native_counts()[0] > before
+        with monkeypatch.context() as replaced:
+            replaced.setattr(cls, "get_metadata", get_metadata)
+            expected = run(lambda: list(dascore.read(path)))
+            assert ran == [False]
+            before = daso3._engine.native_counts()[0]
+            assert_same(expected, run(lambda: list(daso3.read(path))))
+            assert ran == [False]
+            assert daso3._engine.native_counts()[0] > before
+            spools = [lib.spool(path) for lib in (dascore, daso3)]
+        theirs, ours = (x[0].get_coord("time") for x in spools)
+        assert theirs == dascore.read(path, snap=False)[0].get_coord("time")
+        assert ours == dascore.read(path)[0].get_coord("time")
 
     def test_dashdf5_dim_map_order(self):
         """A DASHDF5 manager's dim map iterates in its coordinates' order."""

@@ -5,6 +5,7 @@ daso3 with dascore at the pin, through the public names they reach.
 
 import copy
 import datetime as dt
+import importlib
 import tempfile
 import types
 from pathlib import Path
@@ -241,6 +242,11 @@ class TestPatchToXarray:
         both(stacked)
 
 
+def _xarray_index(dc):
+    """The library's xarray index module, which importing it leaves unloaded."""
+    return importlib.import_module(f"{dc.__name__}.xarray.index")
+
+
 class TestCoordIndex:
     """daso3's lazy index answers as dascore's over a segmented coordinate."""
 
@@ -251,7 +257,7 @@ class TestCoordIndex:
         return dc.core.coords.concat_coords(grid[:30], grid[50:])
 
     def _array(self, dc):
-        index = dc.xarray.index
+        index = _xarray_index(dc)
         coord = self._segmented(dc)
         made = index.CoordIndex.from_coord("x", coord)
         data = np.arange(len(coord))
@@ -261,7 +267,7 @@ class TestCoordIndex:
 
     def test_segmented_is_servable(self, xarray):
         """A segmented coordinate is served lazily."""
-        both(lambda dc: dc.xarray.index.is_servable(self._segmented(dc)))
+        both(lambda dc: _xarray_index(dc).is_servable(self._segmented(dc)))
 
     @pytest.mark.parametrize("key", [slice(5, 40), slice(None, None, 3), [1, 40, 7]])
     def test_isel(self, xarray, key):

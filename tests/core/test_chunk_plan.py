@@ -1,0 +1,236 @@
+"""
+Boundary tests for `Spool.chunk_plan` (CP1): the plan a chunk makes, its
+outputs, members and parameters compared with dascore's at the pin, on the
+inventory example's patch whole, split at an epoch, split between its two
+zones, and as a directory of those pieces, and on spools whose members
+start for each reason.
+"""
+
+import shutil
+
+import dascore
+import numpy as np
+import pytest
+
+import daso3
+from boundary import both
+
+SEC = np.timedelta64(1, "s")
+MS = np.timedelta64(1, "ms")
+T0 = np.datetime64("2020-01-01T00:00:00", "ns")
+
+
+def _pieces(dc, kind):
+    """The inventory example's patch whole, split at an epoch or its zones."""
+    patch = dc.examples.inventory_patch_pair()[0]
+    time = patch.get_coord("time")
+    if kind == "pair":
+        return [patch]
+    if kind == "epochs":
+        middle = time.values[len(time) // 2]
+        return [
+            patch.select(time=(None, middle - time.step)),
+            patch.select(time=(middle, None)),
+        ]
+    return [patch.select(distance=(None, 99)), patch.select(distance=(100, None))]
+
+
+def _spool(dc, kind, root=None):
+    """A spool of the pieces, in memory or (`root` given) a directory."""
+    if root is None:
+        return dc.spool(_pieces(dc, kind))
+    folder = root / kind
+    if not folder.exists():
+        folder.mkdir(parents=True)
+        for num, piece in enumerate(_pieces(dascore, kind)):
+            piece.io.write(folder / f"{num}.h5", "DASDAE")
+    copy = root / f"{kind}_{dc.__name__}"
+    if not copy.exists():
+        shutil.copytree(folder, copy)
+    return dc.spool(copy).update(progress=None)
+
+
+def _plan(plan):
+    """
+    What a plan states: its frames, dimension, value and parameters; of
+    dascore's outputs, the public columns (docs/deviations.md).
+    """
+    outputs = plan.outputs[[x for x in plan.outputs if not x.startswith("_")]]
+    members = plan.members.drop(columns=f"_{plan.dim}_source_envelope", errors="ignore")
+    return outputs, members, plan.dim, plan.value, plan.params
+
+
+def _at(dc, steps, count=10):
+    """A two-channel patch whose first time is `steps` milliseconds on."""
+    start = T0 + np.timedelta64(round(steps * 1_000_000), "ns")
+    time = dc.get_coord(start=start, step=MS, shape=(count,))
+    data = np.arange(2 * count, dtype=np.float64).reshape(2, count)
+    coords = {"distance": np.arange(2), "time": time}
+    return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+
+CALLS = {
+    "merge": dict(time=None),
+    "length": dict(time=2 * SEC),
+    "overlap": dict(time=2 * SEC, overlap=SEC / 2, keep_partial=True),
+    "seconds": dict(time=1.5),
+    "tolerance": dict(time=None, tolerance=2),
+    "max_shift": dict(time=None, max_shift=0.1),
+    "distance": dict(distance=None, conflict="drop"),
+    "distance_length": dict(distance=40, conflict="drop"),
+    "size": dict(time=dascore.get_quantity("100 kB")),
+    "keep_first": dict(time=None, conflict="keep_first"),
+}
+
+
+class TestChunkPlan:
+    """Plans of the example's pieces."""
+
+    @pytest.mark.parametrize("name", sorted(CALLS))
+    @pytest.mark.parametrize("kind", ["pair", "epochs", "zones"])
+    def test_memory(self, kind, name):
+        """Patches in memory."""
+        both(lambda dc: _plan(_spool(dc, kind).chunk_plan(**CALLS[name])))
+
+    @pytest.mark.parametrize("name", sorted(CALLS))
+    @pytest.mark.parametrize("kind", ["epochs", "zones"])
+    def test_directory(self, kind, name, tmp_path_factory):
+        """DASDAE files indexed by each library."""
+        root = tmp_path_factory.getbasetemp() / "chunk_plan_directory"
+        both(lambda dc: _plan(_spool(dc, kind, root).chunk_plan(**CALLS[name])))
+
+    def test_matches_chunk(self):
+        """The plan's outputs are the chunk's patches."""
+
+        def run(dc):
+            spool = _spool(dc, "epochs")
+            plan, chunked = spool.chunk_plan(time=SEC), spool.chunk(time=SEC)
+            return len(plan.outputs) == len(chunked), plan.outputs["time_min"]
+
+        both(run)
+
+    def test_reads_no_file(self, tmp_path_factory):
+        """Planning a directory's chunk opens no file."""
+        root = tmp_path_factory.getbasetemp() / "chunk_plan_unread"
+
+        def run(dc):
+            spool = _spool(dc, "epochs", root)
+            files = sorted(spool.get_contents()["source_path"])
+            folder = root / f"epochs_{dc.__name__}"
+            for path in files:
+                (folder / path).rename(folder / f"{path}.aside")
+            try:
+                return _plan(spool.chunk_plan(time=2 * SEC))
+            finally:
+                for path in files:
+                    (folder / f"{path}.aside").rename(folder / path)
+
+        both(run)
+
+
+SEAMS = {
+    # contiguous, a gap, and a seam only tolerance joins
+    "reasons": ([0, 10, 30, 40.3], dict(time=None, tolerance=1.5)),
+    "windows": ([0, 10, 30, 40.3], dict(time=5 * MS)),
+    "drift": ([i * 10 + 0.15 * i for i in range(3)], dict(time=None)),
+    "late": ([i * 10 + 0.05 * i for i in range(3)], dict(time=None)),
+    "overlap": ([0, 9], dict(time=None)),
+    "overlap_tolerance": ([0, 8.5], dict(time=None, tolerance=1.5)),
+    "overlap_windows": ([0, 9, 15], dict(time=4 * MS, keep_partial=True)),
+    "unsorted": ([20, 0, 10], dict(time=None)),
+}
+
+
+class TestRecords:
+    """Members starting for each reason, moved by a fit or overlapped."""
+
+    @pytest.mark.parametrize("name", sorted(SEAMS))
+    def test_memory(self, name):
+        """Patches in memory."""
+        starts, kwargs = SEAMS[name]
+        both(
+            lambda dc: _plan(
+                dc.spool([_at(dc, x) for x in starts]).chunk_plan(**kwargs)
+            )
+        )
+
+    def test_descending(self):
+        """A descending coordinate starts each member at its top."""
+
+        def run(dc):
+            patches = [_at(dc, x).flip("time") for x in (0, 10)]
+            return _plan(dc.spool(patches).chunk_plan(time=None))
+
+        both(run)
+
+    def test_kinds(self):
+        """Kinds plan apart and number on; sizes are the first kind's."""
+
+        def run(dc):
+            first = _at(dc, 0, 400)
+            other = _at(dc, 0, 400).update_attrs(tag="other")
+            return _plan(
+                dc.spool([first, other]).chunk_plan(time=dascore.get_quantity("1 kB"))
+            )
+
+        both(run)
+
+
+class TestEdges:
+    """Empty plans, plans over plans and fills, and refusals."""
+
+    def test_empty(self):
+        """A spool holding nothing plans nothing."""
+        both(
+            lambda dc: _plan(
+                _spool(dc, "pair").select(time=(T0, T0)).chunk_plan(time=None)
+            )
+        )
+
+    def test_chunk_of_chunk(self):
+        """Re-chunking a chunk's dimension plans over its members."""
+        both(
+            lambda dc: _plan(
+                _spool(dc, "epochs").chunk(time=2 * SEC).chunk_plan(time=SEC)
+            )
+        )
+
+    def test_fill(self):
+        """A chunk of a fill plans the fill's sources, filling its gaps."""
+
+        def run(dc):
+            spool = dc.spool([_at(dc, 0), _at(dc, 13)])
+            return _plan(spool.fill_gaps(time=5 * MS).chunk_plan(time=4 * MS))
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            dict(time=[[0, 1]]),
+            dict(time=1, on_incomplete="pad"),
+            dict(time=1, fill_value=0),
+            dict(time=None, max_shift=0.5),
+            dict(time=None, keep_partial=True),
+            dict(time=1, distance=1),
+            dict(depth=None),
+        ],
+    )
+    def test_refused(self, kwargs):
+        """The plan refuses what chunk refuses."""
+        both(lambda dc: _spool(dc, "pair").chunk_plan(**kwargs))
+
+    def test_public_columns(self):
+        """The outputs hold dascore's public columns, none of its private."""
+        plans = [_spool(dc, "epochs").chunk_plan(time=SEC) for dc in (dascore, daso3)]
+        theirs, ours = (list(x.outputs) for x in plans)
+        assert [x for x in theirs if not x.startswith("_")] == ours
+        assert {"_time_stretch", "_dtype"} <= set(theirs)
+
+    def test_snap_coords_warns(self):
+        """snap_coords is ignored, with a warning."""
+        both(
+            lambda dc: _plan(
+                _spool(dc, "epochs").chunk_plan(time=None, snap_coords=True)
+            )
+        )

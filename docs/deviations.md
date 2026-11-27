@@ -186,6 +186,12 @@ In `spool_to_xarray`, an output merged from members loaded as patches (a memory 
 
 Tests: `tests/core/test_h2.py::TestSpoolToXarray::test_memory` (strict xfail); swapped `TestToXarrayBlockSize::test_a_member_the_index_cannot_window_stays_whole`, `TestTreeMatchesChunk::test_trimmed_member_off_grid`.
 
+### A chunk plan's outputs hold dascore's public columns
+
+`Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which daso3's relation does not hold in that form. The members hold dascore's columns but `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1).
+
+Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

@@ -43,6 +43,8 @@ pub struct Rows<T> {
     pub count: Vec<i64>,
     pub forward: Vec<i64>,
     pub dropped: Vec<i64>,
+    /// How each row met the row before it (`seams::STRETCH` and on).
+    pub joined: Vec<u8>,
     pub narrow: Vec<bool>,
     /// Each row's `_dtype`, factorized (None without the column).
     pub dtype: Option<Vec<i64>>,
@@ -109,6 +111,9 @@ pub struct Planner<T> {
     pub kept: Kept<T>,
     pub grids: Vec<Grid>,
     pub relabel: Vec<bool>,
+    /// How far its stretch's grid moves each relation row's labels at
+    /// most, in steps.
+    pub shift: Vec<f64>,
     /// Each relation row's samples changed from its source's.
     pub mod_after: Vec<bool>,
     /// The one dtype every row of a partition states, by partition.
@@ -316,6 +321,7 @@ impl<T: Label> Planner<T> {
             kept,
             grids: vec![],
             relabel: vec![],
+            shift: vec![0.0; n],
             mod_after,
             uniform,
             filled: fill.is_some(),
@@ -363,7 +369,7 @@ impl<T: Label> Planner<T> {
             forward: &forward,
             dropped: &dropped,
         };
-        let (grids, relabel) = fit_grids(
+        let (grids, relabel, shift) = fit_grids(
             &grid_rows,
             self.n_parts(),
             &k.lat,
@@ -371,6 +377,9 @@ impl<T: Label> Planner<T> {
             self.kinds.label_time,
             max_shift,
         )?;
+        for (&i, s) in self.kept.rows.iter().zip(shift) {
+            self.shift[i] = s;
+        }
         self.grids = grids;
         self.relabel = relabel;
         Ok(())

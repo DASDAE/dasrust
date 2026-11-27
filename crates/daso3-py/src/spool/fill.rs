@@ -89,7 +89,7 @@ pub fn spool_fill_gaps<'py>(
             Maybe::Given(conflict),
             (Some(tolerance), Some(max_shift)),
             (None, Maybe::Omitted),
-            Some(fill),
+            (Some(fill), false),
         )
     });
     // the fill is built when first asked for, so its failure is raised

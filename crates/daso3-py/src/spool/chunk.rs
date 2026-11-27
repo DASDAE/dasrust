@@ -226,6 +226,66 @@ pub fn spool_chunk<'py>(
     max_shift: Option<Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let given = (overlap, keep_partial, snap_coords, tolerance, conflict);
+    chunked(
+        spool,
+        given,
+        (group, on_missing_dim, max_shift, kwargs),
+        false,
+    )
+}
+
+/// Return the plan `chunk` would execute, without touching any data.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#chunk_plan>.
+#[pyfunction]
+#[pyo3(signature = (spool, overlap = None, keep_partial = None, snap_coords = Maybe::Omitted, tolerance = None, conflict = Maybe::Omitted, group = None, on_missing_dim = Maybe::Omitted, max_shift = None, **kwargs))]
+#[expect(clippy::too_many_arguments)]
+pub fn spool_chunk_plan<'py>(
+    spool: &Bound<'py, PyAny>,
+    overlap: Option<Bound<'py, PyAny>>,
+    keep_partial: Option<Bound<'py, PyAny>>,
+    snap_coords: Maybe<'py>,
+    tolerance: Option<Bound<'py, PyAny>>,
+    conflict: Maybe<'py>,
+    group: Option<Bound<'py, PyAny>>,
+    on_missing_dim: Maybe<'py>,
+    max_shift: Option<Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let given = (overlap, keep_partial, snap_coords, tolerance, conflict);
+    chunked(
+        spool,
+        given,
+        (group, on_missing_dim, max_shift, kwargs),
+        true,
+    )
+}
+
+/// The arguments `chunk` takes before the dimension's.
+type Given<'py> = (
+    Option<Bound<'py, PyAny>>,
+    Option<Bound<'py, PyAny>>,
+    Maybe<'py>,
+    Option<Bound<'py, PyAny>>,
+    Maybe<'py>,
+);
+
+/// The arguments `chunk` takes from the group on.
+type Rest<'a, 'py> = (
+    Option<Bound<'py, PyAny>>,
+    Maybe<'py>,
+    Option<Bound<'py, PyAny>>,
+    Option<&'a Bound<'py, PyDict>>,
+);
+
+/// A chunk of the spool, or, `diagnose`d, the plan it makes.
+fn chunked<'py>(
+    spool: &Bound<'py, PyAny>,
+    (overlap, keep_partial, snap_coords, tolerance, conflict): Given<'py>,
+    (group, on_missing_dim, max_shift, kwargs): Rest<'_, 'py>,
+    diagnose: bool,
+) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let unset = python!(py, "dascore.core.spool", "_UNSET")?;
     python!(py, "dascore.core.spool", "_warn_snap_coords")?
@@ -285,7 +345,7 @@ pub fn spool_chunk<'py>(
             conflict,
             (merge.get_item("tolerance")?, merge.get_item("max_shift")?),
             (group, on_missing_dim),
-            Some(fill),
+            (Some(fill), diagnose),
         );
     }
     s.get().check(py)?;
@@ -301,7 +361,7 @@ pub fn spool_chunk<'py>(
         conflict,
         (tolerance, max_shift),
         (group, on_missing_dim),
-        None,
+        (None, diagnose),
     )
 }
 
@@ -329,7 +389,8 @@ fn fill_of<'py>(
 }
 
 /// The plan of a chunk along `name`, its options resolved as dascore's
-/// `build_chunk_plan` resolves them; a fill's, with `fill`.
+/// `build_chunk_plan` resolves them; a fill's, with `fill`. The spool it
+/// makes, or, `diagnose`d, dascore's `ChunkPlan` of it.
 #[expect(clippy::too_many_arguments)]
 pub fn plan_chunk<'py>(
     spool: &Bound<'py, PyAny>,
@@ -339,7 +400,7 @@ pub fn plan_chunk<'py>(
     conflict: Maybe<'py>,
     (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
     (group, on_missing_dim): (Option<Bound<'py, PyAny>>, Maybe<'py>),
-    fill: Option<Fill<'py>>,
+    (fill, diagnose): (Option<Fill<'py>>, bool),
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let param = |m: String| dascore(py, "ParameterError", m);
@@ -516,6 +577,17 @@ pub fn plan_chunk<'py>(
     if let Some(f) = &fill {
         merge_kwargs.set_item("fill_value", &f.value)?;
     }
+    let asked = diagnose.then(|| super::chunk_plan::Asked {
+        overlap: overlap.clone(),
+        keep_partial,
+        tolerance: host.tolerances.gap.clone(),
+        max_shift: host.max_shift,
+        fill_value: fill.as_ref().map(|f| f.value.clone()),
+        conflict: conflict.clone(),
+        on_missing_dim: on_missing_dim.clone(),
+        sampling,
+    });
+    let planned_over = (rel.clone(), name.clone());
     let source = Planned {
         plan: assemble::Planned {
             mode: Mode::Chunk,
@@ -543,7 +615,13 @@ pub fn plan_chunk<'py>(
         PyTuple::empty(py).unbind(),
     );
     out.pending = fill.and_then(|f| f.pending);
-    spool_of(spool, out)
+    let chunked = spool_of(spool, out)?;
+    let Some(asked) = asked else {
+        return Ok(chunked);
+    };
+    let (rel, name) = planned_over;
+    let over = (&plan, &*rel, collapsing);
+    super::chunk_plan::chunk_plan(&chunked, over, (&name, &value), asked)
 }
 
 /// The plan merging `rel`'s rows along `name` as `chunk(name=None)` plans

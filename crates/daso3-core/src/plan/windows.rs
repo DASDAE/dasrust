@@ -157,12 +157,7 @@ pub fn plan(
 ) -> Plan {
     let mut out = Plan {
         policed,
-        outputs: vec![],
-        members: vec![],
-        warnings: vec![],
-        tolerance_spread: false,
-        clamped: 0,
-        fill: false,
+        ..Default::default()
     };
     let carried = vec![true; out.policed.len()];
     for (k, cut) in cuts.iter().enumerate() {
@@ -200,6 +195,7 @@ pub fn plan(
             modified,
             units: None,
             segment: None,
+            record: None,
         });
     }
     let grids = sliced_grids(rel, name, &out.members);

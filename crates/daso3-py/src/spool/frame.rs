@@ -109,7 +109,7 @@ impl<'py> Texts<'py> {
 }
 
 /// A column of these items that pandas keeps as objects.
-fn object_series<'py>(
+pub(super) fn object_series<'py>(
     py: Python<'py>,
     items: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {

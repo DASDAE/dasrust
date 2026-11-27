@@ -420,6 +420,22 @@ dascore = "c6007aee0654fd12936372f65cdfdf2f2fd08f05"
 "dascore.core.spool.Spool.iterate" = "b730cc602199465e2a19a410da28f36a"
 "dascore.core.spool.Spool.load" = "72f7aad3ea29a6fbbb7b6029b87e8d5e"
 
+["crates/daso3-core/src/plan/cut.rs"]
+"dascore.core.spool.Spool.cut" = "c467db684fc4d2c31de1062d812274ea"
+"dascore.core.spool._stamp_key" = "c84fa11178f391a47a16348f3b4bee19"
+"dascore.utils.chunk_plan.stack_plans" = "46fed6751442ed824e018104d5fb8c74"
+
+["crates/daso3-py/src/spool/cut.rs"]
+"dascore.core.spool.Spool.cut" = "c467db684fc4d2c31de1062d812274ea"
+"dascore.core.spool._window_rows" = "259a066bf77f1a642246f9e1e92e0f71"
+"dascore.core.spool._joined" = "0095dfa63f15cbc0bbc235a000d7f995"
+"dascore.core.spool._composed" = "1f948d4fc649192f77c155202bda6e07"
+"dascore.utils.chunk_plan.window_plan" = "6239ed6ba5baaa04699dad0dd1b4e9ca"
+"dascore.utils.chunk_plan._owned" = "12138b9696135940f12f3fdd3bbf54c6"
+"dascore.io.index.planned.derived_catalog" = "bf77d1a5a70c656abe6c8271f5f9058e"
+"dascore.io.index.planned.PlanResolver._stamp" = "70b4d578ff1ee97cbe215357497fc7b8"
+"dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "6cd47d83e01bd50d0748b26dc69b9c35"
+
 ["crates/daso3-py/src/spool/chunk.rs"]
 "dascore.core.spool.Spool.chunk" = "1a200bf8a863a027254516396e62a8df"
 "dascore.core.spool.Spool._read_coord" = "d56466fc186c96e10b989891ad4636a7"

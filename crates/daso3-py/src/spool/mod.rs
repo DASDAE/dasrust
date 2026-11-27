@@ -5,6 +5,7 @@
 
 pub(crate) mod backend;
 pub mod chunk;
+mod cut;
 mod directory;
 mod fill;
 mod frame;
@@ -337,7 +338,25 @@ impl State {
         };
         let (frame, clobbered) = frame::frame(py, &rels)?;
         self.warn_collided(py, clobbered)?;
+        frame::stamped(py, &frame, &self.stamped(py))?;
         Ok(self.frame.get_or_init(|| frame.unbind()).bind(py).clone())
+    }
+
+    /// The attrs a cut stated on the rows, which the frame types as the
+    /// cut does: a plan's own and those of the spool it plans over, and
+    /// those every part of a union states.
+    pub fn stamped(&self, py: Python<'_>) -> Vec<String> {
+        match &self.source {
+            Source::Plan(p) => p.stamped(py),
+            Source::Union(u) => {
+                let mut parts = u.parts.iter().map(|(p, _)| p.get().stamped(py));
+                let first = parts.next().unwrap_or_default();
+                parts.fold(first, |all, part| {
+                    all.into_iter().filter(|x| part.contains(x)).collect()
+                })
+            }
+            Source::Directory(_) | Source::Live(_) => vec![],
+        }
     }
 
     /// The presented rows as dascore's frame holds them: the attrs named
@@ -439,10 +458,18 @@ fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
 
 /// A new spool of the spool's class holding this state, on its backend.
 fn spool_of<'py>(like: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, PyAny>> {
+    spool_holding(like, Bound::new(like.py(), state)?)
+}
+
+/// A new spool of the spool's class holding a state made already.
+fn spool_holding<'py>(
+    like: &Bound<'py, PyAny>,
+    state: Bound<'py, State>,
+) -> PyResult<Bound<'py, PyAny>> {
     let py = like.py();
     let cls = like.get_type();
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (&cls,))?;
-    out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
+    out.setattr(pyo3::intern!(py, "_state"), state)?;
     backend::keep(like, out)
 }
 
@@ -509,6 +536,7 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "map": iterate::spool_map,
         "get_gaps": report::get_gaps,
         "chunk": chunk::spool_chunk,
+        "cut": cut::spool_cut,
         "concatenate": chunk::spool_concatenate,
         "__add__": union::spool_add,
         "__eq__": union::spool_eq,
@@ -987,7 +1015,7 @@ fn by_position<'py>(
 }
 
 /// A spec keeping these ids, in this order, over the state's own.
-fn with_ids(s: &State, ids: Vec<i64>) -> Spec {
+pub(super) fn with_ids(s: &State, ids: Vec<i64>) -> Spec {
     let mut spec = s.view.spec.clone();
     spec.ids = Some(Arc::new(ids));
     spec

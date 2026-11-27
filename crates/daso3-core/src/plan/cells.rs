@@ -185,7 +185,8 @@ pub enum Key {
 }
 
 impl Key {
-    fn num(x: f64) -> Key {
+    /// A number's key: NaN is missing, and -0 is 0.
+    pub fn num(x: f64) -> Key {
         if x.is_nan() {
             Key::Missing
         } else if x == 0.0 {
@@ -195,7 +196,8 @@ impl Key {
         }
     }
 
-    fn text(s: Option<&str>) -> Key {
+    /// A text's key: none, or empty, is missing.
+    pub fn text(s: Option<&str>) -> Key {
         match s {
             None | Some("") => Key::Missing,
             Some(s) => Key::Str(Arc::from(s)),

@@ -1,0 +1,739 @@
+//! `Spool.cut`: one lazy patch per window, its pieces joined across the
+//! patches it reaches as `chunk` joins them (dascore's `Spool.cut`). Each
+//! group of rows holding the same dimensions is cut into pieces along the
+//! dimension its rows start in the most places, an earlier row owning the
+//! samples it shares with a later one (rule 6); the first pass joins the
+//! pieces of a window alike on every other dimension straight from their
+//! sources, and each later pass, along another dimension, joins what the
+//! one before made. Outputs state their window and come in window order.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use arrow_array::Array;
+use daso3_core::plan::cells::{Key, envelope_values, frame_columns};
+use daso3_core::plan::chunk::{Conflict, Member, Plan, policed};
+use daso3_core::plan::cut::{self, STAMPS, Stamp};
+use daso3_core::plan::windows::{self as core_windows, Piece};
+use daso3_core::relation::Relation;
+use daso3_core::relation::defs::Bound as End;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyString, PyTuple};
+
+use super::chunk::{Over, merge_plan, over, presented, unemptied};
+use super::report::{config_kinds, source_runs};
+use super::windows::{Layer, Pieces, layer, pieces};
+use super::{Source, State, spool_holding, spool_of, state, with_ids};
+use crate::errors::dascore;
+use crate::py::Maybe;
+
+/// One window: per dimension it bounds, its bounds as given.
+type Window<'py> = Vec<(String, Bound<'py, PyAny>)>;
+
+/// The attrs a cut's windows state, each by name, one value per window.
+type Stamps = Vec<(&'static str, Stamp)>;
+
+/// A join pass: the rows it plans over, its plan, the options its outputs
+/// merge with, and each row's window.
+type Pass = (Over, Plan, Option<Py<PyDict>>, Vec<usize>);
+
+/// Return one lazy patch per window, from explicit windows or annotations.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#cut>.
+#[pyfunction]
+#[pyo3(signature = (spool, annotations = None, /, *, tolerance = None, max_shift = None, conflict = Maybe::Omitted, **kwargs))]
+pub fn spool_cut<'py>(
+    spool: &Bound<'py, PyAny>,
+    annotations: Option<Bound<'py, PyAny>>,
+    tolerance: Option<Bound<'py, PyAny>>,
+    max_shift: Option<Bound<'py, PyAny>>,
+    conflict: Maybe<'py>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let s = state(spool)?;
+    s.get().check(py)?;
+    let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    let rel = s.get().framed_rows(py)?;
+    let groups = groups(&rel);
+    let mut present: Vec<String> = groups.iter().flat_map(|(h, _)| h.clone()).collect();
+    present.sort();
+    present.dedup();
+    let annotations = annotations.filter(|a| !a.is_none());
+    if let Some(a) = &annotations
+        && !a.is_instance(python!(py, "dascore", "AnnotationSet")?)?
+    {
+        let msg = "cut's windows are keywords, eg cut(time=windows); its only positional \
+                   argument is an annotation set.";
+        return Err(dascore(py, "ParameterError", msg));
+    }
+    let (windows, stamps) = match &annotations {
+        None => {
+            let windows = window_rows(py, &kwargs, &present)?;
+            let rows = (0..windows.len() as i64).map(Some).collect();
+            (windows, vec![("window", Stamp::Num(rows))])
+        }
+        Some(a) => annotation_windows(py, a, &present, &kwargs)?,
+    };
+    let conflict = conflict.or(PyString::new(py, "raise").into_any());
+    python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
+    // a cut replaces every cut label: its own kind's, and the other's blank
+    let own = |x: &&str| stamps.iter().any(|(n, _)| n == x);
+    let blank = STAMPS
+        .into_iter()
+        .filter(|x| !own(x) && rel.frames_attr(x))
+        .collect();
+    let cut = Cut {
+        windows,
+        stamps,
+        blank,
+        tolerance,
+        max_shift,
+        conflict,
+    };
+    let mut parts = vec![];
+    for (have, rows) in &groups {
+        let asks: Vec<usize> = (0..cut.windows.len())
+            .filter(|&w| cut.windows[w].iter().all(|(d, _)| have.contains(d)))
+            .collect();
+        if asks.is_empty() {
+            continue;
+        }
+        let part = match rows.len() == rel.len() {
+            true => s.clone(),
+            false => {
+                let ids = rows.iter().map(|&i| rel.rows.patch_row.value(i)).collect();
+                Bound::new(py, s.get().derive(py, with_ids(s.get(), ids), None))?
+            }
+        };
+        parts.extend(cut.group(py, &part, have, &asks)?);
+    }
+    let spools: Vec<_> = parts
+        .iter()
+        .map(|p| spool_holding(spool, p.state.bind(py).clone()))
+        .collect::<PyResult<_>>()?;
+    let out = match spools.as_slice() {
+        [] => return spool_of(spool, cut.empty(py, &s, &rel)?),
+        [one] => one.clone(),
+        many => super::union::union_of(&spool.get_type().into_any(), many)?,
+    };
+    cut.ordered(py, &out, &parts, &rel, &present)
+}
+
+/// The rows by the dimensions they hold, sorted by name, in the order
+/// each set is first held.
+fn groups(rel: &Relation) -> Vec<(Vec<String>, Vec<usize>)> {
+    let mut out: Vec<(Vec<String>, Vec<usize>)> = vec![];
+    for i in 0..rel.len() {
+        let dims = rel.rows.dims.is_valid(i).then(|| rel.rows.dims.value(i));
+        let mut have: Vec<String> = dims.unwrap_or("").split(',').map(String::from).collect();
+        have.retain(|d| !d.is_empty());
+        have.sort();
+        match out.iter_mut().find(|(h, _)| *h == have) {
+            Some((_, rows)) => rows.push(i),
+            None => out.push((have, vec![i])),
+        }
+    }
+    out
+}
+
+/// Explicit windows, one per row of the `(n, 2)` arrays, each bounding the
+/// dimensions it is not open on, other forms refused (`_window_rows`).
+fn window_rows<'py>(
+    py: Python<'py>,
+    kwargs: &Bound<'py, PyDict>,
+    present: &[String],
+) -> PyResult<Vec<Window<'py>>> {
+    let ranges = python!(py, "dascore.utils.explicit_ranges", "explicit_windows")?
+        .call1((kwargs,))?
+        .cast_into::<PyDict>()?;
+    let mut got = vec![];
+    for k in kwargs.keys() {
+        if !ranges.contains(&k)? {
+            got.push(k.str()?.to_string());
+        }
+    }
+    if kwargs.is_empty() || !got.is_empty() {
+        let lead = "cut takes an annotation set or (n, 2) windows, eg time=[[start, stop]]";
+        let msg = match got.is_empty() {
+            true => format!("{lead}; got no windows."),
+            false => format!(
+                "{lead}; {} is not an (n, 2) array (wrap one range as [[start, stop]]).",
+                got.join(", ")
+            ),
+        };
+        return Err(dascore(py, "ParameterError", msg));
+    }
+    let mut windows: Vec<Window<'py>> = vec![];
+    for (name, r) in ranges.iter() {
+        let name: String = name.extract()?;
+        for (k, row) in r.getattr("rows")?.try_iter()?.enumerate() {
+            let row = row?;
+            if windows.len() <= k {
+                windows.push(vec![]);
+            }
+            if !(row.get_item(0)?.is_none() && row.get_item(1)?.is_none()) {
+                windows[k].push((name.clone(), row));
+            }
+        }
+    }
+    let mut lacking: Vec<&str> = windows
+        .iter()
+        .flatten()
+        .map(|(d, _)| d.as_str())
+        .filter(|d| !present.iter().any(|x| x == d))
+        .collect();
+    lacking.sort();
+    lacking.dedup();
+    if !present.is_empty() && !lacking.is_empty() {
+        let msg = format!(
+            "cut windows bound dimensions only; no patch has {} as a dimension (Spool.select \
+             takes other coordinates).",
+            daso3_core::values::text::py_list(&lacking)
+        );
+        return Err(dascore(py, "ParameterError", msg));
+    }
+    Ok(windows)
+}
+
+/// An annotation set's windows and their stamps (IN-b).
+fn annotation_windows<'py>(
+    py: Python<'py>,
+    _annotations: &Bound<'py, PyAny>,
+    _present: &[String],
+    _pads: &Bound<'py, PyDict>,
+) -> PyResult<(Vec<Window<'py>>, Stamps)> {
+    Err(dascore(
+        py,
+        "ParameterError",
+        "cut by annotations is not built yet.",
+    ))
+}
+
+/// A cut's request: its windows, what each states, and how pieces join.
+struct Cut<'py> {
+    windows: Vec<Window<'py>>,
+    stamps: Stamps,
+    /// The other kind's stamps the rows held, which the cut blanks.
+    blank: Vec<&'static str>,
+    tolerance: Option<Bound<'py, PyAny>>,
+    max_shift: Option<Bound<'py, PyAny>>,
+    conflict: Bound<'py, PyAny>,
+}
+
+/// A layer of a group's cut: its spool state, and each output's window.
+struct Made {
+    state: Py<State>,
+    windows: Vec<usize>,
+}
+
+/// What a join plans over: the rows, its frame's candidates, where the
+/// rows' samples count from, the dimensions whose identities are stale,
+/// and each row's window.
+struct Joining<'a> {
+    rel: &'a Relation,
+    cands: &'a Relation,
+    starts: &'a [daso3_core::plan::along::Origin],
+    trimmed: &'a [String],
+    windows: &'a [usize],
+}
+
+impl<'py> Cut<'py> {
+    /// The window `w` bounds `dim`.
+    fn bounds(&self, w: usize, dim: &str) -> bool {
+        self.windows[w].iter().any(|(d, _)| d == dim)
+    }
+
+    /// Each of these windows' stamps as a row's, the blanked ones too.
+    fn columns(&self, of: &[usize]) -> Vec<(&str, Stamp)> {
+        let mut out: Vec<(&str, Stamp)> = self
+            .stamps
+            .iter()
+            .map(|(name, values)| {
+                let picked = match values {
+                    Stamp::Num(v) => Stamp::Num(of.iter().map(|&w| v[w]).collect()),
+                    Stamp::Str(v) => Stamp::Str(of.iter().map(|&w| v[w].clone()).collect()),
+                };
+                (*name, picked)
+            })
+            .collect();
+        for name in &self.blank {
+            let blank = match *name {
+                "feature_id" => Stamp::Str(vec![None; of.len()]),
+                _ => Stamp::Num(vec![None; of.len()]),
+            };
+            out.push((*name, blank));
+        }
+        out
+    }
+
+    /// What a layer of the cut holds beyond its plan.
+    fn layered(&self, merge: Option<Py<PyDict>>) -> PyResult<Layer> {
+        let own = self.stamps.iter().map(|(n, _)| *n);
+        Ok(Layer {
+            conflict: Some(Conflict::named(&self.conflict.extract::<String>()?)),
+            merge,
+            stamps: own
+                .chain(self.blank.iter().copied())
+                .map(String::from)
+                .collect(),
+        })
+    }
+
+    /// The cut of one group of rows, holding the dimensions `have`, by
+    /// the windows `asks`; None where no window holds a sample of them.
+    fn group(
+        &self,
+        py: Python<'py>,
+        s: &Bound<'py, State>,
+        have: &[String],
+        asks: &[usize],
+    ) -> PyResult<Option<Made>> {
+        let (over, mut reads) = unemptied(py, s, presented(py, s, &have[0])?)?;
+        let bounded: Vec<usize> = have
+            .iter()
+            .map(|x| asks.iter().filter(|&&w| self.bounds(w, x)).count())
+            .collect();
+        let main = &have[cut::main_dim(&over.rel, have, &bounded)];
+        let mut names = vec![main.clone()];
+        names.extend(have.iter().filter(|x| *x != main).cloned());
+        // pieces never span a hole: rows are cut between their runs first
+        let (over, held) = segmented(py, s.get(), over, &names)?;
+        let found = PyDict::new(py);
+        let ranges = python!(py, "dascore.utils.explicit_ranges", "ExplicitRanges")?;
+        let open = PyTuple::new(py, [py.None(), py.None()])?.into_any();
+        for x in &names {
+            let rows = asks.iter().map(|&w| {
+                let bound = self.windows[w].iter().find(|(d, _)| d == x);
+                bound.map_or(open.clone(), |(_, b)| b.clone())
+            });
+            found.set_item(x, ranges.call1((PyTuple::new(py, rows)?,))?)?;
+        }
+        let cands = over.cands.clone();
+        let own = |rel: &Relation, dims: &[core_windows::Dim], pieces: &mut Vec<Piece>| {
+            self.owned(py, &cands, (rel, &names), &dims[0].spans, pieces)
+        };
+        let mut made = pieces(py, s.get(), over, &mut reads, &names, &found, own)?;
+        made.trimmed.extend(held);
+        if made.pieces.is_empty() {
+            return Ok(None);
+        }
+        let mut out = self.first_pass(py, s, &made, asks)?;
+        // a later pass joins pieces alike only once the one before joined
+        let mut passes = names.clone();
+        let mut num = 1;
+        while num < passes.len() {
+            let dim = passes[num].clone();
+            let prev = out.state.bind(py).clone();
+            if let Some((next, joined)) = self.pass(py, &prev, &out.windows, &names, &dim)? {
+                if joined {
+                    let again: Vec<String> = have
+                        .iter()
+                        .filter(|x| **x != dim && !passes[num + 1..].contains(x))
+                        .cloned()
+                        .collect();
+                    passes.extend(again);
+                }
+                out = next;
+            }
+            num += 1;
+        }
+        Ok(Some(out))
+    }
+
+    /// Each window's pieces cut to the samples their rows own along the
+    /// first dimension: where rows a window reaches overlap, an earlier
+    /// row's samples are its own (`_owned`), as a merge of the rows judges.
+    fn owned(
+        &self,
+        py: Python<'py>,
+        cands: &Relation,
+        (rel, names): (&Relation, &[String]),
+        spans: &[bool],
+        pieces: &mut Vec<Piece>,
+    ) -> PyResult<()> {
+        let main = &names[0];
+        // windows reaching the same rows share their judgement
+        let mut reach: HashMap<usize, Vec<usize>> = HashMap::new();
+        for p in pieces.iter() {
+            reach.entry(p.window).or_default().push(p.row);
+        }
+        let mut sets: HashMap<(Vec<usize>, bool), Vec<usize>> = HashMap::new();
+        for (w, rows) in reach.into_iter().filter(|(_, r)| r.len() > 1) {
+            sets.entry((rows, spans[w])).or_default().push(w);
+        }
+        let envelope = |i: usize| core_windows::envelope(rel, main, i);
+        let mut owned: HashMap<(usize, usize), Option<(End, End)>> = HashMap::new();
+        for ((rows, spanned), windows) in sets {
+            if !cut::overlapping(rows.iter().filter_map(|&i| envelope(i)).collect()) {
+                continue;
+            }
+            let keep: Vec<bool> = (0..rel.len()).map(|i| rows.contains(&i)).collect();
+            let mut group = kinds_of(py, rel, cands)?;
+            group.extend(alike(names, main));
+            let shift = (!spanned).then(|| self.max_shift.clone()).flatten();
+            let starts = vec![daso3_core::plan::along::Origin::Unknown; rel.len()];
+            let (plan, _) = merge_plan(
+                py,
+                (&cut::among(rel, &keep), cands),
+                (main, &starts, &[]),
+                (&group, &self.conflict),
+                (None, shift),
+            )?;
+            let mut kept: HashMap<usize, (End, End)> = HashMap::new();
+            for m in &plan.members {
+                let (lo, hi) = in_own_units(py, rel, main, m)?;
+                let e = kept.entry(m.row).or_insert((lo.clone(), hi.clone()));
+                (e.0, e.1) = (e.0.clone().min(lo), e.1.clone().max(hi));
+            }
+            for (&w, &i) in windows
+                .iter()
+                .flat_map(|w| rows.iter().map(move |i| (w, i)))
+            {
+                owned.insert((w, i), kept.get(&i).cloned());
+            }
+        }
+        pieces.retain_mut(|p| {
+            let Some(own) = owned.get(&(p.window, p.row)) else {
+                return true;
+            };
+            let Some((lo, hi)) = own.clone() else {
+                return false;
+            };
+            let cut = match p.cuts[0].clone() {
+                Some((a, b)) => (a.max(lo), b.min(hi)),
+                None if Some((lo.clone(), hi.clone())) == envelope(p.row) => return true,
+                None => (lo, hi),
+            };
+            let kept = cut.0 <= cut.1;
+            p.cuts[0] = Some(cut);
+            kept
+        });
+        Ok(())
+    }
+
+    /// The pieces as one plan from their sources: each window's joined
+    /// along the first dimension where alike on the others, else alone.
+    /// The join is planned over the pieces as outputs, which state each
+    /// its slice of its row's grid, then made of their rows (`_composed`).
+    fn first_pass(
+        &self,
+        py: Python<'py>,
+        s: &Bound<'py, State>,
+        made: &Pieces,
+        asks: &[usize],
+    ) -> PyResult<Made> {
+        let main = &made.names[0];
+        let of: Vec<usize> = made.pieces.iter().map(|p| asks[p.window]).collect();
+        let rel = cut::stamped(made.cut.clone(), &self.columns(&of));
+        let policed = policed(&rel, &made.over.cands, main);
+        let alone = core_windows::plan(&rel, main, &made.first, policed);
+        let at = (&made.over, made.rows.as_slice());
+        let trims = (main.as_str(), made.later(), &made.trimmed);
+        let pieces = layer(
+            py,
+            s,
+            at,
+            trims.clone(),
+            rel.clone(),
+            alone.clone(),
+            self.layered(None)?,
+        )?;
+        let pieces = Bound::new(py, pieces)?;
+        let Some((_, mut plan, merge, _)) = self.planned(py, &pieces, &of, &made.names, main)?
+        else {
+            return Ok(Made {
+                state: pieces.unbind(),
+                windows: of,
+            });
+        };
+        // each member is its piece's row, cut along the join as planned
+        for m in plan.members.iter_mut() {
+            let piece = &alone.members[m.row];
+            m.modified |= piece.modified;
+            m.units = m.units.clone().or_else(|| piece.units.clone());
+        }
+        let windows = outputs_windows(&plan, &of);
+        let state = layer(py, s, at, trims, rel, plan, self.layered(merge)?)?;
+        Ok(Made {
+            state: Bound::new(py, state)?.unbind(),
+            windows,
+        })
+    }
+
+    /// The pass along `dim` over what the one before made: None where no
+    /// two of its outputs can join; with the new layer, whether it joined
+    /// any.
+    fn pass(
+        &self,
+        py: Python<'py>,
+        prev: &Bound<'py, State>,
+        windows: &[usize],
+        names: &[String],
+        dim: &str,
+    ) -> PyResult<Option<(Made, bool)>> {
+        let Some((over, plan, merge, of)) = self.planned(py, prev, windows, names, dim)? else {
+            return Ok(None);
+        };
+        let rel = over.rel.clone();
+        let joined = plan.outputs.len() < rel.len();
+        let windows = outputs_windows(&plan, &of);
+        let rows: Vec<usize> = (0..rel.len()).collect();
+        let none = HashSet::new();
+        let at = (&over, rows.as_slice());
+        let with = self.layered(merge)?;
+        let state = layer(
+            py,
+            prev,
+            at,
+            (dim, vec![], &none),
+            (*rel).clone(),
+            plan,
+            with,
+        )?;
+        let made = Made {
+            state: Bound::new(py, state)?.unbind(),
+            windows,
+        };
+        Ok(Some((made, joined)))
+    }
+
+    /// The join along `dim` of the outputs of `prev`, each of the window
+    /// `windows` gives it: the rows planned over, the plan, the options
+    /// its outputs merge with, and each row's window; None where no two
+    /// rows can join.
+    fn planned(
+        &self,
+        py: Python<'py>,
+        prev: &Bound<'py, State>,
+        windows: &[usize],
+        names: &[String],
+        dim: &str,
+    ) -> PyResult<Option<Pass>> {
+        let (over, _) = over(py, prev, dim)?;
+        let rel = over.rel.clone();
+        let of: Vec<usize> = (0..rel.len())
+            .map(|i| windows[(rel.rows.patch_row.value(i) - 1) as usize])
+            .collect();
+        let trimmed: Vec<String> = over.trimmed(py, prev.get())?.into_iter().collect();
+        let at = Joining {
+            rel: &rel,
+            cands: &over.cands,
+            starts: &over.starts,
+            trimmed: &trimmed,
+            windows: &of,
+        };
+        let Some((plan, merge)) = self.joined(py, &at, names, dim)? else {
+            return Ok(None);
+        };
+        Ok(Some((over, plan, merge, of)))
+    }
+
+    /// The plan joining the rows of one window alike on every dimension
+    /// but `dim` along it, the caller's seam options applying to windows
+    /// bounding it, the rest each its own output (`_joined`); None where
+    /// no two rows can join. With it, the options its outputs merge with,
+    /// the first part's, as dascore's stacked plan keeps them.
+    fn joined(
+        &self,
+        py: Python<'py>,
+        at: &Joining<'_>,
+        names: &[String],
+        dim: &str,
+    ) -> PyResult<Option<(Plan, Option<Py<PyDict>>)>> {
+        let rel = at.rel;
+        let alike = alike(names, dim);
+        let columns: Vec<Vec<Key>> = alike
+            .iter()
+            .map(|c| envelope_values(rel, c, None, true).unwrap_or_default())
+            .collect();
+        let keys: Vec<Vec<Key>> = (0..rel.len())
+            .map(|i| {
+                let ends = columns
+                    .iter()
+                    .map(|c| c.get(i).cloned().unwrap_or(Key::Missing));
+                std::iter::once(Key::Ticks(at.windows[i] as i64, false))
+                    .chain(ends)
+                    .collect()
+            })
+            .collect();
+        let many = cut::shared(&keys);
+        if !many.iter().any(|x| *x) {
+            return Ok(None);
+        }
+        let mut group = kinds_of(py, rel, at.cands)?;
+        group.extend(
+            self.stamps
+                .iter()
+                .map(|(n, _)| n.to_string())
+                .filter(|n| rel.frames_attr(n)),
+        );
+        group.extend(alike);
+        group.extend(others(names, dim).iter().map(|x| format!("{x}_step")));
+        let (mut plans, mut merge) = (vec![], None);
+        for bounding in [true, false] {
+            let keep: Vec<bool> = (0..rel.len())
+                .map(|i| many[i] && self.bounds(at.windows[i], dim) == bounding)
+                .collect();
+            if !keep.contains(&true) {
+                continue;
+            }
+            let seams = match bounding {
+                true => (self.tolerance.clone(), self.max_shift.clone()),
+                false => (None, None),
+            };
+            let rows = (&cut::among(rel, &keep), at.cands);
+            let options = (dim, at.starts, at.trimmed);
+            let grouping = (group.as_slice(), &self.conflict);
+            let unit_error = python!(py, "dascore.exceptions", "UnitError")?;
+            let (plan, options) = match merge_plan(py, rows, options, grouping, seams.clone()) {
+                // a tolerance with units joins dimensions of its kind only
+                Err(e) if seams.0.is_some() && e.is_instance(py, unit_error) => {
+                    merge_plan(py, rows, options, grouping, (None, seams.1))?
+                }
+                x => x?,
+            };
+            merge.get_or_insert(options.unbind());
+            plans.push(plan);
+        }
+        let rest: Vec<bool> = many.iter().map(|x| !x).collect();
+        if rest.contains(&true) {
+            let policed = policed(rel, at.cands, dim);
+            let alone = core_windows::plan(rel, dim, &vec![None; rel.len()], policed);
+            plans.push(cut::only(alone, &rest));
+        }
+        Ok(Some((cut::stacked(plans), merge)))
+    }
+
+    /// No output, the stamps' columns stated all the same.
+    fn empty(&self, py: Python<'py>, s: &Bound<'py, State>, rel: &Relation) -> PyResult<State> {
+        let none = rel.take(&[]);
+        let plan = core_windows::plan(&none, "", &[], vec![]);
+        let over = presented(py, s, "")?.taking(&[]);
+        let at = (&over, &[][..]);
+        layer(
+            py,
+            s,
+            at,
+            ("", vec![], &HashSet::new()),
+            none,
+            plan,
+            self.layered(None)?,
+        )
+    }
+
+    /// The spool's outputs in window order, each window's in the order of
+    /// their least labels along the dimensions starting in the most places.
+    fn ordered(
+        &self,
+        py: Python<'py>,
+        out: &Bound<'py, PyAny>,
+        parts: &[Made],
+        rel: &Relation,
+        present: &[String],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let s = state(out)?;
+        let got = s.get().framed_rows(py)?;
+        let at = |rows: &Relation, i: usize| (rows.rows.patch_row.value(i) - 1) as usize;
+        let rank: Vec<usize> = (0..got.len())
+            .map(|i| match &s.get().source {
+                Source::Union(u) => {
+                    let o = u.origins[at(&got, i)];
+                    parts[o.part].windows[at(&u.parts[o.part].1, o.row)]
+                }
+                _ => parts[0].windows[at(&got, i)],
+            })
+            .collect();
+        let mut dims: Vec<(usize, &String)> = present
+            .iter()
+            .map(|x| (cut::distinct_starts(rel, x), x))
+            .collect();
+        dims.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        let dims: Vec<String> = dims.into_iter().map(|(_, x)| x.clone()).collect();
+        let order = cut::ranked(&got, &rank, &dims);
+        if order.iter().enumerate().all(|(k, &i)| k == i) {
+            return Ok(out.clone());
+        }
+        let ids = order.iter().map(|&i| got.rows.patch_row.value(i)).collect();
+        spool_of(out, s.get().derive(py, with_ids(s.get(), ids), None))
+    }
+}
+
+/// The rows cut between the runs they hold along each of `names`, and
+/// the dimensions that cut.
+fn segmented(
+    py: Python<'_>,
+    s: &State,
+    mut over: Over,
+    names: &[String],
+) -> PyResult<(Over, HashSet<String>)> {
+    let mut held = HashSet::new();
+    for x in names {
+        let runs = source_runs(py, s, &over.rel, x)?;
+        let segments = cut::segments(&over.rel, x, &runs);
+        if segments.iter().all(|(_, c)| c.is_none()) {
+            continue;
+        }
+        let (positions, cuts): (Vec<usize>, Vec<_>) = segments.into_iter().unzip();
+        over = over.taking(&positions);
+        over.rel = Arc::new(core_windows::narrowed((*over.rel).clone(), x, &cuts));
+        held.insert(x.clone());
+    }
+    Ok((over, held))
+}
+
+/// A member's ends in its row's own units, which a plan may state in
+/// others.
+fn in_own_units(py: Python<'_>, rel: &Relation, name: &str, m: &Member) -> PyResult<(End, End)> {
+    let own = rel
+        .coords_named(name)
+        .find(|c| c.held(m.row) && c.units.is_valid(m.row))
+        .map(|c| c.units.value(m.row));
+    match (own, m.units.as_deref(), &m.lo, &m.hi) {
+        (Some(to), Some(from), End::Num(lo), End::Num(hi)) if to != from => {
+            let back = |x: f64| -> PyResult<End> {
+                let value = x.into_pyobject(py)?.into_any();
+                Ok(End::Num(
+                    super::report::convert(py, &value, to, from)?.extract()?,
+                ))
+            };
+            Ok((back(*lo)?, back(*hi)?))
+        }
+        _ => Ok((m.lo.clone(), m.hi.clone())),
+    }
+}
+
+/// Each output's window: its first member's.
+fn outputs_windows(plan: &Plan, of: &[usize]) -> Vec<usize> {
+    let at: HashMap<i64, usize> = plan
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(j, o)| (o.id, j))
+        .collect();
+    let mut out: Vec<Option<usize>> = vec![None; plan.outputs.len()];
+    for m in &plan.members {
+        out[at[&m.output]].get_or_insert(of[m.row]);
+    }
+    out.into_iter().map(|w| w.unwrap_or_default()).collect()
+}
+
+/// The kinds of patch the config names, where the frame holds them.
+fn kinds_of(py: Python<'_>, rel: &Relation, cands: &Relation) -> PyResult<Vec<String>> {
+    let columns = frame_columns(rel, cands);
+    let (kinds, _) = config_kinds(py)?;
+    Ok(kinds.into_iter().filter(|k| columns.contains(k)).collect())
+}
+
+/// Every dimension but `dim`, by name.
+fn others<'a>(names: &'a [String], dim: &str) -> Vec<&'a String> {
+    let mut out: Vec<&String> = names.iter().filter(|x| *x != dim).collect();
+    out.sort();
+    out
+}
+
+/// The envelope columns of every dimension but `dim`.
+fn alike(names: &[String], dim: &str) -> Vec<String> {
+    let ends = |x: &&String| [format!("{x}_min"), format!("{x}_max")];
+    others(names, dim).iter().flat_map(ends).collect()
+}

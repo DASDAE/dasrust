@@ -716,3 +716,25 @@ fn attr_object<'py>(
         AttrValues::Ticks(v) => python!(py, "pandas", "Timedelta")?.call1((v.value(i),))?,
     })
 }
+
+/// The frame's columns of the attrs a cut stated typed as the cut types
+/// them: a row's window or annotation a nullable integer, its feature
+/// text; a column no row states is held all the same.
+pub fn stamped(py: Python<'_>, frame: &Bound<'_, PyAny>, names: &[String]) -> PyResult<()> {
+    let n = frame.len()?;
+    for name in names {
+        let dtype = match name.as_str() {
+            "feature_id" => "str",
+            _ => "Int64",
+        };
+        let column = match frame.call_method1("get", (name,))? {
+            c if !c.is_none() => c,
+            _ if dtype == "str" => objects(py, vec![PyString::new(py, "").into_any(); n])?,
+            _ => objects(py, vec![py.None().into_bound(py); n])?,
+        };
+        let typed = python!(py, "pandas", "array")?
+            .call((column,), Some(&[("dtype", dtype)].into_py_dict(py)?))?;
+        frame.set_item(name, typed)?;
+    }
+    Ok(())
+}

@@ -99,7 +99,28 @@ pub fn source<'py>(
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
             let d = &rel.rows.dtype;
             let dtype = d.is_valid(i).then(|| d.value(i));
-            super::chunk::load_output(py, planned, output, dtype, hints)
+            let patch = super::chunk::load_output(py, planned, output, dtype, hints)?;
+            // a cut's outputs, and a plan's over them, state what their rows do
+            let stamped = planned.stamped(py);
+            if stamped.is_empty() {
+                return Ok(patch);
+            }
+            // as the plan's own row of the output states them
+            let outputs = s.view.base.candidates(&[], None);
+            let outputs = outputs.map_err(|e| crate::errors::to_py(py, e, None))?;
+            let id = output as i64 + 1;
+            let ids = &outputs.rows.patch_row;
+            let at = match output < ids.len() && ids.value(output) == id {
+                true => output,
+                false => (0..ids.len())
+                    .find(|&k| ids.value(k) == id)
+                    .expect("its own row"),
+            };
+            let attrs = PyDict::new(py);
+            for name in &stamped {
+                attrs.set_item(name, stated(py, &outputs, name, at)?)?;
+            }
+            patch.call_method("update_attrs", (), Some(&attrs))
         }
         Source::Live(live) => {
             let path = rel.rows.source_path.value(i);
@@ -120,6 +141,32 @@ pub fn source<'py>(
             read(py, s, dir, rel, i, hints.unwrap_or(&none))
         }
     }
+}
+
+/// The value of a cut's attr row `i` states: a number as an integer, text
+/// as given (blank text empty), None where blank.
+fn stated<'py>(
+    py: Python<'py>,
+    rel: &Relation,
+    name: &str,
+    i: usize,
+) -> PyResult<Bound<'py, PyAny>> {
+    use daso3_core::relation::AttrValues;
+    for a in rel.attrs_named(name) {
+        match &a.values {
+            AttrValues::Num(v) if v.is_valid(i) && !v.value(i).is_nan() => {
+                return Ok((v.value(i) as i64).into_pyobject(py)?.into_any());
+            }
+            AttrValues::Str(v) if v.is_valid(i) => {
+                return Ok(pyo3::types::PyString::new(py, v.value(i)).into_any());
+            }
+            _ => {}
+        }
+    }
+    Ok(match name {
+        "feature_id" => pyo3::types::PyString::new(py, "").into_any(),
+        _ => py.None().into_bound(py),
+    })
 }
 
 /// A file row read with read hints: natively where a kernel reads it and

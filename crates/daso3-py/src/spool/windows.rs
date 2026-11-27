@@ -18,7 +18,7 @@ use daso3_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Planned, presented, unemptied, value_of};
+use super::chunk::{Over, Planned, presented, unemptied, value_of};
 use super::union::token;
 use super::{Source, State, spool_of, state};
 use crate::errors::dascore;
@@ -137,7 +137,7 @@ fn end_of(x: &Bound<'_, PyAny>, family: Family) -> PyResult<End> {
 
 /// One windowed dimension over the rows: its family checked, each window
 /// put in each row's units (`_window_edges`).
-fn dim<'py>(
+pub(super) fn dim<'py>(
     py: Python<'py>,
     rel: &daso3_core::relation::Relation,
     name: &str,
@@ -209,10 +209,10 @@ fn dim<'py>(
 }
 
 /// Each piece's bounds on a coordinate, where it cuts its row.
-type Cuts = Vec<Option<(End, End)>>;
+pub(super) type Cuts = Vec<Option<(End, End)>>;
 
 /// The dimensions a cut narrows.
-type Dims = HashSet<String>;
+pub(super) type Dims = HashSet<String>;
 
 /// Whether row `i` holds `name` as a dimension.
 fn is_dim(rel: &daso3_core::relation::Relation, i: usize, name: &str) -> bool {
@@ -223,11 +223,59 @@ fn is_dim(rel: &daso3_core::relation::Relation, i: usize, name: &str) -> bool {
 /// The pieces' plan over the rows `s` presents (`window_plan`).
 fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> PyResult<State> {
     let names: Vec<String> = found.keys().extract()?;
-    let name = names[0].clone();
-    let (over, mut reads) = unemptied(py, s, presented(py, s, &name)?)?;
+    let (over, mut reads) = unemptied(py, s, presented(py, s, &names[0])?)?;
+    let made = pieces(py, s.get(), over, &mut reads, &names, found, |_, _, _| {
+        Ok(())
+    })?;
+    let policed = daso3_core::plan::chunk::policed(&made.cut, &made.over.cands, &names[0]);
+    let plan = windows::plan(&made.cut, &names[0], &made.first, policed);
+    let at = (&made.over, made.rows.as_slice());
+    let trims = (names[0].as_str(), made.later(), &made.trimmed);
+    layer(py, s, at, trims, made.cut.clone(), plan, Layer::default())
+}
+
+/// Each window's pieces of the rows `over` holds, cut to the samples each
+/// row holds there.
+pub(super) struct Pieces {
+    pub over: Over,
+    pub names: Vec<String>,
+    pub pieces: Vec<windows::Piece>,
+    /// The row each piece is cut from.
+    pub rows: Vec<usize>,
+    /// One row per piece, its envelope narrowed on the windowed dimensions
+    /// but the first.
+    pub cut: daso3_core::relation::Relation,
+    /// Each piece's bounds on the first dimension, where it cuts its row.
+    pub first: Cuts,
+    /// The dimensions a cut narrows.
+    pub trimmed: Dims,
+}
+
+impl Pieces {
+    /// The windowed dimensions besides the first a piece is cut on.
+    pub fn later(&self) -> Vec<String> {
+        let mut out = self.names.clone();
+        out.remove(0);
+        out.retain(|x| self.trimmed.contains(x));
+        out
+    }
+}
+
+/// The windows `found` holds paired with the rows of `over` they reach,
+/// `own` given the pairs before they are cut to their samples, each piece
+/// then cut to what its row holds, read where the index has no grid.
+pub(super) fn pieces(
+    py: Python<'_>,
+    s: &State,
+    over: Over,
+    reads: &mut super::chunk::Reads,
+    names: &[String],
+    found: &Bound<'_, PyDict>,
+    own: impl FnOnce(&daso3_core::relation::Relation, &[Dim], &mut Vec<windows::Piece>) -> PyResult<()>,
+) -> PyResult<Pieces> {
     let rel = over.rel.clone();
     if names.len() > 1 {
-        for x in &names {
+        for x in names {
             let off = (0..rel.len())
                 .any(|i| windows::envelope(&rel, x, i).is_some() && !is_dim(&rel, i, x));
             if off {
@@ -240,7 +288,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
         }
     }
     let mut dims = vec![];
-    for x in &names {
+    for x in names {
         dims.push(dim(
             py,
             &rel,
@@ -250,6 +298,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
     }
     let count = dims[0].spans.len();
     let mut pieces = windows::pieces(&rel, &dims, count);
+    own(&rel, &dims, &mut pieces)?;
     // each cut is the samples its row holds, read where the index has no grid
     let mut coords: HashMap<(usize, usize), Option<Coord>> = HashMap::new();
     let mut keep = vec![true; pieces.len()];
@@ -261,7 +310,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
             let coord = match coords.get(&(d, p.row)) {
                 Some(c) => c.clone(),
                 None => {
-                    let c = reads.coord(py, s.get(), &rel, p.row, x)?;
+                    let c = reads.coord(py, s, &rel, p.row, x)?;
                     coords.insert((d, p.row), c.clone());
                     c
                 }
@@ -328,7 +377,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
             .map(|p| mine(p).filter(|_| !stepped(p.row)))
             .collect();
         if along.iter().any(Option::is_some) {
-            let (cuts, dims) = on_dimension(py, s.get(), &rel, x, &rows, &along)?;
+            let (cuts, dims) = on_dimension(py, s, &rel, x, &rows, &along)?;
             for (coord, held) in cuts {
                 cut = windows::narrowed(cut, &coord, &held);
             }
@@ -345,50 +394,87 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
             }
         }
     }
-    let cuts: Vec<_> = pieces.iter().map(|p| changed(0, p)).collect();
-    let policed = daso3_core::plan::chunk::policed(&cut, &over.cands, &name);
-    let plan = windows::plan(&cut, &name, &cuts, policed);
+    let first = pieces.iter().map(|p| changed(0, p)).collect();
+    Ok(Pieces {
+        over,
+        names: names.to_vec(),
+        pieces,
+        rows,
+        cut,
+        first,
+        trimmed,
+    })
+}
+
+/// What a layer of pieces' plan holds beyond its plan: how its members
+/// merge, and what it stamps on its outputs.
+#[derive(Default)]
+pub(super) struct Layer {
+    pub conflict: Option<Conflict>,
+    pub merge: Option<Py<PyDict>>,
+    pub stamps: Vec<String>,
+}
+
+/// The spool state of a plan over rows of `over`, `rel` being them as the
+/// plan reads them: the dimensions besides the plan's each member is
+/// trimmed to its row on, and those whose identities trims made stale.
+pub(super) fn layer(
+    py: Python<'_>,
+    s: &Bound<'_, State>,
+    (over, rows): (&Over, &[usize]),
+    (name, trims, stale): (&str, Vec<String>, &Dims),
+    rel: daso3_core::relation::Relation,
+    plan: daso3_core::plan::chunk::Plan,
+    with: Layer,
+) -> PyResult<State> {
+    let name = name.to_string();
+    let conflict = with.conflict.unwrap_or(Conflict::Raise);
     let pick = |v: &[bool]| rows.iter().map(|&i| v[i]).collect::<Vec<_>>();
     let ranged = over.ranged.as_deref().map(pick);
     let parents = derived::Parents {
         rel: &over.index,
         rows: rows.iter().map(|&i| over.index_rows[i]).collect(),
     };
-    let mut stale: HashSet<String> = over.trimmed(py, s.get())?;
-    stale.extend(trimmed.iter().cloned());
-    let trimmed: Vec<String> = names
-        .iter()
-        .skip(1)
-        .filter(|x| trimmed.contains(*x))
-        .cloned()
-        .collect();
+    let mut stale: HashSet<String> = stale.clone();
+    stale.extend(over.trimmed(py, s.get())?);
     let outputs = derived::chunked(
-        (&cut, &parents),
+        (&rel, &parents),
         &plan,
         &name,
         &stale,
         ranged.as_deref(),
         &token(),
-        Conflict::Raise,
+        conflict,
     );
+    let mut members = vec![vec![]; plan.outputs.len()];
+    let at: HashMap<i64, usize> = plan
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(j, o)| (o.id, j))
+        .collect();
+    for m in plan.members {
+        members[at[&m.output]].push(m);
+    }
     let source = Planned {
         plan: assemble::Planned {
             mode: Mode::Chunk,
             count: None,
-            conflict: Conflict::Raise,
-            rows: Arc::new(cut),
+            conflict,
+            rows: Arc::new(rel),
             dim: name,
             raw: false,
             ranged,
             origins: rows.iter().map(|&i| over.origins[i].clone()).collect(),
             restated: pick(&over.restated),
-            stretches: vec![None; plan.outputs.len()],
-            members: plan.members.into_iter().map(|m| vec![m]).collect(),
+            stretches: plan.outputs.iter().map(|o| o.stretch.clone()).collect(),
+            members,
         },
         parent: s.clone().unbind(),
         outer: PyTuple::empty(py).unbind(),
-        merge: PyDict::new(py).unbind(),
-        windows: Some(trimmed),
+        merge: with.merge.unwrap_or_else(|| PyDict::new(py).unbind()),
+        windows: Some(trims),
+        stamps: with.stamps,
     };
     let view = View::new(Arc::new(Memory::of(outputs)), Spec::default());
     Ok(State::new(

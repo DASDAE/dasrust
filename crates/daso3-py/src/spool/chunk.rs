@@ -43,6 +43,24 @@ pub struct Planned {
     /// For explicit windows' pieces, which never collapse: the dimensions
     /// besides the plan's they cut, each member trimmed to its row there.
     pub windows: Option<Vec<String>>,
+    /// For a cut, the attrs it states on its outputs, as their rows do.
+    pub stamps: Vec<String>,
+}
+
+impl Planned {
+    /// The attrs its outputs state as a cut stated them: its own, and
+    /// those of the spool it plans over.
+    pub fn stamped(&self, py: Python<'_>) -> Vec<String> {
+        let mut out = self.parent.get().stamped(py);
+        out.extend(
+            self.stamps
+                .iter()
+                .filter(|x| !out.contains(x))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        out
+    }
 }
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -459,32 +477,19 @@ pub fn plan_chunk<'py>(
     } else {
         chunk::plan(&rel, &cands, &args, &mut host, &mut spread)
     };
-    if spread {
-        warn_spread(py, &host, &name)?;
-    }
-    let plan = match planned {
-        Ok(p) => p.coalesced(),
-        Err(e) => {
-            // a callback's own exception, before reading the request again
-            if let Some(raised) = deferred(py, &e) {
-                return Err(raised);
-            }
-            // the request as the caller gave it, and in seconds
-            let seconds = python!(py, "dascore.utils.time", "to_float")?
-                .call1((&value,))
-                .ok()
-                .map(|x| x.str().map(|s| s.to_string()).unwrap_or_default())
-                .unwrap_or_default();
-            let inputs = [
-                value.str()?.into_any(),
-                PyString::new(py, &seconds).into_any(),
-            ];
-            return Err(to_py_with(py, e, None, &inputs));
-        }
+    let shown = || -> PyResult<Vec<Bound<'py, PyAny>>> {
+        // the request as the caller gave it, and in seconds
+        let seconds = python!(py, "dascore.utils.time", "to_float")?
+            .call1((&value,))
+            .ok()
+            .map(|x| x.str().map(|s| s.to_string()).unwrap_or_default())
+            .unwrap_or_default();
+        Ok(vec![
+            value.str()?.into_any(),
+            PyString::new(py, &seconds).into_any(),
+        ])
     };
-    for w in &plan.warnings {
-        warn_with(py, w, &[value.str()?.into_any()])?;
-    }
+    let plan = settled(py, planned, (spread, &host), shown)?;
     let token = token();
     let stale: std::collections::HashSet<String> = stale.into_iter().collect();
     let parents = over.parents();
@@ -507,11 +512,7 @@ pub fn plan_chunk<'py>(
     for m in &plan.members {
         members[index[&m.output]].push(m.clone());
     }
-    let merge_kwargs = PyDict::new(py);
-    merge_kwargs.set_item("conflict", &conflict)?;
-    // the merge's options, a tolerance not given among them, name its result
-    merge_kwargs.set_item("tolerance", host.tolerances.gap.as_ref())?;
-    merge_kwargs.set_item("max_shift", max_shift)?;
+    let merge_kwargs = merge_options(py, &conflict, &host)?;
     if let Some(f) = &fill {
         merge_kwargs.set_item("fill_value", &f.value)?;
     }
@@ -533,6 +534,7 @@ pub fn plan_chunk<'py>(
         outer: over.outer,
         merge: merge_kwargs.unbind(),
         windows: None,
+        stamps: vec![],
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let mut out = State::new(
@@ -542,6 +544,93 @@ pub fn plan_chunk<'py>(
     );
     out.pending = fill.and_then(|f| f.pending);
     spool_of(spool, out)
+}
+
+/// The plan merging `rel`'s rows along `name` as `chunk(name=None)` plans
+/// them, by `group` and under the caller's seam options, its rows cut at
+/// no runs; and the merge's options, which its outputs load with.
+pub(super) fn merge_plan<'py>(
+    py: Python<'py>,
+    (rel, cands): (&Relation, &Relation),
+    (name, starts, trimmed): (&str, &[Origin], &[String]),
+    (group, conflict): (&[String], &Bound<'py, PyAny>),
+    (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
+) -> PyResult<(chunk::Plan, Bound<'py, PyDict>)> {
+    let mut tolerances = PyTolerances::new(py, name, tolerance, max_shift);
+    let max_shift = tolerances.read()?;
+    let (kinds, sampling) = config_kinds(py)?;
+    let none = Default::default();
+    let args = Args {
+        name,
+        merge: true,
+        keep_partial: false,
+        conflict: Conflict::named(&conflict.extract::<String>()?),
+        group: Some(group),
+        kind_names: &kinds,
+        sampling_tolerance: sampling,
+        raise_missing: true,
+        starts,
+        runs: &none,
+        labels: &Default::default(),
+        cut: false,
+        per_partition: false,
+        data_size: false,
+        trimmed,
+        fill: false,
+    };
+    let mut host = PyHost {
+        units: PyUnits { py },
+        tolerances,
+        max_shift,
+        name: name.to_string(),
+        value: None,
+        overlap: None,
+    };
+    let mut spread = false;
+    let planned = chunk::plan(rel, cands, &args, &mut host, &mut spread);
+    let none = || Ok(vec![PyString::new(py, "None").into_any(); 2]);
+    let plan = settled(py, planned, (spread, &host), none)?;
+    let merge = merge_options(py, conflict, &host)?;
+    Ok((plan, merge))
+}
+
+/// A plan as planning left it, its runs coalesced: the spread warned of
+/// and the planner's warnings given, a callback's own exception raised as
+/// it was, any other error with the request `shown` as the caller gave it.
+fn settled<'py>(
+    py: Python<'py>,
+    planned: PlanResult<chunk::Plan>,
+    (spread, host): (bool, &PyHost<'py>),
+    shown: impl Fn() -> PyResult<Vec<Bound<'py, PyAny>>>,
+) -> PyResult<chunk::Plan> {
+    if spread {
+        warn_spread(py, host, &host.name)?;
+    }
+    let plan = match planned {
+        Ok(p) => p.coalesced(),
+        Err(e) => match deferred(py, &e) {
+            Some(raised) => return Err(raised),
+            None => return Err(to_py_with(py, e, None, &shown()?)),
+        },
+    };
+    for w in &plan.warnings {
+        warn_with(py, w, &shown()?[..1])?;
+    }
+    Ok(plan)
+}
+
+/// The options a plan's outputs merge with: the policy, and the seam
+/// options, a tolerance not given among them, naming its result.
+fn merge_options<'py>(
+    py: Python<'py>,
+    conflict: &Bound<'py, PyAny>,
+    host: &PyHost<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let merge = PyDict::new(py);
+    merge.set_item("conflict", conflict)?;
+    merge.set_item("tolerance", host.tolerances.gap.as_ref())?;
+    merge.set_item("max_shift", host.max_shift)?;
+    Ok(merge)
 }
 
 /// Coordinates a plan read from the rows' sources, as dascore's planning
@@ -1490,7 +1579,8 @@ fn merge<'py>(
     let merged_coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
     python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?
         .call1((PyList::new(py, &attrs)?, "Merging"))?;
-    attr_kwargs.set_item("drop_attrs", PyTuple::empty(py))?;
+    // the attrs a cut states are its outputs' own, not their members'
+    attr_kwargs.set_item("drop_attrs", PyTuple::new(py, planned.stamped(py))?)?;
     // what the merge did: each member's offset along the dimension
     let mut offsets = vec![0usize; aligned.len()];
     let mut at = 0usize;
@@ -1671,6 +1761,7 @@ pub fn spool_concatenate<'py>(
         outer: over.outer,
         merge: PyDict::new(py).unbind(),
         windows: None,
+        stamps: vec![],
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
@@ -2069,13 +2160,13 @@ fn joined_coord<'py>(
 pub(super) struct Over {
     pub(super) rel: Arc<Relation>,
     pub(super) cands: Arc<Relation>,
-    parent: Py<State>,
+    pub(super) parent: Py<State>,
     /// The selections members take after their parent loads them.
-    outer: Py<PyTuple>,
+    pub(super) outer: Py<PyTuple>,
     /// The rows are a collapsed plan's members.
     raw: bool,
     /// Per row of `rel`: where planning counts its samples from.
-    starts: Vec<Origin>,
+    pub(super) starts: Vec<Origin>,
     pub(super) ranged: Option<Vec<bool>>,
     /// Per row of `rel`: as a member, where it states its samples count
     /// from.
@@ -2093,27 +2184,22 @@ impl Over {
         if keep.iter().all(|k| *k) {
             return self;
         }
-        fn pick<T>(v: Vec<T>, keep: &[bool]) -> Vec<T> {
-            v.into_iter()
-                .zip(keep)
-                .filter(|(_, k)| **k)
-                .map(|(x, _)| x)
-                .collect()
+        let positions: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
+        self.taking(&positions)
+    }
+
+    /// The rows at these positions, a row as often as it is named.
+    pub(super) fn taking(self, positions: &[usize]) -> Over {
+        fn pick<T: Clone>(v: &[T], at: &[usize]) -> Vec<T> {
+            at.iter().map(|&i| v[i].clone()).collect()
         }
-        let index_rows = self
-            .index_rows
-            .into_iter()
-            .zip(keep)
-            .filter(|(_, k)| **k)
-            .map(|(x, _)| x)
-            .collect();
         Over {
-            rel: Arc::new(self.rel.filter(keep)),
-            starts: pick(self.starts, keep),
-            ranged: self.ranged.map(|r| pick(r, keep)),
-            origins: pick(self.origins, keep),
-            restated: pick(self.restated, keep),
-            index_rows,
+            rel: Arc::new(self.rel.take(positions)),
+            starts: pick(&self.starts, positions),
+            ranged: self.ranged.as_deref().map(|r| pick(r, positions)),
+            origins: pick(&self.origins, positions),
+            restated: pick(&self.restated, positions),
+            index_rows: pick(&self.index_rows, positions),
             ..self
         }
     }
@@ -2209,7 +2295,7 @@ fn value_ranges_on(py: Python<'_>, residuals: &Bound<'_, PyTuple>, name: &str) -
 /// The rows a plan along `name` plans over: a plan's own members where
 /// it re-plans its dimension (`collapse`), else the presented rows; and
 /// what it read from their sources to tell.
-fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over, Reads)> {
+pub(super) fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over, Reads)> {
     let over = match collapse(py, s.get(), name)? {
         Some(c) => c,
         None => presented(py, s, name)?,

@@ -127,7 +127,8 @@ fn source<'py>(
             let (merge, outer) = (planned.merge.bind(py), planned.outer.bind(py));
             let pending = s.pending.as_ref().map(|p| p.as_tuple(py)).transpose()?;
             let windows = planned.windows.clone();
-            ("plan", parent, plan, merge, outer, pending, windows)
+            let stamps = planned.stamps.clone();
+            ("plan", parent, plan, merge, outer, pending, windows, stamps)
                 .into_pyobject(py)?
                 .into_any()
         }
@@ -397,5 +398,6 @@ fn restore_plan<'py>(
         merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
         outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
         windows: given.get_item(6)?.extract()?,
+        stamps: given.get_item(7)?.extract()?,
     })))
 }

@@ -9,6 +9,7 @@ pub mod aux;
 pub mod cells;
 pub mod chunk;
 pub mod concat;
+pub mod cut;
 pub mod derived;
 pub mod emptied;
 mod fill;

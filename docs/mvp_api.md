@@ -37,7 +37,7 @@ The other processing methods are attached too and measured. Failures are listed,
 
 **Spool**
 - Construction: `spool(path | list of paths | patch | list of patches | spool, index=None, **kwargs)`: an index path (a directory indexed there, or with no directory the index opened read-only), and a path's `snap`, `file_format` and `file_version`.
-- Methods: `select` (explicit windows too), `unselect`, `chunk`, `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, and the properties `unresolved_coords`, `backend` and `indexer`.
+- Methods: `select` (explicit windows too), `unselect`, `chunk`, `cut` (by explicit windows; Derrick, 2026-11-27), `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, and the properties `unresolved_coords`, `backend` and `indexer`.
 - Indexer: a directory spool's, over daso3's index, with dascore's public members (its paths and decode, update, first update and close).
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
@@ -77,7 +77,7 @@ Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
 
 ## Deferred
 
-- **Inventory:** `Inventory`, `get_example_inventory`, and the spool verbs `attach_inventory`, `conform_to_inventory`, `remove_inventory`, `enrich`, `expand_by` and `cut`.
+- **Inventory:** `Inventory`, `get_example_inventory`, and the spool verbs `attach_inventory`, `conform_to_inventory`, `remove_inventory`, `enrich` and `expand_by`.
 - **Annotations:** `AnnotationSet`.
 - **Spool verbs:** `stack` and `chunk_plan` (the public plan object and its builders).
 - **Other:** `PatchProcessor` and processors, and `scan_payloads`.

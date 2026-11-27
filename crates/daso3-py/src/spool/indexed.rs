@@ -62,6 +62,10 @@ pub fn merged<'py>(
     if plan.mode != Mode::Chunk || plan.members[output].len() < 2 {
         return Ok(None);
     }
+    // pieces cut on other dimensions too load one at a time
+    if planned.windows.as_ref().is_some_and(|w| !w.is_empty()) {
+        return Ok(None);
+    }
     let members: Vec<&Member> = plan
         .order(output)
         .iter()
@@ -96,7 +100,7 @@ pub fn merged<'py>(
             None => return Ok(None),
         }
     }
-    let Some(attrs) = attrs(py, rel, &members)? else {
+    let Some(attrs) = attrs(py, rel, &members, &planned.stamped(py))? else {
         return Ok(None);
     };
     let dims: Vec<&str> = row_dims(rel, members[0].row);
@@ -476,9 +480,11 @@ fn attrs<'py>(
     py: Python<'py>,
     rel: &Relation,
     members: &[&Member],
+    stamped: &[String],
 ) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
-    // what a row holds that is not an attr: envelopes, sources, structure
-    let mut skip: HashSet<String> = HashSet::new();
+    // what a row holds that is not an attr: envelopes, sources, structure,
+    // and what a cut states on the output, not its members
+    let mut skip: HashSet<String> = stamped.iter().cloned().collect();
     for c in &rel.coords {
         for end in ["min", "max", "step", "units"] {
             skip.insert(format!("{}_{end}", c.name));

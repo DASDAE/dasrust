@@ -364,6 +364,7 @@ impl Planned {
                     modified: r.u8()? == 1,
                     units: r.opt_str()?,
                     segment: origin(&mut r)?,
+                    record: None,
                 });
             }
             members.push(held);
@@ -450,6 +451,7 @@ mod tests {
             modified,
             units: Some(Arc::from("m")),
             segment: modified.then_some(Origin::Label(Bound::Num(lo))),
+            record: None,
         }
     }
 

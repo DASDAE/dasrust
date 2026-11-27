@@ -192,6 +192,12 @@ In `spool_to_xarray`, an output merged from members loaded as patches (a memory 
 
 Tests: `tests/core/test_h2.py::TestSpoolToXarray::test_memory` (strict xfail); swapped `TestToXarrayBlockSize::test_a_member_the_index_cannot_window_stays_whole`, `TestTreeMatchesChunk::test_trimmed_member_off_grid`.
 
+### A chunk plan's outputs hold dascore's public columns
+
+`Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which daso3's relation does not hold in that form. The members hold dascore's columns but `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1).
+
+Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read
@@ -208,7 +214,7 @@ Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
 ### A patch of the lazy backend computes when an operation asks
 
-A spool set to the lazy backend (`set_backend("lazy")`) hands out daso3's lazy patches stating that backend, unread, as dascore's are, and `load` reads them onto the backend it computes on in both. An operation that computes data (`abs`, `pass_filter`, `mean`) reads such a patch and gives a patch in memory of the backend computed on, where dascore's records the step lazily, keeping the lazy backend, or refuses one it cannot run lazily with `LazyOperationError` unless its `numpy_fallback` setting allows the read. Windows (`select`) stay lazy in both. Its `data` are the values, read once, where dascore's lazy patch's are its lazy array, unread; daso3's lazy array stays in `_data`. Computing lazily is phase K's (`docs/design/processing-compat.md` §5).
+A spool set to the lazy backend (`set_backend("lazy")`) hands out daso3's lazy patches stating that backend, unread, as dascore's are, and `load` reads them onto the backend it computes on in both. An operation that computes data (`abs`, `pass_filter`, `mean`) reads such a patch and gives a patch in memory of the backend computed on, where dascore's records the step lazily, keeping the lazy backend, or refuses one it cannot run lazily with `LazyOperationError` unless its `numpy_fallback` setting allows the read. A spool's `stack` of such patches reads them too, where dascore's refuses (CP1). Windows (`select`) stay lazy in both. Its `data` are the values, read once, where dascore's lazy patch's are its lazy array, unread; daso3's lazy array stays in `_data`. Computing lazily is phase K's (`docs/design/processing-compat.md` §5).
 
 A `lazy[daso3]` patch with the engine's steps chained on it, set to a lazy backend computing elsewhere (`"lazy"`, `"lazy[jax]"`), runs its chain then and is a patch in memory of the backend computed on, where dascore's lazy patch keeps its pending steps: daso3's lazy array holds stored windows, not the engine's steps (H3, for Derrick).
 

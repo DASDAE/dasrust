@@ -663,6 +663,11 @@ ROWS = (
         setup=_q20k_zoned,
     ),
     Row(
+        "q20k chunk_plan 10 min",
+        call=lambda dc, spool: spool.chunk_plan(time=600),
+        setup=_q20k_spool,
+    ),
+    Row(
         "chunk50k chunk all 10 min",
         call=lambda dc, spool: spool.chunk(time=600).get_contents(),
         setup=_chunk50k,

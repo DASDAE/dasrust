@@ -102,7 +102,9 @@ class TestSurface:
         """A verb daso3 does not make is missing, not dascore's."""
         assert dascore.Spool not in daso3.Spool.__mro__
         spool = daso3.spool(daso3.get_example_patch())
-        assert not hasattr(spool, "stack")
+        verbs = {x for x in dir(dascore.Spool) if not x.startswith("_")}
+        for name in verbs - set(dir(daso3.Spool)):
+            assert not hasattr(spool, name), name
 
 
 # a value no attr kind holds, the same object for both libraries' messages

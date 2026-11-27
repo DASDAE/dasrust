@@ -6,6 +6,7 @@
 mod answers;
 pub(crate) mod backend;
 pub mod chunk;
+mod chunk_plan;
 mod cut;
 mod directory;
 mod fiber;
@@ -596,8 +597,10 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "iterate": iterate::spool_iterate,
         "load": iterate::spool_load,
         "map": iterate::spool_map,
+        "stack": iterate::spool_stack,
         "get_gaps": report::get_gaps,
         "chunk": chunk::spool_chunk,
+        "chunk_plan": chunk::spool_chunk_plan,
         "cut": cut::spool_cut,
         "concatenate": chunk::spool_concatenate,
         "__add__": union::spool_add,

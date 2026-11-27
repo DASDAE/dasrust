@@ -14,7 +14,7 @@ use super::kinds;
 use super::lattice::Label;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
-use super::seams::{SeamInput, seams};
+use super::seams::{self, SeamInput};
 use crate::coords::exact_grid::ExactGrid;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
@@ -170,20 +170,89 @@ pub struct Member {
     /// Where planning cut its row at the row's runs, where its segment's
     /// samples count from (`_{dim}_source_envelope`).
     pub segment: Option<Origin>,
+    /// What a chunk's plan records of it; other plans' members have none.
+    pub record: Option<Record>,
+}
+
+/// What a chunk plan says of a member (`_describe_pieces`): why it starts
+/// where it does, how far its stretch's grid moved its labels at most, in
+/// steps, and how many of its samples an earlier row's overlap dropped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Record {
+    pub reason: Reason,
+    pub shift: f64,
+    pub dropped: i64,
+}
+
+/// Why a member starts where it does: where its row's kept samples do, as
+/// its row met the row before it, or where a window starts inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Stretch,
+    Gap,
+    Seam,
+    Tolerance,
+    Window,
+}
+
+impl Reason {
+    /// The reason as dascore's plan names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Reason::Stretch => "stretch",
+            Reason::Gap => "gap",
+            Reason::Seam => "seam",
+            Reason::Tolerance => "tolerance",
+            Reason::Window => "window",
+        }
+    }
+
+    /// The reason of a row's first kept sample, from how the seam test
+    /// joined it.
+    fn joined(code: u8) -> Reason {
+        match code {
+            seams::STRETCH => Reason::Stretch,
+            seams::SEAM => Reason::Seam,
+            seams::TOLERANCE => Reason::Tolerance,
+            _ => Reason::Gap,
+        }
+    }
+}
+
+/// A data size resolved into a length over one partition, as dascore's
+/// plan records it (`params["size"]["partitions"]`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Size {
+    /// The id of the partition's first output.
+    pub first_output: i64,
+    pub dtype: Arc<str>,
+    pub itemsize: i64,
+    /// Samples in one slab across the dimension.
+    pub slab: i64,
+    /// Samples along it the size holds, at least one.
+    pub samples: i64,
+    pub packing: f64,
+    /// One sample already exceeds the size.
+    pub clamped: bool,
 }
 
 /// A chunk plan.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Plan {
     /// The frame columns policed per partition, in frame order.
     pub policed: Vec<String>,
+    /// The group attrs it partitions by.
+    pub group: Vec<String>,
     pub outputs: Vec<Output>,
+    /// Where the outputs of each kind but the first begin, where kinds
+    /// plan apart.
+    pub kinds: Vec<usize>,
     pub members: Vec<Member>,
     pub warnings: Vec<Warning>,
     /// A seam only `tolerance` joins is wider than 1.5 steps.
     pub tolerance_spread: bool,
-    /// Partitions a single sample of exceeded the requested size.
-    pub clamped: usize,
+    /// Each partition's resolved data size, for a length given as one.
+    pub sizes: Vec<Size>,
     /// A fill's plan, whose outputs hold samples no member does.
     pub fill: bool,
 }
@@ -362,15 +431,19 @@ pub fn plan(
     }
     let mut out = Plan {
         policed: policed.clone(),
-        outputs: vec![],
-        members: vec![],
-        warnings: vec![],
-        tolerance_spread: false,
-        clamped: 0,
+        group: group.clone(),
         fill: args.fill,
+        ..Default::default()
     };
     for (plan, _) in plans {
         let offset = out.outputs.iter().map(|o| o.id + 1).max().unwrap_or(0);
+        // the sizes of the first kind feeding an output, as dascore keeps
+        // the first plan's params (`stack_plans`)
+        if out.outputs.is_empty() {
+            out.sizes = plan.sizes;
+        } else if !plan.outputs.is_empty() {
+            out.kinds.push(out.outputs.len());
+        }
         out.outputs.extend(plan.outputs.into_iter().map(|o| Output {
             id: o.id + offset,
             ..o
@@ -381,7 +454,6 @@ pub fn plan(
         }));
         out.warnings.extend(plan.warnings);
         out.tolerance_spread |= plan.tolerance_spread;
-        out.clamped += plan.clamped;
     }
     *spread = out.tolerance_spread;
     Ok(out)
@@ -408,12 +480,9 @@ fn plan_rows(
     let (group, policed) = (at.group, at.policed);
     let out = Plan {
         policed: policed.to_vec(),
-        outputs: vec![],
-        members: vec![],
-        warnings: vec![],
-        tolerance_spread: false,
-        clamped: 0,
+        group: group.to_vec(),
         fill: args.fill,
+        ..Default::default()
     };
     let cutting = along::Cutting {
         cut: args.cut,
@@ -536,7 +605,7 @@ fn plan_as<T: Label>(
         .map(|&i| rel.rows.patch_row.value(i))
         .collect();
     let descending: Vec<bool> = steps.iter().map(|&s| s < 0.0).collect();
-    let judged = seams(&SeamInput {
+    let judged = seams::seams(&SeamInput {
         cells: &codes,
         low: &low,
         high: &high,
@@ -601,6 +670,7 @@ fn plan_as<T: Label>(
         count: judged.count.clone(),
         forward: judged.forward.clone(),
         dropped: judged.dropped.clone(),
+        joined: judged.joined.clone(),
         narrow,
         dtype: Some(dtype),
         grid: Some(positions.iter().map(|&i| read.grid[i]).collect()),
@@ -655,6 +725,7 @@ fn plan_as<T: Label>(
     // each partition's length and overlap
     let mut deferred: Option<Error> = None;
     let mut stop_at = n_parts;
+    let mut sizes: Vec<(usize, Size)> = vec![];
     let cuts: Option<Vec<Cut>> = if args.merge {
         None
     } else if !args.per_partition {
@@ -670,17 +741,11 @@ fn plan_as<T: Label>(
     } else {
         let mut cuts = vec![];
         for part in 0..n_parts {
-            match part_cut(
-                rel,
-                read,
-                &planner,
-                items,
-                part,
-                kind,
-                host,
-                &mut out.clamped,
-            ) {
-                Ok(cut) => cuts.push(cut),
+            match part_cut(rel, read, &planner, items, part, kind, host) {
+                Ok((cut, size)) => {
+                    cuts.push(cut);
+                    sizes.extend(size.map(|x| (part, x)));
+                }
                 Err(e) => {
                     deferred = Some(e);
                     stop_at = part;
@@ -697,6 +762,13 @@ fn plan_as<T: Label>(
         Some(cuts)
     };
     let planned = planner.plan(cuts.as_deref(), args.keep_partial, stop_at)?;
+    out.sizes = sizes
+        .into_iter()
+        .map(|(part, x)| Size {
+            first_output: planned.first_id[part],
+            ..x
+        })
+        .collect();
     if let Some((why, _)) = planned.deferred {
         deferred = Some(why.error());
     }
@@ -821,6 +893,16 @@ fn plan_as<T: Label>(
     }
     for m in 0..planned.m_out.len() {
         let k = planned.m_row[m];
+        // a member starts where its row's kept samples do, in coordinate
+        // order, or inside them where a window starts
+        let (edge, kept) = match planner.rows.forward[k] < 0 {
+            true => (planned.m_hi[m], planner.rows.hi[k]),
+            false => (planned.m_lo[m], planner.rows.lo[k]),
+        };
+        let reason = match edge == kept {
+            true => Reason::joined(planner.rows.joined[k]),
+            false => Reason::Window,
+        };
         out.members.push(Member {
             output: planned.m_out[m],
             row: items[k].pos,
@@ -839,6 +921,11 @@ fn plan_as<T: Label>(
                     None => Bound::Num(e.lo),
                 }),
                 None => Origin::Unplaced,
+            }),
+            record: Some(Record {
+                reason,
+                shift: planner.shift[k],
+                dropped: planner.rows.dropped[k],
             }),
         });
     }
@@ -874,7 +961,8 @@ fn plan_as<T: Label>(
             o.size = (r.data_size.is_valid(i) && !r.forgot.value(i)).then(|| r.data_size.value(i));
         }
     }
-    if out.clamped > 0 {
+    let clamped = out.sizes.iter().filter(|x| x.clamped).count();
+    if clamped > 0 {
         // the request as the caller gave it
         out.warnings.push(Warning {
             category: Category::User,
@@ -883,7 +971,7 @@ fn plan_as<T: Label>(
                  partition(s), so those patches contain one sample each and exceed the request. \
                  Chunk another dimension first to make them smaller.",
                 escape(&py_repr(name)),
-                out.clamped
+                clamped
             ),
             args: vec![Arg::Input(0)],
         });
@@ -983,8 +1071,8 @@ fn no_segments<T: Label>(
     Error::new(Kind::NoOutput, template, vec![Arg::Input(given)])
 }
 
-/// One partition's length and overlap, sizes made lengths.
-#[expect(clippy::too_many_arguments)]
+/// One partition's length and overlap, sizes made lengths, and the size
+/// its length resolved, where one was given.
 fn part_cut<T: Label>(
     rel: &Relation,
     read: &Read,
@@ -993,8 +1081,7 @@ fn part_cut<T: Label>(
     part: usize,
     kind: LabelKind,
     host: &mut dyn Host,
-    clamped: &mut usize,
-) -> Result<Cut> {
+) -> Result<(Cut, Option<Size>)> {
     let start = planner.parts.starts[part];
     let end = planner
         .parts
@@ -1020,13 +1107,14 @@ fn part_cut<T: Label>(
             .map(|s| s.as_f64().abs())
             .fold(f64::NAN, f64::min),
     };
+    let mut size = None;
     let mut resolve = |x: Length, is_overlap: bool| -> Result<Num> {
         let bytes = match x {
             Length::Num(n) => return Ok(n),
             Length::Bytes(b) => b,
         };
         let sign = if bytes < 0.0 { -1.0 } else { 1.0 };
-        let (samples, was_clamped) = size_samples(
+        let (samples, resolved) = size_samples(
             rel,
             read,
             planner,
@@ -1036,8 +1124,8 @@ fn part_cut<T: Label>(
             size_step,
             time,
         )?;
-        if !is_overlap && was_clamped {
-            *clamped += 1;
+        if !is_overlap {
+            size = Some(resolved);
         }
         let length = samples as f64 * size_step * sign;
         Ok(if time {
@@ -1048,11 +1136,11 @@ fn part_cut<T: Label>(
     };
     let length = resolve(length, false)?;
     let overlap = overlap.map(|o| resolve(o, true)).transpose()?;
-    Ok(Cut { length, overlap })
+    Ok((Cut { length, overlap }, size))
 }
 
 /// The samples a data size holds along the dimension in one partition
-/// (`_size_to_length`), and whether one sample already exceeded it.
+/// (`_size_to_length`), and how it was resolved.
 #[expect(clippy::too_many_arguments)]
 fn size_samples<T: Label>(
     rel: &Relation,
@@ -1063,7 +1151,7 @@ fn size_samples<T: Label>(
     bytes: f64,
     size_step: f64,
     time: bool,
-) -> Result<(i64, bool)> {
+) -> Result<(i64, Size)> {
     let name = &*read.name;
     let positions: Vec<usize> = rows.iter().map(|&k| items[k].pos).collect();
     let names: Vec<Arc<str>> = positions
@@ -1073,8 +1161,8 @@ fn size_samples<T: Label>(
             d.is_valid(i).then(|| Arc::from(d.value(i)))
         })
         .collect();
-    let dtype = combined(&names);
-    let Some(dtype) = DType::named(&dtype) else {
+    let spelled = combined(&names);
+    let Some(dtype) = DType::named(&spelled) else {
         return Err(Error::chunk(format!(
             "Cannot chunk by data size along {}: the patch relation carries no dtype \
              information. Hand-built dataframes and spools indexed by an older DASCore lack it; \
@@ -1101,7 +1189,16 @@ fn size_samples<T: Label>(
     let clamped = samples < 1;
     let samples = samples.max(1);
     let packing = packing(planner, rows, time, step);
-    Ok((((samples as f64 / packing).floor() as i64).max(1), clamped))
+    let size = Size {
+        first_output: 0,
+        dtype: spelled,
+        itemsize: dtype.itemsize() as i64,
+        slab,
+        samples,
+        packing,
+        clamped,
+    };
+    Ok((((samples as f64 / packing).floor() as i64).max(1), size))
 }
 
 /// Samples in one slab along a dimension: the other dims' counts, the

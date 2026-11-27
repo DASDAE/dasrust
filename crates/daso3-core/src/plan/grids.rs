@@ -29,9 +29,10 @@ pub struct GridRows<'a, T> {
 /// last label lies within `max_shift` of its numbered position; failing
 /// that it spreads the stretch evenly between its end labels. `ticks` says
 /// the labels count ticks (`time` that they are nanoseconds), whatever
-/// `T` the frame holds them in. Returns each partition's grid and whether
-/// it relabels its rows; a stretch too long for int64 to number its
-/// step's denominator refuses as Python's `limit_denominator` does.
+/// `T` the frame holds them in. Returns each partition's grid, whether it
+/// relabels its rows, and how far it moves each row's labels at most, in
+/// steps; a stretch too long for int64 to number its step's denominator
+/// refuses as Python's `limit_denominator` does.
 pub fn fit_grids<T: Label>(
     rows: &GridRows<'_, T>,
     n_parts: usize,
@@ -39,7 +40,7 @@ pub fn fit_grids<T: Label>(
     ticks: bool,
     time: bool,
     max_shift: f64,
-) -> Result<(Vec<Grid>, Vec<bool>)> {
+) -> Result<(Vec<Grid>, Vec<bool>, Vec<f64>)> {
     let n = rows.codes.len();
     let part = |i: usize| rows.codes[i] as usize;
     // the head row of each partition holds its first position
@@ -241,7 +242,23 @@ pub fn fit_grids<T: Label>(
             sizes[p] > 1 || picked != head_rows[p] as i64 || rows.dropped[head_rows[p]] != 0
         })
         .collect();
-    Ok((grids, relabel))
+    // no grid, no move
+    let shift = (0..n)
+        .map(|i| {
+            let p = part(i);
+            let step = match &grids[p] {
+                Grid::None => f64::NAN,
+                Grid::Exact(g) => (g.num as f64 / g.den as f64).abs(),
+                Grid::Float(g) => g.step.abs(),
+            };
+            let start = rows.first[head_rows[p]];
+            let (pos, end) = (rows.pos[i], rows.pos[i] + rows.count[i] - 1);
+            let near = (rows.first[i].minus(start).f() - pos as f64 * step).abs();
+            let far = (rows.last[i].minus(start).f() - end as f64 * step).abs();
+            nan_to_num(fmax(near, far) / step)
+        })
+        .collect();
+    Ok((grids, relabel, shift))
 }
 
 /// A float grid as `Grid` holds a fitted or filled one: labels spaced as

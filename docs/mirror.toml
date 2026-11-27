@@ -375,6 +375,7 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.utils.chunk_plan._slab_samples" = "f31c9814fcc0925bcd87d241bb1cf259"
 "dascore.utils.chunk_plan._packing_factor" = "3994f57327eb1525103a3e4f7a56646d"
 "dascore.utils.chunk_plan._combined_dtype" = "882a6e48e6d3517235206ef6680c1d49"
+"dascore.utils.chunk_plan.stack_plans" = "46fed6751442ed824e018104d5fb8c74"
 
 ["crates/daso3-core/src/plan/police.rs"]
 "dascore.utils.chunk_plan._carried_columns" = "3184c212d9fcda2ba760ae6b50992916"
@@ -421,6 +422,7 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 ["crates/daso3-py/src/spool/iterate.rs"]
 "dascore.core.spool.Spool.iterate" = "b730cc602199465e2a19a410da28f36a"
 "dascore.core.spool.Spool.load" = "72f7aad3ea29a6fbbb7b6029b87e8d5e"
+"dascore.utils.patch.stack_patches" = "2e609d13fa74d8bcce243a3b8891173f"
 
 ["crates/daso3-core/src/plan/cut.rs"]
 "dascore.core.spool.Spool.cut" = "c467db684fc4d2c31de1062d812274ea"
@@ -443,6 +445,8 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 
 ["crates/daso3-py/src/spool/chunk.rs"]
 "dascore.core.spool.Spool.chunk" = "1a200bf8a863a027254516396e62a8df"
+"dascore.core.spool.Spool.chunk_plan" = "d21b0f2d3fae91876f80b7138c028720"
+"dascore.core.spool.Spool._build_chunk_plan" = "b10efea7d85fe8f401c1aac496308241"
 "dascore.core.spool.Spool._read_coord" = "d56466fc186c96e10b989891ad4636a7"
 "dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
 "dascore.io.index.planned.PlanResolver.resolve" = "4cb3df856eeaa56648a99bad1dcf5418"
@@ -459,6 +463,11 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
 "dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
 "dascore.io.index.planned._member_residuals" = "c3d7db17e06531a1a41b30dd85987d29"
+
+["crates/daso3-py/src/spool/chunk_plan.rs"]
+"dascore.core.spool.Spool.chunk_plan" = "d21b0f2d3fae91876f80b7138c028720"
+"dascore.utils.chunk_plan.ChunkPlan" = "0e87149436d73f818cfbec8e5ee13c97"
+"dascore.utils.attrs.known_only" = "ef9d0ecf392674d69497e8f96815d3e3"
 
 ["crates/daso3-core/src/io/h5/layout.rs"]
 "dascore.utils.hdf5.stored_byte_layout" = "c4e29a871c74a6f350fff5a78a4161f1"

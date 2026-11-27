@@ -37,7 +37,7 @@ The other processing methods are attached too and measured. Failures are listed,
 
 **Spool**
 - Construction: `spool(path | list of paths | patch | list of patches | spool, index=None, **kwargs)`: an index path (a directory indexed there, or with no directory the index opened read-only), and a path's `snap`, `file_format` and `file_version`.
-- Methods: `select` (explicit windows too), `unselect`, `chunk`, `cut` (by explicit windows or an annotation set's features; Derrick, 2026-11-27), `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, `attach_inventory`, `remove_inventory`, `enrich`, `expand_by` and `conform_to_inventory` (Derrick, 2026-11-27), with `select` and `unselect` judging what an inventory states, its attrs and along the fiber, and the properties `unresolved_coords`, `backend` and `indexer`.
+- Methods: `select` (explicit windows too), `unselect`, `chunk`, `chunk_plan` (the plan `chunk` makes, as dascore's ChunkPlan; CP1), `cut` (by explicit windows or an annotation set's features; Derrick, 2026-11-27), `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `stack` (dascore's stacking, its patch daso3's; CP1), `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, `attach_inventory`, `remove_inventory`, `enrich`, `expand_by` and `conform_to_inventory` (Derrick, 2026-11-27), with `select` and `unselect` judging what an inventory states, its attrs and along the fiber, and the properties `unresolved_coords`, `backend` and `indexer`.
 - Indexer: a directory spool's, over daso3's index, with dascore's public members (its paths and decode, update, first update and close).
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
@@ -80,7 +80,7 @@ Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
 ## Deferred
 
 - **Annotations:** `AnnotationSet`.
-- **Spool verbs:** `stack` and `chunk_plan` (the public plan object and its builders).
+- **Plan builders:** dascore's `build_chunk_plan` and its kin, which plan over a frame rather than a spool.
 - **Other:** `PatchProcessor` and processors, and `scan_payloads`.
 - **Spool input types:** `dc.spool.register`, `dispatch` and `registry` (the hook for spools from new input types).
 - **Pickle files:** dascore's PICKLE file format for daso3 objects. daso3's patches and spools pickle (`copy`, multiprocessing, `map`), but dascore's format does not detect their pickles (Derrick, 2026-11-25).

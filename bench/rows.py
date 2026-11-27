@@ -336,6 +336,22 @@ def _cut_annotations(dc, spool):
     return spool.cut(ranges).get_contents()
 
 
+def _iterated(dc, spool):
+    """Every patch the spool hands out, one at a time."""
+    for _ in spool:
+        pass
+
+
+def _q20k_enriched(dc):
+    """Setup: the 20k-file spool enriched from the example inventory, which
+    describes each file under the key given, read at the first patch.
+    """
+    inventory = dc.examples.inventory_patch_pair()[1]
+    spool = _q20k_spool(dc).enrich(inventory, acquisition_key="DAS.R2D1..RAW")
+    spool[0]
+    return spool
+
+
 def _memory_spool(dc):
     """Setup: a spool of 5k patches in memory, its contents built."""
     spool = dc.spool(spools.memory_patches(dc))
@@ -612,6 +628,7 @@ ROWS = (
     Row("q20k union", call=_union, setup=_q20k_spool, earlier=80e-3),
     Row("q20k cut by windows", call=_cut_windows, setup=_q20k_spool),
     Row("q20k cut by annotations", call=_cut_annotations, setup=_q20k_spool),
+    Row("q20k iterate enriched", call=_iterated, setup=_q20k_enriched),
     Row(
         "chunk50k chunk all 10 min",
         call=lambda dc, spool: spool.chunk(time=600).get_contents(),

@@ -290,6 +290,14 @@ pub fn step_of(
     };
     let along =
         |op: Along| -> PyResult<Option<Step>> { Ok(Some(Step::Along { axis: axis()?, op })) };
+    // a roll is a chain step along the last axis only: along another it
+    // tied or lost to numpy's (chained against split, 0.99-1.29 of its time
+    // at one thread, 0.94-1.03 at sixteen)
+    let roll = |shift: i64| -> PyResult<Option<Step>> {
+        let axis = axis()?;
+        let op = Along::Roll(shift);
+        Ok((axis + 1 == ndim).then_some(Step::Along { axis, op }))
+    };
     match op {
         Op::Demean => along(Along::Demean),
         Op::Standardize => along(Along::Standardize),
@@ -391,7 +399,7 @@ pub fn step_of(
         Op::Roll => {
             let shift = plan.get_item("shift")?.expect("a shift").extract::<i64>();
             match shift {
-                Ok(shift) => along(Along::Roll(shift)),
+                Ok(shift) => roll(shift),
                 Err(_) => Ok(None),
             }
         }
@@ -422,19 +430,10 @@ pub fn step_of(
         Op::Whiten => whiten_of(processor, plan),
         Op::Correlate => correlate_of(plan),
         Op::CorrelateShift => {
-            let (axis, step) = (axis()?, plan.get_item("step")?.expect("a step"));
-            // without the division, numpy's roll by half the lags, a chain
-            // step along the last axis; along another it saved nothing
-            // (1.00-1.02 of the split chain's time at one thread)
+            let step = plan.get_item("step")?.expect("a step");
+            // without the division, numpy's roll by half the lags
             if step.is_none() {
-                if axis + 1 != shape.len() {
-                    return Ok(None);
-                }
-                let shift = (shape[axis] / 2) as i64;
-                return Ok(Some(Step::Along {
-                    axis,
-                    op: Along::Roll(shift),
-                }));
+                return roll((shape[axis()?] / 2) as i64);
             }
             // a step of the data's float (dascore's `_operand`); any other
             // promotes them, numpy's

@@ -39,7 +39,8 @@ ROWS = {
     "edgeless": lambda p: p.velocity_to_strain_rate_edgeless(),
     "edgeless_3": lambda p: p.velocity_to_strain_rate_edgeless(step_multiple=3),
 }
-# a taper and a roll run in the engine only inside a chain
+# a taper and a roll run in the engine only inside a chain; a roll along
+# any axis but the last is numpy's even there (it tied or lost to it)
 CHAINED = {
     "taper": lambda p: p.taper(distance=0.2),
     "roll": lambda p: p.roll(distance=3, samples=True),
@@ -81,7 +82,8 @@ class TestRows:
         call = {**ROWS, **CHAINED}[name]
         before = daso3._engine.kernel_counts()["computed"]
         got = np.asarray(call(daso3.spool(tmp_path / "three.h5")[0]).data)
-        assert daso3._engine.kernel_counts()["computed"] == before + 1
+        ran = name != "roll"
+        assert daso3._engine.kernel_counts()["computed"] == before + ran
         expected = call(dascore.spool(tmp_path / "three.h5")[0]).data
         np.testing.assert_array_equal(got, expected)
 
@@ -147,13 +149,15 @@ def velocity_file(tmp_path_factory):
 
 
 def conversion(patch):
-    """A raw record's head: strain rate, units, the rows tapered and rolled."""
+    """A raw record's head: strain rate, units, the rows tapered, the samples
+    rolled.
+    """
     return (
         patch.velocity_to_strain_rate(step_multiple=4)
         .convert_units("mm/s")
         .simplify_units()
         .taper(distance=0.1)
-        .roll(distance=2, samples=True)
+        .roll(time=2, samples=True)
         .detrend("time", type="constant")
         .mean("time")
     )

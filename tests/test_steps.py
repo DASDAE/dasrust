@@ -43,12 +43,18 @@ STEPS = {
     "correlate_shift": lambda p: p.correlate_shift("time"),
     "correlate_shift_distance": lambda p: p.correlate_shift("distance"),
     "correlate_shift_unweighted": lambda p: p.correlate_shift("time", False),
+    "correlate_shift_unweighted_distance": lambda p: p.correlate_shift(
+        "distance", False
+    ),
 }
 # The steps that only copy or scale samples, which numpy runs as quickly on
 # values already made: the engine runs them only inside a chain.
 CHAIN_ONLY = {n for n in STEPS if n.startswith(("taper", "roll", "abs"))}
 CHAIN_ONLY |= {"decimate_unfiltered", "decimate_distance"}
-CHAIN_ONLY |= {"correlate_shift_unweighted"}
+CHAIN_ONLY |= {n for n in STEPS if n.startswith("correlate_shift_unweighted")}
+# Rolls along any axis but the last are numpy's, chained too: they tied or
+# lost to it there.
+ROLLS_ACROSS = {"roll_distance", "correlate_shift_unweighted_distance"}
 # The steps the engine runs only along lanes that lie end to end in memory;
 # derivatives, tapers and rolls run a row at a time along any other.
 CONTIGUOUS = {n for n in STEPS if n.startswith("definite")}
@@ -185,23 +191,6 @@ class TestCorrelateShift:
             expected = STEPS[name](patch).data
         np.testing.assert_array_equal(got, expected)
 
-    def test_unweighted_along_distance_is_numpys(self, tmp_path):
-        """Without the division, along any axis but the last, numpy's roll,
-        chained or not.
-        """
-        path = tmp_path / "steps.h5"
-        sampled(daso3, 40, "float64").io.write(path, "dasdae")
-
-        def call(p):
-            return p.correlate_shift("distance", undo_weighting=False)
-
-        before = daso3._engine.kernel_counts()
-        got = np.asarray(call(daso3.spool(path)[0]).data)
-        after = daso3._engine.kernel_counts()
-        assert after["bridged"] - before["bridged"] == 1
-        assert after["computed"] == before["computed"]
-        np.testing.assert_array_equal(got, call(dascore.read(path)[0]).data)
-
     @pytest.mark.parametrize(
         "call",
         [
@@ -316,6 +305,10 @@ class TestChained:
             return
         assert got.dtype == expected.dtype
         np.testing.assert_array_equal(got, expected)
+        if name in ROLLS_ACROSS:
+            assert after["bridged"] - before["bridged"] == 1
+            assert after["computed"] == before["computed"]
+            return
         ran = name not in CONTIGUOUS or lies(name)
         assert (after["computed"] > before["computed"]) == ran
         assert after["runs"] - before["runs"] == 1

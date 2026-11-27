@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use daso3_core::coords::Coord as Held;
+use daso3_core::error::{Warning, take_warnings, warn};
 use daso3_core::ids::read::SnapNames;
 use daso3_core::index::host::Scan;
 use daso3_core::index::records::{Attr, Coord, Patch, Source as Record, Value as AttrValue};
@@ -145,10 +146,13 @@ fn ahead(
     let Detected::Format(format, version) = walked(&file, steps) else {
         return Some(Ahead::Dascore);
     };
+    let mut warned = vec![];
     let read = match readers.get(&(format.clone(), version.clone())) {
         None => Read::Unjudged,
         Some(None) => Read::Declined,
         Some(Some(under)) => {
+            // the warnings the parse holds, apart from any this thread held
+            let held = take_warnings();
             let asked = std::cell::Cell::new(false);
             let mut units = |text: &str| {
                 cache.spelled_before(text).unwrap_or_else(|| {
@@ -163,16 +167,18 @@ fn ahead(
                 })
             };
             let parsed = meta::parse(&file, None, under, &mut units, &mut sets);
+            warned = take_warnings();
+            held.into_iter().for_each(warn);
             if asked.get() {
                 return None;
             }
             match parsed {
-                Some(parsed) => Read::Parsed(stamp::Place::of(&file), parsed),
+                Some(parsed) => Read::Parsed(stamp::Place::of(&file), Box::new(parsed)),
                 None => Read::Declined,
             }
         }
     };
-    Some(Ahead::Claimed(format, version, read))
+    Some(Ahead::Claimed(format, version, read, warned))
 }
 
 fn posix(path: &Path) -> String {
@@ -194,9 +200,9 @@ struct Reader<'py> {
 enum Ahead {
     /// Not a file a kernel's reader claims: dascore's to scan.
     Dascore,
-    /// The format and version a reader claims it as, and what the pool
-    /// made of it.
-    Claimed(String, String, Read),
+    /// The format and version a reader claims it as, what the pool made of
+    /// it, and the engine's warnings its parse held.
+    Claimed(String, String, Read, Vec<Warning>),
 }
 
 /// What the pool made of a unit a reader claims.
@@ -206,7 +212,7 @@ enum Read {
     /// Its reader or kernel declines it: dascore's to scan.
     Declined,
     /// Its kernel's parse, and where the file is.
-    Parsed(stamp::Place, meta::Parsed),
+    Parsed(stamp::Place, Box<meta::Parsed>),
 }
 
 /// An attrs class, the way it is made, and the payloads of it, as (unit,
@@ -354,12 +360,14 @@ impl<'py> Ingest<'py> {
     /// A unit the pool read ahead, made into its unit as `unit` makes it,
     /// or None where it is dascore's to scan.
     fn claimed(&mut self, unit: &Scan, ahead: Ahead) -> PyResult<Option<Unit<'py>>> {
-        let Ahead::Claimed(format, version, read) = ahead else {
+        let Ahead::Claimed(format, version, read, warned) = ahead else {
             return Ok(None);
         };
         let py = self.py;
         let made = (|| -> PyResult<Option<Unit<'py>>> {
             self.hinted(&format, &version)?;
+            // held here, as a parse on this thread holds them
+            warned.into_iter().for_each(warn);
             match read {
                 Read::Unjudged => match open(self.py, &unit.abs) {
                     Some(file) => self.read(file, &format, &version, &posix(&unit.abs), stat(unit)),
@@ -368,7 +376,7 @@ impl<'py> Ingest<'py> {
                 Read::Declined => Ok(None),
                 Read::Parsed(place, parsed) => {
                     let opened = unit.abs.to_string_lossy();
-                    let found = meta::payloads(self.py, &mut self.cache, &opened, parsed)?;
+                    let found = meta::payloads(self.py, &mut self.cache, &opened, *parsed)?;
                     let at = (posix(&unit.abs), stat(unit));
                     self.made(found, (&format, &version), place, (&at.0, at.1))
                 }

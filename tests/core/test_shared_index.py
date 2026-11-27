@@ -19,6 +19,7 @@ from contextlib import closing
 from pathlib import Path
 
 import dascore
+import h5py
 import numpy as np
 import pandas as pd
 import pytest
@@ -71,6 +72,13 @@ def _dascore(path: Path, then: str = "") -> pd.DataFrame:
     assert run.exitcode == 0, f"dascore's run failed:\n{code}"
     with open(frame, "rb") as file:
         return pickle.load(file)
+
+
+def _row_order(path: Path) -> list:
+    """An index's sources in the order of their rows."""
+    with closing(sqlite3.connect(f"file:{path / INDEX}?mode=ro", uri=True)) as con:
+        query = "SELECT source_path FROM sources ORDER BY source_row"
+        return [row[0] for row in con.execute(query)]
 
 
 def _digest(path: Path):
@@ -142,8 +150,9 @@ class TestFreshIndex:
         """DASDAE files stating their distances in two units, which the
         engine's pool reads only once the first file of each has been read,
         and with a file of each other format a kernel reads, whose readers
-        the pool has not judged: equal tables, ids included, indexed on the
-        pool and on one thread, and no file scanned by dascore.
+        the pool has not judged: equal tables, ids included, rows in the
+        same order, indexed on the pool and on one thread, and no file
+        scanned by dascore.
         """
         if others:
             for name in NATIVE_FILES:
@@ -156,7 +165,7 @@ class TestFreshIndex:
                 moved = moved.set_units(distance="ft")
             dascore.write(moved, tmp_path / f"p{i}.h5", "DASDAE")
         _dascore(tmp_path)
-        theirs = _dump(tmp_path)
+        theirs = _dump(tmp_path), _row_order(tmp_path)
         code = (
             "import dascore, daso3\n"
             "def refused(*args, **kwargs):\n"
@@ -168,7 +177,51 @@ class TestFreshIndex:
             (tmp_path / INDEX).unlink()
             env = {**os.environ, "DASO3_NUM_THREADS": threads}
             subprocess.run([sys.executable, "-c", code], check=True, env=env)
-            assert _dump(tmp_path) == theirs, f"{threads} threads"
+            ours = _dump(tmp_path), _row_order(tmp_path)
+            assert ours == theirs, f"{threads} threads"
+
+    def test_read_ahead_warnings(self, tmp_path):
+        """A DASDAE file whose distances make more segments than
+        `max_index_runs`, a file the pool reads ahead: the warnings the
+        update and the next engine call give are those of one thread.
+        """
+        patch = dascore.get_example_patch()
+        start = patch.get_coord("time").min()
+        for i in range(5):
+            moved = patch.update_coords(time_min=start + np.timedelta64(60 * i, "s"))
+            dascore.write(moved, tmp_path / f"p{i}.h5", "DASDAE")
+        gaps = [0, 1, 10, 11, 20, 21, *range(30, 30 + patch.shape[0] - 6)]
+        late = start + np.timedelta64(600, "s")
+        segmented = patch.update_coords(distance=np.array(gaps, float), time_min=late)
+        # named so that the walk, in the folder's order, meets it after another
+        for k in range(100):
+            path = tmp_path / f"s{k}.h5"
+            dascore.write(segmented, path, "DASDAE")
+            with h5py.File(path, "a") as h5:
+                for name in h5["waveforms"]:
+                    h5[f"waveforms/{name}/_coord_distance"].attrs["step"] = 1.0
+            if os.listdir(tmp_path)[0] != path.name:
+                break
+            path.unlink()
+        code = (
+            "import json, warnings, dascore, daso3, numpy as np\n"
+            "with dascore.config_context(max_index_runs=2), "
+            "warnings.catch_warnings(record=True) as caught:\n"
+            "    warnings.simplefilter('always')\n"
+            f"    len(daso3.spool({str(tmp_path)!r}))\n"
+            "    daso3.get_coord(data=np.arange(3.0))\n"
+            "print(json.dumps([str(w.message) for w in caught]))\n"
+        )
+        given = {}
+        for threads in ("4", "1"):
+            (tmp_path / INDEX).unlink(missing_ok=True)
+            env = {**os.environ, "DASO3_NUM_THREADS": threads}
+            run = subprocess.run(
+                [sys.executable, "-c", code], check=True, env=env, capture_output=True
+            )
+            given[threads] = json.loads(run.stdout)
+        assert any("4 segments" in w for w in given["1"])
+        assert given["4"] == given["1"]
 
 
 class TestOpenTheOther:

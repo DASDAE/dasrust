@@ -7,6 +7,7 @@ from typing import Any
 
 import formats
 import numpy as np
+import pandas as pd
 import spools
 from spools import DATA
 
@@ -315,6 +316,26 @@ def _station_hour(dc, spool):
     return spool.select(station="S042", time=hour).get_contents()
 
 
+# 20 three-minute windows, each reaching four files of every station
+_CUT_STARTS = (
+    spools.START + np.arange(20) * np.timedelta64(600, "s") + np.timedelta64(30, "s")
+)
+_CUT_ENDS = _CUT_STARTS + np.timedelta64(180, "s")
+
+
+def _cut_windows(dc, spool):
+    """The windows cut from every station, each joined across its files."""
+    windows = np.stack([_CUT_STARTS, _CUT_ENDS], axis=1)
+    return spool.cut(time=windows).get_contents()
+
+
+def _cut_annotations(dc, spool):
+    """The windows as an annotation set's ranges, cut the same way."""
+    frame = pd.DataFrame({"time_min": _CUT_STARTS, "time_max": _CUT_ENDS})
+    ranges = dc.AnnotationSet(frame, dims=("distance", "time"))
+    return spool.cut(ranges).get_contents()
+
+
 def _memory_spool(dc):
     """Setup: a spool of 5k patches in memory, its contents built."""
     spool = dc.spool(spools.memory_patches(dc))
@@ -589,6 +610,8 @@ ROWS = (
     ),
     Row("q20k spool[i]", call=lambda dc, spool: spool[10_000], setup=_q20k_spool),
     Row("q20k union", call=_union, setup=_q20k_spool, earlier=80e-3),
+    Row("q20k cut by windows", call=_cut_windows, setup=_q20k_spool),
+    Row("q20k cut by annotations", call=_cut_annotations, setup=_q20k_spool),
     Row(
         "chunk50k chunk all 10 min",
         call=lambda dc, spool: spool.chunk(time=600).get_contents(),

@@ -1,0 +1,142 @@
+{
+  "label": "in-ab",
+  "created": "2026-11-27T10:09:14+00:00",
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev779+gc6007aee0",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "q20k cut by windows": {
+      "dascore": {
+        "median_s": 5.199263693997636,
+        "min_s": 5.156806416925974,
+        "n": 6,
+        "loops": 1,
+        "load_start": [
+          0.89,
+          1.5
+        ],
+        "median_s_rounds": [
+          5.177366056013852,
+          5.2211613319814205
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T10:07:26+00:00"
+      },
+      "daso3": {
+        "median_s": 0.17825826126500033,
+        "min_s": 0.1754878859501332,
+        "n": 12,
+        "loops": 1,
+        "threads": 16,
+        "load_start": [
+          1.35,
+          1.45
+        ],
+        "median_s_rounds": [
+          0.1779033310012892,
+          0.17861319152871147
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T10:07:26+00:00"
+      },
+      "daso3 1t": {
+        "median_s": 0.17842094198567793,
+        "min_s": 0.1766768479719758,
+        "n": 12,
+        "loops": 1,
+        "threads": 1,
+        "load_start": [
+          1.35,
+          1.4
+        ],
+        "median_s_rounds": [
+          0.17880446650087833,
+          0.17803741747047752
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T10:07:26+00:00"
+      },
+      "order": [
+        [
+          "dascore",
+          "daso3",
+          "daso3 1t"
+        ],
+        [
+          "daso3 1t",
+          "daso3",
+          "dascore"
+        ]
+      ],
+      "commit": "0aed3e7",
+      "dirty": true
+    },
+    "q20k cut by annotations": {
+      "dascore": {
+        "median_s": 5.245288307021838,
+        "min_s": 5.203119949903339,
+        "n": 6,
+        "loops": 1,
+        "load_start": [
+          0.89,
+          1.5
+        ],
+        "median_s_rounds": [
+          5.208808174007572,
+          5.281768440036103
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T10:07:26+00:00"
+      },
+      "daso3": {
+        "median_s": 0.1864140044490341,
+        "min_s": 0.18413384596351534,
+        "n": 12,
+        "loops": 1,
+        "threads": 16,
+        "load_start": [
+          1.35,
+          1.45
+        ],
+        "median_s_rounds": [
+          0.1850051554501988,
+          0.18782285344786942
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T10:07:26+00:00"
+      },
+      "daso3 1t": {
+        "median_s": 0.18671015647123568,
+        "min_s": 0.18459398997947574,
+        "n": 12,
+        "loops": 1,
+        "threads": 1,
+        "load_start": [
+          1.35,
+          1.4
+        ],
+        "median_s_rounds": [
+          0.18601373996352777,
+          0.1874065729789436
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T10:07:26+00:00"
+      },
+      "order": [
+        [
+          "dascore",
+          "daso3",
+          "daso3 1t"
+        ],
+        [
+          "daso3 1t",
+          "daso3",
+          "dascore"
+        ]
+      ],
+      "commit": "0aed3e7",
+      "dirty": true
+    }
+  }
+}

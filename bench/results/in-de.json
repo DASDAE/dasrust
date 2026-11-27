@@ -1,0 +1,208 @@
+{
+  "label": "in-de",
+  "created": "2026-11-27T14:52:02+00:00",
+  "python": "3.13.1",
+  "dascore": "0.1.26.dev781+ga2973887e",
+  "daso3": "0.1.0",
+  "omp_num_threads": "1",
+  "rows": {
+    "q20k select by an inventory attr": {
+      "dascore": {
+        "median_s": 1.350156570028048,
+        "min_s": 1.330152586917393,
+        "n": 6,
+        "loops": 1,
+        "load_start": [
+          0.67,
+          0.95
+        ],
+        "median_s_rounds": [
+          1.3661158559843898,
+          1.3341972840717062
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "daso3": {
+        "median_s": 0.0958946329774335,
+        "min_s": 0.09362557204440236,
+        "n": 22,
+        "loops": 1,
+        "threads": 16,
+        "load_start": [
+          0.83,
+          0.95
+        ],
+        "median_s_rounds": [
+          0.096954231034033,
+          0.094835034920834
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "daso3 1t": {
+        "median_s": 0.09580458450363949,
+        "min_s": 0.09327432594727725,
+        "n": 22,
+        "loops": 1,
+        "threads": 1,
+        "load_start": [
+          0.85,
+          0.94
+        ],
+        "median_s_rounds": [
+          0.09663675399497151,
+          0.09497241501230747
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "order": [
+        [
+          "dascore",
+          "daso3",
+          "daso3 1t"
+        ],
+        [
+          "daso3 1t",
+          "daso3",
+          "dascore"
+        ]
+      ],
+      "commit": "5db539e",
+      "dirty": true
+    },
+    "q20k select zone along the fiber": {
+      "dascore": {
+        "median_s": 2.8107008215156384,
+        "min_s": 2.7354582749539986,
+        "n": 6,
+        "loops": 1,
+        "load_start": [
+          0.67,
+          0.95
+        ],
+        "median_s_rounds": [
+          2.855870711035095,
+          2.7655309319961816
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "daso3": {
+        "median_s": 0.24035805504536256,
+        "min_s": 0.23799528798554093,
+        "n": 10,
+        "loops": 1,
+        "threads": 16,
+        "load_start": [
+          0.83,
+          0.95
+        ],
+        "median_s_rounds": [
+          0.24128959805238992,
+          0.2394265120383352
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "daso3 1t": {
+        "median_s": 0.23948681401088834,
+        "min_s": 0.23560409503988922,
+        "n": 10,
+        "loops": 1,
+        "threads": 1,
+        "load_start": [
+          0.85,
+          0.94
+        ],
+        "median_s_rounds": [
+          0.24094599904492497,
+          0.2380276289768517
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "order": [
+        [
+          "dascore",
+          "daso3",
+          "daso3 1t"
+        ],
+        [
+          "daso3 1t",
+          "daso3",
+          "dascore"
+        ]
+      ],
+      "commit": "5db539e",
+      "dirty": true
+    },
+    "q20k expand_by zone": {
+      "dascore": {
+        "median_s": 4.779100888466928,
+        "min_s": 4.645525636035018,
+        "n": 6,
+        "loops": 1,
+        "load_start": [
+          0.67,
+          0.95
+        ],
+        "median_s_rounds": [
+          4.845460096956231,
+          4.712741679977626
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "daso3": {
+        "median_s": 0.3896915230434388,
+        "min_s": 0.37878330901730806,
+        "n": 6,
+        "loops": 1,
+        "threads": 16,
+        "load_start": [
+          0.83,
+          0.95
+        ],
+        "median_s_rounds": [
+          0.39461937302257866,
+          0.38476367306429893
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "daso3 1t": {
+        "median_s": 0.38422169105615467,
+        "min_s": 0.379498875932768,
+        "n": 6,
+        "loops": 1,
+        "threads": 1,
+        "load_start": [
+          0.85,
+          0.94
+        ],
+        "median_s_rounds": [
+          0.38743459607940167,
+          0.38100878603290766
+        ],
+        "rounds_run": 2,
+        "run": "2026-11-27T14:50:20+00:00"
+      },
+      "order": [
+        [
+          "dascore",
+          "daso3",
+          "daso3 1t"
+        ],
+        [
+          "daso3 1t",
+          "daso3",
+          "dascore"
+        ]
+      ],
+      "commit": "5db539e",
+      "dirty": true
+    }
+  }
+}

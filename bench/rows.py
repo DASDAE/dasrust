@@ -352,6 +352,24 @@ def _q20k_enriched(dc):
     return spool
 
 
+def _q20k_zoned(dc):
+    """Setup: the 20k-file spool enriched from the example inventory, its
+    zones meeting between each file's second and third channel, under the
+    key the files do not state; nothing is read.
+    """
+    from dascore.core.inventory import OpticalPathLabel  # noqa: PLC0415
+
+    inventory = dc.examples.inventory_patch_pair()[1]
+    path = inventory.networks[0].fiber_arrays[0].optical_paths[0]
+    zones = [
+        OpticalPathLabel(distance_min=lo, distance_max=hi, group="zone", value=value)
+        for lo, hi, value in ((100.0, 101.5, "north"), (101.5, 400.0, "south"))
+    ]
+    labels = [x for x in path.labels if x.group != "zone"] + zones
+    inventory = inventory.replace(path, path.new(labels=tuple(labels)))
+    return _q20k_spool(dc).enrich(inventory, acquisition_key="DAS.R2D1..RAW")
+
+
 def _memory_spool(dc):
     """Setup: a spool of 5k patches in memory, its contents built."""
     spool = dc.spool(spools.memory_patches(dc))
@@ -629,6 +647,21 @@ ROWS = (
     Row("q20k cut by windows", call=_cut_windows, setup=_q20k_spool),
     Row("q20k cut by annotations", call=_cut_annotations, setup=_q20k_spool),
     Row("q20k iterate enriched", call=_iterated, setup=_q20k_enriched),
+    Row(
+        "q20k select by an inventory attr",
+        call=lambda dc, spool: spool.select(gauge_length=10.0).get_contents(),
+        setup=_q20k_zoned,
+    ),
+    Row(
+        "q20k select zone along the fiber",
+        call=lambda dc, spool: spool.select(zone="north").get_contents(),
+        setup=_q20k_zoned,
+    ),
+    Row(
+        "q20k expand_by zone",
+        call=lambda dc, spool: spool.expand_by("zone").get_contents(),
+        setup=_q20k_zoned,
+    ),
     Row(
         "chunk50k chunk all 10 min",
         call=lambda dc, spool: spool.chunk(time=600).get_contents(),

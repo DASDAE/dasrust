@@ -251,6 +251,12 @@ An update walks the directory as dascore's indexer does, and skips what it canno
 
 Test: `tests/core/test_deviations.py::TestWalk`.
 
+### An update's native warnings come at the next engine call
+
+The warnings daso3's engine raises while it indexes a file natively, such as a coordinate of more segments than `dascore.config.max_index_runs`, are held by the engine and issued at the next call into it, not during the update as dascore issues them. The messages, their categories and their order are dascore's, at one thread or many; only a `catch_warnings` block around the update alone misses them.
+
+Test: `tests/core/test_deviations.py::TestUpdateWarnings`.
+
 ## Readers
 
 ### An update validates a file's attrs once

@@ -9,6 +9,7 @@ from fractions import Fraction
 from types import SimpleNamespace
 
 import dascore
+import h5py
 import numpy as np
 import pytest
 from dascore.utils.downloader import fetch
@@ -169,6 +170,37 @@ class TestWalk:
         out = _report(walked)
         assert out["daso3"].value == 1 and not out["daso3"].warnings
         assert out["dascore"].value <= 1
+
+
+def _caught(call):
+    """The messages of the warnings a call issues."""
+    with warnings.catch_warnings(record=True) as got:
+        warnings.simplefilter("always")
+        call()
+    return [str(w.message) for w in got]
+
+
+class TestUpdateWarnings:
+    """An update's native warnings come at the next engine call."""
+
+    def test_index_runs_warning(self, tmp_path):
+        """A file of more segments than max_index_runs warns after its update."""
+        patch = dascore.get_example_patch()
+        gaps = [0, 1, 10, 11, 20, 21, *range(30, 30 + patch.shape[0] - 6)]
+        path = tmp_path / "s.h5"
+        segmented = patch.update_coords(distance=np.array(gaps, float))
+        dascore.write(segmented, path, "DASDAE")
+        with h5py.File(path, "a") as h5:
+            for name in h5["waveforms"]:
+                h5[f"waveforms/{name}/_coord_distance"].attrs["step"] = 1.0
+        with dascore.config_context(max_index_runs=2):
+            theirs = _caught(lambda: dascore.spool(tmp_path).update())
+            assert any("4 segments" in w for w in theirs)
+            (tmp_path / ".dascore_index.sqlite3").unlink(missing_ok=True)
+            ours = _caught(lambda: daso3.spool(tmp_path).update())
+            assert not any("4 segments" in w for w in ours)
+            later = _caught(lambda: daso3.get_coord(data=np.arange(3.0)))
+        assert any("4 segments" in w for w in later)
 
 
 class TestSpoolSelection:

@@ -79,7 +79,7 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         seen.insert(key);
         patches.append(patch)?;
     }
-    spool.get_type().call1((patches,))
+    super::inventory::loaded(spool, spool.get_type().call1((patches,))?)
 }
 
 /// Map a function of all the contents of the spool.

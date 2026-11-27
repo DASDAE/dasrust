@@ -96,7 +96,7 @@ pub fn spool_load_coords<'py>(
         true,
         PyDict::new(py),
     )?;
-    super::backend::keep(spool, out)
+    super::keep(spool, out)
 }
 
 /// The spool stating exactly the riders a selection bounds (`_resolving`):

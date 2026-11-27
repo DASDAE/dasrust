@@ -226,15 +226,18 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
     reduced(spool, args.into_pyobject(py)?.into_any())
 }
 
-/// The restorer and its arguments, and the backend the spool is on, none
-/// included, which restoring puts back.
+/// The restorer and its arguments, and what every view of the spool
+/// keeps (its backend, none included, and its inventory's slots), which
+/// restoring puts back.
 fn reduced<'py>(
     spool: &Bound<'py, PyAny>,
     args: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyTuple>> {
     let py = spool.py();
     let kept = PyDict::new(py);
-    kept.set_item("_backend", spool.getattr(pyo3::intern!(py, "_backend"))?)?;
+    for name in super::KEPT {
+        kept.set_item(name, spool.getattr(name)?)?;
+    }
     PyTuple::new(py, [restorer(py)?, args, kept.into_any()])
 }
 

@@ -1132,3 +1132,21 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.core.spool.spool" = "386dd8d87919d141fb615274109283cb"
 "dascore.core.spool._spool_from_sequence" = "246348ce66418928c42eb8b009219cc8"
 "dascore.core.spool._spool_from_patch" = "ee0b8171310b9fac4454c9c4e9c966c0"
+
+["crates/daso3-py/src/spool/inventory.rs"]
+"dascore.core.spool.Spool.attach_inventory" = "13562e344f25b2912fb3cddfd4789358"
+"dascore.core.spool.Spool._blessed_inventory" = "9e7956166c2db72e8aecf47f300da3df"
+"dascore.core.spool.Spool.remove_inventory" = "c0a06ae7c8ab66babb89c25f4a4e947a"
+"dascore.core.spool.Spool.enrich" = "340984db09eb848dd0144bab415a3f63"
+"dascore.core.spool.Spool._check_inventory_policy" = "3733e541563d77f9e0d2d60d96335cda"
+"dascore.core.spool.Spool._resolved_inventory" = "2091d3022c520185c82883ae45fc5378"
+"dascore.core.spool.Spool._enrichment" = "59f5b27b59bfa98cccd4bd8c8bdb863a"
+"dascore.core.spool.Spool._maybe_enrich" = "fc66b8a8e67359fba8f6366c6a3cabce"
+"dascore.core.spool.Spool._from_directory" = "4b6854f4753ef45eb6fecdb0d2d33dbe"
+"dascore.core._spool_inventory.InventoryRef" = "e1eff67e3329ac682b3126ad95f1e827"
+"dascore.core._spool_inventory.normalize_enrich_kwargs" = "d7b8c1d17d56c012f0d2f9108e7abb50"
+"dascore.core._spool_inventory.combine_inventories" = "55c6efa415893f1bddf9c88fff7de74a"
+"dascore.core._spool_inventory._combine_state" = "39aacff69ccf36f3c80397c59b697b19"
+
+["crates/daso3-py/src/spool/xarray.rs"]
+"dascore.xarray.spool.spool_to_xarray" = "ecea3a09df2c1926cf41ae9bd3226b0a"

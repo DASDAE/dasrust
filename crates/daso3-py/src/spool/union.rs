@@ -206,6 +206,7 @@ pub fn union_of<'py>(
     let out = of_parts(cls, rel, parts, origins, None, false, decodes)?;
     let on = super::backend::of_union(spools)?;
     out.setattr(pyo3::intern!(py, "_backend"), on)?;
+    super::inventory::combined(spools, &out)?;
     Ok(out)
 }
 
@@ -752,6 +753,9 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     };
     let ours = other.is_instance(python!(py, "daso3.core.spool", "Spool")?)?;
     if ours && backend(spool)?.ne(backend(other)?)? {
+        return Ok(false);
+    }
+    if ours && !super::inventory::same(spool, other)? {
         return Ok(false);
     }
     if !ours {

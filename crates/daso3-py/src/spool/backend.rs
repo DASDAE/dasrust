@@ -10,6 +10,7 @@ use pyo3::prelude::*;
 
 use pyo3::types::PyDict;
 
+use super::inventory::Enrichment;
 use crate::array::{Array, Origin, Pending};
 use crate::lazy::LazyArray;
 use crate::py::within;
@@ -18,14 +19,6 @@ use crate::py::within;
 pub fn of<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     let backend = spool.getattr(pyo3::intern!(spool.py(), "_backend"))?;
     Ok((!backend.is_none()).then_some(backend))
-}
-
-/// `out` on the backend `like` is on, none included, as each view of a
-/// spool is.
-pub fn keep<'py>(like: &Bound<'py, PyAny>, out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let on = pyo3::intern!(like.py(), "_backend");
-    out.setattr(on, like.getattr(on)?)?;
-    Ok(out)
 }
 
 /// Return the backend the spool is on: daso3's unless it was set to
@@ -60,19 +53,27 @@ pub fn spool_set_backend<'py>(
     Ok(new)
 }
 
-/// The patch `read` gets, on the backend (`_handed_out`): read under it,
-/// then made its own.
+/// The patch `read` gets as the spool hands it out (`_handed_out`, then
+/// `_maybe_enrich`): read under the spool's backend and made its own, then
+/// enriched where the spool enriches.
 pub fn handed_out<'py>(
     backend: Option<&Bound<'py, PyAny>>,
+    enrichment: Option<&Enrichment>,
     read: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let Some(backend) = backend else {
-        return read();
+    let patch = match backend {
+        None => read()?,
+        Some(backend) => {
+            let py = backend.py();
+            let on = put_on(backend)?;
+            let context = python!(py, "dascore.backends", "reading_onto")?.call1((on,))?;
+            made_its_own(within(&context, |_| read())?, backend)?
+        }
     };
-    let py = backend.py();
-    let context = python!(py, "dascore.backends", "reading_onto")?.call1((put_on(backend)?,))?;
-    let patch = within(&context, |_| read())?;
-    made_its_own(patch, backend)
+    match enrichment {
+        Some(e) => e.applied(patch),
+        None => Ok(patch),
+    }
 }
 
 /// The patch as one of the backend's, as a spool on it hands it out:

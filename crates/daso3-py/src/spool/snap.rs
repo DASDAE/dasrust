@@ -15,8 +15,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::read_coords;
+use super::state;
 use super::union::{of_parts, token, trimmed};
-use super::{backend, state};
 use crate::errors::{dascore, to_py};
 
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
@@ -102,5 +102,5 @@ pub fn spool_snap_coords<'py>(
         true,
         PyDict::new(py),
     )?;
-    backend::keep(spool, out)
+    super::keep(spool, out)
 }

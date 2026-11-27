@@ -17,6 +17,7 @@ from dascore.utils.misc import optional_import
 from dascore.utils.time import to_float
 from dascore.xarray import spool as blocks
 
+from daso3 import _engine
 from daso3.xarray.patch import to_dataarray
 
 
@@ -65,21 +66,8 @@ def _dims(contents) -> set:
 
 
 def _refuse_pending(spool, contents, dim):
-    """Refuse selections the arrays cannot be sized after, and descending dims."""
-    dims = _dims(contents)
-    for selected, samples, relative in spool._state.residuals:
-        if not selected or (samples and set(selected) <= dims):
-            continue
-        kind = "relative selections" if relative else "value selections"
-        if samples:
-            kind = "sample selections on associated coordinates"
-        msg = (
-            f"Cannot convert a spool with pending {kind} (on {sorted(selected)}): "
-            "such bounds are candidacy, not sample positions, so the lazy arrays "
-            "cannot be sized. Convert first and select on the tree, or select "
-            "dimensions with samples=True."
-        )
-        raise PatchConversionError(msg)
+    """Refuse what the arrays cannot be sized or stated after, and descending dims."""
+    _engine.refuse_pending(spool, _dims(contents))
     steps = contents.get(f"{dim}_step")
     if steps is not None and (to_float(steps.values) < 0).any():
         msg = (

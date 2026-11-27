@@ -116,7 +116,10 @@ pub fn directory_spool<'py>(
         PyTuple::empty(py).unbind(),
     );
     state.hold_resolver(py, &dir, snap)?;
-    spool_of_class(cls, state)
+    let out = spool_of_class(cls, state)?;
+    // filled once, on opening, so removing it sticks
+    out.setattr("_inventory", super::inventory::blessed(&out, false)?)?;
+    Ok(out)
 }
 
 fn spool_of_class<'py>(cls: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, PyAny>> {
@@ -481,7 +484,7 @@ pub fn spool_update<'py>(
         let found = crate::io::format::get_format(py, path.clone(), None, None, None, None)?;
         let snap = super::host::snap_of(py, dir)?;
         let fresh = file_spool(cls.as_any(), &path, found.extract()?, &snap)?;
-        return super::backend::keep(spool, fresh);
+        return super::keep(spool, fresh);
     }
     update_index(py, dir, paths, progress, client, retry_unreadable, on_error)?;
     let view = View::new(s.view.base.clone(), Spec::default());

@@ -1,7 +1,7 @@
-//! `daso3.Spool`: a subclass of dascore's `Spool` made here, its verbs the
-//! engine's. Every public callable dascore's class has that daso3 does not
-//! define is a stub refusing the verb, so a verb dascore adds later
-//! arrives closed rather than running dascore's catalog code.
+//! `daso3.Spool`: a spool by dascore's interface made here, its verbs the
+//! engine's. A verb dascore's class has that daso3 does not define is
+//! missing, so one dascore adds later arrives closed rather than running
+//! dascore's catalog code.
 
 pub(crate) mod backend;
 pub mod chunk;
@@ -12,6 +12,7 @@ mod frame;
 pub(crate) mod host;
 mod indexed;
 mod indexer;
+mod inventory;
 mod iterate;
 mod load;
 mod memory;
@@ -23,6 +24,7 @@ mod snap;
 mod split;
 mod union;
 mod windows;
+pub(crate) mod xarray;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -508,11 +510,30 @@ fn spool_holding<'py>(
     let cls = like.get_type();
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (&cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), state)?;
-    backend::keep(like, out)
+    keep(like, out)
 }
 
-/// A spool's method: the engine function, bound to the spool it is read
-/// from, as a Python function is.
+/// What every view of a spool keeps, as dascore's copy of a spool does: the
+/// backend it hands patches out on, and its inventory's slots.
+const KEPT: [&str; 5] = [
+    "_backend",
+    "_inventory",
+    "_enrich_kwargs",
+    "_on_unresolved",
+    "_warned_unresolved",
+];
+
+/// `out` keeping what `like` holds of `KEPT`.
+fn keep<'py>(like: &Bound<'py, PyAny>, out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    for name in KEPT {
+        out.setattr(name, like.getattr(name)?)?;
+    }
+    Ok(out)
+}
+
+// A spool's method: the engine function, bound to the spool it is read
+// from, as a Python function is. Not a doc comment: the class's docstring
+// would hide the `__doc__` getter.
 #[pyclass(frozen, module = "daso3._engine")]
 pub struct Method {
     func: Py<PyAny>,
@@ -583,6 +604,9 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "load_coords": riders::spool_load_coords,
         "get_unread_sources": directory::spool_unread_sources,
         "set_backend": backend::spool_set_backend,
+        "attach_inventory": inventory::spool_attach_inventory,
+        "remove_inventory": inventory::spool_remove_inventory,
+        "enrich": inventory::spool_enrich,
         "snap_coords": snap::spool_snap_coords,
         "fill_gaps": fill::spool_fill_gaps,
     }
@@ -616,6 +640,10 @@ pub fn spool_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
          See <https://dascore.org/api/dascore/core/spool/Spool.html>.",
     )?;
     for (name, func) in verbs(py)? {
+        let func = match name {
+            "enrich" => inventory::described(py, func)?,
+            _ => func,
+        };
         ns.set_item(name, method(py, func)?)?;
     }
     // what dascore's repr reads
@@ -636,6 +664,7 @@ pub fn spool_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     // a spool's reads are lazy[daso3] until set_backend says otherwise
     let default = python!(py, "dascore.backends", "get_backend")?.call1(("lazy[daso3]",))?;
     ns.set_item("_backend", default)?;
+    inventory::defaults(&ns)?;
     let namespaces = wrap_pyfunction!(registered_namespaces, py)?;
     let namespaces = python!(py, "builtins", "classmethod")?.call1((namespaces,))?;
     ns.set_item("get_registered_namespaces", namespaces)?;
@@ -850,6 +879,7 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
         Patches {
             state: s.unbind(),
             backend: backend::of(spool)?.map(Bound::unbind),
+            enrichment: inventory::Enrichment::of(spool)?,
             rows: rel,
             cold,
             next: Mutex::new(0),
@@ -864,6 +894,8 @@ pub struct Patches {
     state: Py<State>,
     /// The backend the spool hands its patches out on.
     backend: Option<Py<PyAny>>,
+    /// How the spool enriches them, where it does.
+    enrichment: Option<inventory::Enrichment>,
     /// The rows read, or for a cold spool none, its patches as given.
     rows: Option<Arc<daso3_core::relation::Relation>>,
     cold: Option<Vec<Py<PyAny>>>,
@@ -884,6 +916,9 @@ impl Patches {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.state)?;
         visit.call(&self.backend)?;
+        if let Some(enrichment) = &self.enrichment {
+            enrichment.traverse(&visit)?;
+        }
         for p in self.cold.iter().flatten() {
             visit.call(p)?;
         }
@@ -892,6 +927,7 @@ impl Patches {
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         let backend = self.backend.as_ref().map(|b| b.bind(py));
+        let enrichment = self.enrichment.as_ref();
         loop {
             let index = {
                 let mut next = locked(&self.next);
@@ -905,14 +941,15 @@ impl Patches {
                     let Some(found) = cold.as_ref().and_then(|c| c.get(index)) else {
                         return Ok(None);
                     };
-                    let patch = backend::handed_out(backend, || Ok(found.bind(py).clone()))?;
+                    let found = || Ok(found.bind(py).clone());
+                    let patch = backend::handed_out(backend, enrichment, found)?;
                     return Ok(Some(patch.unbind()));
                 }
             };
             if index >= rows.len() {
                 return Ok(None);
             }
-            match backend::handed_out(backend, || {
+            match backend::handed_out(backend, enrichment, || {
                 load::presented(py, self.state.get(), rows, index)
             }) {
                 Ok(p) => return Ok(Some(p.unbind())),
@@ -968,8 +1005,9 @@ fn spool_getitem<'py>(
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
     let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
-    let on = backend::of(spool)?;
-    backend::handed_out(on.as_ref(), || at_position(py, s.get(), item, index))
+    let (on, enrichment) = (backend::of(spool)?, inventory::Enrichment::of(spool)?);
+    let read = || at_position(py, s.get(), item, index);
+    backend::handed_out(on.as_ref(), enrichment.as_ref(), read)
 }
 
 /// The patch at a position of the spool, as its source holds it.

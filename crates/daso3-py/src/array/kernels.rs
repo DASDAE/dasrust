@@ -24,6 +24,7 @@ use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::slope::SlopeMask;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::stack::PhaseStack;
+use daso3_core::kernels::stft::{Istft, Stft};
 use daso3_core::kernels::whiten::Whitening;
 use daso3_core::kernels::window_rows::whole_rows;
 use daso3_core::kernels::windows::{Tiling, Windows};
@@ -104,12 +105,18 @@ pub enum Op {
     Stack,
     /// The ratio of two rolling means.
     Stalta,
+    /// Correlations' lags rolled so zero lag is central, over the step.
+    CorrelateShift,
+    /// Windows' spectra.
+    Stft,
+    /// Windows' spectra transformed back and blended.
+    Istft,
     /// The kurtosis along an axis.
     Kurtosis,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 61] = [
+pub const OPS: [(&str, &str, Op); 64] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -128,6 +135,8 @@ pub const OPS: [(&str, &str, Op); 61] = [
     ("dascore.proc.window", "WindowReduce", Op::Windows),
     ("dascore.transform.fourier", "Dft", Op::Dft),
     ("dascore.transform.fourier", "Idft", Op::Idft),
+    ("dascore.transform.fourier", "Stft", Op::Stft),
+    ("dascore.transform.fourier", "Istft", Op::Istft),
     ("dascore.transform.hilbert", "Hilbert", Op::Hilbert),
     ("dascore.transform.hilbert", "Envelope", Op::Envelope),
     (
@@ -170,6 +179,11 @@ pub const OPS: [(&str, &str, Op); 61] = [
     ("dascore.proc.filter", "SobelFilter", Op::Sobel),
     ("dascore.proc.whiten", "Whiten", Op::Whiten),
     ("dascore.proc.correlate", "Correlate", Op::Correlate),
+    (
+        "dascore.proc.correlate",
+        "CorrelateShift",
+        Op::CorrelateShift,
+    ),
     ("dascore.proc.filter", "SlopeFilter", Op::Slope),
     (
         DESCRIPTORS,
@@ -260,21 +274,30 @@ pub fn dtype_of(py: Python<'_>, float: Float) -> Bound<'_, numpy::PyArrayDescr> 
     }
 }
 
-/// The step an operation's plan makes for data of `float` with `ndim`
-/// axes, or None where the plan is one the engine does not compute.
+/// The step an operation's plan makes for data of `float` and `shape`, or
+/// None where the plan is one the engine does not compute.
 pub fn step_of(
     op: Op,
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
     float: Float,
-    ndim: usize,
+    shape: &[usize],
 ) -> PyResult<Option<Step>> {
+    let ndim = shape.len();
     let axis = || -> PyResult<usize> {
         let found = plan.get_item("axis")?.expect("an axis in the plan");
         found.extract()
     };
     let along =
         |op: Along| -> PyResult<Option<Step>> { Ok(Some(Step::Along { axis: axis()?, op })) };
+    // a roll is a chain step along the last axis only: along another it
+    // tied or lost to numpy's (chained against split, 0.99-1.29 of its time
+    // at one thread, 0.94-1.03 at sixteen)
+    let roll = |shift: i64| -> PyResult<Option<Step>> {
+        let axis = axis()?;
+        let op = Along::Roll(shift);
+        Ok((axis + 1 == ndim).then_some(Step::Along { axis, op }))
+    };
     match op {
         Op::Demean => along(Along::Demean),
         Op::Standardize => along(Along::Standardize),
@@ -308,11 +331,11 @@ pub fn step_of(
             Ok(Some(Step::Reduce { op, axes }))
         }
         Op::Aggregate => match method_of(&processor.getattr("method")?)? {
-            Some(op) => step_of(Op::Reduce(op), processor, plan, float, ndim),
+            Some(op) => step_of(Op::Reduce(op), processor, plan, float, shape),
             None => Ok(None),
         },
         Op::Demedian => along(Along::Demedian),
-        Op::Blend => blend_of(processor, plan, float, ndim),
+        Op::Blend => blend_of(processor, plan, float, shape),
         Op::Windows => windows_of(processor, plan, ndim),
         Op::Hilbert | Op::Envelope => {
             let op = match op {
@@ -322,6 +345,8 @@ pub fn step_of(
             Ok(Some(Step::Spectral { axis: axis()?, op }))
         }
         Op::Dft => dft_of(plan),
+        Op::Stft => stft_of(processor, plan, shape),
+        Op::Istft => istft_of(plan, shape),
         Op::Idft => idft_of(plan),
         Op::Differentiate => {
             let order = processor.getattr("order")?.extract::<i64>().ok();
@@ -374,7 +399,7 @@ pub fn step_of(
         Op::Roll => {
             let shift = plan.get_item("shift")?.expect("a shift").extract::<i64>();
             match shift {
-                Ok(shift) => along(Along::Roll(shift)),
+                Ok(shift) => roll(shift),
                 Err(_) => Ok(None),
             }
         }
@@ -404,6 +429,23 @@ pub fn step_of(
         Op::Sobel => sobel_of(processor, plan, ndim),
         Op::Whiten => whiten_of(processor, plan),
         Op::Correlate => correlate_of(plan),
+        Op::CorrelateShift => {
+            let step = plan.get_item("step")?.expect("a step");
+            // without the division, numpy's roll by half the lags
+            if step.is_none() {
+                return roll((shape[axis()?] / 2) as i64);
+            }
+            // a step of the data's float (dascore's `_operand`); any other
+            // promotes them, numpy's
+            let ours = match float {
+                Float::F32 => python!(step.py(), "numpy", "float32")?,
+                _ => python!(step.py(), "numpy", "float64")?,
+            };
+            match step.get_type().is(ours) {
+                true => along(Along::Lagged(step.extract()?)),
+                false => Ok(None),
+            }
+        }
         Op::Slope => slope_of(plan),
         Op::Describe(kind) => describe_of(kind, processor, plan),
         Op::Stalta => {
@@ -465,6 +507,90 @@ pub fn step_of(
         Op::Hampel => hampel_of(processor, plan),
         Op::Notch => notch_of(plan),
     }
+}
+
+/// The one value of a plan's sequence `key`; None where it holds more.
+fn only(plan: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<usize>> {
+    let values: Vec<usize> = plan.get_item(key)?.expect("a plan's key").extract()?;
+    Ok((values.len() == 1).then(|| values[0]))
+}
+
+/// The values of a numpy array as a list.
+fn listed<'py, T: FromPyObjectOwned<'py>>(array: &Bound<'py, PyAny>) -> PyResult<T> {
+    let flat = python!(array.py(), "numpy", "ravel")?.call1((array,))?;
+    flat.call_method0("tolist")?.extract().map_err(Into::into)
+}
+
+/// The step of an `stft` dascore planned: of real data along the last
+/// axis alone, not detrended, the taper as dascore's `get_window_nd` makes
+/// it. None for any other.
+fn stft_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    shape: &[usize],
+) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("an stft's plan"));
+    let (Some(axis), Some(size), Some(stride), Some(nfft)) = (
+        only(plan, "axes")?,
+        only(plan, "size")?,
+        only(plan, "stride")?,
+        only(plan, "nffts")?,
+    ) else {
+        return Ok(None);
+    };
+    let detrended = processor.getattr("detrend")?.is_truthy()?;
+    if axis + 1 != shape.len() || !item("real")?.is_truthy()? || detrended {
+        return Ok(None);
+    }
+    let window = processor.getattr("taper_window")?;
+    let taper = python!(processor.py(), "dascore.utils.signal", "get_window_nd")?;
+    let steps: Vec<f64> = item("steps")?.extract()?;
+    Ok(Some(Step::Stft(Stft {
+        axis,
+        size,
+        stride,
+        nfft,
+        taper: listed(&taper.call1((window, (size,)))?)?,
+        step: steps[0],
+        cycles: listed(&item("cycles")?.get_item(0)?)?,
+    })))
+}
+
+/// The step of an `istft` dascore planned: of an stft of real data along
+/// one axis, its windows last and their bins before them, every window in
+/// the order it was cut. None for any other.
+fn istft_of(plan: &Bound<'_, PyDict>, shape: &[usize]) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("an istft's plan"));
+    let (Some(centre), Some(swap), Some(size), Some(nfft), Some(stride), Some(n)) = (
+        only(plan, "centres")?,
+        only(plan, "swap")?,
+        only(plan, "sizes")?,
+        only(plan, "nffts")?,
+        only(plan, "strides")?,
+        only(plan, "shape")?,
+    ) else {
+        return Ok(None);
+    };
+    let ndim = shape.len();
+    if centre + 1 != ndim || swap + 2 != ndim || !item("real")?.is_truthy()? {
+        return Ok(None);
+    }
+    let steps: Vec<f64> = item("steps")?.extract()?;
+    let istft = Istft {
+        axis: swap,
+        n,
+        size,
+        stride,
+        nfft,
+        weights: listed(&item("weights")?)?,
+        step: steps[0],
+        cycles: listed(&item("cycles")?.get_item(0)?)?,
+    };
+    // starts that are not numbers are dascore's to place
+    let starts: Option<Vec<f64>> = listed(&item("starts")?.get_item(0)?).ok();
+    Ok(starts
+        .filter(|s| istft.as_cut(s))
+        .map(|_| Step::Istft(istft)))
 }
 
 /// The reduction `aggregate`'s method names, by its name or as numpy's
@@ -1488,7 +1614,7 @@ fn blend_of(
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
     float: Float,
-    ndim: usize,
+    shape: &[usize],
 ) -> PyResult<Option<Step>> {
     let py = processor.py();
     let item = |key: &str| -> PyResult<Bound<'_, PyAny>> {
@@ -1519,7 +1645,7 @@ fn blend_of(
         return Ok(None);
     };
     let inner = item("inner")?.cast_into::<PyDict>()?;
-    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float, ndim)?
+    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float, shape)?
     else {
         return Ok(None);
     };
@@ -1648,7 +1774,7 @@ impl Kernel {
         if matches!(self.op, Op::Units) && units_of(plan)?.is_some_and(|t| t.is_empty()) {
             return Ok(Some(data.clone()));
         }
-        let Some(step) = step_of(self.op, processor, plan, float, me.dims().len())? else {
+        let Some(step) = step_of(self.op, processor, plan, float, me.dims())? else {
             return Ok(None);
         };
         if !step.accepts(me.dims(), float) {

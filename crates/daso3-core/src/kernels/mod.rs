@@ -25,6 +25,7 @@ pub mod samples;
 pub mod slope;
 pub mod spectral;
 pub mod stack;
+pub mod stft;
 pub mod sum;
 pub mod whiten;
 pub mod window_rows;

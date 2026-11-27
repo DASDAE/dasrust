@@ -30,6 +30,7 @@ use super::samples::{self, Ramps};
 use super::slope::SlopeMask;
 use super::spectral::Spectral;
 use super::stack::PhaseStack;
+use super::stft::{Istft, Stft};
 use super::sum::{self, Order};
 use super::windows::{self, Tiling, Windows};
 
@@ -63,6 +64,10 @@ pub enum Along {
     Taper(Ramps),
     /// The samples rolled along the lane (`roll`).
     Roll(i64),
+    /// The lags rolled by half the lane, so zero lag is its middle, and
+    /// divided by the step (`correlate_shift`; without the division, a
+    /// roll).
+    Lagged(f64),
     /// The lane's median taken out (`demedian`).
     Demedian,
 }
@@ -74,7 +79,11 @@ impl Along {
         // a demedian whose median's sign is numpy's to decide makes NaN
         matches!(
             self,
-            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_) | Along::Demedian
+            Along::Detrend
+                | Along::Differentiate { .. }
+                | Along::Integrate(_)
+                | Along::Demedian
+                | Along::Lagged(_)
         )
     }
 
@@ -92,7 +101,7 @@ impl Along {
     fn strided(&self) -> bool {
         !matches!(
             self,
-            Along::Differentiate { .. } | Along::Taper(_) | Along::Roll(_)
+            Along::Differentiate { .. } | Along::Taper(_) | Along::Roll(_) | Along::Lagged(_)
         )
     }
 
@@ -242,6 +251,11 @@ pub enum Step {
         axis: usize,
         kurtosis: Kurtosis,
     },
+    /// Spectra of windows along the last axis, the windows a new last axis
+    /// (`stft`).
+    Stft(Stft),
+    /// Windows' spectra transformed back and blended (`istft`).
+    Istft(Istft),
 }
 
 /// The float type data hold, which the kernels compute in: real, or the
@@ -329,6 +343,20 @@ impl Step {
                 Float::F32 => stack.stacked::<f32>(input, float).map(dense_of),
                 Float::F64 => stack.stacked::<f64>(input, float).map(dense_of),
                 Float::C64 | Float::C128 => None,
+            };
+        }
+        if let Step::Stft(stft) = self {
+            return match float {
+                Float::F32 => stft.of(&view::<f32>(input)?),
+                Float::F64 => stft.of(&view::<f64>(input)?),
+                Float::C64 | Float::C128 => None,
+            };
+        }
+        if let Step::Istft(istft) = self {
+            return match float {
+                Float::C64 => istft.of(&view::<Complex<f32>>(input)?),
+                Float::C128 => istft.of(&view::<Complex<f64>>(input)?),
+                Float::F32 | Float::F64 => None,
             };
         }
         if let Step::Slope(slope) = self {
@@ -427,7 +455,9 @@ impl Step {
             | Step::Lags(_)
             | Step::Slope(_)
             | Step::Describe(_)
-            | Step::Stack(_) => None,
+            | Step::Stack(_)
+            | Step::Stft(_)
+            | Step::Istft(_) => None,
             Step::Energy { axis, energy } => energy.of(&view::<T>(input)?, *axis).map(dense_of),
             Step::Stalta { axis, stalta } => stalta.ratio(&view::<T>(input)?, *axis).map(dense_of),
             Step::Kurtosis { axis, kurtosis } => {
@@ -522,6 +552,8 @@ impl Step {
             Step::Energy { axis, energy } => real && filters(*axis, &energy.sections),
             Step::Stack(stack) => real && stack.fits(shape),
             Step::Kurtosis { axis, kurtosis } => real && kurtosis.fits(shape, *axis),
+            Step::Stft(stft) => real && stft.fits(shape),
+            Step::Istft(istft) => !real && istft.fits(shape),
 
             _ => real,
         }
@@ -534,6 +566,8 @@ impl Step {
         match self {
             Step::Windows { .. } => Float::F64,
             Step::Spectral { op, .. } => op.float_out(float),
+            Step::Stft(_) => float.complex(),
+            Step::Istft(_) => float.real(),
             Step::Integral { spacing, .. } if spacing.wide => Float::F64,
             Step::Where(Condition {
                 other: Other::Value(_),
@@ -665,6 +699,8 @@ impl Step {
             Step::Slope(slope) => return slope.shape(),
             Step::Describe(d) => drop(out.remove(d.axis)),
             Step::Stack(stack) => return stack.shape(shape),
+            Step::Stft(stft) => return stft.shape(shape),
+            Step::Istft(istft) => return istft.shape(shape),
             Step::Energy { axis, energy } => {
                 let windows = windows::rolling(out[*axis], energy.window, energy.step);
                 out[*axis] = windows.map_or(out[*axis], |w| w.total);
@@ -774,7 +810,9 @@ fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Opt
     let mut held: Option<ArrayD<T>> = None;
     for op in ops {
         let x = held.as_ref().map_or_else(|| x.view(), |h| h.view());
-        if !op.moves_only() && !all_finite(&x) {
+        // the lags' rows check their quotients as they are made
+        let checked = matches!(op, Along::Lagged(_));
+        if !op.moves_only() && !checked && !all_finite(&x) {
             return None;
         }
         let out = match op.strided() {
@@ -790,7 +828,7 @@ fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Opt
                 out
             }
         };
-        if op.may_overflow() && !all_finite(&out.view()) {
+        if op.may_overflow() && !checked && !all_finite(&out.view()) {
             return None;
         }
         held = Some(out);
@@ -835,7 +873,9 @@ fn along_all<T: Sample>(
         }
         out.assign(&held);
     }
-    !ops.last().is_some_and(|op| op.may_overflow()) || finite(out.view())
+    // a roll after an op that may overflow checks nothing before it moves
+    // the samples, so the lane is checked once all have run
+    !ops.iter().any(|op| op.may_overflow()) || finite(out.view())
 }
 
 /// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which
@@ -1137,6 +1177,7 @@ pub(super) fn along<T: Sample>(
         Along::Integrate(spacing) => calculus::cumulative(x, out, *spacing),
         Along::Taper(ramps) => samples::tapered(x, out, ramps),
         Along::Roll(shift) => samples::rolled(x, out, *shift),
+        Along::Lagged(step) => samples::lagged(x, out, *step),
         Along::Demedian => {
             let mut held = Vec::with_capacity(x.len());
             let median = super::rank::lane_median(x, &mut held).unwrap_or_else(T::nan);

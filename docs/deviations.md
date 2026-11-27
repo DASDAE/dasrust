@@ -314,6 +314,17 @@ Under `set_backend("daso3")`, `dft` and `idft` of one axis, `hilbert` and `envel
 Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
 
 
+### Short-time transforms are within the FFT bound of each window
+
+Under the daso3 backend (K10), `stft` of real data along the last axis (not detrended) and `istft` of its spectra transform each window through realfft, where dascore's numpy kernels call scipy's and numpy's pocketfft. The windows' zeros, the taper's and the dual window's products and the order the windows are added in are dascore's; the transforms' rounding is not:
+
+- `stft`: each bin within 4 epsilons of the data's float times log2 of the FFT's length times its window's largest magnitude of dascore's result (measured at most 0.35 of it; dascore's own float32 and float64 results lie within 0.12 of it of a long-double reference, `.scratch/timing-k10/bounds.txt` in the kernels worktree).
+- `istft`: each sample within 4 epsilons of the data's float times log2 of the FFT's length times the largest sum of the dual window's magnitudes over the windows covering a sample, times the lane's largest magnitude of its windows' inverses (measured at most 0.13 of it; dascore's own within 0.05). Each bin is multiplied by the reciprocal of its factor where numpy divides by it.
+
+A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, an `istft` of a stack missing windows or interpolated (which dascore places one window at a time), and windows whose spectra or inverses lie among the subnormal floats (below the smallest normal float over the epsilon, where rounding is absolute, not relative; the counterpart review) run dascore's kernels. A factor's reciprocal is scaled by its magnitude, so steps whose squares leave the floats (1e155, 1e-156) invert as numpy's do.
+
+Tests: `tests/test_stft.py`, `tests/test_chains.py::TestK10Families`.
+
 ### Spectral analyses are within the FFT bound carried through them
 
 Under the daso3 backend (K8), `whiten`, `correlate` (sources among the traces), `slope_filter` and `phase_weighted_stack` transform through realfft and rustfft where dascore's numpy kernels call scipy's pocketfft, so each carries the transforms' rounding (4 epsilons of the data's float times log2 of the length times a magnitude, as above) through what follows it:

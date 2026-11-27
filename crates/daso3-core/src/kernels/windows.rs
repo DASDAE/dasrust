@@ -167,18 +167,21 @@ fn reduce_lane<T: Sample>(
     match w.op {
         Reduction::Max => {
             let runs = Runs::extremes(lane, w.size, f64::max);
-            windows_of(n, out, w, |low, high| runs.over(low, high, f64::max))
+            windows_of(n, out, w, runs.joins(f64::max))
         }
         Reduction::Min => {
             let runs = Runs::extremes(lane, w.size, f64::min);
-            windows_of(n, out, w, |low, high| runs.over(low, high, f64::min))
+            windows_of(n, out, w, runs.joins(f64::min))
         }
         _ => {
-            let (runs, largest) = Runs::sums(lane, w.size);
+            let (runs, largest) = match lane.as_slice() {
+                Some(values) => Runs::sums(values, w.size),
+                None => Runs::sums(&lane.to_vec(), w.size),
+            };
             // numpy's sum in the data's dtype could overflow where these
             // do not, or the other way: numpy's to run
             largest * w.size as f64 <= T::max_value().wide()
-                && windows_of(n, out, w, |low, high| runs.over(low, high, |a, b| a + b))
+                && windows_of(n, out, w, runs.joins(|a, b| a + b))
         }
     }
 }
@@ -262,7 +265,7 @@ fn windows_of(
     n: usize,
     mut out: ArrayViewMut1<'_, f64>,
     w: &Windows,
-    over: impl Fn(usize, usize) -> f64,
+    mut over: impl FnMut(usize, usize) -> f64,
 ) -> bool {
     let skip = if w.total == w.valid { w.first } else { 0 };
     for (o, slot) in out.iter_mut().enumerate() {
@@ -348,11 +351,10 @@ impl Runs {
     }
 
     /// Running sums, each its samples' sum within about two epsilons of
-    /// float64 times their magnitudes' sum (compensated for float64 data);
-    /// and the largest magnitude.
-    fn sums<T: Sample>(lane: ArrayView1<'_, T>, size: usize) -> (Runs, f64) {
+    /// float64 times their magnitudes' sum (compensated for float64 data),
+    /// each sample widened as it is read; and the largest magnitude.
+    fn sums<T: Sample>(values: &[T], size: usize) -> (Runs, f64) {
         let carry = size_of::<T>() == size_of::<f64>();
-        let values: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
         let n = values.len();
         let (mut to_end, mut from_start) = (vec![0.0; n], vec![0.0; n]);
         let mut largest = 0.0f64;
@@ -363,9 +365,10 @@ impl Runs {
             let (mut ahead, mut back) = (Compensated::default(), Compensated::default());
             let last = block.len() - 1;
             for k in 0..block.len() {
-                largest = largest.max(block[k].abs());
-                from_start[k] = ahead.add(block[k], carry);
-                to_end[last - k] = back.add(block[last - k], carry);
+                let (x, y) = (block[k].wide(), block[last - k].wide());
+                largest = largest.max(x.abs());
+                from_start[k] = ahead.add(x, carry);
+                to_end[last - k] = back.add(y, carry);
             }
         }
         let runs = Runs {
@@ -376,11 +379,27 @@ impl Runs {
         (runs, largest)
     }
 
-    /// The join of `[low, high)`, at most `size` samples long: the run to
-    /// the end of `low`'s block, and the run in the next to `high`; or,
-    /// for a window cut short at the lane's start, the run from it.
-    fn over(&self, low: usize, high: usize, join: impl Fn(f64, f64) -> f64) -> f64 {
-        let end = (low / self.size + 1) * self.size;
+    /// `join` of the runs over each window `[low, high)` asked for, the
+    /// windows in order: the end of `low`'s block kept as they go, so no
+    /// window divides to find it.
+    fn joins<'a>(
+        &'a self,
+        join: impl Fn(f64, f64) -> f64 + 'a,
+    ) -> impl FnMut(usize, usize) -> f64 + 'a {
+        let mut end = self.size;
+        move |low, high| {
+            while end <= low {
+                end += self.size;
+            }
+            self.over(low, high, end, &join)
+        }
+    }
+
+    /// The join of `[low, high)`, at most `size` samples long, `end` the
+    /// end of `low`'s block: the run to it, and the run in the next to
+    /// `high`; or, for a window cut short at the lane's start, the run from
+    /// it.
+    fn over(&self, low: usize, high: usize, end: usize, join: impl Fn(f64, f64) -> f64) -> f64 {
         match high.cmp(&end) {
             std::cmp::Ordering::Greater => join(self.to_end[low], self.from_start[high - 1]),
             _ if high == end || high == self.to_end.len() => self.to_end[low],

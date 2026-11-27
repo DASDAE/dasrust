@@ -204,6 +204,12 @@ A file's read warns each time it drops a value stated in units its reader cannot
 
 Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
 
+### A member made from its index row describes its file as indexed
+
+A member made from its index row (as above) states what the index read from its file, where dascore's read opens the file each time. Only the stat tells a changed file, as for every lazy read (DAS files are written once; Derrick, 2026-11-24): a file rewritten in place keeping its size, its mtime set back, hands out what its row states until an update reads it again.
+
+Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

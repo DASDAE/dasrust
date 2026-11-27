@@ -258,20 +258,38 @@ fn read<'py>(
 /// where the cut is dascore's to read.
 pub fn made<'py>(
     py: Python<'py>,
-    [coords, attrs, source]: [Bound<'py, PyAny>; 3],
+    parts: [Bound<'py, PyAny>; 3],
     queries: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let [coords, attrs, source] = match queries.is_empty() {
-        true => [coords, attrs, source],
-        false => match cut(py, (&coords, &attrs, &source), queries)? {
-            Some(cut) => cut,
-            None => return Ok(None),
-        },
-    };
+    match cut_to(py, parts, queries)? {
+        Some(parts) => patch_of(py, parts).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// A read's coordinates, attrs and source cut to `queries`; None where the
+/// cut is dascore's to read.
+pub fn cut_to<'py>(
+    py: Python<'py>,
+    [coords, attrs, source]: [Bound<'py, PyAny>; 3],
+    queries: &Bound<'py, PyDict>,
+) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
+    match queries.is_empty() {
+        true => Ok(Some([coords, attrs, source])),
+        false => cut(py, (&coords, &attrs, &source), queries),
+    }
+}
+
+/// The patch of coordinates, attrs and a source, its data a lazy array of
+/// the source.
+pub fn patch_of<'py>(
+    py: Python<'py>,
+    [coords, attrs, source]: [Bound<'py, PyAny>; 3],
+) -> PyResult<Bound<'py, PyAny>> {
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", Bound::new(py, LazyArray::new(&source)?)?)?;
     kwargs.set_item("coords", coords)?;
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("source", source)?;
-    crate::patch::new_patch(&kwargs).map(Some)
+    crate::patch::new_patch(&kwargs)
 }

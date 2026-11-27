@@ -1,15 +1,15 @@
 //! A file row's patch made from what its index row states, as its file's
 //! read makes it, opening nothing. The row states the values: attrs,
 //! coordinates, ids, the data's dtype and layout. What it does not state
-//! (the attrs class, the coordinates' order, a one-patch file's key, each
-//! attr's Python type) the reader's code path sets, so it is taken from the
-//! first row of a run read from its file: a run is the rows of a base alike
-//! in all that picks a path. That row is then made from its row too and the
-//! two compared; a run whose first row differs, or whose read warned or
-//! dropped attrs its class does not hold, reads every row from its file. A
-//! later row is made where its file's stat is still the row's, its
-//! coordinates rebuild from their defs, and the run's key hashed with its
-//! place gives the row's ids.
+//! (the attrs class, the coordinates' order and steps' types, a one-patch
+//! file's key, each attr's Python type) the reader's code path sets, so it
+//! is taken from the first row of a run read from its file: a run is the
+//! rows of a base alike in all that picks a path. The run's second row read
+//! from its file is made from its row too, and the two compared; a run
+//! whose rows differ, or whose first read warned or dropped attrs its class
+//! does not hold, reads every row from its file. A later row is made where its
+//! file's stat is still the row's, its coordinates rebuild from their defs,
+//! and the run's key hashed with its place gives the row's ids.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use arrow_array::Array;
 use daso3_core::catalog::replay::row_coord;
 use daso3_core::coords::Coord;
+use daso3_core::coords::run::Run;
 use daso3_core::ids::read::Ids;
 use daso3_core::io::kernels::found::Named;
 use daso3_core::lazy::source::{Layout, Stat};
@@ -26,29 +27,45 @@ use daso3_core::manager::{CoordManager, Entry};
 use daso3_core::pool::locked;
 use daso3_core::relation::side::SideRow;
 use daso3_core::relation::{AttrValues, Kind, Relation};
-use daso3_core::values::Num;
+use daso3_core::values::{Num, NumTy};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 
 use crate::io::{row, stamp};
 use crate::manager::Manager;
 
-/// The runs of a base: each one's template, or None where its rows read
-/// their files.
+/// The runs of a base, by key.
 #[derive(Default)]
-pub struct Runs(Mutex<HashMap<String, Option<Arc<Template>>>>);
+pub struct Runs(Mutex<HashMap<String, Made>>);
+
+/// What a run's rows are made with.
+#[derive(Clone)]
+enum Made {
+    /// A template from the first row's read (that row's id), which another
+    /// row's read checks.
+    Learned(Arc<Template>, i64),
+    /// A template the second row's read confirmed: its rows are made.
+    Kept(Arc<Template>),
+    /// Its rows read their files.
+    File,
+}
 
 /// What a run's rows do not state, as its first row's read gave it.
 pub struct Template {
     class: Py<PyAny>,
     /// Each coordinate in the read's order, the dims it lies on, and its
-    /// step as the read holds it.
-    coords: Vec<(String, Vec<String>, Option<Num>)>,
+    /// step's type as the read holds it.
+    coords: Vec<(String, Vec<String>, Option<NumTy>)>,
     /// The read's key, where the rows store none.
     key: String,
     /// Each attr's type in the read.
     types: HashMap<String, Py<PyAny>>,
 }
+
+/// The formats whose reads say what their rows cannot: DASDAE's class,
+/// history, ids and key are its file's; TDMS, GDR and SEG-Y warn of a file's
+/// header disagreeing with itself on every read.
+const FROM_FILES: [&str; 4] = ["DASDAE", "TDMS", "GDR_DAS", "segy"];
 
 /// What an index row states of its file's patch, for a run.
 pub struct Row<'a> {
@@ -70,9 +87,8 @@ pub struct Row<'a> {
 impl<'a> Row<'a> {
     /// Row `i` of a base's relation, the file at `path` read as `reader`
     /// with `key`; None where a read of it is never made from its row:
-    /// DASDAE's (its class, history, ids and key are its file's), hive
-    /// folders' (their attrs stand over the file's), or attrs the row
-    /// leaves out.
+    /// `FROM_FILES`', hive folders' (their attrs stand over the file's), or
+    /// attrs the row leaves out.
     pub fn of(
         py: Python<'_>,
         rel: &'a Relation,
@@ -87,7 +103,8 @@ impl<'a> Row<'a> {
         let complete = !r.attrs_complete.is_valid(i) || r.attrs_complete.value(i);
         let stated = r.mtime_ns.is_valid(i) && r.size_bytes.is_valid(i);
         let hive = side.path_attrs.as_deref().is_some_and(|a| !a.is_empty());
-        if reader.0.eq_ignore_ascii_case("DASDAE") || !complete || !stated || hive {
+        let file_only = FROM_FILES.iter().any(|f| reader.0.eq_ignore_ascii_case(f));
+        if file_only || !complete || !stated || hive {
             return Ok(None);
         }
         let stat = Stat {
@@ -117,12 +134,14 @@ impl<'a> Row<'a> {
             },
             side.data_offsets.is_some(),
         );
+        // a step, which can pick a reader's path (a sparse channel map)
         for c in rel.coords.iter().filter(|c| c.held(i)) {
             let exact = c.exact.is_valid(i) && c.exact.value(i);
             let (dims, dtype, units) = (text(&c.dims), text(&c.dtype), text(&c.units));
+            let step = &rel.defs.get(c.def.value(i)).step;
             let _ = write!(
                 run,
-                "\0{}|{dims}|{:?}|{dtype}|{units}|{exact}",
+                "\0{}|{dims}|{:?}|{dtype}|{units}|{exact}|{step:?}",
                 c.name, c.family
             );
         }
@@ -142,6 +161,11 @@ impl<'a> Row<'a> {
             attrs,
             run,
         }))
+    }
+
+    /// The row's id in its base.
+    fn id(&self) -> i64 {
+        self.rel.rows.patch_row.value(self.i)
     }
 
     /// The row's text attr `name`, where it states one.
@@ -194,20 +218,24 @@ pub(super) fn attr_columns(py: Python<'_>, rel: &Relation) -> PyResult<Vec<usize
 }
 
 impl Runs {
-    fn get(&self, run: &str) -> Option<Option<Arc<Template>>> {
+    fn get(&self, run: &str) -> Option<Made> {
         locked(&self.0).get(run).cloned()
+    }
+
+    fn set(&self, run: &str, to: Made) {
+        locked(&self.0).insert(run.to_string(), to);
     }
 }
 
-/// The patch of a row whose run has a template, made from its row and cut
-/// to `trim` as its read is; None where its file is read.
+/// The patch of a row whose run is kept, made from its row and cut to
+/// `trim` as its read is; None where its file is read.
 pub fn patch<'py>(
     py: Python<'py>,
     runs: &Runs,
     row: &Row<'_>,
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let Some(Some(template)) = runs.get(&row.run) else {
+    let Some(Made::Kept(template)) = runs.get(&row.run) else {
         return Ok(None);
     };
     let unchanged =
@@ -215,11 +243,15 @@ pub fn patch<'py>(
     if !unchanged {
         return Ok(None);
     }
-    row::under(py, row.max_shift, || made(py, &template, row, trim))
+    match row::under(py, row.max_shift, || parts(py, &template, row, trim))? {
+        Some(parts) => row::patch_of(py, parts).map(Some),
+        None => Ok(None),
+    }
 }
 
-/// Learn a run's template from its first row read from its file, `read`,
-/// cut to `trim`: kept where the row made with it equals the read.
+/// What a row's read from its file, `read` cut to `trim`, tells its run:
+/// the first gives the template, the second keeps it where the row made
+/// with it equals the read.
 pub fn learn<'py>(
     py: Python<'py>,
     runs: &Runs,
@@ -227,21 +259,20 @@ pub fn learn<'py>(
     (read, found): (&Bound<'py, PyAny>, &row::Read),
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<()> {
-    if runs.get(&row.run).is_some() {
-        return Ok(());
-    }
-    let template = template(py, row, read, found)?;
-    let kept = match template {
-        Some(t) => {
-            let made = row::under(py, row.max_shift, || made(py, &t, row, trim))?;
-            match made {
-                Some(made) if same(py, &made, read)? => Some(Arc::new(t)),
-                _ => None,
+    let next = match runs.get(&row.run) {
+        None => match template(py, row, read, found)? {
+            Some(t) => Made::Learned(Arc::new(t), row.id()),
+            None => Made::File,
+        },
+        Some(Made::Learned(t, first)) if first != row.id() => {
+            match row::under(py, row.max_shift, || parts(py, &t, row, trim))? {
+                Some(made) if same(py, &made, read)? => Made::Kept(t),
+                _ => Made::File,
             }
         }
-        None => None,
+        Some(_) => return Ok(()),
     };
-    locked(&runs.0).insert(row.run.clone(), kept);
+    runs.set(&row.run, next);
     Ok(())
 }
 
@@ -273,7 +304,7 @@ fn template<'py>(
         if e.dims.len() != 1 {
             return Ok(None);
         }
-        coords.push((e.name.clone(), e.dims.clone(), c.step));
+        coords.push((e.name.clone(), e.dims.clone(), c.step.map(Num::ty)));
     }
     let mut types = HashMap::new();
     for (name, value) in attrs
@@ -309,14 +340,14 @@ fn template<'py>(
     }))
 }
 
-/// The patch of `row` made with its run's template, cut to `trim`; None
-/// where the row cannot state it.
-fn made<'py>(
+/// The coordinates, attrs and source of `row`'s patch made with its run's
+/// template, cut to `trim`; None where the row cannot state them.
+fn parts<'py>(
     py: Python<'py>,
     t: &Template,
     row: &Row<'_>,
     trim: &Bound<'py, PyDict>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
     let ids_on = python!(py, "dascore.utils.identity", "ids_enabled")?
         .call0()?
         .is_truthy()?;
@@ -399,7 +430,7 @@ fn made<'py>(
         (&shape, &dtype),
         &ids.data_id,
     )?;
-    row::made(py, [coords, attrs, source], &queries)
+    row::cut_to(py, [coords, attrs, source], &queries)
 }
 
 /// The row's coordinates in the read's order; None where one does not
@@ -425,11 +456,17 @@ fn coords(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<CoordM
         let Some(coord) = super::indexed::at_stored_unit(py, col, i, name, coord)? else {
             return Ok(None);
         };
-        // the step as the reader holds it, which the row does not say
-        let alike = |a: &Num, b: &Num| std::mem::discriminant(a) == std::mem::discriminant(b);
-        let coord = match (step, coord.step) {
-            (Some(like), Some(own)) if alike(like, &own) => coord,
-            (Some(like), Some(_)) => match coord.stepped_as(*like) {
+        // a float's labels rebuild only from its grid's own terms
+        let float = coord.num_dtype().is_float();
+        if float
+            && !matches!((def.float_grid(), coord.runs()), (Some(g), [Run::Float(r)]) if g.same(r))
+        {
+            return Ok(None);
+        }
+        // the step's type as the reader holds it, which the row does not say
+        let coord = match (*step, coord.step.map(Num::ty)) {
+            (Some(like), Some(own)) if like == own => coord,
+            (Some(like), Some(_)) => match coord.stepped_as(like) {
                 Some(c) => Arc::new(c),
                 None => return Ok(None),
             },
@@ -493,21 +530,32 @@ fn attrs<'py>(
     Ok(Some(class.call_method1("model_validate", (out,))?))
 }
 
-/// Whether a patch made from its row is the one its file's read gave: its
-/// coordinates equal, and its dims, dtype, coordinates' names and scalars
-/// in order, source and attrs each of the same type and value.
-fn same(py: Python<'_>, made: &Bound<'_, PyAny>, read: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let equal = made.getattr("coords")?.eq(read.getattr("coords")?)?;
-    Ok(equal && alike(&described(py, made)?, &described(py, read)?)?)
+/// Whether the parts made from a row are the patch its file's read gave:
+/// its coordinates equal, and its coordinates' names and scalars in order,
+/// source and attrs each of the same type and value.
+fn same(py: Python<'_>, made: &[Bound<'_, PyAny>; 3], read: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let [coords, attrs, source] = made;
+    let theirs = (
+        read.getattr("coords")?,
+        read.getattr("attrs")?,
+        read.getattr("_source")?,
+    );
+    if !coords.eq(&theirs.0)? {
+        return Ok(false);
+    }
+    let ours = described(py, coords, attrs, source)?;
+    alike(&ours, &described(py, &theirs.0, &theirs.1, &theirs.2)?)
 }
 
-/// What `same` compares of a patch, as a list.
-fn described<'py>(py: Python<'py>, patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+/// What `same` compares of a patch's parts, as a list.
+fn described<'py>(
+    py: Python<'py>,
+    coords: &Bound<'py, PyAny>,
+    attrs: &Bound<'py, PyAny>,
+    source: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     let out = PyList::empty(py);
-    for name in ["dims", "dtype"] {
-        out.append(patch.getattr(name)?)?;
-    }
-    let coords = patch.getattr("coords")?;
+    out.append(coords.getattr("dims")?)?;
     for name in python!(py, "builtins", "list")?
         .call1((coords.call_method0("keys")?,))?
         .try_iter()?
@@ -525,13 +573,12 @@ fn described<'py>(py: Python<'py>, patch: &Bound<'py, PyAny>) -> PyResult<Bound<
         ] {
             out.append(coord.getattr(field)?)?;
         }
-        for call in ["min", "max", "__str__"] {
+        for call in ["min", "max"] {
             out.append(coord.call_method0(call)?)?;
         }
     }
-    let source = python!(py, "dataclasses", "asdict")?.call1((patch.getattr("_source")?,))?;
-    out.append(source)?;
-    out.append(patch.getattr("attrs")?.call_method0("model_dump")?)?;
+    out.append(python!(py, "dataclasses", "asdict")?.call1((source,))?)?;
+    out.append(attrs.call_method0("model_dump")?)?;
     Ok(out.into_any())
 }
 

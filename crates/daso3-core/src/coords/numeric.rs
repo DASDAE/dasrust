@@ -246,16 +246,20 @@ impl NumericCoord {
             .stating(self.fraction_step)
     }
 
-    /// The coordinate with its float grid's step held as `like` holds a
-    /// step: a Python float, or numpy's; its labels and id unchanged. None
-    /// where it is not one float grid, or `like` no float.
-    pub fn stepped_as(&self, like: Num) -> Option<NumericCoord> {
+    /// The coordinate with its float grid's step of type `ty`: a Python
+    /// float, or numpy's; its labels and id unchanged. None where it is not
+    /// one float grid, or `ty` no float.
+    pub fn stepped_as(&self, ty: NumTy) -> Option<NumericCoord> {
         let [Run::Float(g)] = &self.runs[..] else {
             return None;
         };
-        let step = match (g.step, like) {
-            (Num::Float(x, _), Num::PyFloat(_)) => Num::PyFloat(x),
-            (Num::PyFloat(x), Num::Float(_, ty)) => Num::Float(x, ty),
+        let x = match g.step {
+            Num::Float(x, _) | Num::PyFloat(x) => x,
+            _ => return None,
+        };
+        let step = match ty {
+            NumTy::PyFloat => Num::PyFloat(x),
+            NumTy::Float(t) => Num::Float(x, t),
             _ => return None,
         };
         let runs = vec![Run::Float(FloatGrid { step, ..*g })];

@@ -722,7 +722,10 @@ fn attr_object<'py>(
 /// text; a column no row states is held all the same.
 pub fn stamped(py: Python<'_>, frame: &Bound<'_, PyAny>, names: &[String]) -> PyResult<()> {
     let n = frame.len()?;
-    for name in names {
+    let cut = names
+        .iter()
+        .filter(|x| daso3_core::plan::cut::STAMPS.contains(&x.as_str()));
+    for name in cut {
         let dtype = match name.as_str() {
             "feature_id" => "str",
             _ => "Int64",

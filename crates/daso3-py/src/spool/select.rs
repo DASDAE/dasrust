@@ -566,6 +566,33 @@ pub fn plain<'py>(
     relative: bool,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    selected(spool, (_attrs, _coords), (samples, relative), kwargs, true)
+}
+
+/// The spool trimming patches on load to these coordinate ranges, a patch
+/// lacking one whole, without narrowing which it holds (dascore's
+/// `PatchCatalog.trim`).
+pub fn trimmed<'py>(
+    spool: &Bound<'py, PyAny>,
+    coords: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    selected(
+        spool,
+        (None, Some(coords.as_any())),
+        (false, false),
+        None,
+        false,
+    )
+}
+
+/// A selection; `filter` false trims rows without choosing among them.
+fn selected<'py>(
+    spool: &Bound<'py, PyAny>,
+    (_attrs, _coords): (Option<&Bound<'py, PyAny>>, Option<&Bound<'py, PyAny>>),
+    (samples, relative): (bool, bool),
+    kwargs: Option<&Bound<'py, PyDict>>,
+    filter: bool,
+) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let s = state(spool)?;
     let s = s.get();
@@ -591,6 +618,9 @@ pub fn plain<'py>(
     let attrs = q.getattr("attrs")?.cast_into::<PyDict>()?;
     let coords = q.getattr("coords")?.cast_into::<PyDict>()?;
     if let Some(known) = super::riders::resolving(spool, &coords)? {
+        if !filter {
+            return trimmed(&known, &coords);
+        }
         call.set_item("samples", samples)?;
         call.set_item("relative", relative)?;
         return known.call_method("select", (), Some(&call));
@@ -711,10 +741,12 @@ pub fn plain<'py>(
                     continue;
                 }
             };
-            spec.preds.push(Pred::Coord(CoordPred {
-                name: Arc::from(name.as_str()),
-                test: CoordTest::Overlap(range.candidacy),
-            }));
+            if filter {
+                spec.preds.push(Pred::Coord(CoordPred {
+                    name: Arc::from(name.as_str()),
+                    test: CoordTest::Overlap(range.candidacy),
+                }));
+            }
             sel.push((Arc::from(name.as_str()), Sel::Range(range.replay)));
             let numeric = names
                 .meta

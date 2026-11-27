@@ -37,7 +37,7 @@ The other processing methods are attached too and measured. Failures are listed,
 
 **Spool**
 - Construction: `spool(path | list of paths | patch | list of patches | spool, index=None, **kwargs)`: an index path (a directory indexed there, or with no directory the index opened read-only), and a path's `snap`, `file_format` and `file_version`.
-- Methods: `select` (explicit windows too), `unselect`, `chunk`, `cut` (by explicit windows or an annotation set's features; Derrick, 2026-11-27), `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, `attach_inventory`, `remove_inventory` and `enrich` (Derrick, 2026-11-27), with `select` and `unselect` judging the attrs an inventory states, and the properties `unresolved_coords`, `backend` and `indexer`.
+- Methods: `select` (explicit windows too), `unselect`, `chunk`, `cut` (by explicit windows or an annotation set's features; Derrick, 2026-11-27), `update`, `sort`, `get_contents`, `get_gaps`, `get_coverage`, `concatenate`, `get_patch_names`, `map`, `split`, `iterate`, `load`, `load_coords`, `get_registered_namespaces`, `get_unread_sources`, `set_backend`, `snap_coords`, `fill_gaps`, `attach_inventory`, `remove_inventory`, `enrich`, `expand_by` and `conform_to_inventory` (Derrick, 2026-11-27), with `select` and `unselect` judging what an inventory states, its attrs and along the fiber, and the properties `unresolved_coords`, `backend` and `indexer`.
 - Indexer: a directory spool's, over daso3's index, with dascore's public members (its paths and decode, update, first update and close).
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
@@ -73,11 +73,12 @@ Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
 
 `get_coord` takes `datetime.datetime` and `timedelta` ends as numpy's nanosecond scalars (a datetime64 grid, logged).
 
+**Inventory:** `Inventory` and `get_example_inventory` are dascore's, forwarded.
+
 **Interfaces** (`dascore.core.interfaces`): daso3's coordinates, manager and lazy array register with `BaseNumericCoord`, `BaseStringCoord`, `BaseCoordManager` and `BaseLazyArray`, and its `Spool` subclasses `BaseSpool`, so they pass every check dascore makes with an interface. A check against one of dascore's concrete classes (`NumericCoord`, `CoordString`, `CoordManager`, `LazyArray`, `Spool`) asks for dascore's own and fails on daso3's objects (Derrick, 2026-11-26).
 
 ## Deferred
 
-- **Inventory:** the spool verbs `conform_to_inventory` and `expand_by`, and selection along the fiber. `Inventory` and `get_example_inventory` are dascore's, forwarded.
 - **Annotations:** `AnnotationSet`.
 - **Spool verbs:** `stack` and `chunk_plan` (the public plan object and its builders).
 - **Other:** `PatchProcessor` and processors, and `scan_payloads`.

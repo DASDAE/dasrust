@@ -425,3 +425,16 @@ class TestSelect:
             ]
 
         both(run)
+
+    def test_an_ordinary_miss(self):
+        """A row its header rules out is a miss, not a row nothing judged."""
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            stranger = patch.update_attrs(acquisition_key="XX.R2D1..RAW")
+            ruled_out = stranger.update_attrs(gauge_length=99.0, tag="ruled_out")
+            s = dc.spool([patch, stranger, ruled_out])
+            s = s.attach_inventory(_inventory("pair"))
+            return _seen(s.select(gauge_length=10.0, **{"interrogator.model": "FI-*"}))
+
+        both(run)

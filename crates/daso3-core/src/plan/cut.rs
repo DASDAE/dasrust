@@ -192,17 +192,44 @@ pub fn among(rel: &Relation, keep: &[bool]) -> Relation {
     out
 }
 
-/// One cut attr's value per row.
+/// One stamped attr's value per row: a cut's, or a split's value.
+#[derive(Clone)]
 pub enum Stamp {
-    /// Numbers, null where blank.
+    /// Whole numbers, null where blank.
     Num(Vec<Option<i64>>),
+    /// Numbers, null where blank.
+    Float(Vec<Option<f64>>),
+    /// Booleans, null where blank.
+    Bool(Vec<Option<bool>>),
     /// Text, null where blank.
     Str(Vec<Option<String>>),
 }
 
-/// The rows with the cut attrs they held replaced by these.
-pub fn stamped(mut rel: Relation, stamps: &[(&str, Stamp)]) -> Relation {
+impl Stamp {
+    /// The values at these positions.
+    pub fn picked(&self, of: &[usize]) -> Stamp {
+        fn pick<T: Clone>(v: &[T], of: &[usize]) -> Vec<T> {
+            of.iter().map(|&k| v[k].clone()).collect()
+        }
+        match self {
+            Stamp::Num(v) => Stamp::Num(pick(v, of)),
+            Stamp::Float(v) => Stamp::Float(pick(v, of)),
+            Stamp::Bool(v) => Stamp::Bool(pick(v, of)),
+            Stamp::Str(v) => Stamp::Str(pick(v, of)),
+        }
+    }
+}
+
+/// The rows without the cut attrs they held.
+pub fn unstamped(mut rel: Relation) -> Relation {
     rel.attrs.retain(|a| !STAMPS.contains(&&*a.name));
+    rel
+}
+
+/// The rows with these attrs, any they held of the names replaced.
+pub fn stamped(mut rel: Relation, stamps: &[(&str, Stamp)]) -> Relation {
+    rel.attrs
+        .retain(|a| !stamps.iter().any(|(name, _)| *name == &*a.name));
     for (name, values) in stamps {
         let (kind, values) = match values {
             Stamp::Num(v) => (
@@ -210,6 +237,11 @@ pub fn stamped(mut rel: Relation, stamps: &[(&str, Stamp)]) -> Relation {
                 AttrValues::Num(Float64Array::from_iter(
                     v.iter().map(|x| x.map(|x| x as f64)),
                 )),
+            ),
+            Stamp::Float(v) => (Kind::Num, AttrValues::Num(Float64Array::from_iter(v))),
+            Stamp::Bool(v) => (
+                Kind::Bool,
+                AttrValues::Bool(arrow_array::BooleanArray::from_iter(v)),
             ),
             Stamp::Str(v) => (Kind::Str, AttrValues::Str(StringArray::from_iter(v.iter()))),
         };

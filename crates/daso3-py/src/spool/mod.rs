@@ -8,6 +8,7 @@ pub(crate) mod backend;
 pub mod chunk;
 mod cut;
 mod directory;
+mod fiber;
 mod fill;
 mod frame;
 pub(crate) mod host;
@@ -609,6 +610,8 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "attach_inventory": inventory::spool_attach_inventory,
         "remove_inventory": inventory::spool_remove_inventory,
         "enrich": inventory::spool_enrich,
+        "expand_by": fiber::spool_expand_by,
+        "conform_to_inventory": fiber::spool_conform_to_inventory,
         "snap_coords": snap::spool_snap_coords,
         "fill_gaps": fill::spool_fill_gaps,
     }

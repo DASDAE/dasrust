@@ -19,13 +19,12 @@ use super::inventory;
 /// What a request of the inventory reads of a row.
 pub const REQUEST: [&str; 3] = ["acquisition_key", "time_min", "time_max"];
 
-/// The first of each set of rows alike in these frame columns, and each
+/// The first of each set of the `n` rows alike in these keys, and each
 /// row's code into them.
-pub fn distinct(rel: &Relation, columns: &[&str]) -> (Vec<usize>, Vec<usize>) {
-    let keys: Vec<Vec<Key>> = columns.iter().map(|c| values(rel, c, true)).collect();
+pub fn distinct(keys: &[Vec<Key>], n: usize) -> (Vec<usize>, Vec<usize>) {
     let mut seen: HashMap<Vec<Key>, usize> = HashMap::new();
     let (mut firsts, mut codes) = (vec![], vec![]);
-    for i in 0..rel.len() {
+    for i in 0..n {
         let key = keys.iter().map(|k| k[i].clone()).collect();
         let code = *seen.entry(key).or_insert_with(|| {
             firsts.push(i);
@@ -108,7 +107,8 @@ pub fn asked<'py>(
     none: Bound<'py, PyAny>,
 ) -> PyResult<Answers<'py>> {
     let py = spool.py();
-    let (firsts, codes) = distinct(rel, &REQUEST);
+    let keys = REQUEST.map(|c| values(rel, c, true));
+    let (firsts, codes) = distinct(&keys, rel.len());
     let module = py.import("dascore.core._spool_inventory")?;
     let frame = framed(py, s, rel, &firsts)?;
     let pending = spool.getattr("_enrich_kwargs")?;

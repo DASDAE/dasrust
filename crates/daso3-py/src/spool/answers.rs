@@ -13,6 +13,7 @@ use numpy::{PyArray1, PyArrayMethods};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet};
 
+use super::fiber;
 use super::resolution::{self, Answers};
 use super::select::{Names, plain};
 use super::{spool_of, state, with_ids};
@@ -182,14 +183,41 @@ pub fn counted<'py>(
             super::windows::select(spool, (attrs, coords), (samples, relative), kwargs, found)?;
         return Ok((out, 0));
     }
-    if !q.channels.is_empty() {
-        return Err(deferred(py, &q.channels));
+    let module = py.import("dascore.core._spool_inventory")?;
+    let channels = module.call_method1("stated_channels", (&q.channels,))?;
+    // a coordinate some rows hold, the inventory answering for the others
+    let partial = fiber::partly(spool, &q.split(attrs)?.get_item(1)?)?;
+    for (flag, label) in [(samples, "samples"), (relative, "relative")] {
+        if flag && (channels.is_truthy()? || !partial.is_empty()) {
+            let named = channels.call_method0("copy")?.cast_into::<PyDict>()?;
+            named.update(partial.as_mapping())?;
+            let named = python!(py, "builtins", "sorted")?.call1((named,))?;
+            let msg = format!(
+                "{} name coordinates the inventory defines along the fiber, which {label}=True \
+                 cannot describe: it asks about the patch's own axis, and these say what is \
+                 attached to each channel of it.",
+                named.repr()?
+            );
+            return Err(dascore(py, "InvalidSpoolQueryError", msg));
+        }
     }
-    // the names resolved as the index and the inventory both know them
-    let split = q.split(attrs)?;
+    let coords = python!(py, "dascore.utils.pd", "drop_selector_names")?;
+    let coords = coords.call1((&q.coords, &partial))?;
+    let kwargs = PyDict::new(py);
+    for (k, v) in q.kwargs.iter() {
+        if !partial.contains(&k)? {
+            kwargs.set_item(k, v)?;
+        }
+    }
+    let q = Query {
+        coords,
+        kwargs,
+        ..q
+    };
     let (mut a, mut c, mut k) = (attrs.cloned(), Some(q.coords.clone()), q.kwargs.clone());
     let asked = PyDict::new(py);
     if !samples && q.requested.bitand(&q.selectable)?.is_truthy()? {
+        let split = q.split(attrs)?;
         let index = split.get_item(0)?.cast_into::<PyDict>()?;
         for (name, value) in index.copy()?.iter() {
             if !q.selectable.contains(&name)? {
@@ -211,6 +239,16 @@ pub fn counted<'py>(
     let mut count = 0;
     if !asked.is_empty() {
         (out, count) = by_answers(&out, &asked)?;
+    }
+    for (name, value) in partial.iter() {
+        let more;
+        (out, more) = fiber::partly_selected(&out, &name, &value)?;
+        count += more;
+    }
+    if channels.is_truthy()? {
+        let more;
+        (out, more) = fiber::channels(&out, &channels, false, None)?;
+        count += more;
     }
     Ok((out, count))
 }
@@ -421,9 +459,6 @@ pub fn unselect<'py>(
         );
         return Err(dascore(py, "ParameterError", msg));
     }
-    if !q.channels.is_empty() {
-        return Err(deferred(py, &q.channels));
-    }
     // the complement is taken against select itself, so the two never drift
     let (matched, count) = match stated.is_empty() {
         true => (spool.clone(), 0),
@@ -448,20 +483,14 @@ pub fn unselect<'py>(
         .engine(py, |v| v.ordered_ids())?
         .into_iter()
         .collect();
-    let ids = s.get().engine(py, |v| v.ordered_ids())?;
-    let keep: Vec<bool> = ids.iter().map(|x| !held.contains(x)).collect();
-    let out = restricted(spool, &ids, &keep)?;
-    resolution::unjudged(py, count)?;
+    if q.channels.is_empty() {
+        let ids = s.get().engine(py, |v| v.ordered_ids())?;
+        let keep: Vec<bool> = ids.iter().map(|x| !held.contains(x)).collect();
+        resolution::unjudged(py, count)?;
+        return restricted(spool, &ids, &keep);
+    }
+    // a patch the attrs never matched keeps every channel: one complement
+    let (out, more) = fiber::channels(spool, &channels, true, Some(&held))?;
+    resolution::unjudged(py, count + more)?;
     Ok(out)
-}
-
-/// Selection along the fiber is not yet daso3's.
-fn deferred(py: Python<'_>, channels: &Bound<'_, PyDict>) -> PyErr {
-    let names = channels
-        .keys()
-        .repr()
-        .map(|r| r.to_string())
-        .unwrap_or_default();
-    let msg = format!("Selecting on {names}, along the fiber, is deferred in daso3.");
-    dascore(py, "InvalidSpoolQueryError", msg)
 }

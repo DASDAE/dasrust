@@ -134,8 +134,8 @@ pub fn source<'py>(
     }
 }
 
-/// The value of a cut's attr row `i` states: a number as an integer, text
-/// as given (blank text empty), None where blank.
+/// The value of a stamped attr row `i` states: a cut's number as an
+/// integer, text as given (blank text empty), None where blank.
 fn stated<'py>(
     py: Python<'py>,
     rel: &Relation,
@@ -143,10 +143,20 @@ fn stated<'py>(
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
     use daso3_core::relation::AttrValues;
+    let whole = daso3_core::plan::cut::STAMPS.contains(&name);
     for a in rel.attrs_named(name) {
         match &a.values {
             AttrValues::Num(v) if v.is_valid(i) && !v.value(i).is_nan() => {
-                return Ok((v.value(i) as i64).into_pyobject(py)?.into_any());
+                let x = v.value(i);
+                return match whole {
+                    true => Ok((x as i64).into_pyobject(py)?.into_any()),
+                    false => Ok(x.into_pyobject(py)?.into_any()),
+                };
+            }
+            AttrValues::Bool(v) if v.is_valid(i) => {
+                return Ok(pyo3::types::PyBool::new(py, v.value(i))
+                    .to_owned()
+                    .into_any());
             }
             AttrValues::Str(v) if v.is_valid(i) => {
                 return Ok(pyo3::types::PyString::new(py, v.value(i)).into_any());

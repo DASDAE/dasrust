@@ -288,13 +288,7 @@ impl<'py> Cut<'py> {
         let mut out: Vec<(&str, Stamp)> = self
             .stamps
             .iter()
-            .map(|(name, values)| {
-                let picked = match values {
-                    Stamp::Num(v) => Stamp::Num(of.iter().map(|&w| v[w]).collect()),
-                    Stamp::Str(v) => Stamp::Str(of.iter().map(|&w| v[w].clone()).collect()),
-                };
-                (*name, picked)
-            })
+            .map(|(name, values)| (*name, values.picked(of)))
             .collect();
         for name in &self.blank {
             let blank = match *name {
@@ -339,7 +333,7 @@ impl<'py> Cut<'py> {
         // pieces never span a hole: rows are cut between their runs first;
         // the labels an earlier cut stated are replaced
         let (mut over, held) = segmented(py, s.get(), over, &names)?;
-        over.rel = Arc::new(cut::stamped((*over.rel).clone(), &[]));
+        over.rel = Arc::new(cut::unstamped((*over.rel).clone()));
         let found = PyDict::new(py);
         let ranges = python!(py, "dascore.utils.explicit_ranges", "ExplicitRanges")?;
         let open = PyTuple::new(py, [py.None(), py.None()])?.into_any();

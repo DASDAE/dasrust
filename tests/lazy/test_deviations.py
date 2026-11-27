@@ -128,6 +128,16 @@ class TestLazyBackend:
         mean = theirs.load().mean("time")
         assert_same(run(lambda: mean), run(lambda: ours.mean("time")))
 
+    def test_stack_reads_it(self):
+        """A stack reads its patches, where dascore's refuses to."""
+        path = fetch("example_dasdae_event_1.h5")
+        ours = daso3.spool(path).set_backend("lazy")[0]
+        theirs = dascore.spool(path).set_backend("lazy")[0]
+        with pytest.raises(LazyOperationError, match="stack"):
+            dascore.spool([theirs, theirs]).stack()
+        loaded = dascore.spool([theirs.load()] * 2).stack()
+        assert_same(run(lambda: loaded), run(lambda: daso3.spool([ours] * 2).stack()))
+
     def test_data_reads_it(self):
         """Its data are the values read, where dascore's are its lazy array."""
         path = fetch("example_dasdae_event_1.h5")

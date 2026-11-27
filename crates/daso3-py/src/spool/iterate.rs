@@ -1,6 +1,7 @@
 //! Reading a spool's patches in order: `iterate` with a read-ahead
-//! window, `load` into a memory spool, and `map` over them. The read-ahead
-//! and the mapping are dascore's own helpers, which take any spool.
+//! window, `load` into a memory spool, `map` over them, and `stack` them.
+//! The read-ahead, the mapping and the stacking are dascore's own helpers,
+//! which take any spool.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString};
@@ -107,4 +108,21 @@ pub fn spool_map<'py>(
         progress.or(PyString::new(py, "standard").into_any()),
     )?;
     python!(py, "dascore.utils.misc", "_spool_map")?.call((spool, func), Some(&all))
+}
+
+/// Stack (add) all patches compatible with the first together.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#stack>.
+#[pyfunction]
+#[pyo3(signature = (spool, dim_vary = None, check_behavior = Maybe::Omitted))]
+pub fn spool_stack<'py>(
+    spool: &Bound<'py, PyAny>,
+    dim_vary: Option<Bound<'py, PyAny>>,
+    check_behavior: Maybe<'py>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    let check = check_behavior.or(PyString::new(py, "warn").into_any());
+    let stack = python!(py, "dascore.utils.patch", "stack_patches")?;
+    // dascore's patch over the first one's coordinates, made daso3's
+    crate::patch::from_dascore(&stack.call1((spool, dim_vary, check))?)
 }

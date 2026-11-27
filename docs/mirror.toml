@@ -422,6 +422,7 @@ dascore = "c6007aee0654fd12936372f65cdfdf2f2fd08f05"
 ["crates/daso3-py/src/spool/iterate.rs"]
 "dascore.core.spool.Spool.iterate" = "b730cc602199465e2a19a410da28f36a"
 "dascore.core.spool.Spool.load" = "72f7aad3ea29a6fbbb7b6029b87e8d5e"
+"dascore.utils.patch.stack_patches" = "2e609d13fa74d8bcce243a3b8891173f"
 
 ["crates/daso3-core/src/plan/cut.rs"]
 "dascore.core.spool.Spool.cut" = "c467db684fc4d2c31de1062d812274ea"

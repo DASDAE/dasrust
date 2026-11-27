@@ -195,12 +195,13 @@ class TestEdges:
             )
         )
 
-    def test_fill(self):
+    @pytest.mark.parametrize("late", [13, 30])
+    def test_fill(self, late):
         """A chunk of a fill plans the fill's sources, filling its gaps."""
 
         def run(dc):
-            spool = dc.spool([_at(dc, 0), _at(dc, 13)])
-            return _plan(spool.fill_gaps(time=5 * MS).chunk_plan(time=4 * MS))
+            spool = dc.spool([_at(dc, 0), _at(dc, late)])
+            return _plan(spool.fill_gaps(time=late * MS).chunk_plan(time=4 * MS))
 
         both(run)
 

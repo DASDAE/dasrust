@@ -230,6 +230,17 @@ pub fn loaded<'py>(
     Ok(out)
 }
 
+/// The inventory an attachment holds, read at the first question, once: an
+/// `InventoryRef` keeps it (`_resolved_inventory`).
+pub fn read<'py>(attached: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = attached.py();
+    let lazy = python!(py, "dascore.core._spool_inventory", "InventoryRef")?;
+    match attached.is_instance(lazy)? {
+        true => attached.call_method0("resolve"),
+        false => Ok(attached.clone()),
+    }
+}
+
 /// How a spool enriches the patches it hands out: from its inventory,
 /// with its pending arguments, under its policy.
 pub struct Enrichment {
@@ -267,16 +278,7 @@ impl Enrichment {
     /// silently, or refused, as the policy says.
     pub fn applied<'py>(&self, patch: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let py = patch.py();
-        let attached = self.inventory.bind(py);
-        // read at the first question, once: an InventoryRef holds it
-        let inventory = match attached.is_instance(python!(
-            py,
-            "dascore.core._spool_inventory",
-            "InventoryRef"
-        )?)? {
-            true => attached.call_method0("resolve")?,
-            false => attached.clone(),
-        };
+        let inventory = read(self.inventory.bind(py))?;
         let enrich = patch.getattr(pyo3::intern!(py, "enrich"))?;
         let error = match enrich.call((inventory,), Some(self.kwargs.bind(py))) {
             Ok(out) => return Ok(out),

@@ -1,13 +1,15 @@
 """
-Boundary tests for a spool's inventory (IN-c): attaching, enriching and
-removing one, and the enrichment pending through every view and applied to
-each patch handed out, each compared with dascore at the pin on the
-inventory example's patch whole, split at an epoch, split between its two
-zones, and as a directory carrying its inventory under `.inventory`.
+Boundary tests for a spool's inventory: attaching, enriching and removing
+one, the enrichment pending through every view and applied to each patch
+handed out (IN-c), and selecting by what the inventory states (IN-d), each
+compared with dascore at the pin on the inventory example's patch whole,
+split at an epoch, split between its two zones, and as a directory carrying
+its inventory under `.inventory`.
 """
 
 import inspect
 import pickle
+import re
 import shutil
 
 import dascore
@@ -284,3 +286,142 @@ class TestShown:
         assert " ".join(enrich_attrs_description.split()) in " ".join(doc.split())
         assert vars(daso3.Spool)["enrich"].__doc__ == doc
         assert daso3.get_example_spool().enrich.__doc__ == doc
+
+
+SELECT = {
+    "unstated": lambda s: s.select(gauge_length=10.0),
+    "later_epoch": lambda s: s.select(gauge_length=20.0),
+    "range": lambda s: s.select(gauge_length=(5.0, 15.0)),
+    "collection": lambda s: s.select(gauge_length=[10.0, 30.0]),
+    "glob": lambda s: s.select(**{"interrogator.model": "FI-*"}),
+    "regex": lambda s: s.select(_attrs={"interrogator.model": re.compile("^FI")}),
+    "nothing": lambda s: s.select(gauge_length=99.0),
+    "with_coords": lambda s: s.select(gauge_length=10.0, distance=(50, 150)),
+    "with_index": lambda s: s.select(gauge_length=20.0, tag="random"),
+    "no_op": lambda s: s.select(gauge_length=None, tag="random"),
+    "unselect": lambda s: s.unselect(gauge_length=10.0),
+    "unselect_both": lambda s: s.unselect(gauge_length=10.0, tag="random"),
+    "view": lambda s: s[::-1].select(gauge_length=10.0),
+    "enriched": lambda s: s.enrich(coords=False).select(gauge_length=20.0),
+    # a merge across the epoch straddles it, so no single context judges it
+    "merged": lambda s: s.chunk(time=None).select(gauge_length=10.0),
+    "selected_twice": lambda s: s.select(gauge_length=10.0).select(gauge_length=10.0),
+}
+
+
+def _headed(dc, conflict):
+    """Patches stating gauge lengths the inventory contradicts or agrees with."""
+    patch = dc.examples.inventory_patch_pair()[0]
+    patches = [
+        patch.update_attrs(tag="wrong", gauge_length=20.0),
+        patch.update_attrs(tag="right", gauge_length=10.0),
+        patch.update_attrs(tag="blank"),
+    ]
+    spool = dc.spool(patches).attach_inventory(_inventory("pair"))
+    return spool if conflict is None else spool.enrich(coords=False, conflict=conflict)
+
+
+class TestSelect:
+    """Selecting by what the inventory states, row by row."""
+
+    @pytest.mark.parametrize("name", sorted(SELECT))
+    @pytest.mark.parametrize("kind", PIECES)
+    def test_memory(self, kind, name):
+        """Patches in memory."""
+        both(
+            lambda dc: _seen(
+                SELECT[name](_spool(dc, kind).attach_inventory(_inventory(kind)))
+            )
+        )
+
+    @pytest.mark.parametrize("name", sorted(SELECT))
+    @pytest.mark.parametrize("kind", ["epochs", "zones"])
+    def test_directory(self, kind, name, tmp_path_factory):
+        """A directory, attached to the inventory it carries."""
+        root = tmp_path_factory.getbasetemp() / "inventory_directory"
+        both(lambda dc: _seen(SELECT[name](_spool(dc, kind, root))))
+
+    def test_straddling(self):
+        """A patch across an epoch is no single context's: one warning counts it."""
+
+        def run(dc):
+            spool = _spool(dc, "pair").attach_inventory(_inventory("epochs"))
+            return _seen(spool.select(gauge_length=10.0)), _seen(
+                spool.unselect(gauge_length=20.0)
+            )
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "conflict", [None, "raise", "keep_first", "keep_last", "drop"]
+    )
+    def test_pending_enrichment(self, conflict):
+        """A header stands unless pending enrichment rewrites it."""
+
+        def run(dc):
+            spool = _headed(dc, conflict)
+            picked = [spool.select(gauge_length=x) for x in (10.0, 20.0)]
+            out = [spool.select(gauge_length=x).get_contents() for x in (10.0, 20.0)]
+            return out, spool.unselect(gauge_length=10.0).get_contents(), len(picked[1])
+
+        both(run)
+
+    @pytest.mark.parametrize("stated", [False, True])
+    def test_the_pending_key(self, stated):
+        """A row stating no key resolves by the one enrichment will use."""
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            patches = [patch.update_attrs(acquisition_key="", tag="bare")]
+            patches += [patch] if stated else []
+            key = patch.attrs.acquisition_key
+            spool = dc.spool(patches).attach_inventory(_inventory("pair"))
+            return _seen(
+                spool.enrich(acquisition_key=key).select(gauge_length=10.0)
+            ), _seen(spool.select(gauge_length=10.0))
+
+        both(run)
+
+    def test_the_pending_time(self):
+        """A row of lag times resolves at the instant enrichment will use."""
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            time = patch.get_coord("time")
+            lags = patch.update_coords(time=time.values - time.min())
+            spool = dc.spool([lags, patch]).attach_inventory(_inventory("epochs"))
+            later = spool.enrich(time=_middle(patch), coords=False)
+            return [_seen(x.select(gauge_length=20.0)) for x in (spool, later)]
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            {"gauge_length": (20.0, 5.0)},
+            {"gauge_length": 10.0 * dascore.get_quantity("m")},
+            {"gauge_length": 10.0, "samples": True},
+            {"not_a_name": 1},
+            {"gauge_length": 10.0, "_attrs": {"gauge_length": 10.0}},
+        ],
+        ids=["backwards", "units", "samples", "unknown", "twice"],
+    )
+    def test_refused(self, query):
+        """A malformed selector is refused at once, as dascore refuses it."""
+        query = dict(query)
+        both(lambda dc: len(_headed(dc, None).select(**query)))
+
+    def test_unit_bearing_against_stated_units(self):
+        """A quantity converts to the units the index states the attr in."""
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            meters = dc.get_quantity("m")
+            stated = patch.update_attrs(tag="stated", gauge_length=10.0 * meters)
+            spool = dc.spool([stated, patch]).attach_inventory(_inventory("pair"))
+            return [
+                _seen(spool.select(gauge_length=x))
+                for x in (10.0 * meters, (5 * meters, None))
+            ]
+
+        both(run)

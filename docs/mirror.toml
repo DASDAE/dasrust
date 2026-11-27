@@ -1148,5 +1148,31 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.core._spool_inventory.combine_inventories" = "55c6efa415893f1bddf9c88fff7de74a"
 "dascore.core._spool_inventory._combine_state" = "39aacff69ccf36f3c80397c59b697b19"
 
+["crates/daso3-py/src/spool/answers.rs"]
+"dascore.core.spool.Spool._select_counted" = "2f5b19be51904da668647d66dff9454f"
+"dascore.core.spool.Spool.unselect" = "450b956596f89dfd95e606ac46338032"
+"dascore.core.spool.Spool._classify_query" = "dc9b5841eee670c3e673684183c75883"
+"dascore.core.spool.Spool._channel_selectors" = "b0f92b2ab94e1fa6640380e90601677a"
+"dascore.core.spool.Spool._select_from_inventory" = "6931ea5c35cb8872ab64c7b855f9efa3"
+"dascore.core.spool.Spool._row_headers" = "cb2db30f2a9f76f6f6e7409b8bdf95ef"
+"dascore.core._spool_inventory.enriched_attr_names" = "9310713c8b9cdeeb04dcfe9db4ca1d75"
+"dascore.core._spool_inventory.stated_channels" = "78dac1566c1aaa72b926b5ebee9a829f"
+"dascore.core._spool_inventory.get_attr_values" = "4a75d2d0faf69d5476c8e284a86d6976"
+"dascore.core._spool_inventory.match_resolved" = "a72711f220ddec0640dcb1a1c9f0461b"
+"dascore.core._spool_inventory.effective_matches" = "e53e26464cc2ce754e497fa0ac0962c1"
+"dascore.core.inventory.Inventory.get_names" = "45c7241d4b7547dcfc047756b55d8e5c"
+"dascore.utils.pd.requested_selector_names" = "500c45634a4f546bb34e0c655d405f8c"
+"dascore.utils.pd.selector_spec_names" = "31321a7476fb3fad5c57b142e15e5747"
+"dascore.utils.pd.drop_selector_names" = "239ea4bda2abe16d44c37eb7da13c64e"
+"dascore.utils.pd.resolve_selector_namespaces" = "81e5783baaf62cbb56456741ab1b06b3"
+
+["crates/daso3-py/src/spool/resolution.rs"]
+"dascore.core.spool.Spool._row_contexts" = "9e4e4cd185e93a0b49b4bf64db460a35"
+"dascore.core.spool.Spool._aligned" = "e3db8d641c1c9fffed14d7ac07664a32"
+"dascore.core._spool_inventory.resolution_columns" = "58c032043ba2d3181b41f1b50daf11a0"
+"dascore.core._spool_inventory.resolve_contexts" = "20464785e466cfb463df0515ee03c853"
+"dascore.core._spool_inventory.resolve_row_epochs" = "8021a79d37c160ce14da3c2ef2eebe2d"
+"dascore.core._spool_inventory.report_unjudged" = "508dda1cb37f2c2e0503bad7f561b1fd"
+
 ["crates/daso3-py/src/spool/xarray.rs"]
 "dascore.xarray.spool.spool_to_xarray" = "ecea3a09df2c1926cf41ae9bd3226b0a"

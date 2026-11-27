@@ -3,6 +3,7 @@
 //! missing, so one dascore adds later arrives closed rather than running
 //! dascore's catalog code.
 
+mod answers;
 pub(crate) mod backend;
 pub mod chunk;
 mod cut;
@@ -18,6 +19,7 @@ mod load;
 mod memory;
 mod pickle;
 mod report;
+mod resolution;
 mod riders;
 mod select;
 mod snap;
@@ -336,7 +338,7 @@ impl State {
     }
 
     /// The presented frame, built once.
-    fn frame<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    pub(super) fn frame<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         if let Some(f) = self.frame.get() {
             return Ok(f.bind(py).clone());
         }

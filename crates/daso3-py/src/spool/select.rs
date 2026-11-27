@@ -64,6 +64,22 @@ impl Names {
     pub(super) fn coord_set<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PySet>> {
         PySet::new(py, &self.coords)
     }
+
+    /// The names, with the attrs an inventory could state besides.
+    pub(super) fn widened(&self, selectable: &Bound<'_, PyAny>) -> PyResult<Names> {
+        let mut attrs = self.attrs.clone();
+        for name in selectable.try_iter()? {
+            let name: String = name?.extract()?;
+            if !attrs.contains(&name) {
+                attrs.push(name);
+            }
+        }
+        Ok(Names {
+            attrs,
+            coords: self.coords.clone(),
+            meta: self.meta.clone(),
+        })
+    }
 }
 
 /// Whether a coordinate dtype has an envelope a query can meet.
@@ -516,10 +532,33 @@ fn coord_range(
     Ok(Range { candidacy, replay })
 }
 
-/// Select as dascore's `Spool.select` does, without an inventory.
+/// Sub-select parts of the spool, by its index and any inventory it
+/// carries.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#select>.
 #[pyfunction]
 #[pyo3(signature = (spool, *, _attrs=None, _coords=None, samples=false, relative=false, **kwargs))]
 pub fn spool_select<'py>(
+    spool: &Bound<'py, PyAny>,
+    _attrs: Option<&Bound<'py, PyAny>>,
+    _coords: Option<&Bound<'py, PyAny>>,
+    samples: bool,
+    relative: bool,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = spool.py();
+    if spool.getattr(pyo3::intern!(py, "_inventory"))?.is_none() {
+        return plain(spool, _attrs, _coords, samples, relative, kwargs);
+    }
+    let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    let selectors = (_attrs, _coords);
+    let (out, count) = super::answers::counted(spool, selectors, (samples, relative), &kwargs)?;
+    super::resolution::unjudged(py, count)?;
+    Ok(out)
+}
+
+/// Select as dascore's `Spool.select` does, without an inventory.
+pub fn plain<'py>(
     spool: &Bound<'py, PyAny>,
     _attrs: Option<&Bound<'py, PyAny>>,
     _coords: Option<&Bound<'py, PyAny>>,
@@ -783,7 +822,9 @@ pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<S
     Ok(Sel::Samples(ends[0], ends[1]))
 }
 
-/// The spool without the patches an attr selection keeps.
+/// Return the spool without the patches a selection would keep.
+///
+/// See <https://dascore.org/api/dascore/core/spool/Spool.html#unselect>.
 #[pyfunction]
 #[pyo3(signature = (spool, *, _attrs=None, _coords=None, samples=false, relative=false, **kwargs))]
 pub fn spool_unselect<'py>(
@@ -799,78 +840,8 @@ pub fn spool_unselect<'py>(
         let msg = "Spool.unselect does not support samples or relative selections.";
         return Err(dascore(py, "ParameterError", msg));
     }
-    let s = state(spool)?;
-    let names = Names::of(py, s.get())?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
-    let pd = py.import("dascore.utils.pd")?;
-    let call = PyDict::new(py);
-    call.set_item("_attrs", _attrs)?;
-    call.set_item("_coords", _coords)?;
-    call.set_item("kwargs", &kwargs)?;
-    let out = pd
-        .getattr("resolve_selector_namespaces")?
-        .call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
-    let attrs = out.get_item(0)?.cast_into::<PyDict>()?;
-    let coords = out.get_item(1)?.cast_into::<PyDict>()?;
-    if !coords.is_empty() {
-        let mut keys: Vec<String> = coords.keys().extract()?;
-        keys.sort();
-        let shown: Vec<String> = keys.iter().map(|k| format!("'{k}'")).collect();
-        let msg = format!(
-            "[{}] name coordinates of the patches themselves, which unselect cannot take: \
-             removing a range means cutting every patch into the pieces outside it rather \
-             than choosing between patches. Select the ranges to keep instead, or use \
-             Patch.unselect on each patch. The coordinates an inventory defines along the \
-             fiber are different -- removing one of those chooses channels.",
-            shown.join(", ")
-        );
-        return Err(dascore(py, "InvalidSpoolQueryError", msg));
-    }
-    let stated = PyDict::new(py);
-    for (k, v) in attrs.iter() {
-        if !v.is_none() && !v.is(py.Ellipsis()) {
-            stated.set_item(k, v)?;
-        }
-    }
-    if stated.is_empty() {
-        let requested = pd
-            .getattr("requested_selector_names")?
-            .call1((_attrs, _coords, &kwargs))?;
-        let requested: Vec<String> = python!(py, "builtins", "sorted")?
-            .call1((requested,))?
-            .extract()?;
-        let shown = if requested.is_empty() {
-            "nothing".to_string()
-        } else {
-            let items: Vec<String> = requested.iter().map(|k| format!("'{k}'")).collect();
-            format!("[{}]", items.join(", "))
-        };
-        let msg = format!(
-            "unselect needs something to remove; {shown} names no selection. Naming nothing \
-             could mean the whole spool (the complement of selecting all of it) or none of \
-             it, so it says neither."
-        );
-        return Err(dascore(py, "ParameterError", msg));
-    }
-    let select_kwargs = PyDict::new(py);
-    select_kwargs.set_item("_attrs", &stated)?;
-    let matched = spool.getattr("select")?.call((), Some(&select_kwargs))?;
-    let matched = state(&matched)?;
-    matched.get().check(py)?;
-    s.get().check(py)?;
-    let drop: HashSet<i64> = matched
-        .get()
-        .engine(py, |v| v.ordered_ids())?
-        .into_iter()
-        .collect();
-    let ids = s.get().engine(py, |v| v.ordered_ids())?;
-    if !ids.iter().any(|x| drop.contains(x)) {
-        return Ok(spool.clone());
-    }
-    let kept: Vec<i64> = ids.into_iter().filter(|x| !drop.contains(x)).collect();
-    let mut spec = s.get().view.spec.clone();
-    spec.ids = Some(Arc::new(kept));
-    spool_of(spool, s.get().derive(py, spec, None))
+    super::answers::unselect(spool, (_attrs, _coords), &kwargs)
 }
 
 /// A relative range as the envelopes resolve it, a quantity's magnitude

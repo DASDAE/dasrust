@@ -31,7 +31,9 @@ impl Place {
 
 /// What a patch's validated attrs state of its read, read there as
 /// `_stamp_source_ids` reads them: the origin id its file stores (else
-/// empty), the data id beside it, and the dims its labels were snapped on.
+/// empty), the data id beside it, and the dims its labels were snapped on;
+/// by default, nothing: the derived ids of labels the decode snapped.
+#[derive(Default)]
 pub struct Stated {
     stored: String,
     given: String,
@@ -149,7 +151,7 @@ pub fn attrs<'py>(
 /// they describe the whole array.
 pub fn source<'py>(
     py: Python<'py>,
-    (file, reader): (&File, (&str, &str)),
+    (stat, reader): (Stat, (&str, &str)),
     path: &str,
     named: &Named,
     (index, count): (usize, usize),
@@ -175,8 +177,8 @@ pub fn source<'py>(
     {
         source.set_item("offsets", PyTuple::new(py, &layout.offsets)?)?;
         source.set_item("chunk_rows", layout.chunk_rows)?;
-        source.set_item("mtime_ns", file.stat.mtime_ns)?;
-        source.set_item("size_bytes", file.stat.size)?;
+        source.set_item("mtime_ns", stat.mtime_ns)?;
+        source.set_item("size_bytes", stat.size)?;
     }
     python!(py, "dascore.core.source", "ArraySource")?.call((), Some(&source))
 }

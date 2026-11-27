@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::coords::blank::Blank;
 use crate::coords::build::Step;
+use crate::coords::float_grid::FloatGrid;
 use crate::coords::run::{Run, fuse};
 use crate::coords::window::Window;
 use crate::err;
@@ -243,6 +244,22 @@ impl NumericCoord {
         let dtype = dtype.unwrap_or_else(|| self.dtype.clone());
         NumericCoord::validated(runs, Some(dtype), self.units.clone(), self.step)?
             .stating(self.fraction_step)
+    }
+
+    /// The coordinate with its float grid's step held as `like` holds a
+    /// step: a Python float, or numpy's; its labels and id unchanged. None
+    /// where it is not one float grid, or `like` no float.
+    pub fn stepped_as(&self, like: Num) -> Option<NumericCoord> {
+        let [Run::Float(g)] = &self.runs[..] else {
+            return None;
+        };
+        let step = match (g.step, like) {
+            (Num::Float(x, _), Num::PyFloat(_)) => Num::PyFloat(x),
+            (Num::PyFloat(x), Num::Float(_, ty)) => Num::Float(x, ty),
+            _ => return None,
+        };
+        let runs = vec![Run::Float(FloatGrid { step, ..*g })];
+        NumericCoord::new(runs, Some(self.dtype.clone()), self.units.clone(), None).ok()
     }
 
     pub fn runs(&self) -> &[Run] {

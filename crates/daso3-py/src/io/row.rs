@@ -17,6 +17,15 @@ use super::{eligible, fiberio, ingest, kernel_io, meta, stamp};
 use crate::lazy::LazyArray;
 use crate::manager::Manager;
 
+/// What a read found beside its patch: the attrs its reader converts for
+/// their units, whether it drops those its class does not hold, and whether
+/// it warned.
+pub struct Read {
+    pub converted: Vec<&'static str>,
+    pub drops_unheld: bool,
+    pub warned: bool,
+}
+
 /// The patch `key` names (the only one, where empty) in the file at
 /// `path`, as `dc.read(shown, format, version, source_patch_key=key,
 /// **trim)` reads it under `max_shift`, its data lazy; None where it is
@@ -27,27 +36,36 @@ pub fn patch<'py>(
     reader: (&str, &str),
     (key, trim): (&str, &Bound<'py, PyDict>),
     max_shift: f64,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+) -> PyResult<Option<(Bound<'py, PyAny>, Read)>> {
+    under(py, max_shift, || {
+        read(py, (path, shown), reader, (key, trim), max_shift)
+    })
+}
+
+/// `f()` under `max_shift`, as the resolver reads a row: its validators
+/// included.
+pub fn under<'py, T>(
+    py: Python<'py>,
+    max_shift: f64,
+    f: impl FnOnce() -> PyResult<T>,
+) -> PyResult<T> {
     let configured: f64 = python!(py, "dascore", "get_config")?
         .call0()?
         .getattr("max_shift")?
         .extract()?;
     if configured == max_shift {
-        return read(py, (path, shown), reader, (key, trim), max_shift);
+        return f();
     }
-    // the whole read, its validators included, as the resolver reads it
     let kwargs = PyDict::new(py);
     kwargs.set_item("max_shift", max_shift)?;
     let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
-    crate::py::within(&context, |_| {
-        read(py, (path, shown), reader, (key, trim), max_shift)
-    })
+    crate::py::within(&context, |_| f())
 }
 
 /// The trims a read applies to a patch, as `FiberIO.read` takes them: each
 /// value range on a one-dimensional coordinate the patch has; None where a
 /// trim names an attribute, whose filter is dascore's.
-fn queries<'py>(
+pub fn queries<'py>(
     py: Python<'py>,
     attrs: &Bound<'py, PyAny>,
     coords: &Bound<'py, PyAny>,
@@ -123,7 +141,7 @@ fn read<'py>(
     reader: (&str, &str),
     (key, trim): (&str, &Bound<'py, PyDict>),
     max_shift: f64,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+) -> PyResult<Option<(Bound<'py, PyAny>, Read)>> {
     let Ok(io) = fiberio(py, reader.0, reader.1) else {
         return Ok(None);
     };
@@ -166,6 +184,11 @@ fn read<'py>(
     };
     give(py, &held)?;
     give(py, &warned)?;
+    let found = Read {
+        converted: std::mem::take(&mut patches[index].converted),
+        drops_unheld: patches[index].drops_unheld,
+        warned: !held.is_empty() || !warned.is_empty(),
+    };
     let count = patches.len();
     let patch = patches.swap_remove(index);
     let attrs = validated.swap_remove(index);
@@ -220,16 +243,27 @@ fn read<'py>(
     let named = &patch.source;
     let source = stamp::source(
         py,
-        (&file, reader),
+        (file.stat, reader),
         &path,
         named,
         at,
         (&shape, &dtype),
         &data_id,
     )?;
+    Ok(made(py, [coords, attrs, source], &queries)?.map(|p| (p, found)))
+}
+
+/// The patch of a read's coordinates, attrs and source, cut to `queries`
+/// as `FiberIO.read` cuts it, its data a lazy array of the source; None
+/// where the cut is dascore's to read.
+pub fn made<'py>(
+    py: Python<'py>,
+    [coords, attrs, source]: [Bound<'py, PyAny>; 3],
+    queries: &Bound<'py, PyDict>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let [coords, attrs, source] = match queries.is_empty() {
         true => [coords, attrs, source],
-        false => match cut(py, (&coords, &attrs, &source), &queries)? {
+        false => match cut(py, (&coords, &attrs, &source), queries)? {
             Some(cut) => cut,
             None => return Ok(None),
         },

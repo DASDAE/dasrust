@@ -640,6 +640,12 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.io.core._resolve_read_spool" = "ca1fb02ef1d445f2ff7319b8b119446e"
 "dascore.core.source.ArraySource.anchored" = "239db6574bbe22b5e04a7f0f87611a16"
 
+["crates/daso3-py/src/spool/made.rs"]
+"dascore.io.index.ingest._extract_attrs" = "ee434d80472fdb29666dfeaa41c233ec"
+"dascore.utils.patch_assembly._attrs_from_row" = "e3aaf544251250a4dd1e2e3b5df15d97"
+"dascore.io.utils.convert_attr_units" = "86917a2ac97acd1ec2484255147beba8"
+"dascore.io.core._stamp_source_ids" = "9e3b33dfe46a1ea4f9c394354a67b61a"
+
 ["crates/daso3-py/src/spool/load.rs::native"]
 "dascore.io.index.catalog.FileResolver.resolve" = "d0b7d8cdb5d4be3dd6ef9ad7962974e9"
 "dascore.io.index.catalog.FileResolver._read" = "6891c571bf529c7f81521b9c0457a678"

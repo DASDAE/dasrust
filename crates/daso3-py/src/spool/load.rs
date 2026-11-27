@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use super::{Source, State};
+use super::{Source, State, made};
 use crate::errors::dascore;
 use crate::py::within;
 
@@ -183,7 +183,7 @@ fn read<'py>(
     trim: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let own = super::backend::reads_its_own_way(py)?;
-    if !own && let Some(patch) = native(py, dir, rel, i, trim)? {
+    if !own && let Some(patch) = native(py, s, dir, rel, i, trim)? {
         return Ok(patch);
     }
     let row = row_dict(py, rel, i)?;
@@ -233,9 +233,11 @@ fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
 /// A file row's patch read natively, as `FileResolver.resolve` reads it
 /// (the recorded format, version and key, the directory's decode, the
 /// trims; a positional key reads its whole source), where a kernel reads
-/// the file; None where it is dascore's to read.
+/// the file, made from the row where its run states the rest; None where
+/// it is dascore's to read.
 fn native<'py>(
     py: Python<'py>,
+    s: &State,
     dir: &Directory,
     rel: &Relation,
     i: usize,
@@ -262,13 +264,36 @@ fn native<'py>(
         return Ok(None);
     }
     let path = dir.file_path(stored);
-    let shown = path.to_string_lossy();
+    let shown = path.to_string_lossy().into_owned();
     let whole = PyDict::new(py);
     let trim = if positional { &whole } else { trim };
     let reader = (format, version);
-    let read = crate::io::row::patch(py, (&path, &shown), reader, (key, trim), dir.decode.1)?;
-    let Some(patch) = read else {
-        return Ok(None);
+    let max_shift = dir.decode.1;
+    let row = made::Row::of(
+        py,
+        rel,
+        i,
+        (path.clone(), shown.clone()),
+        reader,
+        key,
+        max_shift,
+    )?;
+    let made = match &row {
+        Some(row) => made::patch(py, &s.runs, row, trim)?,
+        None => None,
+    };
+    let patch = match made {
+        Some(patch) => patch,
+        None => {
+            let read = crate::io::row::patch(py, (&path, &shown), reader, (key, trim), max_shift)?;
+            let Some((patch, found)) = read else {
+                return Ok(None);
+            };
+            if let Some(row) = &row {
+                made::learn(py, &s.runs, row, (&patch, &found), trim)?;
+            }
+            patch
+        }
     };
     // hive path attrs override what the file recorded
     let side = rel.side.get(r.patch_row.value(i));

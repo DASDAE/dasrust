@@ -6,7 +6,7 @@
 //! row cannot state its member, dascore loads every member as a patch
 //! instead, and so does the caller.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -369,7 +369,7 @@ fn stated(rel: &Relation, dim: &str, members: &[&Member], ids: bool) -> bool {
 /// A row's coordinate counted in the unit its file counts datetimes in
 /// (`coord_at_stored_unit`): a row holds nanoseconds, so another unit is
 /// recounted; None where the row names no unit.
-fn at_stored_unit(
+pub(super) fn at_stored_unit(
     py: Python<'_>,
     col: &CoordCol,
     i: usize,
@@ -482,27 +482,10 @@ fn attrs<'py>(
     members: &[&Member],
     stamped: &[String],
 ) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
-    // what a row holds that is not an attr: envelopes, sources, structure,
-    // and what a cut states on the output, not its members
-    let mut skip: HashSet<String> = stamped.iter().cloned().collect();
-    for c in &rel.coords {
-        for end in ["min", "max", "step", "units"] {
-            skip.insert(format!("{}_{end}", c.name));
-        }
-    }
-    for set in [
-        python!(py, "dascore.utils.patch_assembly", "_SOURCE_COLUMNS")?,
-        python!(py, "dascore.io.index.schema", "RESERVED_ATTR_COLUMNS")?,
-    ] {
-        for name in set.try_iter()? {
-            skip.insert(name?.extract()?);
-        }
-    }
-    let columns: Vec<usize> = (0..rel.attrs.len())
-        .filter(|&k| {
-            let name = &*rel.attrs[k].name;
-            !name.starts_with('_') && !skip.contains(name)
-        })
+    // what a cut states on the output, not its members
+    let columns: Vec<usize> = super::made::attr_columns(py, rel)?
+        .into_iter()
+        .filter(|&k| !stamped.iter().any(|s| *s == *rel.attrs[k].name))
         .collect();
     // rows stating the same attrs fold as one
     let mut seen: HashMap<String, ()> = HashMap::new();
@@ -834,7 +817,12 @@ fn read_now<'py>(
 /// Whether a source is still what the index measured (`scan_unit_stats`):
 /// a file its size and age, a directory-format unit the manifest of its
 /// members dascore lists.
-fn unchanged(py: Python<'_>, path: &std::path::Path, mtime_ns: i64, size: i64) -> PyResult<bool> {
+pub(super) fn unchanged(
+    py: Python<'_>,
+    path: &std::path::Path,
+    mtime_ns: i64,
+    size: i64,
+) -> PyResult<bool> {
     if mtime_ns == NO_STAT || size == NO_STAT {
         return Ok(false);
     }

@@ -198,6 +198,12 @@ Tests: `tests/core/test_h2.py::TestSpoolToXarray::test_memory` (strict xfail); s
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 
+### A member made from its index row does not repeat a dropped value's warning
+
+A file's read warns each time it drops a value stated in units its reader cannot convert (`convert_attr_units`: PRODML's pulse width and rate, gauge length and laser wavelength, and the values GDR, Neubrex and Silixa convert). A spool's member of a native format is made from its index row once its run's first member was read from its file and matched (DASDAE, hive folders and rows the index states incompletely excepted), and a row cannot tell a value never stated from one dropped, so such a member says nothing where dascore's read of it warns again; the update said it once, when it indexed the file. A run whose first member's read warned reads every member from its file, warning each time (Derrick, 2026-11-27).
+
+Test: `tests/io/test_rows.py::TestDroppedValueSaidOnce`.
+
 ## Lazy arrays
 
 ### A file changed since its metadata were read refuses the read

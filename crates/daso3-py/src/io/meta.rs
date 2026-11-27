@@ -38,6 +38,10 @@ pub struct Found<'py> {
     pub dims: Option<Vec<String>>,
     pub dtype: String,
     pub source: Named,
+    /// The attrs its reader converts for their units, and whether it drops
+    /// those its class does not hold: values it may leave out, warning.
+    pub converted: Vec<&'static str>,
+    pub drops_unheld: bool,
 }
 
 /// What reading metadata asks Python for, asked once per text or class.
@@ -533,6 +537,8 @@ fn kernel_made<'py>(
                 dims: None,
                 dtype: patch.dtype,
                 source: patch.source,
+                converted: found.then.iter().map(|t| t.name).collect(),
+                drops_unheld,
             });
         }
         Ok(Some(out))
@@ -685,6 +691,8 @@ fn dasdae_group<'py>(
         dims: Some(group.dims),
         dtype: group.dtype,
         source: Named::Dataset(group.key, group.plain),
+        converted: vec![],
+        drops_unheld: false,
     }))
 }
 

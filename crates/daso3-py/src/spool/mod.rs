@@ -18,6 +18,7 @@ mod indexer;
 mod inventory;
 mod iterate;
 mod load;
+pub mod made;
 mod memory;
 mod pickle;
 mod report;
@@ -74,6 +75,8 @@ pub struct State {
     resolver: Arc<OnceLock<Py<PyAny>>>,
     /// The directory's indexer, made once per base, so its views share it.
     indexer: Arc<OnceLock<Py<PyAny>>>,
+    /// What each run of the base's file rows does not state, per base.
+    pub runs: Arc<made::Runs>,
     /// A selector dascore judges only once the rows are asked for, which
     /// failed; every read of the rows raises it.
     pub failed: Option<Py<PyAny>>,
@@ -133,6 +136,7 @@ impl State {
             frame: OnceLock::new(),
             resolver: Arc::new(OnceLock::new()),
             indexer: Arc::new(OnceLock::new()),
+            runs: Arc::default(),
             failed: None,
             warned: Arc::new(Mutex::new(vec![])),
             viewed: Arc::new(AtomicBool::new(false)),
@@ -200,6 +204,7 @@ impl State {
             frame: OnceLock::new(),
             resolver: self.resolver.clone(),
             indexer: self.indexer.clone(),
+            runs: self.runs.clone(),
             failed: self.failed.as_ref().map(|e| e.clone_ref(py)),
             warned: self.warned.clone(),
             viewed: self.viewed.clone(),

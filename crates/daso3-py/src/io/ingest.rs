@@ -624,7 +624,7 @@ impl<'py> Ingest<'py> {
 }
 
 /// What a snap option names (`_snap_names`).
-pub(super) fn snap_names(snap: &Bound<'_, PyAny>) -> PyResult<SnapNames> {
+pub(crate) fn snap_names(snap: &Bound<'_, PyAny>) -> PyResult<SnapNames> {
     if snap.is_none() || snap.is_instance_of::<pyo3::types::PyBool>() && snap.is_truthy()? {
         return Ok(SnapNames::All);
     }

@@ -347,6 +347,27 @@ class TestAcrossRows:
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
+    @pytest.mark.parametrize("name", ["mean", "sum"])
+    @pytest.mark.parametrize("ends", ["pad", "partial", "drop"])
+    def test_stepped_sum_in_another_layout(self, ends, name):
+        """
+        A stepped sum along distance whose output rows do not lie as its
+        data's (a transposed patch, its incomplete windows kept) is numpy's,
+        not the lanes' runs; one whose rows do is read whole.
+        """
+        data = np.full((1001, 2, 2), 1.0001, np.float32).transpose(0, 2, 1)
+        dims = ("distance", "time", "other")
+        coords = {d: np.arange(float(n)) for d, n in zip(dims, data.shape)}
+
+        def call(p):
+            window = p.window(distance=1000, step=50, ends=ends, samples=True)
+            return getattr(window, name)()
+
+        expected = call(dascore.Patch(data=data, coords=coords, dims=dims)).data
+        got, ran = computed(call, daso3.Patch(data=data, coords=coords, dims=dims))
+        assert ran == (ends == "drop")
+        np.testing.assert_array_equal(got, expected)
+
     @pytest.mark.parametrize(
         "name, size", [("max", 3), ("max", 16), ("mean", 16), ("mean", 32)]
     )

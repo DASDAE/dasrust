@@ -1593,10 +1593,10 @@ fn windows_of(
     };
     // a stepped sum is numpy's, a few samples a window summed faster than
     // the runs are taken, but along an axis whose windows are read whole
-    // across rows, as numpy sums them
+    // across rows, as numpy sums them, where the engine reduces it so only
     let (axis, size, step) = (get("axis")?, get("size")?, get("step")?);
-    let across = axis + 1 < ndim && whole_rows(op, size, step);
-    if step > 1 && matches!(op, Reduction::Mean | Reduction::Sum) && !across {
+    let stepped = step > 1 && matches!(op, Reduction::Mean | Reduction::Sum);
+    if stepped && !(axis + 1 < ndim && whole_rows(op, size, step)) {
         return Ok(None);
     }
     let windows = Windows {
@@ -1608,6 +1608,7 @@ fn windows_of(
         valid: get("valid")?,
         total: get("total")?,
         partial: processor.getattr("ends")?.extract::<String>()? == "partial",
+        across: stepped,
     };
     Ok(Some(Step::Windows { axis, windows }))
 }

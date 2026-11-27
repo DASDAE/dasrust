@@ -35,7 +35,9 @@ pub struct Tiling {
 /// to `first + valid`, and there are `total` outputs, from window `first`
 /// where only the complete ones are kept (`total == valid`), else from 0,
 /// an incomplete window NaN, or reduced over the samples it has where
-/// `partial`.
+/// `partial`. Where `across`, they are reduced across rows only, read
+/// whole, so sums are numpy's (`window_rows`), and declined in any other
+/// layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Windows {
     pub op: Reduction,
@@ -46,6 +48,7 @@ pub struct Windows {
     pub valid: usize,
     pub total: usize,
     pub partial: bool,
+    pub across: bool,
 }
 
 impl Windows {
@@ -161,6 +164,9 @@ pub fn reduce<T: Sample>(
     let mut out = laid::<f64>(&shape, &order);
     if let Some(placed) = window_rows::reduce(x, &mut out, axis, windows) {
         return placed.then_some(out);
+    }
+    if windows.across {
+        return None;
     }
     let declined = AtomicBool::new(false);
     lanes_into(x, &mut out, axis, |lane, out| {
@@ -486,6 +492,7 @@ pub fn rolling(n: usize, size: usize, step: usize) -> Option<Windows> {
         valid,
         total: first + valid,
         partial: false,
+        across: false,
     })
 }
 
@@ -547,6 +554,7 @@ mod tests {
                         valid: last + 1 - first,
                         total: 53usize.div_ceil(step),
                         partial,
+                        across: false,
                     };
                     let got = reduce(&lane.view(), 0, &windows).expect("finite");
                     let expected = direct(&values, &windows);

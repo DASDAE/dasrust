@@ -612,6 +612,7 @@ mod tests {
             valid,
             total,
             partial: ends == "partial",
+            across: false,
         }
     }
 

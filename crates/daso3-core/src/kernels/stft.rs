@@ -66,6 +66,35 @@ fn finite<T: Sample>(c: &Complex<T>) -> bool {
     c.re.is_finite() && c.im.is_finite()
 }
 
+/// Which values hold their bound: zeros, or values with one far enough
+/// above the normal floats that rounding among the subnormals is no part
+/// of it. Each value is told, with no running maximum, so the loops that
+/// tell it stay vector code.
+#[derive(Clone, Copy, Default)]
+struct Floor {
+    above: bool,
+    nonzero: bool,
+}
+
+impl Floor {
+    fn tell<T: Sample>(&mut self, v: T) {
+        self.above |= v.abs() >= T::min_positive_value() / T::epsilon();
+        self.nonzero |= v != T::zero();
+    }
+
+    fn holds(self) -> bool {
+        self.above || !self.nonzero
+    }
+}
+
+/// A complex number's reciprocal, scaled by its magnitude so that neither
+/// its square nor the quotient leaves the floats where the reciprocal does
+/// not.
+fn reciprocal(c: Complex<f64>) -> Complex<f64> {
+    let m = c.re.hypot(c.im);
+    Complex::new(c.re / m / m, -c.im / m / m)
+}
+
 /// dascore's `stft` of real data along its last axis, `axis`: each window
 /// times the taper in the data's float, transformed one-sided at `nfft`
 /// samples (zeros past the window), each bin times its factor; laid out as
@@ -109,7 +138,8 @@ impl Stft {
     }
 
     /// The windows' spectra; None where a sample or a bin is not finite
-    /// (numpy's to take by its rules).
+    /// (numpy's to take by its rules), or where a window's bins lie among
+    /// the subnormal floats, whose rounding the bound does not hold.
     pub fn of<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, T>) -> Option<Dense> {
         if x.is_empty() || !self.fits(x.shape()) || !all_finite(x) {
             return None;
@@ -145,10 +175,14 @@ impl Stft {
                     // the transform writes over its input
                     input[tiles.size..].fill(T::zero());
                     (forward.process_with_scratch(input, spectrum, scratch)).expect("the lengths");
+                    let mut floor = Floor::default();
                     for (c, f) in spectrum.iter_mut().zip(&factors) {
                         *c = *c * *f;
                         ok &= finite(c);
+                        floor.tell(c.re);
+                        floor.tell(c.im);
                     }
+                    ok &= floor.holds();
                 }
                 if !ok {
                     declined.store(true, Relaxed);
@@ -200,10 +234,11 @@ impl Istft {
     }
 
     /// Whether windows start at `starts`, every one in the order stft cut
-    /// them (dascore places the windows of any other stack one at a time).
-    pub fn as_cut(&self, starts: &[i64]) -> bool {
+    /// them, as numbers (dascore places the windows of any other stack one
+    /// at a time; an interpolated stack's starts are floats).
+    pub fn as_cut(&self, starts: &[f64]) -> bool {
         Tiles::of(self.n, self.size, self.stride).is_some_and(|t| {
-            let at = |j: usize| (j * t.stride) as i64 - t.margin as i64;
+            let at = |j: usize| (j * t.stride) as f64 - t.margin as f64;
             starts.len() == t.grid && starts.iter().enumerate().all(|(j, &s)| s == at(j))
         })
     }
@@ -216,7 +251,7 @@ impl Istft {
     }
 
     /// The lanes blended back; None where a bin or a sample made is not
-    /// finite.
+    /// finite, or a lane's windows lie among the subnormal floats.
     pub fn of<T: Sample + FftNum>(&self, x: &ArrayViewD<'_, Complex<T>>) -> Option<Dense> {
         if x.is_empty() || !self.fits(x.shape()) {
             return None;
@@ -236,7 +271,7 @@ impl Istft {
         // numpy divides by each factor; times its reciprocal, within the bound
         let inverse: Vec<Complex<T>> = (factors::<T>(self.step, &self.cycles, size).iter())
             .map(|f| {
-                let r = Complex::new(f.re.wide(), f.im.wide()).inv();
+                let r = reciprocal(Complex::new(f.re.wide(), f.im.wide()));
                 Complex::new(T::narrow(r.re), T::narrow(r.im))
             })
             .collect();
@@ -278,6 +313,11 @@ impl Istft {
                 for (t, &v) in tile.iter_mut().zip(&made[..size]) {
                     *t = v * norm;
                 }
+            }
+            let mut floor = Floor::default();
+            tiled.iter().for_each(|&v| floor.tell(v));
+            if !floor.holds() {
+                return declined.store(true, Relaxed);
             }
             summed.fill(T::zero());
             for colour in 0..colours {

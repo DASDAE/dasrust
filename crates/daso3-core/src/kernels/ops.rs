@@ -873,7 +873,9 @@ fn along_all<T: Sample>(
         }
         out.assign(&held);
     }
-    !ops.last().is_some_and(|op| op.may_overflow()) || finite(out.view())
+    // a roll after an op that may overflow checks nothing before it moves
+    // the samples, so the lane is checked once all have run
+    !ops.iter().any(|op| op.may_overflow()) || finite(out.view())
 }
 
 /// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which

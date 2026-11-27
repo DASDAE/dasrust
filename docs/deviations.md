@@ -321,7 +321,7 @@ Under the daso3 backend (K10), `stft` of real data along the last axis (not detr
 - `stft`: each bin within 4 epsilons of the data's float times log2 of the FFT's length times its window's largest magnitude of dascore's result (measured at most 0.35 of it; dascore's own float32 and float64 results lie within 0.12 of it of a long-double reference, `.scratch/timing-k10/bounds.txt` in the kernels worktree).
 - `istft`: each sample within 4 epsilons of the data's float times log2 of the FFT's length times the largest sum of the dual window's magnitudes over the windows covering a sample, times the lane's largest magnitude of its windows' inverses (measured at most 0.13 of it; dascore's own within 0.05). Each bin is multiplied by the reciprocal of its factor where numpy divides by it.
 
-A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, and an `istft` of a stack missing windows (which dascore places one at a time) run dascore's kernels.
+A transposed patch (the windowed axis not the last), a detrended stft, complex data, several windowed axes, data holding NaN, an `istft` of a stack missing windows or interpolated (which dascore places one window at a time), and windows whose spectra or inverses lie among the subnormal floats (below the smallest normal float over the epsilon, where rounding is absolute, not relative; the counterpart review) run dascore's kernels. A factor's reciprocal is scaled by its magnitude, so steps whose squares leave the floats (1e155, 1e-156) invert as numpy's do.
 
 Tests: `tests/test_stft.py`, `tests/test_chains.py::TestK10Families`.
 

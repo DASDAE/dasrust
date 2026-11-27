@@ -587,8 +587,11 @@ fn istft_of(plan: &Bound<'_, PyDict>, shape: &[usize]) -> PyResult<Option<Step>>
         step: steps[0],
         cycles: listed(&item("cycles")?.get_item(0)?)?,
     };
-    let starts: Vec<i64> = listed(&item("starts")?.get_item(0)?)?;
-    Ok(istft.as_cut(&starts).then_some(Step::Istft(istft)))
+    // starts that are not numbers are dascore's to place
+    let starts: Option<Vec<f64>> = listed(&item("starts")?.get_item(0)?).ok();
+    Ok(starts
+        .filter(|s| istft.as_cut(s))
+        .map(|_| Step::Istft(istft)))
 }
 
 /// The reduction `aggregate`'s method names, by its name or as numpy's

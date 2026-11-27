@@ -170,7 +170,7 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `phase_weighted_stack` | `PhaseWeightedStack` | batch 5 (K8) |
 | `stalta`, `kurtosis` | `Stalta`, `Kurtosis` | row 22 (K8) |
 | `correlate_shift` | `CorrelateShift` | row 16's last (K10); without `undo_weighting`, `roll`'s chain step along the last axis |
-| `stft`, `istft` | `Stft`, `Istft` | row 17 (K10): real data along the last axis, not detrended, within the FFT bound; another axis, a detrend, complex data, several axes and an `istft` of a stack missing windows numpy's |
+| `stft`, `istft` | `Stft`, `Istft` | row 17 (K10): real data along the last axis, not detrended, within the FFT bound; another axis, a detrend, complex data, several axes, subnormal spectra and an `istft` of a stack missing windows or interpolated numpy's |
 | `window(...)` blends and reductions | `Windowed`, `WindowReduce` | §5 |
 
 ### kernel (to do): none. The rows as they were ordered, all settled (rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7, `sobel_filter` in K8 as a chain step; row 13 moved to bridge; batch 6 (rows 20 and 21) done ahead of batch 5, but `any`, `all`, `idxmax` and `idxmin`, moved to bridge; batch 7's row 23 settled as pass-through and bridge; batch 5 in K8 but row 17 and `correlate_shift`, and row 22 in K8; `correlate_shift` and row 17 in K10)

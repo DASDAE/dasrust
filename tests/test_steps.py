@@ -202,6 +202,31 @@ class TestCorrelateShift:
         assert after["computed"] == before["computed"]
         np.testing.assert_array_equal(got, call(dascore.read(path)[0]).data)
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            lambda p: p.correlate_shift("time").roll(lag_time=1, samples=True),
+            lambda p: p.differentiate("time").roll(time=1, samples=True),
+        ],
+        ids=["correlate_shift", "differentiate"],
+    )
+    def test_overflow_before_a_roll_is_numpys(self, call, tmp_path):
+        """A roll after a step that overflowed checks nothing itself: the
+        chain hands the overflow to numpy, with its warning.
+        """
+        patch = sampled(daso3, 40, "float32")
+        data = patch.data.copy()
+        data[3, 5] = 3e38
+        coords = {"distance": patch.coords.get_array("distance")}
+        coords["time"] = np.arange(40) * 1e-3
+        path = tmp_path / "steps.h5"
+        daso3.Patch(data=data, coords=coords, dims=patch.dims).io.write(path, "dasdae")
+        with pytest.warns(RuntimeWarning, match="overflow"):
+            got = np.asarray(call(daso3.spool(path)[0]).data)
+        with pytest.warns(RuntimeWarning, match="overflow"):
+            expected = call(dascore.read(path)[0]).data
+        np.testing.assert_array_equal(got, expected)
+
     def test_integers_are_numpys(self):
         """Integer data, which numpy makes float64, run dascore's kernel."""
         call = STEPS["correlate_shift"]

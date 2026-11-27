@@ -138,6 +138,15 @@ class TestStft:
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
+    def test_subnormal_is_numpys(self):
+        """Spectra among the subnormal floats are numpy's to round."""
+        patch = sampled(dascore, 300, "float32")
+        data = np.full(patch.shape, np.float32(1e-40))
+        ours = daso3.Patch(data=data, coords=patch.coords, dims=patch.dims)
+        got, ran = computed(stft("half"), ours)
+        assert not ran
+        np.testing.assert_array_equal(got, stft("half")(patch.new(data=data)).data)
+
 
 class TestPool:
     """Lanes enough to split across the engine's pool, both ways."""
@@ -173,6 +182,36 @@ class TestIstft:
         out = spectra.set_backend("daso3").istft()
         assert out.dims == expected.dims and out.coords.equals(expected.coords)
 
+    @pytest.mark.parametrize("step", [1e155, 1e-156])
+    def test_extreme_steps(self, step):
+        """A factor whose square leaves the floats inverts as numpy's does."""
+        coords = {"time": np.arange(64) * step}
+        data = np.linspace(0.1, 1, 64) / step
+        made = dascore.Patch(data=data, coords=coords, dims=("time",))
+        spectra = made.stft(time=8, samples=True, overlap=4, taper_window="boxcar")
+        expected = spectra.istft().data
+        got, ran = computed(lambda p: p.istft(), spectra)
+        assert ran
+        np.testing.assert_allclose(got, expected, rtol=1e-13, atol=0)
+
+    def test_subnormal_is_numpys(self):
+        """Inverses among the subnormal floats are numpy's to round."""
+        patch = sampled(dascore, 300, "float64")
+        data = np.full(patch.shape, 1e-310)
+        spectra = stft("half")(patch.new(data=data))
+        got, ran = computed(lambda p: p.istft(), spectra)
+        assert not ran
+        np.testing.assert_array_equal(got, spectra.istft().data)
+
+    def test_interpolated_is_numpys(self):
+        """An interpolated stack's starts are floats; dascore places them."""
+        spectra = stft("half")(sampled(dascore, 300, "float64"))
+        times = spectra.get_coord("time").values[::2]
+        thinned = spectra.interpolate(time=times)
+        got, ran = computed(lambda p: p.istft(), thinned)
+        assert not ran
+        np.testing.assert_array_equal(got, thinned.istft().data)
+
     def test_thinned_is_numpys(self):
         """A stack missing windows is placed a window at a time by dascore."""
         spectra = stft("half")(sampled(daso3, 300, "float64"))
@@ -194,28 +233,30 @@ class TestChained:
         sampled(daso3, 1001, "float64").io.write(path, "dasdae")
         return path
 
-    def test_detrend_then_stft(self, path):
-        """A detrend and the spectra in one run."""
-        call = lambda p: stft("half")(p.detrend("time"))  # noqa: E731
-        expected = call(dascore.read(path)[0]).data
+    @staticmethod
+    def chained(call, path):
+        """`call` chained on the file's unread patch, in one run of two
+        steps, and as the engine computes it on values made, a step at a time.
+        """
         before = daso3._engine.kernel_counts()
         got = np.asarray(call(daso3.spool(path)[0]).data)
         after = daso3._engine.kernel_counts()
         assert after["runs"] - before["runs"] == 1
         assert after["computed"] - before["computed"] == 2
-        within_stft(got, expected, 64)
+        eager = np.asarray(call(daso3.spool(path)[0].load()).data)
+        return got, eager
+
+    def test_detrend_then_stft(self, path):
+        """A detrend and the spectra in one run: the steps' own bits."""
+        call = lambda p: stft("half")(p.detrend("time"))  # noqa: E731
+        got, eager = self.chained(call, path)
+        np.testing.assert_array_equal(got, eager)
+        assert got.strides == eager.strides
 
     def test_stft_then_istft(self, path):
-        """The spectra and the lanes back in one run, the data's again."""
+        """The spectra and the lanes back in one run: the steps' own bits,
+        each step within its bound of dascore's (above).
+        """
         call = lambda p: stft("three_quarters")(p).istft()  # noqa: E731
-        expected = call(dascore.read(path)[0]).data
-        before = daso3._engine.kernel_counts()
-        got = np.asarray(call(daso3.spool(path)[0]).data)
-        after = daso3._engine.kernel_counts()
-        assert after["runs"] - before["runs"] == 1
-        assert after["computed"] - before["computed"] == 2
-        data = dascore.read(path)[0].data
-        np.testing.assert_allclose(got, data, rtol=0, atol=1e-9 * np.abs(data).max())
-        np.testing.assert_allclose(
-            got, expected, rtol=0, atol=1e-9 * np.abs(data).max()
-        )
+        got, eager = self.chained(call, path)
+        np.testing.assert_array_equal(got, eager)

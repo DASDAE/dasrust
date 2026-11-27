@@ -138,76 +138,115 @@ fn groups(rel: &Relation) -> Vec<(Vec<String>, Vec<usize>)> {
 }
 
 /// Explicit windows, one per row of the `(n, 2)` arrays, each bounding the
-/// dimensions it is not open on, other forms refused (`_window_rows`).
+/// dimensions it is not open on, other forms refused, by dascore's
+/// `_window_rows`.
 fn window_rows<'py>(
     py: Python<'py>,
     kwargs: &Bound<'py, PyDict>,
     present: &[String],
 ) -> PyResult<Vec<Window<'py>>> {
-    let ranges = python!(py, "dascore.utils.explicit_ranges", "explicit_windows")?
-        .call1((kwargs,))?
-        .cast_into::<PyDict>()?;
-    let mut got = vec![];
-    for k in kwargs.keys() {
-        if !ranges.contains(&k)? {
-            got.push(k.str()?.to_string());
-        }
-    }
-    if kwargs.is_empty() || !got.is_empty() {
-        let lead = "cut takes an annotation set or (n, 2) windows, eg time=[[start, stop]]";
-        let msg = match got.is_empty() {
-            true => format!("{lead}; got no windows."),
-            false => format!(
-                "{lead}; {} is not an (n, 2) array (wrap one range as [[start, stop]]).",
-                got.join(", ")
-            ),
-        };
-        return Err(dascore(py, "ParameterError", msg));
-    }
-    let mut windows: Vec<Window<'py>> = vec![];
-    for (name, r) in ranges.iter() {
-        let name: String = name.extract()?;
-        for (k, row) in r.getattr("rows")?.try_iter()?.enumerate() {
-            let row = row?;
-            if windows.len() <= k {
-                windows.push(vec![]);
-            }
-            if !(row.get_item(0)?.is_none() && row.get_item(1)?.is_none()) {
-                windows[k].push((name.clone(), row));
-            }
-        }
-    }
-    let mut lacking: Vec<&str> = windows
-        .iter()
-        .flatten()
-        .map(|(d, _)| d.as_str())
-        .filter(|d| !present.iter().any(|x| x == d))
-        .collect();
-    lacking.sort();
-    lacking.dedup();
-    if !present.is_empty() && !lacking.is_empty() {
-        let msg = format!(
-            "cut windows bound dimensions only; no patch has {} as a dimension (Spool.select \
-             takes other coordinates).",
-            daso3_core::values::text::py_list(&lacking)
-        );
-        return Err(dascore(py, "ParameterError", msg));
+    let present = pyo3::types::PySet::new(py, present)?;
+    let rows = python!(py, "dascore.core.spool", "_window_rows")?.call1((kwargs, present))?;
+    let mut windows = vec![];
+    for row in rows.try_iter()? {
+        let row = row?.cast_into::<PyDict>()?;
+        let bounds = row.iter().map(|(k, v)| Ok((k.extract()?, v)));
+        windows.push(bounds.collect::<PyResult<_>>()?);
     }
     Ok(windows)
 }
 
-/// An annotation set's windows and their stamps (IN-b).
+/// An annotation set's windows and their stamps: each feature, lone rows
+/// included, cut to its bounds along the dimensions it constrains, the
+/// ends which are values padded (`_annotation_windows`). A feature at a
+/// single value with no pad, or bounding a dimension no patch has, is
+/// refused before any planning; one holding an empty range gives none.
 fn annotation_windows<'py>(
     py: Python<'py>,
-    _annotations: &Bound<'py, PyAny>,
-    _present: &[String],
-    _pads: &Bound<'py, PyDict>,
+    annotations: &Bound<'py, PyAny>,
+    present: &[String],
+    pads: &Bound<'py, PyDict>,
 ) -> PyResult<(Vec<Window<'py>>, Stamps)> {
-    Err(dascore(
-        py,
-        "ParameterError",
-        "cut by annotations is not built yet.",
-    ))
+    let extents = annotations.call_method0("_extents")?;
+    let (bounds, closed) = (extents.get_item(0)?, extents.get_item(1)?);
+    let dims: Vec<String> = annotations.getattr("dims")?.extract()?;
+    let mut padded = HashMap::new();
+    for (dim, pad) in pads.iter() {
+        let dim: String = dim.extract()?;
+        let known = dims.contains(&dim) && present.contains(&dim);
+        let kind = |d: &str| -> PyResult<String> {
+            let column = bounds.get_item(format!("{d}_min"))?;
+            column.getattr("dtype")?.getattr("kind")?.extract()
+        };
+        let timed = known && matches!(kind(&dim)?.as_str(), "m" | "M");
+        let pad =
+            python!(py, "dascore.core.spool", "_cut_pad")?.call1((&dim, pad, known, timed))?;
+        padded.insert(dim.clone(), (pad.get_item(0)?, pad.get_item(1)?));
+    }
+    let isna = python!(py, "pandas", "isna")?;
+    let blank = |x: &Bound<'py, PyAny>| -> PyResult<bool> { isna.call1((x,))?.is_truthy() };
+    let value = |column: String, k: usize| -> PyResult<bool> {
+        closed.get_item(column)?.get_item(k)?.is_truthy()
+    };
+    let (mut windows, mut features, mut lone) = (vec![], vec![], vec![]);
+    let rows = bounds.call_method1("to_dict", ("records",))?;
+    for (k, row) in rows.try_iter()?.enumerate() {
+        let row = row?;
+        let (feature, annotation) = (row.get_item("feature_id")?, row.get_item("annotation")?);
+        let name = match blank(&annotation)? {
+            true => feature.str()?.to_string(),
+            false => format!("annotation {}", annotation.str()?),
+        };
+        let mut window: Option<Window<'py>> = Some(vec![]);
+        for dim in &dims {
+            let mut low = row.get_item(format!("{dim}_min"))?;
+            let mut high = row.get_item(format!("{dim}_max"))?;
+            if blank(&low)? {
+                continue; // the feature spans it
+            }
+            if !present.contains(dim) {
+                let dim = PyString::new(py, dim).repr()?;
+                let msg = format!("{name} constrains {dim}, which the spool lacks.");
+                return Err(dascore(py, "ParameterError", msg));
+            }
+            let shut = value(format!("{dim}_max"), k)?;
+            let pad = padded.get(dim);
+            if pad.is_none() && shut && low.eq(&high)? {
+                let msg = format!("{name} is a single {dim}; pass {dim}=(before, after).");
+                return Err(dascore(py, "ParameterError", msg));
+            }
+            if let Some((before, after)) = pad {
+                if value(format!("{dim}_min"), k)? {
+                    low = low.add(before)?;
+                }
+                if shut {
+                    high = high.add(after)?;
+                }
+            }
+            let held = shut || low.lt(&high)?;
+            let ends = PyTuple::new(py, [low, high])?.into_any();
+            window = window.filter(|_| held).map(|mut w| {
+                w.push((dim.clone(), ends));
+                w
+            });
+        }
+        if let Some(w) = window {
+            windows.push(w);
+            features.push(Some(match blank(&feature)? {
+                true => String::new(),
+                false => feature.str()?.to_string(),
+            }));
+            lone.push(match blank(&annotation)? {
+                true => None,
+                false => Some(annotation.extract::<i64>()?),
+            });
+        }
+    }
+    let stamps = vec![
+        ("feature_id", Stamp::Str(features)),
+        ("annotation", Stamp::Num(lone)),
+    ];
+    Ok((windows, stamps))
 }
 
 /// A cut's request: its windows, what each states, and how pieces join.
@@ -297,8 +336,10 @@ impl<'py> Cut<'py> {
         let main = &have[cut::main_dim(&over.rel, have, &bounded)];
         let mut names = vec![main.clone()];
         names.extend(have.iter().filter(|x| *x != main).cloned());
-        // pieces never span a hole: rows are cut between their runs first
-        let (over, held) = segmented(py, s.get(), over, &names)?;
+        // pieces never span a hole: rows are cut between their runs first;
+        // the labels an earlier cut stated are replaced
+        let (mut over, held) = segmented(py, s.get(), over, &names)?;
+        over.rel = Arc::new(cut::stamped((*over.rel).clone(), &[]));
         let found = PyDict::new(py);
         let ranges = python!(py, "dascore.utils.explicit_ranges", "ExplicitRanges")?;
         let open = PyTuple::new(py, [py.None(), py.None()])?.into_any();

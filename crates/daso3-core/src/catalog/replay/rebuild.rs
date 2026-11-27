@@ -187,6 +187,27 @@ pub fn select(
     }
 }
 
+/// Row `i`'s coordinate on `name` as the index states it, cut to the
+/// row's envelope (`_row_coordinate`), where its labels are integers or
+/// ticks, which the index holds exactly; None otherwise.
+pub fn indexed_coord(rel: &Relation, i: usize, name: &str) -> Option<Arc<NumericCoord>> {
+    let col = rel.coords_named(name).find(|c| c.held(i))?;
+    let (dtype, _) = stored(col, i);
+    let ticks = matches!(col.family, Family::Time | Family::Dur);
+    if !ticks && !dtype.as_ref().is_some_and(DType::is_int) {
+        return None;
+    }
+    let whole = row_coord(col, i, rel.defs.get(col.def.value(i)))?;
+    let numeric = dtype.as_ref().filter(|d| d.is_int());
+    let bound = |b: Option<Bound>| Some(End::Value(b?.number(col.family, numeric, false)?));
+    let bounds = (bound(col.lo.get(i))?, bound(col.hi.get(i))?);
+    match select::select_range(&whole, bounds, false, None).ok()? {
+        (Chosen::Same, _) => Some(whole),
+        (Chosen::Index, Indexer::Slice(s)) => index::sliced(&whole, s).ok(),
+        _ => None,
+    }
+}
+
 /// Per dimension, the `(start, stop)` samples a row keeps of an array, and
 /// the array's length.
 pub type Window = Vec<((i64, i64), usize)>;

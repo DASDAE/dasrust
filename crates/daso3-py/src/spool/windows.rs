@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 use daso3_core::assemble::{self, Mode};
+use daso3_core::catalog::replay::indexed_coord;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::coords::Coord;
 use daso3_core::plan::chunk::Conflict;
@@ -301,6 +302,7 @@ pub(super) fn pieces(
     own(&rel, &dims, &mut pieces)?;
     // each cut is the samples its row holds, read where the index has no grid
     let mut coords: HashMap<(usize, usize), Option<Coord>> = HashMap::new();
+    let unselected = s.residuals.bind(py).is_empty();
     let mut keep = vec![true; pieces.len()];
     for (d, x) in names.iter().enumerate() {
         for (k, p) in pieces.iter_mut().enumerate() {
@@ -310,7 +312,14 @@ pub(super) fn pieces(
             let coord = match coords.get(&(d, p.row)) {
                 Some(c) => c.clone(),
                 None => {
-                    let c = reads.coord(py, s, &rel, p.row, x)?;
+                    // a file's grid of integers or ticks the index holds exactly
+                    let held = (matches!(s.source, Source::Directory(_)) && unselected)
+                        .then(|| indexed_coord(&rel, p.row, x))
+                        .flatten();
+                    let c = match held {
+                        Some(c) => Some(Coord::Numeric(c)),
+                        None => reads.coord(py, s, &rel, p.row, x)?,
+                    };
                     coords.insert((d, p.row), c.clone());
                     c
                 }
@@ -501,6 +510,29 @@ fn on_dimension(
         let Some((lo, hi)) = cut else {
             continue;
         };
+        // a row with no coordinate riding the dimension is cut as it stands
+        let rides = |c: &daso3_core::relation::CoordCol| {
+            let i = rows[k];
+            &*c.name != name
+                && c.held(i)
+                && c.dims.is_valid(i)
+                && c.dims.value(i).split(',').any(|d| d == name)
+        };
+        let own = |c: &daso3_core::relation::CoordCol| {
+            c.held(rows[k]) && c.dims.is_valid(rows[k]) && c.dims.value(rows[k]) == name
+        };
+        if !rel.coords.iter().any(rides) && rel.coords_named(name).any(own) {
+            match out.iter_mut().find(|(n, _)| n == name) {
+                Some((_, held)) => held[k] = cut.clone(),
+                None => {
+                    let mut held = vec![None; cuts.len()];
+                    held[k] = cut.clone();
+                    out.push((name.to_string(), held));
+                }
+            }
+            dims.insert(name.to_string());
+            continue;
+        }
         let Some(manager) = super::chunk::read_coords(py, s, rel, rows[k], name, true)? else {
             continue;
         };

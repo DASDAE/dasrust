@@ -31,7 +31,7 @@ use crate::error::{Error, Kind, Result};
 use crate::relation::defs::RunRow;
 use crate::relation::{CoordCol, Family, Relation};
 
-pub use rebuild::{Window, row_coord, stored_window};
+pub use rebuild::{Window, indexed_coord, row_coord, stored_window};
 
 /// One coordinate's part of a selection.
 #[derive(Clone, Debug)]

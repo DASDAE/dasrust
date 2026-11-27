@@ -292,6 +292,8 @@ dascore = "c6007aee0654fd12936372f65cdfdf2f2fd08f05"
 "dascore.utils.patch_assembly._row_values" = "5bb18dc2679705607d07f0b0ed505ae9"
 "dascore.utils.patch_assembly._sized_coord" = "6e6d7a9bdbf5bb4265005db2dc88a275"
 "dascore.utils.chunk_plan._held_coord" = "71d80551ee24461a133597ed676c512a"
+"dascore.utils.explicit_ranges._row_coordinate" = "fd9d94b08c589ed1a5aca43a128e192d"
+"dascore.utils.explicit_ranges._source_manager" = "ff75cd08cdcc8cf73b02e752b91964b8"
 
 ["crates/daso3-core/src/catalog/replay/snap.rs"]
 "dascore.utils.chunk_plan._snap_to_samples" = "de6674b885badd858ac6d009ae514c8b"
@@ -428,6 +430,9 @@ dascore = "c6007aee0654fd12936372f65cdfdf2f2fd08f05"
 ["crates/daso3-py/src/spool/cut.rs"]
 "dascore.core.spool.Spool.cut" = "c467db684fc4d2c31de1062d812274ea"
 "dascore.core.spool._window_rows" = "259a066bf77f1a642246f9e1e92e0f71"
+"dascore.core.spool._cut_pad" = "636def84eb59196c7606f3f3a974002e"
+"dascore.core.spool.Spool._annotation_windows" = "d1e92a91657e84e6e38bfaa16a76ef6a"
+"dascore.core.annotations.AnnotationSet._extents" = "742b9caa580e9181eeaa24390f8cdae3"
 "dascore.core.spool._joined" = "0095dfa63f15cbc0bbc235a000d7f995"
 "dascore.core.spool._composed" = "1f948d4fc649192f77c155202bda6e07"
 "dascore.utils.chunk_plan.window_plan" = "6239ed6ba5baaa04699dad0dd1b4e9ca"

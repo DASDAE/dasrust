@@ -80,6 +80,13 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
             wrap_pyfunction!(patch::patch_drop_data, m)?.into_any(),
         )?,
     )?;
+    m.add(
+        "patch_reattach",
+        spool::method(
+            m.py(),
+            wrap_pyfunction!(patch::patch_reattach, m)?.into_any(),
+        )?,
+    )?;
     m.add_function(wrap_pyfunction!(spool::backend::patch_backend, m)?)?;
     m.add(
         "patch_set_backend",

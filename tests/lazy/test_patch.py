@@ -254,6 +254,25 @@ class TestPatch:
         assert out._data is patch._data and out.backend == LazyBackend()
         assert np.array_equal(out.data, patch.data)
 
+    @pytest.mark.parametrize("verb", ["rename_coords", "drop_private_coords"])
+    def test_metadata_alone_keeps_the_lazy_backend(self, tmp_path, verb):
+        """An operation on metadata alone keeps the lazy backend, reading
+        nothing, as on dascore's lazy patch.
+        """
+        patch = dascore.get_example_patch()
+        private = patch.update_coords(_private=("time", np.arange(patch.shape[1])))
+        dascore.write(private, tmp_path / "private.h5", "DASDAE")
+        done = METADATA.get(verb, lambda p: p.drop_private_coords())
+        theirs, ours = (
+            dc.spool(tmp_path / "private.h5").set_backend("lazy")[0]
+            for dc in (dascore, daso3)
+        )
+        with reads(0):
+            out = done(ours)
+        expected = done(theirs)
+        assert out.backend == expected.backend == LazyBackend()
+        assert_same(run(lambda: expected.load()), run(lambda: out.load()))
+
     @pytest.mark.parametrize("name", ["select", "transpose", "squeeze"])
     def test_methods_refuse_metadata(self, name):
         """A patch method handed metadata refuses it as dascore's does."""

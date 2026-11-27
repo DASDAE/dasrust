@@ -110,6 +110,31 @@ pub fn patch_drop_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Py
     Ok(out)
 }
 
+/// `out` under `attrs`, holding this patch's data unchanged, as dascore's
+/// `_reattach` gives an operation on metadata alone, and on the patch's own
+/// backend: `drop_data` states the one a lazy backend computes on.
+#[pyfunction]
+pub fn patch_reattach<'py>(
+    patch: &Bound<'py, PyAny>,
+    out: &Bound<'py, PyAny>,
+    attrs: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = patch.py();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("attrs", attrs)?;
+    let meta = out.call_method("update", (), Some(&kwargs))?;
+    meta.setattr(
+        pyo3::intern!(py, "_backend"),
+        patch.getattr(pyo3::intern!(py, "_backend"))?,
+    )?;
+    let new = meta.call_method1("to_patch", (patch.getattr(pyo3::intern!(py, "_data"))?,))?;
+    new.setattr(
+        pyo3::intern!(py, "_source"),
+        out.getattr(pyo3::intern!(py, "_source"))?,
+    )?;
+    Ok(new)
+}
+
 /// A dascore patch method run with the patch's lazy data handed to its
 /// kernel unread, so the step-1 windows, transposes, squeezes and new axes
 /// of length 1 it takes compose on the recipe; anything else reads them.

@@ -36,6 +36,7 @@ class Patch(dascore.Patch, PatchMeta):
     set_backend = _engine.patch_set_backend
     load = _engine.patch_load
     drop_data = _engine.patch_drop_data
+    _reattach = _engine.patch_reattach
     select = _engine.Lazily(dascore.Patch.select)
     unselect = _engine.Lazily(dascore.Patch.unselect)
     order = _engine.Lazily(dascore.Patch.order)

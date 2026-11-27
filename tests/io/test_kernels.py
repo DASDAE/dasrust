@@ -4,13 +4,14 @@ equal dascore's, and a built-in reader is read natively whatever replaces
 its methods, unless native readers are off.
 """
 
+import functools
 import importlib
 import subprocess
 import sys
 
 import dascore as dc
 import pytest
-from dascore.io.core import FiberIO, _hook_default_snap
+from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 
 import daso3
@@ -70,11 +71,6 @@ class TestConstants:
         else:
             assert sorted(stated) == sorted(x[0] for x in held)
 
-    @pytest.mark.parametrize(("name", "held"), _engine.default_snaps())
-    def test_default_snap(self, name, held):
-        """A native built-in's default snap is its own metadata method's."""
-        assert held == _hook_default_snap(_value(name).get_metadata)
-
 
 class TestBuiltin:
     """A built-in reader is the engine's whatever replaces its methods; off the
@@ -83,18 +79,23 @@ class TestBuiltin:
 
     @pytest.mark.parametrize("reader", sorted(READERS))
     def test_replaced_not_followed(self, monkeypatch, reader):
-        """Methods replaced on a reader's class are not run: the kernel reads
-        the file as dascore's own methods do.
+        """Methods replaced on a reader's class, stating the snap the
+        originals do, are not run: the kernel reads the file as dascore's
+        own methods do.
         """
         path = fetch(READERS[reader])
         expected = run(lambda: list(dc.read(path)))
         cls = type(FiberIO.manager.get_fiberio(format=reader[0], version=reader[1]))
 
-        def replaced(self, *args, **kwargs):
-            raise AssertionError("a replaced method ran")
+        def replaced(original):
+            @functools.wraps(original)
+            def method(*args, **kwargs):
+                raise AssertionError("a replaced method ran")
 
-        for method in ("get_metadata", "read_array"):
-            monkeypatch.setattr(cls, method, replaced)
+            return method
+
+        for name in ("get_metadata", "read_array"):
+            monkeypatch.setattr(cls, name, replaced(getattr(cls, name)))
         found = []
         decoded, read = counted(
             lambda: found.append(run(lambda: list(daso3.read(path))))

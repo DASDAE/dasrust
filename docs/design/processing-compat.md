@@ -245,3 +245,7 @@ dascore's registered array backends (#1737) replace none of the hooks: a backend
 
 dascore dev holds the interfaces (#1755, `dascore/core/interfaces.py`) and the hooks branch the provider (#1756), which replace the registries and the five provider commits above. The engine registers daso3's coordinates, manager and lazy array with `BaseNumericCoord`, `BaseStringCoord`, `BaseCoordManager` and `BaseLazyArray` when it is imported, and `daso3.Spool` subclasses `BaseSpool` and the namespace mixin, borrowing dascore's display, so no stub stands for a verb daso3 lacks. dascore's `get_coord(data=...)` and `get_coord_manager` rebuild a daso3 coordinate as dascore's from its `model_dump`; daso3's rebuild another package's from its `model_dump` likewise, and convert dascore's own through the view. DASDAE writers tag a coordinate by its kind, so a daso3 patch writes the file a dascore patch does. `dascore.core.coords.BaseCoord` is now the interface; the generic bodies daso3 borrows live on the private `_CoordModel`.
 
+
+### Revised for P7 (2026-11-27)
+
+dascore dev holds every hook daso3 used: the provider (#1756), the readers (#1764), `ArrayBackend.from_source` (#1765) and the one-element range fix (#1766). daso3 pins dev itself (c6007aee); no hooks branch is pinned. The readers dascore merged leave the default snap and the ids' stamp to dascore (`lazy-and-readers.md` §5.4, §6).

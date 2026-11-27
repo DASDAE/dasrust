@@ -136,3 +136,20 @@ class TestConstruction:
     def test_refusals(self, make):
         """What dascore refuses, daso3 refuses alike."""
         both(make)
+
+
+class TestPrivateDims:
+    """A dimension named with an underscore is no private coordinate."""
+
+    @pytest.mark.parametrize("meta", [False, True], ids=["patch", "metadata"])
+    def test_drop_private_coords(self, meta):
+        """Its private rider goes; the dimension and the data stay."""
+
+        def dropped(dc):
+            coords = {"_x": np.arange(3), "y": np.arange(4.0), "_on": ("_x", [1, 2, 3])}
+            patch = dc.Patch(data=np.ones((3, 4)), coords=coords, dims=("_x", "y"))
+            return (patch.drop_data() if meta else patch).drop_private_coords()
+
+        out = both(dropped).value
+        assert out.dims == ("_x", "y")
+        assert list(out.coords.coord_map) == ["_x", "y"]

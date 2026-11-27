@@ -247,8 +247,8 @@ class TestLazyDaso3:
 
     @pytest.mark.parametrize("private", ["coordinate", "dimension"])
     def test_private_coordinates_drop_unread(self, tmp_path, private):
-        """Private coordinates drop on the recipe, as dascore drops them; a
-        private dimension raises in both.
+        """Private coordinates drop unread, as dascore drops them; a private
+        dimension stays.
         """
 
         def held(dc, name):
@@ -258,10 +258,10 @@ class TestLazyDaso3:
             return patch.rename_coords(distance="_distance")
 
         both(lambda dc: held(dc, dc.__name__).drop_private_coords())
-        if private == "coordinate":
-            out, counts = counted(held(daso3, "counted").drop_private_coords)
-            assert counts == {} and out.backend == LAZY_DASO3
-            assert "_private" not in out.coords.coord_map
+        out, counts = counted(held(daso3, "counted").drop_private_coords)
+        assert counts == {} and out.backend == LAZY_DASO3
+        kept = {"coordinate": "time", "dimension": "_distance"}[private]
+        assert "_private" not in out.coords.coord_map and kept in out.dims
 
 
 class TestSticky:

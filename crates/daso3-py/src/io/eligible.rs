@@ -1,25 +1,22 @@
 //! Whether a dascore reader is the engine's to stand in for: its class one
 //! of dascore's built-ins, and the installed dascore the pinned commit,
-//! checked once at import. Methods replaced on a built-in are not followed,
-//! nor the default snap a replaced metadata method states;
+//! checked once at import. Methods replaced on a built-in are not followed;
 //! `daso3.native_readers(False)` reads every format through dascore.
 
 use std::sync::{Mutex, OnceLock};
 
 use daso3_core::io::detect::steps::Step;
-use daso3_core::io::readers::{self, DefaultSnap, Role};
+use daso3_core::io::readers::{self, Role};
 use daso3_core::pool::locked;
 use pyo3::prelude::*;
-use pyo3::types::{PyTuple, PyType};
+use pyo3::types::PyType;
 
 /// Whether the installed dascore is the pin, as found at import.
 static PINNED: OnceLock<bool> = OnceLock::new();
-/// A reader class met so far: its role, and a native built-in's default
-/// snap.
+/// A reader class met so far, and its role.
 struct Met {
     class: Py<PyType>,
     role: Option<Role>,
-    snap: Option<DefaultSnap>,
 }
 
 static ROLES: Mutex<Vec<Met>> = Mutex::new(Vec::new());
@@ -79,37 +76,12 @@ fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
     locked(&ROLES).push(Met {
         class: cls.clone().unbind(),
         role: found,
-        snap: found.and_then(|_| readers::default_snap(&qualified)),
     });
     Ok(found)
 }
 
-/// The snap a reader reads with unless told otherwise (`_default_snap`): a
-/// native built-in's as its own metadata method states it, whatever
-/// replaces the method; any other reader's as dascore finds it.
+/// The snap a reader reads with unless told otherwise, as dascore's
+/// `_default_snap` finds it from the metadata method the class holds.
 pub fn default_snap<'py>(io: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let (py, cls) = (io.py(), io.get_type());
-    match native_snap(&cls)? {
-        Some(snap) => snap_object(py, snap),
-        None => python!(py, "dascore.io.core", "_default_snap")?.call1((cls,)),
-    }
-}
-
-/// A native built-in class's default snap, as its own metadata method
-/// states it; None for any other class.
-pub fn native_snap(cls: &Bound<'_, PyType>) -> PyResult<Option<DefaultSnap>> {
-    role(cls)?;
-    Ok(locked(&ROLES)
-        .iter()
-        .find(|m| m.class.is(cls))
-        .and_then(|m| m.snap))
-}
-
-/// A default snap as dascore's metadata methods state one.
-pub fn snap_object(py: Python<'_>, snap: DefaultSnap) -> PyResult<Bound<'_, PyAny>> {
-    Ok(match snap {
-        DefaultSnap::Unset => py.None().into_bound(py),
-        DefaultSnap::All => true.into_pyobject(py)?.to_owned().into_any(),
-        DefaultSnap::Names(names) => PyTuple::new(py, names)?.into_any(),
-    })
+    python!(io.py(), "dascore.io.core", "_default_snap")?.call1((io.get_type(),))
 }

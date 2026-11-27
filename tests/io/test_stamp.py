@@ -1,9 +1,8 @@
 """
-A read's and a scan's ids and sources are the engine's to stamp where it
-read the metadata: equal to dascore's, every field of each source included,
-with no stat of the file taken by dascore. A file of a reader the engine
-does not stand for is dascore's to stamp. An update's records and spool
-rows take the same ids.
+A read's and a scan's ids and sources, stamped by dascore on the metadata
+the engine read, equal dascore's own, every field of each source included.
+An update's records and spool rows, the engine's to stamp, take the same
+ids.
 """
 
 import shutil
@@ -15,14 +14,13 @@ from dataclasses import asdict
 import dascore
 import numpy as np
 import pytest
-from dascore.io import core
 from dascore.utils.downloader import fetch
 from pydantic import ConfigDict, model_validator
 
 import daso3
 from boundary import Outcome, assert_same, both, run
 from h5edits import edited, set_attr
-from parity import NATIVE_FILES
+from parity import NATIVE_FILES, counted
 
 FIBERIO = "etna_9n_3chan_10s.mseed"
 NOKIA = "nokia_ofdr_downsampled_1.h5"
@@ -76,20 +74,6 @@ def folder(tmp_path):
     return tmp_path
 
 
-@pytest.fixture
-def stats(monkeypatch):
-    """The sources dascore takes the stat of for their ids."""
-    taken = []
-    identity = core.source_identity
-
-    def taking(source):
-        taken.append(source)
-        return identity(source)
-
-    monkeypatch.setattr(core, "source_identity", taking)
-    return taken
-
-
 def _stamped(found):
     """Each patch read with every field of its source, or each summary."""
     meta = dascore.PatchMeta
@@ -104,19 +88,21 @@ class TestStamp:
         "config", [{}, {"max_shift": 0.3}, {"patch_provenance": "disabled"}]
     )
     @pytest.mark.parametrize("call", CALLS.values(), ids=CALLS)
-    def test_as_dascore(self, folder, stats, config, call):
+    def test_as_dascore(self, folder, config, call):
         """Each file read or scanned under a config, or its last patch read
-        by key; dascore takes the stat of the file of the reader the engine
-        does not stand for only.
+        by key; the engine reads every file but that of the reader it does
+        not stand for.
         """
         for path in sorted(folder.iterdir()):
             key = dascore.scan(path, progress=None)[-1].source_patch_key
             with dascore.config_context(**config):
                 expected = run(lambda: _stamped(call(dascore, path, key)))
-                stats.clear()
-                actual = run(lambda: _stamped(call(daso3, path, key)))
-            assert_same(expected, actual)
-            assert bool(stats) == (path.name == FIBERIO), path.name
+                found = []
+                decoded, _ = counted(
+                    lambda: found.append(run(lambda: _stamped(call(daso3, path, key))))
+                )
+            assert_same(expected, found[0])
+            assert bool(decoded) == (path.name != FIBERIO), path.name
 
     def test_spool(self, folder):
         """The folder indexed and its rows read by each library in turn, in
@@ -153,19 +139,23 @@ class TestStamp:
         assert validations(daso3, "once") == 1
         assert validations(dascore, "each") > 1
 
-    def test_threads(self, folder, stats):
-        """Reads on several threads at once, switching often, each stamped
-        by the engine.
+    def test_threads(self, folder):
+        """Reads on several threads at once, switching often, each of a file
+        the engine reads.
         """
         paths = [x for x in sorted(folder.iterdir()) if x.name != FIBERIO] * 3
         expected = [_stamped(dascore.read(x)) for x in paths]
-        stats.clear()
         interval = sys.getswitchinterval()
         sys.setswitchinterval(1e-6)
+        actual = []
         try:
             with ThreadPoolExecutor(4) as pool:
-                actual = list(pool.map(lambda x: _stamped(daso3.read(x)), paths))
+                decoded, _ = counted(
+                    lambda: actual.extend(
+                        pool.map(lambda x: _stamped(daso3.read(x)), paths)
+                    )
+                )
         finally:
             sys.setswitchinterval(interval)
         assert_same(Outcome(expected), Outcome(actual))
-        assert not stats
+        assert decoded >= len(paths)

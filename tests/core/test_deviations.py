@@ -16,7 +16,7 @@ from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
 
 import daso3
-from boundary import both, run, take_ledger
+from boundary import assert_same, both, run, take_ledger
 from core.spool_cases import _step, build_spool, spool_chain
 
 
@@ -252,7 +252,7 @@ class TestReaders:
         """
         io = dascore.io.core.FiberIO.manager.get_fiberio(format="DASDAE", version="2")
 
-        def get_metadata(self, *args, **kwargs):
+        def get_metadata(self, resource, snap=None, **kwargs):
             raise RuntimeError("replaced")
 
         monkeypatch.setattr(type(io), "get_metadata", get_metadata)
@@ -261,6 +261,28 @@ class TestReaders:
         assert len(daso3.read(dasdae_file)) == 1
         with daso3.native_readers(False), pytest.raises(RuntimeError):
             daso3.read(dasdae_file)
+
+    def test_replaced_default_snap_followed(self, monkeypatch):
+        """The snap a read takes by default is the one dascore finds on the
+        metadata method the class holds, a replacement's too: daso3 reads
+        under it natively, the replacement not run.
+        """
+        path = fetch("terra15_das_1_trimmed.hdf5")
+        io = dascore.io.core.FiberIO.manager.get_fiberio(format="TERRA15", version="4")
+        cls = type(io)
+        original, ran = cls.get_metadata, []
+
+        def get_metadata(self, resource, snap=False, **kwargs):
+            ran.append(snap)
+            return original(self, resource, snap=snap)
+
+        monkeypatch.setattr(cls, "get_metadata", get_metadata)
+        expected = run(lambda: list(dascore.read(path)))
+        assert ran == [False]
+        before = daso3._engine.native_counts()[0]
+        assert_same(expected, run(lambda: list(daso3.read(path))))
+        assert ran == [False]
+        assert daso3._engine.native_counts()[0] > before
 
     def test_dashdf5_dim_map_order(self):
         """A DASHDF5 manager's dim map iterates in its coordinates' order."""

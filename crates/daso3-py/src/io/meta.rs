@@ -40,9 +40,6 @@ pub struct Found<'py> {
     pub source: Named,
 }
 
-/// A patch's `PatchMeta`, and what names its data.
-pub type Made<'py> = (Bound<'py, PyAny>, Named);
-
 /// What reading metadata asks Python for, asked once per text or class.
 #[derive(Default)]
 pub struct Cache {
@@ -345,15 +342,15 @@ pub fn payloads<'py>(
 
 /// The patches of a file as `PatchMeta`s, as the reader `io`'s
 /// `get_metadata` gives them, each payload validated as the reader
-/// validates it, and what names each one's data; None where the kernel
-/// declines the file, or dascore's reader would raise on it.
+/// validates it; None where the kernel declines the file, or dascore's
+/// reader would raise on it.
 pub fn metadata<'py>(
     py: Python<'py>,
     io: &Bound<'py, PyAny>,
     file: &File,
     keys: Option<&HashSet<String>>,
     snap: &Bound<'py, PyAny>,
-) -> PyResult<Option<Vec<Made<'py>>>> {
+) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
     let format: String = io.getattr("name")?.extract()?;
     let version: String = io.getattr("version")?.extract()?;
     let mut cache = Cache::default();
@@ -390,9 +387,8 @@ pub fn made<'py>(
     }
 }
 
-/// One patch's `PatchMeta`, its payload validated the reader's way, and
-/// what names its data.
-fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<Made<'py>> {
+/// One patch's `PatchMeta`, its payload validated the reader's way.
+fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<Bound<'py, PyAny>> {
     let attrs = made(&patch.class, patch.make, &patch.payload)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("attrs", attrs)?;
@@ -404,8 +400,7 @@ fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<
     if let Some(source) = source(py, file, &patch.source)? {
         kwargs.set_item("source", source)?;
     }
-    let meta = python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
-    Ok((meta, patch.source))
+    python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))
 }
 
 /// The `ArraySource` a reader names a patch's data with.

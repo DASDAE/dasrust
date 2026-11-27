@@ -201,11 +201,11 @@ pub fn drop_coords(
     Ok((with_entries(cm, dims, entries)?, Some(emptied)))
 }
 
-/// The coordinates named with an underscore.
+/// The coordinates named with an underscore, dimensions apart.
 pub fn private_names(cm: &CoordManager) -> Vec<String> {
     cm.names()
         .into_iter()
-        .filter(|n| n.starts_with('_'))
+        .filter(|n| n.starts_with('_') && !cm.dims.contains(n))
         .collect()
 }
 

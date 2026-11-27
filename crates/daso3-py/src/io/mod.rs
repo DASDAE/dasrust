@@ -87,19 +87,6 @@ pub fn native_counts() -> (usize, usize) {
     (kernels::decoded(), kernels::reads())
 }
 
-/// For the tests: each native built-in's class and the default snap the
-/// engine holds for it.
-#[pyfunction]
-pub fn default_snaps(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
-    use daso3_core::io::readers;
-    readers::natives()
-        .map(|class| {
-            let snap = readers::default_snap(class).expect("a native built-in");
-            Ok((class, eligible::snap_object(py, snap)?))
-        })
-        .collect()
-}
-
 /// For the tests: each dascore constant the kernels hold a copy of, by its
 /// qualified name: a dict's items in order, or a sequence's members.
 #[pyfunction]

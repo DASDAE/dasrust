@@ -1,7 +1,7 @@
 # dascore hooks daso3 pins
 
-`daso3-hooks-8.bundle` holds the five commits of the local dascore branch `daso3-hooks-8` (tip d190d959, the commit `pyproject.toml` pins), on top of dascore dev d6c67d0f. To restore the branch in a dascore clone that has d6c67d0f:
+daso3 pins dascore dev c6007aee (`pyproject.toml`), which holds every hook daso3 has needed, so no hooks branch is pinned and no bundle is kept. uv fetches a `git+file` commit only through a branch or tag, so the local dascore clone holds the branch `daso3-dev` at the pinned commit (`git branch daso3-dev c6007aee`), moved forward when the pin moves along dev.
 
-    git fetch /path/to/DASO3/hooks/daso3-hooks-8.bundle daso3-hooks-8:daso3-hooks-8
+When daso3 next needs a hook dascore dev lacks, its branch is committed in the dascore worktree `worktrees/daso3-hooks`, the pin moves to that branch's tip, and a bundle of the branch's commits on top of dev goes here, so a dascore clone can restore it:
 
-The commit ids come back unchanged, so the pin resolves. Refresh the bundle whenever the pin moves.
+    git fetch /path/to/DASO3/hooks/<branch>.bundle <branch>:<branch>

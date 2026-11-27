@@ -5,6 +5,9 @@
 //! sample per row. Each sample is computed as the lane kernels compute it,
 //! so the results are theirs, and numpy's, bit for bit.
 
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+
 use ndarray::{ArrayViewD, ArrayViewMutD, Axis, Zip};
 
 use super::calculus::{Spacing, down, up};
@@ -14,7 +17,7 @@ use super::samples::Ramps;
 
 /// `op` along `axis` of `x`, a row at a time, into `out`, of `x`'s shape,
 /// which the engine hands it; false for an op that runs a lane at a time
-/// only.
+/// only, or for lags whose quotients are not all finite.
 pub fn along<T: Sample>(
     op: &Along,
     x: &ArrayViewD<'_, T>,
@@ -32,6 +35,30 @@ pub fn along<T: Sample>(
         Along::Roll(shift) => {
             let s = shift.rem_euclid(n as i64) as usize;
             each_row(out, axis, |k, mut o| o.assign(&row((k + n - s) % n)));
+        }
+        Along::Lagged(step) => {
+            let (s, d) = (n / 2, T::narrow(*step));
+            // each row's quotients checked as they are made, so a sample
+            // not finite (in the data, or an overflow numpy warns of) is
+            // numpy's with no pass over the array before or after
+            let finite = AtomicBool::new(true);
+            each_row(out, axis, |k, mut o| {
+                let x = row((k + n - s) % n);
+                let ok = match (o.as_slice_mut(), x.as_slice()) {
+                    (Some(o), Some(x)) => (o.iter_mut().zip(x)).fold(true, |ok, (o, &v)| {
+                        *o = v / d;
+                        ok & o.is_finite()
+                    }),
+                    _ => {
+                        Zip::from(&mut o).and(&x).for_each(|o, &v| *o = v / d);
+                        o.iter().all(|v| v.is_finite())
+                    }
+                };
+                if !ok {
+                    finite.store(false, Relaxed);
+                }
+            });
+            return finite.into_inner();
         }
         _ => return false,
     }

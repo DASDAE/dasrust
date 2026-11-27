@@ -63,6 +63,10 @@ pub enum Along {
     Taper(Ramps),
     /// The samples rolled along the lane (`roll`).
     Roll(i64),
+    /// The lags rolled by half the lane, so zero lag is its middle, and
+    /// divided by the step (`correlate_shift`; without the division, a
+    /// roll).
+    Lagged(f64),
     /// The lane's median taken out (`demedian`).
     Demedian,
 }
@@ -74,7 +78,11 @@ impl Along {
         // a demedian whose median's sign is numpy's to decide makes NaN
         matches!(
             self,
-            Along::Detrend | Along::Differentiate { .. } | Along::Integrate(_) | Along::Demedian
+            Along::Detrend
+                | Along::Differentiate { .. }
+                | Along::Integrate(_)
+                | Along::Demedian
+                | Along::Lagged(_)
         )
     }
 
@@ -92,7 +100,7 @@ impl Along {
     fn strided(&self) -> bool {
         !matches!(
             self,
-            Along::Differentiate { .. } | Along::Taper(_) | Along::Roll(_)
+            Along::Differentiate { .. } | Along::Taper(_) | Along::Roll(_) | Along::Lagged(_)
         )
     }
 
@@ -774,7 +782,9 @@ fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Opt
     let mut held: Option<ArrayD<T>> = None;
     for op in ops {
         let x = held.as_ref().map_or_else(|| x.view(), |h| h.view());
-        if !op.moves_only() && !all_finite(&x) {
+        // the lags' rows check their quotients as they are made
+        let checked = matches!(op, Along::Lagged(_));
+        if !op.moves_only() && !checked && !all_finite(&x) {
             return None;
         }
         let out = match op.strided() {
@@ -790,7 +800,7 @@ fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Opt
                 out
             }
         };
-        if op.may_overflow() && !all_finite(&out.view()) {
+        if op.may_overflow() && !checked && !all_finite(&out.view()) {
             return None;
         }
         held = Some(out);
@@ -1137,6 +1147,7 @@ pub(super) fn along<T: Sample>(
         Along::Integrate(spacing) => calculus::cumulative(x, out, *spacing),
         Along::Taper(ramps) => samples::tapered(x, out, ramps),
         Along::Roll(shift) => samples::rolled(x, out, *shift),
+        Along::Lagged(step) => samples::lagged(x, out, *step),
         Along::Demedian => {
             let mut held = Vec::with_capacity(x.len());
             let median = super::rank::lane_median(x, &mut held).unwrap_or_else(T::nan);

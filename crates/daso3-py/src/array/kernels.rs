@@ -104,12 +104,14 @@ pub enum Op {
     Stack,
     /// The ratio of two rolling means.
     Stalta,
+    /// Correlations' lags rolled so zero lag is central, over the step.
+    CorrelateShift,
     /// The kurtosis along an axis.
     Kurtosis,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 61] = [
+pub const OPS: [(&str, &str, Op); 62] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -170,6 +172,11 @@ pub const OPS: [(&str, &str, Op); 61] = [
     ("dascore.proc.filter", "SobelFilter", Op::Sobel),
     ("dascore.proc.whiten", "Whiten", Op::Whiten),
     ("dascore.proc.correlate", "Correlate", Op::Correlate),
+    (
+        "dascore.proc.correlate",
+        "CorrelateShift",
+        Op::CorrelateShift,
+    ),
     ("dascore.proc.filter", "SlopeFilter", Op::Slope),
     (
         DESCRIPTORS,
@@ -260,15 +267,16 @@ pub fn dtype_of(py: Python<'_>, float: Float) -> Bound<'_, numpy::PyArrayDescr> 
     }
 }
 
-/// The step an operation's plan makes for data of `float` with `ndim`
-/// axes, or None where the plan is one the engine does not compute.
+/// The step an operation's plan makes for data of `float` and `shape`, or
+/// None where the plan is one the engine does not compute.
 pub fn step_of(
     op: Op,
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
     float: Float,
-    ndim: usize,
+    shape: &[usize],
 ) -> PyResult<Option<Step>> {
+    let ndim = shape.len();
     let axis = || -> PyResult<usize> {
         let found = plan.get_item("axis")?.expect("an axis in the plan");
         found.extract()
@@ -308,11 +316,11 @@ pub fn step_of(
             Ok(Some(Step::Reduce { op, axes }))
         }
         Op::Aggregate => match method_of(&processor.getattr("method")?)? {
-            Some(op) => step_of(Op::Reduce(op), processor, plan, float, ndim),
+            Some(op) => step_of(Op::Reduce(op), processor, plan, float, shape),
             None => Ok(None),
         },
         Op::Demedian => along(Along::Demedian),
-        Op::Blend => blend_of(processor, plan, float, ndim),
+        Op::Blend => blend_of(processor, plan, float, shape),
         Op::Windows => windows_of(processor, plan, ndim),
         Op::Hilbert | Op::Envelope => {
             let op = match op {
@@ -404,6 +412,32 @@ pub fn step_of(
         Op::Sobel => sobel_of(processor, plan, ndim),
         Op::Whiten => whiten_of(processor, plan),
         Op::Correlate => correlate_of(plan),
+        Op::CorrelateShift => {
+            let (axis, step) = (axis()?, plan.get_item("step")?.expect("a step"));
+            // without the division, numpy's roll by half the lags, a chain
+            // step along the last axis; along another it saved nothing
+            // (1.00-1.02 of the split chain's time at one thread)
+            if step.is_none() {
+                if axis + 1 != shape.len() {
+                    return Ok(None);
+                }
+                let shift = (shape[axis] / 2) as i64;
+                return Ok(Some(Step::Along {
+                    axis,
+                    op: Along::Roll(shift),
+                }));
+            }
+            // a step of the data's float (dascore's `_operand`); any other
+            // promotes them, numpy's
+            let ours = match float {
+                Float::F32 => python!(step.py(), "numpy", "float32")?,
+                _ => python!(step.py(), "numpy", "float64")?,
+            };
+            match step.get_type().is(ours) {
+                true => along(Along::Lagged(step.extract()?)),
+                false => Ok(None),
+            }
+        }
         Op::Slope => slope_of(plan),
         Op::Describe(kind) => describe_of(kind, processor, plan),
         Op::Stalta => {
@@ -1488,7 +1522,7 @@ fn blend_of(
     processor: &Bound<'_, PyAny>,
     plan: &Bound<'_, PyDict>,
     float: Float,
-    ndim: usize,
+    shape: &[usize],
 ) -> PyResult<Option<Step>> {
     let py = processor.py();
     let item = |key: &str| -> PyResult<Bound<'_, PyAny>> {
@@ -1519,7 +1553,7 @@ fn blend_of(
         return Ok(None);
     };
     let inner = item("inner")?.cast_into::<PyDict>()?;
-    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float, ndim)?
+    let Some(Step::Along { axis: along, op }) = step_of(op, &operation, &inner, float, shape)?
     else {
         return Ok(None);
     };
@@ -1648,7 +1682,7 @@ impl Kernel {
         if matches!(self.op, Op::Units) && units_of(plan)?.is_some_and(|t| t.is_empty()) {
             return Ok(Some(data.clone()));
         }
-        let Some(step) = step_of(self.op, processor, plan, float, me.dims().len())? else {
+        let Some(step) = step_of(self.op, processor, plan, float, me.dims())? else {
             return Ok(None);
         };
         if !step.accepts(me.dims(), float) {

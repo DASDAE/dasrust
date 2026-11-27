@@ -51,6 +51,25 @@ pub fn rolled<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, sh
         .assign(&x.slice_axis(Axis(0), tail));
 }
 
+/// A lane of lags rolled by half its length, as `numpy.roll` rolls it, and
+/// each sample divided by `step` in the data's float, in one pass
+/// (`Patch.correlate_shift`).
+pub fn lagged<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>, step: f64) {
+    let n = x.len();
+    let (s, d) = (n / 2, T::narrow(step));
+    let divided = |mut o: ArrayViewMut1<'_, T>, x: ArrayView1<'_, T>| {
+        o.zip_mut_with(&x, |o, &v| *o = v / d);
+    };
+    divided(
+        out.slice_axis_mut(Axis(0), Slice::from(s..)),
+        x.slice_axis(Axis(0), Slice::from(..n - s)),
+    );
+    divided(
+        out.slice_axis_mut(Axis(0), Slice::from(..s)),
+        x.slice_axis(Axis(0), Slice::from(n - s..)),
+    );
+}
+
 /// Every `factor`-th sample along `axis` from the first, copied into an
 /// array laid out as the taken samples lie (numpy's copy of the slice).
 pub fn taken<T: Plain>(x: &ArrayViewD<'_, T>, axis: usize, factor: usize) -> ArrayD<T> {

@@ -86,6 +86,7 @@ Each kernel takes `(processor, data, **plan)`, the plan dascore's `get_metadata`
 | `phase_weighted_stack` | dascore's numpy kernel (`kernels::stack`, K8): the analytic signal along the transform axis (the `hilbert` step), each sample over its magnitude (numpy's vector loop's, at least the float's epsilon), the phasors' mean along the stack axis and the data's, each summed in numpy's order of its layout (across the rows in order, a row read whole, where the axis is not innermost), the phasors' mean's magnitude to the power (squared for two, as numpy squares; a power of numpy's own type, which promotes float32 data, numpy's), times the data's mean, the axis kept at length one or squeezed | within the FFT bound over each sample's magnitude, carried through the mean and the power |
 | `stalta` | dascore's numpy kernel (`kernels::detect`, K8): the two uncentred rolling means as `rolling` lays them out (the window reductions' runs of §5, NaN until a window is complete), scaled where the units carry a scale, their quotient in float64; a long-term mean within its own bound of zero (numpy's float32 mean may be zero there) is numpy's, which warns where it divides by zero | within the two means' bounds carried through the quotient |
 | `kurtosis` | dascore's numba loops (`kernels::detect`, K8), in float64: recursive, each lane's variance as numpy's `var` sums it, then the recursion of the mean, the variance and the fourth moment, each operation in the loop's order, eight lanes side by side; or of moving windows, the windows centred and clipped at the ends, the samples' powers as numba makes them (products by squaring), each window's four sums from its first sample in turn, eight windows side by side; laid out as numba's result lies (the axis fastest where the float64 data are contiguous with it fastest, else slowest). Two axes at most | bit for bit |
+| `correlate_shift` | the lags rolled by half the lane, `numpy.roll`'s shift, each divided by the step in the data's float (dascore's `_operand`), in one pass (`Along::Lagged`, K10; a row at a time along a strided axis); a quotient past the float is numpy's, which warns of it; without `undo_weighting`, `roll`'s step, a step of a chain only along the last axis (along another, chained against split was 1.00-1.02 at one thread: numpy's) | bit for bit |
 | `idft` (one axis) | dascore's plan: divided by the step (times its reciprocal, as numpy divides by a real promoted to complex), uncentred where two-sided, cut or padded with zeros to the size it states, the inverse FFT (realfft's complex-to-real, the imaginary parts a real signal's spectrum lacks ignored as scipy ignores them, or rustfft's) times 1/size, trimmed of `dft`'s padding | within the FFT bound |
 
 
@@ -140,11 +141,11 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 - **pass-through**: metadata only, or a view, with no copy: the array is handed on as it is (a view of unread values composes on the recipe, §8);
 - **bridge**: dascore's numpy kernel on a view, its result wrapped without a copy, for one of the reasons stated. "Not feasible" means no established crate and too large to hand-write for what it buys, or it loses at one thread and saves no chain split, or its cost is Python-side metadata work, not compute.
 
-**Counts by mark** (K8): kernel (done) 61, kernel (to do) 3 (`correlate_shift`, `stft`, `istft`), pass-through 21, bridge 18; 103 classes. A kernel (done) may still hand some forms to numpy where they lost or where numpy's rounding is not the engine's to follow (§3).
+**Counts by mark** (K10): kernel (done) 62, kernel (to do) 2 (`stft`, `istft`), pass-through 21, bridge 18; 103 classes. A kernel (done) may still hand some forms to numpy where they lost or where numpy's rounding is not the engine's to follow (§3).
 
 **Order of the to-do rows.** By how often a processing chain uses an operation, then by cost per sample, dearest first. A chain over raw DAS data starts by converting what the data are (strain rate from velocity, strain from phase, units), then resamples, mutes and smooths; spectral analyses (whitening, correlation, slope filters, STFTs) end their chains, as their results are spectra or lags; reductions end them too. Uses in dascore's own guides and recipes (`docs/`, outside the API pages) bear the order out where they count: `whiten` 6, `fill_gaps` 6, `slope_filter` 4, `correlate` 4, `convert_units` 4, `velocity_to_strain_rate` 2 and `_edgeless` 3, `median_filter`, `savgol_filter`, `gaussian_filter`, `hampel_filter`, `interpolate` and `median` 2 each, `resample` and `stft` 1, against `select` 76, `pass_filter` 33, `detrend` 15, `dft` 8 and `taper` and `decimate` 7 each, which the engine computes. Each batch is a family, in this order.
 
-### kernel (done): 61
+### kernel (done): 62
 
 | operation | class | note |
 |---|---|---|
@@ -166,9 +167,10 @@ Every public `PatchProcessor` class of dascore's at the pin (103: 79 in `dascore
 | `fbe` and the seven spectral descriptors | `Fbe`, `MedianFrequency`, `SpectralCentroid`, `SpectralEntropy`, `SpectralFlatness`, `SpectralKurtosis`, `SpectralPeakAmplitude`, `SpectralPeakFrequency` | batch 5 (K8); a spectrum whose symmetry dascore checks is numpy's |
 | `phase_weighted_stack` | `PhaseWeightedStack` | batch 5 (K8) |
 | `stalta`, `kurtosis` | `Stalta`, `Kurtosis` | row 22 (K8) |
+| `correlate_shift` | `CorrelateShift` | row 16's last (K10); without `undo_weighting`, `roll`'s chain step along the last axis |
 | `window(...)` blends and reductions | `Windowed`, `WindowReduce` | §5 |
 
-### kernel (to do): 3 classes, in order (batches 1 to 4 and 6 done: rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7, `sobel_filter` in K8 as a chain step; row 13 moved to bridge; batch 6 (rows 20 and 21) done ahead of batch 5, but `any`, `all`, `idxmax` and `idxmin`, moved to bridge; batch 7's row 23 settled as pass-through and bridge; batch 5 in K8 but row 17 and `correlate_shift`, and row 22 in K8; left: those three)
+### kernel (to do): 2 classes, in order (batches 1 to 4 and 6 done: rows 1, 2 and 4 in K5, rows 3, 5, 6 and 7 in K6, rows 8 to 12 in K7, `sobel_filter` in K8 as a chain step; row 13 moved to bridge; batch 6 (rows 20 and 21) done ahead of batch 5, but `any`, `all`, `idxmax` and `idxmin`, moved to bridge; batch 7's row 23 settled as pass-through and bridge; batch 5 in K8 but row 17 and `correlate_shift`, and row 22 in K8, `correlate_shift` in K10; left: row 17)
 
 | # | batch (family) | operations (class) | the engine's work |
 |---|---|---|---|

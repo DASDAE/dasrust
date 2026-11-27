@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyTuple};
 
 use super::attrs::{give, holding};
 use super::{eligible, fiberio, ingest, kernel_io, meta, stamp};
@@ -32,37 +32,35 @@ pub fn patch<'py>(
         .call0()?
         .getattr("max_shift")?
         .extract()?;
-    let cut = || match read(py, (path, shown), reader, key, max_shift)? {
-        Some(patch) => trimmed(py, patch, trim),
-        None => Ok(None),
-    };
     if configured == max_shift {
-        return cut();
+        return read(py, (path, shown), reader, (key, trim), max_shift);
     }
     // the whole read, its validators included, as the resolver reads it
     let kwargs = PyDict::new(py);
     kwargs.set_item("max_shift", max_shift)?;
     let context = python!(py, "dascore", "config_context")?.call((), Some(&kwargs))?;
-    crate::py::within(&context, |_| cut())
+    crate::py::within(&context, |_| {
+        read(py, (path, shown), reader, (key, trim), max_shift)
+    })
 }
 
-/// A patch cut to a read's trims, as `FiberIO.read` cuts it: each value
-/// range on a one-dimensional coordinate the patch has, none where a trim
-/// names an attribute, whose filter is dascore's; a cut leaving no sample is
-/// no patch.
-fn trimmed<'py>(
+/// The trims a read applies to a patch, as `FiberIO.read` takes them: each
+/// value range on a one-dimensional coordinate the patch has; None where a
+/// trim names an attribute, whose filter is dascore's.
+fn queries<'py>(
     py: Python<'py>,
-    patch: Bound<'py, PyAny>,
+    attrs: &Bound<'py, PyAny>,
+    coords: &Bound<'py, PyAny>,
     trim: &Bound<'py, PyDict>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
-    if trim.is_empty() {
-        return Ok(Some(patch));
-    }
-    let attrs = patch.getattr("attrs")?.call_method0("flat_dump")?;
-    let map = patch.getattr("coords")?.getattr("coord_map")?;
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     let queries = PyDict::new(py);
+    if trim.is_empty() {
+        return Ok(Some(queries));
+    }
+    let flat = attrs.call_method0("flat_dump")?;
+    let map = coords.getattr("coord_map")?;
     for (name, value) in trim.iter() {
-        if attrs.contains(&name)? {
+        if flat.contains(&name)? {
             return Ok(None);
         }
         let coord = map.call_method1("get", (&name,))?;
@@ -70,16 +68,52 @@ fn trimmed<'py>(
             queries.set_item(name, value)?;
         }
     }
-    if queries.is_empty() {
-        return Ok(Some(patch));
-    }
-    let cut = patch.call_method("select", (), Some(&queries))?;
-    if cut.getattr("coords")?.getattr("size")?.extract::<usize>()? == 0 {
+    Ok(Some(queries))
+}
+
+/// The coordinates, attrs and source of a patch a read cut to `queries`,
+/// as `FiberIO.read` makes them (`_selected_read_attrs`); None where the cut
+/// keeps no single window, which is dascore's to read.
+fn cut<'py>(
+    py: Python<'py>,
+    (coords, attrs, source): (&Bound<'py, PyAny>, &Bound<'py, PyAny>, &Bound<'py, PyAny>),
+    queries: &Bound<'py, PyDict>,
+) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
+    let kwargs = queries.copy()?;
+    kwargs.set_item("relative", false)?;
+    kwargs.set_item("samples", false)?;
+    let (kept, indexers) = coords
+        .call_method("select_indexers", (), Some(&kwargs))?
+        .extract::<(Bound<'py, PyAny>, Bound<'py, PyDict>)>()?;
+    if kept.getattr("size")?.extract::<usize>()? == 0 {
         let msg = "No patch remained after applying load filters; the requested range may have \
                    trimmed it to nothing.";
         return Err(crate::errors::dascore(py, "MissingPatchError", msg));
     }
-    Ok(Some(cut))
+    let every = pyo3::types::PySlice::full(py).into_any();
+    let mut index = vec![];
+    for dim in coords.getattr("dims")?.try_iter()? {
+        let taken = indexers.get_item(dim?)?.unwrap_or_else(|| every.clone());
+        let step = taken
+            .cast::<pyo3::types::PySlice>()
+            .ok()
+            .map(|s| s.getattr("step"));
+        match step.transpose()? {
+            Some(step) if step.is_none() || step.eq(1)? => index.push(taken),
+            _ => return Ok(None),
+        }
+    }
+    let index = PyTuple::new(py, index)?;
+    let after = source.call_method1("narrow", (&index,))?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("coords", coords)?;
+    kwargs.set_item("new_coords", &kept)?;
+    kwargs.set_item("indexer", &index)?;
+    kwargs.set_item("relative", false)?;
+    kwargs.set_item("samples", false)?;
+    let attrs = python!(py, "dascore.io.core", "_selected_read_attrs")?
+        .call((attrs, source, &after, queries), Some(&kwargs))?;
+    Ok(Some([kept, attrs, after]))
 }
 
 /// `patch`, read under the config in force.
@@ -87,7 +121,7 @@ fn read<'py>(
     py: Python<'py>,
     (path, shown): (&Path, &str),
     reader: (&str, &str),
-    key: &str,
+    (key, trim): (&str, &Bound<'py, PyDict>),
     max_shift: f64,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let Ok(io) = fiberio(py, reader.0, reader.1) else {
@@ -155,12 +189,8 @@ fn read<'py>(
     };
     // the attrs as `_stamp_source_ids` and then `_selected_read_attrs` make
     // them: stamped, and the whole array's ids validated again as the
-    // window read
+    // window read, or the trimmed one's
     let mut attrs = stamp::attrs(attrs, ids.as_ref(), &stated)?;
-    if let Some(ids) = &ids {
-        attrs = attrs.call_method("update", (), Some(&stamp::update(py, ids)?))?;
-    }
-    let data_id = ids.map_or(String::new(), |x| x.data_id);
     let shape: Vec<i64> = patch
         .coords
         .shape()
@@ -168,6 +198,16 @@ fn read<'py>(
         .iter()
         .map(|&n| n as i64)
         .collect();
+    let coords = Manager::from_core(py, patch.coords)?
+        .into_bound(py)
+        .into_any();
+    let Some(queries) = queries(py, &attrs, &coords, trim)? else {
+        return Ok(None);
+    };
+    if let Some(ids) = ids.as_ref().filter(|_| queries.is_empty()) {
+        attrs = attrs.call_method("update", (), Some(&stamp::update(py, ids)?))?;
+    }
+    let data_id = ids.map_or(String::new(), |x| x.data_id);
     // the stamped source, anchored where it has an id
     let path = match data_id.is_empty() || Path::new(shown).is_absolute() {
         true => shown.to_string(),
@@ -187,10 +227,16 @@ fn read<'py>(
         (&shape, &dtype),
         &data_id,
     )?;
-    let data = Bound::new(py, LazyArray::new(&source)?)?;
+    let [coords, attrs, source] = match queries.is_empty() {
+        true => [coords, attrs, source],
+        false => match cut(py, (&coords, &attrs, &source), &queries)? {
+            Some(cut) => cut,
+            None => return Ok(None),
+        },
+    };
     let kwargs = PyDict::new(py);
-    kwargs.set_item("data", data)?;
-    kwargs.set_item("coords", Manager::from_core(py, patch.coords)?)?;
+    kwargs.set_item("data", Bound::new(py, LazyArray::new(&source)?)?)?;
+    kwargs.set_item("coords", coords)?;
     kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("source", source)?;
     crate::patch::new_patch(&kwargs).map(Some)

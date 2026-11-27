@@ -154,6 +154,26 @@ class TestNativeRows:
         assert expected.error is None and len(expected.value) > 5
         assert_same(expected, actual)
 
+    @pytest.mark.filterwarnings("ignore:validated:UserWarning")
+    @pytest.mark.parametrize("config", [{}, {"patch_provenance": "disabled"}])
+    @pytest.mark.parametrize(
+        "query", [{"distance": (5, 100)}, {"distance": (-1e9, 1e9)}], ids=["cut", "all"]
+    )
+    def test_trimmed_attrs(self, tmp_path, monkeypatch, config, query):
+        """A trimmed row's attrs validate as often as in dascore's trimmed
+        read and state its ids, a range covering the whole row too.
+        """
+        patch = dascore.get_example_patch()
+        attrs = WatchedAttrs(**patch.attrs.model_dump())
+        dascore.write(patch.update(attrs=attrs), tmp_path / "watched.h5", "DASDAE")
+        spool = daso3.spool(tmp_path).update(progress=None).select(**query)
+        with dascore.config_context(**config):
+            expected = _rows(spool, native=False)
+            _natively(monkeypatch)
+            actual = _rows(spool, native=True)
+        assert expected.error is None and len(expected.value) == 1
+        assert_same(expected, actual)
+
     def test_file_split_since(self, tmp_path):
         """A row whose file has split into more patches since it was indexed
         is refused, as dascore's read refuses it.

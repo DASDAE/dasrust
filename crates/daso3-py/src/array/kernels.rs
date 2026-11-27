@@ -24,6 +24,7 @@ use daso3_core::kernels::samples::Ramps;
 use daso3_core::kernels::slope::SlopeMask;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::stack::PhaseStack;
+use daso3_core::kernels::stft::{Istft, Stft};
 use daso3_core::kernels::whiten::Whitening;
 use daso3_core::kernels::window_rows::whole_rows;
 use daso3_core::kernels::windows::{Tiling, Windows};
@@ -106,12 +107,16 @@ pub enum Op {
     Stalta,
     /// Correlations' lags rolled so zero lag is central, over the step.
     CorrelateShift,
+    /// Windows' spectra.
+    Stft,
+    /// Windows' spectra transformed back and blended.
+    Istft,
     /// The kurtosis along an axis.
     Kurtosis,
 }
 
 /// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 62] = [
+pub const OPS: [(&str, &str, Op); 64] = [
     ("dascore.proc.detrend", "Detrend", Op::Detrend),
     ("dascore.proc.basic", "Demean", Op::Demean),
     ("dascore.proc.basic", "Standardize", Op::Standardize),
@@ -130,6 +135,8 @@ pub const OPS: [(&str, &str, Op); 62] = [
     ("dascore.proc.window", "WindowReduce", Op::Windows),
     ("dascore.transform.fourier", "Dft", Op::Dft),
     ("dascore.transform.fourier", "Idft", Op::Idft),
+    ("dascore.transform.fourier", "Stft", Op::Stft),
+    ("dascore.transform.fourier", "Istft", Op::Istft),
     ("dascore.transform.hilbert", "Hilbert", Op::Hilbert),
     ("dascore.transform.hilbert", "Envelope", Op::Envelope),
     (
@@ -330,6 +337,8 @@ pub fn step_of(
             Ok(Some(Step::Spectral { axis: axis()?, op }))
         }
         Op::Dft => dft_of(plan),
+        Op::Stft => stft_of(processor, plan, shape),
+        Op::Istft => istft_of(plan, shape),
         Op::Idft => idft_of(plan),
         Op::Differentiate => {
             let order = processor.getattr("order")?.extract::<i64>().ok();
@@ -499,6 +508,87 @@ pub fn step_of(
         Op::Hampel => hampel_of(processor, plan),
         Op::Notch => notch_of(plan),
     }
+}
+
+/// The one value of a plan's sequence `key`; None where it holds more.
+fn only(plan: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<usize>> {
+    let values: Vec<usize> = plan.get_item(key)?.expect("a plan's key").extract()?;
+    Ok((values.len() == 1).then(|| values[0]))
+}
+
+/// The values of a numpy array as a list.
+fn listed<'py, T: FromPyObjectOwned<'py>>(array: &Bound<'py, PyAny>) -> PyResult<T> {
+    let flat = python!(array.py(), "numpy", "ravel")?.call1((array,))?;
+    flat.call_method0("tolist")?.extract().map_err(Into::into)
+}
+
+/// The step of an `stft` dascore planned: of real data along the last
+/// axis alone, not detrended, the taper as dascore's `get_window_nd` makes
+/// it. None for any other.
+fn stft_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    shape: &[usize],
+) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("an stft's plan"));
+    let (Some(axis), Some(size), Some(stride), Some(nfft)) = (
+        only(plan, "axes")?,
+        only(plan, "size")?,
+        only(plan, "stride")?,
+        only(plan, "nffts")?,
+    ) else {
+        return Ok(None);
+    };
+    let detrended = processor.getattr("detrend")?.is_truthy()?;
+    if axis + 1 != shape.len() || !item("real")?.is_truthy()? || detrended {
+        return Ok(None);
+    }
+    let window = processor.getattr("taper_window")?;
+    let taper = python!(processor.py(), "dascore.utils.signal", "get_window_nd")?;
+    let steps: Vec<f64> = item("steps")?.extract()?;
+    Ok(Some(Step::Stft(Stft {
+        axis,
+        size,
+        stride,
+        nfft,
+        taper: listed(&taper.call1((window, (size,)))?)?,
+        step: steps[0],
+        cycles: listed(&item("cycles")?.get_item(0)?)?,
+    })))
+}
+
+/// The step of an `istft` dascore planned: of an stft of real data along
+/// one axis, its windows last and their bins before them, every window in
+/// the order it was cut. None for any other.
+fn istft_of(plan: &Bound<'_, PyDict>, shape: &[usize]) -> PyResult<Option<Step>> {
+    let item = |key: &str| plan.get_item(key).map(|v| v.expect("an istft's plan"));
+    let (Some(centre), Some(swap), Some(size), Some(nfft), Some(stride), Some(n)) = (
+        only(plan, "centres")?,
+        only(plan, "swap")?,
+        only(plan, "sizes")?,
+        only(plan, "nffts")?,
+        only(plan, "strides")?,
+        only(plan, "shape")?,
+    ) else {
+        return Ok(None);
+    };
+    let ndim = shape.len();
+    if centre + 1 != ndim || swap + 2 != ndim || !item("real")?.is_truthy()? {
+        return Ok(None);
+    }
+    let steps: Vec<f64> = item("steps")?.extract()?;
+    let istft = Istft {
+        axis: swap,
+        n,
+        size,
+        stride,
+        nfft,
+        weights: listed(&item("weights")?)?,
+        step: steps[0],
+        cycles: listed(&item("cycles")?.get_item(0)?)?,
+    };
+    let starts: Vec<i64> = listed(&item("starts")?.get_item(0)?)?;
+    Ok(istft.as_cut(&starts).then_some(Step::Istft(istft)))
 }
 
 /// The reduction `aggregate`'s method names, by its name or as numpy's

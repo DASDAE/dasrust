@@ -65,6 +65,10 @@ fn moved(step: &Step, axis: usize) -> Option<usize> {
         | Step::Stalta { axis: along, .. }
         | Step::Kurtosis { axis: along, .. } => (*along != axis).then_some(axis),
         Step::Interpolate(linear) => (linear.axis != axis).then_some(axis),
+        // the windows a new last axis
+        Step::Stft(stft) => (stft.axis != axis).then_some(axis),
+        // the bins and the windows the last two
+        Step::Istft(istft) => (axis < istft.axis).then_some(axis),
         Step::Pad { widths, .. } => (widths[axis] == (0, 0)).then_some(axis),
         Step::Map(_) | Step::Arith(_) => Some(axis),
         // a gain that varies along the axis is of the whole array
@@ -144,8 +148,9 @@ fn c_ordered(steps: &[Step], shape: &[usize]) -> bool {
             } => Some(l.axis),
             _ => None,
         };
-        // a filter run forward and back lies reversed along its axis
-        let reversed = matches!(step, Step::Notch(_));
+        // a filter run forward and back lies reversed along its axis; a
+        // short-time transform's windows lie before their bins
+        let reversed = matches!(step, Step::Notch(_) | Step::Stft(_));
         let across = innermost.is_some_and(|axis| axis + 1 != shape.len())
             || slowest.is_some_and(|axis| axis != 0)
             || reversed;

@@ -618,3 +618,46 @@ class TestK8Families:
         np.testing.assert_allclose(
             got[finite], expected[finite], rtol=0, atol=1e-9 * scale
         )
+
+
+K10_FLOWS = {
+    # a correlation's lags: the spectrum, its inverse, the lags centred
+    "lags": lambda p: (
+        p.dft("time", real=True, pad=False).idft().correlate_shift("time")
+    ),
+    # a spectrogram's spectra
+    "spectrogram": lambda p: p.detrend("time").taper(time=0.05).stft(time=0.064),
+    # the spectra and the lanes back
+    "round_trip": lambda p: p.demean("time").stft(time=0.1, overlap=0.075).istft(),
+}
+
+
+class TestK10Families:
+    """Chains through K10's kernels on a file's unread patch, each in one call."""
+
+    @pytest.fixture(scope="class")
+    def record(self, tmp_path_factory):
+        """A DASDAE file of float64 traces with units."""
+        rng = np.random.default_rng(10)
+        t = np.arange(6000) * 0.001
+        data = np.sin(2 * np.pi * 40 * t) + rng.standard_normal((50, 6000))
+        coords = {"distance": np.arange(50) * 2.0, "time": t}
+        patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+        out = tmp_path_factory.mktemp("k10") / "record.h5"
+        patch.set_units(time="s", distance="m").io.write(out, "dasdae")
+        return out
+
+    @pytest.mark.parametrize("name", K10_FLOWS)
+    def test_one_run(self, record, name):
+        """Each flow one run, no bridge; dascore's values within the bounds
+        their transforms compose.
+        """
+        flow = K10_FLOWS[name]
+        before = daso3._engine.kernel_counts()
+        got = np.asarray(flow(daso3.spool(record)[0]).data)
+        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        assert (after["runs"], after["computed"], after["bridged"]) == (1, 3, 0)
+        expected = np.asarray(flow(dascore.spool(record)[0]).data)
+        assert got.dtype == expected.dtype and got.shape == expected.shape
+        scale = np.abs(expected).max()
+        np.testing.assert_allclose(got, expected, rtol=0, atol=1e-12 * scale)

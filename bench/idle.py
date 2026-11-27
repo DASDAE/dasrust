@@ -1,20 +1,44 @@
 """
-The shared box's idle check, for the long bench scripts: no other test,
-build or ledger process, and a one-minute load under 2.
+The shared box's idle check, for the long bench scripts: no other test or
+build process, and a one-minute load under 2. One bench script runs at a
+time: the first wait takes a lock every worktree shares, held for the
+script's life, so a second script waits on it rather than on the first.
 
-With DASO3_BENCH_ANYWAY set (a smoke run on a busy box) nothing waits; the
-load is still recorded, and the report refuses what it should.
+With DASO3_BENCH_ANYWAY set (a smoke run on a busy box) nothing waits and
+no lock is taken; the load is still recorded, and the report refuses what
+it should.
 """
 
+import fcntl
 import os
 import re
 import subprocess
 import time
+from pathlib import Path
 
 BUSY_NAMES = ("pytest", "cargo", "maturin", "rustc")
-# A python process running pytest or the ledger: matched from its first
-# argument, so a shell whose script merely mentions them does not count.
-BUSY_ARGS = re.compile(r"\S*python[0-9.]*( -\S+)* (-m pytest|\S*bench/run\.py)")
+# A python process running pytest: matched from its first argument, so a
+# shell whose script merely mentions it does not count. Another bench script
+# is not counted: the lock keeps it waiting, so counting it would deadlock.
+BUSY_ARGS = re.compile(r"\S*python[0-9.]*( -\S+)* -m pytest")
+# Outside the repository, so the worktrees share it.
+LOCK = Path.home() / ".cache" / "daso3" / "bench.lock"
+_held = None
+
+
+def _hold_lock(log) -> None:
+    """Take the one bench lock for this process's life, once."""
+    global _held
+    if _held is not None:
+        return
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    handle = LOCK.open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("another bench script holds the bench lock; waiting for it")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    _held = handle
 
 
 def _ours() -> set[int]:
@@ -62,6 +86,8 @@ def wait_idle(log=print, need_load: bool = True) -> float:
     wait, and with need_load a load of 2 or more with none (often our own
     last run) a minute.
     """
+    if not os.environ.get("DASO3_BENCH_ANYWAY"):
+        _hold_lock(log)
     while not os.environ.get("DASO3_BENCH_ANYWAY"):
         others = busy()
         if not others and (load() < 2 or not need_load):

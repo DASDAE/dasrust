@@ -253,16 +253,18 @@ pub fn counted<'py>(
     Ok((out, count))
 }
 
-/// The rows of `out` whose ids `keep` marks, presented as before.
+/// The rows of `out` whose ids `keep` marks, presented as before; `out`
+/// itself where they are every row it holds.
 pub fn restricted<'py>(
     out: &Bound<'py, PyAny>,
     ids: &[i64],
     keep: &[bool],
 ) -> PyResult<Bound<'py, PyAny>> {
-    if keep.iter().all(|k| *k) {
+    let s = state(out)?;
+    if keep.iter().all(|k| *k) && s.get().engine(out.py(), |v| v.ordered_ids())?.len() == ids.len()
+    {
         return Ok(out.clone());
     }
-    let s = state(out)?;
     let kept = ids.iter().zip(keep).filter(|(_, k)| **k).map(|(i, _)| *i);
     let spec = with_ids(s.get(), kept.collect());
     spool_of(out, s.get().derive(out.py(), spec, None))
@@ -298,7 +300,6 @@ fn by_answers<'py>(
     }
     let names = Names::of(py, s.get())?;
     let module = py.import("dascore.core._spool_inventory")?;
-    let inventory = super::inventory::read(&out.getattr("_inventory")?)?;
     // how pending enrichment rewrites a stated header, if at all
     let pending = out.getattr("_enrich_kwargs")?;
     let conflict = match pending.is_none() {
@@ -346,6 +347,7 @@ fn by_answers<'py>(
             };
             let none = c.none();
             asked = (0..n).map(|i| !stated[i] && none[i]).collect();
+            let inventory = super::inventory::read(&out.getattr("_inventory")?)?;
             let answers =
                 module.call_method1("get_attr_values", (&inventory, c.array(py)?, &name))?;
             let answers = super::frame::objects(py, answers.try_iter()?.collect::<PyResult<_>>()?)?;

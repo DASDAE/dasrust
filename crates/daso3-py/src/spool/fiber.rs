@@ -129,7 +129,7 @@ impl<'py> Placed<'py> {
         spool: &Bound<'py, PyAny>,
         dim: &str,
         pieces: Vec<Pieces>,
-        (split, stamp): (bool, Option<(&str, Stamp)>),
+        (split, stamp): (bool, Option<(&str, Vec<Stamp>)>),
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = spool.py();
         let whole =
@@ -153,8 +153,9 @@ impl<'py> Placed<'py> {
         }
         let mut rel = self.rel().take(&rows);
         let mut stamps = vec![];
-        if let Some((name, values)) = stamp {
-            rel = cut::stamped(rel, &[(name, values)]);
+        if let Some((name, kinds)) = stamp {
+            let columns: Vec<(&str, Stamp)> = kinds.into_iter().map(|k| (name, k)).collect();
+            rel = cut::stamped(rel, &columns);
             stamps.push(name.to_string());
         }
         let policed = daso3_core::plan::chunk::policed(&rel, &self.over.cands, dim);
@@ -454,28 +455,43 @@ pub fn spool_expand_by<'py>(
     placed.subdivided(spool, &dim, pieces, (true, stamp))
 }
 
-/// The values a split stamps, in the kind they hold: text, booleans or
-/// numbers.
-fn stamped(py: Python<'_>, values: &[Bound<'_, PyAny>]) -> PyResult<Stamp> {
+/// The values a split stamps, one column per kind they hold (text,
+/// booleans, numbers), each blank where a value is of another: a group may
+/// hold one kind on one path and another on the next.
+fn stamped<'py>(py: Python<'py>, values: &[Bound<'py, PyAny>]) -> PyResult<Vec<Stamp>> {
     let np = crate::convert::numpy(py)?;
     let flags = PyTuple::new(
         py,
         [python!(py, "builtins", "bool")?, &np.getattr("bool_")?],
     )?;
-    let first = values.first();
-    if first.is_some_and(|x| x.is_instance(&flags).unwrap_or(false)) {
-        return Ok(Stamp::Bool(
-            values.iter().map(|x| x.extract().ok()).collect(),
-        ));
+    let kind = |x: &Bound<'py, PyAny>| -> PyResult<u8> {
+        Ok(match () {
+            _ if x.is_instance(&flags)? => 0,
+            _ if x.is_instance_of::<pyo3::types::PyString>() => 1,
+            _ => 2,
+        })
+    };
+    let kinds: Vec<u8> = values.iter().map(kind).collect::<PyResult<_>>()?;
+    let mut out = vec![];
+    for k in [0, 1, 2].into_iter().filter(|k| kinds.contains(k)) {
+        let of = |x: &Bound<'py, PyAny>, at: u8| if at == k { Some(x.clone()) } else { None };
+        let picked: Vec<_> = values
+            .iter()
+            .zip(&kinds)
+            .map(|(x, &at)| of(x, at))
+            .collect();
+        out.push(match k {
+            0 => Stamp::Bool(picked.iter().map(pick).collect()),
+            1 => Stamp::Str(picked.iter().map(pick).collect()),
+            _ => Stamp::Float(picked.iter().map(pick).collect()),
+        });
     }
-    if first.is_some_and(|x| x.is_instance_of::<pyo3::types::PyString>()) {
-        return Ok(Stamp::Str(
-            values.iter().map(|x| x.extract().ok()).collect(),
-        ));
-    }
-    Ok(Stamp::Float(
-        values.iter().map(|x| x.extract().ok()).collect(),
-    ))
+    Ok(out)
+}
+
+/// A value of one kind, None where blank.
+fn pick<'py, T: for<'a> FromPyObject<'a, 'py>>(x: &Option<Bound<'py, PyAny>>) -> Option<T> {
+    x.as_ref().and_then(|v| v.extract().ok())
 }
 
 /// Return a spool the inventory describes exactly, patch for patch.
@@ -552,7 +568,8 @@ pub fn spool_conform_to_inventory<'py>(
     let mut pieces: Vec<Pieces> = vec![vec![]; n];
     for (index, &row) in rows.iter().enumerate() {
         let (starts, these) = match &split {
-            Some(split) => {
+            // only a row with cuts has its pieces read, as instants
+            Some(split) if cuts.get_item(index)?.is_truthy()? => {
                 let these = split.get_item(index)?;
                 let starts: Vec<Bound<'py, PyAny>> = these
                     .try_iter()?
@@ -560,7 +577,7 @@ pub fn spool_conform_to_inventory<'py>(
                     .collect::<PyResult<_>>()?;
                 (starts, pieces_of(&these, true)?)
             }
-            None => (vec![], placed.envelope("time", row).into_iter().collect()),
+            _ => (vec![], placed.envelope("time", row).into_iter().collect()),
         };
         described[row] = !epochs[row]
             .call_method1("pathless", (starts,))?

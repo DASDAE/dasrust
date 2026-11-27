@@ -105,6 +105,26 @@ def _holes(dc):
     return dc.spool(patches).attach_inventory(both_paths)
 
 
+def _mixed_kinds(dc):
+    """Two paths, a zone text on one and a number on the other."""
+    patch, out = dc.examples.inventory_patch_pair()
+    array = out.networks[0].fiber_arrays[0]
+    acquisition, path = array.acquisitions[0], array.optical_paths[0]
+    label = OpticalPathLabel(
+        distance_min=100.0, distance_max=200.0, group="zone", value=1.5
+    )
+    other = [x for x in path.labels if x.group != "zone"] + [label]
+    out = out.replace(
+        array,
+        array.new(
+            acquisitions=(acquisition, acquisition.new(location_code="01")),
+            optical_paths=(path, path.new(location_code="01", labels=tuple(other))),
+        ),
+    )
+    second = patch.update_attrs(acquisition_key="DAS.R2D1.01.RAW", tag="second")
+    return dc.spool([patch, second]).attach_inventory(out)
+
+
 class TestPlacements:
     """Rows placed apart keep their own pieces; one placed alike, its own data."""
 
@@ -122,6 +142,15 @@ class TestPlacements:
         """Two runs, one, and an undescribed patch counted once."""
         both(lambda dc: seen(verb(_holes(dc))))
 
+    def test_mixed_kinds(self):
+        """A group of text on one path and numbers on another stamps both."""
+
+        def run(dc):
+            out = _mixed_kinds(dc).expand_by("zone")
+            return seen(out), seen(out.select(zone=1.5)), seen(out.select(zone="north"))
+
+        both(run)
+
     def test_layouts_alike(self):
         """Rows alike in placement but not in time or data answer alike."""
 
@@ -130,7 +159,10 @@ class TestPlacements:
             time = patch.get_coord("time")
             span = time.max() - time.min() + time.step
             layouts = [
-                patch.update_coords(time_min=time.min() + k * span) for k in range(3)
+                patch.new(data=patch.data + k).update_coords(
+                    time_min=time.min() + k * span
+                )
+                for k in range(3)
             ]
             layouts.append(patch.select(distance=(0, 50)))
             layouts.append(patch.convert_units(distance="ft"))
@@ -175,6 +207,14 @@ class TestPartlyHeld:
         )
         both(lambda dc: seen(_held(dc, root).select(y=y)))
 
+    def test_after_a_cut(self):
+        """A rider a cut left unknown is read before the rows are judged."""
+        both(
+            lambda dc: seen(
+                _held(dc)[::-1].select(distance=(10, 30)).select(y=(41, 42))
+            )
+        )
+
 
 def _path_epochs(off_grid=True):
     """The example inventory, its optical path split in the middle."""
@@ -189,6 +229,38 @@ def _path_epochs(off_grid=True):
 
 class TestConform:
     """Patches split at optical-path changes, the undescribed dropped."""
+
+    def test_a_lag_row_beside_a_cut_one(self):
+        """A row of lag times, described at the pending instant, stays whole."""
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            time = patch.get_coord("time")
+            lags = patch.update_coords(time=time.values - time.min())
+            s = dc.spool([patch, lags]).attach_inventory(_path_epochs())
+            s = s.enrich(time=time.min(), attrs=False, coords=False)
+            # its contents: extraction refuses the dated row the pending time
+            out = s.conform_to_inventory()
+            return len(out), out.get_contents()
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "verb",
+        [lambda s: s.conform_to_inventory(), lambda s: s.expand_by("zone")],
+        ids=["conform", "expand"],
+    )
+    def test_rows_a_selection_emptied(self, verb):
+        """A row a selection left no sample of is not planned, nor kept."""
+
+        def run(dc):
+            patch, out = dc.examples.inventory_patch_pair()
+            four = patch.select(distance=(0, 4), samples=True)
+            four = four.update_coords(distance=np.array([0.0, 1.0, 7.0, 10.0]))
+            s = dc.spool(four).attach_inventory(out).select(distance=(2, 3))
+            return seen(verb(s))
+
+        both(run)
 
     @pytest.mark.parametrize("off_grid", [True, False])
     @pytest.mark.parametrize("kind", PIECES)

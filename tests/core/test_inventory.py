@@ -438,3 +438,36 @@ class TestSelect:
             return _seen(s.select(gauge_length=10.0, **{"interrogator.model": "FI-*"}))
 
         both(run)
+
+    @pytest.mark.parametrize("lag_first", [False, True])
+    def test_instants_and_lags_alike(self, lag_first):
+        """A row of lag times is no instant, whatever ticks it shares."""
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            time = patch.get_coord("time")
+            lags = time.values - time.min()
+            epoch = np.datetime64("1970-01-01", "ns") + lags
+            rows = [
+                patch.update_coords(time=lags).update_attrs(tag="lags"),
+                patch.update_coords(time=epoch).update_attrs(tag="dated"),
+            ]
+            s = dc.spool(rows[::-1] if not lag_first else rows)
+            s = s.attach_inventory(_inventory("pair"))
+            return _seen(s.select(gauge_length=10.0))
+
+        both(run)
+
+    def test_headers_read_no_inventory(self, tmp_path):
+        """Rows stating the name are judged without reading the inventory."""
+        path = tmp_path / "broken.yaml"
+        path.write_text("not: [an inventory")
+
+        def run(dc):
+            patch = dc.examples.inventory_patch_pair()[0]
+            s = dc.spool(patch.update_attrs(gauge_length=10.0)).attach_inventory(path)
+            return _seen(s.select(gauge_length=10.0)), _seen(
+                s.unselect(gauge_length=10.0)
+            )
+
+        both(run)

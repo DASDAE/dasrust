@@ -551,6 +551,28 @@ pub fn spool_select<'py>(
         return plain(spool, _attrs, _coords, samples, relative, kwargs);
     }
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    // the riders it bounds read first, so the rows judged are the ones kept
+    // (`_resolving`): a bare name an attr's, as the selection resolves it
+    let tagged = python!(py, "dascore.utils.pd", "selector_spec_names")?.call1((_coords,))?;
+    let attrs = Names::of(py, state(spool)?.get())?.attrs;
+    let bounds = PyDict::new(py);
+    for (k, v) in kwargs.iter() {
+        if tagged.contains(&k)? || !attrs.contains(&k.extract::<String>()?) {
+            bounds.set_item(k, v)?;
+        }
+    }
+    if let Some(c) = _coords.filter(|c| c.is_instance_of::<PyDict>()) {
+        bounds.update(c.cast::<PyDict>()?.as_mapping())?;
+    }
+    if let Some(known) = super::riders::resolving(spool, &bounds)? {
+        let call = PyDict::new(py);
+        call.set_item("_attrs", _attrs)?;
+        call.set_item("_coords", _coords)?;
+        call.set_item("samples", samples)?;
+        call.set_item("relative", relative)?;
+        call.update(kwargs.as_mapping())?;
+        return known.call_method("select", (), Some(&call));
+    }
     let selectors = (_attrs, _coords);
     let (out, count) = super::answers::counted(spool, selectors, (samples, relative), &kwargs)?;
     super::resolution::unjudged(py, count)?;

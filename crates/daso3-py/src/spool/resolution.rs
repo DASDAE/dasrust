@@ -107,7 +107,18 @@ pub fn asked<'py>(
     none: Bound<'py, PyAny>,
 ) -> PyResult<Answers<'py>> {
     let py = spool.py();
-    let keys = REQUEST.map(|c| values(rel, c, true));
+    let mut keys = REQUEST.map(|c| values(rel, c, true)).to_vec();
+    // instants and durations of equal ticks are different requests
+    let family = |i: usize| {
+        rel.coords_named("time")
+            .find(|c| c.held(i))
+            .map(|c| c.family)
+    };
+    keys.push(
+        (0..rel.len())
+            .map(|i| Key::Str(format!("{:?}", family(i)).into()))
+            .collect(),
+    );
     let (firsts, codes) = distinct(&keys, rel.len());
     let module = py.import("dascore.core._spool_inventory")?;
     let frame = framed(py, s, rel, &firsts)?;

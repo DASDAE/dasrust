@@ -27,4 +27,5 @@ pub mod spectral;
 pub mod stack;
 pub mod sum;
 pub mod whiten;
+pub mod window_rows;
 pub mod windows;

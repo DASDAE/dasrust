@@ -13,6 +13,7 @@ use ndarray::{Array1, ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1};
 use super::lanes::{Sample, k_order, laid, lanes_into};
 use super::ops::{Along, Reduction, along, finite, picked};
 use super::sum::Order;
+use super::window_rows;
 
 /// How the windows of a blend tile an axis of `length` samples: `count`
 /// windows of `size`, `stride` apart, the axis set `before` samples into a
@@ -45,6 +46,28 @@ pub struct Windows {
     pub valid: usize,
     pub total: usize,
     pub partial: bool,
+}
+
+impl Windows {
+    /// The samples output `o` of a lane of `n` reduces, `[low, high)`
+    /// (empty for a partial window holding none), None for an incomplete
+    /// window, which is NaN.
+    #[inline(always)]
+    pub(super) fn span(&self, o: usize, n: usize) -> Option<(usize, usize)> {
+        let k = o + if self.total == self.valid {
+            self.first
+        } else {
+            0
+        };
+        let start = (k * self.step) as i64 - self.before as i64;
+        let complete = k >= self.first && k < self.first + self.valid;
+        if !complete && !self.partial {
+            return None;
+        }
+        let low = start.max(0) as usize;
+        let high = ((start + self.size as i64).max(0) as usize).min(n);
+        Some((low, high))
+    }
 }
 
 /// `op` run in each window of each lane along `axis` and the windows
@@ -136,6 +159,9 @@ pub fn reduce<T: Sample>(
         false => (0..x.ndim()).collect(),
     };
     let mut out = laid::<f64>(&shape, &order);
+    if let Some(placed) = window_rows::reduce(x, &mut out, axis, windows) {
+        return placed.then_some(out);
+    }
     let declined = AtomicBool::new(false);
     lanes_into(x, &mut out, axis, |lane, out| {
         if !finite(lane) || !reduce_lane(lane, out, windows) {
@@ -205,7 +231,7 @@ fn settled<T: Sample>(
 }
 
 /// Whether `samples` hold a zero of each sign.
-fn both_zeros<T: Sample>(mut samples: impl Iterator<Item = T>) -> bool {
+pub(super) fn both_zeros<T: Sample>(mut samples: impl Iterator<Item = T>) -> bool {
     let zero = T::zero();
     let mut signs = [false; 2];
     samples.any(|v| {
@@ -302,17 +328,11 @@ fn windows_of(
     w: &Windows,
     mut over: impl FnMut(usize, usize) -> f64,
 ) -> bool {
-    let skip = if w.total == w.valid { w.first } else { 0 };
     for (o, slot) in out.iter_mut().enumerate() {
-        let k = o + skip;
-        let start = (k * w.step) as i64 - w.before as i64;
-        let complete = k >= w.first && k < w.first + w.valid;
-        if !complete && !w.partial {
+        let Some((low, high)) = w.span(o, n) else {
             *slot = f64::NAN;
             continue;
-        }
-        let low = start.max(0) as usize;
-        let high = ((start + w.size as i64).max(0) as usize).min(n);
+        };
         if high <= low {
             return false;
         }

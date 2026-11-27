@@ -223,6 +223,20 @@ class TestWindows:
         assert values.dtype == theirs.dtype
         assert np.all(np.abs(values - theirs) <= bound)
 
+    def test_windows_across_rows(self, path):
+        """A stepped window mean along distance chains, dascore's bit for bit."""
+
+        def call(p):
+            return p.demean("time").window(distance=20, step=10, samples=True).mean()
+
+        out = call(lazy(path))
+        before = counts()
+        values = np.asarray(out.data)
+        done = since(before)
+        assert done["runs"] == 1 and done["computed"] == 2 and done["bridged"] == 0
+        theirs = np.asarray(call(dascore.read(path)[0]).data)
+        np.testing.assert_array_equal(values, theirs)
+
     def test_window_reduction_in_jobs(self, large):
         """A window mean after a detrend runs in jobs, in float64, as eager."""
 

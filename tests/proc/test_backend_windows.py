@@ -257,3 +257,145 @@ class TestEngineWindows:
         got, ran = computed(call, signal(daso3, 300, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, expected)
+
+
+def rows(dc, dtype, seed=0, shape=(60, 300)):
+    """A patch of distances by times, for windows along distance."""
+    rng = np.random.default_rng(seed)
+    data = (rng.standard_normal(shape) * 100 + 3).astype(dtype)
+    coords = {
+        "distance": np.arange(float(shape[0])),
+        "time": np.arange(shape[1]) * 0.01,
+    }
+    return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+
+
+# Windows along distance, strided in memory, reduced a row at a time, with
+# the bound each holds to (as `ENGINE`): sums and means of windows read
+# whole across rows are numpy's, from the runs (windows of 24 samples or
+# more a step of one) within `window_bound`'s; extremes are exact either way.
+ACROSS = {
+    "mean_32": ({"distance": 32}, "mean", np.log2(32) + 3),
+    "sum_30": ({"distance": 30}, "sum", 30 * (np.log2(30) + 3)),
+    "mean_32_partial": ({"distance": 32, "ends": "partial"}, "mean", np.log2(32) + 3),
+    "mean_16": ({"distance": 16}, "mean", 0),
+    "mean_16_partial": ({"distance": 16, "ends": "partial"}, "mean", 0),
+    "mean_3": ({"distance": 3}, "mean", 0),
+    "sum_2_right": ({"distance": 2, "align": "right"}, "sum", 0),
+    "mean_8_4": ({"distance": 8, "step": 4}, "mean", 0),
+    "sum_20_10": ({"distance": 20, "step": 10, "ends": "partial"}, "sum", 0),
+    "mean_12_5_drop": ({"distance": 12, "step": 5, "ends": "drop"}, "mean", 0),
+    "max_16": ({"distance": 16}, "max", 0),
+    "min_16_partial": ({"distance": 16, "ends": "partial"}, "min", 0),
+    "max_20_4_partial": ({"distance": 20, "step": 4, "ends": "partial"}, "max", 0),
+    "max_20_10": ({"distance": 20, "step": 10}, "max", 0),
+    "min_5_12": ({"distance": 5, "step": 12, "align": "right"}, "min", 0),
+    "max_7_3_drop": ({"distance": 7, "step": 3, "ends": "drop"}, "max", 0),
+}
+
+
+class TestAcrossRows:
+    """Window reductions along an axis strided in memory, a row at a time."""
+
+    @pytest.mark.parametrize("dtype", ["float32", "float64"])
+    @pytest.mark.parametrize("form", ACROSS)
+    def test_form(self, form, dtype):
+        """The engine runs the form: dascore's values, or within bound."""
+        window, name, epsilons = ACROSS[form]
+
+        def call(p):
+            return getattr(p.window(samples=True, **window), name)()
+
+        expected = call(rows(dascore, dtype)).data
+        got, ran = computed(call, rows(daso3, dtype))
+        assert ran and got.dtype == expected.dtype and got.shape == expected.shape
+        if not epsilons:
+            np.testing.assert_array_equal(got, expected)
+            return
+        finite = np.isfinite(expected)
+        np.testing.assert_array_equal(got[~finite], expected[~finite])
+        scale = np.max(np.abs(rows(dascore, dtype).data))
+        bound = epsilons * np.finfo(dtype).eps * scale
+        assert np.all(np.abs(got[finite] - expected[finite]) <= bound)
+
+    @pytest.mark.parametrize("form", ["mean_32", "mean_16", "max_16", "max_20_10"])
+    def test_in_parts(self, form):
+        """A patch large enough to split across the pool gives the same."""
+        window, name, epsilons = ACROSS[form]
+
+        def call(p):
+            return getattr(p.window(samples=True, **window), name)()
+
+        shape = (200, 700)
+        expected = call(rows(dascore, "float32", shape=shape)).data
+        got, ran = computed(call, rows(daso3, "float32", shape=shape))
+        assert ran
+        scale = np.max(np.abs(rows(dascore, "float32", shape=shape).data))
+        bound = epsilons * np.finfo(np.float32).eps * scale
+        finite = np.isfinite(expected)
+        np.testing.assert_array_equal(got[~finite], expected[~finite])
+        assert np.all(np.abs(got[finite] - expected[finite]) <= bound)
+
+    def test_stepped_sum_from_runs_is_numpys(self):
+        """A stepped sum whose windows the runs would take stays numpy's."""
+
+        def call(p):
+            return p.window(distance=50, step=2, samples=True).mean()
+
+        expected = call(rows(dascore, "float64")).data
+        got, ran = computed(call, rows(daso3, "float64"))
+        assert not ran
+        np.testing.assert_array_equal(got, expected)
+
+    @pytest.mark.parametrize(
+        "name, size", [("max", 3), ("max", 16), ("mean", 16), ("mean", 32)]
+    )
+    def test_nan_is_numpys(self, name, size):
+        """Data holding NaN are numpy's, read whole or from the runs."""
+
+        def call(p):
+            return getattr(p.window(distance=size, samples=True), name)()
+
+        data = rows(dascore, "float32").data.copy()
+        data[30, 40] = np.nan
+        expected = call(rows(dascore, "float32").new(data=data)).data
+        got, ran = computed(call, rows(daso3, "float32").new(data=data))
+        assert not ran
+        np.testing.assert_array_equal(got, expected)
+
+    @pytest.mark.parametrize("step", [10, 1])
+    def test_signed_zeros(self, step):
+        """A zero extreme of a window holding zeros of both signs is numpy's."""
+
+        def call(p):
+            return p.window(distance=16, step=step, samples=True).max()
+
+        data = -np.abs(rows(dascore, "float64").data)
+        data[20, 40], data[22, 40] = 0.0, -0.0
+        expected = call(rows(dascore, "float64").new(data=data)).data
+        got, ran = computed(call, rows(daso3, "float64").new(data=data))
+        assert not ran
+        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+        data = data.copy()
+        data[22, 40] = 0.0
+        expected = call(rows(dascore, "float64").new(data=data)).data
+        got, ran = computed(call, rows(daso3, "float64").new(data=data))
+        assert ran
+        np.testing.assert_array_equal(got, expected)
+        np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
+
+    @pytest.mark.parametrize("size, step", [(4, 2), (30, 1)])
+    def test_overflow_is_numpys(self, size, step):
+        """float32 sums past the dtype are numpy's, its warning included."""
+
+        def call(p):
+            return p.window(distance=size, step=step, samples=True).sum()
+
+        data = np.full((60, 300), 2e38, dtype=np.float32)
+        theirs = rows(dascore, "float32").new(data=data)
+        with pytest.warns(RuntimeWarning, match="overflow"):
+            expected = call(theirs).data
+        with pytest.warns(RuntimeWarning, match="overflow"):
+            got, ran = computed(call, rows(daso3, "float32").new(data=data))
+        assert not ran
+        np.testing.assert_array_equal(got, expected)

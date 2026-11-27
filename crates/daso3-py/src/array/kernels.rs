@@ -25,6 +25,7 @@ use daso3_core::kernels::slope::SlopeMask;
 use daso3_core::kernels::spectral::Spectral;
 use daso3_core::kernels::stack::PhaseStack;
 use daso3_core::kernels::whiten::Whitening;
+use daso3_core::kernels::window_rows::whole_rows;
 use daso3_core::kernels::windows::{Tiling, Windows};
 use numpy::{PyArrayDescrMethods, PyArrayMethods};
 use pyo3::prelude::*;
@@ -312,7 +313,7 @@ pub fn step_of(
         },
         Op::Demedian => along(Along::Demedian),
         Op::Blend => blend_of(processor, plan, float, ndim),
-        Op::Windows => windows_of(processor, plan),
+        Op::Windows => windows_of(processor, plan, ndim),
         Op::Hilbert | Op::Envelope => {
             let op = match op {
                 Op::Hilbert => Spectral::Hilbert,
@@ -1565,9 +1566,13 @@ fn blend_of(
 }
 
 /// The engine's step for the reductions of windows (`WindowReduce`): a sum
-/// or mean of a window at every sample, or an extreme, named alone, with no
-/// fill. None for any other.
-fn windows_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
+/// or mean of a window at every sample, or of windows read whole across
+/// rows, or an extreme, named alone, with no fill. None for any other.
+fn windows_of(
+    processor: &Bound<'_, PyAny>,
+    plan: &Bound<'_, PyDict>,
+    ndim: usize,
+) -> PyResult<Option<Step>> {
     let function = processor.getattr("function")?;
     let op = match function.extract::<String>().ok().as_deref() {
         Some("mean") => Reduction::Mean,
@@ -1586,15 +1591,17 @@ fn windows_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResul
             .expect("a window reduction's plan")
             .extract()
     };
-    // a stepped sum is numpy's: a few samples a window, it sums them faster
-    // than the runs are taken
-    let step = get("step")?;
-    if step > 1 && matches!(op, Reduction::Mean | Reduction::Sum) {
+    // a stepped sum is numpy's, a few samples a window summed faster than
+    // the runs are taken, but along an axis whose windows are read whole
+    // across rows, as numpy sums them
+    let (axis, size, step) = (get("axis")?, get("size")?, get("step")?);
+    let across = axis + 1 < ndim && whole_rows(op, size, step);
+    if step > 1 && matches!(op, Reduction::Mean | Reduction::Sum) && !across {
         return Ok(None);
     }
     let windows = Windows {
         op,
-        size: get("size")?,
+        size,
         step,
         before: get("before")?,
         first: get("first")?,
@@ -1602,10 +1609,7 @@ fn windows_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResul
         total: get("total")?,
         partial: processor.getattr("ends")?.extract::<String>()? == "partial",
     };
-    Ok(Some(Step::Windows {
-        axis: get("axis")?,
-        windows,
-    }))
+    Ok(Some(Step::Windows { axis, windows }))
 }
 
 /// An operation the engine computes, dascore's numpy kernel (through the

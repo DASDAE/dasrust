@@ -556,6 +556,37 @@ class TestIntegerOverflow:
         assert take_ledger()["integer overflow"] == 1
 
 
+def _expanded_by_window(dc, value):
+    """The example spool expanded by a label group named `window`."""
+    from dascore.core.inventory import OpticalPathLabel  # noqa: PLC0415
+
+    patch, out = dc.examples.inventory_patch_pair()
+    path = out.networks[0].fiber_arrays[0].optical_paths[0]
+    label = OpticalPathLabel(
+        distance_min=100.0, distance_max=200.0, group="window", value=value
+    )
+    out = out.replace(path, path.new(labels=(*path.labels, label)))
+    return dc.spool(patch).attach_inventory(out).expand_by("window")
+
+
+class TestCutLabelNames:
+    """A split by a group named as cut's labels types it as cut does."""
+
+    @pytest.mark.parametrize(
+        ("value", "loaded", "refused"),
+        [(1.5, 1, TypeError), ("north", "north", ValueError)],
+    )
+    def test_window_group(self, value, loaded, refused):
+        """A fraction loads whole, and text or a fraction fails the contents."""
+        theirs = _expanded_by_window(dascore, value)
+        assert theirs.get_contents()["window"].tolist() == [value]
+        assert [p.attrs.window for p in theirs] == [value]
+        mine = _expanded_by_window(daso3, value)
+        assert [p.attrs.window for p in mine] == [loaded]
+        with pytest.raises(refused):
+            mine.get_contents()
+
+
 class TestLeftAsTheyAre:
     """Refusals whose class differs, left as they are (H1d)."""
 

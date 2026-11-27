@@ -170,6 +170,12 @@ Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut 
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_on_a_rider`.
 
+### A split by a group named as cut's labels types it as cut does
+
+`expand_by` of a label group named `window`, `annotation` or `feature_id` stamps its values under the names `cut` stamps, and daso3 types those as cut's labels when a patch loads and in the contents: a fractional value loads as a whole number, and a text or fractional value (an integer one for `feature_id`) fails building the contents, where dascore keeps each value as the group holds it. Telling the two apart needs each stamp's provenance carried through plans, loads and pickles, and a group so named is unlikely in an inventory.
+
+Test: `tests/core/test_deviations.py::TestCutLabelNames`.
+
 ### A live plan whose index file is replaced refuses to list its patches
 
 A plan of uncut members reads its merges' riders from the index when its patches are listed. If the index file is overwritten after the plan is made, daso3 raises `InvalidIndexError` there, where dascore loads from the rows it planned with. Keeping the planned rows' columns instead would grow each member's record, against the member-memory budget (`docs/plan.md` Measures), for a case dascore's suite doesn't reach: DAS files are written once, and an index replaced under a live plan is rarer still. Not pinned by a test.

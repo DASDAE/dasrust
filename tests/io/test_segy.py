@@ -13,13 +13,16 @@ it declines.
 """
 
 import struct
+import warnings
 
+import dascore
 import dascore as dc
 import numpy as np
 import pytest
 import segyio
 from dascore.utils.downloader import fetch
 
+import daso3
 from boundary import both
 from daso3 import _engine
 from parity import alike, counted, directory
@@ -329,6 +332,89 @@ class TestFill:
             assert read
         _, read = counted(lambda: both(lambda dc: list(dc.spool(path))))
         assert read
+
+
+class TestWarnings:
+    """The warnings of undated files: from dascore's own line; and where they
+    repeat and in what order they come in an update (docs/deviations.md).
+    """
+
+    @staticmethod
+    def given(call, action):
+        """The warnings `call` gives under the filter `action`: category,
+        message, file and line, in order.
+        """
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter(action)
+            call()
+        return [(w.category, str(w.message), w.filename, w.lineno) for w in caught]
+
+    def test_where(self, tmp_path):
+        """A scan and a read give dascore's warning from dascore's line."""
+        path = _undated(0, 0)(tmp_path / "undated.sgy")
+
+        def calls(dc):
+            return lambda: (dc.scan(path), dc.read(path))
+
+        expected = self.given(calls(dascore), "always")
+        decoded, _ = counted(lambda: self.given(calls(daso3), "always"))
+        assert expected and decoded
+        assert self.given(calls(daso3), "always") == expected
+
+    def test_snap_where(self):
+        """A native read's snap warning comes from the first frame outside
+        dascore and daso3, as dascore's comes from the first outside dascore.
+        """
+        path = fetch("terra15_v5_test_file.hdf5")
+
+        def calls(dc):
+            return lambda: dc.read(path)
+
+        expected = self.given(calls(dascore), "always")
+        decoded, _ = counted(lambda: self.given(calls(daso3), "always"))
+        assert decoded and any("snap_coords" in w[1] for w in expected)
+        assert self.given(calls(daso3), "always") == expected
+
+    def test_repeats(self, tmp_path):
+        """Repeated scans and reads under the default filter give it from
+        dascore's line, at least as often as dascore's.
+        """
+        path = _undated(0, 0)(tmp_path / "undated.sgy")
+
+        def calls(dc):
+            def run():
+                for _ in range(3):
+                    dc.scan(path)
+                    dc.read(path)
+
+            return run
+
+        expected = self.given(calls(dascore), "default")
+        decoded, _ = counted(lambda: self.given(calls(daso3), "default"))
+        actual = self.given(calls(daso3), "default")
+        assert decoded and {w[2:] for w in actual} == {w[2:] for w in expected}
+        assert len(actual) >= len(expected) > 0
+
+    def test_update_order(self, tmp_path):
+        """A directory of an undated file dascore reads (its traces stating
+        another sample count) before one read natively: the same warnings,
+        the native file's first.
+        """
+        folder = tmp_path / "mixed"
+        folder.mkdir()
+        undated = {TF.YearDataRecorded: 99, TF.DayOfYear: 63}
+        counts = {i: {TF.TRACE_SAMPLE_COUNT: 49, **undated} for i in range(6)}
+        made(folder / "a.sgy", FLOATS, headers=counts)
+        _undated(0, 0)(folder / "b.sgy")
+
+        def update(dc):
+            index = tmp_path / f"{dc.__name__}.db"
+            return lambda: dc.spool(folder, index=index).update(progress=None)
+
+        expected = [x[:2] for x in self.given(update(dascore), "always")]
+        actual = [x[:2] for x in self.given(update(daso3), "always")]
+        assert sorted(map(str, actual)) == sorted(map(str, expected))
+        assert len(expected) == 3 and actual[0] == expected[-1] != expected[0]
 
 
 def _binary(path, **fields):

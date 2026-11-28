@@ -124,6 +124,12 @@ numpy wraps integer arithmetic past its type, silently on arrays and with a Runt
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
+### A native read's warnings repeat under the default filter
+
+A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and daso3, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree.
+
+Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`).
+
 ## Spool selection
 
 ### An empty duration range fails as its numbers do
@@ -298,6 +304,12 @@ An update walks the directory as dascore's indexer does, and skips what it canno
 - a link resolving through a file (`ENOTDIR`): skipped as a dangling link is, where dascore's walk stops at it and indexes nothing more of the folder holding it; and a subdirectory vanishing while the walk runs: skipped, as a vanishing file is, where dascore raises `FileNotFoundError`.
 
 Test: `tests/core/test_deviations.py::TestWalk`.
+
+### An update gives its native files' warnings first
+
+In a directory update, the warnings of the files a kernel reads, which it holds, are given before those of the files dascore's scan reads in the same pass, where dascore gives each file's in walk order. Giving them in walk order would split dascore's one scan of those files into runs between the native ones, which changes how it counts missing optional dependencies and when it converts its summaries.
+
+Test: `tests/io/test_segy.py::TestWarnings::test_update_order`.
 
 ### An update's native warnings come at the next engine call
 

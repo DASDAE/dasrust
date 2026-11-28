@@ -436,7 +436,10 @@ class TestReadErrors:
         with pytest.raises(OSError) as expected:
             dascore.spool(path)[0]
         spool = daso3.spool(path)
-        patch, window = spool[0], spool.select(time=(None, None))[0]
+        patch = spool[0]
+        # samples inside the cut chunk, the first 100 by 500
+        window = spool.select(time=(0, 200), distance=(0, 50), samples=True)[0]
+        assert window.shape == (50, 200)
         reads = [
             lambda: np.asarray(patch.data),
             lambda: np.asarray(window.data),

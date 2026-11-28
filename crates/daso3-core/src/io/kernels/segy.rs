@@ -510,7 +510,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let (start, relative) = match header_start(first)? {
         Ok(at) => (text_start(&text, at)?, false),
         Err(warning) => {
-            ctx.warned.push(warning);
+            ctx.warned
+                .push((warning, "dascore.io.segy.utils._get_time_from_header"));
             (0, true)
         }
     };

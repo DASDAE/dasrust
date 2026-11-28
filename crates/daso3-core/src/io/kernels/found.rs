@@ -40,6 +40,10 @@ impl Snap {
     }
 }
 
+/// `UserWarning`s a reader gives, each with the qualified name of the
+/// dascore function that issues it.
+pub type Warned = Vec<(String, &'static str)>;
+
 /// What a kernel reads a file under.
 pub struct Ctx<'a> {
     pub snap: Snap,
@@ -53,7 +57,7 @@ pub struct Ctx<'a> {
     /// Each snap warning, in order: the coordinate and why its labels stay.
     pub kept: Vec<(String, String)>,
     /// Each `UserWarning` the reader gives, in order.
-    pub warned: Vec<String>,
+    pub warned: Warned,
     /// Whether the shared attrs pass through `drop_unheld_attrs`, which
     /// warns of each it skips, before `then`.
     pub held: bool,

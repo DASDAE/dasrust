@@ -11,12 +11,18 @@ use daso3_core::index::records::{Attr, Value};
 use daso3_core::io::kernels::found::Make;
 use daso3_core::relation::Kind;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
-/// The warnings a Python call gave, held: each one's category and message.
+/// Warnings held to be given later (`give`): each one's category and what
+/// gives it again: the record Python made of it, which says where it was
+/// issued; a kernel's `(message, site)`, where dascore's reader warns from
+/// a line of the function `site` (its qualified name); or a kernel's
+/// message alone, which dascore gives from the first frame outside it.
 pub type Warnings = Vec<(Py<PyAny>, Py<PyAny>)>;
 
-/// `f()`'s result and the warnings it gave, held rather than shown.
+/// `f()`'s result and the warnings it gave, held rather than shown, each
+/// as the record Python makes of it, which says where it was issued.
 pub fn holding<'py, T>(
     py: Python<'py>,
     f: impl FnOnce() -> PyResult<T>,
@@ -34,10 +40,7 @@ pub fn holding<'py, T>(
         .try_iter()?
         .map(|w| {
             let w = w?;
-            Ok((
-                w.getattr("category")?.unbind(),
-                w.getattr("message")?.unbind(),
-            ))
+            Ok((w.getattr("category")?.unbind(), w.unbind()))
         })
         .collect::<PyResult<_>>()?;
     Ok((out?, held))
@@ -54,13 +57,147 @@ pub fn passed<T>(py: Python<'_>, made: PyResult<T>) -> PyResult<Option<T>> {
     }
 }
 
-/// Give held warnings, in order.
+/// Give held warnings, in order, each from where dascore gives it, so the
+/// filters, and the registries that hold back a repeat, judge it at
+/// dascore's file and line.
 pub fn give(py: Python<'_>, held: &Warnings) -> PyResult<()> {
-    let warn = python!(py, "warnings", "warn")?;
-    for (category, message) in held {
-        warn.call1((message.bind(py), category.bind(py)))?;
+    for (category, said) in held {
+        let (category, said) = (category.bind(py), said.bind(py));
+        if let Ok((message, site)) = said.extract::<(Bound<'_, PyAny>, String)>() {
+            match site_of(py, &site)? {
+                Some((file, line)) => explicit(py, &message, category, &file, line)?,
+                None => outside(py, &message, category)?,
+            }
+        } else if said.hasattr("filename")? {
+            let (file, line) = (said.getattr("filename")?, said.getattr("lineno")?);
+            let message = said.getattr("message")?;
+            explicit(
+                py,
+                &message,
+                category,
+                &file.extract::<String>()?,
+                line.extract()?,
+            )?;
+        } else {
+            outside(py, said, category)?;
+        }
     }
     Ok(())
+}
+
+/// `warnings.warn_explicit` at `file` and `line`, with the name and the
+/// registry of the module loaded from `file`, where Python keeps what it
+/// has shown; with neither where no loaded module is that file.
+fn explicit(
+    py: Python<'_>,
+    message: &Bound<'_, PyAny>,
+    category: &Bound<'_, PyAny>,
+    file: &str,
+    line: usize,
+) -> PyResult<()> {
+    let kwargs = PyDict::new(py);
+    if let Some(module) = module_at(py, file)? {
+        let globals = module.getattr("__dict__")?;
+        let registry =
+            globals.call_method1("setdefault", ("__warningregistry__", PyDict::new(py)))?;
+        kwargs.set_item("module", module.getattr("__name__")?)?;
+        kwargs.set_item("registry", registry)?;
+    }
+    python!(py, "warnings", "warn_explicit")?
+        .call((message, category, file, line), Some(&kwargs))?;
+    Ok(())
+}
+
+/// A warning given from the first frame outside dascore and daso3, as
+/// dascore gives one from the first frame outside itself
+/// (`skip_file_prefixes`), the current frame included.
+fn outside(
+    py: Python<'_>,
+    message: &Bound<'_, PyAny>,
+    category: &Bound<'_, PyAny>,
+) -> PyResult<()> {
+    let dirs = [dir_of(py, "dascore")?, dir_of(py, "daso3")?];
+    let mut frame = python!(py, "sys", "_getframe")?.call0()?;
+    while !frame.is_none() {
+        let code = frame.getattr("f_code")?;
+        let file: String = code.getattr("co_filename")?.extract()?;
+        if !dirs.iter().any(|d| file.starts_with(d.as_str())) {
+            let globals = frame.getattr("f_globals")?;
+            let registry =
+                globals.call_method1("setdefault", ("__warningregistry__", PyDict::new(py)))?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("module", globals.call_method1("get", ("__name__", &file))?)?;
+            kwargs.set_item("registry", registry)?;
+            let line = frame.getattr("f_lineno")?;
+            python!(py, "warnings", "warn_explicit")?
+                .call((message, category, file, line), Some(&kwargs))?;
+            return Ok(());
+        }
+        frame = frame.getattr("f_back")?;
+    }
+    python!(py, "warnings", "warn")?.call1((message, category))?;
+    Ok(())
+}
+
+/// The loaded module whose `__file__` is `file`, its name found once a
+/// file and the module looked up again, and checked, each time.
+fn module_at<'py>(py: Python<'py>, file: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
+    static NAMES: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+    let names = NAMES.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    let modules = python!(py, "sys", "modules")?;
+    let is_file = |module: &Bound<'_, PyAny>| {
+        let at = module.getattr("__file__").ok();
+        at.is_some_and(|at| at.extract::<String>().is_ok_and(|at| at == file))
+    };
+    if let Some(name) = names.get_item(file)?
+        && let Ok(module) = modules.get_item(name)
+        && is_file(&module)
+    {
+        return Ok(Some(module));
+    }
+    let items = modules.call_method0("copy")?.call_method0("items")?;
+    for item in items.try_iter()? {
+        let (name, module): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
+        if is_file(&module) {
+            names.set_item(file, &name)?;
+            return Ok(Some(module));
+        }
+    }
+    Ok(None)
+}
+
+/// The file and line of the `warnings.warn` call in the function named by
+/// its qualified name, found in its source once; None where its source
+/// cannot be read or holds no such call.
+fn site_of(py: Python<'_>, site: &str) -> PyResult<Option<(String, usize)>> {
+    static SITES: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
+    let known = SITES.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
+    if let Some(found) = known.get_item(site)? {
+        return found.extract();
+    }
+    let found = (|| -> PyResult<Option<(String, usize)>> {
+        let (module, name) = site.rsplit_once('.').expect("a qualified name");
+        let module = py.import(module)?;
+        let (lines, start): (Vec<String>, usize) = py
+            .import("inspect")?
+            .call_method1("getsourcelines", (module.getattr(name)?,))?
+            .extract()?;
+        let at = lines.iter().position(|l| l.contains("warnings.warn("));
+        let file = module.getattr("__file__")?.extract::<String>()?;
+        Ok(at.map(|at| (file, start + at)))
+    })()
+    .unwrap_or(None);
+    known.set_item(site, found.clone())?;
+    Ok(found)
+}
+
+/// The directory of a package's `__init__`, as dascore names its own.
+fn dir_of(py: Python<'_>, package: &str) -> PyResult<String> {
+    let file: String = py.import(package)?.getattr("__file__")?.extract()?;
+    let path = std::path::Path::new(&file);
+    Ok(path
+        .parent()
+        .map_or(file.clone(), |d| d.to_string_lossy().into_owned()))
 }
 
 /// A payload's validated dump, and the warnings validating it gave.
@@ -69,7 +206,7 @@ pub type Validated<'py> = (Bound<'py, PyDict>, Warnings);
 /// `TypeAdapter(list[cls])`, the validator and serializer of lists of an
 /// attrs class, made once per class for the process.
 pub fn adapter<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    static MADE: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    static MADE: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
     let py = cls.py();
     let made = MADE.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
     if let Some(found) = made.get_item(cls)? {

@@ -124,6 +124,12 @@ numpy wraps integer arithmetic past its type, silently on arrays and with a Runt
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
+### A native read's warnings repeat under the default filter
+
+A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and daso3, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree.
+
+Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`).
+
 ## Spool selection
 
 ### An empty duration range fails as its numbers do
@@ -299,6 +305,12 @@ An update walks the directory as dascore's indexer does, and skips what it canno
 
 Test: `tests/core/test_deviations.py::TestWalk`.
 
+### An update gives its native files' warnings first
+
+In a directory update, the warnings of the files a kernel reads, which it holds, are given before those of the files dascore's scan reads in the same pass, where dascore gives each file's in walk order. Giving them in walk order would split dascore's one scan of those files into runs between the native ones, which changes how it counts missing optional dependencies and when it converts its summaries.
+
+Test: `tests/io/test_segy.py::TestWarnings::test_update_order`.
+
 ### An update's native warnings come at the next engine call
 
 The warnings daso3's engine raises while it indexes a file natively, such as a coordinate of more segments than `dascore.config.max_index_runs`, are held by the engine and issued at the next call into it, not during the update as dascore issues them. The messages, their categories and their order are dascore's, at one thread or many; only a `catch_warnings` block around the update alone misses them.
@@ -333,9 +345,9 @@ h5py's file locking refuses a file another process holds open for writing; the e
 
 ### A daso3 spool's patches are on `lazy[daso3]`
 
-A spool over files is on `lazy[daso3]` until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `daso3`, and holds a `daso3.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[daso3]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a daso3 patch of this default, loaded or not, with a dascore patch of no backend, and dascore's spool tests (`dascore.testing.BaseSpoolTests`) compare a daso3 spool of files with dascore's set to `lazy[daso3]`.
+A spool over files is on `lazy[daso3]` until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `daso3`, and holds a `daso3.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view; dascore code that branches on it takes its other path (`Patch.rolling` slides NumPy over every window where it would reduce long ones through pandas, slower but equal within rounding). The data are read when they are first used, so an error reading them (a compression filter not installed, a file cut short) surfaces there, at `np.asarray(patch.data)`, a computation or `Spool.load`, with dascore's class and message, not at `spool[i]` or a selection's `[i]`, where dascore's reads and raises. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[daso3]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a daso3 patch of this default, loaded or not, with a dascore patch of no backend, and dascore's spool tests (`dascore.testing.BaseSpoolTests`) compare a daso3 spool of files with dascore's set to `lazy[daso3]`.
 
-Tests: `tests/test_default_backend.py`, `tests/test_interfaces.py::TestSpool::test_call`.
+Tests: `tests/test_default_backend.py` (`TestReadErrors` for the errors), `tests/test_interfaces.py::TestSpool::test_call`.
 
 ### A linear detrend fits its line in closed form
 

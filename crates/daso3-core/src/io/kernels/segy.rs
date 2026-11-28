@@ -185,14 +185,10 @@ fn traces(file: &File) -> Result<(Traces, Binary)> {
         return declined("a sample format not read natively");
     };
     let (extended, ext_samples) = (h.get::<i16>(304), h.get::<i32>(68));
-    // the extended sample count is the trace library's from revision 2 on;
+    // the extended sample count is the trace library's from revision 2 on,
+    // the revision the high byte of its word in the file's byte order;
     // before, those bytes are unassigned, and some writers use them
-    let major = binary
-        .version
-        .split('.')
-        .next()
-        .and_then(|m| m.parse::<u8>().ok());
-    let revised = major.is_none_or(|m| m >= 2) || h.bytes[300] >= 2;
+    let revised = h.get::<u16>(300) >> 8 >= 2;
     if extended < 0 || (ext_samples != 0 && revised) || samples <= 0 {
         return declined("extended headers or samples not read natively");
     }
@@ -514,7 +510,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     let (start, relative) = match header_start(first)? {
         Ok(at) => (text_start(&text, at)?, false),
         Err(warning) => {
-            ctx.warned.push(warning);
+            ctx.warned
+                .push((warning, "dascore.io.segy.utils._get_time_from_header"));
             (0, true)
         }
     };

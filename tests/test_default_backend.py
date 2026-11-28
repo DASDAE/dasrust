@@ -9,6 +9,7 @@ import warnings
 from itertools import pairwise
 
 import dascore
+import h5py
 import numpy as np
 import pytest
 from dascore.backends import LazyBackend, NumpyBackend, get_backend
@@ -400,3 +401,52 @@ class TestWrites:
         # a spool's: a block per member, read through the recipe
         (leaf,) = (x for x in files.io.to_xarray().subtree if "data" in x.dataset)
         assert leaf.dataset["data"].chunksizes["time"] == (100,) * 4
+
+
+def unreadable(path):
+    """A DASDAE file whose data are a gzip chunk cut through with bytes no
+    deflate stream holds, so its metadata read and its data do not.
+    """
+    dascore.write(dascore.get_example_patch(), path, "DASDAE")
+    with h5py.File(path, "a") as h5:
+        group = next(iter(h5["waveforms"].values()))
+        data, attrs = group["data"][()], dict(group["data"].attrs)
+        del group["data"]
+        chunks = {"chunks": (100, 500), "compression": "gzip"}
+        made = group.create_dataset("data", data=data, **chunks)
+        made.attrs.update(attrs)
+        chunk = made.id.get_chunk_info(0)
+    with open(path, "r+b") as raw:
+        raw.seek(chunk.byte_offset + chunk.size // 2)
+        raw.write(b"\xff" * 64)
+    return path
+
+
+class TestReadErrors:
+    """An error reading a file's data surfaces where its data are first read,
+    with dascore's class and message, not where the patch is handed out
+    (docs/deviations.md).
+    """
+
+    def test_raised_at_first_read(self, tmp_path):
+        """At `spool[0]` dascore raises; daso3 hands the patch out, and its
+        data, a window's, a computation and a load raise dascore's error.
+        """
+        path = unreadable(tmp_path / "unreadable.h5")
+        with pytest.raises(OSError) as expected:
+            dascore.spool(path)[0]
+        spool = daso3.spool(path)
+        patch = spool[0]
+        # samples inside the cut chunk, the first 100 by 500
+        window = spool.select(time=(0, 200), distance=(0, 50), samples=True)[0]
+        assert window.shape == (50, 200)
+        reads = [
+            lambda: np.asarray(patch.data),
+            lambda: np.asarray(window.data),
+            lambda: patch.detrend("time").data.sum(),
+            spool.load,
+        ]
+        for read in reads:
+            with pytest.raises(OSError) as raised:
+                read()
+            assert str(raised.value) == str(expected.value)

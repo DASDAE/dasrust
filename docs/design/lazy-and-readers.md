@@ -89,6 +89,8 @@ It has no `__array_namespace__`, so dascore's `backend_name` reads it as numpy (
 
 Once filled, an array answers from its cache: the recipe operations the patch methods use (`slice`, `transpose`, `squeeze`, `expand`, §2.2) give numpy views over the cached ndarray, with it as their base. Only an unfilled array composes on the recipe, so data a process already holds is never read from the file again.
 
+A known limit: lazy arrays are untracked by the cycle collector, since a rechunk makes millions, so a cycle through one (an ndarray subclass it was made of that refers back to it) is never collected.
+
 ### 3.2 In a `daso3.Patch`
 
 | touchpoint (dascore) | with a lazy array |

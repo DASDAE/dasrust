@@ -8,7 +8,9 @@ use daso3_core::coords::string::{StringCoord as Engine, encoded};
 use daso3_core::error::Error;
 use daso3_core::values::Column;
 use daso3_core::values::glob::Glob;
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyAttributeError, PyIndexError, PyNotImplementedError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyList, PySlice, PyString, PyTuple};
 
@@ -757,5 +759,9 @@ impl StringCoord {
     /// Refused as dascore's frozen model refuses it.
     fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         StringCoord::twin(slf)?.setattr(name, value)
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.twin.traverse(&visit)
     }
 }

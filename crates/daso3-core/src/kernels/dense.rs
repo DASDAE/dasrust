@@ -69,7 +69,12 @@ impl Dense {
 
     /// Whether the elements lie end to end in C order.
     pub fn is_c_contiguous(&self) -> bool {
-        self.size() == 0 || contiguous_strides(&self.shape, &self.strides, self.itemsize)
+        self.size() == 0 || contiguous_strides(self.axes().rev(), self.itemsize)
+    }
+
+    /// Each axis's length and stride, outermost first.
+    fn axes(&self) -> impl DoubleEndedIterator<Item = (usize, isize)> + '_ {
+        self.shape.iter().copied().zip(self.strides.iter().copied())
     }
 
     /// Whether every element has bytes of its own: no axis longer than one
@@ -91,9 +96,7 @@ impl Dense {
 
     /// Whether the elements lie end to end in Fortran order.
     pub fn is_f_contiguous(&self) -> bool {
-        let reversed = |v: &[usize]| v.iter().rev().copied().collect::<Vec<_>>();
-        let strides: Vec<isize> = self.strides.iter().rev().copied().collect();
-        self.size() == 0 || contiguous_strides(&reversed(&self.shape), &strides, self.itemsize)
+        self.size() == 0 || contiguous_strides(self.axes(), self.itemsize)
     }
 
     /// The bytes of a C-contiguous array, in order; None for any other.
@@ -159,11 +162,11 @@ pub fn c_strides(shape: &[usize], itemsize: usize) -> Vec<isize> {
     strides
 }
 
-/// Whether strides lay a shape end to end in C order; axes of length 1
-/// may have any stride, as numpy's flags read them.
-fn contiguous_strides(shape: &[usize], strides: &[isize], itemsize: usize) -> bool {
+/// Whether axes' lengths and strides, innermost first, lay them end to
+/// end; axes of length 1 may have any stride, as numpy's flags read them.
+fn contiguous_strides(axes: impl Iterator<Item = (usize, isize)>, itemsize: usize) -> bool {
     let mut expected = itemsize as isize;
-    for (&n, &s) in shape.iter().zip(strides).rev() {
+    for (n, s) in axes {
         if n != 1 && s != expected {
             return false;
         }
@@ -193,10 +196,13 @@ mod tests {
 
     #[test]
     fn contiguity_follows_numpy() {
-        assert!(contiguous_strides(&[2, 3], &[24, 8], 8));
-        assert!(!contiguous_strides(&[2, 3], &[8, 16], 8));
+        let c = |shape: [usize; 2], strides: [isize; 2]| {
+            contiguous_strides(shape.into_iter().zip(strides).rev(), 8)
+        };
+        assert!(c([2, 3], [24, 8]));
+        assert!(!c([2, 3], [8, 16]));
         // a length-1 axis may have any stride
-        assert!(contiguous_strides(&[1, 3], &[999, 8], 8));
+        assert!(c([1, 3], [999, 8]));
     }
 
     #[test]

@@ -12,6 +12,8 @@ pub fn detect(file: &File) -> D<Answer> {
         // the characters of text, the ints of bytes, a number: none an
         // item starting with "CF-", or one raising
         Some(Value::Text(_) | Value::Bytes(_) | Value::Number(..)) => return Ok(Answer::No),
+        // rows of text are arrays, which raise on str.startswith
+        Some(Value::Strings { shape, .. }) if shape.len() > 1 => return Ok(Answer::No),
         Some(Value::Strings {
             vlen: true, items, ..
         }) => items

@@ -249,6 +249,10 @@ fn chunked(
     };
     let rank = info.shape.len();
     let dims: Vec<u64> = dims.iter().take(rank).map(|x| *x as u64).collect();
+    // a chunk of no extent along an axis, or of too few axes, chunks nothing
+    if dims.len() != rank || dims.contains(&0) {
+        return Err(Decline::new("chunks of no extent"));
+    }
     let touched = |c: &Chunk| {
         c.offsets
             .iter()

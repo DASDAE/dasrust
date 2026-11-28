@@ -26,7 +26,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 use daso3_core::io::detect::steps::Step;
 use daso3_core::pool;
 
-use super::attrs::{Classes, Warnings, give};
+use super::attrs::{Classes, Warnings, give, passed};
 use super::format::{Detected, Orders, extension, open, walked};
 use super::{kernel_io, meta, stamp};
 use crate::spool::host::record;
@@ -108,15 +108,6 @@ pub fn file_record(
     let shown = shown.replace(std::path::MAIN_SEPARATOR, "/");
     let read = ingest.read(file, format, version, &shown, None)?;
     Ok(ingest.records(vec![read])?.pop().flatten())
-}
-
-/// What a call gave, None where it raised an `Exception`.
-fn asked<T>(py: Python<'_>, called: PyResult<T>) -> PyResult<Option<T>> {
-    match called {
-        Ok(x) => Ok(Some(x)),
-        Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => Ok(None),
-        Err(e) => Err(e),
-    }
 }
 
 /// A walked unit's stat.
@@ -321,7 +312,7 @@ impl<'py> Ingest<'py> {
     /// A unit read on this thread; one the engine cannot settle is
     /// dascore's to scan and report.
     fn settled(&mut self, unit: &Scan) -> PyResult<Option<Unit<'py>>> {
-        Ok(asked(self.py, self.unit(unit))?.flatten())
+        Ok(passed(self.py, self.unit(unit))?.flatten())
     }
 
     /// Each unit opened, detected and parsed on the pool, the interpreter
@@ -334,7 +325,7 @@ impl<'py> Ingest<'py> {
         for unit in units {
             let ext = extension(&unit.abs);
             if !orders.contains_key(&ext)
-                && let Some(steps) = asked(py, self.orders.steps(py, ext.clone(), &self.hint))?
+                && let Some(steps) = passed(py, self.orders.steps(py, ext.clone(), &self.hint))?
             {
                 orders.insert(ext, steps.map(<[Step]>::to_vec));
             }
@@ -342,7 +333,7 @@ impl<'py> Ingest<'py> {
         let mut readers: HashMap<(String, String), Option<meta::Under>> = HashMap::new();
         for ((format, version), reader) in &self.readers {
             let under = match reader.native {
-                true => asked(py, {
+                true => passed(py, {
                     let snap = super::eligible::default_snap(&reader.io);
                     snap.and_then(|snap| meta::Under::of(py, (format, version), &snap))
                 })?,
@@ -382,7 +373,7 @@ impl<'py> Ingest<'py> {
                 }
             }
         })();
-        Ok(asked(py, made)?.flatten())
+        Ok(passed(py, made)?.flatten())
     }
 
     /// The reader a unit's detection chose, hinted to the next files.

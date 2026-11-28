@@ -234,10 +234,10 @@ pub fn take(
     if positions.iter().any(|i| *i < 0 || *i >= n) {
         return Ok(None);
     }
-    let diffs: Vec<i64> = positions.windows(2).map(|w| w[1] - w[0]).collect();
-    if let Some(&first) = diffs.first()
+    let steps = || positions.windows(2).map(|w| w[1] - w[0]);
+    if let Some(first) = steps().next()
         && first != 0
-        && diffs.iter().all(|d| *d == first)
+        && steps().all(|d| d == first)
     {
         // positions one stride apart are that stride, as a slice states it
         let span = Span {
@@ -247,9 +247,9 @@ pub fn take(
         };
         return slice_runs(coord, span).map(Some);
     }
-    let stride = if diffs.iter().all(|d| *d > 0) {
+    let stride = if steps().all(|d| d > 0) {
         1
-    } else if diffs.iter().all(|d| *d < 0) {
+    } else if steps().all(|d| d < 0) {
         -1
     } else {
         0
@@ -264,9 +264,10 @@ pub fn take(
         .iter()
         .map(|i| offsets.partition_point(|o| *o as i64 <= *i))
         .collect();
-    let edges: Vec<usize> = (0..diffs.len())
-        .filter(|k| diffs[*k] != stride || which[k + 1] != which[*k])
-        .map(|k| k + 1)
+    let edges: Vec<usize> = steps()
+        .enumerate()
+        .filter(|&(k, d)| d != stride || which[k + 1] != which[k])
+        .map(|(k, _)| k + 1)
         .collect();
     if too_many_segments(edges.len() + 1, limit) {
         let values = coord.index_values(&positions)?;

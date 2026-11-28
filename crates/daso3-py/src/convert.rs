@@ -58,8 +58,8 @@ unsafe impl Held for Holder {
         self
     }
 
-    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<Store> {
-        Python::attach(|py| -> PyResult<Store> {
+    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<daso3_core::error::Result<Store>> {
+        let taken = Python::attach(|py| -> PyResult<Store> {
             let items = (self.array.bind(py))
                 .call_method0("ravel")?
                 .get_item(flat.to_vec())?;
@@ -75,8 +75,9 @@ unsafe impl Held for Holder {
             }
             out.getattr("flags")?.setattr("writeable", false)?;
             store_of(&out, None)
-        })
-        .ok()
+        });
+        // an object's own failure (its __array__ raising) is raised
+        Some(taken.map_err(crate::errors::host))
     }
 }
 
@@ -272,9 +273,9 @@ pub fn column_in(values: &Bound<'_, PyAny>) -> PyResult<Column> {
 
 /// Integer positions, flattened, as int64.
 pub fn positions_in(positions: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
-    let ints = positions
-        .call_method1("astype", ("int64",))?
-        .call_method0("ravel")?;
+    let as_ints = positions.getattr("astype")?;
+    let copy = PyBool::new(positions.py(), false).to_owned().into_any();
+    let ints = call_kw(&as_ints, ("int64",), &[("copy", copy)])?.call_method0("ravel")?;
     match column_in(&ints)? {
         Column::I64(v) => Ok(v.to_vec()),
         _ => Err(PyValueError::new_err("an int64 array reads as int64")),
@@ -378,13 +379,19 @@ pub fn step_in(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Step>> {
     };
     let value = &unboxed(value)?;
     let fraction = python!(value.py(), "fractions", "Fraction")?;
-    if let Ok(pair) = value.cast::<PyTuple>() {
+    let value = match value.cast::<PyTuple>() {
         // Fraction(*pair) refuses what is no fraction, as dascore's does
-        fraction.call1(pair)?;
-        if let (Ok(a), Ok(b)) = (pair.get_item(0)?.extract(), pair.get_item(1)?.extract()) {
-            return Ok(Some(Step::Pair(a, b)));
+        Ok(pair) => {
+            let reduced = fraction.call1(pair)?;
+            if let (Ok(a), Ok(b)) = (pair.get_item(0)?.extract(), pair.get_item(1)?.extract()) {
+                return Ok(Some(Step::Pair(a, b)));
+            }
+            // fractions, or integers past an i128: the fraction they make
+            reduced
         }
-    }
+        Err(_) => value.clone(),
+    };
+    let value = &value;
     if value.is_instance(fraction)? {
         let (num, den) = (value.getattr("numerator")?, value.getattr("denominator")?);
         return Ok(Some(Step::Frac(Frac::new(num.extract()?, den.extract()?))));

@@ -25,8 +25,10 @@ use arrow_buffer::Buffer;
 use daso3_core::kernels::dense::{Dense, reach};
 use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
+use pyo3::PyTraverseError;
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{PyBufferError, PyTypeError, PyValueError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -375,6 +377,18 @@ fn binary<'py>(
 
 #[pymethods]
 impl Array {
+    /// What a pending array holds of Python's, each step's processor, plan
+    /// and bridge (its own references), to the collector: a processor
+    /// holding its output ties them back to the array.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        for c in self.pending.iter().flat_map(|p| &p.steps) {
+            visit.call(&c.processor)?;
+            visit.call(&c.plan)?;
+            visit.call(&c.bridge)?;
+        }
+        Ok(())
+    }
+
     #[new]
     fn py_new(data: &Bound<'_, PyAny>) -> PyResult<Array> {
         let py = data.py();

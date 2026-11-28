@@ -128,10 +128,12 @@ fn fraction_token(coord: &NumericCoord, step: Step) -> Result<Json> {
     token(coord, Some(value.ok_or_else(object_array)?), true)
 }
 
-/// A finite float as the fraction it exactly is, where that fits.
+/// A finite float as the fraction it exactly is, where that fits an
+/// i128: its odd mantissa shifted up, or a power of two below.
 fn exact_float(x: f64) -> Option<crate::values::Frac> {
     let (m, e) = crate::values::exact::float_parts(x);
-    if !x.is_finite() || e.abs() > 120 {
+    let bits = 64 - m.unsigned_abs().leading_zeros() as i32;
+    if !x.is_finite() || bits + e > 127 || e < -126 {
         return None;
     }
     Some(if e >= 0 {
@@ -153,9 +155,14 @@ fn object_array() -> Error {
 /// it compares two values at once, which `_conformed` cannot test, so the
 /// tuple is hashed as the integer array it is.
 fn pair_token(a: i128, b: i128) -> Result<Json> {
+    // both in the dtype numpy makes the array of (a negative and one past
+    // int64 make float64)
+    let (a, b) = (Num::PyInt(a), Num::PyInt(b));
+    let dtype = DType::promote(&a.dtype(), &b.dtype()).ok_or_else(object_array)?;
+    let ty = dtype.num_ty().ok_or_else(object_array)?;
     let mut descr = String::new();
     let mut bytes = vec![];
-    for value in [Num::PyInt(a), Num::PyInt(b)] {
+    for value in [a.cast(ty), b.cast(ty)] {
         let (d, b) = value.array_bytes().ok_or_else(object_array)?;
         descr = d;
         bytes.extend(b);

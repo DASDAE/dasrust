@@ -5,8 +5,9 @@
 use crate::coords::Coord;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::manager::CoordManager;
-use crate::manager::build::{Form, Input, coord_dim_map};
+use crate::manager::build::{Input, coord_dim_map};
 use crate::manager::index::{Key, apply_indexers};
+use crate::manager::reshape;
 
 /// `_check_multiple_relative`: relative or sample queries refuse two
 /// coordinates of one dimension. The message shows the queries, the call's
@@ -70,14 +71,7 @@ pub fn apply(
         .into_iter()
         .map(|(name, coord)| {
             let dims = cm.require(&name).map(|e| e.dims.clone())?;
-            Ok(Input {
-                name,
-                form: Form::Nested {
-                    dims,
-                    shape: coord.shape().to_vec(),
-                },
-                coord: Some(coord),
-            })
+            Ok(reshape::nested(&name, dims, coord))
         })
         .collect::<Result<_>>()?;
     let (entries, _) = coord_dim_map(&inputs, &cm.dims, limit)?;

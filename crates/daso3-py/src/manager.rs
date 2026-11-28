@@ -8,7 +8,9 @@ use daso3_core::manager::build;
 use daso3_core::manager::index::Key;
 use daso3_core::manager::update::{self, Update};
 use daso3_core::manager::{CoordManager, Entry, reshape, select};
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyAttributeError, PyKeyError, PyStopIteration};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString, PyTuple};
@@ -1207,6 +1209,10 @@ impl Manager {
     /// Refused as dascore's frozen model refuses it.
     fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         Manager::twin(slf)?.setattr(name, value)
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.twin.traverse(&visit)
     }
 
     fn _get_dim_summary<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {

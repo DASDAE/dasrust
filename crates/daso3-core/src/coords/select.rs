@@ -509,13 +509,15 @@ fn bound_tick(coord: &NumericCoord, value: Num, forward: bool) -> Result<i128> {
         ),
         other => other,
     };
-    // a bound past the int64 range lies past the coordinate either way
+    // a bound past the labels' range (uint64's for unsigned labels, else
+    // int64's) lies past the coordinate either way
+    let (low, high) = match coord.num_dtype() {
+        DType::Int(IntTy { signed: false, .. }) => (0, u64::MAX as i128),
+        _ => (i64::MIN as i128, i64::MAX as i128),
+    };
     let clipped = match value {
-        Num::Float(x, _) => x.clamp(i64::MIN as f64, i64::MAX as f64) as i64 as i128,
-        other => other
-            .int_value()
-            .unwrap_or(0)
-            .clamp(i64::MIN as i128, i64::MAX as i128),
+        Num::Float(x, _) => x.clamp(low as f64, high as f64) as i128,
+        other => other.int_value().unwrap_or(0).clamp(low, high),
     };
     Ok(clipped)
 }

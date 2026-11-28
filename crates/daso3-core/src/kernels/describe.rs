@@ -235,7 +235,13 @@ impl Descriptor {
                 Out::Float(if any { freq(at) } else { f64::NAN })
             }
             Kind::PeakAmplitude => {
-                Out::Power(p.iter().fold(P::neg_infinity(), |a, v| a.max(v.sqrt())))
+                let peak = p.iter().fold(P::neg_infinity(), |a, v| a.max(v.sqrt()));
+                // a zero peak's sign is that of the zero numpy's reduction
+                // meets last among its ties: numpy's to tell
+                if peak == P::zero() {
+                    return None;
+                }
+                Out::Power(peak)
             }
             Kind::Entropy { normalize } => {
                 let shares = fractions(p, total);

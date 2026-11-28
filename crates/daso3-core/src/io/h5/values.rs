@@ -369,7 +369,12 @@ pub fn unusual(raw: Vec<hdf5_reader::RawAttribute>) -> Vec<String> {
 pub type Attrs = BTreeMap<String, Value>;
 
 pub fn attrs(list: Vec<Attribute>) -> Attrs {
-    list.iter().map(|a| (a.name.clone(), value(a))).collect()
+    list.into_iter()
+        .map(|a| {
+            let decoded = value(&a);
+            (a.name, decoded)
+        })
+        .collect()
 }
 
 #[cfg(test)]

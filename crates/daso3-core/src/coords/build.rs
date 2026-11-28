@@ -347,7 +347,10 @@ fn float_run(range: &Range) -> Result<(FloatGrid, DType)> {
     let mut length = if equal {
         1
     } else {
-        float_int(round_ratio((stop - start)?, step, 0)?)? as i64
+        // a count past an index is refused, as one is when built
+        let count = float_int(round_ratio((stop - start)?, step, 0)?)?;
+        i64::try_from(count)
+            .map_err(|_| Error::overflow("cannot fit 'int' into an index-sized integer"))?
     };
     if let (Some(n), false) = (stated_len, equal) {
         length = n;

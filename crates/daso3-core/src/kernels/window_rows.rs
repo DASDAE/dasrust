@@ -67,6 +67,8 @@ pub fn reduce<T: Sample>(
         true => 2 * crate::pool::threads(),
         false => 1,
     };
+    // an empty outer axis makes no jobs, its count read as one
+    let outer = outer.max(1);
     let cuts = parts.div_ceil(outer).clamp(1, w.total.max(1));
     let (per, cols) = (
         w.total.div_ceil(cuts).max(1),
@@ -146,13 +148,15 @@ impl<T: Sample> Tiles<'_, T> {
     #[inline(always)]
     fn reduce(mut self, first: usize, w: &Windows, form: &mut impl Form<T>) -> bool {
         let (n, inner) = self.x.dim();
+        let mut rows: Vec<&[T]> = Vec::with_capacity(n);
         for at in (0..inner).step_by(self.width) {
             let cols = at..(at + self.width).min(inner);
-            let rows: Vec<&[T]> = self
-                .x
-                .outer_iter()
-                .map(|r| &r.to_slice().expect("a row")[cols.clone()])
-                .collect();
+            rows.clear();
+            rows.extend(
+                self.x
+                    .outer_iter()
+                    .map(|r| &r.to_slice().expect("a row")[cols.clone()]),
+            );
             let outs = self
                 .out
                 .outer_iter_mut()

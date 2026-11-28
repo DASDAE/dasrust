@@ -11,6 +11,7 @@ mod tests;
 pub mod update;
 
 use crate::coords::Coord;
+use crate::coords::string::StringCoord;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::values::text::{py_ints, py_list, py_tuple};
 use crate::values::{Column, DType, Num};
@@ -144,11 +145,25 @@ impl CoordManager {
             }
         }
         let [start, stop] = names.map(|n| self.require(&n).map(|e| e.coord.clone()));
+        let (start, stop) = (start?, stop?);
+        if let (Coord::Text(a), Coord::Text(l), Coord::Text(b)) = (&start, label, &stop) {
+            // text compares by code point, as numpy compares it
+            let pairs = |x: &StringCoord, y: &StringCoord, test: fn(&[u8], &[u8]) -> bool| {
+                x.values().iter().zip(y.values()).all(|(p, q)| test(p, q))
+            };
+            if !pairs(a, l, |p, q| p <= q) {
+                return fail("satisfy start <= label.");
+            }
+            if !pairs(l, b, |p, q| p < q) {
+                return fail("satisfy label < stop.");
+            }
+            return Ok(());
+        }
         let labels = label.labels()?;
-        if !all_pairs(start?.labels()?, labels, Num::le)? {
+        if !all_pairs(start.labels()?, labels, Num::le)? {
             return fail("satisfy start <= label.");
         }
-        if !all_pairs(labels, stop?.labels()?, Num::lt)? {
+        if !all_pairs(labels, stop.labels()?, Num::lt)? {
             return fail("satisfy label < stop.");
         }
         Ok(())

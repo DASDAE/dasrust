@@ -32,7 +32,9 @@ pub fn enabled(py: Python<'_>) -> PyResult<bool> {
 #[pyclass(frozen, module = "daso3._engine", name = "native_readers")]
 pub struct NativeReaders {
     on: bool,
-    tokens: Mutex<Vec<Py<PyAny>>>,
+    /// The tokens of the blocks open, each with the thread that opened it,
+    /// whose context alone can reset it.
+    tokens: Mutex<Vec<(std::thread::ThreadId, Py<PyAny>)>>,
 }
 
 #[pymethods]
@@ -48,7 +50,8 @@ impl NativeReaders {
 
     fn __enter__(slf: Bound<'_, Self>) -> PyResult<Bound<'_, Self>> {
         let token = var(slf.py())?.call_method1("set", (slf.get().on,))?;
-        locked(&slf.get().tokens).push(token.unbind());
+        let thread = std::thread::current().id();
+        locked(&slf.get().tokens).push((thread, token.unbind()));
         Ok(slf)
     }
 
@@ -59,7 +62,13 @@ impl NativeReaders {
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        let token = locked(&self.tokens).pop();
+        // this thread's latest block, not another thread's
+        let token = {
+            let mut tokens = locked(&self.tokens);
+            let thread = std::thread::current().id();
+            let at = tokens.iter().rposition(|(t, _)| *t == thread);
+            at.map(|at| tokens.remove(at).1)
+        };
         if let Some(token) = token {
             var(py)?.call_method1("reset", (token,))?;
         }

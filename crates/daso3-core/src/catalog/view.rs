@@ -657,7 +657,10 @@ pub struct Deferred {
 }
 
 impl Deferred {
-    /// The base built, `make` run only the first time.
+    /// The base built, kept from the first `make` to finish: callers at
+    /// once may each run it, and the later ones' bases are dropped. It runs
+    /// outside the cell's initializer, since the memory spool's `make`
+    /// calls Python, whose lock a blocking initializer would wait under.
     pub fn get_or_build<E>(
         &self,
         make: impl FnOnce() -> std::result::Result<Memory, E>,

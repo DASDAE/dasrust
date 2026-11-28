@@ -1,16 +1,14 @@
 //! The dascore twin an object keeps once it is asked for one.
 
+use std::sync::OnceLock;
+
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::sync::PyOnceLock;
 
 /// A once-cell holding the dascore object built to match a daso3 one.
-pub struct Twin(PyOnceLock<Py<PyAny>>);
-
-impl Default for Twin {
-    fn default() -> Twin {
-        Twin(PyOnceLock::new())
-    }
-}
+#[derive(Default)]
+pub struct Twin(OnceLock<Py<PyAny>>);
 
 impl Twin {
     /// The twin, built by `build` the first time.
@@ -19,8 +17,16 @@ impl Twin {
         py: Python<'py>,
         build: impl FnOnce() -> PyResult<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        self.0
-            .get_or_try_init(py, || build().map(Bound::unbind))
-            .map(|x| x.bind(py).clone())
+        if let Some(twin) = self.0.get() {
+            return Ok(twin.bind(py).clone());
+        }
+        let made = build()?.unbind();
+        Ok(self.0.get_or_init(|| made).bind(py).clone())
+    }
+
+    /// The twin to the collector: a private attribute, which its owner
+    /// forwards to it, may refer back to the owner.
+    pub fn traverse(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(self.0.get())
     }
 }

@@ -315,9 +315,10 @@ fn segment_steps(out: &NumericCoord) -> Result<Vec<Num>> {
 fn fraction_contradicts(out: Arc<NumericCoord>, f: Frac) -> Result<Coord> {
     let f = Frac::new(f.num.abs(), f.den);
     let steps = segment_steps(&out)?;
+    // exactly, as Python compares them: a float as the fraction it is
     let equal = |s: &Num| match s.int_value() {
-        Some(i) => i * f.den == f.num,
-        None => s.as_f64() == f.num as f64 / f.den as f64,
+        Some(i) => i.checked_mul(f.den) == Some(f.num),
+        None => crate::coords::query::float_fraction(s.as_f64()).is_ok_and(|x| x == f),
     };
     if steps.iter().all(equal) {
         return Ok(out.into());
@@ -523,18 +524,18 @@ pub enum Sorted {
     Argsort,
 }
 
-/// `sort(reverse)`; unordered labels come sorted from the edge, which
-/// keeps numpy's (unstable) argsort.
+/// `sort(reverse)` of labels running `direction` (the edge's to tell, as
+/// it tells object labels' through numpy); unordered labels come sorted
+/// from the edge, which keeps numpy's (unstable) argsort.
 pub fn sort(
     coord: &Arc<NumericCoord>,
-    reverse: bool,
+    (reverse, direction): (bool, i8),
     sorted: Option<Arc<Store>>,
     limit: usize,
 ) -> Result<(Arc<NumericCoord>, Sorted)> {
     if coord.is_blank() {
         return Ok((coord.clone(), Sorted::Same));
     }
-    let direction = coord.direction()?;
     if direction != 0 {
         if (direction < 0) == reverse {
             return Ok((coord.clone(), Sorted::Same));

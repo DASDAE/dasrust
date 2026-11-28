@@ -23,7 +23,6 @@ mod optodas;
 mod prodml;
 mod puniu;
 pub mod py;
-pub mod ruled_out;
 mod sac;
 mod silixa;
 pub mod steps;

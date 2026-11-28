@@ -203,11 +203,25 @@ pub fn usable(
     dim_label: &str,
     operation: &str,
 ) -> Result<Vec<usize>> {
-    // dascore's planning frame reads text bounds as no dtype of numpy's
-    if rows
-        .iter()
-        .any(|&i| read.is_dim[i] && read.row_family[i] == Some(Family::Str))
-    {
+    // dascore's planning frame reads text bounds as no dtype of numpy's,
+    // and casts a column of text and other labels to float, the first
+    // row's text its error
+    let family = |i: usize| read.row_family[i].filter(|_| read.is_dim[i]);
+    if let Some(&first) = rows.iter().find(|&&i| family(i) == Some(Family::Str)) {
+        if rows
+            .iter()
+            .any(|&i| family(i).is_some_and(|f| f != Family::Str))
+        {
+            let lo = rel.coords_named(&read.name).find_map(|c| match &c.lo {
+                Bounds::Str(lo) if c.held(first) && lo.is_valid(first) => Some(lo.value(first)),
+                _ => None,
+            });
+            let lo = py_repr(lo.unwrap_or_default());
+            return Err(Error::text(
+                Kind::Value,
+                format!("could not convert string to float: {lo}"),
+            ));
+        }
         return Err(Error::text(
             Kind::Type,
             format!(

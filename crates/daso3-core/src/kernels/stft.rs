@@ -269,12 +269,11 @@ impl Istft {
         let mut out = laid::<T>(&shape, &c_order);
         let back = RealFftPlanner::<T>::new().plan_fft_inverse(self.nfft);
         // numpy divides by each factor; times its reciprocal, within the bound
-        let inverse: Vec<Complex<T>> = (factors::<T>(self.step, &self.cycles, size).iter())
-            .map(|f| {
-                let r = reciprocal(Complex::new(f.re.wide(), f.im.wide()));
-                Complex::new(T::narrow(r.re), T::narrow(r.im))
-            })
-            .collect();
+        let mut inverse = factors::<T>(self.step, &self.cycles, size);
+        for f in &mut inverse {
+            let r = reciprocal(Complex::new(f.re.wide(), f.im.wide()));
+            *f = Complex::new(T::narrow(r.re), T::narrow(r.im));
+        }
         let weights: Vec<T> = self.weights.iter().map(|&w| T::narrow(w)).collect();
         let norm = T::narrow(1.0 / self.nfft as f64);
         let colours = size.div_ceil(tiles.stride);

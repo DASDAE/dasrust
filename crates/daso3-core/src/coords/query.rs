@@ -155,7 +155,7 @@ fn past_i128() -> Error {
 }
 
 /// A float as the fraction it exactly is (`Fraction(x)`).
-fn float_fraction(x: f64) -> Result<Frac> {
+pub(crate) fn float_fraction(x: f64) -> Result<Frac> {
     let (m, e) = crate::values::exact::float_parts(x);
     // the mantissa's bits shifted up must leave an i128 its sign
     let bits = 64 - m.unsigned_abs().leading_zeros() as i32;
@@ -438,8 +438,12 @@ pub fn values_equal(a: &Column, b: &Column) -> bool {
 /// exactly.
 pub fn all_close(a: &Column, b: &Column) -> bool {
     let n = a.len().min(b.len());
-    // np.isclose refuses times, so they compare with ==, where NaT is unequal
+    // np.isclose refuses times, so they compare with ==, where NaT is
+    // unequal and no instant equals a duration or a number
     if a.dtype().is_time() || b.dtype().is_time() {
+        if a.dtype().kind() != b.dtype().kind() {
+            return n == 0;
+        }
         return crate::pool::all(n, |i| a.get(i).num_eq(b.get(i)));
     }
     crate::pool::all(n, |i| {

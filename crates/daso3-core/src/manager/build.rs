@@ -38,14 +38,7 @@ pub struct Input {
 impl Input {
     /// An entry given again, as `(dims, coord)`.
     pub fn of(entry: &Entry) -> Input {
-        Input {
-            name: entry.name.clone(),
-            form: Form::Nested {
-                dims: entry.dims.clone(),
-                shape: entry.coord.shape().to_vec(),
-            },
-            coord: Some(entry.coord.clone()),
-        }
+        reshape::nested(&entry.name, entry.dims.clone(), entry.coord.clone())
     }
 
     fn value(&self) -> Result<&Coord> {

@@ -735,10 +735,12 @@ fn savgol_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
     let numpy = py.import("numpy")?;
     // the fit of each place's unit sample, as numpy's polyfit (scaled)
     // fits them, evaluated at each place it refits: the map it makes
-    let rows = |window: usize, from: usize, to: usize| -> PyResult<Vec<Vec<f64>>> {
+    let fit_of = |window: usize| -> PyResult<Bound<'_, PyAny>> {
         let places = numpy.call_method1("arange", (window,))?;
         let units = numpy.call_method1("eye", (window,))?;
-        let fit = numpy.call_method1("polyfit", (places, units, order))?;
+        numpy.call_method1("polyfit", (places, units, order))
+    };
+    let rows = |fit: &Bound<'_, PyAny>, from: usize, to: usize| -> PyResult<Vec<Vec<f64>>> {
         let at = numpy
             .call_method1("arange", (from, to))?
             .call_method1("reshape", (-1, 1))?;
@@ -759,11 +761,14 @@ fn savgol_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
         let weights: Vec<f64> = weights.call_method0("tolist")?.extract()?;
         let half = window / 2;
         let ends = match interp {
-            true => Some(Ends {
-                window,
-                start: rows(window, 0, half)?,
-                end: rows(window, window - half, window)?,
-            }),
+            true => {
+                let fit = fit_of(window)?;
+                Some(Ends {
+                    window,
+                    start: rows(&fit, 0, half)?,
+                    end: rows(&fit, window - half, window)?,
+                })
+            }
             false => None,
         };
         let weights = weights.into_iter().rev().collect();
@@ -1063,10 +1068,8 @@ fn correlate_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
         pad: (before + pad.0, after + pad.1),
         length,
         sources,
-        normalize: match plan.get_item("energy")?.is_some() {
-            true => Some(dft.get_item("step")?.expect("a step").extract()?),
-            false => None,
-        },
+        normalize: plan.get_item("energy")?.is_some(),
+        step: dft.get_item("step")?.expect("a step").extract()?,
         scale,
     })))
 }

@@ -856,7 +856,7 @@ fn along_all<T: Sample>(
     mut out: ArrayViewMut1<'_, T>,
     order: Order,
 ) -> bool {
-    if !ops[0].moves_only() && !finite(lane) {
+    if !ops[0].moves_only() && !finite(lane) || subnormal(ops[0], lane) {
         return false;
     }
     if let [op] = ops {
@@ -865,7 +865,7 @@ fn along_all<T: Sample>(
         let mut held = lane.to_owned();
         let mut next = held.clone();
         for (k, op) in ops.iter().enumerate() {
-            if k > 0 && !op.moves_only() && !finite(held.view()) {
+            if k > 0 && (!op.moves_only() && !finite(held.view()) || subnormal(op, held.view())) {
                 return false;
             }
             along(op, held.view(), next.view_mut(), order);
@@ -876,6 +876,17 @@ fn along_all<T: Sample>(
     // a roll after an op that may overflow checks nothing before it moves
     // the samples, so the lane is checked once all have run
     !ops.iter().any(|op| op.may_overflow()) || finite(out.view())
+}
+
+/// Whether a linear detrend meets a lane among the subnormal floats (its
+/// largest magnitude below the smallest normal over the epsilon), where
+/// rounding is absolute and the float64 fit leaves its bound: scipy's.
+fn subnormal<T: Sample>(op: &Along, lane: ArrayView1<'_, T>) -> bool {
+    if !matches!(op, Along::Detrend) {
+        return false;
+    }
+    let top = lane.iter().fold(T::zero(), |m, x| m.max(x.abs()));
+    top > T::zero() && top < T::min_positive_value() / T::epsilon()
 }
 
 /// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which
@@ -1090,10 +1101,11 @@ fn across<T: Sample>(x: &ArrayViewD<'_, T>, axis: usize, extreme: Extreme) -> Ar
         acc
     });
     let mut out = Vec::with_capacity(outer * inner);
-    for (o, mine) in parts.chunks(runs).enumerate() {
-        let mut acc = mine[0].clone();
-        for part in &mine[1..] {
-            extreme.into(&mut acc, part);
+    let mut parts = parts.into_iter();
+    for o in 0..outer {
+        let mut acc = parts.next().expect("a run per row");
+        for part in parts.by_ref().take(runs - 1) {
+            extreme.into(&mut acc, &part);
         }
         for (k, a) in acc.iter_mut().enumerate() {
             if *a == T::zero() || *a == extreme.start() {

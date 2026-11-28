@@ -10,7 +10,9 @@ use daso3_core::coords::select::{self, Bound as End, Chosen, Indexer};
 use daso3_core::coords::{change, query, seams, units};
 use daso3_core::error::{Arg, Error, Kind};
 use daso3_core::values::{Column, DType, Num};
-use pyo3::exceptions::{PyIndexError, PyTypeError};
+use pyo3::PyTraverseError;
+use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyInt, PyList, PySlice, PyTuple};
@@ -911,27 +913,38 @@ impl Coord {
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
         let (py, reverse) = (slf.py(), reverse.0);
         // the argsort numpy gives unordered labels, which the engine follows
-        let (argsort, sorted) =
-            if slf.get().inner.is_blank() || Coord::call(slf, |c| c.direction())? != 0 {
-                (none(py), None)
-            } else {
-                let labels = Coord::values(slf)?.into_bound(py);
-                let back = slice_out(
-                    py,
-                    Slice {
-                        step: Some(if reverse { -1 } else { 1 }),
-                        ..Slice::ALL
-                    },
-                )?;
-                let argsort = numpy(py)?
-                    .getattr("argsort")?
-                    .call1((&labels,))?
-                    .get_item(back)?;
-                let sorted = store_copy(&labels.get_item(&argsort)?)?;
-                (argsort, Some(sorted))
-            };
+        // object labels order as their twin orders them
+        let direction = match slf.get().objects() {
+            true => match (Coord::sorted(slf)?, Coord::reverse_sorted(slf)?) {
+                (true, _) => 1,
+                (_, true) => -1,
+                _ => 0,
+            },
+            false if slf.get().inner.is_blank() => 1,
+            false => Coord::call(slf, |c| c.direction())?,
+        };
+        let (argsort, sorted) = if direction != 0 {
+            (none(py), None)
+        } else {
+            let labels = Coord::values(slf)?.into_bound(py);
+            let back = slice_out(
+                py,
+                Slice {
+                    step: Some(if reverse { -1 } else { 1 }),
+                    ..Slice::ALL
+                },
+            )?;
+            let argsort = numpy(py)?
+                .getattr("argsort")?
+                .call1((&labels,))?
+                .get_item(back)?;
+            let sorted = store_copy(&labels.get_item(&argsort)?)?;
+            (argsort, Some(sorted))
+        };
         let limit = max_index_runs(py)?;
-        let (out, how) = Coord::call(slf, |c| request::sort(c, reverse, sorted, limit))?;
+        let (out, how) = Coord::call(slf, |c| {
+            request::sort(c, (reverse, direction), sorted, limit)
+        })?;
         let indexer = match how {
             Sorted::Same => slice_all(py)?,
             Sorted::Reversed => slice_out(
@@ -1225,10 +1238,18 @@ impl Coord {
         let py = slf.py();
         let theirs = other.is_instance(python!(py, "dascore.core.coords", "NumericCoord")?)?;
         if (other.cast::<Coord>().is_ok() || theirs)
-            && let Some(other) = Coord::other(other)?
+            && let Some(given) = Coord::other(other)?
         {
-            let other = &other.get().inner;
-            return Ok(obj(py, Coord::call(slf, |c| query::equal(c, other))?)?.unbind());
+            let inner = &given.get().inner;
+            return match Coord::call(slf, |c| query::equal(c, inner)) {
+                // labels the engine holds as values only compare as their
+                // twins compare them
+                Err(e) if e.is_instance_of::<PyNotImplementedError>(py) => {
+                    let same = Coord::twin(slf)?.eq(Coord::twin(&given)?)?;
+                    Ok(obj(py, same)?.unbind())
+                }
+                out => Ok(obj(py, out?)?.unbind()),
+            };
         }
         let coord = other.is_instance(python!(py, "dascore.core.coords", "BaseCoord")?)?;
         not_equal(other, coord)
@@ -1508,6 +1529,10 @@ impl Coord {
     /// Refused as dascore's frozen model refuses it.
     fn __setattr__(slf: &Bound<'_, Self>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         Coord::twin(slf)?.setattr(name, value)
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.twin.traverse(&visit)
     }
 }
 

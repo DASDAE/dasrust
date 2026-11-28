@@ -95,6 +95,13 @@ pub fn export<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyTuple>> {
     let bytes = dense
         .buffer
         .slice_with_length(dense.offset, n * dense.itemsize);
+    // NaT, numpy's missing time, is Arrow's null
+    let times = matches!(kind, DataType::Timestamp(..) | DataType::Duration(_));
+    let nulls = times
+        .then(|| bytes.typed_data::<i64>())
+        .filter(|ticks| ticks.contains(&i64::MIN))
+        .map(|ticks| BooleanBuffer::from_iter(ticks.iter().map(|&t| t != i64::MIN)));
+    let nullable = nulls.is_some();
     let values = match kind {
         DataType::Boolean => {
             let bits = BooleanBuffer::from_iter(bytes.as_slice().iter().map(|&b| b != 0));
@@ -104,15 +111,18 @@ pub fn export<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, PyTuple>> {
         }
         _ => ArrayData::builder(kind.clone()).len(n).add_buffer(bytes),
     };
-    let values = values.build().map_err(arrow_error)?;
+    let values = values
+        .null_bit_buffer(nulls.map(BooleanBuffer::into_inner))
+        .build()
+        .map_err(arrow_error)?;
     let shape = &dense.shape;
     let (field, data) = match shape.len() {
-        0 | 1 => (Field::new("", kind, false), values),
+        0 | 1 => (Field::new("", kind, nullable), values),
         _ => {
             let each: Vec<usize> = shape[1..].to_vec();
             let size = i32::try_from(each.iter().product::<usize>())
                 .map_err(|_| PyValueError::new_err("A tensor too large for Arrow."))?;
-            let list = DataType::new_fixed_size_list(kind.clone(), size, false);
+            let list = DataType::new_fixed_size_list(kind.clone(), size, nullable);
             let data = ArrayData::builder(list.clone())
                 .len(shape[0])
                 .add_child_data(values)

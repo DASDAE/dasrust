@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, float_of, items, need, text_of};
-use super::{Kernel, child, dtype_of, manager, members, read_numbers};
+use super::{Kernel, child, dtype_of, keyed_window, manager, members, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
@@ -675,22 +675,6 @@ fn g1(file: &File, ctx: &mut Ctx<'_>, mtx: bool) -> Result<Found> {
     })
 }
 
-/// A window of one named dataset as stored (`slice_dataset`).
-fn dataset_read(
-    file: &File,
-    path: &str,
-    windows: &[(u64, u64)],
-    dtype: &CoordDType,
-    out: &mut [u8],
-) -> Result<()> {
-    let data = file.obj(path)?.ok_or_else(|| Decline::new("no data"))?;
-    if dtype_of(&data)? != *dtype {
-        return declined("data of another dtype");
-    }
-    let (ds, info) = data.dataset().ok_or_else(|| Decline::new("a group"))?;
-    read::stored_window(file, ds, info, windows, out)
-}
-
 /// The Febus G1 BSL kernel.
 pub struct FebusBsl;
 
@@ -717,7 +701,7 @@ impl Kernel for FebusBsl {
         dtype: &CoordDType,
         out: &mut [u8],
     ) -> Result<()> {
-        dataset_read(file, "/bsl_data", windows, dtype, out)
+        keyed_window(file, "", "/bsl_data", windows, dtype, out)
     }
 }
 
@@ -747,7 +731,7 @@ impl Kernel for FebusMtx {
         dtype: &CoordDType,
         out: &mut [u8],
     ) -> Result<()> {
-        dataset_read(file, "/mtx", windows, dtype, out)
+        keyed_window(file, "", "/mtx", windows, dtype, out)
     }
 }
 
@@ -857,7 +841,7 @@ impl Kernel for FebusT1 {
         dtype: &CoordDType,
         out: &mut [u8],
     ) -> Result<()> {
-        dataset_read(file, "/Data/Temperature", windows, dtype, out)
+        keyed_window(file, "", "/Data/Temperature", windows, dtype, out)
     }
 }
 

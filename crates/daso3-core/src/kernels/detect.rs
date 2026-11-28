@@ -6,6 +6,8 @@
 //! recursion run eight lanes side by side, each window's sums from the
 //! first sample in turn, eight windows side by side.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis, Zip};
 
 use super::lanes::{Sample, all_finite, k_order, laid, lanes_into};
@@ -88,11 +90,16 @@ impl Kurtosis {
                 .collect(),
         };
         let mut out = laid::<f64>(x.shape(), &laid_as);
+        let refused = AtomicBool::new(false);
         match self.recursive {
             true => self.recursions(x, axis, &mut out),
-            false => lanes_into(x, &mut out, axis, |lane, out| self.windowed(lane, out)),
+            false => lanes_into(x, &mut out, axis, |lane, out| {
+                if !self.windowed(lane, out) {
+                    refused.store(true, Ordering::Relaxed);
+                }
+            }),
         }
-        Some(out)
+        (!refused.into_inner()).then_some(out)
     }
 
     /// The recursions, `SIDE` lanes side by side, each lane's variance as
@@ -119,7 +126,13 @@ impl Kurtosis {
     /// One lane's kurtosis of moving windows into `out`: the windows
     /// centred, clipped at the ends; their sums of the samples' powers from
     /// each window's first sample in turn, `SIDE` windows side by side.
-    fn windowed<T: Sample>(&self, lane: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, f64>) {
+    /// False where a variance's square underflows to zero, which numba's
+    /// division refuses with ZeroDivisionError: dascore's kernel then.
+    fn windowed<T: Sample>(
+        &self,
+        lane: ArrayView1<'_, T>,
+        mut out: ArrayViewMut1<'_, f64>,
+    ) -> bool {
         let n = lane.len();
         let x: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
         // numba's powers of a constant exponent: products, by squaring
@@ -152,12 +165,14 @@ impl Kurtosis {
                 let m1_4 = (m1 * m1) * (m1 * m1);
                 let mu4 = m4 - 4.0 * m1 * m3 + 6.0 * (m1 * m1) * m2 - 3.0 * m1_4;
                 out[i + k] = match mu2 > 0.0 {
+                    true if mu2 * mu2 == 0.0 => return false,
                     true => mu4 / (mu2 * mu2),
                     false => f64::NAN,
                 };
             }
             i += count;
         }
+        true
     }
 }
 

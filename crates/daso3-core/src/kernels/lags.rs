@@ -31,9 +31,11 @@ pub struct Lags {
     pub length: usize,
     /// The sources, by their index along `source_axis`.
     pub sources: Vec<usize>,
-    /// Each trace scaled to unit energy first: the step dascore scales
-    /// each spectrum by, which its energies are summed with.
-    pub normalize: Option<f64>,
+    /// Each trace scaled to unit energy first.
+    pub normalize: bool,
+    /// The step dascore scales each spectrum by, which its energies are
+    /// summed with and its products formed under.
+    pub step: f64,
     /// What the lags are scaled by: the step, where dascore does not divide
     /// it out; else one.
     pub scale: f64,
@@ -103,8 +105,10 @@ impl Lags {
                 input.fill(T::zero());
                 input[self.pad.0..self.pad.0 + n].copy_from_slice(lane);
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
-                if let Some(step) = self.normalize {
-                    unit_energy(out, m, order, step);
+                if self.normalize {
+                    unit_energy(out, m, order, self.step);
+                } else if !scaled_fits::<T>(out, self.step) {
+                    out.fill(Complex::new(T::nan(), T::nan()));
                 }
             },
         );
@@ -163,6 +167,18 @@ fn finite<T: Sample>(out: ArrayD<T>) -> Option<ArrayD<T>> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
+/// Whether dascore's spectrum times `step`, and its products with another
+/// of the same scale, stay among the normal floats (or are zero), as the
+/// engine, leaving the step out, assumes; else its lags underflow or
+/// overflow where the engine's do not, and the spectrum is NaN.
+fn scaled_fits<T: Sample>(spectrum: &[Complex<T>], step: f64) -> bool {
+    let peak = spectrum
+        .iter()
+        .fold(0.0, |a: f64, c| a.max(magnitude(*c).wide()));
+    let scaled = peak * step.abs();
+    peak == 0.0 || (T::narrow(scaled).is_normal() && T::narrow(scaled * scaled).is_normal())
+}
+
 /// `lane` times `norm` into `out`, rolled `shift` samples on (numpy's
 /// `roll`: sample i lands at i + shift, wrapped).
 fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, norm: T) {
@@ -195,7 +211,7 @@ fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, s
     let squared = step * step;
     let peak = powers.iter().fold(0.0, |a: f64, &b| a.max(b));
     let theirs = total * squared;
-    let fits = T::narrow(peak.sqrt() * step.abs()).is_finite()
+    let fits = (peak == 0.0 || T::narrow(peak.sqrt() * step.abs()).is_normal())
         && (2.0 * theirs).is_finite()
         && (total == 0.0 || theirs.is_normal())
         && (m as f64 * squared).is_normal();

@@ -3,6 +3,7 @@
 //! scalars are strong, Python ints and floats weak).
 
 use std::cmp::Ordering;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 
 use super::calendar;
@@ -12,12 +13,48 @@ use super::exact::{floor_div, int_ratio_to_f64};
 /// The integer numpy stores NaT as.
 pub const NAT: i64 = i64::MIN;
 
+/// Whether arithmetic wraps now: the innermost block's choice while any
+/// is open, else the process's setting.
 static WRAPPING: AtomicBool = AtomicBool::new(false);
 
+/// The process's setting, and the blocks open, each by its id, innermost
+/// last: a block closing takes only itself away, so blocks of several
+/// threads closing out of order leave the setting as it was.
+static SETTING: Mutex<(bool, Vec<(u64, bool)>)> = Mutex::new((false, Vec::new()));
+
+fn settled(setting: &(bool, Vec<(u64, bool)>)) {
+    let now = setting.1.last().map_or(setting.0, |&(_, wrap)| wrap);
+    WRAPPING.store(now, Atomic::Relaxed);
+}
+
+fn setting() -> std::sync::MutexGuard<'static, (bool, Vec<(u64, bool)>)> {
+    SETTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Set whether integer and time arithmetic wraps past its type, as
-/// numpy's does, instead of refusing; the setting before.
+/// numpy's does, instead of refusing, for the process; the setting before.
 pub fn set_wrapping(wrap: bool) -> bool {
-    WRAPPING.swap(wrap, Atomic::Relaxed)
+    let mut held = setting();
+    let before = std::mem::replace(&mut held.0, wrap);
+    settled(&held);
+    before
+}
+
+/// Open a block of code wrapping (or refusing) as `wrap` says, by an id
+/// its closing names.
+pub fn open_wrapping(id: u64, wrap: bool) {
+    let mut held = setting();
+    held.1.push((id, wrap));
+    settled(&held);
+}
+
+/// Close the block opened by `id`.
+pub fn close_wrapping(id: u64) {
+    let mut held = setting();
+    if let Some(at) = held.1.iter().rposition(|&(open, _)| open == id) {
+        held.1.remove(at);
+    }
+    settled(&held);
 }
 
 /// The exact result where it fits, else the wrapped one where wrapping is
@@ -97,7 +134,6 @@ pub enum Op {
     Sub,
     Mul,
     Div,
-    FloorDiv,
 }
 
 impl Op {
@@ -107,7 +143,6 @@ impl Op {
             Op::Sub => "subtract",
             Op::Mul => "multiply",
             Op::Div => "divide",
-            Op::FloorDiv => "floor_divide",
         }
     }
 }
@@ -310,10 +345,6 @@ impl Num {
         Ok(self.cast(ty))
     }
 
-    pub fn floor_div(self, other: Num) -> Result<Num, NumError> {
-        self.binary(other, Op::FloorDiv)
-    }
-
     fn negated(self) -> Num {
         match self {
             Num::Bool(b) => Num::Bool(!b),
@@ -371,8 +402,6 @@ impl Num {
                     Op::Add => (x.checked_add(y), x.wrapping_add(y)),
                     Op::Sub => (x.checked_sub(y), x.wrapping_sub(y)),
                     Op::Mul => (x.checked_mul(y), x.wrapping_mul(y)),
-                    Op::FloorDiv if y == 0 => (Some(0), 0),
-                    Op::FloorDiv => (Some(floor_div(x, y)), floor_div(x, y)),
                     Op::Div => unreachable!("integer division is computed in floats"),
                 };
                 let exact = exact.filter(|v| t.holds(*v));
@@ -383,7 +412,7 @@ impl Num {
             }
             (Num::Float(x, t), Num::Float(y, _)) => Num::Float(float_op(x, y, op), t),
             (Num::PyFloat(x), Num::PyFloat(y)) => {
-                if matches!(op, Op::Div | Op::FloorDiv) && y == 0.0 {
+                if op == Op::Div && y == 0.0 {
                     return Err(NumError::ZeroDivision("float division by zero"));
                 }
                 Num::PyFloat(float_op(x, y, op))
@@ -401,7 +430,7 @@ impl Num {
                     Op::Add if ta.delta || tb.delta => ta.delta && tb.delta,
                     Op::Sub if ta.delta && !tb.delta => return Ok(None),
                     Op::Sub => ta.delta || !tb.delta,
-                    Op::Div | Op::FloorDiv if ta.delta && tb.delta => true,
+                    Op::Div if ta.delta && tb.delta => true,
                     _ => return Ok(None),
                 };
                 // years or months added to an instant of a fixed unit
@@ -423,11 +452,6 @@ impl Num {
                 let null = x == NAT || y == NAT;
                 Some(match op {
                     Op::Div => Num::f64(if null { f64::NAN } else { x as f64 / y as f64 }),
-                    Op::FloorDiv => Num::i64(if null || y == 0 {
-                        0
-                    } else {
-                        floor_div(x as i128, y as i128) as i64
-                    }),
                     _ => {
                         let ty = common.with_delta(delta);
                         let value = match null {
@@ -490,15 +514,6 @@ impl Num {
                             NAT
                         } else {
                             float_ticks(quotient, op, t)?
-                        };
-                        Some(Num::Time(value, t))
-                    }
-                    (Op::FloorDiv, Some(v)) if t.delta && time_first => {
-                        let v = int64(v)?;
-                        let value = if a == NAT || v == 0 {
-                            NAT
-                        } else {
-                            floor_div(a as i128, v as i128) as i64
                         };
                         Some(Num::Time(value, t))
                     }
@@ -705,31 +720,13 @@ where
     F: std::ops::Add<Output = F>
         + std::ops::Sub<Output = F>
         + std::ops::Mul<Output = F>
-        + std::ops::Div<Output = F>
-        + FloorFloat,
+        + std::ops::Div<Output = F>,
 {
     match op {
         Op::Add => x + y,
         Op::Sub => x - y,
         Op::Mul => x * y,
         Op::Div => x / y,
-        Op::FloorDiv => (x / y).floor_f(),
-    }
-}
-
-trait FloorFloat: Copy {
-    fn floor_f(self) -> Self;
-}
-
-impl FloorFloat for f64 {
-    fn floor_f(self) -> f64 {
-        self.floor()
-    }
-}
-
-impl FloorFloat for f32 {
-    fn floor_f(self) -> f32 {
-        self.floor()
     }
 }
 
@@ -744,10 +741,6 @@ fn python_int(a: i128, b: i128, op: Op) -> Result<Num, NumError> {
         Op::Mul => Num::PyInt(a.checked_mul(b).ok_or(overflow)?),
         Op::Div if b == 0 => return Err(NumError::ZeroDivision("division by zero")),
         Op::Div => Num::PyFloat(int_ratio_to_f64(a, b)),
-        Op::FloorDiv if b == 0 => {
-            return Err(NumError::ZeroDivision("integer division or modulo by zero"));
-        }
-        Op::FloorDiv => Num::PyInt(floor_div(a, b)),
     })
 }
 

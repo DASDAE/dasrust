@@ -20,9 +20,8 @@ pub fn concat(coords: &[Arc<NumericCoord>]) -> Result<Arc<NumericCoord>> {
         ));
     }
     check_concat(coords)?;
-    let multi: Vec<&Arc<NumericCoord>> =
-        coords.iter().filter(|c| c.len().unwrap_or(0) > 1).collect();
-    let ascending = match multi.first() {
+    let multi = coords.iter().find(|c| c.len().unwrap_or(0) > 1);
+    let ascending = match multi {
         Some(c) => c.sorted()?,
         None => {
             let (first, last) = (coords[0].min()?, coords[coords.len() - 1].min()?);

@@ -11,25 +11,36 @@ use daso3_core::index::records::{Attr, Value};
 use daso3_core::io::kernels::found::Make;
 use daso3_core::relation::Kind;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
 /// The warnings a Python call gave, held: each one's category and message.
 pub type Warnings = Vec<(Py<PyAny>, Py<PyAny>)>;
 
-/// `f()`'s result and the warnings it gave, held rather than shown.
+/// `f()`'s result and the warnings it gave, held rather than shown. The
+/// caller's filters apply as `f` warns, so a warning they ignore is not
+/// held and one they make an error is raised. `catch_warnings` swaps the
+/// process's warning state, so one thread holds at a time: two holding at
+/// once would each restore the other's state.
 pub fn holding<'py, T>(
     py: Python<'py>,
     f: impl FnOnce() -> PyResult<T>,
 ) -> PyResult<(T, Warnings)> {
+    static ONE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let one = ONE.get_or_try_init(py, || {
+        python!(py, "threading", "RLock")?
+            .call0()
+            .map(Bound::unbind)
+    })?;
     let warnings = py.import("warnings")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("record", true)?;
-    let catcher = warnings.call_method("catch_warnings", (), Some(&kwargs))?;
-    // the result is held through the exit, so the warnings are read either way
-    let (out, caught) = crate::py::within(&catcher, |caught| {
-        warnings.call_method1("simplefilter", ("always",))?;
-        Ok((f(), caught.clone()))
-    })?;
+    let caught = crate::py::within(one.bind(py), |_| {
+        let catcher = warnings.call_method("catch_warnings", (), Some(&kwargs))?;
+        // the result is held through the exit, so the warnings are read either way
+        crate::py::within(&catcher, |caught| Ok((f(), caught.clone())))
+    });
+    let (out, caught) = caught?;
     let held = caught
         .try_iter()?
         .map(|w| {
@@ -69,7 +80,7 @@ pub type Validated<'py> = (Bound<'py, PyDict>, Warnings);
 /// `TypeAdapter(list[cls])`, the validator and serializer of lists of an
 /// attrs class, made once per class for the process.
 pub fn adapter<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    static MADE: pyo3::sync::PyOnceLock<Py<PyDict>> = pyo3::sync::PyOnceLock::new();
+    static MADE: PyOnceLock<Py<PyDict>> = PyOnceLock::new();
     let py = cls.py();
     let made = MADE.get_or_init(py, || PyDict::new(py).unbind()).bind(py);
     if let Some(found) = made.get_item(cls)? {

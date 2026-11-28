@@ -573,9 +573,10 @@ fn kernel_made<'py>(
         }
         Ok(Some(out))
     })();
-    // dascore's reader raises on what does not convert: its error is its own
-    match made {
-        Ok(Some(out)) => Ok(Some((out, held))),
+    // dascore's reader raises on what does not convert: its error is its
+    // own; an interrupt is no failure to convert, and is raised
+    match passed(py, made)? {
+        Some(Some(out)) => Ok(Some((out, held))),
         _ => Ok(None),
     }
 }

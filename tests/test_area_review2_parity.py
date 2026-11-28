@@ -94,6 +94,25 @@ class TestTextDimension:
         """So does a fill."""
         both(lambda dc: len(self._spool(dc).fill_gaps("x")))
 
+    @pytest.mark.parametrize("first", ["text", "numbers"])
+    def test_text_among_other_labels(self, first):
+        """Text among number or time labels is dascore's ValueError, its
+        frame casting the text to float.
+        """
+
+        def chunk(dc):
+            labels = {"text": ["q", "r"], "numbers": [5.0, 6.0]}
+            order = [first, *(k for k in labels if k != first)]
+            made = [
+                dc.Patch(data=np.arange(2), coords={"x": labels[k]}, dims=("x",))
+                for k in order
+            ]
+            times = np.datetime64("2020-01-01") + np.arange(2) * np.timedelta64(1, "s")
+            made.append(dc.Patch(data=np.arange(2), coords={"x": times}, dims=("x",)))
+            return dc.spool(made).chunk(x=None)
+
+        both(chunk)
+
 
 class TestUnknownUnits:
     """Units of a coordinate the manager lacks raise KeyError."""

@@ -54,27 +54,20 @@ fn strings(file: &File, path: &str) -> Result<Vec<String>> {
     if info.shape.len() != 1 {
         return declined("names that are not one-dimensional");
     }
-    let raw: Vec<Vec<u8>> = match info.elem {
-        Elem::Vlen => ds
-            .read_strings()?
-            .into_iter()
-            .map(String::into_bytes)
-            .collect(),
+    match info.elem {
+        Elem::Vlen => Ok(ds.read_strings()?),
         Elem::Fixed(width, padding) => {
             let bytes = ds.read_raw_bytes()?;
             if width == 0 {
                 return declined("names of no width");
             }
-            bytes
-                .chunks_exact(width)
-                .map(|b| values::fixed_bytes(b, padding))
+            let text = |b| String::from_utf8(values::fixed_bytes(b, padding));
+            (bytes.chunks_exact(width))
+                .map(|b| text(b).map_err(|_| Decline::new("names that are not UTF-8")))
                 .collect()
         }
-        _ => return declined("names of another type"),
-    };
-    raw.into_iter()
-        .map(|b| String::from_utf8(b).map_err(|_| Decline::new("names that are not UTF-8")))
-        .collect()
+        _ => declined("names of another type"),
+    }
 }
 
 /// One dimension's range: its step, and its first and last index.

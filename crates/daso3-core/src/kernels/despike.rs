@@ -91,8 +91,7 @@ impl Hampel {
                 out.assign(x);
                 for (d, &size) in sizes.iter().enumerate() {
                     if let Some(median) = self.axis_median(d) {
-                        let held = out.clone();
-                        median.write_to(&held.view(), out.view_mut());
+                        out = median.filtered(&out.view())?;
                     } else if *trailing && size > 1 {
                         trailing_medians(&mut out.view_mut(), d, size);
                     }

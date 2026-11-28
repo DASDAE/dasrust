@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use daso3_core::pool::{self, locked};
-use daso3_core::values::num::set_wrapping;
+use daso3_core::values::num::{close_wrapping, open_wrapping, set_wrapping};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -53,8 +53,12 @@ pub fn set_integer_wrapping(enabled: bool) -> bool {
 #[pyclass(frozen, module = "daso3._engine", name = "integer_wrapping")]
 pub struct IntegerWrapping {
     on: bool,
-    before: Mutex<Vec<bool>>,
+    /// The ids of the blocks it opened, innermost last.
+    open: Mutex<Vec<u64>>,
 }
+
+/// The next block's id.
+static BLOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[pymethods]
 impl IntegerWrapping {
@@ -63,13 +67,14 @@ impl IntegerWrapping {
     fn new(enabled: bool) -> IntegerWrapping {
         IntegerWrapping {
             on: enabled,
-            before: Mutex::new(vec![]),
+            open: Mutex::new(vec![]),
         }
     }
 
     fn __enter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
-        let before = set_wrapping(slf.get().on);
-        locked(&slf.get().before).push(before);
+        let id = BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        open_wrapping(id, slf.get().on);
+        locked(&slf.get().open).push(id);
         slf
     }
 
@@ -79,8 +84,8 @@ impl IntegerWrapping {
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> bool {
-        if let Some(before) = locked(&self.before).pop() {
-            set_wrapping(before);
+        if let Some(id) = locked(&self.open).pop() {
+            close_wrapping(id);
         }
         false
     }

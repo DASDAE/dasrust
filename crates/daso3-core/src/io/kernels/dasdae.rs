@@ -386,8 +386,12 @@ fn node_step(attrs: &Attrs) -> Result<Option<Num>> {
     if !truthy(attrs, "step_is_timedelta64")? {
         return Ok(Some(step));
     }
+    // one past an int64 is no duration: dascore's reader raises
     match step {
-        Num::Int(v, _) => Ok(Some(Num::Time(v as i64, TimeTy::ns(true)))),
+        Num::Int(v, _) => match i64::try_from(v) {
+            Ok(v) => Ok(Some(Num::Time(v, TimeTy::ns(true)))),
+            Err(_) => declined("a time step past an int64"),
+        },
         _ => declined("a time step that is not whole"),
     }
 }
@@ -510,13 +514,18 @@ fn grid_fields(attrs: &Attrs, units: Option<Arc<str>>) -> Result<Coord> {
     let Some(dtype) = DType::named(&name) else {
         return declined("a range of a dtype not read natively");
     };
+    // the byte order the writer stated, which the coordinate keeps
+    let big_endian = DType::parse(&name).is_some_and(|(_, big)| big);
     let Some(ty) = dtype.num_ty() else {
         return declined("a range of a dtype that holds no numbers");
     };
     let start = number(attrs, "start")?.cast(ty);
     let length = int(attrs, "length")?;
     let shape = vec![usize::try_from(length).map_err(|_| Decline::new("a negative length"))?];
-    let cdtype = CoordDType::native(dtype.clone());
+    let cdtype = CoordDType {
+        dtype: dtype.clone(),
+        big_endian,
+    };
     if attrs.contains_key("step_numerator") {
         let terms = (
             int(attrs, "step_numerator")?,

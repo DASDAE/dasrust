@@ -1066,21 +1066,23 @@ pub fn load_output<'py>(
     // members the rows describe merge from the rows, as dascore's do; a
     // backend which reads its own way is handed each member's window
     let own = super::backend::reads_its_own_way(py)?;
-    if !own && let Some(merged) = super::indexed::merged(py, planned, output)? {
+    let mut learned = vec![];
+    if !own && let Some(merged) = super::indexed::merged(py, planned, output, &mut learned)? {
         return on_grid(py, &planned.plan, output, merged);
     }
-    assembled(py, planned, output, true, None)
+    assembled(py, planned, output, true, (None, learned))
 }
 
 /// Output `output`'s members loaded and merged (those `keep` marks, where
-/// given), put on the stretch's grid where `regrid`, unless a member's
-/// file changed since planning, whose samples keep their own labels.
+/// given; the first members already loaded, where `learned` holds them),
+/// put on the stretch's grid where `regrid`, unless a member's file changed
+/// since planning, whose samples keep their own labels.
 pub(super) fn assembled<'py>(
     py: Python<'py>,
     planned: &Planned,
     output: usize,
     regrid: bool,
-    keep: Option<&[bool]>,
+    (keep, learned): (Option<&[bool]>, Vec<Bound<'py, PyAny>>),
 ) -> PyResult<Bound<'py, PyAny>> {
     let plan = &planned.plan;
     let regrid = regrid
@@ -1093,7 +1095,7 @@ pub(super) fn assembled<'py>(
     let members = &plan.members[output];
     let quantity = python!(py, "dascore.units", "get_quantity")?;
     let kept = |k: &usize| keep.is_none_or(|x| x[*k]);
-    let mut patches = loaded(py, planned, output, None, keep)?;
+    let mut patches = loaded(py, planned, output, None, (keep, learned))?;
     if plan.mode == Mode::Concat {
         return concatenated(py, plan, patches);
     }
@@ -1137,15 +1139,16 @@ pub(super) fn assembled<'py>(
 
 /// The members of output `output`, each loaded as dascore's assembler
 /// loads it (`_load_trimmed_patch`): read under the plan's selections, put
-/// in the plan's units and cut to its window. With `coords`, a member that
-/// is another plan's output is its coordinates alone, as planning recovers
-/// them, projected to the name given (`_source_manager`).
+/// in the plan's units and cut to its window; the first read already where
+/// `learned` holds them. With `coords`, a member that is another plan's
+/// output is its coordinates alone, as planning recovers them, projected to
+/// the name given (`_source_manager`).
 fn loaded<'py>(
     py: Python<'py>,
     planned: &Planned,
     output: usize,
     coords: Option<Option<&str>>,
-    keep: Option<&[bool]>,
+    (keep, learned): (Option<&[bool]>, Vec<Bound<'py, PyAny>>),
 ) -> PyResult<Vec<Bound<'py, PyAny>>> {
     let plan = &planned.plan;
     let dim = &plan.dim;
@@ -1153,6 +1156,7 @@ fn loaded<'py>(
     let quantity = python!(py, "dascore.units", "get_quantity")?;
     let local = !plan.raw && parent.local(py)?;
     let mut patches = vec![];
+    let mut learned = learned.into_iter();
     for (k, m) in plan.members[output].iter().enumerate() {
         if keep.is_some_and(|x| !x[k]) {
             continue;
@@ -1187,7 +1191,10 @@ fn loaded<'py>(
                 let held = super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?;
                 super::load::exact(py, held, parent.residuals.bind(py).as_any())?
             }
-            None => super::load::patch(py, parent, &plan.rows, m.row)?,
+            None => match learned.next() {
+                Some(read) => read,
+                None => super::load::patch(py, parent, &plan.rows, m.row)?,
+            },
         };
         patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
         // a piece is cut on the other dimensions its windows bound, where
@@ -1322,7 +1329,13 @@ fn output_coord<'py>(
         return manager.call1((given, PyTuple::new(py, [dim])?)).map(Some);
     }
     let mut managers = vec![];
-    for patch in loaded(py, planned, output, Some(projected.then_some(dim)), None)? {
+    for patch in loaded(
+        py,
+        planned,
+        output,
+        Some(projected.then_some(dim)),
+        (None, vec![]),
+    )? {
         let Some(coords) = alone(py, patch.getattr("coords")?, projected.then_some(dim))? else {
             return Ok(None);
         };

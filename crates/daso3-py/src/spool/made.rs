@@ -163,6 +163,13 @@ impl<'a> Row<'a> {
         }))
     }
 
+    /// Whether the row's file is still what its row measured (the stat
+    /// check, as the fill makes it).
+    pub fn unchanged(&self, py: Python<'_>) -> PyResult<bool> {
+        let (mtime_ns, size) = (self.stat.mtime_ns, self.stat.size as i64);
+        super::indexed::unchanged(py, &self.path, mtime_ns, size)
+    }
+
     /// The row's id in its base.
     fn id(&self) -> i64 {
         self.rel.rows.patch_row.value(self.i)
@@ -227,6 +234,19 @@ impl Runs {
     }
 }
 
+/// Whether a row's run is decided: its rows made, or read from their files.
+pub fn decided(runs: &Runs, row: &Row<'_>) -> bool {
+    matches!(runs.get(&row.run), Some(Made::Kept(_) | Made::File))
+}
+
+/// The template a row's run is made with, where it is kept.
+pub fn kept(runs: &Runs, row: &Row<'_>) -> Option<Arc<Template>> {
+    match runs.get(&row.run) {
+        Some(Made::Kept(t)) => Some(t),
+        _ => None,
+    }
+}
+
 /// The patch of a row whose run is kept, made from its row and cut to
 /// `trim` as its read is; None where its file is read.
 pub fn patch<'py>(
@@ -238,9 +258,7 @@ pub fn patch<'py>(
     let Some(Made::Kept(template)) = runs.get(&row.run) else {
         return Ok(None);
     };
-    let unchanged =
-        super::indexed::unchanged(py, &row.path, row.stat.mtime_ns, row.stat.size as i64)?;
-    if !unchanged {
+    if !row.unchanged(py)? {
         return Ok(None);
     }
     match row::under(py, row.max_shift, || parts(py, &template, row, trim))? {
@@ -340,14 +358,18 @@ fn template<'py>(
     }))
 }
 
-/// The coordinates, attrs and source of `row`'s patch made with its run's
-/// template, cut to `trim`; None where the row cannot state them.
-fn parts<'py>(
-    py: Python<'py>,
-    t: &Template,
-    row: &Row<'_>,
-    trim: &Bound<'py, PyDict>,
-) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
+/// Where a row's read is from, and the ids it gives (`_stamp_source_ids`).
+pub struct Placed {
+    pub ids: Ids,
+    reader: (String, String),
+    place: stamp::Place,
+    source_key: String,
+}
+
+/// A row's place and ids with its run's template; None where ids are off,
+/// the reader is not a kernel's, or the place no longer hashes to the row's
+/// ids.
+pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Placed>> {
     let ids_on = python!(py, "dascore.utils.identity", "ids_enabled")?
         .call0()?
         .is_truthy()?;
@@ -357,14 +379,10 @@ fn parts<'py>(
     if !ids_on || !crate::io::kernel_io(&io)? {
         return Ok(None);
     }
-    let Some(manager) = coords(py, t, row)? else {
-        return Ok(None);
-    };
-    let (name, version): (String, String) = (
+    let reader: (String, String) = (
         io.getattr("name")?.extract()?,
         io.getattr("version")?.extract()?,
     );
-    let reader = (name.as_str(), version.as_str());
     // the read's key and ordinal for its ids, and its source's key
     let (key, at, source_key) = match row.key {
         "" => (t.key.as_str(), 0, t.key.as_str()),
@@ -380,12 +398,35 @@ fn parts<'py>(
     };
     let snap = crate::io::ingest::snap_names(&crate::io::eligible::default_snap(&io)?)?;
     let at = (at, (&snap, &snap), row.max_shift);
-    let ids = stamp::ids(&place, reader, key, &stamp::Stated::default(), at);
+    let named = (reader.0.as_str(), reader.1.as_str());
+    let ids = stamp::ids(&place, named, key, &stamp::Stated::default(), at);
     let stated = (row.text("origin_id"), row.text("data_id"));
     if stated != (Some(ids.origin_id.as_str()), Some(ids.data_id.as_str())) {
         return Ok(None);
     }
-    let Some(attrs) = attrs(py, t, row, &ids)? else {
+    Ok(Some(Placed {
+        ids,
+        reader,
+        place,
+        source_key: source_key.to_string(),
+    }))
+}
+
+/// The coordinates, attrs and source of `row`'s patch made with its run's
+/// template, cut to `trim`; None where the row cannot state them.
+fn parts<'py>(
+    py: Python<'py>,
+    t: &Template,
+    row: &Row<'_>,
+    trim: &Bound<'py, PyDict>,
+) -> PyResult<Option<[Bound<'py, PyAny>; 3]>> {
+    let Some(placed) = placed(py, t, row)? else {
+        return Ok(None);
+    };
+    let Some(manager) = coords(py, t, row)? else {
+        return Ok(None);
+    };
+    let Some(attrs) = attrs(py, t, row, &placed.ids)? else {
         return Ok(None);
     };
     let shape: Vec<i64> = match manager.shape() {
@@ -398,7 +439,7 @@ fn parts<'py>(
     };
     let path = match Path::new(&row.shown).is_absolute() {
         true => row.shown.clone(),
-        false => place.path,
+        false => placed.place.path,
     };
     let r = &row.rel.rows;
     let dtype = r.dtype.is_valid(row.i).then(|| r.dtype.value(row.i));
@@ -420,7 +461,8 @@ fn parts<'py>(
             extent,
         )
     });
-    let named = Named::Dataset(source_key.to_string(), layout);
+    let named = Named::Dataset(placed.source_key, layout);
+    let reader = (placed.reader.0.as_str(), placed.reader.1.as_str());
     let source = stamp::source(
         py,
         (row.stat, reader),
@@ -428,14 +470,14 @@ fn parts<'py>(
         &named,
         (0, 1),
         (&shape, &dtype),
-        &ids.data_id,
+        &placed.ids.data_id,
     )?;
     row::cut_to(py, [coords, attrs, source], &queries)
 }
 
 /// The row's coordinates in the read's order; None where one does not
 /// rebuild from its def.
-fn coords(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<CoordManager>> {
+pub fn coords(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<CoordManager>> {
     let (rel, i) = (row.rel, row.i);
     let held = rel.coords.iter().filter(|c| c.held(i)).count();
     if held != t.coords.len() {
@@ -489,7 +531,7 @@ fn coords(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<CoordM
 
 /// The row's attrs and ids, each value of the type the run's read gives
 /// it, validated by the read's class; None where the read gave one no type.
-fn attrs<'py>(
+pub fn attrs<'py>(
     py: Python<'py>,
     t: &Template,
     row: &Row<'_>,

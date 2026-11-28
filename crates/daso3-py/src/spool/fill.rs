@@ -196,7 +196,7 @@ pub fn load<'py>(
     // a sample read beside a window inside a gap is no sample of it, so it
     // is placed by position, not relabelled
     let one = !grid.is_none() && grid.len()? == 1;
-    let mut patch = assembled(py, planned, output, !one, keep.as_deref())?;
+    let mut patch = assembled(py, planned, output, !one, (keep.as_deref(), vec![]))?;
     let lazy = py.get_type::<crate::lazy::LazyArray>();
     if patch.getattr("data")?.is_instance(&lazy)? {
         let coord = patch.call_method1("get_coord", (dim,))?;

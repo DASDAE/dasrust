@@ -9,13 +9,13 @@ use daso3_core::kernels::count;
 use daso3_core::kernels::dense::Dense;
 use daso3_core::kernels::ops::{Float, Step};
 use daso3_core::lazy::recipe::Recipe;
-use numpy::{PyArrayDescr, PyArrayDescrMethods};
+use numpy::PyArrayDescr;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 use super::Array;
 use super::bridge::Bridge;
-use super::kernels::{dtype_of, float_of};
+use super::kernels::{dtype_of, float_in, float_of};
 
 /// What a chain starts from.
 pub enum Origin {
@@ -61,13 +61,8 @@ impl Pending {
     pub fn of_recipe(py: Python<'_>, recipe: Recipe) -> PyResult<Array> {
         let descr = crate::convert::dtype_out(py, recipe.dtype())?.cast_into::<PyArrayDescr>()?;
         let dims: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
-        let float = match (descr.kind(), descr.itemsize(), descr.byteorder() != b'>') {
-            (b'f', 4, true) => Some(Float::F32),
-            (b'f', 8, true) => Some(Float::F64),
-            _ => None,
-        };
         Ok(Array::of_pending(
-            Pending::new(Origin::Recipe(recipe), float),
+            Pending::new(Origin::Recipe(recipe), float_in(&descr)),
             dims,
             descr,
         ))

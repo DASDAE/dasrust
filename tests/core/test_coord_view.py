@@ -95,12 +95,14 @@ class TestConversion:
         made = run(dascore.get_coord_manager, {"x": actual}, dims=("x",))
         assert_same(want, made, provenance=False)
 
-    def test_borrows_labels(self):
-        """A converted coordinate reads dascore's stored array, not a copy."""
+    def test_copies_labels(self):
+        """A converted coordinate copies dascore's stored array, which
+        dascore's own references could make writable again.
+        """
         coord = dascore.core.get_coord(data=np.array([3.0, 1.0, 2.0]))
         out = daso3.core.get_coord(data=coord)
         (array,) = coord.sources.values()
-        assert np.shares_memory(out.values, array)
+        assert not np.shares_memory(out.values, array)
 
 
 class TestDascorePatch:

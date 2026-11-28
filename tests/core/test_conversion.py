@@ -1,4 +1,8 @@
-"""dascore's patches, managers and coordinates become daso3's without copying."""
+"""
+dascore's patches, managers and coordinates become daso3's without copying,
+but for stored labels, which another reference to dascore's arrays could
+write (docs/design/coordinates.md §5).
+"""
 
 import dascore
 import numpy as np
@@ -29,7 +33,7 @@ def _trusted(ident: str):
 
 
 class TestNothingCopied:
-    """Data, attrs, source and labels are the dascore objects' own."""
+    """Data, attrs and source are the dascore objects' own; labels match."""
 
     def test_patch(self):
         """A patch keeps its data, attrs and source by reference."""
@@ -41,7 +45,7 @@ class TestNothingCopied:
 
     @pytest.mark.parametrize("name", ["lat", "time", "names"])
     def test_coordinates(self, name):
-        """Stored labels are dascore's arrays; a grid's ids and labels match."""
+        """Stored labels are copies of dascore's; ids and labels match."""
         patch = _patch()
         theirs, ours = (
             patch.get_coord(name),
@@ -49,7 +53,7 @@ class TestNothingCopied:
         )
         assert ours.data_id == theirs.data_id
         if name == "lat":
-            assert np.shares_memory(ours.values, theirs.values)
+            assert not np.shares_memory(ours.values, theirs.values)
         assert np.array_equal(ours.values, theirs.values)
 
     def test_ids_are_trusted(self):

@@ -123,12 +123,10 @@ impl Kurtosis {
         let n = lane.len();
         let x: Vec<f64> = lane.iter().map(|v| v.wide()).collect();
         // numba's powers of a constant exponent: products, by squaring
-        let powers: [Vec<f64>; 4] = [
-            x.clone(),
-            x.iter().map(|v| v * v).collect(),
-            x.iter().map(|v| v * (v * v)).collect(),
-            x.iter().map(|v| (v * v) * (v * v)).collect(),
-        ];
+        let squares = x.iter().map(|v| v * v).collect();
+        let cubes = x.iter().map(|v| v * (v * v)).collect();
+        let fourths = x.iter().map(|v| (v * v) * (v * v)).collect();
+        let powers: [Vec<f64>; 4] = [x, squares, cubes, fourths];
         let left = self.window / 2;
         let right = self.window - left;
         let span = |i: usize| (i.saturating_sub(left), (i + right).min(n));

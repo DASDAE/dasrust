@@ -53,16 +53,28 @@ pub fn plan_units<'a>(
     stored: &HashMap<Key, Option<String>>,
     host: &mut dyn Host,
 ) -> Result<UnitPlan> {
+    let units = attrs
+        .into_iter()
+        .map(|a| ((a.name.clone(), a.kind), a.units.clone()));
+    plan_keyed(units, stored, host)
+}
+
+/// Plan the units columns are given in (each column's key and units, in
+/// order) as `plan_units` plans attrs'.
+pub fn plan_keyed(
+    units: impl IntoIterator<Item = (Key, Option<String>)>,
+    stored: &HashMap<Key, Option<String>>,
+    host: &mut dyn Host,
+) -> Result<UnitPlan> {
     let mut order: Vec<Key> = vec![];
     let mut seen: HashMap<Key, HashSet<Option<String>>> = HashMap::new();
-    for a in attrs {
-        let key = (a.name.clone(), a.kind);
+    for (key, unit) in units {
         seen.entry(key.clone())
             .or_insert_with(|| {
                 order.push(key);
                 HashSet::new()
             })
-            .insert(a.units.clone());
+            .insert(unit);
     }
     let mut plan = UnitPlan::default();
     for key in order {

@@ -116,14 +116,25 @@ impl StringCoord {
         array: &Bound<'py, PyAny>,
     ) -> PyResult<(Py<PyAny>, Bound<'py, PyAny>)> {
         let py = slf.py();
-        let flat = numpy(py)?
+        let np = numpy(py)?;
+        let flat = np
             .getattr("asarray")?
             .call1((array,))?
             .call_method0("ravel")?;
-        let probes: Vec<Vec<u8>> = flat
-            .try_iter()?
-            .map(|x| label(&x?.str()?))
-            .collect::<PyResult<_>>()?;
+        let kind: String = flat.getattr("dtype")?.getattr("kind")?.extract()?;
+        if !matches!(kind.as_str(), "U" | "O") {
+            // numpy's isin, as dascore's: other dtypes meet text by a rule
+            // that turns on their length
+            let mask = np.getattr("isin")?.call1((slf.get().values(py)?, flat))?;
+            return Ok((StringCoord::__getitem__(slf, &mask)?, mask));
+        }
+        // text alone equals a label, as numpy compares them
+        let mut probes: Vec<Vec<u8>> = vec![];
+        for x in flat.try_iter()? {
+            if let Ok(text) = x?.cast_into::<PyString>() {
+                probes.push(label(&text)?);
+            }
+        }
         let mask = slf.get().run(py, |c| c.isin(&probes))?;
         let mask = flat_out(py, &Column::bools(mask))?;
         let mask = mask.call_method1("reshape", (PyTuple::new(py, slf.get().inner.shape())?,))?;

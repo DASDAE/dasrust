@@ -10,7 +10,7 @@ use crate::ids::{Json, hash_array};
 
 /// Immutable bytes a store reads: its own copy, or a buffer it borrows (a
 /// read-only numpy array the bindings keep alive, which they can ask back
-/// for through `as_any`), so converting labels that already have an id
+/// for through `as_any`), so converting labels the engine already holds
 /// copies nothing.
 ///
 /// # Safety
@@ -34,6 +34,14 @@ use crate::ids::{Json, hash_array};
 pub unsafe trait Held: Send + Sync + 'static {
     fn bytes(&self) -> &[u8];
     fn as_any(&self) -> &dyn Any;
+
+    /// An object array's items at C-order positions `flat`, an array of
+    /// `shape`, as a store: the engine reads no bytes of objects, so what
+    /// holds them takes them. None for any other array.
+    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<Store> {
+        let _ = (flat, shape);
+        None
+    }
 }
 
 pub type Buffer = Arc<dyn Held>;

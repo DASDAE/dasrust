@@ -31,7 +31,10 @@ pub fn numpy(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
         .map(|m| m.bind(py))
 }
 
-/// Read-only numpy bytes a store borrows; the array stays alive with it.
+/// Read-only numpy bytes a store borrows, which nothing writes: a copy
+/// only the holder holds, a view of the engine's own bytes, or objects,
+/// whose bytes the engine never reads (`store_borrow`). The array stays
+/// alive with it.
 pub struct Holder {
     pub array: Py<PyAny>,
     ptr: *const u8,
@@ -43,8 +46,8 @@ pub struct Holder {
 unsafe impl Send for Holder {}
 unsafe impl Sync for Holder {}
 
-// SAFETY: the array is C-contiguous and read-only, and `array` keeps it
-// alive at its address.
+// SAFETY: the array is C-contiguous and read-only, its bytes written by
+// nothing (see `Holder`), and `array` keeps it alive at its address.
 unsafe impl Held for Holder {
     fn bytes(&self) -> &[u8] {
         // The array is C-contiguous, read-only and kept alive by `array`.
@@ -53,6 +56,27 @@ unsafe impl Held for Holder {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<Store> {
+        Python::attach(|py| -> PyResult<Store> {
+            let items = (self.array.bind(py))
+                .call_method0("ravel")?
+                .get_item(flat.to_vec())?;
+            let mut out = items.call_method1("reshape", (PyTuple::new(py, shape)?,))?;
+            // one object alone is read as numpy reads it, as dascore reads
+            // the label `values[i]` gives, where numpy reads it as one; a
+            // copy, as an array among the objects is another's
+            if shape.is_empty() {
+                let read = numpy(py)?.getattr("array")?.call1((items.get_item(0)?,))?;
+                if read.getattr("ndim")?.extract::<usize>()? == 0 {
+                    out = read;
+                }
+            }
+            out.getattr("flags")?.setattr("writeable", false)?;
+            store_of(&out, None)
+        })
+        .ok()
     }
 }
 
@@ -122,11 +146,15 @@ pub fn store_copy(array: &Bound<'_, PyAny>) -> PyResult<Arc<Store>> {
     store_held(&copy, None)
 }
 
-/// A store borrowing a read-only array, under an id taken on trust, or
-/// copying it where it is not C-contiguous.
+/// A store borrowing an array whose bytes nothing can write, under an id
+/// taken on trust: C-contiguous labels the engine owns, or objects, whose
+/// bytes the engine never reads. Any other is copied, as a store's cached
+/// order, extremes and id rest on its labels.
 pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> {
     let (_, _, _, writeable) = layout(array)?;
-    if array.cast::<PyUntypedArray>()?.is_c_contiguous() && !writeable {
+    let held = array.cast::<PyUntypedArray>()?;
+    let owned = held.dtype().has_object() || crate::buffer::of_engine(array)?;
+    if held.is_c_contiguous() && !writeable && owned {
         return store_held(array, Some(id));
     }
     // ndarray.copy is C-ordered and, unlike ascontiguousarray, keeps a 0-d shape
@@ -136,6 +164,10 @@ pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> 
 }
 
 fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>> {
+    store_of(array, id).map(Arc::new)
+}
+
+fn store_of(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Store> {
     let dtype = dtype_in(&array.getattr("dtype")?)?;
     let shape: Vec<usize> = array.getattr("shape")?.extract()?;
     let holder: Arc<dyn Held> = Arc::new(Holder::new(array)?);
@@ -151,10 +183,10 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
         (None, _) => None,
     };
     let (d, big) = (dtype.dtype, dtype.big_endian);
-    Ok(Arc::new(match id {
+    Ok(match id {
         Some(id) => Store::with_id(id.into(), d, big, shape, holder),
         None => Store::hashed(d, big, shape, holder),
-    }))
+    })
 }
 
 /// The array a store holds, as numpy has it: a read-only view of the

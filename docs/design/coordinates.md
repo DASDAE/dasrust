@@ -397,7 +397,7 @@ Each module tests its invariants in place:
 - `view.rs`: the dascore view (below) and conversion from dascore's objects;
 - `convert.rs` (numpy in and out, scalars, dtype descriptors), `errors.rs` (kind → `dascore.exceptions` class, warnings out, and the `engine()` wrapper every engine call goes through), `py.rs` (Python callables imported once).
 
-Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy, and converting a dascore coordinate borrows its sources. Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
+Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy. A store borrows only labels nothing can write: the engine's own (read-only views down to an engine buffer, as a coordinate's `sources` are; a daso3 array is no proof, as its bytes may be a caller's) or objects, whose bytes the engine never reads. Any other array is copied, a dascore coordinate's sources among them, since a store's cached order, extremes and id rest on its labels, and an array another reference holds can be written again (its flag set back on, or a view made before it was frozen); a copy costs 0.3 ms for 10^6 float64 labels (R2a). Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
 
 **How values cross:**
 - **Arrays in.** numpy arrays come in through `PyReadonlyArray`/the buffer protocol and are copied once into a `Store` at their own width, as dascore copies. Long kernels run detached from the GIL (§1.3).

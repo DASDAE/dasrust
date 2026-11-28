@@ -180,7 +180,9 @@ impl Array {
             Some(start) => {
                 let owner = Arc::new(AssertUnwindSafe(array.clone().unbind()));
                 // SAFETY: numpy's elements lie in these bytes, which the
-                // array kept as the owner holds alive, unwritten (read-only).
+                // array kept as the owner holds alive, unwritten: read-only,
+                // with no writer found (`written_elsewhere`, whose contract
+                // leaves any other reference's writes to the caller).
                 let held =
                     unsafe { Buffer::from_custom_allocation(start, (high - low) as usize, owner) };
                 (held, (-low) as usize)
@@ -240,21 +242,37 @@ impl Array {
 }
 
 /// Whether an array's bytes belong to an array or buffer that can still be
-/// written through: a writable numpy array among its bases, or a writable
-/// buffer at the end of them. Where the array is held by its caller alone
-/// (`alone`, a kernel's fresh result), a writable base only it holds (what
-/// the kernel sliced its result from) is made read-only instead, as
-/// nothing else can write it.
+/// written through: a writable numpy array among its bases, or at the end
+/// of them a writable buffer or an object that cannot say (followed to its
+/// own `base` where it has one, as numpy's `DummyArray` does). Where the
+/// array is held by its caller alone (`alone`, a kernel's fresh result), a
+/// writable base only it holds (what the kernel sliced its result from) is
+/// made read-only instead, as nothing else can write it.
+///
+/// A writer found nowhere is taken at its word: data handed to daso3 must
+/// not be written through another reference while daso3 reads them, as
+/// with numpy's own loops that release the interpreter. A view made
+/// writable before the array was frozen, or a flag set back, is the
+/// caller's (`docs/design/kernels.md` §1).
 fn written_elsewhere(array: &Bound<'_, PyAny>, alone: bool) -> PyResult<bool> {
     let ndarray = numpy(array.py())?.getattr("ndarray")?;
     let mut base = array.getattr("base")?;
     while !base.is_none() {
+        if crate::buffer::engine_owned(&base) {
+            return Ok(false);
+        }
         if !base.is_instance(&ndarray)? {
             let view = python!(array.py(), "builtins", "memoryview")?.call1((&base,));
-            return Ok(view.is_ok_and(|v| {
-                v.getattr("readonly")
-                    .is_ok_and(|r| !r.is_truthy().unwrap_or(true))
-            }));
+            if let Ok(view) = view {
+                return Ok(!view.getattr("readonly")?.is_truthy()?);
+            }
+            match base.getattr("base") {
+                Ok(inner) if !inner.is_none() => {
+                    base = inner;
+                    continue;
+                }
+                _ => return Ok(true),
+            }
         }
         if base.getattr("flags")?.getattr("writeable")?.is_truthy()? {
             // held by the array below it and by `base` alone; SAFETY: the

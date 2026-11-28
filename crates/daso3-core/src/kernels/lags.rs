@@ -31,8 +31,9 @@ pub struct Lags {
     pub length: usize,
     /// The sources, by their index along `source_axis`.
     pub sources: Vec<usize>,
-    /// Each trace scaled to unit energy first.
-    pub normalize: bool,
+    /// Each trace scaled to unit energy first: the step dascore scales
+    /// each spectrum by, which its energies are summed with.
+    pub normalize: Option<f64>,
     /// What the lags are scaled by: the step, where dascore does not divide
     /// it out; else one.
     pub scale: f64,
@@ -102,8 +103,8 @@ impl Lags {
                 input.fill(T::zero());
                 input[self.pad.0..self.pad.0 + n].copy_from_slice(lane);
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
-                if self.normalize {
-                    unit_energy(out, m, order);
+                if let Some(step) = self.normalize {
+                    unit_energy(out, m, order, step);
                 }
             },
         );
@@ -175,8 +176,11 @@ fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, no
 /// root of its energy (Parseval's, in float64: the bins but the zeroth and,
 /// for even `m`, the last stand for two), as dascore's `_unit_energy`
 /// scales it; a trace of no energy left zeros. `order` is numpy's along the
-/// spectrum's axis.
-fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order) {
+/// spectrum's axis. Where its energy, or what dascore computes it from
+/// (the spectrum times `step` in its float, the powers' sum times the step
+/// squared, `m` times it), leaves the normal floats, the spectrum is NaN,
+/// so the lags are numpy's (`finite`).
+fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, step: f64) {
     // numpy's magnitude in the spectrum's float, squared in float64, summed
     // in numpy's order of the spectrum's layout
     let power = |c: &Complex<T>| magnitude(*c).wide().powi(2);
@@ -188,6 +192,17 @@ fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order) {
     }
     let energy = (2.0 * total - edges) / m as f64;
     let norm = T::narrow(energy.sqrt());
+    let squared = step * step;
+    let peak = powers.iter().fold(0.0, |a: f64, &b| a.max(b));
+    let theirs = total * squared;
+    let fits = T::narrow(peak.sqrt() * step.abs()).is_finite()
+        && (2.0 * theirs).is_finite()
+        && (total == 0.0 || theirs.is_normal())
+        && (m as f64 * squared).is_normal();
+    if !(norm.is_finite() && fits) {
+        spectrum.fill(Complex::new(T::nan(), T::nan()));
+        return;
+    }
     for c in spectrum.iter_mut() {
         *c = match norm > T::zero() {
             true => Complex::new(c.re / norm, c.im / norm),

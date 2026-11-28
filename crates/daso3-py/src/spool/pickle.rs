@@ -295,7 +295,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
             let s = state(&opened)?;
             // its resolver too, which holds a remote path's storage options
             resolver = Some(s.get().resolver.clone());
-            s.get().source.clone()
+            s.get().source.clone_ref(py)
         }
         "detached" => {
             let opened = given.get_item(1)?.cast_into::<PyTuple>()?;
@@ -308,7 +308,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
             for (k, v) in held.iter() {
                 patches.insert(k.extract::<String>()?.into(), v.unbind());
             }
-            Source::Live(Arc::new(Live::held(patches)))
+            Source::Live(super::Held::new(py, Live::held(patches))?)
         }
         "plan" => restore_plan(cls, &given, &rel)?,
         _ => {
@@ -333,14 +333,17 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
                 .into_iter()
                 .map(|(part, row)| Origin { part, row })
                 .collect();
-            Source::Union(Arc::new(Union {
-                parts,
-                origins,
-                // the snap a restated spool's rows load under
-                snap: given.get_item(3)?.extract()?,
-                restated: given.get_item(4)?.extract()?,
-                decodes: given.get_item(5)?.cast_into::<PyDict>()?.unbind(),
-            }))
+            Source::Union(super::Held::new(
+                py,
+                Union {
+                    parts,
+                    origins,
+                    // the snap a restated spool's rows load under
+                    snap: given.get_item(3)?.extract()?,
+                    restated: given.get_item(4)?.extract()?,
+                    decodes: given.get_item(5)?.cast_into::<PyDict>()?.unbind(),
+                },
+            )?)
         }
     };
     // the rows are what they were: a membership, which a root never is
@@ -354,7 +357,8 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
     );
     let mut state = State::new(view, source, residuals.unbind());
     if tag == "plan" {
-        state.pending = super::fill::Pending::of(&given.get_item(5)?)?.map(Arc::new);
+        let pending = super::fill::Pending::of(&given.get_item(5)?)?;
+        state.pending = pending.map(|p| super::Held::new(py, p)).transpose()?;
     }
     if let Some(r) = resolver {
         state.resolver = r;
@@ -395,12 +399,17 @@ fn restore_plan<'py>(
     if !named(rel, |k| k < plan.members.len()) {
         return Err(malformed());
     }
-    Ok(Source::Plan(Arc::new(Planned {
-        plan,
-        parent: Bound::new(cls.py(), restored(cls, &given.get_item(1)?.cast_into()?)?)?.unbind(),
-        merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
-        outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
-        windows: given.get_item(6)?.extract()?,
-        stamps: given.get_item(7)?.extract()?,
-    })))
+    let py = cls.py();
+    Ok(Source::Plan(super::Held::new(
+        py,
+        Planned {
+            plan,
+            parent: Bound::new(cls.py(), restored(cls, &given.get_item(1)?.cast_into()?)?)?
+                .unbind(),
+            merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
+            outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
+            windows: given.get_item(6)?.extract()?,
+            stamps: given.get_item(7)?.extract()?,
+        },
+    )?))
 }

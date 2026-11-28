@@ -18,6 +18,8 @@ use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::defs::{Bound as End, RunRow};
 use daso3_core::relation::{Relation, Resolver};
 use daso3_core::values::{Num, TimeTy};
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyRange, PyString, PyTuple};
 
@@ -31,6 +33,7 @@ use crate::py::Maybe;
 /// A plan's outputs, and what assembles each from its members: the
 /// engine's plan, the spool its members load through, and what the merge
 /// of them takes from Python.
+#[pyclass(frozen, module = "daso3._engine")]
 pub struct Planned {
     pub plan: assemble::Planned,
     /// The spool the plan was made over, whose rows the members are.
@@ -45,6 +48,15 @@ pub struct Planned {
     pub windows: Option<Vec<String>>,
     /// For a cut, the attrs it states on its outputs, as their rows do.
     pub stamps: Vec<String>,
+}
+
+#[pymethods]
+impl Planned {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.parent)?;
+        visit.call(&self.outer)?;
+        visit.call(&self.merge)
+    }
 }
 
 impl Planned {
@@ -369,7 +381,7 @@ fn chunked<'py>(
 /// for `fill_gaps` itself, what a chunk of it plans over again.
 pub struct Fill<'py> {
     pub value: Bound<'py, PyAny>,
-    pub pending: Option<Arc<super::fill::Pending>>,
+    pub pending: Option<super::Held<super::fill::Pending>>,
 }
 
 /// The spool a chunk of `s` along `name` plans over, and the fill's
@@ -611,7 +623,7 @@ pub fn plan_chunk<'py>(
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let mut out = State::new(
         view,
-        Source::Plan(Arc::new(source)),
+        Source::Plan(super::Held::new(py, source)?),
         PyTuple::empty(py).unbind(),
     );
     out.pending = fill.and_then(|f| f.pending);
@@ -1487,7 +1499,6 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     if moved.iter().any(|m| *m) {
         return Ok(None);
     }
-    let (stated, stored) = (super::union::data_ids(&rel), super::union::stored_ids(&rel));
     let window_id = python!(py, "dascore.utils.identity", "window_data_id")?;
     let (mut ids, mut coords) = (vec![], vec![]);
     // each member's first sample in its array, the array's coordinate as
@@ -1505,7 +1516,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
             return Ok(None);
         };
         if !rel.rows.modified.value(k)
-            && let Some(id) = stated[k]
+            && let Some(id) = super::union::data_id(&rel, k)
         {
             ids.push(id.to_string());
             arrays.push((0, whole.clone(), def.data_id()));
@@ -1513,7 +1524,8 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
             continue;
         }
         // a cut member is the window it keeps of its file
-        let (Some(base), Some(window)) = (stored[k], stored_window(&rel, k)) else {
+        let (Some(base), Some(window)) = (super::union::stored_id(&rel, k), stored_window(&rel, k))
+        else {
             return Ok(None);
         };
         let (spans, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
@@ -1715,11 +1727,11 @@ pub(super) fn merged_coord<'py>(
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#concatenate>.
 #[pyfunction]
-#[pyo3(signature = (spool, check_behavior = None, *, conflict = None, group = None, **kwargs))]
+#[pyo3(signature = (spool, check_behavior = None, *, conflict = Maybe::Omitted, group = None, **kwargs))]
 pub fn spool_concatenate<'py>(
     spool: &Bound<'py, PyAny>,
     check_behavior: Option<Bound<'py, PyAny>>,
-    conflict: Option<Bound<'py, PyAny>>,
+    conflict: Maybe<'py>,
     group: Option<Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -1743,7 +1755,7 @@ pub fn spool_concatenate<'py>(
             keys.repr()?
         )));
     }
-    let conflict = conflict.unwrap_or_else(|| PyString::new(py, "raise").into_any());
+    let conflict = conflict.or(PyString::new(py, "raise").into_any());
     python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
     let (name, value) = kwargs.iter().next().expect("one keyword");
     let name: String = name.extract()?;
@@ -1844,7 +1856,7 @@ pub fn spool_concatenate<'py>(
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
         view,
-        Source::Plan(Arc::new(source)),
+        Source::Plan(super::Held::new(py, source)?),
         PyTuple::empty(py).unbind(),
     );
     spool_of(spool, out)

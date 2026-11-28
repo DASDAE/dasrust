@@ -508,7 +508,7 @@ pub(super) fn layer(
     let view = View::new(Arc::new(Memory::of(outputs)), Spec::default());
     Ok(State::new(
         view,
-        Source::Plan(Arc::new(source)),
+        Source::Plan(super::Held::new(py, source)?),
         PyTuple::empty(py).unbind(),
     ))
 }

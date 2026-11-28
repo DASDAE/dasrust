@@ -18,6 +18,8 @@ use daso3_core::relation::side::Side;
 use daso3_core::relation::{
     AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, ints, strings,
 };
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
@@ -29,10 +31,18 @@ pub type Patches = HashMap<Arc<str>, Py<PyAny>, rustc_hash::FxBuildHasher>;
 /// The patches a memory spool holds, by `memorypatch://` path, and, for
 /// one built from patches, their paths in the order given and its base,
 /// built on first use.
+#[pyclass(frozen, module = "daso3._engine")]
 pub struct Live {
     pub patches: Patches,
     pub given: Vec<Arc<str>>,
     pub deferred: Option<Arc<Deferred>>,
+}
+
+#[pymethods]
+impl Live {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.patches.values().try_for_each(|p| visit.call(p))
+    }
 }
 
 impl Live {

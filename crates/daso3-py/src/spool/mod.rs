@@ -53,12 +53,61 @@ pub use pickle::spool_restore;
 pub use split::Split;
 
 /// What a spool's rows load from.
-#[derive(Clone)]
 pub enum Source {
     Directory(Arc<Directory>),
-    Live(Arc<Live>),
-    Union(Arc<union::Union>),
-    Plan(Arc<chunk::Planned>),
+    Live(Held<Live>),
+    Union(Held<union::Union>),
+    Plan(Held<chunk::Planned>),
+}
+
+impl Source {
+    /// The same source, by references of its own.
+    pub fn clone_ref(&self, py: Python<'_>) -> Source {
+        match self {
+            Source::Directory(dir) => Source::Directory(dir.clone()),
+            Source::Live(live) => Source::Live(live.clone_ref(py)),
+            Source::Union(u) => Source::Union(u.clone_ref(py)),
+            Source::Plan(p) => Source::Plan(p.clone_ref(py)),
+        }
+    }
+
+    /// Visit the Python object the source is held by, the state's own
+    /// reference to it.
+    fn traverse(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match self {
+            Source::Directory(_) => Ok(()),
+            Source::Live(live) => visit.call(&live.0),
+            Source::Union(u) => visit.call(&u.0),
+            Source::Plan(p) => visit.call(&p.0),
+        }
+    }
+}
+
+/// What the states of a base share, held by a Python object each state
+/// references on its own, so the collector counts every state's reference.
+pub struct Held<T: pyo3::PyClass>(Py<T>);
+
+impl<T: pyo3::PyClass> Held<T> {
+    pub fn new(py: Python<'_>, value: T) -> PyResult<Held<T>>
+    where
+        T: Into<PyClassInitializer<T>>,
+    {
+        Ok(Held(Py::new(py, value)?))
+    }
+
+    fn clone_ref(&self, py: Python<'_>) -> Held<T> {
+        Held(self.0.clone_ref(py))
+    }
+}
+
+impl<T: pyo3::PyClass<Frozen = pyo3::pyclass::boolean_struct::True> + Sync> std::ops::Deref
+    for Held<T>
+{
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.get()
+    }
 }
 
 /// One spool's state: its view, what loads its rows, and the selections
@@ -94,7 +143,7 @@ pub struct State {
     item_read: AtomicBool,
     /// For a spool `fill_gaps` made, not its views: what a chunk along the
     /// fill's dimension plans over again (`_PendingFill`).
-    pub pending: Option<Arc<fill::Pending>>,
+    pub pending: Option<Held<fill::Pending>>,
     /// A plan's own rows of its outputs, by output, read once for the
     /// stamps each output states as it loads.
     outputs: OnceLock<Outputs>,
@@ -108,12 +157,17 @@ type Outputs = (
 
 #[pymethods]
 impl State {
-    /// What the state alone holds; what it shares with the other states of
-    /// its base (the source, the resolver) the collector would count once
-    /// for each of them, so it is left out.
+    /// What the state holds by a reference of its own, its source among
+    /// them; what it shares with the other states of its base otherwise
+    /// (the resolver) the collector would count once for each of them, so
+    /// it is left out.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.residuals)?;
         visit.call(self.frame.get())?;
+        self.source.traverse(&visit)?;
+        if let Some(pending) = &self.pending {
+            visit.call(&pending.0)?;
+        }
         visit.call(&self.failed)
     }
 }
@@ -199,7 +253,7 @@ impl State {
         State {
             revision: AtomicU64::new(revision_of(&self.source)),
             view: Arc::new(self.view.with(spec)),
-            source: self.source.clone(),
+            source: self.source.clone_ref(py),
             residuals: residuals.unwrap_or_else(|| self.residuals.clone_ref(py)),
             frame: OnceLock::new(),
             resolver: self.resolver.clone(),
@@ -297,23 +351,21 @@ impl State {
             }
             Source::Live(_) | Source::Union(_) | Source::Plan(_) => {
                 let rel = self.engine(py, |v| v.base.candidates(&[], None))?;
-                let mut out: Vec<String> = vec![];
-                let mut push = |a: &arrow_array::StringArray| {
-                    for x in a.iter().flatten() {
-                        if !out.iter().any(|y| y == x) {
-                            out.push(x.to_string());
-                        }
-                    }
-                };
-                if name == "source_path" {
-                    push(&rel.rows.source_path);
-                }
-                for a in rel.attrs_named(name) {
-                    if let daso3_core::relation::AttrValues::Str(v) = &a.values {
-                        push(v);
-                    }
-                }
-                Ok(out)
+                let paths = (name == "source_path").then_some(&rel.rows.source_path);
+                let attrs = rel.attrs_named(name).filter_map(|a| match &a.values {
+                    daso3_core::relation::AttrValues::Str(v) => Some(v),
+                    _ => None,
+                });
+                // each text once, where it is first seen
+                let mut seen = std::collections::HashSet::new();
+                let texts = paths
+                    .into_iter()
+                    .chain(attrs)
+                    .flat_map(|a| a.iter().flatten());
+                Ok(texts
+                    .filter(|x| seen.insert(*x))
+                    .map(String::from)
+                    .collect())
             }
         }
     }
@@ -723,7 +775,7 @@ fn memory_state<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
     let view = View::new(base, Spec::default());
     Ok(Some(State::new(
         view,
-        Source::Live(Arc::new(live)),
+        Source::Live(Held::new(py, live)?),
         PyTuple::empty(py).unbind(),
     )))
 }

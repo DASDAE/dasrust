@@ -491,7 +491,7 @@ pub fn spool_update<'py>(
     }
     update_index(py, dir, paths, progress, client, retry_unreadable, on_error)?;
     let view = View::new(s.view.base.clone(), Spec::default());
-    let mut fresh = State::new(view, s.source.clone(), PyTuple::empty(py).unbind());
+    let mut fresh = State::new(view, s.source.clone_ref(py), PyTuple::empty(py).unbind());
     let _ = s
         .resolver
         .get()

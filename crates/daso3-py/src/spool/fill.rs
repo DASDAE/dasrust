@@ -2,9 +2,9 @@
 //! given are filled, planned as chunk plans (each stretch on its first
 //! row's grid); its outputs load as dascore's `fill_on_grid` fills them.
 
-use std::sync::Arc;
-
 use daso3_core::plan::chunk::Stretch;
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -17,13 +17,13 @@ use crate::py::Maybe;
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#fill_gaps>.
 #[pyfunction]
-#[pyo3(signature = (spool, *args, fill_value = None, samples = None, conflict = None, **kwargs))]
+#[pyo3(signature = (spool, *args, fill_value = None, samples = None, conflict = Maybe::Omitted, **kwargs))]
 pub fn spool_fill_gaps<'py>(
     spool: &Bound<'py, PyAny>,
     args: &Bound<'py, PyTuple>,
     fill_value: Option<Bound<'py, PyAny>>,
     samples: Option<Bound<'py, PyAny>>,
-    conflict: Option<Bound<'py, PyAny>>,
+    conflict: Maybe<'py>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
@@ -62,7 +62,7 @@ pub fn spool_fill_gaps<'py>(
         Some(x) => x,
         None => python!(py, "numpy", "nan")?.clone(),
     };
-    let conflict = conflict.unwrap_or_else(|| pyo3::types::PyString::new(py, "raise").into_any());
+    let conflict = conflict.or(pyo3::types::PyString::new(py, "raise").into_any());
     // a later segment moves onto the grid by under half a step
     let max_shift = 0.5f64.next_down().into_pyobject(py)?.into_any();
     let merge = PyDict::new(py);
@@ -70,15 +70,18 @@ pub fn spool_fill_gaps<'py>(
     merge.set_item("conflict", &conflict)?;
     merge.set_item("fill_value", &value)?;
     merge.set_item("max_shift", &max_shift)?;
-    let pending = Arc::new(Pending {
-        origin: spool.clone().unbind(),
-        dim: dim.extract()?,
-        merge: merge.unbind(),
-    });
+    let pending = super::Held::new(
+        py,
+        Pending {
+            origin: spool.clone().unbind(),
+            dim: dim.extract()?,
+            merge: merge.unbind(),
+        },
+    )?;
     let s = state(spool)?;
     let fill = Fill {
         value,
-        pending: Some(pending.clone()),
+        pending: Some(pending.clone_ref(py)),
     };
     let planned = s.get().check(py).and_then(|()| {
         plan_chunk(
@@ -104,10 +107,19 @@ pub fn spool_fill_gaps<'py>(
 
 /// What a fill was asked (`_PendingFill`): the spool, the dimension and
 /// the merge's options, which a chunk of the fill along it plans with.
+#[pyclass(frozen, module = "daso3._engine")]
 pub struct Pending {
     pub origin: Py<PyAny>,
     pub dim: String,
     pub merge: Py<PyDict>,
+}
+
+#[pymethods]
+impl Pending {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.origin)?;
+        visit.call(&self.merge)
+    }
 }
 
 impl Pending {

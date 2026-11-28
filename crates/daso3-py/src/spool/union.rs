@@ -13,6 +13,8 @@ use daso3_core::catalog::union::{Origin, Part, path_of, union};
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::derived::identity;
 use daso3_core::relation::{AttrValues, Relation};
+use pyo3::PyTraverseError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -21,6 +23,7 @@ use crate::errors::to_py;
 use daso3_core::plan::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
+#[pyclass(frozen, module = "daso3._engine")]
 pub struct Union {
     /// Each part's state and the rows it loads, by position.
     pub parts: Vec<(Py<State>, Arc<Relation>)>,
@@ -36,6 +39,17 @@ pub struct Union {
     /// as its spools held them when combined (`hold_decodes`); none for one
     /// spool's rows restated, a plan in dascore.
     pub decodes: Py<PyDict>,
+}
+
+#[pymethods]
+impl Union {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        for (part, _) in &self.parts {
+            visit.call(part)?;
+        }
+        visit.call(&self.snap)?;
+        visit.call(&self.decodes)
+    }
 }
 
 /// A fresh plan token: sixteen hex digits, never repeated in a process.
@@ -233,7 +247,7 @@ pub fn of_parts<'py>(
     let view = View::new(Arc::new(Memory::of(rel)), Spec::default());
     let state = State::new(
         view,
-        Source::Union(Arc::new(source)),
+        Source::Union(super::Held::new(py, source)?),
         PyTuple::empty(py).unbind(),
     );
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
@@ -459,28 +473,20 @@ fn narrow(rel: &Relation, name: &str) -> Vec<bool> {
         .collect()
 }
 
-/// Each row's data id, where it states one: a plan output, or a row a
-/// trim made it untrue for, states none.
-pub(super) fn data_ids(rel: &Relation) -> Vec<Option<&str>> {
-    let ids = stored_ids(rel);
-    (0..rel.len())
-        .map(|i| ids[i].filter(|_| !rel.rows.forgot.value(i)))
-        .collect()
+/// Row `i`'s data id, where it states one: a plan output, or a row a trim
+/// made it untrue for, states none.
+pub(super) fn data_id(rel: &Relation, i: usize) -> Option<&str> {
+    stored_id(rel, i).filter(|_| !rel.rows.forgot.value(i))
 }
 
-/// Each row's data id as its index holds it, a trimmed row's its source's.
-pub(super) fn stored_ids(rel: &Relation) -> Vec<Option<&str>> {
+/// Row `i`'s data id as its index holds it, a trimmed row's its source's.
+pub(super) fn stored_id(rel: &Relation, i: usize) -> Option<&str> {
     use arrow_array::Array;
     let ids = rel.attrs_named("data_id").find_map(|a| match &a.values {
         AttrValues::Str(v) => Some(v),
         _ => None,
-    });
-    (0..rel.len())
-        .map(|i| {
-            let v = ids?;
-            (v.is_valid(i) && !v.value(i).is_empty()).then(|| v.value(i))
-        })
-        .collect()
+    })?;
+    (ids.is_valid(i) && !ids.value(i).is_empty()).then(|| ids.value(i))
 }
 
 /// What a spool row loads, told without reading a file (`_Loads`).
@@ -503,7 +509,7 @@ impl<'py> Loads<'py> {
     /// A patch: itself in memory, or its id while its values are unread.
     fn of(patch: &Bound<'py, PyAny>) -> PyResult<Loads<'py>> {
         let lazy = python!(patch.py(), "dascore.core.patch", "_is_lazy")?
-            .call1((patch.getattr("data")?,))?
+            .call1((patch.getattr("_data")?,))?
             .is_truthy()?;
         let id: String = patch.getattr("attrs")?.getattr("data_id")?.extract()?;
         Ok(Loads::Held {
@@ -558,7 +564,7 @@ fn row_loads<'py>(
             if stated.is_some() {
                 return Ok(Loads::id(stated));
             }
-            let base = stored_ids(rel)[i];
+            let base = stored_id(rel, i);
             if let (Some(base), Some(window)) = (base, window(py, s, rel, i)?) {
                 let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
                 let id = python!(py, "dascore.utils.identity", "window_data_id")?
@@ -587,10 +593,10 @@ fn row_loads<'py>(
             let source = match lossy {
                 true => {
                     let presented = part.engine(py, |v| v.realized())?;
-                    let own = data_ids(&presented)[origin.row];
+                    let own = data_id(&presented, origin.row);
                     row_loads(py, part, &presented, origin.row, own)?
                 }
-                false => row_loads(py, part, rows, origin.row, data_ids(rows)[origin.row])?,
+                false => row_loads(py, part, rows, origin.row, data_id(rows, origin.row))?,
             };
             // what a snap does as the row loads
             if let Some(snap) = &u.snap {
@@ -638,10 +644,9 @@ fn plan_loads<'py>(
 ) -> PyResult<Loads<'py>> {
     let plan = &planned.plan;
     let parent = planned.parent.get();
-    let ids = data_ids(&plan.rows);
     let sources = plan.members[output]
         .iter()
-        .map(|m| row_loads(py, parent, &plan.rows, m.row, ids[m.row]))
+        .map(|m| row_loads(py, parent, &plan.rows, m.row, data_id(&plan.rows, m.row)))
         .collect::<PyResult<Vec<_>>>()?;
     let recipe = PyDict::new(py);
     let mode = match plan.mode {
@@ -779,10 +784,9 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     }
     // then what each row loads
     let (s, t) = (state(spool)?, state(other)?);
-    let (ids, other_ids) = (data_ids(&mine), data_ids(&theirs));
     for i in 0..mine.len() {
-        let one = row_loads(py, s.get(), &mine, i, ids[i])?;
-        let two = row_loads(py, t.get(), &theirs, i, other_ids[i])?;
+        let one = row_loads(py, s.get(), &mine, i, data_id(&mine, i))?;
+        let two = row_loads(py, t.get(), &theirs, i, data_id(&theirs, i))?;
         let sides = [(s.get(), &*mine, i), (t.get(), &*theirs, i)];
         if !same_loads(py, sides, [&one, &two])? {
             return Ok(false);

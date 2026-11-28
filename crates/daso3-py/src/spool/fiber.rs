@@ -132,8 +132,9 @@ impl<'py> Placed<'py> {
         (split, stamp): (bool, Option<(&str, Vec<Stamp>)>),
     ) -> PyResult<Bound<'py, PyAny>> {
         let py = spool.py();
-        let whole =
-            |i: usize, p: &Pieces| p.len() == 1 && Some(&p[0]) == self.envelope(dim, i).as_ref();
+        let whole = |i: usize, p: &[(End, End)]| {
+            p.len() == 1 && Some(&p[0]) == self.envelope(dim, i).as_ref()
+        };
         if !split
             && pieces
                 .iter()
@@ -148,7 +149,7 @@ impl<'py> Placed<'py> {
         for (i, p) in pieces.iter().enumerate() {
             for piece in p {
                 rows.push(i);
-                cuts.push((!whole(i, &vec![piece.clone()])).then(|| piece.clone()));
+                cuts.push((!whole(i, std::slice::from_ref(piece))).then(|| piece.clone()));
             }
         }
         let mut rel = self.rel().take(&rows);

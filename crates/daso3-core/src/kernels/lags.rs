@@ -176,9 +176,10 @@ fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, no
 /// root of its energy (Parseval's, in float64: the bins but the zeroth and,
 /// for even `m`, the last stand for two), as dascore's `_unit_energy`
 /// scales it; a trace of no energy left zeros. `order` is numpy's along the
-/// spectrum's axis. Where its energy, or dascore's of the spectrum times
-/// `step`, leaves the floats, the spectrum is NaN, so the lags are numpy's
-/// (`finite`).
+/// spectrum's axis. Where its energy, or what dascore computes it from
+/// (the spectrum times `step` in its float, the powers' sum times the step
+/// squared, `m` times it), leaves the normal floats, the spectrum is NaN,
+/// so the lags are numpy's (`finite`).
 fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, step: f64) {
     // numpy's magnitude in the spectrum's float, squared in float64, summed
     // in numpy's order of the spectrum's layout
@@ -191,7 +192,14 @@ fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, s
     }
     let energy = (2.0 * total - edges) / m as f64;
     let norm = T::narrow(energy.sqrt());
-    if !(norm.is_finite() && (total * step * step).is_finite()) {
+    let squared = step * step;
+    let peak = powers.iter().fold(0.0, |a: f64, &b| a.max(b));
+    let theirs = total * squared;
+    let fits = T::narrow(peak.sqrt() * step.abs()).is_finite()
+        && (2.0 * theirs).is_finite()
+        && (total == 0.0 || theirs.is_normal())
+        && (m as f64 * squared).is_normal();
+    if !(norm.is_finite() && fits) {
         spectrum.fill(Complex::new(T::nan(), T::nan()));
         return;
     }

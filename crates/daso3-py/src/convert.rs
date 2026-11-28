@@ -65,11 +65,10 @@ unsafe impl Held for Holder {
                 .get_item(flat.to_vec())?;
             let mut out = items.call_method1("reshape", (PyTuple::new(py, shape)?,))?;
             // one object alone is read as numpy reads it, as dascore reads
-            // the label `values[i]` gives, where numpy reads it as one
+            // the label `values[i]` gives, where numpy reads it as one; a
+            // copy, as an array among the objects is another's
             if shape.is_empty() {
-                let read = numpy(py)?
-                    .getattr("asarray")?
-                    .call1((items.get_item(0)?,))?;
+                let read = numpy(py)?.getattr("array")?.call1((items.get_item(0)?,))?;
                 if read.getattr("ndim")?.extract::<usize>()? == 0 {
                     out = read;
                 }

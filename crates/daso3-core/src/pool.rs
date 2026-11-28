@@ -345,6 +345,47 @@ mod tests {
         threaded::REFUSE.set(false);
     }
 
+    /// A child forked to run `f`, which leaves with `_exit`.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn forked(f: fn() -> bool) -> libc::pid_t {
+        // SAFETY: the child runs `f`, which takes only the engine's own
+        // locks, and leaves with `_exit`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let ok = f();
+            // SAFETY: leaves the child without its copy of the tests.
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        pid
+    }
+
+    /// Whether the child `pid` exits well within 30 s; killed and reaped
+    /// where it does not.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn exits_well(pid: libc::pid_t) -> bool {
+        let mut status = 0;
+        for _ in 0..600 {
+            // SAFETY: waits on the child forked by `forked`, and only on it.
+            match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
+                0 => std::thread::sleep(std::time::Duration::from_millis(50)),
+                done => {
+                    return done == pid
+                        && libc::WIFEXITED(status)
+                        && libc::WEXITSTATUS(status) == 0;
+                }
+            }
+        }
+        // SAFETY: the child forked by `forked` (pid > 0), killed and reaped.
+        unsafe {
+            (
+                libc::kill(pid, libc::SIGKILL),
+                libc::waitpid(pid, &mut status, 0),
+            )
+        };
+        false
+    }
+
     /// Whether a child forked while another thread holds `mutex` gets
     /// through `f`: the lock it inherits has no thread to let it go.
     #[cfg(all(unix, not(target_family = "wasm")))]
@@ -357,50 +398,34 @@ mod tests {
             released.recv().unwrap();
         });
         holding.recv().unwrap();
-        // SAFETY: the child runs `f`, which takes only the engine's own
-        // locks, and leaves with `_exit`.
-        let pid = unsafe { libc::fork() };
-        assert!(pid >= 0, "fork failed");
-        if pid == 0 {
-            let ok = f();
-            // SAFETY: leaves the child without its copy of the tests.
-            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
-        }
+        let pid = forked(f);
         release.send(()).unwrap();
         holder.join().unwrap();
-        let mut status = 0;
-        for _ in 0..600 {
-            // SAFETY: waits on the child forked above, and only on it.
-            match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
-                0 => std::thread::sleep(std::time::Duration::from_millis(50)),
-                done => {
-                    return done == pid
-                        && libc::WIFEXITED(status)
-                        && libc::WEXITSTATUS(status) == 0;
-                }
-            }
-        }
-        // SAFETY: the child forked above (pid > 0), killed and reaped.
-        unsafe {
-            (
-                libc::kill(pid, libc::SIGKILL),
-                libc::waitpid(pid, &mut status, 0),
-            )
-        };
-        false
+        exits_well(pid)
+    }
+
+    /// A child's work on a pool of two threads, as the environment allows.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn two_threads() -> bool {
+        set_threads(Some(2));
+        let n = 2 * PARALLEL;
+        threads() == size_for(Some(2)) && map(n, |i| i).len() == n
     }
 
     #[test]
     #[cfg(all(unix, not(target_family = "wasm")))]
     fn a_child_forked_while_the_pool_is_taken_runs_its_work() {
         threaded::pool();
+        assert!(forked_past(&threaded::POOL, two_threads));
         let n = 2 * PARALLEL;
-        let work = || {
-            set_threads(Some(2));
-            threads() == 2 && map(2 * PARALLEL, |i| i).len() == 2 * PARALLEL
-        };
-        assert!(forked_past(&threaded::POOL, work));
         assert_eq!(map(n, |i| i).len(), n);
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn a_child_of_a_started_pool_starts_its_own() {
+        threaded::pool();
+        assert!(exits_well(forked(two_threads)));
     }
 
     #[test]

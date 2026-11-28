@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from dascore.core.coords import Labels
 from dascore.core.source import ArraySource
+from dascore.exceptions import PatchError
 from dascore.lazy.array import LazyArray as DascoreLazyArray
 from dascore.lazy.recipe import Recipe
 
@@ -42,6 +43,27 @@ class TestLabelOwnership:
         labels.flags.writeable = True
         labels[0] = 5.0
         assert coord.values[0] == 0.0
+
+    def test_a_coordinate_copies_labels_a_daso3_array_borrows(self):
+        """A daso3 array's bytes may be a caller's (the counterpart review)."""
+        raw = np.array([3.0, 1.0, 2.0])
+        labels = daso3.Array(raw).__array__()
+        coord = daso3.get_coord(runs=[Labels("x", 3)], sources={"x": labels})
+        raw.flags.writeable = True
+        raw[0] = 9.0
+        assert coord.values[0] == 3.0
+
+    def test_a_lone_object_array_label_is_copied(self):
+        """An array among object labels is another's (the counterpart review)."""
+        base = np.array([1.0])
+        labels = np.empty(1, dtype=object)
+        labels[0] = base.reshape(())
+        coords = {"x": [0.0], "label": ("x", labels)}
+        manager = daso3.get_coord_manager(coords, dims=("x",))
+        out = manager.isel(x=0)[0].get_coord("label")
+        base[0] = 99.0
+        assert out.values == 1.0
+        assert base.flags.writeable
 
     def test_a_coordinates_own_labels_are_borrowed(self):
         """Labels the engine holds are read in place, not copied."""
@@ -74,7 +96,19 @@ class TestLazyIndex:
         # None stays an object, whose min daso3 refuses with another class
         assert run(call, daso3, 2).value.get_coord("label").values == np.array(None)
 
-    @pytest.mark.parametrize("selector", [1, True, np.array([1]), np.bytes_(b"1")])
+    @pytest.mark.parametrize(
+        "selector",
+        [
+            1,
+            True,
+            np.array([1]),
+            np.bytes_(b"1"),
+            np.ones(32, dtype=np.int64),
+            np.array([b"1"] * 40),
+            np.array(["1"] * 40, dtype=object),
+            np.array([1] * 40, dtype=object),
+        ],
+    )
     def test_text_labels_select_only_text(self, selector):
         """A selector that is not text equals no text label."""
         both(lambda dc: dc.get_coord(data=["1", "None", "True"]).select(selector)[0])
@@ -125,3 +159,21 @@ class TestLazyIndex:
             assert_same(expected, run(lambda: np.asarray(LazyArray(source))))
         finally:
             memory.rm("/r2a", recursive=True)
+
+    def test_a_file_url_is_measured_as_its_file(self, tmp_path):
+        """A `file://` source is refused once its file changed, as a path's
+        is (the counterpart review).
+        """
+        path = tmp_path / "example.h5"
+        patch = dascore.get_example_patch()
+        dascore.write(patch, path, "DASDAE")
+        stat = os.stat(path)
+        source = dascore.read(path)[0]._source
+        fields = {**source.to_dict(), "dtype": source.dtype, "path": path.as_uri()}
+        fields |= {"mtime_ns": stat.st_mtime_ns, "size_bytes": stat.st_size}
+        got = np.asarray(LazyArray(ArraySource(**fields)))
+        np.testing.assert_array_equal(got, patch.data)
+        later = stat.st_mtime_ns + 10**9
+        os.utime(path, ns=(later, later))
+        with pytest.raises(PatchError, match="changed after the patch was read"):
+            np.asarray(LazyArray(ArraySource(**fields)))

@@ -328,14 +328,18 @@ fn check_stats(block: &Block) -> Result<(), Error> {
     Ok(())
 }
 
-/// A local file's stat now; None for what is read as it is, unmeasured: a
-/// URL, or a directory, whose stats dascore takes through its filesystem
-/// or of its members.
+/// A local file's stat now, a `file://` URL's among them; None for what is
+/// read as it is, unmeasured: another URL (or a `file://` one escaping its
+/// characters, which its reader decodes), or a directory, whose stats
+/// dascore takes through its filesystem or of its members.
 fn measured(path: &str) -> Option<Option<Stat>> {
-    if path.contains("://") {
-        return None;
-    }
-    match std::fs::metadata(path) {
+    let local = match path.strip_prefix("file://") {
+        Some(url) if url.contains('%') => return None,
+        Some(url) => url.strip_prefix("localhost").unwrap_or(url),
+        None if path.contains("://") => return None,
+        None => path,
+    };
+    match std::fs::metadata(local) {
         Ok(meta) if meta.is_dir() => None,
         Ok(meta) => Some(stat_from(meta)),
         Err(_) => Some(None),

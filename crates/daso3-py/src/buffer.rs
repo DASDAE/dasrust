@@ -26,8 +26,9 @@ pub fn engine_owned(owner: &Bound<'_, PyAny>) -> bool {
     owner.is_instance_of::<Bytes>() || owner.is_instance_of::<crate::array::Array>()
 }
 
-/// Whether an array's bytes are the engine's: read-only numpy arrays down
-/// to an engine buffer or a daso3 array (a view numpy cannot make writable).
+/// Whether an array's bytes are the engine's own: read-only numpy arrays
+/// down to an engine buffer (a view numpy cannot make writable). A daso3
+/// array is no proof: its bytes may be a caller's (`Array::of_numpy`).
 pub fn of_engine(array: &Bound<'_, PyAny>) -> PyResult<bool> {
     let mut base = array.getattr("base")?;
     while base.cast::<PyUntypedArray>().is_ok() {
@@ -36,7 +37,7 @@ pub fn of_engine(array: &Bound<'_, PyAny>) -> PyResult<bool> {
         }
         base = base.getattr("base")?;
     }
-    Ok(engine_owned(&base))
+    Ok(base.is_instance_of::<Bytes>())
 }
 
 /// A read-only array of `descr` over a buffer's bytes, its first element

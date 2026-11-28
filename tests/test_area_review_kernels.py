@@ -11,6 +11,7 @@ import textwrap
 import dascore
 import numpy as np
 import pyarrow as pa
+import pytest
 from numpy.lib.stride_tricks import sliding_window_view
 
 import daso3
@@ -79,6 +80,16 @@ class TestKernels:
         data[:, 3] = 1e154
         call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
         numpys(call, data)
+
+    @pytest.mark.parametrize(("step", "peak"), [(1e150, 1e5), (1e-200, 1.0)])
+    def test_a_normalized_energy_dascore_cannot_hold_is_numpys(self, step, peak):
+        """Spectra times a step whose powers leave the normal floats are
+        numpy's, which keeps the step (the counterpart review).
+        """
+        data = np.zeros((2, 8))
+        data[:, 3] = peak
+        call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
+        numpys(call, data, step=step)
 
     def test_kurtosis_without_numba_is_dascores(self):
         """Without numba, dascore's own kernels run, and warn."""

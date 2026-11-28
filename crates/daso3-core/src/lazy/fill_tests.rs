@@ -537,3 +537,109 @@ fn a_host_placing_nothing_fails_the_fill() {
         .unwrap_err();
     assert_eq!(error.kind, Kind::Value);
 }
+
+/// A host holding one stored array, C-ordered, which it hands back whole
+/// as `given` shapes it, or places window by window.
+struct WholeHost {
+    buffer: arrow_buffer::Buffer,
+    shape: Vec<usize>,
+    given: Vec<usize>,
+    wholes: usize,
+    reads: usize,
+}
+
+impl WholeHost {
+    fn new(shape: &[usize], given: &[usize]) -> WholeHost {
+        let values: Vec<i64> = (0..shape.iter().product::<usize>() as i64).collect();
+        WholeHost {
+            buffer: arrow_buffer::Buffer::from_vec(values),
+            shape: shape.to_vec(),
+            given: given.to_vec(),
+            wholes: 0,
+            reads: 0,
+        }
+    }
+}
+
+impl Host for WholeHost {
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error> {
+        self.reads += 1;
+        let strides: Vec<isize> = (0..self.shape.len())
+            .map(|a| 8 * self.shape[a + 1..].iter().product::<usize>() as isize)
+            .collect();
+        for (i, read) in task.reads.iter().enumerate() {
+            let lengths: Vec<usize> = read.windows.iter().map(|(a, z)| (z - a) as usize).collect();
+            let at: isize = (read.windows.iter().zip(&strides))
+                .map(|((a, _), s)| *a as isize * s)
+                .sum();
+            // SAFETY: the window lies inside the held array, alive meanwhile.
+            let ptr = unsafe { self.buffer.as_ptr().offset(at) };
+            place(i, unsafe { Strided::new(ptr, &lengths, &strides) })?;
+        }
+        Ok(())
+    }
+
+    fn whole(&mut self, _: &Task<'_>) -> Result<Option<crate::kernels::dense::Dense>, Error> {
+        self.wholes += 1;
+        let given = self.given.clone();
+        let held = crate::kernels::dense::Dense::contiguous(self.buffer.clone(), given, 8);
+        Ok(Some(held))
+    }
+}
+
+/// One stored member of a (2, 3) output, reading its source's axes in
+/// `order`.
+fn one_member(order: [i64; 2]) -> Recipe {
+    let mut block = Block::empty(
+        vec![2, 3],
+        dt("<i8"),
+        Arc::from(vec![Source::Stored(stored("f"))]),
+        Arc::from(vec![]),
+    );
+    block.push(Member {
+        source: 0,
+        cast: None,
+        out_start: vec![0, 0],
+        out_stop: vec![2, 3],
+        src_axis: order.to_vec(),
+        src_start: vec![0, 0],
+        src_extent: vec![2, 3],
+    });
+    Recipe::new(block)
+}
+
+#[test]
+fn a_member_filling_the_output_in_order_is_held_as_read() {
+    let mut host = WholeHost::new(&[2, 3], &[2, 3]);
+    let prepared = prepare(&one_member([0, 1])).unwrap();
+    let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
+    assert_eq!((host.wholes, host.reads), (1, 0));
+    assert_eq!(dense.shape, vec![2, 3]);
+    assert_eq!(dense.buffer.as_ptr(), host.buffer.as_ptr(), "not copied");
+    // the member in another axis order is read and placed
+    let mut host = WholeHost::new(&[3, 2], &[3, 2]);
+    let prepared = prepare(&one_member([1, 0])).unwrap();
+    let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
+    assert_eq!((host.wholes, host.reads), (0, 1));
+    let values: &[i64] = dense.buffer.typed_data();
+    assert_eq!(values, &[0, 2, 4, 1, 3, 5]);
+}
+
+#[test]
+fn a_whole_array_of_another_shape_fails_the_fill() {
+    for (shape, given) in [([2, 3], vec![3, 2]), ([6, 1], vec![2, 3, 1])] {
+        let mut host = WholeHost::new(&shape, &given);
+        let prepared = prepare(&one_member([0, 1])).unwrap();
+        let error = (prepared.dense(&mut host, &super::fill::NoReaders)).unwrap_err();
+        assert_eq!(error.kind, Kind::Value, "{given:?}");
+    }
+}
+
+#[test]
+fn an_output_of_no_samples_and_no_members_fills() {
+    let block = Block::empty(vec![0, 3], dt("<i8"), Arc::from(vec![]), Arc::from(vec![]));
+    let prepared = prepare(&Recipe::new(block)).unwrap();
+    let mut host = WholeHost::new(&[0, 3], &[0, 3]);
+    let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
+    assert_eq!((dense.shape, host.wholes, host.reads), (vec![0, 3], 0, 0));
+}

@@ -76,6 +76,13 @@ pub trait Host {
     /// it to `place` with its place in the task; the array need live only
     /// for that call.
     fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error>;
+
+    /// The array a task's one member reads, which fills the whole output
+    /// in its own axis order, held as the output itself; None, before
+    /// reading it, to have it read and copied into a new buffer.
+    fn whole(&mut self, _task: &Task<'_>) -> Result<Option<Dense>, Error> {
+        Ok(None)
+    }
 }
 
 /// What reads stored members natively: a kernel's format read on the
@@ -202,6 +209,15 @@ impl Prepared {
     pub fn dense<H: Host>(&self, host: &mut H, readers: &dyn Readers) -> Result<Dense, Error> {
         let item = self.block.dtype.dtype.itemsize();
         let len = self.shape.iter().product::<usize>() * item;
+        if let Some(task) = self.whole_task(readers) {
+            let held = host.whole(&task);
+            if !matches!(held, Ok(None)) {
+                READS.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(dense) = held? {
+                return held_whole(dense, &self.block.shape, &self.shape, item);
+            }
+        }
         let fill = |at: *mut u8| {
             // SAFETY: the buffer's allocation holds `len` bytes.
             unsafe { advise_huge(at, len) };
@@ -216,6 +232,21 @@ impl Prepared {
         // that returns wrote all `len` bytes.
         let buffer = unsafe { output::written(len, fill) }?;
         Ok(Dense::contiguous(buffer, self.shape.clone(), item))
+    }
+
+    /// The host's task where one stored member it reads fills the output in
+    /// its own axis order.
+    fn whole_task(&self, readers: &dyn Readers) -> Option<Task<'_>> {
+        let block = &self.block;
+        if block.len() != 1 || !matches!(block.source_of(0), Source::Stored(_)) {
+            return None;
+        }
+        let ordered = (block.src_axis(0).iter().enumerate()).all(|(a, s)| *s == a as i64);
+        if !ordered {
+            return None;
+        }
+        let work = jobs::tasked(block, vec![jobs::native(block, 0, readers)], |_| true);
+        work.tasks.into_iter().next()
     }
 
     /// Fill `dest` by the engine alone; false where a member is the host's
@@ -298,6 +329,31 @@ impl Prepared {
         }
         Ok(())
     }
+}
+
+/// The array a host read whole, of the block's shape, as the output: the
+/// recipe's shape, less the trailing axes of one the recipe squeezes.
+fn held_whole(
+    mut dense: Dense,
+    block: &[i64],
+    shape: &[usize],
+    item: usize,
+) -> Result<Dense, Error> {
+    let read = dense
+        .shape
+        .iter()
+        .map(|&k| k as i64)
+        .eq(block.iter().copied());
+    if !read || dense.itemsize != item {
+        let msg = format!(
+            "A reader gave an array of shape {:?} for a window of {:?}.",
+            dense.shape, block
+        );
+        return Err(Error::text(Kind::Value, msg));
+    }
+    dense.shape.truncate(shape.len());
+    dense.strides.truncate(shape.len());
+    Ok(dense)
 }
 
 /// Stat each distinct stored file once; one that is not what a patch's own

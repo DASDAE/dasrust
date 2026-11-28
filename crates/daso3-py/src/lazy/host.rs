@@ -14,6 +14,7 @@ use pyo3::types::{PyDict, PySlice, PyTuple};
 
 use super::dascore::array_source;
 use super::memory::Holder;
+use crate::array::Array;
 use crate::buffer::layout;
 use crate::convert::{dtype_out, numpy};
 use crate::errors::to_py;
@@ -85,15 +86,69 @@ impl Host for PyHost {
                 let array = converted(unconverted(py, read)?, read)?;
                 return place_array(py, 0, &array, place);
             };
-            read_resource(py, task, place)
+            read_resource(py, task, |i, array| place_array(py, i, array, place))
+        })
+        .map_err(crate::errors::host)
+    }
+
+    fn whole(&mut self, task: &Task<'_>) -> Result<Option<Dense>, Error> {
+        Python::attach(|py| {
+            let mut held = None;
+            read_resource(py, task, |_, array| {
+                held = Some(array.clone().unbind());
+                Ok(())
+            })?;
+            let Some(array) = held.map(|a| a.into_bound(py)) else {
+                return Ok(None);
+            };
+            // in its own layout, as dascore's spool hands it, where nothing
+            // else holds it; otherwise a copy, as the fill would make
+            let array = match alone(&array)? {
+                true => array,
+                false => numpy(py)?.getattr("array")?.call1((&array,))?,
+            };
+            Ok(Some(Array::of_numpy(&array)?.dense(py)?.clone()))
         })
         .map_err(crate::errors::host)
     }
 }
 
+/// Whether this reference alone holds an array and the memory under it:
+/// an array owning its data, or views ending in one, each held only by the
+/// next. A memory map, or memory of another kind, is not.
+fn alone(array: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let np = numpy(array.py())?;
+    let (ndarray, memmap) = (np.getattr("ndarray")?, np.getattr("memmap")?);
+    // SAFETY: counts of objects these references keep alive
+    let count = |x: &Bound<'_, PyAny>| unsafe { pyo3::ffi::Py_REFCNT(x.as_ptr()) };
+    if count(array) > 1 {
+        return Ok(false);
+    }
+    let mut x = array.clone();
+    loop {
+        if !x.is_instance(&ndarray)? || x.is_instance(&memmap)? {
+            return Ok(false);
+        }
+        let base = x.getattr("base")?;
+        if base.is_none() {
+            return x.getattr("flags")?.getattr("owndata")?.is_truthy();
+        }
+        // held by `x` and here
+        if count(&base) > 2 {
+            return Ok(false);
+        }
+        x = base;
+    }
+}
+
 /// Read the stored members of one resource through dascore's
-/// `_open_array_reader`, which opens it once.
-fn read_resource(py: Python<'_>, task: &Task<'_>, place: &mut Place<'_>) -> PyResult<()> {
+/// `_open_array_reader`, which opens it once, handing each array read to
+/// `each` with its place in the task.
+fn read_resource(
+    py: Python<'_>,
+    task: &Task<'_>,
+    mut each: impl FnMut(usize, &Bound<'_, PyAny>) -> PyResult<()>,
+) -> PyResult<()> {
     let sources = task
         .reads
         .iter()
@@ -108,8 +163,7 @@ fn read_resource(py: Python<'_>, task: &Task<'_>, place: &mut Place<'_>) -> PyRe
         .getattr("_open_array_reader")?;
     crate::py::within(&open.call1((&sources[0],))?, |load| {
         for (i, (read, source)) in task.reads.iter().zip(&sources).enumerate() {
-            let array = converted(load.call1((source,))?, read)?;
-            place_array(py, i, &array, place)?;
+            each(i, &converted(load.call1((source,))?, read)?)?;
         }
         Ok(())
     })

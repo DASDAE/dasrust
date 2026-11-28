@@ -1,5 +1,6 @@
 """Fills: memory, constants and stored arrays written into one buffer."""
 
+import contextlib
 import contextvars
 import os
 import threading
@@ -375,3 +376,57 @@ def test_stat_unchanged_reads(stored):
         }
     )
     assert np.array_equal(np.asarray(LazyArray(source)), patch.data)
+
+
+def _loading(monkeypatch, give):
+    """Each array dascore's loaders read handed back as `give(array)`."""
+    original = dascore.io.core._open_array_reader
+
+    @contextlib.contextmanager
+    def opened(source, *args, **kwargs):
+        with original(source, *args, **kwargs) as load:
+            yield lambda s: give(load(s))
+
+    monkeypatch.setattr(dascore.io.core, "_open_array_reader", opened)
+
+
+class TestHeldArrays:
+    """An array dascore's reader hands back is the loaded data only where
+    nothing else holds it; else the data are a copy, as before.
+    """
+
+    def test_a_memory_map_is_copied(self, stored, tmp_path, monkeypatch):
+        """A later write to a mapped file does not reach loaded data."""
+        path, patch = stored
+        mapped = tmp_path / "mapped.raw"
+
+        def mapping(array):
+            array.tofile(mapped)
+            return np.memmap(mapped, array.dtype, "r", shape=array.shape)
+
+        _loading(monkeypatch, mapping)
+        with daso3.native_readers(False):
+            data = np.asarray(daso3.spool(path)[0].data)
+        (patch.data + 1).astype(patch.data.dtype).tofile(mapped)
+        assert np.array_equal(data, patch.data)
+
+    def test_a_kept_buffer_is_copied(self, stored, monkeypatch):
+        """Loads through a reader reusing one buffer keep their values, and
+        the reader can write its buffer again.
+        """
+        path, patch = stored
+        kept = []
+
+        def keeping(array):
+            if not kept:
+                kept.append(np.empty_like(array))
+            kept[0][...] = array
+            return kept[0]
+
+        _loading(monkeypatch, keeping)
+        with daso3.native_readers(False):
+            first = np.asarray(daso3.spool(path)[0].data)
+            kept[0][...] = 0
+            second = np.asarray(daso3.spool(path)[0].data)
+        assert np.array_equal(first, patch.data)
+        assert np.array_equal(second, patch.data)

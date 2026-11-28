@@ -104,7 +104,8 @@ pub fn for_rows(start: &[i64], stop: &[i64], mut f: impl FnMut(&[i64])) {
     }
 }
 
-fn native(block: &Block, m: usize, readers: &dyn Readers) -> Option<Native> {
+/// How the engine fills member `m` itself; None where the host reads it.
+pub fn native(block: &Block, m: usize, readers: &dyn Readers) -> Option<Native> {
     let (via, out) = (block.cast_of(m), &block.dtype);
     match block.source_of(m) {
         Source::Constant(c) => constant_bytes(c.value, &c.dtype, via, out).map(Native::Fill),

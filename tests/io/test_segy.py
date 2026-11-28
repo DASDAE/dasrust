@@ -181,6 +181,21 @@ def _random_ibm(path):
     return path
 
 
+def _ext_little(path, revision):
+    """A little-endian file stating an extended sample count of 77, its
+    revision bytes as given.
+    """
+    made(path, FLOATS, endian="little")
+    edits = [(3200 + 68, struct.pack("<i", 77)), (3200 + 300, bytes(revision))]
+    return _edit_bytes(path, edits)
+
+
+def _stamped(stamp):
+    """A textual header stating Silixa's time stamp `stamp`."""
+    lines = [TEXT_LINES[0], f"C11 UTC Time stamp: {stamp} (UTC)", TEXT_LINES[2]]
+    return "".join(x.ljust(80) for x in lines)
+
+
 def _undated(year, day, text=None):
     """A file whose first trace header states `year` and `day`."""
     edit = {TF.YearDataRecorded: year, TF.DayOfYear: day}
@@ -196,12 +211,14 @@ EDITED = {
     "invalid_date": _undated(99, 63),
     "no_date": _undated(0, 0),
     "day_past_the_year": _undated(2021, 400),
-    "no_date_stamped": _undated(0, 0, "".join(x.ljust(80) for x in TEXT_LINES)),
+    "no_date_stamped": _undated(0, 0, _stamped("1970/01/01 00:00:00.891011")),
     # bytes unassigned before revision 2 holding a number, as Silixa's
     # exports hold the trace count there
     "ext_samples": lambda p: _edit_bytes(
         made(p, FLOATS), [(3200 + 68, struct.pack(">i", 50))]
     ),
+    # revision 2 as a little-endian word's low byte: the count unread
+    "ext_little_low_2": lambda p: _ext_little(p, (2, 0)),
     "ext_unassigned": lambda p: _edit_bytes(
         made(p, FLOATS, revision=(0, 0)), [(3200 + 68, struct.pack(">i", 1984))]
     ),
@@ -219,10 +236,13 @@ DECLINED = {
     "fixed_point": lambda p: _edit_bytes(
         made(p, FLOATS), [(3200 + 24, struct.pack(">h", 4))]
     ),
-    # an extended sample count at revision 2, which the trace library reads
+    # an extended sample count at revision 2, which the trace library reads,
+    # and at revisions it reads off a little-endian word's high byte
     "ext_samples_revised": lambda p: _edit_bytes(
         made(p, FLOATS, revision=(2, 0)), [(3200 + 68, struct.pack(">i", 77))]
     ),
+    "ext_samples_little_100": lambda p: _ext_little(p, (0, 100)),
+    "ext_samples_little_2": lambda p: _ext_little(p, (0, 2)),
 }
 
 

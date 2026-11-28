@@ -318,22 +318,22 @@ pub fn all_finite<T: Sample>(array: &ArrayViewD<'_, T>) -> bool {
             });
             each.into_iter().all(|x| x)
         }
-        // a strided array a lane at a time along its fastest axis, as a
-        // walk of the whole array index by index is slow
-        None => match k_order(array.strides())
-            .into_iter()
-            .rev()
-            .find(|&a| array.shape()[a] > 1)
-        {
-            None => array.iter().all(|x| x.is_finite()),
-            Some(fast) => {
-                let lanes: Vec<ArrayView1<'_, T>> = array.lanes(Axis(fast)).into_iter().collect();
-                let each = crate::pool::each(lanes.len(), |i| {
-                    lanes[i].iter().fold(true, |all, x| all & x.is_finite())
-                });
-                each.into_iter().all(|x| x)
+        // a strided array a lane at a time along its longest axis, as a walk
+        // of the whole array index by index is slow
+        None => {
+            let Some(axis) = (0..array.ndim()).max_by_key(|&a| array.shape()[a]) else {
+                return array.iter().all(|x| x.is_finite());
+            };
+            let lane = |all: bool, lane: ArrayView1<'_, T>| {
+                all & lane.iter().fold(true, |all, x| all & x.is_finite())
+            };
+            let zip = Zip::from(array.lanes(Axis(axis)));
+            #[cfg(not(target_family = "wasm"))]
+            if crate::pool::splits(array.len()) {
+                return crate::pool::install(|| zip.par_fold(|| true, lane, |a, b| a & b));
             }
-        },
+            zip.fold(true, lane)
+        }
     }
 }
 

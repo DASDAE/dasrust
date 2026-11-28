@@ -275,10 +275,11 @@ class TestChained:
         """A chain through the patches a position slice keeps."""
 
         def run(dc):
-            spool = _stations(dc)
+            spool, out = _stations(dc), []
             steps = [_narrowing(k) for k in range(6)]
-            out = _chain(dc, spool, steps[:where])
-            spool = spool.select(**steps[0]) if where else spool
+            for step in steps[:where]:
+                spool = spool.select(**step)
+                out.append(spool.get_contents())
             spool = spool[1:8]
             spool.get_contents()
             return out, _chain(dc, spool, steps[where:])
@@ -361,6 +362,52 @@ class TestChained:
                 {"distance": (0.3, 1.2)},
                 {"time": (_at(6.1), _at(13.2))},
             ]
+            return _chain(dc, dc.spool(patches), steps)
+
+        both(run)
+
+    def test_float32_bounds(self):
+        """A float32 grid's bounds snap within a margin its untrimmed
+        envelope sets, not the one a selection left.
+        """
+
+        def run(dc):
+            x = dc.get_coord(start=np.float32(0), step=np.float32(0.1), shape=(1001,))
+            steps = [{"x": (0.0, 1.0)}, {"x": (0.20001, 0.8)}]
+            return _chain(dc, _spool(dc, {"x": x}), steps)
+
+        both(run)
+
+    def test_emptied_then_relative(self):
+        """A row a sample range empties stays empty through a relative range
+        on another dimension.
+        """
+
+        def run(dc):
+            coords = {"x": np.arange(5.0), "y": np.arange(5.0)}
+            steps = [
+                {"x": (99, None), "samples": True},
+                {"y": (0, None), "relative": True},
+            ]
+            return _chain(dc, _spool(dc, coords, ("x", "y")), steps)
+
+        both(run)
+
+    def test_riders_beside_a_dropped_row(self):
+        """A row a range drops beside one whose rider the next range trims."""
+
+        def run(dc):
+            sparse = np.array([0.0, 10.0, 20.0])
+            dense = np.arange(21.0) + 0.5
+            patches = [
+                dc.Patch(
+                    data=np.zeros(len(x)),
+                    coords={"x": x, "y": ("x", y)},
+                    dims=("x",),
+                )
+                for x, y in ((sparse, sparse), (dense, np.arange(21.0) * 10))
+            ]
+            steps = [{"x": (0.4, 3.6)}, {"x": (1.4, 2.6)}]
             return _chain(dc, dc.spool(patches), steps)
 
         both(run)

@@ -60,7 +60,7 @@ class TestObjectReductions:
     def test_two_dimensions(self):
         """Labels on two dimensions reduce over every label."""
         labels = np.array([[3, 1], [2, 5]], dtype=object)
-        both(lambda dc: dc.get_coord(data=labels, dims=("a", "b")).min())
+        assert both(lambda dc: dc.get_coord(data=labels).min()).value == 1
 
     def test_float16_still_refused(self):
         """Other values-only dtypes keep their refusal (a deviation)."""

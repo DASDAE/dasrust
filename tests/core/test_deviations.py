@@ -536,12 +536,18 @@ class TestStepPastU64:
             with pytest.raises(ValidationError, match=f"exceeds the {kind} range"):
                 dc.get_coord(start=0, step=step, shape=(2,))
 
+    @pytest.mark.parametrize("read", ["values", "min", "max"])
     @pytest.mark.parametrize("step", [1 << 64, 1 << 70])
-    def test_one_sample_read(self, step):
+    def test_one_sample_read(self, step, read):
         """A grid of one sample reads its label, where dascore's raises."""
+
+        def got(dc):
+            out = getattr(dc.get_coord(start=0, step=step, shape=(1,)), read)
+            return np.asarray(out() if callable(out) else out).tolist()
+
         with pytest.raises(OverflowError, match="too large to convert"):
-            dascore.get_coord(start=0, step=step, shape=(1,)).values
-        assert list(daso3.get_coord(start=0, step=step, shape=(1,)).values) == [0]
+            got(dascore)
+        assert got(daso3) in ([0], 0)
 
 
 def _shifted_past_int8(dc):

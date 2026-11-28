@@ -160,11 +160,14 @@ class TestLazyBackend:
             list(theirs.fill_gaps(time=None))
         (filled,) = ours.fill_gaps(time=None)
         assert filled.backend == NumpyBackend()
-        assert filled.coords.get_coord("time").shape == (30,)
+        assert isinstance(filled._data, np.ndarray)
+        (loaded,) = theirs.load().fill_gaps(time=None)
+        np.testing.assert_array_equal(filled.data, loaded.data)
         early = (time[0], time[5])
-        for spool in (ours, theirs):
-            (kept,) = spool.select(time=early).fill_gaps(time=None)
-            assert kept.backend == LazyBackend()
+        (kept,) = ours.select(time=early).fill_gaps(time=None)
+        assert kept.backend == LazyBackend() and isinstance(kept._data, LazyArray)
+        (kept,) = theirs.select(time=early).fill_gaps(time=None)
+        assert isinstance(kept.data, DascoreLazyArray)
 
     def test_data_reads_it(self):
         """Its data are the values read, where dascore's are its lazy array."""

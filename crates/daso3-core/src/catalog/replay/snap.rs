@@ -7,9 +7,10 @@
 //! stored narrower than float64 off a grid the index records. A row
 //! holding no sample inside is dropped, since it loads none.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use arrow_array::Array;
+use rustc_hash::FxHashMap;
 
 use super::State;
 use super::ends::Ends;
@@ -22,11 +23,11 @@ use crate::values::DType;
 
 /// Each named column's ends, by column and by the row's position before
 /// any selection.
-pub type Held = HashMap<(usize, usize), (Bound, Bound)>;
+pub type Held = FxHashMap<(usize, usize), (Bound, Bound)>;
 
 /// The ends of these names' presented columns now.
 pub fn ends_of(state: &State, names: &[&str]) -> Held {
-    let mut out = HashMap::new();
+    let mut out = FxHashMap::default();
     for &name in names {
         for c in state.columns(name) {
             let col = &state.rel.coords[c];
@@ -44,7 +45,7 @@ pub fn ends_of(state: &State, names: &[&str]) -> Held {
 /// selection had cut them, by their position before any selection.
 pub struct Before {
     ends: Held,
-    modified: HashMap<usize, bool>,
+    modified: FxHashMap<usize, bool>,
 }
 
 impl Before {

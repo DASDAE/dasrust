@@ -7,7 +7,13 @@ import pytest
 from dascore.units import get_quantity, get_unit
 
 from boundary import both
-from core.rider_cases import materialize, rider_chain, run_rider_chain, seen
+from core.rider_cases import (
+    materialize,
+    range_chain,
+    rider_chain,
+    run_rider_chain,
+    seen,
+)
 
 
 def _spool(dc, coords, dims=("x",), **attrs):
@@ -144,6 +150,245 @@ class TestCounterpart:
             spool = _spool(dc, {"x": np.arange(5.0)})
             spool = spool.select(x=(-25 * percent, None), relative=True)
             return seen(spool if then is None else spool.select(x=then))
+
+        both(run)
+
+
+START = np.datetime64("2024-01-01", "ns")
+
+
+def _at(seconds):
+    """START plus a number of seconds, to the nanosecond."""
+    return START + np.timedelta64(round(seconds * 1e9), "ns")
+
+
+def _stations(dc, step=0.25):
+    """Twelve patches of ten one-second samples: three stations of eight
+    channels `step` apart along the fiber, four blocks of time, every other
+    one tagged even.
+    """
+    patches = []
+    for i in range(12):
+        station, block = i % 3, i // 3
+        patch = dc.Patch(
+            data=np.zeros((8, 10)),
+            coords={
+                "distance": np.arange(8) * step + 2.0 * station,
+                "time": START + (np.arange(10) + 10 * block) * np.timedelta64(1, "s"),
+            },
+            dims=("distance", "time"),
+        )
+        tag = "odd" if i % 2 else "even"
+        patches.append(patch.update_attrs(station=f"S{station}", tag=tag))
+    return dc.spool(patches)
+
+
+def _narrowing(k):
+    """Selection `k` of a chain: by time or distance in turn, each range
+    inside the last, its bounds between samples.
+    """
+    if k % 2:
+        return {"distance": (0.05 * k, 6.0 - 0.06 * k)}
+    return {"time": (_at(0.45 * k), _at(40 - 0.55 * k))}
+
+
+# Selections of every kind a chain may take, each keeping some rows.
+KINDS = (
+    lambda k: {"time": (_at(0.45 * k), _at(40 - 0.55 * k))},
+    lambda k: {"distance": (0.05 * k, 6.0 - 0.06 * k)},
+    lambda k: {"station": ("S0", "S1", "S2")[: 3 - (k > 20)]},
+    lambda k: {"tag": "*e*"},
+    lambda k: {"station": re.compile("S[0-2]")},
+    lambda k: {"time": (_at(-100), _at(100))},
+    lambda k: {"time": (_at(0.4 * k), None), "distance": (None, 6.0 - 0.05 * k)},
+    lambda k: {"time": (None, ...)},
+)
+
+
+def _chain(dc, spool, steps, show=True):
+    """Each step selected in turn: every step's length and contents where
+    `show` (realizing each before the next), and what the last one shows.
+    """
+    out = []
+    for step in steps:
+        spool = spool.select(**step)
+        if show:
+            out.append((len(spool), spool.get_contents()))
+    return out, seen(spool)
+
+
+class TestChained:
+    """Chains of selections, each step's rows as dascore's at every depth."""
+
+    DEPTHS = (1, 5, 10, 20, 40)
+
+    @pytest.mark.parametrize("step", [0.25, 0.1])
+    @pytest.mark.parametrize("show", [True, False])
+    @pytest.mark.parametrize("depth", DEPTHS)
+    def test_ranges(self, depth, show, step):
+        """Ranges inside the last, on time and distance in turn; channels
+        on an exact grid, and on one whose labels round.
+        """
+        steps = [_narrowing(k) for k in range(depth)]
+        both(lambda dc: _chain(dc, _stations(dc, step), steps, show))
+
+    @pytest.mark.parametrize("depth", DEPTHS)
+    def test_every_kind(self, depth):
+        """Ranges, attrs, globs, patterns, ranges wider than the last and
+        open ones, in turn.
+        """
+        steps = [KINDS[k % len(KINDS)](k) for k in range(depth)]
+        both(lambda dc: _chain(dc, _stations(dc), steps))
+
+    @pytest.mark.parametrize("depth", DEPTHS)
+    def test_from_times_alone(self, depth):
+        """The memory spool of the benchmark: ranges keeping every row."""
+
+        def run(dc):
+            spool = _stations(dc)
+            spool.get_contents()
+            steps = [{"time": (START, _at(3600 - k))} for k in range(depth)]
+            return _chain(dc, spool, steps, show=False)
+
+        both(run)
+
+    def test_branches(self):
+        """Views of one parent, realized in turn, share nothing."""
+
+        def run(dc):
+            parent = _stations(dc).select(time=(_at(3.5), _at(31.2)))
+            first = seen(parent)
+            kids = [
+                parent.select(time=(_at(12.5), _at(25.1))),
+                parent.select(distance=(1.1, 4.9)),
+                parent.select(station="S1"),
+                parent.select(time=(_at(1), _at(9.5))),
+            ]
+            shown = [seen(kid) for kid in kids]
+            again = [seen(kids[0].select(distance=(0.6, 2.2))), seen(kids[1])]
+            return first, shown, again, seen(parent)
+
+        both(run)
+
+    @pytest.mark.parametrize("where", [0, 3])
+    def test_ids(self, where):
+        """A chain through the patches a position slice keeps."""
+
+        def run(dc):
+            spool = _stations(dc)
+            steps = [_narrowing(k) for k in range(6)]
+            out = _chain(dc, spool, steps[:where])
+            spool = spool.select(**steps[0]) if where else spool
+            spool = spool[1:8]
+            spool.get_contents()
+            return out, _chain(dc, spool, steps[where:])
+
+        both(run)
+
+    def test_sorted(self):
+        """A chain over a spool sorted by an attr."""
+
+        def run(dc):
+            spool = _stations(dc).sort("station")
+            spool.get_contents()
+            return _chain(dc, spool, [_narrowing(k) for k in range(8)])
+
+        both(run)
+
+    def test_unselected(self):
+        """A chain through the patches an unselect leaves."""
+
+        def run(dc):
+            spool = _stations(dc).select(time=(_at(2.5), _at(35.5)))
+            spool.get_contents()
+            spool = spool.unselect(tag="odd")
+            spool.get_contents()
+            return _chain(dc, spool, [_narrowing(k) for k in range(1, 6)])
+
+        both(run)
+
+    @pytest.mark.parametrize(
+        "then",
+        [
+            {"time": [_at(0.5), _at(39.5)]},
+            {"distance": (0.1 * get_unit("m"), 6.0 * get_unit("m"))},
+            {"time": (1, -1), "samples": True},
+            {"time": (9, None), "samples": True},
+            {"time": (_at(0.5) - START, None), "relative": True},
+        ],
+    )
+    def test_steps_replayed_whole(self, then):
+        """A step the whole log replays, after ranges cutting rows already
+        cut: a range given as a list or with units, which leaves no reader
+        told of its coordinate, so an earlier cut of a cut row ends at its
+        bound; a sample range, and one emptying the rows cut; a relative
+        range. Then ranges of the other coordinate, which keep the rows
+        emptied.
+        """
+        steps = [
+            {"time": (_at(0.9), _at(38.9))},
+            {"distance": (0.13, 5.9)},
+            {"time": (_at(1.3), _at(38.6))},
+            {"distance": (0.27, 5.8)},
+        ]
+        steps += [then] + [_narrowing(k) for k in (5, 7, 9)]
+        both(lambda dc: _chain(dc, _stations(dc), steps))
+
+    def test_rows_dropped_between(self):
+        """Rows a range drops from among the candidates, holding no channel
+        inside it, beside rows on other lattices: what is left snaps on its
+        own lattice.
+        """
+
+        def run(dc):
+            patches = []
+            for station in range(4):
+                shift = station % 2
+                ns = np.arange(20) * 1_000_000_000 + 500_000_000 * shift
+                patch = dc.Patch(
+                    data=np.zeros((8, 20)),
+                    coords={
+                        "distance": np.arange(8) * 0.25 + 0.125 * shift,
+                        "time": START + ns.astype("timedelta64[ns]"),
+                    },
+                    dims=("distance", "time"),
+                )
+                patches.append(patch.update_attrs(station=f"S{station}"))
+            steps = [
+                {"time": (_at(2.2), _at(17.8))},
+                {"distance": (0.55, 0.7)},
+                {"time": (_at(4.2), _at(15.8))},
+                {"distance": (0.3, 1.2)},
+                {"time": (_at(6.1), _at(13.2))},
+            ]
+            return _chain(dc, dc.spool(patches), steps)
+
+        both(run)
+
+    @pytest.mark.parametrize("case", range(60))
+    def test_riders(self, case):
+        """Up to six ranges on spools of riders and grids, whose samples
+        the replay follows from one selection to the next.
+        """
+        patches, steps = range_chain(case)
+        both(run_rider_chain, patches, steps)
+
+    def test_matches_of_one_kind(self):
+        """A pattern leaving rows of one kind of a coordinate the
+        candidates hold in two.
+        """
+
+        def run(dc):
+            numbers = _spool(dc, {"x": np.arange(5.0) * 0.5}, tag="number")
+            times = _spool(dc, {"x": START + np.arange(5) * 1_000_000}, tag="time")
+            spool = dc.spool([*numbers, *times])
+            out = [seen(spool.select(x=(0.3, 1.7)))]
+            spool = spool.select(x=(0.3, 1.7))
+            spool.get_contents()
+            out.append(seen(spool.select(tag=re.compile("number"))))
+            numbers = spool.select(tag=re.compile("number"))
+            out.append(seen(numbers.select(x=(0.6, 1.4))))
+            return out
 
         both(run)
 

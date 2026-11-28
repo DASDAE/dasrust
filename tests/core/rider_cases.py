@@ -6,9 +6,10 @@ Each patch has a dimension `x` (integers, floats, or floats running down)
 with riders on it: `y` linear, integer or irregular, and sometimes `z`
 running down; and sometimes a second dimension `time` on a fractional or
 a nanosecond grid. A chain selects 1-3 times, by value (one coordinate or
-`x` and `y` together), by samples or relative to each patch's ends. The
-spool holds the patches in memory, or as DASDAE files dascore writes and
-indexes, each library reading its own copy.
+`x` and `y` together), by samples or relative to each patch's ends; a range
+chain selects up to six times by value. The spool holds the patches in
+memory, or as DASDAE files dascore writes and indexes, each library reading
+its own copy.
 """
 
 import shutil
@@ -124,6 +125,24 @@ def rider_chain(seed: int):
             for one in name.split("+")
             if one in values
         }:
+            steps.append((chosen, {}))
+    return patches, steps
+
+
+def range_chain(seed: int, length: int = 6):
+    """A seeded spool's specs and up to `length` value ranges on it."""
+    patches = rider_case(seed)
+    values = _values(patches)
+    rng = np.random.default_rng([seed, 9])
+    steps = []
+    for _ in range(length):
+        names = _pick(rng, ["x", "y", "time", "x+y"]).split("+")
+        chosen = {
+            one: _bounds(rng, list(_pick(rng, values[one])))
+            for one in names
+            if one in values
+        }
+        if chosen:
             steps.append((chosen, {}))
     return patches, steps
 

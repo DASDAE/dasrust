@@ -685,7 +685,7 @@ fn selected<'py>(
             )?
             .into_any(),
         );
-        let out = s.derive(py, spec, Some(PyTuple::new(py, residuals)?.unbind()));
+        let out = s.narrowed(py, spec, PyTuple::new(py, residuals)?.unbind());
         return spool_of(spool, out);
     }
     // dascore judges selector values only when the rows are asked for
@@ -744,7 +744,7 @@ fn selected<'py>(
             )?
             .into_any(),
         );
-        let mut out = s.derive(py, spec, Some(PyTuple::new(py, residuals)?.unbind()));
+        let mut out = s.narrowed(py, spec, PyTuple::new(py, residuals)?.unbind());
         if let Some(e) = failed {
             out.failed
                 .get_or_insert_with(|| e.value(py).clone().into_any().unbind());
@@ -802,7 +802,7 @@ fn selected<'py>(
             .into_any(),
         );
     }
-    let mut out = s.derive(py, spec, Some(PyTuple::new(py, residuals)?.unbind()));
+    let mut out = s.narrowed(py, spec, PyTuple::new(py, residuals)?.unbind());
     if let Some(e) = failed {
         out.failed
             .get_or_insert_with(|| e.value(py).clone().into_any().unbind());

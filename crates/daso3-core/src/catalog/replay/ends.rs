@@ -1,9 +1,8 @@
 //! Envelope ends as owned values a selection rewrites, and the ends every
 //! presented column held before one.
 
-use std::collections::HashMap;
-
 use arrow_array::{Float64Array, Int64Array, StringArray};
+use rustc_hash::FxHashMap;
 
 use super::State;
 use crate::relation::Bounds;
@@ -55,12 +54,12 @@ impl Ends {
 /// selection.
 pub struct Snapshot {
     /// (column, source position) -> (lo, hi)
-    ends: HashMap<(usize, usize), (Option<Bound>, Option<Bound>)>,
+    ends: FxHashMap<(usize, usize), (Option<Bound>, Option<Bound>)>,
 }
 
 impl Snapshot {
     pub fn of(state: &State) -> Snapshot {
-        let mut ends = HashMap::new();
+        let mut ends = FxHashMap::default();
         for (c, col) in state.rel.coords.iter().enumerate() {
             if !state.shows(col) {
                 continue;

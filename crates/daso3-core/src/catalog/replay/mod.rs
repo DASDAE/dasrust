@@ -154,46 +154,135 @@ fn replayed(
     let mut state = State::new(rel, candidates);
     let source = snap::ends_of(&state, &kept);
     let mut tracker = track::Tracker::new(&state);
-    for (p, selection) in log.iter().enumerate() {
-        if selection.samples {
-            for (name, sel) in &selection.coords {
-                samples::replay(&mut state, &mut tracker, name, sel);
-            }
-            tracker.trim(&mut state, selection, true);
-            continue;
-        }
-        let names: Vec<&str> = selection.coords.iter().map(|(n, _)| &**n).collect();
-        let was = snap::Before::of(&state, &names);
-        let before = tracker.watches(&state, selection).then(|| state.ends());
-        let uncertain = if selection.relative {
-            let uncertain = relative::endpoints(&mut state, &log[..p], selection);
-            relative::replay(&mut state, selection, &uncertain);
-            uncertain
-        } else {
-            for (name, sel) in &selection.coords {
-                if let Sel::Range(range) = sel {
-                    absolute::replay(&mut state, name, range);
-                }
-            }
-            vec![]
-        };
-        if let Some(before) = before {
-            tracker.follow(&state, &before, selection, &uncertain);
-        }
-        tracker.trim(&mut state, selection, true);
-        for name in names
-            .into_iter()
-            .filter(|n| !untyped.iter().any(|u| &**u == *n))
-        {
-            let source = kept.contains(&name).then_some(&source);
-            let unsure = uncertain.iter().find(|(n, _)| &**n == name).map(|(_, s)| s);
-            snap::snap(&mut state, name, &was, source, unsure);
-        }
+    for p in 0..log.len() {
+        step(&mut state, &mut tracker, log, p, (&kept, &untyped, &source));
     }
     if let Some(read) = clip {
         runs::clip(&mut state, log, read);
     }
     Ok(state.finish(log))
+}
+
+/// The names whose untrimmed envelopes snapping reads, the names left
+/// unsnapped, and the untrimmed ends.
+type Snapping<'a> = (&'a [&'a str], &'a [Arc<str>], &'a snap::Held);
+
+/// Replay selection `p` of the log.
+fn step(
+    state: &mut State,
+    tracker: &mut track::Tracker,
+    log: &[Selection],
+    p: usize,
+    (kept, untyped, source): Snapping<'_>,
+) {
+    let selection = &log[p];
+    if selection.samples {
+        for (name, sel) in &selection.coords {
+            samples::replay(state, tracker, name, sel);
+        }
+        tracker.trim(state, selection, true);
+        return;
+    }
+    let names: Vec<&str> = selection.coords.iter().map(|(n, _)| &**n).collect();
+    let was = snap::Before::of(state, &names);
+    let before = tracker.watches(state, selection).then(|| state.ends());
+    let uncertain = if selection.relative {
+        let uncertain = relative::endpoints(state, &log[..p], selection);
+        relative::replay(state, selection, &uncertain);
+        uncertain
+    } else {
+        for (name, sel) in &selection.coords {
+            if let Sel::Range(range) = sel {
+                absolute::replay(state, name, range);
+            }
+        }
+        vec![]
+    };
+    if let Some(before) = before {
+        tracker.follow(state, &before, selection, &uncertain);
+    }
+    tracker.trim(state, selection, true);
+    for name in names
+        .into_iter()
+        .filter(|n| !untyped.iter().any(|u| &**u == *n))
+    {
+        let source = kept.contains(&name).then_some(source);
+        let unsure = uncertain.iter().find(|(n, _)| &**n == name).map(|(_, s)| s);
+        snap::snap(state, name, &was, source, unsure);
+    }
+}
+
+/// What a replay decides of its rows taken together, for each name its
+/// log selects: the families the frame shows it in, whether its ends stay
+/// unsnapped, and whether snapping reads its untrimmed envelopes. Beyond
+/// these, a replay of value ranges takes each row as it stands.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choices(Vec<(Arc<str>, Vec<Family>, bool, bool)>);
+
+impl Choices {
+    /// What a replay of `log` over `rel` decides; None where it carries
+    /// more than each row's envelopes from one selection to the next: a
+    /// sample or relative selection, samples followed along a shared
+    /// dimension, or runs to clip to.
+    pub fn of(
+        rel: &Relation,
+        candidates: &Relation,
+        log: &[Selection],
+        runs: &SourceRuns,
+    ) -> Option<Choices> {
+        let local = log.iter().any(|s| s.samples || s.relative);
+        if local || track::follows(rel) || !runs.is_empty() || rel.defs.holds_runs() {
+            return None;
+        }
+        let kept = kept_envelopes(rel, log);
+        let mut out: Vec<(Arc<str>, Vec<Family>, bool, bool)> = vec![];
+        for (name, _) in log.iter().flat_map(|s| &s.coords) {
+            if !out.iter().any(|(n, ..)| n == name) {
+                let untyped = snap::untyped(candidates, rel, name);
+                let read = kept.contains(&&**name);
+                out.push((name.clone(), candidates.shown(name), untyped, read));
+            }
+        }
+        Some(Choices(out))
+    }
+
+    /// Whether a replay deciding so decides each of `was`'s names alike.
+    pub fn agree(&self, was: &Choices) -> bool {
+        was.0.iter().all(|c| self.0.contains(c))
+    }
+}
+
+/// `replay` of the log over `rel`, continued from `from`: a replay of its
+/// first `done` selections over rows including `rel`'s, which decided its
+/// names as `chose` does (`Choices::agree`). Its rows `rel` holds are
+/// taken as they stand, and the rest of the log replayed onto them.
+pub fn continued(
+    from: &Relation,
+    rel: Relation,
+    candidates: &Relation,
+    (log, done): (&[Selection], usize),
+    chose: &Choices,
+) -> Relation {
+    let kept: Vec<&str> = chose.0.iter().filter(|c| c.3).map(|c| &*c.0).collect();
+    let untyped: Vec<Arc<str>> = chose
+        .0
+        .iter()
+        .filter(|c| c.2)
+        .map(|c| c.0.clone())
+        .collect();
+    let mut state = State::new(rel, candidates);
+    let source = snap::ends_of(&state, &kept);
+    let place = state.rel.positions();
+    let ids = from.rows.patch_row.values();
+    let at: Vec<Option<usize>> = ids.iter().map(|r| place.get(r).copied()).collect();
+    state.rel = from.filter(&at.iter().map(Option::is_some).collect::<Vec<_>>());
+    state.at = at.into_iter().flatten().collect();
+    state.emptied = vec![false; state.len()];
+    let mut tracker = track::Tracker::new(&state);
+    for p in done..log.len() {
+        step(&mut state, &mut tracker, log, p, (&kept, &untyped, &source));
+    }
+    state.finish(log)
 }
 
 /// The names whose untrimmed envelopes the frame keeps (`_source_envelopes`):
@@ -204,10 +293,12 @@ fn kept_envelopes<'a>(rel: &Relation, log: &'a [Selection]) -> Vec<&'a str> {
     for s in log.iter().filter(|s| s.relative) {
         names.extend(s.coords.iter().map(|(n, _)| &**n));
     }
-    let selected: Vec<&str> = log
+    let mut selected: Vec<&str> = log
         .iter()
         .flat_map(|s| s.coords.iter().map(|(n, _)| &**n))
         .collect();
+    selected.sort_unstable();
+    selected.dedup();
     let off = rel
         .rows
         .dims

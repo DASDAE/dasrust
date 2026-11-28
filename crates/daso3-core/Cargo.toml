@@ -27,6 +27,8 @@ realfft = "3.5.1"
 # The index is SQLite, bundled, so the engine never shares the process's
 # other SQLite library and its locks.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+# A faster hasher for the replay's per-row maps.
+rustc-hash = "2.1"
 rustfft = "6.4.1"
 
 [target.'cfg(unix)'.dependencies]

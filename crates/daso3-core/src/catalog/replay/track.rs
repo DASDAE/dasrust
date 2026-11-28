@@ -104,6 +104,16 @@ impl Held {
     }
 }
 
+/// Whether some coordinate rides another's dimension, lies across several
+/// or states an exact grid, so a replay follows samples: a coordinate on
+/// its own dimension alone shares it with none.
+pub fn follows(rel: &Relation) -> bool {
+    let riders = rel.coords.iter().any(|c| {
+        (0..rel.len()).any(|r| c.held(r) && c.dims.is_valid(r) && c.dims.value(r) != &*c.name)
+    });
+    riders || rel.defs.items.iter().any(|d| d.grid().is_some())
+}
+
 pub struct Tracker {
     /// The rows before any selection.
     source: Relation,
@@ -123,13 +133,9 @@ impl Tracker {
     pub fn new(state: &State) -> Tracker {
         let source = state.rel.clone();
         let n = source.len();
-        // a coordinate on its own dimension alone shares it with none
-        let riders = source.coords.iter().any(|c| {
-            (0..n).any(|r| c.held(r) && c.dims.is_valid(r) && c.dims.value(r) != &*c.name)
-        });
-        let grids = source.defs.items.iter().any(|d| d.grid().is_some());
+        let active = follows(&source);
         let mut dims: HashMap<Arc<str>, Vec<Option<Arc<str>>>> = HashMap::new();
-        if riders || grids {
+        if active {
             let mut seen: HashMap<&str, Arc<str>> = HashMap::new();
             for col in &source.coords {
                 let entry = dims
@@ -144,7 +150,7 @@ impl Tracker {
             }
         }
         Tracker {
-            active: riders || grids,
+            active,
             source,
             dims,
             followable: HashMap::new(),

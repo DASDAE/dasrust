@@ -206,7 +206,7 @@ impl Relation {
     }
 
     /// Each row's position by its id.
-    pub fn positions(&self) -> std::collections::HashMap<i64, usize> {
+    pub fn positions(&self) -> rustc_hash::FxHashMap<i64, usize> {
         self.rows
             .patch_row
             .values()

@@ -269,6 +269,15 @@ impl State {
         }
     }
 
+    /// A state narrowing this one by a selection: as `derive` gives, its
+    /// view starting from this one's rows where they are realized.
+    pub fn narrowed(&self, py: Python<'_>, spec: Spec, residuals: Py<PyTuple>) -> State {
+        State {
+            view: Arc::new(self.view.narrowed(spec)),
+            ..self.derive(py, Spec::default(), Some(residuals))
+        }
+    }
+
     /// The state made again over the same spec, its base written since.
     fn refreshed(&self, py: Python<'_>) -> State {
         let mut out = self.derive(py, self.view.spec.clone(), None);

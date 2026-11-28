@@ -8,17 +8,18 @@
 //! patterns, as dascore pivots its frame before applying a regex.
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::Array;
 
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::pred::{Pred, mask, patterns};
-use crate::catalog::replay::{Sel, Selection, SourceRuns, replay};
+use crate::catalog::replay::{Choices, Sel, Selection, SourceRuns, continued, replay};
 use crate::error::Result;
 use crate::index::meta::{AttrMeta, CoordMeta};
 use crate::index::names::sanitize;
 use crate::plan::along::unread_runs;
+use crate::pool::locked;
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
 
@@ -67,6 +68,12 @@ pub trait Base: Send + Sync {
     /// (`associated_coord_names`).
     fn associated(&self) -> Result<Vec<Arc<str>>> {
         Ok(associated_of(&self.candidates(&[], None)?))
+    }
+    /// Whether the candidates are the rows of one relation the predicates
+    /// keep, in an order the rows set alone: so more predicates keep the
+    /// rows of fewer's that the added ones keep, in the same order.
+    fn filters(&self) -> bool {
+        false
     }
 }
 
@@ -174,6 +181,20 @@ pub struct View {
     envelopes: OnceLock<bool>,
     kept: OnceLock<Option<Arc<Vec<i64>>>>,
     runs: OnceLock<SourceRuns>,
+    chose: OnceLock<Option<Choices>>,
+    /// The realized view it narrows, until its own rows are realized.
+    parent: Mutex<Option<Parent>>,
+}
+
+/// What a narrowing view starts from (`View::narrowed`): how many of its
+/// predicates and selections the view it narrows composes, that view's
+/// candidates and rows, and what its replay decided.
+struct Parent {
+    preds: usize,
+    log: usize,
+    ordered: Arc<Relation>,
+    realized: Arc<Relation>,
+    chose: Choices,
 }
 
 impl View {
@@ -187,6 +208,8 @@ impl View {
             envelopes: OnceLock::new(),
             kept: OnceLock::new(),
             runs: OnceLock::new(),
+            chose: OnceLock::new(),
+            parent: Mutex::new(None),
         }
     }
 
@@ -227,10 +250,58 @@ impl View {
         View::new(self.base.clone(), spec)
     }
 
+    /// A view of the same base narrowing this one: `spec` is this view's
+    /// with predicates and selections added. Where the base filters and
+    /// this view's rows are realized, it starts from them: its candidates
+    /// are this view's the added predicates keep, and its rows this view's
+    /// with the added selections replayed, where its replay would decide
+    /// this view's names alike.
+    pub fn narrowed(&self, spec: Spec) -> View {
+        let out = self.with(spec);
+        let (true, Some(ordered), Some(realized)) =
+            (self.base.filters(), self.ordered.get(), self.realized.get())
+        else {
+            return out;
+        };
+        if let Ok(Some(chose)) = self.chose() {
+            *locked(&out.parent) = Some(Parent {
+                preds: self.spec.preds.len(),
+                log: self.spec.log.len(),
+                ordered: ordered.clone(),
+                realized: realized.clone(),
+                chose: chose.clone(),
+            });
+        }
+        out
+    }
+
+    /// What a replay of the log over the matches decides; None where it
+    /// carries more than each row (`Choices::of`).
+    fn chose(&self) -> Result<Option<&Choices>> {
+        if let Some(chose) = self.chose.get() {
+            return Ok(chose.as_ref());
+        }
+        let (matched, ordered) = (self.matched()?, self.ordered()?);
+        let runs = self.runs.get_or_init(SourceRuns::new);
+        let found = Choices::of(&matched, &ordered, &self.spec.log, runs);
+        Ok(self.chose.get_or_init(|| found).as_ref())
+    }
+
     /// The candidates, in presentation order, untrimmed.
     pub fn ordered(&self) -> Result<Arc<Relation>> {
         if let Some(out) = self.ordered.get() {
             return Ok(out.clone());
+        }
+        let parent = locked(&self.parent)
+            .as_ref()
+            .map(|p| (p.ordered.clone(), p.preds));
+        if let Some((ordered, preds)) = parent {
+            let keep = mask(&ordered, &self.spec.preds[preds..]);
+            let rel = match keep.iter().all(|k| *k) {
+                true => ordered,
+                false => Arc::new(ordered.filter(&keep)),
+            };
+            return Ok(self.ordered.get_or_init(|| rel).clone());
         }
         let ids = self.spec.ids.as_deref().map(Vec::as_slice);
         let rel = self.base.candidates(&self.spec.preds, ids)?;
@@ -275,17 +346,27 @@ impl View {
             return Ok(out.clone());
         }
         let matched = self.matched()?;
+        let parent = locked(&self.parent).take();
         let rel = if self.spec.log.is_empty() {
             matched
         } else {
             let candidates = self.ordered()?;
             let runs = self.runs.get_or_init(SourceRuns::new);
-            Arc::new(replay(
-                (*matched).clone(),
-                &candidates,
-                &self.spec.log,
-                runs,
-            )?)
+            let log = &self.spec.log;
+            let from = match &parent {
+                Some(p) if !matched.is_empty() => self.chose()?.filter(|c| c.agree(&p.chose)),
+                _ => None,
+            };
+            Arc::new(match (parent, from) {
+                (Some(p), Some(c)) => continued(
+                    &p.realized,
+                    (*matched).clone(),
+                    &candidates,
+                    (log, p.log),
+                    c,
+                ),
+                _ => replay((*matched).clone(), &candidates, log, runs)?,
+            })
         };
         Ok(self.realized.get_or_init(|| rel).clone())
     }
@@ -559,6 +640,10 @@ impl Base for Memory {
     fn holds_runs(&self) -> Result<bool> {
         Ok(self.relation.defs.holds_runs())
     }
+
+    fn filters(&self) -> bool {
+        true
+    }
 }
 
 /// A memory base its holder builds on first use, as dascore's catalog of
@@ -615,6 +700,10 @@ impl Base for Deferred {
 
     fn holds_runs(&self) -> Result<bool> {
         self.built()?.holds_runs()
+    }
+
+    fn filters(&self) -> bool {
+        true
     }
 }
 

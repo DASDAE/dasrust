@@ -274,6 +274,7 @@ dependencies = [
  "rayon",
  "realfft",
  "rusqlite",
+ "rustc-hash",
  "rustfft",
  "serde_json",
 ]

@@ -4,7 +4,9 @@
 //! stored windows (text read now, as dascore reads it), no member read as
 //! a patch. The index holds no history, so the output states none. Where a
 //! row cannot state its member, dascore loads every member as a patch
-//! instead, and so does the caller.
+//! instead, and so does the caller; but where only the view's selections
+//! keep dascore from its rows, members whose runs make them from their rows
+//! merge from the rows as their patches would (`made`).
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -26,6 +28,7 @@ use daso3_core::lazy::laid::Laid;
 
 use daso3_core::lazy::rows::Rows;
 use daso3_core::lazy::source::{Layout, OnChange, Stat, Stored};
+use daso3_core::manager::CoordManager;
 use daso3_core::plan::chunk::Member;
 use daso3_core::relation::defs::Bound as Edge;
 use daso3_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
@@ -34,6 +37,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 use super::chunk::{Planned, merged_coord};
+use super::made::{self, Placed, Template};
 use super::{Source, State};
 use crate::convert::{dtype_in, numpy};
 use crate::coord::Coord;
@@ -51,12 +55,23 @@ struct Sized {
     extent: Vec<i64>,
 }
 
+/// The members of an output merged as dascore merges them loaded, each
+/// made from its row with its run's template, in the output's order.
+struct Templated<'a> {
+    template: Arc<Template>,
+    rows: Vec<made::Row<'a>>,
+    placed: Vec<Placed>,
+    coords: Vec<CoordManager>,
+}
+
 /// Output `output` of a chunk plan merged from its members' rows, or None
-/// where dascore merges it from loaded patches.
+/// where dascore merges it from loaded patches and the rows cannot say what
+/// those patches hold; the members loaded on the way are in `learned`.
 pub fn merged<'py>(
     py: Python<'py>,
     planned: &Planned,
     output: usize,
+    learned: &mut Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let plan = &planned.plan;
     if plan.mode != Mode::Chunk || plan.members[output].len() < 2 {
@@ -76,13 +91,22 @@ pub fn merged<'py>(
         return Ok(None);
     };
     let (dirs, index_rows): (Vec<Arc<Directory>>, Vec<i64>) = located.into_iter().unzip();
-    if !streams(rel, dim, &members) || !loadable(py, planned, &members)? {
+    if !streams(rel, dim, &members) {
         return Ok(None);
     }
     let ids = python!(py, "dascore.utils.identity", "ids_enabled")?
         .call0()?
         .is_truthy()?;
-    if !stated(rel, dim, &members, ids) {
+    // members the view cut merge as dascore merges them loaded
+    let read = match loadable(py, planned, &members)? {
+        None => return Ok(None),
+        Some(true) => None,
+        Some(false) => match templated(py, planned, output, ids, learned)? {
+            Some(t) => Some(t),
+            None => return Ok(None),
+        },
+    };
+    if read.is_none() && !stated(rel, dim, &members, ids) {
         return Ok(None);
     }
     // a coordinate riding another dimension anywhere in an index is one the
@@ -94,19 +118,23 @@ pub fn merged<'py>(
         }
     }
     let mut sized = vec![];
-    for m in &members {
-        match size(py, planned, m)? {
+    for (k, m) in members.iter().enumerate() {
+        match size(py, planned, m, read.as_ref().map(|x| &x.coords[k]))? {
             Some(s) => sized.push(s),
             None => return Ok(None),
         }
     }
-    let Some(attrs) = attrs(py, rel, &members, &planned.stamped(py))? else {
+    let Some(attrs) = attrs(py, rel, &members, &planned.stamped(py), read.as_ref())? else {
         return Ok(None);
     };
     let dims: Vec<&str> = row_dims(rel, members[0].row);
     let Some(axis) = dims.iter().position(|d| *d == dim) else {
         return Ok(None);
     };
+    // a float stretch's grid is the index route's to judge
+    if read.is_some() && sized[0].coords[axis].num_dtype().is_float() {
+        return Ok(None);
+    }
     let Some(data) = data(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
         return Ok(None);
     };
@@ -282,10 +310,12 @@ fn counted(m: &Member) -> bool {
 
 /// Whether each member reads as a window of a file's stored array
 /// (`_can_load_member_from_index`, `_array_read_info`): a file row with a
-/// reader, a key that names its patch, and either cut by the plan with its
-/// source's own range beside it, or whole under selections that only a
-/// value range on the plan's dimension makes.
-fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<bool> {
+/// reader and a key that names its patch; and true where each is either cut
+/// by the plan with its source's own range beside it, or whole under
+/// selections that only a value range on the plan's dimension makes, false
+/// where the view's selections keep dascore from that. None where a member
+/// is no such window.
+fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<Option<bool>> {
     let (plan, rel) = (&planned.plan, &*planned.plan.rows);
     let parent = planned.parent.get();
     let mut taken: Vec<Bound<'_, PyAny>> = planned.outer.bind(py).iter().collect();
@@ -301,10 +331,11 @@ fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<
         whole &= !(samples || relative || other);
     }
     let mut readers: HashMap<(&str, &str), bool> = HashMap::new();
+    let mut ranged = true;
     for m in members {
         let i = m.row;
         if rel.rows.resolver.value(i) != Resolver::File as u8 {
-            return Ok(false);
+            return Ok(None);
         }
         let kept = match m.modified {
             true => plan.ranged.as_ref().is_some_and(|r| r[i]),
@@ -316,13 +347,14 @@ fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<
             text(&r.source_format, i),
             text(&r.source_version, i),
         ) else {
-            return Ok(false);
+            return Ok(None);
         };
         let key = text(&r.source_patch_key, i).unwrap_or("");
         let positional = !key.is_empty() && key.chars().all(|c| c.is_ascii_digit());
-        if !kept || path.contains("://") || positional {
-            return Ok(false);
+        if path.contains("://") || positional {
+            return Ok(None);
         }
+        ranged &= kept;
         let known = match readers.get(&(format, version)) {
             Some(&known) => known,
             None => {
@@ -331,10 +363,94 @@ fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<
             }
         };
         if !known {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(ranged))
+}
+
+/// Where dascore merges members only as patches because the view's
+/// selections cut some (`_with_source_range`), the members made from their
+/// rows as those patches are: a directory's view cut only by value ranges,
+/// stated without units, on dimensions every member has, nothing selected
+/// after the plan, ids on, and every member's run one its rows are made
+/// with, whose rows hash to their ids and rebuild their coordinates. A run
+/// not yet decided learns from the members loaded in plan order, as the
+/// patch route loads them, until it is; those are kept in `learned` for that
+/// route. None where the rows cannot say.
+fn templated<'a, 'py>(
+    py: Python<'py>,
+    planned: &'a Planned,
+    output: usize,
+    ids: bool,
+    learned: &mut Vec<Bound<'py, PyAny>>,
+) -> PyResult<Option<Templated<'a>>> {
+    let (plan, parent) = (&planned.plan, planned.parent.get());
+    let rel = &*plan.rows;
+    let Source::Directory(dir) = &parent.source else {
+        return Ok(None);
+    };
+    if plan.raw || !ids || !planned.outer.bind(py).is_empty() {
+        return Ok(None);
+    }
+    let in_plan = &plan.members[output];
+    let value_range = python!(py, "dascore.io.index.planned", "_value_residuals_on")?;
+    for r in parent.residuals.bind(py).iter() {
+        if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
+            return Ok(None);
+        }
+        for (name, value) in r.get_item(0)?.cast_into::<PyDict>()?.iter() {
+            let named: String = name.extract()?;
+            let one = PyDict::new(py);
+            one.set_item(&name, value)?;
+            let alone = PyTuple::new(py, [(one, false, false)])?;
+            let held = in_plan
+                .iter()
+                .all(|m| row_dims(rel, m.row).contains(&&*named));
+            if !held || !value_range.call1((alone, &name))?.is_truthy()? {
+                return Ok(None);
+            }
+        }
+    }
+    let mut rows = vec![];
+    for m in in_plan {
+        match super::load::made_row(py, dir, rel, m.row)? {
+            Some(row) => rows.push(row),
+            None => return Ok(None),
+        }
+    }
+    let runs = &parent.runs;
+    while learned.len() < in_plan.len() && !rows.iter().all(|r| made::decided(runs, r)) {
+        let i = in_plan[learned.len()].row;
+        learned.push(super::load::patch(py, parent, rel, i)?);
+    }
+    let Some(template) = made::kept(runs, &rows[0]) else {
+        return Ok(None);
+    };
+    let one = |r: &made::Row<'_>| made::kept(runs, r).is_some_and(|t| Arc::ptr_eq(&t, &template));
+    if !rows.iter().all(one) {
+        return Ok(None);
+    }
+    let order = plan.order(output);
+    let mut rows: Vec<Option<made::Row<'a>>> = rows.into_iter().map(Some).collect();
+    let rows: Vec<made::Row<'a>> = order.iter().filter_map(|&k| rows[k].take()).collect();
+    let (mut placed, mut coords) = (vec![], vec![]);
+    for row in &rows {
+        let (Some(p), Some(c)) = (
+            made::placed(py, &template, row)?,
+            made::coords(py, &template, row)?,
+        ) else {
+            return Ok(None);
+        };
+        placed.push(p);
+        coords.push(c);
+    }
+    Ok(Some(Templated {
+        template,
+        rows,
+        placed,
+        coords,
+    }))
 }
 
 /// A text attr column `name`, where the rows have one.
@@ -398,8 +514,15 @@ pub(super) fn at_stored_unit(
 /// A member's coordinates and windows from its row (`_sized_meta`): each
 /// dimension's evenly sampled coordinate, and on the plan's dimension, for
 /// a member the plan cuts, the samples of its source the cut selects
-/// (`_trim_window`); None where the row cannot state one.
-fn size(py: Python<'_>, planned: &Planned, m: &Member) -> PyResult<Option<Sized>> {
+/// (`_trim_window`); None where the row cannot state one. With `read`, the
+/// coordinates its read gives, and on another dimension the view cut, the
+/// samples its row's envelope there keeps.
+fn size(
+    py: Python<'_>,
+    planned: &Planned,
+    m: &Member,
+    read: Option<&CoordManager>,
+) -> PyResult<Option<Sized>> {
     let (plan, i) = (&planned.plan, m.row);
     let rel = &*plan.rows;
     let mut out = Sized {
@@ -411,12 +534,17 @@ fn size(py: Python<'_>, planned: &Planned, m: &Member) -> PyResult<Option<Sized>
         let Some(col) = rel.coords_named(d).find(|c| c.held(i)) else {
             return Ok(None);
         };
-        let whole = row_coord(col, i, rel.defs.get(col.def.value(i)));
-        let Some(whole) = whole
-            .map(|c| at_stored_unit(py, col, i, d, c))
-            .transpose()?
-            .flatten()
-        else {
+        let whole = match read {
+            Some(read) => read.entries.iter().find_map(|e| match &e.coord {
+                daso3_core::coords::Coord::Numeric(c) if e.name == d => Some(c.clone()),
+                _ => None,
+            }),
+            None => row_coord(col, i, rel.defs.get(col.def.value(i)))
+                .map(|c| at_stored_unit(py, col, i, d, c))
+                .transpose()?
+                .flatten(),
+        };
+        let Some(whole) = whole else {
             return Ok(None);
         };
         let Ok(n) = whole.len() else {
@@ -438,6 +566,14 @@ fn size(py: Python<'_>, planned: &Planned, m: &Member) -> PyResult<Option<Sized>
                     None => return Ok(None),
                 },
                 None => (whole, (0, n as i64)),
+            }
+        } else if read.is_some() && rel.rows.modified.value(i) {
+            match (col.lo.get(i), col.hi.get(i)) {
+                (Some(lo), Some(hi)) => match cut(&whole, col.family, (&lo, &hi)) {
+                    Some(found) => found,
+                    None => return Ok(None),
+                },
+                _ => (whole, (0, n as i64)),
             }
         } else {
             (whole, (0, n as i64))
@@ -474,23 +610,25 @@ fn cut(
 }
 
 /// The attrs each distinct row states (`_attrs_from_row`), in the order
-/// first met, the first member's first; None where they state more than
-/// one data unit, which dascore's merge converts loaded members to.
+/// first met, the first member's first; with `read`, as each member's read
+/// gives them. None where they state more than one data unit, which
+/// dascore's merge converts loaded members to.
 fn attrs<'py>(
     py: Python<'py>,
     rel: &Relation,
     members: &[&Member],
     stamped: &[String],
+    read: Option<&Templated<'_>>,
 ) -> PyResult<Option<Vec<Bound<'py, PyAny>>>> {
     // what a cut states on the output, not its members
-    let columns: Vec<usize> = super::made::attr_columns(py, rel)?
+    let columns: Vec<usize> = made::attr_columns(py, rel)?
         .into_iter()
         .filter(|&k| !stamped.iter().any(|s| *s == *rel.attrs[k].name))
         .collect();
     // rows stating the same attrs fold as one
     let mut seen: HashMap<String, ()> = HashMap::new();
     let mut out = vec![];
-    for m in members {
+    for (at, m) in members.iter().enumerate() {
         let i = m.row;
         let side = rel.side.get(rel.rows.patch_row.value(i));
         let mut key = String::new();
@@ -514,8 +652,16 @@ fn attrs<'py>(
             side.attr_dtypes,
             side.attr_defaults
         );
-        if seen.insert(key, ()).is_none() {
+        if seen.insert(key, ()).is_some() {
+            continue;
+        }
+        let Some(read) = read else {
             out.push(row_attrs(py, rel, i, &columns, &side)?);
+            continue;
+        };
+        match made::attrs(py, &read.template, &read.rows[at], &read.placed[at].ids)? {
+            Some(a) => out.push(a),
+            None => return Ok(None),
         }
     }
     let units = PySet::empty(py)?;

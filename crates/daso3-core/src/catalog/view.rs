@@ -353,8 +353,11 @@ impl View {
             let candidates = self.ordered()?;
             let runs = self.runs.get_or_init(SourceRuns::new);
             let log = &self.spec.log;
+            // a parent of no selections saves no replay
             let from = match &parent {
-                Some(p) if !matched.is_empty() => self.chose()?.filter(|c| c.agree(&p.chose)),
+                Some(p) if p.log > 0 && !matched.is_empty() => {
+                    self.chose()?.filter(|c| c.agree(&p.chose))
+                }
                 _ => None,
             };
             Arc::new(match (parent, from) {

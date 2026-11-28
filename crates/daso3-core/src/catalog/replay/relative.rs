@@ -181,6 +181,8 @@ fn resolve<T: Scalar>(end: &Rel, (min, max, open): (T, T, T), units: Option<&str
     match end {
         Rel::Open => open_end(false),
         Rel::Unresolved => open_end(true),
+        // NaN percent of a span of time is NaT, which bounds nothing
+        Rel::Percent(p) if T::TIME && p.is_nan() => open_end(false),
         Rel::Percent(p) => Resolved {
             value: T::percent(min, max, *p),
             unresolved: false,

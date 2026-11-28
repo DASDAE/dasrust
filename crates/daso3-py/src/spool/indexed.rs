@@ -8,7 +8,7 @@
 //! keep dascore from its rows, members whose runs make them from their rows
 //! merge from the rows as their patches would (`made`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -1133,14 +1133,12 @@ fn result_ids<'py>(
             .extract()?,
     };
     // the distinct origins in the order first met
-    let mut distinct: Vec<&str> = vec![];
-    for m in members {
-        if let Some(o) = held(origins, m.row)
-            && !distinct.contains(&o)
-        {
-            distinct.push(o);
-        }
-    }
+    let mut seen = HashSet::new();
+    let distinct: Vec<&str> = members
+        .iter()
+        .filter_map(|m| held(origins, m.row))
+        .filter(|o| seen.insert(*o))
+        .collect();
     let origin_id = match distinct[..] {
         [] => String::new(),
         [one] => one.to_string(),

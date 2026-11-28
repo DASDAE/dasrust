@@ -180,7 +180,7 @@ fn step(
         for (name, sel) in &selection.coords {
             samples::replay(state, tracker, name, sel);
         }
-        tracker.trim(state, selection, true);
+        tracker.trim(state, selection);
         return;
     }
     let names: Vec<&str> = selection.coords.iter().map(|(n, _)| &**n).collect();
@@ -201,7 +201,7 @@ fn step(
     if let Some(before) = before {
         tracker.follow(state, &before, selection, &uncertain);
     }
-    tracker.trim(state, selection, true);
+    tracker.trim(state, selection);
     for name in names
         .into_iter()
         .filter(|n| !untyped.iter().any(|u| &**u == *n))

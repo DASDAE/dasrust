@@ -285,25 +285,23 @@ pub fn plan(
             )
             .then(a.cmp(&b))
     });
-    // bundled by the count, outputs in order of first appearance
-    let mut position = HashMap::new();
+    // bundled by the count, outputs in order of first appearance: the
+    // permutation holds each partition's rows together, its runs in turn
     let mut codes = vec![0i64; n];
-    let mut seen: Vec<(i64, usize)> = vec![];
+    let (mut last, mut at, mut code) = (None, 0usize, -1i64);
     for (j, &k) in perm.iter().enumerate() {
         let p = labels[k];
-        let at = position.entry(p).or_insert(0usize);
-        let run = args.count.map_or(0, |c| *at / c);
-        *at += 1;
-        let key = (p, run);
-        codes[j] = match seen.iter().position(|x| *x == key) {
-            Some(c) => c as i64,
-            None => {
-                seen.push(key);
-                seen.len() as i64 - 1
-            }
-        };
+        if last.is_none_or(|(q, _)| q != p) {
+            at = 0;
+        }
+        let key = (p, args.count.map_or(0, |c| at / c));
+        at += 1;
+        if last != Some(key) {
+            (last, code) = (Some(key), code + 1);
+        }
+        codes[j] = code;
     }
-    let n_out = seen.len();
+    let n_out = (code + 1) as usize;
     let mut rows_of: Vec<Vec<usize>> = vec![vec![]; n_out];
     for (&k, &c) in perm.iter().zip(&codes) {
         rows_of[c as usize].push(present[k]);
@@ -509,17 +507,21 @@ fn rank(read: &along::Read, rows: &[usize], start: bool) -> Vec<f64> {
             })
         })
         .collect();
-    let mut distinct: Vec<(i128, f64)> = values.iter().flatten().copied().collect();
-    distinct.sort_by(|a, b| {
+    let order = |a: &(i128, f64), b: &(i128, f64)| {
         a.0.cmp(&b.0)
             .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
-    });
+    };
+    let mut distinct: Vec<(i128, f64)> = values.iter().flatten().copied().collect();
+    distinct.sort_by(order);
     distinct.dedup();
     values
         .iter()
         .map(|v| match v {
             None => f64::NAN,
-            Some(x) => (distinct.iter().position(|d| d == x).expect("listed") + 1) as f64,
+            Some(x) => {
+                let at = distinct.binary_search_by(|d| order(d, x)).expect("listed");
+                (at + 1) as f64
+            }
         })
         .collect()
 }

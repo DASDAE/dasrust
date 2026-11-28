@@ -153,8 +153,7 @@ fn ticks(state: &State, c: usize, i: usize, row: &Row, (lo, hi): (i64, i64)) -> 
         }
         stride = g.num.abs();
         den = g.den;
-        // a descending grid's first label is its last position's
-        phase = (g.num.min(0) * (g.count - 1) + g.phase).rem_euclid(g.den);
+        phase = g.first_phase();
     }
     if stride == 0 {
         return None;

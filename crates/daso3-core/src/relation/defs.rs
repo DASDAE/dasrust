@@ -184,6 +184,14 @@ impl Terms {
         })
     }
 
+    /// The phase of the grid's first label, which descending is its last
+    /// position's; in i128, where the product can pass an i64 though the
+    /// labels do not.
+    pub fn first_phase(&self) -> i64 {
+        let last = i128::from(self.num.min(0)) * i128::from(self.count - 1);
+        (last + i128::from(self.phase)).rem_euclid(i128::from(self.den)) as i64
+    }
+
     /// The terms of a grid, its count given.
     pub fn of(grid: &ExactGrid, count: i64) -> Terms {
         let narrow = |x: i128| x as i64;
@@ -352,5 +360,19 @@ mod of_coords {
                 runs: vec![],
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_descending_first_phase_past_an_i64() {
+        // -(5e18 + 1) * 2 passes an i64; its remainder by 1000 does not
+        let terms = Terms::stated(-5_000_000_000_000_000_001, 1_000, 0, 3).expect("stated");
+        assert_eq!(terms.first_phase(), 998);
+        let ascending = Terms::stated(7, 3, 2, 5).expect("stated");
+        assert_eq!(ascending.first_phase(), 2);
     }
 }

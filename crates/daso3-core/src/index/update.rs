@@ -12,11 +12,11 @@ use crate::index::base::{Directory, Standing};
 use crate::index::hive::Rules;
 use crate::index::host::{Host, Scan};
 use crate::index::ingest::plan_units;
+use crate::index::order;
 use crate::index::records::Source;
 use crate::index::sync::{self, Stored};
 use crate::index::walk::{self, abs_of};
 use crate::index::write::{self, Move, Wrote};
-use crate::index::{order, records::Attr};
 use crate::values::text::py_float;
 
 /// What an update is asked to do.
@@ -154,11 +154,10 @@ fn write_records(
 ) -> Result<()> {
     loop {
         let stored = dir.read(write::stored_units)?;
-        let attrs: Vec<&Attr> = records
+        let attrs = records
             .iter()
             .flat_map(|s| &s.patches)
-            .flat_map(|p| &p.attrs)
-            .collect();
+            .flat_map(|p| &p.attrs);
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = dir.write(|c| {
             let wrote = write::write(c, records, &plan, now())?;

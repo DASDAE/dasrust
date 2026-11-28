@@ -24,6 +24,9 @@ pub enum Refusal {
     /// `MemoryError`: the windows' array could not be allocated: its
     /// length, and whether it holds float32.
     Memory(i64, bool),
+    /// `ValueError`: a time range's count wrapped past an i64, as numpy's
+    /// C arithmetic wraps it.
+    Negative,
     /// numpy's refusal of the arithmetic.
     Num(NumError),
 }
@@ -58,6 +61,10 @@ impl Refusal {
             ),
             Refusal::Arange => (Kind::Value, "arange: cannot compute length".to_string()),
             Refusal::TooLong => (Kind::Value, "Maximum allowed size exceeded".to_string()),
+            Refusal::Negative => (
+                Kind::Value,
+                "negative dimensions are not allowed".to_string(),
+            ),
             Refusal::TooBig => (
                 Kind::Value,
                 "array is too big; `arr.size * arr.dtype.itemsize` is larger than the maximum \
@@ -123,17 +130,20 @@ fn arange(start: Num, stop: Num, step: Num, time: bool, reach: Num) -> Result<Ve
     if start.is_int() && stop.is_int() && step.is_int() {
         let (a, b, s) = (whole(start), whole(stop), whole(step));
         let length = if time {
-            // numpy's datetime_arange
+            // numpy's datetime_arange, in its C int64, which wraps
             let span = b.wrapping_sub(a);
             let length = if s > 0 && b > a {
-                (span + (s - 1)) / s
+                span.wrapping_add(s - 1) / s
             } else if s < 0 && b < a {
-                (span + (s + 1)) / s
+                span.wrapping_add(s + 1) / s
             } else if s != 0 {
                 0
             } else {
                 return Err(Refusal::Arange);
             };
+            if length < 0 {
+                return Err(Refusal::Negative);
+            }
             arange_length(length as f64, false)?
         } else {
             arange_length((b.wrapping_sub(a) as f64) / (s as f64), false)?

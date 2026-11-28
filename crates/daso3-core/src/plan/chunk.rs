@@ -770,7 +770,6 @@ fn plan_as<T: Label>(
         deferred = Some(why.error());
     }
     // police the partitions which produced outputs, the earlier first
-    let row_part: Vec<usize> = (0..n).map(|k| planner.parts.row_part[k]).collect();
     let police_codes = |c: usize| {
         let v = column_values(rel, &policed[c], name, false);
         super::cells::factorized(positions.iter().map(|&i| &v[i]))
@@ -783,7 +782,7 @@ fn plan_as<T: Label>(
         .map(|&k| owned(rel, policed, items[k].pos, name))
         .collect();
     let (raising, keeps) = super::police::police(
-        &row_part,
+        &planner.parts.row_part[..n],
         n_parts,
         &planned.active,
         (policed.len(), police_codes),
@@ -1086,7 +1085,7 @@ fn part_cut<T: Label>(
         .get(part + 1)
         .copied()
         .unwrap_or(planner.parts.order.len());
-    let rows: Vec<usize> = planner.parts.order[start..end].to_vec();
+    let rows = &planner.parts.order[start..end];
     let first = items[rows[0]].pos;
     let info = PartInfo {
         units: read.units[first].as_deref(),
@@ -1116,7 +1115,7 @@ fn part_cut<T: Label>(
             read,
             planner,
             items,
-            &rows,
+            rows,
             bytes.abs(),
             size_step,
             time,

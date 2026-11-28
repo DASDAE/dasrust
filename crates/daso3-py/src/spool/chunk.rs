@@ -432,10 +432,9 @@ pub fn plan_chunk<'py>(
     let merge = python!(py, "pandas", "isnull")?
         .call1((&value,))?
         .is_truthy()?;
-    let overlap_given = overlap
-        .as_ref()
-        .is_some_and(|o| o.is_truthy().unwrap_or(true));
-    if merge && (keep_partial || overlap_given) {
+    // `keep_partial or overlap`, so an overlap's truth is asked only then
+    let overlap_given = || overlap.as_ref().map_or(Ok(false), |o| o.is_truthy());
+    if merge && (keep_partial || overlap_given()?) {
         return Err(param(
             "When chunk value is None (ie chunking is used for merging) keep_partial and \
              overlap are not supported."
@@ -2594,13 +2593,21 @@ fn join<'py>(
     }
     if streamed && mixed {
         let (dtype, casts) = super::indexed::cast_chain(py, dtypes)?;
+        // another library's arrays are cast there, as dascore's join casts
+        // them; daso3's are read, as dascore's lazy arrays load
+        let foreign = python!(py, "dascore.utils.array_api", "is_foreign")?;
+        let on_library = python!(py, "dascore.lazy.array", "cast_on_library")?;
         let mut cast = vec![];
         for (d, via) in data.iter().zip(casts.try_iter()?) {
-            let (mut array, via) = (np.getattr("asarray")?.call1((d,))?, via?);
-            if !via.is_none() {
-                array = array.call_method1("astype", (via,))?;
+            let (mut array, via) = (d.clone(), via?);
+            let ours = d.is_instance_of::<crate::array::Array>() || d.is_instance(lazy)?;
+            if ours || !foreign.call1((d,))?.is_truthy()? {
+                array = np.getattr("asarray")?.call1((d,))?;
             }
-            cast.push(array.call_method1("astype", (&dtype,))?);
+            if !via.is_none() {
+                array = on_library.call1((array, via))?;
+            }
+            cast.push(on_library.call1((array, &dtype))?);
         }
         return np
             .getattr("concatenate")?

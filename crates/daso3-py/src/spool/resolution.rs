@@ -54,6 +54,7 @@ pub fn framed<'py>(
 }
 
 /// Each row's answer, as a code into the distinct ones.
+#[derive(Default)]
 pub struct Answers<'py> {
     pub codes: Vec<usize>,
     pub distinct: Vec<Bound<'py, PyAny>>,

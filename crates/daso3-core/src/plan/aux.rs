@@ -259,10 +259,11 @@ fn joined_step(cells: &[Cell]) -> Option<Bound> {
                 Some(Bound::Ticks(bhi)),
                 Bound::Ticks(s),
             ) => {
+                // a step past an i64 follows nothing
                 if *s >= 0 {
-                    *blo == ahi + s
+                    ahi.checked_add(*s) == Some(*blo)
                 } else {
-                    *bhi == alo + s
+                    alo.checked_add(*s) == Some(*bhi)
                 }
             }
             (
@@ -417,8 +418,11 @@ pub fn aux(
             };
             let units = distinct(cells.iter().map(|c| c.units.clone()));
             let mut unit = (units.len() == 1).then(|| units[0].clone());
-            if units.len() > 1 {
-                // spellings of one coordinate share no envelope
+            let stating = cells.iter().filter(|c| c.lo.is_some() || c.hi.is_some());
+            let families = distinct(stating.map(|c| c.family));
+            if units.len() > 1 || families.len() > 1 {
+                // spellings of one coordinate, or instants beside durations,
+                // share no envelope
                 lo = None;
                 hi = None;
                 step = None;

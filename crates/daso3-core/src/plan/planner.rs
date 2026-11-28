@@ -738,9 +738,9 @@ impl<T: Label> Planner<T> {
 
     /// The members of every gridded stretch's windows at once
     /// (`_grid_members`), each pair's window and kept row with the row's
-    /// own first and last label inside it, in window then row order; a
-    /// float one between the row's ends moved out as a rider's is
-    /// (`outward`), unless the row's grid needs no rounding.
+    /// own first and last label inside it, for the caller to order by
+    /// window then row; a float one between the row's ends moved out as a
+    /// rider's is (`outward`), unless the row's grid needs no rounding.
     fn grid_members(&self, windows: &[(usize, i64, i64)]) -> Result<Vec<(usize, usize, T, T)>> {
         let k = &self.kept;
         let n_parts = self.n_parts();
@@ -833,7 +833,7 @@ impl<T: Label> Planner<T> {
                 .collect();
             edges.push(edge);
         }
-        let mut out: Vec<(usize, usize, T, T)> = pairs
+        Ok(pairs
             .iter()
             .enumerate()
             .map(|(i, &(w, s, _, _))| {
@@ -844,9 +844,7 @@ impl<T: Label> Planner<T> {
                     t_max(edges[0][i], edges[1][i]),
                 )
             })
-            .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-        Ok(out)
+            .collect())
     }
 }
 

@@ -196,12 +196,17 @@ impl Planned {
             })
             .collect();
         Planned {
+            mode: self.mode,
+            count: self.count,
+            conflict: self.conflict,
             rows: Arc::new(self.rows.take(&rows)),
+            dim: self.dim.clone(),
+            raw: self.raw,
             ranged: self.ranged.as_deref().map(pick),
             origins: rows.iter().map(|&i| self.origins[i].clone()).collect(),
             restated: pick(&self.restated),
+            stretches: self.stretches.clone(),
             members,
-            ..self.clone()
         }
     }
 }

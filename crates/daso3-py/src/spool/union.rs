@@ -16,7 +16,7 @@ use daso3_core::relation::{AttrValues, Relation};
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
 use crate::errors::to_py;
@@ -103,10 +103,13 @@ fn lossy(py: Python<'_>, s: &State) -> PyResult<bool> {
         return Ok(false);
     }
     let rel = s.engine(py, |v| v.matched())?;
-    let ids = rel.rows.patch_row.values().to_vec();
+    let ids = &rel.rows.patch_row;
     let mut by_ordinal: Vec<usize> = (0..rel.len()).collect();
-    by_ordinal.sort_by_key(|&i| (rel.rows.ordinal.value(i), rel.rows.patch_row.value(i)));
-    Ok(by_ordinal.iter().map(|&i| ids[i]).collect::<Vec<_>>() != ids)
+    by_ordinal.sort_by_key(|&i| (rel.rows.ordinal.value(i), ids.value(i)));
+    Ok(by_ordinal
+        .iter()
+        .map(|&i| ids.value(i))
+        .ne(ids.values().iter().copied()))
 }
 
 /// One part as a union takes it: its rows there, the rows it loads, the
@@ -288,7 +291,9 @@ const NOT_COMPARED: [&str; 7] = [
 fn eq_state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Arc<Relation>)> {
     let py = spool.py();
     let s = state(spool)?;
-    let frame = s.get().frame(py)?.call_method0("copy")?;
+    // shallow: columns are added to it, none written in place
+    let deep = [("deep", false)].into_py_dict(py)?;
+    let frame = s.get().frame(py)?.call_method("copy", (), Some(&deep))?;
     let rel = s.get().engine(py, |v| v.realized())?;
     let r = &rel.rows;
     let paths: Vec<Option<String>> = (0..rel.len())

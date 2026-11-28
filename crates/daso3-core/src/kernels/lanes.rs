@@ -318,7 +318,22 @@ pub fn all_finite<T: Sample>(array: &ArrayViewD<'_, T>) -> bool {
             });
             each.into_iter().all(|x| x)
         }
-        None => array.iter().all(|x| x.is_finite()),
+        // a strided array a lane at a time along its fastest axis, as a
+        // walk of the whole array index by index is slow
+        None => match k_order(array.strides())
+            .into_iter()
+            .rev()
+            .find(|&a| array.shape()[a] > 1)
+        {
+            None => array.iter().all(|x| x.is_finite()),
+            Some(fast) => {
+                let lanes: Vec<ArrayView1<'_, T>> = array.lanes(Axis(fast)).into_iter().collect();
+                let each = crate::pool::each(lanes.len(), |i| {
+                    lanes[i].iter().fold(true, |all, x| all & x.is_finite())
+                });
+                each.into_iter().all(|x| x)
+            }
+        },
     }
 }
 
@@ -341,6 +356,35 @@ mod tests {
             turned.iter().copied().collect::<Vec<_>>(),
             [5.0, 4.0, 3.0, 2.0, 1.0, 0.0]
         );
+    }
+
+    #[test]
+    fn strided_arrays_are_checked_whole() {
+        let values: Vec<f64> = (0..24).map(f64::from).collect();
+        let x = ndarray::Array::from_shape_vec(IxDyn(&[4, 6]), values).unwrap();
+        // every other column, a column (rows of one), and every other row
+        // reversed: none contiguous in memory
+        let views = [
+            x.slice(ndarray::s![.., ..;2]).into_dyn(),
+            x.slice(ndarray::s![.., 1..2]).into_dyn(),
+            x.slice(ndarray::s![..;-2, ..]).into_dyn(),
+        ];
+        for view in &views {
+            assert!(view.as_slice_memory_order().is_none());
+            assert!(all_finite(view));
+        }
+        for at in [[0, 0], [3, 4], [2, 2]] {
+            let mut y = x.clone();
+            y[IxDyn(&at)] = f64::NAN;
+            assert!(
+                !all_finite(&y.slice(ndarray::s![.., ..;2]).into_dyn()),
+                "{at:?}"
+            );
+        }
+        let mut y = x.clone();
+        y[IxDyn(&[3, 1])] = f64::INFINITY;
+        assert!(!all_finite(&y.slice(ndarray::s![.., 1..2]).into_dyn()));
+        assert!(!all_finite(&y.slice(ndarray::s![..;-2, ..]).into_dyn()));
     }
 
     #[test]

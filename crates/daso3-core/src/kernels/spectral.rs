@@ -15,7 +15,7 @@ use rustfft::{Fft, FftPlanner};
 
 use super::dense::Dense;
 use super::interpolate::Linear;
-use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, laid, view};
+use super::lanes::{Sample, all_finite, all_of, complex_dense_of, dense_of, laid, view};
 use super::ops::Float;
 use super::whiten::Whitening;
 
@@ -151,8 +151,7 @@ impl Spectral {
             return None;
         }
         if let Spectral::Resample { num, then } = self {
-            // an FFT that overflowed is scipy's, which keeps it finite
-            let made = Some(resampled(x, axis, *num)).filter(|m| all_finite(&m.view()))?;
+            let made = finite(resampled(x, axis, *num))?;
             return match then {
                 Some(linear) => linear.interpolated(&made.view()).map(dense_of),
                 None => Some(dense_of(made)),
@@ -179,7 +178,7 @@ impl Spectral {
                             *o = magnitude(*v * norm);
                         }
                     });
-                    return Some(dense_of(out));
+                    return finite(out).map(dense_of);
                 }
                 let mut out = laid::<Complex<T>>(&shape, &c_order);
                 in_blocks(x, &mut out, axis, init, |b, lane, out| {
@@ -188,7 +187,7 @@ impl Spectral {
                         *o = *v * norm;
                     }
                 });
-                Some(complex_dense_of(out))
+                finite_complex(out).map(complex_dense_of)
             }
             Spectral::Dft { pad, real, step } => {
                 let m = pad.0 + n + pad.1;
@@ -223,7 +222,7 @@ impl Spectral {
                         out[(k + m / 2) % m] = scaled(c);
                     }
                 });
-                Some(complex_dense_of(out))
+                finite_complex(out).map(complex_dense_of)
             }
             Spectral::Idft { .. } | Spectral::Resample { .. } | Spectral::Whiten(_) => None,
         }
@@ -283,7 +282,7 @@ impl Spectral {
                     *o = *v * norm;
                 }
             });
-            return Some(dense_of(out));
+            return finite(out).map(dense_of);
         }
         let back = FftPlanner::<T>::new().plan_fft_inverse(size);
         let init = || Buffers::new(0, 0, size, back.get_inplace_scratch_len());
@@ -300,8 +299,18 @@ impl Spectral {
                 *o = *v * norm;
             }
         });
-        Some(complex_dense_of(out))
+        finite_complex(out).map(complex_dense_of)
     }
+}
+
+/// A transform's samples, where all are finite: one rustfft overflowed is
+/// scipy's, whose own rounding overflows otherwise, or not at all.
+fn finite<T: Sample>(out: ArrayD<T>) -> Option<ArrayD<T>> {
+    all_finite(&out.view()).then_some(out)
+}
+
+fn finite_complex<T: Sample>(out: ArrayD<Complex<T>>) -> Option<ArrayD<Complex<T>>> {
+    all_of(&out.view(), |c| c.re.is_finite() & c.im.is_finite()).then_some(out)
 }
 
 /// scipy's `resample` of each lane along `axis` to `num` samples, laid out

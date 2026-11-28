@@ -1381,7 +1381,8 @@ fn decimate_of(
     let py = processor.py();
     let item = |key: &str| plan.get_item(key).map(|v| v.expect("a decimation's plan"));
     let axis: usize = item("axis")?.extract()?;
-    let factor: usize = item("factor")?.extract()?;
+    // a negative factor (numpy's reversed stride) is numpy's
+    let factor = item("factor")?.extract::<usize>().unwrap_or(0);
     if factor == 0 {
         return Ok(None);
     }

@@ -281,7 +281,10 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
 pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<Vec<Run>> {
     let py = runs.py();
     let one = runs.is_instance_of::<PyDict>()
-        || runs.is_instance(crate::convert::numpy(py)?.getattr("ndarray")?.as_any())?;
+        || runs.is_instance(crate::convert::numpy(py)?.getattr("ndarray")?.as_any())?
+        || runs.is_instance(python!(py, "dascore.core.coords", "Grid")?)?
+        || runs.is_instance(python!(py, "dascore.core.coords", "Labels")?)?
+        || runs.is_instance(python!(py, "dascore.core.coords", "Blank")?)?;
     let mut read = Sources {
         given: sources,
         read: HashMap::new(),
@@ -292,8 +295,8 @@ pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<
     runs.try_iter()?.map(|r| run_in(&r?, &mut read)).collect()
 }
 
-/// The daso3 coordinate of a dascore one, its labels borrowed and its
-/// sources' ids trusted.
+/// The daso3 coordinate of a dascore one, converted, its sources' ids
+/// trusted.
 pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = coord.py();
     if coord.is_instance(python!(py, "dascore.core.coords", "CoordString")?)? {

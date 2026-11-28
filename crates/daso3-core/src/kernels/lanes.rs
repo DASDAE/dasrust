@@ -309,16 +309,21 @@ const CHECKED: usize = 1 << 16;
 /// Whether every sample is finite; the kernels leave other arrays to
 /// numpy, whose NaN rules and warnings dascore's results carry.
 pub fn all_finite<T: Sample>(array: &ArrayViewD<'_, T>) -> bool {
-    let finite = |values: &[T]| values.iter().fold(true, |all, x| all & x.is_finite());
+    all_of(array, |x| x.is_finite())
+}
+
+/// Whether `holds` holds of every element, read as `all_finite` reads.
+pub fn all_of<C: Sync>(array: &ArrayViewD<'_, C>, holds: impl Fn(&C) -> bool + Sync) -> bool {
+    let all = |values: &[C]| values.iter().fold(true, |all, x| all & holds(x));
     match array.as_slice_memory_order() {
         Some(values) => {
             let blocks = values.len().div_ceil(CHECKED);
             let each = crate::pool::each(blocks, |b| {
-                finite(&values[b * CHECKED..((b + 1) * CHECKED).min(values.len())])
+                all(&values[b * CHECKED..((b + 1) * CHECKED).min(values.len())])
             });
             each.into_iter().all(|x| x)
         }
-        None => array.iter().all(|x| x.is_finite()),
+        None => array.iter().all(holds),
     }
 }
 

@@ -318,23 +318,25 @@ pub fn all_finite<T: Sample>(array: &ArrayViewD<'_, T>) -> bool {
             });
             each.into_iter().all(|x| x)
         }
-        // a strided array a lane at a time along its longest axis, as a walk
-        // of the whole array index by index is slow
-        None => {
-            let Some(axis) = (0..array.ndim()).max_by_key(|&a| array.shape()[a]) else {
-                return array.iter().all(|x| x.is_finite());
-            };
-            let lane = |all: bool, lane: ArrayView1<'_, T>| {
-                all & lane.iter().fold(true, |all, x| all & x.is_finite())
-            };
-            let zip = Zip::from(array.lanes(Axis(axis)));
-            #[cfg(not(target_family = "wasm"))]
-            if crate::pool::splits(array.len()) {
-                return crate::pool::install(|| zip.par_fold(|| true, lane, |a, b| a & b));
-            }
-            zip.fold(true, lane)
-        }
+        None => strided_all(array, |x| x.is_finite()),
     }
+}
+
+/// Whether `holds` holds for every sample of an array not contiguous in
+/// memory, a lane at a time along its longest axis, as a walk of the whole
+/// array index by index is slow; on the pool once the array is large.
+fn strided_all<T: Sample>(array: &ArrayViewD<'_, T>, holds: impl Fn(T) -> bool + Sync) -> bool {
+    let Some(axis) = (0..array.ndim()).max_by_key(|&a| array.shape()[a]) else {
+        return array.iter().all(|&x| holds(x));
+    };
+    let lane =
+        |all: bool, lane: ArrayView1<'_, T>| all & lane.iter().fold(true, |all, &x| all & holds(x));
+    let zip = Zip::from(array.lanes(Axis(axis)));
+    #[cfg(not(target_family = "wasm"))]
+    if crate::pool::splits(array.len()) {
+        return crate::pool::install(|| zip.par_fold(|| true, lane, |a, b| a & b));
+    }
+    zip.fold(true, lane)
 }
 
 /// Whether every sample's magnitude is below `limit` (a NaN is not), read
@@ -350,7 +352,7 @@ pub fn all_below<T: Sample>(array: &ArrayViewD<'_, T>, limit: T) -> bool {
             });
             each.into_iter().all(|x| x)
         }
-        None => array.iter().all(|x| x.abs() < limit),
+        None => strided_all(array, |x| x.abs() < limit),
     }
 }
 
@@ -397,6 +399,10 @@ mod tests {
                 !all_finite(&y.slice(ndarray::s![.., ..;2]).into_dyn()),
                 "{at:?}"
             );
+        }
+        for view in &views {
+            let most = view.iter().fold(0.0, |m: f64, &x| m.max(x));
+            assert!(all_below(view, most + 1.0) && !all_below(view, most));
         }
         let mut y = x.clone();
         y[IxDyn(&[3, 1])] = f64::INFINITY;

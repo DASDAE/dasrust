@@ -11,12 +11,11 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use arrow_buffer::MutableBuffer;
-
 use super::block::Block;
 use super::cast::Plan;
 use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
+use super::output;
 use super::recipe::Recipe;
 use super::source::{OnChange, Source, Stat, Stored, stat_of};
 use super::validate::validate;
@@ -203,19 +202,20 @@ impl Prepared {
     pub fn dense<H: Host>(&self, host: &mut H, readers: &dyn Readers) -> Result<Dense, Error> {
         let item = self.block.dtype.dtype.itemsize();
         let len = self.shape.iter().product::<usize>() * item;
-        let mut bytes = MutableBuffer::with_capacity(len);
-        // SAFETY: the buffer's allocation holds `len` bytes.
-        unsafe { advise_huge(bytes.as_ptr(), len) };
-        // SAFETY: the buffer holds `len` bytes, 64-byte aligned, and only
-        // the fill writes them until it returns.
-        let dest = unsafe { Dest::new(bytes.as_mut_ptr(), len) };
-        self.run_with(&dest, host, readers)?;
+        let fill = |at: *mut u8| {
+            // SAFETY: the buffer's allocation holds `len` bytes.
+            unsafe { advise_huge(at, len) };
+            // SAFETY: the buffer holds `len` bytes, 64-byte aligned, and
+            // only the fill writes them until it returns.
+            let dest = unsafe { Dest::new(at, len) };
+            self.run_with(&dest, host, readers)
+        };
         // SAFETY: a checked recipe's members cover every sample of the
         // output once (`prepare`), and each was filled natively or placed
-        // by the host (`serve` fails a read it left unplaced), so the fill
-        // wrote all `len` bytes.
-        unsafe { bytes.set_len(len) };
-        Ok(Dense::contiguous(bytes.into(), self.shape.clone(), item))
+        // by the host (`serve` fails a read it left unplaced), so a fill
+        // that returns wrote all `len` bytes.
+        let buffer = unsafe { output::written(len, fill) }?;
+        Ok(Dense::contiguous(buffer, self.shape.clone(), item))
     }
 
     /// Fill `dest` by the engine alone; false where a member is the host's

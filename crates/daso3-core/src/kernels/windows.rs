@@ -283,17 +283,20 @@ fn whole<T: Sample, const MAX: bool>(
     #[inline(always)]
     fn run<T: Sample, const MAX: bool>(
         values: &[T],
-        out: ArrayViewMut1<'_, f64>,
+        mut out: ArrayViewMut1<'_, f64>,
         w: &Windows,
     ) -> bool {
-        let mut zeros = false;
-        let placed = windows_of(values.len(), out, w, |low, high| {
-            let window = &values[low..high];
-            let found = extreme_of::<T, MAX>(window);
-            zeros |= found == T::zero() && both_zeros(window.iter().copied());
-            found.wide()
+        let placed = windows_of(values.len(), out.view_mut(), w, |low, high| {
+            extreme_of::<T, MAX>(&values[low..high]).wide()
         });
-        placed && !zeros
+        // a zero's window holding zeros of both signs is numpy's to order;
+        // checked after the reads, which it slows inside their loop
+        placed
+            && out.iter().enumerate().all(|(o, &v)| {
+                v != 0.0
+                    || w.span(o, values.len())
+                        .is_none_or(|(low, high)| !both_zeros(values[low..high].iter().copied()))
+            })
     }
     run::<T, MAX>(values, out, w)
 }

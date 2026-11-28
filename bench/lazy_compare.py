@@ -63,11 +63,14 @@ Then:
     .venv/bin/python bench/lazy_compare.py check WORK
     OMP_NUM_THREADS=1 .venv/bin/python bench/lazy_compare.py run WORK \
         [--groups load,compute,meta,directory] [--sizes 1e3,1e4] \
-        [--who daso3,dascore] [--rounds 2]
+        [--who daso3,dascore] [--op "full load" --op ...] [--shapes tiny] \
+        [--rounds 2]
     .venv/bin/python bench/lazy_compare.py fit
 
-`run` writes bench/results/lazy-compare.json after every measurement; `fit`
-adds the slopes and prints the tables.
+`run` writes bench/results/lazy-compare.json (or `--results NAME`'s
+NAME.json) after every measurement; `fit` adds the slopes and prints the
+tables. `--op` and `--shapes` run only the operations and shapes named, so
+a long run can go in blocks, each releasing the bench lock.
 """
 
 import argparse
@@ -93,7 +96,7 @@ import numpy as np
 from members import SHAPES, member
 
 ROOT = Path(__file__).parents[1]
-RESULTS = ROOT / "bench" / "results" / "lazy-compare.json"
+RESULTS = ROOT / "bench" / "results"
 XDAS_HOME = Path(
     os.environ.get("DASO3_BENCH_XDAS", ROOT / ".scratch" / "tmp-xdas")
 ).resolve()
@@ -869,9 +872,9 @@ def _git(*args: str, cwd: Path = ROOT) -> str:
 class Driver:
     """The measurements, in order, saved after each one."""
 
-    def __init__(self, work: Path, rounds: int = 2):
-        self.work, self.rounds = work, rounds
-        self.data = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
+    def __init__(self, work: Path, results: Path, rounds: int = 2):
+        self.work, self.results, self.rounds = work, results, rounds
+        self.data = json.loads(results.read_text()) if results.exists() else {}
         self.data.setdefault("rows", [])
         # every row records this run, so the report pairs only rows run together
         self.run_id = datetime.now(UTC).isoformat(timespec="seconds")
@@ -891,8 +894,8 @@ class Driver:
                 "page cache"
             ),
         )
-        RESULTS.parent.mkdir(parents=True, exist_ok=True)
-        RESULTS.write_text(json.dumps(self.data, indent=2, default=str) + "\n")
+        self.results.parent.mkdir(parents=True, exist_ok=True)
+        self.results.write_text(json.dumps(self.data, indent=2, default=str) + "\n")
 
     def run(self, spec: dict, strict: bool = False, timed: bool = True) -> dict:
         """
@@ -1050,14 +1053,15 @@ class Driver:
             print(json.dumps({k: row[k] for k in shown if k in row}), flush=True)
         self.save()
 
-    def group(self, name: str, sizes: list[int], who: list[str]) -> None:
+    def group(self, name: str, sizes: list[int], who: list[str], ops=(), shapes=()):
         """A group's operations, size by size, each contender beside daso3."""
         spec = GROUPS[name]
-        for shape in spec["shapes"]:
+        chosen_ops = [op for op in spec["ops"] if not ops or op in ops]
+        for shape in [s for s in spec["shapes"] if not shapes or s in shapes]:
             chosen = sizes or spec["sizes"][shape]
             if name == "directory":
                 self.directories(chosen)
-            for op, n in itertools.product(spec["ops"], chosen):
+            for op, n in itertools.product(chosen_ops, chosen):
                 contenders = [w for w in spec["who"] if not who or w in who]
                 self.measured((name, op, shape, n), contenders, n == max(chosen))
             if name == "directory":
@@ -1157,16 +1161,22 @@ def main():
     parser.add_argument("--groups", default="load,compute,meta,directory")
     parser.add_argument("--sizes", default="", help="comma separated, to override")
     parser.add_argument("--who", default="", help="comma separated contenders")
+    parser.add_argument("--op", action="append", default=[], help="an op to run")
+    parser.add_argument("--shapes", default="", help="comma separated, to run")
     parser.add_argument("--rounds", type=int, default=2, help="interleaved rounds")
+    parser.add_argument("--results", default="lazy-compare", help="results name")
     args = parser.parse_args()
+    results = RESULTS / f"{args.results}.json"
+    if unknown := set(args.op) - {op for g in GROUPS.values() for op in g["ops"]}:
+        parser.error(f"no such op: {sorted(unknown)}")
     if args.command == "worker":
         spec = json.loads(Path(args.target).read_text())
         Path(spec["out"]).write_text(json.dumps(worker(spec), default=str))
         return
     if args.command == "fit":
-        data = json.loads(RESULTS.read_text())
+        data = json.loads(results.read_text())
         data["fits"] = fits(data["rows"])
-        RESULTS.write_text(json.dumps(data, indent=2, default=str) + "\n")
+        results.write_text(json.dumps(data, indent=2, default=str) + "\n")
         tables(data)
         return
     work = Path(args.target).resolve()
@@ -1175,14 +1185,15 @@ def main():
     if args.command == "make":
         make(work / "data", max(sizes, default=None))
         return
-    driver = Driver(work, args.rounds)
+    driver = Driver(work, results, args.rounds)
     if args.command == "check":
         driver.versions()
         driver.check(*(sizes[:1] * 2))
         return
     who = [x for x in args.who.split(",") if x]
+    shapes = [x for x in args.shapes.split(",") if x]
     for name in args.groups.split(","):
-        driver.group(name, sizes, who)
+        driver.group(name, sizes, who, args.op, shapes)
 
 
 if __name__ == "__main__":

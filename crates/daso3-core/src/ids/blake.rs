@@ -24,10 +24,13 @@ pub fn raw_digest(parts: &[&[u8]]) -> [u8; 16] {
 
 /// The 32 character hex BLAKE2b-128 digest of some byte slices.
 pub fn digest(parts: &[&[u8]]) -> String {
-    raw_digest(parts)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for b in raw_digest(parts) {
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 15)] as char);
+    }
+    out
 }
 
 /// `H(domain, payload, encoded=True)`.

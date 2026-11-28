@@ -200,7 +200,6 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
     let mut joined = vec![0u8; n];
     let mut by_tol = vec![false; n];
     let mut delta = vec![0f64; n];
-    let mut by_shift_v = vec![false; n];
     let mut stretch = -1i64;
     for i in 0..n {
         let delta_i = eff[i].minus(reach[i]).f();
@@ -252,7 +251,6 @@ pub fn seams<T: Label>(input: &SeamInput<'_, T>) -> Result<Seams<T>> {
         } else {
             TOLERANCE
         };
-        by_shift_v[i] = by_shift;
         by_tol[i] = by_tolerance && !by_shift && !stepless[i];
     }
     // each row's samples dropped and kept, and its position on its stretch

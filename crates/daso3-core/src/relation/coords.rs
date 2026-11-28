@@ -119,7 +119,7 @@ impl Bounds {
                 })))
             }
             Family::Str => Bounds::Str(StringArray::from_iter(values.map(|b| match b {
-                Some(Bound::Str(x)) => Some(x.to_string()),
+                Some(Bound::Str(x)) => Some(x),
                 _ => None,
             }))),
         }

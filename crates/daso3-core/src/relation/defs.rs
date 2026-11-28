@@ -306,6 +306,17 @@ mod of_coords {
                 Family::Num => bound(x),
                 _ => stored(x, Family::Dur),
             });
+            // the index stores terms as SQLite integers, which refuse more
+            let int = |x: i128| {
+                i64::try_from(x).map_err(|_| {
+                    crate::error::Error::overflow(
+                        "Python int too large to convert to SQLite INTEGER",
+                    )
+                })
+            };
+            let terms = s
+                .terms
+                .map(|(n, d, p)| -> Result<_> { Ok((int(n)?, int(d)?, int(p)?)) });
             Ok(Def {
                 key: Arc::from(format!("fp:{}", s.data_id)),
                 family,
@@ -316,7 +327,7 @@ mod of_coords {
                 min: bound(s.min),
                 max: bound(s.max),
                 step,
-                terms: s.terms.map(|(n, d, p)| (n as i64, d as i64, p as i64)),
+                terms: terms.transpose()?,
                 float: s.float,
                 run_count: Some(s.run_count as i64),
                 runs,

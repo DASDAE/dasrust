@@ -276,19 +276,10 @@ impl Plan {
     }
 }
 
-/// The frame columns `conflict` polices: the public ones but the source
-/// columns, the lineage ids and the chunked dimension's own envelope.
+/// The frame columns `conflict` polices: the public ones but the lineage
+/// ids and the chunked dimension's own envelope.
 pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
-    let skip = [
-        "source_path",
-        "source_format",
-        "source_version",
-        "source_patch_key",
-        "origin_id",
-        "data_id",
-        "patch_id",
-        "processing_id",
-    ];
+    let skip = ["origin_id", "data_id", "patch_id", "processing_id"];
     frame_columns(rel, cands)
         .into_iter()
         .filter(|c| !skip.contains(&c.as_str()))
@@ -351,7 +342,7 @@ fn step_bound(x: Option<Num>, time: bool) -> Option<Bound> {
         return None;
     }
     Some(if time {
-        Bound::Ticks(x.as_f64() as i64)
+        Bound::Ticks(x.int_value().map_or(x.as_f64() as i64, |t| t as i64))
     } else {
         Bound::Num(x.as_f64())
     })
@@ -621,9 +612,10 @@ fn plan_as<T: Label>(
     out.tolerance_spread = !args.fill
         && (0..n).any(|k| judged.by_tolerance[k] && judged.keep[k] && judged.seam[k] > 1.5 + 1e-9);
     *spread = out.tolerance_spread;
-    let as_num = |x: f64| {
+    // a time step a row states keeps its ticks, which a float rounds
+    let as_num = |x: f64, item: &Item| {
         if time {
-            Num::i64(x as i64)
+            Num::i64(item.env.ticks.and_then(|t| t.2).unwrap_or(x as i64))
         } else {
             Num::f64(x)
         }
@@ -657,20 +649,21 @@ fn plan_as<T: Label>(
         adopted: adopted.clone(),
         step: steps
             .iter()
-            .map(|&s| (!s.is_nan()).then(|| as_num(s)))
+            .zip(items)
+            .map(|(&s, item)| (!s.is_nan()).then(|| as_num(s, item)))
             .collect(),
-        stretch: judged.stretch.clone(),
-        lo: judged.lo.clone(),
-        hi: judged.hi.clone(),
-        keep: judged.keep.clone(),
-        first: judged.first.clone(),
-        last: judged.last.clone(),
-        own: judged.own.clone(),
-        pos: judged.pos.clone(),
-        count: judged.count.clone(),
-        forward: judged.forward.clone(),
-        dropped: judged.dropped.clone(),
-        joined: judged.joined.clone(),
+        stretch: judged.stretch,
+        lo: judged.lo,
+        hi: judged.hi,
+        keep: judged.keep,
+        first: judged.first,
+        last: judged.last,
+        own: judged.own,
+        pos: judged.pos,
+        count: judged.count,
+        forward: judged.forward,
+        dropped: judged.dropped,
+        joined: judged.joined,
         narrow,
         dtype: Some(dtype),
         grid: Some(positions.iter().map(|&i| read.grid[i]).collect()),
@@ -708,7 +701,7 @@ fn plan_as<T: Label>(
         frame_f32: false,
     };
     // the kept rows' lattices and own ends, in row order
-    let kept: Vec<usize> = (0..n).filter(|&k| judged.keep[k]).collect();
+    let kept: Vec<usize> = (0..n).filter(|&k| planner_rows.keep[k]).collect();
     let klat = lattice.take(&kept);
     let own_min: Vec<Option<T>> = kept.iter().map(|&k| known[k].then_some(low[k])).collect();
     let own_max: Vec<Option<T>> = kept.iter().map(|&k| known[k].then_some(high[k])).collect();

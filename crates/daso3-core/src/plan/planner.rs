@@ -281,24 +281,7 @@ impl<T: Label> Planner<T> {
         for p in 0..n_parts {
             offsets[p + 1] += offsets[p];
         }
-        let take = |v: &Vec<i64>| -> Vec<i64> {
-            if v.is_empty() {
-                vec![]
-            } else {
-                kept_rows.iter().map(|&i| v[place[i]]).collect()
-            }
-        };
-        let take_f =
-            |v: &Vec<f64>| -> Vec<f64> { kept_rows.iter().map(|&i| v[place[i]]).collect() };
-        let klat = Lattice {
-            base_i: take(&lat.base_i),
-            stride_i: take(&lat.stride_i),
-            base_f: take_f(&lat.base_f),
-            stride_f: take_f(&lat.stride_f),
-            den: take(&lat.den),
-            phase: take(&lat.phase),
-            width: take_f(&lat.width),
-        };
+        let klat = lat.take(&kept_rows.iter().map(|&i| place[i]).collect::<Vec<_>>());
         let kept = Kept {
             codes,
             offsets,

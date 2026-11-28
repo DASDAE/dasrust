@@ -174,13 +174,12 @@ pub fn cell_codes_of<T: Label>(
 
 /// A value as a group key: a missing value (null or "") is one value
 /// like any other (`known_only`), and numbers compare as pandas hashes
-/// them, -0.0 with 0.0.
+/// them, -0.0 with 0.0 and a bool with its number (`True == 1.0`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Missing,
     Num(u64),
     Str(Arc<str>),
-    Bool(bool),
     Ticks(i64, bool),
 }
 
@@ -213,19 +212,11 @@ fn text_key(texts: &mut Texts, s: Option<&str>) -> Key {
     }
 }
 
-/// The base columns of dascore's frame a group may name.
-const BASE: [&str; 5] = [
-    "source_path",
-    "source_format",
-    "source_version",
-    "source_patch_key",
-    "dims",
-];
-
-/// The names of the frame's columns a group may name: its base columns,
-/// each shown coordinate's envelope columns, and the attrs it frames.
+/// The names of the frame's columns a group may name: `dims` (dascore
+/// plans over its frame without the source columns), each shown
+/// coordinate's envelope columns, and the attrs it frames.
 pub fn frame_columns(rel: &Relation, cands: &Relation) -> Vec<String> {
-    let mut out: Vec<String> = BASE.iter().map(|x| x.to_string()).collect();
+    let mut out = vec!["dims".to_string()];
     for name in ["time", "distance"] {
         for end in ["_min", "_max", "_step"] {
             out.push(format!("{name}{end}"));
@@ -327,13 +318,8 @@ pub fn values(rel: &Relation, name: &str, framed: bool) -> Vec<Key> {
             .map(|i| text_key(&mut texts, a.is_valid(i).then(|| a.value(i))))
             .collect()
     };
-    match name {
-        "source_path" => return text(&r.source_path),
-        "source_format" => return text(&r.source_format),
-        "source_version" => return text(&r.source_version),
-        "source_patch_key" => return text(&r.source_patch_key),
-        "dims" => return text(&r.dims),
-        _ => {}
+    if name == "dims" {
+        return text(&r.dims);
     }
     if rel.attrs_named(name).next().is_none()
         && let Some(out) = envelope_values(rel, name, None, framed)
@@ -349,7 +335,7 @@ pub fn values(rel: &Relation, name: &str, framed: bool) -> Vec<Key> {
             *slot = match &a.values {
                 AttrValues::Num(v) => Key::num(v.value(i)),
                 AttrValues::Str(v) => text_key(&mut texts, Some(v.value(i))),
-                AttrValues::Bool(v) => Key::Bool(v.value(i)),
+                AttrValues::Bool(v) => Key::num(f64::from(u8::from(v.value(i)))),
                 AttrValues::Ticks(v) => {
                     Key::Ticks(v.value(i), a.kind == crate::relation::Kind::Time)
                 }

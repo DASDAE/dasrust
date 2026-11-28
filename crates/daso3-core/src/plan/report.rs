@@ -519,6 +519,11 @@ fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
         };
     }
     let parts: Vec<_> = rel.attrs_named(name).collect();
+    if parts.is_empty()
+        && let Some(shown) = envelope_text(rel, name, i)
+    {
+        return shown;
+    }
     for a in &parts {
         if a.values.is_valid(i) {
             return match &a.values {
@@ -534,6 +539,30 @@ fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
         [one] if matches!(one.values, AttrValues::Bool(_)) => "<NA>".into(),
         _ => "nan".into(),
     }
+}
+
+/// An envelope column (`distance_min`) at a row as `str` gives it, NaN
+/// where the row holds none; None for a name no coordinate's envelope.
+fn envelope_text(rel: &Relation, column: &str, i: usize) -> Option<String> {
+    use crate::relation::Bounds;
+    let (name, end) = ["_min", "_max", "_step"]
+        .iter()
+        .find_map(|e| column.strip_suffix(e).map(|n| (n, *e)))?;
+    rel.coords_named(name).next()?;
+    let Some(col) = rel.coords_named(name).find(|c| c.held(i)) else {
+        return Some("nan".into());
+    };
+    let b = match end {
+        "_min" => &col.lo,
+        "_max" => &col.hi,
+        _ => &col.step,
+    };
+    Some(match b {
+        _ if b.is_null(i) => "nan".into(),
+        Bounds::Num(a) => py_float(a.value(i)),
+        Bounds::Ticks(a) => a.value(i).to_string(),
+        Bounds::Str(a) => a.value(i).to_string(),
+    })
 }
 
 /// One cell's seams and envelope.
@@ -617,16 +646,13 @@ fn judge_as<T: Label>(
             Labels::Floats(v.iter().map(|x| x.f()).collect())
         }
     };
-    let row_step = |j: usize| -> (f64, Option<i64>) {
+    // a time step a row states keeps its ticks, which a float rounds
+    let step_ticks_of = |j: usize| -> Option<i64> {
         let s = cell_steps[j];
-        let t = items[sub[j]]
-            .env
-            .ticks
-            .map(|_| s)
-            .filter(|x| !x.is_nan())
-            .map(|x| x as i64);
-        (s, t)
+        let stated = items[sub[j]].env.ticks?.2;
+        stated.or((!s.is_nan()).then_some(s as i64))
     };
+    let row_step = |j: usize| (cell_steps[j], step_ticks_of(j));
     let gap_min = as_labels(opened.iter().map(|&j| judged.gap_min[j]).collect());
     let gap_max = as_labels(opened.iter().map(|&j| judged.gap_max[j]).collect());
     let gap_step: Vec<f64> = opened.iter().map(|&j| row_step(j).0).collect();
@@ -643,13 +669,10 @@ fn judge_as<T: Label>(
         .iter()
         .filter_map(|&k| items[k].env.ticks.map(|t| t.1))
         .max();
-    let mut sorted = cell_steps.clone();
-    sorted.sort_by(|a, b| a.order(*b));
-    let middle = sorted[(sorted.len() - 1) / 2];
-    let step_ticks = items[sub[0]]
-        .env
-        .ticks
-        .and_then(|_| (!middle.is_nan()).then_some(middle as i64));
+    let mut sorted: Vec<usize> = (0..m).collect();
+    sorted.sort_by(|&a, &b| cell_steps[a].order(cell_steps[b]));
+    let middle = sorted[(m - 1) / 2];
+    let step_ticks = step_ticks_of(middle);
     Ok(Cell {
         group_id: 0,
         family: Family::Num,
@@ -670,7 +693,7 @@ fn judge_as<T: Label>(
             .fold(f64::NAN, |a, b| if a.is_nan() || b > a { b } else { a }),
         low_ticks,
         high_ticks,
-        step: middle,
+        step: cell_steps[middle],
         step_ticks,
     })
 }

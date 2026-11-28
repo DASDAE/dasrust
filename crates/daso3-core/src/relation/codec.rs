@@ -254,16 +254,12 @@ fn compact(rel: &Relation) -> Relation {
             out
         })
         .collect();
-    let mut side = Side::default();
-    for &row in rel.rows.patch_row.values().iter() {
-        side.insert(row, rel.side.get(row));
-    }
     Relation {
         rows: rel.rows.clone(),
         coords,
         attrs: rel.attrs.clone(),
         defs: Arc::new(defs),
-        side: Arc::new(side),
+        side: rel.side.clone(),
     }
 }
 

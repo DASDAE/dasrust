@@ -968,6 +968,7 @@ fn restate(
         .collect();
     // the attrs each output carries, from its first row
     let mut attrs: Vec<AttrCol> = vec![];
+    let firsts = UInt32Array::from_iter_values(rows.iter().map(|o| o.first as u32));
     for a in rel
         .attrs
         .iter()
@@ -980,7 +981,6 @@ fn restate(
         if !held.iter().any(|&x| x) {
             continue;
         }
-        let firsts = UInt32Array::from_iter_values(rows.iter().map(|o| o.first as u32));
         let picked = a.take(&firsts);
         let values = match picked.values {
             AttrValues::Num(v) => {

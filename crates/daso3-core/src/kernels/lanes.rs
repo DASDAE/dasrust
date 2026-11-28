@@ -309,21 +309,33 @@ const CHECKED: usize = 1 << 16;
 /// Whether every sample is finite; the kernels leave other arrays to
 /// numpy, whose NaN rules and warnings dascore's results carry.
 pub fn all_finite<T: Sample>(array: &ArrayViewD<'_, T>) -> bool {
-    all_of(array, |x| x.is_finite())
-}
-
-/// Whether `holds` holds of every element, read as `all_finite` reads.
-pub fn all_of<C: Sync>(array: &ArrayViewD<'_, C>, holds: impl Fn(&C) -> bool + Sync) -> bool {
-    let all = |values: &[C]| values.iter().fold(true, |all, x| all & holds(x));
+    let finite = |values: &[T]| values.iter().fold(true, |all, x| all & x.is_finite());
     match array.as_slice_memory_order() {
         Some(values) => {
             let blocks = values.len().div_ceil(CHECKED);
             let each = crate::pool::each(blocks, |b| {
-                all(&values[b * CHECKED..((b + 1) * CHECKED).min(values.len())])
+                finite(&values[b * CHECKED..((b + 1) * CHECKED).min(values.len())])
             });
             each.into_iter().all(|x| x)
         }
-        None => array.iter().all(holds),
+        None => array.iter().all(|x| x.is_finite()),
+    }
+}
+
+/// Whether every sample's magnitude is below `limit` (a NaN is not), read
+/// as `all_finite` reads them; apart from it, which every kernel's check
+/// runs, so its loop stays as it measured.
+pub fn all_below<T: Sample>(array: &ArrayViewD<'_, T>, limit: T) -> bool {
+    let below = |values: &[T]| values.iter().fold(true, |all, x| all & (x.abs() < limit));
+    match array.as_slice_memory_order() {
+        Some(values) => {
+            let blocks = values.len().div_ceil(CHECKED);
+            let each = crate::pool::each(blocks, |b| {
+                below(&values[b * CHECKED..((b + 1) * CHECKED).min(values.len())])
+            });
+            each.into_iter().all(|x| x)
+        }
+        None => array.iter().all(|x| x.abs() < limit),
     }
 }
 

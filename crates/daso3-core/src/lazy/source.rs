@@ -27,10 +27,17 @@ pub fn stat_of_open(file: &std::fs::File) -> Option<Stat> {
     stat_from(file.metadata().ok()?)
 }
 
-fn stat_from(meta: std::fs::Metadata) -> Option<Stat> {
-    let since = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+/// A file's stat from its metadata, as `os.stat` gives it.
+pub fn stat_from(meta: std::fs::Metadata) -> Option<Stat> {
+    // a time before the epoch is negative, as `st_mtime_ns` gives it
+    let mtime_ns = match meta.modified().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).ok()?,
+        Err(before) => i64::try_from(before.duration().as_nanos())
+            .ok()?
+            .checked_neg()?,
+    };
     Some(Stat {
-        mtime_ns: i64::try_from(since.as_nanos()).ok()?,
+        mtime_ns,
         size: meta.len(),
     })
 }

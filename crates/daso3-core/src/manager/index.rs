@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::coords::Coord;
 use crate::coords::build::{self, Range, Snap};
 use crate::coords::index::{self, Slice, Span, stored_shaped};
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::{CoordDType, NumericCoord, opaque};
 use crate::coords::string::StringCoord;
 use crate::error::{Error, Kind, Result};
 use crate::manager::{CoordManager, Entry};
@@ -129,6 +129,14 @@ fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
 /// `values`.
 fn numeric_taken(c: &NumericCoord, keys: &[Key]) -> Result<Store> {
     let (flat, shape) = flat_positions(&c.shape, keys)?;
+    if let Some(w) = c.lone_window().filter(|w| w.store.dtype.kind() == 'O') {
+        // the window's samples, each of the store's rows of `inner` items
+        let inner: usize = c.shape.iter().skip(1).product();
+        let row = |p: usize| (w.offset + (p / inner) as i64 * w.stride) as usize;
+        let at: Vec<usize> = flat.iter().map(|&p| row(p) * inner + p % inner).collect();
+        let taken = w.store.buffer().taken(&at, &shape);
+        return taken.ok_or_else(|| opaque(&w.store.dtype));
+    }
     if let Some(w) = c.lone_window() {
         let own = w.store.dtype == c.dtype.dtype && w.store.big_endian == c.dtype.big_endian;
         let whole = w.offset == 0 && w.stride == 1 && w.count as usize == w.store.len();
@@ -189,6 +197,9 @@ pub fn index_coord(coord: &Coord, item: &Item, limit: usize) -> Result<Coord> {
         return Ok(Coord::Numeric(index::sliced(c, *s)?));
     }
     let store = Arc::new(numeric_taken(c, &keys)?);
+    if matches!(store.dtype, DType::Str(_)) {
+        return Ok(Coord::Text(Arc::new(StringCoord::new(store)?)));
+    }
     let out = build::from_data(store, None, Snap::Exact, c.units.clone(), None, limit)?;
     Ok(Coord::Numeric(out))
 }
@@ -203,25 +214,25 @@ fn text_taken(t: &Arc<StringCoord>, keys: &[Key]) -> Result<Coord> {
 /// `get_coord(data=labels, units=...)` of labels taken from a coordinate.
 fn read_again(coord: &Coord, store: Store, limit: usize) -> Result<Coord> {
     let store = Arc::new(store);
-    match coord {
-        Coord::Text(_) => Ok(Coord::Text(Arc::new(StringCoord::new(store)?))),
-        Coord::Numeric(c) => {
-            let out = build::from_data(
-                store.clone(),
-                None,
-                Snap::Exact,
-                c.units.clone(),
-                None,
-                limit,
-            )?;
-            // collapsing labels to a grid only re-labels them where it is exact
-            let original = Arc::new(NumericCoord::from_labels(store, c.units.clone())?);
-            if out.is_blank() || moved(&original, &out)? {
-                return Ok(Coord::Numeric(original));
-            }
-            Ok(Coord::Numeric(out))
-        }
+    // text, and a lone object taken that numpy reads as text
+    let c = match coord {
+        Coord::Numeric(c) if !matches!(store.dtype, DType::Str(_)) => c,
+        _ => return Ok(Coord::Text(Arc::new(StringCoord::new(store)?))),
+    };
+    let out = build::from_data(
+        store.clone(),
+        None,
+        Snap::Exact,
+        c.units.clone(),
+        None,
+        limit,
+    )?;
+    // collapsing labels to a grid only re-labels them where it is exact
+    let original = Arc::new(NumericCoord::from_labels(store, c.units.clone())?);
+    if out.is_blank() || moved(&original, &out)? {
+        return Ok(Coord::Numeric(original));
     }
+    Ok(Coord::Numeric(out))
 }
 
 /// `_canonicalization_moved_values`.

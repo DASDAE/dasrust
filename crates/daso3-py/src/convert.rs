@@ -57,6 +57,28 @@ unsafe impl Held for Holder {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<Store> {
+        Python::attach(|py| -> PyResult<Store> {
+            let items = (self.array.bind(py))
+                .call_method0("ravel")?
+                .get_item(flat.to_vec())?;
+            let mut out = items.call_method1("reshape", (PyTuple::new(py, shape)?,))?;
+            // one object alone is read as numpy reads it, as dascore reads
+            // the label `values[i]` gives, where numpy reads it as one
+            if shape.is_empty() {
+                let read = numpy(py)?
+                    .getattr("asarray")?
+                    .call1((items.get_item(0)?,))?;
+                if read.getattr("ndim")?.extract::<usize>()? == 0 {
+                    out = read;
+                }
+            }
+            out.getattr("flags")?.setattr("writeable", false)?;
+            store_of(&out, None)
+        })
+        .ok()
+    }
 }
 
 impl Holder {
@@ -143,6 +165,10 @@ pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> 
 }
 
 fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>> {
+    store_of(array, id).map(Arc::new)
+}
+
+fn store_of(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Store> {
     let dtype = dtype_in(&array.getattr("dtype")?)?;
     let shape: Vec<usize> = array.getattr("shape")?.extract()?;
     let holder: Arc<dyn Held> = Arc::new(Holder::new(array)?);
@@ -158,10 +184,10 @@ fn store_held(array: &Bound<'_, PyAny>, id: Option<&str>) -> PyResult<Arc<Store>
         (None, _) => None,
     };
     let (d, big) = (dtype.dtype, dtype.big_endian);
-    Ok(Arc::new(match id {
+    Ok(match id {
         Some(id) => Store::with_id(id.into(), d, big, shape, holder),
         None => Store::hashed(d, big, shape, holder),
-    }))
+    })
 }
 
 /// The array a store holds, as numpy has it: a read-only view of the

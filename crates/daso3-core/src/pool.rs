@@ -8,7 +8,7 @@
 //! them: a forked child, which has none of its parent's threads, is a
 //! worker and starts its own.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// A lock taken, recovered where a thread panicked holding it: what it
@@ -49,8 +49,15 @@ pub fn splits(n: usize) -> bool {
 
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
 static WORKER: AtomicBool = AtomicBool::new(false);
-/// The process the size was fixed in, and the size.
-static SIZE: Mutex<Option<(u32, usize)>> = Mutex::new(None);
+/// The process the size was fixed in and the size, a pid's high bits over
+/// a size's low ones, zero before it is fixed: atomic, not locked, so a
+/// child forked while another thread reads it cannot wait on a lock no
+/// thread of its own holds.
+static SIZE: AtomicU64 = AtomicU64::new(0);
+
+fn sized(pid: u32, n: usize) -> u64 {
+    (u64::from(pid) << 32) | n.min(u32::MAX as usize) as u64
+}
 
 /// Ask for `threads` threads, or the default for `None`; true where the
 /// pool has not started or already has that many.
@@ -67,15 +74,15 @@ pub fn set_worker(worker: bool) {
 /// The size fixed in this process, if any; a size inherited through a fork
 /// is forgotten, and the child marked a worker.
 fn started() -> Option<usize> {
-    let mut size = locked(&SIZE);
-    match *size {
-        Some((pid, n)) if pid == std::process::id() => Some(n),
-        Some(_) => {
+    let size = SIZE.load(Ordering::Acquire);
+    match (size >> 32) as u32 {
+        0 => None,
+        pid if pid == std::process::id() => Some((size & u64::from(u32::MAX)) as usize),
+        _ => {
             WORKER.store(true, Ordering::Relaxed);
-            *size = None;
+            let _ = SIZE.compare_exchange(size, 0, Ordering::AcqRel, Ordering::Acquire);
             None
         }
-        None => None,
     }
 }
 
@@ -84,9 +91,12 @@ pub fn threads() -> usize {
     if let Some(n) = started() {
         return n;
     }
-    let n = wanted();
-    let mut size = locked(&SIZE);
-    size.get_or_insert((std::process::id(), n)).1
+    let mine = sized(std::process::id(), wanted());
+    let fixed = match SIZE.compare_exchange(0, mine, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => mine,
+        Err(first) => first,
+    };
+    (fixed & u64::from(u32::MAX)) as usize
 }
 
 /// How many threads the pool runs, or would start with now, fixing neither.
@@ -116,7 +126,8 @@ fn size_for(chosen: Option<usize>) -> usize {
 
 #[cfg(not(target_family = "wasm"))]
 mod threaded {
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex, TryLockError};
 
     use super::locked;
 
@@ -124,6 +135,8 @@ mod threaded {
 
     /// The process the pool was started in, and the pool.
     pub(super) static POOL: Mutex<Option<(u32, Arc<rayon::ThreadPool>)>> = Mutex::new(None);
+    /// The process whose pool `POOL` holds, read without the lock.
+    static OWNER: AtomicU32 = AtomicU32::new(0);
 
     /// This process's pool, None where its threads could not start (the
     /// system's limits), which leaves the work to the calling thread and
@@ -132,7 +145,15 @@ mod threaded {
     /// them.
     pub fn pool() -> Option<Arc<rayon::ThreadPool>> {
         let pid = std::process::id();
-        let mut held = locked(&POOL);
+        // another process's lock, inherited through a fork, may be held by
+        // a thread the child does not have: only tried, the work then left
+        // to the calling thread
+        let mut held = match POOL.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) if OWNER.load(Ordering::Acquire) == pid => locked(&POOL),
+            Err(TryLockError::WouldBlock) => return None,
+        };
         if let Some((owner, pool)) = held.as_ref()
             && *owner == pid
         {
@@ -148,6 +169,7 @@ mod threaded {
             .ok()?;
         let pool = Arc::new(pool);
         *held = Some((pid, pool.clone()));
+        OWNER.store(pid, Ordering::Release);
         Some(pool)
     }
 
@@ -321,6 +343,64 @@ mod tests {
             || std::thread::current().id() == calling
         ));
         threaded::REFUSE.set(false);
+    }
+
+    /// Whether a child forked while another thread holds `mutex` gets
+    /// through `f`: the lock it inherits has no thread to let it go.
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn forked_past<T: Send>(mutex: &'static Mutex<T>, f: fn() -> bool) -> bool {
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _guard = locked(mutex);
+            held.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        holding.recv().unwrap();
+        // SAFETY: the child runs `f`, which takes only the engine's own
+        // locks, and leaves with `_exit`.
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            let ok = f();
+            // SAFETY: leaves the child without its copy of the tests.
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let mut status = 0;
+        for _ in 0..600 {
+            // SAFETY: waits on the child forked above, and only on it.
+            match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
+                0 => std::thread::sleep(std::time::Duration::from_millis(50)),
+                done => {
+                    return done == pid
+                        && libc::WIFEXITED(status)
+                        && libc::WEXITSTATUS(status) == 0;
+                }
+            }
+        }
+        // SAFETY: the child forked above (pid > 0), killed and reaped.
+        unsafe {
+            (
+                libc::kill(pid, libc::SIGKILL),
+                libc::waitpid(pid, &mut status, 0),
+            )
+        };
+        false
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn a_child_forked_while_the_pool_is_taken_runs_its_work() {
+        threaded::pool();
+        let n = 2 * PARALLEL;
+        let work = || {
+            set_threads(Some(2));
+            threads() == 2 && map(2 * PARALLEL, |i| i).len() == 2 * PARALLEL
+        };
+        assert!(forked_past(&threaded::POOL, work));
+        assert_eq!(map(n, |i| i).len(), n);
     }
 
     #[test]

@@ -120,10 +120,13 @@ impl StringCoord {
             .getattr("asarray")?
             .call1((array,))?
             .call_method0("ravel")?;
-        let probes: Vec<Vec<u8>> = flat
-            .try_iter()?
-            .map(|x| label(&x?.str()?))
-            .collect::<PyResult<_>>()?;
+        // text alone equals a label, as numpy compares them
+        let mut probes: Vec<Vec<u8>> = vec![];
+        for x in flat.try_iter()? {
+            if let Ok(text) = x?.cast_into::<PyString>() {
+                probes.push(label(&text)?);
+            }
+        }
         let mask = slf.get().run(py, |c| c.isin(&probes))?;
         let mask = flat_out(py, &Column::bools(mask))?;
         let mask = mask.call_method1("reshape", (PyTuple::new(py, slf.get().inner.shape())?,))?;

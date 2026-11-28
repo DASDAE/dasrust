@@ -17,6 +17,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
+use crate::errors::to_py;
 use daso3_core::plan::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
@@ -195,7 +196,8 @@ pub fn union_of<'py>(
             root: root.as_deref(),
         })
         .collect();
-    let (rel, origins) = union(&taken);
+    let mut host = super::host::PyHost::new(py, 0.0);
+    let (rel, origins) = union(&taken, &mut host).map_err(|e| to_py(py, e, None))?;
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
     // as held: the first spelling of each file's snap
     let decodes = PyDict::new(py);

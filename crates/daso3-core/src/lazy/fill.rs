@@ -17,7 +17,7 @@ use super::coalesce::coalesce;
 use super::jobs::{self, Native, Piece, RUN_BYTES, Task, for_rows};
 use super::output;
 use super::recipe::Recipe;
-use super::source::{OnChange, Source, Stat, Stored, stat_of};
+use super::source::{OnChange, Source, Stat, Stored, stat_from};
 use super::validate::validate;
 use crate::error::{Error, Kind};
 use crate::kernels::dense::{Dense, advise_huge};
@@ -303,7 +303,7 @@ impl Prepared {
 /// Stat each distinct stored file once; one that is not what a patch's own
 /// source records its metadata were read from refuses it.
 fn check_stats(block: &Block) -> Result<(), Error> {
-    let mut seen: HashMap<&str, Option<Stat>> = HashMap::new();
+    let mut seen: HashMap<&str, Option<Option<Stat>>> = HashMap::new();
     for m in 0..block.len() {
         let Source::Stored(stored) = block.source_of(m) else {
             continue;
@@ -311,9 +311,12 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         let Some(stat) = stored.stat.filter(|_| stored.on_change == OnChange::Refuse) else {
             continue;
         };
-        let now = *seen
+        let measured = seen
             .entry(&stored.path)
-            .or_insert_with(|| stat_of(std::path::Path::new(&*stored.path)));
+            .or_insert_with(|| measured(&stored.path));
+        let Some(now) = *measured else {
+            continue;
+        };
         if now != Some(stat) {
             let msg = format!(
                 "{} changed after the patch was read from it; read the patch again.",
@@ -323,6 +326,20 @@ fn check_stats(block: &Block) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// A local file's stat now; None for what is read as it is, unmeasured: a
+/// URL, or a directory, whose stats dascore takes through its filesystem
+/// or of its members.
+fn measured(path: &str) -> Option<Option<Stat>> {
+    if path.contains("://") {
+        return None;
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => None,
+        Ok(meta) => Some(stat_from(meta)),
+        Err(_) => Some(None),
+    }
 }
 
 /// Hand a task to the host and place what it reads.

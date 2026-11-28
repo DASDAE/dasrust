@@ -339,6 +339,7 @@ pub fn flip(cm: &Arc<CoordManager>, names: &[String], limit: usize) -> Result<Ar
         Some(slot) => slot.2 = coord,
         None => out.push((name.to_string(), dims, coord)),
     };
+    let riding = cm.dim_to_coord_map();
     let mut seen: Vec<&String> = vec![];
     for name in names {
         if seen.contains(&name) {
@@ -353,10 +354,7 @@ pub fn flip(cm: &Arc<CoordManager>, names: &[String], limit: usize) -> Result<Ar
         }
         let dims = cm.require(name)?.dims.clone();
         set(&mut out, name, dims, on_axis(coord, back, 0, limit)?);
-        for (dim, riders) in cm.dim_to_coord_map() {
-            if dim != *name {
-                continue;
-            }
+        for (_, riders) in riding.iter().filter(|(dim, _)| dim == name) {
             for rider in riders.iter().filter(|r| *r != name) {
                 let current = match out.iter().find(|(n, _, _)| n == rider) {
                     Some((_, _, c)) => c.clone(),

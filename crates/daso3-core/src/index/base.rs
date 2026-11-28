@@ -266,22 +266,15 @@ impl Base for Directory {
             return Ok(self.metadata()?.patch_count.max(0) as usize);
         }
         let attrs = self.attr_meta()?;
-        let counted = self.with(|conn, _| {
+        self.with(|conn, _| {
             conn.snapshot(|span| {
                 let cond = self.lowered(preds, ids, &attrs, span);
-                if !cond.exact {
-                    return Ok(None);
-                }
                 let sql = format!("SELECT COUNT(p.patch_row) {FROM}WHERE {}", cond.sql());
                 let params = rusqlite::params_from_iter(cond.params.iter());
                 let n: i64 = conn.conn.query_row(&sql, params, |r| r.get(0))?;
-                Ok(Some(n as usize))
+                Ok(n as usize)
             })
-        })?;
-        match counted {
-            Some(n) => Ok(n),
-            None => Ok(self.candidates(preds, ids)?.len()),
-        }
+        })
     }
 
     fn variants(&self) -> Result<Variants> {
@@ -293,9 +286,6 @@ impl Base for Directory {
         self.with(|conn, _| {
             conn.snapshot(|span| {
                 let cond = self.lowered(preds, None, &attrs, span);
-                if !cond.exact {
-                    return Ok(None);
-                }
                 let sql = format!("SELECT p.patch_row {FROM}WHERE {} {TIME_ORDER}", cond.sql());
                 let mut stmt = conn.conn.prepare(&sql)?;
                 let ids =

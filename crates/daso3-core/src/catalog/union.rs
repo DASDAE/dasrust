@@ -14,6 +14,9 @@ use arrow_array::{
     Array, BooleanArray, Float64Array, Int64Array, PrimitiveArray, StringArray, UInt32Array,
 };
 
+use crate::error::Result;
+use crate::index::host::Host;
+use crate::index::ingest::plan_keyed;
 use crate::relation::defs::Defs;
 use crate::relation::side::Side;
 use crate::relation::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Rows};
@@ -108,8 +111,10 @@ fn kept(parts: &[Part<'_>]) -> Vec<(Origin, String)> {
         .collect()
 }
 
-/// The union of the parts, and each of its rows' origin.
-pub fn union(parts: &[Part<'_>]) -> (Relation, Vec<Origin>) {
+/// The union of the parts, and each of its rows' origin; an attr's values
+/// in units that do not convert to its column's are left out, with a
+/// warning, as an index's write leaves them (`plan_units`).
+pub fn union(parts: &[Part<'_>], host: &mut dyn Host) -> Result<(Relation, Vec<Origin>)> {
     let rows = kept(parts);
     let n = rows.len();
     let origins: Vec<Origin> = rows.iter().map(|(o, _)| *o).collect();
@@ -128,7 +133,7 @@ pub fn union(parts: &[Part<'_>]) -> (Relation, Vec<Origin>) {
         StringArray::from_iter(origins.iter().map(|o| {
             let (rel, i) = at(o);
             let a = f(&rel.rows);
-            a.is_valid(i).then(|| a.value(i).to_string())
+            a.is_valid(i).then(|| a.value(i))
         }))
     };
     let pick_int = |f: fn(&Rows) -> &Int64Array| -> Int64Array {
@@ -184,7 +189,7 @@ pub fn union(parts: &[Part<'_>]) -> (Relation, Vec<Origin>) {
         side.insert(k as i64 + 1, rel.side.get(rel.rows.patch_row.value(i)));
     }
     let coords = coords_of(parts, &origins, &remap);
-    let attrs = attrs_of(parts, &origins);
+    let attrs = attrs_of(parts, &origins, host)?;
     let rel = Relation {
         rows: out_rows,
         coords,
@@ -192,7 +197,7 @@ pub fn union(parts: &[Part<'_>]) -> (Relation, Vec<Origin>) {
         defs: Arc::new(defs),
         side: Arc::new(side),
     };
-    (rel, origins)
+    Ok((rel, origins))
 }
 
 /// The coordinate columns of a name and family, unified across parts.
@@ -220,9 +225,10 @@ fn coords_of(parts: &[Part<'_>], origins: &[Origin], remap: &[Vec<u32>]) -> Vec<
                 })
                 .collect();
             let strs = |f: fn(&CoordCol) -> &StringArray| -> StringArray {
-                StringArray::from_iter(held.iter().map(|h| {
-                    h.and_then(|(c, i, _)| f(c).is_valid(i).then(|| f(c).value(i).to_string()))
-                }))
+                StringArray::from_iter(
+                    held.iter()
+                        .map(|h| h.and_then(|(c, i, _)| f(c).is_valid(i).then(|| f(c).value(i)))),
+                )
             };
             let ints = |f: fn(&CoordCol) -> &Int64Array| -> Int64Array {
                 Int64Array::from_iter(
@@ -263,19 +269,45 @@ fn coords_of(parts: &[Part<'_>], origins: &[Origin], remap: &[Vec<u32>]) -> Vec<
 
 /// The attr columns of a name and kind, in the order an index of the
 /// union's records would add them: each row's attrs in its part's order.
-fn attrs_of(parts: &[Part<'_>], origins: &[Origin]) -> Vec<AttrCol> {
-    let mut keys: Vec<(Arc<str>, Kind, Option<Arc<str>>)> = vec![];
+fn attrs_of(parts: &[Part<'_>], origins: &[Origin], host: &mut dyn Host) -> Result<Vec<AttrCol>> {
+    let mut keys: Vec<(Arc<str>, Kind)> = vec![];
+    // each part's columns holding a value the union keeps
+    let mut used: Vec<Vec<bool>> = parts
+        .iter()
+        .map(|p| vec![false; p.rel.attrs.len()])
+        .collect();
     for o in origins {
-        for a in &parts[o.part].rel.attrs {
-            if a.values.is_valid(o.row)
-                && !keys.iter().any(|(n, k, _)| *n == a.name && *k == a.kind)
-            {
-                keys.push((a.name.clone(), a.kind, a.units.clone()));
+        for (c, a) in parts[o.part].rel.attrs.iter().enumerate() {
+            if !a.values.is_valid(o.row) {
+                continue;
+            }
+            used[o.part][c] = true;
+            if !keys.iter().any(|(n, k)| *n == a.name && *k == a.kind) {
+                keys.push((a.name.clone(), a.kind));
             }
         }
     }
-    keys.into_iter()
-        .map(|(name, kind, units)| {
+    let columns = parts.iter().zip(&used).flat_map(|(p, used)| {
+        (p.rel.attrs.iter().zip(used))
+            .filter(|(_, used)| **used)
+            .map(|(a, _)| {
+                (
+                    (a.name.to_string(), a.kind),
+                    a.units.as_deref().map(String::from),
+                )
+            })
+    });
+    let plan = plan_keyed(columns, &HashMap::new(), host)?;
+    let joins = |a: &AttrCol| match &a.units {
+        Some(u) => !(plan.skip).contains(&(a.name.to_string(), a.kind, u.to_string())),
+        None => true,
+    };
+    let cols = keys
+        .into_iter()
+        .map(|(name, kind)| {
+            let units = plan.canonical[&(name.to_string(), kind)]
+                .as_deref()
+                .map(Arc::from);
             let held: Vec<Option<(&AttrCol, usize)>> = origins
                 .iter()
                 .map(|o| {
@@ -284,6 +316,7 @@ fn attrs_of(parts: &[Part<'_>], origins: &[Origin]) -> Vec<AttrCol> {
                         .attrs
                         .iter()
                         .find(|a| a.name == name && a.kind == kind && a.values.is_valid(o.row))
+                        .filter(|a| joins(a))
                         .map(|a| (a, o.row))
                 })
                 .collect();
@@ -296,7 +329,7 @@ fn attrs_of(parts: &[Part<'_>], origins: &[Origin]) -> Vec<AttrCol> {
                 }))),
                 Kind::Str => AttrValues::Str(StringArray::from_iter(held.iter().map(|h| {
                     h.and_then(|(a, i)| match &a.values {
-                        AttrValues::Str(v) => Some(v.value(i).to_string()),
+                        AttrValues::Str(v) => Some(v.value(i)),
                         _ => None,
                     })
                 }))),
@@ -322,5 +355,6 @@ fn attrs_of(parts: &[Part<'_>], origins: &[Origin]) -> Vec<AttrCol> {
                 values,
             }
         })
-        .collect()
+        .collect();
+    Ok(cols)
 }

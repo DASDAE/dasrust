@@ -254,8 +254,7 @@ impl LazyArray {
             if !matches!(kind.as_str(), "i" | "u") || !flat || arrays > 1 {
                 return Ok(None);
             }
-            let values: Vec<i64> = array.call_method0("tolist")?.extract()?;
-            let mut at = values.clone();
+            let mut at: Vec<i64> = array.call_method0("tolist")?.extract()?;
             for v in at.iter_mut() {
                 *v = if *v < 0 { *v + n } else { *v };
             }
@@ -267,8 +266,8 @@ impl LazyArray {
                 _ => (0, 0),
             };
             spans.push((lo, hi));
-            let taken: Vec<i64> = at.iter().map(|v| v - lo).collect();
-            rest.push(numpy(py)?.getattr("asarray")?.call1((taken, "int64"))?);
+            at.iter_mut().for_each(|v| *v -= lo);
+            rest.push(numpy(py)?.getattr("asarray")?.call1((at, "int64"))?);
             key.push(rest[rest.len() - 1].clone());
         }
         while spans.len() < shape.len() {

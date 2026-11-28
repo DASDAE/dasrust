@@ -1,6 +1,6 @@
 //! Candidate SQL: the predicates a view composes, lowered to a WHERE clause
-//! over the index, each marked exact (SQL keeps the rows the evaluator
-//! keeps on the stored envelopes) or a superset.
+//! over the index that keeps the rows the evaluator keeps on the stored
+//! envelopes; a pattern's is a superset, which the view narrows itself.
 
 use rusqlite::types::Value as Param;
 
@@ -29,8 +29,6 @@ pub const SOURCE_PATH: &str = "(CASE WHEN COALESCE(s.base_uri, '') = '' THEN s.s
 pub struct Where {
     pub clauses: Vec<String>,
     pub params: Vec<Param>,
-    /// Every predicate lowered keeps exactly the rows the evaluator does.
-    pub exact: bool,
 }
 
 impl Where {
@@ -68,10 +66,7 @@ fn bound_param(bound: &Bound) -> Param {
 /// Lower every predicate; `attrs` is the index's `attr_meta`, `span` its
 /// `max_time_span`, which bounds where an absolute-time overlap can start.
 pub fn lower(preds: &[Pred], attrs: &[AttrMeta], span: Option<i64>) -> Where {
-    let mut out = Where {
-        exact: true,
-        ..Where::default()
-    };
+    let mut out = Where::default();
     for pred in preds {
         match pred {
             Pred::Attr(p) => lower_attr(&mut out, p, attrs),

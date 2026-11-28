@@ -885,14 +885,15 @@ fn along_all<T: Sample>(
 }
 
 /// Whether a linear detrend meets a lane among the subnormal floats (its
-/// largest magnitude below the smallest normal over the epsilon), where
-/// rounding is absolute and the float64 fit leaves its bound: scipy's.
+/// samples below the smallest normal over the epsilon, not all zero), where
+/// rounding is absolute and the float64 fit leaves its bound: scipy's. A
+/// lane reaching past that, as most do at their first sample, stops there.
 pub(super) fn subnormal<T: Sample>(op: &Along, lane: ArrayView1<'_, T>) -> bool {
     if !matches!(op, Along::Detrend) {
         return false;
     }
-    let top = lane.iter().fold(T::zero(), |m, x| m.max(x.abs()));
-    top > T::zero() && top < T::min_positive_value() / T::epsilon()
+    let tiny = T::min_positive_value() / T::epsilon();
+    !lane.iter().any(|x| x.abs() >= tiny) && lane.iter().any(|x| *x != T::zero())
 }
 
 /// An extreme as numpy's `nanmax`/`nanmin` reduce: `fmax`/`fmin`, which

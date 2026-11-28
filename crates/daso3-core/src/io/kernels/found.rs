@@ -52,6 +52,8 @@ pub struct Ctx<'a> {
     pub sets: &'a mut SetOrder<'a>,
     /// Each snap warning, in order: the coordinate and why its labels stay.
     pub kept: Vec<(String, String)>,
+    /// Each `UserWarning` the reader gives, in order.
+    pub warned: Vec<String>,
     /// Whether the shared attrs pass through `drop_unheld_attrs`, which
     /// warns of each it skips, before `then`.
     pub held: bool,

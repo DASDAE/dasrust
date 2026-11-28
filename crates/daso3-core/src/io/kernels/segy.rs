@@ -185,7 +185,15 @@ fn traces(file: &File) -> Result<(Traces, Binary)> {
         return declined("a sample format not read natively");
     };
     let (extended, ext_samples) = (h.get::<i16>(304), h.get::<i32>(68));
-    if extended < 0 || ext_samples != 0 || samples <= 0 {
+    // the extended sample count is the trace library's from revision 2 on;
+    // before, those bytes are unassigned, and some writers use them
+    let major = binary
+        .version
+        .split('.')
+        .next()
+        .and_then(|m| m.parse::<u8>().ok());
+    let revised = major.is_none_or(|m| m >= 2) || h.bytes[300] >= 2;
+    if extended < 0 || (ext_samples != 0 && revised) || samples <= 0 {
         return declined("extended headers or samples not read natively");
     }
     let first = (TEXT + BINARY) as u64 + TEXT as u64 * extended as u64;
@@ -220,17 +228,23 @@ fn short(header: &Header, at: usize) -> Result<i64> {
 }
 
 /// `_get_time_from_header`: the start the trace header's date states, in
-/// nanoseconds; declined where dascore warns of an invalid date.
-fn header_start(header: &Header) -> Result<i64> {
+/// nanoseconds; where its year or day is out of range, dascore's warning,
+/// the time then relative to the first sample.
+fn header_start(header: &Header) -> Result<std::result::Result<i64, String>> {
     let [year, day, hour, minute, second] = [156, 158, 160, 162, 164].map(|at| short(header, at));
     let (year, day) = (year?, day?);
     if !((1678..=2261).contains(&year) && (1..=366).contains(&day)) {
-        return declined("a trace header date dascore warns of");
+        return Ok(Err(format!(
+            "SEG-Y trace header date (year {year}, day {day}) is not valid, so the time \
+             coordinate is relative to the first sample. To set the start: \
+             patch.update_coords(time=patch.get_coord(\"time\") + dc.to_datetime64(start))."
+        )));
     }
     let seconds = (((day - 1) * 24 + hour?) * 60 + minute?) * 60 + second?;
     let ns =
         (i128::from(days_from_civil(year, 1, 1)) * 86_400 + i128::from(seconds)) * 1_000_000_000;
-    i64::try_from(ns).map_err(|_| Decline::new("a start past the times held"))
+    let ns = i64::try_from(ns).map_err(|_| Decline::new("a start past the times held"))?;
+    Ok(Ok(ns))
 }
 
 /// The EBCDIC (cp037) letters of each byte, as latin-1.
@@ -496,7 +510,14 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     }
     let first = &headers[0];
     let text = bytes::read(file, 0, TEXT)?;
-    let start = text_start(&text, header_start(first)?)?;
+    // a start relative to the first sample where the date is not valid
+    let (start, relative) = match header_start(first)? {
+        Ok(at) => (text_start(&text, at)?, false),
+        Err(warning) => {
+            ctx.warned.push(warning);
+            (0, true)
+        }
+    };
     // an unsigned two-byte interval, in microseconds
     let dt = i64::from(first.get::<u16>(116)) * 1000;
     let times = (0..traces.samples as i64)
@@ -504,7 +525,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         .collect::<Option<Vec<i64>>>()
         .ok_or_else(|| Decline::new("times past the times held"))?;
     let time = build::labelled(
-        &Column::times(times, crate::values::TimeTy::ns(false)),
+        &Column::times(times, crate::values::TimeTy::ns(relative)),
         None,
         ctx.limit,
     )?;

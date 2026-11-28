@@ -181,17 +181,36 @@ def _random_ibm(path):
     return path
 
 
+def _undated(year, day, text=None):
+    """A file whose first trace header states `year` and `day`."""
+    edit = {TF.YearDataRecorded: year, TF.DayOfYear: day}
+    return lambda p: made(p, FLOATS, text=text, headers={0: edit})
+
+
 EDITED = {
     "ascii_text": _ascii,
     "minor_80_whole": lambda p: _minor(p, 80),
     "random_ibm": _random_ibm,
+    # dates dascore warns of, the time then relative to the first sample,
+    # a Silixa stamp in the textual header left unread
+    "invalid_date": _undated(99, 63),
+    "no_date": _undated(0, 0),
+    "day_past_the_year": _undated(2021, 400),
+    "no_date_stamped": _undated(0, 0, "".join(x.ljust(80) for x in TEXT_LINES)),
+    # bytes unassigned before revision 2 holding a number, as Silixa's
+    # exports hold the trace count there
+    "ext_samples": lambda p: _edit_bytes(
+        made(p, FLOATS), [(3200 + 68, struct.pack(">i", 50))]
+    ),
+    "ext_unassigned": lambda p: _edit_bytes(
+        made(p, FLOATS, revision=(0, 0)), [(3200 + 68, struct.pack(">i", 1984))]
+    ),
 }
 
 # Edits dascore refuses, or reads by rules the kernel leaves to it.
 DECLINED = {
     "minor_80_trailing": lambda p: _minor(p, 80, b"x" * 7),
     "trailing_bytes": lambda p: _minor(p, 0, b"x" * 7),
-    "invalid_date": lambda p: made(p, FLOATS, headers={0: {TF.YearDataRecorded: 99}}),
     "trace_count": lambda p: made(p, FLOATS, headers={0: {TF.TRACE_SAMPLE_COUNT: 49}}),
     # every trace stating fewer samples than the binary header, which warns
     "trace_counts": lambda p: made(
@@ -200,8 +219,9 @@ DECLINED = {
     "fixed_point": lambda p: _edit_bytes(
         made(p, FLOATS), [(3200 + 24, struct.pack(">h", 4))]
     ),
-    "ext_samples": lambda p: _edit_bytes(
-        made(p, FLOATS), [(3200 + 68, struct.pack(">i", 50))]
+    # an extended sample count at revision 2, which the trace library reads
+    "ext_samples_revised": lambda p: _edit_bytes(
+        made(p, FLOATS, revision=(2, 0)), [(3200 + 68, struct.pack(">i", 77))]
     ),
 }
 

@@ -146,8 +146,11 @@ impl Recipe {
         self.axes.len()
     }
 
-    pub fn size(&self) -> i64 {
-        self.shape().iter().product()
+    /// The number of samples, counted past an i64.
+    pub fn size(&self) -> i128 {
+        self.shape()
+            .iter()
+            .fold(1, |n, &x| n.saturating_mul(i128::from(x)))
     }
 
     pub fn dtype(&self) -> &CoordDType {

@@ -382,13 +382,13 @@ impl LazyArray {
     }
 
     #[getter]
-    fn size(&self) -> i64 {
+    fn size(&self) -> i128 {
         self.recipe.size()
     }
 
     #[getter]
-    fn nbytes(&self) -> i64 {
-        self.recipe.size() * self.recipe.dtype().dtype.itemsize() as i64
+    fn nbytes(&self) -> i128 {
+        self.recipe.size() * self.recipe.dtype().dtype.itemsize() as i128
     }
 
     /// The id of the array; nothing is read to work it out.

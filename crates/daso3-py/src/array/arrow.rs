@@ -73,8 +73,10 @@ fn laid_out<'py>(slf: &Bound<'py, Array>) -> PyResult<Bound<'py, Array>> {
     let kwargs = PyDict::new(py);
     let order = me.descr(py).call_method1("newbyteorder", ("=",))?;
     kwargs.set_item("dtype", order)?;
+    kwargs.set_item("order", "C")?;
+    // a new array, aligned: ascontiguousarray keeps contiguous bytes as they lie
     let copied = numpy(py)?
-        .getattr("ascontiguousarray")?
+        .getattr("array")?
         .call((Array::view(slf)?,), Some(&kwargs))?;
     Bound::new(py, Array::of_numpy(&copied)?)
 }

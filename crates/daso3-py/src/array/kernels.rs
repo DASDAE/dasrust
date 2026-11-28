@@ -254,7 +254,11 @@ pub fn op_for(cls: &Bound<'_, PyType>) -> Option<Op> {
 
 /// The float a daso3 array holds natively, if it is one the engine computes.
 pub fn float_of(array: &Bound<'_, Array>) -> Option<Float> {
-    let descr = array.get().descr(array.py());
+    float_in(array.get().descr(array.py()))
+}
+
+/// The float of a native numpy dtype the engine computes, if it is one.
+pub fn float_in(descr: &Bound<'_, numpy::PyArrayDescr>) -> Option<Float> {
     match (descr.kind(), descr.itemsize(), descr.byteorder() != b'>') {
         (b'f', 4, true) => Some(Float::F32),
         (b'f', 8, true) => Some(Float::F64),
@@ -459,6 +463,16 @@ pub fn step_of(
             }))
         }
         Op::Kurtosis => {
+            // the engine's loops are numba's; without numba, dascore runs
+            // others (and warns)
+            let windowed = python!(
+                processor.py(),
+                "dascore.transform._kurtosis_kernels",
+                "_windowed_kurtosis"
+            )?;
+            if !windowed.getattr("jit_available")?.is_truthy()? {
+                return Ok(None);
+            }
             let item = |key: &str| plan.get_item(key).map(|v| v.expect("a kurtosis' plan"));
             let kurtosis = Kurtosis {
                 window: item("nwin")?.extract()?,
@@ -1049,7 +1063,10 @@ fn correlate_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
         pad: (before + pad.0, after + pad.1),
         length,
         sources,
-        normalize: plan.get_item("energy")?.is_some(),
+        normalize: match plan.get_item("energy")?.is_some() {
+            true => Some(dft.get_item("step")?.expect("a step").extract()?),
+            false => None,
+        },
         scale,
     })))
 }
@@ -1468,20 +1485,11 @@ fn operand<'py>(
     Ok(Some((me.dense(py)?.clone(), me.descr(py).clone())))
 }
 
-/// The one axis a transform's plan names, None for several.
-fn one_axis(plan: &Bound<'_, PyDict>) -> PyResult<Option<usize>> {
-    let axes: Vec<usize> = plan
-        .get_item("axes")?
-        .expect("axes in the plan")
-        .extract()?;
-    Ok((axes.len() == 1).then(|| axes[0]))
-}
-
 /// The engine's step for dascore's `dft` of one axis giving the
 /// coefficients (`output="FFT"`), zeros padded along that axis alone.
 fn dft_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     let item = |key: &str| plan.get_item(key).map(|v| v.expect("a dft's plan"));
-    let Some(axis) = one_axis(plan)? else {
+    let Some(axis) = only(plan, "axes")? else {
         return Ok(None);
     };
     if !item("divisor")?.is_none() {
@@ -1511,7 +1519,7 @@ fn dft_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
 /// axis alone (the padding `dft` added).
 fn idft_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     let item = |key: &str| plan.get_item(key).map(|v| v.expect("an idft's plan"));
-    let Some(axis) = one_axis(plan)? else {
+    let Some(axis) = only(plan, "axes")? else {
         return Ok(None);
     };
     let sizes: Option<Vec<usize>> = item("sizes")?.extract()?;
@@ -1620,16 +1628,12 @@ fn blend_of(
     let item = |key: &str| -> PyResult<Bound<'_, PyAny>> {
         Ok(plan.get_item(key)?.expect("a window's plan"))
     };
-    let one = |key: &str| -> PyResult<Option<usize>> {
-        let values: Vec<usize> = item(key)?.extract()?;
-        Ok((values.len() == 1).then(|| values[0]))
-    };
     let (Some(axis), Some(size), Some(stride), Some(length), Some(1)) = (
-        one("axes")?,
-        one("size")?,
-        one("stride")?,
-        one("length")?,
-        one("factor")?,
+        only(plan, "axes")?,
+        only(plan, "size")?,
+        only(plan, "stride")?,
+        only(plan, "length")?,
+        only(plan, "factor")?,
     ) else {
         return Ok(None);
     };

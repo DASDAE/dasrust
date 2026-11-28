@@ -4,10 +4,18 @@ R2a), each a case that failed before its fix, and the open cases of the
 data's ownership contract as they stand.
 """
 
+import subprocess
+import sys
+import textwrap
+
+import dascore
 import numpy as np
+import pyarrow as pa
 from numpy.lib.stride_tricks import sliding_window_view
 
 import daso3
+from daso3.lazy.array import LazyArray
+from test_spectral_analyses import numpys
 
 
 class TestDataOwnership:
@@ -46,3 +54,66 @@ class TestDataOwnership:
         base.flags.writeable = True
         base[0] = 7.0
         assert np.asarray(array)[0] == 7.0
+
+
+class TestKernels:
+    """The kernels area's findings."""
+
+    def test_a_complex_recipe_chains_on_its_own_dtype(self):
+        """A complex recipe's real result reads the complex values."""
+
+        def call(dc, data):
+            coords = {"distance": [0.0], "ft_time": [0.0, 1.0]}
+            patch = dc.Patch(data=data, coords=coords, dims=("distance", "ft_time"))
+            return patch.set_backend("lazy[daso3]").spectral_peak_amplitude("ft_time")
+
+        data = np.array([[3 + 4j, 0j]], dtype="c16")
+        expected = np.asarray(call(dascore, data).data)
+        got = np.asarray(call(daso3, LazyArray(data)).data)
+        assert got.dtype == expected.dtype
+        np.testing.assert_array_equal(got, expected)
+
+    def test_a_normalized_energy_past_the_float_is_numpys(self):
+        """Spectra whose energy overflows are numpy's, which keeps the step."""
+        data = np.zeros((2, 8))
+        data[:, 3] = 1e154
+        call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
+        numpys(call, data)
+
+    def test_kurtosis_without_numba_is_dascores(self):
+        """Without numba, dascore's own kernels run, and warn."""
+        script = textwrap.dedent(
+            """
+            import sys
+            sys.modules["numba"] = None
+            import warnings
+            import numpy as np
+            import dascore, daso3
+
+            def kurtosis(dc, recursive):
+                data = (1e8 + np.arange(8, dtype=float))[None, :]
+                coords = {"distance": [0.0], "time": np.arange(8.0)}
+                patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
+                if dc is daso3:
+                    patch = patch.set_backend("daso3")
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    out = patch.kurtosis(time=3, samples=True, recursive=recursive)
+                return np.asarray(out.data), [type(w.message) for w in caught]
+
+            for recursive in (False, True):
+                (theirs, said), (ours, told) = (
+                    kurtosis(dc, recursive) for dc in (dascore, daso3)
+                )
+                assert said == told, (said, told)
+                np.testing.assert_array_equal(ours, theirs)
+            """
+        )
+        subprocess.run([sys.executable, "-c", script], check=True)
+
+    def test_a_misaligned_array_exports_to_arrow(self):
+        """Misaligned read-only bytes are copied aligned for Arrow."""
+        raw = np.zeros(33, dtype=np.uint8)
+        raw.flags.writeable = False
+        values = raw[1:].view(np.float64)
+        assert pa.array(daso3.Array(values)).equals(pa.array(np.zeros(4)))

@@ -7,6 +7,8 @@
 //! scipy's pocketfft split a transform into different butterflies, so the
 //! two agree within a bound (`docs/deviations.md`), not bit for bit.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 use realfft::num_complex::Complex;
 use realfft::num_traits::Zero;
@@ -15,7 +17,7 @@ use rustfft::{Fft, FftPlanner};
 
 use super::dense::Dense;
 use super::interpolate::Linear;
-use super::lanes::{Sample, all_finite, complex_dense_of, dense_of, laid, view};
+use super::lanes::{Sample, all_below, all_finite, complex_dense_of, dense_of, laid, view};
 use super::ops::Float;
 use super::whiten::Whitening;
 
@@ -104,6 +106,15 @@ impl Spectral {
         }
     }
 
+    /// The samples a transform of a lane of `n` reaches, and its scale.
+    fn reach(&self, n: usize) -> (usize, f64) {
+        match self {
+            Spectral::Dft { pad, step, .. } => (pad.0 + n + pad.1, *step),
+            Spectral::Resample { num, .. } => (n.max(*num), 1.0),
+            _ => (n, 1.0),
+        }
+    }
+
     /// The samples a lane of `n` is transformed to, and the span of them
     /// kept; None where they are none (scipy refuses those).
     fn span(&self, n: usize) -> Option<(usize, usize)> {
@@ -147,7 +158,14 @@ impl Spectral {
         if let Spectral::Whiten(whitening) = self {
             return whitening.whitened(x, axis).map(dense_of);
         }
-        if x.is_empty() || !all_finite(x) {
+        if x.is_empty() {
+            return None;
+        }
+        let n = x.shape()[axis];
+        // samples far below the largest float cannot overflow on the way;
+        // only others are checked finite, and their transforms too
+        let small = all_below(x, limit::<T>(self.reach(n)));
+        if !small && !all_finite(x) {
             return None;
         }
         if let Spectral::Resample { num, then } = self {
@@ -158,10 +176,10 @@ impl Spectral {
                 None => Some(dense_of(made)),
             };
         }
-        let n = x.shape()[axis];
         let mut shape = x.shape().to_vec();
         shape[axis] = self.length(n);
         let c_order: Vec<usize> = (0..shape.len()).collect();
+        let past = Past::new(!small);
         match self {
             Spectral::Hilbert | Spectral::Envelope => {
                 let forward = RealFftPlanner::<T>::new().plan_fft_forward(n);
@@ -178,8 +196,9 @@ impl Spectral {
                         for (o, v) in out.iter_mut().zip(&b.full) {
                             *o = magnitude(*v * norm);
                         }
+                        past.real(out);
                     });
-                    return Some(dense_of(out));
+                    return past.kept(out).map(dense_of);
                 }
                 let mut out = laid::<Complex<T>>(&shape, &c_order);
                 in_blocks(x, &mut out, axis, init, |b, lane, out| {
@@ -187,8 +206,9 @@ impl Spectral {
                     for (o, v) in out.iter_mut().zip(&b.full) {
                         *o = *v * norm;
                     }
+                    past.complex(out);
                 });
-                Some(complex_dense_of(out))
+                past.kept(out).map(complex_dense_of)
             }
             Spectral::Dft { pad, real, step } => {
                 let m = pad.0 + n + pad.1;
@@ -213,6 +233,7 @@ impl Spectral {
                     if *real {
                         (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
                         out.iter_mut().for_each(|c| *c = scaled(*c));
+                        past.complex(out);
                         return;
                     }
                     (forward.process_with_scratch(input, half, scratch)).expect("the lengths");
@@ -222,8 +243,9 @@ impl Spectral {
                         let c = half.get(k).copied().unwrap_or_else(|| half[m - k].conj());
                         out[(k + m / 2) % m] = scaled(c);
                     }
+                    past.complex(out);
                 });
-                Some(complex_dense_of(out))
+                past.kept(out).map(complex_dense_of)
             }
             Spectral::Idft { .. } | Spectral::Resample { .. } | Spectral::Whiten(_) => None,
         }
@@ -238,7 +260,7 @@ impl Spectral {
         let Spectral::Idft { real, step, .. } = self else {
             return None;
         };
-        if x.is_empty() || !x.iter().all(|c| c.re.is_finite() && c.im.is_finite()) {
+        if x.is_empty() {
             return None;
         }
         let n = x.shape()[axis];
@@ -248,6 +270,11 @@ impl Spectral {
             _ if *real => 2 * (n - 1),
             _ => n,
         };
+        let below = limit::<T>((n.max(size), 1.0 / *step));
+        let small = x.iter().all(|c| c.re.abs() < below && c.im.abs() < below);
+        if !small && !x.iter().all(|c| c.re.is_finite() && c.im.is_finite()) {
+            return None;
+        }
         // numpy divides by a real as by a complex: times its reciprocal
         let reciprocal = T::one() / T::narrow(*step);
         let divided = |c: Complex<T>| Complex::new(c.re * reciprocal, c.im * reciprocal);
@@ -256,6 +283,7 @@ impl Spectral {
         shape[axis] = stop - start;
         let c_order: Vec<usize> = (0..shape.len()).collect();
         let zero = Complex::new(T::zero(), T::zero());
+        let past = Past::new(!small);
         if *real {
             let back = RealFftPlanner::<T>::new().plan_fft_inverse(size);
             let init = || Buffers::new(size, size / 2 + 1, 0, back.get_scratch_len());
@@ -282,8 +310,9 @@ impl Spectral {
                 for (o, v) in out.iter_mut().zip(&input[start..stop]) {
                     *o = *v * norm;
                 }
+                past.real(out);
             });
-            return Some(dense_of(out));
+            return past.kept(out).map(dense_of);
         }
         let back = FftPlanner::<T>::new().plan_fft_inverse(size);
         let init = || Buffers::new(0, 0, size, back.get_inplace_scratch_len());
@@ -299,8 +328,53 @@ impl Spectral {
             for (o, v) in out.iter_mut().zip(&b.full[start..stop]) {
                 *o = *v * norm;
             }
+            past.complex(out);
         });
-        Some(complex_dense_of(out))
+        past.kept(out).map(complex_dense_of)
+    }
+}
+
+/// The magnitude below which samples cannot overflow a transform of `m`
+/// samples scaled by `scale`: a transform, or one after another, even by
+/// Bluestein's convolutions, stays far within m⁴ times its largest sample.
+fn limit<T: Sample>((m, scale): (usize, f64)) -> T {
+    let m = m as f64;
+    T::narrow(T::max_value().wide() / (16.0 * m * m * m * m * scale.abs().max(1.0)))
+}
+
+/// Whether a transform's lanes left the floats, told as each is written
+/// (in cache, read without an early exit, so as vector instructions) where
+/// its samples could overflow: one rustfft overflowed is scipy's, whose own
+/// rounding overflows otherwise, or not at all.
+struct Past {
+    check: bool,
+    left: AtomicBool,
+}
+
+impl Past {
+    fn new(check: bool) -> Past {
+        Past {
+            check,
+            left: AtomicBool::new(false),
+        }
+    }
+
+    fn real<T: Sample>(&self, lane: &[T]) {
+        if self.check && !lane.iter().fold(true, |all, x| all & x.is_finite()) {
+            self.left.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn complex<T: Sample>(&self, lane: &[Complex<T>]) {
+        let finite = |all: bool, c: &Complex<T>| all & c.re.is_finite() & c.im.is_finite();
+        if self.check && !lane.iter().fold(true, finite) {
+            self.left.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The transform's samples, where none left the floats.
+    fn kept<C>(self, out: ArrayD<C>) -> Option<ArrayD<C>> {
+        (!self.left.into_inner()).then_some(out)
     }
 }
 

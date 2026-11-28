@@ -20,9 +20,9 @@ pub fn engine_of(value: &Bound<'_, PyAny>) -> Option<Coord> {
     Some(Coord::Text(text.get().inner.clone()))
 }
 
-/// A daso3 coordinate as it is; a dascore one converted, its labels
-/// borrowed; another package's rebuilt from its `model_dump`, as dascore's
-/// `get_coord` rebuilds one; else None.
+/// A daso3 coordinate as it is; a dascore one converted; another
+/// package's rebuilt from its `model_dump`, as dascore's `get_coord`
+/// rebuilds one; else None.
 pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     if value.cast::<Numeric>().is_ok() || value.cast::<StringCoord>().is_ok() {
         return Ok(Some(value.clone()));

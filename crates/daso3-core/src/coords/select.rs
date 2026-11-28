@@ -9,7 +9,7 @@ use crate::coords::index::{self, Slice};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::error::{Arg, Error, Kind, Result};
-use crate::values::{Column, DType, FloatTy, NAT, Num, NumTy, TimeTy, calendar};
+use crate::values::{Column, DType, FloatTy, IntTy, NAT, Num, NumTy, TimeTy, calendar};
 
 pub const BLANK_QUERY: &str = "A coordinate without labels selects only by samples.";
 
@@ -291,7 +291,7 @@ pub fn strong(value: Num) -> Num {
 /// open bound. The value becomes an array first, so a Python number is
 /// strong.
 fn search(values: &Column, value: Option<Num>, right: bool, descending: bool) -> Option<usize> {
-    let key = |x: Num| if descending { negate_one(x, values) } else { x };
+    let key = |x: Num| if descending { negate_one(x) } else { x };
     let value = strong(key(value?));
     let mut lo = 0;
     let mut hi = values.len();
@@ -321,18 +321,15 @@ fn sorts_before(a: Num, b: Num) -> bool {
     }
 }
 
-/// One value negated as its labels are.
-pub fn negate_one(value: Num, labels: &Column) -> Num {
-    let value = strong(value);
-    match labels {
-        Column::Time(..) => match value {
-            Num::Time(t, _) if t == NAT => Num::i64(i64::MIN),
-            other => Num::i64(-other.ns_ticks().unwrap_or(0)),
-        },
-        Column::Bool(_) | Column::U8(_) | Column::U16(_) | Column::U32(_) | Column::U64(_) => {
-            Num::f64(-value.as_f64())
-        }
-        _ => -value,
+/// One value negated by its own dtype, as `_negate_for_search` negates
+/// each array: times as their nanoseconds, unsigned integers and booleans
+/// as floats, which do not wrap.
+pub fn negate_one(value: Num) -> Num {
+    match strong(value) {
+        Num::Time(t, _) if t == NAT => Num::i64(i64::MIN),
+        t @ Num::Time(..) => Num::i64(-t.ns_ticks().unwrap_or(0)),
+        v @ (Num::Bool(_) | Num::Int(_, IntTy { signed: false, .. })) => Num::f64(-v.as_f64()),
+        other => -other,
     }
 }
 
@@ -444,7 +441,7 @@ pub fn index_many(coord: &NumericCoord, value: Num, forward: bool) -> Result<i64
 pub fn searched_index(coord: &NumericCoord, values: &[Num], forward: bool) -> Result<Vec<i64>> {
     let labels = coord.labels()?;
     let reverse = coord.reverse_sorted()?;
-    let key = |x: Num| if reverse { negate_one(x, labels) } else { x };
+    let key = |x: Num| if reverse { negate_one(x) } else { x };
     let n = labels.len();
     Ok(values
         .iter()

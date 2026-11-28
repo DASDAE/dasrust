@@ -204,17 +204,21 @@ fn members<'py>(
         };
         column.call_method1("astype", (dtype,))
     };
-    let stretches: HashMap<i64, _> = plan
+    // each output's stretch spelled once, its members sharing it
+    let none = || py.None().into_bound(py);
+    let stretches = plan
         .outputs
         .iter()
-        .map(|o| (o.id, o.stretch.as_ref()))
-        .collect();
+        .map(|o| {
+            let spelled = match &o.stretch {
+                Some(s) => spec(py, s)?.unwrap_or_else(none),
+                None => none(),
+            };
+            Ok((o.id, spelled))
+        })
+        .collect::<PyResult<HashMap<i64, _>>>()?;
     let units = ms.iter().map(|m| match &m.units {
         Some(u) => Ok(pyo3::types::PyString::new(py, u).into_any()),
-        None => Ok(py.None().into_bound(py)),
-    });
-    let stretch = ms.iter().map(|m| match stretches[&m.output] {
-        Some(s) => Ok(spec(py, s)?.unwrap_or_else(|| py.None().into_bound(py))),
         None => Ok(py.None().into_bound(py)),
     });
     let record = |m: &Member| m.record.expect("a chunk's member records how it starts");
@@ -243,7 +247,7 @@ fn members<'py>(
         object_series(py, units.collect::<PyResult<_>>()?)?,
     )?;
     // typed as pandas infers it, as dascore's is
-    let stretch = PyList::new(py, stretch.collect::<PyResult<Vec<_>>>()?)?;
+    let stretch = PyList::new(py, ms.iter().map(|m| &stretches[&m.output]))?;
     data.set_item(format!("_{name}_stretch"), stretch)?;
     data.set_item("reason", PyList::new(py, reasons)?)?;
     let dropped = ms.iter().map(|m| record(m).dropped.to_ne_bytes());

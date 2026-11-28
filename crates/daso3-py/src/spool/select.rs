@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use daso3_core::catalog::pred::{
-    AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Pred, Span, Typed, Value,
+    AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Matches, Pred, Span, Typed, Value,
 };
 use daso3_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use daso3_core::catalog::view::Meta;
@@ -88,18 +88,20 @@ pub(super) fn stateable_dtype(dtype: &str) -> bool {
     !(d.is_empty() || d.starts_with("bool") || d == "?" || d == "b1")
 }
 
-/// A dascore TypedValue as the engine's value.
-fn typed_in(t: &Bound<'_, PyAny>) -> PyResult<Typed> {
-    let kind: String = t.getattr("kind")?.extract()?;
-    let v = t.getattr("value")?;
-    let (kind, value) = match kind.as_str() {
-        "num" => (Kind::Num, Value::Num(v.extract()?)),
-        "str" => (Kind::Str, Value::Str(Arc::from(v.extract::<String>()?))),
-        "bool" => (Kind::Bool, Value::Bool(v.extract()?)),
-        "time" => (Kind::Time, Value::Ticks(v.extract()?)),
-        _ => (Kind::Dur, Value::Ticks(v.extract()?)),
-    };
-    Ok(Typed { kind, value })
+/// The texts an attr holds that a regex searches out.
+pub(super) fn matched(
+    py: Python<'_>,
+    s: &State,
+    name: &str,
+    regex: &Bound<'_, PyAny>,
+) -> PyResult<HashSet<Arc<str>>> {
+    let mut out = HashSet::new();
+    for t in s.distinct_texts(py, name)? {
+        if regex.call_method1("search", (&t,))?.is_truthy()? {
+            out.insert(Arc::from(t.as_str()));
+        }
+    }
+    Ok(out)
 }
 
 fn value_of(kind: Kind, v: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -159,18 +161,11 @@ fn attr_pred(
     let name_s = PyString::new(py, name);
     let pattern = python!(py, "re", "Pattern")?;
     let test = if value.is_instance(pattern)? {
-        if !kinds.iter().any(|k| k == "str") {
-            AttrTest::Nothing
-        } else {
-            let texts = s.distinct_texts(py, name)?;
-            let mut matched = HashSet::new();
-            for t in texts {
-                if value.call_method1("search", (&t,))?.is_truthy()? {
-                    matched.insert(Arc::from(t.as_str()));
-                }
-            }
-            AttrTest::Pattern(Arc::new(matched))
-        }
+        // kept where no text matches yet, for a base written since to match
+        AttrTest::Pattern(Arc::new(Matches {
+            texts: matched(py, s, name, value)?,
+            finder: Arc::new(value.clone().unbind()),
+        }))
     } else if python!(py, "dascore.utils.misc", "is_range")?
         .call1((value,))?
         .is_truthy()?
@@ -256,9 +251,11 @@ fn attr_pred(
                 query
                     .getattr("_to_target_unit")?
                     .call1((&typed, unit_of(&kind), &name_s))?;
-            let mut t = typed_in(&typed)?;
-            t.value = value_of(t.kind, &converted)?;
-            AttrTest::Eq(t)
+            let k = Kind::parse(&kind).unwrap_or(Kind::Str);
+            AttrTest::Eq(Typed {
+                kind: k,
+                value: value_of(k, &converted)?,
+            })
         }
     };
     Ok(AttrPred {
@@ -865,7 +862,7 @@ pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<S
         } else if x.is_instance(&python!(py, "numbers", "Integral")?.clone())?
             && !x.is_instance_of::<pyo3::types::PyBool>()
         {
-            ends.push(Some(x.extract::<i64>()?));
+            ends.push(Some(crate::py::held_index(&x)?));
         } else {
             return Ok(Sel::Opaque);
         }

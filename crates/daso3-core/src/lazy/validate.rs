@@ -12,14 +12,14 @@ pub fn validate(block: &Block) -> Result<()> {
     let shape = &block.shape;
     let ndim = block.ndim() as i64;
     let fail = |msg: String| Err(Error::parameter(msg));
-    // the output's bytes are counted in a machine word
-    let item = block.dtype.dtype.itemsize() as i64;
-    let bytes = shape.iter().try_fold(item, |a, &n| a.checked_mul(n));
-    if shape.iter().any(|&n| n < 0) || bytes.is_none_or(|b| b > isize::MAX as i64) {
-        return fail(format!(
+    let refused = || {
+        fail(format!(
             "A lazy array cannot have shape {}.",
             py_ints(shape)
-        ));
+        ))
+    };
+    if shape.iter().any(|&n| n < 0) {
+        return refused();
     }
     let outside = (0..block.len()).any(|m| {
         let (start, stop) = (block.out_start(m), block.out_stop(m));
@@ -54,7 +54,14 @@ pub fn validate(block: &Block) -> Result<()> {
     if !block.is_canonical() {
         return fail("The members are not in canonical placement order.".into());
     }
-    check_cover(block)
+    check_cover(block)?;
+    // the output's bytes are counted in a machine word
+    let item = block.dtype.dtype.itemsize() as i64;
+    let bytes = shape.iter().try_fold(item, |a, &n| a.checked_mul(n));
+    if bytes.is_none_or(|b| b > isize::MAX as i64) {
+        return refused();
+    }
+    Ok(())
 }
 
 fn repeats(axes: &[i64]) -> bool {
@@ -99,15 +106,18 @@ fn check_cover(block: &Block) -> Result<()> {
         assert!(block.is_empty(), "no box fits an empty array");
         return Ok(());
     }
-    // each box fits the output, whose size fits an i64; their sum may not
-    let covered: i128 = (0..block.len())
+    // counted as dascore's numpy counts them, in int64, which wraps
+    let covered = (0..block.len())
         .map(|m| {
             let (start, stop) = (block.out_start(m), block.out_stop(m));
-            start.iter().zip(stop).map(|(a, z)| z - a).product::<i64>() as i128
+            start
+                .iter()
+                .zip(stop)
+                .fold(1i64, |n, (a, z)| n.wrapping_mul(z - a))
         })
-        .sum();
-    if covered != size as i128 {
-        let why = if covered > size as i128 {
+        .fold(0i64, i64::wrapping_add);
+    if i128::from(covered) != size {
+        let why = if i128::from(covered) > size {
             "overlap"
         } else {
             "leave a hole, which must be a member"

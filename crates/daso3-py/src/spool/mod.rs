@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use daso3_core::catalog::order::Order;
+use daso3_core::catalog::pred::{AttrTest, Matches, Pred};
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
 use daso3_core::values::text::{py_list, py_repr};
@@ -278,11 +279,23 @@ impl State {
         }
     }
 
-    /// The state made again over the same spec, its base written since.
-    fn refreshed(&self, py: Python<'_>) -> State {
-        let mut out = self.derive(py, self.view.spec.clone(), None);
+    /// The state made again over the same spec, its base written since:
+    /// its patterns search the texts the base holds now.
+    fn refreshed(&self, py: Python<'_>) -> PyResult<State> {
+        let mut spec = self.view.spec.clone();
+        for pred in &mut spec.preds {
+            if let Pred::Attr(p) = pred
+                && let AttrTest::Pattern(m) = &p.test
+            {
+                let regex = m.finder.downcast_ref::<Py<PyAny>>().expect("a regex");
+                let texts = select::matched(py, self, &p.name, regex.bind(py))?;
+                let finder = m.finder.clone();
+                p.test = AttrTest::Pattern(Arc::new(Matches { texts, finder }));
+            }
+        }
+        let mut out = self.derive(py, spec, None);
         out.is_view = self.is_view;
-        out
+        Ok(out)
     }
 
     /// Whether the state is a view of its base (`PatchCatalog.is_view`).
@@ -550,7 +563,7 @@ fn state<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, State>> {
             if !s.get().outdated() {
                 return Ok(s);
             }
-            let fresh = s.get().refreshed(py);
+            let fresh = s.get().refreshed(py)?;
             let fresh = Bound::new(py, fresh)?;
             spool.setattr(pyo3::intern!(py, "_state"), &fresh)?;
             Ok(fresh)
@@ -571,20 +584,21 @@ fn spool_of<'py>(like: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, 
     spool_holding(like, Bound::new(like.py(), state)?)
 }
 
-/// A new spool of the spool's class holding a state made already.
+/// A new spool of the spool's class holding a state made already, made
+/// as dascore makes a view (`_new_from_catalog`, `self.__class__(self)`):
+/// the copy keeps the backend it hands patches out on, its inventory's
+/// slots, and what a subclass's constructor sets.
 fn spool_holding<'py>(
     like: &Bound<'py, PyAny>,
     state: Bound<'py, State>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let py = like.py();
-    let cls = like.get_type();
-    let out = python!(py, "builtins", "object")?.call_method1("__new__", (&cls,))?;
-    out.setattr(pyo3::intern!(py, "_state"), state)?;
-    keep(like, out)
+    let made = like.get_type().call1((like,))?;
+    made.setattr(pyo3::intern!(like.py(), "_state"), state)?;
+    Ok(made)
 }
 
-/// What every view of a spool keeps, as dascore's copy of a spool does: the
-/// backend it hands patches out on, and its inventory's slots.
+/// What a spool's pickle keeps beside its state: the backend it hands
+/// patches out on, and its inventory's slots.
 const KEPT: [&str; 5] = [
     "_backend",
     "_inventory",
@@ -593,12 +607,10 @@ const KEPT: [&str; 5] = [
     "_warned_unresolved",
 ];
 
-/// `out` keeping what `like` holds of `KEPT`.
+/// `out`'s state on a copy of `like`, as `spool_holding` makes one.
 fn keep<'py>(like: &Bound<'py, PyAny>, out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    for name in KEPT {
-        out.setattr(name, like.getattr(name)?)?;
-    }
-    Ok(out)
+    let state = out.getattr(pyo3::intern!(like.py(), "_state"))?;
+    spool_holding(like, state.cast_into::<State>()?)
 }
 
 // A spool's method: the engine function, bound to the spool it is read
@@ -1082,7 +1094,7 @@ fn spool_getitem<'py>(
             .collect();
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
-    let index: i64 = python!(py, "builtins", "int")?.call1((item,))?.extract()?;
+    let index = crate::py::held_index(&python!(py, "builtins", "int")?.call1((item,))?)?;
     let (on, enrichment) = (backend::of(spool)?, inventory::Enrichment::of(spool)?);
     let read = || at_position(py, s.get(), item, index);
     backend::handed_out(on.as_ref(), enrichment.as_ref(), read)
@@ -1302,9 +1314,11 @@ fn path_spool<'py>(
         .getattr("is_local_path")?
         .call1((&upath,))?
         .is_truthy()?;
+    // a `file://` URI read as the path it names, and shown as given
+    let shown = upath.str()?;
     let given = match remote {
         true => upath,
-        false => python!(py, "pathlib", "Path")?.call1((given,))?,
+        false => paths.getattr("coerce_to_local_path")?.call1((given,))?,
     };
     let rest = options.copy()?;
     let snap = match rest.get_item("snap")? {
@@ -1352,10 +1366,7 @@ fn path_spool<'py>(
     Err(dascore(
         py,
         "InvalidSpoolError",
-        format!(
-            "could not get spool from argument: {}. If it is a path, it may not exist.",
-            given.str()?
-        ),
+        format!("could not get spool from argument: {shown}. If it is a path, it may not exist."),
     ))
 }
 

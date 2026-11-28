@@ -118,7 +118,7 @@ fn keys(rel: &Relation, order: &Order, variants: &Variants, i: usize) -> Vec<(Ke
                 .kinds
                 .iter()
                 .find(|(n, _)| n == name)
-                .map(|(_, k)| k.clone())
+                .map(|(_, k)| k.as_slice())
                 .unwrap_or_default();
             kinds
                 .iter()

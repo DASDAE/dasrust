@@ -26,7 +26,7 @@ def is_servable(coord) -> bool:
 
 def _twin(coord):
     """The dascore coordinate of the same labels, which dascore's lookups read."""
-    if not isinstance(coord, NumericCoord):
+    if not isinstance(coord, NumericCoord | index.NumericCoord):
         return coords.CoordString(values=coord.values)
     return index.NumericCoord(
         runs=coord.runs,

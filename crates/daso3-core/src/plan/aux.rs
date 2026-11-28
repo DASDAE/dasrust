@@ -12,6 +12,7 @@ use super::chunk::Conflict;
 use super::derived::Stated;
 use crate::catalog::pred::{CoordRange, Span};
 use crate::catalog::replay::{Sel, Selection, replay};
+use crate::error::{Error, Result};
 use crate::relation::defs::{Bound, Def, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation};
 
@@ -242,14 +243,18 @@ fn whole(one: &mut Relation, dim: &str) {
 }
 
 /// The step a rider joined end to end along a concatenation keeps: one
-/// shared step, each member continuing the one before exactly.
-fn joined_step(cells: &[Cell]) -> Option<Bound> {
-    let step = cells.first()?.step.clone()?;
+/// shared step, each member continuing the one before exactly; an end a
+/// step past an i64 is refused, as pandas' addition refuses it.
+fn joined_step(cells: &[Cell]) -> Result<Option<Bound>> {
+    let Some(step) = cells.first().and_then(|c| c.step.clone()) else {
+        return Ok(None);
+    };
     for c in cells {
         if c.step.as_ref() != Some(&step) {
-            return None;
+            return Ok(None);
         }
     }
+    let past = || Error::overflow("Overflow in int64 addition");
     for w in cells.windows(2) {
         let follows = match (&w[0].hi, &w[0].lo, &w[1].lo, &w[1].hi, &step) {
             (
@@ -260,9 +265,9 @@ fn joined_step(cells: &[Cell]) -> Option<Bound> {
                 Bound::Ticks(s),
             ) => {
                 if *s >= 0 {
-                    *blo == ahi + s
+                    ahi.checked_add(*s).ok_or_else(past)? == *blo
                 } else {
-                    *bhi == alo + s
+                    alo.checked_add(*s).ok_or_else(past)? == *bhi
                 }
             }
             (
@@ -281,16 +286,17 @@ fn joined_step(cells: &[Cell]) -> Option<Bound> {
             _ => false,
         };
         if !follows {
-            return None;
+            return Ok(None);
         }
     }
-    Some(step)
+    Ok(Some(step))
 }
 
 /// The coordinates each output holds off its dimensions. `outputs` gives
 /// each output's dimensions and members; `dim` is the plan's dimension,
 /// `trimmed` the dimensions the parent's selections trim; `filled`, a
-/// fill's samples held and size by output.
+/// fill's samples held and size by output. A rider's step past an i64,
+/// which dascore's plan refuses, is returned beside them.
 pub fn aux(
     rel: &Relation,
     outputs: &[(Option<Arc<str>>, Vec<Fed>)],
@@ -298,8 +304,9 @@ pub fn aux(
     trimmed: &HashSet<String>,
     (concat, conflict): (bool, Conflict),
     filled: Option<&[(f64, f64)]>,
-) -> Vec<Vec<Held>> {
+) -> (Vec<Vec<Held>>, Option<Error>) {
     let mut out: Vec<Vec<Held>> = outputs.iter().map(|_| vec![]).collect();
+    let mut refused = None;
     let mut names: Vec<Arc<str>> = vec![];
     for c in &rel.coords {
         // a private coordinate is no catalog's to state; the plan's own
@@ -411,14 +418,23 @@ pub fn aux(
                 && !fractional
                 && !unknown;
             let mut step = if rides && concat {
-                joined_step(&cells).filter(|_| !stale)
+                match joined_step(&cells) {
+                    Ok(step) => step.filter(|_| !stale),
+                    Err(e) => {
+                        refused.get_or_insert(e);
+                        None
+                    }
+                }
             } else {
                 ((keep || bare) && steps.len() == 1).then(|| steps[0].clone())
             };
             let units = distinct(cells.iter().map(|c| c.units.clone()));
             let mut unit = (units.len() == 1).then(|| units[0].clone());
-            if units.len() > 1 {
-                // spellings of one coordinate share no envelope
+            let stating = cells.iter().filter(|c| c.lo.is_some() || c.hi.is_some());
+            let families = distinct(stating.map(|c| c.family));
+            if units.len() > 1 || families.len() > 1 {
+                // spellings of one coordinate, or instants beside durations,
+                // share no envelope
                 lo = None;
                 hi = None;
                 step = None;
@@ -497,5 +513,5 @@ pub fn aux(
             });
         }
     }
-    out
+    (out, refused)
 }

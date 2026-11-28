@@ -1,6 +1,7 @@
 //! Predicates, and their evaluation over a relation: the one evaluator
 //! that decides for every base. SQL only narrows a directory's candidates.
 
+use std::any::Any;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -45,9 +46,24 @@ pub enum AttrTest {
     /// A string a pattern matches, these being its matches the edge found.
     /// Any string is a candidate; the matches are kept once the candidates
     /// are presented (`patterns`), as dascore applies a regex to its frame.
-    Pattern(Arc<HashSet<Arc<str>>>),
+    Pattern(Arc<Matches>),
     /// Nothing matches.
     Nothing,
+}
+
+/// A pattern's matches among the texts its base held, and what found
+/// them, which the edge asks again of a base written since: opaque here.
+pub struct Matches {
+    pub texts: HashSet<Arc<str>>,
+    pub finder: Arc<dyn Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for Matches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Matches")
+            .field("texts", &self.texts)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One attr predicate; `source_path` names the presented path.
@@ -281,7 +297,7 @@ pub fn patterns(rel: &Relation, preds: &[Pred]) -> Option<Vec<bool>> {
             continue;
         };
         let matched = |values: &AttrValues, i: usize| match values {
-            AttrValues::Str(a) => a.is_valid(i) && set.contains(a.value(i)),
+            AttrValues::Str(a) => a.is_valid(i) && set.texts.contains(a.value(i)),
             _ => false,
         };
         let keep = out.get_or_insert_with(|| vec![true; rel.len()]);

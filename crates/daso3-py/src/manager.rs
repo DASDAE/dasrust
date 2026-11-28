@@ -8,7 +8,7 @@ use daso3_core::manager::build;
 use daso3_core::manager::index::Key;
 use daso3_core::manager::update::{self, Update};
 use daso3_core::manager::{CoordManager, Entry, reshape, select};
-use pyo3::exceptions::{PyAttributeError, PyStopIteration};
+use pyo3::exceptions::{PyAttributeError, PyKeyError, PyStopIteration};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString, PyTuple};
@@ -340,6 +340,10 @@ impl Manager {
         let mut known = Known::default();
         let mut new = vec![];
         for (name, target) in targets {
+            // a name not held is the coordinate map's KeyError
+            if !slf.get().inner.entries.iter().any(|e| e.name == name) {
+                return Err(PyKeyError::new_err(name));
+            }
             let coord = Manager::named(slf, &name)?;
             let out = change(&target, &coord)?;
             if !out.is(&coord) {

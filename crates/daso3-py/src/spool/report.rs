@@ -13,7 +13,8 @@ use pyo3::types::{PyDict, PyList, PyString};
 
 use super::{State, frame, state};
 use crate::convert::numpy;
-use crate::errors::{host, to_py_with};
+use crate::errors::{host, to_py, to_py_with};
+use crate::py::Maybe;
 
 /// pint's unit conversions, through dascore.
 pub struct PyUnits<'py> {
@@ -37,7 +38,7 @@ impl Units for PyUnits<'_> {
         let py = self.py;
         let run = || -> PyResult<Vec<f64>> {
             let asarray = numpy(py)?.getattr("asarray")?;
-            let array = asarray.call1((PyList::new(py, values)?, "float64"))?;
+            let array = frame::floats(py, values.iter().copied().map(Some))?;
             asarray
                 .call1((convert(py, &array, to, from)?, "float64"))?
                 .call_method0("tolist")?
@@ -250,7 +251,7 @@ pub fn runs_of<'py>(
         let found = manager.get().inner.entries.iter().find(|e| e.name == name);
         if let Some(Coord::Numeric(c)) = found.map(|e| &e.coord) {
             let def = daso3_core::relation::Def::of_numeric(c, usize::MAX)
-                .map_err(|e| crate::errors::to_py(py, e, None))?;
+                .map_err(|e| to_py(py, e, None))?;
             out.insert(i, def.runs);
         }
     }
@@ -541,17 +542,18 @@ fn table<'py>(
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_gaps>.
 #[pyfunction]
-#[pyo3(signature = (spool, dim = "time".to_string(), *, tolerance = None, max_shift = None, group = None, on_missing_dim = None))]
+#[pyo3(signature = (spool, dim = "time".to_string(), *, tolerance = None, max_shift = None, group = None, on_missing_dim = Maybe::Omitted))]
 pub fn get_gaps<'py>(
     spool: &Bound<'py, PyAny>,
     dim: String,
     tolerance: Option<Bound<'py, PyAny>>,
     max_shift: Option<Bound<'py, PyAny>>,
     group: Option<Bound<'py, PyAny>>,
-    on_missing_dim: Option<Bound<'py, PyAny>>,
+    on_missing_dim: Maybe<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
-    let missing = on_missing_dim.unwrap_or_else(|| PyString::new(py, "drop").into_any());
+    // an explicit None is refused, as dascore's validator refuses it
+    let missing = on_missing_dim.or(PyString::new(py, "drop").into_any());
     let (s, rep) = run(spool, &dim, tolerance, max_shift, group, &missing)?;
     let frame = s.get().frame(py)?;
     let names = names_of(&dim);
@@ -590,7 +592,7 @@ pub fn get_gaps<'py>(
     for &(c, k) in &gaps {
         let cell = &rep.cells[c];
         let (lo, hi) = (end(&cell.gap_min, k), end(&cell.gap_max, k));
-        let (ticks, float) = cell.gap_size(k);
+        let (ticks, float) = cell.gap_size(k).map_err(|e| to_py(py, e, None))?;
         columns[0].push(label(cell, lo.0, lo.1));
         columns[1].push(label(cell, hi.0, hi.1));
         columns[2].push(length(cell, cell.gap_step_ticks[k], cell.gap_step[k]));
@@ -621,17 +623,18 @@ use pyo3::types::IntoPyDict;
 ///
 /// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_coverage>.
 #[pyfunction]
-#[pyo3(signature = (spool, dim = "time".to_string(), *, tolerance = None, max_shift = None, group = None, on_missing_dim = None))]
+#[pyo3(signature = (spool, dim = "time".to_string(), *, tolerance = None, max_shift = None, group = None, on_missing_dim = Maybe::Omitted))]
 pub fn get_coverage<'py>(
     spool: &Bound<'py, PyAny>,
     dim: String,
     tolerance: Option<Bound<'py, PyAny>>,
     max_shift: Option<Bound<'py, PyAny>>,
     group: Option<Bound<'py, PyAny>>,
-    on_missing_dim: Option<Bound<'py, PyAny>>,
+    on_missing_dim: Maybe<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
-    let missing = on_missing_dim.unwrap_or_else(|| PyString::new(py, "drop").into_any());
+    // an explicit None is refused, as dascore's validator refuses it
+    let missing = on_missing_dim.or(PyString::new(py, "drop").into_any());
     let (s, rep) = run(spool, &dim, tolerance, max_shift, group, &missing)?;
     let frame = s.get().frame(py)?;
     let names = names_of(&dim);
@@ -673,6 +676,8 @@ pub fn get_coverage<'py>(
     let mut columns: [Vec<Value>; 5] = Default::default();
     let (mut lost, mut groups, mut first, mut gapless) = (vec![], vec![], vec![], vec![]);
     for cell in &rep.cells {
+        // a cell's gaps sized before its span, as dascore's frame sizes them
+        let ticks = cell.tick_total().map_err(|e| to_py(py, e, None))?;
         let gaps = cell.gap_count();
         gapless.push(gaps == 0);
         let low = label(cell, cell.low_ticks, cell.low);
@@ -700,7 +705,7 @@ pub fn get_coverage<'py>(
             }
             _ => unreachable!("a cell's ends are of one family"),
         };
-        let total = match (span, cell.tick_total()) {
+        let total = match (span, ticks) {
             (_, _) if gaps == 0 => match span {
                 Value::Duration(t) => Value::Duration(t.map(|_| 0)),
                 Value::Float(x) => Value::Float(if x.is_finite() { 0.0 } else { f64::NAN }),
@@ -708,10 +713,11 @@ pub fn get_coverage<'py>(
             },
             (Value::Duration(_), t) => Value::Duration(t),
             (_, Some(t)) => Value::Int(t),
-            (_, None) => Value::Float(summed(
-                (0..gaps).map(|k| cell.gap_size(k).1).collect(),
-                true,
-            )?),
+            (_, None) => {
+                let sizes = (0..gaps).map(|k| cell.gap_size(k).map(|(_, x)| x));
+                let sizes = sizes.collect::<daso3_core::error::Result<_>>();
+                Value::Float(summed(sizes.map_err(|e| to_py(py, e, None))?, true)?)
+            }
         };
         columns[0].push(low);
         columns[1].push(high);

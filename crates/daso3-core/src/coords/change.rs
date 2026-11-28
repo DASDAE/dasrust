@@ -261,7 +261,9 @@ pub fn update_limits(
         ));
     }
     let stated = step.filter(|s| !matches!(s, Step::Num(n) if n.is_null()));
-    if let (Some(step), true) = (stated, coord.len()? > 0) {
+    if let Some(step) = stated
+        && coord.len()? > 0
+    {
         if coord.runs_count() > 1 {
             let msg = "A coordinate of several segments has no single step; use fill_gaps or snap_coords to put it on one grid first.";
             return Err(Error::parameter(msg));

@@ -79,7 +79,6 @@ pub(super) fn copied(
     via: &[Option<CoordDType>],
 ) -> Result<Recipe> {
     let ndim = shape.len();
-    let shapes: Vec<Vec<i64>> = recipes.iter().map(|r| r.shape()).collect();
     let blocks = recipes
         .iter()
         .map(|r| r.block())
@@ -96,7 +95,7 @@ pub(super) fn copied(
         .collect();
     let mut placed = vec![];
     let (mut offset, mut source_base, mut cast_base) = (0i64, 0u32, 0u32);
-    for (k, (block, recipe_shape)) in blocks.iter().zip(&shapes).enumerate() {
+    for (k, block) in blocks.iter().enumerate() {
         let first = via.get(k).cloned().flatten().map(|d| {
             casts.push(d);
             casts.len() as u32 - 1
@@ -109,7 +108,7 @@ pub(super) fn copied(
             member.cast = member.cast.map(|c| c + cast_base).or(first);
             placed.push(member);
         }
-        offset += recipe_shape[at];
+        offset += recipes[k].length_of(at);
         source_base += block.sources.len() as u32;
         cast_base += block.casts.len() as u32;
     }

@@ -381,14 +381,15 @@ impl LazyArray {
         self.recipe.ndim()
     }
 
+    /// Counted as Python counts it, past any machine integer.
     #[getter]
-    fn size(&self) -> i128 {
-        self.recipe.size()
+    fn size<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        python!(py, "math", "prod")?.call1((PyTuple::new(py, self.recipe.shape())?,))
     }
 
     #[getter]
-    fn nbytes(&self) -> i128 {
-        self.recipe.size() * self.recipe.dtype().dtype.itemsize() as i128
+    fn nbytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.size(py)?.mul(self.recipe.dtype().dtype.itemsize())
     }
 
     /// The id of the array; nothing is read to work it out.

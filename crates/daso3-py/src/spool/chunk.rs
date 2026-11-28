@@ -1843,7 +1843,8 @@ pub fn spool_concatenate<'py>(
         over.ranged.as_deref(),
         &token,
         conflict_kind,
-    );
+    )
+    .map_err(|e| to_py(py, e, None))?;
     let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
     let source = Planned {
         plan: assemble::Planned {
@@ -2591,17 +2592,27 @@ fn join<'py>(
     for d in &dtypes[1..] {
         mixed |= d.ne(&dtypes[0])?;
     }
+    // another library's arrays are cast and joined there, as dascore's
+    // join takes them; daso3's are read, as dascore's lazy arrays load
+    let is_foreign = python!(py, "dascore.utils.array_api", "is_foreign")?;
+    let mut foreign = vec![];
+    for d in &data {
+        let ours = d.is_instance_of::<crate::array::Array>() || d.is_instance(lazy)?;
+        foreign.push(!ours && is_foreign.call1((d,))?.is_truthy()?);
+    }
+    let joined = |arrays: &[Bound<'py, PyAny>]| match foreign.contains(&true) {
+        true => python!(py, "dascore.lazy.array", "join")?.call1((PyList::new(py, arrays)?, axis)),
+        false => np
+            .getattr("concatenate")?
+            .call1((PyList::new(py, arrays)?, axis)),
+    };
     if streamed && mixed {
         let (dtype, casts) = super::indexed::cast_chain(py, dtypes)?;
-        // another library's arrays are cast there, as dascore's join casts
-        // them; daso3's are read, as dascore's lazy arrays load
-        let foreign = python!(py, "dascore.utils.array_api", "is_foreign")?;
         let on_library = python!(py, "dascore.lazy.array", "cast_on_library")?;
         let mut cast = vec![];
-        for (d, via) in data.iter().zip(casts.try_iter()?) {
+        for ((d, via), &elsewhere) in data.iter().zip(casts.try_iter()?).zip(&foreign) {
             let (mut array, via) = (d.clone(), via?);
-            let ours = d.is_instance_of::<crate::array::Array>() || d.is_instance(lazy)?;
-            if ours || !foreign.call1((d,))?.is_truthy()? {
+            if !elsewhere {
                 array = np.getattr("asarray")?.call1((d,))?;
             }
             if !via.is_none() {
@@ -2609,18 +2620,14 @@ fn join<'py>(
             }
             cast.push(on_library.call1((array, &dtype))?);
         }
-        return np
-            .getattr("concatenate")?
-            .call1((PyList::new(py, &cast)?, axis));
+        return joined(&cast);
     }
     let mut any_lazy = false;
     for d in &data {
         any_lazy |= d.is_instance(lazy)?;
     }
     if !any_lazy {
-        return np
-            .getattr("concatenate")?
-            .call1((PyList::new(py, &data)?, axis));
+        return joined(&data);
     }
     let data: Vec<Bound<'py, PyAny>> = data
         .into_iter()

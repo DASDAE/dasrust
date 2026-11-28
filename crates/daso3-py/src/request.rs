@@ -271,10 +271,12 @@ pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
         None => None,
     };
     let len: Option<usize> = get("len")?.extract()?;
-    // a float grid rebuilds only with its length (`to_coord`)
-    let count = get("grid_count")?
-        .extract::<Option<i64>>()?
-        .filter(|_| len.is_some());
+    // a float grid rebuilds only with its length (`to_coord`), its terms
+    // not read without one
+    let count = match len {
+        Some(_) => get("grid_count")?.extract::<Option<i64>>()?,
+        None => None,
+    };
     let float = match count {
         Some(count) => Some(FloatTerms {
             origin: get("grid_origin")?.extract()?,

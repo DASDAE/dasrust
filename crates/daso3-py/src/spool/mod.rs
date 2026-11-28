@@ -584,16 +584,17 @@ fn spool_of<'py>(like: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<'py, 
     spool_holding(like, Bound::new(like.py(), state)?)
 }
 
-/// A new spool of the spool's class holding a state made already.
+/// A new spool of the spool's class holding a state made already, made
+/// as dascore makes a view (`_new_from_catalog`, `self.__class__(self)`):
+/// the copy keeps the backend it hands patches out on, its inventory's
+/// slots, and what a subclass's constructor sets.
 fn spool_holding<'py>(
     like: &Bound<'py, PyAny>,
     state: Bound<'py, State>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let py = like.py();
-    let cls = like.get_type();
-    let out = python!(py, "builtins", "object")?.call_method1("__new__", (&cls,))?;
-    out.setattr(pyo3::intern!(py, "_state"), state)?;
-    keep(like, out)
+    let made = like.get_type().call1((like,))?;
+    made.setattr(pyo3::intern!(like.py(), "_state"), state)?;
+    Ok(made)
 }
 
 /// What a spool's pickle keeps beside its state: the backend it hands
@@ -606,16 +607,10 @@ const KEPT: [&str; 5] = [
     "_warned_unresolved",
 ];
 
-/// `out` keeping what `like` holds but its state, as dascore's copy of a
-/// spool keeps it (`_new_from_catalog`): the backend it hands patches out
-/// on, its inventory's slots, and a subclass's own attributes.
+/// `out`'s state on a copy of `like`, as `spool_holding` makes one.
 fn keep<'py>(like: &Bound<'py, PyAny>, out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let py = like.py();
-    let held = out.getattr(pyo3::intern!(py, "_state"))?;
-    let dict = out.getattr(pyo3::intern!(py, "__dict__"))?;
-    dict.call_method1("update", (like.getattr(pyo3::intern!(py, "__dict__"))?,))?;
-    out.setattr(pyo3::intern!(py, "_state"), held)?;
-    Ok(out)
+    let state = out.getattr(pyo3::intern!(like.py(), "_state"))?;
+    spool_holding(like, state.cast_into::<State>()?)
 }
 
 // A spool's method: the engine function, bound to the spool it is read

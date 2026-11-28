@@ -7,11 +7,9 @@ case that failed before its fix.
 from fractions import Fraction
 
 import numpy as np
-import pandas as pd
 import pytest
 from dascore.units import get_quantity, m
 
-import daso3
 from boundary import both
 
 M = np.iinfo("i8").max
@@ -132,13 +130,12 @@ class TestRiders:
         both(lambda dc: self._joined(dc, labels, dtypes).get_contents())
 
     @pytest.mark.parametrize("dtype", ["timedelta64[ns]", T])
-    def test_a_step_past_an_i64_joins_nothing(self, dtype):
-        """Ends a step past an i64 apart do not follow one another; dascore's
-        frame raises OverflowError adding them, when its contents are built.
+    def test_a_step_past_an_i64(self, dtype):
+        """Ends a step past an i64 apart refuse the concatenation, as
+        pandas' addition refuses them in dascore's plan.
         """
         labels = ([M - 4, M - 1], [-M, -M + 3])
-        contents = self._joined(daso3, labels, (dtype, dtype)).get_contents()
-        assert pd.isnull(contents["clock_step"].iloc[0])
+        both(lambda dc: self._joined(dc, labels, (dtype, dtype)))
 
 
 def test_a_datetime_count_past_an_i64():

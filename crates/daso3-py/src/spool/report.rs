@@ -673,16 +673,11 @@ pub fn get_coverage<'py>(
         let sum = if nan_skipped { "nansum" } else { "sum" };
         np.getattr(sum)?.call1((array,))?.extract()
     };
-    // the gaps sized before the spans, as dascore's frame sizes them
-    let totals = rep
-        .cells
-        .iter()
-        .map(Cell::tick_total)
-        .collect::<daso3_core::error::Result<Vec<_>>>()
-        .map_err(|e| to_py(py, e, None))?;
     let mut columns: [Vec<Value>; 5] = Default::default();
     let (mut lost, mut groups, mut first, mut gapless) = (vec![], vec![], vec![], vec![]);
-    for (cell, &ticks) in rep.cells.iter().zip(&totals) {
+    for cell in &rep.cells {
+        // a cell's gaps sized before its span, as dascore's frame sizes them
+        let ticks = cell.tick_total().map_err(|e| to_py(py, e, None))?;
         let gaps = cell.gap_count();
         gapless.push(gaps == 0);
         let low = label(cell, cell.low_ticks, cell.low);

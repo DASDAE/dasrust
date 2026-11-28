@@ -607,7 +607,8 @@ pub fn chunked(
         parents,
         filled: plan.fill.then(|| fill_held(plan)),
     };
-    restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+    // only a concatenation joins riders end to end
+    restate(rel, &plan.policed, &rows, name, trimmed, token, joined).0
 }
 
 /// Each output of a fill: the samples its members hold (none in a gap),
@@ -675,7 +676,8 @@ fn fed_of(
 }
 
 /// A concat plan's outputs as a relation: the joined dimension stated from
-/// its members' envelope and segments, a new one by its length alone.
+/// its members' envelope and segments, a new one by its length alone; a
+/// rider's step past an i64 refused, as dascore's plan refuses it.
 pub fn concatenated(
     (rel, parents): (&Relation, &Parents<'_>),
     plan: &crate::plan::concat::Plan,
@@ -684,7 +686,7 @@ pub fn concatenated(
     ranged: Option<&[bool]>,
     token: &str,
     conflict: crate::plan::chunk::Conflict,
-) -> Relation {
+) -> crate::error::Result<Relation> {
     let rows: Vec<Row<'_>> = plan
         .outputs
         .iter()
@@ -784,7 +786,10 @@ pub fn concatenated(
         parents,
         filled: None,
     };
-    restate(rel, &plan.policed, &rows, name, trimmed, token, joined)
+    match restate(rel, &plan.policed, &rows, name, trimmed, token, joined) {
+        (out, None) => Ok(out),
+        (_, Some(refused)) => Err(refused),
+    }
 }
 
 /// How a plan joined its members, for describing what they hold off
@@ -803,7 +808,8 @@ struct Joined<'a> {
 
 /// Output rows as a relation: the planned dimension's definitions given,
 /// the others and the attrs carried from each row's first relation row,
-/// the coordinates off their dimensions described from their members.
+/// the coordinates off their dimensions described from their members;
+/// beside it, a rider's refusal (`aux`).
 fn restate(
     rel: &Relation,
     policed: &[String],
@@ -812,7 +818,7 @@ fn restate(
     trimmed: &HashSet<String>,
     token: &str,
     joined: Joined<'_>,
-) -> Relation {
+) -> (Relation, Option<crate::error::Error>) {
     use crate::relation::{AttrCol, AttrValues};
     let n = rows.len();
     // each output's members' parent rows, in member order
@@ -938,7 +944,7 @@ fn restate(
         .map(|o| o.dims.clone())
         .zip(joined.fed)
         .collect();
-    let held = crate::plan::aux::aux(
+    let (held, refused) = crate::plan::aux::aux(
         rel,
         &outputs,
         name,
@@ -1035,13 +1041,14 @@ fn restate(
         emptied: BooleanArray::from(vec![false; n]),
         attrs_complete: BooleanArray::from(vec![false; n]),
     };
-    Relation {
+    let out = Relation {
         rows: rows_out,
         coords,
         attrs,
         defs,
         side: Arc::new(Side::default()),
-    }
+    };
+    (out, refused)
 }
 
 /// Whether an exact grid's first and last labels are the tick bounds given

@@ -585,11 +585,21 @@ impl DType {
         })
     }
 
-    /// `np.result_type` of several dtypes.
+    /// `np.result_type` of several dtypes. numpy promotes them as a whole:
+    /// the integers (and booleans) each meet what the rest promote to, not
+    /// one another first, so int16, uint16 and float32 give float32 where
+    /// promoting them in turn gives float64.
     pub fn promote_all<'a>(dtypes: impl IntoIterator<Item = &'a DType>) -> Option<DType> {
-        let mut iter = dtypes.into_iter();
-        let first = iter.next()?.clone();
-        iter.try_fold(first, |acc, x| DType::promote(&acc, x))
+        let (ints, rest): (Vec<&DType>, Vec<&DType>) = dtypes
+            .into_iter()
+            .partition(|d| matches!(d, DType::Bool | DType::Int(_)));
+        let fold = |from: DType, all: &[&DType]| {
+            all.iter().try_fold(from, |acc, x| DType::promote(&acc, x))
+        };
+        match rest.split_first() {
+            Some((first, others)) => fold(fold((*first).clone(), others)?, &ints),
+            None => fold((*ints.first()?).clone(), &ints[1..]),
+        }
     }
 }
 
@@ -714,6 +724,17 @@ mod tests {
         for (a, b, out) in cases {
             assert_eq!(DType::promote(&d(a), &d(b)), Some(d(out)), "{a} {b}");
         }
+    }
+
+    #[test]
+    fn several_promote_as_numpy_promotes_them_together() {
+        let all = |names: &[&str]| {
+            DType::promote_all(names.iter().map(|x| d(x)).collect::<Vec<_>>().iter())
+        };
+        assert_eq!(all(&["<i2", "<u2", "<f4"]), Some(d("<f4")));
+        assert_eq!(all(&["|u1", "|i1", "<u2"]), Some(d("<i4")));
+        assert_eq!(all(&["<i4", "<f4", "<i2"]), Some(d("<f8")));
+        assert_eq!(all(&["<m8[s]", "<i8"]), Some(d("<m8[s]")));
     }
 
     #[test]

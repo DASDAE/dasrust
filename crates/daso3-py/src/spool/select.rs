@@ -161,14 +161,11 @@ fn attr_pred(
     let name_s = PyString::new(py, name);
     let pattern = python!(py, "re", "Pattern")?;
     let test = if value.is_instance(pattern)? {
-        if !kinds.iter().any(|k| k == "str") {
-            AttrTest::Nothing
-        } else {
-            AttrTest::Pattern(Arc::new(Matches {
-                texts: matched(py, s, name, value)?,
-                finder: Arc::new(value.clone().unbind()),
-            }))
-        }
+        // kept where no text matches yet, for a base written since to match
+        AttrTest::Pattern(Arc::new(Matches {
+            texts: matched(py, s, name, value)?,
+            finder: Arc::new(value.clone().unbind()),
+        }))
     } else if python!(py, "dascore.utils.misc", "is_range")?
         .call1((value,))?
         .is_truthy()?

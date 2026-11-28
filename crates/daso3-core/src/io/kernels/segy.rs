@@ -22,6 +22,8 @@ use crate::values::{Column, DType, FloatTy, IntTy};
 const TEXT: usize = 3200;
 const BINARY: usize = 400;
 const TRACE_HEADER: u64 = 240;
+/// Bytes of whole traces a read holds at once.
+const SPAN: u64 = 8 << 20;
 
 /// Bytes per sample of each data sample format code (`_SAMPLE_BYTES`).
 const SAMPLE_BYTES: &[(&str, &str)] = &[
@@ -560,6 +562,58 @@ fn ibm_to_ieee(u: u32) -> u32 {
     if magnitude < 0x2120_0000 { 0 } else { out }
 }
 
+/// Rows `t0..t0 + rows` of traces `c0..c0 + cols` placed into `out` as
+/// native numbers, one trace a column: whole traces read `span` bytes at a
+/// time where the window takes most of each, so the buffer stays bounded,
+/// and otherwise each trace's window alone.
+fn placed(
+    file: &File,
+    traces: &Traces,
+    (t0, rows): (u64, u64),
+    (c0, cols): (u64, u64),
+    out: &mut [u8],
+    span: u64,
+) -> Result<()> {
+    let item = traces.item as usize;
+    let (size, length) = (traces.size(), rows as usize * item);
+    let skip = (TRACE_HEADER + t0 * traces.item) as usize;
+    let whole = 2 * length as u64 >= size;
+    let per_read = if whole {
+        (span / size).clamp(1, cols)
+    } else {
+        1
+    };
+    let src = bytes::Block::rows_of(rows as usize, 1);
+    let dst = bytes::Block {
+        row_stride: cols as usize,
+        ..src
+    };
+    let mut held = Vec::new();
+    for first in (0..cols).step_by(per_read as usize) {
+        let n = per_read.min(cols - first) as usize;
+        let (at, len) = match whole {
+            true => (traces.at(c0 + first), n * size as usize),
+            false => (traces.at(c0 + first) + skip as u64, length),
+        };
+        held.resize(len, 0);
+        bytes::read_into(file, at, &mut held)?;
+        for k in 0..n {
+            let start = if whole { k * size as usize + skip } else { 0 };
+            let column = &mut held[start..start + length];
+            bytes::to_native(column, item, traces.order);
+            if traces.format == Format::Ibm {
+                for sample in column.chunks_exact_mut(4) {
+                    let bits = u32::from_ne_bytes(sample.try_into().expect("4 bytes"));
+                    sample.copy_from_slice(&ibm_to_ieee(bits).to_ne_bytes());
+                }
+            }
+            let to = &mut out[(first as usize + k) * item..];
+            bytes::place(column, src, to, dst, item)?;
+        }
+    }
+    Ok(())
+}
+
 /// The SEG-Y kernel.
 pub struct Segy;
 
@@ -611,27 +665,7 @@ impl Kernel for Segy {
         if rows == 0 || cols == 0 {
             return Ok(());
         }
-        let span = bytes::read(file, traces.at(c0), (cols * traces.size()) as usize)?;
-        let length = rows as usize * item;
-        let mut column = vec![0u8; length];
-        for c in 0..cols as usize {
-            let at = c * traces.size() as usize + (TRACE_HEADER + t0 * traces.item) as usize;
-            column.copy_from_slice(&span[at..at + length]);
-            bytes::to_native(&mut column, item, traces.order);
-            if traces.format == Format::Ibm {
-                for sample in column.chunks_exact_mut(4) {
-                    let bits = u32::from_ne_bytes(sample.try_into().expect("4 bytes"));
-                    sample.copy_from_slice(&ibm_to_ieee(bits).to_ne_bytes());
-                }
-            }
-            let src = bytes::Block::rows_of(rows as usize, 1);
-            let dst = bytes::Block {
-                row_stride: cols as usize,
-                ..src
-            };
-            bytes::place(&column, src, &mut out[c * item..], dst, item)?;
-        }
-        Ok(())
+        placed(file, &traces, (t0, rows), (c0, cols), out, SPAN)
     }
 }
 
@@ -646,6 +680,55 @@ mod tests {
         assert_eq!(f32::from_bits(ibm_to_ieee(0xC276_A000)), -118.625);
         assert_eq!(f32::from_bits(ibm_to_ieee(0x4028_0000)), 0.15625);
         assert_eq!(ibm_to_ieee(0), 0);
+    }
+
+    /// A big-endian IEEE file of `traces` traces of `samples` samples, the
+    /// sample at (row, trace) holding `trace * 1000 + row`.
+    fn made(dir: &crate::tempdir::Dir, traces: usize, samples: usize) -> File {
+        let mut bytes = vec![0u8; TEXT + BINARY];
+        bytes[TEXT + 20..TEXT + 22].copy_from_slice(&(samples as u16).to_be_bytes());
+        bytes[TEXT + 24..TEXT + 26].copy_from_slice(&5u16.to_be_bytes());
+        bytes[TEXT + 300] = 1;
+        for t in 0..traces {
+            bytes.extend([0u8; TRACE_HEADER as usize]);
+            for r in 0..samples {
+                bytes.extend(((t * 1000 + r) as f32).to_be_bytes());
+            }
+        }
+        let path = dir.path().join("spans.sgy");
+        std::fs::write(&path, bytes).unwrap();
+        File::open(&path).unwrap().unwrap()
+    }
+
+    #[test]
+    fn windows_read_across_spans() {
+        let dir = crate::tempdir::Dir::new("segy-spans");
+        let file = made(&dir, 7, 80);
+        let (traces, _) = traces(&file).unwrap();
+        let size = traces.size();
+        // whole traces three a read (7 = 3 + 3 + 1), a majority window from
+        // row 10, a narrow one read trace by trace, a majority window from
+        // trace 2 a trace a read, and a span short of one trace
+        for (rows, cols, span, whole) in [
+            ((0, 80), (0, 7), 3 * size, true),
+            ((10, 80), (0, 7), 3 * size, true),
+            ((4, 6), (1, 6), 3 * size, false),
+            ((5, 79), (2, 7), size, true),
+            ((0, 80), (0, 7), 1, true),
+        ] {
+            let (n, m) = (rows.1 - rows.0, cols.1 - cols.0);
+            assert_eq!(2 * n * traces.item >= size, whole, "the branch taken");
+            let mut out = vec![0u8; (n * m * 4) as usize];
+            placed(&file, &traces, (rows.0, n), (cols.0, m), &mut out, span).unwrap();
+            let got: Vec<f32> = out
+                .chunks_exact(4)
+                .map(|b| f32::from_ne_bytes(b.try_into().unwrap()))
+                .collect();
+            let want: Vec<f32> = (rows.0..rows.1)
+                .flat_map(|r| (cols.0..cols.1).map(move |t| (t * 1000 + r) as f32))
+                .collect();
+            assert_eq!(got, want, "rows {rows:?}, traces {cols:?}, span {span}");
+        }
     }
 
     #[test]

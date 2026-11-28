@@ -275,6 +275,21 @@ class TestFill:
             )
             assert read or select.get("time") == (4, 4)
 
+    def test_spans(self, tmp_path):
+        """A file the fill reads in slabs of rows on the pool, read whole,
+        by spool rows, and in windows of a few samples of each trace.
+        """
+        data = np.random.default_rng(7).normal(size=(300, 8000)).astype(np.float32)
+        path = made(tmp_path / "spans.sgy", data, endian="little")
+        cases = [{}, {"time": (100, 140)}, {"time": (0, 7990), "channel": (5, 299)}]
+        for select in cases:
+            _, read = counted(
+                lambda s=select: both(lambda dc: dc.read(path, samples=True, **s))
+            )
+            assert read
+        _, read = counted(lambda: both(lambda dc: list(dc.spool(path))))
+        assert read
+
 
 def _binary(path, **fields):
     """A written file with binary header fields set, big-endian."""

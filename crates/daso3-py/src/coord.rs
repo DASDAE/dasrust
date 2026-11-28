@@ -420,17 +420,29 @@ impl Coord {
     }
 
     /// The engine coordinate of another numeric coordinate: daso3's,
-    /// dascore's or another package's registered one.
-    fn other<'py>(other: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Coord>> {
+    /// dascore's or another package's registered one; None for a
+    /// coordinate of text.
+    fn other<'py>(other: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Coord>>> {
         if let Ok(c) = other.cast::<Coord>() {
-            return Ok(c.clone());
+            return Ok(Some(c.clone()));
         }
         // what is no coordinate fails where dascore's reading of one fails
         let public = match crate::public::public(other)? {
             Some(coord) => coord,
             None => view::from_dascore(other)?,
         };
-        Ok(public.cast_into::<Coord>()?)
+        Ok(public.cast_into::<Coord>().ok())
+    }
+
+    /// dascore's generic `name(other)`, which compares against a text
+    /// coordinate as it compares any two.
+    fn generic<'py>(
+        slf: &Bound<'py, Self>,
+        name: &str,
+        other: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let args = PyTuple::new(slf.py(), [other])?;
+        base_method(slf.as_any(), "_CoordModel", name, &args, None)
     }
 }
 
@@ -901,9 +913,11 @@ impl Coord {
         other: &Bound<'py, PyAny>,
     ) -> PyResult<Alignment<'py>> {
         let py = slf.py();
-        let other = Coord::other(other)?;
+        let Some(other) = Coord::other(other)? else {
+            return Coord::generic(slf, "align_to", other)?.extract();
+        };
         let argsort = |c: &Bound<'py, Coord>| -> PyResult<Option<Vec<i64>>> {
-            if Coord::call(c, |x| x.direction())? != 0 {
+            if c.get().inner.is_blank() || Coord::call(c, |x| x.direction())? != 0 {
                 return Ok(None);
             }
             positions_in(&numpy(py)?.getattr("argsort")?.call1((Coord::values(c)?,))?).map(Some)
@@ -966,7 +980,7 @@ impl Coord {
                     let labels = column_out(py, values, &this.inner.dtype, &[values.len()])?;
                     [convert(labels)?, none(py)]
                 }
-                units::Piece::Grid(start, step, _) => [
+                units::Piece::Grid(start, step) => [
                     convert(num_out(py, *start)?)?,
                     edge::converted_step(&num_out(py, *step)?, units, &own)?,
                 ],
@@ -1100,7 +1114,9 @@ impl Coord {
         if slf.is(other) {
             return obj(py, true);
         }
-        let other = Coord::other(other)?;
+        let Some(other) = Coord::other(other)? else {
+            return Coord::generic(slf, "approx_equal", other);
+        };
         let other = &other.get().inner;
         let (out, numpy) = Coord::call(slf, |c| query::approx_equal(c, other))?;
         if numpy {
@@ -1168,8 +1184,9 @@ impl Coord {
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let theirs = other.is_instance(python!(py, "dascore.core.coords", "NumericCoord")?)?;
-        if other.cast::<Coord>().is_ok() || theirs {
-            let other = Coord::other(other)?;
+        if (other.cast::<Coord>().is_ok() || theirs)
+            && let Some(other) = Coord::other(other)?
+        {
             let other = &other.get().inner;
             return Ok(obj(py, Coord::call(slf, |c| query::equal(c, other))?)?.unbind());
         }

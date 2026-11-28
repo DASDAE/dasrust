@@ -20,9 +20,9 @@ pub enum Piece {
     Blank(Option<Num>, Option<Num>),
     /// Stored labels.
     Labels(Column),
-    /// A grid's first label, step and count; the step converts as a
-    /// difference (`convert(step) - convert(step * 0)`).
-    Grid(Num, Num, i64),
+    /// A grid's first label and step; the step converts as a difference
+    /// (`convert(step) - convert(step * 0)`).
+    Grid(Num, Num),
 }
 
 /// The values to convert, run by run (`_converted_run`'s inputs).
@@ -41,7 +41,7 @@ pub fn plan(coord: &NumericCoord) -> Result<Vec<Piece>> {
                     let msg = "Cannot convert the units of an integer coordinate with a fractional step ({}); the result is not an integer grid.";
                     return Err(err!(Coord, msg, exact));
                 }
-                grid => Piece::Grid(grid.grid_labels(&[0], dtype)?.get(0), grid.grid_step(dtype)?, grid.len() as i64),
+                grid => Piece::Grid(grid.grid_labels(&[0], dtype)?.get(0), grid.grid_step(dtype)?),
             })
         })
         .collect()

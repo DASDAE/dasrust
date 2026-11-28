@@ -881,7 +881,7 @@ impl Column {
 impl PartialEq for Column {
     /// The same dtype and the same bytes.
     fn eq(&self, other: &Column) -> bool {
-        self.dtype() == other.dtype() && self.to_bytes() == other.to_bytes()
+        self.dtype() == other.dtype() && self.contiguous().bytes() == other.contiguous().bytes()
     }
 }
 

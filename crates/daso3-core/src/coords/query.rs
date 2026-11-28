@@ -149,7 +149,9 @@ fn round_like(value: Num) -> Num {
 /// A float as the fraction it exactly is (`Fraction(x)`).
 fn float_fraction(x: f64) -> Result<Frac> {
     let (m, e) = crate::values::exact::float_parts(x);
-    if !x.is_finite() || e.abs() > 120 {
+    // the mantissa's bits shifted up must leave an i128 its sign
+    let bits = 64 - m.unsigned_abs().leading_zeros() as i32;
+    if !x.is_finite() || e.abs() > 120 || bits + e > 126 {
         return Err(err!(Overflow, "cannot convert float to a fraction"));
     }
     Ok(if e >= 0 {
@@ -330,20 +332,9 @@ pub fn equal(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
     // equal runs hold equal labels
     let (la, lb) = (a.labels()?, b.labels()?);
     let n = la.len();
-    let offsets = |c: &NumericCoord| -> Vec<usize> {
-        let mut at = 0;
-        c.runs()
-            .iter()
-            .map(|r| {
-                let start = at;
-                at += r.len();
-                start
-            })
-            .collect()
-    };
     let mut spans = vec![(0, n.min(1)), (n.saturating_sub(1), n)];
-    let starts = offsets(a);
-    if starts == offsets(b) {
+    let starts = a.offsets();
+    if starts == b.offsets() {
         let stops = starts.iter().skip(1).copied().chain([n]);
         for ((start, stop), (x, y)) in starts.iter().zip(stops).zip(a.runs().iter().zip(b.runs())) {
             if !same_run(x, y) {
@@ -354,8 +345,7 @@ pub fn equal(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
         spans.push((0, n));
     }
     for (low, high) in spans {
-        let at: Vec<usize> = (low..high).collect();
-        let (p, q) = (la.take(&at), lb.take(&at));
+        let (p, q) = (la.window(low, 1, high - low), lb.window(low, 1, high - low));
         if !(p.array_equal(&q, false) || values_equal(&p, &q)) {
             return Ok(false);
         }
@@ -613,6 +603,18 @@ mod tests {
             Overlap::Positions(p) => p,
             Overlap::Span(start, stop) => (start..stop).collect(),
         }
+    }
+
+    /// A float whose exact fraction passes an i128 is refused, not wrapped.
+    #[test]
+    fn wide_floats_refuse_their_fraction() {
+        let wide = f64::from_bits(0x483f_ffff_ffff_ffff); // 0x1.fffffffffffffp+132
+        assert!(float_fraction(wide).is_err());
+        let fits = 9_007_199_254_740_991.0 * 2f64.powi(73);
+        assert_eq!(
+            float_fraction(fits).unwrap(),
+            Frac::int(((1i128 << 53) - 1) << 73)
+        );
     }
 
     #[test]

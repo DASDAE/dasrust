@@ -280,13 +280,12 @@ enum Spanned {
 /// raises, or does what the engine does not reproduce.
 pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
     let count = ask.count.unwrap_or(labels.len()).min(labels.len());
-    let firsts: Vec<usize> = (0..count).collect();
     let snappable = matches!(
         labels.dtype(),
         DType::Int(_) | DType::Float(_) | DType::Time(_)
     );
     let exact = |kept: Option<String>| -> Option<Labelled> {
-        let values = ask.decode.apply(&labels.take(&firsts))?;
+        let values = ask.decode.apply(&labels.window(0, 1, count))?;
         let coord = build::labelled(&values, ask.units.clone(), ask.limit).ok()?;
         Some(Labelled { coord, kept })
     };

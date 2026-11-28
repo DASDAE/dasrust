@@ -58,13 +58,15 @@ impl ExactGrid {
         Frac::new(self.origin * self.den + self.phase, self.den)
     }
 
-    /// The first and last label, in ticks.
-    pub fn end_ticks(&self) -> (i128, i128) {
-        let last = self.phase + (self.count - 1).max(0) as i128 * self.num;
-        (
-            self.origin + floor_div(self.phase, self.den),
-            self.origin + floor_div(last, self.den),
-        )
+    /// The first and last label, in ticks; None past an i128.
+    pub fn end_ticks(&self) -> Option<(i128, i128)> {
+        let last = ((self.count - 1).max(0) as i128)
+            .checked_mul(self.num)?
+            .checked_add(self.phase)?;
+        Some((
+            self.origin.checked_add(floor_div(self.phase, self.den))?,
+            self.origin.checked_add(floor_div(last, self.den))?,
+        ))
     }
 
     /// The label of sample `k`, in ticks; `k` may lie outside the run.
@@ -146,8 +148,9 @@ impl ExactGrid {
             DType::Int(t) => *t,
             _ => IntTy::I64,
         };
-        let (first, last) = self.end_ticks();
-        let wraps = first.min(last) < ty.min() || first.max(last) > ty.max();
+        let wraps = self
+            .end_ticks()
+            .is_none_or(|(first, last)| first.min(last) < ty.min() || first.max(last) > ty.max());
         let too_long = (self.count as i128)
             .checked_mul(self.den)
             .is_none_or(|x| x >= 1i128 << 63);
@@ -339,6 +342,8 @@ mod tests {
         let g = grid(0, 1, 1, 200, 0);
         assert!(g.check(&DType::Int(IntTy::I8)).is_err());
         assert!(grid(0, 1, 1, 100, 0).check(&DType::Int(IntTy::I8)).is_ok());
+        // a last label past an i128, which would wrap back inside the range
+        assert!(grid(0, 1 << 126, 1, 5, 0).check(&DType::I64).is_err());
     }
 
     #[test]

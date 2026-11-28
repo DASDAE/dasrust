@@ -166,13 +166,15 @@ impl FloatGrid {
                 return Ok(flat);
             }
         }
+        // a stride past an i64 is held at its limit, as a window's is: it
+        // only steps a slice of one sample
         FloatGrid::new(
             self.origin,
             self.step,
             count,
             self.k0 + first * self.stride,
             Some(self.total()),
-            self.stride * stride,
+            self.stride.saturating_mul(stride),
         )
     }
 
@@ -359,5 +361,14 @@ mod tests {
         let back = FloatGrid::new(g.origin, g.step, 10, 0, Some(10), 1).unwrap();
         assert!(back.parent.is_none());
         assert!(FloatGrid::new(g.origin, g.step, 3, 0, Some(10), 0).is_err());
+    }
+
+    /// A stride past an i64 steps only one sample, and is held at its limit.
+    #[test]
+    fn far_strides_hold_at_the_limit() {
+        let g = FloatGrid::plain(Num::PyFloat(0.1), Num::PyFloat(0.1), 10).unwrap();
+        let far = g.sliced(0, 1 << 62, 1).unwrap().sliced(0, 4, 1).unwrap();
+        assert_eq!(far.stride, i64::MAX);
+        assert_eq!(values(&far, 1), vec![0.1]);
     }
 }

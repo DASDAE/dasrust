@@ -223,7 +223,7 @@ impl TimeTy {
     }
 
     /// The common type numpy computes two time types in: the finer unit,
-    /// with the greatest common multiple of both ticks.
+    /// with the greatest common divisor of both ticks.
     pub fn common(a: TimeTy, b: TimeTy, delta: bool) -> TimeTy {
         if a.unit == TimeUnit::Generic {
             return b.with_delta(delta);
@@ -243,20 +243,24 @@ impl TimeTy {
                     mult,
                 }
             }
-            // years and months are only commensurate with each other
+            // a year is twelve months, and against a unit of fixed length
+            // numpy counts a year or a month as a week of that unit
             _ => {
-                let (ya, yb) = (a.unit == TimeUnit::Y, b.unit == TimeUnit::Y);
-                if ya && yb {
-                    TimeTy {
-                        delta,
-                        unit: TimeUnit::Y,
-                        mult: gcd(a.mult as i128, b.mult as i128) as u32,
-                    }
-                } else if ya || yb || a.unit == TimeUnit::M || b.unit == TimeUnit::M {
-                    let fine = if a.unit >= b.unit { a } else { b };
-                    fine.with_delta(delta)
-                } else {
-                    a.with_delta(delta)
+                let unit = if a.unit >= b.unit { a.unit } else { b.unit };
+                let ticks = |t: TimeTy| -> i128 {
+                    let per = match (t.unit, unit.attos()) {
+                        (TimeUnit::Y, None) if unit == TimeUnit::M => 12,
+                        (TimeUnit::Y | TimeUnit::M, Some(x)) => {
+                            TimeUnit::W.attos().map_or(1, |w| w / x)
+                        }
+                        _ => 1,
+                    };
+                    t.mult as i128 * per
+                };
+                TimeTy {
+                    delta,
+                    unit,
+                    mult: gcd(ticks(a), ticks(b)) as u32,
                 }
             }
         }
@@ -700,6 +704,12 @@ mod tests {
             ("<m8[3s]", "<m8[2s]", "<m8[s]"),
             ("<M8[s]", "<M8[D]", "<M8[s]"),
             ("<M8[ms]", "<m8[ms]", "<M8[ms]"),
+            ("<M8[2M]", "<M8[M]", "<M8[M]"),
+            ("<M8[3Y]", "<M8[8M]", "<M8[4M]"),
+            ("<M8[2Y]", "<M8[3Y]", "<M8[Y]"),
+            ("<M8[2M]", "<M8[4D]", "<M8[2D]"),
+            ("<M8[M]", "<M8[2D]", "<M8[D]"),
+            ("<M8[3M]", "<M8[6h]", "<M8[6h]"),
         ];
         for (a, b, out) in cases {
             assert_eq!(DType::promote(&d(a), &d(b)), Some(d(out)), "{a} {b}");

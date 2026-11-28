@@ -20,7 +20,9 @@ pub fn valid_length(length: i128) -> Result<i64> {
             length
         ));
     }
-    Ok(length as i64)
+    // a length past an index is refused, as one is when built
+    i64::try_from(length)
+        .map_err(|_| Error::overflow("cannot fit 'int' into an index-sized integer"))
 }
 
 /// The coordinate at another length, its end moved (`change_length`).

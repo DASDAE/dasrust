@@ -18,15 +18,21 @@ Test: `tests/core/test_deviations.py::TestEmpty::test_scalar_coord_empties_to_a_
 
 ### A length past a machine word is refused when built
 
-dascore builds `get_coord(shape=(1 << 64,))` and raises Python's OverflowError ("cannot fit 'int' into an index-sized integer") only at `len()`. daso3 holds lengths in machine words and raises that error when the coordinate is built. A size past a word is still counted exactly, as dascore's `math.prod` counts it.
+dascore builds `get_coord(shape=(1 << 64,))`, or `change_length(1 << 64)`, and raises Python's OverflowError ("cannot fit 'int' into an index-sized integer") only at `len()`. daso3 holds lengths in machine words and raises that error when the coordinate is built or its length changed. A size past a word is still counted exactly, as dascore's `math.prod` counts it.
 
-Test: `tests/core/test_review_r2.py::TestShapes::test_a_length_past_an_index`.
+Tests: `tests/core/test_review_r2.py::TestShapes::test_a_length_past_an_index`, `tests/core/test_area_review_coords.py::TestRefusedNotWrapped::test_change_length_past_an_index`.
 
 ### A stride past an i64 is held at its limit
 
-A stored window's stride is an i64. Stepping a one-sample window of stride `1 << 62` by four gives dascore's `Labels` a stride of `1 << 64`, a Python int; daso3 holds it at `2**63 - 1`. The window reads the same sample either way, but the run's `stride` and the coordinate's `data_id` differ.
+A stored window's stride is an i64. Stepping a one-sample window of stride `1 << 62` by four gives dascore's `Labels` a stride of `1 << 64`, a Python int; daso3 holds it at `2**63 - 1`. The window reads the same sample either way, but the run's `stride` and the coordinate's `data_id` differ. A float grid's slice is held the same way: `get_coord(start=0.1, step=0.1, shape=(10,))[::1 << 62][::4]` holds one sample in both, whose `values` daso3 reads (`[0.1]`) where dascore's raise OverflowError.
 
-Test: `tests/core/test_review_r2.py::TestWindows::test_a_stride_past_an_i64_is_held_at_its_limit`.
+Tests: `tests/core/test_review_r2.py::TestWindows::test_a_stride_past_an_i64_is_held_at_its_limit`, `tests/core/test_area_review_coords.py::TestFloatSliceStride`.
+
+### A sample count past an i128 is refused
+
+dascore counts `get_sample_count`'s samples with Python's unbounded `Fraction`, so a value of `2.0**133` samples on a grid of step one counts them all. daso3 counts in an i128 and raises OverflowError ("cannot convert float to a fraction") for a value whose fraction an i128 cannot hold, in place of the count, or of the ParameterError `enforce_lt_coord=True` raises (R2b, for the lead to confirm).
+
+Test: `tests/core/test_area_review_coords.py::TestRefusedNotWrapped::test_sample_count_past_an_i128`.
 
 ### A spool envelope of a lone surrogate replaces it
 

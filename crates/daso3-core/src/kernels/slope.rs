@@ -95,12 +95,13 @@ impl SlopeMask {
         let [m0, m1] = self.sizes;
         // dascore transforms the data in their float, times the step: where
         // that could overflow (the bins are at most the samples' sum), or
-        // lies whole among the subnormal floats, its result is numpy's
+        // the transform lies whole among the subnormal floats, before the
+        // step or after it, its result is numpy's
         let top = x.iter().fold(0.0f64, |a, v| a.max(v.wide().abs()));
         let bound = (m0 * m1) as f64 * top;
         let tiny = (T::min_positive_value() / T::epsilon()).wide();
         let past = bound * self.step.abs().max(1.0) > T::max_value().wide() / 2.0;
-        if past || (top > 0.0 && bound * self.step.abs() < tiny) {
+        if past || (top > 0.0 && bound.min(bound * self.step.abs()) < tiny) {
             return None;
         }
         let bins = m1 / 2 + 1;

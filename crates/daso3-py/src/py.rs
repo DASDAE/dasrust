@@ -122,6 +122,58 @@ pub fn along<'py>(
     PyTuple::new(py, parts)
 }
 
+/// The blocks of code the current context has open, innermost last, each
+/// an `(owner, payload)` pair: a context variable, so a `with` object
+/// shared by threads or tasks closes, in each, the block it opened there.
+fn blocks(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
+    static VAR: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    VAR.get_or_try_init(py, || {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("default", PyTuple::empty(py))?;
+        python!(py, "contextvars", "ContextVar")?
+            .call(("daso3_blocks",), Some(&kwargs))
+            .map(Bound::unbind)
+    })
+    .map(|v| v.bind(py))
+}
+
+/// Note a block `owner` opened here, with what closing it needs.
+pub fn open_block(owner: &Bound<'_, PyAny>, payload: Bound<'_, PyAny>) -> PyResult<()> {
+    let py = owner.py();
+    let var = blocks(py)?;
+    let mut open: Vec<Bound<'_, PyAny>> = var
+        .call_method0("get")?
+        .try_iter()?
+        .collect::<PyResult<_>>()?;
+    open.push(PyTuple::new(py, [owner.clone(), payload])?.into_any());
+    var.call_method1("set", (PyTuple::new(py, open)?,))?;
+    Ok(())
+}
+
+/// The payload of the latest block `owner` opened here, which closes; None
+/// where it has none open here.
+pub fn close_block<'py>(owner: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = owner.py();
+    let var = blocks(py)?;
+    let mut open: Vec<Bound<'_, PyAny>> = var
+        .call_method0("get")?
+        .try_iter()?
+        .collect::<PyResult<_>>()?;
+    let mut at = None;
+    for (k, entry) in open.iter().enumerate().rev() {
+        if entry.get_item(0)?.is(owner) {
+            at = Some(k);
+            break;
+        }
+    }
+    let Some(at) = at else {
+        return Ok(None);
+    };
+    let entry = open.remove(at);
+    var.call_method1("set", (PyTuple::new(py, open)?,))?;
+    Ok(Some(entry.get_item(1)?))
+}
+
 /// `with context as entered: body(entered)`, for a context that never
 /// suppresses an exception: it exits with the body's exception, which is
 /// raised again.

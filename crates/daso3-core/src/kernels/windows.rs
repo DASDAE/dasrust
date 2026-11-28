@@ -76,7 +76,8 @@ impl Windows {
 /// `op` run in each window of each lane along `axis` and the windows
 /// blended, as dascore's `Windowed` blends them: summed into a stretch of
 /// zeros in window order, each under the taper in the data's precision.
-/// None where a lane is not finite, or a blend is not, and where `axis` is
+/// None where a lane is not finite, or is subnormal for a detrend
+/// (`ops::subnormal`), or a blend is not finite, and where `axis` is
 /// not the innermost (dascore's result then lies in another order, which
 /// the next step's numpy order would follow).
 pub fn blend<T: Sample>(
@@ -105,7 +106,7 @@ pub fn blend<T: Sample>(
     let order: Vec<usize> = (0..x.ndim()).filter(|&a| a != axis).chain([axis]).collect();
     let mut out = laid(x.shape(), &order);
     lanes_into(x, &mut out, axis, |lane, mut out| {
-        if !finite(lane) {
+        if !finite(lane) || super::ops::subnormal(op, lane) {
             declined.store(true, Relaxed);
             return;
         }

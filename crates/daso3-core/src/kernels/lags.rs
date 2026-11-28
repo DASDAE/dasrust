@@ -194,7 +194,8 @@ fn rolled<T: Sample>(lane: &[T], mut out: ArrayViewMut1<'_, T>, shift: usize, no
 /// scales it; a trace of no energy left zeros. `order` is numpy's along the
 /// spectrum's axis. Where its energy, or what dascore computes it from
 /// (the spectrum times `step` in its float, the powers' sum times the step
-/// squared, `m` times it), leaves the normal floats, the spectrum is NaN,
+/// squared, `m` times it), or the unit spectrum and its products times the
+/// step and its square, leaves the normal floats, the spectrum is NaN,
 /// so the lags are numpy's (`finite`).
 fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, step: f64) {
     // numpy's magnitude in the spectrum's float, squared in float64, summed
@@ -211,7 +212,13 @@ fn unit_energy<T: Sample>(spectrum: &mut [Complex<T>], m: usize, order: Order, s
     let squared = step * step;
     let peak = powers.iter().fold(0.0, |a: f64, &b| a.max(b));
     let theirs = total * squared;
-    let fits = (peak == 0.0 || T::narrow(peak.sqrt() * step.abs()).is_normal())
+    // dascore's unit spectrum is the engine's times the step, and its
+    // products with another the engine's times the step squared
+    let unit = (peak / energy).sqrt() * step.abs();
+    let fits = (peak == 0.0
+        || (T::narrow(peak.sqrt() * step.abs()).is_normal()
+            && T::narrow(unit).is_normal()
+            && T::narrow(unit * unit).is_normal()))
         && (2.0 * theirs).is_finite()
         && (total == 0.0 || theirs.is_normal())
         && (m as f64 * squared).is_normal();

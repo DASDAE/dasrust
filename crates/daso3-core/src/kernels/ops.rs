@@ -815,6 +815,12 @@ fn by_rows<T: Sample>(axis: usize, ops: &[&Along], x: &ArrayViewD<'_, T>) -> Opt
         if !op.moves_only() && !checked && !all_finite(&x) {
             return None;
         }
+        if x.lanes(Axis(axis))
+            .into_iter()
+            .any(|lane| subnormal(op, lane))
+        {
+            return None;
+        }
         let out = match op.strided() {
             true => {
                 let order = Order::along(&x, axis);
@@ -881,7 +887,7 @@ fn along_all<T: Sample>(
 /// Whether a linear detrend meets a lane among the subnormal floats (its
 /// largest magnitude below the smallest normal over the epsilon), where
 /// rounding is absolute and the float64 fit leaves its bound: scipy's.
-fn subnormal<T: Sample>(op: &Along, lane: ArrayView1<'_, T>) -> bool {
+pub(super) fn subnormal<T: Sample>(op: &Along, lane: ArrayView1<'_, T>) -> bool {
     if !matches!(op, Along::Detrend) {
         return false;
     }

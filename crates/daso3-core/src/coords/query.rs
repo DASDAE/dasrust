@@ -159,7 +159,7 @@ pub(crate) fn float_fraction(x: f64) -> Result<Frac> {
     let (m, e) = crate::values::exact::float_parts(x);
     // the mantissa's bits shifted up must leave an i128 its sign
     let bits = 64 - m.unsigned_abs().leading_zeros() as i32;
-    if !x.is_finite() || e < -120 || bits + e > 127 {
+    if !x.is_finite() || e < -126 || bits + e > 127 {
         return Err(err!(Overflow, "cannot convert float to a fraction"));
     }
     Ok(if e >= 0 {

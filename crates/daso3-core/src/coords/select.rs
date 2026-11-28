@@ -193,7 +193,11 @@ pub fn select_range(
             std::mem::swap(&mut start, &mut stop);
         }
         let start = start.filter(|s| *s != 0);
-        Slice::new(start.map(|x| x as i64), stop.map(|x| x as i64 + 1))
+        // an index past either end is as far as the end, so the slice fits
+        // an i64 (uint64 labels past an int64 have bounds past one)
+        let n = coord.len()? as i128;
+        let end = |x: i128| x.clamp(-1, n) as i64;
+        Slice::new(start.map(end), stop.map(|x| end(x) + 1))
     } else if coord.runs_count() > 1 {
         run_window(coord, v1, v2)?
     } else {
@@ -509,11 +513,13 @@ fn bound_tick(coord: &NumericCoord, value: Num, forward: bool) -> Result<i128> {
         ),
         other => other,
     };
-    // a bound past the labels' range (uint64's for unsigned labels, else
-    // int64's) lies past the coordinate either way
-    let (low, high) = match coord.num_dtype() {
-        DType::Int(IntTy { signed: false, .. }) => (0, u64::MAX as i128),
-        _ => (i64::MIN as i128, i64::MAX as i128),
+    // a bound past the int64 range lies past the coordinate either way, as
+    // dascore clips it; uint64 labels past an int64, which dascore holds as
+    // labels and compares exactly, take bounds one past their range
+    let unsigned = matches!(coord.num_dtype(), DType::Int(IntTy { signed: false, .. }));
+    let (low, high) = match unsigned && coord.max()?.int_value() > Some(i64::MAX as i128) {
+        true => (-1, u64::MAX as i128 + 1),
+        false => (i64::MIN as i128, i64::MAX as i128),
     };
     let clipped = match value {
         Num::Float(x, _) => x.clamp(low as f64, high as f64) as i128,

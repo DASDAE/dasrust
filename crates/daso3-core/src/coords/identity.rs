@@ -120,27 +120,15 @@ fn fraction_token(coord: &NumericCoord, step: Step) -> Result<Json> {
     let value = match scalar_dtype(&coord.dtype.dtype, true) {
         Some(NumTy::Float(t)) => {
             let x = t.round(f.to_f64());
-            exact_float(x).filter(|g| *g == f).map(|_| Num::Float(x, t))
+            crate::coords::query::float_fraction(x)
+                .ok()
+                .filter(|g| *g == f)
+                .map(|_| Num::Float(x, t))
         }
         Some(NumTy::Int(t)) if f.is_int() && t.holds(f.num) => Some(Num::Int(f.num, t)),
         _ => None,
     };
     token(coord, Some(value.ok_or_else(object_array)?), true)
-}
-
-/// A finite float as the fraction it exactly is, where that fits an
-/// i128: its odd mantissa shifted up, or a power of two below.
-fn exact_float(x: f64) -> Option<crate::values::Frac> {
-    let (m, e) = crate::values::exact::float_parts(x);
-    let bits = 64 - m.unsigned_abs().leading_zeros() as i32;
-    if !x.is_finite() || bits + e > 127 || e < -126 {
-        return None;
-    }
-    Some(if e >= 0 {
-        crate::values::Frac::int((m as i128).checked_shl(e as u32)?)
-    } else {
-        crate::values::Frac::new(m as i128, 1i128.checked_shl((-e) as u32)?)
-    })
 }
 
 fn object_array() -> Error {
@@ -158,6 +146,10 @@ fn pair_token(a: i128, b: i128) -> Result<Json> {
     // both in the dtype numpy makes the array of (a negative and one past
     // int64 make float64)
     let (a, b) = (Num::PyInt(a), Num::PyInt(b));
+    // an int past numpy's makes an object array, which has no id
+    for v in [a, b] {
+        v.array_bytes().ok_or_else(object_array)?;
+    }
     let dtype = DType::promote(&a.dtype(), &b.dtype()).ok_or_else(object_array)?;
     let ty = dtype.num_ty().ok_or_else(object_array)?;
     let mut descr = String::new();

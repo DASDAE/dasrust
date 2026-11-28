@@ -2,9 +2,6 @@
 //! so a block of code (a parity test, or a workaround) can read through
 //! dascore's readers alone.
 
-use std::sync::Mutex;
-
-use daso3_core::pool::locked;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::PyDict;
@@ -32,9 +29,6 @@ pub fn enabled(py: Python<'_>) -> PyResult<bool> {
 #[pyclass(frozen, module = "daso3._engine", name = "native_readers")]
 pub struct NativeReaders {
     on: bool,
-    /// The tokens of the blocks open, each with the thread that opened it,
-    /// whose context alone can reset it.
-    tokens: Mutex<Vec<(std::thread::ThreadId, Py<PyAny>)>>,
 }
 
 #[pymethods]
@@ -42,35 +36,24 @@ impl NativeReaders {
     #[new]
     #[pyo3(signature = (enabled = true))]
     fn new(enabled: bool) -> NativeReaders {
-        NativeReaders {
-            on: enabled,
-            tokens: Mutex::new(vec![]),
-        }
+        NativeReaders { on: enabled }
     }
 
     fn __enter__(slf: Bound<'_, Self>) -> PyResult<Bound<'_, Self>> {
         let token = var(slf.py())?.call_method1("set", (slf.get().on,))?;
-        let thread = std::thread::current().id();
-        locked(&slf.get().tokens).push((thread, token.unbind()));
+        crate::py::open_block(slf.as_any(), token)?;
         Ok(slf)
     }
 
     fn __exit__(
-        &self,
-        py: Python<'_>,
+        slf: &Bound<'_, Self>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        // this thread's latest block, not another thread's
-        let token = {
-            let mut tokens = locked(&self.tokens);
-            let thread = std::thread::current().id();
-            let at = tokens.iter().rposition(|(t, _)| *t == thread);
-            at.map(|at| tokens.remove(at).1)
-        };
-        if let Some(token) = token {
-            var(py)?.call_method1("reset", (token,))?;
+        // the token of this context's latest block, which only it can reset
+        if let Some(token) = crate::py::close_block(slf.as_any())? {
+            var(slf.py())?.call_method1("reset", (token,))?;
         }
         Ok(false)
     }

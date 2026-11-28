@@ -13,48 +13,46 @@ use super::exact::{floor_div, int_ratio_to_f64};
 /// The integer numpy stores NaT as.
 pub const NAT: i64 = i64::MIN;
 
-/// Whether arithmetic wraps now: the innermost block's choice while any
-/// is open, else the process's setting.
+/// Whether integer and time arithmetic wraps now.
 static WRAPPING: AtomicBool = AtomicBool::new(false);
 
-/// The process's setting, and the blocks open, each by its id, innermost
-/// last: a block closing takes only itself away, so blocks of several
-/// threads closing out of order leave the setting as it was.
-static SETTING: Mutex<(bool, Vec<(u64, bool)>)> = Mutex::new((false, Vec::new()));
+/// The blocks of code open, innermost last, each by its id with the
+/// setting it found. Closing the innermost restores that setting, as one
+/// thread's nested blocks restore theirs; closing another (blocks of
+/// several threads closing out of order) hands its setting to the block
+/// opened after it, so the last to close restores the one before them all.
+static BLOCKS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
-fn settled(setting: &(bool, Vec<(u64, bool)>)) {
-    let now = setting.1.last().map_or(setting.0, |&(_, wrap)| wrap);
-    WRAPPING.store(now, Atomic::Relaxed);
-}
-
-fn setting() -> std::sync::MutexGuard<'static, (bool, Vec<(u64, bool)>)> {
-    SETTING.lock().unwrap_or_else(|e| e.into_inner())
+fn blocks() -> std::sync::MutexGuard<'static, Vec<(u64, bool)>> {
+    BLOCKS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Set whether integer and time arithmetic wraps past its type, as
-/// numpy's does, instead of refusing, for the process; the setting before.
+/// numpy's does, instead of refusing, at once; the setting before.
 pub fn set_wrapping(wrap: bool) -> bool {
-    let mut held = setting();
-    let before = std::mem::replace(&mut held.0, wrap);
-    settled(&held);
-    before
+    let _open = blocks();
+    WRAPPING.swap(wrap, Atomic::Relaxed)
 }
 
 /// Open a block of code wrapping (or refusing) as `wrap` says, by an id
 /// its closing names.
 pub fn open_wrapping(id: u64, wrap: bool) {
-    let mut held = setting();
-    held.1.push((id, wrap));
-    settled(&held);
+    let mut open = blocks();
+    let found = WRAPPING.swap(wrap, Atomic::Relaxed);
+    open.push((id, found));
 }
 
 /// Close the block opened by `id`.
 pub fn close_wrapping(id: u64) {
-    let mut held = setting();
-    if let Some(at) = held.1.iter().rposition(|&(open, _)| open == id) {
-        held.1.remove(at);
+    let mut open = blocks();
+    let Some(at) = open.iter().rposition(|&(block, _)| block == id) else {
+        return;
+    };
+    let (_, found) = open.remove(at);
+    match open.get_mut(at) {
+        Some(next) => next.1 = found,
+        None => WRAPPING.store(found, Atomic::Relaxed),
     }
-    settled(&held);
 }
 
 /// The exact result where it fits, else the wrapped one where wrapping is

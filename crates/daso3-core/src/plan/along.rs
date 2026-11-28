@@ -12,7 +12,7 @@ use super::lattice::{Label, Lattice};
 use crate::coords::float_grid::FloatGrid;
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
-use crate::relation::{Bounds, Family, Relation, Texts};
+use crate::relation::{Bounds, CoordCol, Family, Relation, Texts};
 use crate::values::text::py_repr;
 use crate::values::{DType, Num};
 
@@ -195,6 +195,18 @@ fn source(def: &crate::relation::Def) -> Option<Env> {
 /// The rows a plan or report keeps, by `on_missing_dim`: a row lacking
 /// the envelope, or holding the name only as a non-dimensional
 /// coordinate, is missing (`_prepare_relation`).
+/// Whether Python's `float` reads the text: a decimal or `inf`/`nan`
+/// spelling, signed, among whitespace, its digits maybe grouped by `_`.
+fn reads_as_float(text: &str) -> bool {
+    let t = text.trim();
+    let b = t.as_bytes();
+    let grouped = (0..b.len()).all(|k| {
+        b[k] != b'_'
+            || (k > 0 && k + 1 < b.len() && b[k - 1].is_ascii_digit() && b[k + 1].is_ascii_digit())
+    });
+    grouped && t.replace('_', "").parse::<f64>().is_ok()
+}
+
 pub fn usable(
     rel: &Relation,
     read: &Read,
@@ -204,23 +216,37 @@ pub fn usable(
     operation: &str,
 ) -> Result<Vec<usize>> {
     // dascore's planning frame reads text bounds as no dtype of numpy's,
-    // and casts a column of text and other labels to float, the first
-    // row's text its error
+    // and casts a column of text and other labels to float, its starts
+    // before its ends: the first text that is no float is its error
     let family = |i: usize| read.row_family[i].filter(|_| read.is_dim[i]);
-    if let Some(&first) = rows.iter().find(|&&i| family(i) == Some(Family::Str)) {
+    let text: Vec<usize> = rows
+        .iter()
+        .copied()
+        .filter(|&i| family(i) == Some(Family::Str))
+        .collect();
+    if !text.is_empty() {
         if rows
             .iter()
             .any(|&i| family(i).is_some_and(|f| f != Family::Str))
         {
-            let lo = rel.coords_named(&read.name).find_map(|c| match &c.lo {
-                Bounds::Str(lo) if c.held(first) && lo.is_valid(first) => Some(lo.value(first)),
-                _ => None,
+            let held = |i: usize, end: fn(&CoordCol) -> &Bounds| {
+                rel.coords_named(&read.name).find_map(|c| match end(c) {
+                    Bounds::Str(v) if c.held(i) && v.is_valid(i) => Some(v.value(i)),
+                    _ => None,
+                })
+            };
+            let ends: [fn(&CoordCol) -> &Bounds; 2] = [|c| &c.lo, |c| &c.hi];
+            let unread = ends.iter().find_map(|&end| {
+                (text.iter())
+                    .filter_map(|&i| held(i, end))
+                    .find(|t| !reads_as_float(t))
             });
-            let lo = py_repr(lo.unwrap_or_default());
-            return Err(Error::text(
-                Kind::Value,
-                format!("could not convert string to float: {lo}"),
-            ));
+            if let Some(t) = unread {
+                return Err(Error::text(
+                    Kind::Value,
+                    format!("could not convert string to float: {}", py_repr(t)),
+                ));
+            }
         }
         return Err(Error::text(
             Kind::Type,

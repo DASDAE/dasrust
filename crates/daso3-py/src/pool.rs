@@ -1,8 +1,6 @@
 //! The engine pool's size and integer wrapping, as daso3's settings.
 
-use std::sync::Mutex;
-
-use daso3_core::pool::{self, locked};
+use daso3_core::pool;
 use daso3_core::values::num::{close_wrapping, open_wrapping, set_wrapping};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -40,8 +38,9 @@ pub fn note_worker(py: Python<'_>) -> PyResult<()> {
 
 /// Set whether integer and time arithmetic wraps past its type as numpy's
 /// does, instead of raising OverflowError (daso3's default), for the
-/// process; the setting before. `daso3.integer_wrapping()` sets it for a
-/// block of code.
+/// process, at once; the setting before. `daso3.integer_wrapping()` sets it
+/// for a block of code, and restores the setting it found as it closes, as
+/// `np.errstate` restores what `np.seterr` set inside it.
 #[pyfunction]
 pub fn set_integer_wrapping(enabled: bool) -> bool {
     set_wrapping(enabled)
@@ -53,8 +52,6 @@ pub fn set_integer_wrapping(enabled: bool) -> bool {
 #[pyclass(frozen, module = "daso3._engine", name = "integer_wrapping")]
 pub struct IntegerWrapping {
     on: bool,
-    /// The ids of the blocks it opened, innermost last.
-    open: Mutex<Vec<u64>>,
 }
 
 /// The next block's id.
@@ -65,28 +62,26 @@ impl IntegerWrapping {
     #[new]
     #[pyo3(signature = (enabled = true))]
     fn new(enabled: bool) -> IntegerWrapping {
-        IntegerWrapping {
-            on: enabled,
-            open: Mutex::new(vec![]),
-        }
+        IntegerWrapping { on: enabled }
     }
 
-    fn __enter__(slf: Bound<'_, Self>) -> Bound<'_, Self> {
+    fn __enter__(slf: Bound<'_, Self>) -> PyResult<Bound<'_, Self>> {
         let id = BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         open_wrapping(id, slf.get().on);
-        locked(&slf.get().open).push(id);
-        slf
+        crate::py::open_block(slf.as_any(), id.into_pyobject(slf.py())?.into_any())?;
+        Ok(slf)
     }
 
     fn __exit__(
-        &self,
+        slf: &Bound<'_, Self>,
         _kind: &Bound<'_, PyAny>,
         _value: &Bound<'_, PyAny>,
         _traceback: &Bound<'_, PyAny>,
-    ) -> bool {
-        if let Some(id) = locked(&self.open).pop() {
-            close_wrapping(id);
+    ) -> PyResult<bool> {
+        // the block this context opened latest, not another thread's
+        if let Some(id) = crate::py::close_block(slf.as_any())? {
+            close_wrapping(id.extract()?);
         }
-        false
+        Ok(false)
     }
 }

@@ -20,8 +20,10 @@ pub type Warnings = Vec<(Py<PyAny>, Py<PyAny>)>;
 /// `f()`'s result and the warnings it gave, held rather than shown. The
 /// caller's filters apply as `f` warns, so a warning they ignore is not
 /// held and one they make an error is raised. `catch_warnings` swaps the
-/// process's warning state, so one thread holds at a time: two holding at
-/// once would each restore the other's state.
+/// process's warning state, so one thread holds at a time (two at once
+/// would each restore the other's state); while another thread holds, `f`
+/// runs unheld, its warnings shown as they are issued, rather than wait
+/// for a thread that may be waiting for this one.
 pub fn holding<'py, T>(
     py: Python<'py>,
     f: impl FnOnce() -> PyResult<T>,
@@ -32,14 +34,17 @@ pub fn holding<'py, T>(
             .call0()
             .map(Bound::unbind)
     })?;
+    let one = one.bind(py);
+    if !one.call_method1("acquire", (false,))?.extract::<bool>()? {
+        return Ok((f()?, vec![]));
+    }
     let warnings = py.import("warnings")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("record", true)?;
-    let caught = crate::py::within(one.bind(py), |_| {
-        let catcher = warnings.call_method("catch_warnings", (), Some(&kwargs))?;
-        // the result is held through the exit, so the warnings are read either way
-        crate::py::within(&catcher, |caught| Ok((f(), caught.clone())))
-    });
+    // the result is held through the exit, so the warnings are read either way
+    let caught = (warnings.call_method("catch_warnings", (), Some(&kwargs)))
+        .and_then(|catcher| crate::py::within(&catcher, |caught| Ok((f(), caught.clone()))));
+    one.call_method0("release")?;
     let (out, caught) = caught?;
     let held = caught
         .try_iter()?

@@ -10,7 +10,7 @@ use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
-use crate::values::text::{py_float, py_repr};
+use crate::values::text::{pd_time, py_float, py_repr};
 
 /// The numpy kind a dimension's envelopes are held in, which decides the
 /// dtype a tolerance or a length is read in.
@@ -530,37 +530,45 @@ fn shown_text(rel: &Relation, name: &str, i: usize) -> String {
                 AttrValues::Str(v) => v.value(i).to_string(),
                 AttrValues::Num(v) => py_float(v.value(i)),
                 AttrValues::Bool(v) => if v.value(i) { "True" } else { "False" }.into(),
-                AttrValues::Ticks(v) => v.value(i).to_string(),
+                AttrValues::Ticks(v) => pd_time(v.value(i), a.kind == crate::relation::Kind::Dur),
             };
         }
     }
     match parts.as_slice() {
         [one] if matches!(one.values, AttrValues::Str(_)) => String::new(),
         [one] if matches!(one.values, AttrValues::Bool(_)) => "<NA>".into(),
+        [one] if matches!(one.values, AttrValues::Ticks(_)) => "NaT".into(),
         _ => "nan".into(),
     }
 }
 
 /// An envelope column (`distance_min`) at a row as `str` gives it, NaN
-/// where the row holds none; None for a name no coordinate's envelope.
+/// (NaT for times) where the row holds none; None for a name no
+/// coordinate's envelope.
 fn envelope_text(rel: &Relation, column: &str, i: usize) -> Option<String> {
     use crate::relation::Bounds;
     let (name, end) = ["_min", "_max", "_step"]
         .iter()
         .find_map(|e| column.strip_suffix(e).map(|n| (n, *e)))?;
-    rel.coords_named(name).next()?;
+    let first = rel.coords_named(name).next()?;
+    let missing = match first.family {
+        Family::Time | Family::Dur => "NaT",
+        _ => "nan",
+    };
     let Some(col) = rel.coords_named(name).find(|c| c.held(i)) else {
-        return Some("nan".into());
+        return Some(missing.into());
     };
     let b = match end {
         "_min" => &col.lo,
         "_max" => &col.hi,
         _ => &col.step,
     };
+    // a step of times is a duration
+    let duration = col.family == Family::Dur || end == "_step";
     Some(match b {
-        _ if b.is_null(i) => "nan".into(),
+        _ if b.is_null(i) => missing.into(),
         Bounds::Num(a) => py_float(a.value(i)),
-        Bounds::Ticks(a) => a.value(i).to_string(),
+        Bounds::Ticks(a) => pd_time(a.value(i), duration),
         Bounds::Str(a) => a.value(i).to_string(),
     })
 }
@@ -615,7 +623,18 @@ fn judge_as<T: Label>(
     let known: Vec<bool> = sub.iter().map(|&k| !items[k].modified).collect();
     let positions: Vec<usize> = sub.iter().map(|&k| items[k].pos).collect();
     let firsts: Vec<_> = sub.iter().map(|&k| items[k].source).collect();
-    let lattice = along::lattice::<T>(read, &positions, &low, &cell_steps, &known, &firsts);
+    let stated: Vec<Option<i64>> = sub
+        .iter()
+        .map(|&k| items[k].env.ticks.and_then(|t| t.2))
+        .collect();
+    let lattice = along::lattice::<T>(
+        read,
+        &positions,
+        &low,
+        (&cell_steps, &stated),
+        &known,
+        &firsts,
+    );
     let patch_row: Vec<i64> = vec![0; m];
     let narrow: Vec<bool> = positions
         .iter()
@@ -669,8 +688,12 @@ fn judge_as<T: Label>(
         .iter()
         .filter_map(|&k| items[k].env.ticks.map(|t| t.1))
         .max();
+    // the lower middle step, compared in ticks where a float would tie them
     let mut sorted: Vec<usize> = (0..m).collect();
-    sorted.sort_by(|&a, &b| cell_steps[a].order(cell_steps[b]));
+    sorted.sort_by(|&a, &b| match (step_ticks_of(a), step_ticks_of(b)) {
+        (Some(x), Some(y)) => x.cmp(&y),
+        _ => cell_steps[a].order(cell_steps[b]),
+    });
     let middle = sorted[(m - 1) / 2];
     let step_ticks = step_ticks_of(middle);
     Ok(Cell {

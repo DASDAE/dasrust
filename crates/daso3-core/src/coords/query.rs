@@ -60,13 +60,12 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
                 },
             };
             // Python's Fraction refuses a zero step
-            let ratio = ticks.checked_div(g.step_ticks().abs()).ok_or_else(|| {
-                Error::new(
-                    Kind::ZeroDivision,
-                    "Fraction({}, 0)",
-                    vec![ticks.num.into()],
-                )
-            })?;
+            let step = g.step_ticks().abs();
+            if step.num == 0 {
+                let msg = "Fraction({}, 0)";
+                return Err(Error::new(Kind::ZeroDivision, msg, vec![ticks.num.into()]));
+            }
+            let ratio = ticks.checked_div(step).ok_or_else(past_i128)?;
             if ratio < Frac::int(0) {
                 ratio.floor()
             } else {
@@ -96,7 +95,11 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
             if !x.is_finite() {
                 return Err(err!(Overflow, "cannot convert float infinity to integer"));
             }
-            (if x < 0.0 { x.floor() } else { x.ceil() }) as i128
+            let count = if x < 0.0 { x.floor() } else { x.ceil() };
+            if count.abs() >= 2f64.powi(127) {
+                return Err(past_i128());
+            }
+            count as i128
         }
     };
     enforce_length(coord, count, enforce)
@@ -146,12 +149,17 @@ fn round_like(value: Num) -> Num {
     }
 }
 
+/// The refusal of a sample count an i128 cannot hold (a deviation).
+fn past_i128() -> Error {
+    Error::overflow("the sample count exceeds an i128")
+}
+
 /// A float as the fraction it exactly is (`Fraction(x)`).
 fn float_fraction(x: f64) -> Result<Frac> {
     let (m, e) = crate::values::exact::float_parts(x);
     // the mantissa's bits shifted up must leave an i128 its sign
     let bits = 64 - m.unsigned_abs().leading_zeros() as i32;
-    if !x.is_finite() || e.abs() > 120 || bits + e > 126 {
+    if !x.is_finite() || e < -120 || bits + e > 127 {
         return Err(err!(Overflow, "cannot convert float to a fraction"));
     }
     Ok(if e >= 0 {
@@ -610,11 +618,14 @@ mod tests {
     fn wide_floats_refuse_their_fraction() {
         let wide = f64::from_bits(0x483f_ffff_ffff_ffff); // 0x1.fffffffffffffp+132
         assert!(float_fraction(wide).is_err());
-        let fits = 9_007_199_254_740_991.0 * 2f64.powi(73);
+        // 127 bits, the most an i128 holds with its sign
+        let fits = 9_007_199_254_740_991.0 * 2f64.powi(74);
         assert_eq!(
             float_fraction(fits).unwrap(),
-            Frac::int(((1i128 << 53) - 1) << 73)
+            Frac::int(((1i128 << 53) - 1) << 74)
         );
+        assert_eq!(float_fraction(2f64.powi(126)).unwrap(), Frac::int(1 << 126));
+        assert!(float_fraction(2f64.powi(127)).is_err());
     }
 
     #[test]

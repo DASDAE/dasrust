@@ -129,9 +129,67 @@ pub fn format_g(x: f64, digits: usize) -> String {
     }
 }
 
+/// `str` of a pandas Timestamp (or, for a duration, Timedelta) of these
+/// nanoseconds: `1970-01-01 00:00:02.500000`, `-1 days +23:59:59`, with
+/// six fractional digits for microseconds and nine for nanoseconds.
+pub fn pd_time(ns: i64, duration: bool) -> String {
+    const S: i64 = 1_000_000_000;
+    const DAY: i64 = 86_400 * S;
+    if ns == i64::MIN {
+        return "NaT".into();
+    }
+    let fraction = match ns.rem_euclid(S) {
+        0 => String::new(),
+        x if x % 1000 == 0 => format!(".{:06}", x / 1000),
+        x => format!(".{x:09}"),
+    };
+    let (days, secs) = (ns.div_euclid(DAY), ns.rem_euclid(DAY) / S);
+    let clock = format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60);
+    if duration {
+        let sign = if days < 0 { "+" } else { "" };
+        return format!("{days} days {sign}{clock}{fraction}");
+    }
+    let date = chrono::DateTime::from_timestamp(days * 86_400, 0)
+        .map_or_else(String::new, |d| d.format("%Y-%m-%d").to_string());
+    format!("{date} {clock}{fraction}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pandas_times() {
+        // str(pd.Timestamp(ns)) and str(pd.Timedelta(ns)) as pandas gives them
+        for (ns, stamp, delta) in [
+            (0, "1970-01-01 00:00:00", "0 days 00:00:00"),
+            (
+                500_000_000,
+                "1970-01-01 00:00:00.500000",
+                "0 days 00:00:00.500000",
+            ),
+            (
+                1500,
+                "1970-01-01 00:00:00.000001500",
+                "0 days 00:00:00.000001500",
+            ),
+            (
+                -1,
+                "1969-12-31 23:59:59.999999999",
+                "-1 days +23:59:59.999999999",
+            ),
+            (
+                259_200_000_000_007,
+                "1970-01-04 00:00:00.000000007",
+                "3 days 00:00:00.000000007",
+            ),
+        ] {
+            assert_eq!(
+                (pd_time(ns, false), pd_time(ns, true)),
+                (stamp.into(), delta.into())
+            );
+        }
+    }
 
     #[test]
     fn general_format() {

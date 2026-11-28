@@ -35,6 +35,18 @@ class TestTextOther:
             lambda dc: dc.get_coord(shape=(2,)).align_to(dc.get_coord(data=["a", "b"]))
         )
 
+    def test_numbers_align_to_text(self):
+        """Numbers and text share no label: both come back empty."""
+        both(
+            lambda dc: dc.get_coord(data=[0, 1]).align_to(dc.get_coord(data=["a", "b"]))
+        )
+
+    @pytest.mark.parametrize("text", [[], ["a"], ["a", "b", "c", "d"]])
+    def test_order_by_text(self, text):
+        """Text orders a numeric coordinate by nothing, or is refused."""
+        array = np.array(text, dtype="<U1")
+        both(lambda dc: dc.get_coord(data=[0, 1]).order(array))
+
     def test_approx_equal_to_text(self):
         """Different shapes are not approximately equal."""
         both(
@@ -72,18 +84,35 @@ class TestRefusedNotWrapped:
             daso3.get_coord(shape=(5,)).change_length(length)
 
     @pytest.mark.parametrize("enforce", [False, True])
-    def test_sample_count_past_an_i128(self, enforce):
+    @pytest.mark.parametrize("start", [0, 0.0])
+    def test_sample_count_past_an_i128(self, enforce, start):
         """A count an i128 cannot hold is refused (a deviation)."""
-        coord = daso3.get_coord(start=0, step=1, shape=(2,))
+        coord = daso3.get_coord(start=start, step=1, shape=(2,))
         with pytest.raises(OverflowError):
             coord.get_sample_count(WIDE, enforce_lt_coord=enforce)
 
     def test_sample_count_of_a_wide_float(self):
-        """A wide float within an i128 counts exactly."""
-        value = float.fromhex("0x1.fffffffffffffp+72")
+        """A float of 127 bits, the most an i128 holds, counts exactly."""
+        value = float.fromhex("0x1.fffffffffffffp+126")
         both(
             lambda dc: dc.get_coord(start=0, step=1, shape=(2,)).get_sample_count(value)
         )
+
+
+class TestExactSliceStep:
+    """An exact slice's step past an i128 is held at its limit."""
+
+    def _stepped(self, dc):
+        return dc.get_coord(start=0, step=1, shape=(2,))[:: 1 << 62][:: 1 << 62][::16]
+
+    def test_length(self):
+        """The slice holds the one sample dascore's does."""
+        both(lambda dc: len(self._stepped(dc)))
+
+    def test_held(self):
+        """Its step is held, not wrapped, and its sample reads (a deviation)."""
+        stepped = self._stepped(daso3)
+        assert (stepped.step, list(stepped.values)) == (2**127 - 1, [0])
 
 
 class TestFloatSliceStride:

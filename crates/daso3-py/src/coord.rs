@@ -324,6 +324,28 @@ impl Coord {
             }
             return Coord::ordered(slf, Some(array.clone()), positions_in(array)?, limit);
         }
+        // text, which no numeric coordinate holds: nothing to order by, or
+        // refused as values it lacks
+        let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+        if matches!(kind.as_str(), "U" | "S") {
+            let flat = array.call_method0("ravel")?;
+            let n = flat.len()?;
+            if n == 0 {
+                let none = np.getattr("empty")?.call1((0, "int64"))?;
+                return Coord::ordered_by(slf, &none, relative, false, limit);
+            }
+            let mut shown = (0..n.min(3))
+                .map(|k| Ok(flat.get_item(k)?.str()?.to_string()))
+                .collect::<PyResult<Vec<String>>>()?;
+            if n > 3 {
+                shown.push("...".into());
+            }
+            let msg = format!(
+                "order got {n} value(s) the coordinate does not hold ({}). Select only values the coordinate holds.",
+                shown.join(", ")
+            );
+            return Err(to_py(py, Error::coord(msg), None));
+        }
         let values = column_in(array)?;
         let values = if relative {
             Coord::call(slf, |c| select::relative_values(c, &values))?

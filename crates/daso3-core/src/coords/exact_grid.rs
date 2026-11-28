@@ -84,9 +84,11 @@ impl ExactGrid {
     /// The run of the samples `first, first + stride, ...` (count of them).
     pub fn sliced(&self, first: i128, stride: i128, count: i64) -> Result<ExactGrid> {
         let (whole, phase) = divmod(self.phase + first * self.num, self.den);
+        // a step past an i128 is held at its limit, as a window's stride
+        // is: it only steps a slice of one sample
         ExactGrid::new(
             self.origin + whole,
-            self.num * stride,
+            self.num.saturating_mul(stride),
             self.den,
             count,
             0,
@@ -344,6 +346,10 @@ mod tests {
         assert!(grid(0, 1, 1, 100, 0).check(&DType::Int(IntTy::I8)).is_ok());
         // a last label past an i128, which would wrap back inside the range
         assert!(grid(0, 1 << 126, 1, 5, 0).check(&DType::I64).is_err());
+        // a one-sample slice's step past an i128 is held at its limit
+        let far = grid(0, 1, 1, 2, 0).sliced(0, 1 << 124, 1).unwrap();
+        let far = far.sliced(0, 16, 1).unwrap();
+        assert_eq!((far.num, labels(&far)), (i128::MAX, vec![0]));
     }
 
     #[test]

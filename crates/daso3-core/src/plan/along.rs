@@ -503,17 +503,19 @@ pub fn step_num(e: &Env) -> Option<Num> {
 /// Each row's sample lattice (`_sample_lattices`): its source's first label
 /// and step where known (a whole row, or one stating where its source's
 /// grid starts), a zero stride else; an exact fractional grid's terms.
-/// `steps` are the rows' steps as planned (lone samples adopted), and
-/// `firsts` each row's source start where it states one: a segment its
-/// run's, so two segments of one relation row keep their own.
+/// `steps` are the rows' steps as planned (lone samples adopted), their
+/// ticks where a row states them (`Env::ticks`), and `firsts` each row's
+/// source start where it states one: a segment its run's, so two segments
+/// of one relation row keep their own.
 pub fn lattice<T: Label>(
     read: &Read,
     rows: &[usize],
     lows: &[T],
-    steps: &[f64],
+    steps: (&[f64], &[Option<i64>]),
     known: &[bool],
     firsts: &[Option<Env>],
 ) -> Lattice {
+    let (steps, stated) = steps;
     let m = rows.len();
     // an unknown step is none: its width is zero
     let width: Vec<f64> = steps
@@ -534,10 +536,10 @@ pub fn lattice<T: Label>(
             };
             base[k] = b;
             let w = width[k];
-            stride[k] = if on && w.is_finite() && w % 1.0 == 0.0 {
-                w as i64
-            } else {
-                0
+            stride[k] = match stated[k] {
+                Some(s) if on => s.abs(),
+                _ if on && w.is_finite() && w % 1.0 == 0.0 => w as i64,
+                _ => 0,
             };
             if let Some(g) = read.grid[i]
                 && g.den > 1

@@ -91,6 +91,24 @@ class TestWideSteps:
 
         both(plan)
 
+    def test_chunk_windows(self):
+        """Windows one step long hold the samples dascore's hold."""
+        both(lambda dc: list(dc.spool(_wide(dc)).chunk(time=WIDE, keep_partial=True)))
+
+    def test_coverage_takes_the_lower_middle_step(self):
+        """Steps a float ties report the lower middle of their ticks."""
+
+        def coverage(dc):
+            patches = []
+            for start, step in ((T0, WIDE), (T0 + 10 * (WIDE - 1), WIDE - 1)):
+                time = dc.get_coord(start=start, step=step, shape=(3,))
+                patches.append(
+                    dc.Patch(data=np.zeros(3), coords={"time": time}, dims=("time",))
+                )
+            return dc.spool(patches).get_coverage("time")
+
+        both(coverage)
+
     @pytest.mark.parametrize("report", ["get_coverage", "get_gaps"])
     def test_reports(self, report):
         """Reports of a gap between two patches state the step stated."""
@@ -114,6 +132,21 @@ class TestReportOrder:
                 )
                 patches.append(patch)
             return dc.spool(patches).get_coverage("time", group="distance_min")
+
+        both(coverage)
+
+    def test_by_a_time_envelope(self):
+        """Times order as the frame's timestamps print, not as their ticks."""
+
+        def coverage(dc):
+            patches = []
+            for sec in (10, 2):
+                x = np.array([sec, sec + 1], dtype="datetime64[s]")
+                coords = {"time": np.array([0.0, 1.0]), "x": ("time", x)}
+                patches.append(
+                    dc.Patch(data=np.zeros(2), coords=coords, dims=("time",))
+                )
+            return dc.spool(patches).get_coverage("time", group="x_min")
 
         both(coverage)
 

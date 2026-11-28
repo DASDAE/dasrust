@@ -586,7 +586,11 @@ fn plan_as<T: Label>(
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
     let known: Vec<bool> = items.iter().map(|x| !x.modified).collect();
     let firsts: Vec<_> = items.iter().map(|x| x.source).collect();
-    let lattice = along::lattice::<T>(read, &positions, &low, &steps, &known, &firsts);
+    let stated: Vec<Option<i64>> = items
+        .iter()
+        .map(|x| x.env.ticks.and_then(|t| t.2))
+        .collect();
+    let lattice = along::lattice::<T>(read, &positions, &low, (&steps, &stated), &known, &firsts);
     let narrow: Vec<bool> = positions
         .iter()
         .map(|&i| read.coord_dtype[i].as_deref() == Some("float32"))

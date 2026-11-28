@@ -195,7 +195,7 @@ pub fn plain(file: &File, ds: &Dataset, info: &DsInfo) -> Option<Layout> {
             if count > MAX_LAYOUT_CHUNKS {
                 return None;
             }
-            let found = self::chunks(file, ds, stored)?;
+            let found = info.chunked.index(|| self::chunks(file, ds, stored))?;
             if found.len() as u64 != count {
                 return None;
             }

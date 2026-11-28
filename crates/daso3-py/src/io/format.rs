@@ -112,14 +112,11 @@ pub fn extension(local: &std::path::Path) -> Option<String> {
 
 /// Walk detection steps over an open file, the interpreter not needed.
 pub fn walked(file: &File, steps: &[Step]) -> Detected {
-    for step in steps {
-        match walk(file, std::slice::from_ref(step)) {
-            Found::Format(name, version) => return Detected::Format(name, version),
-            Found::Unknown => continue,
-            Found::Dascore(_) => return Detected::Dascore,
-        }
+    match walk(file, steps) {
+        Found::Format(name, version) => Detected::Format(name, version),
+        Found::Unknown => Detected::Unknown,
+        Found::Dascore(_) => Detected::Dascore,
     }
-    Detected::Unknown
 }
 
 impl Orders {

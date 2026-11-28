@@ -23,7 +23,7 @@ use daso3_core::manager::CoordManager;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
-use super::attrs::{Warnings, give, holding};
+use super::attrs::{Warnings, give, holding, passed};
 use super::h5::value_out;
 use crate::manager::Manager;
 
@@ -292,25 +292,37 @@ pub fn found<'py>(
     let Some(under) = Under::of(py, reader, snap)? else {
         return Ok(None);
     };
+    // an interrupt or exit in a callback ends the parse, and is raised
+    let stopped = std::cell::Cell::new(None);
     let parsed = {
         let Cache { spelled, sets, .. } = &mut *cache;
         let mut units = |text: &str| {
-            let found = spelled
-                .entry(text.to_string())
-                .or_insert_with(|| crate::edge::units(&PyString::new(py, text)).ok());
-            unspelled(text, found.clone())
+            let found = match spelled.get(text) {
+                Some(found) => found.clone(),
+                None => {
+                    let parsed = crate::edge::units(&PyString::new(py, text));
+                    let found = stopping(py, &stopped, parsed)?;
+                    spelled.insert(text.to_string(), found.clone());
+                    found
+                }
+            };
+            unspelled(text, found)
         };
         let mut order = |set: NameSet<'_>| {
             let NameSet::Held(name) = set;
             if let Some(order) = sets.get(name) {
                 return Ok(order.clone());
             }
-            let order = set_order(py, set)?;
+            let order = stopping(py, &stopped, set_order(py, set))?
+                .ok_or_else(|| Decline::new(format!("{name} does not list its names")))?;
             sets.insert(name.to_string(), order.clone());
             Ok(order)
         };
         parse(file, keys, &under, &mut units, &mut order)
     };
+    if let Some(e) = stopped.take() {
+        return Err(e);
+    }
     match parsed {
         Some(parsed) => payloads(py, cache, &file.path.to_string_lossy(), parsed),
         None => Ok(None),
@@ -330,8 +342,8 @@ pub fn payloads<'py>(
         Parsed::Groups(groups) => {
             let mut out = vec![];
             for group in groups {
-                match dasdae_group(py, cache, group) {
-                    Ok(Some(found)) => out.push(found),
+                match passed(py, dasdae_group(py, cache, group))? {
+                    Some(Some(found)) => out.push(found),
                     // dascore's reader raises on this group, or the kernel declines it
                     _ => return Ok(None),
                 }
@@ -369,7 +381,7 @@ pub fn metadata<'py>(
             .collect::<PyResult<Vec<_>>>()
     });
     // dascore's reader raises on what does not validate: its error is its own
-    let Ok((out, warned)) = made else {
+    let Some((out, warned)) = passed(py, made)? else {
         return Ok(None);
     };
     held.extend(warned);
@@ -448,17 +460,28 @@ fn snap_of(snap: &Bound<'_, PyAny>) -> PyResult<Option<Snap>> {
 }
 
 /// Python's iteration order of a set of names (`SetOrder`).
-fn set_order(py: Python<'_>, set: NameSet<'_>) -> Result<Vec<String>, Decline> {
-    let run = || -> PyResult<Vec<String>> {
-        let out = match set {
-            NameSet::Held(qualified) => {
-                let (module, name) = qualified.rsplit_once('.').expect("a qualified name");
-                py.import(module)?.getattr(name)?
-            }
-        };
-        out.try_iter()?.map(|x| x?.extract()).collect()
+fn set_order(py: Python<'_>, set: NameSet<'_>) -> PyResult<Vec<String>> {
+    let out = match set {
+        NameSet::Held(qualified) => {
+            let (module, name) = qualified.rsplit_once('.').expect("a qualified name");
+            py.import(module)?.getattr(name)?
+        }
     };
-    run().map_err(|e| Decline::new(e.to_string()))
+    out.try_iter()?.map(|x| x?.extract()).collect()
+}
+
+/// A callback's result, None where it raised an exception dascore's reader
+/// would raise too; an interrupt or exit is kept in `stopped` and declines
+/// the parse.
+fn stopping<T>(
+    py: Python<'_>,
+    stopped: &std::cell::Cell<Option<PyErr>>,
+    made: PyResult<T>,
+) -> Result<Option<T>, Decline> {
+    passed(py, made).map_err(|e| {
+        stopped.set(Some(e));
+        Decline::new("an interrupt")
+    })
 }
 
 /// The configured `max_shift`, and its text.
@@ -741,14 +764,15 @@ fn dasdae_value<'py>(
     let kwargs = PyDict::new(py);
     kwargs.set_item("legacy", false)?;
     let decode = python!(py, "dascore.io.dasdae.utils", "_decode_attr_value")?;
-    let Ok(mut decoded) = decode.call((&attrs, key, v), Some(&kwargs)) else {
+    let Some(mut decoded) = passed(py, decode.call((&attrs, key, v), Some(&kwargs)))? else {
         return Ok(None);
     };
     let np = crate::convert::numpy(py)?;
     if decoded.is_instance(&np.getattr("ndarray")?)? && decoded.getattr("shape")?.len()? == 0 {
         decoded = np.getattr("atleast_1d")?.call1((decoded,))?.get_item(0)?;
     }
-    Ok(python!(py, "dascore.utils.misc", "unbyte")?
-        .call1((decoded,))
-        .ok())
+    passed(
+        py,
+        python!(py, "dascore.utils.misc", "unbyte")?.call1((decoded,)),
+    )
 }

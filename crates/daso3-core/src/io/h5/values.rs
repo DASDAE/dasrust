@@ -306,9 +306,11 @@ pub fn standard(raw: &[u8]) -> bool {
     match class {
         // fixed-point and bitfield: bit offset, bit precision
         0 | 4 => field(8, 2) == Some(0) && field(10, 2) == Some(size * 8),
-        // floating point: IEEE single or double, implied leading bit
+        // floating point: IEEE single or double, implied leading bit, in
+        // little- or big-endian order (bit 6 set is VAX order, or reserved)
         1 => {
             let bits = (raw[1] as u32) | (raw[2] as u32) << 8 | (raw[3] as u32) << 16;
+            let ordered = bits & 0x40 == 0;
             let normalized = (bits >> 4) & 0b11 == 2;
             let sign = (bits >> 8) & 0xff;
             let layout = (
@@ -347,7 +349,7 @@ pub fn standard(raw: &[u8]) -> bool {
                 }
                 _ => false,
             };
-            ieee && normalized && sign as u64 == size * 8 - 1
+            ieee && ordered && normalized && sign as u64 == size * 8 - 1
         }
         // enumeration: the base type follows the properties' start
         8 => standard(&raw[8..]),

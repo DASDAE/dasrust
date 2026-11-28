@@ -319,15 +319,15 @@ fn chunked(
         // a compressed chunk a read cuts through is kept for the reads that
         // take the rest of it
         let shared = !stored.filters.is_empty() && taking < inside;
-        let held;
+        let (kept, own);
         let decoded: &[u8] = if shared {
-            held = info.chunked.cut(&chunk.offsets, chunk_bytes, decode)?;
+            kept = info.chunked.cut(&chunk.offsets, chunk_bytes, decode)?;
             info.chunked
                 .taken(&chunk.offsets, taking, inside, chunk_bytes);
-            &held
+            &kept
         } else {
-            held = std::sync::Arc::new(decode()?);
-            &held
+            own = decode()?;
+            &own
         };
         let lo: Vec<u64> = chunk
             .offsets

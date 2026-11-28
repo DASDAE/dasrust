@@ -31,8 +31,7 @@ const T1_DATASETS: [&str; 4] = ["Distance", "DistanceSignal", "Temperature", "Ti
 /// A1: every member of every instrument a source with the expected
 /// attributes; the last stated `Version` (major part) sets the version.
 pub fn a1(file: &File) -> D<Answer> {
-    let mut insts = root_members(file)?;
-    insts.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    let insts = root_members(file)?;
     if insts.is_empty() {
         return Ok(Answer::No);
     }
@@ -70,11 +69,15 @@ pub fn a1(file: &File) -> D<Answer> {
             version = first.clone();
         }
     }
-    if !is_febus || version.is_empty() {
+    if !is_febus {
         return Ok(Answer::No);
     }
+    // which version comes last turns on the order a set iterates in
     if ambiguous {
         return ask("sources stating different versions");
+    }
+    if version.is_empty() {
+        return Ok(Answer::No);
     }
     Ok(Answer::Claim(version))
 }

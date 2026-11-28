@@ -194,7 +194,7 @@ pub fn timestamp(text: &str) -> Result<i64> {
             let body = &z[1..];
             let (zh, zm) = match body.len() {
                 5 if body.as_bytes()[2] == b':' => (&body[..2], &body[3..]),
-                4 => body.split_at(2),
+                4 => body.split_at_checked(2).ok_or_else(bad)?,
                 2 => (body, "00"),
                 _ => return Err(bad()),
             };
@@ -281,6 +281,7 @@ mod tests {
             "2020-01-01T00:00:00.",
             "2020-01-01T00:00:00z",
             "2020-1-01T00:00:00",
+            "2020-01-01T00:00:00+१a",
         ] {
             assert!(timestamp(declined).is_err(), "{declined}");
         }

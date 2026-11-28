@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use daso3_core::io::h5::{Decline, Elem, File, Kind, Value, read};
+use daso3_core::io::h5::{Decline, Elem, File, Kind, Value, bytes_of, read};
 use daso3_core::values::Prim;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
@@ -60,6 +60,9 @@ pub fn h5_dump<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyAny
     };
     let out = PyDict::new(py);
     let mut todo = vec!["/".to_string()];
+    // a group reached again through a hard link is listed, its members not
+    // walked again
+    let mut opened = std::collections::HashSet::new();
     while let Some(at) = todo.pop() {
         let entry = PyDict::new(py);
         let obj = match file.obj(&at) {
@@ -89,7 +92,7 @@ pub fn h5_dump<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyAny
                 entry.set_item("ordered", *ordered)?;
                 let names: Vec<&str> = members.iter().map(|m| m.0.as_str()).collect();
                 entry.set_item("members", &names)?;
-                if links.is_none() {
+                if links.is_none() && opened.insert(obj.address) {
                     let base = if at == "/" { "" } else { at.as_str() };
                     todo.extend(names.iter().rev().map(|n| format!("{base}/{n}")));
                 }
@@ -137,6 +140,7 @@ pub fn h5_window<'py>(
     name: &str,
     windows: Vec<(u64, u64)>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let shape: Vec<u64> = windows.iter().map(|(a, z)| z.saturating_sub(*a)).collect();
     let read = py.detach(|| -> Result<_, Decline> {
         let file = File::open(&path)?
             .filter(File::is_hdf5)
@@ -148,8 +152,20 @@ pub fn h5_window<'py>(
         let Elem::Num(num, _) = info.elem else {
             return Err(Decline::new("not numbers"));
         };
-        let count: u64 = windows.iter().map(|(a, z)| z.saturating_sub(*a)).product();
-        let mut out = vec![0u8; count as usize * num.size()];
+        // a window past the stored extent is declined before its buffer is made
+        let inside = windows.len() == info.shape.len()
+            && windows
+                .iter()
+                .zip(&info.shape)
+                .all(|((a, z), n)| a <= z && z <= n);
+        if !inside {
+            return Err(Decline::new("a window past the stored extent"));
+        }
+        let size = bytes_of(&shape, num.size())?;
+        let mut out = Vec::new();
+        let refused = |_| Decline::new("a window past what memory holds");
+        out.try_reserve_exact(size).map_err(refused)?;
+        out.resize(size, 0);
         read::window(&file, ds, info, &windows, &mut out)?;
         Ok((out, Elem::Num(num, false).descr()))
     });
@@ -157,7 +173,6 @@ pub fn h5_window<'py>(
         Ok(x) => x,
         Err(why) => return Ok(why.0.into_pyobject(py)?.into_any()),
     };
-    let shape: Vec<u64> = windows.iter().map(|(a, z)| z.saturating_sub(*a)).collect();
     numpy(py)?
         .getattr("frombuffer")?
         .call1((PyBytes::new(py, &bytes), descr))?

@@ -43,6 +43,17 @@ pub fn holding<'py, T>(
     Ok((out?, held))
 }
 
+/// What a validation gave, or None where it raised: dascore's reader
+/// raises there too, its error its own. An interrupt or an exit is no
+/// failure to validate, and is raised.
+pub fn passed<T>(py: Python<'_>, made: PyResult<T>) -> PyResult<Option<T>> {
+    match made {
+        Ok(x) => Ok(Some(x)),
+        Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Give held warnings, in order.
 pub fn give(py: Python<'_>, held: &Warnings) -> PyResult<()> {
     let warn = python!(py, "warnings", "warn")?;
@@ -169,7 +180,7 @@ impl Classes {
                 let models = adapter.call_method1("validate_python", (payloads,))?;
                 dumped(&adapter.call_method1("dump_python", (models,))?)
             };
-            if let Ok((dumps, held)) = holding(py, validated) {
+            if let Some((dumps, held)) = passed(py, holding(py, validated))? {
                 let mut out: Vec<_> = dumps.into_iter().map(|d| Some((d, vec![]))).collect();
                 // the warnings all of them gave, held with the first
                 if let Some(Some((_, first))) = out.first_mut() {
@@ -185,7 +196,7 @@ impl Classes {
                     let made = super::meta::made(cls, make, p)?;
                     Ok(made.call_method0("model_dump")?.cast_into::<PyDict>()?)
                 };
-                Ok(holding(py, one).ok())
+                passed(py, holding(py, one))
             })
             .collect()
     }

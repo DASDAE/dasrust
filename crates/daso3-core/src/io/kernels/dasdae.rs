@@ -415,7 +415,11 @@ fn first_sample(node: &Obj) -> Result<Num> {
         return declined("an empty node");
     };
     Ok(match time_view(&node.attrs)? {
-        Some(ty) if num.size() == 8 && !big => Num::Time(first.int_value().unwrap_or(0) as i64, ty),
+        // its stored bits viewed as nanoseconds, as numpy views them
+        Some(ty) if num.size() == 8 && !big => {
+            let bits: [u8; 8] = raw[..8].try_into().expect("a sample of eight bytes");
+            Num::Time(i64::from_le_bytes(bits), ty)
+        }
         Some(_) => return declined("times not stored as native int64"),
         None => first,
     })

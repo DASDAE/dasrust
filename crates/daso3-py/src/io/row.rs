@@ -12,7 +12,7 @@ use std::path::Path;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::attrs::{give, holding};
+use super::attrs::{give, holding, passed};
 use super::{eligible, fiberio, ingest, kernel_io, meta, stamp};
 use crate::lazy::LazyArray;
 use crate::manager::Manager;
@@ -179,7 +179,7 @@ fn read<'py>(
             .map(|p| meta::made(&p.class, p.make, &p.payload));
         made.collect::<PyResult<Vec<_>>>()
     });
-    let Ok((mut validated, warned)) = validated else {
+    let Some((mut validated, warned)) = passed(py, validated)? else {
         return Ok(None);
     };
     give(py, &held)?;

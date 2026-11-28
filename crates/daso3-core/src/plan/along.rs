@@ -10,7 +10,7 @@ use arrow_array::Array;
 
 use super::lattice::{Label, Lattice};
 use crate::coords::float_grid::FloatGrid;
-use crate::error::{Error, Result};
+use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, Family, Relation, Texts};
 use crate::values::text::py_repr;
@@ -203,6 +203,19 @@ pub fn usable(
     dim_label: &str,
     operation: &str,
 ) -> Result<Vec<usize>> {
+    // dascore's planning frame reads text bounds as no dtype of numpy's
+    if rows
+        .iter()
+        .any(|&i| read.is_dim[i] && read.row_family[i] == Some(Family::Str))
+    {
+        return Err(Error::text(
+            Kind::Type,
+            format!(
+                "{operation} along text labels ({}) is not supported",
+                py_repr(&read.name)
+            ),
+        ));
+    }
     let n = rel.len();
     let null: Vec<bool> = (0..n).map(|i| read.env[i].is_none()).collect();
     let not_dim: Vec<bool> = (0..n).map(|i| !read.is_dim[i]).collect();
@@ -545,10 +558,9 @@ pub fn lattice<T: Label>(
                 && g.den > 1
                 && on
             {
-                // a descending grid's first label is its last position's
                 stride[k] = g.num.abs();
                 den[k] = g.den;
-                phase[k] = (g.num.min(0) * (g.count - 1) + g.phase).rem_euclid(g.den);
+                phase[k] = g.first_phase();
             }
         }
         Lattice::new(base, stride, den, phase, width)

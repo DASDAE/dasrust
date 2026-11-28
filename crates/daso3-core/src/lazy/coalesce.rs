@@ -42,13 +42,13 @@ pub fn coalesce(block: &Block) -> Option<Block> {
             if !alike(m) {
                 return None;
             }
-            let differs: Vec<usize> = (0..ndim)
-                .filter(|&x| {
-                    block.out_start(m)[x] != block.out_start(m - 1)[x]
-                        || block.out_stop(m)[x] != block.out_stop(m - 1)[x]
-                })
-                .collect();
-            let [x] = differs[..] else { return None };
+            let mut differs = (0..ndim).filter(|&x| {
+                block.out_start(m)[x] != block.out_start(m - 1)[x]
+                    || block.out_stop(m)[x] != block.out_stop(m - 1)[x]
+            });
+            let (Some(x), None) = (differs.next(), differs.next()) else {
+                return None;
+            };
             let meets =
                 block.src_axis(m)[x] >= 0 && block.out_start(m)[x] == block.out_stop(m - 1)[x];
             meets.then_some(x)

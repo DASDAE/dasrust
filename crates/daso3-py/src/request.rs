@@ -270,7 +270,14 @@ pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
         )),
         None => None,
     };
-    let float = match get("grid_count")?.extract::<Option<i64>>()? {
+    let len: Option<usize> = get("len")?.extract()?;
+    // a float grid rebuilds only with its length (`to_coord`), its terms
+    // not read without one
+    let count = match len {
+        Some(_) => get("grid_count")?.extract::<Option<i64>>()?,
+        None => None,
+    };
+    let float = match count {
         Some(count) => Some(FloatTerms {
             origin: get("grid_origin")?.extract()?,
             step: get("grid_step")?.extract()?,
@@ -286,7 +293,7 @@ pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
         max: end("max")?,
         step,
         dtype: dtype.map(|d| d.dtype),
-        len: get("len")?.extract()?,
+        len,
         terms,
         float,
         units: edge::units(&get("units")?)?,

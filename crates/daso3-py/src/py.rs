@@ -82,8 +82,18 @@ pub fn slice_all(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     slice_out(py, Slice::ALL)
 }
 
-/// A Python slice's ends as positions (`operator.index` of each): None is
-/// open, and `...` too where `dots`.
+/// A Python int as a position, held within an i64 past it: no length
+/// reaches the limit, so a slice clips either alike.
+pub fn held_index(int: &Bound<'_, PyAny>) -> PyResult<i64> {
+    match int.extract() {
+        Ok(v) => Ok(v),
+        Err(_) if int.lt(0)? => Ok(i64::MIN + 1),
+        Err(_) => Ok(i64::MAX),
+    }
+}
+
+/// A Python slice's ends as positions (`operator.index` of each, held
+/// within an i64): None is open, and `...` too where `dots`.
 pub fn slice_in(value: &Bound<'_, PyAny>, dots: bool) -> PyResult<Slice> {
     let end = |name: &str| -> PyResult<Option<i64>> {
         let x = value.getattr(name)?;
@@ -91,7 +101,7 @@ pub fn slice_in(value: &Bound<'_, PyAny>, dots: bool) -> PyResult<Slice> {
             return Ok(None);
         }
         let index = python!(value.py(), "operator", "index")?;
-        index.call1((x,))?.extract().map(Some)
+        held_index(&index.call1((x,))?).map(Some)
     };
     Ok(Slice {
         start: end("start")?,

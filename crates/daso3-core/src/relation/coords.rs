@@ -246,7 +246,7 @@ impl CoordCol {
         CoordCol {
             name,
             family,
-            def: UInt32Array::from(def.clone()),
+            def: UInt32Array::from(def),
             dims: strings(dims),
             dtype: strings(dtype),
             units: strings(held.iter().map(|d| d.and_then(|d| d.units.clone()))),

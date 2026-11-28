@@ -41,12 +41,13 @@ pub fn stepless_rows(
                 || def.runs.len() > 1
                 || runs.get(&i).is_some_and(|r| r.len() > 1);
             let read = structural && stepless && !(cut && several);
-            if read && col.lo.get(i).is_some() && !out.contains(&i) {
+            if read && col.lo.get(i).is_some() {
                 out.push(i);
             }
         }
     }
     out.sort_unstable();
+    out.dedup();
     out
 }
 
@@ -144,7 +145,8 @@ pub fn placed<T: Label>(held: &Held<T>, first: T, start: T, end: T) -> Option<(T
 /// step of the patch that loads (`_inferred_steps`): each member's labels
 /// from `lo` to `hi`, in the order they load, joined.
 pub fn inferred_step<T: Label>(members: &[(&Held<T>, T, T)], time: bool) -> Option<Bound> {
-    let dtype = members.first()?.0.dtype.clone();
+    // joined as numpy joins them, in the dtype their dtypes promote to
+    let dtype = DType::promote_all(members.iter().map(|(held, ..)| &held.dtype))?;
     let mut values = vec![];
     for (held, lo, hi) in members {
         let inside = held.stored.iter().filter(|(v, _)| lo <= v && v <= hi);

@@ -70,10 +70,9 @@ fn holds_none(rel: &Relation, col: &CoordCol, i: usize) -> bool {
             }
             let (mut stride, mut den, mut phase) = (width as i64, 1, 0);
             if let Some(g) = def.grid().filter(|g| g.den > 1) {
-                // a descending grid's first label is its last position's
                 stride = g.num.abs();
                 den = g.den;
-                phase = (g.num.min(0) * (g.count - 1) + g.phase).rem_euclid(g.den);
+                phase = g.first_phase();
             }
             let first = tick_label(lo, *base, stride.max(1), den, phase, false);
             let last = hi

@@ -10,6 +10,7 @@ use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
+use crate::values::NumError;
 use crate::values::text::{pd_time, py_float, py_repr};
 
 /// The numpy kind a dimension's envelopes are held in, which decides the
@@ -132,24 +133,42 @@ impl Cell {
         self.missing.len()
     }
 
-    /// The size of its `k`th gap, in ticks where its numbers are.
-    pub fn gap_size(&self, k: usize) -> (Option<i64>, f64) {
+    /// The size of its `k`th gap, in ticks where its numbers are: times
+    /// past an i64 refused as numpy refuses them, integers wrapped as it
+    /// wraps them.
+    pub fn gap_size(&self, k: usize) -> Result<(Option<i64>, f64)> {
         match (&self.gap_min, &self.gap_max) {
             (Labels::Ticks(a), Labels::Ticks(b)) => {
-                let size = b[k].wrapping_sub(a[k]);
-                (Some(size), size as f64)
+                let kind = match self.family {
+                    Family::Time => Some("datetime64"),
+                    Family::Dur => Some("timedelta64"),
+                    _ => None,
+                };
+                let size = match kind {
+                    Some(kind) => b[k].checked_sub(a[k]).ok_or(NumError::TimeArithmetic {
+                        op: "subtract",
+                        a: kind,
+                        b: kind,
+                    })?,
+                    None => b[k].wrapping_sub(a[k]),
+                };
+                Ok((Some(size), size as f64))
             }
-            (Labels::Floats(a), Labels::Floats(b)) => (None, b[k] - a[k]),
+            (Labels::Floats(a), Labels::Floats(b)) => Ok((None, b[k] - a[k])),
             _ => unreachable!("a cell's ends are of one kind"),
         }
     }
 
     /// Its gaps' total size in ticks, where its numbers are ticks.
-    pub fn tick_total(&self) -> Option<i64> {
+    pub fn tick_total(&self) -> Result<Option<i64>> {
         if !matches!(self.gap_min, Labels::Ticks(_)) {
-            return None;
+            return Ok(None);
         }
-        (0..self.gap_count()).try_fold(0i64, |sum, k| Some(sum.wrapping_add(self.gap_size(k).0?)))
+        let mut sum = 0i64;
+        for k in 0..self.gap_count() {
+            sum = sum.wrapping_add(self.gap_size(k)?.0.expect("ticks"));
+        }
+        Ok(Some(sum))
     }
 }
 
@@ -463,11 +482,10 @@ fn cells(
     });
     let mut out = vec![];
     for (group_id, &c) in order.iter().enumerate() {
-        let sub: Vec<usize> = members[c].clone();
         out.push(judge(
             read,
             &items,
-            &sub,
+            &members[c],
             &steps,
             at.max_shift,
             tolerances,

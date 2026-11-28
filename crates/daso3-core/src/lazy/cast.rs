@@ -266,12 +266,14 @@ pub fn constant_bytes(
     to: &CoordDType,
 ) -> Option<Vec<u8>> {
     let plan = Plan::new(dtype, via, to)?;
+    // a finite value past the float is numpy's to cast, under its errstate
+    let rounded = |x: f64, r: f64| (r.is_finite() || !x.is_finite()).then_some(Value::Float(r));
     let stored = match (value, plan.from.0) {
         (Num::Bool(b), Prim::Float(_)) => Value::Float(b as i64 as f64),
         (Num::Bool(b), _) => Value::Int(b as i128),
         (Num::PyInt(v), Prim::Int(t)) if t.holds(v) => Value::Int(v),
-        (Num::PyInt(v), Prim::Float(f)) => Value::Float(f.round(v as f64)),
-        (Num::PyFloat(x), Prim::Float(f)) => Value::Float(f.round(x)),
+        (Num::PyInt(v), Prim::Float(f)) => rounded(v as f64, f.round(v as f64))?,
+        (Num::PyFloat(x), Prim::Float(f)) => rounded(x, f.round(x))?,
         _ => return None,
     };
     let mut src = vec![0u8; plan.from_size()];

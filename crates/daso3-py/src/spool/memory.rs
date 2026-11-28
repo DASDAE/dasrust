@@ -256,6 +256,20 @@ pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
 }
 
 /// The base of a memory spool's patches: a row for each, in the order given.
+/// A patch's samples as its row states them: refused past an i64, as
+/// dascore's index refuses to store more.
+fn data_size(shape: &[usize]) -> PyResult<i64> {
+    let size = match shape.contains(&0) {
+        true => Some(0),
+        false => shape.iter().try_fold(1usize, |a, &n| a.checked_mul(n)),
+    };
+    size.and_then(|n| i64::try_from(n).ok()).ok_or_else(|| {
+        pyo3::exceptions::PyOverflowError::new_err(
+            "Python int too large to convert to SQLite INTEGER",
+        )
+    })
+}
+
 fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
     let order: Vec<(&Arc<str>, Bound<'_, PyAny>)> = live
         .given
@@ -309,7 +323,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
         fill.1.push(Some(key));
         fill.2.push(Some(dims.join(",")));
         fill.3.push(Some(dtype));
-        fill.4.push(Some(shape.iter().product::<usize>() as i64));
+        fill.4.push(Some(data_size(&shape)?));
         for entry in &inner.entries {
             let (def, family) = match &entry.coord {
                 Coord::Numeric(c) => {

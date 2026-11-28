@@ -337,6 +337,23 @@ pub fn all_finite<T: Sample>(array: &ArrayViewD<'_, T>) -> bool {
     }
 }
 
+/// Whether every sample's magnitude is below `limit` (a NaN is not), read
+/// as `all_finite` reads them; apart from it, which every kernel's check
+/// runs, so its loop stays as it measured.
+pub fn all_below<T: Sample>(array: &ArrayViewD<'_, T>, limit: T) -> bool {
+    let below = |values: &[T]| values.iter().fold(true, |all, x| all & (x.abs() < limit));
+    match array.as_slice_memory_order() {
+        Some(values) => {
+            let blocks = values.len().div_ceil(CHECKED);
+            let each = crate::pool::each(blocks, |b| {
+                below(&values[b * CHECKED..((b + 1) * CHECKED).min(values.len())])
+            });
+            each.into_iter().all(|x| x)
+        }
+        None => array.iter().all(|x| x.abs() < limit),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

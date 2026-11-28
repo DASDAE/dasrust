@@ -5,6 +5,7 @@
 use std::sync::Mutex;
 
 use pyo3::PyTraverseError;
+use pyo3::exceptions::PyValueError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 
@@ -16,6 +17,9 @@ use daso3_core::pool::locked;
 /// What a split has left to give.
 enum Left {
     Unstarted,
+    /// The first spool is being found, which a second caller may not wait
+    /// for, as a generator already executing refuses it.
+    Starting,
     Windows {
         ids: Vec<i64>,
         step: usize,
@@ -88,8 +92,18 @@ impl Split {
         let Some(spool) = self.spool.as_ref().map(|s| s.bind(py)) else {
             return Ok(None);
         };
-        let started = matches!(*locked(&self.left), Left::Unstarted);
-        if started {
+        let starting = {
+            let mut left = locked(&self.left);
+            match *left {
+                Left::Unstarted => {
+                    *left = Left::Starting;
+                    true
+                }
+                Left::Starting => return Err(PyValueError::new_err("generator already executing")),
+                _ => false,
+            }
+        };
+        if starting {
             let left = self.start(py, spool).inspect_err(|_| {
                 *locked(&self.left) = Left::Done;
             })?;

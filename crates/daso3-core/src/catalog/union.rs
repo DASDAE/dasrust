@@ -65,6 +65,7 @@ fn kept(parts: &[Part<'_>]) -> Vec<(Origin, String)> {
         let r = &part.rel.rows;
         // a part's rows of one source form one record
         let mut records: Vec<(String, Source)> = vec![];
+        let mut slot: HashMap<String, usize> = HashMap::new();
         for i in 0..part.rel.len() {
             let path = path_of(part, i);
             let stat = (
@@ -73,15 +74,13 @@ fn kept(parts: &[Part<'_>]) -> Vec<(Origin, String)> {
             );
             let key = r.source_patch_key.value(i).to_string();
             let origin = Origin { part: p, row: i };
-            match records.iter_mut().find(|(x, _)| *x == path) {
-                Some((_, s)) => s.patches.push((key, origin)),
-                None => records.push((
-                    path,
-                    Source {
-                        stat,
-                        patches: vec![(key, origin)],
-                    },
-                )),
+            match slot.get(&path) {
+                Some(&k) => records[k].1.patches.push((key, origin)),
+                None => {
+                    slot.insert(path.clone(), records.len());
+                    let patches = vec![(key, origin)];
+                    records.push((path, Source { stat, patches }));
+                }
             }
         }
         for (path, new) in records {

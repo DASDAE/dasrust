@@ -225,16 +225,22 @@ pub(super) fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>>
     } else {
         return Ok(None);
     };
+    // one saying too little to load (no dtype, or no window or extent an
+    // axis) is dascore's to refuse
     let path = source.getattr("path")?;
-    let dtype = source.getattr("dtype")?;
-    let text_kind = matches!(
-        dtype.getattr("kind")?.extract::<String>()?.as_str(),
-        "U" | "S"
-    );
     if source.getattr("filled")?.is_truthy()?
         || !path.is_instance_of::<pyo3::types::PyString>()
-        || text_kind
+        || !source.getattr("loadable")?.is_truthy()?
     {
+        return Ok(None);
+    }
+    let dtype = numpy(py)?
+        .getattr("dtype")?
+        .call1((source.getattr("dtype")?,))?;
+    if matches!(
+        dtype.getattr("kind")?.extract::<String>()?.as_str(),
+        "U" | "S"
+    ) {
         return Ok(None);
     }
     let text = |name: &str| -> PyResult<Arc<str>> {
@@ -245,6 +251,9 @@ pub(super) fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>>
     let shape: Vec<i64> = source.getattr("shape")?.extract()?;
     let windows: Vec<(i64, i64)> = source.getattr("windows")?.extract()?;
     let extent: Vec<i64> = source.getattr("extent")?.extract()?;
+    if extent.len() != shape.len() {
+        return Ok(None);
+    }
     let offsets: Vec<i64> = source.getattr("offsets")?.extract()?;
     let chunk_rows: i64 = source.getattr("chunk_rows")?.extract()?;
     let stat = match (

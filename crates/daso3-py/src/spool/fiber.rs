@@ -38,14 +38,18 @@ struct Placed<'py> {
 }
 
 impl<'py> Placed<'py> {
-    /// The rows `spool` presents, none a selection emptied, resolved.
-    fn of(spool: &Bound<'py, PyAny>, dim: &str) -> PyResult<Placed<'py>> {
+    /// The rows `spool` presents, none a selection emptied, resolved to
+    /// their contexts where `resolved`.
+    fn of(spool: &Bound<'py, PyAny>, dim: &str, resolved: bool) -> PyResult<Placed<'py>> {
         let py = spool.py();
         let s = state(spool)?;
         s.get().check(py)?;
         let (over, reads) = unemptied(py, &s, presented(py, &s, dim)?)?;
         reads.warn(py)?;
-        let contexts = resolution::contexts(spool, s.get(), &over.rel)?;
+        let contexts = match resolved {
+            true => resolution::contexts(spool, s.get(), &over.rel)?,
+            false => Answers::default(),
+        };
         Ok(Placed { s, over, contexts })
     }
 
@@ -161,7 +165,12 @@ impl<'py> Placed<'py> {
         }
         let policed = daso3_core::plan::chunk::policed(&rel, &self.over.cands, dim);
         let plan = core_windows::plan(&rel, dim, &cuts, policed);
-        let trimmed: HashSet<String> = cuts.iter().flatten().map(|_| dim.to_string()).collect();
+        let trimmed: HashSet<String> = cuts
+            .iter()
+            .any(Option::is_some)
+            .then(|| dim.to_string())
+            .into_iter()
+            .collect();
         let at = (&self.over, rows.as_slice());
         let with = Layer {
             stamps,
@@ -205,7 +214,7 @@ pub fn channels<'py>(
     judged: Option<&HashSet<i64>>,
 ) -> PyResult<(Bound<'py, PyAny>, usize)> {
     let py = spool.py();
-    let placed = Placed::of(spool, "distance")?;
+    let placed = Placed::of(spool, "distance", true)?;
     let n = placed.rel().len();
     if n == 0 {
         return Ok((spool.clone(), 0));
@@ -397,7 +406,7 @@ pub fn spool_expand_by<'py>(
         return Err(dascore(py, "InvalidSpoolQueryError", msg));
     }
     let module = py.import("dascore.core._spool_inventory")?;
-    let placed = Placed::of(spool, "distance")?;
+    let placed = Placed::of(spool, "distance", true)?;
     if stamp {
         module.call_method1("check_stampable", (name, placed.s.get().frame(py)?))?;
     }
@@ -510,7 +519,8 @@ pub fn spool_conform_to_inventory<'py>(
         .getattr("_check_inventory_policy")?
         .call1((spool, &policy, "conform_to_inventory"))?;
     let module = py.import("dascore.core._spool_inventory")?;
-    let placed = Placed::of(spool, "time")?;
+    // conformed by epochs alone, as dascore resolves no contexts for it
+    let placed = Placed::of(spool, "time", false)?;
     let n = placed.rel().len();
     let none = module.getattr("NO_EPOCHS")?;
     let epochs = resolution::asked(

@@ -681,7 +681,7 @@ impl Tracker {
     /// it: then each is cut to the samples both keep. A rider is unknown
     /// where the selection cut it but its labels can't be placed, or the
     /// selection couldn't be followed at all.
-    pub fn trim(&mut self, state: &mut State, selection: &Selection, riders: bool) {
+    pub fn trim(&mut self, state: &mut State, selection: &Selection) {
         if self.kept.is_empty() {
             return;
         }
@@ -722,7 +722,7 @@ impl Tracker {
             let lone = named.len() < 2;
             for name in &on {
                 let is_named = selection.names(name);
-                if (is_named && lone) || !(riders || is_named) {
+                if is_named && lone {
                     continue;
                 }
                 if !is_named && **name != *key {

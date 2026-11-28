@@ -207,10 +207,10 @@ fn seen(rel: &Relation, name: &str, families: &[Family], which: usize) -> Vec<Se
 /// the coordinate holds numbers, else the one kind its values hold, or
 /// objects for several or none.
 fn inferred(rel: &Relation, name: &str, families: &[Family], which: usize) -> Typed {
-    let held: Vec<Family> = (0..rel.len())
+    let mut held = (0..rel.len())
         .filter_map(|i| holder(rel, name, families, i).map(|c| c.family))
-        .collect();
-    if !held.is_empty() && held.iter().all(|f| *f == Family::Num) {
+        .peekable();
+    if held.peek().is_some() && held.all(|f| f == Family::Num) {
         return Typed::Float;
     }
     match seen(rel, name, families, which).as_slice() {

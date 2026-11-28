@@ -8,7 +8,7 @@
 //! them: a forked child, which has none of its parent's threads, is a
 //! worker and starts its own.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /// A lock taken, recovered where a thread panicked holding it: what it
@@ -42,13 +42,19 @@ pub fn alone<R>(f: impl FnOnce() -> R) -> R {
 
 /// Whether a kernel splits `n` items across the pool: past `PARALLEL`,
 /// outside a job kept to its thread, and where the pool has threads to
-/// split them across (rayon's own pool would take them otherwise).
+/// split them across, started (rayon's own pool would take them otherwise).
 pub fn splits(n: usize) -> bool {
-    n >= PARALLEL && !ALONE.get() && threads() > 1
+    #[cfg(not(target_family = "wasm"))]
+    let pooled = || threaded::parallel().is_some();
+    #[cfg(target_family = "wasm")]
+    let pooled = || threads() > 1;
+    n >= PARALLEL && !ALONE.get() && pooled()
 }
 
 static CHOSEN: AtomicUsize = AtomicUsize::new(0);
-static WORKER: AtomicBool = AtomicBool::new(false);
+/// The process told whether it is a worker and what it was told, a pid's
+/// high bits over the answer's low one: a child forked since is a worker.
+static WORKER: AtomicU64 = AtomicU64::new(0);
 /// The process the size was fixed in and the size, a pid's high bits over
 /// a size's low ones, zero before it is fixed: atomic, not locked, so a
 /// child forked while another thread reads it cannot wait on a lock no
@@ -68,7 +74,15 @@ pub fn set_threads(threads: Option<usize>) -> bool {
 
 /// Say that this process is a worker, which starts one thread by default.
 pub fn set_worker(worker: bool) {
-    WORKER.store(worker, Ordering::Relaxed);
+    WORKER.store(sized(std::process::id(), worker.into()), Ordering::Relaxed);
+}
+
+/// Whether this process is a worker: told so, or forked from the process
+/// that was told.
+fn is_worker() -> bool {
+    let told = WORKER.load(Ordering::Relaxed);
+    let pid = (told >> 32) as u32;
+    told & 1 == 1 || (pid != 0 && pid != std::process::id())
 }
 
 /// The size fixed in this process, if any; a size inherited through a fork
@@ -79,7 +93,7 @@ fn started() -> Option<usize> {
         0 => None,
         pid if pid == std::process::id() => Some((size & u64::from(u32::MAX)) as usize),
         _ => {
-            WORKER.store(true, Ordering::Relaxed);
+            set_worker(true);
             let _ = SIZE.compare_exchange(size, 0, Ordering::AcqRel, Ordering::Acquire);
             None
         }
@@ -115,7 +129,7 @@ fn size_for(chosen: Option<usize>) -> usize {
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0);
     let default = || {
-        if WORKER.load(Ordering::Relaxed) {
+        if is_worker() {
             1
         } else {
             std::thread::available_parallelism().map_or(1, usize::from)
@@ -343,6 +357,30 @@ mod tests {
             || std::thread::current().id() == calling
         ));
         threaded::REFUSE.set(false);
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn no_split_where_no_thread_starts() {
+        // a child, alone, so no other test starts the pool meanwhile
+        let pid = forked(|| {
+            set_threads(Some(2));
+            threaded::REFUSE.set(true);
+            threads() < 2 || !splits(2 * PARALLEL)
+        });
+        assert!(exits_well(pid));
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    fn a_child_forked_before_the_size_is_fixed_is_a_worker() {
+        set_worker(false);
+        let pid = forked(|| {
+            SIZE.store(0, Ordering::Release);
+            CHOSEN.store(0, Ordering::Relaxed);
+            std::env::var_os("DASO3_NUM_THREADS").is_some() || planned() == 1
+        });
+        assert!(exits_well(pid));
     }
 
     /// A child forked to run `f`, which leaves with `_exit`.

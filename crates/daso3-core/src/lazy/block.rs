@@ -204,8 +204,10 @@ impl Block {
             .find(|&a| (1..self.len()).all(|m| self.out_start(m)[a] >= self.out_stop(m - 1)[a]))
     }
 
-    /// The number of samples in the output.
-    pub fn size(&self) -> i64 {
-        self.shape.iter().product()
+    /// The number of samples in the output, counted past an i64.
+    pub fn size(&self) -> i128 {
+        self.shape
+            .iter()
+            .fold(1, |n, &x| n.saturating_mul(i128::from(x)))
     }
 }

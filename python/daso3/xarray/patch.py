@@ -52,8 +52,8 @@ def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     full = {k: v for k, v in manager.coord_map.items() if not v._partial}
     served = {
         name: index
-        for name in lazy_coords
-        if name in full and manager.dim_map[name] == (name,)
+        for name in full
+        if name in lazy_coords and manager.dim_map[name] == (name,)
         if (index := _lazy_index(name, full[name], held)) is not None
     }
     labels = {

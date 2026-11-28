@@ -163,6 +163,13 @@ impl<'a> Row<'a> {
         }))
     }
 
+    /// Whether the row's file is still what its row measured (the stat
+    /// check, as the fill makes it).
+    pub fn unchanged(&self, py: Python<'_>) -> PyResult<bool> {
+        let (mtime_ns, size) = (self.stat.mtime_ns, self.stat.size as i64);
+        super::indexed::unchanged(py, &self.path, mtime_ns, size)
+    }
+
     /// The row's id in its base.
     fn id(&self) -> i64 {
         self.rel.rows.patch_row.value(self.i)
@@ -251,9 +258,7 @@ pub fn patch<'py>(
     let Some(Made::Kept(template)) = runs.get(&row.run) else {
         return Ok(None);
     };
-    let unchanged =
-        super::indexed::unchanged(py, &row.path, row.stat.mtime_ns, row.stat.size as i64)?;
-    if !unchanged {
+    if !row.unchanged(py)? {
         return Ok(None);
     }
     match row::under(py, row.max_shift, || parts(py, &template, row, trim))? {

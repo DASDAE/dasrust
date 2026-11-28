@@ -412,11 +412,12 @@ fn templated<'a, 'py>(
             }
         }
     }
+    // a changed file loads as the patch route loads it, member by member
     let mut rows = vec![];
     for m in in_plan {
         match super::load::made_row(py, dir, rel, m.row)? {
-            Some(row) => rows.push(row),
-            None => return Ok(None),
+            Some(row) if row.unchanged(py)? => rows.push(row),
+            _ => return Ok(None),
         }
     }
     let runs = &parent.runs;

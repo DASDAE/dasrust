@@ -142,6 +142,20 @@ class Members:
     band: tuple | None = None
 
 
+def _marked(h5, k: int):
+    """Each array of a copy's samples moved by k, so each member's are its own."""
+
+    def mark(_, node):
+        if (
+            isinstance(node, h5py.Dataset)
+            and node.ndim > 1
+            and node.dtype.kind in "iuf"
+        ):
+            node[...] = node[()] + k
+
+    h5.visititems(mark)
+
+
 def _write_members(root: Path, name: str, edits=(), last=()) -> Members:
     """Three copies of a registry file, each after the one before, each
     edited by `edits` and the last by `last` too.
@@ -156,6 +170,7 @@ def _write_members(root: Path, name: str, edits=(), last=()) -> Members:
         with h5py.File(path, "a") as h5:
             for edit in (*SHIFTS.get(name, ()), *edits, *(last if k == 2 else ())):
                 edit(h5, ns * k)
+            _marked(h5, k)
         paths.append(path)
     folders = {}
     for lib in ("dascore", "again", "daso3"):
@@ -351,3 +366,23 @@ class TestLoaded:
         moved = members.folders["daso3"].rename(tmp_path / "moved")
         members.folders["daso3"] = moved
         _compared(members, monkeypatch, _merged(_query(members, "time")))
+
+    def test_changed_file(self, tmp_path, monkeypatch):
+        """A member's file rewritten after it was indexed and the next one's
+        removed: the output fails at the member the patch route meets first,
+        and iteration skips it.
+        """
+        members = _write_members(tmp_path, PRODML)
+        daso3.spool(members.folders["daso3"]).update(progress=None)
+        first, second = sorted(members.folders["daso3"].glob("*.h5"))[:2]
+        with h5py.File(first, "a") as h5:
+            day = 86_400 * 1_000_000_000
+            for edit in SHIFTS[PRODML][1:]:
+                edit(h5, day)
+        second.unlink()
+        view = _merged({"distance": (0, 100)})
+        with daso3.native_readers(False):
+            expected = run(view, _spool(daso3, members, "daso3"))
+        actual = run(view, _spool(daso3, members, "daso3"))
+        assert expected.error is None and "Skipping patch" in expected.warnings[0][1]
+        assert_same(expected, actual)

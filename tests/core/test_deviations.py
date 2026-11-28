@@ -496,6 +496,54 @@ class TestGlobs:
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
 
 
+class TestObjectTakes:
+    """Mixed object labels taken by position."""
+
+    @pytest.mark.parametrize("key", [[0, 2], [0, 1], np.array([0, 2])])
+    def test_returns_the_labels(self, key):
+        """daso3 keeps the labels taken, where dascore's bounds check raises
+        TypeError subtracting them.
+        """
+        labels = np.array([1, "a", None], dtype=object)
+        with pytest.raises(TypeError, match="unsupported operand"):
+            dascore.get_coord(data=labels)[key]
+        out = daso3.get_coord(data=labels)[key]
+        assert list(out.values) == list(labels[key])
+
+
+class TestCalendarBounds:
+    """Descending month labels selected at a bound of two months."""
+
+    def test_descending_months_keep_the_label(self):
+        """daso3 keeps the label equal to the bound, where dascore keeps none."""
+        labels = np.array([4, 2, 0], dtype="timedelta64[M]")
+        bound = np.timedelta64(1, "2M")
+
+        def selected(dc):
+            return list(dc.get_coord(data=labels).select((bound, bound))[0].values)
+
+        assert selected(daso3) == [np.timedelta64(2, "M")]
+        assert selected(dascore) == []
+
+
+class TestStepPastU64:
+    """A grid's Python-int step past u64."""
+
+    @pytest.mark.parametrize("step", [1 << 64, 1 << 70])
+    def test_refused_naming_int64(self, step):
+        """Both refuse a grid of two samples; dascore's text names object."""
+        for dc, kind in ((dascore, "object"), (daso3, "int64")):
+            with pytest.raises(ValidationError, match=f"exceeds the {kind} range"):
+                dc.get_coord(start=0, step=step, shape=(2,))
+
+    @pytest.mark.parametrize("step", [1 << 64, 1 << 70])
+    def test_one_sample_read(self, step):
+        """A grid of one sample reads its label, where dascore's raises."""
+        with pytest.raises(OverflowError, match="too large to convert"):
+            dascore.get_coord(start=0, step=step, shape=(1,)).values
+        assert list(daso3.get_coord(start=0, step=step, shape=(1,)).values) == [0]
+
+
 def _shifted_past_int8(dc):
     """int8 labels moved past int8 by `update(min=...)`."""
     coord = dc.core.get_coord(data=np.array([1, 5, 120], np.int8))

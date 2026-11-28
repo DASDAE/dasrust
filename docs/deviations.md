@@ -58,6 +58,24 @@ Tests: `tests/core/test_h2.py::TestLogged::test_float16_coordinates_hold_values_
 
 Test: `tests/core/test_h2.py::TestDatetimeEnds`.
 
+### Mixed object labels taken by position are kept
+
+`get_coord(data=np.array([1, "a", None], dtype=object))[[0, 2]]`, by a list or an array of positions, is the coordinate of the labels taken (`[1, None]`) in daso3; dascore's raises TypeError subtracting them ("unsupported operand type(s) for -: 'NoneType' and 'int'"), DASDAE/dascore#1778.
+
+Test: `tests/core/test_deviations.py::TestObjectTakes`.
+
+### Descending months keep the label at a two-month bound
+
+`get_coord(data=np.array([4, 2, 0], dtype="timedelta64[M]")).select((b, b))`, with `b = np.timedelta64(1, "2M")`, keeps the label equal to the bound (two months) in daso3 and none in dascore; ascending labels, and datetime64 labels either way, keep it in both (DASDAE/dascore#1777).
+
+Test: `tests/core/test_deviations.py::TestCalendarBounds`.
+
+### A grid's Python-int step past u64 is refused in other words
+
+`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where daso3's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in daso3 (R2b).
+
+Tests: `tests/core/test_deviations.py::TestStepPastU64`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -232,7 +250,7 @@ Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
 ### A patch of the lazy backend computes when an operation asks
 
-A spool set to the lazy backend (`set_backend("lazy")`) hands out daso3's lazy patches stating that backend, unread, as dascore's are, and `load` reads them onto the backend it computes on in both. An operation that computes data (`abs`, `pass_filter`, `mean`) reads such a patch and gives a patch in memory of the backend computed on, where dascore's records the step lazily, keeping the lazy backend, or refuses one it cannot run lazily with `LazyOperationError` unless its `numpy_fallback` setting allows the read. A spool's `stack` of such patches reads them too, where dascore's refuses (CP1). Windows (`select`) stay lazy in both. Its `data` are the values, read once, where dascore's lazy patch's are its lazy array, unread; daso3's lazy array stays in `_data`. Computing lazily is phase K's (`docs/design/processing-compat.md` §5).
+A spool set to the lazy backend (`set_backend("lazy")`) hands out daso3's lazy patches stating that backend, unread, as dascore's are, and `load` reads them onto the backend it computes on in both. An operation that computes data (`abs`, `pass_filter`, `mean`) reads such a patch and gives a patch in memory of the backend computed on, where dascore's records the step lazily, keeping the lazy backend, or refuses one it cannot run lazily with `LazyOperationError` unless its `numpy_fallback` setting allows the read. A spool's `stack` of such patches reads them too, where dascore's refuses (CP1), and so does a fill across a gap (`fill_gaps`), where dascore's raises `LazyOperationError` ("This fill cannot stay lazy") unless `numpy_fallback` allows the read: daso3's rows are lazy on every backend, so a fill reads by what it fills, not by the backend (R2c); one with no gap stays lazy in both. Windows (`select`) stay lazy in both. Its `data` are the values, read once, where dascore's lazy patch's are its lazy array, unread; daso3's lazy array stays in `_data`. Computing lazily is phase K's (`docs/design/processing-compat.md` §5).
 
 A `lazy[daso3]` patch with the engine's steps chained on it, set to a lazy backend computing elsewhere (`"lazy"`, `"lazy[jax]"`), runs its chain then and is a patch in memory of the backend computed on, where dascore's lazy patch keeps its pending steps: daso3's lazy array holds stored windows, not the engine's steps (H3, for Derrick).
 

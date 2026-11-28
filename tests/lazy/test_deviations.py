@@ -138,6 +138,34 @@ class TestLazyBackend:
         loaded = dascore.spool([theirs.load()] * 2).stack()
         assert_same(run(lambda: loaded), run(lambda: daso3.spool([ours] * 2).stack()))
 
+    def test_fill_reads_it(self, tmp_path):
+        """A fill across a gap reads, where dascore's refuses to; one with
+        no gap stays lazy in both.
+        """
+        second = np.timedelta64(1, "s")
+        time = np.datetime64("2024-01-01", "ns") + np.arange(10) * second
+        spools = []
+        for dc in (daso3, dascore):
+            folder = tmp_path / dc.__name__
+            folder.mkdir()
+            for k, offset in enumerate((0, 20)):
+                coords = {"distance": np.arange(3.0), "time": time + offset * second}
+                patch = dascore.Patch(
+                    data=np.ones((3, 10)), coords=coords, dims=("distance", "time")
+                )
+                patch.io.write(folder / f"p{k}.h5", "DASDAE")
+            spools.append(dc.spool(folder).update(progress=None).set_backend("lazy"))
+        ours, theirs = spools
+        with pytest.raises(LazyOperationError, match="fill cannot stay lazy"):
+            list(theirs.fill_gaps(time=None))
+        (filled,) = ours.fill_gaps(time=None)
+        assert filled.backend == NumpyBackend()
+        assert filled.coords.get_coord("time").shape == (30,)
+        early = (time[0], time[5])
+        for spool in (ours, theirs):
+            (kept,) = spool.select(time=early).fill_gaps(time=None)
+            assert kept.backend == LazyBackend()
+
     def test_data_reads_it(self):
         """Its data are the values read, where dascore's are its lazy array."""
         path = fetch("example_dasdae_event_1.h5")

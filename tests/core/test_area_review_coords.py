@@ -26,6 +26,49 @@ class TestTimeUnits:
         both(select)
 
 
+class TestObjectReductions:
+    """An object coordinate's extremes and order are numpy's, as dascore's are."""
+
+    LABELS = (
+        [3, 1, 2],
+        [1, 2, 3],
+        [3.0, 2.0, 1.0],
+        [1.5, float("nan"), 0.5],
+        [1, "a", None],
+        [None, 2, 1],
+        ["b", "a"],
+        [5],
+    )
+
+    @pytest.mark.parametrize("labels", LABELS)
+    def test_reductions(self, labels):
+        """min, max, sorted and reverse_sorted, or numpy's TypeError."""
+
+        def reduced(dc):
+            coord = dc.get_coord(data=np.array(labels, dtype=object))
+            out = []
+            for name in ("min", "max", "sorted", "reverse_sorted"):
+                try:
+                    value = getattr(coord, name)
+                    out.append(value() if callable(value) else value)
+                except TypeError as error:
+                    out.append(type(error))
+            return out
+
+        both(reduced)
+
+    def test_two_dimensions(self):
+        """Labels on two dimensions reduce over every label."""
+        labels = np.array([[3, 1], [2, 5]], dtype=object)
+        both(lambda dc: dc.get_coord(data=labels, dims=("a", "b")).min())
+
+    def test_float16_still_refused(self):
+        """Other values-only dtypes keep their refusal (a deviation)."""
+        coord = daso3.get_coord(data=np.array([2.0, 1.0], dtype=np.float16))
+        with pytest.raises(NotImplementedError, match="float16"):
+            coord.min()
+
+
 class TestTextOther:
     """A numeric coordinate compares with a text one as dascore's do."""
 

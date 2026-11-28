@@ -9,7 +9,7 @@ use daso3_core::coords::request::{self, Reduce, Sorted};
 use daso3_core::coords::select::{self, Bound as End, Chosen, Indexer};
 use daso3_core::coords::{change, query, seams, units};
 use daso3_core::error::{Arg, Error, Kind};
-use daso3_core::values::{Column, Num};
+use daso3_core::values::{Column, DType, Num};
 use pyo3::exceptions::{PyIndexError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -70,6 +70,12 @@ impl Coord {
             units: PyOnceLock::new(),
             twin: Twin::default(),
         }
+    }
+
+    /// Whether the labels are Python objects, which dascore's coordinate
+    /// orders and reduces through numpy: its twin answers for them.
+    fn objects(&self) -> bool {
+        matches!(self.inner.num_dtype(), DType::Opaque(o) if o.kind == 'O')
     }
 
     /// An engine call on this coordinate (see `engine`).
@@ -610,12 +616,18 @@ impl Coord {
     /// Whether the labels ascend.
     #[getter]
     fn sorted(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        if slf.get().objects() {
+            return Coord::twin(slf)?.getattr("sorted")?.extract();
+        }
         Coord::call(slf, |c| c.sorted())
     }
 
     /// Whether the labels descend.
     #[getter]
     fn reverse_sorted(slf: &Bound<'_, Self>) -> PyResult<bool> {
+        if slf.get().objects() {
+            return Coord::twin(slf)?.getattr("reverse_sorted")?.extract();
+        }
         Coord::call(slf, |c| c.reverse_sorted())
     }
 
@@ -706,11 +718,17 @@ impl Coord {
 
     /// The least label.
     fn min<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        if slf.get().objects() {
+            return Coord::twin(slf)?.call_method0("min");
+        }
         num_out(slf.py(), Coord::call(slf, |c| c.min())?)
     }
 
     /// The greatest label.
     fn max<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        if slf.get().objects() {
+            return Coord::twin(slf)?.call_method0("max");
+        }
         num_out(slf.py(), Coord::call(slf, |c| c.max())?)
     }
 

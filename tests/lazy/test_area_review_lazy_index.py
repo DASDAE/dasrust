@@ -91,10 +91,8 @@ class TestLazyIndex:
             coords = {"time": np.arange(3.0), "label": ("time", labels)}
             return dc.get_coord_manager(coords, dims=("time",)).isel(time=key)[0]
 
-        for key in range(2):
+        for key in range(3):
             both(call, key)
-        # None stays an object, whose min daso3 refuses with another class
-        assert run(call, daso3, 2).value.get_coord("label").values == np.array(None)
 
     @pytest.mark.parametrize(
         "selector",

@@ -20,6 +20,25 @@ pub struct Bytes {
     _held: Buffer,
 }
 
+/// Whether an object holds bytes the engine owns, which nothing writes: an
+/// engine buffer, or a daso3 array.
+pub fn engine_owned(owner: &Bound<'_, PyAny>) -> bool {
+    owner.is_instance_of::<Bytes>() || owner.is_instance_of::<crate::array::Array>()
+}
+
+/// Whether an array's bytes are the engine's: read-only numpy arrays down
+/// to an engine buffer or a daso3 array (a view numpy cannot make writable).
+pub fn of_engine(array: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let mut base = array.getattr("base")?;
+    while base.cast::<PyUntypedArray>().is_ok() {
+        if base.getattr("flags")?.getattr("writeable")?.is_truthy()? {
+            return Ok(false);
+        }
+        base = base.getattr("base")?;
+    }
+    Ok(engine_owned(&base))
+}
+
 /// A read-only array of `descr` over a buffer's bytes, its first element
 /// `offset` bytes in, with this shape and these byte strides; refused
 /// where an element would lie outside the buffer.

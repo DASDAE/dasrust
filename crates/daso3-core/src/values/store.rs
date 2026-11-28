@@ -10,7 +10,7 @@ use crate::ids::{Json, hash_array};
 
 /// Immutable bytes a store reads: its own copy, or a buffer it borrows (a
 /// read-only numpy array the bindings keep alive, which they can ask back
-/// for through `as_any`), so converting labels that already have an id
+/// for through `as_any`), so converting labels the engine already holds
 /// copies nothing.
 ///
 /// # Safety

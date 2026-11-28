@@ -31,7 +31,10 @@ pub fn numpy(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
         .map(|m| m.bind(py))
 }
 
-/// Read-only numpy bytes a store borrows; the array stays alive with it.
+/// Read-only numpy bytes a store borrows, which nothing writes: a copy
+/// only the holder holds, a view of the engine's own bytes, or objects,
+/// whose bytes the engine never reads (`store_borrow`). The array stays
+/// alive with it.
 pub struct Holder {
     pub array: Py<PyAny>,
     ptr: *const u8,
@@ -43,8 +46,8 @@ pub struct Holder {
 unsafe impl Send for Holder {}
 unsafe impl Sync for Holder {}
 
-// SAFETY: the array is C-contiguous and read-only, and `array` keeps it
-// alive at its address.
+// SAFETY: the array is C-contiguous and read-only, its bytes written by
+// nothing (see `Holder`), and `array` keeps it alive at its address.
 unsafe impl Held for Holder {
     fn bytes(&self) -> &[u8] {
         // The array is C-contiguous, read-only and kept alive by `array`.
@@ -122,11 +125,15 @@ pub fn store_copy(array: &Bound<'_, PyAny>) -> PyResult<Arc<Store>> {
     store_held(&copy, None)
 }
 
-/// A store borrowing a read-only array, under an id taken on trust, or
-/// copying it where it is not C-contiguous.
+/// A store borrowing an array whose bytes nothing can write, under an id
+/// taken on trust: C-contiguous labels the engine owns, or objects, whose
+/// bytes the engine never reads. Any other is copied, as a store's cached
+/// order, extremes and id rest on its labels.
 pub fn store_borrow(array: &Bound<'_, PyAny>, id: &str) -> PyResult<Arc<Store>> {
     let (_, _, _, writeable) = layout(array)?;
-    if array.cast::<PyUntypedArray>()?.is_c_contiguous() && !writeable {
+    let held = array.cast::<PyUntypedArray>()?;
+    let owned = held.dtype().has_object() || crate::buffer::of_engine(array)?;
+    if held.is_c_contiguous() && !writeable && owned {
         return store_held(array, Some(id));
     }
     // ndarray.copy is C-ordered and, unlike ascontiguousarray, keeps a 0-d shape

@@ -4,10 +4,8 @@
 //! plain read and its filters (deflate, shuffle, Fletcher-32) undone here;
 //! anything else is read whole by the crate.
 
-use hdf5_reader::messages::layout::DataLayout;
-
 use super::File;
-use super::layout::{self, Chunk};
+use super::layout::{self, Chunk, Chunking, Stored};
 use super::tree::DsInfo;
 use super::values::Elem;
 use super::{Decline, Result, bytes_of};
@@ -37,9 +35,6 @@ fn copy_region(
     item: usize,
 ) {
     let n = count.len();
-    if count.contains(&0) {
-        return;
-    }
     let strides = |shape: &[u64]| {
         let mut out = vec![item; n];
         for a in (0..n.saturating_sub(1)).rev() {
@@ -109,9 +104,11 @@ fn read_window(
         let read_at = |buf: &mut [u8], at: u64| file.read_at(buf, at);
         by_offsets(read_at, layout, &info.shape, windows, item, out)
     } else {
-        match info.stored.as_ref().map(|s| &s.layout) {
-            Some(DataLayout::Chunked { .. }) => chunked(file, ds, info, windows, &count, item, out),
-            _ => whole(ds, info, windows, &count, item, out),
+        match info.stored.as_ref().and_then(|s| Some((s, s.chunking()?))) {
+            Some((stored, chunking)) => {
+                chunked(file, ds, info, stored, chunking, windows, &count, item, out)
+            }
+            None => whole(ds, info, windows, &count, item, out),
         }
     };
     read?;
@@ -234,21 +231,20 @@ pub fn by_offsets(
 }
 
 /// Each chunk the window touches, read and decoded, then its part placed.
+#[expect(clippy::too_many_arguments)]
 fn chunked(
     file: &File,
     ds: &Dataset,
     info: &DsInfo,
+    stored: &Stored,
+    chunking: Chunking<'_>,
     windows: &[(u64, u64)],
     count: &[u64],
     item: usize,
     out: &mut [u8],
 ) -> Result<()> {
-    let stored = info.stored.as_ref().expect("a stored layout");
-    let DataLayout::Chunked { dims, .. } = &stored.layout else {
-        unreachable!("a chunked layout")
-    };
     let rank = info.shape.len();
-    let dims: Vec<u64> = dims.iter().take(rank).map(|x| *x as u64).collect();
+    let dims: Vec<u64> = chunking.dims.iter().take(rank).map(|x| *x as u64).collect();
     // a chunk of no extent along an axis, or of too few axes, chunks nothing
     if dims.len() != rank || dims.contains(&0) {
         return Err(Decline::new("chunks of no extent"));
@@ -262,7 +258,7 @@ fn chunked(
     };
     let all = info
         .chunked
-        .index(|| layout::chunks(file, ds, stored))
+        .index(|| layout::chunks(file, ds, chunking))
         .ok_or_else(|| Decline::new("a chunk index"))?;
     let found: Vec<&Chunk> = all.iter().filter(|c| touched(c)).collect();
     let needed: u64 = windows
@@ -395,6 +391,37 @@ mod tests {
             let read = window(&file, ds, info, &[(0, 1), (0, 2)], &mut out);
             assert!(read.is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn reads_of_text_or_past_a_failed_stretch_decline() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/wide_text.h5"
+        );
+        let file = File::open(std::path::Path::new(path)).unwrap().unwrap();
+        let obj = file.obj("/labels").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        assert!(window(&file, ds, info, &[(0, 1)], &mut [0u8; 1]).is_err());
+        // four rows, ten bytes of each read alone: the second read fails, and
+        // no stretch is read after it
+        let layout = Layout {
+            offsets: vec![0],
+            chunk_rows: 4,
+        };
+        let calls = std::cell::Cell::new(0);
+        let read_at = |buf: &mut [u8], _: u64| {
+            calls.set(calls.get() + 1);
+            buf.fill(1);
+            match calls.get() {
+                2 => Err(std::io::Error::other("gone")),
+                _ => Ok(()),
+            }
+        };
+        let mut out = vec![0u8; 40];
+        let windows = [(0, 4), (0, 10)];
+        assert!(by_offsets(read_at, &layout, &[4, 8192], &windows, 1, &mut out).is_err());
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

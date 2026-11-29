@@ -249,6 +249,12 @@ fn get(file: &File, name: &str) -> D<Option<Arc<Obj>>> {
     obj(file, &format!("/{name}"))
 }
 
+/// An object a listing or an earlier lookup found, by its path from the
+/// root.
+fn found(file: &File, path: &str) -> D<Arc<Obj>> {
+    Ok(obj(file, path)?.expect("an object already found"))
+}
+
 /// A group's member names (`set(group)`), None for a dataset.
 fn members(o: &Obj) -> D<Option<Vec<&str>>> {
     match o.members() {

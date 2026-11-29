@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::py::{str_unbyte, unbyte, unpack};
-use super::{Answer, D, ask, claim, get, has_all, members, obj, root, root_members};
+use super::{Answer, D, ask, claim, found, get, has_all, members, root, root_members};
 use crate::io::h5::{File, Value};
 
 const SOURCE_ATTRS: [&str; 4] = ["AmpliPower", "Hostname", "WholeExtent", "SamplingRate"];
@@ -39,9 +39,7 @@ pub fn a1(file: &File) -> D<Answer> {
     let mut version = String::from("1");
     let mut ambiguous = false;
     for inst in &insts {
-        let Some(o) = get(file, inst)? else {
-            return ask("a member not found");
-        };
+        let o = found(file, &format!("/{inst}"))?;
         // `keys()` of a dataset raises
         let Some(sources) = members(&o)? else {
             return Ok(Answer::No);
@@ -50,9 +48,7 @@ pub fn a1(file: &File) -> D<Answer> {
         // the last source stating a version in a set's order sets it
         let mut stated = BTreeSet::new();
         for source in &sources {
-            let Some(s) = obj(file, &format!("/{inst}/{source}"))? else {
-                return ask("a member not found");
-            };
+            let s = found(file, &format!("/{inst}/{source}"))?;
             if let Some(v) = s.attrs.get("Version") {
                 match unbyte(v)? {
                     Some(text) => {

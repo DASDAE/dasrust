@@ -190,11 +190,9 @@ fn patch_group(
     if dims.iter().any(|d| !names.contains(d.as_str())) {
         return declined("a dim without a coordinate");
     }
-    let Some(data) = data else {
+    // a member listed as a dataset is one
+    let Some((data, info)) = data.as_ref().and_then(|d| Some((d, d.info()?))) else {
         return declined("no data node");
-    };
-    let Some((_, info)) = data.dataset() else {
-        return declined("data is not a dataset");
     };
     let Elem::Num(num, big) = info.elem else {
         return declined("data of a type not read natively");
@@ -240,7 +238,7 @@ fn patch_group(
         attrs: attrs.clone(),
         dtype: dtype.name(),
         snapped: moved,
-        plain: layout_of(&data),
+        plain: layout_of(data),
     })
 }
 

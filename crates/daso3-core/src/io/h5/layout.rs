@@ -41,6 +41,34 @@ pub fn stored(file: &File, address: u64) -> Option<Stored> {
     })
 }
 
+/// The terms of a chunked layout: where its index lies, the chunk's dims,
+/// and how the index is kept.
+#[derive(Clone, Copy, Debug)]
+pub struct Chunking<'a> {
+    pub address: u64,
+    pub dims: &'a [u32],
+    pub indexing: &'a Option<ChunkIndexing>,
+}
+
+impl Stored {
+    /// The terms of a chunked layout; None for any other.
+    pub fn chunking(&self) -> Option<Chunking<'_>> {
+        match &self.layout {
+            DataLayout::Chunked {
+                address,
+                dims,
+                chunk_indexing,
+                ..
+            } => Some(Chunking {
+                address: *address,
+                dims,
+                indexing: chunk_indexing,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// One allocated chunk: its offset in the dataset, where it lies and how
 /// many bytes it takes there, and the filters it skips.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,17 +81,13 @@ pub struct Chunk {
 
 /// Each allocated chunk of a chunked dataset inside its extent, by offset;
 /// None where the index cannot be read.
-pub fn chunks(file: &File, ds: &Dataset, stored: &Stored) -> Option<Vec<Chunk>> {
-    let DataLayout::Chunked {
+pub fn chunks(file: &File, ds: &Dataset, chunking: Chunking<'_>) -> Option<Vec<Chunk>> {
+    let Chunking {
         address,
         dims,
-        chunk_indexing,
-        ..
-    } = &stored.layout
-    else {
-        return None;
-    };
-    if *address == file.undefined() {
+        indexing,
+    } = chunking;
+    if address == file.undefined() {
         return Some(vec![]);
     }
     let h5 = file.hdf5().ok()?;
@@ -72,11 +96,11 @@ pub fn chunks(file: &File, ds: &Dataset, stored: &Stored) -> Option<Vec<Chunk>> 
     let (os, ls) = (sb.offset_size, sb.length_size);
     let shape = ds.shape();
     let ndim = shape.len();
-    let entries: Vec<chunk_index::ChunkEntry> = match chunk_indexing {
+    let entries: Vec<chunk_index::ChunkEntry> = match indexing {
         None => {
             let leaves = btree_v1::collect_btree_v1_leaves_storage(
                 storage,
-                *address,
+                address,
                 os,
                 ls,
                 Some(ndim as u32),
@@ -106,14 +130,14 @@ pub fn chunks(file: &File, ds: &Dataset, stored: &Stored) -> Option<Vec<Chunk>> 
             filtered_size,
             filters,
         }) => vec![chunk_index::single_chunk_entry(
-            *address,
+            address,
             *filtered_size,
             *filters,
             ndim,
         )],
         Some(ChunkIndexing::BTreeV2) => chunk_index::collect_v2_chunk_entries_storage(
             storage,
-            *address,
+            address,
             os,
             ls,
             ndim as u32,
@@ -124,7 +148,7 @@ pub fn chunks(file: &File, ds: &Dataset, stored: &Stored) -> Option<Vec<Chunk>> 
         Some(ChunkIndexing::Implicit) => {
             let elem = ds.raw_element_size().ok()?;
             chunk_index::collect_implicit_chunk_entries(
-                *address,
+                address,
                 shape,
                 dims,
                 elem,
@@ -135,14 +159,14 @@ pub fn chunks(file: &File, ds: &Dataset, stored: &Stored) -> Option<Vec<Chunk>> 
         }
         Some(ChunkIndexing::FixedArray { .. }) => {
             fixed_array::collect_fixed_array_chunk_entries_storage(
-                storage, *address, os, ls, shape, dims, None,
+                storage, address, os, ls, shape, dims, None,
             )
             .ok()?
         }
         Some(ChunkIndexing::ExtensibleArray { .. }) => {
             extensible_array::collect_extensible_array_chunk_entries_storage(
                 storage,
-                *address,
+                address,
                 os,
                 ls,
                 shape,
@@ -186,7 +210,9 @@ pub fn plain(file: &File, ds: &Dataset, info: &DsInfo) -> Option<Layout> {
             offsets: vec![i64::try_from(*address).ok()?],
             chunk_rows: i64::try_from(shape[0]).ok()?,
         }),
-        DataLayout::Chunked { .. } => {
+        // chunks; any other layout has no rows plain reads find
+        _ => {
+            let chunking = stored.chunking()?;
             let chunks = info.chunks.as_ref()?;
             if chunks.len() != shape.len() || chunks[0] == 0 || chunks[1..] != shape[1..] {
                 return None;
@@ -195,7 +221,7 @@ pub fn plain(file: &File, ds: &Dataset, info: &DsInfo) -> Option<Layout> {
             if count > MAX_LAYOUT_CHUNKS {
                 return None;
             }
-            let found = info.chunked.index(|| self::chunks(file, ds, stored))?;
+            let found = info.chunked.index(|| self::chunks(file, ds, chunking))?;
             if found.len() as u64 != count {
                 return None;
             }
@@ -207,6 +233,5 @@ pub fn plain(file: &File, ds: &Dataset, info: &DsInfo) -> Option<Layout> {
                 chunk_rows: i64::try_from(chunks[0]).ok()?,
             })
         }
-        _ => None,
     }
 }

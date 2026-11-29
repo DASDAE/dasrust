@@ -1,7 +1,7 @@
 //! GDR (`dascore.io.gdr.utils_das._get_version`): the metadata and raw
 //! data standards the file states, looked up as a pair of text.
 
-use super::{Answer, D, ask, get, matches_structure};
+use super::{Answer, D, ask, found, matches_structure};
 use crate::io::h5::{File, Value};
 
 pub const STRUCTURE: [&str; 5] = [
@@ -18,9 +18,7 @@ pub fn detect(file: &File) -> D<Answer> {
     if !matches_structure(file, &STRUCTURE)? {
         return Ok(Answer::No);
     }
-    let Some(meta) = get(file, "DasMetadata")? else {
-        return Ok(Answer::No);
-    };
+    let meta = found(file, "/DasMetadata")?;
     let (data, format) = (
         meta.attrs.get("RawDataStandard"),
         meta.attrs.get("MetadataStandard"),

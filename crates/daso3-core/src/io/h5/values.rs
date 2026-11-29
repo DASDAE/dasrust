@@ -92,14 +92,6 @@ impl Value {
         }
     }
 
-    /// Python's truth of a scalar number.
-    pub fn truthy(&self) -> Option<bool> {
-        match self {
-            Value::Number(x) => Some(x.truthy()),
-            _ => None,
-        }
-    }
-
     /// A whole number a scalar holds, as `int(value)` reads it.
     pub fn int(&self) -> Option<i128> {
         match self {
@@ -406,5 +398,12 @@ mod tests {
             Elem::Num(Prim::Float(FloatTy::F64), true).descr().unwrap(),
             ">f8"
         );
+    }
+
+    #[test]
+    fn a_datatype_message_too_short_to_state_a_size_is_not_standard() {
+        // class, bit fields and a four-byte size lead every datatype message
+        assert!(!standard(&[0x10, 0, 0, 0, 4, 0, 0]));
+        assert!(standard(&[0x10, 0, 0, 0, 4, 0, 0, 0, 0, 0, 32, 0]));
     }
 }

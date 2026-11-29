@@ -110,10 +110,8 @@ fn float_of(a: &DType, b: &DType) -> Option<FloatTy> {
 /// `.item()` of a label: a Python number.
 fn item(value: Num) -> Num {
     match value {
-        Num::Int(v, _) => Num::PyInt(v),
         Num::Float(x, _) => Num::PyFloat(x),
-        Num::Bool(b) => Num::PyInt(b as i128),
-        other => other,
+        other => other.int_value().map_or(other, Num::PyInt),
     }
 }
 
@@ -169,11 +167,8 @@ pub fn translation_delta(old: &Coord, new: &Coord) -> Result<Option<Num>> {
 /// `_shift_cell_edge`: an edge moved by `delta`, an integer edge promoted
 /// where its dtype cannot hold the result.
 fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> {
-    let Coord::Numeric(e) = edge else {
-        return Err(Error::coord(
-            "String coordinates do not support limit updates.",
-        ));
-    };
+    // a translation is numeric, and so are a numeric dimension's edges
+    let e = edge.numeric().expect("a translated edge is numeric");
     if let DType::Int(ty) = e.num_dtype() {
         return shift_ints(e, *ty, delta, limit);
     }
@@ -195,20 +190,12 @@ fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> {
     request::update(e, &all, &all)
 }
 
-/// Python's `int(x)`.
+/// Python's `int(x)` of an integer edge's limit: NaN where it is empty.
 fn int_of(value: Num) -> Result<Num> {
-    if let Some(i) = value.int_value() {
-        return Ok(Num::PyInt(i));
-    }
-    let x = value.as_f64();
-    if x.is_nan() {
-        return Err(Error::value("cannot convert float NaN to integer"));
-    }
-    if x.is_infinite() {
-        let msg = "cannot convert float infinity to integer";
-        return Err(Error::new(Kind::Overflow, msg, vec![]));
-    }
-    Ok(Num::PyInt(x.trunc() as i128))
+    value
+        .int_value()
+        .map(Num::PyInt)
+        .ok_or_else(|| Error::value("cannot convert float NaN to integer"))
 }
 
 fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Result<Coord> {
@@ -251,13 +238,7 @@ fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Res
     } else {
         DType::F64
     };
-    let column = Column::from_nums(&dtype, values).ok_or_else(|| {
-        Error::new(
-            Kind::Overflow,
-            "Python int too large to convert to C long",
-            vec![],
-        )
-    })?;
+    let column = Column::from_nums(&dtype, values).expect("sums of a numeric dtype");
     let store = Arc::new(stored(&column, &crate::values::CoordDType::native(dtype)));
     let out = build::from_data(store, None, Snap::Exact, e.units.clone(), None, limit)?;
     Ok(Coord::Numeric(out))
@@ -418,13 +399,7 @@ fn move_limit(out: &mut Pending, lim: Limit, limit: usize) -> Result<()> {
         .get(&lim.target)
         .ok_or_else(|| Error::new(Kind::Key, "{}", vec![lim.target.as_str().into()]))?
         .clone();
-    let Form::Nested { dims, .. } = &input.form else {
-        return Err(Error::value("too many values to unpack (expected 2)"));
-    };
-    let coord = input
-        .coord
-        .clone()
-        .ok_or_else(|| Error::value("too many values to unpack (expected 2)"))?;
+    let (dims, coord) = unpacked(&input)?;
     let new = match &coord {
         Coord::Numeric(c) => request::update(c, &lim.all, &lim.changed)?,
         Coord::Text(_) if request_is_empty(&lim.changed) => coord.clone(),
@@ -434,11 +409,7 @@ fn move_limit(out: &mut Pending, lim: Limit, limit: usize) -> Result<()> {
             ));
         }
     };
-    out.set(super::reshape::nested(
-        &lim.target,
-        dims.clone(),
-        new.clone(),
-    ));
+    out.set(super::reshape::nested(&lim.target, dims, new.clone()));
     let edges = [
         format!("{}_start", lim.target),
         format!("{}_stop", lim.target),
@@ -455,14 +426,19 @@ fn move_limit(out: &mut Pending, lim: Limit, limit: usize) -> Result<()> {
     };
     let delta = (now - was)?;
     for name in edges {
-        let edge = out.get(&name).cloned().expect("both edges are present");
-        let (Form::Nested { dims, .. }, Some(coord)) = (&edge.form, &edge.coord) else {
-            return Err(Error::value("too many values to unpack (expected 2)"));
-        };
-        let shifted = shift_cell_edge(coord, delta, limit)?;
-        out.set(super::reshape::nested(&name, dims.clone(), shifted));
+        let (dims, coord) = unpacked(out.get(&name).expect("both edges are present"))?;
+        let shifted = shift_cell_edge(&coord, delta, limit)?;
+        out.set(super::reshape::nested(&name, dims, shifted));
     }
     Ok(())
+}
+
+/// An update's `(dims, coord)`, unpacked as dascore unpacks it.
+fn unpacked(input: &Input) -> Result<(Vec<String>, Coord)> {
+    match (&input.form, &input.coord) {
+        (Form::Nested { dims, .. }, Some(coord)) => Ok((dims.clone(), coord.clone())),
+        _ => Err(Error::value("too many values to unpack (expected 2)")),
+    }
 }
 
 /// Whether an update request asks for nothing.

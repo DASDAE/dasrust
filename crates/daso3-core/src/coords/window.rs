@@ -145,4 +145,25 @@ mod tests {
         assert!(stepped.check().is_ok());
         assert!(!stepped.abuts(&far));
     }
+
+    #[test]
+    fn rows_of_a_2d_store_in_c_order() {
+        let labels = Column::i64s((0..12).collect());
+        let store = Arc::new(Store::from_column(&labels, vec![4, 3]));
+        let rows = |offset, count, stride| {
+            let w = Window {
+                store: store.clone(),
+                count,
+                offset,
+                stride,
+            };
+            let out = w.values(&DType::I64).unwrap().unwrap();
+            (0..out.len())
+                .map(|i| out.get(i).as_f64() as i64)
+                .collect::<Vec<_>>()
+        };
+        // np.arange(12).reshape(4, 3)[1:3].ravel() and [::2].ravel()
+        assert_eq!(rows(1, 2, 1), vec![3, 4, 5, 6, 7, 8]);
+        assert_eq!(rows(0, 2, 2), vec![0, 1, 2, 6, 7, 8]);
+    }
 }

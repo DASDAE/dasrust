@@ -13,6 +13,7 @@ use crate::values::{DType, Store};
 /// is its code points as Python holds them, a lone surrogate among them,
 /// written as UTF-8 writes any code point: valid text is its UTF-8, and
 /// byte order is code point order.
+#[derive(Debug)]
 pub struct StringCoord {
     pub store: Arc<Store>,
     values: Vec<Box<[u8]>>,

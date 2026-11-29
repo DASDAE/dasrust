@@ -31,19 +31,10 @@ use crate::error::{Error, Kind, Result};
 use crate::values::{Column, Num};
 
 /// A coordinate of either class.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Coord {
     Numeric(Arc<NumericCoord>),
     Text(Arc<StringCoord>),
-}
-
-impl std::fmt::Debug for Coord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Coord::Numeric(c) => c.fmt(f),
-            Coord::Text(t) => write!(f, "StringCoord{:?}", t.shape()),
-        }
-    }
 }
 
 impl From<NumericCoord> for Coord {
@@ -82,13 +73,6 @@ impl Coord {
             .ok_or_else(|| Error::new(Kind::Type, "len() of unsized object", vec![]))
     }
 
-    pub fn degenerate(&self) -> bool {
-        match self {
-            Coord::Numeric(c) => c.degenerate(),
-            Coord::Text(t) => t.degenerate(),
-        }
-    }
-
     pub fn numeric(&self) -> Option<&Arc<NumericCoord>> {
         match self {
             Coord::Numeric(c) => Some(c),
@@ -99,10 +83,6 @@ impl Coord {
     /// A blank (dascore's `_partial`).
     pub fn partial(&self) -> bool {
         self.numeric().is_some_and(|c| c.is_blank())
-    }
-
-    pub fn evenly_sampled(&self) -> bool {
-        self.numeric().is_some_and(|c| c.evenly_sampled())
     }
 
     pub fn sorted(&self) -> Result<bool> {
@@ -147,5 +127,22 @@ impl Coord {
     /// The least label, as `coord.min()` gives it; None for text.
     pub fn min(&self) -> Result<Option<Num>> {
         self.numeric().map(|c| c.min()).transpose()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::{DType, Store};
+
+    #[test]
+    fn a_coordinate_is_the_same_only_as_itself() {
+        let blank = NumericCoord::blank(vec![2], None, None, None, None, None).unwrap();
+        let number = Coord::Numeric(Arc::new(blank));
+        let bytes = [b'a', 0, 0, 0, b'b', 0, 0, 0].to_vec();
+        let store = Store::new(DType::Str(1), false, vec![2], bytes);
+        let text = Coord::Text(Arc::new(StringCoord::new(Arc::new(store)).unwrap()));
+        assert!(number.same(&number.clone()) && text.same(&text.clone()));
+        assert!(!number.same(&text) && !text.same(&number));
     }
 }

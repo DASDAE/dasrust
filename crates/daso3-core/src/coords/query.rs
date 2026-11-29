@@ -75,13 +75,9 @@ pub fn sample_count(coord: &NumericCoord, value: Bound, enforce: bool) -> Result
         _ => {
             let step = coord.step.ok_or_else(|| Error::coord("no step"))?;
             let mut ratio = (duration / step.abs())?;
-            if coord.num_dtype().is_float() {
+            if let DType::Float(width) = *coord.num_dtype() {
                 let nearest = round_like(ratio);
                 let min = coord.min()?;
-                let width = match coord.num_dtype() {
-                    DType::Float(t) => *t,
-                    _ => FloatTy::F64,
-                };
                 let gap = crate::coords::build::spacing(min.as_f64().abs(), width);
                 let tol = (Num::PyInt(10) * ((Num::Float(gap, width) / step)?).abs())?;
                 if ((ratio - nearest)?).abs().le(tol) {
@@ -138,7 +134,8 @@ fn enforce_length(coord: &NumericCoord, samples: i128, enforce: bool) -> Result<
 }
 
 /// `np.round` of a ratio, in its own type.
-fn round_like(value: Num) -> Num {
+#[inline]
+pub(crate) fn round_like(value: Num) -> Num {
     match value {
         Num::Float(x, FloatTy::F32) => {
             Num::Float((x as f32).round_ties_even() as f64, FloatTy::F32)
@@ -630,6 +627,36 @@ mod tests {
         );
         assert_eq!(float_fraction(2f64.powi(126)).unwrap(), Frac::int(1 << 126));
         assert!(float_fraction(2f64.powi(127)).is_err());
+    }
+
+    #[test]
+    fn rounds_as_numpy_rounds() {
+        // np.round(2.5) is 2.0, np.round(np.int64(3)) stays 3
+        assert!(matches!(round_like(Num::PyFloat(2.5)), Num::Float(x, FloatTy::F64) if x == 2.0));
+        assert!(matches!(round_like(Num::i64(3)), Num::Int(3, _)));
+    }
+
+    #[test]
+    fn unsorted_labels_have_no_next_index() {
+        let labels = Column::i64s(vec![3, 1, 2]);
+        let store = Arc::new(crate::values::Store::from_column(&labels, vec![3]));
+        let coord = NumericCoord::from_labels(store, None).unwrap();
+        let err = next_index(&coord, Next::Samples(vec![0]), false, false).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Coords must be sorted to use get_next_index")
+        );
+    }
+
+    #[test]
+    fn unlike_lengths_and_runs_differ() {
+        let (a, b) = (Column::f64s(vec![0.0, 1.0]), Column::f64s(vec![0.0]));
+        assert!(!values_equal(&a, &b) && values_equal(&a, &a));
+        let g = grid(0, 1, 1, 0, 3);
+        assert!(!same_run(
+            &g.runs()[0],
+            &Run::Blank(crate::coords::blank::Blank::new(vec![3], None, None))
+        ));
     }
 
     #[test]

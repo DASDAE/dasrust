@@ -30,3 +30,14 @@ impl Blank {
         self.len() == 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_0d_blank_holds_one_sample() {
+        assert!(!Blank::new(vec![], None, None).is_empty());
+        assert!(Blank::new(vec![0, 3], None, None).is_empty());
+    }
+}

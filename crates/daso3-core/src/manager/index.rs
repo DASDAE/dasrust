@@ -65,16 +65,8 @@ fn axis_positions(key: &Key, length: usize, axis: usize) -> Result<(Vec<usize>, 
 
 /// The C-order positions an orthogonal indexing of `shape` takes (each
 /// array on its own axis, as `_apply_union_indexers` does), and the shape
-/// it gives.
+/// it gives; a key for each axis at most.
 fn flat_positions(shape: &[usize], keys: &[Key]) -> Result<(Vec<usize>, Vec<usize>)> {
-    if keys.len() > shape.len() {
-        let template = "too many indices for array: array is {}-dimensional, but {} were indexed";
-        return Err(Error::new(
-            Kind::Index,
-            template,
-            vec![shape.len().into(), keys.len().into()],
-        ));
-    }
     let mut flat = vec![0usize];
     let mut out = vec![];
     for (axis, length) in shape.iter().enumerate() {
@@ -190,11 +182,7 @@ pub fn index_coord(coord: &Coord, item: &Item, limit: usize) -> Result<Coord> {
             Item::Plain(s) => Some(*s),
             Item::Tuple(_) => None,
         };
-        return Ok(Coord::Numeric(index::blank_index(
-            c,
-            blank_shape(c, item)?,
-            slice,
-        )?));
+        return index::blank_index(c, blank_shape(c, item)?, slice).map(Coord::Numeric);
     }
     if let (Item::Plain(s), 1) = (item, c.ndim()) {
         return Ok(Coord::Numeric(index::sliced(c, *s)?));
@@ -246,6 +234,19 @@ fn moved(original: &NumericCoord, out: &NumericCoord) -> Result<bool> {
     Ok(!original.labels()?.array_equal(out.labels()?, false))
 }
 
+/// A 1-D coordinate taken in order, by a slice or some positions; None
+/// for a key that takes none in order.
+fn ordered(c: &Arc<NumericCoord>, key: &Key, limit: usize) -> Result<Option<Arc<NumericCoord>>> {
+    Ok(match key {
+        Key::Slice(s) => Some(index::sliced(c, *s)?),
+        Key::Positions(p) if !p.is_empty() => Some(
+            index::take(c, p, limit)?
+                .ok_or_else(|| Error::new(Kind::Index, "positions in range", vec![]))?,
+        ),
+        _ => None,
+    })
+}
+
 /// A rider of indexed dimensions, indexed as `_apply_indexers` indexes it;
 /// None where it is dropped.
 fn rider(
@@ -260,21 +261,11 @@ fn rider(
         return Ok(None);
     }
     let first = &keys[0];
-    let ordered = match first {
-        Key::Slice(_) => true,
-        Key::Positions(p) => !p.is_empty(),
-        Key::Int(_) => false,
-    };
-    if let (Coord::Numeric(c), true) = (coord, ordered)
+    if let Coord::Numeric(c) = coord
         && c.ndim() == 1
         && !c.is_blank()
+        && let Some(out) = ordered(c, first, limit)?
     {
-        let out = match first {
-            Key::Slice(s) => index::sliced(c, *s)?,
-            Key::Positions(p) => index::take(c, p, limit)?
-                .ok_or_else(|| Error::new(Kind::Index, "positions in range", vec![]))?,
-            Key::Int(_) => unreachable!("an int is not ordered"),
-        };
         if out.size() > 0 {
             return Ok(Some(Coord::Numeric(out)));
         }

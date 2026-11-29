@@ -256,21 +256,13 @@ impl CoordManager {
 }
 
 /// Whether `test` holds for every pair of labels, as numpy compares them
-/// elementwise (a length mismatch is numpy's broadcast refusal).
+/// elementwise; the edges are as long as the labels.
 fn all_pairs(a: &Column, b: &Column, test: fn(Num, Num) -> bool) -> Result<bool> {
     if !comparable(&a.dtype(), &b.dtype()) {
         let template = "ufunc 'less_equal' did not contain a loop with signature matching \
                         types ({!r}, {!r}) -> None";
         let args = vec![Arg::DType(a.dtype()), Arg::DType(b.dtype())];
         return Err(Error::new(Kind::Type, template, args));
-    }
-    if a.len() != b.len() {
-        let template = "operands could not be broadcast together with shapes ({},) ({},)";
-        return Err(Error::new(
-            Kind::Value,
-            template,
-            vec![a.len().into(), b.len().into()],
-        ));
     }
     Ok(a.nums().zip(b.nums()).all(|(x, y)| test(x, y)))
 }

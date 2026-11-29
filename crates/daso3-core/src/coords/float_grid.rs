@@ -232,16 +232,6 @@ impl FloatGrid {
         };
         start.abs().max(span.abs()).max(end.abs()) <= limit
     }
-
-    /// The terms naming the run's labels (`Grid.canonical`).
-    pub fn canonical(&self) -> (Num, Num, i64, Option<(i64, i64, i64)>) {
-        (
-            self.origin,
-            self.step,
-            self.count,
-            self.parent.map(|p| (p, self.k0, self.stride)),
-        )
-    }
 }
 
 /// The float `np.result_type(start, last, 0.0)` computes in.
@@ -404,6 +394,12 @@ mod tests {
     fn values(g: &FloatGrid, n: i64) -> Vec<f64> {
         let column = g.labels(&(0..n).collect::<Vec<_>>(), &DType::F64).unwrap();
         column.nums().map(Num::as_f64).collect()
+    }
+
+    #[test]
+    fn no_run_holds_fewer_than_no_samples() {
+        let err = FloatGrid::plain(Num::f64(0.0), Num::f64(1.0), -1).unwrap_err();
+        assert!(err.to_string().contains("A run cannot hold {} samples."));
     }
 
     /// Interior labels are start + k * spacing, the last is the endpoint.

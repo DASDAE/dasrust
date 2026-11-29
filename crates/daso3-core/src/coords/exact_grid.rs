@@ -245,6 +245,12 @@ mod tests {
         ExactGrid::new(origin, num, den, count, 0, phase).unwrap()
     }
 
+    #[test]
+    fn no_run_holds_fewer_than_no_samples() {
+        let err = ExactGrid::new(0, 1, 1, -1, 0, 0).unwrap_err();
+        assert!(err.to_string().contains("A run cannot hold {} samples."));
+    }
+
     fn labels(g: &ExactGrid) -> Vec<i128> {
         (0..g.count as i128).map(|k| g.tick(k)).collect()
     }

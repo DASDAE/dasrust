@@ -497,11 +497,7 @@ pub fn sorted(
             entry.coord = index_coord(&entry.coord, &Item::Tuple(keys), limit)?;
         }
     }
-    let out = with_entries(cm, cm.dims.clone(), entries)?;
-    if out.shape()? != cm.shape()? {
-        return Err(Error::assertion(""));
-    }
-    Ok((out, axes))
+    Ok((with_entries(cm, cm.dims.clone(), entries)?, axes))
 }
 
 /// `snap` applied to sorted coordinates: those its snap changed replace
@@ -530,11 +526,7 @@ pub fn snapped(
         grid,
         ..Update::adding(inputs)
     };
-    let out = update::update(cm, change, limit)?;
-    if out.shape()? != cm.shape()? {
-        return Err(Error::assertion(""));
-    }
-    Ok(out)
+    update::update(cm, change, limit)
 }
 
 /// `_replace_coords`: these coordinates in place of theirs.

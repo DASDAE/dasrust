@@ -69,13 +69,13 @@ pub fn canonical(coord: &Coord, limit: usize) -> Result<Coord> {
         return Ok(Coord::Numeric(out));
     }
     let step = c.fraction_step.or(c.step.map(build::Step::Num));
-    let out = build::from_runs(
+    build::from_runs(
         c.runs().to_vec(),
         Some(c.dtype.clone()),
         c.units.clone(),
         step,
-    )?;
-    Ok(Coord::Numeric(Arc::new(out)))
+    )
+    .map(|out| Coord::Numeric(Arc::new(out)))
 }
 
 /// `_get_coord_dim_map`: the entries the inputs give, and the dimensions
@@ -162,8 +162,8 @@ fn unique(names: &[String]) -> Vec<&String> {
 }
 
 /// `get_coord_manager` of a mapping: `dims` default to the names given
-/// simply, and the dimensions in `fill` (in the order Python's set gave
-/// them) become blanks of their length in `shape`.
+/// simply, and the dimensions in `fill`, which no input names (in the
+/// order Python's set gave them), become blanks of their length in `shape`.
 pub fn get_coord_manager(
     inputs: &[Input],
     dims: Option<Vec<String>>,
@@ -181,9 +181,6 @@ pub fn get_coord_manager(
     let (mut entries, dims) = coord_dim_map(inputs, &dims, limit)?;
     if let Some(shape) = shape.as_ref().filter(|s| !s.is_empty()) {
         for name in fill {
-            if entries.iter().any(|e| e.name == *name) {
-                continue;
-            }
             let axis = dims.iter().position(|d| d == name).unwrap_or(usize::MAX);
             let length = *shape
                 .get(axis)

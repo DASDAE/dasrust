@@ -9,6 +9,7 @@ use num_traits::AsPrimitive;
 use crate::coords::change;
 use crate::coords::exact_grid::{ExactGrid, to_tick};
 use crate::coords::float_grid::FloatGrid;
+use crate::coords::lattice::overflow;
 use crate::coords::numeric::{NumericCoord, strictly_monotonic};
 use crate::coords::query::is_close;
 use crate::coords::run::Run;
@@ -170,7 +171,7 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
     ) {
         (Some(Step::Frac(f)), _) => {
             let f = if dtype.is_time() {
-                f.checked_mul(Frac::int(NS_PER_S)).ok_or_else(too_big)?
+                f.checked_mul(Frac::int(NS_PER_S)).ok_or_else(overflow)?
             } else {
                 f
             };
@@ -225,7 +226,7 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
                 let numer = span
                     .checked_mul(den)
                     .and_then(|x| x.checked_sub(phase))
-                    .ok_or_else(too_big)?;
+                    .ok_or_else(overflow)?;
                 let ratio = Frac::new(numer, num).to_f64();
                 (py_round(ratio, 1).ceil() as i128).max(1)
             }
@@ -244,17 +245,9 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
         origin,
         num,
         den,
-        i64::try_from(count).map_err(|_| too_big())?,
+        i64::try_from(count).map_err(|_| overflow())?,
         0,
         phase,
-    )
-}
-
-fn too_big() -> Error {
-    Error::new(
-        Kind::Overflow,
-        "Python int too large to convert to C long",
-        vec![],
     )
 }
 
@@ -914,15 +907,7 @@ fn on_grid(deltas: &Column, step: Num) -> Result<Option<Vec<i64>>> {
     };
     let mut counts = Vec::with_capacity(deltas.len());
     for d in deltas {
-        let ratio = (d / step)?;
-        let count = match ratio {
-            Num::Float(x, FloatTy::F32) => {
-                Num::Float((x as f32).round_ties_even() as f64, FloatTy::F32)
-            }
-            Num::Float(x, t) => Num::Float(x.round_ties_even(), t),
-            Num::PyFloat(x) => Num::Float(x.round_ties_even(), FloatTy::F64),
-            other => other,
-        };
+        let count = crate::coords::query::round_like((d / step)?);
         let off = (d - (count * step)?)?;
         let doubled = (Num::PyInt(2) * off.abs())?;
         if count.lt(Num::PyInt(1)) || doubled.ge(step.abs()) || count.is_null() {

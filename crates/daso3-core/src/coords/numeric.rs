@@ -15,7 +15,7 @@ use crate::values::column::{Native, Values};
 use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, CoordDType, DType, Frac, Num, NumTy, Store};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Cache {
     offsets: OnceLock<Vec<usize>>,
     labels: OnceLock<std::result::Result<Column, Error>>,
@@ -27,6 +27,7 @@ struct Cache {
 
 /// A coordinate whose labels are held as runs. Immutable; what it derives
 /// is cached.
+#[derive(Debug)]
 pub struct NumericCoord {
     runs: Vec<Run>,
     pub dtype: CoordDType,
@@ -38,17 +39,6 @@ pub struct NumericCoord {
     /// A blank's step stated as a fraction or a tuple, kept as given.
     pub fraction_step: Option<Step>,
     cache: Cache,
-}
-
-impl std::fmt::Debug for NumericCoord {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NumericCoord")
-            .field("runs", &self.runs)
-            .field("dtype", &self.dtype)
-            .field("units", &self.units)
-            .field("shape", &self.shape)
-            .finish()
-    }
 }
 
 /// The value that stands for a missing label of a dtype (`_get_nullish`):
@@ -559,13 +549,6 @@ impl NumericCoord {
         let id = crate::coords::identity::numeric_id(self)?;
         Ok(self.cache.data_id.get_or_init(|| id).clone())
     }
-
-    /// The number type of the coordinate's scalars.
-    pub fn num_ty(&self) -> Result<NumTy> {
-        self.num_dtype()
-            .num_ty()
-            .ok_or_else(|| opaque(self.num_dtype()))
-    }
 }
 
 fn cached(cell: &OnceLock<Num>, compute: impl FnOnce() -> Result<Num>) -> Result<Num> {
@@ -642,4 +625,86 @@ pub fn strictly_monotonic(values: &Column) -> bool {
         return false;
     }
     crate::values::column::each!(values, v => either(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coords::exact_grid::ExactGrid;
+    use crate::values::{FloatTy, TimeTy};
+
+    fn labels(column: Column) -> Run {
+        let n = column.len();
+        Run::Labels(Window::whole(Arc::new(Store::from_column(
+            &column,
+            vec![n],
+        ))))
+    }
+
+    fn ints(count: i64) -> Run {
+        Run::Exact(ExactGrid::new(0, 1, 1, count, 0, 0).unwrap())
+    }
+
+    #[test]
+    fn empty_runs_keep_the_first() {
+        let i64s = Some(CoordDType::native(DType::I64));
+        let out = NumericCoord::new(vec![ints(0), ints(0)], i64s, None, None).unwrap();
+        assert_eq!((out.runs_count(), out.len().unwrap()), (1, 0));
+    }
+
+    #[test]
+    fn runs_refused() {
+        let blank = Run::Blank(Blank::new(vec![2], None, None));
+        let err = NumericCoord::new(vec![blank, ints(2)], None, None, None).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("A blank run must be its coordinate's only run.")
+        );
+        let rows = Arc::new(Store::from_column(
+            &Column::i64s(vec![0, 1, 2, 3]),
+            vec![2, 2],
+        ));
+        let wide = Run::Labels(Window::whole(rows));
+        let err = NumericCoord::new(vec![wide, labels(Column::i64s(vec![9]))], None, None, None)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("An N-dimensional coordinate holds exactly one run.")
+        );
+        // np.result_type(datetime64, int64) refuses
+        let t = Column::times(vec![0], TimeTy::ns(false));
+        let err = NumericCoord::new(
+            vec![labels(t), labels(Column::i64s(vec![9]))],
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("could not be promoted"));
+    }
+
+    #[test]
+    fn runs_one_way_each() {
+        // chained upward, but the second run runs down
+        let runs = vec![
+            labels(Column::i64s(vec![0, 1, 2])),
+            labels(Column::i64s(vec![10, 9])),
+        ];
+        let out = NumericCoord::new(runs, None, None, None).unwrap();
+        assert_eq!(out.direction().unwrap(), 0);
+    }
+
+    #[test]
+    fn only_a_float_grid_is_restepped() {
+        let i64s = Some(CoordDType::native(DType::I64));
+        let exact = NumericCoord::new(vec![ints(3)], i64s, None, None).unwrap();
+        assert!(exact.stepped_as(NumTy::PyFloat).is_none());
+        let grid = FloatGrid::plain(Num::PyFloat(0.0), Num::PyFloat(0.5), 3).unwrap();
+        let f64s = Some(CoordDType::native(DType::F64));
+        let float = NumericCoord::new(vec![Run::Float(grid)], f64s, None, None).unwrap();
+        assert!(float.stepped_as(NumTy::I64).is_none());
+        let narrow = float.stepped_as(NumTy::Float(FloatTy::F32)).unwrap();
+        let step = narrow.runs()[0].grid_step(&DType::F64).unwrap();
+        assert!(matches!(step, Num::Float(x, FloatTy::F32) if x == 0.5));
+    }
 }

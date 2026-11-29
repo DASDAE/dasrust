@@ -167,3 +167,39 @@ pub fn t_max<T: Label>(a: T, b: T) -> T {
         a
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infinities_and_nans_as_numpy_takes_them() {
+        // np.nan_to_num(np.inf) is the largest float64, -np.inf the least
+        assert_eq!(nan_to_num(f64::INFINITY), f64::MAX);
+        assert_eq!(nan_to_num(f64::NEG_INFINITY), f64::MIN);
+        // np.minimum and np.maximum: a NaN on either side wins
+        assert!(np_min(f64::NAN, 1.0).is_nan());
+        assert_eq!(np_min(2.0, 1.0), 1.0);
+        assert!(t_min(f64::NAN, 1.0).is_nan());
+        assert!(t_max(1.0, f64::NAN).is_nan());
+        assert!(num_max(f64::NAN, Num::PyInt(1)).as_f64().is_nan());
+        // np.sort puts NaN last
+        assert!(num_less(Num::f64(1.0), Num::f64(f64::NAN)));
+        assert!(!num_less(Num::f64(f64::NAN), Num::f64(1.0)));
+    }
+
+    #[test]
+    fn float32_division_stays_float32() {
+        // np.float32(1) / np.float32(3) is 0.33333334, not 1 / 3
+        let third = ratio(Num::Float(1.0, FloatTy::F32), Num::Float(3.0, FloatTy::F32));
+        assert_eq!(third, f64::from(1.0f32 / 3.0));
+        assert_ne!(third, 1.0 / 3.0);
+    }
+
+    #[test]
+    fn no_step_has_no_roundness() {
+        assert_eq!(roundness(0.0), 99);
+        assert_eq!(roundness(f64::INFINITY), 99);
+        assert_eq!(roundness(0.25), 1);
+    }
+}

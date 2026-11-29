@@ -591,6 +591,26 @@ mod tests {
     }
 
     #[test]
+    fn steps_past_what_python_holds() {
+        // to_exact_fraction refuses a non-finite value; to_timedelta64 makes
+        // NaT of an infinity and raises past 292 years
+        assert_eq!(exact_fraction(f64::INFINITY), Some(None));
+        assert!(matches!(seconds_step(f64::INFINITY), Some(Step::Num(n)) if n.is_null()));
+        assert!(seconds_step(1e300).is_none());
+        assert!(exact_of(Num::f64(f64::NAN)).is_none());
+        // Fraction(1, 2) <= nan, inf and -inf
+        let half = Frac::new(1, 2);
+        assert_eq!(
+            [f64::NAN, f64::INFINITY, f64::NEG_INFINITY].map(|x| frac_le(half, x)),
+            [Some(false), Some(true), Some(false)]
+        );
+        assert!(step_ticks(&Step::Pair(1, 2), false, true).is_none());
+        assert!(
+            matches!(step_ticks(&Step::Frac(half), false, false), Some(Ticks::Float(x)) if x == 0.5)
+        );
+    }
+
+    #[test]
     fn decodes() {
         let ints = Column::i64s(vec![1, 2]);
         let us = Decode::Ticks(TimeUnit::Us).apply(&ints).unwrap();

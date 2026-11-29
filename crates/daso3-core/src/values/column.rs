@@ -971,9 +971,11 @@ mod tests {
 
     #[test]
     fn native_bytes_are_read_in_place() {
+        // aligned for their type, as an allocator gives them outside Miri
         let held = buffer(&1.5f32.to_le_bytes());
         let column = Column::from_bytes(&DType::Float(FloatTy::F32), false, &held).unwrap();
-        assert!(Arc::ptr_eq(column.layout().0, &held));
+        let aligned = held.bytes().as_ptr().align_offset(4) == 0;
+        assert!(!aligned || Arc::ptr_eq(column.layout().0, &held));
         assert_eq!(column.get(0).as_f64(), 1.5);
     }
 

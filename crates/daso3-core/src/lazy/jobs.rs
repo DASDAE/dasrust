@@ -391,6 +391,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "its members are sized against the run outside Miri")]
     fn members_no_larger_than_a_run_are_banded_along_their_axis() {
         // 51 MB in 64 rows: thirteen bands, which rows could hold, but
         // members of 51 KB are each read in one piece

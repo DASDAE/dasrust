@@ -507,6 +507,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri's stat states no inode, which tells the files apart"
+    )]
     fn found_rows_need_the_file_they_were_found_in() {
         // Rows the engine found are read only from the very file it found
         // them in: another file of the same size and time, or the same file

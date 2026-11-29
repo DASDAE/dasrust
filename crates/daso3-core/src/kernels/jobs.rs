@@ -196,6 +196,14 @@ pub fn run(
 ) -> Result<Option<Dense>, Error> {
     let item = recipe.dtype().dtype.itemsize();
     assert_eq!(float.itemsize(), item, "the recipe's float");
+    let moved: Vec<usize> = leaving(steps, axis).collect();
+    assert!(
+        moved.len() == steps.len(),
+        "steps that leave the axis whole"
+    );
+    let made = steps.iter().fold(float, |f, step| step.float_out(f));
+    let padding = matches!(steps.last(), Some(Step::Pad { .. }));
+    assert!(!(padding && made.is_complex()), "a pad of real values only");
     let shape: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
     let Some(spans) = spans(&shape, item, axis).filter(|_| prepared.fills_alone(readers)) else {
         return Ok(None);
@@ -203,12 +211,9 @@ pub fn run(
     if !c_ordered(steps, &shape) {
         return Ok(None);
     }
-    let at = leaving(steps, axis)
-        .last()
-        .expect("steps that leave the axis whole");
+    let at = *moved.last().expect("steps that leave the axis whole");
     let out_shape = steps.iter().fold(shape.clone(), |s, step| step.shape(&s));
     let outer: usize = out_shape[..at].iter().product();
-    let made = steps.iter().fold(float, |f, step| step.float_out(f));
     let inner = out_shape[at + 1..].iter().product::<usize>() * made.itemsize();
     let len = outer * shape[axis] * inner;
     let along = steps.iter().take_while(|s| chain::in_place_step(s)).count();
@@ -352,8 +357,6 @@ unsafe fn padded(
             typed(place, out_shape, at, start, x, widths, value);
         } else if let Some(x) = view::<f64>(values) {
             typed(place, out_shape, at, start, x, widths, value);
-        } else {
-            panic!("a pad of real values only");
         }
     }
 }
@@ -442,8 +445,9 @@ mod tests {
     #[test]
     fn jobs_give_what_the_whole_array_gives() {
         // slabs filled where they land (cut along the first axis, every step
-        // in place), held and copied out, and padded into place
-        let (recipe, whole) = held(&[1 << 17, 4], "<f4");
+        // in place), held and copied out, and padded into place; past 4 MiB,
+        // so cut however many threads the pool has
+        let (recipe, whole) = held(&[(1 << 17) + 1, 4], "<f8");
         let prepared = prepare(&recipe).unwrap();
         let pad = Step::Pad {
             widths: vec![(1, 2), (0, 0)],
@@ -455,10 +459,10 @@ mod tests {
             (vec![along(0), pad], 1),
         ];
         for (steps, axis) in cases {
-            let got = run(&recipe, &prepared, &NoReaders, &steps, axis, Float::F32)
+            let got = run(&recipe, &prepared, &NoReaders, &steps, axis, Float::F64)
                 .unwrap()
                 .expect("cut into jobs");
-            let (done, want) = chain::run(&steps, whole.clone(), Float::F32);
+            let (done, want) = chain::run(&steps, whole.clone(), Float::F64);
             assert_eq!(done, steps.len());
             assert_eq!(got.shape, want.shape);
             assert_eq!(got.bytes(), want.bytes(), "{steps:?}");
@@ -476,11 +480,25 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "steps that leave the axis whole")]
+    fn a_step_along_the_axis_is_refused() {
+        // a sum along the axis leaves each job one row, of which the output
+        // would take a span's
+        let (recipe, _) = held(&[4, 4], "<f4");
+        let prepared = prepare(&recipe).unwrap();
+        let sum = Step::Reduce {
+            op: Reduction::Sum,
+            axes: vec![(0, true)],
+        };
+        let steps = [Step::Map(Map::Abs), sum];
+        let _ = run(&recipe, &prepared, &NoReaders, &steps, 0, Float::F32);
+    }
+
+    #[test]
     #[should_panic(expected = "a pad of real values")]
     fn a_pad_of_complex_values_is_refused() {
-        // nothing pads complex samples into place, which would leave the
-        // output unwritten
-        let (recipe, _) = held(&[1 << 16, 4], "<f8");
+        // complex64 samples padded as float64 would take another pad value
+        let (recipe, _) = held(&[4, 4], "<f4");
         let prepared = prepare(&recipe).unwrap();
         let hilbert = Step::Spectral {
             axis: 0,
@@ -490,13 +508,7 @@ mod tests {
             widths: vec![(1, 2), (0, 0)],
             value: 0.5,
         };
-        let _ = run(
-            &recipe,
-            &prepared,
-            &NoReaders,
-            &[hilbert, pad],
-            1,
-            Float::F64,
-        );
+        let steps = [hilbert, pad];
+        let _ = run(&recipe, &prepared, &NoReaders, &steps, 1, Float::F32);
     }
 }

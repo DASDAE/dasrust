@@ -225,7 +225,7 @@ pub fn keyed_window(
 }
 
 /// Every kernel.
-const KERNELS: &[&dyn Kernel] = &[
+pub const KERNELS: &[&dyn Kernel] = &[
     &dasdae::DASDAE,
     &prodml::PRODML,
     &prodml::PRODML_FLAT,

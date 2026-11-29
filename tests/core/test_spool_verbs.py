@@ -12,8 +12,11 @@ import dascore
 import numpy as np
 import pytest
 from dascore.backends import LazyBackend, reading_onto
+from dascore.io.index.catalog import _is_reader_hintable
+from dascore.io.index.planned import _value_residuals_on
 from dascore.units import get_quantity
 from dascore.utils.gaps import GapTolerance
+from dascore.utils.misc import _canonical_range
 
 import daso3
 from boundary import assert_same, both, run
@@ -272,6 +275,39 @@ class TestPickle:
         assert_same(run(_shown, spool), run(_shown, back))
         assert back == spool
 
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "unit range",
+            "explicit ranges",
+            "samples",
+            "relative",
+            "tolerance chunk",
+            "fill",
+            "collapsed",
+        ],
+    )
+    def test_round_trip_of_selections_and_plans(self, name):
+        """Each kind of selection a load applies, and each plan's merge
+        options and member selections, come back from a pickle.
+        """
+        made = {
+            "unit range": lambda s: s.select(distance=(get_quantity("50 cm"), None)),
+            "explicit ranges": lambda s: s.select(
+                time=np.array([[0.0, 0.2], [0.6, 0.9]])
+            ),
+            "samples": lambda s: s.select(time=(1, 4), samples=True),
+            "relative": lambda s: s.select(time=(0.1, None), relative=True),
+            "tolerance chunk": lambda s: s.chunk(time=None, tolerance=1.5),
+            "fill": lambda s: s.fill_gaps("time"),
+            "collapsed": lambda s: (
+                s.chunk(time=None).select(time=(0.2, 0.9)).chunk(time=0.3)
+            ),
+        }[name]
+        spool = made(_joined(daso3))
+        back = pickle.loads(pickle.dumps(spool))
+        assert_same(run(_shown, spool), run(_shown, back))
+
     def test_split_member_carries_its_rows(self, tmp_path):
         """A member of a split pickles none of the other members' rows."""
         spool = build_spool(daso3, {**spool_case(3), "where": "directory"}, tmp_path)
@@ -279,6 +315,43 @@ class TestPickle:
         whole = len(pickle.dumps(spool[np.arange(len(spool))]))
         assert len(members) > 2
         assert max(len(pickle.dumps(x)) for x in members) < whole
+
+
+class TestSelectorFlags:
+    """What a spool's selections read of each selector is dascore's."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            (0, 1),
+            (None, 1),
+            (0.5, None),
+            (None, None),
+            (..., 1),
+            (np.datetime64("2024-01-01"), None),
+            (get_quantity("1 m"), None),
+            (0, get_quantity("2 s")),
+            (get_quantity("1 m"), get_quantity("2 m")),
+            (0, 1, 2),
+            (5,),
+            (),
+            [0, 1],
+            np.array([[0.0, 1.0], [2.0, 3.0]]),
+            ...,
+            None,
+            5,
+            "S1",
+            get_quantity("1 m"),
+            _canonical_range((get_quantity("1 m"), None)),
+        ],
+    )
+    def test_flags(self, value):
+        """Hintable as `_is_reader_hintable`, plain as `_value_residuals_on`."""
+        plain = _value_residuals_on((({"x": value}, False, False),), "x")
+        assert daso3._engine.selector_flags(value) == (
+            _is_reader_hintable(value),
+            plain,
+        )
 
 
 class TestChunk:

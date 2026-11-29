@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn collapsed_members_take_the_plans_selections_then_the_views() {
         let plan = plan(Mode::Concat, Conflict::Raise);
-        let (parent, view) = (on(&["x"], true, false), on(&["x"], false, false));
+        let (parent, view) = (on(&["x"], true, false), on(&["w", "x"], false, false));
         let none = Residuals::default();
         let c = of(&plan, (&none, &parent, &view), (false, false));
         let presented = numeric(&[(2, 0, &[("x", 5.0, 9.0, 1.0, 5)])]);
@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(over.rel.len(), 1);
         assert!(over.raw);
         assert_eq!(over.index_rows, [Some(0)]);
-        assert_eq!(over.outer.names().collect::<Vec<_>>(), ["x", "x"]);
+        assert_eq!(over.outer.names().collect::<Vec<_>>(), ["x", "w", "x"]);
         // a unit-bearing range withholds the members' own ranges
         assert_eq!(over.ranged, None);
         // a selection on what rides the dimension plans over the outputs
@@ -451,5 +451,51 @@ mod tests {
         let on_y = on(&["y"], true, false);
         let c = Collapsing { view: &on_y, ..c };
         assert!(c.collapsed("x", Arc::new(riding)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_raw_plans_members_load_under_what_it_carried_from_their_outputs() {
+        let mut plan = plan(Mode::Concat, Conflict::Raise);
+        plan.raw = true;
+        let (outer, parent, view) = (
+            on(&["x"], true, false),
+            on(&["w"], true, false),
+            on(&["x"], true, false),
+        );
+        let c = of(&plan, (&outer, &parent, &view), (false, false));
+        // the outputs presented in reverse, each its own runs
+        let mut presented = numeric(&[
+            (2, 0, &[("x", 5.0, 9.0, 1.0, 5)]),
+            (1, 1, &[("x", 0.0, 4.0, 1.0, 5)]),
+        ]);
+        let run = |count| RunRow {
+            count,
+            min: None,
+            max: None,
+            step: None,
+        };
+        let defs = Arc::make_mut(&mut presented.defs);
+        for (k, def) in defs.items.iter_mut().enumerate() {
+            def.runs = vec![run(k as i64 + 2), run(1)];
+        }
+        let over = c.collapsed("x", Arc::new(presented)).unwrap().unwrap();
+        // the carried selections, not the parent's, then the view's: plain
+        // ranges on the dimension, so the members keep theirs
+        assert_eq!(over.outer.names().collect::<Vec<_>>(), ["x", "x"]);
+        assert_eq!(over.ranged, Some(vec![true, false]));
+        assert_eq!(over.rel.rows.patch_row.values(), &[1, 2]);
+        assert_eq!(over.index_rows, [Some(1), Some(0)]);
+        // they read their coordinates and runs at their outputs' rows
+        let (at, rows) = over.read_at(&[0, 1]);
+        assert_eq!(at.rows.patch_row.values(), &[2, 1]);
+        assert_eq!(rows, [(0, 1), (1, 0)]);
+        assert_eq!(over.parents().rows, over.index_rows);
+        let runs = over.index_runs("x");
+        assert_eq!(runs[&0].iter().map(|r| r.count).collect::<Vec<_>>(), [3, 1]);
+        assert_eq!(runs[&1].iter().map(|r| r.count).collect::<Vec<_>>(), [2, 1]);
+        // the dimensions they trim are their own selections', whatever the
+        // view's
+        let none = Residuals::default();
+        assert_eq!(over.trimmed(&none), HashSet::from(["x".to_string()]));
     }
 }

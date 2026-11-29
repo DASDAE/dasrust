@@ -12,9 +12,10 @@ use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::coords::Coord;
 use daso3_core::error::Result as CoreResult;
+use daso3_core::manager::CoordManager;
 use daso3_core::plan::chunk::Conflict;
 use daso3_core::plan::derived;
-use daso3_core::plan::pieces::{self, PiecesHost, Selected};
+use daso3_core::plan::pieces::{self, PiecesHost};
 use daso3_core::plan::windows::{self, Dim};
 use daso3_core::relation::Family;
 use daso3_core::relation::defs::Bound as End;
@@ -297,7 +298,7 @@ impl PiecesHost for Sources<'_, '_> {
         row: usize,
         name: &str,
         ends: (&End, &End),
-    ) -> CoreResult<Option<Selected>> {
+    ) -> CoreResult<Option<Arc<CoordManager>>> {
         self.selected(row, name, ends).map_err(host)
     }
 }
@@ -310,7 +311,7 @@ impl Sources<'_, '_> {
         row: usize,
         name: &str,
         (lo, hi): (&End, &End),
-    ) -> PyResult<Option<Selected>> {
+    ) -> PyResult<Option<Arc<CoordManager>>> {
         let py = self.py;
         let Some(manager) = super::chunk::read_coords(py, self.s, self.rel, row, name, true)?
         else {
@@ -328,9 +329,7 @@ impl Sources<'_, '_> {
             .call_method("select", (), Some(&ranges))?
             .get_item(0)?;
         let selected = selected.cast::<crate::manager::Manager>()?;
-        let entries = selected.get().inner.entries.iter();
-        let held = entries.map(|e| (e.name.clone(), e.dims.clone(), e.coord.clone()));
-        Ok(Some(held.collect()))
+        Ok(Some(selected.get().inner.clone()))
     }
 }
 

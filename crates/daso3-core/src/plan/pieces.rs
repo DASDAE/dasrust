@@ -6,23 +6,20 @@
 //! the coordinates riding a cut dimension where any does.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use arrow_array::Array;
 
 use crate::catalog::replay::indexed_coord;
 use crate::coords::Coord;
-use crate::error::{Error, Kind, Result};
+use crate::error::{Arg, Error, Kind, Result};
+use crate::manager::CoordManager;
 use crate::plan::windows::{Piece, envelope, extent, narrowed, on_samples};
 use crate::relation::Relation;
 use crate::relation::defs::Bound;
-use crate::values::text::py_repr;
 
 /// Bounds per piece, None where a piece leaves its row whole.
 pub type Cuts = Vec<Option<(Bound, Bound)>>;
-
-/// A row's coordinates a selection kept: each by name, with its
-/// dimensions.
-pub type Selected = Vec<(String, Vec<String>, Coord)>;
 
 /// Cuts by coordinate.
 type ByCoord = Vec<(String, Cuts)>;
@@ -32,14 +29,13 @@ pub trait PiecesHost {
     /// Row `row`'s coordinate `name` as it loads; None where it holds none.
     fn coord(&mut self, row: usize, name: &str) -> Result<Option<Coord>>;
     /// Row `row`'s coordinates as it loads, selected on `name` to
-    /// `(lo, hi)`: each by name, with its dimensions; None where the row
-    /// holds no `name` to select on.
+    /// `(lo, hi)`; None where the row holds no `name` to select on.
     fn riders(
         &mut self,
         row: usize,
         name: &str,
         ends: (&Bound, &Bound),
-    ) -> Result<Option<Selected>>;
+    ) -> Result<Option<Arc<CoordManager>>>;
 }
 
 /// Windows' pieces, cut to the samples their rows hold.
@@ -84,11 +80,8 @@ pub fn dimensional(rel: &Relation, names: &[String]) -> Result<()> {
     for x in names {
         let off = (0..rel.len()).any(|i| envelope(rel, x, i).is_some() && !is_dim(rel, i, x));
         if off {
-            let msg = format!(
-                "{} is non-dimensional on some patches; window it alone.",
-                py_repr(x)
-            );
-            return Err(Error::text(Kind::Parameter, msg));
+            let msg = "{!r} is non-dimensional on some patches; window it alone.";
+            return Err(Error::new(Kind::Parameter, msg, vec![Arg::Str(x.clone())]));
         }
     }
     Ok(())
@@ -145,15 +138,16 @@ pub fn cut(
             };
             let Some(Coord::Numeric(coord)) = coord else {
                 let path = &rel.rows.source_path;
-                let path = match path.is_valid(p.row) {
-                    true => py_repr(path.value(p.row)),
-                    false => "None".to_string(),
+                let mut args = vec![Arg::Str(x.clone())];
+                let at = match path.is_valid(p.row) {
+                    true => {
+                        args.push(Arg::Str(path.value(p.row).to_string()));
+                        "{!r}"
+                    }
+                    false => "None",
                 };
-                let msg = format!(
-                    "No {} labels in {path}: coordinate metadata is unavailable.",
-                    py_repr(x)
-                );
-                return Err(Error::text(Kind::MissingPatch, msg));
+                let msg = format!("No {{!r}} labels in {at}: coordinate metadata is unavailable.");
+                return Err(Error::new(Kind::MissingPatch, msg, args));
             };
             // the step of the coordinate as it loads, which the row may not state
             let step = coord.step.map(|n| n.as_f64());
@@ -271,18 +265,17 @@ fn on_dimension(
             dims.insert(name.to_string());
             continue;
         }
-        let Some(entries) = host.riders(i, name, (lo, hi))? else {
+        let Some(selected) = host.riders(i, name, (lo, hi))? else {
             continue;
         };
-        let Some(on) = entries.iter().find(|e| e.0 == name).map(|e| e.1.clone()) else {
+        let entries = &selected.entries;
+        let Some(on) = entries.iter().find(|e| e.name == name).map(|e| &e.dims) else {
             continue;
         };
         dims.extend(on.iter().cloned());
-        for (coord, along, c) in &entries {
-            if *along == on
-                && let Coord::Numeric(c) = c
-            {
-                put(&mut out, coord, k, extent(c));
+        for e in entries.iter().filter(|e| e.dims == *on) {
+            if let Coord::Numeric(c) = &e.coord {
+                put(&mut out, &e.name, k, extent(c.as_ref()));
             }
         }
     }
@@ -293,188 +286,264 @@ fn on_dimension(
 mod tests {
     use super::*;
     use crate::coords::build::labelled;
-    use crate::relation::codec::tests::numeric;
+    use crate::manager::Entry;
+    use crate::relation::codec::tests::{Held, numeric};
+    use crate::relation::{Bounds, Family, strings};
     use crate::values::Column;
 
-    /// Rows' labels as their sources hold them, the riders' selections
-    /// asked of them, and what each gives: by coordinate, its dimensions
-    /// and labels.
+    fn coord(labels: &[f64]) -> Coord {
+        labelled(&Column::f64s(labels.to_vec()), None, usize::MAX).unwrap()
+    }
+
+    /// Rows' labels as their sources hold them, and what a riders'
+    /// selection gives; each read and selection asked, with its bounds.
     #[derive(Default)]
     struct Sources {
         labels: HashMap<(usize, String), Vec<f64>>,
-        riders: Vec<(usize, String)>,
-        selected: Vec<(String, Vec<String>, Vec<f64>)>,
+        selected: Option<Arc<CoordManager>>,
+        reads: HashMap<(usize, String), usize>,
+        riders: Vec<(usize, String, Bound, Bound)>,
+    }
+
+    impl Sources {
+        fn of(labels: &[(usize, &str, Vec<f64>)]) -> Sources {
+            let labels = labels
+                .iter()
+                .map(|(i, n, v)| ((*i, n.to_string()), v.clone()));
+            Sources {
+                labels: labels.collect(),
+                ..Sources::default()
+            }
+        }
+
+        fn read(&self) -> Vec<(usize, &str, usize)> {
+            let mut out: Vec<_> = self
+                .reads
+                .iter()
+                .map(|((i, n), k)| (*i, n.as_str(), *k))
+                .collect();
+            out.sort();
+            out
+        }
     }
 
     impl PiecesHost for Sources {
         fn coord(&mut self, row: usize, name: &str) -> Result<Option<Coord>> {
-            let Some(v) = self.labels.get(&(row, name.to_string())) else {
-                return Ok(None);
-            };
-            labelled(&Column::f64s(v.clone()), None, usize::MAX).map(Some)
+            *self.reads.entry((row, name.to_string())).or_default() += 1;
+            Ok(self.labels.get(&(row, name.to_string())).map(|v| coord(v)))
         }
 
         fn riders(
             &mut self,
             row: usize,
             name: &str,
-            _: (&Bound, &Bound),
-        ) -> Result<Option<Selected>> {
-            self.riders.push((row, name.to_string()));
-            if self.selected.is_empty() {
-                return Ok(None);
-            }
-            let coord = |v: &Vec<f64>| labelled(&Column::f64s(v.clone()), None, usize::MAX);
-            let held = self
-                .selected
-                .iter()
-                .map(|(n, d, v)| Ok((n.clone(), d.clone(), coord(v)?)));
-            held.collect::<Result<_>>().map(Some)
+            (lo, hi): (&Bound, &Bound),
+        ) -> Result<Option<Arc<CoordManager>>> {
+            self.riders
+                .push((row, name.to_string(), lo.clone(), hi.clone()));
+            Ok(self.selected.clone())
         }
     }
 
-    /// Two rows along `x`, 0..=4 and 5..=9.
-    fn rows() -> Relation {
-        numeric(&[
-            (1, 0, &[("x", 0.0, 4.0, 1.0, 5)]),
-            (2, 1, &[("x", 5.0, 9.0, 1.0, 5)]),
-        ])
+    fn num(lo: f64, hi: f64) -> Option<(Bound, Bound)> {
+        Some((Bound::Num(lo), Bound::Num(hi)))
     }
 
     fn piece(window: usize, row: usize, lo: f64, hi: f64) -> Piece {
-        Piece {
-            window,
-            row,
-            cuts: vec![Some((Bound::Num(lo), Bound::Num(hi)))],
-        }
+        let cuts = vec![num(lo, hi)];
+        Piece { window, row, cuts }
+    }
+
+    fn names(of: &[&str]) -> Vec<String> {
+        of.iter().map(|x| x.to_string()).collect()
     }
 
     #[test]
     fn pieces_move_to_the_samples_their_rows_hold() {
-        let rel = rows();
-        let mut sources = Sources::default();
-        sources
-            .labels
-            .insert((0, "x".into()), vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-        sources.labels.insert((1, "x".into()), vec![5.0, 7.0, 9.0]);
-        let names = vec!["x".to_string()];
+        let rel = numeric(&[
+            (1, 0, &[("x", 0.0, 4.0, 1.0, 5)]),
+            (2, 1, &[("x", 5.0, 9.0, 1.0, 5)]),
+        ]);
+        let mut sources = Sources::of(&[
+            (0, "x", vec![0.0, 1.0, 2.0, 3.0, 4.0]),
+            (1, "x", vec![5.0, 7.0, 9.0]),
+        ]);
         let pieces = vec![
             piece(0, 0, 0.5, 2.5),
             piece(0, 1, 5.5, 6.5),
             piece(1, 1, 6.0, 9.0),
+            piece(1, 0, 3.5, 4.0),
+            piece(2, 0, -1.0, 5.0),
         ];
-        let made = cut(&rel, &names, pieces, (&[], false), &mut sources).unwrap();
+        let made = cut(&rel, &names(&["x"]), pieces, (&[], false), &mut sources).unwrap();
         // the piece between 5 and 7 holds no sample of row 1
-        assert_eq!(made.rows, [0, 1]);
-        let ends: Vec<_> = made
-            .pieces
-            .iter()
-            .map(|p| p.cuts[0].clone().unwrap())
-            .collect();
+        assert_eq!(made.rows, [0, 1, 0, 0]);
+        let ends: Vec<_> = made.pieces.iter().map(|p| p.cuts[0].clone()).collect();
         assert_eq!(
             ends,
-            [
-                (Bound::Num(1.0), Bound::Num(2.0)),
-                (Bound::Num(7.0), Bound::Num(9.0))
-            ]
+            [num(1.0, 2.0), num(7.0, 9.0), num(4.0, 4.0), num(0.0, 4.0)]
         );
-        // the first dimension's cuts are kept apart, where a piece cuts its row
-        assert_eq!(made.first[0], Some((Bound::Num(1.0), Bound::Num(2.0))));
-        assert_eq!(made.first[1], Some((Bound::Num(7.0), Bound::Num(9.0))));
+        // the first dimension's cuts, where a piece cuts its row
+        assert_eq!(
+            made.first,
+            [num(1.0, 2.0), num(7.0, 9.0), num(4.0, 4.0), None]
+        );
+        // each row's labels are read once
+        assert_eq!(sources.read(), [(0, "x", 1), (1, "x", 1)]);
         assert!(made.trimmed.is_empty() && sources.riders.is_empty());
     }
 
     #[test]
     fn a_row_without_labels_is_refused() {
-        let rel = rows();
-        let names = vec!["x".to_string()];
-        let err = cut(
-            &rel,
-            &names,
-            vec![piece(0, 0, 0.0, 1.0)],
-            (&[], false),
-            &mut Sources::default(),
-        );
-        let Err(err) = err else { panic!("no labels") };
-        assert_eq!(err.kind, Kind::MissingPatch);
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        let refused = |rel: &Relation| {
+            let made = cut(
+                rel,
+                &names(&["x"]),
+                vec![piece(0, 0, 0.0, 1.0)],
+                (&[], false),
+                &mut Sources::default(),
+            );
+            let Err(err) = made else { panic!("no labels") };
+            assert_eq!(err.kind, Kind::MissingPatch);
+            err
+        };
+        let err = refused(&rel);
         assert_eq!(
             err.template,
-            "No 'x' labels in 'f1.h5': coordinate metadata is unavailable."
+            "No {!r} labels in {!r}: coordinate metadata is unavailable."
         );
+        assert!(matches!(&err.args[..], [Arg::Str(x), Arg::Str(p)] if x == "x" && p == "f1.h5"));
+        rel.rows.source_path = strings([None::<&str>]);
+        let err = refused(&rel);
+        assert_eq!(
+            err.template,
+            "No {!r} labels in None: coordinate metadata is unavailable."
+        );
+        assert!(matches!(&err.args[..], [Arg::Str(x)] if x == "x"));
     }
 
     #[test]
     fn several_windowed_coordinates_must_each_be_dimensions() {
         let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 1.0, 1.0, 2)])]);
-        let names = vec!["x".to_string(), "y".to_string()];
-        assert!(dimensional(&rel, &names).is_ok());
-        assert!(dimensional(&rel, &names[..1]).is_ok());
-        rel.rows.dims = crate::relation::strings([Some("x")]);
-        let Err(err) = dimensional(&rel, &names) else {
+        let both = names(&["x", "y"]);
+        assert!(dimensional(&rel, &both).is_ok());
+        rel.rows.dims = strings([Some("x")]);
+        assert!(dimensional(&rel, &both[1..]).is_ok());
+        let Err(err) = dimensional(&rel, &both) else {
             panic!("y is no dimension")
         };
         assert_eq!(err.kind, Kind::Parameter);
         assert_eq!(
             err.template,
-            "'y' is non-dimensional on some patches; window it alone."
+            "{!r} is non-dimensional on some patches; window it alone."
         );
+        assert!(matches!(&err.args[..], [Arg::Str(y)] if y == "y"));
+    }
+
+    #[test]
+    fn a_directory_row_reads_an_exact_integer_grid_from_the_index() {
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 9.0, 1.0, 10)])]);
+        rel.coords[0].dtype = strings([Some("int64")]);
+        let all: Vec<f64> = (0..10).map(f64::from).collect();
+        let pieces = || vec![piece(0, 0, 2.5, 6.5)];
+        let x = names(&["x"]);
+        for (selected, files, reads) in [
+            (&[][..], true, false),
+            // a selection on another dimension leaves the grid the index's
+            (&["y"][..], true, false),
+            // one sharing its dimension changes what loads
+            (&["x"][..], true, true),
+            // and a memory row holds no index grid
+            (&[][..], false, true),
+        ] {
+            let mut sources = Sources::of(&[(0, "x", all.clone())]);
+            let made = cut(&rel, &x, pieces(), (selected, files), &mut sources).unwrap();
+            assert_eq!(made.pieces[0].cuts[0], num(3.0, 6.0));
+            assert_eq!(!sources.reads.is_empty(), reads, "{selected:?} {files}");
+        }
+    }
+
+    /// A row along `x` and `y`, `x` riding `y` too where `riding`, cut on
+    /// both, `y` to 2.5..=6.5, with its sources' labels.
+    fn two(riding: bool) -> (Relation, Vec<Piece>, Sources) {
+        let held: &[Held<'_>] = &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 9.0, 1.0, 10)];
+        let mut rel = numeric(&[(1, 0, held)]);
+        if riding {
+            rel.coords[0].dims = strings([Some("x,y")]);
+        }
+        let window = Piece {
+            window: 0,
+            row: 0,
+            cuts: vec![num(0.0, 4.0), num(2.5, 6.5)],
+        };
+        let sources = Sources::of(&[
+            (0, "x", vec![0.0, 1.0, 2.0, 3.0, 4.0]),
+            (0, "y", (0..10).map(f64::from).collect()),
+        ]);
+        (rel, vec![window], sources)
+    }
+
+    fn ends(rel: &Relation, name: &str) -> Option<(Bound, Bound)> {
+        let c = rel.coords_named(name).next().unwrap();
+        Some((c.lo.get(0)?, c.hi.get(0)?))
     }
 
     #[test]
     fn a_later_dimension_cut_narrows_the_row_through_what_rides_it() {
-        let held: &[crate::relation::codec::tests::Held<'_>] =
-            &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 9.0, 1.0, 10)];
-        let rel = numeric(&[(1, 0, held)]);
-        let mut sources = Sources::default();
-        sources
-            .labels
-            .insert((0, "x".into()), vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-        sources
-            .labels
-            .insert((0, "y".into()), (0..10).map(f64::from).collect());
-        let names = vec!["x".to_string(), "y".to_string()];
-        let window = Piece {
-            window: 0,
-            row: 0,
-            cuts: vec![
-                Some((Bound::Num(0.0), Bound::Num(4.0))),
-                Some((Bound::Num(2.5), Bound::Num(6.5))),
-            ],
-        };
-        let made = cut(
-            &rel,
-            &names,
-            vec![window.clone()],
-            (&[], false),
-            &mut sources,
-        )
-        .unwrap();
+        let xy = names(&["x", "y"]);
         // the row's own dimension, which nothing rides, is cut as it stands
-        let y = made.rel.coords_named("y").next().unwrap();
-        assert_eq!(
-            (y.lo.get(0), y.hi.get(0)),
-            (Some(Bound::Num(3.0)), Some(Bound::Num(6.0)))
-        );
+        let (rel, window, mut sources) = two(false);
+        let made = cut(&rel, &xy, window, (&[], false), &mut sources).unwrap();
+        assert_eq!(ends(&made.rel, "y"), num(3.0, 6.0));
+        assert_eq!(ends(&made.rel, "x"), num(0.0, 4.0));
         assert!(made.rel.rows.modified.value(0));
         assert_eq!(made.trimmed, HashSet::from(["y".to_string()]));
         assert_eq!(made.later(), ["y"]);
         assert!(sources.riders.is_empty());
-        // a coordinate riding it: the row is read selected, and each one
-        // along the same dimensions takes the samples kept
-        let mut riding = rel.clone();
-        let x = riding.coords.iter_mut().find(|c| &*c.name == "x").unwrap();
-        x.dims = crate::relation::strings([Some("x,y")]);
-        sources.selected = vec![
-            ("y".into(), vec!["y".into()], vec![3.0, 4.0, 5.0, 6.0]),
-            ("x".into(), vec!["y".into()], vec![10.0, 11.0]),
-        ];
-        let made = cut(&riding, &names, vec![window], (&[], false), &mut sources).unwrap();
-        assert_eq!(sources.riders, [(0, "y".to_string())]);
-        let x = made.rel.coords_named("x").next().unwrap();
-        assert_eq!(
-            (x.lo.get(0), x.hi.get(0)),
-            (Some(Bound::Num(10.0)), Some(Bound::Num(11.0)))
-        );
+        // a coordinate riding it: the row is read selected to the samples
+        // kept, and each coordinate along the same dimensions takes them
+        let (rel, window, mut sources) = two(true);
+        let along = |name: &str, dims: &[&str], labels: &[f64]| Entry {
+            name: name.into(),
+            dims: names(dims),
+            coord: coord(labels),
+        };
+        sources.selected = Some(Arc::new(CoordManager {
+            dims: names(&["x", "y"]),
+            scalar: false,
+            entries: vec![
+                along("y", &["y"], &[3.0, 4.0, 5.0, 6.0]),
+                along("x", &["y"], &[10.0, 11.0, 12.0, 13.0]),
+                along("z", &["x"], &[7.0]),
+            ],
+        }));
+        let made = cut(&rel, &xy, window, (&[], false), &mut sources).unwrap();
+        let asked = (0, "y".to_string(), Bound::Num(3.0), Bound::Num(6.0));
+        assert_eq!(sources.riders, [asked]);
+        assert_eq!(ends(&made.rel, "x"), num(10.0, 13.0));
+        assert_eq!(ends(&made.rel, "y"), num(3.0, 6.0));
         assert_eq!(made.trimmed, HashSet::from(["y".to_string()]));
+        // a row holding no coordinate to select on is left as it stands
+        let (rel, window, mut sources) = two(true);
+        let made = cut(&rel, &xy, window, (&[], false), &mut sources).unwrap();
+        assert_eq!(sources.riders.len(), 1);
+        assert_eq!(ends(&made.rel, "y"), num(0.0, 9.0));
+        assert!(made.trimmed.is_empty());
+    }
+
+    #[test]
+    fn a_dimension_stating_no_step_is_narrowed_alone() {
+        let xy = names(&["x", "y"]);
+        for step in [None, Some(Bound::Num(f64::NAN))] {
+            let (mut rel, window, mut sources) = two(true);
+            rel.coords[1].step = Bounds::of(Family::Num, [step]);
+            let made = cut(&rel, &xy, window, (&[], false), &mut sources).unwrap();
+            // nothing riding it is selected: its samples are not followed
+            assert!(sources.riders.is_empty());
+            assert_eq!(ends(&made.rel, "y"), num(3.0, 6.0));
+            assert_eq!(ends(&made.rel, "x"), num(0.0, 4.0));
+            assert_eq!(made.trimmed, HashSet::from(["y".to_string()]));
+        }
     }
 }

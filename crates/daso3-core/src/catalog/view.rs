@@ -907,8 +907,24 @@ mod tests {
             ..Spec::default()
         };
         assert!(view(memory(), sort));
+        // any selection: the sources do not say what it kept
+        let selected = Spec {
+            log: vec![Selection {
+                coords: vec![],
+                samples: false,
+                relative: false,
+                bare: vec![],
+            }],
+            ..Spec::default()
+        };
+        assert!(view(memory(), selected));
+        // rows with no order of their own keep their sources' order
+        let unordered = Arc::new(Memory::of(rows([2, 0, 1])));
+        assert!(!view(unordered, Spec::default()));
         let sorted = |o| Arc::new(Sorted(Memory::of(rows(o))));
         assert!(!view(sorted([0, 1, 2]), Spec::default()));
         assert!(view(sorted([2, 0, 1]), Spec::default()));
+        // ties on the ordinal follow the ids
+        assert!(!view(sorted([0, 0, 1]), Spec::default()));
     }
 }

@@ -449,17 +449,17 @@ pub fn structure_of(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<
 }
 
 /// The first of each set of the `n` rows alike in these key columns, and
-/// each row's code into them (`ngroup`).
+/// each row's code into them; only the distinct tuples are kept.
 pub fn distinct(keys: &[Vec<Key>], n: usize) -> (Vec<usize>, Vec<usize>) {
-    let rows: Vec<Vec<Key>> = (0..n)
-        .map(|i| keys.iter().map(|k| k[i].clone()).collect())
-        .collect();
-    let codes: Vec<usize> = ngroup(&rows).into_iter().map(|c| c as usize).collect();
-    let mut firsts = vec![];
-    for (i, &c) in codes.iter().enumerate() {
-        if c == firsts.len() {
+    let mut seen: HashMap<Vec<Key>, usize> = HashMap::new();
+    let (mut firsts, mut codes) = (vec![], vec![]);
+    for i in 0..n {
+        let key = keys.iter().map(|k| k[i].clone()).collect();
+        let code = *seen.entry(key).or_insert_with(|| {
             firsts.push(i);
-        }
+            firsts.len() - 1
+        });
+        codes.push(code);
     }
     (firsts, codes)
 }
@@ -495,24 +495,50 @@ mod tests {
     #[test]
     fn rows_are_placed_alike_by_context_dimensions_and_fiber_envelopes() {
         use crate::relation::codec::tests::numeric;
-        let d = |lo: f64| [("distance", lo, lo + 9.0, 1.0, 10)];
-        let (a, b, c) = (d(0.0), d(0.0), d(10.0));
-        let rel = numeric(&[(1, 0, &a), (2, 1, &b), (3, 2, &c), (4, 3, &a)]);
-        let (firsts, of) = placed_alike(&rel, &[0, 0, 0, 1], &["distance"]);
-        // the first two alike; another envelope, another context apart
-        assert_eq!((firsts, of), (vec![0, 2, 3], vec![0, 0, 1, 2]));
+        use crate::relation::defs::Bound;
+        use crate::relation::{Bounds, Family, strings};
+        let d = |lo: f64, hi: f64| [("distance", lo, hi, 1.0, 10)];
+        let (a, b) = (d(0.0, 9.0), d(0.0, 19.0));
+        let rel = || numeric(&[(1, 0, &a), (2, 1, &a), (3, 2, &a)]);
+        let alike = |rel: &Relation, codes: &[usize]| placed_alike(rel, codes, &["distance"]);
+        assert_eq!(alike(&rel(), &[0, 0, 0]), (vec![0], vec![0, 0, 0]));
+        // each of these alone sets the last row apart
+        assert_eq!(alike(&rel(), &[0, 0, 1]).1, [0, 0, 1]);
+        let envelope = numeric(&[(1, 0, &a), (2, 1, &a), (3, 2, &b)]);
+        assert_eq!(alike(&envelope, &[0, 0, 0]).1, [0, 0, 1]);
+        let mut dims = rel();
+        dims.rows.dims = strings([Some("distance"), Some("distance"), Some("distance,time")]);
+        assert_eq!(alike(&dims, &[0, 0, 0]).1, [0, 0, 1]);
+        let mut step = rel();
+        let ends = [
+            Some(Bound::Num(1.0)),
+            Some(Bound::Num(1.0)),
+            Some(Bound::Num(0.5)),
+        ];
+        step.coords[0].step = Bounds::of(Family::Num, ends);
+        assert_eq!(alike(&step, &[0, 0, 0]).1, [0, 0, 1]);
+        let mut units = rel();
+        units.coords[0].units = strings([Some("m"), Some("m"), Some("ft")]);
+        assert_eq!(alike(&units, &[0, 0, 0]).1, [0, 0, 1]);
         // a coordinate no distance map is read on does not set them apart
-        let (firsts, _) = placed_alike(&rel, &[0, 0, 0, 0], &["channel"]);
-        assert_eq!(firsts, [0]);
+        assert_eq!(placed_alike(&envelope, &[0, 0, 0], &["channel"]).0, [0]);
+        // groups come in the order their first rows do
+        assert_eq!(alike(&rel(), &[1, 0, 1]), (vec![0, 1], vec![0, 1, 0]));
     }
 
     #[test]
     fn distinct_codes_rows_by_their_keys_in_first_order() {
-        let keys = vec![
-            vec![Key::num(1.0), Key::num(2.0), Key::num(1.0)],
-            vec![Key::Missing; 3],
-        ];
+        let first = vec![Key::num(2.0), Key::num(1.0), Key::num(2.0)];
+        let keys = vec![first.clone(), vec![Key::Missing; 3]];
+        // first appearance, not sorted order
         assert_eq!(distinct(&keys, 3), (vec![0, 1], vec![0, 1, 0]));
+        // a second column alone splits a group
+        let split = vec![
+            Key::Str("a".into()),
+            Key::Str("a".into()),
+            Key::Str("b".into()),
+        ];
+        assert_eq!(distinct(&[first, split], 3), (vec![0, 1, 2], vec![0, 1, 2]));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::assembly::output_coord;
 use super::{Planned, Source, State};
-use crate::errors::to_py;
+use crate::errors::Raised;
 
 /// Coordinates a plan read from the rows' sources, as dascore's planning
 /// reads those the index holds only the ends of (`Spool._read_coord`): the
@@ -40,8 +40,8 @@ impl Reads {
             Ok(None) => return Ok(None),
             Err(e) if super::load::missing(py, &e)? => {
                 let none = daso3_core::values::Column::f64s(vec![]);
-                let coord = daso3_core::coords::build::labelled(&none, None, usize::MAX)
-                    .map_err(|e| to_py(py, e, None))?;
+                let coord =
+                    daso3_core::coords::build::labelled(&none, None, usize::MAX).raised(py)?;
                 return Ok(Some(coord));
             }
             Err(e) => return Err(e),
@@ -201,7 +201,7 @@ impl Reads {
             if let std::collections::hash_map::Entry::Vacant(slot) = read.entry(k) {
                 let labels = match self.coord(py, s, rel, k, name)? {
                     Some(daso3_core::coords::Coord::Numeric(c)) => {
-                        Some(c.labels().map_err(|e| to_py(py, e, None))?.clone())
+                        Some(c.labels().raised(py)?.clone())
                     }
                     _ => None,
                 };

@@ -47,7 +47,8 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
-use crate::errors::{dascore, to_py};
+use crate::errors::{Raised, dascore};
+use crate::py::{kwarg, none};
 use daso3_core::pool::locked;
 
 pub use indexer::DirectoryIndexer;
@@ -338,7 +339,7 @@ impl State {
         self.ensure(py)?;
         self.read_runs(py)?;
         let view = self.view.clone();
-        py.detach(move || f(&view)).map_err(|e| to_py(py, e, None))
+        py.detach(move || f(&view)).raised(py)
     }
 
     /// Give the view, once, the runs a value range clips its rows past
@@ -353,7 +354,7 @@ impl State {
             let rel = (!wanted.is_empty()).then(|| view.matched()).transpose()?;
             daso3_core::error::Result::Ok((wanted, rel))
         });
-        let (wanted, rel) = found.map_err(|e| to_py(py, e, None))?;
+        let (wanted, rel) = found.raised(py)?;
         let mut runs = daso3_core::catalog::replay::SourceRuns::new();
         if let Some(rel) = rel {
             for (name, rows) in wanted {
@@ -392,8 +393,7 @@ impl State {
             Source::Directory(dir) => {
                 let dir = dir.clone();
                 let name = name.to_string();
-                py.detach(move || dir.distinct_texts(&name))
-                    .map_err(|e| to_py(py, e, None))
+                py.detach(move || dir.distinct_texts(&name)).raised(py)
             }
             Source::Live(_) | Source::Union(_) | Source::Plan(_) => {
                 let rel = self.engine(py, |v| v.base.candidates(&[], None))?;
@@ -471,7 +471,7 @@ impl State {
     ) -> PyResult<(&daso3_core::relation::Relation, usize)> {
         if self.outputs.get().is_none() {
             let rel = self.view.base.candidates(&[], None);
-            let rel = rel.map_err(|e| to_py(py, e, None))?;
+            let rel = rel.raised(py)?;
             let at = (0..rel.len())
                 .map(|k| (rel.rows.patch_row.value(k), k))
                 .collect();
@@ -869,7 +869,7 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     }
     let backend = match all {
         true => spool.get_type().getattr(on)?,
-        false => py.None().into_bound(py),
+        false => none(py),
     };
     spool.setattr(on, backend)?;
     spool.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)
@@ -910,12 +910,12 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
                 Some((file, ..)) => python!(py, "dascore.utils.paths", "coerce_to_upath")?
                     .call1((directory::file_path(py, s, dir, file)?,)),
                 // a read-only index has no indexer to name a path
-                None if dir.read_only() => Ok(py.None().into_bound(py)),
+                None if dir.read_only() => Ok(none(py)),
                 None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),
             },
             Source::Plan(plan) => of(py, plan.parent.get()),
             Source::Union(u) if u.restated => of(py, u.parts[0].0.get()),
-            Source::Live(_) | Source::Union(_) => Ok(py.None().into_bound(py)),
+            Source::Live(_) | Source::Union(_) => Ok(none(py)),
         }
     }
     of(spool.py(), state(spool)?.get())
@@ -1230,9 +1230,7 @@ fn selector_array<'py>(
     {
         let dtype = item.getattr("dtype")?;
         let dtype = dtype.getattr_opt("numpy_dtype")?.unwrap_or(dtype);
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("dtype", dtype)?;
-        match item.call_method("to_numpy", (), Some(&kwargs)) {
+        match item.call_method("to_numpy", (), Some(&kwarg(py, "dtype", dtype)?)) {
             Ok(a) => a,
             Err(e) if e.is_instance_of::<PyValueError>(py) => {
                 return Err(param(
@@ -1350,7 +1348,7 @@ fn path_spool<'py>(
             rest.del_item("snap")?;
             snap
         }
-        None => py.None().into_bound(py),
+        None => none(py),
     };
     if !remote && given.call_method0("is_dir")?.is_truthy()? {
         let index = rest.get_item("index_path")?.filter(|x| !x.is_none());
@@ -1413,7 +1411,7 @@ fn index_spool<'py>(
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let mut snap = py.None().into_bound(py);
+    let mut snap = none(py);
     for (name, value) in options.iter() {
         match name.eq("snap")? {
             true => snap = value,

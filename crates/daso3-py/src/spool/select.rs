@@ -22,6 +22,7 @@ use super::report::{convert, convertible};
 use super::residuals::residual;
 use super::{State, spool_of, state};
 use crate::errors::dascore;
+use crate::py::none;
 
 /// The names a base's selectors resolve against.
 pub struct Names {
@@ -747,7 +748,7 @@ fn selected<'py>(
             let canonical = if numeric {
                 python!(py, "dascore.utils.misc", "_canonical_range")?.call1((&v,))?
             } else {
-                py.None().into_bound(py)
+                none(py)
             };
             let value = if canonical.is_none() { v } else { canonical };
             flags.push(bare(&value)?);

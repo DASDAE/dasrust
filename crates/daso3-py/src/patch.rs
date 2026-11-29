@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use crate::lazy::LazyArray;
+use crate::py::kwarg;
 
 thread_local! {
     /// The patch whose data a `Lazily` method is running on, unread.
@@ -120,9 +121,7 @@ pub fn patch_reattach<'py>(
     attrs: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("attrs", attrs)?;
-    let meta = out.call_method("update", (), Some(&kwargs))?;
+    let meta = out.call_method("update", (), Some(&kwarg(py, "attrs", attrs)?))?;
     meta.setattr(
         pyo3::intern!(py, "_backend"),
         patch.getattr(pyo3::intern!(py, "_backend"))?,

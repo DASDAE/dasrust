@@ -20,7 +20,8 @@ use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
-use crate::errors::to_py;
+use crate::errors::Raised;
+use crate::py::{kwarg, none};
 use daso3_core::coords::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
@@ -167,7 +168,7 @@ pub fn union_of<'py>(
         })
         .collect();
     let mut host = super::host::PyHost::new(py, 0.0);
-    let (rel, origins) = union(&taken, &mut host).map_err(|e| to_py(py, e, None))?;
+    let (rel, origins) = union(&taken, &mut host).raised(py)?;
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
     // as held: the first spelling of each file's snap
     let decodes = PyDict::new(py);
@@ -335,9 +336,7 @@ fn same_rows<'py>(
                 }
             }
         }
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("columns", whole)?;
-        f.call_method("drop", (), Some(&kwargs))?
+        f.call_method("drop", (), Some(&kwarg(py, "columns", whole)?))?
             .call_method("assign", (), Some(&blanked))
     };
     if !without(frames[0])?
@@ -350,11 +349,9 @@ fn same_rows<'py>(
         let mask: Vec<bool> = held.call_method0("tolist")?.extract()?;
         let rows: Vec<usize> = (0..mask.len()).filter(|&i| mask[i]).collect();
         let values = |f: &Bound<'py, PyAny>, column: String| -> PyResult<Vec<f64>> {
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("dtype", "float64")?;
             let cells = f.get_item(column)?.call_method1("__getitem__", (held,))?;
             cells
-                .call_method("to_numpy", (), Some(&kwargs))?
+                .call_method("to_numpy", (), Some(&kwarg(py, "dtype", "float64")?))?
                 .call_method0("tolist")?
                 .extract()
         };
@@ -685,9 +682,7 @@ fn same_loads<'py>(
 /// Python values as an object array.
 fn objects<'py>(py: Python<'py>, values: Vec<Option<String>>) -> PyResult<Bound<'py, PyAny>> {
     let list = PyList::new(py, values)?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("dtype", "object")?;
-    python!(py, "pandas", "Series")?.call((list,), Some(&kwargs))
+    python!(py, "pandas", "Series")?.call((list,), Some(&kwarg(py, "dtype", "object")?))
 }
 
 /// Equality check which ignores the state of lazy realization.
@@ -705,11 +700,7 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     let default = python!(py, "daso3.core.spool", "Spool")?.getattr(on)?;
     let backend = |s: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
         let b = s.getattr(on)?;
-        Ok(if b.eq(&default)? {
-            py.None().into_bound(py)
-        } else {
-            b
-        })
+        Ok(if b.eq(&default)? { none(py) } else { b })
     };
     let ours = other.is_instance(python!(py, "daso3.core.spool", "Spool")?)?;
     if ours && backend(spool)?.ne(backend(other)?)? {

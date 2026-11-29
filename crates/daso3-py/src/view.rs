@@ -105,7 +105,7 @@ pub fn check_fields(py: Python<'_>, fields: Option<&Bound<'_, PyDict>>) -> PyRes
 
 /// A run as dascore's dataclass, built by keyword.
 fn run_out<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
-    let none = || py.None().into_bound(py);
+    let none = || crate::py::none(py);
     let int = |x: i128| crate::py::obj(py, x);
     let n = |x: Num| num_out(py, x);
     let (class, fields, values): (_, &[&str], Vec<Bound<'py, PyAny>>) = match run {

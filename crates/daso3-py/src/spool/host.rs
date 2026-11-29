@@ -19,6 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::errors::host;
+use crate::py::{kwarg, none};
 
 /// The snap a directory's files are read under, from the decode its index
 /// records it as; None for each format's default.
@@ -47,10 +48,10 @@ impl<'py> PyHost<'py> {
         PyHost {
             py,
             on_error: "warn".into(),
-            progress: py.None().into_bound(py),
+            progress: none(py),
             client: None,
             max_shift,
-            snap: py.None().into_bound(py),
+            snap: none(py),
         }
     }
 
@@ -84,9 +85,7 @@ impl<'py> PyHost<'py> {
     fn scanned(&self, root: &Path, units: &[Scan]) -> PyResult<Vec<Record>> {
         let py = self.py;
         let config = python!(py, "dascore.config", "config_context")?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("max_shift", self.max_shift)?;
-        let context = config.call((), Some(&kwargs))?;
+        let context = config.call((), Some(&kwarg(py, "max_shift", self.max_shift)?))?;
         let native = self.snap.is_none();
         crate::py::within(&context, |_| match &self.client {
             // the files a native kernel reads become records natively
@@ -158,7 +157,7 @@ impl<'py> PyHost<'py> {
             }),
             Problem::NotUtf8 => (
                 format!("Name is not valid UTF-8; skipping {shown}"),
-                py.None().into_bound(py),
+                none(py),
             ),
             Problem::Fatal(code, text) => {
                 return Err(PyOSError::new_err((

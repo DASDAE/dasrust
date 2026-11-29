@@ -14,7 +14,7 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::{Source, State, made};
 use crate::errors::dascore;
-use crate::py::within;
+use crate::py::{none, within};
 
 /// Whether an error is dascore's `MissingPatchError`.
 pub fn missing(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
@@ -167,7 +167,7 @@ fn stated<'py>(
     }
     Ok(match name {
         "feature_id" => pyo3::types::PyString::new(py, "").into_any(),
-        _ => py.None().into_bound(py),
+        _ => none(py),
     })
 }
 

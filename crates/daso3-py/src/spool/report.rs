@@ -13,8 +13,8 @@ use pyo3::types::{PyDict, PyList, PyString};
 
 use super::{State, frame, state};
 use crate::convert::numpy;
-use crate::errors::{host, to_py, to_py_with};
-use crate::py::Maybe;
+use crate::errors::{Raised, host, to_py_with};
+use crate::py::{Maybe, kwarg, none};
 
 /// pint's unit conversions, through dascore.
 pub struct PyUnits<'py> {
@@ -104,11 +104,9 @@ impl<'py> PyTolerances<'py> {
     pub fn read(&mut self) -> PyResult<f64> {
         let py = self.py;
         if let Some(given) = &self.given {
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("seam", true)?;
             let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?
                 .getattr("from_user")?
-                .call((given, &self.name), Some(&kwargs))?;
+                .call((given, &self.name), Some(&kwarg(py, "seam", true)?))?;
             self.gap = Some(gap);
         }
         python!(py, "dascore.utils.chunk_plan", "resolve_max_shift")?
@@ -128,7 +126,7 @@ impl<'py> PyTolerances<'py> {
         let dtype = numpy(py)?.getattr("dtype")?.call1((kind.dtype(),))?;
         let units = match units {
             None => py.Ellipsis().into_bound(py),
-            Some(None) => py.None().into_bound(py),
+            Some(None) => none(py),
             Some(Some(u)) => PyString::new(py, u).into_any(),
         };
         let t = gap.call_method1("resolve", (dtype, units, &self.name))?;
@@ -247,8 +245,7 @@ pub fn runs_of<'py>(
         let manager = manager.cast::<crate::manager::Manager>()?;
         let found = manager.get().inner.entries.iter().find(|e| e.name == name);
         if let Some(Coord::Numeric(c)) = found.map(|e| &e.coord) {
-            let def = daso3_core::relation::Def::of_numeric(c, usize::MAX)
-                .map_err(|e| to_py(py, e, None))?;
+            let def = daso3_core::relation::Def::of_numeric(c, usize::MAX).raised(py)?;
             out.insert(i, def.runs);
         }
     }
@@ -589,7 +586,7 @@ pub fn get_gaps<'py>(
     for &(c, k) in &gaps {
         let cell = &rep.cells[c];
         let (lo, hi) = (end(&cell.gap_min, k), end(&cell.gap_max, k));
-        let (ticks, float) = cell.gap_size(k).map_err(|e| to_py(py, e, None))?;
+        let (ticks, float) = cell.gap_size(k).raised(py)?;
         columns[0].push(label(cell, lo.0, lo.1));
         columns[1].push(label(cell, hi.0, hi.1));
         columns[2].push(length(cell, cell.gap_step_ticks[k], cell.gap_step[k]));
@@ -674,7 +671,7 @@ pub fn get_coverage<'py>(
     let (mut lost, mut groups, mut first, mut gapless) = (vec![], vec![], vec![], vec![]);
     for cell in &rep.cells {
         // a cell's gaps sized before its span, as dascore's frame sizes them
-        let ticks = cell.tick_total().map_err(|e| to_py(py, e, None))?;
+        let ticks = cell.tick_total().raised(py)?;
         let gaps = cell.gap_count();
         gapless.push(gaps == 0);
         let low = label(cell, cell.low_ticks, cell.low);
@@ -713,7 +710,7 @@ pub fn get_coverage<'py>(
             (_, None) => {
                 let sizes = (0..gaps).map(|k| cell.gap_size(k).map(|(_, x)| x));
                 let sizes = sizes.collect::<daso3_core::error::Result<_>>();
-                Value::Float(summed(sizes.map_err(|e| to_py(py, e, None))?, true)?)
+                Value::Float(summed(sizes.raised(py)?, true)?)
             }
         };
         columns[0].push(low);

@@ -7,7 +7,7 @@ use daso3_core::index::base::Directory;
 use pyo3::prelude::*;
 
 use super::{Source, directory, host, state};
-use crate::errors::to_py;
+use crate::errors::Raised;
 use crate::py::Maybe;
 
 /// A directory's index as its spools share it: where the index and the
@@ -75,7 +75,7 @@ impl DirectoryIndexer {
 
     /// Close the index file; the spools of it then refuse to read it.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        self.dir.close().map_err(|e| to_py(py, e, None))
+        self.dir.close().raised(py)
     }
 
     /// A deep copy is the indexer itself, as views share its index.

@@ -33,6 +33,22 @@ pub fn obj<'py, T: IntoPyObject<'py>>(py: Python<'py>, value: T) -> PyResult<Bou
     value.into_bound_py_any(py)
 }
 
+/// A patch's coordinates by name (`patch.coords.coord_map`).
+pub fn coord_map<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    patch.getattr("coords")?.getattr("coord_map")
+}
+
+/// A dict of one keyword argument, as a call takes it.
+pub fn kwarg<'py>(
+    py: Python<'py>,
+    key: impl IntoPyObject<'py>,
+    value: impl IntoPyObject<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item(key, value)?;
+    Ok(out)
+}
+
 /// None.
 pub fn none(py: Python<'_>) -> Bound<'_, PyAny> {
     py.None().into_bound(py)
@@ -208,7 +224,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Truth {
 }
 
 /// An argument left out, told apart from one given (as None, say).
+#[derive(Default)]
 pub enum Maybe<'py> {
+    #[default]
     Omitted,
     Given(Bound<'py, PyAny>),
 }

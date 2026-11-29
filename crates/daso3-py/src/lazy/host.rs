@@ -17,7 +17,7 @@ use super::memory::Holder;
 use crate::array::Array;
 use crate::buffer::layout;
 use crate::convert::{dtype_out, numpy};
-use crate::errors::to_py;
+use crate::errors::Raised;
 
 /// Reads members through dascore: stored arrays by their FiberIO, and
 /// conversions the engine does not make with numpy.
@@ -75,7 +75,7 @@ fn place_array(
             Strided::new(ptr as *const u8, &shape, &strides)
         })
     };
-    py.detach(call).map_err(|e| to_py(py, e, None))
+    py.detach(call).raised(py)
 }
 
 impl Host for PyHost {
@@ -199,12 +199,12 @@ pub fn fill_running(
     if let (Some(float), Some((axis, n))) = (float, free) {
         let leading = &steps[..n];
         let ran = py.detach(|| chain_jobs::run(recipe, &prepared, &readers, leading, axis, float));
-        if let Some(dense) = ran.map_err(|e| to_py(py, e, None))? {
+        if let Some(dense) = ran.raised(py)? {
             return Ok((n, dense));
         }
     }
     let dense = py.detach(|| prepared.dense(&mut PyHost, &readers));
-    Ok((0, dense.map_err(|e| to_py(py, e, None))?))
+    Ok((0, dense.raised(py)?))
 }
 
 /// Fill a new array with what a recipe describes, stored members `readers`
@@ -219,8 +219,7 @@ pub fn filled_with<'py>(
 
 /// A recipe checked, the interpreter released meanwhile.
 fn prepared(py: Python<'_>, recipe: &Recipe) -> PyResult<Prepared> {
-    py.detach(|| fill::prepare(recipe))
-        .map_err(|e| to_py(py, e, None))
+    py.detach(|| fill::prepare(recipe)).raised(py)
 }
 
 /// A new array filled with a checked recipe's samples, read-only once full.
@@ -240,7 +239,7 @@ fn run<'py>(
     // one else holds it until the fill returns.
     let dest = unsafe { Dest::new(ptr as *mut u8, len) };
     py.detach(|| prepared.run_with(&dest, &mut PyHost, readers))
-        .map_err(|e| to_py(py, e, None))?;
+        .raised(py)?;
     out.getattr("flags")?.setattr("writeable", false)?;
     Ok(out)
 }

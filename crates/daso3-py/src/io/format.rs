@@ -210,7 +210,7 @@ pub fn get_format<'py>(
     fiber_io_hint: Option<Bound<'py, PyAny>>,
     kwargs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let none = || py.None().into_bound(py);
+    let none = || crate::py::none(py);
     let (file_format, file_version) = (
         file_format.unwrap_or_else(none),
         file_version.unwrap_or_else(none),
@@ -248,7 +248,7 @@ pub fn native_format<'py>(
     file_version: Option<Bound<'py, PyAny>>,
     fiber_io_hint: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let none = || py.None().into_bound(py);
+    let none = || crate::py::none(py);
     let Some(local) = local_file(&path)? else {
         return Ok(none());
     };

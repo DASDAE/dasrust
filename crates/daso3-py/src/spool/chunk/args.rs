@@ -25,8 +25,8 @@ use super::residuals::{erased, held};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
-use crate::py::Maybe;
+use crate::errors::{Raised, dascore, deferred, host, to_py_with, warn_with};
+use crate::py::{Maybe, none};
 
 /// A number as numpy reads it, with its strength (NEP 50).
 pub fn num_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
@@ -130,7 +130,7 @@ impl<'py> PyHost<'py> {
             let dtype = numpy(py)?.getattr("dtype")?.call1((kind.dtype(),))?;
             let units = match part.units {
                 Some(u) => PyString::new(py, u).into_any(),
-                None => py.None().into_bound(py),
+                None => none(py),
             };
             let prefix = format!(
                 "Cannot chunk {} by {}",
@@ -304,32 +304,52 @@ fn chunked<'py>(
         let tolerance = merge.tolerance.as_ref().map(|t| held(py, t));
         let max_shift = merge.max_shift.into_pyobject(py)?.into_any();
         let keep_partial = keep_partial.map(|k| k.is_truthy()).transpose()?;
-        return plan_chunk(
-            spool,
-            &state(&origin)?,
-            (name, value),
-            (overlap, keep_partial.unwrap_or(false)),
+        let options = Options {
+            overlap,
+            keep_partial: keep_partial.unwrap_or(false),
             conflict,
-            (tolerance, Some(max_shift)),
-            (group, on_missing_dim),
-            (Some(fill), diagnose),
-        );
+            tolerance,
+            max_shift: Some(max_shift),
+            group,
+            on_missing_dim,
+            fill: Some(fill),
+            diagnose,
+        };
+        return plan_chunk(spool, &state(&origin)?, (name, value), options);
     }
     s.get().check(py)?;
     let keep_partial = keep_partial
         .map(|k| k.is_truthy())
         .transpose()?
         .unwrap_or(false);
-    plan_chunk(
-        spool,
-        &s,
-        (name, value),
-        (overlap, keep_partial),
+    let options = Options {
+        overlap,
+        keep_partial,
         conflict,
-        (tolerance, max_shift),
-        (group, on_missing_dim),
-        (None, diagnose),
-    )
+        tolerance,
+        max_shift,
+        group,
+        on_missing_dim,
+        fill: None,
+        diagnose,
+    };
+    plan_chunk(spool, &s, (name, value), options)
+}
+
+/// What `chunk` was asked past its length, each as the caller gave it,
+/// and the fill a chunk of a fill takes on.
+#[derive(Default)]
+pub struct Options<'py> {
+    pub overlap: Option<Bound<'py, PyAny>>,
+    pub keep_partial: bool,
+    pub conflict: Maybe<'py>,
+    pub tolerance: Option<Bound<'py, PyAny>>,
+    pub max_shift: Option<Bound<'py, PyAny>>,
+    pub group: Option<Bound<'py, PyAny>>,
+    pub on_missing_dim: Maybe<'py>,
+    pub fill: Option<Fill<'py>>,
+    /// A plan dascore's `chunk_plan` reports.
+    pub diagnose: bool,
 }
 
 /// A fill's options, which its plan's outputs load with: its value, and
@@ -351,16 +371,21 @@ fn fill_of<'py>(py: Python<'py>, s: &State, name: &str) -> Option<(Bound<'py, Py
 /// The plan of a chunk along `name`, its options resolved as dascore's
 /// `build_chunk_plan` resolves them; a fill's, with `fill`. The spool it
 /// makes, or, `diagnose`d, dascore's `ChunkPlan` of it.
-#[expect(clippy::too_many_arguments)]
 pub fn plan_chunk<'py>(
     spool: &Bound<'py, PyAny>,
     s: &Bound<'py, State>,
     (name, value): (String, Bound<'py, PyAny>),
-    (overlap, keep_partial): (Option<Bound<'py, PyAny>>, bool),
-    conflict: Maybe<'py>,
-    (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
-    (group, on_missing_dim): (Option<Bound<'py, PyAny>>, Maybe<'py>),
-    (fill, diagnose): (Option<Fill<'py>>, bool),
+    Options {
+        overlap,
+        keep_partial,
+        conflict,
+        tolerance,
+        max_shift,
+        group,
+        on_missing_dim,
+        fill,
+        diagnose,
+    }: Options<'py>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let param = |m: String| dascore(py, "ParameterError", m);
@@ -370,7 +395,7 @@ pub fn plan_chunk<'py>(
     let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift);
     let max_shift = tolerances.read()?;
     let value = if value.is(py.Ellipsis()) {
-        py.None().into_bound(py)
+        none(py)
     } else {
         value
     };
@@ -522,7 +547,7 @@ pub fn plan_chunk<'py>(
         &token,
         conflict_kind,
     )
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     let members = plan.members_by_output();
     let mut merge = merge_options(conflict_kind, &host);
     merge.fill = fill.as_ref().map(|f| erased(&f.value));

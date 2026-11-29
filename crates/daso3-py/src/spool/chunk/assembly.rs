@@ -15,6 +15,7 @@ use super::reads::projected;
 use super::{Planned, Source, spec, value_of};
 use crate::convert::numpy;
 use crate::errors::dascore;
+use crate::py::{coord_map, kwarg, none};
 
 /// The output patch of a plan row, assembled from its members; a fill's
 /// filled onto its slice of the stretch's grid, in `dtype`, its row's,
@@ -136,7 +137,7 @@ fn loaded<'py>(
         for t in plan.trims(m) {
             let end = |b: Option<End>| match b {
                 Some(b) => value_of(py, &b, t.time),
-                None => Ok(py.None().into_bound(py)),
+                None => Ok(none(py)),
             };
             trims.set_item(&t.dim, PyList::new(py, [end(t.lo)?, end(t.hi)?])?)?;
         }
@@ -186,10 +187,7 @@ fn loaded<'py>(
         // a member without labels on the dimension, which a selection
         // emptied, loads as it is
         let labelled = |p: &Bound<'py, PyAny>| -> PyResult<bool> {
-            let coord = p
-                .getattr("coords")?
-                .getattr("coord_map")?
-                .call_method1("get", (dim,))?;
+            let coord = coord_map(p)?.call_method1("get", (dim,))?;
             Ok(!coord.is_none() && coord.len()? > 0)
         };
         // a member loaded under a sample or relative selection is cut to
@@ -208,25 +206,19 @@ fn loaded<'py>(
         }
         // the member in the unit the plan states
         if let Some(units) = &m.units {
-            let coord = patch
-                .getattr("coords")?
-                .getattr("coord_map")?
-                .get_item(dim)
-                .ok();
+            let coord = coord_map(&patch)?.get_item(dim).ok();
             let current = match coord {
                 Some(c) => c.getattr("units")?,
-                None => py.None().into_bound(py),
+                None => none(py),
             };
             if !current.is_none()
                 && !quantity
                     .call1((&current,))?
                     .eq(quantity.call1((&**units,))?)?
             {
-                let kwargs = PyDict::new(py);
-                kwargs.set_item(dim, &**units)?;
                 patch = python!(py, "dascore.proc.units", "convert_units")?
                     .getattr("raw_function")?
-                    .call((&patch,), Some(&kwargs))?;
+                    .call((&patch,), Some(&kwarg(py, dim, &**units)?))?;
             }
         }
         if let Some((lo, hi)) = window.clone()
@@ -345,9 +337,7 @@ pub(super) fn output_coord<'py>(
         coords = coords
             .call_method1("drop_coords", PyTuple::new(py, riding)?)?
             .get_item(0)?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item(dim, grid)?;
-        coords = coords.call_method("_update_grid", (dim,), Some(&kwargs))?;
+        coords = coords.call_method("_update_grid", (dim,), Some(&kwarg(py, dim, grid)?))?;
     }
     alone(py, coords, projection)
 }

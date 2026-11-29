@@ -17,8 +17,8 @@ use super::report::{PyUnits, config_kinds, group_of};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, to_py, warn_with};
-use crate::py::Maybe;
+use crate::errors::{Raised, dascore, warn_with};
+use crate::py::{Maybe, coord_map, kwarg, none};
 
 /// Members merged along the plan's dimension, as dascore's assembler
 /// merges them: the first member's units, its axes' order, the data laid
@@ -173,7 +173,7 @@ pub fn spool_concatenate<'py>(
     let (name, value) = kwargs.iter().next().expect("one keyword");
     let name: String = name.extract()?;
     let value = if value.is(py.Ellipsis()) {
-        py.None().into_bound(py)
+        none(py)
     } else {
         value
     };
@@ -229,7 +229,7 @@ pub fn spool_concatenate<'py>(
     } else {
         concat::plan(&rel, &cands, &args, &mut units)
     };
-    let plan = planned.map_err(|e| to_py(py, e, None))?;
+    let plan = planned.raised(py)?;
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
@@ -245,7 +245,7 @@ pub fn spool_concatenate<'py>(
         &token,
         conflict_kind,
     )
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     let members = plan.members_by_output();
     let source = Planned {
         plan: assemble::Planned {
@@ -297,12 +297,7 @@ pub(super) fn concatenated<'py>(
     // the other coordinates: equal, or a rider every member states alike
     let mut names: Vec<String> = vec![];
     for p in &patches {
-        for k in p
-            .getattr("coords")?
-            .getattr("coord_map")?
-            .call_method0("keys")?
-            .try_iter()?
-        {
+        for k in coord_map(p)?.call_method0("keys")?.try_iter()? {
             let k: String = k?.extract()?;
             if k != dim && !names.contains(&k) {
                 names.push(k);
@@ -314,19 +309,13 @@ pub(super) fn concatenated<'py>(
     for name in &names {
         let holders: Vec<&Bound<'py, PyAny>> = patches
             .iter()
-            .filter(|p| {
-                p.getattr("coords")
-                    .and_then(|c| c.getattr("coord_map"))
-                    .and_then(|m| m.contains(name))
-                    .unwrap_or(false)
-            })
+            .filter(|p| coord_map(p).and_then(|m| m.contains(name)).unwrap_or(false))
             .collect();
         let dim_of = |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
             p.getattr("coords")?.getattr("dim_map")?.get_item(name)
         };
-        let coord_of = |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-            p.getattr("coords")?.getattr("coord_map")?.get_item(name)
-        };
+        let coord_of =
+            |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> { coord_map(p)?.get_item(name) };
         let cdims = dim_of(holders[0])?;
         let mut bad = false;
         for h in &holders {
@@ -349,10 +338,7 @@ pub(super) fn concatenated<'py>(
             continue;
         }
         // one every holder states alike rides along on the first member
-        let first_holds = patches[0]
-            .getattr("coords")?
-            .getattr("coord_map")?
-            .contains(name)?;
+        let first_holds = coord_map(&patches[0])?.contains(name)?;
         if !cdims.contains(dim)? && holders.len() != patches.len() && !first_holds {
             let update = PyDict::new(py);
             update.set_item(name, (&cdims, coord_of(holders[0])?))?;
@@ -411,9 +397,7 @@ pub(super) fn concatenated<'py>(
                 *p = p.call_method1("convert_units", (&kept,))?;
             }
         }
-        let update = PyDict::new(py);
-        update.set_item("data_units", &kept)?;
-        attrs = attrs.call_method("update", (), Some(&update))?;
+        attrs = attrs.call_method("update", (), Some(&kwarg(py, "data_units", &kept)?))?;
     }
     let arguments = PyDict::new(py);
     arguments.set_item("arguments", ((dim, plan.count),))?;

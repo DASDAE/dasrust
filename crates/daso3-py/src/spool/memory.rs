@@ -23,6 +23,7 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
+use crate::errors::Raised;
 use crate::manager::Manager;
 
 /// Live patches by path.
@@ -304,9 +305,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
         let manager = manager.cast::<Manager>()?;
         let inner = &manager.get().inner;
         let dims = &inner.dims;
-        let shape = inner
-            .shape()
-            .map_err(|e| crate::errors::to_py(py, e, None))?;
+        let shape = inner.shape().raised(py)?;
         let given = p.getattr("dtype")?;
         let dtype = match dtype_names.iter().find(|(d, _)| d.is(&given)) {
             Some((_, name)) => name.clone(),
@@ -327,8 +326,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
         for entry in &inner.entries {
             let (def, family) = match &entry.coord {
                 Coord::Numeric(c) => {
-                    let def =
-                        Def::of_numeric(c, limit).map_err(|e| crate::errors::to_py(py, e, None))?;
+                    let def = Def::of_numeric(c, limit).raised(py)?;
                     let family = def.family;
                     (def, family)
                 }
@@ -369,8 +367,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
     }
     // values whose units do not convert to their column's stay out of it
     let mut host = super::host::PyHost::new(py, 0.0);
-    let plan = ingest::plan_units(&planned, &HashMap::new(), &mut host)
-        .map_err(|e| crate::errors::to_py(py, e, None))?;
+    let plan = ingest::plan_units(&planned, &HashMap::new(), &mut host).raised(py)?;
     for (k, values) in attr_values.iter_mut() {
         for v in values.iter_mut() {
             if let Some(Typed::Num(_, Some(u))) = v

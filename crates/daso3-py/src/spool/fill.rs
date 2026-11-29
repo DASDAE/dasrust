@@ -9,11 +9,11 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Fill, Planned, assembled, plan_chunk, spec, value_of};
+use super::chunk::{Fill, Options, Planned, assembled, plan_chunk, spec, value_of};
 use super::residuals::{erased, merge_dict, merge_of};
 use super::{spool_of, state};
 use crate::errors::dascore;
-use crate::py::Maybe;
+use crate::py::{Maybe, none};
 
 /// Fill the gaps within and between patches along a dimension.
 ///
@@ -35,7 +35,7 @@ pub fn spool_fill_gaps<'py>(
         return Err(dascore(py, "ParameterError", msg));
     }
     let (dim, size) = match args.len() {
-        1 => (args.get_item(0)?, py.None().into_bound(py)),
+        1 => (args.get_item(0)?, none(py)),
         _ => kwargs.items().get_item(0)?.extract()?,
     };
     let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?;
@@ -96,16 +96,14 @@ pub fn spool_fill_gaps<'py>(
     };
     let max_shift = max_shift.into_pyobject(py)?.into_any();
     let planned = s.get().check(py).and_then(|()| {
-        plan_chunk(
-            spool,
-            &s,
-            (dim, py.None().into_bound(py)),
-            (None, false),
-            Maybe::Given(conflict),
-            (Some(tolerance), Some(max_shift)),
-            (None, Maybe::Omitted),
-            (Some(fill), false),
-        )
+        let options = Options {
+            conflict: Maybe::Given(conflict),
+            tolerance: Some(tolerance),
+            max_shift: Some(max_shift),
+            fill: Some(fill),
+            ..Options::default()
+        };
+        plan_chunk(spool, &s, (dim, none(py)), options)
     });
     // the fill is built when first asked for, so its failure is raised
     // then; a chunk of it plans the fill's files all the same
@@ -188,7 +186,7 @@ pub fn load<'py>(
     // a view's trim cuts the stretch's grid, which states it, whole or not
     let mut grid = match (whole && trim.is_none(), stretch) {
         (false, Some(s)) => sliced(py, planned, output, s)?,
-        _ => py.None().into_bound(py),
+        _ => none(py),
     };
     let mut keep = None;
     if let Some(window) = trim.map(|t| t.get_item(dim)).transpose()?.flatten() {

@@ -25,7 +25,7 @@ use pyo3::types::{PyDict, PyTuple};
 use super::chunk::{Over, Planned, presented, unemptied, value_of};
 use super::union::token;
 use super::{Source, State, spool_of, state};
-use crate::errors::{dascore, host, to_py};
+use crate::errors::{Raised, dascore, host};
 
 /// The explicit windows a selection's coordinates hold, parsed as dascore
 /// parses them; None where it holds none.
@@ -251,7 +251,7 @@ pub(super) fn pieces(
     own: impl FnOnce(&daso3_core::relation::Relation, &[Dim], &mut Vec<windows::Piece>) -> PyResult<()>,
 ) -> PyResult<Pieces> {
     let rel = over.rel.clone();
-    pieces::dimensional(&rel, names).map_err(|e| to_py(py, e, None))?;
+    pieces::dimensional(&rel, names).raised(py)?;
     let mut dims = vec![];
     for x in names {
         dims.push(dim(
@@ -273,7 +273,7 @@ pub(super) fn pieces(
         reads,
     };
     let made = pieces::cut(&rel, names, cut, (&selected, files), &mut sources);
-    let made = made.map_err(|e| to_py(py, e, None))?;
+    let made = made.raised(py)?;
     Ok(Pieces { over, cut: made })
 }
 
@@ -373,7 +373,7 @@ pub(super) fn layer(
         &token(),
         conflict,
     )
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     let members = plan.members_by_output();
     let source = Planned {
         plan: assemble::Planned {

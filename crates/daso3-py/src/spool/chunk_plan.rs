@@ -14,6 +14,7 @@ use pyo3::types::{PyDict, PyFloat, PyList, PyTuple};
 use super::chunk::spec;
 use super::frame::{floats, object_series, written};
 use crate::convert::numpy;
+use crate::py::{kwarg, none};
 
 /// What a plan records of the call beyond what the engine resolved, in
 /// dascore's order.
@@ -154,9 +155,7 @@ fn outputs<'py>(
         objects.set_item(x, "object")?;
     }
     let out = out.call_method1("astype", (objects,))?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("drop", true)?;
-    let out = out.call_method("reset_index", (), Some(&kwargs))?;
+    let out = out.call_method("reset_index", (), Some(&kwarg(py, "drop", true)?))?;
     let ids = plan.outputs.iter().map(|o| o.id.to_ne_bytes());
     out.set_item("output_id", written(py, ids, "int64")?)?;
     out.get_item(PyList::new(py, &order)?)
@@ -205,21 +204,20 @@ fn members<'py>(
         column.call_method1("astype", (dtype,))
     };
     // each output's stretch spelled once, its members sharing it
-    let none = || py.None().into_bound(py);
     let stretches = plan
         .outputs
         .iter()
         .map(|o| {
             let spelled = match &o.stretch {
-                Some(s) => spec(py, s)?.unwrap_or_else(none),
-                None => none(),
+                Some(s) => spec(py, s)?.unwrap_or_else(|| none(py)),
+                None => none(py),
             };
             Ok((o.id, spelled))
         })
         .collect::<PyResult<HashMap<i64, _>>>()?;
     let units = ms.iter().map(|m| match &m.units {
         Some(u) => Ok(pyo3::types::PyString::new(py, u).into_any()),
-        None => Ok(py.None().into_bound(py)),
+        None => Ok(none(py)),
     });
     let record = |m: &Member| m.record.expect("a chunk's member records how it starts");
     let reasons: Vec<&str> = ms.iter().map(|m| record(m).reason.name()).collect();

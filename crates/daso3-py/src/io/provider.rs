@@ -85,7 +85,7 @@ fn reader_format<'py>(
     let (Some(path), Some(file)) = (path_of(manager)?, file_of(manager)?) else {
         return Ok(None);
     };
-    let none = || py.None().into_bound(py);
+    let none = || crate::py::none(py);
     let hint = match fiber_io_hint.filter(|h| !h.is_none()) {
         Some(h) => h.cast_into::<PyDict>()?,
         None => PyDict::new(py),

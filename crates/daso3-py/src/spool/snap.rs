@@ -17,7 +17,8 @@ use pyo3::types::{PyDict, PyTuple};
 use super::chunk::read_coords;
 use super::state;
 use super::union::{of_parts, token};
-use crate::errors::{dascore, to_py};
+use crate::errors::{Raised, dascore};
+use crate::py::none;
 
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
 ///
@@ -66,7 +67,7 @@ pub fn spool_snap_coords<'py>(
             // a row planning recovers no coordinate of is refused as
             // dascore's snap of nothing is
             let manager = read_coords(py, s.get(), &rows, i, dim, false)?;
-            let manager = manager.unwrap_or_else(|| py.None().into_bound(py));
+            let manager = manager.unwrap_or_else(|| none(py));
             // warned as the patches load
             let done = crate::py::within(&quiet.call1((&warning,))?, |_| {
                 manager.call_method("snap", (dim,), Some(&kwargs))
@@ -78,7 +79,7 @@ pub fn spool_snap_coords<'py>(
                 continue;
             };
             let def = match &entry.coord {
-                Coord::Numeric(c) => Def::of_numeric(c, limit).map_err(|e| to_py(py, e, None))?,
+                Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
                 Coord::Text(t) => Def::of_text(t, &t.store.descr()),
             };
             snapped.insert((i, Arc::from(dim.as_str())), def);

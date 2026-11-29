@@ -17,7 +17,7 @@ use super::chunk::Reads;
 use super::select::Names;
 use super::union::{of_parts, token};
 use super::{Source, state};
-use crate::errors::{dascore, to_py};
+use crate::errors::{Raised, dascore};
 
 /// The names of coordinates some row states unknown, sorted.
 pub fn unresolved(rel: &Relation) -> Vec<Arc<str>> {
@@ -70,9 +70,7 @@ pub fn spool_load_coords<'py>(
         let unknown = rows.unknown(name);
         for i in (0..rows.len()).filter(|&i| unknown[i]) {
             let def = match reads.coord(py, s.get(), &rows, i, name)? {
-                Some(Coord::Numeric(c)) => {
-                    Def::of_numeric(&c, limit).map_err(|e| to_py(py, e, None))?
-                }
+                Some(Coord::Numeric(c)) => Def::of_numeric(&c, limit).raised(py)?,
                 Some(Coord::Text(t)) => Def::of_text(&t, &t.store.descr()),
                 None => continue,
             };

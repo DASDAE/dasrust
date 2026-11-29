@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 
 use super::sample_dtype;
 use crate::buffer::layout;
-use crate::errors::to_py;
+use crate::errors::Raised;
 use daso3_core::kernels::dense::reach;
 
 /// A numpy array a memory source reads in place, kept alive with it: the
@@ -63,7 +63,7 @@ fn memory_source(array: &Bound<'_, PyAny>) -> PyResult<Memory> {
         dtype,
         "".into(),
     )
-    .map_err(|e| to_py(array.py(), e, None))
+    .raised(array.py())
 }
 
 /// The recipe of an array in memory: one member reading all of it.

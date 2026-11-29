@@ -7,6 +7,7 @@ use pyo3::types::{PyDict, PyList};
 
 use super::format::{Detected, detect, local_file, open, unknown};
 use super::provider::natively;
+use crate::py::none;
 
 /// A dascore spool as a daso3 memory spool of its patches converted.
 pub fn converted<'py>(py: Python<'py>, spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -39,16 +40,15 @@ pub fn read<'py>(
     snap: Option<Bound<'py, PyAny>>,
     kwargs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let none = || py.None().into_bound(py);
     let all = kwargs.unwrap_or_else(|| PyDict::new(py)).copy()?;
-    all.set_item("time", time.unwrap_or_else(none))?;
-    all.set_item("distance", distance.unwrap_or_else(none))?;
-    all.set_item("snap", snap.unwrap_or_else(none))?;
+    all.set_item("time", time.unwrap_or_else(|| none(py)))?;
+    all.set_item("distance", distance.unwrap_or_else(|| none(py)))?;
+    all.set_item("snap", snap.unwrap_or_else(|| none(py)))?;
     let (format, version) = format_of(
         py,
         &path,
-        file_format.unwrap_or_else(none),
-        file_version.unwrap_or_else(none),
+        file_format.unwrap_or_else(|| none(py)),
+        file_version.unwrap_or_else(|| none(py)),
     )?;
     let spool = natively(py, || {
         python!(py, "dascore", "read")?.call((&path, format, version), Some(&all))
@@ -74,7 +74,7 @@ fn format_of<'py>(
     let Some(file) = open(py, &local) else {
         return Ok((format, version));
     };
-    let none = py.None().into_bound(py);
+    let none = none(py);
     Ok(match detect(py, &file, &local, &format, &version, &none)? {
         Detected::Format(f, v) => (
             f.into_pyobject(py)?.into_any(),

@@ -10,11 +10,12 @@ use daso3_core::plan::cells::{Key, distinct, values};
 use daso3_core::relation::Relation;
 use numpy::PyArray1;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyList;
 
 use super::State;
 use super::frame::{Rels, frame, objects};
 use super::inventory;
+use crate::py::{kwarg, none};
 
 /// What a request of the inventory reads of a row.
 pub const REQUEST: [&str; 3] = ["acquisition_key", "time_min", "time_max"];
@@ -130,13 +131,7 @@ pub fn contexts<'py>(
     s: &State,
     rel: &Relation,
 ) -> PyResult<Answers<'py>> {
-    asked(
-        spool,
-        s,
-        rel,
-        "resolve_contexts",
-        spool.py().None().into_bound(spool.py()),
-    )
+    asked(spool, s, rel, "resolve_contexts", none(spool.py()))
 }
 
 /// Run `f`, saying each warning it gives again at the caller's line: a
@@ -144,9 +139,7 @@ pub fn contexts<'py>(
 /// add none.
 pub fn said<'py, T>(py: Python<'py>, f: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     let warnings = py.import("warnings")?;
-    let record = PyDict::new(py);
-    record.set_item("record", true)?;
-    let caught = warnings.call_method("catch_warnings", (), Some(&record))?;
+    let caught = warnings.call_method("catch_warnings", (), Some(&kwarg(py, "record", true)?))?;
     let log = caught.call_method0("__enter__")?;
     warnings.call_method1("simplefilter", ("always",))?;
     let out = f();

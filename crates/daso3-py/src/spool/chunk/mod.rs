@@ -30,7 +30,7 @@ use super::{
 use crate::convert::numpy;
 
 pub(super) use args::merge_plan;
-pub use args::{Fill, plan_chunk, spool_chunk, spool_chunk_plan};
+pub use args::{Fill, Options, plan_chunk, spool_chunk, spool_chunk_plan};
 pub(super) use assembly::assembled;
 pub use assembly::load_output;
 pub(super) use collapse::{Over, over, presented, unemptied};

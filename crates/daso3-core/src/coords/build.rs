@@ -592,6 +592,9 @@ pub fn from_data(
         return NumericCoord::from_labels(store, units).map(Arc::new);
     }
     let Some(values) = values.filter(|_| store.dtype.num_ty().is_some()) else {
+        if store.dtype.kind() == 'V' {
+            return Err(void_refused(stated(step).is_some()));
+        }
         return NumericCoord::from_labels(store, units).map(Arc::new);
     };
     if let Some(step) = stated(step) {
@@ -622,6 +625,17 @@ pub fn from_data(
             .map(Arc::new);
     }
     NumericCoord::from_labels(store, units).map(Arc::new)
+}
+
+/// dascore's refusal of several void labels: its declared step's check, or
+/// the null check numpy cannot run on them.
+fn void_refused(stepped: bool) -> Error {
+    if stepped {
+        return Error::coord("A declared step needs one-dimensional, monotonic values.");
+    }
+    let msg = "ufunc 'isnan' not supported for the input types, and the inputs could not be \
+               safely coerced to any supported types according to the casting rule ''safe''";
+    Error::text(Kind::Type, msg)
 }
 
 /// Which labels are null: NaN, or NaT for times (`np.isnat`, in any byte

@@ -145,7 +145,8 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
 }
 
 /// Write records with their attr units planned, again where another
-/// writer moved the units in between; with `keep_order`, keep the order too.
+/// writer moved the units in between; with `keep_order`, or where the index
+/// is marked done, keep the order too.
 fn write_records(
     dir: &Directory,
     records: &[Source],
@@ -161,7 +162,8 @@ fn write_records(
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = dir.write(|c| {
             let wrote = write::write(c, records, &plan, now())?;
-            if wrote == Wrote::Done && keep_order {
+            // another update may have finished the first since this one began
+            if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
                 order::renumber(c)?;
             }
             Ok(wrote)
@@ -273,7 +275,8 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         // An established index keeps its order with every batch, as reads
         // see it between them. A first update keeps it once, with its last
         // batch: one stopped before that is not marked done, so the next
-        // update walks the whole directory again and keeps the order.
+        // update walks the whole directory again and keeps the order. One
+        // another process marked done meanwhile keeps it with every batch.
         let batches = plan.changed.chunks(batch).count();
         for (k, changed) in plan.changed.chunks(batch).enumerate() {
             let units: Vec<Scan> = changed
@@ -406,6 +409,64 @@ mod tests {
         assert_eq!(rows.len(), 4, "the first batch was written");
         let ordinals: Vec<Option<i64>> = rows.iter().map(|r| r.1).collect();
         assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    /// A host whose first scan waits while another connection's update of
+    /// the same index runs whole, and which is stopped at its second.
+    struct Meanwhile<'a>(Option<&'a Directory>, usize);
+
+    impl Host for Meanwhile<'_> {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            if let Some(other) = self.0.take() {
+                let mut host = Counting(vec![], usize::MAX);
+                update_in(other, &Update::default(), &mut host, 2)?;
+            }
+            self.1 += 1;
+            match self.1 {
+                1 => Ok(vec![]),
+                _ => Err(Error::text(Kind::Value, "stopped")),
+            }
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_first_update_another_finished_meanwhile_keeps_its_order() {
+        let (dir, base) = indexed(5);
+        let fresh = Fresh {
+            version: "0",
+            snap: "null",
+            max_shift: 0.0,
+        };
+        let index = dir.path().join(".index.sqlite3");
+        let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+        let stopped = update_in(
+            &base,
+            &Update::default(),
+            &mut Meanwhile(Some(&other), 0),
+            2,
+        );
+        assert!(stopped.is_err());
+        // marked done by the other, so no later update walks it whole again
+        let ordinals: Vec<Option<i64>> = ordered(&base).iter().map(|r| r.1).collect();
+        assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
     }
 
     #[test]

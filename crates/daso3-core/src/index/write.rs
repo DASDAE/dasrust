@@ -584,6 +584,13 @@ pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
     Ok(())
 }
 
+/// Whether a first update was marked complete.
+pub fn is_done(conn: &Connection) -> Result<bool> {
+    let sql = "SELECT last_indexed_ns FROM meta_data";
+    let mark: Option<i64> = conn.query_row(sql, [], |r| r.get(0))?;
+    Ok(mark.is_some_and(|m| m > 0))
+}
+
 /// Mark the first update complete.
 pub fn mark_done(conn: &Connection, now: i64) -> Result<()> {
     conn.execute("UPDATE meta_data SET last_indexed_ns = ?", [now])?;

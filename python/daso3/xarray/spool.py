@@ -40,9 +40,8 @@ def _stepless(contents, dims) -> set:
     """The dimensions some row spans with no step stated."""
     out = set()
     for d in dims:
-        if f"{d}_step" in contents:
-            spans = contents[f"{d}_min"] != contents[f"{d}_max"]
-            out |= {d} if (contents[f"{d}_step"].isna() & spans).any() else set()
+        spans = contents[f"{d}_min"] != contents[f"{d}_max"]
+        out |= {d} if (contents[f"{d}_step"].isna() & spans).any() else set()
     return out
 
 
@@ -81,8 +80,6 @@ def _pieces(spans, count, limit):
     """Samples per block along the dimension: per member, a stored one cut."""
     out, at = [], 0
     for start, stop, stored in spans:
-        if start > at:
-            out.append(start - at)
         pieces = blocks._block_pieces(stop - max(start, at), limit if stored else None)
         out.extend(high - low for low, high in pieces)
         at = max(at, stop)

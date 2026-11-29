@@ -600,6 +600,41 @@ class TestLogged:
         with pytest.raises(TypeError, match="float128 scalars"):
             daso3.get_coord(**dict(zip(("start", "stop", "step"), ends, strict=True)))
 
+    @pytest.mark.filterwarnings("ignore:Casting complex values")
+    def test_complex_coordinates_hold_values_only(self):
+        """A complex coordinate holds its values and id as dascore's does;
+        computing with it is refused, where dascore computes.
+        """
+        labels = np.array([1 + 1j, 2, 3 - 1j, 5])
+
+        def held(dc):
+            coord = dc.get_coord(data=labels)
+            return coord.values, coord[1:].values, coord[1:].data_id
+
+        both(held)
+        theirs, ours = dascore.get_coord(data=labels), daso3.get_coord(data=labels)
+        assert theirs.min() == 1 + 1j and len(theirs.select((1, 2))[0]) == 2
+        for compute in (ours.min, ours.sort, lambda: ours.select((1, 2))):
+            with pytest.raises(NotImplementedError, match="complex128 support values"):
+                compute()
+
+    @pytest.mark.filterwarnings("ignore:Casting complex values")
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            np.array([0, 1, 2, 4], dtype="float16"),
+            np.array([0, 1, 2, 4], dtype="longdouble"),
+            np.array([1 + 1j, 2, 3 - 1j, 5]),
+        ],
+        ids=["float16", "float128", "complex"],
+    )
+    def test_evenly_spaced_pieces_keep_their_labels(self, labels):
+        """A piece of evenly spaced labels has no step, where dascore's is a grid."""
+        theirs = dascore.get_coord(data=labels)[:3]
+        ours = daso3.get_coord(data=labels)[:3]
+        assert theirs.step == labels[1] - labels[0] and ours.step is None
+        assert theirs.data_id != ours.data_id
+
     def test_merge_coord_managers_is_dascores(self):
         """The dascore helper merges daso3's managers into its own."""
         coords = daso3.get_example_patch().coords

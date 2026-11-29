@@ -2,6 +2,7 @@
 
 import gc
 import os
+import shutil
 import subprocess
 import sys
 import warnings
@@ -42,6 +43,26 @@ class TestManager:
 
         assert step(dascore) == "1/1024"
         assert step(daso3) == Fraction(1, 1024)
+
+    @pytest.mark.parametrize(
+        ("step", "quotient"),
+        [
+            ((Fraction(1, 2), Fraction(1, 4)), Fraction(2)),
+            ((2**128, 2**128), Fraction(1)),
+        ],
+        ids=["fractions", "wide"],
+    )
+    def test_blank_holds_a_pair_step_as_its_quotient(self, step, quotient):
+        """Where dascore's blank keeps the pair, with no id, daso3's holds
+        their quotient, with the id of a blank of that step.
+        """
+        theirs = dascore.get_coord(step=step, shape=(3,))
+        assert theirs.step == step
+        with pytest.raises(dascore.exceptions.ParameterError, match="object arrays"):
+            theirs.data_id
+        ours = daso3.get_coord(step=step, shape=(3,))
+        assert type(ours.step) is Fraction and ours.step == quotient
+        assert ours.data_id == dascore.get_coord(step=quotient, shape=(3,)).data_id
 
     def test_unknown_private_says_so(self):
         """A private name the manager lacks is named a dascore private."""
@@ -201,6 +222,69 @@ class TestUpdateWarnings:
             assert not any("4 segments" in w for w in ours)
             later = _caught(lambda: daso3.get_coord(data=np.arange(3.0)))
         assert any("4 segments" in w for w in later)
+
+
+def _resolved(path, units):
+    """A small DASDAE file whose patch states a resolution of 1 in units."""
+    patch = dascore.get_example_patch().select(
+        time=(None, 3), distance=(None, 2), samples=True
+    )
+    resolution = dascore.get_quantity(f"1 {units}")
+    dascore.write(patch.update_attrs(resolution=resolution), path, "DASDAE")
+
+
+def _a_batch_in_seconds(root):
+    """2,000 files of a resolution of 1 s in root/a, and root/b empty."""
+    (root / "a").mkdir()
+    (root / "b").mkdir()
+    first = root / "a" / "0000.h5"
+    _resolved(first, "s")
+    for k in range(1, 2_000):
+        shutil.copy(first, root / "a" / f"{k:04}.h5")
+
+
+class TestUpdateBatches:
+    """An update writes its sources 2,000 at a time."""
+
+    def test_units_planned_per_batch(self, tmp_path):
+        """Metres met after a batch in seconds are skipped, where dascore
+        keeps them and skips the seconds.
+        """
+        _a_batch_in_seconds(tmp_path)
+        _resolved(tmp_path / "b" / "m.h5", "m")
+        said = (
+            "Attr 'resolution' has units {!r} incompatible with the indexed "
+            "units {!r}; skipping these values in the index."
+        )
+
+        def kept(dc):
+            spool = dc.spool(tmp_path).update(paths=["a", "b"], progress=None)
+            return int(spool.get_contents()["resolution"].notna().sum())
+
+        for dc, skipped, indexed, count in (
+            (dascore, "s", "m", 1),
+            (daso3, "m", "s", 2_000),
+        ):
+            made = run(kept, dc)
+            assert made.value == count, dc.__name__
+            assert (UserWarning, said.format(skipped, indexed)) in made.warnings
+            (tmp_path / ".dascore_index.sqlite3").unlink()
+
+    def test_a_failure_keeps_earlier_batches(self, tmp_path):
+        """An update raising in its second batch keeps its first, where
+        dascore's writes once it has scanned every source.
+        """
+        daso3.spool(tmp_path).update()
+        _a_batch_in_seconds(tmp_path)
+        bad = tmp_path / "b" / "bad.h5"
+        bad.write_bytes(b"x")
+        bad.chmod(0)
+        try:
+            with pytest.raises(dascore.exceptions.ScanError, match="Permission"):
+                daso3.spool(tmp_path).update(paths=["a", "b"], on_error="raise")
+        finally:
+            bad.chmod(0o644)
+        assert len(daso3.spool(tmp_path)) == 2_000
 
 
 class TestSpoolSelection:
@@ -548,6 +632,50 @@ class TestStepPastU64:
         with pytest.raises(OverflowError, match="too large to convert"):
             got(dascore)
         assert got(daso3) in ([0], 0)
+
+
+class TestUnsignedPastInt64:
+    """uint64 labels past an int64."""
+
+    def test_held_as_a_grid(self):
+        """daso3's grid has a step and the grid's id; dascore's labels neither."""
+        labels = np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64")
+        theirs, ours = dascore.get_coord(data=labels), daso3.get_coord(data=labels)
+        assert theirs.step is None and not theirs.evenly_sampled
+        assert ours.step == 2 and ours.evenly_sampled
+        grid = dascore.get_coord(start=labels[0], step=np.uint64(2), shape=(3,))
+        assert ours.data_id == grid.data_id != theirs.data_id
+
+    def test_descending_top_from_past_the_range(self):
+        """From 2**64, daso3's grid gives none; dascore's labels all of themselves."""
+        labels = np.array([2**64 - 1, 2**64 - 2, 2**64 - 3], dtype="uint64")
+
+        def selected(dc):
+            return dc.get_coord(data=labels).select((2**64, None))[0].values.tolist()
+
+        assert selected(dascore) == labels.tolist() and selected(daso3) == []
+
+
+class TestRecordLabels:
+    """Labels of a structured dtype."""
+
+    def test_refused_where_dascore_holds_them(self):
+        """Refused wherever given, where dascore holds the records and fails
+        only summarizing them.
+        """
+        records = np.array([(1, 2.0), (3, 4.0)], dtype=[("a", "i4"), ("b", "f8")])
+        assert len(dascore.get_coord(data=records)[1:].data_id) == 32
+        coords = {"x": np.arange(2), "r": ("x", records)}
+        patch = dascore.Patch(data=np.ones(2), coords=coords, dims=("x",))
+        assert patch.select(x=(1, 1)).coords.get_array("r").tolist() == [(3, 4.0)]
+        with pytest.raises(TypeError, match="did not contain a loop"):
+            dascore.spool([patch]).get_contents()
+        for build in (
+            lambda: daso3.get_coord(data=records),
+            lambda: daso3.Patch(data=np.ones(2), coords=coords, dims=("x",)),
+        ):
+            with pytest.raises(TypeError, match="do not hold record arrays"):
+                build()
 
 
 def _shifted_past_int8(dc):

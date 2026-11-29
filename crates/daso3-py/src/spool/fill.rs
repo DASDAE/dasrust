@@ -9,7 +9,7 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use super::chunk::{Fill, Planned, assembled, plan_chunk, spec, value_of};
+use super::chunk::{Fill, Options, Planned, assembled, plan_chunk, spec, value_of};
 use super::residuals::{erased, merge_dict, merge_of};
 use super::{spool_of, state};
 use crate::errors::dascore;
@@ -96,16 +96,14 @@ pub fn spool_fill_gaps<'py>(
     };
     let max_shift = max_shift.into_pyobject(py)?.into_any();
     let planned = s.get().check(py).and_then(|()| {
-        plan_chunk(
-            spool,
-            &s,
-            (dim, none(py)),
-            (None, false),
-            Maybe::Given(conflict),
-            (Some(tolerance), Some(max_shift)),
-            (None, Maybe::Omitted),
-            (Some(fill), false),
-        )
+        let options = Options {
+            conflict: Maybe::Given(conflict),
+            tolerance: Some(tolerance),
+            max_shift: Some(max_shift),
+            fill: Some(fill),
+            ..Options::default()
+        };
+        plan_chunk(spool, &s, (dim, none(py)), options)
     });
     // the fill is built when first asked for, so its failure is raised
     // then; a chunk of it plans the fill's files all the same

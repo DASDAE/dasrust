@@ -219,7 +219,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Truth {
 }
 
 /// An argument left out, told apart from one given (as None, say).
+#[derive(Default)]
 pub enum Maybe<'py> {
+    #[default]
     Omitted,
     Given(Bound<'py, PyAny>),
 }

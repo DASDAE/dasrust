@@ -1269,6 +1269,8 @@ def main():
         Path(spec["out"]).write_text(json.dumps(worker(spec), default=str))
         return
     if args.command == "fit":
+        if not RESULTS.exists():
+            raise SystemExit("No bench/results/scaling.json (untracked): run it first.")
         data = json.loads(RESULTS.read_text())
         data["rows"] = presented(data["rows"])
         data["fits"] = fits(data["rows"])

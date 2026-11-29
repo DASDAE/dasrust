@@ -1174,6 +1174,8 @@ def main():
         Path(spec["out"]).write_text(json.dumps(worker(spec), default=str))
         return
     if args.command == "fit":
+        if not results.exists():
+            raise SystemExit(f"No {results}, which stays out of git: run it first.")
         data = json.loads(results.read_text())
         data["fits"] = fits(data["rows"])
         results.write_text(json.dumps(data, indent=2, default=str) + "\n")

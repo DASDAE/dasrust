@@ -278,6 +278,7 @@ def main():
         "runs": runs,
         **summarize(work, runs),
     }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result["overall"], indent=2))
 

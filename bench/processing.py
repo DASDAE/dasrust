@@ -274,7 +274,7 @@ def main():
             kind = outcome.split(":")[0]
             counts[kind] = counts.get(kind, 0) + 1
     out = {"threads": daso3.get_num_threads(), "counts": counts, "methods": table}
-    RESULTS.mkdir(exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / f"{args.label}.json").write_text(json.dumps(out, indent=1) + "\n")
     print(counts)
 

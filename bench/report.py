@@ -41,6 +41,11 @@ import fair
 from rows import GATE
 
 RESULTS = Path(__file__).parent / "results"
+# raw results are not tracked
+UNTRACKED = (
+    "Runs stay out of git (bench/ledger.md holds the last ledger's table): "
+    "bench/run.py LABEL writes bench/results/LABEL.json."
+)
 WIN = 0.95
 GROUPS = (
     "priority operations",
@@ -697,8 +702,13 @@ def main():
     parser.add_argument("--csv", type=Path, help="a folder for the dashboard's CSVs")
     args = parser.parse_args()
     label = args.ledger or newest_ledger()
-    ledger = _read(f"{label}.json") if label else None
+    if label is None:
+        raise SystemExit(f"No ledger in bench/results/. {UNTRACKED}")
+    ledger = _read(f"{label}.json")
     previous = _read(f"{args.previous}.json") if args.previous else None
+    for name, data in ((label, ledger), (args.previous, previous)):
+        if name and data is None:
+            raise SystemExit(f"No bench/results/{name}.json. {UNTRACKED}")
     scaling, lazy = _read("scaling.json"), _read("lazy-compare.json")
     suite = _read("dascore-suite.json")
     lines = []

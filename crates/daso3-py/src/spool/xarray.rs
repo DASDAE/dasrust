@@ -20,12 +20,10 @@ pub fn refuse_pending(spool: &Bound<'_, PyAny>, dims: HashSet<String>) -> PyResu
                    omit the enriched attributes. Convert the spool before enriching it.";
         return Err(dascore(py, "PatchConversionError", msg));
     }
-    for residual in state(spool)?.get().residuals.bind(py) {
-        let (selected, samples, relative): (Bound<'_, PyAny>, bool, bool) = residual.extract()?;
-        let names: HashSet<String> = selected
-            .try_iter()?
-            .map(|x| x?.extract())
-            .collect::<PyResult<_>>()?;
+    let s = state(spool)?;
+    for sel in s.get().residuals.log() {
+        let (samples, relative) = (sel.samples, sel.relative);
+        let names: HashSet<String> = sel.coords.iter().map(|(n, _)| n.to_string()).collect();
         if names.is_empty() || (samples && names.is_subset(&dims)) {
             continue;
         }

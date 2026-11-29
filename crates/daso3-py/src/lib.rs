@@ -101,6 +101,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spool::spool_class, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool_restore, m)?)?;
+    m.add_function(wrap_pyfunction!(spool::selector_flags, m)?)?;
     m.add_function(wrap_pyfunction!(spool::xarray::refuse_pending, m)?)?;
     m.add_function(wrap_pyfunction!(examples::example, m)?)?;
     m.add_function(wrap_pyfunction!(buffer::owned_bytes, m)?)?;

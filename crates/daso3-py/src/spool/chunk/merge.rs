@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::assemble::{self, Mode, collapse};
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::chunk::{Conflict, Member};
 use daso3_core::plan::derived;
@@ -73,7 +74,7 @@ pub(super) fn merge<'py>(
         .map(|p| p.getattr("attrs"))
         .collect::<PyResult<_>>()?;
     let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
-        .call1((planned.merge.bind(py),))?;
+        .call1((planned.merge_py(py)?,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
@@ -232,7 +233,7 @@ pub fn spool_concatenate<'py>(
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
-    let stale = over.trimmed(py, s.get())?;
+    let stale = over.trimmed(s.get());
     let token = token();
     let parents = over.parents();
     let outputs_rel = derived::concatenated(
@@ -262,15 +263,16 @@ pub fn spool_concatenate<'py>(
         },
         parent: over.parent,
         outer: over.outer,
-        merge: PyDict::new(py).unbind(),
+        merge: None,
         windows: None,
         stamps: vec![],
+        held: Default::default(),
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let out = State::new(
         view,
         Source::Plan(super::Held::new(py, source)?),
-        PyTuple::empty(py).unbind(),
+        Residuals::default(),
     );
     spool_of(spool, out)
 }

@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use daso3_core::assemble::{self, Mode, collapse};
+use daso3_core::assemble::{self, Merge, Mode, collapse};
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::{Origin, Units};
@@ -16,10 +17,11 @@ use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Relation;
 use daso3_core::values::{Num, TimeTy};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
 
 use super::collapse::over;
 use super::report::{PyTolerances, PyUnits, config_kinds, group_of, source_runs};
+use super::residuals::{erased, held};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
@@ -293,12 +295,14 @@ fn chunked<'py>(
     let given = |x: &Option<Bound<'py, PyAny>>| x.as_ref().is_some_and(|x| !x.is_none());
     if !given(&tolerance)
         && !given(&max_shift)
-        && let Some((origin, merge)) = fill_of(py, s.get(), &name)?
+        && let Some((origin, merge)) = fill_of(py, s.get(), &name)
     {
         let fill = Fill {
-            value: merge.as_any().get_item("fill_value")?,
+            value: held(py, merge.fill.as_ref().expect("a fill's value")),
             pending: None,
         };
+        let tolerance = merge.tolerance.as_ref().map(|t| held(py, t));
+        let max_shift = merge.max_shift.into_pyobject(py)?.into_any();
         let keep_partial = keep_partial.map(|k| k.is_truthy()).transpose()?;
         return plan_chunk(
             spool,
@@ -306,7 +310,7 @@ fn chunked<'py>(
             (name, value),
             (overlap, keep_partial.unwrap_or(false)),
             conflict,
-            (merge.get_item("tolerance")?, merge.get_item("max_shift")?),
+            (tolerance, Some(max_shift)),
             (group, on_missing_dim),
             (Some(fill), diagnose),
         );
@@ -338,17 +342,10 @@ pub struct Fill<'py> {
 /// The spool a chunk of `s` along `name` plans over, and the fill's
 /// options, where `s` is a fill along `name` whose attrs no conflict other
 /// than "raise" settled over its whole stretches.
-fn fill_of<'py>(
-    py: Python<'py>,
-    s: &State,
-    name: &str,
-) -> PyResult<Option<(Bound<'py, PyAny>, Bound<'py, PyDict>)>> {
-    let Some(p) = s.pending.as_ref().filter(|p| p.dim == name) else {
-        return Ok(None);
-    };
-    let merge = p.merge.bind(py);
-    let raise = merge.as_any().get_item("conflict")?.eq("raise")?;
-    Ok(raise.then(|| (p.origin.bind(py).clone(), merge.clone())))
+fn fill_of<'py>(py: Python<'py>, s: &State, name: &str) -> Option<(Bound<'py, PyAny>, Merge)> {
+    let p = s.pending.as_ref().filter(|p| p.dim == name)?;
+    let raise = p.merge.conflict == Conflict::Raise;
+    raise.then(|| (p.origin.bind(py).clone(), p.merge.clone()))
 }
 
 /// The plan of a chunk along `name`, its options resolved as dascore's
@@ -425,11 +422,11 @@ pub fn plan_chunk<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
-    let stale: Vec<String> = over.trimmed(py, s.get())?.into_iter().collect();
+    let stale: Vec<String> = over.trimmed(s.get()).into_iter().collect();
     // a sample or relative selection resolves against the whole patch,
     // so its runs are not planned apart; a collapse cuts its members at
     // the runs their outputs hold
-    let local = s.get().local(py)?;
+    let local = s.get().local();
     let runs = if local {
         Default::default()
     } else if collapsing {
@@ -535,10 +532,8 @@ pub fn plan_chunk<'py>(
     for m in &plan.members {
         members[index[&m.output]].push(m.clone());
     }
-    let merge_kwargs = merge_options(py, &conflict, &host)?;
-    if let Some(f) = &fill {
-        merge_kwargs.set_item("fill_value", &f.value)?;
-    }
+    let mut merge = merge_options(conflict_kind, &host);
+    merge.fill = fill.as_ref().map(|f| erased(&f.value));
     let asked = diagnose.then(|| super::chunk_plan::Asked {
         overlap: overlap.clone(),
         keep_partial,
@@ -566,15 +561,16 @@ pub fn plan_chunk<'py>(
         },
         parent: over.parent,
         outer: over.outer,
-        merge: merge_kwargs.unbind(),
+        merge: Some(merge),
         windows: None,
         stamps: vec![],
+        held: Default::default(),
     };
     let view = View::new(Arc::new(Memory::of(outputs_rel)), Spec::default());
     let mut out = State::new(
         view,
         Source::Plan(super::Held::new(py, source)?),
-        PyTuple::empty(py).unbind(),
+        Residuals::default(),
     );
     out.pending = fill.and_then(|f| f.pending);
     let chunked = spool_of(spool, out)?;
@@ -595,16 +591,17 @@ pub fn merge_plan<'py>(
     (name, starts, trimmed): (&str, &[Origin], &[String]),
     (group, conflict): (&[String], &Bound<'py, PyAny>),
     (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
-) -> PyResult<(chunk::Plan, Bound<'py, PyDict>)> {
+) -> PyResult<(chunk::Plan, Merge)> {
     let mut tolerances = PyTolerances::new(py, name, tolerance, max_shift);
     let max_shift = tolerances.read()?;
     let (kinds, sampling) = config_kinds(py)?;
     let none = Default::default();
+    let conflict_kind = Conflict::named(&conflict.extract::<String>()?);
     let args = Args {
         name,
         merge: true,
         keep_partial: false,
-        conflict: Conflict::named(&conflict.extract::<String>()?),
+        conflict: conflict_kind,
         group: Some(group),
         kind_names: &kinds,
         sampling_tolerance: sampling,
@@ -630,8 +627,7 @@ pub fn merge_plan<'py>(
     let planned = chunk::plan(rel, cands, &args, &mut host, &mut spread);
     let none = || Ok(vec![PyString::new(py, "None").into_any(); 2]);
     let plan = settled(py, planned, (spread, &host), none)?;
-    let merge = merge_options(py, conflict, &host)?;
-    Ok((plan, merge))
+    Ok((plan, merge_options(conflict_kind, &host)))
 }
 
 /// A plan as planning left it, its runs coalesced: the spread warned of
@@ -661,16 +657,13 @@ fn settled<'py>(
 
 /// The options a plan's outputs merge with: the policy, and the seam
 /// options, a tolerance not given among them, naming its result.
-fn merge_options<'py>(
-    py: Python<'py>,
-    conflict: &Bound<'py, PyAny>,
-    host: &PyHost<'py>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let merge = PyDict::new(py);
-    merge.set_item("conflict", conflict)?;
-    merge.set_item("tolerance", host.tolerances.gap.as_ref())?;
-    merge.set_item("max_shift", host.max_shift)?;
-    Ok(merge)
+fn merge_options(conflict: Conflict, host: &PyHost<'_>) -> Merge {
+    Merge {
+        conflict,
+        tolerance: host.tolerances.gap.as_ref().map(erased),
+        max_shift: host.max_shift,
+        fill: None,
+    }
 }
 
 /// The warning that a tolerance spread labels across a gap.

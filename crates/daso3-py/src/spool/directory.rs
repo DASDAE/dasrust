@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::{Directory, Standing};
 use daso3_core::index::conn::Fresh;
@@ -14,7 +15,7 @@ use daso3_core::index::{ingest, order, write};
 use daso3_core::values::text::py_float;
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString};
 
 use super::host::{PyHost, record};
 use super::{Source, State, spool_of, state};
@@ -110,11 +111,7 @@ pub fn directory_spool<'py>(
     update::check_decode(&dir, &mut host).map_err(|e| to_py(py, e, None))?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
-    let state = State::new(
-        view,
-        Source::Directory(dir.clone()),
-        PyTuple::empty(py).unbind(),
-    );
+    let state = State::new(view, Source::Directory(dir.clone()), Residuals::default());
     state.hold_resolver(py, &dir, snap)?;
     let out = spool_of_class(cls, state)?;
     // filled once, on opening, so removing it sticks
@@ -318,7 +315,7 @@ pub fn file_spool<'py>(
         python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
-    let state = State::new(view, Source::Directory(dir), PyTuple::empty(py).unbind());
+    let state = State::new(view, Source::Directory(dir), Residuals::default());
     let _ = state.resolver.set(resolver.unbind());
     spool_of_class(cls, state)
 }
@@ -418,11 +415,7 @@ pub fn read_only<'py>(
     });
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
-    let state = State::new(
-        view,
-        Source::Directory(dir.clone()),
-        PyTuple::empty(py).unbind(),
-    );
+    let state = State::new(view, Source::Directory(dir.clone()), Residuals::default());
     state.hold_resolver(py, &dir, snap)?;
     spool_of_class(cls, state)
 }
@@ -491,7 +484,7 @@ pub fn spool_update<'py>(
     }
     update_index(py, dir, paths, progress, client, retry_unreadable, on_error)?;
     let view = View::new(s.view.base.clone(), Spec::default());
-    let mut fresh = State::new(view, s.source.clone_ref(py), PyTuple::empty(py).unbind());
+    let mut fresh = State::new(view, s.source.clone_ref(py), Residuals::default());
     let _ = s
         .resolver
         .get()

@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::Array;
+use daso3_core::assemble::Merge;
 use daso3_core::plan::cells::{Key, envelope_values, frame_columns};
 use daso3_core::plan::chunk::{Conflict, Member, Plan, policed};
 use daso3_core::plan::cut::{self, STAMPS, Stamp};
@@ -35,7 +36,7 @@ type Stamps = Vec<(&'static str, Stamp)>;
 
 /// A join pass: the rows it plans over, its plan, the options its outputs
 /// merge with, and each row's window.
-type Pass = (Over, Plan, Option<Py<PyDict>>, Vec<usize>);
+type Pass = (Over, Plan, Option<Merge>, Vec<usize>);
 
 /// Return one lazy patch per window, from explicit windows or annotations.
 ///
@@ -305,7 +306,7 @@ impl<'py> Cut<'py> {
     }
 
     /// What a layer of the cut holds beyond its plan.
-    fn layered(&self, merge: Option<Py<PyDict>>) -> PyResult<Layer> {
+    fn layered(&self, merge: Option<Merge>) -> PyResult<Layer> {
         let own = self.stamps.iter().map(|(n, _)| *n);
         Ok(Layer {
             conflict: Some(Conflict::named(&self.conflict.extract::<String>()?)),
@@ -561,7 +562,7 @@ impl<'py> Cut<'py> {
         let of: Vec<usize> = (0..rel.len())
             .map(|i| windows[(rel.rows.patch_row.value(i) - 1) as usize])
             .collect();
-        let trimmed: Vec<String> = over.trimmed(py, prev.get())?.into_iter().collect();
+        let trimmed: Vec<String> = over.trimmed(prev.get()).into_iter().collect();
         let at = Joining {
             rel: &rel,
             cands: &over.cands,
@@ -586,7 +587,7 @@ impl<'py> Cut<'py> {
         at: &Joining<'_>,
         names: &[String],
         dim: &str,
-    ) -> PyResult<Option<(Plan, Option<Py<PyDict>>)>> {
+    ) -> PyResult<Option<(Plan, Option<Merge>)>> {
         let rel = at.rel;
         let alike = alike(names, dim);
         let columns: Vec<Vec<Key>> = alike
@@ -639,7 +640,7 @@ impl<'py> Cut<'py> {
                 }
                 x => x?,
             };
-            merge.get_or_insert(options.unbind());
+            merge.get_or_insert(options);
             plans.push(plan);
         }
         let rest: Vec<bool> = many.iter().map(|x| !x).collect();

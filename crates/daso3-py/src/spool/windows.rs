@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::Array;
-use daso3_core::assemble::{self, Mode};
+use daso3_core::assemble::{self, Merge, Mode};
 use daso3_core::catalog::replay::indexed_coord;
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::coords::Coord;
 use daso3_core::plan::chunk::Conflict;
@@ -302,12 +303,7 @@ pub(super) fn pieces(
     own(&rel, &dims, &mut pieces)?;
     // each cut is the samples its row holds, read where the index has no grid
     let mut coords: HashMap<(usize, usize), Option<Coord>> = HashMap::new();
-    let mut selected: Vec<String> = vec![];
-    for r in s.residuals.bind(py).iter() {
-        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            selected.push(n.extract()?);
-        }
-    }
+    let selected: Vec<&str> = s.residuals.names().collect();
     // a selection sharing no dimension with the coordinate leaves it whole
     let dims_of = |i: usize, n: &str| -> Vec<String> {
         let col = rel
@@ -440,7 +436,7 @@ pub(super) fn pieces(
 #[derive(Default)]
 pub(super) struct Layer {
     pub conflict: Option<Conflict>,
-    pub merge: Option<Py<PyDict>>,
+    pub merge: Option<Merge>,
     pub stamps: Vec<String>,
 }
 
@@ -465,7 +461,7 @@ pub(super) fn layer(
         rows: rows.iter().map(|&i| over.index_rows[i]).collect(),
     };
     let mut stale: HashSet<String> = stale.clone();
-    stale.extend(over.trimmed(py, s.get())?);
+    stale.extend(over.trimmed(s.get()));
     let outputs = derived::chunked(
         (&rel, &parents),
         &plan,
@@ -500,16 +496,17 @@ pub(super) fn layer(
             members,
         },
         parent: s.clone().unbind(),
-        outer: PyTuple::empty(py).unbind(),
-        merge: with.merge.unwrap_or_else(|| PyDict::new(py).unbind()),
+        outer: Residuals::default(),
+        merge: with.merge,
         windows: Some(trims),
         stamps: with.stamps,
+        held: Default::default(),
     };
     let view = View::new(Arc::new(Memory::of(outputs)), Spec::default());
     Ok(State::new(
         view,
         Source::Plan(super::Held::new(py, source)?),
-        PyTuple::empty(py).unbind(),
+        Residuals::default(),
     ))
 }
 

@@ -2,13 +2,17 @@
 //! given are filled, planned as chunk plans (each stretch on its first
 //! row's grid); its outputs load as dascore's `fill_on_grid` fills them.
 
-use daso3_core::plan::chunk::Stretch;
+use std::sync::OnceLock;
+
+use daso3_core::assemble::Merge;
+use daso3_core::plan::chunk::{Conflict, Stretch};
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::{Fill, Planned, assembled, plan_chunk, spec, value_of};
+use super::residuals::{erased, merge_dict, merge_of};
 use super::{spool_of, state};
 use crate::errors::dascore;
 use crate::py::Maybe;
@@ -64,30 +68,41 @@ pub fn spool_fill_gaps<'py>(
     };
     let conflict = conflict.or(pyo3::types::PyString::new(py, "raise").into_any());
     // a later segment moves onto the grid by under half a step
-    let max_shift = 0.5f64.next_down().into_pyobject(py)?.into_any();
-    let merge = PyDict::new(py);
-    merge.set_item("tolerance", &tolerance)?;
-    merge.set_item("conflict", &conflict)?;
-    merge.set_item("fill_value", &value)?;
-    merge.set_item("max_shift", &max_shift)?;
-    let pending = super::Held::new(
-        py,
-        Pending {
-            origin: spool.clone().unbind(),
-            dim: dim.extract()?,
-            merge: merge.unbind(),
-        },
-    )?;
+    let max_shift = 0.5f64.next_down();
+    let dim: String = dim.extract()?;
+    // a policy dascore's validator refuses leaves no fill to chunk again;
+    // the fill fails when first asked for, as its plan says
+    let policy = python!(py, "dascore.utils.attrs", "validate_conflict")?
+        .call1((&conflict,))
+        .is_ok();
+    let pending = match policy {
+        false => None,
+        true => Some(super::Held::new(
+            py,
+            Pending {
+                origin: spool.clone().unbind(),
+                dim: dim.clone(),
+                merge: Merge {
+                    conflict: Conflict::named(&conflict.extract::<String>()?),
+                    tolerance: Some(erased(&tolerance)),
+                    max_shift,
+                    fill: Some(erased(&value)),
+                },
+                held: OnceLock::new(),
+            },
+        )?),
+    };
     let s = state(spool)?;
     let fill = Fill {
         value,
-        pending: Some(pending.clone_ref(py)),
+        pending: pending.as_ref().map(|p| p.clone_ref(py)),
     };
+    let max_shift = max_shift.into_pyobject(py)?.into_any();
     let planned = s.get().check(py).and_then(|()| {
         plan_chunk(
             spool,
             &s,
-            (pending.dim.clone(), py.None().into_bound(py)),
+            (dim, py.None().into_bound(py)),
             (None, false),
             Maybe::Given(conflict),
             (Some(tolerance), Some(max_shift)),
@@ -100,7 +115,7 @@ pub fn spool_fill_gaps<'py>(
     planned.or_else(|e| {
         let mut out = s.get().derive(py, s.get().view.spec.clone(), None);
         out.failed = Some(e.value(py).clone().into_any().unbind());
-        out.pending = Some(pending);
+        out.pending = pending;
         spool_of(spool, out)
     })
 }
@@ -111,24 +126,35 @@ pub fn spool_fill_gaps<'py>(
 pub struct Pending {
     pub origin: Py<PyAny>,
     pub dim: String,
-    pub merge: Py<PyDict>,
+    pub merge: Merge,
+    /// The merge's options as dascore takes them, made once.
+    held: OnceLock<Py<PyDict>>,
 }
 
 #[pymethods]
 impl Pending {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        // the merge's erased values are shared; only this fill's own dict
+        // of them is visited
         visit.call(&self.origin)?;
-        visit.call(&self.merge)
+        visit.call(self.held.get())
     }
 }
 
 impl Pending {
     /// As a pickle holds it.
     pub fn as_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let merge = match self.held.get() {
+            Some(d) => d.bind(py).clone(),
+            None => {
+                let made = merge_dict(py, Some(&self.merge))?;
+                self.held.get_or_init(|| made.unbind()).bind(py).clone()
+            }
+        };
         let items = [
             self.origin.bind(py).clone(),
             pyo3::types::PyString::new(py, &self.dim).into_any(),
-            self.merge.bind(py).clone().into_any(),
+            merge.into_any(),
         ];
         PyTuple::new(py, items)
     }
@@ -141,7 +167,9 @@ impl Pending {
         Ok(Some(Pending {
             origin: given.get_item(0)?.unbind(),
             dim: given.get_item(1)?.extract()?,
-            merge: given.get_item(2)?.cast_into::<PyDict>()?.unbind(),
+            merge: merge_of(&given.get_item(2)?.cast_into::<PyDict>()?)?
+                .expect("a fill's merge options"),
+            held: OnceLock::new(),
         }))
     }
 }
@@ -181,10 +209,8 @@ pub fn load<'py>(
         // other policies settle attrs over every member
         if planned
             .merge
-            .bind(py)
-            .as_any()
-            .get_item("conflict")?
-            .eq("raise")?
+            .as_ref()
+            .is_some_and(|m| m.conflict == Conflict::Raise)
         {
             keep = Some(reached(py, planned, output, &window)?);
         }
@@ -224,7 +250,7 @@ pub fn load<'py>(
         crate::viewed::as_numpy(&patch)?,
         dim,
         grid,
-        planned.merge.bind(py),
+        planned.merge_py(py)?,
         dtype,
     ))?;
     match daso3 {

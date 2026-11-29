@@ -10,6 +10,7 @@ use daso3_core::catalog::pred::{
     AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Matches, Pred, Span, Typed, Value,
 };
 use daso3_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::Meta;
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Kind};
@@ -18,6 +19,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::report::{convert, convertible};
+use super::residuals::residual;
 use super::{State, spool_of, state};
 use crate::errors::dascore;
 
@@ -645,7 +647,6 @@ fn selected<'py>(
         return known.call_method("select", (), Some(&call));
     }
     let mut spec = s.view.spec.clone();
-    let mut residuals: Vec<Bound<'_, PyAny>> = s.residuals.bind(py).iter().collect();
     if samples {
         if !attrs.is_empty() {
             let mut keys: Vec<String> = attrs.keys().extract()?;
@@ -671,18 +672,9 @@ fn selected<'py>(
             relative,
             bare: flags,
         });
-        residuals.push(
-            PyTuple::new(
-                py,
-                [
-                    coords.copy()?.into_any(),
-                    true.into_pyobject(py)?.to_owned().into_any(),
-                    relative.into_pyobject(py)?.to_owned().into_any(),
-                ],
-            )?
-            .into_any(),
-        );
-        let out = s.narrowed(py, spec, PyTuple::new(py, residuals)?.unbind());
+        let added = residual(py, &coords.copy()?, true, relative)?;
+        let residuals = s.residuals.then(&Residuals::new(vec![added]));
+        let out = s.narrowed(py, spec, residuals);
         return spool_of(spool, out);
     }
     // dascore judges selector values only when the rows are asked for
@@ -730,26 +722,18 @@ fn selected<'py>(
             relative: true,
             bare: flags,
         });
-        residuals.push(
-            PyTuple::new(
-                py,
-                [
-                    coords.copy()?.into_any(),
-                    false.into_pyobject(py)?.to_owned().into_any(),
-                    true.into_pyobject(py)?.to_owned().into_any(),
-                ],
-            )?
-            .into_any(),
-        );
-        let mut out = s.narrowed(py, spec, PyTuple::new(py, residuals)?.unbind());
+        let added = residual(py, &coords.copy()?, false, true)?;
+        let residuals = s.residuals.then(&Residuals::new(vec![added]));
+        let mut out = s.narrowed(py, spec, residuals);
         if let Some(e) = failed {
             out.failed
                 .get_or_insert_with(|| e.value(py).clone().into_any().unbind());
         }
         return spool_of(spool, out);
     }
+    let mut residuals = s.residuals.clone();
     if !coords.is_empty() {
-        let residual = PyDict::new(py);
+        let stated = PyDict::new(py);
         let (mut sel, mut flags) = (vec![], vec![]);
         for (k, v) in coords.iter() {
             let name: String = k.extract()?;
@@ -777,9 +761,9 @@ fn selected<'py>(
             } else {
                 py.None().into_bound(py)
             };
-            let stated = if canonical.is_none() { v } else { canonical };
-            flags.push(bare(&stated)?);
-            residual.set_item(&k, stated)?;
+            let value = if canonical.is_none() { v } else { canonical };
+            flags.push(bare(&value)?);
+            stated.set_item(&k, value)?;
         }
         spec.log.push(Selection {
             coords: sel,
@@ -787,19 +771,10 @@ fn selected<'py>(
             relative: false,
             bare: flags,
         });
-        residuals.push(
-            PyTuple::new(
-                py,
-                [
-                    residual.into_any(),
-                    false.into_pyobject(py)?.to_owned().into_any(),
-                    false.into_pyobject(py)?.to_owned().into_any(),
-                ],
-            )?
-            .into_any(),
-        );
+        let added = residual(py, &stated, false, false)?;
+        residuals = residuals.then(&Residuals::new(vec![added]));
     }
-    let mut out = s.narrowed(py, spec, PyTuple::new(py, residuals)?.unbind());
+    let mut out = s.narrowed(py, spec, residuals);
     if let Some(e) = failed {
         out.failed
             .get_or_insert_with(|| e.value(py).clone().into_any().unbind());

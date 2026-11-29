@@ -6,7 +6,6 @@
 
 use arrow_array::Array;
 use daso3_core::catalog::replay::hints::{self, Hint};
-use daso3_core::catalog::replay::{Sel, Selection};
 use daso3_core::index::base::Directory;
 use daso3_core::relation::Relation;
 use pyo3::prelude::*;
@@ -32,8 +31,7 @@ pub fn presented<'py>(
     rel: &Relation,
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let residuals = s.residuals.bind(py);
-    if !matches!(s.source, Source::Plan(_)) || residuals.is_empty() {
+    if !matches!(s.source, Source::Plan(_)) || s.residuals.is_empty() {
         return patch(py, s, rel, i);
     }
     let (trim, exact_residuals) = hints(py, s, rel, i)?;
@@ -48,12 +46,15 @@ pub fn patch<'py>(
     rel: &Relation,
     i: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let residuals = s.residuals.bind(py);
     let Source::Directory(dir) = &s.source else {
-        return exact(py, source(py, s, rel, i, None)?, residuals);
+        return exact(
+            py,
+            source(py, s, rel, i, None)?,
+            s.residuals_py(py)?.as_any(),
+        );
     };
-    let (trim, exact_residuals) = if residuals.is_empty() {
-        (PyDict::new(py), residuals.clone().into_any())
+    let (trim, exact_residuals) = if s.residuals.is_empty() {
+        (PyDict::new(py), s.residuals_py(py)?.into_any())
     } else {
         hints(py, s, rel, i)?
     };
@@ -80,7 +81,7 @@ pub fn source<'py>(
             // plan does; any other is its sources' rows, trimmed only once
             // a snap has moved them
             let hints = hints.filter(|_| u.snap.is_none());
-            let patch = if hints.is_some() && part.get().residuals.bind(py).is_empty() {
+            let patch = if hints.is_some() && part.get().residuals.is_empty() {
                 source(py, part.get(), rows, origin.row, hints)?
             } else {
                 patch(py, part.get(), rows, origin.row)?
@@ -361,31 +362,11 @@ fn hints<'py>(
     rel: &Relation,
     i: usize,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyAny>)> {
-    let residuals = s.residuals.bind(py);
     // the selections as the residuals state them, which an unpickled view
     // keeps without its log
-    let mut log = vec![];
-    for r in residuals.iter() {
-        let samples = r.get_item(1)?.is_truthy()?;
-        let (mut coords, mut flags) = (vec![], vec![]);
-        for (k, v) in r.get_item(0)?.cast_into::<PyDict>()?.iter() {
-            let sel = if samples {
-                super::select::sample_sel(py, &v)?
-            } else {
-                Sel::Opaque
-            };
-            coords.push((std::sync::Arc::from(k.extract::<String>()?.as_str()), sel));
-            flags.push(super::select::bare(&v)?);
-        }
-        log.push(Selection {
-            coords,
-            samples,
-            relative: r.get_item(2)?.is_truthy()?,
-            bare: flags,
-        });
-    }
+    let residuals = s.residuals_py(py)?;
     let envelopes = s.engine(py, |v| v.tells_envelopes())?;
-    let found = hints::hints(&log, rel, i, envelopes);
+    let found = hints::hints(s.residuals.log(), rel, i, envelopes);
     // each restated range's first and last labels, and half a step
     let picked = |coord: &std::sync::Arc<daso3_core::coords::numeric::NumericCoord>| {
         let coord = Bound::new(py, crate::coord::Coord::new(coord.clone()))?;

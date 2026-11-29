@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::index::union::{Origin, Part, path_of, union};
 use daso3_core::plan::derived::identity;
@@ -64,34 +65,6 @@ pub fn token() -> String {
     daso3_core::values::ids::digest(&[&seed.to_le_bytes()])[..16].to_string()
 }
 
-/// The dimensions a state's selections trim, which its rows' definitions
-/// no longer describe (`_trimmed_dims`): read from its residuals, which a
-/// pickle keeps where the view's log is not.
-pub fn trimmed(py: Python<'_>, s: &State, rel: &Relation) -> PyResult<HashSet<String>> {
-    trimmed_by(s.residuals.bind(py), rel)
-}
-
-/// The dimensions these selections trim on the rows.
-pub fn trimmed_by(residuals: &Bound<'_, PyTuple>, rel: &Relation) -> PyResult<HashSet<String>> {
-    let mut out = HashSet::new();
-    for r in residuals.iter() {
-        for name in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            let name: String = name.extract()?;
-            let mut found = false;
-            for c in rel.coords_named(&name) {
-                for d in c.dims.iter().flatten() {
-                    found = true;
-                    out.extend(d.split(',').map(String::from));
-                }
-            }
-            if !found {
-                out.insert(name);
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// Whether a table transfer of the view loses what it presents: its
 /// selections or sort, or a default order its sources' order differs from.
 fn lossy(py: Python<'_>, s: &State) -> PyResult<bool> {
@@ -128,7 +101,9 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
         true => state.framed_rows(py)?,
     };
     if lossy {
-        let dims = trimmed(py, state, &rel)?;
+        // the dimensions its selections trim, which its rows' definitions
+        // no longer describe (`_trimmed_dims`)
+        let dims = state.residuals.trimmed_by(&rel);
         let cands = state.engine(py, |v| v.ordered())?;
         let restated = identity(&rel, &cands, &dims, &token(), &Default::default());
         return Ok((restated, rel, None, PyDict::new(py)));
@@ -251,7 +226,7 @@ pub fn of_parts<'py>(
     let state = State::new(
         view,
         Source::Union(super::Held::new(py, source)?),
-        PyTuple::empty(py).unbind(),
+        Residuals::default(),
     );
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
@@ -570,7 +545,7 @@ fn row_loads<'py>(
                 return Ok(Loads::id(stated));
             }
             let base = stored_id(rel, i);
-            if let (Some(base), Some(window)) = (base, window(py, s, rel, i)?) {
+            if let (Some(base), Some(window)) = (base, window(s, rel, i)) {
                 let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
                 let id = python!(py, "dascore.utils.identity", "window_data_id")?
                     .call1((base, windows, extent))?;
@@ -582,7 +557,7 @@ fn row_loads<'py>(
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
             // a chunk of files is named by what it does, unless a selection
             // trims it as it loads
-            if s.residuals.bind(py).is_empty()
+            if s.residuals.is_empty()
                 && let Some(id) = super::chunk::layout_id(py, planned, output)?
             {
                 return Ok(Loads::id(Some(&id)));
@@ -624,21 +599,12 @@ fn row_loads<'py>(
 /// The samples a trimmed file row keeps of its stored array, where loading
 /// names it by them: not where a selection names a coordinate beside its
 /// dimensions (`_window_ids`).
-fn window(
-    py: Python<'_>,
-    s: &State,
-    rel: &Relation,
-    i: usize,
-) -> PyResult<Option<daso3_core::catalog::replay::Window>> {
+fn window(s: &State, rel: &Relation, i: usize) -> Option<daso3_core::catalog::replay::Window> {
     let dims: HashSet<&str> = rel.rows.dims.value(i).split(',').collect();
-    for r in s.residuals.bind(py).iter() {
-        for name in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            if !dims.contains(name.extract::<String>()?.as_str()) {
-                return Ok(None);
-            }
-        }
+    if s.residuals.names().any(|n| !dims.contains(n)) {
+        return None;
     }
-    Ok(daso3_core::catalog::replay::stored_window(rel, i))
+    daso3_core::catalog::replay::stored_window(rel, i)
 }
 
 /// What a plan's output loads: its members, put together as planned.
@@ -660,12 +626,16 @@ fn plan_loads<'py>(
     };
     recipe.set_item("mode", mode)?;
     recipe.set_item("dim", &plan.dim)?;
-    let mut trims: Vec<String> = trimmed(py, parent, &plan.rows)?.into_iter().collect();
+    let mut trims: Vec<String> = parent
+        .residuals
+        .trimmed_by(&plan.rows)
+        .into_iter()
+        .collect();
     trims.sort();
     recipe.set_item("trim_dims", trims)?;
     recipe.set_item("count", plan.count)?;
     recipe.set_item("conflict", format!("{:?}", plan.conflict))?;
-    recipe.set_item("merge", planned.merge.bind(py))?;
+    recipe.set_item("merge", planned.merge_py(py)?)?;
     Ok(Loads::Done {
         recipe: recipe.into_any(),
         sources,

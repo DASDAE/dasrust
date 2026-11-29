@@ -22,6 +22,7 @@ pub mod made;
 mod memory;
 mod pickle;
 mod report;
+mod residuals;
 mod resolution;
 mod riders;
 mod select;
@@ -36,6 +37,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use daso3_core::catalog::order::Order;
 use daso3_core::catalog::pred::{AttrTest, Matches, Pred};
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Spec, View};
 use daso3_core::index::base::Directory;
 use daso3_core::values::text::{py_list, py_repr};
@@ -51,6 +53,7 @@ use daso3_core::pool::locked;
 pub use indexer::DirectoryIndexer;
 pub use memory::Live;
 pub use pickle::spool_restore;
+pub use residuals::selector_flags;
 pub use split::Split;
 
 /// What a spool's rows load from.
@@ -117,9 +120,11 @@ impl<T: pyo3::PyClass<Frozen = pyo3::pyclass::boolean_struct::True> + Sync> std:
 pub struct State {
     pub view: Arc<View>,
     pub source: Source,
-    /// `(coords, samples, relative)` per selection, as dascore holds them.
-    #[pyo3(get)]
-    pub residuals: Py<PyTuple>,
+    /// The selections a load applies to each patch, as the caller gave
+    /// them (dascore's residuals).
+    pub residuals: Residuals,
+    /// The selections as dascore takes them, made once.
+    residuals_py: OnceLock<Py<PyTuple>>,
     frame: OnceLock<Py<PyAny>>,
     /// dascore's reader of the directory's files, made once per base.
     resolver: Arc<OnceLock<Py<PyAny>>>,
@@ -158,12 +163,20 @@ type Outputs = (
 
 #[pymethods]
 impl State {
+    /// The selections as dascore holds them, which `Spool.io` reads.
+    #[getter(residuals)]
+    fn residuals_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        self.residuals_py(py)
+    }
+
     /// What the state holds by a reference of its own, its source among
     /// them; what it shares with the other states of its base otherwise
     /// (the resolver) the collector would count once for each of them, so
     /// it is left out.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.residuals)?;
+        // the erased values the residuals hold are shared with other
+        // states, so only this state's own tuple of them is visited
+        visit.call(self.residuals_py.get())?;
         visit.call(self.frame.get())?;
         self.source.traverse(&visit)?;
         if let Some(pending) = &self.pending {
@@ -182,12 +195,13 @@ fn revision_of(source: &Source) -> u64 {
 }
 
 impl State {
-    pub fn new(view: View, source: Source, residuals: Py<PyTuple>) -> State {
+    pub fn new(view: View, source: Source, residuals: Residuals) -> State {
         State {
             revision: AtomicU64::new(revision_of(&source)),
             view: Arc::new(view),
             source,
             residuals,
+            residuals_py: OnceLock::new(),
             frame: OnceLock::new(),
             resolver: Arc::new(OnceLock::new()),
             indexer: Arc::new(OnceLock::new()),
@@ -204,13 +218,22 @@ impl State {
 
     /// Whether a selection is by samples or relative, which resolves
     /// against each whole patch.
-    pub fn local(&self, py: Python<'_>) -> PyResult<bool> {
-        for r in self.residuals.bind(py).iter() {
-            if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
-                return Ok(true);
-            }
+    pub fn local(&self) -> bool {
+        self.residuals.local()
+    }
+
+    /// The selections as dascore takes them: `(coords, samples, relative)`
+    /// per selection.
+    pub fn residuals_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        if let Some(t) = self.residuals_py.get() {
+            return Ok(t.bind(py).clone());
         }
-        Ok(false)
+        let made = residuals::as_tuple(py, &self.residuals)?;
+        Ok(self
+            .residuals_py
+            .get_or_init(|| made.unbind())
+            .bind(py)
+            .clone())
     }
 
     /// The failure a selector left for the rows, raised now.
@@ -249,13 +272,18 @@ impl State {
     }
 
     /// A state over the same base and source, composing another spec.
-    pub fn derive(&self, py: Python<'_>, spec: Spec, residuals: Option<Py<PyTuple>>) -> State {
+    pub fn derive(&self, py: Python<'_>, spec: Spec, residuals: Option<Residuals>) -> State {
         self.viewed.store(true, Ordering::Relaxed);
         State {
             revision: AtomicU64::new(revision_of(&self.source)),
             view: Arc::new(self.view.with(spec)),
             source: self.source.clone_ref(py),
-            residuals: residuals.unwrap_or_else(|| self.residuals.clone_ref(py)),
+            // the same selections keep the tuple made of them
+            residuals_py: match (&residuals, self.residuals_py.get()) {
+                (None, Some(t)) => OnceLock::from(t.clone_ref(py)),
+                _ => OnceLock::new(),
+            },
+            residuals: residuals.unwrap_or_else(|| self.residuals.clone()),
             frame: OnceLock::new(),
             resolver: self.resolver.clone(),
             indexer: self.indexer.clone(),
@@ -272,7 +300,7 @@ impl State {
 
     /// A state narrowing this one by a selection: as `derive` gives, its
     /// view starting from this one's rows where they are realized.
-    pub fn narrowed(&self, py: Python<'_>, spec: Spec, residuals: Py<PyTuple>) -> State {
+    pub fn narrowed(&self, py: Python<'_>, spec: Spec, residuals: Residuals) -> State {
         State {
             view: Arc::new(self.view.narrowed(spec)),
             ..self.derive(py, Spec::default(), Some(residuals))
@@ -430,7 +458,7 @@ impl State {
             rel: &rel,
             cands: &cands,
             matched: &matched,
-            replayed: !self.residuals.bind(py).is_empty(),
+            replayed: !self.residuals.is_empty(),
         };
         let (frame, clobbered) = frame::frame(py, &rels)?;
         self.warn_collided(py, clobbered)?;
@@ -797,7 +825,7 @@ fn memory_state<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
     Ok(Some(State::new(
         view,
         Source::Live(Held::new(py, live)?),
-        PyTuple::empty(py).unbind(),
+        Residuals::default(),
     )))
 }
 

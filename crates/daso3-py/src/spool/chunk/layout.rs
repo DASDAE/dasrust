@@ -20,20 +20,14 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     use daso3_core::catalog::replay::{row_coord, stored_window};
     use daso3_core::coords::index::{Slice, sliced};
     let (plan, parent) = (&planned.plan, planned.parent.get());
-    let merge = planned.merge.bind(py);
-    let fills = merge.get_item("fill_value")?.is_some_and(|v| !v.is_none());
-    if plan.mode != Mode::Chunk || fills || !matches!(parent.source, Source::Directory(_)) {
+    if plan.mode != Mode::Chunk || planned.fills() || !matches!(parent.source, Source::Directory(_))
+    {
         return Ok(None);
     }
     let order = plan.order(output);
     let members: Vec<&Member> = order.iter().map(|&k| &plan.members[output][k]).collect();
     let rows: Vec<usize> = members.iter().map(|m| m.row).collect();
-    let mut named = vec![];
-    for r in parent.residuals.bind(py).iter() {
-        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            named.push(n.extract::<String>()?);
-        }
-    }
+    let named: Vec<&str> = parent.residuals.names().collect();
     let units = |i: usize| -> Option<String> {
         use arrow_array::Array;
         use daso3_core::relation::AttrValues;
@@ -48,7 +42,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     };
     for &i in &rows {
         let dims: Vec<&str> = plan.rows.rows.dims.value(i).split(',').collect();
-        let beside = named.iter().any(|n| !dims.contains(&n.as_str()));
+        let beside = named.iter().any(|n| !dims.contains(n));
         // loading converts a member in other units, of its data or labels
         if beside || plan.restated[i] || units(i) != units(rows[0]) {
             return Ok(None);
@@ -100,10 +94,10 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     }
     let mut data_id = ids[0].clone();
     if ids.len() > 1 {
-        let conflict = match merge.get_item("conflict")? {
-            Some(c) if c.is_truthy()? => c,
-            _ => "raise".into_pyobject(py)?.into_any(),
-        };
+        let conflict = planned
+            .merge
+            .as_ref()
+            .map_or("raise", |m| m.conflict.name());
         let layout = python!(py, "dascore.utils.patch", "merge_layout")?
             .call1((&plan.dim, &offsets, conflict))?;
         let operation =
@@ -138,6 +132,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     row.set_item(format!("_{}_stretch", plan.dim), stretch)?;
     let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
     let dims = PyTuple::new(py, [&plan.dim])?;
+    let merge = planned.merge_py(py)?;
     let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?.call1((merge,))?;
     let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
     let regridded = python!(py, "dascore.utils.patch_assembly", "_regridded")?;

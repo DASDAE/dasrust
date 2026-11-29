@@ -18,6 +18,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use super::chunk::Planned;
 use super::memory::Live;
+use super::residuals::{merge_of, residuals_of};
 use super::union::Union;
 use super::{Source, State, state};
 use daso3_core::assemble;
@@ -124,7 +125,7 @@ fn source<'py>(
             let kept = planned.plan.kept(&wanted);
             let parent = nested(py, cls, planned.parent.get(), &kept.rows)?;
             let plan = PyBytes::new(py, &kept.encode());
-            let (merge, outer) = (planned.merge.bind(py), planned.outer.bind(py));
+            let (merge, outer) = (planned.merge_py(py)?, planned.outer_py(py)?);
             let pending = s.pending.as_ref().map(|p| p.as_tuple(py)).transpose()?;
             let windows = planned.windows.clone();
             let stamps = planned.stamps.clone();
@@ -194,7 +195,7 @@ fn nested<'py>(
         py,
         [
             rows(py, &held)?.into_any(),
-            held.residuals.bind(py).clone().into_any(),
+            held.residuals_py(py)?.into_any(),
             source(py, cls, &held, true)?,
         ],
     )
@@ -220,7 +221,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         &cls,
         "rows",
         rows(py, s)?,
-        s.residuals.bind(py),
+        s.residuals_py(py)?,
         source(py, &cls, s, false)?,
     );
     reduced(spool, args.into_pyobject(py)?.into_any())
@@ -285,7 +286,7 @@ pub fn spool_restore<'py>(
 fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResult<State> {
     let py = cls.py();
     let rel = relation(&args.get_item(0)?)?;
-    let residuals = args.get_item(1)?.cast_into::<PyTuple>()?;
+    let residuals = residuals_of(py, &args.get_item(1)?.cast_into::<PyTuple>()?)?;
     let given = args.get_item(2)?;
     let tag: String = given.get_item(0)?.extract()?;
     let (mut resolver, mut snap) = (None, None);
@@ -355,7 +356,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
             ..Spec::default()
         },
     );
-    let mut state = State::new(view, source, residuals.unbind());
+    let mut state = State::new(view, source, residuals);
     if tag == "plan" {
         let pending = super::fill::Pending::of(&given.get_item(5)?)?;
         state.pending = pending.map(|p| super::Held::new(py, p)).transpose()?;
@@ -406,10 +407,11 @@ fn restore_plan<'py>(
             plan,
             parent: Bound::new(cls.py(), restored(cls, &given.get_item(1)?.cast_into()?)?)?
                 .unbind(),
-            merge: given.get_item(3)?.cast_into::<PyDict>()?.unbind(),
-            outer: given.get_item(4)?.cast_into::<PyTuple>()?.unbind(),
+            merge: merge_of(&given.get_item(3)?.cast_into::<PyDict>()?)?,
+            outer: residuals_of(py, &given.get_item(4)?.cast_into::<PyTuple>()?)?,
             windows: given.get_item(6)?.extract()?,
             stamps: given.get_item(7)?.extract()?,
+            held: Default::default(),
         },
     )?))
 }

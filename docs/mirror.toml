@@ -471,7 +471,6 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 ["crates/daso3-py/src/spool/chunk/collapse.rs"]
 "dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"
 "dascore.io.index.planned._with_source_range" = "9e101c0462cb1169c5e61132e6d24ef4"
-"dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
 "dascore.io.index.planned._member_residuals" = "c3d7db17e06531a1a41b30dd85987d29"
 
 ["crates/daso3-py/src/spool/chunk_plan.rs"]
@@ -858,6 +857,9 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 ["crates/daso3-core/src/assemble/mod.rs"]
 "dascore.io.index.planned.PlanResolver._load_member" = "7a8a78ab76fd38aeb10d223c805f1970"
 "dascore.utils.patch_assembly._row_bounds" = "bb2c06bf19447b1ffc09ee978281199f"
+
+["crates/daso3-core/src/catalog/residual.rs"]
+"dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
 
 ["crates/daso3-core/src/assemble/collapse.rs"]
 "dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"

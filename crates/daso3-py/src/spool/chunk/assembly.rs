@@ -26,7 +26,7 @@ pub fn load_output<'py>(
     dtype: Option<&str>,
     trim: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if planned.merge.bind(py).contains("fill_value")? {
+    if planned.fills() {
         return super::fill::load(py, planned, output, dtype, trim);
     }
     // members the rows describe merge from the rows, as dascore's do; a
@@ -120,7 +120,7 @@ fn loaded<'py>(
     let dim = &plan.dim;
     let parent = planned.parent.get();
     let quantity = python!(py, "dascore.units", "get_quantity")?;
-    let local = !plan.raw && parent.local(py)?;
+    let local = !plan.raw && parent.local();
     let mut patches = vec![];
     let mut learned = learned.into_iter();
     for (k, m) in plan.members[output].iter().enumerate() {
@@ -149,20 +149,20 @@ fn loaded<'py>(
         };
         let mut patch = match held {
             Some(held) if plan.raw => held,
-            Some(held) => super::load::exact(py, held, parent.residuals.bind(py).as_any())?,
+            Some(held) => super::load::exact(py, held, parent.residuals_py(py)?.as_any())?,
             None if plan.raw => super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?,
             // another plan's output (or a union's part) loads the part its
             // member asks for, unless a selection resolves against the whole
             None if matches!(parent.source, Source::Plan(_) | Source::Union(_)) && !local => {
                 let held = super::load::source(py, parent, &plan.rows, m.row, Some(&trims))?;
-                super::load::exact(py, held, parent.residuals.bind(py).as_any())?
+                super::load::exact(py, held, parent.residuals_py(py)?.as_any())?
             }
             None => match learned.next() {
                 Some(read) => read,
                 None => super::load::patch(py, parent, &plan.rows, m.row)?,
             },
         };
-        patch = super::load::exact(py, patch, planned.outer.bind(py).as_any())?;
+        patch = super::load::exact(py, patch, planned.outer_py(py)?.as_any())?;
         // a piece is cut on the other dimensions its windows bound, where
         // its trim does not span what loaded (`_plan_trim_kwargs`)
         for t in plan.trims(m) {
@@ -282,9 +282,9 @@ pub(super) fn output_coord<'py>(
     projection: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dim = planned.plan.dim.as_str();
-    let projected = projected(py, planned, projection)?;
+    let projected = projected(planned, projection);
     // a filled output takes its grid from the output, not its members
-    let filled = match planned.merge.bind(py).contains("fill_value")? {
+    let filled = match planned.fills() {
         true => super::fill::grid(py, planned, output)?,
         false => None,
     };
@@ -311,7 +311,7 @@ pub(super) fn output_coord<'py>(
         1 => managers.remove(0),
         _ => {
             let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
-                .call1((planned.merge.bind(py),))?;
+                .call1((planned.merge_py(py)?,))?;
             let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
             // the merge loading the output warns of what it settles
             kwargs.set_item("warn", false)?;

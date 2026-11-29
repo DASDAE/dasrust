@@ -15,7 +15,7 @@ use std::time::UNIX_EPOCH;
 
 use arrow_array::{Array, StringArray};
 use daso3_core::assemble::Mode;
-use daso3_core::catalog::replay::row_coord;
+use daso3_core::catalog::replay::{Selection, row_coord};
 use daso3_core::coords::concat;
 use daso3_core::coords::index::{Span, sliced};
 use daso3_core::coords::numeric::NumericCoord;
@@ -87,7 +87,7 @@ pub fn merged<'py>(
         .map(|&k| &plan.members[output][k])
         .collect();
     let (rel, dim) = (&*plan.rows, plan.dim.as_str());
-    let Some(located) = directories(py, planned, &members) else {
+    let Some(located) = directories(planned, &members) else {
         return Ok(None);
     };
     let (dirs, index_rows): (Vec<Arc<Directory>>, Vec<i64>) = located.into_iter().unzip();
@@ -153,7 +153,7 @@ pub fn merged<'py>(
             Some(here)
         })
         .collect();
-    let merge = planned.merge.bind(py);
+    let merge = planned.merge_py(py)?;
     let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?.call1((merge,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
@@ -183,16 +183,12 @@ pub fn merged<'py>(
 
 /// The index each member's file is in, and its row there; None where a
 /// member is not a row of a directory's index.
-fn directories(
-    py: Python<'_>,
-    planned: &Planned,
-    members: &[&Member],
-) -> Option<Vec<(Arc<Directory>, i64)>> {
+fn directories(planned: &Planned, members: &[&Member]) -> Option<Vec<(Arc<Directory>, i64)>> {
     let rows = &planned.plan.rows.rows;
     let parent = planned.parent.get();
     members
         .iter()
-        .map(|m| located(py, parent, rows.patch_row.value(m.row)))
+        .map(|m| located(parent, rows.patch_row.value(m.row)))
         .collect()
 }
 
@@ -206,7 +202,7 @@ pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<boo
     for m in &planned.plan.members[output] {
         let i = m.row;
         // a member of no index, in memory or another plan's, is not measured
-        let Some((dir, _)) = located(py, parent, r.patch_row.value(i)) else {
+        let Some((dir, _)) = located(parent, r.patch_row.value(i)) else {
             continue;
         };
         let stated = (r.mtime_ns.is_valid(i), r.size_bytes.is_valid(i));
@@ -224,17 +220,17 @@ pub fn changed(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<boo
 /// The index row `id` of a state is, with the index: its own, or through a
 /// union, its part's, where the part loads it under no selections of its
 /// own.
-fn located(py: Python<'_>, s: &State, id: i64) -> Option<(Arc<Directory>, i64)> {
+fn located(s: &State, id: i64) -> Option<(Arc<Directory>, i64)> {
     match &s.source {
         Source::Directory(dir) => Some((dir.clone(), id)),
         Source::Union(u) => {
             let origin = u.origins.get(usize::try_from(id - 1).ok()?)?;
             let (part, rows) = u.parts.get(origin.part)?;
             let part = part.get();
-            if !part.residuals.bind(py).is_empty() {
+            if !part.residuals.is_empty() {
                 return None;
             }
-            located(py, part, rows.rows.patch_row.value(origin.row))
+            located(part, rows.rows.patch_row.value(origin.row))
         }
         _ => None,
     }
@@ -318,17 +314,14 @@ fn counted(m: &Member) -> bool {
 fn loadable(py: Python<'_>, planned: &Planned, members: &[&Member]) -> PyResult<Option<bool>> {
     let (plan, rel) = (&planned.plan, &*planned.plan.rows);
     let parent = planned.parent.get();
-    let mut taken: Vec<Bound<'_, PyAny>> = planned.outer.bind(py).iter().collect();
+    let mut taken: Vec<&Selection> = planned.outer.log().iter().collect();
     if !plan.raw {
-        taken.extend(parent.residuals.bind(py).iter());
+        taken.extend(parent.residuals.log());
     }
     let mut whole = true;
     for r in &taken {
-        let samples = r.get_item(1)?.is_truthy()?;
-        let relative = r.get_item(2)?.is_truthy()?;
-        let mut names = r.get_item(0)?.cast_into::<PyDict>()?.keys().into_iter();
-        let other = names.any(|n| n.extract::<String>().is_ok_and(|n| n != plan.dim));
-        whole &= !(samples || relative || other);
+        let other = r.coords.iter().any(|(n, _)| **n != *plan.dim);
+        whole &= !(r.samples || r.relative || other);
     }
     let mut readers: HashMap<(&str, &str), bool> = HashMap::new();
     let mut ranged = true;
@@ -390,24 +383,21 @@ fn templated<'a, 'py>(
     let Source::Directory(dir) = &parent.source else {
         return Ok(None);
     };
-    if plan.raw || !ids || !planned.outer.bind(py).is_empty() {
+    if plan.raw || !ids || !planned.outer.is_empty() {
         return Ok(None);
     }
     let in_plan = &plan.members[output];
-    let value_range = python!(py, "dascore.io.index.planned", "_value_residuals_on")?;
-    for r in parent.residuals.bind(py).iter() {
-        if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
+    // each selection on a dimension every member holds, as one plain
+    // value range (`_value_residuals_on` of it alone)
+    for (sel, given) in parent.residuals.iter() {
+        if sel.samples || sel.relative {
             return Ok(None);
         }
-        for (name, value) in r.get_item(0)?.cast_into::<PyDict>()?.iter() {
-            let named: String = name.extract()?;
-            let one = PyDict::new(py);
-            one.set_item(&name, value)?;
-            let alone = PyTuple::new(py, [(one, false, false)])?;
+        for ((name, _), g) in sel.coords.iter().zip(given) {
             let held = in_plan
                 .iter()
-                .all(|m| row_dims(rel, m.row).contains(&&*named));
-            if !held || !value_range.call1((alone, &name))?.is_truthy()? {
+                .all(|m| row_dims(rel, m.row).contains(&&**name));
+            if !held || !g.plain {
                 return Ok(None);
             }
         }
@@ -1037,7 +1027,7 @@ fn coords<'py>(
                 .iter()
                 .map(|s| manager(coord(s.coords[axis].clone())?, s))
                 .collect::<PyResult<Vec<_>>>()?;
-            let merge = planned.merge.bind(py);
+            let merge = planned.merge_py(py)?;
             let split =
                 python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?.call1((merge,))?;
             let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;

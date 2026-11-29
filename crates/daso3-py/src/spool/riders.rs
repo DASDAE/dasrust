@@ -15,7 +15,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::Reads;
 use super::select::Names;
-use super::union::{of_parts, token, trimmed};
+use super::union::{of_parts, token};
 use super::{Source, state};
 use crate::errors::{dascore, to_py};
 
@@ -83,7 +83,7 @@ pub fn spool_load_coords<'py>(
         return Ok(spool.clone());
     }
     reads.warn(py)?;
-    let dims = trimmed(py, s.get(), &rows)?;
+    let dims = s.get().residuals.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();
@@ -109,7 +109,7 @@ pub fn resolving<'py>(
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let py = spool.py();
     let s = state(spool)?;
-    let cut = !s.get().residuals.bind(py).is_empty()
+    let cut = !s.get().residuals.is_empty()
         || matches!(s.get().source, Source::Plan(_) | Source::Union(_));
     if !cut {
         return Ok(None);

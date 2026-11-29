@@ -5,17 +5,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::assemble::{Mode, collapse};
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::plan::along::Origin;
 use daso3_core::plan::chunk::Conflict;
 use daso3_core::plan::derived;
 use daso3_core::relation::Relation;
 use daso3_core::relation::defs::RunRow;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
 
 use super::reads::Reads;
 use super::report::enveloped;
-use super::union::{trimmed, trimmed_by};
 use super::{Source, State};
 use crate::errors::to_py;
 
@@ -25,7 +24,7 @@ pub struct Over {
     pub cands: Arc<Relation>,
     pub(super) parent: Py<State>,
     /// The selections members take after their parent loads them.
-    pub(super) outer: Py<PyTuple>,
+    pub(super) outer: Residuals,
     /// The rows are a collapsed plan's members.
     pub(super) raw: bool,
     /// Per row of `rel`: where planning counts its samples from.
@@ -70,14 +69,10 @@ impl Over {
     /// The dimensions the selections the rows load under trim: a
     /// collapse's members load under their plan's selections, then the
     /// view's (`_member_residuals`).
-    pub fn trimmed(
-        &self,
-        py: Python<'_>,
-        s: &State,
-    ) -> PyResult<std::collections::HashSet<String>> {
+    pub fn trimmed(&self, s: &State) -> std::collections::HashSet<String> {
         match self.raw {
-            true => trimmed_by(self.outer.bind(py), &self.rel),
-            false => trimmed(py, s, &self.rel),
+            true => self.outer.trimmed_by(&self.rel),
+            false => s.residuals.trimmed_by(&self.rel),
         }
     }
 
@@ -121,9 +116,9 @@ impl Over {
 /// their labels on `name` their source's own; a plan's output counts too,
 /// as a selection's envelope ends on the samples it keeps
 /// (`with_untrimmed_origins`).
-fn untrimmed(py: Python<'_>, s: &State, rel: &Relation, name: &str) -> PyResult<Vec<bool>> {
-    let whole = !s.residuals.bind(py).is_empty() && !trimmed(py, s, rel)?.contains(name);
-    Ok(vec![whole; rel.len()])
+fn untrimmed(s: &State, rel: &Relation, name: &str) -> Vec<bool> {
+    let whole = !s.residuals.is_empty() && !s.residuals.trimmed_by(rel).contains(name);
+    vec![whole; rel.len()]
 }
 
 /// The rows' origins as a plan's members state them: their own, and,
@@ -144,17 +139,6 @@ fn member_origins(origins: Vec<Origin>, ranged: &Option<Vec<bool>>, kept: &[bool
     }
 }
 
-/// Whether every selection is one plain value range on `name`, which a
-/// row's trim can stand for (`_value_residuals_on`).
-fn value_ranges_on(py: Python<'_>, residuals: &Bound<'_, PyTuple>, name: &str) -> PyResult<bool> {
-    if residuals.is_empty() {
-        return Ok(true);
-    }
-    python!(py, "dascore.io.index.planned", "_value_residuals_on")?
-        .call1((residuals, name))?
-        .is_truthy()
-}
-
 /// The rows a plan along `name` plans over: a plan's own members where
 /// it re-plans its dimension (`collapse`), else the presented rows; and
 /// what it read from their sources to tell.
@@ -169,22 +153,17 @@ pub fn over(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<(Over,
 /// The rows without those a selection emptied, which hold nothing to plan.
 pub fn unemptied(py: Python<'_>, s: &Bound<'_, State>, over: Over) -> PyResult<(Over, Reads)> {
     let (mut selected, mut known) = (vec![], vec![]);
-    for r in s.get().residuals.bind(py).iter() {
-        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            let n: String = n.extract()?;
-            if !selected.contains(&n) {
-                if enveloped(py, s.get(), &n)? {
-                    known.push(n.clone());
-                }
-                selected.push(n);
+    for n in s.get().residuals.names() {
+        if !selected.contains(&n) {
+            if enveloped(py, s.get(), n)? {
+                known.push(n);
             }
+            selected.push(n);
         }
     }
-    let known: Vec<&str> = known.iter().map(String::as_str).collect();
     let mut keep = daso3_core::plan::emptied::kept(&over.rel, &known);
     // one stating no step on a selected coordinate is judged by its labels
     let mut reads = Reads::default();
-    let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
     for (i, n) in daso3_core::plan::emptied::stepless(&over.rel, &selected) {
         let (from, at) = over.read_at(&[i]);
         if let (true, Some(&(_, k))) = (keep[i], at.first())
@@ -205,8 +184,12 @@ pub fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<O
     let whole: Vec<bool> = (0..rel.len())
         .map(|i| !rel.rows.modified.value(i))
         .collect();
-    let ranged = value_ranges_on(py, s.get().residuals.bind(py), name)?.then(|| whole.clone());
-    let starts: Vec<Origin> = untrimmed(py, s.get(), &rel, name)?
+    let ranged = s
+        .get()
+        .residuals
+        .value_ranges_on(name)
+        .then(|| whole.clone());
+    let starts: Vec<Origin> = untrimmed(s.get(), &rel, name)
         .into_iter()
         .map(|u| match enveloped || u {
             true => Origin::Source,
@@ -223,7 +206,7 @@ pub fn presented(py: Python<'_>, s: &Bound<'_, State>, name: &str) -> PyResult<O
         rel,
         cands,
         parent: s.clone().unbind(),
-        outer: PyTuple::empty(py).unbind(),
+        outer: Residuals::default(),
         raw: false,
     })
 }
@@ -248,18 +231,12 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
     }
     // a fill adds samples its members do not hold, and pieces leave out
     // samples their sources do, which a plan over them would get wrong
-    if planned.windows.is_some() || planned.merge.bind(py).contains("fill_value")? {
+    if planned.windows.is_some() || planned.fills() {
         return Ok(None);
     }
     // members load under sample or relative selections, the view's or
     // those the plan's members take, which bare member rows would drop
-    let outer = planned.outer.bind(py);
-    for r in outer.iter() {
-        if r.get_item(1)?.is_truthy()? || r.get_item(2)?.is_truthy()? {
-            return Ok(None);
-        }
-    }
-    if s.local(py)? || planned.parent.get().local(py)? {
+    if planned.outer.local() || s.local() || planned.parent.get().local() {
         return Ok(None);
     }
     let presented = s.engine(py, |v| v.realized())?;
@@ -274,13 +251,10 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
             })
         })
     };
-    for r in s.residuals.bind(py).iter() {
-        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            let n: String = n.extract()?;
-            let rides = rides_in(&presented, &n) || rides_in(&plan.rows, &n);
-            if n != name && rides {
-                return Ok(None);
-            }
+    for n in s.residuals.names() {
+        let rides = rides_in(&presented, n) || rides_in(&plan.rows, n);
+        if n != name && rides {
+            return Ok(None);
         }
     }
     let m =
@@ -288,17 +262,16 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
     // members load from their sources under the selections the plan's
     // members took, its parent's or those carried, then the view's
     // (`_member_residuals`); those withhold the members' own ranges
-    let taken = if plan.raw {
-        planned.outer.bind(py)
-    } else {
-        planned.parent.get().residuals.bind(py)
+    let taken = match plan.raw {
+        true => &planned.outer,
+        false => &planned.parent.get().residuals,
     };
-    let under = taken.add(s.residuals.bind(py))?.cast_into::<PyTuple>()?;
+    let under = taken.then(&s.residuals);
     let whole: Vec<bool> = (0..m.rel.len())
         .map(|j| !m.rel.rows.modified.value(j))
         .collect();
     let kept = m.ranged.clone().unwrap_or_else(|| whole.clone());
-    let ranged = value_ranges_on(py, &under, name)?.then_some(kept.clone());
+    let ranged = under.value_ranges_on(name).then_some(kept.clone());
     // each member's runs are its output's
     let at = presented.positions();
     let index_rows = m
@@ -312,7 +285,7 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         rel: m.rel,
         cands: m.cands,
         parent: planned.parent.clone_ref(py),
-        outer: under.unbind(),
+        outer: under,
         raw: true,
         starts: m.starts,
         origins: member_origins(m.origins, &ranged, &kept),

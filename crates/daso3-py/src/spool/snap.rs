@@ -16,7 +16,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::chunk::read_coords;
 use super::state;
-use super::union::{of_parts, token, trimmed};
+use super::union::{of_parts, token};
 use crate::errors::{dascore, to_py};
 
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
@@ -84,7 +84,7 @@ pub fn spool_snap_coords<'py>(
             snapped.insert((i, Arc::from(dim.as_str())), def);
         }
     }
-    let dims = trimmed(py, s.get(), &rows)?;
+    let dims = s.get().residuals.trimmed_by(&rows);
     let cands = s.get().engine(py, |v| v.ordered())?;
     let rel = identity(&rows, &cands, &dims, &token(), &snapped);
     let origins = (0..rows.len()).map(|row| Origin { part: 0, row }).collect();

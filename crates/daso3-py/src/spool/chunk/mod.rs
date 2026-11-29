@@ -11,7 +11,10 @@ mod layout;
 mod merge;
 mod reads;
 
-use daso3_core::assemble;
+use std::sync::OnceLock;
+
+use daso3_core::assemble::{self, Merge};
+use daso3_core::catalog::residual::Residuals;
 use daso3_core::plan::chunk::Stretch;
 use daso3_core::relation::defs::Bound as End;
 use pyo3::PyTraverseError;
@@ -21,7 +24,8 @@ use pyo3::types::{PyDict, PyInt, PyString, PyTuple};
 
 // the spool's items the parts name, as `super::...`
 use super::{
-    Held, Source, State, backend, chunk_plan, fill, indexed, load, report, spool_of, state, union,
+    Held, Source, State, backend, chunk_plan, fill, indexed, load, report, residuals, spool_of,
+    state, union,
 };
 use crate::convert::numpy;
 
@@ -37,8 +41,8 @@ pub use reads::Reads;
 pub(super) use reads::read_coords;
 
 /// A plan's outputs, and what assembles each from its members: the
-/// engine's plan, the spool its members load through, and what the merge
-/// of them takes from Python.
+/// engine's plan, the spool its members load through, the selections they
+/// take after, and the options they merge with.
 #[pyclass(frozen, module = "daso3._engine")]
 pub struct Planned {
     pub plan: assemble::Planned,
@@ -46,26 +50,53 @@ pub struct Planned {
     pub parent: Py<State>,
     /// Selections a member takes once its parent loads it: a collapsed
     /// plan's own view's.
-    pub outer: Py<PyTuple>,
+    pub outer: Residuals,
     /// The merge's options, for a chunk.
-    pub merge: Py<PyDict>,
+    pub merge: Option<Merge>,
     /// For explicit windows' pieces, which never collapse: the dimensions
     /// besides the plan's they cut, each member trimmed to its row there.
     pub windows: Option<Vec<String>>,
     /// For a cut, the attrs it states on its outputs, as their rows do.
     pub stamps: Vec<String>,
+    /// `outer` and `merge` as dascore takes them, made once.
+    pub held: (OnceLock<Py<PyTuple>>, OnceLock<Py<PyDict>>),
 }
 
 #[pymethods]
 impl Planned {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        // the erased values `outer` and `merge` hold are shared, so only
+        // this plan's own Python forms of them are visited
         visit.call(&self.parent)?;
-        visit.call(&self.outer)?;
-        visit.call(&self.merge)
+        visit.call(self.held.0.get())?;
+        visit.call(self.held.1.get())
     }
 }
 
 impl Planned {
+    /// Whether the plan is a fill's, its outputs' gaps filled.
+    pub fn fills(&self) -> bool {
+        self.merge.as_ref().is_some_and(|m| m.fill.is_some())
+    }
+
+    /// `outer` as dascore takes it.
+    pub fn outer_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        if let Some(t) = self.held.0.get() {
+            return Ok(t.bind(py).clone());
+        }
+        let made = residuals::as_tuple(py, &self.outer)?;
+        Ok(self.held.0.get_or_init(|| made.unbind()).bind(py).clone())
+    }
+
+    /// The merge's options as dascore takes them: none for none.
+    pub fn merge_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        if let Some(d) = self.held.1.get() {
+            return Ok(d.bind(py).clone());
+        }
+        let made = residuals::merge_dict(py, self.merge.as_ref())?;
+        Ok(self.held.1.get_or_init(|| made.unbind()).bind(py).clone())
+    }
+
     /// The attrs its outputs state as a cut stated them: its own, and
     /// those of the spool it plans over.
     pub fn stamped(&self, py: Python<'_>) -> Vec<String> {

@@ -72,8 +72,7 @@ pub fn read_coords<'py>(
     name: &str,
     whole: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let residuals = s.residuals.bind(py);
-    let whole = whole || !only_on(&[residuals], name)?;
+    let whole = whole || !s.residuals.only_on(name);
     let coords = match &s.source {
         Source::Plan(planned) => {
             let output = (rel.rows.patch_row.value(i) - 1) as usize;
@@ -100,7 +99,7 @@ pub fn read_coords<'py>(
         return Ok(None);
     };
     let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
-    select.call1((coords, residuals)).map(Some)
+    select.call1((coords, s.residuals_py(py)?)).map(Some)
 }
 
 /// Coordinates snapped as a `snap_coords` view snaps its rows' patches: the
@@ -133,29 +132,10 @@ fn snapped<'py>(
 
 /// Whether a plan's outputs are recovered projected to `projection`: its
 /// dimension, under selections of it alone.
-pub(super) fn projected(
-    py: Python<'_>,
-    planned: &Planned,
-    projection: Option<&str>,
-) -> PyResult<bool> {
+pub(super) fn projected(planned: &Planned, projection: Option<&str>) -> bool {
     let dim = planned.plan.dim.as_str();
-    let mut taken = vec![planned.outer.bind(py)];
-    if !planned.plan.raw {
-        taken.push(planned.parent.get().residuals.bind(py));
-    }
-    Ok(projection == Some(dim) && only_on(&taken, dim)?)
-}
-
-/// Whether the selections name no coordinate but `name`.
-fn only_on(selections: &[&Bound<'_, PyTuple>], name: &str) -> PyResult<bool> {
-    for r in selections.iter().flat_map(|s| s.iter()) {
-        for n in r.get_item(0)?.cast_into::<PyDict>()?.keys() {
-            if n.extract::<String>()? != name {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    let parent = planned.plan.raw || planned.parent.get().residuals.only_on(dim);
+    projection == Some(dim) && planned.outer.only_on(dim) && parent
 }
 
 /// The files reading row `i`'s coordinate `name` opens (`_source_manager`):

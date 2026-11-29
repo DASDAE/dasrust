@@ -199,17 +199,14 @@ pub fn config_kinds(py: Python<'_>) -> PyResult<(Vec<String>, f64)> {
 /// coordinate a reader can be told of, or one a relative range selects
 /// (`_source_envelopes`).
 pub fn enveloped(py: Python<'_>, s: &State, name: &str) -> PyResult<bool> {
-    let residuals = s.residuals.bind(py);
+    let residuals = &s.residuals;
     if residuals.is_empty() {
         return Ok(false);
     }
-    let names = python!(py, "dascore.io.index.catalog", "_hintable_names")?.call1((residuals,))?;
-    let mut named = names.contains(name)?;
-    for r in residuals.iter() {
-        if r.get_item(2)?.is_truthy()? && r.get_item(0)?.contains(name)? {
-            named = true;
-        }
-    }
+    let relative = |sel: &daso3_core::catalog::replay::Selection| {
+        sel.relative && sel.coords.iter().any(|(n, _)| &**n == name)
+    };
+    let named = residuals.hintable_names().contains(&name) || residuals.log().iter().any(relative);
     Ok(named && s.engine(py, |v| v.tells_envelopes())?)
 }
 
@@ -222,7 +219,7 @@ pub fn source_runs(
     rel: &daso3_core::relation::Relation,
     name: &str,
 ) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
-    let rows = daso3_core::relation::unread_runs(rel, name, s.local(py)?);
+    let rows = daso3_core::relation::unread_runs(rel, name, s.local());
     runs_of(py, rows, name, |i| super::load::patch(py, s, rel, i))
 }
 

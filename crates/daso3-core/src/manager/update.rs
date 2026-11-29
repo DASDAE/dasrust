@@ -167,8 +167,12 @@ pub fn translation_delta(old: &Coord, new: &Coord) -> Result<Option<Num>> {
 /// `_shift_cell_edge`: an edge moved by `delta`, an integer edge promoted
 /// where its dtype cannot hold the result.
 fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> {
-    // a translation is numeric, and so are a numeric dimension's edges
-    let e = edge.numeric().expect("a translated edge is numeric");
+    // edges given beside the limit may be text
+    let Coord::Numeric(e) = edge else {
+        return Err(Error::coord(
+            "String coordinates do not support limit updates.",
+        ));
+    };
     if let DType::Int(ty) = e.num_dtype() {
         return shift_ints(e, *ty, delta, limit);
     }
@@ -190,12 +194,21 @@ fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> {
     request::update(e, &all, &all)
 }
 
-/// Python's `int(x)` of an integer edge's limit: NaN where it is empty.
+/// Python's `int(x)` of an integer edge's limit, which an empty edge
+/// states as given (a float, NaN or infinite).
 fn int_of(value: Num) -> Result<Num> {
-    value
-        .int_value()
-        .map(Num::PyInt)
-        .ok_or_else(|| Error::value("cannot convert float NaN to integer"))
+    if let Some(i) = value.int_value() {
+        return Ok(Num::PyInt(i));
+    }
+    let x = value.as_f64();
+    if x.is_nan() {
+        return Err(Error::value("cannot convert float NaN to integer"));
+    }
+    if x.is_infinite() {
+        let msg = "cannot convert float infinity to integer";
+        return Err(Error::new(Kind::Overflow, msg, vec![]));
+    }
+    Ok(Num::PyInt(x.trunc() as i128))
 }
 
 fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Result<Coord> {
@@ -444,4 +457,35 @@ fn unpacked(input: &Input) -> Result<(Vec<String>, Coord)> {
 /// Whether an update request asks for nothing.
 fn request_is_empty(req: &Request) -> bool {
     req.min.is_none() && req.max.is_none() && req.step.is_none()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coords::string::StringCoord;
+    use crate::values::Store;
+
+    #[test]
+    fn a_limit_moves_no_text_edge() {
+        let bytes: Vec<u8> = "ab"
+            .chars()
+            .flat_map(|c| (c as u32).to_le_bytes())
+            .collect();
+        let store = Arc::new(Store::new(DType::Str(1), false, vec![2], bytes));
+        let edge = Coord::Text(Arc::new(StringCoord::new(store).expect("text")));
+        let refused = shift_cell_edge(&edge, Num::PyInt(1), 100).expect_err("text");
+        assert_eq!(refused.kind, Kind::Coord);
+    }
+
+    #[test]
+    fn an_empty_edges_limit_is_an_int_as_python_takes_one() {
+        assert!(matches!(int_of(Num::f64(2.7)), Ok(Num::PyInt(2))));
+        assert!(matches!(int_of(Num::f64(-2.7)), Ok(Num::PyInt(-2))));
+        let infinite = int_of(Num::f64(f64::INFINITY)).expect_err("infinite");
+        assert_eq!(infinite.kind, Kind::Overflow);
+        assert_eq!(
+            int_of(Num::f64(f64::NAN)).expect_err("NaN").kind,
+            Kind::Value
+        );
+    }
 }

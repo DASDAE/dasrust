@@ -325,3 +325,13 @@ class TestRefused:
             return dc.spool([patch.update_coords(lat=lat)]).chunk(lat=1)
 
         assert both(chunked).error is not None
+
+    def test_a_span_past_the_float(self):
+        """A chunk over labels spanning more than a float64 counts no length."""
+
+        def chunked(dc):
+            patch = dc.get_example_patch()
+            spread = np.linspace(-1e308, 1e308, patch.shape[0])
+            return dc.spool([patch.update_coords(distance=spread)]).chunk(distance=1.0)
+
+        assert both(chunked).error is not None

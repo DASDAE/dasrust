@@ -89,15 +89,16 @@ impl Refusal {
 /// cannot count, number or address, or allocate (`float` says the range
 /// holds float64, else int64 or time).
 fn arange_length(value: f64, float: bool) -> Result<usize, Refusal> {
-    if !value.is_finite() {
+    if value.is_nan() {
         return Err(Refusal::Arange);
     }
     let value = value.ceil();
+    // numpy bounds the length either way before an empty range is empty
+    if value.abs() > i64::MAX as f64 {
+        return Err(Refusal::TooLong);
+    }
     if value <= 0.0 {
         return Ok(0);
-    }
-    if value > i64::MAX as f64 {
-        return Err(Refusal::TooLong);
     }
     let length = value as i64;
     if length > i64::MAX / 8 {
@@ -280,6 +281,23 @@ mod tests {
             .map(whole)
             .zip(ends.iter().map(whole))
             .collect()
+    }
+
+    #[test]
+    fn arange_refuses_lengths_as_numpy_does() {
+        let refused = |value: f64| arange_length(value, true).expect_err("refused").error();
+        let said = |value: f64| refused(value).template;
+        assert!(said(f64::NAN).contains("arange: cannot compute length"));
+        for value in [f64::INFINITY, f64::NEG_INFINITY, 1e19, -1e19] {
+            assert!(said(value).contains("Maximum allowed size exceeded"));
+        }
+        assert!(said(2e18).contains("array is too big;"));
+        assert!(said(1e17).contains(
+            "Unable to allocate an array with shape (100000000000000000,) and data type float64"
+        ));
+        assert_eq!(refused(1e17).kind, Kind::Memory);
+        assert_eq!(arange_length(-1e18, true), Ok(0));
+        assert_eq!(arange_length(2.5, false), Ok(3));
     }
 
     #[test]

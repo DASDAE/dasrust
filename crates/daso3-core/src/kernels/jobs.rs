@@ -195,6 +195,7 @@ pub fn run(
     float: Float,
 ) -> Result<Option<Dense>, Error> {
     let item = recipe.dtype().dtype.itemsize();
+    assert_eq!(float.itemsize(), item, "the recipe's float");
     let shape: Vec<usize> = recipe.shape().iter().map(|&n| n as usize).collect();
     let Some(spans) = spans(&shape, item, axis).filter(|_| prepared.fills_alone(readers)) else {
         return Ok(None);
@@ -351,6 +352,8 @@ unsafe fn padded(
             typed(place, out_shape, at, start, x, widths, value);
         } else if let Some(x) = view::<f64>(values) {
             typed(place, out_shape, at, start, x, widths, value);
+        } else {
+            panic!("a pad of real values only");
         }
     }
 }
@@ -359,6 +362,10 @@ unsafe fn padded(
 mod tests {
     use super::*;
     use crate::kernels::ops::{Along, Reduction};
+    use crate::kernels::pointwise::Map;
+    use crate::lazy::fill::NoReaders;
+    use crate::lazy::source::{Memory, Source};
+    use arrow_buffer::Buffer;
 
     fn along(axis: usize) -> Step {
         Step::Along {
@@ -397,5 +404,99 @@ mod tests {
         assert!(cut.windows(2).all(|w| w[0].1 == w[1].0));
         // too small to be worth a job each
         assert_eq!(spans(&[64, 1024], 4, 0), None);
+    }
+
+    /// A C-ordered array in memory of `shape` and `dtype` (`<f4`, `<f8`),
+    /// as a recipe reading it whole and as the dense array it holds.
+    fn held(shape: &[usize], dtype: &str) -> (Recipe, Dense) {
+        let (dtype, _) = crate::values::DType::parse(dtype).unwrap();
+        let item = dtype.itemsize();
+        let n: usize = shape.iter().product();
+        let mut bytes = Vec::with_capacity(n * item);
+        for i in 0..n {
+            // values of both signs, cheap enough for Miri
+            let x = ((i * 7_919) % 2_001) as f64 - 1_000.0;
+            match item {
+                4 => bytes.extend_from_slice(&(x as f32).to_ne_bytes()),
+                _ => bytes.extend_from_slice(&x.to_ne_bytes()),
+            }
+        }
+        let strides = super::super::dense::c_strides(shape, item);
+        let dtype = crate::coords::numeric::CoordDType::native(dtype);
+        let memory = Memory::new(
+            std::sync::Arc::new(bytes.clone()),
+            0,
+            shape.to_vec(),
+            strides,
+            dtype,
+            "".into(),
+        )
+        .unwrap();
+        let extent: Vec<i64> = shape.iter().map(|&k| k as i64).collect();
+        let starts = vec![0; shape.len()];
+        let recipe = Recipe::of_source(Source::Memory(memory), extent.clone(), starts, extent);
+        let dense = Dense::contiguous(Buffer::from_vec(bytes), shape.to_vec(), item);
+        (recipe, dense)
+    }
+
+    #[test]
+    fn jobs_give_what_the_whole_array_gives() {
+        // slabs filled where they land (cut along the first axis, every step
+        // in place), held and copied out, and padded into place
+        let (recipe, whole) = held(&[1 << 17, 4], "<f4");
+        let prepared = prepare(&recipe).unwrap();
+        let pad = Step::Pad {
+            widths: vec![(1, 2), (0, 0)],
+            value: 0.5,
+        };
+        let cases = [
+            (vec![Step::Map(Map::Abs)], 0),
+            (vec![along(0)], 1),
+            (vec![along(0), pad], 1),
+        ];
+        for (steps, axis) in cases {
+            let got = run(&recipe, &prepared, &NoReaders, &steps, axis, Float::F32)
+                .unwrap()
+                .expect("cut into jobs");
+            let (done, want) = chain::run(&steps, whole.clone(), Float::F32);
+            assert_eq!(done, steps.len());
+            assert_eq!(got.shape, want.shape);
+            assert_eq!(got.bytes(), want.bytes(), "{steps:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the recipe's float")]
+    fn a_float_of_another_size_than_the_recipes_is_refused() {
+        // float64 samples run as float32 would lay each slab past its span
+        let (recipe, _) = held(&[4, 4], "<f8");
+        let prepared = prepare(&recipe).unwrap();
+        let steps = [Step::Map(Map::Abs)];
+        let _ = run(&recipe, &prepared, &NoReaders, &steps, 0, Float::F32);
+    }
+
+    #[test]
+    #[should_panic(expected = "a pad of real values")]
+    fn a_pad_of_complex_values_is_refused() {
+        // nothing pads complex samples into place, which would leave the
+        // output unwritten
+        let (recipe, _) = held(&[1 << 16, 4], "<f8");
+        let prepared = prepare(&recipe).unwrap();
+        let hilbert = Step::Spectral {
+            axis: 0,
+            op: Spectral::Hilbert,
+        };
+        let pad = Step::Pad {
+            widths: vec![(1, 2), (0, 0)],
+            value: 0.5,
+        };
+        let _ = run(
+            &recipe,
+            &prepared,
+            &NoReaders,
+            &[hilbert, pad],
+            1,
+            Float::F64,
+        );
     }
 }

@@ -330,6 +330,36 @@ pub fn numeric_twin<'py>(slf: &Bound<'py, Coord>) -> PyResult<Bound<'py, PyAny>>
     )
 }
 
+/// Whether a coordinate holds a grid whose origin passes an int64, which
+/// dascore's grids compute their labels from; dascore holds such labels
+/// stored.
+pub fn past_int64(coord: &Bound<'_, PyAny>) -> bool {
+    coord.cast::<Coord>().is_ok_and(|c| {
+        let runs = c.get().inner.runs();
+        runs.iter()
+            .any(|r| matches!(r, Run::Exact(g) if i64::try_from(g.origin).is_err()))
+    })
+}
+
+/// The twin dascore prints of either coordinate: a coordinate of its
+/// labels where a grid's origin passes an int64, else its twin.
+pub fn shown_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if !past_int64(coord) {
+        return twin_of(coord);
+    }
+    let py = coord.py();
+    let kwargs = [
+        (
+            "runs",
+            PyTuple::new(py, [coord.getattr("values")?])?.into_any(),
+        ),
+        ("dtype", coord.getattr("dtype")?),
+        ("units", crate::py::obj(py, coord.getattr("unit_str")?)?),
+    ];
+    let class = python!(py, "dascore.core.coords", "NumericCoord")?;
+    crate::py::call_kw(class, (), &kwargs)
+}
+
 /// The dascore twin of a string coordinate.
 pub fn string_twin<'py>(slf: &Bound<'py, StringCoord>) -> PyResult<Bound<'py, PyAny>> {
     let py = slf.py();

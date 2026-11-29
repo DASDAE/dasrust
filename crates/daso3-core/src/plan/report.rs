@@ -330,7 +330,8 @@ pub fn report(
     // each kind's rows report as a spool of their own
     let mut passes = vec![];
     for part in parts {
-        passes.push((framing::kind_read(rel, along, units, &read, &part)?, part));
+        let own = framing::kind_read(rel, along, units, &read, &part)?.into_owned();
+        passes.push((own, part));
     }
     let mut carried: Vec<String> = group
         .iter()

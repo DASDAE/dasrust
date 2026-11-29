@@ -372,13 +372,18 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 
 ["crates/daso3-core/src/plan/chunk.rs"]
 "dascore.utils.chunk_plan.build_chunk_plan" = "40aa212e6bddb828056a1a33417b0320"
-"dascore.utils.chunk_plan.coalesce_runs" = "30e8124e48ff0fde4ccc38a8ed985de9"
-"dascore.utils.chunk_plan._resolve_group_attrs" = "f72dab0992259766aae5f8605ae6f9bc"
+"dascore.io.index.planned._whole_member_sizes" = "fcd73d9939d993c89d8f4a6db04b5e0f"
 "dascore.utils.chunk_plan._size_to_length" = "f90679ee55939beeb9124e4ddb7b7477"
 "dascore.utils.chunk_plan._slab_samples" = "f31c9814fcc0925bcd87d241bb1cf259"
 "dascore.utils.chunk_plan._packing_factor" = "3994f57327eb1525103a3e4f7a56646d"
 "dascore.utils.chunk_plan._combined_dtype" = "882a6e48e6d3517235206ef6680c1d49"
 "dascore.utils.chunk_plan.stack_plans" = "46fed6751442ed824e018104d5fb8c74"
+
+["crates/daso3-core/src/plan/output.rs"]
+"dascore.utils.chunk_plan.coalesce_runs" = "30e8124e48ff0fde4ccc38a8ed985de9"
+
+["crates/daso3-core/src/plan/framing.rs"]
+"dascore.utils.chunk_plan._resolve_group_attrs" = "f72dab0992259766aae5f8605ae6f9bc"
 
 ["crates/daso3-core/src/plan/police.rs"]
 "dascore.utils.chunk_plan._carried_columns" = "3184c212d9fcda2ba760ae6b50992916"
@@ -388,6 +393,7 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.utils.chunk_plan._concatenated_steps" = "e6471ef89a87d2a2b6d7c092136f5a14"
 "dascore.utils.chunk_plan._member_key_digests" = "359013a16e426df394966f91c9f91c86"
 "dascore.io.index.planned._segment_runs" = "665ce0f153473ba99f47e542a5b5c12d"
+"dascore.io.index.planned._whole_member_sizes" = "fcd73d9939d993c89d8f4a6db04b5e0f"
 
 ["crates/daso3-core/src/plan/report.rs"]
 "dascore.utils.chunk_plan.build_gap_frame" = "3b9932a9647c33b8e0ce1b66a6748aa1"
@@ -400,7 +406,6 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.io.index.planned._output_records" = "e19c02f7edac1b3e367fdedc4ac26724"
 "dascore.io.index.planned._coord_record_from_row" = "94c0d62d4a1c751adc0f81865c2fa000"
 "dascore.io.index.planned.stale_def_keys" = "aa1dde454d589a9dd3989afa95f8d9d8"
-"dascore.io.index.planned._whole_member_sizes" = "fcd73d9939d993c89d8f4a6db04b5e0f"
 "dascore.core.spool.Spool._materialize_lossy" = "2e97429267d75ab130ba974a816a4b45"
 "dascore.io.index.planned._with_parent_runs" = "caaaecaf3714726c11058ae696195ebf"
 

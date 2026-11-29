@@ -4,6 +4,8 @@
 //! split by kind, each kind read on its own where the whole read cannot
 //! settle the family.
 
+use std::borrow::Cow;
+
 use super::along::{self, Origin, Read, Units};
 use super::kinds;
 use crate::error::{Error, Kind, Result};
@@ -34,17 +36,17 @@ pub fn by_kind(
 
 /// A kind's rows read along `name`: the whole read, unless it leaves the
 /// family undecided, as rows of several kinds do.
-pub fn kind_read(
+pub fn kind_read<'a>(
     rel: &Relation,
     (name, starts): (&str, &[Origin]),
     units: &mut dyn Units,
-    whole: &Read,
+    whole: &'a Read,
     part: &[usize],
-) -> Result<Read> {
-    match whole.family {
-        None if !part.is_empty() => along::prepared(rel, name, starts, units, part),
-        _ => Ok(whole.clone()),
-    }
+) -> Result<Cow<'a, Read>> {
+    Ok(match whole.family {
+        None if !part.is_empty() => Cow::Owned(along::prepared(rel, name, starts, units, part)?),
+        _ => Cow::Borrowed(whole),
+    })
 }
 
 /// The group names a plan or report partitions by: given names must be

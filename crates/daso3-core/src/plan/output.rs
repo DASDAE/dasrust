@@ -225,7 +225,7 @@ impl Plan {
     }
 
     /// Each output's members, outputs and members in plan order.
-    pub fn members_by_output(&self) -> Vec<Vec<Member>> {
+    pub fn grouped(&self) -> Vec<Vec<&Member>> {
         let at: HashMap<i64, usize> = self
             .outputs
             .iter()
@@ -234,8 +234,72 @@ impl Plan {
             .collect();
         let mut out = vec![vec![]; self.outputs.len()];
         for m in &self.members {
-            out[at[&m.output]].push(m.clone());
+            out[at[&m.output]].push(m);
         }
         out
+    }
+
+    /// `grouped`, the members copied, as assembly holds them.
+    pub fn members_by_output(&self) -> Vec<Vec<Member>> {
+        let copied = |g: Vec<&Member>| g.into_iter().cloned().collect();
+        self.grouped().into_iter().map(copied).collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn member(output: i64, row: usize) -> Member {
+        Member {
+            output,
+            row,
+            lo: Bound::Num(0.0),
+            hi: Bound::Num(1.0),
+            step: None,
+            modified: false,
+            units: None,
+            segment: None,
+            record: None,
+        }
+    }
+
+    pub(crate) fn output(id: i64, first: usize) -> Output {
+        Output {
+            id,
+            family: Family::Num,
+            first,
+            lo: None,
+            hi: None,
+            step: None,
+            grid: None,
+            stretch: None,
+            dtype: Arc::from("float64"),
+            coord_dtype: None,
+            units: None,
+            carried: vec![],
+            size: None,
+            new_dim: false,
+            runs: vec![],
+            key: None,
+        }
+    }
+
+    #[test]
+    fn members_group_by_output_in_plan_order() {
+        // outputs not in id order, their members interleaved
+        let plan = Plan {
+            outputs: vec![output(3, 0), output(1, 0)],
+            members: vec![member(1, 0), member(3, 1), member(1, 2)],
+            ..Default::default()
+        };
+        let rows = |g: &[Vec<Member>]| -> Vec<Vec<usize>> {
+            g.iter()
+                .map(|ms| ms.iter().map(|m| m.row).collect())
+                .collect()
+        };
+        assert_eq!(rows(&plan.members_by_output()), [vec![1], vec![0, 2]]);
+        let borrowed: Vec<usize> = plan.grouped()[1].iter().map(|m| m.row).collect();
+        assert_eq!(borrowed, [0, 2]);
     }
 }

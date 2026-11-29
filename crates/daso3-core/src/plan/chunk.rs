@@ -156,7 +156,7 @@ pub fn plan(
     // an output is that an error
     let mut plans = vec![];
     for part in &parts {
-        let read = framing::kind_read(rel, along, host, &read, part)?;
+        let read = framing::kind_read(rel, along, host, &read, part)?.into_owned();
         plans.push((plan_rows(rel, args, host, spread, &at, &read, part)?, read));
     }
     if plans.iter().all(|(p, _)| p.outputs.is_empty()) {

@@ -567,7 +567,7 @@ pub fn outputs(
     conflict: Conflict,
 ) -> crate::error::Result<Relation> {
     let concat = plan.mode == Mode::Concat;
-    let members = plan.members_by_output();
+    let members = plan.grouped();
     let d = &rel.rows.dims;
     let rows: Vec<Row<'_>> = plan
         .outputs
@@ -603,24 +603,25 @@ pub fn outputs(
     };
     let fed = members
         .iter()
-        .map(|held| held.iter().map(read).collect())
+        .map(|held| held.iter().map(|m| read(m)).collect())
         .collect();
-    // the first data units any member states (`build_concat_plan`)
-    let units = crate::plan::cells::values(rel, "data_units", false);
-    let data_units: Vec<Option<Arc<str>>> = members
-        .iter()
-        .map(|held| {
+    // a concatenation's: the first data units any member states
+    // (`build_concat_plan`)
+    let data_units = concat.then(|| {
+        let units = crate::plan::cells::values(rel, "data_units", false);
+        let first = |held: &Vec<&Member>| {
             held.iter().find_map(|m| match &units[m.row] {
                 crate::plan::cells::Key::Str(s) => Some(s.clone()),
                 _ => None,
             })
-        })
-        .collect();
+        };
+        members.iter().map(first).collect::<Vec<_>>()
+    });
     let joined = Joined {
         fed,
         concat,
         conflict,
-        data_units: (concat && data_units.iter().any(Option::is_some)).then_some(data_units),
+        data_units: data_units.filter(|u| u.iter().any(Option::is_some)),
         parents,
         filled: plan.fill.then(|| fill_held(plan)),
     };
@@ -1015,4 +1016,52 @@ fn grid_fits(grid: &Terms, lo: &Bound, hi: &Bound) -> bool {
     let (start, end) = if num < 0 { (*hi, *lo) } else { (*lo, *hi) };
     let step = (phase as i128 + (count as i128 - 1) * num as i128).div_euclid(den as i128);
     start as i128 + step == end as i128
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::output::tests::{member, output};
+    use crate::relation::codec::tests::numeric;
+
+    /// The dims of the one output a plan of `output` restates over a row
+    /// along `x` whose dims are `dims`.
+    fn dims_of(dims: Option<&str>, o: Output) -> Option<String> {
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        rel.rows.dims = strings([dims]);
+        let plan = Plan {
+            mode: Mode::Concat,
+            outputs: vec![o],
+            members: vec![member(0, 0)],
+            ..Default::default()
+        };
+        let parents = Parents {
+            rel: &rel,
+            rows: vec![Some(0)],
+        };
+        let none = HashSet::new();
+        let out = outputs(
+            (&rel, &parents),
+            &plan,
+            "time",
+            &none,
+            None,
+            "t",
+            Conflict::Raise,
+        );
+        let d = &out.unwrap().rows.dims;
+        d.is_valid(0).then(|| d.value(0).to_string())
+    }
+
+    #[test]
+    fn an_output_takes_its_first_rows_dims_and_a_new_dimension_after_them() {
+        assert_eq!(dims_of(Some("x"), output(0, 0)).as_deref(), Some("x"));
+        assert_eq!(dims_of(None, output(0, 0)), None);
+        let new = Output {
+            new_dim: true,
+            ..output(0, 0)
+        };
+        assert_eq!(dims_of(Some("x"), new.clone()).as_deref(), Some("x,time"));
+        assert_eq!(dims_of(None, new), None);
+    }
 }

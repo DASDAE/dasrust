@@ -121,12 +121,4 @@ impl Source {
             patches: vec![],
         }
     }
-
-    /// The earliest patch time, the source's order key with its path.
-    pub fn earliest(&self) -> Option<i64> {
-        self.patches
-            .iter()
-            .filter_map(|p| p.time_envelope()[0])
-            .min()
-    }
 }

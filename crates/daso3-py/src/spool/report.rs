@@ -14,7 +14,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 use super::{State, frame, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, host, to_py_with};
-use crate::py::{Maybe, none};
+use crate::py::{Maybe, kwarg, none};
 
 /// pint's unit conversions, through dascore.
 pub struct PyUnits<'py> {
@@ -104,11 +104,9 @@ impl<'py> PyTolerances<'py> {
     pub fn read(&mut self) -> PyResult<f64> {
         let py = self.py;
         if let Some(given) = &self.given {
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("seam", true)?;
             let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?
                 .getattr("from_user")?
-                .call((given, &self.name), Some(&kwargs))?;
+                .call((given, &self.name), Some(&kwarg(py, "seam", true)?))?;
             self.gap = Some(gap);
         }
         python!(py, "dascore.utils.chunk_plan", "resolve_max_shift")?

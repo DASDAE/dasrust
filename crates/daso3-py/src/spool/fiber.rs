@@ -25,7 +25,7 @@ use super::resolution::{self, Answers, framed};
 use super::windows::{Layer, layer};
 use super::{State, spool_of, state};
 use crate::errors::dascore;
-use crate::py::{Maybe, none};
+use crate::py::{Maybe, kwarg, none};
 
 /// One row's pieces along a dimension, inclusive.
 type Pieces = Vec<(End, End)>;
@@ -211,11 +211,9 @@ pub fn channels<'py>(
         .iter()
         .map(|x| judged.is_none_or(|j| j.contains(x)))
         .collect();
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("along_fiber", true)?;
     let outside = module
         .getattr("unjudged_rows")?
-        .call((c.array(py)?,), Some(&kwargs))?;
+        .call((c.array(py)?,), Some(&kwarg(py, "along_fiber", true)?))?;
     let outside: Vec<bool> = c.fanned(&outside)?.extract()?;
     let count = (0..n).filter(|&i| outside[i] && kept[i]).count();
     // a row the selection never held is judged by no context
@@ -237,11 +235,10 @@ pub fn channels<'py>(
         firsts.iter().map(|&f| distinct[codes[f]].clone()).collect(),
     )?;
     let inventory = super::inventory::read(&spool.getattr("_inventory")?)?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("complement", complement)?;
-    let found = module
-        .getattr("resolve_channel_pieces")?
-        .call((inventory, contexts, frame, query), Some(&kwargs))?;
+    let found = module.getattr("resolve_channel_pieces")?.call(
+        (inventory, contexts, frame, query),
+        Some(&kwarg(py, "complement", complement)?),
+    )?;
     let reasons: Vec<Bound<'py, PyAny>> = found.get_item(2)?.extract()?;
     let reasons: Vec<_> = of.iter().map(|&k| reasons[k].clone()).collect();
     placed.refuse(
@@ -419,11 +416,9 @@ pub fn spool_expand_by<'py>(
         &reasons,
         &module.getattr("UNPLACEABLE")?.extract::<String>()?,
     )?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("along_fiber", true)?;
     let outside = module
         .getattr("unjudged_rows")?
-        .call((c.array(py)?,), Some(&kwargs))?;
+        .call((c.array(py)?,), Some(&kwarg(py, "along_fiber", true)?))?;
     let outside: Vec<bool> = c.fanned(&outside)?.extract()?;
     resolution::unjudged(py, outside.iter().filter(|x| **x).count())?;
     let dim = found.get_item(0)?;

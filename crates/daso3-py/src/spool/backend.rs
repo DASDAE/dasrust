@@ -13,7 +13,7 @@ use pyo3::types::PyDict;
 use super::inventory::Enrichment;
 use crate::array::{Array, Origin, Pending};
 use crate::lazy::LazyArray;
-use crate::py::{none, within};
+use crate::py::{kwarg, none, within};
 
 /// The backend a spool was set to, None where it was set to none.
 pub fn of<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -125,9 +125,7 @@ pub fn patch_backend<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAn
     if !stored || backend.is_none() || !is_daso3(&backend)? {
         return Ok(backend);
     }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("compute", backend)?;
-    python!(py, "dascore.backends", "LazyBackend")?.call((), Some(&kwargs))
+    python!(py, "dascore.backends", "LazyBackend")?.call((), Some(&kwarg(py, "compute", backend)?))
 }
 
 /// Return the patch as one of a backend's: `lazy[daso3]` keeps unread

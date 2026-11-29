@@ -33,6 +33,17 @@ pub fn obj<'py, T: IntoPyObject<'py>>(py: Python<'py>, value: T) -> PyResult<Bou
     value.into_bound_py_any(py)
 }
 
+/// A dict of one keyword argument, as a call takes it.
+pub fn kwarg<'py>(
+    py: Python<'py>,
+    key: impl IntoPyObject<'py>,
+    value: impl IntoPyObject<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item(key, value)?;
+    Ok(out)
+}
+
 /// None.
 pub fn none(py: Python<'_>) -> Bound<'_, PyAny> {
     py.None().into_bound(py)

@@ -48,7 +48,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 use crate::errors::{Raised, dascore};
-use crate::py::none;
+use crate::py::{kwarg, none};
 use daso3_core::pool::locked;
 
 pub use indexer::DirectoryIndexer;
@@ -1230,9 +1230,7 @@ fn selector_array<'py>(
     {
         let dtype = item.getattr("dtype")?;
         let dtype = dtype.getattr_opt("numpy_dtype")?.unwrap_or(dtype);
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("dtype", dtype)?;
-        match item.call_method("to_numpy", (), Some(&kwargs)) {
+        match item.call_method("to_numpy", (), Some(&kwarg(py, "dtype", dtype)?)) {
             Ok(a) => a,
             Err(e) if e.is_instance_of::<PyValueError>(py) => {
                 return Err(param(

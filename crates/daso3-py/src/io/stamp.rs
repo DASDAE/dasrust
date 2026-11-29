@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::meta;
+use crate::py::kwarg;
 
 /// What of a file a patch's ids are derived from: its canonical path and
 /// its stat, which outlive the file read.
@@ -126,11 +127,7 @@ pub fn attrs<'py>(
         let update = update(py, ids)?;
         attrs = match stated.stored.is_empty() {
             false => attrs.call_method("update", (), Some(&update))?,
-            true => {
-                let kwargs = PyDict::new(py);
-                kwargs.set_item("update", update)?;
-                attrs.call_method("model_copy", (), Some(&kwargs))?
-            }
+            true => attrs.call_method("model_copy", (), Some(&kwarg(py, "update", update)?))?,
         };
     }
     let mut present = vec![];

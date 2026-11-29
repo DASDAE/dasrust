@@ -5,7 +5,7 @@
 
 use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, ngroup, structure, values};
-use super::kinds;
+use super::framing;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Error, Kind, Result};
@@ -184,44 +184,6 @@ impl Report {
     }
 }
 
-/// The group names a plan or report partitions by: given names must be
-/// frame columns; the config's are kept where they are (`_resolve_group_attrs`).
-pub fn group_names(
-    group: Option<&[String]>,
-    kind: &[String],
-    columns: &[String],
-) -> Result<Vec<String>> {
-    let mut out: Vec<String> = vec![];
-    match group {
-        Some(given) => {
-            let missing: Vec<&String> = given.iter().filter(|x| !columns.contains(x)).collect();
-            if !missing.is_empty() {
-                let listed: Vec<String> = missing.iter().map(|x| py_repr(x)).collect();
-                return Err(Error::text(
-                    Kind::InvalidSpoolQuery,
-                    format!(
-                        "group attribute(s) [{}] do not exist on any patch in the spool.",
-                        listed.join(", ")
-                    ),
-                ));
-            }
-            for x in given {
-                if !out.contains(x) {
-                    out.push(x.clone());
-                }
-            }
-        }
-        None => {
-            for x in kind.iter().filter(|x| columns.contains(x)) {
-                if !out.contains(x) {
-                    out.push(x.clone());
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// The planner's rows with their steps, lone samples planned at their
 /// cell's step (`_adopt_lone_steps`): each item's step, and whether it was
 /// adopted.
@@ -306,7 +268,8 @@ pub fn report(
     tolerances: &mut dyn Tolerances,
 ) -> Result<Report> {
     let columns = super::cells::frame_columns(rel, cands);
-    let group = group_names(args.group, args.kind_names, &columns)?;
+    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let present = framing::present(rel);
     let name = args.name;
     if !columns.iter().any(|x| *x == format!("{name}_min")) {
         let dims = dims_of_columns(&columns);
@@ -355,25 +318,19 @@ pub fn report(
         let template = "on_missing_dim must be 'raise' or 'drop', got {!r}";
         return Err(Error::new(Kind::Parameter, template, vec![Arg::Input(0)]));
     };
-    let present: Vec<usize> = (0..rel.len())
-        .filter(|&i| !rel.rows.emptied.value(i))
-        .collect();
     // a frame keeping its untrimmed envelopes states where each row starts
     let origin = match args.enveloped {
         true => Origin::Source,
         false => Origin::Unknown,
     };
     let origins = vec![origin; rel.len()];
-    let read = along::prepared(rel, name, &origins, units, &present)?;
-    let rows = along::usable(rel, &read, &present, raise, "dimension", "gap reporting")?;
+    let along = (name, &origins[..]);
+    let usable = (raise, "dimension", "gap reporting");
+    let (read, parts) = framing::by_kind(rel, &present, along, units, usable)?;
     // each kind's rows report as a spool of their own
     let mut passes = vec![];
-    for part in kinds::parts(rel, &rows) {
-        let own = match read.family {
-            None if !part.is_empty() => along::prepared(rel, name, &origins, units, &part)?,
-            _ => read.clone(),
-        };
-        passes.push((own, part));
+    for part in parts {
+        passes.push((framing::kind_read(rel, along, units, &read, &part)?, part));
     }
     let mut carried: Vec<String> = group
         .iter()

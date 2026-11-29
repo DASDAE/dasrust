@@ -1,0 +1,86 @@
+//! What a plan or a report along a dimension starts from: the frame's
+//! columns, the attrs it groups by and the rows no selection emptied; and,
+//! for those that cut rows into cells, the rows usable along the dimension,
+//! split by kind, each kind read on its own where the whole read cannot
+//! settle the family.
+
+use super::along::{self, Origin, Read, Units};
+use super::kinds;
+use crate::error::{Error, Kind, Result};
+use crate::relation::Relation;
+use crate::values::text::py_repr;
+
+/// The rows no selection emptied.
+pub fn present(rel: &Relation) -> Vec<usize> {
+    (0..rel.len())
+        .filter(|&i| !rel.rows.emptied.value(i))
+        .collect()
+}
+
+/// The `present` rows read along `name`, and those usable split by kind:
+/// `label` and `operation` name the dimension and the verb where a row
+/// lacks it.
+pub fn by_kind(
+    rel: &Relation,
+    present: &[usize],
+    (name, starts): (&str, &[Origin]),
+    units: &mut dyn Units,
+    (raise, label, operation): (bool, &str, &str),
+) -> Result<(Read, Vec<Vec<usize>>)> {
+    let read = along::prepared(rel, name, starts, units, present)?;
+    let rows = along::usable(rel, &read, present, raise, label, operation)?;
+    Ok((read, kinds::parts(rel, &rows)))
+}
+
+/// A kind's rows read along `name`: the whole read, unless it leaves the
+/// family undecided, as rows of several kinds do.
+pub fn kind_read(
+    rel: &Relation,
+    (name, starts): (&str, &[Origin]),
+    units: &mut dyn Units,
+    whole: &Read,
+    part: &[usize],
+) -> Result<Read> {
+    match whole.family {
+        None if !part.is_empty() => along::prepared(rel, name, starts, units, part),
+        _ => Ok(whole.clone()),
+    }
+}
+
+/// The group names a plan or report partitions by: given names must be
+/// frame columns; the config's are kept where they are (`_resolve_group_attrs`).
+pub fn group_names(
+    group: Option<&[String]>,
+    kind: &[String],
+    columns: &[String],
+) -> Result<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    match group {
+        Some(given) => {
+            let missing: Vec<&String> = given.iter().filter(|x| !columns.contains(x)).collect();
+            if !missing.is_empty() {
+                let listed: Vec<String> = missing.iter().map(|x| py_repr(x)).collect();
+                return Err(Error::text(
+                    Kind::InvalidSpoolQuery,
+                    format!(
+                        "group attribute(s) [{}] do not exist on any patch in the spool.",
+                        listed.join(", ")
+                    ),
+                ));
+            }
+            for x in given {
+                if !out.contains(x) {
+                    out.push(x.clone());
+                }
+            }
+        }
+        None => {
+            for x in kind.iter().filter(|x| columns.contains(x)) {
+                if !out.contains(x) {
+                    out.push(x.clone());
+                }
+            }
+        }
+    }
+    Ok(out)
+}

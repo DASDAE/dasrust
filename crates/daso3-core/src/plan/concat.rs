@@ -11,9 +11,10 @@ use arrow_array::Array;
 
 use super::along::{self, Units};
 use super::cells::{Key, frame_columns, ngroup, values};
+use super::framing;
 use super::output::{Conflict, Member, Mode, Output, Plan};
-use super::report::group_names;
-use crate::error::{Category, Error, Kind, Result, Warning, escape};
+use super::police;
+use crate::error::{Category, Error, Result, Warning, escape};
 use crate::relation::defs::{Bound, RunRow};
 use crate::relation::{Family, Relation};
 use crate::values::text::py_repr;
@@ -116,14 +117,12 @@ pub fn plan(
 ) -> Result<Plan> {
     let name = args.name;
     let columns = frame_columns(rel, cands);
-    let group = group_names(args.group, args.kind_names, &columns)?;
-    let present: Vec<usize> = (0..rel.len())
-        .filter(|&i| !rel.rows.emptied.value(i))
-        .collect();
+    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let present = framing::present(rel);
     let mut read = along::read(rel, name, &cands.shown(name));
     let mut out = Plan {
         mode: Mode::Concat,
-        policed: super::chunk::policed(rel, cands, name),
+        policed: police::policed(rel, cands, name),
         group: group.clone(),
         ..Default::default()
     };
@@ -270,8 +269,8 @@ pub fn plan(
     // police the carried columns: a coordinate's envelope only where it is a dimension
     let police_codes = |c: usize| {
         let column = &out.policed[c];
-        let v = super::chunk::column_values(rel, column, name, true);
-        let blank = super::chunk::coordinate_of(column).filter(|x| *x != name);
+        let v = police::column_values(rel, column, name, true);
+        let blank = police::coordinate_of(column).filter(|x| *x != name);
         let missing = Key::Missing;
         super::cells::factorized(perm.iter().map(|&k| {
             let i = present[k];
@@ -282,30 +281,16 @@ pub fn plan(
         }))
     };
     let row_part: Vec<usize> = codes.iter().map(|&c| c as usize).collect();
-    let owned: Vec<Vec<bool>> = rows_of
-        .iter()
-        .map(|rows| super::chunk::owned(rel, &out.policed, rows[0], name))
-        .collect();
-    let active = vec![true; n_out];
-    let (raising, keeps) = super::police::police(
-        &row_part,
-        n_out,
-        &active,
-        (out.policed.len(), police_codes),
-        &owned,
-        args.conflict == Conflict::Raise,
-        args.conflict == Conflict::KeepFirst,
-    );
-    if let Some((_, c)) = raising {
-        return Err(Error::text(
-            Kind::CoordMerge,
-            format!(
-                "Cannot merge on dim {name} because {} holds conflicting values. Consider \
-                 using the `conflict` argument to loosen this restriction.",
-                out.policed[c]
-            ),
-        ));
-    }
+    let firsts: Vec<usize> = rows_of.iter().map(|rows| rows[0]).collect();
+    let parts = (&row_part[..], &vec![true; n_out][..]);
+    let keeps = police::carried(
+        rel,
+        (name, &out.policed),
+        parts,
+        &firsts,
+        police_codes,
+        args.conflict,
+    )?;
     let data_units = values(rel, "data_units", true);
     for (o, rows) in rows_of.iter().enumerate() {
         let first = rows[0];

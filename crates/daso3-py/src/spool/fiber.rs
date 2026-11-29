@@ -148,7 +148,7 @@ impl<'py> Placed<'py> {
             rel = cut::stamped(rel, &columns);
             stamps.push(name.to_string());
         }
-        let policed = daso3_core::plan::chunk::policed(&rel, &self.over.cands, dim);
+        let policed = daso3_core::plan::police::policed(&rel, &self.over.cands, dim);
         let plan = core_windows::plan(&rel, dim, &cuts, policed);
         let trimmed: HashSet<String> = cuts
             .iter()

@@ -8,12 +8,13 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::along::{self, Item, Origin, Read, Units};
-use super::cells::{Key, frame_columns, values};
+use super::cells::frame_columns;
+use super::framing;
 use super::grids::Grid;
-use super::kinds;
 use super::output::{Conflict, Member, Output, Plan, Reason, Record, Size, Stretch};
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
-use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
+use super::police;
+use super::report::{LabelKind, Tolerances, adopt, cell_labels};
 use super::seams::{self, SeamInput};
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
@@ -82,55 +83,6 @@ pub trait Host: Units + Tolerances {
     fn lengths(&mut self, part: &PartInfo<'_>) -> Result<(Length, Option<Length>)>;
 }
 
-/// The frame columns `conflict` polices: the public ones but the lineage
-/// ids and the chunked dimension's own envelope.
-pub fn policed(rel: &Relation, cands: &Relation, name: &str) -> Vec<String> {
-    let skip = ["origin_id", "data_id", "patch_id", "processing_id"];
-    frame_columns(rel, cands)
-        .into_iter()
-        .filter(|c| !skip.contains(&c.as_str()))
-        .filter(|c| {
-            !["_min", "_max", "_step", "_units"]
-                .iter()
-                .any(|s| c.strip_suffix(s) == Some(name))
-        })
-        .collect()
-}
-
-/// A frame column's values as group keys, as policing along `dim` reads
-/// them: an envelope's, an attr's, a base column's.
-pub fn column_values(rel: &Relation, column: &str, dim: &str, framed: bool) -> Vec<Key> {
-    super::cells::envelope_values(rel, column, Some(dim), framed)
-        .unwrap_or_else(|| values(rel, column, framed))
-}
-
-/// The coordinate an envelope column belongs to.
-pub fn coordinate_of(column: &str) -> Option<&str> {
-    ["_min", "_max", "_step"]
-        .iter()
-        .find_map(|e| column.strip_suffix(e))
-}
-
-/// Whether a row's dims own each policed column (`_coord_owner`).
-pub fn owned(rel: &Relation, policed: &[String], i: usize, name: &str) -> Vec<bool> {
-    let r = &rel.rows;
-    let dims = if r.dims.is_valid(i) {
-        r.dims.value(i)
-    } else {
-        ""
-    };
-    let mut names: Vec<&str> = dims.split(',').collect();
-    names.push(name);
-    policed
-        .iter()
-        .map(|c| {
-            ["_min", "_max", "_step", "_units"]
-                .iter()
-                .any(|s| c.strip_suffix(s).is_some_and(|b| names.contains(&b)))
-        })
-        .collect()
-}
-
 /// A planner label back as the frame's value: ticks stay ticks for
 /// times, integers counted in ticks are floats again.
 fn bound<T: Label>(x: T, time: bool) -> Bound {
@@ -184,42 +136,26 @@ pub fn plan(
             py_repr(name)
         )));
     }
-    let group = group_names(args.group, args.kind_names, &columns)?;
-    let policed = policed(rel, cands, name);
-    let present: Vec<usize> = (0..rel.len())
-        .filter(|&i| !rel.rows.emptied.value(i))
-        .collect();
-    let read = along::prepared(rel, name, args.starts, host, &present)?;
-    let rows = along::usable(
-        rel,
-        &read,
-        &present,
-        args.raise_missing,
-        "chunk dimension",
-        "chunking",
-    )?;
-    let parts = kinds::parts(rel, &rows);
+    let group = framing::group_names(args.group, args.kind_names, &columns)?;
+    let present = framing::present(rel);
+    let policed = police::policed(rel, cands, name);
+    let along = (name, args.starts);
+    let usable = (args.raise_missing, "chunk dimension", "chunking");
+    let (read, parts) = framing::by_kind(rel, &present, along, host, usable)?;
     let mut at = Planning {
         group: &group,
         policed: &policed,
         quiet: parts.len() > 1,
     };
-    if !at.quiet {
-        // rows of one kind of a dimension the frame holds in several
-        let read = match read.family {
-            None if !rows.is_empty() => along::prepared(rel, name, args.starts, host, &rows)?,
-            _ => read,
-        };
-        return plan_rows(rel, args, host, spread, &at, &read, &rows);
+    if let [part] = &parts[..] {
+        let read = framing::kind_read(rel, along, host, &read, part)?;
+        return plan_rows(rel, args, host, spread, &at, &read, part);
     }
     // each kind's rows plan as a spool of their own; only when none feeds
     // an output is that an error
     let mut plans = vec![];
     for part in &parts {
-        let read = match read.family {
-            Some(_) => read.clone(),
-            None => along::prepared(rel, name, args.starts, host, part)?,
-        };
+        let read = framing::kind_read(rel, along, host, &read, part)?;
         plans.push((plan_rows(rel, args, host, spread, &at, &read, part)?, read));
     }
     if plans.iter().all(|(p, _)| p.outputs.is_empty()) {
@@ -577,35 +513,22 @@ fn plan_as<T: Label>(
     }
     // police the partitions which produced outputs, the earlier first
     let police_codes = |c: usize| {
-        let v = column_values(rel, &policed[c], name, false);
+        let v = police::column_values(rel, &policed[c], name, false);
         super::cells::factorized(positions.iter().map(|&i| &v[i]))
     };
     let first_rows: Vec<usize> = (0..n_parts)
         .map(|p| planner.parts.order[planner.parts.starts[p]])
         .collect();
-    let owned: Vec<Vec<bool>> = first_rows
-        .iter()
-        .map(|&k| owned(rel, policed, items[k].pos, name))
-        .collect();
-    let (raising, keeps) = super::police::police(
-        &planner.parts.row_part[..n],
-        n_parts,
-        &planned.active,
-        (policed.len(), police_codes),
-        &owned,
-        args.conflict == Conflict::Raise,
-        args.conflict == Conflict::KeepFirst,
-    );
-    if let Some((_, c)) = raising {
-        return Err(Error::text(
-            Kind::CoordMerge,
-            format!(
-                "Cannot merge on dim {name} because {} holds conflicting values. Consider \
-                 using the `conflict` argument to loosen this restriction.",
-                policed[c]
-            ),
-        ));
-    }
+    let firsts: Vec<usize> = first_rows.iter().map(|&k| items[k].pos).collect();
+    let parts = (&planner.parts.row_part[..n], &planned.active[..]);
+    let keeps = police::carried(
+        rel,
+        (name, policed),
+        parts,
+        &firsts,
+        police_codes,
+        args.conflict,
+    )?;
     if let Some(e) = deferred {
         return Err(e);
     }

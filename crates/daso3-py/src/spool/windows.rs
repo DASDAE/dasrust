@@ -223,7 +223,7 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
         Ok(())
     })?;
     let (over, made) = (made.over, made.cut);
-    let policed = daso3_core::plan::chunk::policed(&made.rel, &over.cands, &names[0]);
+    let policed = daso3_core::plan::police::policed(&made.rel, &over.cands, &names[0]);
     let plan = windows::plan(&made.rel, &names[0], &made.first, policed);
     let at = (&over, made.rows.as_slice());
     let trims = (names[0].as_str(), made.later(), &made.trimmed);

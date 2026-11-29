@@ -23,8 +23,9 @@ const OPEN_BYTES: i64 = 1 << 16;
 
 /// A plain stored array (one a layout locates) is read this many bytes at
 /// a time at most, so each run of rows is still in cache when it is
-/// placed; members no larger are banded whole.
-pub const RUN_BYTES: usize = 1 << 18;
+/// placed; members no larger are banded whole. A thousandth under Miri,
+/// so its tests read runs of arrays it can fill.
+pub const RUN_BYTES: usize = if cfg!(miri) { 1 << 8 } else { 1 << 18 };
 
 /// How the engine fills one member itself.
 #[derive(Clone, Debug)]

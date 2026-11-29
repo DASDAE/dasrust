@@ -22,10 +22,11 @@ use crate::lazy::fill::{Dest, Prepared, Readers, prepare};
 use crate::lazy::recipe::Recipe;
 use crate::pool;
 
-/// The bytes of input a job fills, about.
-const JOB_BYTES: usize = 1 << 22;
+/// The bytes of input a job fills, about (a thousandth under Miri, so its
+/// tests cut arrays it can run).
+const JOB_BYTES: usize = if cfg!(miri) { 1 << 12 } else { 1 << 22 };
 /// The fewest bytes of input worth a job of their own.
-const LEAST_JOB_BYTES: usize = 1 << 20;
+const LEAST_JOB_BYTES: usize = if cfg!(miri) { 1 << 10 } else { 1 << 20 };
 
 /// The axis the most leading steps of a chain leave whole (the first of
 /// equals), and how many steps those are; None where the first step works
@@ -406,7 +407,7 @@ mod tests {
         assert_eq!(cut.last().map(|s| s.1), Some(64));
         assert!(cut.windows(2).all(|w| w[0].1 == w[1].0));
         // too small to be worth a job each
-        assert_eq!(spans(&[64, 1024], 4, 0), None);
+        assert_eq!(spans(&[64, LEAST_JOB_BYTES / 1024], 4, 0), None);
     }
 
     /// A C-ordered array in memory of `shape` and `dtype` (`<f4`, `<f8`),
@@ -446,9 +447,10 @@ mod tests {
     #[test]
     fn jobs_give_what_the_whole_array_gives() {
         // slabs filled where they land (cut along the first axis, every step
-        // in place), held and copied out, and padded into place; past 4 MiB,
-        // so cut however many threads the pool has
-        let (recipe, whole) = held(&[(1 << 17) + 1, 4], "<f8");
+        // in place), held and copied out, and padded into place; past a
+        // job's bytes, so cut however many threads the pool has
+        let rows = JOB_BYTES / 32 + 1;
+        let (recipe, whole) = held(&[rows, 4], "<f8");
         let prepared = prepare(&recipe).unwrap();
         let pad = Step::Pad {
             widths: vec![(1, 2), (0, 0)],

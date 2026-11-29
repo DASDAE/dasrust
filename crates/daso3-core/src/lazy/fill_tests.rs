@@ -153,7 +153,7 @@ fn plain_arrays_are_read_in_runs() {
     // Two stored big-endian arrays of 1,200 rows by 150, transposed, an axis
     // inserted between, and laid end to end along the output's last axis:
     // past the size filled on the pool, converted to little-endian.
-    let (rows, cols) = (1_200, 150);
+    let (rows, cols) = if cfg!(miri) { (120, 15) } else { (1_200, 150) };
     let arrays: Vec<Dense> = (0..2)
         .map(|k| Dense::build(vec![rows, cols], |i| k * 1_000_000 + i[0] * 1_000 + i[1]))
         .collect();

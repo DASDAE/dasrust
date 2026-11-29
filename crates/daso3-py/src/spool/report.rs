@@ -14,7 +14,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 use super::{State, frame, state};
 use crate::convert::numpy;
 use crate::errors::{host, to_py, to_py_with};
-use crate::py::Maybe;
+use crate::py::{Maybe, none};
 
 /// pint's unit conversions, through dascore.
 pub struct PyUnits<'py> {
@@ -128,7 +128,7 @@ impl<'py> PyTolerances<'py> {
         let dtype = numpy(py)?.getattr("dtype")?.call1((kind.dtype(),))?;
         let units = match units {
             None => py.Ellipsis().into_bound(py),
-            Some(None) => py.None().into_bound(py),
+            Some(None) => none(py),
             Some(Some(u)) => PyString::new(py, u).into_any(),
         };
         let t = gap.call_method1("resolve", (dtype, units, &self.name))?;

@@ -15,6 +15,7 @@ use pyo3::types::{PyDict, PyList};
 use super::State;
 use super::frame::{Rels, frame, objects};
 use super::inventory;
+use crate::py::none;
 
 /// What a request of the inventory reads of a row.
 pub const REQUEST: [&str; 3] = ["acquisition_key", "time_min", "time_max"];
@@ -130,13 +131,7 @@ pub fn contexts<'py>(
     s: &State,
     rel: &Relation,
 ) -> PyResult<Answers<'py>> {
-    asked(
-        spool,
-        s,
-        rel,
-        "resolve_contexts",
-        spool.py().None().into_bound(spool.py()),
-    )
+    asked(spool, s, rel, "resolve_contexts", none(spool.py()))
 }
 
 /// Run `f`, saying each warning it gives again at the caller's line: a

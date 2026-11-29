@@ -48,6 +48,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 use crate::errors::{dascore, to_py};
+use crate::py::none;
 use daso3_core::pool::locked;
 
 pub use indexer::DirectoryIndexer;
@@ -869,7 +870,7 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     }
     let backend = match all {
         true => spool.get_type().getattr(on)?,
-        false => py.None().into_bound(py),
+        false => none(py),
     };
     spool.setattr(on, backend)?;
     spool.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)
@@ -910,12 +911,12 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
                 Some((file, ..)) => python!(py, "dascore.utils.paths", "coerce_to_upath")?
                     .call1((directory::file_path(py, s, dir, file)?,)),
                 // a read-only index has no indexer to name a path
-                None if dir.read_only() => Ok(py.None().into_bound(py)),
+                None if dir.read_only() => Ok(none(py)),
                 None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),
             },
             Source::Plan(plan) => of(py, plan.parent.get()),
             Source::Union(u) if u.restated => of(py, u.parts[0].0.get()),
-            Source::Live(_) | Source::Union(_) => Ok(py.None().into_bound(py)),
+            Source::Live(_) | Source::Union(_) => Ok(none(py)),
         }
     }
     of(spool.py(), state(spool)?.get())
@@ -1350,7 +1351,7 @@ fn path_spool<'py>(
             rest.del_item("snap")?;
             snap
         }
-        None => py.None().into_bound(py),
+        None => none(py),
     };
     if !remote && given.call_method0("is_dir")?.is_truthy()? {
         let index = rest.get_item("index_path")?.filter(|x| !x.is_none());
@@ -1413,7 +1414,7 @@ fn index_spool<'py>(
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let mut snap = py.None().into_bound(py);
+    let mut snap = none(py);
     for (name, value) in options.iter() {
         match name.eq("snap")? {
             true => snap = value,

@@ -26,6 +26,7 @@ use pyo3::types::{PyDict, PyString, PyTuple};
 use super::attrs::{Warnings, give, holding, passed};
 use super::h5::value_out;
 use crate::manager::Manager;
+use crate::py::none;
 
 /// One patch a kernel found: its coordinates and data, and the attrs
 /// payload its reader validates with `class`, the `make` way.
@@ -616,7 +617,7 @@ fn fill<'py>(
             Field::Float(x) => x.into_pyobject(py)?.into_any(),
             Field::Int(x) => x.into_pyobject(py)?.into_any(),
             Field::Bool(x) => pyo3::types::PyBool::new(py, *x).to_owned().into_any(),
-            Field::None => py.None().into_bound(py),
+            Field::None => none(py),
             Field::Texts(t) => PyTuple::new(py, t)?.into_any(),
             Field::Quantity(t) => cache.quantity(py, t)?,
             // the text where it reads as units, else the other where that
@@ -751,7 +752,7 @@ fn dasdae_value<'py>(
         Some(None) => return Ok(None),
     };
     if stated.as_deref() == Some("none") {
-        return Ok(Some(py.None().into_bound(py)));
+        return Ok(Some(none(py)));
     }
     let plain = stated.as_deref().is_none_or(|t| {
         !(t.starts_with("datetime64")

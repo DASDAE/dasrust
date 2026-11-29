@@ -25,7 +25,7 @@ use super::resolution::{self, Answers, framed};
 use super::windows::{Layer, layer};
 use super::{State, spool_of, state};
 use crate::errors::dascore;
-use crate::py::Maybe;
+use crate::py::{Maybe, none};
 
 /// One row's pieces along a dimension, inclusive.
 type Pieces = Vec<(End, End)>;
@@ -220,15 +220,15 @@ pub fn channels<'py>(
     let count = (0..n).filter(|&i| outside[i] && kept[i]).count();
     // a row the selection never held is judged by no context
     let mut distinct = c.distinct.clone();
-    let none = distinct
+    let unjudged = distinct
         .iter()
         .position(|x| x.is_none())
         .unwrap_or_else(|| {
-            distinct.push(py.None().into_bound(py));
+            distinct.push(none(py));
             distinct.len() - 1
         });
     let codes: Vec<usize> = (0..n)
-        .map(|i| if kept[i] { c.codes[i] } else { none })
+        .map(|i| if kept[i] { c.codes[i] } else { unjudged })
         .collect();
     let (firsts, of) = placed.alike(py, &codes)?;
     let frame = framed(py, placed.s.get(), placed.rel(), &firsts)?;
@@ -507,13 +507,13 @@ pub fn spool_conform_to_inventory<'py>(
     // conformed by epochs alone, as dascore resolves no contexts for it
     let placed = Placed::of(spool, "time", false)?;
     let n = placed.rel().len();
-    let none = module.getattr("NO_EPOCHS")?;
+    let no_epochs = module.getattr("NO_EPOCHS")?;
     let epochs = resolution::asked(
         spool,
         placed.s.get(),
         placed.rel(),
         "resolve_row_epochs",
-        none,
+        no_epochs,
     )?;
     let epochs: Vec<Bound<'py, PyAny>> = epochs
         .codes
@@ -540,7 +540,7 @@ pub fn spool_conform_to_inventory<'py>(
             .collect::<PyResult<Vec<_>>>()?,
     )?;
     let unsplit = module.call_method1("unsubdividable", (&candidates, &cuts, "time"))?;
-    let mut reasons = vec![py.None().into_bound(py); n];
+    let mut reasons = vec![none(py); n];
     for (k, r) in rows.iter().zip(unsplit.try_iter()?) {
         reasons[*k] = r?;
     }

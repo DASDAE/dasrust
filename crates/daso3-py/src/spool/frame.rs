@@ -348,7 +348,7 @@ fn mapped<'py>(
                                 if holding[i]
                                     .is_some_and(|c| c.family != Family::Num || which == 2) =>
                             {
-                                py.None().into_bound(py)
+                                none(py)
                             }
                             _ => nan.clone(),
                         }),
@@ -535,7 +535,7 @@ pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAn
     let nc = cands.len();
     let pd = pandas(py)?;
     let mut texts = Texts::new(py);
-    let none = py.None().into_bound(py);
+    let none = none(py);
     let mut cols: Vec<(String, Bound<'py, PyAny>)> = vec![];
     let r = &rel.rows;
     for (name, values) in [
@@ -643,6 +643,7 @@ pub fn frame<'py>(py: Python<'py>, rels: &Rels<'_>) -> PyResult<(Bound<'py, PyAn
     Ok((frame, clobbered))
 }
 
+use crate::py::none;
 use pyo3::types::IntoPyDict;
 
 /// A single-kind attr column, in its kind's dtype.
@@ -670,7 +671,7 @@ fn attr_column<'py>(
                     true => pyo3::types::PyBool::new(py, v.value(i))
                         .to_owned()
                         .into_any(),
-                    false => py.None().into_bound(py),
+                    false => none(py),
                 })
                 .collect::<Vec<_>>();
             pd.getattr("array")?.call(
@@ -733,7 +734,7 @@ pub fn stamped(py: Python<'_>, frame: &Bound<'_, PyAny>, names: &[String]) -> Py
         let column = match frame.call_method1("get", (name,))? {
             c if !c.is_none() => c,
             _ if dtype == "str" => objects(py, vec![PyString::new(py, "").into_any(); n])?,
-            _ => objects(py, vec![py.None().into_bound(py); n])?,
+            _ => objects(py, vec![none(py); n])?,
         };
         let typed = python!(py, "pandas", "array")?
             .call((column,), Some(&[("dtype", dtype)].into_py_dict(py)?))?;

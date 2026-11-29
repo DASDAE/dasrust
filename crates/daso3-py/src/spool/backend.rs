@@ -13,7 +13,7 @@ use pyo3::types::PyDict;
 use super::inventory::Enrichment;
 use crate::array::{Array, Origin, Pending};
 use crate::lazy::LazyArray;
-use crate::py::within;
+use crate::py::{none, within};
 
 /// The backend a spool was set to, None where it was set to none.
 pub fn of<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -40,7 +40,7 @@ pub fn spool_set_backend<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let backend = match backend.is_none() {
-        true => py.None().into_bound(py),
+        true => none(py),
         false => {
             let found = python!(py, "dascore.backends", "get_backend")?.call1((backend,))?;
             // refused here, not at the first patch, if it cannot be used

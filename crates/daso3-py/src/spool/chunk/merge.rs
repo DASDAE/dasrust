@@ -18,7 +18,7 @@ use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{dascore, to_py, warn_with};
-use crate::py::Maybe;
+use crate::py::{Maybe, none};
 
 /// Members merged along the plan's dimension, as dascore's assembler
 /// merges them: the first member's units, its axes' order, the data laid
@@ -173,7 +173,7 @@ pub fn spool_concatenate<'py>(
     let (name, value) = kwargs.iter().next().expect("one keyword");
     let name: String = name.extract()?;
     let value = if value.is(py.Ellipsis()) {
-        py.None().into_bound(py)
+        none(py)
     } else {
         value
     };

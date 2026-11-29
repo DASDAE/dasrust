@@ -18,6 +18,7 @@ use super::resolution::{self, Answers};
 use super::select::{Names, plain};
 use super::{spool_of, state, with_ids};
 use crate::errors::dascore;
+use crate::py::none;
 
 /// How one call splits between the index and the inventory.
 pub struct Query<'py> {
@@ -303,7 +304,7 @@ fn by_answers<'py>(
     // how pending enrichment rewrites a stated header, if at all
     let pending = out.getattr("_enrich_kwargs")?;
     let conflict = match pending.is_none() {
-        true => py.None().into_bound(py),
+        true => none(py),
         false => pending.call_method1("get", ("conflict",))?,
     };
     let rewrites = !conflict.is_none()
@@ -345,8 +346,8 @@ fn by_answers<'py>(
                 Some(c) => c,
                 None => contexts.insert(resolution::contexts(out, s.get(), &rel)?),
             };
-            let none = c.none();
-            asked = (0..n).map(|i| !stated[i] && none[i]).collect();
+            let unknown = c.none();
+            asked = (0..n).map(|i| !stated[i] && unknown[i]).collect();
             let inventory = super::inventory::read(&out.getattr("_inventory")?)?;
             let answers =
                 module.call_method1("get_attr_values", (&inventory, c.array(py)?, &name))?;
@@ -361,7 +362,7 @@ fn by_answers<'py>(
                 module.call_method1("match_resolved", (&answers, &name, &selector, units))?;
             let headers = match rewriting {
                 true => headers(py, s.get(), &name, n)?,
-                false => py.None().into_bound(py),
+                false => none(py),
             };
             let effective = module.call_method1(
                 "effective_matches",
@@ -374,7 +375,7 @@ fn by_answers<'py>(
                     if rewriting {
                         conflict.clone()
                     } else {
-                        py.None().into_bound(py)
+                        none(py)
                     },
                 ),
             )?;
@@ -402,7 +403,7 @@ fn headers<'py>(
     let frame = s.frame(py)?;
     let column = frame.call_method1("get", (name,))?;
     if column.is_none() {
-        return super::frame::objects(py, vec![py.None().into_bound(py); n]);
+        return super::frame::objects(py, vec![none(py); n]);
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("dtype", "object")?;

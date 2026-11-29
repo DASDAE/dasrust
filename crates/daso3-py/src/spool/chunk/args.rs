@@ -26,7 +26,7 @@ use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
-use crate::py::Maybe;
+use crate::py::{Maybe, none};
 
 /// A number as numpy reads it, with its strength (NEP 50).
 pub fn num_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Num>> {
@@ -130,7 +130,7 @@ impl<'py> PyHost<'py> {
             let dtype = numpy(py)?.getattr("dtype")?.call1((kind.dtype(),))?;
             let units = match part.units {
                 Some(u) => PyString::new(py, u).into_any(),
-                None => py.None().into_bound(py),
+                None => none(py),
             };
             let prefix = format!(
                 "Cannot chunk {} by {}",
@@ -370,7 +370,7 @@ pub fn plan_chunk<'py>(
     let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift);
     let max_shift = tolerances.read()?;
     let value = if value.is(py.Ellipsis()) {
-        py.None().into_bound(py)
+        none(py)
     } else {
         value
     };

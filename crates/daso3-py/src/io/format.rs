@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 use super::{eligible, switch};
+use crate::py::none;
 
 /// The local regular file a path names, after an examples:// name
 /// resolves; None for anything else (a directory, a remote path, an open
@@ -210,7 +211,7 @@ pub fn get_format<'py>(
     fiber_io_hint: Option<Bound<'py, PyAny>>,
     kwargs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let none = || py.None().into_bound(py);
+    let none = || none(py);
     let (file_format, file_version) = (
         file_format.unwrap_or_else(none),
         file_version.unwrap_or_else(none),
@@ -248,7 +249,7 @@ pub fn native_format<'py>(
     file_version: Option<Bound<'py, PyAny>>,
     fiber_io_hint: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let none = || py.None().into_bound(py);
+    let none = || none(py);
     let Some(local) = local_file(&path)? else {
         return Ok(none());
     };

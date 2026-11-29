@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use crate::convert::{num_out, numpy, store_array};
+use crate::py::none;
 
 /// A value as h5py gives it: a numpy scalar or array, numpy bytes, or text;
 /// None for one this does not map.
@@ -55,7 +56,7 @@ pub fn value_out<'py>(py: Python<'py>, v: &Value) -> PyResult<Option<Bound<'py, 
 pub fn h5_dump<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyAny>> {
     let file = match py.detach(|| File::open(&path)) {
         Ok(Some(file)) if file.is_hdf5() => file,
-        Ok(_) => return Ok(py.None().into_bound(py)),
+        Ok(_) => return Ok(none(py)),
         Err(why) => return Ok(why.0.into_pyobject(py)?.into_any()),
     };
     let out = PyDict::new(py);
@@ -120,7 +121,7 @@ pub fn h5_dump<'py>(py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyAny
                     Some(l) => (PyTuple::new(py, &l.offsets)?, l.chunk_rows)
                         .into_pyobject(py)?
                         .into_any(),
-                    None => py.None().into_bound(py),
+                    None => none(py),
                 };
                 entry.set_item("layout", layout)?;
             }

@@ -15,6 +15,7 @@ use super::reads::projected;
 use super::{Planned, Source, spec, value_of};
 use crate::convert::numpy;
 use crate::errors::dascore;
+use crate::py::none;
 
 /// The output patch of a plan row, assembled from its members; a fill's
 /// filled onto its slice of the stretch's grid, in `dtype`, its row's,
@@ -136,7 +137,7 @@ fn loaded<'py>(
         for t in plan.trims(m) {
             let end = |b: Option<End>| match b {
                 Some(b) => value_of(py, &b, t.time),
-                None => Ok(py.None().into_bound(py)),
+                None => Ok(none(py)),
             };
             trims.set_item(&t.dim, PyList::new(py, [end(t.lo)?, end(t.hi)?])?)?;
         }
@@ -215,7 +216,7 @@ fn loaded<'py>(
                 .ok();
             let current = match coord {
                 Some(c) => c.getattr("units")?,
-                None => py.None().into_bound(py),
+                None => none(py),
             };
             if !current.is_none()
                 && !quantity

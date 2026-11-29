@@ -13,7 +13,7 @@ use super::chunk::{Fill, Planned, assembled, plan_chunk, spec, value_of};
 use super::residuals::{erased, merge_dict, merge_of};
 use super::{spool_of, state};
 use crate::errors::dascore;
-use crate::py::Maybe;
+use crate::py::{Maybe, none};
 
 /// Fill the gaps within and between patches along a dimension.
 ///
@@ -35,7 +35,7 @@ pub fn spool_fill_gaps<'py>(
         return Err(dascore(py, "ParameterError", msg));
     }
     let (dim, size) = match args.len() {
-        1 => (args.get_item(0)?, py.None().into_bound(py)),
+        1 => (args.get_item(0)?, none(py)),
         _ => kwargs.items().get_item(0)?.extract()?,
     };
     let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?;
@@ -99,7 +99,7 @@ pub fn spool_fill_gaps<'py>(
         plan_chunk(
             spool,
             &s,
-            (dim, py.None().into_bound(py)),
+            (dim, none(py)),
             (None, false),
             Maybe::Given(conflict),
             (Some(tolerance), Some(max_shift)),
@@ -188,7 +188,7 @@ pub fn load<'py>(
     // a view's trim cuts the stretch's grid, which states it, whole or not
     let mut grid = match (whole && trim.is_none(), stretch) {
         (false, Some(s)) => sliced(py, planned, output, s)?,
-        _ => py.None().into_bound(py),
+        _ => none(py),
     };
     let mut keep = None;
     if let Some(window) = trim.map(|t| t.get_item(dim)).transpose()?.flatten() {

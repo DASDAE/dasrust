@@ -21,6 +21,7 @@ use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
 use crate::errors::to_py;
+use crate::py::none;
 use daso3_core::coords::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
@@ -705,11 +706,7 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     let default = python!(py, "daso3.core.spool", "Spool")?.getattr(on)?;
     let backend = |s: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
         let b = s.getattr(on)?;
-        Ok(if b.eq(&default)? {
-            py.None().into_bound(py)
-        } else {
-            b
-        })
+        Ok(if b.eq(&default)? { none(py) } else { b })
     };
     let ours = other.is_instance(python!(py, "daso3.core.spool", "Spool")?)?;
     if ours && backend(spool)?.ne(backend(other)?)? {

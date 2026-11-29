@@ -432,15 +432,18 @@ struct Slot<T> {
     dtypes: Vec<Vec<i64>>,
 }
 
+/// The first and last position of each window on a grid.
+type Positions = (Vec<i64>, Vec<i64>);
+
 impl<T: Label> Planner<T> {
     /// The first and last position of each window on a stretch's grid
-    /// (`_grid_windows`).
+    /// (`_grid_windows`); None where the stretch is too short for one.
     fn grid_windows(
         &self,
         grid: &Grid,
         cut: Cut,
         keep: bool,
-    ) -> std::result::Result<(Vec<i64>, Vec<i64>), Refusal> {
+    ) -> std::result::Result<Option<Positions>, Refusal> {
         let count = grid.count();
         // `_numbers(np.asarray(...))`: numpy int64 or float64 scalars
         let strong = |x: Num| match x {
@@ -455,7 +458,7 @@ impl<T: Label> Planner<T> {
                 let (one, last, after) = (label(0), label(count - 1), label(count));
                 let sign: i64 = if g.num > 0 { 1 } else { -1 };
                 let step = (g.num.abs() / g.den) as i64;
-                let (starts, stops, float) = get_intervals(
+                let Some((starts, stops, float)) = get_intervals(
                     Num::PyInt(0),
                     Num::PyInt((sign * (last - one)).into()),
                     length,
@@ -464,7 +467,10 @@ impl<T: Label> Planner<T> {
                     keep,
                     Some(Num::PyInt((sign * (after - last)).into())),
                     false,
-                )?;
+                )?
+                else {
+                    return Ok(None);
+                };
                 // an integer label is in a window from the first tick at or past its edge
                 let index = |x: Num| -> i64 {
                     let whole = if float {
@@ -483,7 +489,7 @@ impl<T: Label> Planner<T> {
             Grid::Float(g) => {
                 let step = g.step.abs();
                 let span = (count - 1) as f64 * step;
-                let (starts, stops, _) = get_intervals(
+                let Some((starts, stops, _)) = get_intervals(
                     Num::PyFloat(0.0),
                     Num::f64(span),
                     length,
@@ -492,7 +498,10 @@ impl<T: Label> Planner<T> {
                     keep,
                     None,
                     false,
-                )?;
+                )?
+                else {
+                    return Ok(None);
+                };
                 let at = |x: Num| (x.as_f64() / step - 1e-9).ceil() as i64;
                 (
                     starts.iter().map(|&x| at(x)).collect(),
@@ -509,7 +518,7 @@ impl<T: Label> Planner<T> {
                 out.1.push(last);
             }
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
     /// A member's first and last label in its window `[start, end)`
@@ -906,8 +915,8 @@ impl<T: Label> Planner<T> {
                     Some(cuts) => {
                         plan.sub_sample[part] = below(cuts[part].length, step)?;
                         match self.grid_windows(grid, cuts[part], keep) {
-                            Ok(x) => x,
-                            Err(Refusal::Short | Refusal::ShortStep) => continue,
+                            Ok(Some(x)) => x,
+                            Ok(None) => continue,
                             Err(e) => {
                                 plan.deferred = Some((e, part));
                                 break;
@@ -953,8 +962,8 @@ impl<T: Label> Planner<T> {
                         self.kinds.time,
                     );
                     match found {
-                        Ok((starts, stops, _)) => (starts, stops),
-                        Err(Refusal::Short | Refusal::ShortStep) => continue,
+                        Ok(Some((starts, stops, _))) => (starts, stops),
+                        Ok(None) => continue,
                         Err(e) => {
                             plan.deferred = Some((e, part));
                             break;
@@ -1252,4 +1261,17 @@ pub fn carry_grids(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_sort_with_nulls_last_as_numpy_sorts_nan() {
+        let mut steps = [None, Some(Num::f64(2.0)), None, Some(Num::f64(1.0))];
+        steps.sort_by(|a, b| step_order(*a, *b));
+        let shown: Vec<Option<f64>> = steps.iter().map(|s| s.map(|x| x.as_f64())).collect();
+        assert_eq!(shown, [Some(1.0), Some(2.0), None, None]);
+    }
 }

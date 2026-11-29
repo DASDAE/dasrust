@@ -605,4 +605,43 @@ mod tests {
         // the connection left holds no file
         assert!(conn.conn.path().is_none_or(str::is_empty));
     }
+
+    #[test]
+    fn a_snapshot_inside_a_transaction_reads_in_it() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let conn = Conn::open(&dir.path().join("index.sqlite3"), false, &fresh).unwrap();
+        conn.conn
+            .execute_batch("BEGIN; UPDATE meta_data SET max_time_span = 5")
+            .unwrap();
+        assert_eq!(conn.snapshot(Ok).unwrap(), 5);
+        assert!(
+            !conn.conn.is_autocommit(),
+            "the caller's transaction is open"
+        );
+        conn.conn.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(conn.snapshot(Ok).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_rebuild_of_a_file_emptied_meanwhile_makes_the_schema() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let path = dir.path().join("index.sqlite3");
+        let rebuilt = Conn::rebuild(&path, &fresh, |_, next| {
+            assert_eq!(next, 1, "no patch row was handed out");
+            Ok(())
+        })
+        .unwrap();
+        let version = one_int(&rebuilt.conn, "SELECT index_version FROM meta_data");
+        assert_eq!(version, INDEX_VERSION);
+    }
 }

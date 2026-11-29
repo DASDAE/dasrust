@@ -194,6 +194,9 @@ mod tests {
         assert_eq!(cmp_int_real(1, 1.0), Ordering::Equal);
         assert_eq!(cmp_int_real(-1, -1.5), Ordering::Greater);
         assert_eq!(cmp_int_real(i64::MAX, 9.3e18), Ordering::Less);
+        assert_eq!(cmp_int_real(i64::MIN, -9.3e18), Ordering::Greater);
+        // SQLite holds a NaN as NULL, which sorts before every integer
+        assert_eq!(cmp_int_real(i64::MIN, f64::NAN), Ordering::Greater);
         assert_eq!(
             cmp_key(&Key::Int(5), &Key::Text("a".into())),
             Ordering::Less

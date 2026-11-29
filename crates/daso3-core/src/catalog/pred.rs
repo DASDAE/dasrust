@@ -328,3 +328,17 @@ pub fn mask(rel: &Relation, preds: &[Pred]) -> Vec<bool> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patterns_matches_show_without_their_finder() {
+        let matches = Matches {
+            texts: HashSet::from([Arc::from("abc")]),
+            finder: Arc::new(()),
+        };
+        assert_eq!(format!("{matches:?}"), r#"Matches { texts: {"abc"}, .. }"#);
+    }
+}

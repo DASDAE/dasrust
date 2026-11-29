@@ -495,4 +495,40 @@ mod tests {
             assert_eq!(dir.by_time_at(order.len()).unwrap(), Some(None));
         }
     }
+
+    #[test]
+    fn a_base_busy_on_another_thread_keeps_its_revision() {
+        let dir = directory(7, 0);
+        let before = dir.revision();
+        let busy = locked(&dir.db);
+        assert_eq!(dir.revision(), before);
+        drop(busy);
+        dir.write(|_| Ok(())).unwrap();
+        assert_eq!(dir.revision(), before + 1);
+    }
+
+    #[test]
+    fn tables_dropped_under_an_open_index_are_refused() {
+        let dir = directory(7, 1);
+        assert!(!dir.holds_runs().unwrap());
+        dir.write(|c| {
+            Ok(c.execute_batch(
+                "DROP TABLE patch_coords; DROP TABLE coord_runs; DROP TABLE coord_variants; \
+                 DROP TABLE coord_defs; ALTER TABLE sources RENAME TO gone",
+            )?)
+        })
+        .unwrap();
+        let message = |e: crate::error::Error| (e.kind, e.message());
+        let gone = |table: &str| (Kind::InvalidIndex, format!("no such table: {table}"));
+        assert_eq!(message(dir.holds_runs().unwrap_err()), gone("coord_defs"));
+        assert_eq!(message(dir.unread_sources().unwrap_err()), gone("sources"));
+        assert_eq!(
+            message(dir.coord_meta().unwrap_err()),
+            gone("coord_variants")
+        );
+        assert_eq!(
+            message(dir.widest_steps("time").unwrap_err()),
+            gone("coord_defs")
+        );
+    }
 }

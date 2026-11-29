@@ -92,7 +92,8 @@ fn absolute(base: &Path, path: &str) -> PathBuf {
                     out.pop();
                 }
             }
-            Component::CurDir => {}
+            // `components` drops each `.` but a leading one, which an
+            // absolute base has not
             other => out.push(other.as_os_str()),
         }
     }
@@ -646,5 +647,126 @@ mod tests {
             refused("unit.x/m"),
             "unit.x/m is inside the indexed source unit.x; name that"
         );
+    }
+
+    /// A host scanning `f0.x` as a patch of resolution 2 metres and any
+    /// other file as one of 3 seconds, whose first units check lets
+    /// another writer give the column metres meanwhile; with `refuse`, it
+    /// fails each acquisition key check.
+    struct Racing {
+        index: PathBuf,
+        raced: bool,
+        refuse: bool,
+    }
+
+    impl Host for Racing {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            match self.refuse {
+                true => Err(Error::text(Kind::Value, "no keys")),
+                false => Ok(None),
+            }
+        }
+        fn units_compatible(&mut self, to: &str, from: &str) -> Result<bool> {
+            if !std::mem::replace(&mut self.raced, true) {
+                rusqlite::Connection::open(&self.index)?.execute_batch(
+                    "ALTER TABLE attrs ADD COLUMN resolution__num REAL; \
+                     INSERT INTO attr_meta VALUES ('resolution', 'num', 'resolution__num', 'm')",
+                )?;
+            }
+            Ok(to == from)
+        }
+        fn scan(&mut self, _: &Path, units: &[Scan]) -> Result<Vec<Source>> {
+            use crate::index::records::{Attr, Patch, Value};
+            let one = |scan: &Scan| {
+                let (value, units) = match scan.rel.as_str() {
+                    "f0.x" => (2.0, "m"),
+                    _ => (3.0, "s"),
+                };
+                let attr = Attr {
+                    name: "resolution".into(),
+                    kind: crate::relation::Kind::Num,
+                    value: Value::Num(value),
+                    units: Some(units.into()),
+                };
+                let patch = Patch {
+                    key: String::new(),
+                    dims: "time".into(),
+                    dtype: "float64".into(),
+                    data_size: Some(1),
+                    attrs: vec![attr],
+                    coords: vec![],
+                    attrs_complete: false,
+                    attr_dtypes: None,
+                    attr_defaults: None,
+                    data_offsets: None,
+                    data_chunk_rows: None,
+                };
+                Source {
+                    path: scan.rel.clone(),
+                    format: "DASDAE".into(),
+                    version: "1".into(),
+                    mtime_ns: Some(scan.mtime_ns),
+                    size_bytes: Some(scan.size_bytes),
+                    path_attrs: None,
+                    patches: vec![patch],
+                }
+            };
+            Ok(units.iter().map(one).collect())
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn units_another_writer_gave_meanwhile_are_planned_again() {
+        let (dir, base) = indexed(2);
+        let index = dir.path().join(".index.sqlite3");
+        let mut host = Racing {
+            index,
+            raced: false,
+            refuse: false,
+        };
+        update(&base, &Update::default(), &mut host).unwrap();
+        assert!(host.raced);
+        let held: Vec<(String, Option<f64>)> = base
+            .read(|c| {
+                let sql = "SELECT s.source_path, a.resolution__num FROM sources s \
+                           JOIN patches p USING (source_row) JOIN attrs a USING (patch_row) \
+                           ORDER BY s.source_path";
+                let mut stmt = c.prepare(sql)?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                Ok(rows.collect::<rusqlite::Result<_>>()?)
+            })
+            .unwrap();
+        // the seconds stay out of the column the other writer made metres
+        assert_eq!(held, [("f0.x".into(), Some(2.0)), ("f1.x".into(), None)]);
+    }
+
+    #[test]
+    fn a_move_whose_key_check_fails_fails_the_update() {
+        let (dir, base) = indexed(1);
+        let mut host = Racing {
+            index: dir.path().join(".index.sqlite3"),
+            raced: true,
+            refuse: false,
+        };
+        update(&base, &Update::default(), &mut host).unwrap();
+        let keyed = dir.path().join("acquisition_key=k");
+        std::fs::create_dir(&keyed).unwrap();
+        std::fs::rename(dir.path().join("f0.x"), keyed.join("f0.x")).unwrap();
+        host.refuse = true;
+        let e = update(&base, &Update::default(), &mut host).unwrap_err();
+        assert_eq!((e.kind, e.message().as_str()), (Kind::Value, "no keys"));
+        assert_eq!(ordered(&base), [("f0.x".into(), Some(0))], "nothing moved");
     }
 }

@@ -328,4 +328,58 @@ mod tests {
             "{unbounded}"
         );
     }
+
+    #[test]
+    fn a_test_of_a_kind_the_index_lacks_keeps_nothing() {
+        use crate::catalog::pred::{Matches, Typed};
+        use crate::values::glob::Glob;
+        use std::sync::Arc;
+        let held = |kind: &str| {
+            [AttrMeta {
+                name: "mark".into(),
+                kind: kind.into(),
+                column: format!("mark__{kind}").into(),
+                units: None,
+            }]
+        };
+        let num = |x| Typed {
+            kind: Kind::Num,
+            value: Value::Num(x),
+        };
+        let text = Typed {
+            kind: Kind::Str,
+            value: Value::Str("t1".into()),
+        };
+        let lowered = |test, attrs: &[AttrMeta]| {
+            let pred = Pred::Attr(AttrPred {
+                name: "mark".into(),
+                test,
+            });
+            let cond = lower(&[pred], attrs, None);
+            (cond.sql(), cond.params.len())
+        };
+        let pattern = Arc::new(Matches {
+            texts: Default::default(),
+            finder: Arc::new(()),
+        });
+        let range = AttrTest::Range {
+            kind: Kind::Num,
+            lo: Some(Value::Num(0.0)),
+            hi: None,
+        };
+        let nothing = [
+            (AttrTest::Eq(num(1.0)), held("str")),
+            (AttrTest::In(vec![num(1.0)]), held("str")),
+            (range, held("str")),
+            (AttrTest::Glob("t*".into(), Glob::parse("t*")), held("bool")),
+            (AttrTest::Pattern(pattern), held("bool")),
+        ];
+        for (test, attrs) in nothing {
+            assert_eq!(lowered(test, &attrs), ("FALSE".to_string(), 0));
+        }
+        // a list across kinds asks each column held for its own kind's items
+        let among = AttrTest::In(vec![num(1.0), text]);
+        let want = "(a.\"mark__str\" IN (?))".to_string();
+        assert_eq!(lowered(among, &held("str")), (want, 1));
+    }
 }

@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::types::Value as Sql;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use crate::catalog::names;
 use crate::error::Result;
@@ -490,14 +490,7 @@ pub fn move_rows(conn: &Connection, moves: &[Move], now: i64) -> Result<()> {
             "SELECT source_row FROM sources WHERE source_path = ? AND base_uri = ''",
         )?;
         for m in moves {
-            let row: Option<i64> =
-                stmt.query_row([&m.old], |r| r.get(0))
-                    .map(Some)
-                    .or_else(|e| match e {
-                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
-                        e => Err(e),
-                    })?;
-            if let Some(row) = row {
+            if let Some(row) = stmt.query_row([&m.old], |r| r.get(0)).optional()? {
                 found.push((row, m));
             }
         }
@@ -611,6 +604,7 @@ pub fn mark_done(conn: &Connection, now: i64) -> Result<()> {
 mod tests {
     use super::*;
     use crate::index::records::{Attr, Patch};
+    use crate::relation::defs::Def;
 
     fn index() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
@@ -695,5 +689,163 @@ mod tests {
             Wrote::Done
         );
         assert_eq!(count(&conn, "patches"), 1);
+    }
+
+    /// `conn` refusing each `event` on `table` where `when` holds.
+    fn refuse(conn: &Connection, table: &str, event: &str, when: &str) {
+        conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER refuse_{table} BEFORE {event} ON {table} WHEN {when} \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END"
+        ))
+        .unwrap();
+    }
+
+    fn refused<T>(out: Result<T>) {
+        let Err(e) = out else {
+            panic!("a refused statement went through");
+        };
+        assert_eq!(e.kind, crate::error::Kind::InvalidIndex);
+        assert_eq!(e.message(), "refused");
+    }
+
+    fn holds(units: &str) -> UnitPlan {
+        UnitPlan {
+            canonical: [(("resolution".into(), Kind::Num), Some(units.into()))].into(),
+            ..UnitPlan::default()
+        }
+    }
+
+    /// The source, its patch given a distance coordinate.
+    fn with_coord(mut source: Source) -> Source {
+        let def = Def {
+            key: "sum:distance".into(),
+            family: Family::Num,
+            dtype: Some("float64".into()),
+            len: Some(4),
+            units: None,
+            exact: false,
+            min: Some(Bound::Num(0.0)),
+            max: Some(Bound::Num(3.0)),
+            step: Some(Bound::Num(1.0)),
+            terms: None,
+            float: None,
+            run_count: None,
+            runs: vec![],
+        };
+        source.patches[0].coords.push(Coord {
+            name: "distance".into(),
+            dims: "distance".into(),
+            dtype: "float64".into(),
+            def,
+        });
+        source
+    }
+
+    #[test]
+    fn a_failed_statement_is_an_error() {
+        let bare = Connection::open_in_memory().unwrap();
+        let Err(e) = floor(&bare) else {
+            panic!("a floor without a patches table");
+        };
+        assert_eq!(e.message(), "no such table: patches");
+        let conn = index();
+        floor(&conn).unwrap();
+        refuse(&conn, "patch_row_floor", "UPDATE", "NEW.next_row > 50");
+        refused(raise_floor(&conn, 100));
+        assert_eq!(floor(&conn).unwrap(), 1);
+        let conn = index();
+        refuse(&conn, "meta_data", "UPDATE", "1");
+        refused(set_decode(&conn, "null", 0.5));
+        let conn = index();
+        refuse(&conn, "attr_meta", "INSERT", "1");
+        refused(write(&conn, &[source("m")], &holds("m"), 0));
+        // a column held without units, given them
+        let conn = index();
+        let key = ("resolution".to_string(), Kind::Num);
+        let bare = UnitPlan {
+            canonical: [(key.clone(), None)].into(),
+            ..UnitPlan::default()
+        };
+        write(&conn, &[source("m")], &bare, 0).unwrap();
+        refuse(&conn, "attr_meta", "UPDATE", "1");
+        let given = UnitPlan {
+            stored: [(key, None)].into(),
+            ..holds("m")
+        };
+        refused(write(&conn, &[source("m")], &given, 0));
+        let conn = index();
+        refuse(&conn, "coord_defs", "INSERT", "1");
+        refused(write(&conn, &[with_coord(source("m"))], &holds("m"), 0));
+        let conn = index();
+        write(&conn, &[source("m")], &holds("m"), 0).unwrap();
+        refuse(&conn, "sources", "DELETE", "1");
+        refused(clear(&conn));
+    }
+
+    #[test]
+    fn a_failed_count_turns_the_triggers_back_on() {
+        let conn = index();
+        refuse(&conn, "meta_data", "UPDATE", "1");
+        refused(write(&conn, &[source("m")], &holds("m"), 0));
+        let trigger = rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER;
+        assert!(conn.db_config(trigger).unwrap());
+    }
+
+    #[test]
+    fn a_move_without_lineage_renames_the_source() {
+        let conn = index();
+        write(&conn, &[source("m")], &holds("m"), 0).unwrap();
+        let moved = Move {
+            old: "a.h5".into(),
+            new: "b.h5".into(),
+            attrs: vec![],
+        };
+        move_rows(&conn, std::slice::from_ref(&moved), 7).unwrap();
+        let (path, at): (String, i64) = conn
+            .query_row(
+                "SELECT source_path, last_indexed_ns FROM sources",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((path.as_str(), at), ("b.h5", 7));
+        // the sources table without a column it sets, or gone, refuses it
+        for (edit, message) in [
+            (
+                "ALTER TABLE sources RENAME COLUMN last_indexed_ns TO other",
+                "no such column: last_indexed_ns",
+            ),
+            (
+                "ALTER TABLE sources RENAME TO gone",
+                "no such table: sources",
+            ),
+        ] {
+            let conn = index();
+            conn.execute_batch(edit).unwrap();
+            let Err(e) = move_rows(&conn, std::slice::from_ref(&moved), 7) else {
+                panic!("a move after {edit}");
+            };
+            assert_eq!(e.message(), message);
+        }
+    }
+
+    #[test]
+    fn a_column_of_an_unknown_kind_keeps_its_name_taken() {
+        let conn = index();
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON; \
+             INSERT INTO attr_meta VALUES ('odd', 'bogus', 'resolution__num', NULL)",
+        )
+        .unwrap();
+        assert!(stored_units(&conn).unwrap().is_empty());
+        write(&conn, &[source("m")], &holds("m"), 0).unwrap();
+        let column: String = conn
+            .query_row(
+                "SELECT column_name FROM attr_meta WHERE attr_name = 'resolution'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(column, "resolution__num_2");
     }
 }

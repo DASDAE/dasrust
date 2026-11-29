@@ -266,6 +266,23 @@ fn coords_of(parts: &[Part<'_>], origins: &[Origin], remap: &[Vec<u32>]) -> Vec<
         .collect()
 }
 
+/// Each origin's value in the first column `named` holding one there, as
+/// `value` reads a row of the column's values.
+fn gather<'a, T: 'a>(
+    parts: &'a [Part<'_>],
+    origins: &'a [Origin],
+    named: impl Fn(&AttrCol) -> bool + 'a,
+    value: impl Fn(&'a AttrValues, usize) -> Option<T> + 'a,
+) -> impl Iterator<Item = Option<T>> + 'a {
+    origins.iter().map(move |o| {
+        let attrs = &parts[o.part].rel.attrs;
+        attrs
+            .iter()
+            .filter(|a| named(a))
+            .find_map(|a| value(&a.values, o.row))
+    })
+}
+
 /// The attr columns of a name and kind, in the order an index of the
 /// union's records would add them: each row's attrs in its part's order.
 fn attrs_of(parts: &[Part<'_>], origins: &[Origin], host: &mut dyn Host) -> Result<Vec<AttrCol>> {
@@ -307,45 +324,44 @@ fn attrs_of(parts: &[Part<'_>], origins: &[Origin], host: &mut dyn Host) -> Resu
             let units = plan.canonical[&(name.to_string(), kind)]
                 .as_deref()
                 .map(Arc::from);
-            let held: Vec<Option<(&AttrCol, usize)>> = origins
-                .iter()
-                .map(|o| {
-                    parts[o.part]
-                        .rel
-                        .attrs
-                        .iter()
-                        .find(|a| a.name == name && a.kind == kind && a.values.is_valid(o.row))
-                        .filter(|a| joins(a))
-                        .map(|a| (a, o.row))
-                })
-                .collect();
+            let named = |a: &AttrCol| a.name == name && a.kind == kind && joins(a);
             let values = match kind {
-                Kind::Num => AttrValues::Num(Float64Array::from_iter(held.iter().map(|h| {
-                    h.and_then(|(a, i)| match &a.values {
-                        AttrValues::Num(v) => Some(v.value(i)),
+                Kind::Num => AttrValues::Num(Float64Array::from_iter(gather(
+                    parts,
+                    origins,
+                    named,
+                    |v, i| match v {
+                        AttrValues::Num(v) if v.is_valid(i) => Some(v.value(i)),
                         _ => None,
-                    })
-                }))),
-                Kind::Str => AttrValues::Str(StringArray::from_iter(held.iter().map(|h| {
-                    h.and_then(|(a, i)| match &a.values {
-                        AttrValues::Str(v) => Some(v.value(i)),
+                    },
+                ))),
+                Kind::Str => AttrValues::Str(StringArray::from_iter(gather(
+                    parts,
+                    origins,
+                    named,
+                    |v, i| match v {
+                        AttrValues::Str(v) if v.is_valid(i) => Some(v.value(i)),
                         _ => None,
-                    })
-                }))),
-                Kind::Bool => AttrValues::Bool(BooleanArray::from_iter(held.iter().map(|h| {
-                    h.and_then(|(a, i)| match &a.values {
-                        AttrValues::Bool(v) => Some(v.value(i)),
+                    },
+                ))),
+                Kind::Bool => AttrValues::Bool(BooleanArray::from_iter(gather(
+                    parts,
+                    origins,
+                    named,
+                    |v, i| match v {
+                        AttrValues::Bool(v) if v.is_valid(i) => Some(v.value(i)),
                         _ => None,
-                    })
-                }))),
-                Kind::Time | Kind::Dur => {
-                    AttrValues::Ticks(Int64Array::from_iter(held.iter().map(|h| {
-                        h.and_then(|(a, i)| match &a.values {
-                            AttrValues::Ticks(v) => Some(v.value(i)),
-                            _ => None,
-                        })
-                    })))
-                }
+                    },
+                ))),
+                Kind::Time | Kind::Dur => AttrValues::Ticks(Int64Array::from_iter(gather(
+                    parts,
+                    origins,
+                    named,
+                    |v, i| match v {
+                        AttrValues::Ticks(v) if v.is_valid(i) => Some(v.value(i)),
+                        _ => None,
+                    },
+                ))),
             };
             AttrCol {
                 name,

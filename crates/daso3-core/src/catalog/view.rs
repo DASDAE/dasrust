@@ -710,28 +710,24 @@ impl Deferred {
         self.built.get().is_some()
     }
 
-    fn built(&self) -> Result<&Memory> {
-        self.built.get().ok_or_else(|| {
-            crate::error::Error::new(
-                crate::error::Kind::Assertion,
-                "a deferred base is built before it is read",
-                vec![],
-            )
-        })
+    fn built(&self) -> &Memory {
+        self.built
+            .get()
+            .expect("a deferred base is built before it is read")
     }
 }
 
 impl Base for Deferred {
     fn meta(&self) -> Result<Meta> {
-        self.built()?.meta()
+        self.built().meta()
     }
 
     fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
-        self.built()?.candidates(preds, ids)
+        self.built().candidates(preds, ids)
     }
 
     fn variants(&self) -> Result<Variants> {
-        self.built()?.variants()
+        self.built().variants()
     }
 
     fn default_order(&self) -> Option<Order> {
@@ -739,7 +735,7 @@ impl Base for Deferred {
     }
 
     fn holds_runs(&self) -> Result<bool> {
-        self.built()?.holds_runs()
+        self.built().holds_runs()
     }
 
     fn filters(&self) -> bool {
@@ -861,6 +857,7 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::pred::{AttrPred, AttrTest};
     use crate::relation::codec::tests::numeric;
 
     /// A memory base whose rows present by `x`, as an index's by time.
@@ -926,5 +923,26 @@ mod tests {
         assert!(view(sorted([2, 0, 1]), Spec::default()));
         // ties on the ordinal follow the ids
         assert!(!view(sorted([0, 0, 1]), Spec::default()));
+    }
+
+    #[test]
+    fn a_view_keeping_nothing_is_empty() {
+        let memory = Arc::new(Memory::of(rows([0, 1, 2])));
+        assert!(
+            !View::new(memory.clone(), Spec::default())
+                .is_empty()
+                .unwrap()
+        );
+        let none = Pred::Attr(AttrPred {
+            name: "tag".into(),
+            test: AttrTest::Nothing,
+        });
+        let spec = Spec {
+            preds: vec![none],
+            ..Spec::default()
+        };
+        assert!(View::new(memory.clone(), spec).is_empty().unwrap());
+        // a base without a time order to seek in says so
+        assert_eq!(memory.by_time_at(0).unwrap(), None);
     }
 }

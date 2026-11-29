@@ -177,3 +177,81 @@ pub fn plan(
         moves,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Category;
+    use crate::index::host::{Scan, Unit};
+    use crate::index::records::Source;
+    use crate::index::walk::Problem;
+
+    /// A host the diff asks nothing of where no move is found.
+    struct Silent;
+
+    impl Host for Silent {
+        fn units(&mut self, _: &[std::path::PathBuf]) -> Result<Vec<Unit>> {
+            unreachable!()
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            unreachable!()
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            unreachable!()
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            unreachable!()
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            unreachable!()
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn stale_sources_without_stats_or_at_the_root_never_move() {
+        let stored = |path: &str, stats| Stored {
+            path: path.into(),
+            stats,
+            unread: false,
+        };
+        let stored = [stored("a.h5", None), stored(".", Some((1, 2)))];
+        let entry = Entry {
+            rel: "b.h5".into(),
+            mtime: 1,
+            size: 2,
+        };
+        let listing = Listing {
+            entries: vec![entry.clone()],
+            problems: vec![],
+        };
+        let mut rules = Rules::default();
+        let plan = plan(
+            Path::new("/"),
+            &listing,
+            &stored,
+            None,
+            false,
+            &mut rules,
+            &mut Silent,
+        );
+        let plan = plan.unwrap();
+        assert_eq!(plan.stale, ["a.h5", "."]);
+        assert_eq!(plan.changed, [entry]);
+        assert!(plan.moves.is_empty());
+    }
+
+    #[test]
+    fn stored_sources_without_their_table_are_refused() {
+        let bare = Connection::open_in_memory().unwrap();
+        let Err(e) = stored(&bare) else {
+            panic!("sources read without a table");
+        };
+        assert_eq!(e.message(), "no such table: sources");
+    }
+}

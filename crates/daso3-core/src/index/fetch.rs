@@ -435,3 +435,80 @@ fn runs(conn: &Conn, defs: &mut Defs, by_row: &HashMap<i64, u32>) -> Result<()> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::conn::Fresh;
+
+    #[test]
+    fn values_of_another_storage_class_are_read_or_refused() {
+        // a real in an integer column truncates, as Python's `int` does
+        assert_eq!(int(ValueRef::Real(-2.7)).unwrap(), Some(-2));
+        assert_eq!(real(ValueRef::Integer(3)).unwrap(), Some(3.0));
+        let refused = [
+            (
+                text(ValueRef::Integer(1)).unwrap_err(),
+                "expected text, got Integer(1)",
+            ),
+            (
+                int(ValueRef::Text(b"1")).unwrap_err(),
+                "expected an integer, got Text",
+            ),
+            (
+                real(ValueRef::Blob(b"x")).unwrap_err(),
+                "expected a real, got Blob",
+            ),
+        ];
+        for (e, message) in refused {
+            assert_eq!(e.kind, error::Kind::InvalidIndex);
+            assert!(e.message().starts_with(message), "{}", e.message());
+        }
+    }
+
+    /// An index holding one patch, its one coordinate's definition of
+    /// `kind` stating `runs` runs.
+    fn one_patch(kind: &str, runs: i64) -> (crate::tempdir::Dir, Conn) {
+        let dir = crate::tempdir::Dir::new("fetch");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let conn = Conn::open(&dir.path().join("index.sqlite3"), false, &fresh).unwrap();
+        conn.conn
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints = ON; \
+                 INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5'); \
+                 INSERT INTO patches (patch_row, source_row, dims) VALUES (1, 1, 'time'); \
+                 INSERT INTO coord_defs (coord_row, def_key, value_kind, is_exact, run_count) \
+                 VALUES (1, 'k', '{kind}', 0, {runs}); \
+                 INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row) \
+                 VALUES (1, 'time', 'time', 1)"
+            ))
+            .unwrap();
+        (dir, conn)
+    }
+
+    #[test]
+    fn a_definition_of_an_unknown_kind_is_refused() {
+        let (_dir, conn) = one_patch("bogus", 1);
+        let Err(e) = fetch(&conn, &Where::default(), &[]) else {
+            panic!("a definition of an unknown kind read");
+        };
+        assert_eq!(e.kind, error::Kind::InvalidIndex);
+        assert_eq!(e.message(), "unknown value kind bogus");
+    }
+
+    #[test]
+    fn runs_dropped_under_an_open_index_are_refused() {
+        let (_dir, conn) = one_patch("num", 2);
+        assert_eq!(fetch(&conn, &Where::default(), &[]).unwrap().len(), 1);
+        conn.conn.execute_batch("DROP TABLE coord_runs").unwrap();
+        let Err(e) = fetch(&conn, &Where::default(), &[]) else {
+            panic!("runs read from a dropped table");
+        };
+        assert_eq!(e.kind, error::Kind::InvalidIndex);
+        assert_eq!(e.message(), "no such table: coord_runs");
+    }
+}

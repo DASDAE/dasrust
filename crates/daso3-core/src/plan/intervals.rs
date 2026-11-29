@@ -11,10 +11,6 @@ use crate::values::{Num, NumError};
 pub enum Refusal {
     /// `ParameterError`: the overlap is at least the length.
     Overlap,
-    /// `ChunkError`: the length is shorter than one step (skipped).
-    ShortStep,
-    /// `ChunkError`: the data are shorter than the length (skipped).
-    Short,
     /// `ValueError`: numpy's arange could not count its length.
     Arange,
     /// `ValueError`: more windows than numpy can number.
@@ -38,11 +34,6 @@ impl From<NumError> for Refusal {
 }
 
 impl Refusal {
-    /// Whether the partition is skipped rather than the plan refused.
-    pub fn skips(self) -> bool {
-        matches!(self, Refusal::Short | Refusal::ShortStep)
-    }
-
     /// The error dascore or numpy raises for it.
     pub fn error(self) -> Error {
         let (kind, message) = match self {
@@ -50,14 +41,6 @@ impl Refusal {
             Refusal::Overlap => (
                 Kind::Parameter,
                 "Cant chunk when overlap is greater than or equal to chunk size".to_string(),
-            ),
-            Refusal::ShortStep => (
-                Kind::Chunk,
-                "Cant chunk when chunk length is shorter than one sample step.".to_string(),
-            ),
-            Refusal::Short => (
-                Kind::Chunk,
-                "Cant chunk when data interval is less than chunk size. ".to_string(),
             ),
             Refusal::Arange => (Kind::Value, "arange: cannot compute length".to_string()),
             Refusal::TooLong => (Kind::Value, "Maximum allowed size exceeded".to_string()),
@@ -131,16 +114,12 @@ fn arange(start: Num, stop: Num, step: Num, time: bool, reach: Num) -> Result<Ve
     if start.is_int() && stop.is_int() && step.is_int() {
         let (a, b, s) = (whole(start), whole(stop), whole(step));
         let length = if time {
-            // numpy's datetime_arange, in its C int64, which wraps
-            let span = b.wrapping_sub(a);
-            let length = if s > 0 && b > a {
-                span.wrapping_add(s - 1) / s
-            } else if s < 0 && b < a {
-                span.wrapping_add(s + 1) / s
-            } else if s != 0 {
-                0
+            // numpy's datetime_arange, in its C int64, which wraps; the
+            // step, a length less its overlap, is positive
+            let length = if b > a {
+                b.wrapping_sub(a).wrapping_add(s - 1) / s
             } else {
-                return Err(Refusal::Arange);
+                0
             };
             if length < 0 {
                 return Err(Refusal::Negative);
@@ -171,11 +150,15 @@ fn arange(start: Num, stop: Num, step: Num, time: bool, reach: Num) -> Result<Ve
     Ok(out)
 }
 
+/// Each window's start and end, and whether numpy holds them as floats.
+pub type Windows = (Vec<Num>, Vec<Num>, bool);
+
 /// Half-open windows over `[start, stop]` (`dascore.utils.chunk.get_intervals`).
 ///
 /// `step` and `tail` are None where null; `time` says the numbers are
-/// nanoseconds, which numpy ranges in whole ticks. Returns each window's
-/// start and end, and whether numpy holds them as floats.
+/// nanoseconds, which numpy ranges in whole ticks. None where the length
+/// is shorter than a step or than the data (dascore's `ChunkError`, which
+/// skips the stretch).
 #[expect(clippy::too_many_arguments)]
 pub fn get_intervals(
     start: Num,
@@ -186,7 +169,7 @@ pub fn get_intervals(
     keep_partials: bool,
     tail: Option<Num>,
     time: bool,
-) -> Result<(Vec<Num>, Vec<Num>, bool), Refusal> {
+) -> Result<Option<Windows>, Refusal> {
     let overlap = match overlap {
         Some(x) if x.truthy() => x,
         _ => zero(length),
@@ -199,7 +182,7 @@ pub fn get_intervals(
         return Err(Refusal::Overlap);
     }
     if length.lt(step) {
-        return Err(Refusal::ShortStep);
+        return Ok(None);
     }
     let top = if is_python_float(step) {
         (stop + (step * Num::PyFloat(GRID_SNAP_RTOL))?)?
@@ -207,7 +190,7 @@ pub fn get_intervals(
         stop
     };
     if ((top - start)? + tail)?.lt(length) && !keep_partials {
-        return Err(Refusal::Short);
+        return Ok(None);
     }
     let reach = if overlap.gt(zero(overlap)) {
         (top - overlap)?
@@ -235,7 +218,7 @@ pub fn get_intervals(
         starts.truncate(full);
         ends.truncate(full);
     }
-    Ok((starts, ends, float))
+    Ok(Some((starts, ends, float)))
 }
 
 #[cfg(test)]
@@ -271,7 +254,7 @@ mod tests {
             None,
             false,
         );
-        let Ok((starts, ends, float)) = made else {
+        let Ok(Some((starts, ends, float))) = made else {
             return vec![];
         };
         assert!(!float, "whole bounds make whole windows");

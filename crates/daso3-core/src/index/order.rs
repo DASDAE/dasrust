@@ -80,6 +80,15 @@ mod tests {
     use super::*;
     use crate::index::schema::create_statements;
 
+    #[test]
+    fn a_renumber_without_its_tables_is_refused() {
+        let bare = Connection::open_in_memory().unwrap();
+        let Err(e) = renumber(&bare) else {
+            panic!("a renumber without a patches table");
+        };
+        assert_eq!(e.message(), "no such table: patches");
+    }
+
     /// A small deterministic generator for the property test.
     struct Rng(u64);
 

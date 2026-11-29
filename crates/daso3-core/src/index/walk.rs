@@ -79,12 +79,6 @@ pub fn mtime_ns(meta: &fs::Metadata) -> Option<i64> {
     }
 }
 
-/// A file's (mtime_ns, size), or None where the filesystem will not say.
-pub fn stats(path: &Path) -> Option<(i64, i64)> {
-    let meta = fs::metadata(path).ok()?;
-    Some((mtime_ns(&meta)?, meta.len() as i64))
-}
-
 /// The entry is gone (deleted, or a parent replaced) since it was listed.
 fn gone(e: &io::Error) -> bool {
     matches!(
@@ -383,24 +377,26 @@ impl Walker<'_> {
         Ok(())
     }
 
-    /// The items under a node, depth first.
-    fn flatten(&mut self, node: usize, out: &mut Vec<Item>) {
-        let items = std::mem::take(&mut self.nodes[node].items);
-        for item in items {
-            match item {
-                Item::Node(usize::MAX) => {}
-                Item::Node(child) => self.flatten(child, out),
-                other => out.push(other),
+    /// An item into the listing, a node's items depth first; an entry
+    /// walked again keeps its first place.
+    fn gather(&mut self, item: Item, out: &mut Listing, at: &mut HashMap<String, usize>) {
+        match item {
+            Item::Node(usize::MAX) => {}
+            Item::Node(node) => {
+                for item in std::mem::take(&mut self.nodes[node].items) {
+                    self.gather(item, out, at);
+                }
             }
+            Item::Entry(entry) => match at.get(&entry.rel) {
+                Some(&i) => out.entries[i] = entry,
+                None => {
+                    at.insert(entry.rel.clone(), out.entries.len());
+                    out.entries.push(entry);
+                }
+            },
+            Item::Problem(p, path) => out.problems.push((p, path)),
         }
     }
-}
-
-/// What one root gives before its walk: the root itself as a unit, or a
-/// node to walk.
-enum Root {
-    Items(Vec<Item>),
-    Node(usize),
 }
 
 /// Walk the spool directory `root`, or only its `scopes` (paths relative
@@ -423,12 +419,13 @@ pub fn walk(
         ext: ext.map(str::as_bytes),
         nodes: vec![],
     };
+    // each root as an entry, a problem, or a node to walk
     let mut starts = vec![];
     for (path, rel) in roots {
         let meta = match fs::metadata(&path) {
             Ok(m) => m,
             Err(e) => {
-                starts.push(Root::Items(vec![Item::Problem(fatal(&e), path)]));
+                starts.push(Item::Problem(fatal(&e), path));
                 continue;
             }
         };
@@ -439,27 +436,19 @@ pub fn walk(
             // the root is the unit
             let bytes = path.as_os_str().as_encoded_bytes();
             let keep = !root_hidden && walker.ext.is_none_or(|ext| bytes.ends_with(ext));
-            let items = match mtime_ns(&meta) {
-                Some(mtime) if keep => vec![Item::Entry(Entry {
-                    rel,
-                    mtime,
-                    size: meta.len() as i64,
-                })],
-                _ => vec![],
-            };
-            starts.push(Root::Items(items));
+            if let Some(mtime) = mtime_ns(&meta).filter(|_| keep) {
+                let size = meta.len() as i64;
+                starts.push(Item::Entry(Entry { rel, mtime, size }));
+            }
             continue;
         }
         if !root_hidden {
             match walker.host.units(std::slice::from_ref(&path))?.pop() {
                 Some(Unit::Stats(mtime, size)) => {
-                    starts.push(Root::Items(vec![Item::Entry(Entry { rel, mtime, size })]));
+                    starts.push(Item::Entry(Entry { rel, mtime, size }));
                     continue;
                 }
-                Some(Unit::Unmeasured) => {
-                    starts.push(Root::Items(vec![]));
-                    continue;
-                }
+                Some(Unit::Unmeasured) => continue,
                 _ => {}
             }
         }
@@ -473,37 +462,20 @@ pub fn walk(
             top: true,
             items: vec![],
         });
-        starts.push(Root::Node(at));
+        starts.push(Item::Node(at));
     }
     let level: Vec<usize> = starts
         .iter()
         .filter_map(|s| match s {
-            Root::Node(i) => Some(*i),
-            Root::Items(_) => None,
+            Item::Node(i) => Some(*i),
+            _ => None,
         })
         .collect();
     walker.run(level)?;
-    let mut items = vec![];
-    for start in starts {
-        match start {
-            Root::Items(found) => items.extend(found),
-            Root::Node(i) => walker.flatten(i, &mut items),
-        }
-    }
     let mut out = Listing::default();
     let mut at: HashMap<String, usize> = HashMap::new();
-    for item in items {
-        match item {
-            Item::Entry(entry) => match at.get(&entry.rel) {
-                Some(&i) => out.entries[i] = entry,
-                None => {
-                    at.insert(entry.rel.clone(), out.entries.len());
-                    out.entries.push(entry);
-                }
-            },
-            Item::Problem(p, path) => out.problems.push((p, path)),
-            Item::Node(_) => {}
-        }
+    for start in starts {
+        walker.gather(start, &mut out, &mut at);
     }
     Ok(out)
 }
@@ -515,7 +487,8 @@ mod tests {
     use crate::index::host::Scan;
     use crate::index::records::Source;
 
-    /// A host whose format check calls `units/` directories units.
+    /// A host whose format check calls `.unit` directories units, and
+    /// `.unmeasured` ones units it cannot measure.
     struct Plain;
 
     impl Host for Plain {
@@ -526,6 +499,8 @@ mod tests {
                     let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("");
                     if name.ends_with(".unit") {
                         Unit::Stats(1, 2)
+                    } else if name.ends_with(".unmeasured") {
+                        Unit::Unmeasured
                     } else {
                         Unit::No
                     }
@@ -630,5 +605,99 @@ mod tests {
         let gone = dir.path().join("nothing");
         let listing = walk(&gone, None, None, &mut Plain).unwrap();
         assert!(matches!(listing.problems[0].0, Problem::Fatal(..)));
+    }
+
+    fn rels(listing: &Listing) -> Vec<&str> {
+        listing.entries.iter().map(|e| e.rel.as_str()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn odd_entries() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tree();
+        let root = dir.path();
+        // a link to a file is the file, by the target's stats
+        std::os::unix::fs::symlink("../e.h5", root.join("a/link.h5")).unwrap();
+        // a link whose target name is too long to resolve
+        std::os::unix::fs::symlink("x".repeat(300), root.join("long")).unwrap();
+        fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
+        fs::create_dir_all(root.join("m.unmeasured/n")).unwrap();
+        // a second before the epoch, as `st_mtime_ns` gives it
+        let old = fs::File::create(root.join("old.h5")).unwrap();
+        old.set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1))
+            .unwrap();
+        let listing = walk(root, None, Some(".h5"), &mut Plain).unwrap();
+        let mut got = rels(&listing);
+        got.sort();
+        let want = [
+            "a/b/c.h5",
+            "a/d.h5",
+            "a/link.h5",
+            "e.h5",
+            "old.h5",
+            "x.unit",
+        ];
+        assert_eq!(got, want);
+        let at = |rel: &str| listing.entries.iter().find(|e| e.rel == rel).unwrap();
+        let target = fs::metadata(root.join("e.h5")).unwrap();
+        assert_eq!(at("a/link.h5").mtime, mtime_ns(&target).unwrap());
+        assert_eq!(at("old.h5").mtime, -1_000_000_000);
+        let mut problems: Vec<_> = listing.problems.iter().map(|p| p.0.clone()).collect();
+        problems.sort_by_key(|p| format!("{p:?}"));
+        let too_long = Problem::Fatal(libc::ENAMETOOLONG, "File name too long".into());
+        assert_eq!(problems, [too_long, Problem::NotUtf8]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_directories() {
+        use std::os::unix::fs::PermissionsExt;
+        // permissions bind no superuser
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tree();
+        let shut = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let inner = dir.path().join("a/b");
+        shut(&inner, 0o000);
+        let listing = walk(dir.path(), None, None, &mut Plain);
+        let root = walk(&inner, None, None, &mut Plain);
+        shut(&inner, 0o755);
+        let listing = listing.unwrap();
+        assert!(!rels(&listing).contains(&"a/b/c.h5"));
+        assert_eq!(listing.problems, [(Problem::Permission, inner.clone())]);
+        let denied = Problem::Fatal(libc::EACCES, "Permission denied".into());
+        assert_eq!(root.unwrap().problems, [(denied, inner)]);
+    }
+
+    #[test]
+    fn roots_that_are_units_or_filtered_files() {
+        let dir = tree();
+        let unmeasured = dir.path().join("y.unmeasured");
+        fs::create_dir(&unmeasured).unwrap();
+        let listing = walk(&unmeasured, None, None, &mut Plain).unwrap();
+        assert!(listing.entries.is_empty() && listing.problems.is_empty());
+        // a unit root is its one entry; a hidden root is walked all the same
+        let unit = walk(&dir.path().join("x.unit"), None, None, &mut Plain).unwrap();
+        assert_eq!(
+            unit.entries,
+            [Entry {
+                rel: ".".into(),
+                mtime: 1,
+                size: 2
+            }]
+        );
+        let hidden = walk(&dir.path().join(".hidden"), None, None, &mut Plain).unwrap();
+        assert_eq!(rels(&hidden), ["f.h5"]);
+        // a scope that is a file of another extension, and a file walked twice
+        fs::write(dir.path().join("f.txt"), b"x").unwrap();
+        let scopes = ["f.txt", "a", "a/d.h5"].map(String::from);
+        let listing = walk(dir.path(), Some(&scopes), Some(".h5"), &mut Plain).unwrap();
+        let mut got = rels(&listing);
+        got.sort();
+        assert_eq!(got, ["a/b/c.h5", "a/d.h5"]);
     }
 }

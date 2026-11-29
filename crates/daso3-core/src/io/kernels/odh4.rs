@@ -10,7 +10,7 @@ use super::{Kernel, dtype_of, layout_of, manager};
 use crate::coords::build::{self, Step};
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored;
-use crate::io::h5::{self, Attrs, Decline, File, Result, Value, declined};
+use crate::io::h5::{Attrs, Decline, File, Result, Value, declined};
 use crate::manager::CoordManager;
 use crate::values::{Column, Num, TimeTy};
 
@@ -86,9 +86,8 @@ fn time_step(rate: f64, span: i64, rows: i64) -> Result<Option<Step>> {
     }))
 }
 
-/// The coordinates (`_get_coords`) of data of `shape` in a file of `size`
-/// bytes.
-fn coords(attrs: &Attrs, shape: &[u64], size: u64, ctx: &mut Ctx<'_>) -> Result<CoordManager> {
+/// The coordinates (`_get_coords`).
+fn coords(attrs: &Attrs, shape: &[u64], ctx: &mut Ctx<'_>) -> Result<CoordManager> {
     let [channels, rows] = shape[..] else {
         return declined("data that is not two-dimensional");
     };
@@ -125,8 +124,7 @@ fn coords(attrs: &Attrs, shape: &[u64], size: u64, ctx: &mut Ctx<'_>) -> Result<
         .ok()
         .filter(|f| f.checked_add(channels as i64).is_some())
         .ok_or_else(|| Decline::new("channel numbers past int64"))?;
-    let count = h5::held(size, channels, 8)?;
-    let numbers = (0..count as i64).map(|i| first + i).collect();
+    let numbers = (0..channels as i64).map(|i| first + i).collect();
     let channel = build::labelled(&Column::i64s(numbers), None, ctx.limit)?;
     manager(
         vec![
@@ -173,7 +171,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         .ok_or_else(|| Decline::new("data is a group"))?
         .shape
         .clone();
-    let coords = coords(&root.attrs, &shape, file.stat.size, ctx)?;
+    super::holds(file, &data)?;
+    let coords = coords(&root.attrs, &shape, ctx)?;
     Ok(Found {
         shared: fields(&root.attrs, ctx)?,
         then: vec![],

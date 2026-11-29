@@ -311,3 +311,17 @@ class TestEdges:
                 _spool(dc, "epochs").chunk_plan(time=None, snap_coords=True)
             )
         )
+
+
+class TestRefused:
+    """Chunks refused in dascore's words."""
+
+    def test_a_non_dimensional_coordinate(self):
+        """A chunk along a coordinate no patch has as a dimension names it."""
+
+        def chunked(dc):
+            patch = dc.get_example_patch()
+            lat = ("distance", np.linspace(10, 11, patch.shape[0]))
+            return dc.spool([patch.update_coords(lat=lat)]).chunk(lat=1)
+
+        assert both(chunked).error is not None

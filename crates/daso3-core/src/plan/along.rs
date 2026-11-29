@@ -274,9 +274,9 @@ pub fn usable(
     let rides = bad.iter().filter(|&&i| not_dim[i] && !null[i]).count();
     let detail = if rides > 0 {
         format!(
-            " ({rides} of them carry {:?} only as a non-dimensional coordinate; {operation} \
+            " ({rides} of them carry {} only as a non-dimensional coordinate; {operation} \
              is defined on dimensions)",
-            &*read.name
+            py_repr(&read.name)
         )
     } else {
         String::new()

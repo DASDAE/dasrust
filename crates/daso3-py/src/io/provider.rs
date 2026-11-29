@@ -22,7 +22,6 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use super::format::{Detected, Orders, detect, local_file, open, unknown};
 use super::{eligible, kernel_io, meta, natives, switch};
 use crate::convert::dtype_in;
-use crate::py::none;
 
 /// The file the last manager asked about holds, by the manager and the
 /// path, opened natively once while dascore asks each reader in turn and
@@ -86,7 +85,7 @@ fn reader_format<'py>(
     let (Some(path), Some(file)) = (path_of(manager)?, file_of(manager)?) else {
         return Ok(None);
     };
-    let none = || none(py);
+    let none = || crate::py::none(py);
     let hint = match fiber_io_hint.filter(|h| !h.is_none()) {
         Some(h) => h.cast_into::<PyDict>()?,
         None => PyDict::new(py),

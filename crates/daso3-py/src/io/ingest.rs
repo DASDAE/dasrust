@@ -29,6 +29,7 @@ use daso3_core::pool;
 use super::attrs::{Classes, Warnings, give, passed};
 use super::format::{Detected, Orders, extension, open, walked};
 use super::{kernel_io, meta, stamp};
+use crate::errors::Raised;
 use crate::spool::host::record;
 
 /// The records of some units, in unit order, their paths relative to `root`;
@@ -534,7 +535,6 @@ impl<'py> Ingest<'py> {
         count: usize,
     ) -> PyResult<Patch> {
         let py = self.py;
-        let to_py = |e| crate::errors::to_py(py, e, None);
         let dims = patch
             .dims
             .clone()
@@ -542,7 +542,7 @@ impl<'py> Ingest<'py> {
         let shape: Vec<i64> = patch
             .coords
             .shape()
-            .map_err(to_py)?
+            .raised(py)?
             .iter()
             .map(|&x| x as i64)
             .collect();
@@ -560,7 +560,7 @@ impl<'py> Ingest<'py> {
         let mut coords = vec![];
         for entry in &patch.coords.entries {
             let def = match &entry.coord {
-                Held::Numeric(c) => Defined::of_numeric(c, self.limit).map_err(to_py)?,
+                Held::Numeric(c) => Defined::of_numeric(c, self.limit).raised(py)?,
                 Held::Text(t) => Defined::of_text(t, &t.store.descr()),
             };
             if def.run_count.unwrap_or(0) > 1 && def.runs.is_empty() {

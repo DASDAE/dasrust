@@ -40,6 +40,7 @@ use super::made::{self, Placed, Template};
 use super::{Source, State};
 use crate::convert::{dtype_in, numpy};
 use crate::coord::Coord;
+use crate::errors::Raised;
 use crate::lazy::LazyArray;
 
 /// dascore's marker of a stat nobody measured (`NO_STAT`).
@@ -112,7 +113,7 @@ pub fn merged<'py>(
     // rows cannot rebuild (`associated_coord_names`)
     for (k, dir) in dirs.iter().enumerate() {
         let seen = dirs[..k].iter().any(|d| Arc::ptr_eq(d, dir));
-        if !seen && dir.has_riders().map_err(|e| host(py, e))? {
+        if !seen && dir.has_riders().raised(py)? {
             return Ok(None);
         }
     }
@@ -233,10 +234,6 @@ fn located(s: &State, id: i64) -> Option<(Arc<Directory>, i64)> {
         }
         _ => None,
     }
-}
-
-fn host(py: Python<'_>, e: daso3_core::error::Error) -> PyErr {
-    crate::errors::to_py(py, e, None)
 }
 
 fn row_dims(rel: &Relation, i: usize) -> Vec<&str> {

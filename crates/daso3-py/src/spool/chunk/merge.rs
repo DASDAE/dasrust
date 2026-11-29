@@ -18,7 +18,7 @@ use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, dascore, warn_with};
-use crate::py::{Maybe, coord_map, none};
+use crate::py::{Maybe, coord_map, kwarg, none};
 
 /// Members merged along the plan's dimension, as dascore's assembler
 /// merges them: the first member's units, its axes' order, the data laid
@@ -397,9 +397,7 @@ pub(super) fn concatenated<'py>(
                 *p = p.call_method1("convert_units", (&kept,))?;
             }
         }
-        let update = PyDict::new(py);
-        update.set_item("data_units", &kept)?;
-        attrs = attrs.call_method("update", (), Some(&update))?;
+        attrs = attrs.call_method("update", (), Some(&kwarg(py, "data_units", &kept)?))?;
     }
     let arguments = PyDict::new(py);
     arguments.set_item("arguments", ((dim, plan.count),))?;

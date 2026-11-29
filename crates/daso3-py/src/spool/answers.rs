@@ -18,7 +18,7 @@ use super::resolution::{self, Answers};
 use super::select::{Names, plain};
 use super::{spool_of, state, with_ids};
 use crate::errors::dascore;
-use crate::py::none;
+use crate::py::{kwarg, none};
 
 /// How one call splits between the index and the inventory.
 pub struct Query<'py> {
@@ -405,9 +405,7 @@ fn headers<'py>(
     if column.is_none() {
         return super::frame::objects(py, vec![none(py); n]);
     }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("dtype", "object")?;
-    column.call_method("to_numpy", (), Some(&kwargs))
+    column.call_method("to_numpy", (), Some(&kwarg(py, "dtype", "object")?))
 }
 
 /// The spool without the patches a selection keeps (dascore's `unselect`),

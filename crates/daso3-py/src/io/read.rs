@@ -40,16 +40,15 @@ pub fn read<'py>(
     snap: Option<Bound<'py, PyAny>>,
     kwargs: Option<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let none = || none(py);
     let all = kwargs.unwrap_or_else(|| PyDict::new(py)).copy()?;
-    all.set_item("time", time.unwrap_or_else(none))?;
-    all.set_item("distance", distance.unwrap_or_else(none))?;
-    all.set_item("snap", snap.unwrap_or_else(none))?;
+    all.set_item("time", time.unwrap_or_else(|| none(py)))?;
+    all.set_item("distance", distance.unwrap_or_else(|| none(py)))?;
+    all.set_item("snap", snap.unwrap_or_else(|| none(py)))?;
     let (format, version) = format_of(
         py,
         &path,
-        file_format.unwrap_or_else(none),
-        file_version.unwrap_or_else(none),
+        file_format.unwrap_or_else(|| none(py)),
+        file_version.unwrap_or_else(|| none(py)),
     )?;
     let spool = natively(py, || {
         python!(py, "dascore", "read")?.call((&path, format, version), Some(&all))

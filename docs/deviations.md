@@ -46,11 +46,17 @@ A glob selecting string labels (a string coordinate's `select`, a spool's string
 
 Test: `tests/core/test_deviations.py::TestGlobs`.
 
-### float16 and float128 coordinates hold values only
+### float16, float128, complex and void coordinates hold values only
 
-A float16 or float128 coordinate holds its values, indexing and id; selecting on one, or computing with it, raises NotImplementedError ("daso3 coordinates of dtype float16 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). dascore computes with both (Derrick, 2026-11-26: out of scope).
+A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("daso3 coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing daso3's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([1 + 1j, 2, 3 - 1j, 5]))[:3]` has the step `1-1j` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
 
-Tests: `tests/core/test_h2.py::TestLogged::test_float16_coordinates_hold_values_only`, `::test_float128_scalars_refused`.
+Tests: `tests/core/test_h2.py::TestLogged::test_opaque_coordinates_hold_values_only` (`[float16]`, `[void]`), `::test_float128_scalars_refused`, `::test_complex_coordinates_hold_values_only`, `::test_evenly_spaced_pieces_keep_their_labels`.
+
+### Labels of a structured dtype are refused
+
+dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, equality, id and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max`, `snap` and summary, a `select` of bounds, and a take by position (`coord[[1, 0]]`) raise numpy's UFuncTypeError, so the repr of a coordinate, manager or patch holding them, and a spool's contents of such a patch, fail. daso3 refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("daso3 coordinates do not hold record arrays.") (Derrick, 2026-11-29).
+
+Test: `tests/core/test_deviations.py::TestRecordLabels`.
 
 ### `datetime` ends make a datetime64 grid
 
@@ -76,6 +82,12 @@ Test: `tests/core/test_deviations.py::TestCalendarBounds`.
 
 Tests: `tests/core/test_deviations.py::TestStepPastU64`.
 
+### uint64 labels past an int64 are held as a grid
+
+`get_coord(data=np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64"))` holds its labels in dascore, with no step (not `evenly_sampled`), and is an exact grid of step 2 in daso3, whose `data_id` is the one dascore gives the grid of the same start, step and length (`get_coord(start=np.uint64(2**63 + 2), step=np.uint64(2), shape=(3,))`), not its labels' id. Their values, selections and `get_next_index` agree. One quirk of dascore's labels is not followed: descending labels at the top of uint64 (`[2**64 - 1, 2**64 - 2, 2**64 - 3]`) selected from `2**64` (`select((2**64, None))`) give all three in dascore and none in daso3, as ascending ones give none in both (Derrick, 2026-11-29).
+
+Tests: `tests/core/test_deviations.py::TestUnsignedPastInt64`, `tests/core/test_area_review2_coords.py::TestCoords::test_unsigned_labels_past_an_i64`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -83,6 +95,12 @@ Tests: `tests/core/test_deviations.py::TestStepPastU64`.
 A manager reads each coordinate it is given again, and dascore does so for a blank through `model_dump`, which writes a `Fraction` step as text: `get_coord(step=Fraction(1, 1024), shape=(101,))` comes out of `get_coord_manager` with the step `'1/1024'`, a string, and an id hashed from it. daso3 keeps the `Fraction`.
 
 Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction_step`.
+
+### A blank's step of a pair of Fractions is held as their quotient
+
+`get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). daso3 holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (Derrick, 2026-11-29).
+
+Test: `tests/core/test_deviations.py::TestManager::test_blank_holds_a_pair_step_as_its_quotient`.
 
 ### An unknown private name says so
 
@@ -316,6 +334,12 @@ Test: `tests/io/test_segy.py::TestWarnings::test_update_order`.
 The warnings daso3's engine raises while it indexes a file natively, such as a coordinate of more segments than `dascore.config.max_index_runs`, are held by the engine and issued at the next call into it, not during the update as dascore issues them. The messages, their categories and their order are dascore's, at one thread or many; only a `catch_warnings` block around the update alone misses them.
 
 Test: `tests/core/test_deviations.py::TestUpdateWarnings`.
+
+### An update writes its sources 2,000 at a time
+
+An update scans and writes its new and changed sources 2,000 at a time, in the order its walk lists them, so it holds no more than a batch of records; dascore's scans them all, then writes them at once. An update raising partway (`update(paths=["a", "b"], on_error="raise")`, with 2,000 new files in `a` and an unreadable one in `b`) leaves the 2,000 in the index, and the next update scans only the rest, where dascore's leaves none of them. Each batch plans its attrs' units against what earlier batches wrote: with every file in `a` stating a `resolution` of 1 s and one in `b` stating 1 m, daso3 indexes the seconds and skips the metres ("Attr 'resolution' has units 'm' incompatible with the indexed units 's'; skipping these values in the index."), where dascore, planning over the whole update, indexes the metres and skips the seconds. Updates of 2,000 sources or fewer agree, as do units met in separate updates. Matching dascore would mean holding a whole update's records before writing them (Derrick, 2026-11-29).
+
+Test: `tests/core/test_deviations.py::TestUpdateBatches`.
 
 ## Readers
 

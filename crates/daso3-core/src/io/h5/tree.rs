@@ -253,6 +253,11 @@ impl File {
             _ => None,
         };
         let shape = ds.shape().to_vec();
+        // libhdf5 refuses a dataspace whose dimension exceeds its maximum
+        let maxima = ds.max_dims().unwrap_or_default();
+        if shape.iter().zip(maxima).any(|(n, max)| n > max) {
+            return Err(Decline::new("a dimension past its maximum"));
+        }
         // a version 4 layout states the element size as a last dim
         let chunks = ds
             .chunks()
@@ -280,5 +285,24 @@ impl File {
             attrs,
             attrs_ordered: flags.attrs_ordered,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::io::h5::File;
+
+    #[test]
+    fn a_dimension_past_its_maximum_declines() {
+        // a fuzzer's dataspace of 4 x 297,633,323,860 x 30 whose second
+        // maximum is 5, which libhdf5 refuses to open
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/h5simple_channels.h5"
+        );
+        let file = File::open(std::path::Path::new(path)).unwrap().unwrap();
+        let refused = file.obj("/data").err().map(|e| e.0);
+        assert_eq!(refused.as_deref(), Some("a dimension past its maximum"));
+        assert!(file.obj("/time").unwrap().is_some());
     }
 }

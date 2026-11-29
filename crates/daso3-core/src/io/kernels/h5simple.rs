@@ -256,6 +256,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             .clone())
     };
     let data_shape = shape(&data)?;
+    super::holds(file, &data)?;
     let dims = match dims.as_ref().map(stated_dims).transpose()?.flatten() {
         Some(dims) => dims,
         None => guessed(&data_shape, &shape(&time)?, &others)?,

@@ -971,9 +971,11 @@ mod tests {
 
     #[test]
     fn native_bytes_are_read_in_place() {
+        // aligned for their type, as an allocator gives them outside Miri
         let held = buffer(&1.5f32.to_le_bytes());
         let column = Column::from_bytes(&DType::Float(FloatTy::F32), false, &held).unwrap();
-        assert!(Arc::ptr_eq(column.layout().0, &held));
+        let aligned = held.bytes().as_ptr().align_offset(4) == 0;
+        assert!(!aligned || Arc::ptr_eq(column.layout().0, &held));
         assert_eq!(column.get(0).as_f64(), 1.5);
     }
 
@@ -1103,5 +1105,18 @@ mod tests {
         let (buffer, _, _) = view.layout();
         assert_eq!(Arc::strong_count(buffer), 1);
         assert!(owned_bytes() >= 8000);
+    }
+
+    #[test]
+    fn a_stretch_of_values_keeps_its_bytes_in_place() {
+        let whole = Column::i64s(vec![0, 1, 2, 3, 4]);
+        let held = whole.window(1, 1, 3).contiguous();
+        assert_eq!(
+            held.bytes().as_ptr(),
+            whole.layout().0.bytes()[8..].as_ptr()
+        );
+        drop(whole);
+        let read = Column::from_bytes(&DType::I64, false, &held).unwrap();
+        assert_eq!(read, Column::i64s(vec![1, 2, 3]));
     }
 }

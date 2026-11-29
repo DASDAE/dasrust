@@ -1323,15 +1323,15 @@ impl Coord {
         Coord::twin(slf)?.call_method0("_run_records")
     }
 
-    /// The facts the coordinate's display states, as the twin states them.
+    /// The facts the coordinate's display states, as its printed twin's.
     fn _repr_fields<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        Coord::twin(slf)?.call_method0("_repr_fields")
+        view::shown_of(slf.as_any())?.call_method0("_repr_fields")
     }
 
-    /// The colour the coordinate's display takes, as the twin's.
+    /// The colour the coordinate's display takes, as its printed twin's.
     #[getter]
     fn _rich_style<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        Coord::twin(slf)?.getattr("_rich_style")
+        view::shown_of(slf.as_any())?.getattr("_rich_style")
     }
 
     fn _get_index_values<'py>(
@@ -1455,7 +1455,7 @@ impl Coord {
     }
 
     fn __rich__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        Coord::twin(slf)?.call_method0("__rich__")
+        view::shown_of(slf.as_any())?.call_method0("__rich__")
     }
 
     fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {

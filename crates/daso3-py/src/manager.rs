@@ -372,22 +372,43 @@ impl Manager {
     /// The dascore manager holding these coordinates' twins, not validated
     /// again, built once.
     fn twin<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        slf.get()
+            .twin
+            .get(slf.py(), || Manager::twin_by(slf, view::twin_of))
+    }
+
+    /// The twin dascore prints: of the coordinates' printed twins.
+    fn shown<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
-        slf.get().twin.get(py, || {
-            let this = slf.get();
-            let coords = PyDict::new(py);
-            for (entry, coord) in this.inner.entries.iter().zip(&this.coords) {
-                coords.set_item(&entry.name, view::twin_of(coord.bind(py))?)?;
-            }
-            let kwargs = [
-                ("dims", this.dims(py)?.into_any()),
-                ("scalar", obj(py, this.inner.scalar)?),
-                ("coord_map", frozen(coords)?),
-                ("dim_map", this.dim_map(py)?.into_bound(py)),
-            ];
-            let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
-            crate::py::call_kw(&class.getattr("model_construct")?, (), &kwargs)
-        })
+        if slf
+            .get()
+            .coords
+            .iter()
+            .any(|c| view::past_int64(c.bind(py)))
+        {
+            return Manager::twin_by(slf, view::shown_of);
+        }
+        Manager::twin(slf)
+    }
+
+    /// A dascore manager holding what `each` makes of each coordinate.
+    fn twin_by<'py>(
+        slf: &Bound<'py, Self>,
+        each: fn(&Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let (py, this) = (slf.py(), slf.get());
+        let coords = PyDict::new(py);
+        for (entry, coord) in this.inner.entries.iter().zip(&this.coords) {
+            coords.set_item(&entry.name, each(coord.bind(py))?)?;
+        }
+        let kwargs = [
+            ("dims", this.dims(py)?.into_any()),
+            ("scalar", obj(py, this.inner.scalar)?),
+            ("coord_map", frozen(coords)?),
+            ("dim_map", this.dim_map(py)?.into_bound(py)),
+        ];
+        let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
+        crate::py::call_kw(&class.getattr("model_construct")?, (), &kwargs)
     }
 }
 
@@ -936,11 +957,11 @@ impl Manager {
 
     #[pyo3(signature = (depth=0))]
     fn _repr_section<'py>(slf: &Bound<'py, Self>, depth: usize) -> PyResult<Bound<'py, PyAny>> {
-        Manager::twin(slf)?.call_method1("_repr_section", (depth,))
+        Manager::shown(slf)?.call_method1("_repr_section", (depth,))
     }
 
     fn __rich__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        Manager::twin(slf)?.call_method0("__rich__")
+        Manager::shown(slf)?.call_method0("__rich__")
     }
 
     fn __str__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyString>> {

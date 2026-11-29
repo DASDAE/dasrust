@@ -98,6 +98,27 @@ class TestEdited:
         both(lambda dc: dc.read(path))
 
 
+class TestStatedSizes:
+    """Sizes a file states but does not hold are dascore's to read."""
+
+    def test_unwritten_channels_past_the_file(self, tmp_path):
+        """2**16 channels, none of them written: 786 MB of data a 392 KB
+        file could not hold, so no labels are made for them natively.
+        """
+
+        def unwritten(h5):
+            rows = h5["raw_data"].shape[1]
+            del h5["raw_data"]
+            chunked = {"chunks": (1, rows), "maxshape": (None, None)}
+            h5.create_dataset("raw_data", (1 << 16, rows), "f8", **chunked)
+            first = int(h5.attrs["channel_start"])
+            h5.attrs["channel_end"] = np.int64(first + (1 << 16))
+
+        path = edited(tmp_path, NAME, unwritten)
+        decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
+        assert not decoded
+
+
 class TestFill:
     """Windows of the stored data read as dascore's, natively."""
 

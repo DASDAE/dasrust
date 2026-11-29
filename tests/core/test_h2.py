@@ -587,18 +587,80 @@ class TestDatetimeEnds:
 class TestLogged:
     """The scope items Derrick left out, as they stand (docs/deviations.md)."""
 
-    def test_float16_coordinates_hold_values_only(self):
-        """A float16 coordinate holds its values; selecting on it is refused."""
-        coord = daso3.get_coord(data=np.arange(5, dtype="float16"))
-        assert coord.values.dtype == np.float16 and len(coord.data_id) == 32
-        with pytest.raises(NotImplementedError, match="float16 support values"):
-            coord.select((1, 3))
+    @pytest.mark.parametrize(
+        ("labels", "named", "kept", "refused"),
+        [
+            (
+                np.arange(5, dtype="float16"),
+                "float16",
+                [slice(1, 2), [3, 1]],
+                [0, [0], [0, 0], np.array([True, False, False, False, False])],
+            ),
+            (
+                np.array([b"ab"], dtype="V2"),
+                r"\|V2",
+                [slice(None), slice(None, None, -1)],
+                [0, [0], [0, 0], np.array([True])],
+            ),
+        ],
+        ids=["float16", "void"],
+    )
+    def test_opaque_coordinates_hold_values_only(self, labels, named, kept, refused):
+        """A float16 or void coordinate holds its values, id, slices and
+        takes of several positions, and compares as dascore's; sorting,
+        selecting, and an index or take of one position or a repeated one
+        are refused.
+        """
+        coord = daso3.get_coord(data=labels)
+        assert coord.values.dtype == labels.dtype and len(coord.data_id) == 32
+        for key in kept:
+            assert coord[key].values.tolist() == labels[key].tolist()
+        both(lambda dc: dc.get_coord(data=labels) == dc.get_coord(data=labels))
+        calls = [coord.sort, lambda: coord.select((1, 3))]
+        for compute in [*calls, *(lambda k=k: coord[k] for k in refused)]:
+            with pytest.raises(NotImplementedError, match=f"{named} support values"):
+                compute()
 
     def test_float128_scalars_refused(self):
         """A float128 number is not read."""
         ends = (np.float128(x) for x in (0, 5, 1))
         with pytest.raises(TypeError, match="float128 scalars"):
             daso3.get_coord(**dict(zip(("start", "stop", "step"), ends, strict=True)))
+
+    @pytest.mark.filterwarnings("ignore:Casting complex values")
+    def test_complex_coordinates_hold_values_only(self):
+        """A complex coordinate holds its values and id as dascore's does;
+        computing with it is refused, where dascore computes.
+        """
+        labels = np.array([1 + 1j, 2, 3 - 1j, 5])
+
+        def held(dc):
+            coord = dc.get_coord(data=labels)
+            return coord.values, coord[1:].values, coord[1:].data_id
+
+        both(held)
+        theirs, ours = dascore.get_coord(data=labels), daso3.get_coord(data=labels)
+        assert theirs.min() == 1 + 1j and len(theirs.select((1, 2))[0]) == 2
+        for compute in (ours.min, ours.sort, lambda: ours.select((1, 2))):
+            with pytest.raises(NotImplementedError, match="complex128 support values"):
+                compute()
+
+    @pytest.mark.filterwarnings("ignore:Casting complex values")
+    @pytest.mark.parametrize(
+        "labels",
+        [
+            np.array([0, 1, 2, 4], dtype="float16"),
+            np.array([0, 1, 2, 4], dtype="longdouble"),
+            np.array([1 + 1j, 2, 3 - 1j, 5]),
+        ],
+        ids=["float16", "float128", "complex"],
+    )
+    def test_evenly_spaced_pieces_keep_their_labels(self, labels):
+        """A piece of evenly spaced labels has no step, where dascore's is a grid."""
+        theirs = dascore.get_coord(data=labels)[:3]
+        ours = daso3.get_coord(data=labels)[:3]
+        assert theirs.step == labels[1] - labels[0] and ours.step is None
+        assert theirs.data_id != ours.data_id
 
     def test_merge_coord_managers_is_dascores(self):
         """The dascore helper merges daso3's managers into its own."""

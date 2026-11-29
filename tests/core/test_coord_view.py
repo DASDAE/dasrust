@@ -127,3 +127,21 @@ class TestDascorePatch:
         assert_same(made(dascore), out, lambda: made(dascore), provenance=False)
         coords = out.value.coords
         assert isinstance(coords.coord_map["time"], dascore.core.coords.NumericCoord)
+
+
+class TestPastInt64:
+    """uint64 labels past an int64, which dascore's grids cannot compute."""
+
+    @pytest.mark.parametrize(
+        "labels", [[2**63 + 2, 2**63 + 4, 2**63 + 6], [2**63 - 2, 2**63 - 1, 2**63]]
+    )
+    def test_printed_as_dascores(self, labels):
+        """The coordinate, its manager and a patch print as dascore's."""
+        labels = np.array(labels, dtype="uint64")
+
+        def printed(dc):
+            patch = dc.Patch(data=np.ones(3), coords={"x": labels}, dims=("x",))
+            coord = patch.get_coord("x")
+            return repr(coord), str(coord), repr(patch.coords), str(patch)
+
+        both(printed)

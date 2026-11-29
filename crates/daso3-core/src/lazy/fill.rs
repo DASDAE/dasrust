@@ -419,7 +419,6 @@ fn serve<H: Host>(
     let mut placed = vec![false; task.reads.len()];
     let mut place = |i: usize, array: Strided<'_>| -> Result<(), Error> {
         let read = &task.reads[i];
-        placed[i] = true;
         let lengths: Vec<usize> = read.windows.iter().map(|(a, z)| (z - a) as usize).collect();
         if array.shape != lengths.as_slice() || array.strides.len() != lengths.len() {
             let msg = format!(
@@ -438,6 +437,7 @@ fn serve<H: Host>(
         // SAFETY: the host's array has the window's shape and strides, and
         // the member's box is inside the output.
         unsafe { copy_box(&piece, array.ptr, &strides, None, dest, layout) };
+        placed[i] = true;
         Ok(())
     };
     host.read(task, &mut place)?;

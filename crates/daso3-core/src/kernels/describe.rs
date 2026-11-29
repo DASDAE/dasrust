@@ -377,3 +377,30 @@ pub fn magnitudes<T: Sample>(values: &[Complex<T>], out: &mut [T], f: fn(T) -> T
     }
     run(values, out, f)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fused_magnitudes_are_the_plain_ones() {
+        let values: Vec<Complex<f64>> = (0..300)
+            .map(|k| Complex::new(k as f64 * 0.37 - 50.0, (k % 7) as f64 * 1.3 - 4.0))
+            .collect();
+        let mut out = vec![0.0; values.len()];
+        magnitudes(&values, &mut out, |m| m * m);
+        let plain: Vec<f64> = values
+            .iter()
+            .map(|&c| magnitude(c))
+            .map(|m| m * m)
+            .collect();
+        assert_eq!(out, plain);
+        let mut exact = [1.0; 2];
+        magnitudes(
+            &[Complex::new(3.0, -4.0), Complex::new(0.0, 0.0)],
+            &mut exact,
+            |m| m,
+        );
+        assert_eq!(exact, [5.0, 0.0]);
+    }
+}

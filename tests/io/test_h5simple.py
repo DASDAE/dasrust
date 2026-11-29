@@ -12,6 +12,8 @@ against dascore; native where the kernel reads the file, dascore's
 results where it declines.
 """
 
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
@@ -23,6 +25,7 @@ from h5edits import edited, rechunk, replace, set_attr, truncated
 from parity import alike, counted, directory
 
 ONE, TWO = "h5_simple_1.h5", "h5_simple_2.h5"
+FUZZ = Path(__file__).parents[1] / "data" / "fuzz"
 REGISTRY = [ONE, TWO]
 
 
@@ -162,6 +165,47 @@ class TestEdited:
         decoded, read = counted(lambda: both(lambda dc: dc.scan(path)))
         assert (decoded, read) == (0, 0)
         both(lambda dc: dc.read(path))
+
+
+class TestStatedSizes:
+    """Sizes a file states but does not hold are dascore's to read."""
+
+    def test_a_dimension_past_its_maximum(self):
+        """A dataspace whose dimension exceeds its stated maximum, which
+        libhdf5 refuses to open (a fuzzer's file), so dascore's reader
+        finds no data node.
+        """
+        path = FUZZ / "h5simple_channels.h5"
+        with pytest.warns(UserWarning, match="exactly one data node"):
+            decoded, _ = counted(lambda: daso3.scan(path))
+        assert not decoded
+
+    def test_unwritten_channels_past_the_file(self, tmp_path):
+        """2**16 channels, none of them written: 31 MB of data a 6 KB file
+        could not hold, so no labels are made for them natively.
+        """
+        path = tmp_path / "unwritten.h5"
+        with h5py.File(path, "w") as h5:
+            shape, chunks = (4, 1 << 16, 30), (1, 1, 30)
+            h5.create_dataset("data", shape, "f4", chunks=chunks, maxshape=(None,) * 3)
+            h5["time"] = 1.7e9 + np.arange(30) / 50
+            h5["distance"] = np.arange(4.0)
+            h5.attrs["dims"] = "distance,channel,time"
+        decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
+        assert not decoded
+
+    def test_compressed_channels_within_the_file(self, tmp_path):
+        """2**22 channels of zeros in one gzip chunk: a 16 KB file holding
+        every sample, read natively.
+        """
+        path = tmp_path / "zeros.h5"
+        with h5py.File(path, "w") as h5:
+            zeros = np.zeros((1 << 22, 2), "u1")
+            h5.create_dataset("data", data=zeros, compression="gzip")
+            h5["time"] = 1.7e9 + np.arange(2) / 50
+            h5.attrs["dims"] = "channel,time"
+        decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
+        assert decoded
 
 
 class TestFill:

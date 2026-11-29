@@ -5,7 +5,7 @@ use std::path::Path;
 
 use hdf5_reader::{Hdf5File, OpenOptions};
 
-use super::{Decline, File, Result};
+use super::{Decline, File, INFLATE, Result};
 use crate::io::file::read_exact_at;
 
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
@@ -31,16 +31,22 @@ pub fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
 /// from the file; declined where libhdf5 would refuse it or this cannot be
 /// sure it reads what libhdf5 would.
 pub fn opened(path: &Path, size: u64, whole: Option<Vec<u8>>) -> Result<Hdf5File> {
+    // a whole dataset read past what the file could hold makes values it
+    // does not hold (fill values of unwritten storage), and is declined
+    let options = OpenOptions {
+        max_read_bytes: usize::try_from(size.saturating_mul(INFLATE)).unwrap_or(usize::MAX),
+        ..OpenOptions::default()
+    };
     let h5 = match whole {
         // a file this small holds few chunks to keep decoded
         Some(bytes) => Hdf5File::from_vec_with_options(
             bytes,
             OpenOptions {
                 chunk_cache_slots: 16,
-                ..OpenOptions::default()
+                ..options
             },
         )?,
-        None => Hdf5File::open(path)?,
+        None => Hdf5File::open_with_options(path, options)?,
     };
     let sb = h5.superblock();
     if size < sb.base_address.saturating_add(sb.eof_address) {

@@ -1225,3 +1225,26 @@ fn detrend<T: Sample>(x: ArrayView1<'_, T>, mut out: ArrayViewMut1<'_, T>) {
         *o = T::narrow(v - (mean + slope * (i as f64 - middle)));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ndarray::{Array1, s};
+
+    use super::*;
+
+    #[test]
+    fn contiguous_extremes_are_the_strided_ones() {
+        // three blocks of RUNNING and a rest holding the largest; NaN skipped
+        let mut values: Vec<f64> = (0..100).map(|k| ((k * 37) % 100) as f64).collect();
+        values[0] = f64::NAN;
+        values[98] = 200.0;
+        let plain = ArrayView1::from(&values);
+        let spread: Array1<f64> = values.iter().flat_map(|&v| [v, -1.0]).collect();
+        let strided = spread.slice(s![..;2]);
+        assert_eq!(Extreme::Max.of(plain), 200.0);
+        assert_eq!(Extreme::Min.of(plain), 1.0);
+        for extreme in [Extreme::Max, Extreme::Min] {
+            assert_eq!(extreme.of(plain), extreme.of(strided), "{extreme:?}");
+        }
+    }
+}

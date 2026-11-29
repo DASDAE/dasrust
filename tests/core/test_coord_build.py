@@ -36,6 +36,8 @@ class TestKnownCases:
             {"shape": (3,), "start": 1, "dtype": "int32"},
             {"data": np.array([1.0, 2.0, 4.0], dtype=">f8")},
             {"from_labels": np.array([3, 1, 2], dtype="i2"), "units": "m"},
+            {"data": np.array([b"ab", b"cd"], dtype="V2")},
+            {"data": np.array([b"ab", b"cd"], dtype="V2"), "step": 1},
         ],
     )
     def test_case(self, spec):

@@ -353,4 +353,16 @@ mod tests {
         assert!(constant_bytes(Num::PyFloat(1.0), &dt("<f8"), None, &dt("<i8")).is_none());
         assert!(constant_bytes(Num::PyInt(300), &dt("<i1"), None, &dt("<i8")).is_none());
     }
+
+    #[test]
+    fn bools_convert_as_ones_and_zeros() {
+        // np.array([True, False, True]).astype("f8")
+        let plan = Plan::new(&dt("|b1"), None, &dt("<f8")).unwrap();
+        let mut out = [0.0f64; 3];
+        // SAFETY: three bools in, three float64s out.
+        unsafe { plan.run([1u8, 0, 1].as_ptr(), 1, out.as_mut_ptr().cast(), 8, 3) };
+        assert_eq!(out, [1.0, 0.0, 1.0]);
+        let one = constant_bytes(Num::Bool(true), &dt("|b1"), None, &dt("<i2")).unwrap();
+        assert_eq!(one, 1i16.to_le_bytes());
+    }
 }

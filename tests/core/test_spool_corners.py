@@ -135,11 +135,14 @@ FAMILIES = {
 
 
 def _shown(spool):
-    """A spool's envelopes, float32 as float64 (deviations.md), and shapes."""
+    """
+    A spool's envelopes, float32 as float64 (deviations.md), and its
+    patches' data and coordinates (their ids name each library's folder).
+    """
     frame = spool.get_contents()
     frame = frame[[c for c in frame.columns if c.endswith(("_min", "_max", "_step"))]]
     frame = frame.astype({c: "float64" for c in frame if frame[c].dtype == "float32"})
-    return frame, [patch.shape for patch in spool]
+    return frame, [(np.asarray(patch.data), patch.coords) for patch in spool]
 
 
 PCT = dascore.units.percent

@@ -18,7 +18,7 @@ use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, dascore, warn_with};
-use crate::py::{Maybe, none};
+use crate::py::{Maybe, coord_map, none};
 
 /// Members merged along the plan's dimension, as dascore's assembler
 /// merges them: the first member's units, its axes' order, the data laid
@@ -297,12 +297,7 @@ pub(super) fn concatenated<'py>(
     // the other coordinates: equal, or a rider every member states alike
     let mut names: Vec<String> = vec![];
     for p in &patches {
-        for k in p
-            .getattr("coords")?
-            .getattr("coord_map")?
-            .call_method0("keys")?
-            .try_iter()?
-        {
+        for k in coord_map(p)?.call_method0("keys")?.try_iter()? {
             let k: String = k?.extract()?;
             if k != dim && !names.contains(&k) {
                 names.push(k);
@@ -314,19 +309,13 @@ pub(super) fn concatenated<'py>(
     for name in &names {
         let holders: Vec<&Bound<'py, PyAny>> = patches
             .iter()
-            .filter(|p| {
-                p.getattr("coords")
-                    .and_then(|c| c.getattr("coord_map"))
-                    .and_then(|m| m.contains(name))
-                    .unwrap_or(false)
-            })
+            .filter(|p| coord_map(p).and_then(|m| m.contains(name)).unwrap_or(false))
             .collect();
         let dim_of = |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
             p.getattr("coords")?.getattr("dim_map")?.get_item(name)
         };
-        let coord_of = |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-            p.getattr("coords")?.getattr("coord_map")?.get_item(name)
-        };
+        let coord_of =
+            |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> { coord_map(p)?.get_item(name) };
         let cdims = dim_of(holders[0])?;
         let mut bad = false;
         for h in &holders {
@@ -349,10 +338,7 @@ pub(super) fn concatenated<'py>(
             continue;
         }
         // one every holder states alike rides along on the first member
-        let first_holds = patches[0]
-            .getattr("coords")?
-            .getattr("coord_map")?
-            .contains(name)?;
+        let first_holds = coord_map(&patches[0])?.contains(name)?;
         if !cdims.contains(dim)? && holders.len() != patches.len() && !first_holds {
             let update = PyDict::new(py);
             update.set_item(name, (&cdims, coord_of(holders[0])?))?;

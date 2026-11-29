@@ -5,8 +5,9 @@ An AST pass over the installed dascore follows, within each function,
 `._source` and the local names assigned from it, and collects every
 attribute read on one. dascore's own guard checks what it reads on
 coordinates, managers, lazy arrays and spools against its interfaces, and
-`tests/core/test_p5.py` that daso3's classes give every member those state;
-no interface states a data source, so this guard keeps its names.
+`tests/core/test_dascore_interfaces.py` that daso3's classes give every
+member those state; no interface states a data source, so this guard keeps
+its names.
 """
 
 import ast

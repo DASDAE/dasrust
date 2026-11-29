@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from boundary import both
-from core.test_dev_fixes import _shown
+from core.test_replan_after_selection import _shown
 
 
 class TestTinySampleCount:

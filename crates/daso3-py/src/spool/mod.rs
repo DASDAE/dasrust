@@ -163,10 +163,11 @@ type Outputs = (
 
 #[pymethods]
 impl State {
-    /// The selections as dascore holds them, which `Spool.io` reads.
+    /// The selections as dascore holds them, which `Spool.io` reads: a
+    /// tuple of its own, so nothing done to it reaches the state.
     #[getter(residuals)]
     fn residuals_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        self.residuals_py(py)
+        residuals::as_tuple(py, &self.residuals)
     }
 
     /// What the state holds by a reference of its own, its source among
@@ -174,8 +175,7 @@ impl State {
     /// (the resolver) the collector would count once for each of them, so
     /// it is left out.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        // the erased values the residuals hold are shared with other
-        // states, so only this state's own tuple of them is visited
+        residuals::visit(&visit, self.residuals.sole_values())?;
         visit.call(self.residuals_py.get())?;
         visit.call(self.frame.get())?;
         self.source.traverse(&visit)?;
@@ -223,17 +223,13 @@ impl State {
     }
 
     /// The selections as dascore takes them: `(coords, samples, relative)`
-    /// per selection.
-    pub fn residuals_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        if let Some(t) = self.residuals_py.get() {
-            return Ok(t.bind(py).clone());
+    /// per selection, made once and only given to dascore's reads.
+    pub fn residuals_py<'a, 'py>(&'a self, py: Python<'py>) -> PyResult<&'a Bound<'py, PyTuple>> {
+        if self.residuals_py.get().is_none() {
+            let made = residuals::as_tuple(py, &self.residuals)?.unbind();
+            let _ = self.residuals_py.set(made);
         }
-        let made = residuals::as_tuple(py, &self.residuals)?;
-        Ok(self
-            .residuals_py
-            .get_or_init(|| made.unbind())
-            .bind(py)
-            .clone())
+        Ok(self.residuals_py.get().expect("the tuple made").bind(py))
     }
 
     /// The failure a selector left for the rows, raised now.

@@ -4,8 +4,10 @@ map, get_patch_names, the gap and coverage reports, union, equality and
 pickling.
 """
 
+import gc
 import pickle
 import re
+import weakref
 from contextlib import closing
 
 import dascore
@@ -308,6 +310,16 @@ class TestPickle:
         back = pickle.loads(pickle.dumps(spool))
         assert_same(run(_shown, spool), run(_shown, back))
 
+    def test_a_reduction_is_its_own(self):
+        """What a pickle is made of can be changed without changing the
+        spool it was made from.
+        """
+        spool = _joined(daso3).select(time=(1, 4), samples=True)
+        shape = spool[0].shape
+        _, args, _ = spool.__reduce__()
+        args[3][0][0]["time"] = (5, 7)
+        assert spool[0].shape == spool.select(station="S1")[0].shape == shape
+
     def test_split_member_carries_its_rows(self, tmp_path):
         """A member of a split pickles none of the other members' rows."""
         spool = build_spool(daso3, {**spool_case(3), "where": "directory"}, tmp_path)
@@ -315,6 +327,16 @@ class TestPickle:
         whole = len(pickle.dumps(spool[np.arange(len(spool))]))
         assert len(members) > 2
         assert max(len(pickle.dumps(x)) for x in members) < whole
+
+
+class _Stated(tuple):
+    """A pair stating magnitudes, as dascore's canonical ranges do."""
+
+    magnitudes = (1.0, 2.0)
+
+
+class _Bound(int):
+    """A sample bound that can refer to the spool selected with it."""
 
 
 class TestSelectorFlags:
@@ -343,6 +365,7 @@ class TestSelectorFlags:
             "S1",
             get_quantity("1 m"),
             _canonical_range((get_quantity("1 m"), None)),
+            _Stated((0, 1)),
         ],
     )
     def test_flags(self, value):
@@ -352,6 +375,22 @@ class TestSelectorFlags:
             _is_reader_hintable(value),
             plain,
         )
+
+
+class TestCollected:
+    """A spool held only through its own selection's values is collected."""
+
+    @pytest.mark.parametrize("samples", [True, False])
+    def test_selection_value_refers_to_its_spool(self, samples):
+        """The collector sees the values a spool's selections hold."""
+        low = _Bound(1)
+        spool = _joined(daso3).select(time=(low, None), samples=samples)
+        low.spool = spool
+        spool[0]
+        held = weakref.ref(spool)
+        del spool, low
+        gc.collect()
+        assert held() is None
 
 
 class TestChunk:

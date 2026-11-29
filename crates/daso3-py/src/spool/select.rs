@@ -658,22 +658,10 @@ fn selected<'py>(
             );
             return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
-        let (mut sel, mut flags) = (vec![], vec![]);
-        for (k, v) in coords.iter() {
-            sel.push((
-                Arc::from(k.extract::<String>()?.as_str()),
-                sample_sel(py, &v)?,
-            ));
-            flags.push(bare(&v)?);
-        }
-        spec.log.push(Selection {
-            coords: sel,
-            samples: true,
-            relative,
-            bare: flags,
-        });
-        let added = residual(py, &coords.copy()?, true, relative)?;
-        let residuals = s.residuals.then(&Residuals::new(vec![added]));
+        // the envelopes follow a sample range as the hints read it
+        let (sel, given) = residual(py, &coords, true, relative)?;
+        spec.log.push(sel.clone());
+        let residuals = s.residuals.then(&Residuals::new(vec![(sel, given)]));
         let out = s.narrowed(py, spec, residuals);
         return spool_of(spool, out);
     }
@@ -722,7 +710,7 @@ fn selected<'py>(
             relative: true,
             bare: flags,
         });
-        let added = residual(py, &coords.copy()?, false, true)?;
+        let added = residual(py, &coords, false, true)?;
         let residuals = s.residuals.then(&Residuals::new(vec![added]));
         let mut out = s.narrowed(py, spec, residuals);
         if let Some(e) = failed {

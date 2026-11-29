@@ -18,7 +18,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use super::chunk::Planned;
 use super::memory::Live;
-use super::residuals::{merge_of, residuals_of};
+use super::residuals::{as_tuple, merge_dict, merge_of, residuals_of};
 use super::union::Union;
 use super::{Source, State, state};
 use daso3_core::assemble;
@@ -125,7 +125,10 @@ fn source<'py>(
             let kept = planned.plan.kept(&wanted);
             let parent = nested(py, cls, planned.parent.get(), &kept.rows)?;
             let plan = PyBytes::new(py, &kept.encode());
-            let (merge, outer) = (planned.merge_py(py)?, planned.outer_py(py)?);
+            // the pickle's own tuple and dict, which nothing done to them
+            // brings back to the plan
+            let merge = merge_dict(py, planned.merge.as_ref())?;
+            let outer = as_tuple(py, &planned.outer)?;
             let pending = s.pending.as_ref().map(|p| p.as_tuple(py)).transpose()?;
             let windows = planned.windows.clone();
             let stamps = planned.stamps.clone();
@@ -195,7 +198,7 @@ fn nested<'py>(
         py,
         [
             rows(py, &held)?.into_any(),
-            held.residuals_py(py)?.into_any(),
+            as_tuple(py, &held.residuals)?.into_any(),
             source(py, cls, &held, true)?,
         ],
     )
@@ -221,7 +224,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
         &cls,
         "rows",
         rows(py, s)?,
-        s.residuals_py(py)?,
+        as_tuple(py, &s.residuals)?,
         source(py, &cls, s, false)?,
     );
     reduced(spool, args.into_pyobject(py)?.into_any())

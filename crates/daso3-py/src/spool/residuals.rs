@@ -10,6 +10,9 @@ use daso3_core::catalog::replay::{Sel, Selection};
 use daso3_core::catalog::residual::{Given, Residuals};
 use daso3_core::plan::chunk::Conflict;
 use daso3_core::values::Erased;
+use pyo3::PyTraverseError;
+use pyo3::exceptions::PyAttributeError;
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 
@@ -63,15 +66,33 @@ pub fn residual(
     Ok((sel, given))
 }
 
+/// The values the core holds for the bindings, shown to the collector: a
+/// holder passes those it alone holds (`sole_values`), so no reference is
+/// counted twice. A value that is no Python object is skipped.
+pub fn visit(visit: &PyVisit<'_>, values: Vec<&Erased>) -> Result<(), PyTraverseError> {
+    for v in values {
+        if let Some(obj) = v.downcast_ref::<Py<PyAny>>() {
+            visit.call(obj)?;
+        }
+    }
+    Ok(())
+}
+
 /// What a selection's rules read of one coordinate's selector: whether a
 /// reader may be told it (`_is_reader_hintable`: a tuple whose bounds bear
-/// no units), and whether it is one plain value range besides (`is_range`:
-/// two of them). Exported so tests compare it with dascore's own.
+/// no units), and whether it is one plain value range besides
+/// (`_value_residuals_on`: two of them, stating no `magnitudes`). Exported
+/// so tests compare it with dascore's own.
 #[pyfunction]
 pub fn selector_flags(value: &Bound<'_, PyAny>) -> PyResult<(bool, bool)> {
     let hintable = bare(value)?;
     let pair = value.is_instance_of::<PyTuple>() && value.len()? == 2;
-    Ok((hintable, pair && hintable))
+    let magnitudes = match value.getattr("magnitudes") {
+        Ok(m) => !m.is_none(),
+        Err(e) if e.is_instance_of::<PyAttributeError>(value.py()) => false,
+        Err(e) => return Err(e),
+    };
+    Ok((hintable, pair && hintable && !magnitudes))
 }
 
 /// Selections from dascore's tuple of them.

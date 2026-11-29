@@ -2,8 +2,6 @@
 //! given are filled, planned as chunk plans (each stretch on its first
 //! row's grid); its outputs load as dascore's `fill_on_grid` fills them.
 
-use std::sync::OnceLock;
-
 use daso3_core::assemble::Merge;
 use daso3_core::plan::chunk::{Conflict, Stretch};
 use pyo3::PyTraverseError;
@@ -88,7 +86,6 @@ pub fn spool_fill_gaps<'py>(
                     max_shift,
                     fill: Some(erased(&value)),
                 },
-                held: OnceLock::new(),
             },
         )?),
     };
@@ -127,30 +124,20 @@ pub struct Pending {
     pub origin: Py<PyAny>,
     pub dim: String,
     pub merge: Merge,
-    /// The merge's options as dascore takes them, made once.
-    held: OnceLock<Py<PyDict>>,
 }
 
 #[pymethods]
 impl Pending {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        // the merge's erased values are shared; only this fill's own dict
-        // of them is visited
         visit.call(&self.origin)?;
-        visit.call(self.held.get())
+        super::residuals::visit(&visit, self.merge.sole_values())
     }
 }
 
 impl Pending {
     /// As a pickle holds it.
     pub fn as_tuple<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let merge = match self.held.get() {
-            Some(d) => d.bind(py).clone(),
-            None => {
-                let made = merge_dict(py, Some(&self.merge))?;
-                self.held.get_or_init(|| made.unbind()).bind(py).clone()
-            }
-        };
+        let merge = merge_dict(py, Some(&self.merge))?;
         let items = [
             self.origin.bind(py).clone(),
             pyo3::types::PyString::new(py, &self.dim).into_any(),
@@ -169,7 +156,6 @@ impl Pending {
             dim: given.get_item(1)?.extract()?,
             merge: merge_of(&given.get_item(2)?.cast_into::<PyDict>()?)?
                 .expect("a fill's merge options"),
-            held: OnceLock::new(),
         }))
     }
 }

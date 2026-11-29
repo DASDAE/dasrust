@@ -54,7 +54,7 @@ pub fn patch<'py>(
         );
     };
     let (trim, exact_residuals) = if s.residuals.is_empty() {
-        (PyDict::new(py), s.residuals_py(py)?.into_any())
+        (PyDict::new(py), s.residuals_py(py)?.clone().into_any())
     } else {
         hints(py, s, rel, i)?
     };

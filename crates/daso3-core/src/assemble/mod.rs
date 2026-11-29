@@ -74,6 +74,15 @@ pub struct Merge {
     pub fill: Option<Erased>,
 }
 
+impl Merge {
+    /// The values only these options hold (`Residuals::sole_values`).
+    pub fn sole_values(&self) -> Vec<&Erased> {
+        let held = [&self.tolerance, &self.fill];
+        let sole = |v: &&Erased| Arc::strong_count(v) == 1;
+        held.into_iter().flatten().filter(sole).collect()
+    }
+}
+
 /// A member's range along one of its row's dimensions, as a read takes it
 /// for a hint or a load trims to: its ends, and whether ticks are
 /// absolute times (None for numbers and text).

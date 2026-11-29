@@ -59,6 +59,23 @@ impl Residuals {
         self.log.iter().zip(self.given.iter().map(Vec::as_slice))
     }
 
+    /// The values these selections alone hold: none where the selections
+    /// are shared with another holder, and of the rest those no other
+    /// selections share. A holder that shows the collector these shows it
+    /// each reference once, and never one it does not own.
+    pub fn sole_values(&self) -> Vec<&Erased> {
+        if Arc::strong_count(&self.given) != 1 {
+            return vec![];
+        }
+        let sole = |v: &&Erased| Arc::strong_count(v) == 1;
+        self.given
+            .iter()
+            .flatten()
+            .map(|g| &g.value)
+            .filter(sole)
+            .collect()
+    }
+
     /// These selections, then `more`'s.
     pub fn then(&self, more: &Residuals) -> Residuals {
         let mut items: Vec<(Selection, Vec<Given>)> = vec![];
@@ -89,8 +106,8 @@ impl Residuals {
     /// Whether every selection is one plain value range on `name`, which a
     /// row's trim can stand for (`_value_residuals_on`): no sample or
     /// relative selection, none naming another coordinate, and each a
-    /// `(start, stop)` tuple whose bounds bear no units. None is, trivially,
-    /// where there are none.
+    /// `(start, stop)` tuple whose bounds bear no units. An empty log
+    /// satisfies this.
     pub fn value_ranges_on(&self, name: &str) -> bool {
         self.iter().all(|(s, given)| {
             if s.samples || s.relative || s.coords.iter().any(|(n, _)| &**n != name) {
@@ -184,6 +201,21 @@ mod tests {
         assert_eq!(both.names().collect::<Vec<_>>(), ["time", "distance"]);
         assert_eq!(both.len(), 2);
         assert!(both.local() && !both.only_on("time") && a.only_on("time"));
+    }
+
+    #[test]
+    fn sole_values_are_those_held_once() {
+        let a = Residuals::new(vec![one(&[("time", true, true)], false, false)]);
+        assert_eq!(a.sole_values().len(), 1);
+        let shared = a.clone();
+        assert!(a.sole_values().is_empty() && shared.sole_values().is_empty());
+        drop(shared);
+        let b = Residuals::new(vec![one(&[("distance", true, true)], false, false)]);
+        let both = a.then(&b);
+        // `a`'s and `b`'s values are shared with `both`; it owns none alone
+        assert!(both.sole_values().is_empty() && a.sole_values().is_empty());
+        drop((a, b));
+        assert_eq!(both.sole_values().len(), 2);
     }
 
     #[test]

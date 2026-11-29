@@ -65,9 +65,11 @@ pub struct Planned {
 #[pymethods]
 impl Planned {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        // the erased values `outer` and `merge` hold are shared, so only
-        // this plan's own Python forms of them are visited
         visit.call(&self.parent)?;
+        residuals::visit(&visit, self.outer.sole_values())?;
+        if let Some(m) = &self.merge {
+            residuals::visit(&visit, m.sole_values())?;
+        }
         visit.call(self.held.0.get())?;
         visit.call(self.held.1.get())
     }
@@ -79,22 +81,26 @@ impl Planned {
         self.merge.as_ref().is_some_and(|m| m.fill.is_some())
     }
 
-    /// `outer` as dascore takes it.
-    pub fn outer_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        if let Some(t) = self.held.0.get() {
-            return Ok(t.bind(py).clone());
+    /// `outer` as dascore takes it, made once and only given to dascore's
+    /// reads.
+    pub fn outer_py<'a, 'py>(&'a self, py: Python<'py>) -> PyResult<&'a Bound<'py, PyTuple>> {
+        if self.held.0.get().is_none() {
+            let _ = self
+                .held
+                .0
+                .set(residuals::as_tuple(py, &self.outer)?.unbind());
         }
-        let made = residuals::as_tuple(py, &self.outer)?;
-        Ok(self.held.0.get_or_init(|| made.unbind()).bind(py).clone())
+        Ok(self.held.0.get().expect("the tuple made").bind(py))
     }
 
-    /// The merge's options as dascore takes them: none for none.
-    pub fn merge_py<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        if let Some(d) = self.held.1.get() {
-            return Ok(d.bind(py).clone());
+    /// The merge's options as dascore takes them, none for none; made once
+    /// and only given to dascore's reads.
+    pub fn merge_py<'a, 'py>(&'a self, py: Python<'py>) -> PyResult<&'a Bound<'py, PyDict>> {
+        if self.held.1.get().is_none() {
+            let made = residuals::merge_dict(py, self.merge.as_ref())?.unbind();
+            let _ = self.held.1.set(made);
         }
-        let made = residuals::merge_dict(py, self.merge.as_ref())?;
-        Ok(self.held.1.get_or_init(|| made.unbind()).bind(py).clone())
+        Ok(self.held.1.get().expect("the dict made").bind(py))
     }
 
     /// The attrs its outputs state as a cut stated them: its own, and

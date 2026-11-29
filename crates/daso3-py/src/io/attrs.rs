@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use daso3_core::index::names::{Status, status};
+use daso3_core::catalog::names::{Status, status};
 use daso3_core::index::records::{Attr, Value};
 use daso3_core::io::kernels::found::Make;
 use daso3_core::relation::Kind;

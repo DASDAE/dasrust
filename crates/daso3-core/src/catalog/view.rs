@@ -12,16 +12,34 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::Array;
 
+use crate::catalog::names::sanitize;
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::pred::{Pred, mask, patterns};
 use crate::catalog::replay::{Choices, Sel, Selection, SourceRuns, continued, replay};
 use crate::error::Result;
-use crate::index::meta::{AttrMeta, CoordMeta};
-use crate::index::names::sanitize;
 use crate::pool::locked;
 use crate::relation::defs::Bound;
 use crate::relation::unread_runs;
 use crate::relation::{Family, Relation};
+
+/// One `attr_meta` row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttrMeta {
+    pub name: Arc<str>,
+    pub kind: Arc<str>,
+    pub column: Arc<str>,
+    pub units: Option<Arc<str>>,
+}
+
+/// One distinct coordinate variant: name, kind, units and relativity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoordMeta {
+    pub name: Arc<str>,
+    pub kind: Arc<str>,
+    pub units: Option<Arc<str>>,
+    pub relative: Option<bool>,
+    pub dtype: Option<Arc<str>>,
+}
 
 /// What a base holds: each attr's kinds and units, each coordinate's
 /// variants, as the index's `attr_meta` and `coord_variants` state them.

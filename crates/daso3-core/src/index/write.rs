@@ -11,9 +11,9 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, params_from_iter};
 
+use crate::catalog::names;
 use crate::error::Result;
 use crate::index::ingest::{Key, UnitPlan};
-use crate::index::names;
 use crate::index::records::{Attr, Coord, Source, Value};
 use crate::index::schema::{self, Store, count_variants_added, quote, widen_time_span};
 use crate::relation::defs::Bound;

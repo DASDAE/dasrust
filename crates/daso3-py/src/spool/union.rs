@@ -9,8 +9,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use daso3_core::catalog::union::{Origin, Part, path_of, union};
 use daso3_core::catalog::view::{Memory, Spec, View};
+use daso3_core::index::union::{Origin, Part, path_of, union};
 use daso3_core::plan::derived::identity;
 use daso3_core::relation::{AttrValues, Relation};
 use pyo3::PyTraverseError;

@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use daso3_core::catalog::union::Origin;
 use daso3_core::coords::Coord;
+use daso3_core::index::union::Origin;
 use daso3_core::plan::derived::identity;
 use daso3_core::plan::snapping;
 use daso3_core::relation::Def;

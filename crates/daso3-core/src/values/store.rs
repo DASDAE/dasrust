@@ -232,4 +232,35 @@ mod tests {
         assert_eq!(store.id(), again.id());
         assert_eq!(store.bytes(), [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]);
     }
+
+    #[test]
+    fn arrays_without_numbers_compare_by_bytes() {
+        let text = |bytes: &[u8]| Store::new(DType::Str(1), false, vec![1], bytes.to_vec());
+        assert!(text(b"a\0\0\0").same_array(&text(b"a\0\0\0")));
+        assert!(!text(b"a\0\0\0").same_array(&text(b"b\0\0\0")));
+        // an object array's bytes are pointers, which never say it is the same
+        let object = || {
+            let dtype = DType::Opaque(super::super::dtype::Opaque {
+                descr: "|O".into(),
+                name: "object".into(),
+                itemsize: 8,
+                kind: 'O',
+            });
+            Store::new(dtype, false, vec![1], vec![0; 8])
+        };
+        assert!(!object().same_array(&object()));
+    }
+
+    #[test]
+    fn a_number_buffer_takes_no_objects() {
+        let store = f64_store(vec![0; 8], false);
+        assert!(store.buffer().taken(&[0], &[1]).is_none());
+        assert!(!store.is_empty());
+        assert!(Store::new(DType::Float(FloatTy::F64), false, vec![0], vec![]).is_empty());
+        let text = format!("{store:?}");
+        assert!(
+            text.starts_with("Store {") && text.contains("shape: [1]"),
+            "{text}"
+        );
+    }
 }

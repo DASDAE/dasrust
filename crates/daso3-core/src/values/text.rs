@@ -220,5 +220,30 @@ mod tests {
         assert_eq!(py_ints(&[3]), "(3,)");
         assert_eq!(py_ints(&[3, 4]), "(3, 4)");
         assert_eq!(py_list(&["x"]), "['x']");
+        // a quote in the text, and no double one, quotes it in double quotes
+        assert_eq!(
+            py_repr("a\\b\r\t\u{1}\u{7f}'q"),
+            "\"a\\\\b\\r\\t\\x01\\x7f'q\""
+        );
+    }
+
+    #[test]
+    fn floats_that_are_not_finite_or_are_zero() {
+        // repr(x) and format(x, ".3g") as Python gives them
+        for (x, repr, general) in [
+            (f64::NAN, "nan", "nan"),
+            (f64::INFINITY, "inf", "inf"),
+            (f64::NEG_INFINITY, "-inf", "-inf"),
+            (0.0, "0.0", "0"),
+            (-0.0, "-0.0", "-0"),
+        ] {
+            assert_eq!((py_float(x), format_g(x, 3)), (repr.into(), general.into()));
+        }
+    }
+
+    #[test]
+    fn nat_is_spelled_as_pandas_spells_it() {
+        assert_eq!(pd_time(i64::MIN, false), "NaT");
+        assert_eq!(pd_time(i64::MIN, true), "NaT");
     }
 }

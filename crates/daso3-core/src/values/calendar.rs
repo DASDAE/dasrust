@@ -96,5 +96,7 @@ mod tests {
         let far = i64::try_from((1i128 << 64) * 400 / 146_097).unwrap();
         assert_eq!(convert(far, y, d), None);
         assert_eq!(convert(10i64.pow(16), y, d).map(|x| x > 0), Some(true));
+        // two units of fixed length are not this module's to convert
+        assert_eq!(convert(5, d, ty(TimeUnit::S)), None);
     }
 }

@@ -181,6 +181,15 @@ mod tests {
             Some("0b4d714d574954542698a00dc4ccc1cf")
         );
         assert_eq!(read_operation(&none, &none, 0.3), None);
+        // snap=True where the format's default snaps nothing
+        assert_eq!(
+            read_operation(&all, &none, DEFAULT_MAX_SHIFT).as_deref(),
+            Some("ea362aac0ae0a77e091716431b100207")
+        );
+        assert_eq!(
+            read_operation(&all, &none, 0.3).as_deref(),
+            Some("9d5b5c6fc98432ca2d53362d027e2064")
+        );
         assert_eq!(derive(&["abc"], "def"), "4d262289744c972a140e102b86e3c101");
     }
 }

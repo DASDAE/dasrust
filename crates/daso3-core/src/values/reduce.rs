@@ -93,5 +93,8 @@ mod tests {
         assert_eq!(percentile(&a, 25.0), Some(1.75));
         assert_eq!(percentile(&a, 75.0), Some(3.25));
         assert_eq!(tukey_fence(&[1.0, 1.0, 1.0, 9.0]), Some((1.0, 6.0)));
+        assert_eq!(percentile(&[], 25.0), None);
+        assert_eq!(tukey_fence(&[]), None);
+        assert_eq!(tukey_fence(&[1.0, f64::NAN]), None);
     }
 }

@@ -598,13 +598,7 @@ impl Column {
                 Column::i64s(values.map(int).collect())
             }
             ty @ NumTy::Float(_) => Column::f64s(values.map(|v| v.cast(ty).as_f64()).collect()),
-            NumTy::Time(t) => {
-                let ticks = |v: Num| match v.cast(NumTy::Time(t)) {
-                    Num::Time(x, _) => x,
-                    _ => NAT,
-                };
-                Column::times(values.map(ticks).collect(), t)
-            }
+            NumTy::Time(t) => Column::times(values.map(|v| v.ticks_in(t)).collect(), t),
             NumTy::PyInt | NumTy::PyFloat => return None,
         };
         wide.cast(dtype)
@@ -726,15 +720,15 @@ impl Column {
             (_, Num::Time(..)) if float => Key::Never,
             (_, Num::Time(b, _)) => Key::Int(b.into()),
             (_, Num::Float(y, _)) if float => Key::Float(y),
-            (_, b) => match (b.int_value(), self.dtype().num_ty()) {
-                (Some(i), _) if !float => Key::Int(i),
-                // both cast to the type numpy promotes them to
-                (_, Some(ty)) => match NumTy::promote(ty, b.ty()) {
-                    Some(ty @ NumTy::Float(_)) => Key::Float(b.cast(ty).as_f64()),
-                    Some(_) => Key::Float(b.cast(NumTy::F64).as_f64()),
-                    None => Key::Never,
-                },
-                _ => Key::Each,
+            (_, b) => match b.int_value() {
+                Some(i) if !float => Key::Int(i),
+                // both cast to the float type numpy promotes them to
+                _ => {
+                    let ty = (self.dtype().num_ty())
+                        .and_then(|ty| NumTy::promote(ty, b.ty()))
+                        .expect("a float and a number promote to a float");
+                    Key::Float(b.cast(ty).as_f64())
+                }
             },
         }
     }
@@ -1118,5 +1112,45 @@ mod tests {
         drop(whole);
         let read = Column::from_bytes(&DType::I64, false, &held).unwrap();
         assert_eq!(read, Column::i64s(vec![1, 2, 3]));
+        // the stretch is a part of the whole's buffer, as itself
+        assert!(held.as_any().is::<Part>());
+    }
+
+    #[test]
+    fn an_empty_window_starts_where_it_was_asked() {
+        let column = Column::i64s(vec![0, 1, 2]);
+        let out = column.window(2, -1, 0);
+        assert_eq!((out.len(), out.layout().1), (0, 0));
+        assert!(out.is_empty() && !column.is_empty());
+        if let Column::I64(values) = &out {
+            assert!(values.is_empty());
+        }
+        assert_eq!(out.get_or_zero().int_value(), Some(0));
+        assert_eq!(column.window(1, 1, 2).get_or_zero().int_value(), Some(1));
+    }
+
+    #[test]
+    fn python_numbers_and_text_are_no_column() {
+        let ints = Column::i64s(vec![1, 2]);
+        assert_eq!(Column::from_nums(&DType::Str(3), [Num::i64(1)]), None);
+        assert_eq!(ints.cast(&DType::Str(3)), None);
+        // a number cast to a time is NaT where it holds no ticks
+        let ns = DType::ns(true);
+        let made = Column::from_nums(&ns, [Num::f64(f64::NAN), Num::ns(5, true)]).unwrap();
+        assert_eq!(made, Column::times(vec![NAT, 5], TimeTy::ns(true)));
+    }
+
+    #[test]
+    fn columns_of_other_lengths_differ() {
+        let a = Column::i64s(vec![1, 2]);
+        assert!(!a.array_equal(&Column::i64s(vec![1]), true));
+        assert!(a.array_equal(&Column::i64s(vec![1, 2]), true));
+    }
+
+    #[test]
+    fn debug_shows_the_dtype_and_first_values() {
+        let text = format!("{:?}", Column::i64s((0..10).collect()));
+        assert!(text.starts_with("Column<int64>["), "{text}");
+        assert_eq!(text.matches("Int(").count(), 8, "{text}");
     }
 }

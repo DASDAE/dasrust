@@ -76,24 +76,6 @@ impl Json {
     }
 }
 
-impl From<i64> for Json {
-    fn from(value: i64) -> Json {
-        Json::Int(value as i128)
-    }
-}
-
-impl From<&str> for Json {
-    fn from(value: &str) -> Json {
-        Json::Str(value.to_string())
-    }
-}
-
-impl<T: Into<Json>> From<Option<T>> for Json {
-    fn from(value: Option<T>) -> Json {
-        value.map_or(Json::Null, Into::into)
-    }
-}
-
 /// A string as `json.dumps(ensure_ascii=True)` writes it: everything outside
 /// printable ASCII is a `\uXXXX` escape, in UTF-16 units.
 fn write_str(out: &mut String, s: &str) {

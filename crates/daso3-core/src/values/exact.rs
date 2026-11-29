@@ -219,23 +219,9 @@ pub fn int_ratio_to_f64(n: i128, d: i128) -> f64 {
             q += 1;
         }
     }
-    let out = ldexp(q as f64, exp);
+    // i128 terms keep the power of two within a float64's normal range
+    let out = q as f64 * 2f64.powi(exp);
     if negative { -out } else { out }
-}
-
-/// `x * 2**exp` for an exactly held `x`.
-fn ldexp(x: f64, exp: i32) -> f64 {
-    let mut out = x;
-    let mut e = exp;
-    while e > 1000 {
-        out *= 2f64.powi(1000);
-        e -= 1000;
-    }
-    while e < -1000 {
-        out *= 2f64.powi(-1000);
-        e += 1000;
-    }
-    out * 2f64.powi(e)
 }
 
 /// A finite float as `mantissa * 2**exp` with an odd mantissa, or zero.
@@ -304,6 +290,18 @@ pub fn py_round(x: f64, ndigits: u32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ratios_round_as_python_divides() {
+        assert_eq!(int_ratio_to_f64(-1, 3), -1.0 / 3.0);
+        assert_eq!(int_ratio_to_f64(1, -3), -1.0 / 3.0);
+        // the widest terms, either way up
+        assert_eq!(int_ratio_to_f64(i128::MAX, 1), i128::MAX as f64);
+        assert_eq!(int_ratio_to_f64(1, i128::MAX), 1.0 / i128::MAX as f64);
+        // round(1e-40, 2) and round(-1e-40, 2)
+        assert_eq!(py_round(1e-40, 2).to_bits(), 0f64.to_bits());
+        assert_eq!(py_round(-1e-40, 2).to_bits(), (-0f64).to_bits());
+    }
 
     #[test]
     fn python_division() {

@@ -310,26 +310,28 @@ impl Num {
                 },
                 t,
             ),
-            NumTy::Time(t) => Num::Time(
-                match self {
-                    Num::Time(v, from) => convert_ticks(v, from, t).unwrap_or(NAT),
-                    Num::Float(x, _) | Num::PyFloat(x) => {
-                        if x.is_nan() {
-                            NAT
-                        } else {
-                            float_to_int(x, IntTy::I64) as i64
-                        }
-                    }
-                    other => IntTy::I64.wrap(other.int_value().unwrap_or(0)) as i64,
-                },
-                t,
-            ),
+            NumTy::Time(t) => Num::Time(self.ticks_in(t), t),
             NumTy::PyInt => Num::PyInt(match self {
                 Num::Float(x, _) | Num::PyFloat(x) => x.trunc() as i128,
                 Num::Time(v, _) => v as i128,
                 other => other.int_value().unwrap_or(0),
             }),
             NumTy::PyFloat => Num::PyFloat(self.as_f64()),
+        }
+    }
+
+    /// The ticks of `ty` the value casts to (`cast`).
+    pub fn ticks_in(self, ty: TimeTy) -> i64 {
+        match self {
+            Num::Time(v, from) => convert_ticks(v, from, ty).unwrap_or(NAT),
+            Num::Float(x, _) | Num::PyFloat(x) => {
+                if x.is_nan() {
+                    NAT
+                } else {
+                    float_to_int(x, IntTy::I64) as i64
+                }
+            }
+            other => IntTy::I64.wrap(other.int_value().unwrap_or(0)) as i64,
         }
     }
 
@@ -841,6 +843,116 @@ mod tests {
         let far = Num::ns(1 << 62, true).mul(Num::PyFloat(4.0));
         assert!(matches!(far, Ok(Num::Time(NAT, _))));
         set_wrapping(before);
+    }
+
+    #[test]
+    fn closing_a_block_never_opened_changes_nothing() {
+        // the bindings name only blocks they opened; no other test opens one
+        open_wrapping(u64::MAX, true);
+        close_wrapping(u64::MAX - 1);
+        assert_eq!(blocks().iter().filter(|b| b.0 == u64::MAX).count(), 1);
+        close_wrapping(u64::MAX);
+        assert!(blocks().iter().all(|b| b.0 != u64::MAX));
+    }
+
+    #[test]
+    fn casts_as_astype_casts() {
+        let generic = TimeTy {
+            delta: true,
+            unit: TimeUnit::Generic,
+            mult: 1,
+        };
+        let seconds = TimeTy {
+            delta: true,
+            unit: TimeUnit::S,
+            mult: 1,
+        };
+        // np.timedelta64(3).astype("m8[s]") keeps the count
+        assert_eq!(convert_ticks(3, generic, seconds), Some(3));
+        // np.float64(1e19).astype(np.uint64), past an int64
+        assert_eq!(float_to_int(1e19, IntTy::U64), 10_000_000_000_000_000_000);
+        assert_eq!(Num::f64(1.0).ns_ticks(), None);
+        assert!(matches!(Num::f64(2.7).cast(NumTy::Bool), Num::Bool(true)));
+        assert!(matches!(Num::f64(0.0).cast(NumTy::Bool), Num::Bool(false)));
+        assert!(matches!(Num::f64(-2.7).cast(NumTy::PyInt), Num::PyInt(-2)));
+        assert!(matches!(Num::ns(5, true).cast(NumTy::PyInt), Num::PyInt(5)));
+        assert!(matches!(
+            Num::Int(7, IntTy::I8).cast(NumTy::PyInt),
+            Num::PyInt(7)
+        ));
+    }
+
+    #[test]
+    fn negatives_and_zeros_keep_their_type() {
+        assert!(matches!(-Num::PyFloat(2.0), Num::PyFloat(x) if x == -2.0));
+        assert!(matches!(Num::Bool(true).zero(), Num::Bool(false)));
+        assert!(matches!(Num::PyFloat(-2.5).abs(), Num::PyFloat(x) if x == 2.5));
+    }
+
+    #[test]
+    fn months_and_a_fixed_instant_do_not_add() {
+        let months = TimeTy {
+            delta: true,
+            unit: TimeUnit::M,
+            mult: 1,
+        };
+        let seconds = TimeTy {
+            delta: false,
+            unit: TimeUnit::S,
+            mult: 1,
+        };
+        // np.timedelta64(2, "M") + np.datetime64(1, "s") names input 0
+        let refused = NumError::Cast {
+            op: "add",
+            input: 0,
+            from: months,
+            to: seconds.with_delta(true),
+        };
+        assert_eq!(
+            Num::Time(2, months).add(Num::Time(1, seconds)).unwrap_err(),
+            refused
+        );
+        let error = crate::error::Error::from(refused);
+        assert_eq!(error.kind, crate::error::Kind::Type);
+        assert_eq!(
+            format!("{:?}", error.args),
+            format!(
+                "{:?}",
+                [
+                    crate::error::Arg::Str("add".into()),
+                    crate::error::Arg::Int(0),
+                    crate::error::Arg::DType(DType::Time(months)),
+                    crate::error::Arg::DType(DType::Time(seconds.with_delta(true))),
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn nat_scales_to_nat() {
+        // NaT times an int or a float, and divided by either, is NaT
+        let nat = Num::ns(NAT, true);
+        for out in [
+            nat.mul(Num::PyInt(3)),
+            nat.mul(Num::PyFloat(1.5)),
+            nat.div(Num::PyInt(2)),
+            nat.div(Num::PyFloat(1.5)),
+            Num::ns(6, true).div(Num::i64(0)),
+        ] {
+            assert!(out.unwrap().is_null());
+        }
+    }
+
+    #[test]
+    fn ints_compare_with_infinities() {
+        assert_eq!(
+            Num::i64(3).compare(Num::f64(f64::INFINITY)),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            Num::i64(3).compare(Num::f64(f64::NEG_INFINITY)),
+            Some(Ordering::Greater)
+        );
     }
 
     #[test]

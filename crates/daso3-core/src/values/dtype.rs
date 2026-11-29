@@ -308,10 +308,6 @@ impl NumTy {
     pub const I64: NumTy = NumTy::Int(IntTy::I64);
     pub const F64: NumTy = NumTy::Float(FloatTy::F64);
 
-    pub fn weak(self) -> bool {
-        matches!(self, NumTy::PyInt | NumTy::PyFloat)
-    }
-
     /// The dtype a value of this type has as an array (`np.asarray(x).dtype`).
     pub fn dtype(self) -> DType {
         match self {
@@ -780,6 +776,40 @@ mod tests {
             NumTy::promote(NumTy::PyInt, NumTy::PyFloat),
             Some(NumTy::PyFloat)
         );
+        // np.True_ + 1 is int64; a duration times 1.5 keeps its type, an
+        // instant's has no loop
+        let time = |delta| NumTy::Time(TimeTy::ns(delta));
+        assert_eq!(NumTy::promote(NumTy::PyInt, NumTy::Bool), Some(NumTy::I64));
+        assert_eq!(NumTy::promote(NumTy::PyFloat, time(true)), Some(time(true)));
+        assert_eq!(NumTy::promote(time(false), NumTy::PyFloat), None);
+    }
+
+    #[test]
+    fn strong_scalars_promote_as_their_arrays() {
+        let time = |delta| NumTy::Time(TimeTy::ns(delta));
+        assert_eq!(NumTy::promote(NumTy::Bool, NumTy::Bool), Some(NumTy::Bool));
+        assert_eq!(NumTy::promote(time(true), time(false)), Some(time(false)));
+        assert_eq!(NumTy::promote(NumTy::Bool, time(false)), None);
+        assert_eq!(DType::promote(&d("|b1"), &d("|b1")), Some(d("|b1")));
+        assert_eq!(DType::promote(&d("<U3"), &d("<U5")), Some(d("<U5")));
+        // np.result_type of a generic duration and seconds is seconds
+        assert_eq!(DType::promote(&d("<m8"), &d("<m8[s]")), Some(d("<m8[s]")));
+    }
+
+    #[test]
+    fn units_of_fixed_length() {
+        assert_eq!(
+            TimeUnit::Min.attos(),
+            Some(60 * TimeUnit::S.attos().unwrap())
+        );
+        assert_eq!(TimeUnit::Fs.attos(), Some(1_000));
+        assert_eq!(TimeUnit::M.attos(), None);
+    }
+
+    #[test]
+    fn integers_of_other_widths_do_not_parse() {
+        assert_eq!(DType::parse("<i3"), None);
+        assert_eq!(DType::parse("<u16"), None);
     }
 
     #[test]

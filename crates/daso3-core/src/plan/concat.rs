@@ -737,6 +737,6 @@ fn member_key(rel: &Relation, name: &str, rows: &[usize]) -> Option<Arc<str>> {
         return Some(one.clone());
     }
     let spelled: Vec<&str> = keys.iter().map(|k| &**k).collect();
-    let digest = crate::ids::digest(&[spelled.join(",").as_bytes()]);
+    let digest = crate::values::ids::digest(&[spelled.join(",").as_bytes()]);
     Some(Arc::from(format!("cat:{digest}")))
 }

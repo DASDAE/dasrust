@@ -4,12 +4,12 @@
 
 use std::collections::HashSet;
 
-use daso3_core::ids::Json;
-use daso3_core::ids::read::Ids;
-use daso3_core::index::names::{Status, status};
+use daso3_core::catalog::names::{Status, status};
 use daso3_core::index::records::{Attr, Value};
 use daso3_core::io::kernels::found::Make;
 use daso3_core::relation::Kind;
+use daso3_core::values::ids::Json;
+use daso3_core::values::ids::read::Ids;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};

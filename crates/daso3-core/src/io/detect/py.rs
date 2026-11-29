@@ -7,7 +7,7 @@ use crate::io::h5::{Elem, Obj, Value, values};
 use crate::values::{FloatTy, Num};
 
 /// Python's `repr` of bytes, which `str()` of numpy bytes gives.
-pub fn bytes_repr(b: &[u8]) -> String {
+fn bytes_repr(b: &[u8]) -> String {
     let quote = if b.contains(&b'\'') && !b.contains(&b'"') {
         '"'
     } else {
@@ -35,7 +35,7 @@ pub fn bytes_repr(b: &[u8]) -> String {
 
 /// `str` of a float as numpy prints it: the shortest digits that read back,
 /// positional between 1e-4 and 1e16; asked for any other notation.
-pub fn float_str(x: f64, width: FloatTy) -> D<String> {
+fn float_str(x: f64, width: FloatTy) -> D<String> {
     let a = x.abs();
     if !x.is_finite() || (a != 0.0 && !(1e-4..1e16).contains(&a)) {
         return ask("a float printed in another notation");

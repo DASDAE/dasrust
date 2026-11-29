@@ -12,7 +12,7 @@ pub const STRUCTURE: [&str; 5] = [
     "DasMetadata.RawDataStandard",
 ];
 /// (metadata standard, raw data standard) -> version (`_COMPOSITE_VERSIONS`).
-pub const VERSIONS: [(&str, &str, &str); 1] = [("DAS-RCN v1.10", "PRODML v2.2", "1")];
+const VERSIONS: [(&str, &str, &str); 1] = [("DAS-RCN v1.10", "PRODML v2.2", "1")];
 
 pub fn detect(file: &File) -> D<Answer> {
     if !matches_structure(file, &STRUCTURE)? {

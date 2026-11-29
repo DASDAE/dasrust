@@ -13,11 +13,10 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager};
 use crate::coords::build;
-use crate::coords::numeric::CoordDType;
 use crate::io::bytes::{self, Header, Order};
 use crate::io::h5::open::SIGNATURE;
 use crate::io::h5::{Decline, File, Result, declined};
-use crate::values::{Column, DType, FloatTy, IntTy};
+use crate::values::{Column, CoordDType, DType, FloatTy, IntTy};
 
 const TEXT: usize = 3200;
 const BINARY: usize = 400;

@@ -12,16 +12,34 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use arrow_array::Array;
 
+use crate::catalog::names::sanitize;
 use crate::catalog::order::{Order, Variants, sorted};
 use crate::catalog::pred::{Pred, mask, patterns};
 use crate::catalog::replay::{Choices, Sel, Selection, SourceRuns, continued, replay};
 use crate::error::Result;
-use crate::index::meta::{AttrMeta, CoordMeta};
-use crate::index::names::sanitize;
-use crate::plan::along::unread_runs;
 use crate::pool::locked;
 use crate::relation::defs::Bound;
+use crate::relation::unread_runs;
 use crate::relation::{Family, Relation};
+
+/// One `attr_meta` row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttrMeta {
+    pub name: Arc<str>,
+    pub kind: Arc<str>,
+    pub column: Arc<str>,
+    pub units: Option<Arc<str>>,
+}
+
+/// One distinct coordinate variant: name, kind, units and relativity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoordMeta {
+    pub name: Arc<str>,
+    pub kind: Arc<str>,
+    pub units: Option<Arc<str>>,
+    pub relative: Option<bool>,
+    pub dtype: Option<Arc<str>>,
+}
 
 /// What a base holds: each attr's kinds and units, each coordinate's
 /// variants, as the index's `attr_meta` and `coord_variants` state them.
@@ -82,7 +100,7 @@ pub trait Base: Send + Sync {
 pub type Widest = (Option<Arc<str>>, Option<f64>, Option<i64>);
 
 /// `Base::widest_steps` over a relation's rows.
-pub fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
+fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
     let mut out: Vec<Widest> = vec![];
     for col in rel.coords_named(name) {
         for i in (0..rel.len()).filter(|&i| col.held(i)) {
@@ -110,7 +128,7 @@ pub fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
 }
 
 /// `Base::associated` over a relation's rows.
-pub fn associated_of(rel: &Relation) -> Vec<Arc<str>> {
+fn associated_of(rel: &Relation) -> Vec<Arc<str>> {
     let mut out: Vec<Arc<str>> = vec![];
     for col in &rel.coords {
         let rides = (0..rel.len()).any(|i| col.held(i) && col.dims.value(i) != &*col.name);
@@ -714,7 +732,7 @@ impl Base for Deferred {
 }
 
 /// What a sort needs to know of a relation's coordinates.
-pub fn variants_of(rel: &Relation) -> Variants {
+fn variants_of(rel: &Relation) -> Variants {
     let mut kinds: Vec<(Arc<str>, Vec<&'static str>)> = vec![];
     let mut time_elsewhere = false;
     for c in &rel.coords {
@@ -744,7 +762,7 @@ pub fn variants_of(rel: &Relation) -> Variants {
 
 /// The attrs and coordinate variants a relation holds, as an index of it
 /// would list them.
-pub fn meta_of(rel: &Relation) -> Meta {
+fn meta_of(rel: &Relation) -> Meta {
     let attrs = rel
         .attrs
         .iter()

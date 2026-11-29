@@ -148,9 +148,9 @@ pub fn set_dims(cm: &Arc<CoordManager>, pairs: &[(String, String)]) -> Result<Ar
             let template =
                 "New coordinate {} with a shape of {} does not match the shape of {} ({})";
             let args = vec![
-                Arg::Coord(replacement.coord.clone()),
+                Arg::Coord(Arc::new(replacement.coord.clone())),
                 py_ints(replacement.coord.shape()).into(),
-                Arg::Coord(current.clone()),
+                Arg::Coord(Arc::new(current.clone())),
                 py_ints(current.shape()).into(),
             ];
             return Err(Error::new(Kind::Coord, template, args));

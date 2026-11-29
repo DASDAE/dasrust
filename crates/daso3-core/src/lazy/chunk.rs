@@ -8,8 +8,8 @@ use super::block::{Block, Member};
 use super::columns::{Coded, Ints, Texts};
 use super::rows::Rows;
 use super::source::{Layout, OnChange, Plain, Source, Stat, Stored};
-use crate::coords::numeric::CoordDType;
 use crate::error::Result;
+use crate::values::CoordDType;
 
 /// A block of at most this many sources keeps them whole.
 const WHOLE_SOURCES: usize = 16;

@@ -11,11 +11,11 @@ use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, frame_columns, values};
 use super::grids::Grid;
 use super::kinds;
-use super::lattice::Label;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
 use super::seams::{self, SeamInput};
 use crate::coords::exact_grid::ExactGrid;
+use crate::coords::lattice::Label;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
 use crate::relation::defs::Terms;
@@ -1273,7 +1273,7 @@ fn packing<T: Label>(planner: &Planner<T>, rows: &[usize], time: bool, step_floa
         } else {
             starts[m - 1] + spans[m - 1] + steps[m - 1]
         };
-        let delta = super::numbers::np_max(next - starts[j], spans[j]);
+        let delta = crate::coords::numbers::np_max(next - starts[j], spans[j]);
         let density = count / delta;
         if density.is_finite() && density > 0.0 && (best.is_nan() || density > best) {
             best = density;

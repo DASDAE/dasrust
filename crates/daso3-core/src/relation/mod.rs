@@ -217,6 +217,21 @@ impl Relation {
     }
 }
 
+/// The rows whose coordinate `name` holds runs the planner must read from
+/// the source: more than the index stores, or, under a sample or
+/// relative selection, any several (`Spool._with_runs`).
+pub fn unread_runs(rel: &Relation, name: &str, local: bool) -> Vec<usize> {
+    (0..rel.len())
+        .filter(|&i| {
+            rel.coords_named(name).find(|c| c.held(i)).is_some_and(|c| {
+                let def = rel.defs.get(c.def.value(i));
+                let unstored = def.run_count.unwrap_or(1) > 1 && def.runs.is_empty();
+                unstored || (local && def.runs.len() > 1)
+            })
+        })
+        .collect()
+}
+
 /// An Int64 array of optional values.
 pub fn ints(values: impl IntoIterator<Item = Option<i64>>) -> Int64Array {
     PrimitiveArray::<Int64Type>::from_iter(values)

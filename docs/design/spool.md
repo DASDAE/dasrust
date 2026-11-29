@@ -287,7 +287,7 @@ These are bound from dascore unchanged (`dascore.utils.misc._spool_map`, `dascor
 | non-dim coords on other dims | `conflict`: `keep_first` keeps the first member's, `drop` drops; both warn naming it |
 | associated coords along the dim | members' trims concatenated |
 | attrs | the output row's carried attrs; plus what the index never holds (history, SEG-Y text header, attrs of an incomplete row) from the first member's metadata, read without data; a histories-differ warning compared across members |
-| ids | `origin_id`/`data_id` derived from the members' `data_id`s in order, by the identity rules (D1 `ids/`), byte for byte |
+| ids | `origin_id`/`data_id` derived from the members' `data_id`s in order, by the identity rules (D1 `values/ids/`), byte for byte |
 | units | members converted to the plan's unit spelling (dascore's `_in_plan_units`), except in identity mode |
 | data | a recipe (lazy-and-readers.md §2): each member is a window of its source (stored, live or another plan's output recipe) placed in its box along the dim and cast once to the output dtype |
 | checks | each distinct member file's stat is compared with the row's; a changed source sends that output down the metadata-read path, as dascore's `_sources_unchanged` does |
@@ -296,7 +296,7 @@ Identity mode loads one member and applies the parent log by selecting on its co
 
 ## 5. Module layout
 
-**`crates/daso3-core/src/`** (beside D1's `ids/`, `values/`, `coords/`, `manager/`)
+**`crates/daso3-core/src/`** (beside D1's `values/` with its `ids/`, `coords/`, `manager/`)
 
 ```
 relation/   schema.rs (columns, families, kinds), defs.rs (the defs table), side.rs (load-only columns), batch.rs (builders), unify.rs (union of schemas and defs), present.rs (edge column plan), ipc.rs
@@ -331,7 +331,7 @@ Host callbacks (directory-format checks, acquisition-key validation, Python-only
 | `order.rs` (466) | keep as is | `index/order.rs` | none |
 | `walk.rs` (816) | keep; format checks through `Host` | `index/walk.rs` | `Listing` pyclass, callbacks (42 refs) |
 | `hive.rs` (240) | keep | `index/hive.rs` | wrappers, key callback (18 refs) |
-| `idhash.rs` (103) | keep | D1 `ids/` | 1 ref |
+| `idhash.rs` (103) | keep | D1 `values/ids/` | 1 ref |
 | `plan.rs` (1,775) | keep the kernels; inputs from the relation | `plan/seams.rs`, `cells.rs`, `grids.rs` | `PyResult` returns in kernels, five pyfunctions (135 refs) |
 | `chunk.rs` (2,747) | keep the planner (lines 1–2030); drop the 700 lines of dict-of-arrays glue | `plan/chunk.rs`, `intervals.rs`, `police.rs` | 155 refs |
 | `summary.rs` (3,192) | redesign as D1 `CoordSummary` and D2 `PatchSummary` over native runs; nothing Python-held | D1 `coords/summary.rs`, D2 | 394 refs |

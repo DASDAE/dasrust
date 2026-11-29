@@ -20,17 +20,17 @@ use super::rebuild::{extremes, held_coord, relative_end};
 use super::relative::Uncertain;
 use super::{Sel, Selection, State};
 use crate::coords::index::{Slice, Span, sliced};
+use crate::coords::lattice::{exact_grid, grid_scale, outward, precision, sharp};
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
-use crate::plan::lattice::{exact_grid, grid_scale, outward, precision, sharp};
 use crate::relation::defs::{Bound, Terms};
 use crate::relation::{CoordCol, Family, Relation};
 use crate::values::tolerance::READ_PAD;
 use crate::values::{Num, NumTy};
 
 /// A followed row's new ends, and the exact grid of the samples it keeps.
-pub type Followed = ((Bound, Bound), Option<Terms>);
+type Followed = ((Bound, Bound), Option<Terms>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {

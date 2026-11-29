@@ -9,11 +9,10 @@ use super::found::{Constant, Ctx, Fields, Found, Make, Named, Patch, Payload, Th
 use super::header::{self, dayfirst, float_of, int_of, items, text_of};
 use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Result, declined};
 use crate::manager::CoordManager;
-use crate::values::{Column, FloatTy, Num, TimeTy};
+use crate::values::{Column, CoordDType, FloatTy, Num, TimeTy};
 
 const ATTR_MAP: &[(&str, &str)] = &[
     ("GaugeLength", "gauge_length"),

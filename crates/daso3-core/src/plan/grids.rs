@@ -1,10 +1,10 @@
 //! One grid per stretch (coordinate rule 6, `chunk_plan._fit_grids`), and
 //! the grids' labels as dascore's `Grid` gives them.
 
-use super::lattice::{Label, Lattice, precision_of};
-use super::numbers::{fmax, fmin, nan_to_num, roundness};
 use crate::coords::exact_grid::ExactGrid;
 use crate::coords::float_grid::linspace_label;
+use crate::coords::lattice::{Label, Lattice, precision_of};
+use crate::coords::numbers::{fmax, fmin, nan_to_num, roundness};
 use crate::error::{Error, Kind, Result};
 use crate::values::exact::gcd;
 use crate::values::{FloatTy, Frac};

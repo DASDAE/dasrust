@@ -54,7 +54,7 @@ impl Update {
 }
 
 /// `_warn_dropped`.
-pub fn warn_dropped(dim: &str, names: &[String], action: &str) {
+fn warn_dropped(dim: &str, names: &[String], action: &str) {
     let mut names = names.to_vec();
     names.sort();
     error::warn(Warning {
@@ -168,7 +168,7 @@ pub fn translation_delta(old: &Coord, new: &Coord) -> Result<Option<Num>> {
 
 /// `_shift_cell_edge`: an edge moved by `delta`, an integer edge promoted
 /// where its dtype cannot hold the result.
-pub fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> {
+fn shift_cell_edge(edge: &Coord, delta: Num, limit: usize) -> Result<Coord> {
     let Coord::Numeric(e) = edge else {
         return Err(Error::coord(
             "String coordinates do not support limit updates.",
@@ -254,10 +254,7 @@ fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Res
             vec![],
         )
     })?;
-    let store = Arc::new(stored(
-        &column,
-        &crate::coords::numeric::CoordDType::native(dtype),
-    ));
+    let store = Arc::new(stored(&column, &crate::values::CoordDType::native(dtype)));
     let out = build::from_data(store, None, Snap::Exact, e.units.clone(), None, limit)?;
     Ok(Coord::Numeric(out))
 }

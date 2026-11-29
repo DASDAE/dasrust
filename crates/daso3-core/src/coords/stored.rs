@@ -360,7 +360,7 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
 }
 
 /// Why labels `shift` steps off a grid stay as stored (`_off_grid_reason`).
-pub fn off_grid(shift: f64, how: &str, max_shift: &str) -> String {
+fn off_grid(shift: f64, how: &str, max_shift: &str) -> String {
     format!(
         "sit up to {} steps off the grid built from its {how}, more than \
          dascore.config.max_shift ({max_shift}); the file may hold a gap, or its clock \

@@ -8,12 +8,12 @@ use super::block::Block;
 use super::cast::{Plan, constant_bytes};
 use super::fill::Readers;
 use super::source::Source;
-use crate::coords::numeric::CoordDType;
+use crate::values::CoordDType;
 
 /// The output is cut into bands of about this many bytes of native work,
 /// so a large fill runs on several threads, each writing one stretch of
 /// the output (threads first touching pages they share slow each other).
-pub const BAND_BYTES: i64 = 1 << 22;
+const BAND_BYTES: i64 = 1 << 22;
 
 /// What a stored member's read costs beyond its samples, as bytes copied:
 /// opening its file, and where nothing locates its rows, parsing it. Bands
@@ -76,7 +76,7 @@ pub struct Work<'a> {
     pub native_bytes: i64,
 }
 
-pub fn volume(start: &[i64], stop: &[i64]) -> i64 {
+fn volume(start: &[i64], stop: &[i64]) -> i64 {
     start.iter().zip(stop).map(|(a, z)| z - a).product()
 }
 
@@ -130,7 +130,7 @@ pub fn engine_fills(block: &Block, readers: &dyn Readers) -> bool {
 }
 
 /// The window each source axis of member `m` reads, and its extent.
-pub fn source_windows(block: &Block, m: usize) -> (Vec<(i64, i64)>, Vec<i64>) {
+fn source_windows(block: &Block, m: usize) -> (Vec<(i64, i64)>, Vec<i64>) {
     let (axes, start, stop) = (block.src_axis(m), block.out_start(m), block.out_stop(m));
     let (window, extent) = (block.src_start(m), block.src_extent(m));
     let stored = axes.iter().filter(|&&s| s >= 0).count();

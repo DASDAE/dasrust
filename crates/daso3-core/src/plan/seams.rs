@@ -2,8 +2,8 @@
 //! where each row of a cell continues the rows before it, where overlaps
 //! trim, and the stretches the rows form.
 
-use super::lattice::{Label, Lattice, precision};
-use super::numbers::{nan_to_num, np_max};
+use crate::coords::lattice::{Label, Lattice, precision};
+use crate::coords::numbers::{nan_to_num, np_max};
 use crate::error::Result;
 use crate::values::exact::rint;
 use crate::values::tolerance::GRID_RTOL;

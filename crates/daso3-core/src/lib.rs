@@ -4,7 +4,6 @@ pub mod assemble;
 pub mod catalog;
 pub mod coords;
 pub mod error;
-pub mod ids;
 pub mod index;
 pub mod io;
 pub mod kernels;

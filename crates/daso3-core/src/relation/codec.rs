@@ -9,9 +9,10 @@ use arrow_array::{
     Array, BooleanArray, Float64Array, Int64Array, PrimitiveArray, StringArray, UInt32Array,
 };
 
-use super::defs::{Bound, Def, Defs, FloatTerms, RunRow};
+use super::defs::{Bound, Def, Defs, RunRow};
 use super::side::{Side, SideRow};
 use super::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Resolver, Rows};
+use crate::coords::float_grid::FloatTerms;
 
 /// Bytes that do not hold a relation.
 #[derive(Debug)]

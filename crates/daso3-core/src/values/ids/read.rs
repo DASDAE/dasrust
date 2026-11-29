@@ -6,7 +6,7 @@ use super::{Json, h};
 
 /// The `max_shift` a read's id assumes when it names none (dascore's
 /// config default).
-pub const DEFAULT_MAX_SHIFT: f64 = 0.2;
+const DEFAULT_MAX_SHIFT: f64 = 0.2;
 
 /// What a `snap` option names, as `_snap_names` reads it: every dimension,
 /// or these names, sorted and each once.
@@ -49,7 +49,7 @@ impl SnapNames {
 }
 
 /// `operation_id(name, params)`.
-pub fn operation_id(name: &str, params: Vec<(String, Json)>) -> String {
+fn operation_id(name: &str, params: Vec<(String, Json)>) -> String {
     let payload = vec![
         ("name".to_string(), Json::str(name)),
         ("version".to_string(), Json::str("1.0")),

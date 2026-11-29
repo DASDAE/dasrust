@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::values::{DType, Num, NumError};
+use crate::values::{DType, Erased, Num, NumError};
 
 /// The class an error is raised as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,11 +61,12 @@ pub enum Arg {
     /// `set(first) - set(second)`, in the order it iterates them.
     Difference(Vec<String>, Vec<String>),
     /// Several dtypes, byte order kept, printed as the Python set of them.
-    CoordDTypes(Vec<crate::coords::numeric::CoordDType>),
+    CoordDTypes(Vec<crate::values::CoordDType>),
     /// The coordinate the failing call was made on, printed as its repr.
     This,
-    /// Another coordinate, printed as its repr.
-    Coord(crate::coords::Coord),
+    /// Another coordinate, printed as its repr: a `coords::Coord`, held
+    /// erased, as error sits below coords.
+    Coord(Erased),
     /// An array, printed as numpy prints it.
     Column(crate::values::Column),
     /// A value the bindings hold, by position among the call's inputs.
@@ -77,7 +78,7 @@ pub enum Arg {
 
 /// An exception the bindings hold; the core only carries it.
 #[derive(Clone)]
-pub struct Given(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
+pub struct Given(pub Erased);
 
 impl fmt::Debug for Given {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

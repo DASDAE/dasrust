@@ -17,8 +17,6 @@ pub mod grids;
 pub mod intervals;
 pub mod kinds;
 pub mod labels;
-pub mod lattice;
-pub mod numbers;
 pub mod planner;
 pub mod police;
 pub mod report;

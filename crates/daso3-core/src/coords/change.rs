@@ -12,7 +12,7 @@ use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, Num, NumTy, TimeTy, TimeUnit};
 
 /// Refuse a length that is not a non-negative integer (`_validate_new_length`).
-pub fn valid_length(length: i128) -> Result<i64> {
+fn valid_length(length: i128) -> Result<i64> {
     if length < 0 {
         return Err(err!(
             Parameter,
@@ -187,7 +187,7 @@ pub fn shifted(coord: &NumericCoord, delta: Num) -> Result<Arc<NumericCoord>> {
             Run::Labels(w) => {
                 let labels = coord.run_labels(run, None)?;
                 let moved = add_scalar(&labels, delta)?;
-                let dtype = crate::coords::numeric::CoordDType::native(moved.dtype());
+                let dtype = crate::values::CoordDType::native(moved.dtype());
                 let store = crate::coords::index::stored_shaped(&moved, &dtype, w.shape());
                 Run::Labels(crate::coords::window::Window::whole(Arc::new(store)))
             }
@@ -213,13 +213,13 @@ pub fn shifted(coord: &NumericCoord, delta: Num) -> Result<Arc<NumericCoord>> {
     let dtype = if exact {
         coord.dtype.clone()
     } else {
-        crate::coords::numeric::CoordDType::native((coord.min()? + delta)?.dtype())
+        crate::values::CoordDType::native((coord.min()? + delta)?.dtype())
     };
     Ok(Arc::new(coord.with_runs(runs, Some(dtype))?))
 }
 
 /// `labels + delta`, as numpy adds a scalar to an array.
-pub fn add_scalar(labels: &Column, delta: Num) -> Result<Column> {
+fn add_scalar(labels: &Column, delta: Num) -> Result<Column> {
     let mut values = vec![];
     for v in labels.nums() {
         values.push((v + delta)?);
@@ -417,7 +417,7 @@ fn on_step(coord: &NumericCoord, step: Num, limit: usize) -> Result<Arc<NumericC
         .ok_or_else(|| Error::coord("snapped labels are numbers"))?;
     let store = Arc::new(crate::coords::index::stored(
         &column,
-        &crate::coords::numeric::CoordDType::native(dtype),
+        &crate::values::CoordDType::native(dtype),
     ));
     crate::coords::build::from_data(
         store,

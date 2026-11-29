@@ -8,11 +8,10 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::header::{float_of, need, text_of, unpack};
 use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::{Answer, py};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined};
-use crate::values::{Num, TimeUnit};
+use crate::values::{CoordDType, Num, TimeUnit};
 
 const ACQ: &str = "DasMetadata/Interrogator/Acquisition";
 const DATA: &str = "/DasRawData/RawData";

@@ -4,28 +4,9 @@
 
 use std::sync::Arc;
 
-use crate::catalog::view::Widest;
+use crate::catalog::view::{AttrMeta, CoordMeta, Widest};
 use crate::error::Result;
 use crate::index::conn::Conn;
-
-/// One `attr_meta` row.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AttrMeta {
-    pub name: Arc<str>,
-    pub kind: Arc<str>,
-    pub column: Arc<str>,
-    pub units: Option<Arc<str>>,
-}
-
-/// One distinct coordinate variant: name, kind, units and relativity.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CoordMeta {
-    pub name: Arc<str>,
-    pub kind: Arc<str>,
-    pub units: Option<Arc<str>>,
-    pub relative: Option<bool>,
-    pub dtype: Option<Arc<str>>,
-}
 
 #[derive(Default)]
 pub struct Meta {

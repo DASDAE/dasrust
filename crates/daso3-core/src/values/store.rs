@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::column::Column;
 use super::dtype::DType;
-use crate::ids::{Json, hash_array};
+use super::ids::{Json, hash_array};
 
 /// Immutable bytes a store reads: its own copy, or a buffer it borrows (a
 /// read-only numpy array the bindings keep alive, which they can ask back
@@ -37,15 +37,19 @@ pub unsafe trait Held: Send + Sync + 'static {
 
     /// An object array's items at C-order positions `flat`, an array of
     /// `shape`, as a store: the engine reads no bytes of objects, so what
-    /// holds them takes them, and its failure is its own. None for any
-    /// other array.
-    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<crate::error::Result<Store>> {
+    /// holds them takes them, and its failure is its own, which the caller
+    /// raises. None for any other array.
+    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<Result<Store, Erased>> {
         let _ = (flat, shape);
         None
     }
 }
 
 pub type Buffer = Arc<dyn Held>;
+
+/// A value whose type the code carrying it does not name: whoever reads
+/// it downcasts to the type its maker put there.
+pub type Erased = Arc<dyn Any + Send + Sync>;
 
 /// An array of labels as it came in: its dtype and byte order, its shape,
 /// and its C-order bytes, which never change, so its id always names them.

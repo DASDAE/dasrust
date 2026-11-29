@@ -14,9 +14,8 @@ use super::jobs::{RUN_BYTES, Task};
 use super::recipe::Recipe;
 use super::source::{Layout, Memory, OnChange, Source, Stat, Stored};
 use super::validate::validate;
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind};
-use crate::values::{DType, IntTy};
+use crate::values::{CoordDType, DType, IntTy};
 
 impl Host for MapHost {
     fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error> {

@@ -1,9 +1,9 @@
 //! A `get_coord`, `new`, `update` or `update_limits` call read into the
 //! engine's request.
 
+use daso3_core::coords::float_grid::FloatTerms;
 use daso3_core::coords::request::{Data, Held, Item, Request, Summary};
 use daso3_core::error::{Error, Kind, escape};
-use daso3_core::relation::defs::FloatTerms;
 use daso3_core::values::Num;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;

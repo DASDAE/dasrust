@@ -186,7 +186,7 @@ impl ExactGrid {
 /// nanoseconds, so a coarser unit floors each label from its nanosecond
 /// one; the floor of a floor is the floor, so a grid found in microseconds
 /// keeps every microsecond label.
-pub fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Column> {
+fn ticks_as(ticks: impl Iterator<Item = i128>, dtype: &DType) -> Result<Column> {
     let wrapped = ticks.map(|t| IntTy::I64.wrap(t) as i64).collect();
     let ticks = match dtype {
         DType::Time(t) if t.unit != crate::values::TimeUnit::Ns => {

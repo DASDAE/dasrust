@@ -8,10 +8,9 @@ use super::header::{items, need, str_of};
 use super::{Kernel, child, dtype_of, manager, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build::{self, Range, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined, read};
-use crate::values::{Column, DType, FloatTy, Num};
+use crate::values::{Column, CoordDType, DType, FloatTy, Num};
 
 const ROOT_ATTRS: &[(&str, &str)] = &[
     ("data_product", "data_type"),

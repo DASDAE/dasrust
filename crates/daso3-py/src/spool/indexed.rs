@@ -18,13 +18,13 @@ use daso3_core::assemble::Mode;
 use daso3_core::catalog::replay::row_coord;
 use daso3_core::coords::concat;
 use daso3_core::coords::index::{Span, sliced};
-use daso3_core::coords::numeric::{CoordDType, NumericCoord};
+use daso3_core::coords::numeric::NumericCoord;
 use daso3_core::coords::select::{Bound as End, Chosen, Indexer, select_range};
-use daso3_core::ids::{blake, json::Json, read::derive};
 use daso3_core::index::base::Directory;
 use daso3_core::lazy::chunk::{Kept, Stores};
 use daso3_core::lazy::columns::{Coded, Ints};
 use daso3_core::lazy::laid::Laid;
+use daso3_core::values::ids::{blake, json::Json, read::derive};
 
 use daso3_core::lazy::rows::Rows;
 use daso3_core::lazy::source::{Layout, OnChange, Stat, Stored};
@@ -32,7 +32,7 @@ use daso3_core::manager::CoordManager;
 use daso3_core::plan::chunk::Member;
 use daso3_core::relation::defs::Bound as Edge;
 use daso3_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
-use daso3_core::values::Num;
+use daso3_core::values::{CoordDType, Num};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 

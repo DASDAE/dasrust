@@ -426,7 +426,7 @@ fn same_runs(a: &NumericCoord, b: &NumericCoord) -> Result<bool> {
 
 /// `values_equal` of two label arrays: nulls at the same places, and
 /// `all_close` (np.isclose, or `==` for times).
-pub fn values_equal(a: &Column, b: &Column) -> bool {
+fn values_equal(a: &Column, b: &Column) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -436,7 +436,7 @@ pub fn values_equal(a: &Column, b: &Column) -> bool {
 
 /// `all_close`: `np.isclose`, a null on either side matching; times compare
 /// exactly.
-pub fn all_close(a: &Column, b: &Column) -> bool {
+fn all_close(a: &Column, b: &Column) -> bool {
     let n = a.len().min(b.len());
     // np.isclose refuses times, so they compare with ==, where NaT is
     // unequal and no instant equals a duration or a number
@@ -574,7 +574,7 @@ fn grid_overlap(a: &NumericCoord, b: &NumericCoord) -> Option<(Overlap, Overlap)
 }
 
 /// `np.intersect1d(a, b)`: the sorted unique values both hold.
-pub fn intersect(a: &Column, b: &Column) -> Column {
+fn intersect(a: &Column, b: &Column) -> Column {
     let dtype = DType::promote(&a.dtype(), &b.dtype()).unwrap_or(DType::F64);
     let sort = |c: &Column| {
         let mut v: Vec<Num> = c
@@ -602,7 +602,7 @@ pub fn intersect(a: &Column, b: &Column) -> Column {
 mod tests {
     use super::*;
     use crate::coords::exact_grid::ExactGrid;
-    use crate::coords::numeric::CoordDType;
+    use crate::values::CoordDType;
 
     fn grid(origin: i128, num: i128, den: i128, phase: i128, count: i64) -> NumericCoord {
         let g = ExactGrid::new(origin, num, den, count, 0, phase).unwrap();

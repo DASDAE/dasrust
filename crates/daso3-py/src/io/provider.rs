@@ -9,12 +9,12 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use daso3_core::coords::numeric::CoordDType;
 use daso3_core::io::detect::steps::{Found, walk};
 use daso3_core::io::h5::File;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{OnChange, Source, Stored};
 use daso3_core::pool::locked;
+use daso3_core::values::CoordDType;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyTuple};

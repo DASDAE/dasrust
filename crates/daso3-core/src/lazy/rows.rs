@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use super::columns::{Coded, Ints};
 use super::source::{Layout, OnChange, Stat, Stored};
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
+use crate::values::CoordDType;
 
 /// What an index row states of its stored array.
 #[derive(Clone, Debug)]

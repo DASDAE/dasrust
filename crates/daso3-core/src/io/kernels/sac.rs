@@ -6,11 +6,10 @@ use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager, text_coord};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode, exact_fraction};
 use crate::io::bytes::{self, Header as Bytes, Order, Value};
 use crate::io::h5::{Decline, File, Result, declined};
-use crate::values::{Column, DType, FloatTy, Frac, Num};
+use crate::values::{Column, CoordDType, DType, FloatTy, Frac, Num};
 
 const HEADER: usize = 632;
 const INTS: usize = 280;

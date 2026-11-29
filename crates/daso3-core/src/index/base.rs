@@ -9,11 +9,11 @@ use rusqlite::OptionalExtension;
 
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
-use crate::catalog::view::{Base, Widest};
+use crate::catalog::view::{AttrMeta, Base, CoordMeta, Widest};
 use crate::error::{Error, Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
-use crate::index::meta::{AttrMeta, CoordMeta, Meta};
+use crate::index::meta::Meta;
 use crate::index::query::{FROM, TIME_ORDER, Where, lower};
 use crate::pool::locked;
 use crate::relation::Relation;

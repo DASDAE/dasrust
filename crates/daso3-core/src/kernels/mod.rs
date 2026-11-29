@@ -14,7 +14,6 @@ pub mod energy;
 pub mod filter;
 pub mod iir;
 pub mod interpolate;
-pub mod jobs;
 pub mod lags;
 pub mod lanes;
 pub mod ops;

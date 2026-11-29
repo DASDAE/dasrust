@@ -8,11 +8,10 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::header::{datetime64, float_of, int_of, need, unpack};
 use super::{Kernel, dtype_of, layout_of, manager};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored;
 use crate::io::h5::{Attrs, Decline, File, Result, Value, declined};
 use crate::manager::CoordManager;
-use crate::values::{Column, Num, TimeTy};
+use crate::values::{Column, CoordDType, Num, TimeTy};
 
 const DATA: &str = "/raw_data";
 

@@ -14,7 +14,7 @@ use rustc_hash::FxHashMap;
 
 use super::State;
 use super::ends::Ends;
-use crate::plan::lattice::{
+use crate::coords::lattice::{
     exact_grid, grid_scale, outward, precision_of, recorded_samples, sharp, tick_label,
 };
 use crate::relation::defs::Bound;

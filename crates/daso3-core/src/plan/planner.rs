@@ -13,9 +13,11 @@ use std::collections::HashMap;
 
 use super::grids::{Grid, GridRows, fit_grids};
 use super::intervals::{Refusal, get_intervals};
-use super::lattice::{Label, Lattice, exact_grid, grid_scale, nearest_label, outward, sharp};
-use super::numbers::{np_max, np_min, num_less, num_max, search, t_max, t_min, whole};
 use crate::coords::float_grid::FloatGrid;
+use crate::coords::lattice::{
+    Label, Lattice, exact_grid, grid_scale, nearest_label, outward, sharp,
+};
+use crate::coords::numbers::{np_max, np_min, num_less, num_max, search, t_max, t_min, whole};
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::defs::Terms;
 use crate::values::exact::checked_floor_div;

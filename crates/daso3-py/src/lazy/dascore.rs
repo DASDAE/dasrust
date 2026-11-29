@@ -4,12 +4,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use daso3_core::coords::numeric::CoordDType;
 use daso3_core::error::Error;
 use daso3_core::lazy::block::Block;
 use daso3_core::lazy::jobs::Read;
 use daso3_core::lazy::recipe::Recipe;
 use daso3_core::lazy::source::{Constant, Layout, OnChange, Source, Stat, Stored};
+use daso3_core::values::CoordDType;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};

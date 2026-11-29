@@ -7,10 +7,9 @@ use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{float_of, need};
 use super::{Kernel, dtype_of, manager};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored;
 use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined, read};
-use crate::values::{Num, TimeTy};
+use crate::values::{CoordDType, Num, TimeTy};
 
 const DATA: &str = "/data";
 /// `scipy.constants.speed_of_light`, in m/s.

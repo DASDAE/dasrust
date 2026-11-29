@@ -13,34 +13,7 @@ use crate::err;
 use crate::error::{Error, Kind, Result};
 use crate::values::column::{Native, Values};
 use crate::values::tolerance::NS_PER_S;
-use crate::values::{Column, DType, Frac, Num, NumTy, Store};
-
-/// A dtype with the byte order a coordinate states it in; dascore keeps a
-/// stored array's order (`>f8`) where the dtype comes from the array.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CoordDType {
-    pub dtype: DType,
-    pub big_endian: bool,
-}
-
-impl CoordDType {
-    pub fn native(dtype: DType) -> CoordDType {
-        CoordDType {
-            dtype,
-            big_endian: false,
-        }
-    }
-
-    /// `str(np.dtype(..))`.
-    pub fn name(&self) -> String {
-        let swapped = self.big_endian && self.dtype.itemsize() > 1;
-        if swapped || matches!(self.dtype, DType::Str(_)) {
-            self.dtype.descr(self.big_endian)
-        } else {
-            self.dtype.to_string()
-        }
-    }
-}
+use crate::values::{Column, CoordDType, DType, Frac, Num, NumTy, Store};
 
 #[derive(Default)]
 struct Cache {
@@ -80,7 +53,7 @@ impl std::fmt::Debug for NumericCoord {
 
 /// The value that stands for a missing label of a dtype (`_get_nullish`):
 /// NaT in its own unit for time, else a Python NaN.
-pub fn nullish(dtype: &DType) -> Num {
+fn nullish(dtype: &DType) -> Num {
     match dtype {
         DType::Time(t) => Num::Time(crate::values::NAT, *t),
         _ => Num::PyFloat(f64::NAN),
@@ -644,7 +617,7 @@ fn positions(indices: &[i64], len: usize) -> Result<Vec<usize>> {
 /// Refuse `count` labels of `dtype` where the system cannot hold them with
 /// the positions computed beside them: a fallible reservation, released,
 /// standing for the allocations that follow, which would abort the process.
-pub fn room_for(count: usize, dtype: &DType) -> Result<()> {
+fn room_for(count: usize, dtype: &DType) -> Result<()> {
     let bytes = count.checked_mul(dtype.itemsize() + 8);
     let mut probe: Vec<u8> = Vec::new();
     if bytes.is_some_and(|b| probe.try_reserve_exact(b).is_ok()) {

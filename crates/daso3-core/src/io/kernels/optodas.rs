@@ -9,13 +9,12 @@ use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{self, int_of};
 use super::{Kernel, manager, read_numbers};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::py::scalar_value;
 use crate::io::h5::{Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::lazy::cast::Plan;
 use crate::values::tolerance::NS_PER_S;
-use crate::values::{DType, FloatTy, Frac, Num, TimeTy};
+use crate::values::{CoordDType, DType, FloatTy, Frac, Num, TimeTy};
 
 fn obj(file: &File, path: &str) -> Result<Arc<Obj>> {
     file.obj(path)?

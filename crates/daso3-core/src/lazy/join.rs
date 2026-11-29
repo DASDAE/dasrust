@@ -7,8 +7,8 @@ use super::block::{Block, Member, NEW_AXIS};
 use super::chunk::Chunk;
 use super::members::{Members, Part, every_axis};
 use super::recipe::Recipe;
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
+use crate::values::CoordDType;
 use crate::values::text::py_ints;
 
 /// An array of fewer members than this joins by copying them; a larger
@@ -25,7 +25,7 @@ pub fn concat(recipes: &[&Recipe], axis: i64, dtype: Option<CoordDType>) -> Resu
 /// `concat`, the members of each array whose `via` is given cast to it
 /// first, where a promotion a member at a time rounds them (dascore's
 /// `cast_via`); arrays whose members are cast already take none.
-pub fn concat_via(
+fn concat_via(
     recipes: &[&Recipe],
     axis: i64,
     dtype: Option<CoordDType>,

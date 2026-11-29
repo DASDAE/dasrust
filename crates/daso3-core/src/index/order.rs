@@ -29,7 +29,7 @@ impl Key {
 }
 
 /// Each row's number: its rank among the keys, by row id.
-pub fn ranks(mut rows: Vec<(Key, i64)>) -> Vec<(i64, i64)> {
+fn ranks(mut rows: Vec<(Key, i64)>) -> Vec<(i64, i64)> {
     rows.sort_unstable();
     rows.into_iter()
         .enumerate()

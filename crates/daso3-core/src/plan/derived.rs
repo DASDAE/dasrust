@@ -9,11 +9,12 @@ use std::sync::Arc;
 use arrow_array::types::UInt8Type;
 use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, UInt32Array};
 
+use crate::coords::float_grid::FloatTerms;
 use crate::coords::request::{Summary, summary_coord};
-use crate::ids::digest;
-use crate::relation::defs::{Bound, Def, Defs, FloatTerms, Terms};
+use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
 use crate::relation::{Bounds, CoordCol, Family, Relation, Resolver, Rows, strings};
+use crate::values::ids::digest;
 use crate::values::{DType, FloatTy};
 
 /// The scheme of a plan's output rows' source paths.

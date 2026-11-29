@@ -8,7 +8,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::along::Read;
-use super::lattice::Label;
+use crate::coords::lattice::Label;
 use crate::relation::{AttrValues, Relation, Resolver, Texts};
 
 /// `np.searchsorted(array, key, side="right")` with numpy's own binary
@@ -31,7 +31,7 @@ fn search_right(array: &[f64], key: f64) -> usize {
 /// Label rows whose steps are within a relative tolerance
 /// (`chunk_plan._sampling_group`): orientation first, then magnitude
 /// against each group's smallest; unknown steps share one group.
-pub fn sampling_group(step: &[f64], tolerance: f64) -> Vec<i64> {
+fn sampling_group(step: &[f64], tolerance: f64) -> Vec<i64> {
     let n = step.len();
     let sign: Vec<f64> = step
         .iter()
@@ -76,7 +76,7 @@ pub fn sampling_group(step: &[f64], tolerance: f64) -> Vec<i64> {
 }
 
 /// Dense codes in order of first appearance (`pd.factorize`).
-pub fn factorize(values: &[i64]) -> Vec<i64> {
+fn factorize(values: &[i64]) -> Vec<i64> {
     let mut seen = HashMap::new();
     values
         .iter()

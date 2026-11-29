@@ -12,16 +12,15 @@ use std::collections::HashMap;
 
 use super::block::{Block, NEW_AXIS};
 use super::source::{Memory, Source};
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
-use crate::ids::{Json, h, hash_array, raw_digest};
-use crate::values::{DType, Num};
+use crate::values::ids::{Json, h, hash_array, raw_digest};
+use crate::values::{CoordDType, DType, Num};
 
 /// The version of the byte layout the digest is taken over.
 const DIGEST_LAYOUT: i64 = 3;
 
 /// The most axes one array may be cut on; each one doubles the corners.
-pub const MAX_CUT_AXES: usize = 16;
+const MAX_CUT_AXES: usize = 16;
 
 const DIGEST_TAG: &[u8] = b"dascore-lazy-blocks\0";
 
@@ -52,7 +51,7 @@ fn block_id(block: &Block) -> Result<String> {
 }
 
 /// `dtype.str`, which every id names a dtype by.
-pub fn dtype_text(dtype: &CoordDType) -> String {
+fn dtype_text(dtype: &CoordDType) -> String {
     match &dtype.dtype {
         DType::Opaque(o) => o.descr.to_string(),
         other => other.descr(dtype.big_endian),
@@ -498,5 +497,5 @@ fn digest(block: &Block, signature: &Signature) -> String {
             .iter()
             .for_each(|x| bytes.extend_from_slice(&x.to_le_bytes()));
     }
-    crate::ids::digest(&[&bytes])
+    crate::values::ids::digest(&[&bytes])
 }

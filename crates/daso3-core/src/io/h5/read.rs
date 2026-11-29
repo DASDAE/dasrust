@@ -26,7 +26,7 @@ fn numbers(info: &DsInfo) -> Result<(usize, bool)> {
 /// Copy the box `count` at `from` of a C-ordered array of `src_shape` to
 /// `to` of a C-ordered array of `dst_shape`, `item` bytes a sample.
 #[expect(clippy::too_many_arguments)]
-pub fn copy_region(
+fn copy_region(
     src: &[u8],
     src_shape: &[u64],
     from: &[u64],

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use arrow_array::Array;
 
 use super::along::Item;
-use super::lattice::Label;
 use crate::coords::build::labelled;
+use crate::coords::lattice::Label;
 use crate::coords::summary::summary;
 use crate::relation::Relation;
 use crate::relation::defs::{Bound, RunRow};

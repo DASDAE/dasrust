@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::lattice::{Label, Lattice};
 use crate::coords::float_grid::FloatGrid;
+use crate::coords::lattice::{Label, Lattice};
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation, Texts};
+use crate::values::DType;
 use crate::values::text::py_repr;
-use crate::values::{DType, Num};
 
 /// What converts units, which only pint knows.
 pub trait Units {
@@ -314,7 +314,7 @@ pub fn prepared(
 /// Each row's samples counted from where `origins` says: its source's
 /// first label, in the row's units where a plan restated it in others
 /// (`_in_row_units`); a label of its own; or nowhere.
-pub fn originate(
+fn originate(
     read: &mut Read,
     rows: &[usize],
     origins: &[Origin],
@@ -375,7 +375,7 @@ fn labelled(b: &Bound) -> Option<Env> {
 /// Envelopes of compatible units re-spelled in one unit per
 /// dimensionality, the unit of the first row by base-unit minimum and
 /// patch row (`_normalize_chunk_units`); only numeric envelopes.
-pub fn normalize_units(
+fn normalize_units(
     rel: &Relation,
     read: &mut Read,
     rows: &[usize],
@@ -542,14 +542,6 @@ pub fn ends<T: Label>(e: &Env) -> (T, T) {
     match e.ticks {
         Some((lo, hi, _)) if T::TICKS => (T::from_i64(lo), T::from_i64(hi)),
         _ => (T::from_f64(e.lo), T::from_f64(e.hi)),
-    }
-}
-
-/// A row's step as the frame's number: ticks for times, a float else.
-pub fn step_num(e: &Env) -> Option<Num> {
-    match e.ticks {
-        Some((_, _, s)) => s.map(Num::i64),
-        None => (!e.step.is_nan()).then_some(Num::f64(e.step)),
     }
 }
 
@@ -727,7 +719,7 @@ pub fn items(
                         _ => f64::NAN,
                     };
                     let (low, high) = (
-                        crate::plan::numbers::np_max(*a, env.lo),
+                        crate::coords::numbers::np_max(*a, env.lo),
                         np_min_f(*b, env.hi),
                     );
                     if low.is_nan() || high.is_nan() || low > high {
@@ -781,21 +773,6 @@ pub fn items(
         }
     }
     Ok(out)
-}
-
-/// The rows whose coordinate `name` holds runs the planner must read from
-/// the source: more than the index stores, or, under a sample or
-/// relative selection, any several (`Spool._with_runs`).
-pub fn unread_runs(rel: &Relation, name: &str, local: bool) -> Vec<usize> {
-    (0..rel.len())
-        .filter(|&i| {
-            rel.coords_named(name).find(|c| c.held(i)).is_some_and(|c| {
-                let def = rel.defs.get(c.def.value(i));
-                let unstored = def.run_count.unwrap_or(1) > 1 && def.runs.is_empty();
-                unstored || (local && def.runs.len() > 1)
-            })
-        })
-        .collect()
 }
 
 /// Python's `min` of two floats: the first unless the second is smaller.

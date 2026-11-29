@@ -9,12 +9,12 @@ use arrow_array::Array;
 use super::{Amount, Rel, Sel};
 use crate::coords::build::{self, Range, Step};
 use crate::coords::index;
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::select::{self, Bound as End, Chosen, Indexer};
 use crate::relation::defs::{Bound, Def};
 use crate::relation::{CoordCol, Family, Relation};
-use crate::values::{DType, Num, NumTy};
+use crate::values::{CoordDType, DType, Num, NumTy};
 
 /// A def's envelope ends and step, as the frame states them: no step
 /// unless the coordinate is one grid.

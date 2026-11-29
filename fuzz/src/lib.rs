@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use daso3_core::coords::numeric::CoordDType;
+use daso3_core::values::CoordDType;
 use daso3_core::io::detect::Detector;
 use daso3_core::io::file::File;
 use daso3_core::io::h5::{Elem, Result, read};

@@ -5,11 +5,10 @@ use std::any::Any;
 use std::sync::Arc;
 
 use daso3_core::coords::build::Step;
-use daso3_core::coords::numeric::CoordDType;
 use daso3_core::error::Error;
 use daso3_core::values::column::owned_buffer;
 use daso3_core::values::store::Held;
-use daso3_core::values::{Column, DType, Frac, Num, Opaque, Store};
+use daso3_core::values::{Column, CoordDType, DType, Erased, Frac, Num, Opaque, Store};
 use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::IntoPyObjectExt;
@@ -58,7 +57,7 @@ unsafe impl Held for Holder {
         self
     }
 
-    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<daso3_core::error::Result<Store>> {
+    fn taken(&self, flat: &[usize], shape: &[usize]) -> Option<Result<Store, Erased>> {
         let taken = Python::attach(|py| -> PyResult<Store> {
             let items = (self.array.bind(py))
                 .call_method0("ravel")?
@@ -77,7 +76,7 @@ unsafe impl Held for Holder {
             store_of(&out, None)
         });
         // an object's own failure (its __array__ raising) is raised
-        Some(taken.map_err(crate::errors::host))
+        Some(taken.map_err(|e| -> Erased { Arc::new(e) }))
     }
 }
 

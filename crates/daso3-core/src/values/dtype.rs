@@ -641,6 +641,33 @@ impl fmt::Display for DType {
     }
 }
 
+/// A dtype with the byte order a coordinate states it in; dascore keeps a
+/// stored array's order (`>f8`) where the dtype comes from the array.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CoordDType {
+    pub dtype: DType,
+    pub big_endian: bool,
+}
+
+impl CoordDType {
+    pub fn native(dtype: DType) -> CoordDType {
+        CoordDType {
+            dtype,
+            big_endian: false,
+        }
+    }
+
+    /// `str(np.dtype(..))`.
+    pub fn name(&self) -> String {
+        let swapped = self.big_endian && self.dtype.itemsize() > 1;
+        if swapped || matches!(self.dtype, DType::Str(_)) {
+            self.dtype.descr(self.big_endian)
+        } else {
+            self.dtype.to_string()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

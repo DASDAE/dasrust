@@ -11,14 +11,14 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, params_from_iter};
 
+use crate::catalog::names;
 use crate::error::Result;
-use crate::ids::json::Json;
 use crate::index::ingest::{Key, UnitPlan};
-use crate::index::names;
 use crate::index::records::{Attr, Coord, Source, Value};
 use crate::index::schema::{self, Store, count_variants_added, quote, widen_time_span};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Kind};
+use crate::values::ids::json::Json;
 
 /// Values per `IN (...)` list, under SQLite's bound-variable cap.
 const IN_BATCH: usize = 5000;
@@ -94,7 +94,7 @@ fn columns_of(table: &str) -> Vec<&'static str> {
 
 /// A path's hive pairs as the `sources` table stores them: JSON with
 /// sorted keys, or nothing.
-pub fn dump_path_attrs(pairs: &Option<Vec<(String, String)>>) -> Option<String> {
+fn dump_path_attrs(pairs: &Option<Vec<(String, String)>>) -> Option<String> {
     let pairs = pairs.as_ref().filter(|p| !p.is_empty())?;
     let items = pairs
         .iter()

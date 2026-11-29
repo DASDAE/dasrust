@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::coords::identity::STRING_CLASS;
 use crate::error::{Error, Result};
-use crate::ids::{Json, h};
 use crate::values::glob::Glob;
+use crate::values::ids::{Json, h};
 use crate::values::{DType, Store};
 
 /// A coordinate of unicode labels (numpy `<U{n}`), immutable. Each label

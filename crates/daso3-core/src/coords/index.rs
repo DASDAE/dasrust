@@ -7,12 +7,12 @@ use crate::coords::blank::Blank;
 use crate::coords::build::{
     self, Range, Snap, Step, diffs, grid_holds, range_run, too_many_segments,
 };
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::window::Window;
 use crate::err;
 use crate::error::{Error, Result};
-use crate::values::{Column, Num, Store};
+use crate::values::{Column, CoordDType, Num, Store};
 
 /// A Python `range`: `start, start + step, ...` short of `stop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +132,7 @@ pub fn slice_runs(coord: &Arc<NumericCoord>, span: Span) -> Result<Arc<NumericCo
 
 /// The runs holding the samples a span of positions names, in order
 /// (`_window_runs`).
-pub fn window_runs(coord: &NumericCoord, span: Span) -> Result<Vec<Run>> {
+fn window_runs(coord: &NumericCoord, span: Span) -> Result<Vec<Run>> {
     let offsets = coord.offsets();
     let (a, b) = if span.is_empty() {
         (0, -1)

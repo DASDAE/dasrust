@@ -11,15 +11,15 @@ use arrow_buffer::MutableBuffer;
 
 use ndarray::{ArrayViewD, ArrayViewMutD, Axis, IxDyn, ShapeBuilder};
 
-use super::chain;
-use super::dense::{Dense, advise_huge};
-use super::lanes::{Sample, view};
-use super::ops::{Float, Step};
-use super::samples;
-use super::spectral::Spectral;
+use super::fill::{Dest, Prepared, Readers, prepare};
+use super::recipe::Recipe;
 use crate::error::Error;
-use crate::lazy::fill::{Dest, Prepared, Readers, prepare};
-use crate::lazy::recipe::Recipe;
+use crate::kernels::chain;
+use crate::kernels::dense::{Dense, advise_huge};
+use crate::kernels::lanes::{Sample, view};
+use crate::kernels::ops::{Float, Step};
+use crate::kernels::samples;
+use crate::kernels::spectral::Spectral;
 use crate::pool;
 
 /// The bytes of input a job fills, about (a thousandth under Miri, so its
@@ -304,7 +304,7 @@ pub fn run(
     if declined.into_inner() {
         return Ok(None);
     }
-    super::count::JOBS.add(spans.len());
+    crate::kernels::count::JOBS.add(spans.len());
     // SAFETY: the spans cover the axis, so the jobs wrote all `len` bytes.
     unsafe { out.set_len(len) };
     Ok(Some(Dense::contiguous(
@@ -427,8 +427,8 @@ mod tests {
         }
         // an aligned copy: a Vec of bytes may lie at any address under Miri
         let dense = Dense::contiguous(Buffer::from_slice_ref(&bytes), shape.to_vec(), item);
-        let strides = super::super::dense::c_strides(shape, item);
-        let dtype = crate::coords::numeric::CoordDType::native(dtype);
+        let strides = crate::kernels::dense::c_strides(shape, item);
+        let dtype = crate::values::CoordDType::native(dtype);
         let memory = Memory::new(
             std::sync::Arc::new(bytes),
             0,

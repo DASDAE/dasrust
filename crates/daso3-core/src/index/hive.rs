@@ -7,10 +7,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::catalog::names::{Status, status};
 use crate::error::Category;
 use crate::error::Result;
 use crate::index::host::Host;
-use crate::index::names::{Status, status};
 use crate::values::text::py_repr;
 
 /// Hive's NULL partition value, skipped as an empty one is.
@@ -30,7 +30,7 @@ fn hex(b: u8) -> Option<u8> {
 
 /// Percent-decoding as URLs read it: each run of ASCII has its escapes
 /// decoded to bytes, read as UTF-8 with invalid sequences replaced.
-pub fn unquote(text: &str) -> String {
+fn unquote(text: &str) -> String {
     if !text.contains('%') {
         return text.to_string();
     }

@@ -5,7 +5,7 @@
 use rusqlite::types::Value as Param;
 
 use crate::catalog::pred::{AttrPred, AttrTest, CoordPred, CoordTest, Pred, Span, Value};
-use crate::index::meta::AttrMeta;
+use crate::catalog::view::AttrMeta;
 use crate::index::schema::quote;
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Kind};

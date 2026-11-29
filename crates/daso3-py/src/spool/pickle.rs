@@ -8,10 +8,10 @@
 
 use std::sync::Arc;
 
-use daso3_core::catalog::union::Origin;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::index::base::Directory;
 use daso3_core::index::conn::Fresh;
+use daso3_core::index::union::Origin;
 use daso3_core::relation::codec;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};

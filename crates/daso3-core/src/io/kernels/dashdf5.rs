@@ -10,9 +10,9 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::{Kernel, dtype_of, fits, layout_of, manager, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build;
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined};
+use crate::values::CoordDType;
 
 const DATA: &str = "/das";
 /// `_ROOT_ATTR_MAPPING`, `_DAS_ATTR_MAPPING` and `_CRS_MAPPING`.

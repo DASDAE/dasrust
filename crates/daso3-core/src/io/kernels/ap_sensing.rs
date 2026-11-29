@@ -7,10 +7,9 @@ use super::found::{Ctx, Field, Fields, Found, Make, Named, Patch, Payload};
 use super::header::{datetime64, text_of, unpacked};
 use super::{Kernel, dtype_of, layout_of, manager};
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored;
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined};
-use crate::values::{Num, TimeTy};
+use crate::values::{CoordDType, Num, TimeTy};
 
 const DATA: &str = "/DAS";
 

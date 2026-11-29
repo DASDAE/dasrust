@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::source::Source;
-use crate::coords::numeric::CoordDType;
+use crate::values::CoordDType;
 
 /// The `src_axis` of an output axis no stored axis feeds.
 pub const NEW_AXIS: i64 = -1;

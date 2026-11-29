@@ -8,7 +8,7 @@ use super::chunk::{Chunk, FIELDS, Kept, OUT_START, OUT_STOP, SRC_AXIS, SRC_EXTEN
 use super::columns::{Coded, Ints};
 use super::members::{Members, Part, UNSTACKED, every_axis};
 use super::recipe::Recipe;
-use crate::coords::numeric::CoordDType;
+use crate::values::CoordDType;
 
 /// Members each reading a window of a stored row, laid whole along `axis`
 /// in order and alike on every other axis.

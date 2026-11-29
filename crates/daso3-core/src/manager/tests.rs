@@ -397,6 +397,27 @@ fn positions_keep_the_dtype_and_its_width() {
 }
 
 #[test]
+fn opaque_labels_are_taken_as_stored() {
+    let dtype = DType::Opaque(Opaque {
+        descr: "<c16".into(),
+        name: "complex128".into(),
+        itemsize: 16,
+        kind: 'c',
+    });
+    let bytes: Vec<u8> = (0..6u8).flat_map(|v| f64::from(v).to_le_bytes()).collect();
+    let complex = labelled(stored(dtype.clone(), false, vec![3], bytes.clone()), None);
+    let cm = riding_x(&[1, 2, 4], vec![("c", complex)]);
+    // from the whole store, and from a window of it
+    let sliced = on_x(&cm, Key::Slice(Slice::new(Some(1), None)));
+    for (cm, i) in [(&cm, 1), (&sliced, 0)] {
+        let out = on_x(cm, Key::Int(i));
+        let c = numeric(out.coord("c").unwrap());
+        assert!(c.shape.is_empty() && *c.num_dtype() == dtype);
+        assert_eq!(c.lone_window().unwrap().store.bytes(), &bytes[16..32]);
+    }
+}
+
+#[test]
 fn a_window_is_read_through_its_offset_and_stride() {
     let window = |values: &[i64], step| {
         let Coord::Numeric(c) = ints(values) else {

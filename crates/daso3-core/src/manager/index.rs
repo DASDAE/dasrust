@@ -121,22 +121,25 @@ fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
 /// `values`.
 fn numeric_taken(c: &NumericCoord, keys: &[Key]) -> Result<Store> {
     let (flat, shape) = flat_positions(&c.shape, keys)?;
-    if let Some(w) = c.lone_window().filter(|w| w.store.dtype.kind() == 'O') {
-        // the window's samples, each of the store's rows of `inner` items
+    if let Some(w) = c.lone_window() {
+        // the window's samples, each of the store's rows of `inner` items:
+        // the positions themselves where it starts the store and steps by one
         let inner: usize = c.shape.iter().skip(1).product();
         let row = |p: usize| (w.offset + (p / inner) as i64 * w.stride) as usize;
-        let at: Vec<usize> = flat.iter().map(|&p| row(p) * inner + p % inner).collect();
-        let taken = w.store.buffer().taken(&at, &shape);
-        return match taken {
-            Some(taken) => taken.map_err(|e| Error::host(Given(e))),
-            None => Err(opaque(&w.store.dtype)),
+        let at: std::borrow::Cow<'_, [usize]> = if (w.offset, w.stride) == (0, 1) {
+            flat.as_slice().into()
+        } else {
+            flat.iter().map(|&p| row(p) * inner + p % inner).collect()
         };
-    }
-    if let Some(w) = c.lone_window() {
-        let own = w.store.dtype == c.dtype.dtype && w.store.big_endian == c.dtype.big_endian;
-        let whole = w.offset == 0 && w.stride == 1 && w.count as usize == w.store.len();
-        if own && whole && w.store.shape == c.shape {
-            return Ok(store_taken(&w.store, &flat, shape));
+        if w.store.dtype.kind() == 'O' {
+            let taken = w.store.buffer().taken(&at, &shape);
+            return match taken {
+                Some(taken) => taken.map_err(|e| Error::host(Given(e))),
+                None => Err(opaque(&w.store.dtype)),
+            };
+        }
+        if w.store.dtype == c.dtype.dtype && w.store.big_endian == c.dtype.big_endian {
+            return Ok(store_taken(&w.store, &at, shape));
         }
     }
     let native = CoordDType::native(c.dtype.dtype.clone());

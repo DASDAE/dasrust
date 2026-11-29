@@ -98,3 +98,109 @@ pub fn in_place(steps: &[Step], values: &mut [u8], shape: &[usize], float: Float
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use arrow_buffer::MutableBuffer;
+
+    use super::*;
+    use crate::kernels::calculus::Spacing;
+    use crate::kernels::ops::Reduction;
+    use crate::kernels::pointwise::{Arith, Map, Term};
+
+    /// `values` in memory aligned for float64.
+    fn held(values: &[f64]) -> MutableBuffer {
+        MutableBuffer::from(values.to_vec())
+    }
+
+    fn product(value: f64) -> Step {
+        let term = Term {
+            add: false,
+            value,
+            wide: false,
+        };
+        Step::Arith(Arith::new(&[term]).unwrap())
+    }
+
+    fn demean(axis: usize) -> Step {
+        Step::Along {
+            axis,
+            op: Along::Demean,
+        }
+    }
+
+    #[test]
+    fn steps_in_place_run_in_turn() {
+        // |x|, doubled, each row's mean taken out: numpy's values
+        let mut values = held(&[-1.0, 2.0, -3.0, 4.0]);
+        let steps = [Step::Map(Map::Abs), product(2.0), demean(1)];
+        assert!(in_place(&steps, values.as_slice_mut(), &[2, 2], Float::F64));
+        assert_eq!(values.typed_data::<f64>(), [-1.0, 1.0, -1.0, 1.0]);
+    }
+
+    #[test]
+    fn steps_in_place_decline_what_numpy_runs() {
+        // a product past the float, a lane holding NaN, a reduction
+        let mut values = held(&[10.0, 1.0, 1.0, 1.0]);
+        let past = [product(1e308)];
+        assert!(!in_place(&past, values.as_slice_mut(), &[2, 2], Float::F64));
+        let mut values = held(&[f64::NAN, 1.0, 1.0, 1.0]);
+        let along = [demean(1)];
+        assert!(!in_place(
+            &along,
+            values.as_slice_mut(),
+            &[2, 2],
+            Float::F64
+        ));
+        let mean = Step::Reduce {
+            op: Reduction::Mean,
+            axes: vec![(0, true)],
+        };
+        let mut values = held(&[1.0; 4]);
+        assert!(!in_place(
+            &[mean],
+            values.as_slice_mut(),
+            &[2, 2],
+            Float::F64
+        ));
+    }
+
+    #[test]
+    fn in_place_steps_refuse_bytes_not_of_the_shape() {
+        // bytes for three samples, of a shape of four; an empty array; a
+        // derivative a row at a time across a lane holding NaN
+        let derivative = Along::Differentiate {
+            spacing: Spacing {
+                dx: 1.0,
+                wide: false,
+            },
+            step: 1,
+        };
+        let mut three = held(&[1.0; 3]);
+        let bytes = three.as_slice_mut();
+        assert!(!Step::map_in_place(Map::Abs, bytes, &[4], Float::F64));
+        assert!(!Step::fused_in_place(
+            0,
+            &[&Along::Demean],
+            bytes,
+            &[4],
+            Float::F64
+        ));
+        assert!(!Step::fused_in_place(
+            0,
+            &[&Along::Demean],
+            &mut [],
+            &[0, 2],
+            Float::F64
+        ));
+        let mut values = held(&[1.0, 2.0, f64::NAN, 4.0, 5.0, 6.0]);
+        let ops = [&derivative];
+        assert!(!Step::fused_in_place(
+            0,
+            &ops,
+            values.as_slice_mut(),
+            &[3, 2],
+            Float::F64
+        ));
+    }
+}

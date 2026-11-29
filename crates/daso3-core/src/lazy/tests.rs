@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::block::{Block, Member};
 use super::cases::{Case, Dense, MapHost, Rng, case, dt, evaluate, step};
 use super::recipe::Recipe;
-use super::source::{Constant, Layout, Source, Stat};
+use super::source::{Constant, Layout, Memory, Region, Source, Stat};
 use super::validate::validate;
 use crate::error::Kind;
 use crate::values::Num;
@@ -61,6 +61,99 @@ fn ids_do_not_depend_on_the_path_taken() {
             "seed {seed}"
         );
     }
+}
+
+#[test]
+fn validation_refuses_shapes_numpy_cannot_hold() {
+    // dascore's `_validate` words: a negative length, or past a machine word
+    let mut block = pair(0, 2, 2, 4);
+    block.shape = vec![-1];
+    assert_eq!(refusal(block), "A lazy array cannot have shape (-1,).");
+    let huge = 1i64 << 60;
+    let mut block = Block::empty(
+        vec![huge, 4],
+        dt("<i8"),
+        Arc::from(vec![Source::Constant(Constant {
+            value: Num::PyInt(1),
+            dtype: dt("<i8"),
+        })]),
+        Arc::from(vec![]),
+    );
+    block.push(Member {
+        source: 0,
+        cast: None,
+        out_start: vec![0, 0],
+        out_stop: vec![huge, 4],
+        src_axis: vec![0, 1],
+        src_start: vec![0, 0],
+        src_extent: vec![huge, 4],
+    });
+    assert_eq!(
+        refusal(block),
+        format!("A lazy array cannot have shape ({huge}, 4).")
+    );
+}
+
+#[test]
+fn members_and_chunks_say_when_they_are_none() {
+    let none = Block::empty(vec![0], dt("<i8"), Arc::from(vec![]), Arc::from(vec![]));
+    assert!(super::chunk::Chunk::of_block_whole(&none).is_empty());
+    assert!(super::members::Members::of_parts(1, vec![], None, 0).is_empty());
+    let Case { recipe, .. } = case(3);
+    let members = recipe.members();
+    assert!(!members.is_empty() && !members.parts()[0].chunk.is_empty());
+}
+
+#[test]
+fn arrays_in_memory_stay_inside_their_buffer() {
+    // a column of three float64s, its second axis read by no member
+    let region: Arc<dyn Region> = Arc::new(vec![0u8; 24]);
+    let memory = |shape: Vec<usize>, offset| {
+        Memory::new(
+            region.clone(),
+            offset,
+            shape,
+            vec![8, 8],
+            dt("<f8"),
+            "".into(),
+        )
+    };
+    let column = memory(vec![3, 1], 0).unwrap();
+    assert!(column.region().as_any().is::<Vec<u8>>());
+    let shown = format!("{column:?}");
+    assert!(
+        shown.starts_with("Memory { shape: [3, 1], strides: [8, 8]"),
+        "{shown}"
+    );
+    let error = memory(vec![3, 1], 8).unwrap_err();
+    assert_eq!(
+        error.message(),
+        "An array in memory falls outside the buffer it is read from."
+    );
+    let read = |memory: Memory| {
+        let mut block = Block::empty(
+            vec![3],
+            dt("<f8"),
+            Arc::from(vec![Source::Memory(memory)]),
+            Arc::from(vec![]),
+        );
+        block.push(Member {
+            source: 0,
+            cast: None,
+            out_start: vec![0],
+            out_stop: vec![3],
+            src_axis: vec![0],
+            src_start: vec![0],
+            src_extent: vec![3],
+        });
+        block
+    };
+    validate(&read(column)).unwrap();
+    let none = memory(vec![3, 0], 0).unwrap();
+    assert_eq!(
+        refusal(read(none)),
+        "Some windows fall outside the source they read."
+    );
 }
 
 fn refusal(block: Block) -> String {
@@ -196,15 +289,29 @@ fn joins_refuse_what_does_not_line_up() {
         "{}",
         error.message()
     );
-    let longer = super::join::concat(&[&recipe, &recipe], 0, None).unwrap();
-    if recipe.ndim() > 1 {
-        let error = super::join::concat(&[&recipe, &longer], 1, None).unwrap_err();
-        assert!(
-            error.message().contains("cannot be joined on axis 1"),
-            "{}",
-            error.message()
-        );
-    }
+    let wide = recipe.expand(0);
+    let longer = super::join::concat(&[&wide, &wide], 1, None).unwrap();
+    let error = super::join::concat(&[&wide, &longer], 0, None).unwrap_err();
+    assert!(
+        error.message().contains("cannot be joined on axis 0"),
+        "{}",
+        error.message()
+    );
+    let error = super::join::concat(&[], 0, None).unwrap_err();
+    assert_eq!(error.message(), "At least one array is needed.");
+}
+
+#[test]
+fn an_array_that_is_one_source_is_named_by_it() {
+    // an array in memory given an id of its own; cast, it is another array
+    let region: Arc<dyn Region> = Arc::new(vec![0u8; 24]);
+    let memory = Memory::new(region, 0, vec![3, 1], vec![8, 8], dt("<f8"), "an id".into());
+    let extent = vec![3, 1];
+    let source = Source::Memory(memory.unwrap());
+    let recipe = Recipe::of_source(source, extent.clone(), vec![0, 0], extent);
+    assert_eq!(&*recipe.data_id().unwrap(), "an id");
+    let cast = super::join::concat(&[&recipe], 0, Some(dt("<f4"))).unwrap();
+    assert_ne!(&*cast.data_id().unwrap(), "an id");
 }
 
 #[test]
@@ -224,10 +331,9 @@ fn numpy_refusals_of_transpose_and_squeeze() {
         error.message(),
         format!("axis {ndim} is out of bounds for array of dimension {ndim}")
     );
-    if ndim > 1 {
-        let error = recipe.transpose(&vec![0; ndim as usize]).unwrap_err();
-        assert_eq!(error.message(), "repeated axis in transpose");
-    }
+    let wide = recipe.expand(0);
+    let error = wide.transpose(&vec![0; wide.ndim()]).unwrap_err();
+    assert_eq!(error.message(), "repeated axis in transpose");
     let long = recipe.shape().iter().position(|&n| n != 1);
     if let Some(axis) = long {
         assert_eq!(recipe.squeeze(axis).unwrap_err().kind, Kind::Value);
@@ -440,7 +546,7 @@ fn joins_of_long_stacks_share_chunks_and_agree_with_numpy() {
                 let shared = super::join::concat(&refs, axis as i64, None).unwrap();
                 let mut shape = recipe.shape();
                 shape[axis] = refs.iter().map(|r| r.shape()[axis]).sum();
-                let copied = super::join::copied(&refs, axis, shape, dt("<i8"), &[]).unwrap();
+                let copied = super::join::copied(&refs, axis, shape, dt("<i8")).unwrap();
                 assert_eq!(
                     shared.data_id().unwrap(),
                     copied.data_id().unwrap(),

@@ -19,18 +19,6 @@ const SHARED_MEMBERS: usize = 16;
 /// they agree on every other axis. The output's dtype is `dtype`, numpy's
 /// `result_type` of theirs, which the caller states.
 pub fn concat(recipes: &[&Recipe], axis: i64, dtype: Option<CoordDType>) -> Result<Recipe> {
-    concat_via(recipes, axis, dtype, &[])
-}
-
-/// `concat`, the members of each array whose `via` is given cast to it
-/// first, where a promotion a member at a time rounds them (dascore's
-/// `cast_via`); arrays whose members are cast already take none.
-fn concat_via(
-    recipes: &[&Recipe],
-    axis: i64,
-    dtype: Option<CoordDType>,
-    via: &[Option<CoordDType>],
-) -> Result<Recipe> {
     let Some(first) = recipes.first() else {
         return Err(Error::parameter("At least one array is needed."));
     };
@@ -65,9 +53,9 @@ fn concat_via(
     let lengths: Vec<i64> = recipes.iter().map(|r| r.length_of(at)).collect();
     shape[at] = lengths.iter().sum();
     if recipes.iter().all(|r| r.stacks_along(at)) {
-        return stacked(recipes, at, &lengths, shape, dtype, via);
+        return stacked(recipes, at, &lengths, shape, dtype);
     }
-    copied(recipes, at, shape, dtype, via)
+    copied(recipes, at, shape, dtype)
 }
 
 /// The arrays' members clipped, moved into place and copied into one block.
@@ -76,7 +64,6 @@ pub(super) fn copied(
     at: usize,
     mut shape: Vec<i64>,
     dtype: CoordDType,
-    via: &[Option<CoordDType>],
 ) -> Result<Recipe> {
     let ndim = shape.len();
     let blocks = recipes
@@ -89,23 +76,19 @@ pub(super) fn copied(
         .iter()
         .flat_map(|b| b.sources.iter().cloned())
         .collect();
-    let mut casts: Vec<_> = blocks
+    let casts: Vec<_> = blocks
         .iter()
         .flat_map(|b| b.casts.iter().cloned())
         .collect();
     let mut placed = vec![];
     let (mut offset, mut source_base, mut cast_base) = (0i64, 0u32, 0u32);
     for (k, block) in blocks.iter().enumerate() {
-        let first = via.get(k).cloned().flatten().map(|d| {
-            casts.push(d);
-            casts.len() as u32 - 1
-        });
         for m in 0..block.len() {
             let mut member = padded(block.member(m), width);
             member.out_start[at] += offset;
             member.out_stop[at] += offset;
             member.source += source_base;
-            member.cast = member.cast.map(|c| c + cast_base).or(first);
+            member.cast = member.cast.map(|c| c + cast_base);
             placed.push(member);
         }
         offset += recipes[k].length_of(at);
@@ -128,7 +111,6 @@ fn stacked(
     lengths: &[i64],
     shape: Vec<i64>,
     dtype: CoordDType,
-    via: &[Option<CoordDType>],
 ) -> Result<Recipe> {
     let ndim = shape.len();
     let (mut parts, mut small): (Vec<Part>, Vec<Part>) = (vec![], vec![]);
@@ -148,13 +130,12 @@ fn stacked(
         Ok(())
     };
     let mut offset = 0i64;
-    for (k, (recipe, length)) in recipes.iter().zip(lengths).enumerate() {
-        let via = via.get(k).and_then(Option::as_ref);
+    for (recipe, length) in recipes.iter().zip(lengths) {
         if recipe.touched() >= SHARED_MEMBERS {
             copied(&mut small, &mut parts)?;
-            recipe.parts_along(at, offset, via, &mut parts);
+            recipe.parts_along(at, offset, &mut parts);
         } else {
-            recipe.parts_along(at, offset, via, &mut small);
+            recipe.parts_along(at, offset, &mut small);
         }
         offset += length;
     }

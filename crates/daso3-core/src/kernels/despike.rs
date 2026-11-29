@@ -275,4 +275,33 @@ mod tests {
         assert_eq!(out[[0, 3]], 1.0);
         assert_eq!(out[[0, 1]], 1.1);
     }
+
+    #[test]
+    fn without_bottleneck_each_axis_is_scipys_median() {
+        // scipy's median_filter of each axis in turn, as dascore takes it
+        // where bottleneck is not installed
+        let values = vec![1.0f64, 1.1, 0.9, 50.0, 1.0, 1.05, 0.95, 1.0];
+        let x = ArrayD::from_shape_vec(IxDyn(&[1, 8]), values).expect("one lane");
+        let hampel = Hampel {
+            medians: Medians::Separable {
+                sizes: vec![1, 3],
+                trailing: false,
+            },
+            threshold: 3.0,
+            wide: false,
+        };
+        assert!(hampel.fits(x.shape()) && hampel.leaves(0) && !hampel.leaves(1));
+        let out = hampel.despiked(&x.view()).expect("finite");
+        let want = [1.0, 1.1, 0.9, 1.0, 1.0, 1.05, 0.95, 1.0];
+        assert_eq!(out.into_raw_vec_and_offset().0, want);
+        // a lane where a centred median and a trailing one disagree:
+        // dascore's hampel_filter(time=3, threshold=3) with bottleneck hidden
+        let values = vec![10.0f64, 2.0, 3.0, 4.0, 2.0, 11.0, 1.0, 13.0];
+        let x = ArrayD::from_shape_vec(IxDyn(&[1, 8]), values).expect("one lane");
+        let out = hampel.despiked(&x.view()).expect("finite");
+        let want = [10.0, 3.0, 3.0, 4.0, 2.0, 11.0, 1.0, 13.0];
+        assert_eq!(out.into_raw_vec_and_offset().0, want);
+        let empty = ArrayD::<f64>::zeros(IxDyn(&[0, 8]));
+        assert!(hampel.despiked(&empty.view()).is_none());
+    }
 }

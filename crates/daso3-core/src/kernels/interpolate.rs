@@ -181,6 +181,9 @@ mod tests {
         let ns = [1_600_000_000_000_000_000, 1_600_000_000_000_000_010];
         let linear = Linear::new(0, Knots::Int(&ns), &[1.6e18 + 4.0]).unwrap();
         assert_eq!(linear.len(), 1);
+        assert!(!linear.is_empty());
+        let none = Linear::new(0, Knots::Int(&ns), &[]).unwrap();
+        assert!(none.is_empty());
         // descending, taken in reverse
         let back = Linear::new(1, Knots::Float(&[3.0, 2.0, 1.0, 0.0]), &[0.5, 4.0]).unwrap();
         let out = back.interpolated(&x.view()).unwrap();

@@ -422,16 +422,10 @@ impl Recipe {
     /// The parts holding the members this view shows, clipped to it and
     /// moved to start at `offset` along `axis`, onto the end of `out`; see
     /// `stacks_along`.
-    pub fn parts_along(
-        &self,
-        axis: usize,
-        offset: i64,
-        via: Option<&CoordDType>,
-        out: &mut Vec<Part>,
-    ) {
+    pub fn parts_along(&self, axis: usize, offset: i64, out: &mut Vec<Part>) {
         let window = self.window[axis];
         let moved = (axis, window, offset - window.0);
-        self.base.members.parts_in(self.rows, moved, via, out);
+        self.base.members.parts_in(self.rows, moved, out);
     }
 
     /// Where the members the view shows start and stop along output axis

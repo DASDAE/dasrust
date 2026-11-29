@@ -35,14 +35,13 @@ impl Moved {
 }
 
 /// The members `lo..hi` of a chunk, moved along an axis where `moved`
-/// says; those the chunk casts none pass through `via`.
+/// says.
 #[derive(Clone, Debug)]
 pub struct Part {
     pub chunk: Arc<Chunk>,
     pub lo: usize,
     pub hi: usize,
     pub moved: Option<Moved>,
-    pub via: Option<CoordDType>,
 }
 
 impl Part {
@@ -54,7 +53,6 @@ impl Part {
             lo: 0,
             hi,
             moved: None,
-            via: None,
         }
     }
 
@@ -294,15 +292,13 @@ impl Members {
 
     /// The parts holding the members `rows`, clipped to `clip` along
     /// `axis` and then moved by `shift` (`clip` in this array's
-    /// coordinates), members cast none passing through `via` where no join
-    /// has cast them already, onto the end of `out`; none where `clip` is
+    /// coordinates), onto the end of `out`; none where `clip` is
     /// empty. Every part is moved along `axis` or not at all
     /// (`moved_along`).
     pub fn parts_in(
         &self,
         (low, high): (usize, usize),
         (axis, clip, shift): (usize, (i64, i64), i64),
-        via: Option<&CoordDType>,
         out: &mut Vec<Part>,
     ) {
         if clip.0 >= clip.1 {
@@ -328,7 +324,6 @@ impl Members {
                     shift: before + shift,
                     clip: (within.0 + shift, within.1 + shift),
                 }),
-                via: part.via.clone().or_else(|| via.cloned()),
             });
         }
     }
@@ -403,15 +398,15 @@ impl Members {
                         (wanted.len() - 1) as u32
                     })
                 };
-                member.cast = chunk.cast(local).or(part.via.as_ref()).map(|c| {
-                    match casts.iter().position(|x| x == c) {
+                member.cast = chunk
+                    .cast(local)
+                    .map(|c| match casts.iter().position(|x| x == c) {
                         Some(i) => i as u32,
                         None => {
                             casts.push(c.clone());
                             (casts.len() - 1) as u32
                         }
-                    }
-                });
+                    });
                 make(&member, &mut out);
             }
         }

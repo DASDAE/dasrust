@@ -308,6 +308,17 @@ mod tests {
             }
         }
         assert!(!smooth(&dt("<M8[ns]"), &dt("<M8[ns]")));
+        let complex = |descr: &str, itemsize| CoordDType {
+            dtype: DType::Opaque(crate::values::dtype::Opaque {
+                descr: descr.into(),
+                name: descr.into(),
+                itemsize,
+                kind: 'c',
+            }),
+            big_endian: false,
+        };
+        let (c8, c16) = (complex("<c8", 8), complex("<c16", 16));
+        assert!(smooth(&c8, &c16) && !smooth(&c16, &dt("<f8")));
     }
 
     #[test]
@@ -342,6 +353,12 @@ mod tests {
         // int32 through float32 rounds once there
         let v = run("<i4", Some("<f4"), "<f8", &16_777_217i32.to_le_bytes());
         assert_eq!(f64::from_le_bytes(v.try_into().unwrap()), 16_777_216.0);
+        // np.array(1.5, ">f8").astype("<f8"), read swapped
+        let v = run(">f8", None, "<f8", &1.5f64.to_be_bytes());
+        assert_eq!(f64::from_le_bytes(v.try_into().unwrap()), 1.5);
+        // np.array(65535, "u2").astype("u4").astype("f8"), unsigned throughout
+        let v = run("<u2", Some("<u4"), "<f8", &u16::MAX.to_le_bytes());
+        assert_eq!(f64::from_le_bytes(v.try_into().unwrap()), 65_535.0);
     }
 
     #[test]
@@ -352,6 +369,11 @@ mod tests {
         assert!(f64::from_le_bytes(nan.try_into().unwrap()).is_nan());
         assert!(constant_bytes(Num::PyFloat(1.0), &dt("<f8"), None, &dt("<i8")).is_none());
         assert!(constant_bytes(Num::PyInt(300), &dt("<i1"), None, &dt("<i8")).is_none());
+        // np.full(1, True, "f8") and np.full(1, 2**24 + 1, "f4")
+        let one = constant_bytes(Num::Bool(true), &dt("<f8"), None, &dt("<f8")).unwrap();
+        assert_eq!(f64::from_le_bytes(one.try_into().unwrap()), 1.0);
+        let int = constant_bytes(Num::PyInt(16_777_217), &dt("<f4"), None, &dt("<f4")).unwrap();
+        assert_eq!(f32::from_le_bytes(int.try_into().unwrap()), 16_777_216.0);
     }
 
     #[test]

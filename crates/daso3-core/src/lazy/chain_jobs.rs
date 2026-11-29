@@ -365,8 +365,10 @@ unsafe fn padded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kernels::interpolate::{Knots, Linear};
     use crate::kernels::ops::{Along, Reduction};
     use crate::kernels::pointwise::Map;
+    use crate::kernels::stack::PhaseStack;
     use crate::lazy::fill::NoReaders;
     use crate::lazy::source::{Memory, Source};
     use arrow_buffer::Buffer;
@@ -396,6 +398,31 @@ mod tests {
         assert_eq!(free_axis(&[mean(vec![(0, false), (0, false)])], 2), None);
         // kept at length one, an axis stays where it was
         assert_eq!(leaving(&[mean(vec![(0, true)])], 1).last(), Some(1));
+        // a stack squeezed: the axes past it move down one, those before stay
+        let stack = Step::Stack(PhaseStack {
+            transform: 2,
+            stack: 1,
+            power: 2.0,
+            squeeze: true,
+        });
+        assert_eq!(moved(&stack, 0), Some(0));
+        assert_eq!(moved(&stack, 3), Some(2));
+        assert_eq!(moved(&stack, 1), None);
+    }
+
+    #[test]
+    fn steps_laid_out_as_scipy_lays_them_run_whole() {
+        // a resampling lays the axis innermost, an interpolation slowest
+        let linear = |axis| Linear::new(axis, Knots::Float(&[0.0, 1.0, 2.0]), &[0.5]).unwrap();
+        let resample = |axis, then| Step::Spectral {
+            axis,
+            op: Spectral::Resample { num: 3, then },
+        };
+        assert!(c_ordered(&[resample(1, None)], &[4, 3]));
+        assert!(!c_ordered(&[resample(0, None)], &[3, 4]));
+        assert!(c_ordered(&[Step::Interpolate(linear(0))], &[3, 4]));
+        assert!(!c_ordered(&[Step::Interpolate(linear(1))], &[4, 3]));
+        assert!(!c_ordered(&[resample(1, Some(linear(1)))], &[4, 3]));
     }
 
     #[test]
@@ -469,6 +496,39 @@ mod tests {
             assert_eq!(done, steps.len());
             assert_eq!(got.shape, want.shape);
             assert_eq!(got.bytes(), want.bytes(), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn jobs_a_step_declines_on_are_the_callers() {
+        // a sample not finite: the step declines on its slab, in place or
+        // after the leading steps, wherever the slab lands
+        let rows = JOB_BYTES / 32 + 1;
+        let (mut recipe, _) = held(&[rows, 4], "<f8");
+        let nan = Recipe::of_source(
+            Source::Constant(crate::lazy::source::Constant {
+                value: crate::values::Num::PyFloat(f64::NAN),
+                dtype: crate::values::CoordDType::native(
+                    crate::values::DType::parse("<f8").unwrap().0,
+                ),
+            }),
+            vec![1, 4],
+            vec![0, 0],
+            vec![1, 4],
+        );
+        recipe = crate::lazy::join::concat(&[&recipe, &nan], 0, None).unwrap();
+        let prepared = prepare(&recipe).unwrap();
+        let mean = Step::Reduce {
+            op: Reduction::Mean,
+            axes: vec![(1, true)],
+        };
+        for (steps, axis) in [
+            (vec![along(1)], 0),
+            (vec![Step::Map(Map::Abs), along(1)], 0),
+            (vec![Step::Map(Map::Abs), mean], 0),
+        ] {
+            let ran = run(&recipe, &prepared, &NoReaders, &steps, axis, Float::F64).unwrap();
+            assert!(ran.is_none(), "{steps:?}");
         }
     }
 

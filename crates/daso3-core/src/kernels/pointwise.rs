@@ -435,9 +435,13 @@ impl Condition {
     /// where an operand is not of the data's shape or not of its kind.
     pub fn chosen<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<Dense> {
         let cond = view::<u8>(&self.cond).filter(|c| c.shape() == x.shape())?;
-        let other = match &self.other {
-            Other::Values(values) => Some(view::<T>(values).filter(|y| y.shape() == x.shape())?),
-            Other::Value(_) => None,
+        // the values, or the scalar where there are none
+        let (other, v) = match &self.other {
+            Other::Values(values) => {
+                let y = view::<T>(values).filter(|y| y.shape() == x.shape())?;
+                (Some(y), 0.0)
+            }
+            Other::Value(v) => (None, *v),
         };
         let mut strides = vec![x.strides(), cond.strides()];
         strides.extend(other.as_ref().map(|y| y.strides()));
@@ -452,10 +456,6 @@ impl Condition {
                 dense_of(out)
             }
             None => {
-                let v = match self.other {
-                    Other::Value(v) => v,
-                    Other::Values(_) => return None,
-                };
                 let mut out: ArrayD<f64> = laid(x.shape(), &order);
                 both.and(&mut out)
                     .for_each(|&x, &c, o| *o = if c != 0 { x.wide() } else { v });
@@ -559,6 +559,83 @@ mod tests {
         assert!(huge.mapped::<f32, f64>(&x.view()).is_none());
         assert!(Arith::new(&[term(true, 1.0, false)]).is_none());
         assert!(Arith::new(&[term(false, 1.0, false); 3]).is_none());
+    }
+
+    #[test]
+    fn a_float64_term_widens_from_its_place_on() {
+        let x = shaped(vec![1.5f32, -3.25], &[2]);
+        let term = |add, value, wide| Term { add, value, wide };
+        let second = |terms: &[Term]| {
+            let out = Arith::new(terms).unwrap().mapped::<f32, f64>(&x.view());
+            out.unwrap().values::<f64>().unwrap()[1]
+        };
+        let v = -3.25f32;
+        assert_eq!(second(&[term(false, 0.1, true)]), f64::from(v) * 0.1);
+        let sum = [
+            term(false, 0.1, false),
+            term(true, 0.2, true),
+            term(false, 3.0, false),
+        ];
+        assert_eq!(second(&sum), (f64::from(v * 0.1f32) + 0.2) * 3.0);
+        let last = [
+            term(false, 0.1, false),
+            term(true, 0.2, false),
+            term(false, 3.0, true),
+        ];
+        assert_eq!(second(&last), f64::from(v * 0.1f32 + 0.2f32) * 3.0);
+    }
+
+    #[test]
+    fn in_place_passes_are_the_mapped_ones() {
+        let x = shaped(vec![1.5f64, -2.0, f64::NAN, -0.0], &[2, 2]);
+        let mut held = x.clone();
+        Map::Abs.in_place(&mut held.view_mut());
+        let bits = |a: &ArrayD<f64>| a.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&held), bits(&Map::Abs.mapped(&x.view())));
+        // every other sample, which lie apart in memory
+        let mut y = ndarray::Array1::from(vec![1.0f64, 2.0, 3.0, 4.0]);
+        let double = Arith::new(&[Term {
+            add: false,
+            value: 2.0,
+            wide: false,
+        }])
+        .unwrap();
+        assert!(double.in_place(&mut y.slice_mut(ndarray::s![..;2]).into_dyn()));
+        assert_eq!(y.as_slice().unwrap(), [2.0, 2.0, 6.0, 4.0]);
+        let huge = Arith::new(&[Term {
+            add: false,
+            value: 1e308,
+            wide: false,
+        }])
+        .unwrap();
+        assert!(!huge.in_place(&mut y.slice_mut(ndarray::s![..;2]).into_dyn()));
+    }
+
+    #[test]
+    fn gains_in_place_scale_each_lane() {
+        let gains = |values: Vec<f64>, shape: Vec<usize>| Gains {
+            gains: vec![Dense::from_values(values, shape)],
+            wide: true,
+        };
+        let mut x = shaped(vec![2.0f32, 4.0, 6.0, 8.0], &[2, 2]);
+        let half = gains(vec![1.0, 0.5], vec![1, 2]);
+        assert!(half.in_place(&mut x.view_mut()));
+        assert_eq!(x.as_slice().unwrap(), [2.0, 2.0, 6.0, 4.0]);
+        // one gain along lanes that lie apart in memory
+        let mut y = shaped(vec![1.0f32, 2.0, 3.0, 4.0], &[2, 2]);
+        let mut columns = y.view_mut();
+        columns.swap_axes(0, 1);
+        assert!(gains(vec![3.0], vec![1, 1]).in_place(&mut columns));
+        assert_eq!(y.as_slice().unwrap(), [3.0, 6.0, 9.0, 12.0]);
+        // no axes, a float32 gain and one of another length are declined
+        let mut scalar = shaped(vec![1.0f32], &[]);
+        assert!(!half.in_place(&mut scalar.view_mut()));
+        let single = Gains {
+            gains: vec![Dense::from_values(vec![1.0f32, 0.5], vec![1, 2])],
+            wide: false,
+        };
+        assert!(!single.in_place(&mut x.view_mut()));
+        assert!(!gains(vec![1.0; 3], vec![1, 3]).in_place(&mut x.view_mut()));
     }
 
     #[test]

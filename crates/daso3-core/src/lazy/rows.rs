@@ -104,3 +104,66 @@ impl Rows {
         self.row.heap_bytes() + self.dtype.heap_bytes()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::values::DType;
+
+    /// An index holding row 5 alone, an array of 12 samples over two axes.
+    struct Held;
+
+    impl RowIndex for Held {
+        fn rows(&self, rows: &[i64], _: bool) -> Result<Vec<Option<Row>>> {
+            let row = || Row {
+                path: "a.h5".into(),
+                format: "DASDAE".into(),
+                version: "1".into(),
+                key: "".into(),
+                origin_id: "".into(),
+                layout: None,
+                stat: None,
+                ndim: 2,
+                samples: Some(12),
+            };
+            Ok(rows.iter().map(|&r| (r == 5).then(row)).collect())
+        }
+
+        fn name(&self) -> String {
+            "held".into()
+        }
+    }
+
+    fn of_row(row: i64) -> Rows {
+        let (dtype, big_endian) = DType::parse("<f8").unwrap();
+        Rows {
+            index: Arc::new(Held),
+            len: 1,
+            row: Ints::of(&[row]),
+            dtype: Coded::of([CoordDType { dtype, big_endian }]),
+        }
+    }
+
+    #[test]
+    fn rows_are_read_as_the_index_states_them_now() {
+        let found = of_row(5).stored(&[0], (2, &[12]), false).unwrap();
+        assert_eq!((&*found[0].path, &*found[0].format), ("a.h5", "DASDAE"));
+        let gone = of_row(6).stored(&[0], (2, &[12]), false).unwrap_err();
+        assert_eq!(gone.kind, Kind::Patch);
+        assert!(
+            gone.message()
+                .starts_with("The index at held no longer holds row 6")
+        );
+        let changed = of_row(5).stored(&[0], (2, &[10]), false).unwrap_err();
+        assert_eq!(
+            changed.message(),
+            "Row 5 of the index at held no longer holds the array of 10 samples a lazy \
+             array reads; read it from the spool again."
+        );
+        let shown = format!("{:?}", of_row(5));
+        assert!(
+            shown.starts_with("Rows { index: \"held\", row: "),
+            "{shown}"
+        );
+    }
+}

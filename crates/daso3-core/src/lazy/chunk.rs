@@ -331,10 +331,6 @@ impl Chunk {
         self.len == 0
     }
 
-    pub fn ndim(&self) -> usize {
-        self.ndim
-    }
-
     /// Member `m`'s placement field `field` on `axis`.
     pub fn field(&self, field: usize, axis: usize, m: usize) -> i64 {
         self.place[field * self.ndim + axis].get(m)

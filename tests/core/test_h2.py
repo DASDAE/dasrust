@@ -588,23 +588,38 @@ class TestLogged:
     """The scope items Derrick left out, as they stand (docs/deviations.md)."""
 
     @pytest.mark.parametrize(
-        ("labels", "named"),
+        ("labels", "named", "kept", "refused"),
         [
-            (np.arange(5, dtype="float16"), "float16"),
-            (np.array([b"ab"], dtype="V2"), r"\|V2"),
+            (
+                np.arange(5, dtype="float16"),
+                "float16",
+                [slice(1, 2), [3, 1]],
+                [0, [0], [0, 0], np.array([True, False, False, False, False])],
+            ),
+            (
+                np.array([b"ab"], dtype="V2"),
+                r"\|V2",
+                [slice(None), slice(None, None, -1)],
+                [0, [0], [0, 0], np.array([True])],
+            ),
         ],
         ids=["float16", "void"],
     )
-    def test_opaque_coordinates_hold_values_only(self, labels, named):
-        """A float16 or void coordinate holds its values; sorting, selecting
-        and a take repeating a label are refused.
+    def test_opaque_coordinates_hold_values_only(self, labels, named, kept, refused):
+        """A float16 or void coordinate holds its values, id, slices and
+        takes of several positions, and compares as dascore's; sorting,
+        selecting, and an index or take of one position or a repeated one
+        are refused.
         """
         coord = daso3.get_coord(data=labels)
         assert coord.values.dtype == labels.dtype and len(coord.data_id) == 32
-        repeated = lambda: coord[[0, 0]]  # noqa: E731
-        for refused in (coord.sort, lambda: coord.select((1, 3)), repeated):
+        for key in kept:
+            assert coord[key].values.tolist() == labels[key].tolist()
+        both(lambda dc: dc.get_coord(data=labels) == dc.get_coord(data=labels))
+        calls = [coord.sort, lambda: coord.select((1, 3))]
+        for compute in [*calls, *(lambda k=k: coord[k] for k in refused)]:
             with pytest.raises(NotImplementedError, match=f"{named} support values"):
-                refused()
+                compute()
 
     def test_float128_scalars_refused(self):
         """A float128 number is not read."""

@@ -660,14 +660,18 @@ class TestRecordLabels:
     """Labels of a structured dtype."""
 
     def test_refused_where_dascore_holds_them(self):
-        """Refused wherever given, where dascore holds the records and fails
-        only summarizing them.
+        """Refused wherever given, where dascore holds and sorts the records
+        and fails reading their extremes.
         """
-        records = np.array([(1, 2.0), (3, 4.0)], dtype=[("a", "i4"), ("b", "f8")])
-        assert len(dascore.get_coord(data=records)[1:].data_id) == 32
+        records = np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])
+        theirs = dascore.get_coord(data=records)
+        assert len(theirs[1:].data_id) == 32
+        assert theirs.sort()[0].values.tolist() == [(1, 2.0), (3, 4.0)]
+        with pytest.raises(TypeError, match="did not contain a loop"):
+            theirs.min()
         coords = {"x": np.arange(2), "r": ("x", records)}
         patch = dascore.Patch(data=np.ones(2), coords=coords, dims=("x",))
-        assert patch.select(x=(1, 1)).coords.get_array("r").tolist() == [(3, 4.0)]
+        assert patch.select(x=(1, 1)).coords.get_array("r").tolist() == [(1, 2.0)]
         with pytest.raises(TypeError, match="did not contain a loop"):
             dascore.spool([patch]).get_contents()
         for build in (

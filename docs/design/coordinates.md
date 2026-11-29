@@ -273,7 +273,7 @@ Each row gives the semantics to reproduce. The exact wording of errors is in sec
   - the C-order bytes, if any.
 - **Store ids** hash the array as given: its byte order, its U width.
 - **Cached.** `data_id` is cached. `_identity()` returns `("coord", data_id)`, which dascore's id encoder uses whenever a coordinate is an operation parameter.
-- **Move in** `idhash.rs` from the earlier engine (the JSON writer, `h`, `hash_scalar`) into `ids/`.
+- **Move in** `idhash.rs` from the earlier engine (the JSON writer, `h`, `hash_scalar`) into `values/ids/`.
 
 ### 2.8 Summaries
 
@@ -371,9 +371,9 @@ Warnings cross from Rust as values and are emitted in Python with `skip_file_pre
 **`crates/daso3-core/src/`**
 
 ```
-ids/        json.rs (Python json.dumps subset), blake.rs (H, hash_array, hash_scalar)
 values/     dtype.rs, num.rs (numpy kinds + NEP 50), exact.rs (i128 fractions), column.rs (typed native columns, numpy casts),
-            store.rs (immutable buffers under their id, byte order)
+            store.rs (immutable buffers under their id, byte order),
+            ids/ (json.rs: Python json.dumps subset; blake.rs: H, hash_array, hash_scalar)
 coords/     run.rs, exact_grid.rs, float_grid.rs, window.rs, blank.rs, numeric.rs (validation, offsets, direction, bounds, values),
             build.rs (2.1 dispatch, range, inference, declared step, released snap), index.rs (2.2),
             select.rs (2.3), change.rs (2.4), query.rs (2.5), seams.rs (discontinuities, run records, gap tolerance),

@@ -148,124 +148,10 @@ pub fn plan(
     if has_envelope {
         along::normalize_numeric(rel, &mut read, &present, host)?;
     }
-    // how each row spells the dimension: its units and value family
-    let spelling: Vec<String> = present
-        .iter()
-        .zip(&along)
-        .map(|(&i, &on)| {
-            if !on {
-                return "|".to_string();
-            }
-            let unit = match (&read.units[i], states(rel, &read, i)) {
-                (_, false) if has_envelope => String::new(),
-                (Some(u), _) if !u.is_empty() => u.to_string(),
-                _ => "unitless".to_string(),
-            };
-            format!("{unit}|{}", family_text(rel, &read, i))
-        })
-        .collect();
-    let kinds: Vec<Vec<Key>> = {
-        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, true)).collect();
-        present
-            .iter()
-            .map(|&i| groups.iter().map(|v| v[i].clone()).collect())
-            .collect()
-    };
-    let kind = ngroup(&kinds);
-    let mut keys = super::cells::structure_of(rel, name, &present);
-    for (k, key) in keys.iter_mut().enumerate() {
-        key.insert(0, Key::Ticks(kind[k], false));
-    }
-    let base = ngroup(&keys);
-    // a row stating no spelling follows the one its base's stated rows share
-    let n = present.len();
-    let mut spelled = spelling.clone();
-    let stated = |s: &str| !s.trim_matches('|').is_empty();
-    let groups = base.iter().map(|&b| b + 1).max().unwrap_or(0) as usize;
-    let mut distinct: Vec<Vec<&str>> = vec![vec![]; groups];
-    for k in 0..n {
-        if stated(&spelling[k]) && !distinct[base[k] as usize].contains(&spelling[k].as_str()) {
-            distinct[base[k] as usize].push(&spelling[k]);
-        }
-    }
-    for k in 0..n {
-        if !stated(&spelling[k]) && distinct[base[k] as usize].len() == 1 {
-            spelled[k] = distinct[base[k] as usize][0].to_string();
-        }
-    }
-    let labels = ngroup(
-        &(0..n)
-            .map(|k| {
-                vec![
-                    Key::Ticks(base[k], false),
-                    Key::Str(Arc::from(spelled[k].as_str())),
-                ]
-            })
-            .collect::<Vec<_>>(),
-    );
-    // rows in the order of the dimension within each partition
-    let mut within = vec![0f64; n];
-    if has_envelope {
-        let mut first_of =
-            vec![usize::MAX; labels.iter().map(|&l| l + 1).max().unwrap_or(0) as usize];
-        for (k, &l) in labels.iter().enumerate() {
-            let slot = &mut first_of[l as usize];
-            if *slot == usize::MAX {
-                *slot = k;
-            }
-        }
-        let start = rank(&read, &present, true);
-        let stop = rank(&read, &present, false);
-        for k in 0..n {
-            let head = present[first_of[labels[k] as usize]];
-            let step = read.env[head].map_or(f64::NAN, |e| e.step);
-            let direction = if step.is_nan() || step == 0.0 {
-                f64::NAN
-            } else {
-                step.signum()
-            };
-            let w = if direction < 0.0 { -stop[k] } else { start[k] };
-            within[k] = if direction.is_nan() || !along[k] {
-                0.0
-            } else if w.is_nan() {
-                f64::INFINITY
-            } else {
-                w
-            };
-        }
-    }
-    let mut perm: Vec<usize> = (0..n).collect();
-    perm.sort_by(|&a, &b| {
-        labels[a]
-            .cmp(&labels[b])
-            .then(
-                within[a]
-                    .partial_cmp(&within[b])
-                    .unwrap_or(std::cmp::Ordering::Equal),
-            )
-            .then(a.cmp(&b))
-    });
-    // bundled by the count, outputs in order of first appearance: the
-    // permutation holds each partition's rows together, its runs in turn
-    let mut codes = vec![0i64; n];
-    let (mut last, mut at, mut code) = (None, 0usize, -1i64);
-    for (j, &k) in perm.iter().enumerate() {
-        let p = labels[k];
-        if last.is_none_or(|(q, _)| q != p) {
-            at = 0;
-        }
-        let key = (p, args.count.map_or(0, |c| at / c));
-        at += 1;
-        if last != Some(key) {
-            (last, code) = (Some(key), code + 1);
-        }
-        codes[j] = code;
-    }
-    let n_out = (code + 1) as usize;
-    let mut rows_of: Vec<Vec<usize>> = vec![vec![]; n_out];
-    for (&k, &c) in perm.iter().zip(&codes) {
-        rows_of[c as usize].push(present[k]);
-    }
+    let labels = partitions(rel, &read, (&present, &along), &group, has_envelope);
+    let (perm, codes, rows_of) =
+        bundles(&read, (&present, &along), &labels, has_envelope, args.count);
+    let n_out = rows_of.len();
     // police the carried columns: a coordinate's envelope only where it is a dimension
     let police_codes = |c: usize| {
         let column = &out.policed[c];
@@ -300,22 +186,7 @@ pub fn plan(
             .is_valid(first)
             .then(|| rel.rows.dims.value(first));
         let new_dim = dims.is_some_and(|d| !d.split(',').any(|x| x == name));
-        let held: Vec<along::Env> = rows.iter().filter_map(|&i| read.env[i]).collect();
-        let (mut lo, mut hi) = (None, None);
-        let text: Vec<Option<(Arc<str>, Arc<str>)>> =
-            rows.iter().map(|&i| text_ends(rel, &read, i)).collect();
-        if text.iter().any(Option::is_some) {
-            // labels have no missing value, so a member stating none
-            // leaves the output's envelope undecided
-            if has_envelope && text.iter().all(Option::is_some) {
-                let ends = text.iter().flatten();
-                lo = ends.clone().map(|e| e.0.clone()).min().map(Bound::Str);
-                hi = ends.map(|e| e.1.clone()).max().map(Bound::Str);
-            }
-        } else if has_envelope && !held.is_empty() {
-            lo = Some(extreme(&held, true));
-            hi = Some(extreme(&held, false));
-        }
+        let (mut lo, mut hi) = envelope(rel, &read, rows, has_envelope);
         let units = rows
             .iter()
             .find_map(|&i| read.units[i].clone().filter(|u| !u.is_empty()));
@@ -327,32 +198,7 @@ pub fn plan(
         if new_dim {
             (lo, hi, step) = (None, None, None);
         }
-        let names: Vec<Arc<str>> = rows
-            .iter()
-            .map(|&i| {
-                let d = &rel.rows.dtype;
-                Arc::from(if d.is_valid(i) { d.value(i) } else { "" })
-            })
-            .collect();
-        let uniform = names.iter().all(|x| *x == names[0]);
-        let mut dtype = if uniform {
-            names[0].clone()
-        } else {
-            super::chunk::combined(&names)
-        };
-        // members converted to one spelling of their data units float
-        if args.conflict != Conflict::Raise && !dtype.is_empty() {
-            let mut stated: Vec<&Key> = vec![];
-            for &i in rows {
-                let k = &data_units[i];
-                if *k != Key::Missing && !stated.contains(&k) {
-                    stated.push(k);
-                }
-            }
-            if stated.len() > 1 {
-                dtype = super::chunk::combined(&[dtype, Arc::from("float64")]);
-            }
-        }
+        let dtype = data_dtype(rel, rows, args.conflict, &data_units);
         let runs = if has_envelope && !new_dim {
             segments(rel, &read, rows, args.runs, host)?
         } else {
@@ -397,6 +243,210 @@ pub fn plan(
         });
     }
     Ok(out)
+}
+
+/// The partition of each present row: `chunk`'s, by kind, dims and the
+/// other dimensions' identities, then by how the row spells the dimension,
+/// its units and value family; a row stating no spelling follows the one
+/// the stated rows of its partition share.
+fn partitions(
+    rel: &Relation,
+    read: &along::Read,
+    (present, along): (&[usize], &[bool]),
+    group: &[String],
+    has_envelope: bool,
+) -> Vec<i64> {
+    let name = &*read.name;
+    let spelling: Vec<String> = present
+        .iter()
+        .zip(along)
+        .map(|(&i, &on)| {
+            if !on {
+                return "|".to_string();
+            }
+            let unit = match (&read.units[i], states(rel, read, i)) {
+                (_, false) if has_envelope => String::new(),
+                (Some(u), _) if !u.is_empty() => u.to_string(),
+                _ => "unitless".to_string(),
+            };
+            format!("{unit}|{}", family_text(rel, read, i))
+        })
+        .collect();
+    let kinds: Vec<Vec<Key>> = {
+        let groups: Vec<Vec<Key>> = group.iter().map(|g| values(rel, g, true)).collect();
+        present
+            .iter()
+            .map(|&i| groups.iter().map(|v| v[i].clone()).collect())
+            .collect()
+    };
+    let kind = ngroup(&kinds);
+    let mut keys = super::cells::structure_of(rel, name, present);
+    for (k, key) in keys.iter_mut().enumerate() {
+        key.insert(0, Key::Ticks(kind[k], false));
+    }
+    let base = ngroup(&keys);
+    // a row stating no spelling follows the one its base's stated rows share
+    let n = present.len();
+    let mut spelled = spelling.clone();
+    let stated = |s: &str| !s.trim_matches('|').is_empty();
+    let groups = base.iter().map(|&b| b + 1).max().unwrap_or(0) as usize;
+    let mut distinct: Vec<Vec<&str>> = vec![vec![]; groups];
+    for k in 0..n {
+        if stated(&spelling[k]) && !distinct[base[k] as usize].contains(&spelling[k].as_str()) {
+            distinct[base[k] as usize].push(&spelling[k]);
+        }
+    }
+    for k in 0..n {
+        if !stated(&spelling[k]) && distinct[base[k] as usize].len() == 1 {
+            spelled[k] = distinct[base[k] as usize][0].to_string();
+        }
+    }
+    ngroup(
+        &(0..n)
+            .map(|k| {
+                vec![
+                    Key::Ticks(base[k], false),
+                    Key::Str(Arc::from(spelled[k].as_str())),
+                ]
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// The present rows in the order of the dimension within each partition,
+/// bundled by `count`, outputs in order of first appearance: the order as
+/// positions into `present`, each one's output, and each output's rows.
+fn bundles(
+    read: &along::Read,
+    (present, along): (&[usize], &[bool]),
+    labels: &[i64],
+    has_envelope: bool,
+    count: Option<usize>,
+) -> (Vec<usize>, Vec<i64>, Vec<Vec<usize>>) {
+    let n = present.len();
+    let mut within = vec![0f64; n];
+    if has_envelope {
+        let mut first_of =
+            vec![usize::MAX; labels.iter().map(|&l| l + 1).max().unwrap_or(0) as usize];
+        for (k, &l) in labels.iter().enumerate() {
+            let slot = &mut first_of[l as usize];
+            if *slot == usize::MAX {
+                *slot = k;
+            }
+        }
+        let start = rank(read, present, true);
+        let stop = rank(read, present, false);
+        for k in 0..n {
+            let head = present[first_of[labels[k] as usize]];
+            let step = read.env[head].map_or(f64::NAN, |e| e.step);
+            let direction = if step.is_nan() || step == 0.0 {
+                f64::NAN
+            } else {
+                step.signum()
+            };
+            let w = if direction < 0.0 { -stop[k] } else { start[k] };
+            within[k] = if direction.is_nan() || !along[k] {
+                0.0
+            } else if w.is_nan() {
+                f64::INFINITY
+            } else {
+                w
+            };
+        }
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    perm.sort_by(|&a, &b| {
+        labels[a]
+            .cmp(&labels[b])
+            .then(
+                within[a]
+                    .partial_cmp(&within[b])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(a.cmp(&b))
+    });
+    // bundled by the count, outputs in order of first appearance: the
+    // permutation holds each partition's rows together, its runs in turn
+    let mut codes = vec![0i64; n];
+    let (mut last, mut at, mut code) = (None, 0usize, -1i64);
+    for (j, &k) in perm.iter().enumerate() {
+        let p = labels[k];
+        if last.is_none_or(|(q, _)| q != p) {
+            at = 0;
+        }
+        let key = (p, count.map_or(0, |c| at / c));
+        at += 1;
+        if last != Some(key) {
+            (last, code) = (Some(key), code + 1);
+        }
+        codes[j] = code;
+    }
+    let n_out = (code + 1) as usize;
+    let mut rows_of: Vec<Vec<usize>> = vec![vec![]; n_out];
+    for (&k, &c) in perm.iter().zip(&codes) {
+        rows_of[c as usize].push(present[k]);
+    }
+    (perm, codes, rows_of)
+}
+
+/// An output's envelope along the dimension, where its members state one:
+/// text labels' least first and greatest last where every member holds
+/// them, else the members' least start and greatest stop.
+fn envelope(
+    rel: &Relation,
+    read: &along::Read,
+    rows: &[usize],
+    has_envelope: bool,
+) -> (Option<Bound>, Option<Bound>) {
+    let held: Vec<along::Env> = rows.iter().filter_map(|&i| read.env[i]).collect();
+    let (mut lo, mut hi) = (None, None);
+    let text: Vec<Option<(Arc<str>, Arc<str>)>> =
+        rows.iter().map(|&i| text_ends(rel, read, i)).collect();
+    if text.iter().any(Option::is_some) {
+        // labels have no missing value, so a member stating none
+        // leaves the output's envelope undecided
+        if has_envelope && text.iter().all(Option::is_some) {
+            let ends = text.iter().flatten();
+            lo = ends.clone().map(|e| e.0.clone()).min().map(Bound::Str);
+            hi = ends.map(|e| e.1.clone()).max().map(Bound::Str);
+        }
+    } else if has_envelope && !held.is_empty() {
+        lo = Some(extreme(&held, true));
+        hi = Some(extreme(&held, false));
+    }
+    (lo, hi)
+}
+
+/// An output's data dtype: its members' combined, float where members of
+/// several data units are converted to one.
+fn data_dtype(rel: &Relation, rows: &[usize], conflict: Conflict, data_units: &[Key]) -> Arc<str> {
+    let names: Vec<Arc<str>> = rows
+        .iter()
+        .map(|&i| {
+            let d = &rel.rows.dtype;
+            Arc::from(if d.is_valid(i) { d.value(i) } else { "" })
+        })
+        .collect();
+    let uniform = names.iter().all(|x| *x == names[0]);
+    let mut dtype = if uniform {
+        names[0].clone()
+    } else {
+        super::chunk::combined(&names)
+    };
+    // members converted to one spelling of their data units float
+    if conflict != Conflict::Raise && !dtype.is_empty() {
+        let mut stated: Vec<&Key> = vec![];
+        for &i in rows {
+            let k = &data_units[i];
+            if *k != Key::Missing && !stated.contains(&k) {
+                stated.push(k);
+            }
+        }
+        if stated.len() > 1 {
+            dtype = super::chunk::combined(&[dtype, Arc::from("float64")]);
+        }
+    }
+    dtype
 }
 
 /// A row as a member: loaded whole, unless a selection or an earlier plan

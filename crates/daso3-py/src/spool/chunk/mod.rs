@@ -159,9 +159,7 @@ pub(super) fn spec<'py>(py: Python<'py>, s: &Stretch) -> PyResult<Option<Bound<'
                 .into_any(),
         ),
         Stretch::Float {
-            origin,
-            step,
-            count,
+            grid,
             first,
             size,
             dtype,
@@ -172,10 +170,10 @@ pub(super) fn spec<'py>(py: Python<'py>, s: &Stretch) -> PyResult<Option<Bound<'
                 PyTuple::new(
                     py,
                     [
-                        f(*origin)?,
-                        f(*step)?,
+                        f(grid.origin)?,
+                        f(grid.step)?,
                         PyInt::new(py, 0).into_any(),
-                        PyInt::new(py, *count).into_any(),
+                        PyInt::new(py, grid.count).into_any(),
                         PyInt::new(py, 0).into_any(),
                         PyInt::new(py, *first).into_any(),
                         PyInt::new(py, *size).into_any(),

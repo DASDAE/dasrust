@@ -1,7 +1,7 @@
 //! A `get_coord`, `new`, `update` or `update_limits` call read into the
 //! engine's request.
 
-use daso3_core::coords::float_grid::FloatTerms;
+use daso3_core::coords::float_grid::{FloatTerms, Linspace};
 use daso3_core::coords::request::{Data, Held, Item, Request, Summary};
 use daso3_core::error::{Error, Kind, escape};
 use daso3_core::values::Num;
@@ -279,9 +279,11 @@ pub fn summary_in(summary: &Bound<'_, PyAny>) -> PyResult<Summary> {
     };
     let float = match count {
         Some(count) => Some(FloatTerms {
-            origin: get("grid_origin")?.extract()?,
-            step: get("grid_step")?.extract()?,
-            count,
+            grid: Linspace {
+                origin: get("grid_origin")?.extract()?,
+                step: get("grid_step")?.extract()?,
+                count,
+            },
             first: get("grid_first")?.extract()?,
             stride: get("grid_stride")?.extract()?,
         }),

@@ -181,8 +181,8 @@ pub fn load<'py>(
             grid, first, size, ..
         }) => *first == 0 && *size == grid.count,
         Some(Stretch::Float {
-            count, first, size, ..
-        }) => *first == 0 && size == count,
+            grid, first, size, ..
+        }) => *first == 0 && *size == grid.count,
         _ => true,
     };
     // a view's trim cuts the stretch's grid, which states it, whole or not

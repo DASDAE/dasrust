@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use daso3_core::coords::float_grid::FloatTerms;
+use daso3_core::coords::float_grid::{FloatTerms, Linspace};
 use daso3_core::error::{Category, Result};
 use daso3_core::index::fetch::bounds_of;
 use daso3_core::index::host::{Host, Scan, Unit};
@@ -382,9 +382,11 @@ fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
         int("grid_stride")?,
     ) {
         (Some(origin), Some(step), Some(count), Some(first), Some(stride)) => Some(FloatTerms {
-            origin,
-            step,
-            count,
+            grid: Linspace {
+                origin,
+                step,
+                count,
+            },
             first,
             stride,
         }),

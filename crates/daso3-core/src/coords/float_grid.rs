@@ -295,15 +295,47 @@ pub fn linspace_label(
     }
 }
 
-/// A float grid's terms as the index states them (`grid_origin`,
-/// `grid_step`, `grid_count`, `grid_first`, `grid_stride`): the first label
-/// and step of the grid the labels are spaced on and its length, and where
-/// the labels start in it and how far apart they are.
+/// A float64 grid: `count` labels from `origin` by `step`, spaced as
+/// numpy's `linspace` spaces them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FloatTerms {
+pub struct Linspace {
     pub origin: f64,
     pub step: f64,
     pub count: i64,
+}
+
+impl Linspace {
+    /// The label at `index` (`Grid.labels`), in float64.
+    pub fn label(&self, index: i64) -> f64 {
+        let (start, step, num) = (self.origin, self.step, self.count);
+        if num == 1 {
+            return start + index as f64 * step;
+        }
+        let last = (start + step * num as f64) - step;
+        let (delta, denom) = (last - start, (num - 1) as f64);
+        let spacing = delta / denom;
+        if index == num - 1 {
+            return last;
+        }
+        linspace_label(
+            FloatTy::F64,
+            index,
+            start,
+            spacing,
+            delta,
+            denom,
+            spacing == 0.0,
+        )
+    }
+}
+
+/// A float grid's terms as the index states them (`grid_origin`,
+/// `grid_step`, `grid_count`, `grid_first`, `grid_stride`): the grid the
+/// labels are spaced on, and where the labels start in it and how far
+/// apart they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FloatTerms {
+    pub grid: Linspace,
     pub first: i64,
     pub stride: i64,
 }
@@ -336,9 +368,11 @@ impl FloatTerms {
         let mant = if ty == FloatTy::F32 { 24 } else { 53 };
         let counted = 0 < count && count <= 1i64 << mant;
         (counted && held(origin) && held(step)).then_some(FloatTerms {
-            origin,
-            step,
-            count,
+            grid: Linspace {
+                origin,
+                step,
+                count,
+            },
             first: grid.k0,
             stride: grid.stride,
         })
@@ -350,10 +384,10 @@ impl FloatTerms {
             return None;
         };
         let num = |x: f64| Num::Float(x, *ty);
-        let parent = Some(self.count);
+        let parent = Some(self.grid.count);
         FloatGrid::new(
-            num(self.origin),
-            num(self.step),
+            num(self.grid.origin),
+            num(self.grid.step),
             count,
             self.first,
             parent,

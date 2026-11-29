@@ -440,9 +440,9 @@ impl Coord {
             out.set_item("origin_offset", offset)?;
         }
         if let Some(t) = s.float {
-            out.set_item("grid_origin", t.origin)?;
-            out.set_item("grid_step", t.step)?;
-            out.set_item("grid_count", t.count)?;
+            out.set_item("grid_origin", t.grid.origin)?;
+            out.set_item("grid_step", t.grid.step)?;
+            out.set_item("grid_count", t.grid.count)?;
             out.set_item("grid_first", t.first)?;
             out.set_item("grid_stride", t.stride)?;
         }

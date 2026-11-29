@@ -15,6 +15,7 @@ use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
 use super::seams::{self, SeamInput};
 use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::Linspace;
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
@@ -124,9 +125,7 @@ pub enum Stretch {
         dtype: Arc<str>,
     },
     Float {
-        origin: f64,
-        step: f64,
-        count: i64,
+        grid: Linspace,
         first: i64,
         size: i64,
         dtype: Arc<str>,
@@ -858,9 +857,7 @@ fn plan_as<T: Label>(
                 step = Some(Bound::Num(g.step));
                 exact = None;
                 Some(Stretch::Float {
-                    origin: g.origin,
-                    step: g.step,
-                    count: g.count,
+                    grid: *g,
                     first,
                     size,
                     dtype: label_dtype.clone(),

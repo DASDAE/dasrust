@@ -12,7 +12,7 @@ use arrow_array::{
 use super::defs::{Bound, Def, Defs, RunRow};
 use super::side::{Side, SideRow};
 use super::{AttrCol, AttrValues, Bounds, CoordCol, Family, Kind, Relation, Resolver, Rows};
-use crate::coords::float_grid::FloatTerms;
+use crate::coords::float_grid::{FloatTerms, Linspace};
 
 /// Bytes that do not hold a relation.
 #[derive(Debug)]
@@ -356,9 +356,9 @@ pub fn encode(rel: &Relation) -> Vec<u8> {
             None => w.u8(0),
             Some(t) => {
                 w.u8(1);
-                w.f64(t.origin);
-                w.f64(t.step);
-                w.i64(t.count);
+                w.f64(t.grid.origin);
+                w.f64(t.grid.step);
+                w.i64(t.grid.count);
                 w.i64(t.first);
                 w.i64(t.stride);
             }
@@ -476,9 +476,11 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
         };
         let float = if r.u8()? == 1 {
             Some(FloatTerms {
-                origin: r.f64()?,
-                step: r.f64()?,
-                count: r.i64()?,
+                grid: Linspace {
+                    origin: r.f64()?,
+                    step: r.f64()?,
+                    count: r.i64()?,
+                },
                 first: r.i64()?,
                 stride: r.i64()?,
             })

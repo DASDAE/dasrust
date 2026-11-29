@@ -12,6 +12,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::Linspace;
 use crate::plan::along::Origin;
 use crate::plan::chunk::{Conflict, Member, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
@@ -329,17 +330,15 @@ impl Planned {
                     w.str(dtype);
                 }
                 Some(Stretch::Float {
-                    origin,
-                    step,
-                    count,
+                    grid,
                     first,
                     size,
                     dtype,
                 }) => {
                     w.u8(3);
-                    w.f64(*origin);
-                    w.f64(*step);
-                    w.i64(*count);
+                    w.f64(grid.origin);
+                    w.f64(grid.step);
+                    w.i64(grid.count);
                     w.i64(*first);
                     w.i64(*size);
                     w.str(dtype);
@@ -430,9 +429,11 @@ impl Planned {
                     })
                 }
                 3 => Some(Stretch::Float {
-                    origin: r.f64()?,
-                    step: r.f64()?,
-                    count: r.i64()?,
+                    grid: Linspace {
+                        origin: r.f64()?,
+                        step: r.f64()?,
+                        count: r.i64()?,
+                    },
                     first: r.i64()?,
                     size: r.i64()?,
                     dtype: Arc::from(r.str()?),

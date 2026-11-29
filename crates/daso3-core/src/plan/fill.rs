@@ -2,9 +2,10 @@
 //! row's grid, each row at its nearest positions on it, and the windows
 //! inside a filled gap each fed one sample of the nearest row.
 
-use super::grids::{FloatGrid, Grid};
+use super::grids::Grid;
 use super::planner::Planner;
 use crate::coords::exact_grid::ExactGrid;
+use crate::coords::float_grid::Linspace;
 use crate::coords::lattice::{Label, precision_of};
 use crate::coords::stored::exact_of;
 use crate::error::{Arg, Error, Kind, Result, escape};
@@ -98,7 +99,7 @@ impl<T: Label> Planner<T> {
             let (size, origin) = (sizes[p], first[h].signed(sign[h]));
             if !ticks {
                 let (origin, step) = (origin.f(), sign[h] as f64 * own[h]);
-                grids.push(Grid::Float(FloatGrid {
+                grids.push(Grid::Float(Linspace {
                     origin,
                     step,
                     count: size,

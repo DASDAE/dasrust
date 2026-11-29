@@ -9,7 +9,7 @@ use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
 use rusqlite::types::ValueRef;
 
 use crate::catalog::view::AttrMeta;
-use crate::coords::float_grid::FloatTerms;
+use crate::coords::float_grid::{FloatTerms, Linspace};
 use crate::error::{self, Error, Result};
 use crate::index::conn::Conn;
 use crate::index::query::{FROM, SOURCE_PATH, Where};
@@ -291,9 +291,11 @@ fn def_from(row: &rusqlite::Row<'_>, at: usize, held: &mut Texts) -> Result<(i64
         int(g(24)?)?,
     ) {
         (Some(origin), Some(step), Some(count), Some(first), Some(stride)) => Some(FloatTerms {
-            origin,
-            step,
-            count,
+            grid: Linspace {
+                origin,
+                step,
+                count,
+            },
             first,
             stride,
         }),

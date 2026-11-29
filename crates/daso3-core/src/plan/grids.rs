@@ -2,12 +2,12 @@
 //! the grids' labels as dascore's `Grid` gives them.
 
 use crate::coords::exact_grid::ExactGrid;
-use crate::coords::float_grid::linspace_label;
+use crate::coords::float_grid::Linspace;
 use crate::coords::lattice::{Label, Lattice, precision_of};
 use crate::coords::numbers::{fmax, fmin, nan_to_num, roundness};
 use crate::error::{Error, Kind, Result};
+use crate::values::Frac;
 use crate::values::exact::gcd;
-use crate::values::{FloatTy, Frac};
 
 /// The kept rows of every stretch, in plan order, as `_fit_grids` reads them.
 pub struct GridRows<'a, T> {
@@ -187,7 +187,7 @@ pub fn fit_grids<T: Label>(
             let sign = sign as f64;
             let step = sign * step;
             let origin = sign * begin.f() + 0.0 * step;
-            grids.push(Grid::Float(FloatGrid {
+            grids.push(Grid::Float(Linspace {
                 origin,
                 step,
                 count: size,
@@ -261,46 +261,12 @@ pub fn fit_grids<T: Label>(
     Ok((grids, relabel, shift))
 }
 
-/// A float grid as `Grid` holds a fitted or filled one: labels spaced as
-/// numpy's `linspace` spaces them.
-#[derive(Clone, Copy, Debug)]
-pub struct FloatGrid {
-    pub origin: f64,
-    pub step: f64,
-    pub count: i64,
-}
-
-impl FloatGrid {
-    /// The label at `index` (`Grid.labels`), in float64.
-    pub fn label(&self, index: i64) -> f64 {
-        let (start, step, num) = (self.origin, self.step, self.count);
-        if num == 1 {
-            return start + index as f64 * step;
-        }
-        let last = (start + step * num as f64) - step;
-        let (delta, denom) = (last - start, (num - 1) as f64);
-        let spacing = delta / denom;
-        if index == num - 1 {
-            return last;
-        }
-        linspace_label(
-            FloatTy::F64,
-            index,
-            start,
-            spacing,
-            delta,
-            denom,
-            spacing == 0.0,
-        )
-    }
-}
-
 /// A stretch's grid.
 #[derive(Clone, Copy, Debug)]
 pub enum Grid {
     None,
     Exact(ExactGrid),
-    Float(FloatGrid),
+    Float(Linspace),
 }
 
 impl Grid {

@@ -422,7 +422,7 @@ pub fn plan_chunk<'py>(
     let collapsing = over.raw;
     let rel = over.rel.clone();
     let cands = over.cands.clone();
-    let stale: Vec<String> = over.trimmed(s.get()).into_iter().collect();
+    let stale: Vec<String> = over.trimmed(&s.get().residuals).into_iter().collect();
     // a sample or relative selection resolves against the whole patch,
     // so its runs are not planned apart; a collapse cuts its members at
     // the runs their outputs hold

@@ -233,7 +233,7 @@ pub fn spool_concatenate<'py>(
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
-    let stale = over.trimmed(s.get());
+    let stale = over.trimmed(&s.get().residuals);
     let token = token();
     let parents = over.parents();
     let outputs_rel = derived::concatenated(

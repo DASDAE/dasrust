@@ -5,6 +5,7 @@
 //! member and merge them; what to read and in what order is decided here.
 
 pub mod collapse;
+pub mod over;
 
 use std::sync::Arc;
 

@@ -461,7 +461,7 @@ pub(super) fn layer(
         rows: rows.iter().map(|&i| over.index_rows[i]).collect(),
     };
     let mut stale: HashSet<String> = stale.clone();
-    stale.extend(over.trimmed(s.get()));
+    stale.extend(over.trimmed(&s.get().residuals));
     let outputs = derived::chunked(
         (&rel, &parents),
         &plan,

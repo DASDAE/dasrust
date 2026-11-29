@@ -562,7 +562,7 @@ impl<'py> Cut<'py> {
         let of: Vec<usize> = (0..rel.len())
             .map(|i| windows[(rel.rows.patch_row.value(i) - 1) as usize])
             .collect();
-        let trimmed: Vec<String> = over.trimmed(prev.get()).into_iter().collect();
+        let trimmed: Vec<String> = over.trimmed(&prev.get().residuals).into_iter().collect();
         let at = Joining {
             rel: &rel,
             cands: &over.cands,

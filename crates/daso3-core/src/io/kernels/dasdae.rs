@@ -210,7 +210,7 @@ fn patch_group(
             .iter()
             .find(|(n, _)| *n == name)
             .expect("declared above");
-        let coord = coordinate(node, units, limit)?;
+        let coord = coordinate(node, units, limit, file.stat.size)?;
         let (coord, snapped) = snapped(coord, snap, dims.contains(&name), shift)?;
         if snapped {
             moved.push(name.clone());
@@ -314,8 +314,8 @@ fn units_of(attrs: &Attrs, units: &mut Units<'_>) -> Result<Option<Arc<str>>> {
     }
 }
 
-/// `_read_stored_coord` of a node.
-fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> {
+/// `_read_stored_coord` of a node of a file of `size` bytes.
+fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize, size: u64) -> Result<Coord> {
     let attrs = &node.attrs;
     let units = units_of(attrs, units)?;
     let object_type = text(attrs, "object_type", Some(""))?;
@@ -331,7 +331,7 @@ fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> 
         if attrs.contains_key("exact") {
             return declined("a node of exact run lengths");
         }
-        let array = stored_array(node)?;
+        let array = stored_array(node, size)?;
         return labels(array, units, step, limit);
     }
     let fast = step.is_some() && !truthy(attrs, "is_string")? && shape.len() == 1 && shape[0] > 0;
@@ -343,7 +343,7 @@ fn coordinate(node: &Obj, units: &mut Units<'_>, limit: usize) -> Result<Coord> 
         let range = Range::new(Some(start), Some(stop), Some(Step::Num(step)), None);
         return Ok(build::range_coord(&range, units, None)?.into());
     }
-    let array = stored_array(node)?;
+    let array = stored_array(node, size)?;
     // a stated step names the spacing only for a single sample
     let step = step.filter(|_| array.len() == 1 && array.ndim() == 1);
     labels(array, units, step, limit)
@@ -430,12 +430,12 @@ fn first_sample(node: &Obj) -> Result<Num> {
 
 /// A node's values as `_read_array` gives them: numbers in their stored
 /// order, int64 viewed as nanosecond times where flagged, text decoded.
-fn stored_array(node: &Obj) -> Result<Arc<Store>> {
+fn stored_array(node: &Obj, size: u64) -> Result<Arc<Store>> {
     let (ds, info) = node.dataset().ok_or_else(|| Decline::new("a group"))?;
     let shape = h5::sizes(&info.shape)?;
     let attrs = &node.attrs;
     if truthy(attrs, "is_string")? {
-        return text_array(node, shape);
+        return text_array(node, shape, size);
     }
     let Elem::Num(num, big) = info.elem else {
         return declined("labels of a type not read natively");
@@ -455,8 +455,9 @@ fn stored_array(node: &Obj) -> Result<Arc<Store>> {
 }
 
 /// Text labels: bytes decoded as UTF-8, as numpy's `<U` of the dtype the
-/// writer recorded.
-fn text_array(node: &Obj, shape: Vec<usize>) -> Result<Arc<Store>> {
+/// writer recorded, held only where a file of `size` bytes could hold
+/// that many characters.
+fn text_array(node: &Obj, shape: Vec<usize>, size: u64) -> Result<Arc<Store>> {
     let (ds, info) = node.dataset().ok_or_else(|| Decline::new("a group"))?;
     let Elem::Fixed(width, padding) = info.elem else {
         return declined("text labels of another type");
@@ -491,9 +492,12 @@ fn text_array(node: &Obj, shape: Vec<usize>) -> Result<Arc<Store>> {
             None => return declined("text labels of another dtype"),
         }
     };
-    let room = count.checked_mul(chars).and_then(|n| n.checked_mul(4));
+    let room = count
+        .checked_mul(chars)
+        .map(|n| h5::held(size, n as u64, 4));
+    let room = room.ok_or_else(|| Decline::new("text labels too wide to hold"))??;
     let mut bytes = Vec::new();
-    if room.is_none_or(|n| bytes.try_reserve_exact(n).is_err()) {
+    if bytes.try_reserve_exact(room * 4).is_err() {
         return declined("text labels too wide to hold");
     }
     for item in &items {
@@ -641,5 +645,23 @@ impl Kernel for Dasdae {
             return declined("data of another dtype");
         }
         read::stored_window(file, ds, info, windows, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_labels_wider_than_the_file_could_hold_decline() {
+        // three one-byte labels a writer recorded as 25,000,000 characters
+        // wide: 300 MB of padding from a 6 KB file
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/wide_text.h5"
+        );
+        let file = File::open(std::path::Path::new(path)).unwrap().unwrap();
+        let node = file.obj("/labels").unwrap().unwrap();
+        assert!(stored_array(&node, file.stat.size).is_err());
     }
 }

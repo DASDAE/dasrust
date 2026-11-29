@@ -192,6 +192,19 @@ pub fn read_numbers(obj: &Obj) -> Result<crate::values::Column> {
         .ok_or_else(|| Decline::new("values not read"))
 }
 
+/// Declined where a dataset states more samples than its file could hold
+/// (an unwritten or corrupt array's shape), so a reader making labels
+/// from its shape makes no more than the file holds values.
+pub fn holds(file: &File, data: &Obj) -> Result<()> {
+    let info = data.info().ok_or_else(|| Decline::new("a group"))?;
+    let samples = info.shape.iter().try_fold(1u64, |n, &k| n.checked_mul(k));
+    let item = match info.elem {
+        Elem::Num(num, _) => num.size() as u64,
+        _ => 1,
+    };
+    h5::held(file.stat.size, samples.unwrap_or(u64::MAX), item).map(|_| ())
+}
+
 /// Declined where a patch's coordinates do not shape its stored data, as
 /// dascore's read of it then raises.
 pub fn fits(coords: &CoordManager, data: &Obj) -> Result<()> {
@@ -493,6 +506,10 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri's stat states no inode, which tells the files apart"
+    )]
     fn found_rows_need_the_file_they_were_found_in() {
         // Rows the engine found are read only from the very file it found
         // them in: another file of the same size and time, or the same file

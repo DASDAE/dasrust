@@ -237,3 +237,38 @@ fn each_of<I: Sync, H>(
         f(&mut held, item);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_all_pass_mask_gives_the_data_back() {
+        // the second shape, padded, has more one-sided bins than a block
+        let cases = [([6, 8], [(0, 0), (0, 0)]), ([3, 61], [(1, 0), (2, 1)])];
+        for (shape, pad) in cases {
+            let values: Vec<f64> = (0..shape[0] * shape[1])
+                .map(|k| ((k * 7) % 11) as f64 - 5.0)
+                .collect();
+            let x = ArrayD::from_shape_vec(IxDyn(&shape), values).unwrap();
+            let sizes = [0, 1].map(|a| pad[a].0 + shape[a] + pad[a].1);
+            let mut plan = SlopeMask {
+                pad,
+                keep: [0, 1].map(|a| (pad[a].0, pad[a].0 + shape[a])),
+                sizes,
+                mask: vec![1.0; sizes[0] * sizes[1]],
+                step: 1.0,
+            };
+            let out = plan.filtered(&x.view()).unwrap();
+            assert_eq!(out.shape(), &shape);
+            assert!(
+                out.iter().zip(&x).all(|(a, b)| (a - b).abs() < 1e-12),
+                "{shape:?}"
+            );
+            // and a mask passing nothing gives nothing
+            plan.mask.fill(0.0);
+            let out = plan.filtered(&x.view()).unwrap();
+            assert!(out.iter().all(|v| *v == 0.0), "{shape:?}");
+        }
+    }
+}

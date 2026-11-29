@@ -170,6 +170,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         .ok_or_else(|| Decline::new("data is a group"))?
         .shape
         .clone();
+    super::holds(file, &data)?;
     let coords = coords(&root.attrs, &shape, ctx)?;
     Ok(Found {
         shared: fields(&root.attrs, ctx)?,

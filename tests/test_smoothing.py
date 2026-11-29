@@ -113,6 +113,25 @@ class TestExact:
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
+    @pytest.mark.parametrize("axes", [2, 3])
+    def test_median_of_a_wide_or_deep_window(self, axes):
+        """
+        A window of 25 samples, kept sorted by bisection as it moves, and one
+        over three axes, each gathered in scipy's order.
+        """
+
+        def deep(dc):
+            patch = record(dc, "float64", rows=6, length=40)
+            if axes == 2:
+                return patch
+            data = np.stack([patch.data, -patch.data[::-1]], axis=-1)
+            coords = {**patch.coords.coord_map, "channel": np.arange(2)}
+            return dc.Patch(data=data, coords=coords, dims=(*patch.dims, "channel"))
+
+        size = {"time": 5, "distance": 5} if axes == 2 else {"time": 3, "channel": 3}
+        call = lambda p: p.median_filter(**size, **S)  # noqa: E731
+        matches(call, deep(dascore), deep(daso3))
+
     def test_sobel_is_scipys(self):
         """The Sobel gradient's two short correlations lose to scipy's at one thread."""
         call = lambda p: p.sobel_filter("time")  # noqa: E731

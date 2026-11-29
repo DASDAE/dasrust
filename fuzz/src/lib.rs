@@ -31,9 +31,11 @@ fn scratch() -> &'static PathBuf {
     PATH.get_or_init(|| std::env::temp_dir().join(format!("daso3-fuzz-{}", std::process::id())))
 }
 
-/// The input as the readers open a file; None where they open none.
+/// The input as the readers open a file; None where they open none. A
+/// scratch file that cannot be written fails the run rather than leaving
+/// every input untried.
 pub fn open(data: &[u8]) -> Option<File> {
-    std::fs::write(scratch(), data).ok()?;
+    std::fs::write(scratch(), data).expect("the input written to its file");
     File::open(scratch()).ok().flatten()
 }
 

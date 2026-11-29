@@ -443,25 +443,33 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.io.index.planned.PlanResolver._stamp" = "70b4d578ff1ee97cbe215357497fc7b8"
 "dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "6cd47d83e01bd50d0748b26dc69b9c35"
 
-["crates/daso3-py/src/spool/chunk.rs"]
+["crates/daso3-py/src/spool/chunk/args.rs"]
 "dascore.core.spool.Spool.chunk" = "1a200bf8a863a027254516396e62a8df"
 "dascore.core.spool.Spool.chunk_plan" = "d21b0f2d3fae91876f80b7138c028720"
 "dascore.core.spool.Spool._build_chunk_plan" = "b10efea7d85fe8f401c1aac496308241"
+
+["crates/daso3-py/src/spool/chunk/reads.rs"]
 "dascore.core.spool.Spool._read_coord" = "d56466fc186c96e10b989891ad4636a7"
-"dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
+"dascore.core.spool.Spool._plan_frames" = "5f82092cdb3dabd410cb4b320527d578"
+
+["crates/daso3-py/src/spool/chunk/assembly.rs"]
 "dascore.io.index.planned.PlanResolver.resolve" = "4cb3df856eeaa56648a99bad1dcf5418"
 "dascore.io.index.planned.PlanResolver._in_plan_units" = "3ef3467120a929fa6129252954595944"
-"dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"
 "dascore.utils.patch_assembly.PatchAssembler._load_trimmed_patch" = "3341c8a19cb2f6528ce02f27961a0691"
+"dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
+
+["crates/daso3-py/src/spool/chunk/merge.rs"]
+"dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
 "dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "6cd47d83e01bd50d0748b26dc69b9c35"
 "dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
 "dascore.utils.patch._concatenate_group" = "7f0562cd9c011dd3c7f5efbe0f6da316"
-"dascore.core.spool.Spool._plan_frames" = "5f82092cdb3dabd410cb4b320527d578"
-"dascore.io.index.planned._with_source_range" = "9e101c0462cb1169c5e61132e6d24ef4"
-"dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
-"dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
 "dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
 "dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
+
+["crates/daso3-py/src/spool/chunk/collapse.rs"]
+"dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"
+"dascore.io.index.planned._with_source_range" = "9e101c0462cb1169c5e61132e6d24ef4"
+"dascore.io.index.planned._value_residuals_on" = "064421a533bb83ed4a7e0599aef09303"
 "dascore.io.index.planned._member_residuals" = "c3d7db17e06531a1a41b30dd85987d29"
 
 ["crates/daso3-py/src/spool/chunk_plan.rs"]

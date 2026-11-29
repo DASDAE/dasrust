@@ -1,5 +1,7 @@
 """Tests for daso3's namespace forwarding to dascore."""
 
+import importlib
+import importlib.abc
 import importlib.metadata
 import sys
 
@@ -36,6 +38,63 @@ class TestForwarding:
         """dir() lists daso3's own names and dascore's."""
         names = dir(daso3)
         assert {"__version__", "Patch", "spool", "proc"} <= set(names)
+
+    @pytest.mark.parametrize(
+        "ours, theirs, name",
+        [
+            ("daso3.io", "dascore.io", "FiberIO"),
+            ("daso3.xarray.accessor", "dascore.xarray.accessor", "PatchWindow"),
+            ("daso3.xarray.index", "dascore.xarray.index", "label_indexer"),
+        ],
+    )
+    def test_module_forwards(self, ours, theirs, name):
+        """A name a daso3 module doesn't define is its dascore module's."""
+        pytest.importorskip("xarray")
+        module = importlib.import_module(ours)
+        assert getattr(module, name) is getattr(importlib.import_module(theirs), name)
+
+    def test_lazy_submodule_is_dascores(self):
+        """A `dc.lazy` submodule daso3 doesn't define is dascore's."""
+        assert daso3.lazy.chain is importlib.import_module("dascore.lazy.chain")
+
+    def test_xarray_submodule_is_daso3s(self, monkeypatch):
+        """`dc.xarray.index` is daso3's module, imported on first access."""
+        pytest.importorskip("xarray")
+        monkeypatch.delattr(daso3.xarray, "index", raising=False)
+        assert daso3.xarray.index.CoordIndex.__module__ == "daso3.xarray.index"
+
+    @pytest.mark.parametrize("space", [daso3.lazy, daso3.xarray])
+    def test_missing_submodule_raises(self, space):
+        """A submodule neither package has is an AttributeError naming daso3's."""
+        with pytest.raises(AttributeError, match=f"'{space.__name__}' has no attr"):
+            space.not_a_module
+
+    @pytest.mark.parametrize(
+        "space, module",
+        [
+            (daso3, "dascore.probe"),
+            (daso3.lazy, "dascore.lazy.probe"),
+            (daso3.xarray, "daso3.xarray.probe"),
+        ],
+    )
+    def test_missing_dependency_raises(self, monkeypatch, space, module):
+        """A submodule failing on a dependency raises that, not AttributeError."""
+        finder = _MissingDependency(module)
+        monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
+        with pytest.raises(ModuleNotFoundError, match="'absent'"):
+            space.probe
+
+
+class _MissingDependency(importlib.abc.MetaPathFinder):
+    """An import finder for which one module fails on a missing dependency."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def find_spec(self, fullname, path, target=None):
+        """Fail the one module as an absent dependency fails its import."""
+        if fullname == self.name:
+            raise ModuleNotFoundError("No module named 'absent'", name="absent")
 
 
 class TestVersion:

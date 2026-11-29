@@ -31,3 +31,10 @@ class TestForwarded:
         pure, producers = (set(LIST[space][k]) for k in ("pure", "producers"))
         assert not pure & producers
         assert _forwarded(*NAMESPACES[space]) == pure | producers
+
+    @pytest.mark.parametrize("space", sorted(NAMESPACES))
+    def test_listed_names_are_dascores(self, space):
+        """Each listed name, asked of daso3's namespace, is dascore's object."""
+        ours, theirs = NAMESPACES[space]
+        names = [*LIST[space]["pure"], *LIST[space]["producers"]]
+        assert [n for n in names if getattr(ours, n) is not getattr(theirs, n)] == []

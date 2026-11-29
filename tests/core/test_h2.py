@@ -241,6 +241,16 @@ class TestPatchToXarray:
 
         both(stacked)
 
+    def test_unread_units_warn_the_caller(self, xarray):
+        """Units the conversion cannot read warn, as dascore's do."""
+
+        def converted(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            array.coords["distance"].attrs["units"] = "not_a_unit"
+            return dc.xarray.xarray_to_patch(array)
+
+        both(converted)
+
 
 def _xarray_index(dc):
     """The library's xarray index module, which importing it leaves unloaded."""
@@ -300,6 +310,93 @@ class TestCoordIndex:
 
         both(joined)
 
+    def test_concat_out_of_order_holds_labels(self, xarray):
+        """Pieces out of order concatenate to the labels they hold."""
+
+        def joined(dc):
+            array = self._array(dc)
+            out = xarray_module().concat(
+                [array.isel(x=slice(20, None)), array.isel(x=slice(0, 20))], "x"
+            )
+            return _described(out), out.xindexes["x"].coordinate
+
+        both(joined)
+
+    def test_concat_with_held_labels(self, xarray):
+        """A lazy piece and one of held labels concatenate as dascore's do."""
+
+        def joined(dc):
+            array = self._array(dc)
+            held = array.isel(x=slice(20, None)).drop_indexes("x").set_xindex("x")
+            out = xarray_module().concat([array.isel(x=slice(0, 20)), held], "x")
+            return _described(out)
+
+        both(joined)
+
+    def test_concat_of_unjoinable_coordinates(self, xarray):
+        """Coordinates no concatenation joins give their labels."""
+
+        def joined(dc):
+            index = _xarray_index(dc).CoordIndex
+            coord = dc.get_coord(start=0, stop=10, step=1, units="m")
+            other = dc.get_coord(start=0.5, stop=5.5, step=1.0, units="s")
+            pieces = [index.from_coord("x", coord), index.from_coord("x", other)]
+            return index.concat(pieces, "x").coordinate
+
+        both(joined)
+
+    def test_concat_at_positions(self, xarray):
+        """Pieces given positions concatenate to their labels in that order."""
+
+        def joined(dc):
+            index, coord = _xarray_index(dc).CoordIndex, self._segmented(dc)
+            pieces = [index.from_coord("x", x) for x in (coord[:40], coord[40:])]
+            positions = [range(len(coord) - 40, len(coord)), range(len(coord) - 40)]
+            return index.concat(pieces, "x", positions=positions).coordinate
+
+        both(joined)
+
+    def test_reverse(self, xarray):
+        """Labels map back to the positions of their nearest samples."""
+
+        def positions(dc):
+            transform = self._array(dc).xindexes["x"].transform
+            labels = self._segmented(dc).values[[3, 40]] + np.timedelta64(400, "us")
+            return transform.reverse({"x": labels})
+
+        both(positions)
+
+    @pytest.mark.parametrize(
+        "name, units", [("distance", None), ("distance", "ft"), ("time", "s")]
+    )
+    def test_set_xindex(self, xarray, name, units):
+        """
+        An array's coordinate takes the index, in the units the array states
+        for it, which a time takes none of.
+        """
+
+        def indexed(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            if units:
+                array.coords[name].attrs["units"] = units
+            out = array.drop_indexes(name).set_xindex(
+                name, _xarray_index(dc).CoordIndex
+            )
+            return out.xindexes[name].coordinate
+
+        both(indexed)
+
+    @pytest.mark.parametrize("names", [("distance", "time"), ("grid",)])
+    def test_set_xindex_refused(self, xarray, names):
+        """The index serves one coordinate of one dimension."""
+
+        def indexed(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            array = array.assign_coords(grid=(array.dims, np.zeros(array.shape)))
+            return array.set_xindex(list(names), _xarray_index(dc).CoordIndex)
+
+        both(indexed)
+
     def test_alignment(self, xarray):
         """Two lazy arrays of the same labels align without reading them."""
 
@@ -318,19 +415,41 @@ def xarray_module():
 class TestSpoolToXarray:
     """A spool converts to a DataTree as dascore's does."""
 
-    @pytest.mark.parametrize("block", [None, 0, "quarter"])
+    @staticmethod
+    def _files(dc, tmp_path):
+        """A spool of a new folder of the random spool's patches, one a file."""
+        root = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
+        for num, patch in enumerate(dascore.get_example_spool("random_das")):
+            patch.new(data=patch.data + num).io.write(root / f"{num}.h5", "DASDAE")
+        return dc.spool(root).update(progress=None)
+
+    @pytest.mark.parametrize("block", [None, 0, "quarter", "500kB"])
     def test_directory(self, xarray, tmp_path, block):
         """Merged files' segments, names, values, coordinates, attrs and blocks."""
 
         def tree(dc):
-            root = Path(tempfile.mkdtemp(prefix=dc.__name__, dir=tmp_path))
-            for num, patch in enumerate(dascore.get_example_spool("random_das")):
-                patch.new(data=patch.data + num).io.write(root / f"{num}.h5", "DASDAE")
-            spool = dc.spool(root).update(progress=None)
+            spool = self._files(dc, tmp_path)
             size = spool[0].data.nbytes // 4 if block == "quarter" else block
             return _leaves(spool.io.to_xarray(block_size=size))
 
         both(tree)
+
+    def test_conflict(self, xarray, tmp_path):
+        """A conflict rule reaches the merge, which names the outputs by it."""
+        both(
+            lambda dc: _leaves(
+                self._files(dc, tmp_path).io.to_xarray(conflict="keep_first")
+            )
+        )
+
+    def test_negative_block_size_refused(self, xarray):
+        """A block size is zero or more bytes."""
+        both(lambda dc: dc.get_example_spool("random_das").io.to_xarray(block_size=-1))
+
+    def test_descending_refused(self, xarray):
+        """A descending dimension has no tree."""
+        patch = dascore.get_example_patch()
+        both(lambda dc: dc.spool([patch.flip("time")]).io.to_xarray())
 
     @pytest.mark.xfail(
         strict=True,
@@ -398,6 +517,19 @@ class TestSpoolToXarray:
             values = patch.get_coord(dim).values.copy()
             values[1] = values[1] + (values[2] - values[1]) / 2
             spool = dc.spool([patch.update_coords(**{dim: values})])
+            return _leaves(spool.io.to_xarray())
+
+        both(stepless)
+
+    def test_stepless_after_a_stepped_patch_refused(self, xarray):
+        """A stepped patch converts until a later one of no step is reached."""
+
+        def stepless(dc):
+            patch = dc.get_example_patch()
+            hour = np.timedelta64(1, "h")
+            values = patch.get_coord("time").values + hour
+            values[1] = values[1] + (values[2] - values[1]) / 2
+            spool = dc.spool([patch, patch.update_coords(time=values)])
             return _leaves(spool.io.to_xarray())
 
         both(stepless)
@@ -489,6 +621,55 @@ class TestAccessor:
         """daso3's accessor names ``.dc``, and registering it again is silent."""
         daso3.xarray.accessor.register()
         assert xarray.DataArray.dc is daso3.xarray.accessor.PatchMethods
+
+    @pytest.mark.parametrize("name", ["dims", "T", "not_a_method"])
+    def test_attribute(self, xarray, name):
+        """A patch's attribute comes back as it is, a patch as a DataArray."""
+
+        def asked(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            out = getattr(self._methods(dc, array), name)
+            return _described(out) if isinstance(out, xarray.DataArray) else out
+
+        both(asked)
+
+    def test_window(self, xarray):
+        """A window's reduction comes back as a DataArray."""
+
+        def reduced(dc):
+            methods = self._methods(dc, dc.get_example_patch().io.to_xarray())
+            return _described(methods.window(time=0.1, step=0.1).mean())
+
+        both(reduced)
+
+    def test_ufunc_reduce(self, xarray):
+        """A ufunc method keeps its reduction, which comes back as a DataArray."""
+
+        def reduced(dc):
+            methods = self._methods(dc, dc.get_example_patch().io.to_xarray())
+            return _described(methods.add.reduce("time"))
+
+        both(reduced)
+
+    def test_dir(self, xarray):
+        """The accessor lists the patch's public names and its own."""
+        both(lambda dc: dir(self._methods(dc, dc.get_example_patch().io.to_xarray())))
+
+    @pytest.mark.parametrize("free", [1, 10**12])
+    def test_memory_guard(self, xarray, monkeypatch, free):
+        """A conversion to numpy past the memory free is refused before it runs."""
+        dask = pytest.importorskip("dask.array")
+        for name in ("dascore", "daso3"):
+            module = importlib.import_module(f"{name}.xarray.accessor")
+            monkeypatch.setattr(module, "available_memory", lambda: free)
+
+        def filtered(dc):
+            patch = dc.get_example_patch()
+            data = dask.from_array(patch.data, chunks=(100, -1))
+            array = patch.new(data=data).io.to_xarray()
+            return _described(self._methods(dc, array).pass_filter(time=(None, 10)))
+
+        both(filtered)
 
 
 class TestPydantic:

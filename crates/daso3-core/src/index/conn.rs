@@ -125,10 +125,18 @@ impl Conn {
     }
 
     fn ensure_schema(&self, fresh: &Fresh<'_>) -> Result<()> {
-        let tables = self.tables()?;
-        if !tables.is_empty() {
-            return self.validate(&tables);
+        // the tables and their checks read one commit, as another connection
+        // may rebuild the file between them
+        self.conn.execute_batch("BEGIN")?;
+        let checked = self.tables().and_then(|tables| match tables.is_empty() {
+            true => Ok(false),
+            false => self.validate(&tables).map(|()| true),
+        });
+        let end = self.conn.execute_batch("COMMIT");
+        if checked? {
+            return Ok(end?);
         }
+        end?;
         self.locked(|c| {
             // another connection may have made it while this one waited
             let tables = c.tables()?;

@@ -142,13 +142,13 @@ pub fn relative_end(r: &Rel, time: bool, units: Option<&str>) -> Option<End> {
             (Amount::Number { ticks, .. }, true) | (Amount::Quantity { ticks, .. }, true) => {
                 End::Value(Num::ns((*ticks)?, true))
             }
-            (Amount::Duration(t), true) => End::Value(Num::ns(*t, true)),
+            // a numeric coordinate takes a duration as its patch does
+            (Amount::Duration(t), _) => End::Value(Num::ns(*t, true)),
             (Amount::Quantity { by_unit, .. }, false) => {
                 let units = units?;
                 let (_, m) = by_unit.iter().find(|(u, _)| &**u == units)?;
                 End::Value(Num::PyFloat(*m))
             }
-            (Amount::Duration(_), false) => return None,
         },
     })
 }

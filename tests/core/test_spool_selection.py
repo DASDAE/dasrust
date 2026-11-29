@@ -220,6 +220,20 @@ def _chain(dc, spool, steps, show=True):
 class TestChained:
     """Chains of selections, each step's rows as dascore's at every depth."""
 
+    def test_offsets_after_a_duration_on_a_number(self):
+        """A relative duration on distance empties the patch, so a later
+        relative selection finds no row.
+        """
+
+        def selected(dc):
+            spool = dc.spool([dc.get_example_patch()])
+            second = np.timedelta64(1, "s")
+            spool = spool.select(distance=(second, None), relative=True)
+            spool = spool.select(distance=(1, None), relative=True)
+            return len(spool), [x.shape for x in spool]
+
+        both(selected)
+
     DEPTHS = (1, 5, 10, 20, 40)
 
     @pytest.mark.parametrize("step", [0.25, 0.1])

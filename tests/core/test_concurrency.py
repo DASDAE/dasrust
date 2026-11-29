@@ -104,6 +104,17 @@ class TestOpenAfterUpgrade:
         with pytest.raises(dascore.exceptions.InvalidIndexError, match=said):
             spool.update()
 
+    def test_a_read_after_a_newer_version_rebuilt_it_is_refused(self, tmp_path):
+        """A spool left open while another version rebuilds its index in place
+        refuses to read it too, so a row it holds names no other patch.
+        """
+        root = _folder(tmp_path / "data", 2)
+        spool = daso3.spool(root).update()
+        assert len(spool.get_contents()) == 2
+        _set_version(root / INDEX, 1)
+        with pytest.raises(dascore.exceptions.InvalidIndexError, match="rebuilt as"):
+            spool.get_contents()
+
 
 # Holds an index's write lock for some seconds, saying when it has it.
 _LOCK = (

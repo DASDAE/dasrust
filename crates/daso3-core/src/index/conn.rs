@@ -63,13 +63,14 @@ impl Conn {
     /// Open `path`, an index of another version, rebuilding it in place: in
     /// one write transaction, unless another connection rebuilt it while
     /// this one waited, every table goes, the schema is made again and
-    /// `then` runs on it. Every connection open on the file sees the rebuilt
-    /// index, where one open on a file deleted and made again would go on
-    /// writing a file no other connection reads.
+    /// `then` runs on it, given the first patch row the old index never
+    /// handed out. Every connection open on the file sees the rebuilt index,
+    /// where one open on a file deleted and made again would go on writing a
+    /// file no other connection reads.
     pub fn rebuild(
         path: &Path,
         fresh: &Fresh<'_>,
-        then: impl FnOnce(&Connection) -> Result<()>,
+        then: impl FnOnce(&Connection, i64) -> Result<()>,
     ) -> Result<Conn> {
         let out = Conn::connect(path, false)?;
         // a table dropped whole, its rows neither deleted nor checked
@@ -82,16 +83,37 @@ impl Conn {
                     other => return other,
                 }
             }
+            let floor = c.floor(&tables)?;
             for table in &tables {
                 let sql = format!("DROP TABLE {}", schema::quote(table));
                 c.conn.execute_batch(&sql)?;
             }
             c.create(fresh)?;
-            then(&c.conn)
+            then(&c.conn, floor)
         });
         out.conn.execute_batch("PRAGMA foreign_keys = ON")?;
         rebuilt?;
         Ok(out)
+    }
+
+    /// The first patch row the index of `tables` never handed out.
+    fn floor(&self, tables: &[String]) -> Result<i64> {
+        let mut next = 1;
+        for (table, sql) in [
+            (
+                "patches",
+                "SELECT coalesce(max(patch_row), 0) + 1 FROM patches",
+            ),
+            (
+                "patch_row_floor",
+                "SELECT coalesce(max(next_row), 1) FROM patch_row_floor",
+            ),
+        ] {
+            if tables.iter().any(|t| t == table) {
+                next = next.max(self.conn.query_row(sql, [], |r| r.get(0))?);
+            }
+        }
+        Ok(next)
     }
 
     fn tables(&self) -> Result<Vec<String>> {
@@ -304,7 +326,12 @@ impl Conn {
     /// Refuse an index whose version is no longer the one it was opened at.
     fn same_version(&self) -> Result<()> {
         let sql = "SELECT index_version FROM meta_data";
-        let found: Option<i64> = self.conn.query_row(sql, [], |r| r.get(0))?;
+        self.still(self.conn.query_row(sql, [], |r| r.get(0))?)
+    }
+
+    /// Refuse a version `found` that is not the compiled one: another
+    /// version rebuilt the index in place.
+    fn still(&self, found: Option<i64>) -> Result<()> {
         if found == Some(INDEX_VERSION) {
             return Ok(());
         }
@@ -324,12 +351,14 @@ impl Conn {
     /// the index's `max_time_span`, which bounds the time selections they
     /// lower: another connection's commit between the two reads could add a
     /// patch longer than the bound allows for. Inside a transaction already,
-    /// `f` runs in it.
+    /// `f` runs in it. Refused where another version rebuilt the index.
     pub fn snapshot<T>(&self, f: impl FnOnce(i64) -> Result<T>) -> Result<T> {
         let read = || {
-            let span: Option<i64> =
+            let sql = "SELECT max_time_span, index_version FROM meta_data";
+            let (span, version): (Option<i64>, Option<i64>) =
                 self.conn
-                    .query_row("SELECT max_time_span FROM meta_data", [], |r| r.get(0))?;
+                    .query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            self.still(version)?;
             f(span.unwrap_or(0))
         };
         if !self.conn.is_autocommit() {
@@ -367,20 +396,22 @@ impl Conn {
             .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
-    /// The `meta_data` row's fields the read path consults.
+    /// The `meta_data` row's fields the read path consults; refused where
+    /// another version rebuilt the index.
     pub fn metadata(&self) -> Result<Metadata> {
-        Ok(self.conn.query_row(
-            "SELECT last_indexed_ns, patch_count, snap, max_shift FROM meta_data",
-            [],
-            |r| {
-                Ok(Metadata {
-                    last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
-                    patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
-                    snap: r.get::<_, Option<String>>(2)?,
-                    max_shift: r.get::<_, Option<f64>>(3)?,
-                })
-            },
-        )?)
+        let sql = "SELECT last_indexed_ns, patch_count, snap, max_shift, index_version \
+                   FROM meta_data";
+        let (meta, version) = self.conn.query_row(sql, [], |r| {
+            let meta = Metadata {
+                last_indexed_ns: r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                patch_count: r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                snap: r.get::<_, Option<String>>(2)?,
+                max_shift: r.get::<_, Option<f64>>(3)?,
+            };
+            Ok((meta, r.get::<_, Option<i64>>(4)?))
+        })?;
+        self.still(version)?;
+        Ok(meta)
     }
 }
 
@@ -433,7 +464,8 @@ mod tests {
         let older = Connection::open(path).unwrap();
         older
             .execute_batch(
-                "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5')",
+                "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5'); \
+                 INSERT INTO patches (patch_row, source_row, dims) VALUES (5, 1, 'time')",
             )
             .unwrap();
         older
@@ -459,7 +491,8 @@ mod tests {
         };
         last_version(&path, &fresh);
         let other = Connection::open(&path).unwrap();
-        let rebuilt = Conn::rebuild(&path, &fresh, |c| {
+        let rebuilt = Conn::rebuild(&path, &fresh, |c, next| {
+            assert_eq!(next, 6, "the first patch row the old index never gave");
             Ok(c.execute_batch("UPDATE meta_data SET last_indexed_ns = -1")?)
         })
         .unwrap();
@@ -488,7 +521,7 @@ mod tests {
             .unwrap()
             .execute("UPDATE meta_data SET index_version = ?", [INDEX_VERSION])
             .unwrap();
-        let kept = Conn::rebuild(&path, &fresh, |_| panic!("rebuilt again")).unwrap();
+        let kept = Conn::rebuild(&path, &fresh, |_, _| panic!("rebuilt again")).unwrap();
         assert_eq!(one_int(&kept.conn, "SELECT count(*) FROM sources"), 1);
     }
 
@@ -522,6 +555,29 @@ mod tests {
             )
         );
         assert!(conn.conn.is_autocommit(), "the transaction was rolled back");
+    }
+
+    #[test]
+    fn a_read_after_another_version_rebuilt_the_index_is_refused() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let conn = Conn::open(&path, false, &fresh).unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE meta_data SET index_version = ?",
+                [INDEX_VERSION + 1],
+            )
+            .unwrap();
+        let refused = |e: Error| e.kind == Kind::InvalidIndex && e.message().contains("rebuilt");
+        assert!(refused(conn.snapshot(|_| Ok(())).unwrap_err()));
+        assert!(refused(conn.metadata().unwrap_err()));
+        assert!(conn.conn.is_autocommit(), "the read transaction was ended");
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! A directory index's update: walk, diff, apply moves and deletions,
 //! scan what changed, write it, keep the order, and mark a first update
 //! done. Every step that writes is one transaction, and no caller code
-//! runs while one is open.
+//! runs while one is open; every step on the index or the walk's listing
+//! runs detached from the caller (`Host::detached`).
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -10,7 +11,7 @@ use crate::error::Category;
 use crate::error::{Error, Kind, Result};
 use crate::index::base::{Directory, Standing};
 use crate::index::hive::Rules;
-use crate::index::host::{Host, Scan};
+use crate::index::host::{Host, Scan, detached};
 use crate::index::ingest::plan_units;
 use crate::index::order;
 use crate::index::records::Source;
@@ -40,7 +41,7 @@ fn now() -> i64 {
 /// decode, and note where it stands. Checked when opened and before each
 /// update, since another spool of the directory may have changed it.
 pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
-    let meta = dir.metadata()?;
+    let meta = detached(host, || dir.metadata())?;
     let mut marker = meta.last_indexed_ns;
     let (snap, shift) = &dir.decode;
     let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
@@ -54,11 +55,11 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
             py_float(*shift)
         );
         host.warn(Category::User, &msg)?;
-        dir.write(write::clear)?;
+        detached(host, || dir.write(write::clear))?;
         marker = -1;
     }
     if !same {
-        dir.write(|c| write::set_decode(c, snap, *shift))?;
+        detached(host, || dir.write(|c| write::set_decode(c, snap, *shift)))?;
     }
     dir.set_standing(Standing {
         initial_done: marker > 0 && same,
@@ -154,19 +155,21 @@ fn write_records(
     keep_order: bool,
 ) -> Result<()> {
     loop {
-        let stored = dir.read(write::stored_units)?;
+        let stored = detached(host, || dir.read(write::stored_units))?;
         let attrs = records
             .iter()
             .flat_map(|s| &s.patches)
             .flat_map(|p| &p.attrs);
         let plan = plan_units(attrs, &stored, host)?;
-        let wrote = dir.write(|c| {
-            let wrote = write::write(c, records, &plan, now())?;
-            // another update may have finished the first since this one began
-            if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
-                order::renumber(c)?;
-            }
-            Ok(wrote)
+        let wrote = detached(host, || {
+            dir.write(|c| {
+                let wrote = write::write(c, records, &plan, now())?;
+                // another update may have finished the first since this one began
+                if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
+                    order::renumber(c)?;
+                }
+                Ok(wrote)
+            })
         })?;
         if wrote == Wrote::Done {
             return Ok(());
@@ -211,7 +214,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     check_decode(dir, host)?;
     warn_legacy(dir, host)?;
     let standing = dir.standing();
-    let stored = dir.read(sync::stored)?;
+    let stored = detached(host, || dir.read(sync::stored))?;
     // only a new, empty index may be built a scope at a time
     let unfinished = !standing.initial_done && (!stored.is_empty() || standing.reset);
     if opts.paths.is_some() && unfinished {
@@ -263,12 +266,14 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     }
     if !moves.is_empty() || !plan.stale.is_empty() {
         let stale: Vec<&str> = plan.stale.iter().map(String::as_str).collect();
-        dir.write(|c| {
-            write::floor(c)?;
-            write::move_rows(c, &moves, now())?;
-            write::delete(c, &stale)?;
-            order::renumber(c)?;
-            Ok(())
+        detached(host, || {
+            dir.write(|c| {
+                write::floor(c)?;
+                write::move_rows(c, &moves, now())?;
+                write::delete(c, &stale)?;
+                order::renumber(c)?;
+                Ok(())
+            })
         })?;
     }
     if !plan.changed.is_empty() {
@@ -304,10 +309,10 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     } else if !standing.initial_done {
         // a first update interrupted before its mark may have left the
         // order unkept
-        dir.write(|c| order::renumber(c).map(|_| ()))?;
+        detached(host, || dir.write(|c| order::renumber(c).map(|_| ())))?;
     }
     if !standing.initial_done {
-        dir.write(|c| write::mark_done(c, now()))?;
+        detached(host, || dir.write(|c| write::mark_done(c, now())))?;
         dir.set_standing(Standing {
             initial_done: true,
             reset: standing.reset,
@@ -467,6 +472,47 @@ mod tests {
         // marked done by the other, so no later update walks it whole again
         let ordinals: Vec<Option<i64>> = ordered(&base).iter().map(|r| r.1).collect();
         assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+    }
+
+    /// A host reading nothing, counting the work it runs detached.
+    struct Detaching(usize);
+
+    impl Host for Detaching {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            Ok(vec![])
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn detached(&mut self, work: &mut (dyn FnMut() -> Result<()> + Send)) -> Result<()> {
+            self.0 += 1;
+            work()
+        }
+    }
+
+    #[test]
+    fn an_update_detaches_by_step_not_by_statement() {
+        let (_dir, base) = indexed(5);
+        let mut host = Detaching(0);
+        update_in(&base, &Update::default(), &mut host, 2).unwrap();
+        // its decode, its stored sources, the one level walked, a read and a
+        // write for each of three batches, and the mark
+        assert_eq!(host.0, 1 + 1 + 1 + 3 * 2 + 1);
     }
 
     #[test]

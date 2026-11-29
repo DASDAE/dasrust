@@ -7,6 +7,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -101,3 +103,61 @@ class TestOpenAfterUpgrade:
         )
         with pytest.raises(dascore.exceptions.InvalidIndexError, match=said):
             spool.update()
+
+
+# Holds an index's write lock for some seconds, saying when it has it.
+_LOCK = (
+    "import sqlite3, sys, time\n"
+    "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+    "con.execute('BEGIN IMMEDIATE')\n"
+    "print(flush=True)\n"
+    "time.sleep(float(sys.argv[2]))\n"
+    "con.execute('COMMIT')\n"
+)
+
+
+def _longest_gap(call):
+    """How long `call` took, and another thread's longest wait between its
+    ticks meanwhile.
+    """
+    gaps, done = [], threading.Event()
+
+    def tick():
+        last = time.perf_counter()
+        while not done.is_set():
+            time.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    ticker = threading.Thread(target=tick)
+    ticker.start()
+    start = time.perf_counter()
+    try:
+        call()
+        took = time.perf_counter() - start
+    finally:
+        done.set()
+        ticker.join()
+    return took, max(gaps)
+
+
+class TestThreads:
+    """A process's threads beside another process's writes."""
+
+    def test_an_update_waiting_on_a_lock_lets_other_threads_run(self, tmp_path):
+        """While another process holds the write lock, an update waits with the
+        interpreter released, as dascore's does, so the process's other
+        threads keep running.
+        """
+        for dc in (dascore, daso3):
+            root = _folder(tmp_path / dc.__name__, 2)
+            spool = dc.spool(root).update(progress=None)
+            shutil.copy(root / "0.h5", root / "2.h5")
+            args = [sys.executable, "-c", _LOCK, str(root / INDEX), "1.5"]
+            hold = subprocess.Popen(args, stdout=subprocess.PIPE)
+            hold.stdout.readline()
+            took, gap = _longest_gap(lambda: spool.update(progress=None))
+            hold.wait(timeout=60)
+            assert took > 1, f"{dc.__name__}'s update did not wait on the lock"
+            assert gap < 0.5, dc.__name__

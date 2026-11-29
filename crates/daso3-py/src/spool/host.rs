@@ -227,6 +227,10 @@ impl Host for PyHost<'_> {
         let out = self.py.check_signals();
         out.map_err(host)
     }
+
+    fn detached(&mut self, work: &mut (dyn FnMut() -> Result<()> + Send)) -> Result<()> {
+        self.py.detach(work)
+    }
 }
 
 fn kind_of(name: &str) -> PyResult<Kind> {

@@ -6,8 +6,8 @@
 use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, cell_codes_of, ngroup, structure, values};
 use super::kinds;
-use super::lattice::Label;
 use super::seams::{GAP, SeamInput, Tolerance, seams};
+use crate::coords::lattice::Label;
 use crate::error::{Arg, Error, Kind, Result};
 use crate::relation::{Family, Relation};
 use crate::values::NumError;

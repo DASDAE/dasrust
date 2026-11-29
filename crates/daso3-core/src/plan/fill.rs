@@ -3,9 +3,9 @@
 //! inside a filled gap each fed one sample of the nearest row.
 
 use super::grids::{FloatGrid, Grid};
-use super::lattice::{Label, precision_of};
 use super::planner::Planner;
 use crate::coords::exact_grid::ExactGrid;
+use crate::coords::lattice::{Label, precision_of};
 use crate::coords::stored::exact_of;
 use crate::error::{Arg, Error, Kind, Result, escape};
 use crate::values::text::py_repr;

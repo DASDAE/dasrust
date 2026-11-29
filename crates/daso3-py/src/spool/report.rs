@@ -222,7 +222,7 @@ pub fn source_runs(
     rel: &daso3_core::relation::Relation,
     name: &str,
 ) -> PyResult<std::collections::HashMap<usize, Vec<daso3_core::relation::defs::RunRow>>> {
-    let rows = daso3_core::plan::along::unread_runs(rel, name, s.local(py)?);
+    let rows = daso3_core::relation::unread_runs(rel, name, s.local(py)?);
     runs_of(py, rows, name, |i| super::load::patch(py, s, rel, i))
 }
 

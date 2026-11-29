@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
-use super::lattice::{Label, Lattice};
 use crate::coords::float_grid::FloatGrid;
+use crate::coords::lattice::{Label, Lattice};
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation, Texts};
@@ -727,7 +727,7 @@ pub fn items(
                         _ => f64::NAN,
                     };
                     let (low, high) = (
-                        crate::plan::numbers::np_max(*a, env.lo),
+                        crate::coords::numbers::np_max(*a, env.lo),
                         np_min_f(*b, env.hi),
                     );
                     if low.is_nan() || high.is_nan() || low > high {
@@ -781,21 +781,6 @@ pub fn items(
         }
     }
     Ok(out)
-}
-
-/// The rows whose coordinate `name` holds runs the planner must read from
-/// the source: more than the index stores, or, under a sample or
-/// relative selection, any several (`Spool._with_runs`).
-pub fn unread_runs(rel: &Relation, name: &str, local: bool) -> Vec<usize> {
-    (0..rel.len())
-        .filter(|&i| {
-            rel.coords_named(name).find(|c| c.held(i)).is_some_and(|c| {
-                let def = rel.defs.get(c.def.value(i));
-                let unstored = def.run_count.unwrap_or(1) > 1 && def.runs.is_empty();
-                unstored || (local && def.runs.len() > 1)
-            })
-        })
-        .collect()
 }
 
 /// Python's `min` of two floats: the first unless the second is smaller.

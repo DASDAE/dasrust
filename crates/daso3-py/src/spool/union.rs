@@ -20,7 +20,7 @@ use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
 use crate::errors::to_py;
-use daso3_core::plan::lattice::precision;
+use daso3_core::coords::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
 #[pyclass(frozen, module = "daso3._engine")]

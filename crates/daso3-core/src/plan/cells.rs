@@ -8,7 +8,7 @@ use std::sync::Arc;
 use arrow_array::Array;
 
 use super::along::Read;
-use super::lattice::Label;
+use crate::coords::lattice::Label;
 use crate::relation::{AttrValues, Relation, Resolver, Texts};
 
 /// `np.searchsorted(array, key, side="right")` with numpy's own binary

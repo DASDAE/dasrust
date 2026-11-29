@@ -322,8 +322,10 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.utils.chunk_plan._sample_lattices" = "b8888c3bae397e7aabea3533a2fe4fd9"
 "dascore.utils.chunk_plan._in_row_units" = "f12203ef1bde2dba03db6470b584eb18"
 "dascore.utils.chunk_plan.with_runs" = "d23ca1f1d102444eba23dee97ad50863"
-"dascore.core.spool.Spool._with_runs" = "0fed23e15acaeba8447cfad420efc294"
 "dascore.utils.chunk_plan._stretches" = "fb251f08963bf7519e47420788a302a0"
+
+["crates/daso3-core/src/relation/mod.rs"]
+"dascore.core.spool.Spool._with_runs" = "0fed23e15acaeba8447cfad420efc294"
 
 ["crates/daso3-core/src/plan/kinds.rs"]
 "dascore.utils.chunk_plan._kind_parts" = "3d4d0e1008c9547b0f335eb3ad8f405d"
@@ -341,7 +343,7 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.utils.chunk_plan._cell_seams" = "105932927b86bdd1b083683af1d0b3f5"
 "dascore.utils.chunk_plan._tolerance_joins" = "9a631bf11669db7b046e18cd202b7920"
 
-["crates/daso3-core/src/plan/lattice.rs"]
+["crates/daso3-core/src/coords/lattice.rs"]
 "dascore.utils.chunk_plan._lattice_label" = "d0986a11129841435ce7964e97e40763"
 "dascore.utils.chunk_plan._own_label_at" = "068294b4d98777d58da93a26872b3718"
 "dascore.utils.chunk_plan._precision" = "e23f239ddda24540b923e62b67821622"

@@ -18,9 +18,9 @@ use crate::catalog::replay::{Choices, Sel, Selection, SourceRuns, continued, rep
 use crate::error::Result;
 use crate::index::meta::{AttrMeta, CoordMeta};
 use crate::index::names::sanitize;
-use crate::plan::along::unread_runs;
 use crate::pool::locked;
 use crate::relation::defs::Bound;
+use crate::relation::unread_runs;
 use crate::relation::{Family, Relation};
 
 /// What a base holds: each attr's kinds and units, each coordinate's

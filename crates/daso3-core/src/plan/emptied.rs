@@ -5,7 +5,7 @@
 
 use arrow_array::Array;
 
-use crate::plan::lattice::tick_label;
+use crate::coords::lattice::tick_label;
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, CoordCol, Relation};
 use crate::values::tolerance::GRID_SNAP_RTOL;

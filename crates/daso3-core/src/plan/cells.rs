@@ -448,9 +448,72 @@ pub fn structure_of(rel: &Relation, name: &str, positions: &[usize]) -> Vec<Vec<
         .collect()
 }
 
+/// The first of each set of the `n` rows alike in these key columns, and
+/// each row's code into them (`ngroup`).
+pub fn distinct(keys: &[Vec<Key>], n: usize) -> (Vec<usize>, Vec<usize>) {
+    let rows: Vec<Vec<Key>> = (0..n)
+        .map(|i| keys.iter().map(|k| k[i].clone()).collect())
+        .collect();
+    let codes: Vec<usize> = ngroup(&rows).into_iter().map(|c| c as usize).collect();
+    let mut firsts = vec![];
+    for (i, &c) in codes.iter().enumerate() {
+        if c == firsts.len() {
+            firsts.push(i);
+        }
+    }
+    (firsts, codes)
+}
+
+/// The rows placed alike along the fiber, and each row's code into the
+/// first of them: by their contexts' `codes`, their dimensions, and the
+/// envelope, step and units of every coordinate a distance map is read on
+/// (`axes`).
+pub fn placed_alike(rel: &Relation, codes: &[usize], axes: &[&str]) -> (Vec<usize>, Vec<usize>) {
+    let mut keys = vec![
+        codes.iter().map(|&c| Key::Ticks(c as i64, false)).collect(),
+        values(rel, "dims", true),
+    ];
+    for name in axes {
+        for end in ["_min", "_max", "_step"] {
+            keys.push(values(rel, &format!("{name}{end}"), true));
+        }
+        let units = (0..rel.len()).map(|i| {
+            let c = rel
+                .coords_named(name)
+                .find(|c| c.held(i) && c.units.is_valid(i));
+            c.map_or(Key::Missing, |c| Key::Str(c.units.value(i).into()))
+        });
+        keys.push(units.collect());
+    }
+    distinct(&keys, rel.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_are_placed_alike_by_context_dimensions_and_fiber_envelopes() {
+        use crate::relation::codec::tests::numeric;
+        let d = |lo: f64| [("distance", lo, lo + 9.0, 1.0, 10)];
+        let (a, b, c) = (d(0.0), d(0.0), d(10.0));
+        let rel = numeric(&[(1, 0, &a), (2, 1, &b), (3, 2, &c), (4, 3, &a)]);
+        let (firsts, of) = placed_alike(&rel, &[0, 0, 0, 1], &["distance"]);
+        // the first two alike; another envelope, another context apart
+        assert_eq!((firsts, of), (vec![0, 2, 3], vec![0, 0, 1, 2]));
+        // a coordinate no distance map is read on does not set them apart
+        let (firsts, _) = placed_alike(&rel, &[0, 0, 0, 0], &["channel"]);
+        assert_eq!(firsts, [0]);
+    }
+
+    #[test]
+    fn distinct_codes_rows_by_their_keys_in_first_order() {
+        let keys = vec![
+            vec![Key::num(1.0), Key::num(2.0), Key::num(1.0)],
+            vec![Key::Missing; 3],
+        ];
+        assert_eq!(distinct(&keys, 3), (vec![0, 1], vec![0, 1, 0]));
+    }
 
     #[test]
     fn factorized_codes_are_ngroups_of_one_key() {

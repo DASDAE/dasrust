@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 
 use arrow_array::Array;
-use daso3_core::plan::cells::{Key, values};
+use daso3_core::plan::cells;
 use daso3_core::plan::cut::{self, Stamp};
 use daso3_core::plan::windows as core_windows;
 use daso3_core::relation::Relation;
@@ -21,7 +21,7 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use super::answers::{fiber_names, restricted};
 use super::chunk::{Over, presented, unemptied};
 use super::frame::objects;
-use super::resolution::{self, Answers, distinct, framed};
+use super::resolution::{self, Answers, framed};
 use super::windows::{Layer, layer};
 use super::{State, spool_of, state};
 use crate::errors::dascore;
@@ -68,32 +68,17 @@ impl<'py> Placed<'py> {
         self.rel().rows.patch_row.values()
     }
 
-    /// The rows placed alike, and each row's code into the first of them:
-    /// by context, dimensions, and the envelope, step and units of every
-    /// coordinate a distance map is read on.
+    /// The rows placed alike, and each row's code into the first of them
+    /// (`cells::placed_alike`), on the coordinates a distance map is read
+    /// on.
     fn alike(&self, py: Python<'py>, codes: &[usize]) -> PyResult<(Vec<usize>, Vec<usize>)> {
-        let rel = self.rel();
         let axes = python!(py, "dascore.core._spool_inventory", "AXIS_COORDS")?;
-        let mut keys = vec![
-            codes.iter().map(|&c| Key::Ticks(c as i64, false)).collect(),
-            values(rel, "dims", true),
-        ];
-        for names in axes.call_method0("values")?.try_iter()? {
-            for name in names?.try_iter()? {
-                let name: String = name?.extract()?;
-                for end in ["_min", "_max", "_step"] {
-                    keys.push(values(rel, &format!("{name}{end}"), true));
-                }
-                let units = (0..rel.len()).map(|i| {
-                    let c = rel
-                        .coords_named(&name)
-                        .find(|c| c.held(i) && c.units.is_valid(i));
-                    c.map_or(Key::Missing, |c| Key::Str(c.units.value(i).into()))
-                });
-                keys.push(units.collect());
-            }
+        let mut names: Vec<String> = vec![];
+        for held in axes.call_method0("values")?.try_iter()? {
+            names.extend(held?.extract::<Vec<String>>()?);
         }
-        Ok(distinct(&keys, rel.len()))
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        Ok(cells::placed_alike(self.rel(), codes, &names))
     }
 
     /// Raise naming the rows dascore's resolution gave a reason to refuse.

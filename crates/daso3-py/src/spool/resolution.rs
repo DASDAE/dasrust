@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use daso3_core::plan::cells::{Key, values};
+use daso3_core::plan::cells::{Key, distinct, values};
 use daso3_core::relation::Relation;
 use numpy::PyArray1;
 use pyo3::prelude::*;
@@ -18,22 +18,6 @@ use super::inventory;
 
 /// What a request of the inventory reads of a row.
 pub const REQUEST: [&str; 3] = ["acquisition_key", "time_min", "time_max"];
-
-/// The first of each set of the `n` rows alike in these keys, and each
-/// row's code into them.
-pub fn distinct(keys: &[Vec<Key>], n: usize) -> (Vec<usize>, Vec<usize>) {
-    let mut seen: HashMap<Vec<Key>, usize> = HashMap::new();
-    let (mut firsts, mut codes) = (vec![], vec![]);
-    for i in 0..n {
-        let key = keys.iter().map(|k| k[i].clone()).collect();
-        let code = *seen.entry(key).or_insert_with(|| {
-            firsts.push(i);
-            firsts.len() - 1
-        });
-        codes.push(code);
-    }
-    (firsts, codes)
-}
 
 /// These rows' presented frame, as `get_contents` types it.
 pub fn framed<'py>(

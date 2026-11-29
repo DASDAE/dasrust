@@ -1,7 +1,6 @@
 //! Predicates, and their evaluation over a relation: the one evaluator
 //! that decides for every base. SQL only narrows a directory's candidates.
 
-use std::any::Any;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -9,6 +8,7 @@ use arrow_array::Array;
 
 use crate::relation::defs::Bound;
 use crate::relation::{AttrValues, CoordCol, Family, Kind, Relation};
+use crate::values::Erased;
 use crate::values::glob::Glob;
 
 /// A query value, typed as the index types the attr it is compared with.
@@ -55,7 +55,7 @@ pub enum AttrTest {
 /// them, which the edge asks again of a base written since: opaque here.
 pub struct Matches {
     pub texts: HashSet<Arc<str>>,
-    pub finder: Arc<dyn Any + Send + Sync>,
+    pub finder: Erased,
 }
 
 impl std::fmt::Debug for Matches {

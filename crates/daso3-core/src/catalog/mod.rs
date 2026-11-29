@@ -5,5 +5,6 @@ pub mod names;
 pub mod order;
 pub mod pred;
 pub mod replay;
+pub mod residual;
 pub mod size;
 pub mod view;

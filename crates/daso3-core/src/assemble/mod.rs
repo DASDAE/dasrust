@@ -16,6 +16,7 @@ use crate::plan::chunk::{Conflict, Member, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
+use crate::values::Erased;
 use crate::values::exact::gcd;
 use crate::values::tolerance::READ_PAD;
 
@@ -58,6 +59,19 @@ pub struct Planned {
     pub stretches: Vec<Option<Stretch>>,
     /// Each output's members, in plan order.
     pub members: Vec<Vec<Member>>,
+}
+
+/// The options a plan's outputs merge with, as dascore's merge takes
+/// them: the attrs policy, the seam tolerance and shift, and a fill's
+/// value. The tolerance and the value are the bindings' own.
+#[derive(Clone)]
+pub struct Merge {
+    pub conflict: Conflict,
+    /// dascore's `GapTolerance`, as resolved; None where none was given.
+    pub tolerance: Option<Erased>,
+    pub max_shift: f64,
+    /// A fill's value, which its outputs' gaps are filled with.
+    pub fill: Option<Erased>,
 }
 
 /// A member's range along one of its row's dimensions, as a read takes it

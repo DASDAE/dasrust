@@ -12,7 +12,7 @@ use crate::values::tolerance::NS_PER_S;
 use crate::values::{Column, DType, Frac, Num, NumTy, TimeTy, TimeUnit};
 
 /// Refuse a length that is not a non-negative integer (`_validate_new_length`).
-pub fn valid_length(length: i128) -> Result<i64> {
+fn valid_length(length: i128) -> Result<i64> {
     if length < 0 {
         return Err(err!(
             Parameter,
@@ -219,7 +219,7 @@ pub fn shifted(coord: &NumericCoord, delta: Num) -> Result<Arc<NumericCoord>> {
 }
 
 /// `labels + delta`, as numpy adds a scalar to an array.
-pub fn add_scalar(labels: &Column, delta: Num) -> Result<Column> {
+fn add_scalar(labels: &Column, delta: Num) -> Result<Column> {
     let mut values = vec![];
     for v in labels.nums() {
         values.push((v + delta)?);

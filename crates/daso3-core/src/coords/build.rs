@@ -94,7 +94,7 @@ impl Range {
 
 /// The dtype of the exact grid these inputs describe, or None for a float
 /// range (`_exact_dtype`).
-pub fn exact_dtype(range: &Range) -> Result<Option<DType>> {
+fn exact_dtype(range: &Range) -> Result<Option<DType>> {
     let (start, stop) = (known(range.start), known(range.stop));
     let step = stated(range.step);
     // a NaT anchors as the time it is not
@@ -643,7 +643,7 @@ fn nulls(values: &Column) -> Vec<bool> {
 
 /// The coordinate holding these labels, on a declared step's grids if any
 /// (`_exact_coord`).
-pub fn exact_coord(
+fn exact_coord(
     store: &Arc<Store>,
     values: &Column,
     step: Option<Step>,
@@ -995,7 +995,7 @@ fn within_allowance(
 }
 
 /// The largest |a - b|, in the type numpy subtracts them in; NaN if any is.
-pub fn max_abs_diff(a: &Column, b: &Column) -> f64 {
+fn max_abs_diff(a: &Column, b: &Column) -> f64 {
     let both32 = matches!((a, b), (Column::F32(_), Column::F32(_)));
     let mut worst = f64::NEG_INFINITY;
     for (&x, &y) in a.f64_values().iter().zip(b.f64_values().iter()) {
@@ -1042,7 +1042,7 @@ pub fn spacing(x: f64, width: FloatTy) -> f64 {
 /// The simplest fractional-step grid whose labels are these exactly, if
 /// any (`_fractional_grid`): searched in the labels' own tick unit, at
 /// least 100 ticks a step.
-pub fn fractional_grid(values: &Column) -> Option<ExactGrid> {
+fn fractional_grid(values: &Column) -> Option<ExactGrid> {
     let count = values.len();
     let scale = values.dtype().tick_scale()? as i128;
     let wide: Vec<i128> = values

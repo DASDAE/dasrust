@@ -30,7 +30,7 @@ use crate::values::tolerance::READ_PAD;
 use crate::values::{Num, NumTy};
 
 /// A followed row's new ends, and the exact grid of the samples it keeps.
-pub type Followed = ((Bound, Bound), Option<Terms>);
+type Followed = ((Bound, Bound), Option<Terms>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {

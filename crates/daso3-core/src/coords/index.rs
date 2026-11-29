@@ -132,7 +132,7 @@ pub fn slice_runs(coord: &Arc<NumericCoord>, span: Span) -> Result<Arc<NumericCo
 
 /// The runs holding the samples a span of positions names, in order
 /// (`_window_runs`).
-pub fn window_runs(coord: &NumericCoord, span: Span) -> Result<Vec<Run>> {
+fn window_runs(coord: &NumericCoord, span: Span) -> Result<Vec<Run>> {
     let offsets = coord.offsets();
     let (a, b) = if span.is_empty() {
         (0, -1)

@@ -225,11 +225,11 @@ pub const TABLES: &[Table] = &[
 /// The definitions whose grid the envelope cannot restate: an exact one off
 /// its whole ticks or descending, and a float one, which it restates only
 /// to rounding.
-pub const GRID_NEEDED: &str = "step_denominator != 1 OR origin_offset != 0 OR step_numerator < 0 \
+const GRID_NEEDED: &str = "step_denominator != 1 OR origin_offset != 0 OR step_numerator < 0 \
                                OR grid_count IS NOT NULL";
 
 /// The explicit secondary indexes: name, table, column, WHERE clause.
-pub const INDEXES: &[(&str, &str, &str, Option<&str>)] = &[
+const INDEXES: &[(&str, &str, &str, Option<&str>)] = &[
     ("idx_pcoords_name", "patch_coords", "coord_name", None),
     // time selections seek it, bounded by `max_time_span`, and time order
     // reads it
@@ -342,7 +342,7 @@ pub fn quote(identifier: &str) -> String {
 }
 
 /// The CREATE TABLE statement of one table.
-pub fn create_table(table: &Table) -> String {
+fn create_table(table: &Table) -> String {
     let mut parts: Vec<String> = table
         .columns
         .iter()

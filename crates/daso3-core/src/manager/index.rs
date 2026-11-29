@@ -66,7 +66,7 @@ fn axis_positions(key: &Key, length: usize, axis: usize) -> Result<(Vec<usize>, 
 /// The C-order positions an orthogonal indexing of `shape` takes (each
 /// array on its own axis, as `_apply_union_indexers` does), and the shape
 /// it gives.
-pub fn flat_positions(shape: &[usize], keys: &[Key]) -> Result<(Vec<usize>, Vec<usize>)> {
+fn flat_positions(shape: &[usize], keys: &[Key]) -> Result<(Vec<usize>, Vec<usize>)> {
     if keys.len() > shape.len() {
         let template = "too many indices for array: array is {}-dimensional, but {} were indexed";
         return Err(Error::new(

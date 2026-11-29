@@ -10,7 +10,7 @@ use crate::values::ids::{Json, h, hash_array};
 use crate::values::{DType, Num, NumTy, TimeTy};
 
 /// The class paths ids name, dascore's, so ids match.
-pub const NUMERIC_CLASS: &str = "dascore.core.coords.NumericCoord";
+const NUMERIC_CLASS: &str = "dascore.core.coords.NumericCoord";
 pub const STRING_CLASS: &str = "dascore.core.coords.CoordString";
 
 /// `data_id` of a numeric coordinate.
@@ -177,7 +177,7 @@ fn scalar_dtype(dtype: &DType, step: bool) -> Option<NumTy> {
 }
 
 /// The value as `ty`, or None where that would lose it (`_conformed`).
-pub fn conformed(value: Num, ty: NumTy) -> Option<Num> {
+fn conformed(value: Num, ty: NumTy) -> Option<Num> {
     let original = value.dtype().num_ty()?;
     let converted = value.cast(ty);
     let back = converted.cast(original);

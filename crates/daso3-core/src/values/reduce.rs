@@ -3,7 +3,7 @@
 //! `np.percentile`'s linear method.
 
 /// numpy's pairwise summation of float64 values (`pairwise_sum_DOUBLE`).
-pub fn pairwise_sum(a: &[f64]) -> f64 {
+fn pairwise_sum(a: &[f64]) -> f64 {
     let n = a.len();
     if n < 8 {
         let mut res = 0.0;
@@ -41,7 +41,7 @@ pub fn mean(a: &[f64]) -> f64 {
 
 /// `np.percentile(a, q)` with the linear method, of values without NaN;
 /// None for none.
-pub fn percentile(a: &[f64], q: f64) -> Option<f64> {
+fn percentile(a: &[f64], q: f64) -> Option<f64> {
     if a.is_empty() {
         return None;
     }

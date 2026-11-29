@@ -94,7 +94,7 @@ fn columns_of(table: &str) -> Vec<&'static str> {
 
 /// A path's hive pairs as the `sources` table stores them: JSON with
 /// sorted keys, or nothing.
-pub fn dump_path_attrs(pairs: &Option<Vec<(String, String)>>) -> Option<String> {
+fn dump_path_attrs(pairs: &Option<Vec<(String, String)>>) -> Option<String> {
     let pairs = pairs.as_ref().filter(|p| !p.is_empty())?;
     let items = pairs
         .iter()

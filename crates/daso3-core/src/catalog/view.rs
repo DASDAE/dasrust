@@ -100,7 +100,7 @@ pub trait Base: Send + Sync {
 pub type Widest = (Option<Arc<str>>, Option<f64>, Option<i64>);
 
 /// `Base::widest_steps` over a relation's rows.
-pub fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
+fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
     let mut out: Vec<Widest> = vec![];
     for col in rel.coords_named(name) {
         for i in (0..rel.len()).filter(|&i| col.held(i)) {
@@ -128,7 +128,7 @@ pub fn widest_of(rel: &Relation, name: &str) -> Vec<Widest> {
 }
 
 /// `Base::associated` over a relation's rows.
-pub fn associated_of(rel: &Relation) -> Vec<Arc<str>> {
+fn associated_of(rel: &Relation) -> Vec<Arc<str>> {
     let mut out: Vec<Arc<str>> = vec![];
     for col in &rel.coords {
         let rides = (0..rel.len()).any(|i| col.held(i) && col.dims.value(i) != &*col.name);
@@ -732,7 +732,7 @@ impl Base for Deferred {
 }
 
 /// What a sort needs to know of a relation's coordinates.
-pub fn variants_of(rel: &Relation) -> Variants {
+fn variants_of(rel: &Relation) -> Variants {
     let mut kinds: Vec<(Arc<str>, Vec<&'static str>)> = vec![];
     let mut time_elsewhere = false;
     for c in &rel.coords {
@@ -762,7 +762,7 @@ pub fn variants_of(rel: &Relation) -> Variants {
 
 /// The attrs and coordinate variants a relation holds, as an index of it
 /// would list them.
-pub fn meta_of(rel: &Relation) -> Meta {
+fn meta_of(rel: &Relation) -> Meta {
     let attrs = rel
         .attrs
         .iter()

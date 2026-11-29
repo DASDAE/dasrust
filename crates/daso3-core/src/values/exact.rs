@@ -224,7 +224,7 @@ pub fn int_ratio_to_f64(n: i128, d: i128) -> f64 {
 }
 
 /// `x * 2**exp` for an exactly held `x`.
-pub fn ldexp(x: f64, exp: i32) -> f64 {
+fn ldexp(x: f64, exp: i32) -> f64 {
     let mut out = x;
     let mut e = exp;
     while e > 1000 {

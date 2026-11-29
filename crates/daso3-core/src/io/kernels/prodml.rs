@@ -73,7 +73,7 @@ const DATA_ATTRS: &[(&str, &str)] = &[
 ];
 
 /// `dascore.constants.VALID_DATA_TYPES`.
-pub const DATA_TYPES: &[&str] = &[
+const DATA_TYPES: &[&str] = &[
     "",
     "displacement",
     "velocity",
@@ -102,7 +102,7 @@ pub const DATA_TYPES: &[&str] = &[
 ];
 
 /// The flat layout's dataset.
-pub const FLAT_DATASET: &str = "DAS";
+const FLAT_DATASET: &str = "DAS";
 
 /// The dascore constants these kernels hold copies of.
 pub const CONSTANTS: &[(&str, Constant)] = &[

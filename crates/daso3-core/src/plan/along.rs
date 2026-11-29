@@ -314,7 +314,7 @@ pub fn prepared(
 /// Each row's samples counted from where `origins` says: its source's
 /// first label, in the row's units where a plan restated it in others
 /// (`_in_row_units`); a label of its own; or nowhere.
-pub fn originate(
+fn originate(
     read: &mut Read,
     rows: &[usize],
     origins: &[Origin],
@@ -375,7 +375,7 @@ fn labelled(b: &Bound) -> Option<Env> {
 /// Envelopes of compatible units re-spelled in one unit per
 /// dimensionality, the unit of the first row by base-unit minimum and
 /// patch row (`_normalize_chunk_units`); only numeric envelopes.
-pub fn normalize_units(
+fn normalize_units(
     rel: &Relation,
     read: &mut Read,
     rows: &[usize],

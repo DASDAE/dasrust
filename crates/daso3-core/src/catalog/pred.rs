@@ -189,7 +189,7 @@ fn within(values: &AttrValues, i: usize, lo: &Option<Value>, hi: &Option<Value>)
 }
 
 /// Which rows an attr predicate keeps, against the attr's columns.
-pub fn attr_mask(rel: &Relation, pred: &AttrPred) -> Vec<bool> {
+fn attr_mask(rel: &Relation, pred: &AttrPred) -> Vec<bool> {
     let n = rel.len();
     if &*pred.name == "source_path" {
         let paths = &rel.rows.source_path;
@@ -253,7 +253,7 @@ pub fn overlaps(col: &CoordCol, i: usize, span: &Span) -> bool {
 }
 
 /// Which rows a coordinate candidacy predicate keeps.
-pub fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
+fn coord_mask(rel: &Relation, pred: &CoordPred) -> Vec<bool> {
     let n = rel.len();
     let mut out = vec![false; n];
     for col in rel.coords_named(&pred.name) {

@@ -53,7 +53,7 @@ impl std::fmt::Debug for NumericCoord {
 
 /// The value that stands for a missing label of a dtype (`_get_nullish`):
 /// NaT in its own unit for time, else a Python NaN.
-pub fn nullish(dtype: &DType) -> Num {
+fn nullish(dtype: &DType) -> Num {
     match dtype {
         DType::Time(t) => Num::Time(crate::values::NAT, *t),
         _ => Num::PyFloat(f64::NAN),
@@ -617,7 +617,7 @@ fn positions(indices: &[i64], len: usize) -> Result<Vec<usize>> {
 /// Refuse `count` labels of `dtype` where the system cannot hold them with
 /// the positions computed beside them: a fallible reservation, released,
 /// standing for the allocations that follow, which would abort the process.
-pub fn room_for(count: usize, dtype: &DType) -> Result<()> {
+fn room_for(count: usize, dtype: &DType) -> Result<()> {
     let bytes = count.checked_mul(dtype.itemsize() + 8);
     let mut probe: Vec<u8> = Vec::new();
     if bytes.is_some_and(|b| probe.try_reserve_exact(b).is_ok()) {

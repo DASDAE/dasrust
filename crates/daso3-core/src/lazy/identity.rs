@@ -20,7 +20,7 @@ use crate::values::{CoordDType, DType, Num};
 const DIGEST_LAYOUT: i64 = 3;
 
 /// The most axes one array may be cut on; each one doubles the corners.
-pub const MAX_CUT_AXES: usize = 16;
+const MAX_CUT_AXES: usize = 16;
 
 const DIGEST_TAG: &[u8] = b"dascore-lazy-blocks\0";
 
@@ -51,7 +51,7 @@ fn block_id(block: &Block) -> Result<String> {
 }
 
 /// `dtype.str`, which every id names a dtype by.
-pub fn dtype_text(dtype: &CoordDType) -> String {
+fn dtype_text(dtype: &CoordDType) -> String {
     match &dtype.dtype {
         DType::Opaque(o) => o.descr.to_string(),
         other => other.descr(dtype.big_endian),

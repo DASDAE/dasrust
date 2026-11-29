@@ -18,7 +18,7 @@ pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// The fewest items a kernel splits across threads.
-pub const PARALLEL: usize = 1 << 16;
+const PARALLEL: usize = 1 << 16;
 
 thread_local! {
     /// Whether this thread runs a job among enough others to keep the

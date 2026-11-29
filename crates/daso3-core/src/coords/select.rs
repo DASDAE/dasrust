@@ -39,7 +39,7 @@ pub enum Chosen {
     Index,
 }
 
-pub type Selected = (Chosen, Indexer);
+type Selected = (Chosen, Indexer);
 
 /// `_get_compatible_value` once the edge has converted units and kinds:
 /// percent and relative values resolve against the coordinate, and times
@@ -328,7 +328,7 @@ fn sorts_before(a: Num, b: Num) -> bool {
 /// One value negated by its own dtype, as `_negate_for_search` negates
 /// each array: times as their nanoseconds, unsigned integers and booleans
 /// as floats, which do not wrap.
-pub fn negate_one(value: Num) -> Num {
+fn negate_one(value: Num) -> Num {
     match strong(value) {
         Num::Time(t, _) if t == NAT => Num::i64(i64::MIN),
         t @ Num::Time(..) => Num::i64(-t.ns_ticks().unwrap_or(0)),

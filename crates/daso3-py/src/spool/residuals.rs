@@ -8,7 +8,7 @@ use std::sync::Arc;
 use daso3_core::assemble::Merge;
 use daso3_core::catalog::replay::{Sel, Selection};
 use daso3_core::catalog::residual::{Given, Residuals};
-use daso3_core::plan::chunk::Conflict;
+use daso3_core::plan::output::Conflict;
 use daso3_core::values::Erased;
 use pyo3::PyTraverseError;
 use pyo3::exceptions::PyAttributeError;

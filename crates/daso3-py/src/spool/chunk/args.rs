@@ -5,13 +5,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use daso3_core::assemble::{self, Merge, Mode, collapse};
+use daso3_core::assemble::{self, Merge, collapse};
 use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::{Origin, Units};
-use daso3_core::plan::chunk::{self, Args, Conflict, Host, Length, Member, PartInfo};
+use daso3_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use daso3_core::plan::derived;
+use daso3_core::plan::output::{self, Conflict, Member, Mode};
 use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Relation;
@@ -591,7 +592,7 @@ pub fn merge_plan<'py>(
     (name, starts, trimmed): (&str, &[Origin], &[String]),
     (group, conflict): (&[String], &Bound<'py, PyAny>),
     (tolerance, max_shift): (Option<Bound<'py, PyAny>>, Option<Bound<'py, PyAny>>),
-) -> PyResult<(chunk::Plan, Merge)> {
+) -> PyResult<(output::Plan, Merge)> {
     let mut tolerances = PyTolerances::new(py, name, tolerance, max_shift);
     let max_shift = tolerances.read()?;
     let (kinds, sampling) = config_kinds(py)?;
@@ -635,10 +636,10 @@ pub fn merge_plan<'py>(
 /// it was, any other error with the request `shown` as the caller gave it.
 fn settled<'py>(
     py: Python<'py>,
-    planned: PlanResult<chunk::Plan>,
+    planned: PlanResult<output::Plan>,
     (spread, host): (bool, &PyHost<'py>),
     shown: impl Fn() -> PyResult<Vec<Bound<'py, PyAny>>>,
-) -> PyResult<chunk::Plan> {
+) -> PyResult<output::Plan> {
     if spread {
         warn_spread(py, host, &host.name)?;
     }

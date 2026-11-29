@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use daso3_core::plan::chunk::{Member, Plan};
+use daso3_core::plan::output::{Member, Plan};
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Relation};
 use pyo3::prelude::*;

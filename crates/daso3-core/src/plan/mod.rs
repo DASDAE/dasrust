@@ -17,6 +17,7 @@ pub mod grids;
 pub mod intervals;
 pub mod kinds;
 pub mod labels;
+pub mod output;
 pub mod pieces;
 pub mod planner;
 pub mod police;

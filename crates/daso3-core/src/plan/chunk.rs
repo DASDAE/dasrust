@@ -11,11 +11,10 @@ use super::along::{self, Item, Origin, Read, Units};
 use super::cells::{Key, frame_columns, values};
 use super::grids::Grid;
 use super::kinds;
+use super::output::{Conflict, Member, Output, Plan, Reason, Record, Size, Stretch};
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::report::{LabelKind, Tolerances, adopt, cell_labels, group_names};
 use super::seams::{self, SeamInput};
-use crate::coords::exact_grid::ExactGrid;
-use crate::coords::float_grid::Linspace;
 use crate::coords::lattice::Label;
 use crate::error::{Arg, Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::Bound;
@@ -25,34 +24,6 @@ use crate::values::Num;
 use crate::values::exact::rint;
 use crate::values::text::{py_float, py_repr};
 use crate::values::{DType, Frac};
-
-/// How conflicting attrs within an output are settled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Conflict {
-    Raise,
-    Drop,
-    KeepFirst,
-}
-
-impl Conflict {
-    /// A policy by dascore's name for it; any other raises.
-    pub fn named(name: &str) -> Conflict {
-        match name {
-            "drop" => Conflict::Drop,
-            "keep_first" => Conflict::KeepFirst,
-            _ => Conflict::Raise,
-        }
-    }
-
-    /// The policy's name as dascore spells it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Conflict::Raise => "raise",
-            Conflict::Drop => "drop",
-            Conflict::KeepFirst => "keep_first",
-        }
-    }
-}
 
 /// What `chunk` was asked, past what the bindings resolved.
 pub struct Args<'a> {
@@ -109,170 +80,6 @@ pub trait Host: Units + Tolerances {
     /// The length and overlap, for a partition where they are quantities,
     /// else once for every partition.
     fn lengths(&mut self, part: &PartInfo<'_>) -> Result<(Length, Option<Length>)>;
-}
-
-/// An output's slice of its stretch's grid, as assembly relabels with it:
-/// the grid's terms, the slice's first position and size, and the dtype
-/// its labels are stated in.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Stretch {
-    /// The stretch has no grid; the output keeps the labels as recorded.
-    Labels,
-    Exact {
-        grid: ExactGrid,
-        first: i64,
-        size: i64,
-        dtype: Arc<str>,
-    },
-    Float {
-        grid: Linspace,
-        first: i64,
-        size: i64,
-        dtype: Arc<str>,
-    },
-}
-
-/// One output of a chunk plan.
-#[derive(Clone, Debug)]
-pub struct Output {
-    pub id: i64,
-    /// The family its rows hold the dimension in.
-    pub family: Family,
-    /// The relation row its partition's carried columns are read from.
-    pub first: usize,
-    pub lo: Bound,
-    pub hi: Bound,
-    pub step: Option<Bound>,
-    /// An exact grid's `(num, den, phase, len)` the envelope cannot state.
-    pub grid: Option<Terms>,
-    pub stretch: Option<Stretch>,
-    pub dtype: Arc<str>,
-    /// The stated numeric dtype of the dimension, where every row states one.
-    pub coord_dtype: Option<Arc<str>>,
-    pub units: Option<Arc<str>>,
-    /// Which policed columns it carries.
-    pub carried: Vec<bool>,
-    /// Its one whole member's size.
-    pub size: Option<i64>,
-}
-
-/// One member: a slice of a relation row feeding an output.
-#[derive(Clone, Debug)]
-pub struct Member {
-    pub output: i64,
-    pub row: usize,
-    pub lo: Bound,
-    pub hi: Bound,
-    pub step: Option<Bound>,
-    pub modified: bool,
-    pub units: Option<Arc<str>>,
-    /// Where planning cut its row at the row's runs, where its segment's
-    /// samples count from (`_{dim}_source_envelope`).
-    pub segment: Option<Origin>,
-    /// What a chunk's plan records of it; other plans' members have none.
-    pub record: Option<Record>,
-}
-
-/// What a chunk plan says of a member (`_describe_pieces`): why it starts
-/// where it does, how far its stretch's grid moved its labels at most, in
-/// steps, and how many of its samples an earlier row's overlap dropped.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Record {
-    pub reason: Reason,
-    pub shift: f64,
-    pub dropped: i64,
-}
-
-/// Why a member starts where it does: where its row's kept samples do, as
-/// its row met the row before it, or where a window starts inside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reason {
-    Stretch,
-    Gap,
-    Seam,
-    Tolerance,
-    Window,
-}
-
-impl Reason {
-    /// The reason as dascore's plan names it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Reason::Stretch => "stretch",
-            Reason::Gap => "gap",
-            Reason::Seam => "seam",
-            Reason::Tolerance => "tolerance",
-            Reason::Window => "window",
-        }
-    }
-
-    /// The reason of a row's first kept sample, from how the seam test
-    /// joined it.
-    fn joined(code: u8) -> Reason {
-        match code {
-            seams::STRETCH => Reason::Stretch,
-            seams::SEAM => Reason::Seam,
-            seams::TOLERANCE => Reason::Tolerance,
-            _ => Reason::Gap,
-        }
-    }
-}
-
-/// A data size resolved into a length over one partition, as dascore's
-/// plan records it (`params["size"]["partitions"]`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Size {
-    /// The id of the partition's first output.
-    pub first_output: i64,
-    pub dtype: Arc<str>,
-    pub itemsize: i64,
-    /// Samples in one slab across the dimension.
-    pub slab: i64,
-    /// Samples along it the size holds, at least one.
-    pub samples: i64,
-    pub packing: f64,
-    /// One sample already exceeds the size.
-    pub clamped: bool,
-}
-
-/// A chunk plan.
-#[derive(Clone, Debug, Default)]
-pub struct Plan {
-    /// The frame columns policed per partition, in frame order.
-    pub policed: Vec<String>,
-    /// The group attrs it partitions by.
-    pub group: Vec<String>,
-    pub outputs: Vec<Output>,
-    /// Where the outputs of each kind but the first begin, where kinds
-    /// plan apart.
-    pub kinds: Vec<usize>,
-    pub members: Vec<Member>,
-    pub warnings: Vec<Warning>,
-    /// A seam only `tolerance` joins is wider than 1.5 steps.
-    pub tolerance_spread: bool,
-    /// Each partition's resolved data size, for a length given as one.
-    pub sizes: Vec<Size>,
-    /// A fill's plan, whose outputs hold samples no member does.
-    pub fill: bool,
-}
-
-impl Plan {
-    /// The plan with each output's consecutive members cut from one row's
-    /// runs read as one member spanning them (`coalesce_runs`).
-    pub fn coalesced(mut self) -> Plan {
-        let mut out: Vec<Member> = Vec::with_capacity(self.members.len());
-        for m in self.members.drain(..) {
-            match out.last_mut() {
-                Some(last) if last.output == m.output && last.row == m.row => {
-                    last.lo = super::concat::min_bound(&last.lo, &m.lo);
-                    last.hi = super::concat::max_bound(&last.hi, &m.hi);
-                }
-                _ => out.push(m),
-            }
-        }
-        self.members = out;
-        self
-    }
 }
 
 /// The frame columns `conflict` polices: the public ones but the lineage

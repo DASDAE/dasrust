@@ -1,8 +1,8 @@
 //! The data id an output of files loads with, from its members' rows
 //! alone.
 
-use daso3_core::assemble::{Mode, collapse};
-use daso3_core::plan::chunk::Member;
+use daso3_core::assemble::collapse;
+use daso3_core::plan::output::{Member, Mode};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 

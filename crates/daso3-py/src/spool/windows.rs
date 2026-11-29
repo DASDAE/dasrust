@@ -7,14 +7,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::Array;
-use daso3_core::assemble::{self, Merge, Mode};
+use daso3_core::assemble::{self, Merge};
 use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::coords::Coord;
 use daso3_core::error::Result as CoreResult;
 use daso3_core::manager::CoordManager;
-use daso3_core::plan::chunk::Conflict;
 use daso3_core::plan::derived;
+use daso3_core::plan::output::{Conflict, Mode};
 use daso3_core::plan::pieces::{self, PiecesHost};
 use daso3_core::plan::windows::{self, Dim};
 use daso3_core::relation::Family;
@@ -351,7 +351,7 @@ pub(super) fn layer(
     (over, rows): (&Over, &[usize]),
     (name, trims, stale): (&str, Vec<String>, &Dims),
     rel: daso3_core::relation::Relation,
-    plan: daso3_core::plan::chunk::Plan,
+    plan: daso3_core::plan::output::Plan,
     with: Layer,
 ) -> PyResult<State> {
     let name = name.to_string();

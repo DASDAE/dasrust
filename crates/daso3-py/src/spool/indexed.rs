@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use arrow_array::{Array, StringArray};
-use daso3_core::assemble::Mode;
 use daso3_core::catalog::replay::{Selection, row_coord};
 use daso3_core::coords::concat;
 use daso3_core::coords::index::{Span, sliced};
@@ -29,7 +28,7 @@ use daso3_core::values::ids::{blake, json::Json, read::derive};
 use daso3_core::lazy::rows::Rows;
 use daso3_core::lazy::source::{Layout, OnChange, Stat, Stored};
 use daso3_core::manager::CoordManager;
-use daso3_core::plan::chunk::Member;
+use daso3_core::plan::output::{Member, Mode};
 use daso3_core::relation::defs::Bound as Edge;
 use daso3_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
 use daso3_core::values::{CoordDType, Num};

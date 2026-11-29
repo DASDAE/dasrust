@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use arrow_array::{Array, Float64Array, Int64Array};
 
-use super::chunk::Conflict;
 use super::derived::Stated;
+use super::output::Conflict;
 use crate::catalog::pred::{CoordRange, Span};
 use crate::catalog::replay::{Sel, Selection, replay};
 use crate::error::{Error, Result};

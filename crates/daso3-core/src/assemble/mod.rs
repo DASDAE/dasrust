@@ -14,22 +14,13 @@ use arrow_array::Array;
 use crate::coords::exact_grid::ExactGrid;
 use crate::coords::float_grid::Linspace;
 use crate::plan::along::Origin;
-use crate::plan::chunk::{Conflict, Member, Stretch};
+use crate::plan::output::{Conflict, Member, Mode, Stretch};
 use crate::relation::codec::{self, Malformed, R, Read, W};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Relation};
 use crate::values::Erased;
 use crate::values::exact::gcd;
 use crate::values::tolerance::READ_PAD;
-
-/// How a plan's outputs are assembled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    /// Members laid end to end, labelled on their stretch's grid.
-    Chunk,
-    /// Members joined as dascore's `concatenate_planned` joins them.
-    Concat,
-}
 
 /// A plan's outputs, and what assembles each from its members.
 #[derive(Clone)]

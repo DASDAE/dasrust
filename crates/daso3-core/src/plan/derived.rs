@@ -555,12 +555,12 @@ pub struct Row<'a> {
 /// carried from its partition's first row (`_output_records`).
 pub fn chunked(
     (rel, parents): (&Relation, &Parents<'_>),
-    plan: &crate::plan::chunk::Plan,
+    plan: &crate::plan::output::Plan,
     name: &str,
     trimmed: &HashSet<String>,
     ranged: Option<&[bool]>,
     token: &str,
-    conflict: crate::plan::chunk::Conflict,
+    conflict: crate::plan::output::Conflict,
 ) -> Relation {
     let rows: Vec<Row<'_>> = plan
         .outputs
@@ -614,8 +614,8 @@ pub fn chunked(
 
 /// Each output of a fill: the samples its members hold (none in a gap),
 /// and its size, its slice of the stretch's grid (`_fill_held`).
-fn fill_held(plan: &crate::plan::chunk::Plan) -> Vec<(f64, f64)> {
-    use crate::plan::chunk::Stretch;
+fn fill_held(plan: &crate::plan::output::Plan) -> Vec<(f64, f64)> {
+    use crate::plan::output::Stretch;
     let at: HashMap<i64, usize> = plan
         .outputs
         .iter()
@@ -662,7 +662,7 @@ fn fill_held(plan: &crate::plan::chunk::Plan) -> Vec<(f64, f64)> {
 /// (`_trim_to_member_windows`).
 fn fed_of(
     rel: &Relation,
-    m: &crate::plan::chunk::Member,
+    m: &crate::plan::output::Member,
     modified: bool,
     ranged: Option<&[bool]>,
 ) -> crate::plan::aux::Fed {
@@ -686,7 +686,7 @@ pub fn concatenated(
     trimmed: &HashSet<String>,
     ranged: Option<&[bool]>,
     token: &str,
-    conflict: crate::plan::chunk::Conflict,
+    conflict: crate::plan::output::Conflict,
 ) -> crate::error::Result<Relation> {
     let rows: Vec<Row<'_>> = plan
         .outputs
@@ -799,7 +799,7 @@ struct Joined<'a> {
     /// Each output's members.
     fed: Vec<Vec<crate::plan::aux::Fed>>,
     concat: bool,
-    conflict: crate::plan::chunk::Conflict,
+    conflict: crate::plan::output::Conflict,
     /// Each output's data units, where the plan restates them.
     data_units: Option<Vec<Option<Arc<str>>>>,
     parents: &'a Parents<'a>,

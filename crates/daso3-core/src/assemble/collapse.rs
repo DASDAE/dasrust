@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, StringArray};
 
-use super::{Mode, Planned};
+use super::Planned;
 use crate::catalog::replay::{Selection, unclipped};
 use crate::catalog::view::{Memory, Spec, View};
 use crate::error::Result;
 use crate::plan::along::Origin;
-use crate::plan::chunk::Member;
+use crate::plan::output::Member;
+use crate::plan::output::Mode;
 use crate::relation::defs::Bound;
 use crate::relation::{Bounds, Relation};
 

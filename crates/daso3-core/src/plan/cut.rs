@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow_array::{Float64Array, StringArray};
 
 use crate::plan::cells::{Key, envelope_values};
-use crate::plan::chunk::{Member, Output, Plan};
+use crate::plan::output::{Member, Output, Plan};
 use crate::relation::defs::{Bound, RunRow};
 use crate::relation::{AttrCol, AttrValues, Kind, Relation};
 

@@ -11,7 +11,7 @@ use arrow_array::Array;
 
 use super::along::{self, Units};
 use super::cells::{Key, frame_columns, ngroup, values};
-use super::chunk::{Conflict, Member};
+use super::output::{Conflict, Member};
 use super::report::group_names;
 use crate::error::{Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::{Bound, RunRow};

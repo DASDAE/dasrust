@@ -4,11 +4,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use daso3_core::assemble::{self, Mode, collapse};
+use daso3_core::assemble::{self, collapse};
 use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
-use daso3_core::plan::chunk::{Conflict, Member};
 use daso3_core::plan::derived;
+use daso3_core::plan::output::{Conflict, Member, Mode};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyRange, PyString, PyTuple};
 

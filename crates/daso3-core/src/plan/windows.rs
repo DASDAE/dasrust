@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow_array::{Array, BooleanArray};
 
 use crate::coords::numeric::NumericCoord;
-use crate::plan::chunk::{Member, Output, Plan};
+use crate::plan::output::{Member, Output, Plan};
 use crate::plan::planner::{Members, Sources, carry_grids};
 use crate::relation::defs::{Bound, Terms};
 use crate::relation::{Bounds, Family, Relation};

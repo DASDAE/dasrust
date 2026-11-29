@@ -7,14 +7,15 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 
+use super::Planned;
 use super::collapse::members;
-use super::{Mode, Planned};
 use crate::catalog::replay::Selection;
 use crate::catalog::residual::Residuals;
 use crate::error::Result;
 use crate::plan::along::Origin;
-use crate::plan::chunk::Conflict;
 use crate::plan::derived;
+use crate::plan::output::Conflict;
+use crate::plan::output::Mode;
 use crate::relation::Relation;
 use crate::relation::defs::RunRow;
 
@@ -287,7 +288,7 @@ mod tests {
     use super::*;
     use crate::catalog::replay::Sel;
     use crate::catalog::residual::Given;
-    use crate::plan::chunk::Member;
+    use crate::plan::output::Member;
     use crate::relation::codec::tests::numeric;
     use crate::relation::defs::Bound;
     use crate::relation::strings;

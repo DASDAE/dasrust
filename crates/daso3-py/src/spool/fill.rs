@@ -3,7 +3,7 @@
 //! row's grid); its outputs load as dascore's `fill_on_grid` fills them.
 
 use daso3_core::assemble::Merge;
-use daso3_core::plan::chunk::{Conflict, Stretch};
+use daso3_core::plan::output::{Conflict, Stretch};
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;

@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 
-use daso3_core::assemble::{self, Mode};
-use daso3_core::plan::chunk::Member;
+use daso3_core::assemble;
+use daso3_core::plan::output::{Member, Mode};
 use daso3_core::relation::Resolver;
 use daso3_core::relation::defs::Bound as End;
 use pyo3::prelude::*;

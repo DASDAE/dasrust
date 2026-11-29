@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 use daso3_core::assemble::{self, Merge};
 use daso3_core::catalog::residual::Residuals;
-use daso3_core::plan::chunk::Stretch;
+use daso3_core::plan::output::Stretch;
 use daso3_core::relation::defs::Bound as End;
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;

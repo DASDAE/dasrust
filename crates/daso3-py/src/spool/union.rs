@@ -599,8 +599,8 @@ fn plan_loads<'py>(
         .collect::<PyResult<Vec<_>>>()?;
     let recipe = PyDict::new(py);
     let mode = match plan.mode {
-        daso3_core::assemble::Mode::Chunk => "chunk",
-        daso3_core::assemble::Mode::Concat => "concatenate",
+        daso3_core::plan::output::Mode::Chunk => "chunk",
+        daso3_core::plan::output::Mode::Concat => "concatenate",
     };
     recipe.set_item("mode", mode)?;
     recipe.set_item("dim", &plan.dim)?;

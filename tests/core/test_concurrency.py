@@ -116,22 +116,27 @@ class TestOpenAfterUpgrade:
             spool.get_contents()
 
 
-# Holds an index's write lock for some seconds, saying when it has it.
+# Holds an index's write lock until told to let it go (or for ten seconds),
+# saying when it has it.
 _LOCK = (
-    "import sqlite3, sys, time\n"
+    "import select, sqlite3, sys\n"
     "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
     "con.execute('BEGIN IMMEDIATE')\n"
     "print(flush=True)\n"
-    "time.sleep(float(sys.argv[2]))\n"
+    "select.select([sys.stdin], [], [], 10)\n"
     "con.execute('COMMIT')\n"
 )
 
 
-def _longest_gap(call):
-    """How long `call` took, and another thread's longest wait between its
-    ticks meanwhile.
+def _while_locked(index: Path, call):
+    """Run `call` on a thread while another process holds the write lock of
+    `index` for a second: whether `call` was still waiting when the lock went,
+    what it raised, and another thread's longest wait between its ticks.
     """
-    gaps, done = [], threading.Event()
+    args = [sys.executable, "-c", _LOCK, str(index)]
+    hold = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    hold.stdout.readline()
+    gaps, raised, done = [], [], threading.Event()
 
     def tick():
         last = time.perf_counter()
@@ -141,16 +146,22 @@ def _longest_gap(call):
             gaps.append(now - last)
             last = now
 
-    ticker = threading.Thread(target=tick)
-    ticker.start()
-    start = time.perf_counter()
-    try:
-        call()
-        took = time.perf_counter() - start
-    finally:
-        done.set()
-        ticker.join()
-    return took, max(gaps)
+    def run():
+        try:
+            call()
+        except Exception as e:
+            raised.append(e)
+
+    threads = [threading.Thread(target=tick), threading.Thread(target=run)]
+    for thread in threads:
+        thread.start()
+    time.sleep(1)
+    waiting = threads[1].is_alive()
+    hold.communicate(b"\n", timeout=60)
+    threads[1].join(timeout=60)
+    done.set()
+    threads[0].join()
+    return waiting, raised, max(gaps)
 
 
 class TestThreads:
@@ -165,10 +176,10 @@ class TestThreads:
             root = _folder(tmp_path / dc.__name__, 2)
             spool = dc.spool(root).update(progress=None)
             shutil.copy(root / "0.h5", root / "2.h5")
-            args = [sys.executable, "-c", _LOCK, str(root / INDEX), "1.5"]
-            hold = subprocess.Popen(args, stdout=subprocess.PIPE)
-            hold.stdout.readline()
-            took, gap = _longest_gap(lambda: spool.update(progress=None))
-            hold.wait(timeout=60)
-            assert took > 1, f"{dc.__name__}'s update did not wait on the lock"
+            index = root / INDEX
+            waiting, raised, gap = _while_locked(
+                index, lambda: spool.update(progress=None)
+            )
+            assert waiting, f"{dc.__name__}'s update did not wait on the lock"
+            assert not raised, dc.__name__
             assert gap < 0.5, dc.__name__

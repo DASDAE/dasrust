@@ -1,10 +1,10 @@
 //! A coordinate's summary: the fields `CoordSummary` is built from.
 
+use crate::coords::float_grid::FloatTerms;
 use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::seams::{Record, run_records};
 use crate::error::Result;
-use crate::relation::defs::FloatTerms;
 use crate::values::Num;
 
 pub struct Summary {

@@ -8,12 +8,13 @@ use arrow_array::types::UInt8Type;
 use arrow_array::{BooleanArray, Float64Array, Int64Array, PrimitiveArray};
 use rusqlite::types::ValueRef;
 
+use crate::coords::float_grid::FloatTerms;
 use crate::error::{self, Error, Result};
 use crate::index::conn::Conn;
 use crate::index::meta::AttrMeta;
 use crate::index::query::{FROM, SOURCE_PATH, Where};
 use crate::index::schema::quote;
-use crate::relation::defs::{Bound, Def, Defs, FloatTerms, RunRow};
+use crate::relation::defs::{Bound, Def, Defs, RunRow};
 use crate::relation::side::{Side, SideRow};
 use crate::relation::{
     AttrCol, AttrValues, CoordCol, Family, Kind, Relation, Resolver, Rows, Texts, ints, strings,

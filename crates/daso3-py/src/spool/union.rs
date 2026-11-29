@@ -61,7 +61,7 @@ pub fn token() -> String {
         .map_or(0, |d| d.as_nanos() as u64);
     let seed =
         nanos ^ (u64::from(std::process::id()) << 32) ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    daso3_core::ids::digest(&[&seed.to_le_bytes()])[..16].to_string()
+    daso3_core::values::ids::digest(&[&seed.to_le_bytes()])[..16].to_string()
 }
 
 /// The dimensions a state's selections trim, which its rows' definitions

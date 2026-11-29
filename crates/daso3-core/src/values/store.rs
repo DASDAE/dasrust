@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::column::Column;
 use super::dtype::DType;
-use crate::ids::{Json, hash_array};
+use super::ids::{Json, hash_array};
 
 /// Immutable bytes a store reads: its own copy, or a buffer it borrows (a
 /// read-only numpy array the bindings keep alive, which they can ask back

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use arrow_array::{Array, BooleanArray, UInt32Array};
 
 use super::{Def, Relation, ints};
-use crate::ids::digest;
+use crate::values::ids::digest;
 
 /// The definition of a coordinate held with no range or identity: its kind,
 /// dtype and units.

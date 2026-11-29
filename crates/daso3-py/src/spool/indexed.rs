@@ -20,11 +20,11 @@ use daso3_core::coords::concat;
 use daso3_core::coords::index::{Span, sliced};
 use daso3_core::coords::numeric::{CoordDType, NumericCoord};
 use daso3_core::coords::select::{Bound as End, Chosen, Indexer, select_range};
-use daso3_core::ids::{blake, json::Json, read::derive};
 use daso3_core::index::base::Directory;
 use daso3_core::lazy::chunk::{Kept, Stores};
 use daso3_core::lazy::columns::{Coded, Ints};
 use daso3_core::lazy::laid::Laid;
+use daso3_core::values::ids::{blake, json::Json, read::derive};
 
 use daso3_core::lazy::rows::Rows;
 use daso3_core::lazy::source::{Layout, OnChange, Stat, Stored};

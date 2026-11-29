@@ -12,13 +12,13 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, params_from_iter};
 
 use crate::error::Result;
-use crate::ids::json::Json;
 use crate::index::ingest::{Key, UnitPlan};
 use crate::index::names;
 use crate::index::records::{Attr, Coord, Source, Value};
 use crate::index::schema::{self, Store, count_variants_added, quote, widen_time_span};
 use crate::relation::defs::Bound;
 use crate::relation::{Family, Kind};
+use crate::values::ids::json::Json;
 
 /// Values per `IN (...)` list, under SQLite's bound-variable cap.
 const IN_BATCH: usize = 5000;

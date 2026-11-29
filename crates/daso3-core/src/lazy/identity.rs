@@ -14,7 +14,7 @@ use super::block::{Block, NEW_AXIS};
 use super::source::{Memory, Source};
 use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
-use crate::ids::{Json, h, hash_array, raw_digest};
+use crate::values::ids::{Json, h, hash_array, raw_digest};
 use crate::values::{DType, Num};
 
 /// The version of the byte layout the digest is taken over.
@@ -498,5 +498,5 @@ fn digest(block: &Block, signature: &Signature) -> String {
             .iter()
             .for_each(|x| bytes.extend_from_slice(&x.to_le_bytes()));
     }
-    crate::ids::digest(&[&bytes])
+    crate::values::ids::digest(&[&bytes])
 }

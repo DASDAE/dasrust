@@ -203,7 +203,7 @@ An index update is the engine's alone, file by file with no Python call per file
 1. **Walk.** `index/walk.rs`, with dascore's indexer rules.
 2. **Detect, then read.** Each unit is detected natively in walk order, the previous file's reader hinted (§5.2); dascore's detection order is asked once per extension and hint. Kernels read the chosen units' metadata.
 3. **Attrs.** The payloads of the whole update are gathered by attrs class and validated with one `TypeAdapter(list[cls])` call per class, which runs the class's validators on every item; a batch that fails is validated item by item, and a unit whose attrs do not validate is dascore's to scan and report. The validated dumps are typed by `_extract_attrs`' rules (`io/attrs.rs`).
-4. **Ids.** `origin_id` and `data_id` are stamped in Rust by the rules of `_stamp_source_ids` (`ids/read.rs`, `io/stamp.rs`): the source identity (canonical path, size, mtime, ordinal or key, format, version), a stored origin id and the data id beside it where the validated attrs hold them, and the decode's operation id where they record what was snapped.
+4. **Ids.** `origin_id` and `data_id` are stamped in Rust by the rules of `_stamp_source_ids` (`values/ids/read.rs`, `io/stamp.rs`): the source identity (canonical path, size, mtime, ordinal or key, format, version), a stored origin id and the data id beside it where the validated attrs hold them, and the decode's operation id where they record what was snapped.
 5. **Records.** Coordinates become definitions from the engine's own coordinates; no summary or `PatchMeta` object is made. Units no kernel reads go to `dascore.scan` and `summaries_to_records`.
 
 ### 5.4 Reads

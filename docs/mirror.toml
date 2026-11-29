@@ -605,7 +605,7 @@ dascore = "a2973887e711785e3da1962679eb0a5efa97b699"
 "dascore.io.utils._checked_positions" = "c3dfb2493e5adb4eb3598ff6b6a298fe"
 "dascore.io.dasdae.utils._read_coord" = "88cac9dd7946bddab7e72cd248d3f172"
 
-["crates/daso3-core/src/ids/read.rs"]
+["crates/daso3-core/src/values/ids/read.rs"]
 "dascore.io.core._stamp_source_ids" = "9e3b33dfe46a1ea4f9c394354a67b61a"
 "dascore.utils.identity.origin_id_for" = "3fb7d89b5f18db07b082cf87e41c49a6"
 "dascore.utils.identity.derive" = "df39e46b476e817046e80ae95a32e855"

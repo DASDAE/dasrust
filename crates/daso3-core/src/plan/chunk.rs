@@ -3,6 +3,7 @@
 //! cut into windows, every window mapped onto the rows feeding it, and the
 //! attrs each output carries policed.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::Array;
@@ -43,10 +44,10 @@ pub struct Args<'a> {
     pub starts: &'a [Origin],
     /// Runs read from the sources of rows whose definitions the index
     /// stores without them, by row.
-    pub runs: &'a std::collections::HashMap<usize, Vec<crate::relation::defs::RunRow>>,
+    pub runs: &'a HashMap<usize, Vec<crate::relation::defs::RunRow>>,
     /// The labels read from the sources of rows stating no step on the
     /// dimension, as each loads, by row (`with_labels`).
-    pub labels: &'a std::collections::HashMap<usize, crate::values::Column>,
+    pub labels: &'a HashMap<usize, crate::values::Column>,
     /// Rows are cut at their runs: not under a sample or relative
     /// selection, which resolves against the whole patch.
     pub cut: bool,
@@ -210,10 +211,9 @@ fn plan_rows(
     read: &Read,
     rows: &[usize],
 ) -> Result<Plan> {
-    let (group, policed) = (at.group, at.policed);
     let out = Plan {
-        policed: policed.to_vec(),
-        group: group.to_vec(),
+        policed: at.policed.to_vec(),
+        group: at.group.to_vec(),
         fill: args.fill,
         ..Default::default()
     };
@@ -227,80 +227,32 @@ fn plan_rows(
         let _ = Tolerances::begin(host)?;
         return Ok(out);
     }
-    let family = read.family.expect("rows hold the dimension");
-    let time = matches!(family, Family::Time | Family::Dur);
+    let time = matches!(read.family, Some(Family::Time | Family::Dur));
     let positions: Vec<usize> = items.iter().map(|x| x.pos).collect();
-    let ticks = time || along::counts_ticks(read, &positions);
-    let quiet = at.quiet;
-    if ticks {
-        plan_as::<i64>(
-            rel, read, &items, group, policed, args, host, out, time, spread, quiet,
-        )
-    } else {
-        plan_as::<f64>(
-            rel, read, &items, group, policed, args, host, out, time, spread, quiet,
-        )
+    let rows = (rel, read, &items[..]);
+    match time || along::counts_ticks(read, &positions) {
+        true => plan_as::<i64>(rows, at, args, host, out, spread),
+        false => plan_as::<f64>(rows, at, args, host, out, spread),
     }
 }
 
-#[expect(clippy::too_many_arguments)]
+/// The plan of some rows of one family, as labels of `T`: their labels read
+/// where they state no step, cut into cells, each cell's seams judged; the
+/// planner's stretches cut into windows; the partitions policed; then the
+/// outputs and the members feeding them.
 fn plan_as<T: Label>(
-    rel: &Relation,
-    read: &Read,
-    items: &[Item],
-    group: &[String],
-    policed: &[String],
+    (rel, read, items): (&Relation, &Read, &[Item]),
+    at: &Planning<'_>,
     args: &Args<'_>,
     host: &mut dyn Host,
     mut out: Plan,
-    time: bool,
     spread: &mut bool,
-    quiet: bool,
 ) -> Result<Plan> {
+    let (group, policed, quiet) = (at.group, at.policed, at.quiet);
     let name = args.name;
     let family = read.family.expect("rows hold the dimension");
-    // rows stating no step hold the labels read from their sources; those
-    // converted to the plan's units are chosen in their own (`with_labels`
-    // before `_normalize_chunk_units`), converting in their own float width
-    // while the envelope converts their ends in float64
-    let mut labels = std::collections::HashMap::new();
-    for item in items {
-        let Some(column) = args.labels.get(&item.pos) else {
-            continue;
-        };
-        let read = match (&read.from[item.pos], &read.units[item.pos]) {
-            (Some((from, env)), Some(to)) if !item.segment => {
-                let inside: Vec<f64> = column
-                    .nums()
-                    .map(|x| x.as_f64())
-                    .filter(|x| env.lo <= *x && *x <= env.hi)
-                    .collect();
-                if inside.is_empty() {
-                    continue;
-                }
-                let ends = [inside.iter().copied().fold(f64::INFINITY, f64::min)]
-                    .into_iter()
-                    .chain([inside.iter().copied().fold(f64::NEG_INFINITY, f64::max)])
-                    .collect::<Vec<_>>();
-                let ends = host.convert(&ends, from, to)?;
-                let narrow = column.dtype() == DType::Float(crate::values::FloatTy::F32);
-                let values: Vec<f64> = host
-                    .convert(&inside, from, to)?
-                    .into_iter()
-                    .map(|x| if narrow { x as f32 as f64 } else { x })
-                    .collect();
-                super::labels::Read {
-                    labels: crate::values::Column::f64s(values),
-                    converted: Some((ends[0], ends[1])),
-                }
-            }
-            _ => super::labels::Read {
-                labels: column.clone(),
-                converted: None,
-            },
-        };
-        labels.insert(item.pos, read);
-    }
+    let time = matches!(family, Family::Time | Family::Dur);
+    let labels = source_labels(read, items, args.labels, host)?;
     let (items, held) = super::labels::narrowed::<T>(items, &labels);
     if items.is_empty() {
         let _ = Tolerances::begin(host)?;
@@ -312,6 +264,7 @@ fn plan_as<T: Label>(
     let (steps, adopted) = adopt(items, &codes);
     let max_shift = Tolerances::begin(host)?;
     let kind = LabelKind::of(family, T::TICKS);
+    // each cell's tolerance, in the units of its first row
     let n_cells = codes.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
     let mut tolerance = vec![None; n_cells];
     let mut resolved = vec![false; n_cells];
@@ -366,27 +319,7 @@ fn plan_as<T: Label>(
             Num::f64(x)
         }
     };
-    let dtype_names: Vec<Option<Arc<str>>> = positions
-        .iter()
-        .map(|&i| {
-            let d = &rel.rows.dtype;
-            d.is_valid(i).then(|| Arc::from(d.value(i)))
-        })
-        .collect();
-    let mut dtype_codes: Vec<Arc<str>> = vec![];
-    let dtype: Vec<i64> = dtype_names
-        .iter()
-        .map(|d| {
-            let d = d.clone().unwrap_or_else(|| Arc::from(""));
-            match dtype_codes.iter().position(|x| *x == d) {
-                Some(p) => p as i64,
-                None => {
-                    dtype_codes.push(d);
-                    dtype_codes.len() as i64 - 1
-                }
-            }
-        })
-        .collect();
+    let (dtype_codes, dtype) = dtype_codes(rel, &positions);
     let planner_rows = Rows {
         low: low.clone(),
         high: high.clone(),
@@ -423,29 +356,7 @@ fn plan_as<T: Label>(
             .collect(),
         labels: held,
     };
-    // a grid labels in the dtype every source stores its labels in
-    let stored: Vec<Option<Arc<str>>> = positions
-        .iter()
-        .map(|&i| read.coord_dtype[i].clone())
-        .collect();
-    let stated = stored
-        .first()
-        .cloned()
-        .flatten()
-        .filter(|d| stored.iter().all(|x| x.as_deref() == Some(d)))
-        .filter(|d| d.starts_with("int") || d.starts_with("uint") || d.starts_with("float"));
-    let label = stated.as_deref().and_then(DType::named);
-    let kinds = Kinds {
-        time,
-        label_ticks: time
-            || label.as_ref().is_some_and(|d| d.is_int())
-            || (stated.is_none() && T::TICKS),
-        label_time: time,
-        label_f32: label
-            .as_ref()
-            .is_some_and(|d| d.itemsize() == 4 && d.is_float()),
-        frame_f32: false,
-    };
+    let (stated, label_dtype, kinds) = label_kinds::<T>(read, &positions, time);
     // the kept rows' lattices and own ends, in row order
     let kept: Vec<usize> = (0..n).filter(|&k| planner_rows.keep[k]).collect();
     let klat = lattice.take(&kept);
@@ -461,45 +372,9 @@ fn plan_as<T: Label>(
         fill,
     )?;
     let n_parts = planner.parts.starts.len();
-    // each partition's length and overlap
-    let mut deferred: Option<Error> = None;
-    let mut stop_at = n_parts;
-    let mut sizes: Vec<(usize, Size)> = vec![];
-    let cuts: Option<Vec<Cut>> = if args.merge {
-        None
-    } else if !args.per_partition {
-        let (length, overlap) = host.lengths(&PartInfo { units: None, kind })?;
-        let length = plain(length);
-        Some(vec![
-            Cut {
-                length,
-                overlap: overlap.map(plain),
-            };
-            n_parts
-        ])
-    } else {
-        let mut cuts = vec![];
-        for part in 0..n_parts {
-            match part_cut(rel, read, &planner, items, part, kind, host) {
-                Ok((cut, size)) => {
-                    cuts.push(cut);
-                    sizes.extend(size.map(|x| (part, x)));
-                }
-                Err(e) => {
-                    deferred = Some(e);
-                    stop_at = part;
-                    break;
-                }
-            }
-        }
-        while cuts.len() < n_parts {
-            cuts.push(Cut {
-                length: Num::i64(1),
-                overlap: None,
-            });
-        }
-        Some(cuts)
-    };
+    let (cuts, sizes, deferred) = cuts(rel, read, &planner, items, args, kind, host)?;
+    let stop_at = deferred.as_ref().map_or(n_parts, |(part, _)| *part);
+    let mut deferred = deferred.map(|(_, e)| e);
     let planned = planner.plan(cuts.as_deref(), args.keep_partial, stop_at)?;
     out.sizes = sizes
         .into_iter()
@@ -542,58 +417,17 @@ fn plan_as<T: Label>(
     }
     // the outputs, their members and pieces
     let units_of = |p: usize| read.units[items[first_rows[p]].pos].clone();
-    let label_dtype: Arc<str> = match (&stated, family) {
-        (Some(d), _) => d.clone(),
-        (None, Family::Time) => Arc::from("datetime64[ns]"),
-        (None, Family::Dur) => Arc::from("timedelta64[ns]"),
-        (None, _) if T::TICKS => Arc::from("int64"),
-        _ => Arc::from("float64"),
-    };
     for (j, &id) in planned.out_id.iter().enumerate() {
         let p = planned.out_part[j];
         let piece = planned.out_piece[j];
         let grid = &planner.grids[p];
         // an output only of adopted samples states no step, as they don't
-        let mut step = if planned.out_adopted[j] {
-            None
-        } else {
-            step_bound(planner.parts.step[p], time)
+        let step = match planned.out_adopted[j] {
+            true => None,
+            false => step_bound(planner.parts.step[p], time),
         };
-        let mut exact = planned.out_grid[j];
-        let stretch = match (piece, grid) {
-            (Piece::Kept, _) => None,
-            (Piece::Labels, _) | (Piece::Slice { .. }, Grid::None) => {
-                step = None;
-                exact = None;
-                Some(Stretch::Labels)
-            }
-            (Piece::Slice { first, size }, Grid::Exact(g)) => {
-                let piece = g.sliced(first as i128, 1, size)?;
-                let tick = Frac::new(piece.num, piece.den).round() as i64;
-                step = Some(if time {
-                    Bound::Ticks(tick)
-                } else {
-                    Bound::Num(tick as f64)
-                });
-                exact = (g.den > 1 && piece.den > 1).then(|| Terms::of(&piece, size));
-                Some(Stretch::Exact {
-                    grid: *g,
-                    first,
-                    size,
-                    dtype: label_dtype.clone(),
-                })
-            }
-            (Piece::Slice { first, size }, Grid::Float(g)) => {
-                step = Some(Bound::Num(g.step));
-                exact = None;
-                Some(Stretch::Float {
-                    grid: *g,
-                    first,
-                    size,
-                    dtype: label_dtype.clone(),
-                })
-            }
-        };
+        let stated_by = (step, planned.out_grid[j]);
+        let (stretch, step, exact) = stretch_of(piece, grid, stated_by, time, &label_dtype)?;
         let names: Vec<Arc<str>> = planned.out_dtypes[j]
             .iter()
             .map(|&c| dtype_codes[c as usize].clone())
@@ -655,8 +489,238 @@ fn plan_as<T: Label>(
             }),
         });
     }
-    // an output whose members hold labels read from their sources states
-    // the step they infer
+    inferred_steps(&mut out, (&planner, &planned), time);
+    whole_sizes(&mut out, rel);
+    out.warnings.extend(clamped(&out.sizes, name));
+    Ok(out)
+}
+
+/// The labels read from the sources of rows stating no step, by row;
+/// those converted to the plan's units are chosen in their own
+/// (`with_labels` before `_normalize_chunk_units`), converting in their own
+/// float width while the envelope converts their ends in float64.
+fn source_labels(
+    read: &Read,
+    items: &[Item],
+    labels: &HashMap<usize, crate::values::Column>,
+    host: &mut dyn Host,
+) -> Result<HashMap<usize, super::labels::Read>> {
+    let mut out = HashMap::new();
+    for item in items {
+        let Some(column) = labels.get(&item.pos) else {
+            continue;
+        };
+        let read = match (&read.from[item.pos], &read.units[item.pos]) {
+            (Some((from, env)), Some(to)) if !item.segment => {
+                let inside: Vec<f64> = column
+                    .nums()
+                    .map(|x| x.as_f64())
+                    .filter(|x| env.lo <= *x && *x <= env.hi)
+                    .collect();
+                if inside.is_empty() {
+                    continue;
+                }
+                let ends = [inside.iter().copied().fold(f64::INFINITY, f64::min)]
+                    .into_iter()
+                    .chain([inside.iter().copied().fold(f64::NEG_INFINITY, f64::max)])
+                    .collect::<Vec<_>>();
+                let ends = host.convert(&ends, from, to)?;
+                let narrow = column.dtype() == DType::Float(crate::values::FloatTy::F32);
+                let values: Vec<f64> = host
+                    .convert(&inside, from, to)?
+                    .into_iter()
+                    .map(|x| if narrow { x as f32 as f64 } else { x })
+                    .collect();
+                super::labels::Read {
+                    labels: crate::values::Column::f64s(values),
+                    converted: Some((ends[0], ends[1])),
+                }
+            }
+            _ => super::labels::Read {
+                labels: column.clone(),
+                converted: None,
+            },
+        };
+        out.insert(item.pos, read);
+    }
+    Ok(out)
+}
+
+/// The rows' data dtypes as codes into the distinct ones, in order of
+/// first appearance; a row stating none is "".
+fn dtype_codes(rel: &Relation, positions: &[usize]) -> (Vec<Arc<str>>, Vec<i64>) {
+    let dtype_names: Vec<Option<Arc<str>>> = positions
+        .iter()
+        .map(|&i| {
+            let d = &rel.rows.dtype;
+            d.is_valid(i).then(|| Arc::from(d.value(i)))
+        })
+        .collect();
+    let mut dtype_codes: Vec<Arc<str>> = vec![];
+    let dtype: Vec<i64> = dtype_names
+        .iter()
+        .map(|d| {
+            let d = d.clone().unwrap_or_else(|| Arc::from(""));
+            match dtype_codes.iter().position(|x| *x == d) {
+                Some(p) => p as i64,
+                None => {
+                    dtype_codes.push(d);
+                    dtype_codes.len() as i64 - 1
+                }
+            }
+        })
+        .collect();
+    (dtype_codes, dtype)
+}
+
+/// The dtype every source stores its labels in, where they agree on one
+/// of numbers; the dtype a stretch's grid labels in, that one where
+/// stated; and how the planner's grids label.
+fn label_kinds<T: Label>(
+    read: &Read,
+    positions: &[usize],
+    time: bool,
+) -> (Option<Arc<str>>, Arc<str>, Kinds) {
+    let stored: Vec<Option<Arc<str>>> = positions
+        .iter()
+        .map(|&i| read.coord_dtype[i].clone())
+        .collect();
+    let stated = stored
+        .first()
+        .cloned()
+        .flatten()
+        .filter(|d| stored.iter().all(|x| x.as_deref() == Some(d)))
+        .filter(|d| d.starts_with("int") || d.starts_with("uint") || d.starts_with("float"));
+    let label = stated.as_deref().and_then(DType::named);
+    let kinds = Kinds {
+        time,
+        label_ticks: time
+            || label.as_ref().is_some_and(|d| d.is_int())
+            || (stated.is_none() && T::TICKS),
+        label_time: time,
+        label_f32: label
+            .as_ref()
+            .is_some_and(|d| d.itemsize() == 4 && d.is_float()),
+        frame_f32: false,
+    };
+    let label_dtype: Arc<str> = match (&stated, read.family) {
+        (Some(d), _) => d.clone(),
+        (None, Some(Family::Time)) => Arc::from("datetime64[ns]"),
+        (None, Some(Family::Dur)) => Arc::from("timedelta64[ns]"),
+        (None, _) if T::TICKS => Arc::from("int64"),
+        _ => Arc::from("float64"),
+    };
+    (stated, label_dtype, kinds)
+}
+
+/// Each partition's length and overlap, none for a merge, sizes made
+/// lengths, with the size each resolved; where a partition's do not
+/// resolve, that partition and its error, which planning stops before and
+/// raises once policing has spoken.
+#[expect(clippy::type_complexity)]
+fn cuts<T: Label>(
+    rel: &Relation,
+    read: &Read,
+    planner: &Planner<T>,
+    items: &[Item],
+    args: &Args<'_>,
+    kind: LabelKind,
+    host: &mut dyn Host,
+) -> Result<(Option<Vec<Cut>>, Vec<(usize, Size)>, Option<(usize, Error)>)> {
+    let n_parts = planner.parts.starts.len();
+    if args.merge {
+        return Ok((None, vec![], None));
+    }
+    if !args.per_partition {
+        let (length, overlap) = host.lengths(&PartInfo { units: None, kind })?;
+        let cut = Cut {
+            length: plain(length),
+            overlap: overlap.map(plain),
+        };
+        return Ok((Some(vec![cut; n_parts]), vec![], None));
+    }
+    let (mut cuts, mut sizes, mut deferred) = (vec![], vec![], None);
+    for part in 0..n_parts {
+        match part_cut(rel, read, planner, items, part, kind, host) {
+            Ok((cut, size)) => {
+                cuts.push(cut);
+                sizes.extend(size.map(|x| (part, x)));
+            }
+            Err(e) => {
+                deferred = Some((part, e));
+                break;
+            }
+        }
+    }
+    while cuts.len() < n_parts {
+        cuts.push(Cut {
+            length: Num::i64(1),
+            overlap: None,
+        });
+    }
+    Ok((Some(cuts), sizes, deferred))
+}
+
+/// An output's slice of its stretch's grid, and the step and exact terms
+/// it then states: a slice of an exact grid its whole-tick step and, where
+/// both are fractional, its own terms; of a float grid its step; an
+/// output whose stretch has no grid neither.
+fn stretch_of(
+    piece: Piece,
+    grid: &Grid,
+    (step, exact): (Option<Bound>, Option<Terms>),
+    time: bool,
+    dtype: &Arc<str>,
+) -> Result<(Option<Stretch>, Option<Bound>, Option<Terms>)> {
+    let dtype = dtype.clone();
+    Ok(match (piece, grid) {
+        (Piece::Kept, _) => (None, step, exact),
+        (Piece::Labels, _) | (Piece::Slice { .. }, Grid::None) => {
+            (Some(Stretch::Labels), None, None)
+        }
+        (Piece::Slice { first, size }, Grid::Exact(g)) => {
+            let piece = g.sliced(first as i128, 1, size)?;
+            let tick = Frac::new(piece.num, piece.den).round() as i64;
+            let step = match time {
+                true => Bound::Ticks(tick),
+                false => Bound::Num(tick as f64),
+            };
+            let exact = (g.den > 1 && piece.den > 1).then(|| Terms::of(&piece, size));
+            let grid = *g;
+            (
+                Some(Stretch::Exact {
+                    grid,
+                    first,
+                    size,
+                    dtype,
+                }),
+                Some(step),
+                exact,
+            )
+        }
+        (Piece::Slice { first, size }, Grid::Float(g)) => {
+            let grid = *g;
+            (
+                Some(Stretch::Float {
+                    grid,
+                    first,
+                    size,
+                    dtype,
+                }),
+                Some(Bound::Num(g.step)),
+                None,
+            )
+        }
+    })
+}
+
+/// Each output whose members hold labels read from their sources, with
+/// the step they infer.
+fn inferred_steps<T: Label>(
+    out: &mut Plan,
+    (planner, planned): (&Planner<T>, &super::planner::Plan<T>),
+    time: bool,
+) {
     for (j, o) in out.outputs.iter_mut().enumerate() {
         if o.stretch != Some(Stretch::Labels) {
             continue;
@@ -673,8 +737,11 @@ fn plan_as<T: Label>(
             o.step = super::labels::inferred_step(&fed, time);
         }
     }
-    // an output of one whole member states its size
-    let mut held: std::collections::HashMap<i64, (usize, &Member)> = Default::default();
+}
+
+/// Each output of one whole member, with that member's size.
+fn whole_sizes(out: &mut Plan, rel: &Relation) {
+    let mut held: HashMap<i64, (usize, &Member)> = HashMap::new();
     for m in &out.members {
         held.entry(m.output).or_insert((0, m)).0 += 1;
     }
@@ -687,22 +754,23 @@ fn plan_as<T: Label>(
             o.size = (r.data_size.is_valid(i) && !r.forgot.value(i)).then(|| r.data_size.value(i));
         }
     }
-    let clamped = out.sizes.iter().filter(|x| x.clamped).count();
-    if clamped > 0 {
-        // the request as the caller gave it
-        out.warnings.push(Warning {
-            category: Category::User,
-            template: format!(
-                "A single sample along {} is larger than the requested size of {{}} in {} \
-                 partition(s), so those patches contain one sample each and exceed the request. \
-                 Chunk another dimension first to make them smaller.",
-                escape(&py_repr(name)),
-                clamped
-            ),
-            args: vec![Arg::Input(0)],
-        });
-    }
-    Ok(out)
+}
+
+/// A warning where a single sample exceeds the size asked in any
+/// partition; the request as the caller gave it.
+fn clamped(sizes: &[Size], name: &str) -> Option<Warning> {
+    let clamped = sizes.iter().filter(|x| x.clamped).count();
+    (clamped > 0).then(|| Warning {
+        category: Category::User,
+        template: format!(
+            "A single sample along {} is larger than the requested size of {{}} in {} \
+             partition(s), so those patches contain one sample each and exceed the request. \
+             Chunk another dimension first to make them smaller.",
+            escape(&py_repr(name)),
+            clamped
+        ),
+        args: vec![Arg::Input(0)],
+    })
 }
 
 /// A resolved plain length as the planner's number.

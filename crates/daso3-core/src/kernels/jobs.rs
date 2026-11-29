@@ -424,10 +424,12 @@ mod tests {
                 _ => bytes.extend_from_slice(&x.to_ne_bytes()),
             }
         }
+        // an aligned copy: a Vec of bytes may lie at any address under Miri
+        let dense = Dense::contiguous(Buffer::from_slice_ref(&bytes), shape.to_vec(), item);
         let strides = super::super::dense::c_strides(shape, item);
         let dtype = crate::coords::numeric::CoordDType::native(dtype);
         let memory = Memory::new(
-            std::sync::Arc::new(bytes.clone()),
+            std::sync::Arc::new(bytes),
             0,
             shape.to_vec(),
             strides,
@@ -438,7 +440,6 @@ mod tests {
         let extent: Vec<i64> = shape.iter().map(|&k| k as i64).collect();
         let starts = vec![0; shape.len()];
         let recipe = Recipe::of_source(Source::Memory(memory), extent.clone(), starts, extent);
-        let dense = Dense::contiguous(Buffer::from_vec(bytes), shape.to_vec(), item);
         (recipe, dense)
     }
 

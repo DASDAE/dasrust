@@ -645,4 +645,26 @@ mod tests {
         };
         assert!(!idft.accepts(0, &[1], Float::C64) && idft.accepts(0, &[2], Float::C64));
     }
+
+    #[test]
+    fn strided_lanes_transform_as_contiguous_ones() {
+        // along the first axis each lane is gathered from, and its spectrum
+        // scattered to, samples a row apart
+        let (n, columns) = (8, 3);
+        let values: Vec<f64> = (0..n * columns).map(|k| ((k * 5) % 7) as f64).collect();
+        let dft = Spectral::Dft {
+            pad: (0, 0),
+            real: true,
+            step: 0.5,
+        };
+        let out = dft.run(&lanes(values.clone(), vec![n, columns]), 0, Float::F64);
+        let out: ArrayD<Complex<f64>> = view(&out.unwrap()).unwrap().to_owned();
+        for c in 0..columns {
+            let lane: Vec<f64> = (0..n).map(|k| values[k * columns + c]).collect();
+            let alone = dft.run(&lanes(lane, vec![1, n]), 1, Float::F64).unwrap();
+            let alone = view::<Complex<f64>>(&alone).unwrap();
+            let mut pairs = out.index_axis(Axis(1), c).into_iter().zip(alone.iter());
+            assert!(pairs.all(|(a, b)| (a - b).norm() < 1e-12), "column {c}");
+        }
+    }
 }

@@ -419,4 +419,14 @@ mod tests {
         let contiguous = reduce_lanes(&x, 0, |lane| f64::from(u8::from(lane.as_slice().is_some())));
         assert_eq!(contiguous.as_slice().unwrap(), &[0.0, 0.0, 0.0]);
     }
+
+    #[test]
+    fn writes_through_a_view_reach_its_bytes() {
+        let mut buffer = arrow_buffer::MutableBuffer::from_len_zeroed(6 * 8);
+        let mut x = view_mut::<f64>(buffer.as_slice_mut(), &[2, 3]).unwrap();
+        x[[1, 2]] = 2.5;
+        assert_eq!(buffer.as_slice()[40..], 2.5f64.to_ne_bytes());
+        // a byte in, the floats are misaligned
+        assert!(view_mut::<f64>(&mut buffer.as_slice_mut()[1..41], &[5]).is_none());
+    }
 }

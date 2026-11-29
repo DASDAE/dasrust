@@ -135,7 +135,8 @@ const HUGE: usize = 1 << 22;
 /// # Safety
 /// The `len` bytes from `ptr` lie in one allocation the caller holds.
 pub unsafe fn advise_huge(ptr: *const u8, len: usize) {
-    #[cfg(target_os = "linux")]
+    // Miri takes no advice but the plain kinds
+    #[cfg(all(target_os = "linux", not(miri)))]
     if len >= HUGE {
         let page = 4096;
         let skip = (page - ptr as usize % page) % page;
@@ -149,7 +150,7 @@ pub unsafe fn advise_huge(ptr: *const u8, len: usize) {
             )
         };
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", not(miri))))]
     let _ = (ptr, len, HUGE);
 }
 

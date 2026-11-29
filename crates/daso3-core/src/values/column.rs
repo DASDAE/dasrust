@@ -1104,4 +1104,17 @@ mod tests {
         assert_eq!(Arc::strong_count(buffer), 1);
         assert!(owned_bytes() >= 8000);
     }
+
+    #[test]
+    fn a_stretch_of_values_keeps_its_bytes_in_place() {
+        let whole = Column::i64s(vec![0, 1, 2, 3, 4]);
+        let held = whole.window(1, 1, 3).contiguous();
+        assert_eq!(
+            held.bytes().as_ptr(),
+            whole.layout().0.bytes()[8..].as_ptr()
+        );
+        drop(whole);
+        let read = Column::from_bytes(&DType::I64, false, &held).unwrap();
+        assert_eq!(read, Column::i64s(vec![1, 2, 3]));
+    }
 }

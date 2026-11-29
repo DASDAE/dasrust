@@ -188,6 +188,19 @@ mod kept {
         }
 
         #[test]
+        fn the_smallest_mapped_output_holds_its_fill_when_kept_and_taken() {
+            let _alone = ALONE.lock().unwrap();
+            let n = (LEAST / 8) as i64;
+            let ((one, first), (two, second)) = (counting(n, 0), counting(n, 7));
+            let filled = fill(&one);
+            assert_eq!(filled.values::<i64>().unwrap(), first.values.as_slice());
+            drop(filled);
+            let again = fill(&two);
+            assert_eq!(again.values::<i64>().unwrap(), second.values.as_slice());
+            drop(Mapping::of(LEAST));
+        }
+
+        #[test]
         fn a_kept_mapping_serves_up_to_an_eighth_less() {
             assert!(fits(800, 800) && fits(800, 900));
             assert!(!fits(800, 799) && !fits(800, 901));

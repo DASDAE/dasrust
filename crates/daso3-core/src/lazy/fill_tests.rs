@@ -99,7 +99,8 @@ fn read_natively(
 
 #[test]
 fn fills_agree_with_numpy() {
-    for seed in 0..3_000 {
+    let seeds = if cfg!(miri) { 8 } else { 3_000 };
+    for seed in 0..seeds {
         let Case {
             recipe,
             dense,
@@ -121,7 +122,8 @@ fn fills_agree_with_numpy() {
 
 #[test]
 fn native_reads_agree_with_numpy() {
-    for seed in 0..1_000 {
+    let seeds = if cfg!(miri) { 8 } else { 1_000 };
+    for seed in 0..seeds {
         let Case {
             recipe,
             dense,
@@ -514,8 +516,8 @@ impl Host for SilentHost {
     }
 }
 
-#[test]
-fn a_host_placing_nothing_fails_the_fill() {
+/// A fill of one stored array of two rows of three.
+fn one_stored() -> super::fill::Prepared {
     let mut block = Block::empty(
         vec![2, 3],
         dt("<i8"),
@@ -531,7 +533,12 @@ fn a_host_placing_nothing_fails_the_fill() {
         src_start: vec![0, 0],
         src_extent: vec![2, 3],
     });
-    let prepared = prepare(&Recipe::new(block)).unwrap();
+    prepare(&Recipe::new(block)).unwrap()
+}
+
+#[test]
+fn a_host_placing_nothing_fails_the_fill() {
+    let prepared = one_stored();
     let error = prepared
         .dense(&mut SilentHost, &super::fill::NoReaders)
         .unwrap_err();
@@ -557,22 +564,7 @@ impl Host for IgnoringHost {
 #[test]
 fn a_host_ignoring_a_refused_place_fails_the_fill() {
     // the refused window was never written, so its samples are not handed out
-    let mut block = Block::empty(
-        vec![2, 3],
-        dt("<i8"),
-        Arc::from(vec![Source::Stored(stored("f"))]),
-        Arc::from(vec![]),
-    );
-    block.push(Member {
-        source: 0,
-        cast: None,
-        out_start: vec![0, 0],
-        out_stop: vec![2, 3],
-        src_axis: vec![0, 1],
-        src_start: vec![0, 0],
-        src_extent: vec![2, 3],
-    });
-    let prepared = prepare(&Recipe::new(block)).unwrap();
+    let prepared = one_stored();
     let filled = prepared.dense(&mut IgnoringHost, &super::fill::NoReaders);
     assert_eq!(filled.map(|_| ()).unwrap_err().kind, Kind::Value);
 }
@@ -681,4 +673,30 @@ fn an_output_of_no_samples_and_no_members_fills() {
     let mut host = WholeHost::new(&[0, 3], &[0, 3]);
     let dense = prepared.dense(&mut host, &super::fill::NoReaders).unwrap();
     assert_eq!((dense.shape, host.wholes, host.reads), (vec![0, 3], 0, 0));
+}
+
+#[test]
+fn samples_of_odd_widths_copy_one_at_a_time() {
+    // two rows of three "<U3" strings (12 bytes each), filled transposed:
+    // the output's rows step through the source's columns
+    let chars: Vec<u8> = (0..18u32).flat_map(u32::to_le_bytes).collect();
+    let memory = Memory::new(
+        Arc::new(chars),
+        0,
+        vec![2, 3],
+        vec![36, 12],
+        dt("<U3"),
+        "".into(),
+    );
+    let source = Source::Memory(memory.unwrap());
+    let recipe = Recipe::of_source(source, vec![2, 3], vec![0, 0], vec![2, 3]);
+    let recipe = recipe.transpose(&[1, 0]).unwrap();
+    let mut out = vec![0u32; 18];
+    // SAFETY: `out` holds the 3x2 strings, aligned for their characters.
+    let dest = unsafe { Dest::new(out.as_mut_ptr().cast(), 72) };
+    let prepared = prepare(&recipe).unwrap();
+    assert!(prepared.run_alone(&dest, &super::fill::NoReaders).unwrap());
+    let string = |k: u32| 3 * k..3 * k + 3;
+    let expected: Vec<u32> = [0, 3, 1, 4, 2, 5].into_iter().flat_map(string).collect();
+    assert_eq!(out, expected);
 }

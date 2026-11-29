@@ -1,6 +1,7 @@
 //! A plan's outputs along a dimension and the members feeding them, as
 //! `chunk` and `concatenate` plan them and assembly reads them.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::along::Origin;
@@ -9,7 +10,7 @@ use crate::coords::exact_grid::ExactGrid;
 use crate::coords::float_grid::Linspace;
 use crate::error::Warning;
 use crate::relation::Family;
-use crate::relation::defs::{Bound, Terms};
+use crate::relation::defs::{Bound, RunRow, Terms};
 
 /// How conflicting attrs within an output are settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,9 +41,10 @@ impl Conflict {
 }
 
 /// How a plan's outputs are assembled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     /// Members laid end to end, labelled on their stretch's grid.
+    #[default]
     Chunk,
     /// Members joined as dascore's `concatenate_planned` joins them.
     Concat,
@@ -77,8 +79,10 @@ pub struct Output {
     pub family: Family,
     /// The relation row its partition's carried columns are read from.
     pub first: usize,
-    pub lo: Bound,
-    pub hi: Bound,
+    /// Its envelope; none where its members state no values along the
+    /// dimension, which only a concatenation plans.
+    pub lo: Option<Bound>,
+    pub hi: Option<Bound>,
     pub step: Option<Bound>,
     /// An exact grid's `(num, den, phase, len)` the envelope cannot state.
     pub grid: Option<Terms>,
@@ -91,6 +95,14 @@ pub struct Output {
     pub carried: Vec<bool>,
     /// Its one whole member's size.
     pub size: Option<i64>,
+    /// A concatenation's: the dimension is one its members lack.
+    pub new_dim: bool,
+    /// A concatenation's: the joined coordinate's segments, where it has
+    /// more than one.
+    pub runs: Vec<RunRow>,
+    /// A concatenation's: the identity of a dimension its members hold
+    /// without values, a lone member's own or a digest of those it joins.
+    pub key: Option<Arc<str>>,
 }
 
 /// One member: a slice of a relation row feeding an output.
@@ -175,6 +187,7 @@ pub struct Size {
 /// A plan of outputs along a dimension, as `chunk` and `concatenate` make one.
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
+    pub mode: Mode,
     /// The frame columns policed per partition, in frame order.
     pub policed: Vec<String>,
     /// The group attrs it partitions by.
@@ -209,5 +222,20 @@ impl Plan {
         }
         self.members = out;
         self
+    }
+
+    /// Each output's members, outputs and members in plan order.
+    pub fn members_by_output(&self) -> Vec<Vec<Member>> {
+        let at: HashMap<i64, usize> = self
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(j, o)| (o.id, j))
+            .collect();
+        let mut out = vec![vec![]; self.outputs.len()];
+        for m in &self.members {
+            out[at[&m.output]].push(m.clone());
+        }
+        out
     }
 }

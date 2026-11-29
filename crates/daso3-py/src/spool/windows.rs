@@ -3,7 +3,7 @@
 //! of one member per piece. The plan is built at once, and a failure kept
 //! until the pieces are first asked for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow_array::Array;
@@ -364,7 +364,7 @@ pub(super) fn layer(
     };
     let mut stale: HashSet<String> = stale.clone();
     stale.extend(over.trimmed(&s.get().residuals));
-    let outputs = derived::chunked(
+    let outputs = derived::outputs(
         (&rel, &parents),
         &plan,
         &name,
@@ -372,17 +372,9 @@ pub(super) fn layer(
         ranged.as_deref(),
         &token(),
         conflict,
-    );
-    let mut members = vec![vec![]; plan.outputs.len()];
-    let at: HashMap<i64, usize> = plan
-        .outputs
-        .iter()
-        .enumerate()
-        .map(|(j, o)| (o.id, j))
-        .collect();
-    for m in plan.members {
-        members[at[&m.output]].push(m);
-    }
+    )
+    .map_err(|e| to_py(py, e, None))?;
+    let members = plan.members_by_output();
     let source = Planned {
         plan: assemble::Planned {
             mode: Mode::Chunk,

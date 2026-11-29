@@ -11,7 +11,7 @@ use arrow_array::Array;
 
 use super::along::{self, Units};
 use super::cells::{Key, frame_columns, ngroup, values};
-use super::output::{Conflict, Member};
+use super::output::{Conflict, Member, Mode, Output, Plan};
 use super::report::group_names;
 use crate::error::{Category, Error, Kind, Result, Warning, escape};
 use crate::relation::defs::{Bound, RunRow};
@@ -29,44 +29,6 @@ pub struct Args<'a> {
     /// The runs rows hold apart from their definitions, by row: a
     /// re-plan's members hold their outputs'.
     pub runs: &'a HashMap<usize, Vec<RunRow>>,
-}
-
-/// One output of a concat plan.
-#[derive(Clone, Debug)]
-pub struct Output {
-    pub id: i64,
-    /// The family its rows hold the dimension in.
-    pub family: Option<Family>,
-    /// The relation row its carried columns are read from.
-    pub first: usize,
-    pub dims: Option<Arc<str>>,
-    /// The dimension is one the members lack.
-    pub new_dim: bool,
-    pub lo: Option<Bound>,
-    pub hi: Option<Bound>,
-    pub step: Option<Bound>,
-    pub units: Option<Arc<str>>,
-    pub dtype: Arc<str>,
-    pub carried: Vec<bool>,
-    /// Its members.
-    pub rows: Vec<usize>,
-    /// Each member's window: the row's envelope, which a row a selection
-    /// or an earlier plan cut keeps (`_modified`).
-    pub members: Vec<Member>,
-    /// The joined coordinate's segments, where it has more than one.
-    pub runs: Vec<RunRow>,
-    /// The identity of a dimension its members hold without values: a
-    /// lone member's own, or a digest of those it joins.
-    pub key: Option<Arc<str>>,
-}
-
-/// A concat plan.
-#[derive(Clone, Debug)]
-pub struct Plan {
-    pub family: Option<Family>,
-    pub policed: Vec<String>,
-    pub outputs: Vec<Output>,
-    pub warnings: Vec<Warning>,
 }
 
 /// Refuse a new dimension whose envelope columns attrs already name on a
@@ -160,12 +122,11 @@ pub fn plan(
         .collect();
     let mut read = along::read(rel, name, &cands.shown(name));
     let mut out = Plan {
-        family: read.family,
-        policed: vec![],
-        outputs: vec![],
-        warnings: vec![],
+        mode: Mode::Concat,
+        policed: super::chunk::policed(rel, cands, name),
+        group: group.clone(),
+        ..Default::default()
     };
-    out.policed = super::chunk::policed(rel, cands, name);
     if present.is_empty() {
         return Ok(out);
     }
@@ -352,10 +313,8 @@ pub fn plan(
             .rows
             .dims
             .is_valid(first)
-            .then(|| rel.rows.dims.value(first).to_string());
-        let new_dim = dims
-            .as_deref()
-            .is_some_and(|d| !d.split(',').any(|x| x == name));
+            .then(|| rel.rows.dims.value(first));
+        let new_dim = dims.is_some_and(|d| !d.split(',').any(|x| x == name));
         let held: Vec<along::Env> = rows.iter().filter_map(|&i| read.env[i]).collect();
         let (mut lo, mut hi) = (None, None);
         let text: Vec<Option<(Arc<str>, Arc<str>)>> =
@@ -380,18 +339,9 @@ pub fn plan(
         } else {
             None
         };
-        let dims = if new_dim {
-            lo = None;
-            hi = None;
-            step = None;
-            dims.map(|d| {
-                let mut parts: Vec<&str> = d.split(',').filter(|x| !x.is_empty()).collect();
-                parts.push(name);
-                Arc::from(parts.join(","))
-            })
-        } else {
-            dims.map(|d| Arc::from(d.as_str()))
-        };
+        if new_dim {
+            (lo, hi, step) = (None, None, None);
+        }
         let names: Vec<Arc<str>> = rows
             .iter()
             .map(|&i| {
@@ -428,24 +378,35 @@ pub fn plan(
         } else {
             None
         };
-        let members = rows
-            .iter()
-            .map(|&i| member(rel, &read, o as i64, i))
-            .collect();
+        // a lone member loaded whole states its size
+        let r = &rel.rows;
+        let size = match rows.as_slice() {
+            [one] => {
+                (r.data_size.is_valid(*one) && !r.forgot.value(*one) && !r.modified.value(*one))
+                    .then(|| r.data_size.value(*one))
+            }
+            _ => None,
+        };
+        let members = rows.iter().map(|&i| member(rel, &read, o as i64, i));
+        out.members.extend(members);
         out.outputs.push(Output {
             id: o as i64,
-            family: rows.iter().find_map(|&i| read.row_family[i]),
+            family: rows
+                .iter()
+                .find_map(|&i| read.row_family[i])
+                .unwrap_or(Family::Num),
             first,
-            dims,
-            new_dim,
             lo,
             hi,
             step,
-            units,
+            grid: None,
+            stretch: None,
             dtype,
+            coord_dtype: None,
+            units,
             carried: (0..out.policed.len()).map(|c| keeps[c][o]).collect(),
-            rows: rows.clone(),
-            members,
+            size,
+            new_dim,
             runs,
             key,
         });

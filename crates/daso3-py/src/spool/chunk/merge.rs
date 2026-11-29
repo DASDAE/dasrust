@@ -8,7 +8,7 @@ use daso3_core::assemble::{self, collapse};
 use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::derived;
-use daso3_core::plan::output::{Conflict, Member, Mode};
+use daso3_core::plan::output::{Conflict, Mode};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyRange, PyString, PyTuple};
 
@@ -236,7 +236,7 @@ pub fn spool_concatenate<'py>(
     let stale = over.trimmed(&s.get().residuals);
     let token = token();
     let parents = over.parents();
-    let outputs_rel = derived::concatenated(
+    let outputs_rel = derived::outputs(
         (&rel, &parents),
         &plan,
         &name,
@@ -246,7 +246,7 @@ pub fn spool_concatenate<'py>(
         conflict_kind,
     )
     .map_err(|e| to_py(py, e, None))?;
-    let members: Vec<Vec<Member>> = plan.outputs.iter().map(|o| o.members.clone()).collect();
+    let members = plan.members_by_output();
     let source = Planned {
         plan: assemble::Planned {
             mode: Mode::Concat,

@@ -2,7 +2,6 @@
 //! `build_chunk_plan` does, and the plan the engine makes of them; the
 //! merge plan `cut` makes the same way.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use daso3_core::assemble::{self, Merge, collapse};
@@ -12,7 +11,7 @@ use daso3_core::error::Result as PlanResult;
 use daso3_core::plan::along::{Origin, Units};
 use daso3_core::plan::chunk::{self, Args, Host, Length, PartInfo};
 use daso3_core::plan::derived;
-use daso3_core::plan::output::{self, Conflict, Member, Mode};
+use daso3_core::plan::output::{self, Conflict, Mode};
 use daso3_core::plan::report::{LabelKind, Tolerances};
 use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Relation;
@@ -26,7 +25,7 @@ use super::residuals::{erased, held};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, deferred, host, to_py_with, warn_with};
+use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
 use crate::py::Maybe;
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -514,7 +513,7 @@ pub fn plan_chunk<'py>(
     let token = token();
     let stale: std::collections::HashSet<String> = stale.into_iter().collect();
     let parents = over.parents();
-    let outputs_rel = derived::chunked(
+    let outputs_rel = derived::outputs(
         (&rel, &parents),
         &plan,
         &name,
@@ -522,17 +521,9 @@ pub fn plan_chunk<'py>(
         over.ranged.as_deref(),
         &token,
         conflict_kind,
-    );
-    let mut members: Vec<Vec<Member>> = vec![vec![]; plan.outputs.len()];
-    let index: HashMap<i64, usize> = plan
-        .outputs
-        .iter()
-        .enumerate()
-        .map(|(j, o)| (o.id, j))
-        .collect();
-    for m in &plan.members {
-        members[index[&m.output]].push(m.clone());
-    }
+    )
+    .map_err(|e| to_py(py, e, None))?;
+    let members = plan.members_by_output();
     let mut merge = merge_options(conflict_kind, &host);
     merge.fill = fill.as_ref().map(|f| erased(&f.value));
     let asked = diagnose.then(|| super::chunk_plan::Asked {

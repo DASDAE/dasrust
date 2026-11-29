@@ -11,6 +11,7 @@ use arrow_array::{Array, BooleanArray, Int64Array, PrimitiveArray, StringArray, 
 
 use crate::coords::float_grid::FloatTerms;
 use crate::coords::request::{Summary, summary_coord};
+use crate::plan::output::{Conflict, Member, Mode, Output, Plan, Stretch};
 use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
 use crate::relation::{Bounds, CoordCol, Family, Relation, Resolver, Rows, strings};
@@ -550,72 +551,133 @@ pub struct Row<'a> {
     pub size: Option<i64>,
 }
 
-/// A chunk plan's outputs as a relation: each output's planned dimension
-/// restated from its envelope and grid, its other dimensions and attrs
-/// carried from its partition's first row (`_output_records`).
-pub fn chunked(
+/// A plan's outputs as a relation (`_output_records`): each output's
+/// planned dimension restated from its envelope and grid, a new one by its
+/// length alone, one without values by the identity its members share; its
+/// other dimensions and attrs carried from its partition's first row. A
+/// concatenation's rider whose step passes an i64 is refused, as dascore's
+/// plan refuses it.
+pub fn outputs(
     (rel, parents): (&Relation, &Parents<'_>),
-    plan: &crate::plan::output::Plan,
+    plan: &Plan,
     name: &str,
     trimmed: &HashSet<String>,
     ranged: Option<&[bool]>,
     token: &str,
-    conflict: crate::plan::output::Conflict,
-) -> Relation {
+    conflict: Conflict,
+) -> crate::error::Result<Relation> {
+    let concat = plan.mode == Mode::Concat;
+    let members = plan.members_by_output();
+    let d = &rel.rows.dims;
     let rows: Vec<Row<'_>> = plan
         .outputs
         .iter()
-        .map(|o| {
-            let fits = o.grid.filter(|g| grid_fits(g, &o.lo, &o.hi));
-            let stated = Stated {
-                family: o.family,
-                dtype: o.coord_dtype.clone(),
-                units: o.units.clone(),
-                lo: Some(o.lo.clone()),
-                hi: Some(o.hi.clone()),
-                step: o.step.clone(),
-                key: None,
-                grid: fits,
-                float: None,
-            };
-            let d = &rel.rows.dims;
+        .zip(&members)
+        .map(|(o, held)| {
+            let dims = d.is_valid(o.first).then(|| d.value(o.first));
+            // a new dimension follows its members' own
+            let dims = dims.map(|d| match o.new_dim {
+                true => {
+                    let mut parts: Vec<&str> = d.split(',').filter(|x| !x.is_empty()).collect();
+                    parts.push(name);
+                    Arc::from(parts.join(","))
+                }
+                false => Arc::from(d),
+            });
             Row {
                 id: o.id,
                 first: o.first,
-                dims: d.is_valid(o.first).then(|| Arc::from(d.value(o.first))),
-                planned: Some(stated.def()),
+                dims,
+                planned: planned(o, held.len()),
                 carried: &o.carried,
                 dtype: o.dtype.clone(),
                 size: o.size,
             }
         })
         .collect();
-    let at: HashMap<i64, usize> = plan
-        .outputs
+    // a concatenation's member whose row a selection or an earlier plan cut
+    // reads its riders as cut
+    let read = |m: &Member| {
+        let modified = m.modified || (concat && rel.rows.modified.value(m.row));
+        fed_of(rel, m, modified, ranged)
+    };
+    let fed = members
         .iter()
-        .enumerate()
-        .map(|(j, o)| (o.id, j))
+        .map(|held| held.iter().map(read).collect())
         .collect();
-    let mut fed: Vec<Vec<crate::plan::aux::Fed>> = plan.outputs.iter().map(|_| vec![]).collect();
-    for m in &plan.members {
-        fed[at[&m.output]].push(fed_of(rel, m, m.modified, ranged));
-    }
+    // the first data units any member states (`build_concat_plan`)
+    let units = crate::plan::cells::values(rel, "data_units", false);
+    let data_units: Vec<Option<Arc<str>>> = members
+        .iter()
+        .map(|held| {
+            held.iter().find_map(|m| match &units[m.row] {
+                crate::plan::cells::Key::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+        })
+        .collect();
     let joined = Joined {
         fed,
-        concat: false,
+        concat,
         conflict,
-        data_units: None,
+        data_units: (concat && data_units.iter().any(Option::is_some)).then_some(data_units),
         parents,
         filled: plan.fill.then(|| fill_held(plan)),
     };
-    // only a concatenation joins riders end to end
-    restate(rel, &plan.policed, &rows, name, trimmed, token, joined).0
+    match restate(rel, &plan.policed, &rows, name, trimmed, token, joined) {
+        (out, None) => Ok(out),
+        (_, Some(refused)) => Err(refused),
+    }
+}
+
+/// The definition an output of `members` members states its planned
+/// dimension by.
+fn planned(o: &Output, members: usize) -> Option<Def> {
+    if o.new_dim {
+        let blank = crate::coords::build::from_shape(
+            vec![members],
+            crate::coords::build::Range::default(),
+            None,
+            None,
+        );
+        let key = blank
+            .ok()
+            .and_then(|c| c.data_id().ok())
+            .map(|id| Arc::from(format!("fp:{id}")));
+        return Stated::bare(key, None);
+    }
+    let (Some(lo), Some(hi)) = (&o.lo, &o.hi) else {
+        return Stated::bare(o.key.clone(), o.units.clone());
+    };
+    let stated = Stated {
+        family: o.family,
+        dtype: o.coord_dtype.clone(),
+        units: o.units.clone(),
+        lo: Some(lo.clone()),
+        hi: Some(hi.clone()),
+        step: o.step.clone(),
+        key: None,
+        grid: o.grid.filter(|g| grid_fits(g, lo, hi)),
+        float: None,
+    };
+    let mut def = stated.def();
+    if !o.runs.is_empty() {
+        def.exact = false;
+        def.step = None;
+        def.terms = None;
+        def.run_count = Some(o.runs.len() as i64);
+        def.runs = o.runs.clone();
+        def.key = Arc::from(format!(
+            "sum:{}",
+            digest(&[format!("{:?}", (&def.min, &def.max, &def.runs, &def.units)).as_bytes()])
+        ));
+    }
+    Some(def)
 }
 
 /// Each output of a fill: the samples its members hold (none in a gap),
 /// and its size, its slice of the stretch's grid (`_fill_held`).
-fn fill_held(plan: &crate::plan::output::Plan) -> Vec<(f64, f64)> {
-    use crate::plan::output::Stretch;
+fn fill_held(plan: &Plan) -> Vec<(f64, f64)> {
     let at: HashMap<i64, usize> = plan
         .outputs
         .iter()
@@ -646,7 +708,10 @@ fn fill_held(plan: &crate::plan::output::Plan) -> Vec<(f64, f64)> {
         let j = at[&m.output];
         let o = &plan.outputs[j];
         use super::concat::{max_bound, min_bound};
-        let (low, high) = (max_bound(&m.lo, &o.lo), min_bound(&m.hi, &o.hi));
+        let (Some(lo), Some(hi)) = (&o.lo, &o.hi) else {
+            continue;
+        };
+        let (low, high) = (max_bound(&m.lo, lo), min_bound(&m.hi, hi));
         let step = m.step.as_ref().map_or(f64::NAN, |s| num(s).abs());
         let width = span(&low, &high);
         if width >= 0.0 {
@@ -662,7 +727,7 @@ fn fill_held(plan: &crate::plan::output::Plan) -> Vec<(f64, f64)> {
 /// (`_trim_to_member_windows`).
 fn fed_of(
     rel: &Relation,
-    m: &crate::plan::output::Member,
+    m: &Member,
     modified: bool,
     ranged: Option<&[bool]>,
 ) -> crate::plan::aux::Fed {
@@ -676,130 +741,13 @@ fn fed_of(
     }
 }
 
-/// A concat plan's outputs as a relation: the joined dimension stated from
-/// its members' envelope and segments, a new one by its length alone; a
-/// rider's step past an i64 refused, as dascore's plan refuses it.
-pub fn concatenated(
-    (rel, parents): (&Relation, &Parents<'_>),
-    plan: &crate::plan::concat::Plan,
-    name: &str,
-    trimmed: &HashSet<String>,
-    ranged: Option<&[bool]>,
-    token: &str,
-    conflict: crate::plan::output::Conflict,
-) -> crate::error::Result<Relation> {
-    let rows: Vec<Row<'_>> = plan
-        .outputs
-        .iter()
-        .map(|o| {
-            let planned = if o.new_dim {
-                let length = o.rows.len();
-                let blank = crate::coords::build::from_shape(
-                    vec![length],
-                    crate::coords::build::Range::default(),
-                    None,
-                    None,
-                );
-                let key = blank
-                    .ok()
-                    .and_then(|c| c.data_id().ok())
-                    .map(|id| Arc::from(format!("fp:{id}")));
-                Stated::bare(key, None)
-            } else if o.lo.is_none() {
-                Stated::bare(o.key.clone(), o.units.clone())
-            } else {
-                let stated = Stated {
-                    family: o.family.unwrap_or(Family::Num),
-                    dtype: None,
-                    units: o.units.clone(),
-                    lo: o.lo.clone(),
-                    hi: o.hi.clone(),
-                    step: o.step.clone(),
-                    key: None,
-                    grid: None,
-                    float: None,
-                };
-                let mut def = stated.def();
-                if !o.runs.is_empty() {
-                    def.exact = false;
-                    def.step = None;
-                    def.terms = None;
-                    def.run_count = Some(o.runs.len() as i64);
-                    def.runs = o.runs.clone();
-                    def.key = Arc::from(format!(
-                        "sum:{}",
-                        digest(&[
-                            format!("{:?}", (&def.min, &def.max, &def.runs, &def.units)).as_bytes()
-                        ])
-                    ));
-                }
-                Some(def)
-            };
-            let size = match o.rows.as_slice() {
-                [one] => {
-                    let r = &rel.rows;
-                    (r.data_size.is_valid(*one) && !r.forgot.value(*one) && !r.modified.value(*one))
-                        .then(|| r.data_size.value(*one))
-                }
-                _ => None,
-            };
-            Row {
-                id: o.id,
-                first: o.first,
-                dims: o.dims.clone(),
-                planned,
-                carried: &o.carried,
-                dtype: o.dtype.clone(),
-                size,
-            }
-        })
-        .collect();
-    let fed = plan
-        .outputs
-        .iter()
-        .map(|o| {
-            o.members
-                .iter()
-                .map(|m| {
-                    let modified = m.modified || rel.rows.modified.value(m.row);
-                    fed_of(rel, m, modified, ranged)
-                })
-                .collect()
-        })
-        .collect();
-    // the first data units any member states (`build_concat_plan`)
-    let units = crate::plan::cells::values(rel, "data_units", false);
-    let data_units: Vec<Option<Arc<str>>> = plan
-        .outputs
-        .iter()
-        .map(|o| {
-            o.rows.iter().find_map(|&i| match &units[i] {
-                crate::plan::cells::Key::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-        })
-        .collect();
-    let joined = Joined {
-        fed,
-        concat: true,
-        conflict,
-        data_units: data_units.iter().any(Option::is_some).then_some(data_units),
-        parents,
-        filled: None,
-    };
-    match restate(rel, &plan.policed, &rows, name, trimmed, token, joined) {
-        (out, None) => Ok(out),
-        (_, Some(refused)) => Err(refused),
-    }
-}
-
 /// How a plan joined its members, for describing what they hold off
 /// their dimensions.
 struct Joined<'a> {
     /// Each output's members.
     fed: Vec<Vec<crate::plan::aux::Fed>>,
     concat: bool,
-    conflict: crate::plan::output::Conflict,
+    conflict: Conflict,
     /// Each output's data units, where the plan restates them.
     data_units: Option<Vec<Option<Arc<str>>>>,
     parents: &'a Parents<'a>,

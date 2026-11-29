@@ -679,8 +679,8 @@ fn plan_as<T: Label>(
             id,
             family,
             first: items[first_rows[p]].pos,
-            lo: bound(planned.out_start[j], time),
-            hi: bound(planned.out_stop[j], time),
+            lo: Some(bound(planned.out_start[j], time)),
+            hi: Some(bound(planned.out_stop[j], time)),
             step,
             grid: exact,
             stretch,
@@ -689,6 +689,9 @@ fn plan_as<T: Label>(
             units: units_of(p),
             carried: (0..policed.len()).map(|c| keeps[c][p]).collect(),
             size: None,
+            new_dim: false,
+            runs: vec![],
+            key: None,
         });
     }
     for m in 0..planned.m_out.len() {

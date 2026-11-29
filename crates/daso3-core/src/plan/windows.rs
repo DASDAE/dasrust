@@ -174,8 +174,8 @@ pub fn plan(
             id: k as i64,
             family: held.map_or(Family::Num, |c| c.family),
             first: k,
-            lo: lo.clone(),
-            hi: hi.clone(),
+            lo: Some(lo.clone()),
+            hi: Some(hi.clone()),
             step: step.clone(),
             grid: None,
             stretch: None,
@@ -185,6 +185,9 @@ pub fn plan(
             carried: carried.clone(),
             size: (!modified && r.data_size.is_valid(k) && !r.forgot.value(k))
                 .then(|| r.data_size.value(k)),
+            new_dim: false,
+            runs: vec![],
+            key: None,
         });
         out.members.push(Member {
             output: k as i64,

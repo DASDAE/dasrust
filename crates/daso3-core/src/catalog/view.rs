@@ -358,6 +358,22 @@ impl View {
         Ok(self.matched.get_or_init(|| rel).clone())
     }
 
+    /// Whether the view's rows, moved as a table, lose what it presents
+    /// (a union part's `lossy`): its selections or sort, or a default order
+    /// its sources' order differs from.
+    pub fn lossy(&self) -> Result<bool> {
+        if !self.spec.log.is_empty() || self.spec.order.is_some() {
+            return Ok(true);
+        }
+        if self.base.default_order().is_none() {
+            return Ok(false);
+        }
+        let rel = self.matched()?;
+        let ids = &rel.rows.patch_row;
+        let sources = rel.in_source_order().into_iter().map(|i| ids.value(i));
+        Ok(sources.ne(ids.values().iter().copied()))
+    }
+
     /// The rows the view presents: the matches with the log replayed.
     pub fn realized(&self) -> Result<Arc<Relation>> {
         if let Some(out) = self.realized.get() {
@@ -839,5 +855,60 @@ impl Step {
                 matches!((lo, hi), (Some(lo), Some(hi)) if hi - lo < *step as i128)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relation::codec::tests::numeric;
+
+    /// A memory base whose rows present by `x`, as an index's by time.
+    struct Sorted(Memory);
+
+    impl Base for Sorted {
+        fn meta(&self) -> Result<Meta> {
+            self.0.meta()
+        }
+
+        fn candidates(&self, preds: &[Pred], ids: Option<&[i64]>) -> Result<Relation> {
+            self.0.candidates(preds, ids)
+        }
+
+        fn variants(&self) -> Result<Variants> {
+            self.0.variants()
+        }
+
+        fn default_order(&self) -> Option<Order> {
+            Some(Order::Coord("x".into(), true))
+        }
+
+        fn holds_runs(&self) -> Result<bool> {
+            self.0.holds_runs()
+        }
+    }
+
+    /// Three rows along `x`, their sources in the order given.
+    fn rows(ordinals: [i64; 3]) -> Relation {
+        numeric(&[
+            (1, ordinals[0], &[("x", 0.0, 1.0, 1.0, 2)]),
+            (2, ordinals[1], &[("x", 2.0, 3.0, 1.0, 2)]),
+            (3, ordinals[2], &[("x", 4.0, 5.0, 1.0, 2)]),
+        ])
+    }
+
+    #[test]
+    fn a_table_loses_a_sort_or_a_presentation_its_sources_do_not_follow() {
+        let view = |base: Arc<dyn Base>, spec| View::new(base, spec).lossy().unwrap();
+        let memory = || Arc::new(Memory::of(rows([0, 1, 2])));
+        assert!(!view(memory(), Spec::default()));
+        let sort = Spec {
+            order: Some(Order::Coord("x".into(), false)),
+            ..Spec::default()
+        };
+        assert!(view(memory(), sort));
+        let sorted = |o| Arc::new(Sorted(Memory::of(rows(o))));
+        assert!(!view(sorted([0, 1, 2]), Spec::default()));
+        assert!(view(sorted([2, 0, 1]), Spec::default()));
     }
 }

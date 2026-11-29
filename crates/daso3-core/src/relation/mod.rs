@@ -205,6 +205,13 @@ impl Relation {
         out
     }
 
+    /// The rows in their sources' order: by ordinal, then id.
+    pub fn in_source_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.len()).collect();
+        order.sort_by_key(|&i| (self.rows.ordinal.value(i), self.rows.patch_row.value(i)));
+        order
+    }
+
     /// Each row's position by its id.
     pub fn positions(&self) -> rustc_hash::FxHashMap<i64, usize> {
         self.rows
@@ -255,5 +262,17 @@ impl Texts {
         let made: Arc<str> = Arc::from(s);
         self.0.insert(made.clone());
         made
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::relation::codec::tests::{Held, numeric};
+
+    #[test]
+    fn source_order_is_by_ordinal_then_id() {
+        let x: &[Held<'_>] = &[("x", 0.0, 1.0, 1.0, 2)];
+        let rel = numeric(&[(5, 2, x), (3, 0, x), (4, 2, x), (9, 1, x)]);
+        assert_eq!(rel.in_source_order(), [1, 3, 2, 0]);
     }
 }

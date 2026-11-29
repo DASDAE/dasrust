@@ -65,26 +65,6 @@ pub fn token() -> String {
     daso3_core::values::ids::digest(&[&seed.to_le_bytes()])[..16].to_string()
 }
 
-/// Whether a table transfer of the view loses what it presents: its
-/// selections or sort, or a default order its sources' order differs from.
-fn lossy(py: Python<'_>, s: &State) -> PyResult<bool> {
-    let spec = &s.view.spec;
-    if !spec.log.is_empty() || spec.order.is_some() {
-        return Ok(true);
-    }
-    if s.view.base.default_order().is_none() {
-        return Ok(false);
-    }
-    let rel = s.engine(py, |v| v.matched())?;
-    let ids = &rel.rows.patch_row;
-    let mut by_ordinal: Vec<usize> = (0..rel.len()).collect();
-    by_ordinal.sort_by_key(|&i| (rel.rows.ordinal.value(i), ids.value(i)));
-    Ok(by_ordinal
-        .iter()
-        .map(|&i| ids.value(i))
-        .ne(ids.values().iter().copied()))
-}
-
 /// One part as a union takes it: its rows there, the rows it loads, the
 /// folder its paths are under, and the decode each file it reads is read
 /// under.
@@ -95,7 +75,7 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
     let state = s.get();
     state.check(py)?;
     // a view, or a spool baked into one, moves the rows its frame presents
-    let lossy = lossy(py, state)?;
+    let lossy = state.engine(py, |v| v.lossy())?;
     let rel = match state.is_view() || lossy {
         false => state.engine(py, |v| v.realized())?,
         true => state.framed_rows(py)?,
@@ -109,9 +89,7 @@ fn part_of<'py>(py: Python<'py>, s: &Bound<'py, State>) -> PyResult<Taken<'py>> 
         return Ok((restated, rel, None, PyDict::new(py)));
     }
     // a table moves in its sources' order
-    let mut order: Vec<usize> = (0..rel.len()).collect();
-    order.sort_by_key(|&i| (rel.rows.ordinal.value(i), rel.rows.patch_row.value(i)));
-    let rows = Arc::new(rel.take(&order));
+    let rows = Arc::new(rel.take(&rel.in_source_order()));
     let root = root_of(state);
     let held = decodes(py, state, &rows, root.as_deref())?;
     Ok(((*rows).clone(), rows, root, held))
@@ -569,7 +547,7 @@ fn row_loads<'py>(
             let (part, rows) = &u.parts[origin.part];
             let part = part.get();
             // a part entering as a plan of its rows loads them as they are
-            let lossy = lossy(py, part)?;
+            let lossy = part.engine(py, |v| v.lossy())?;
             let source = match lossy {
                 true => {
                     let presented = part.engine(py, |v| v.realized())?;

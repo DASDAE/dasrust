@@ -689,6 +689,93 @@ pub(crate) mod tests {
         }
     }
 
+    /// A numeric coordinate as `numeric` holds it: `(name, min, max, step,
+    /// length)`.
+    pub(crate) type Held<'a> = (&'a str, f64, f64, f64, i64);
+
+    /// Rows of numeric file patches, each coordinate its own dimension:
+    /// per row its id, its ordinal and each coordinate it holds.
+    pub(crate) fn numeric(rows: &[(i64, i64, &[Held<'_>])]) -> Relation {
+        let mut names: Vec<&str> = vec![];
+        for (_, _, held) in rows {
+            for c in held.iter() {
+                if !names.contains(&c.0) {
+                    names.push(c.0);
+                }
+            }
+        }
+        let mut defs = Defs::default();
+        let mut codes: Vec<Vec<Option<u32>>> = vec![vec![]; names.len()];
+        for (k, (_, _, held)) in rows.iter().enumerate() {
+            for (n, name) in names.iter().enumerate() {
+                let code = held
+                    .iter()
+                    .find(|c| c.0 == *name)
+                    .map(|&(_, lo, hi, step, len)| {
+                        defs.code(Def {
+                            key: Arc::from(format!("sum:{name}{k}").as_str()),
+                            family: Family::Num,
+                            dtype: Some(Arc::from("float64")),
+                            len: Some(len),
+                            units: None,
+                            exact: true,
+                            min: Some(Bound::Num(lo)),
+                            max: Some(Bound::Num(hi)),
+                            step: Some(Bound::Num(step)),
+                            terms: None,
+                            float: None,
+                            run_count: Some(1),
+                            runs: vec![],
+                        })
+                    });
+                codes[n].push(code);
+            }
+        }
+        let coords = names
+            .iter()
+            .zip(codes)
+            .map(|(&name, code)| {
+                let on = |c: &Option<u32>| c.map(|_| Arc::from(name));
+                let dims = code.iter().map(on).collect();
+                let dtypes = code
+                    .iter()
+                    .map(|c| c.map(|_| Arc::from("float64")))
+                    .collect();
+                CoordCol::of_defs(Arc::from(name), Family::Num, code, dims, dtypes, &defs)
+            })
+            .collect();
+        let n = rows.len();
+        let dims: Vec<String> = rows
+            .iter()
+            .map(|(_, _, held)| held.iter().map(|c| c.0).collect::<Vec<_>>().join(","))
+            .collect();
+        let rows = Rows {
+            patch_row: Int64Array::from(rows.iter().map(|r| r.0).collect::<Vec<_>>()),
+            resolver: PrimitiveArray::<UInt8Type>::from(vec![Resolver::File as u8; n]),
+            ordinal: Int64Array::from(rows.iter().map(|r| r.1).collect::<Vec<_>>()),
+            source_path: StringArray::from_iter_values(rows.iter().map(|r| format!("f{}.h5", r.0))),
+            source_format: StringArray::from(vec!["DASDAE"; n]),
+            source_version: StringArray::from(vec!["1"; n]),
+            source_patch_key: StringArray::from(vec![""; n]),
+            mtime_ns: Int64Array::from(vec![Some(0); n]),
+            size_bytes: Int64Array::from(vec![Some(0); n]),
+            dims: StringArray::from_iter_values(dims),
+            dtype: StringArray::from(vec!["f4"; n]),
+            data_size: Int64Array::from(vec![Some(0); n]),
+            modified: BooleanArray::from(vec![false; n]),
+            forgot: BooleanArray::from(vec![false; n]),
+            emptied: BooleanArray::from(vec![false; n]),
+            attrs_complete: BooleanArray::from(vec![true; n]),
+        };
+        Relation {
+            rows,
+            coords,
+            attrs: vec![],
+            defs: Arc::new(defs),
+            side: Arc::new(Side::default()),
+        }
+    }
+
     #[test]
     fn round_trip_keeps_rows_defs_and_side() {
         let rel = sample();

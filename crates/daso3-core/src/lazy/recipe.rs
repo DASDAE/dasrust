@@ -8,8 +8,8 @@ use super::block::{Block, Member, NEW_AXIS};
 use super::identity;
 use super::members::{Edge, Members, Part};
 use super::source::Source;
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Kind, Result};
+use crate::values::CoordDType;
 
 /// One output axis of a view: an axis of the base, or one inserted, of
 /// length 1 or (sliced away) 0.

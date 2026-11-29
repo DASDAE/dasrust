@@ -7,11 +7,11 @@ use std::sync::Arc;
 use crate::coords::Coord;
 use crate::coords::build::{self, Range, Snap};
 use crate::coords::index::{self, Slice, Span, stored_shaped};
-use crate::coords::numeric::{CoordDType, NumericCoord, opaque};
+use crate::coords::numeric::{NumericCoord, opaque};
 use crate::coords::string::StringCoord;
 use crate::error::{Error, Kind, Result};
 use crate::manager::{CoordManager, Entry};
-use crate::values::{DType, Store};
+use crate::values::{CoordDType, DType, Store};
 
 /// A positional key on one axis, as `positional_indexer` leaves it.
 #[derive(Clone, Debug, PartialEq)]

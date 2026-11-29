@@ -8,8 +8,8 @@ use std::sync::Arc;
 use super::block::{Block, Member};
 use super::chunk::{Chunk, OUT_START, OUT_STOP};
 use super::source::Source;
-use crate::coords::numeric::CoordDType;
 use crate::error::Result;
+use crate::values::CoordDType;
 
 /// How a part's members are moved along one axis: by `shift`, then
 /// clipped to `clip`.

@@ -10,11 +10,10 @@ use super::header::{datetime64, items, need, text_of};
 use super::{Kernel, dtype_of, layout_of, manager, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined};
 use crate::manager::CoordManager;
-use crate::values::{Num, TimeTy};
+use crate::values::{CoordDType, Num, TimeTy};
 
 const DAS_DATA: &str = "/Acoustic";
 const RFS_DATA: &str = "/data";

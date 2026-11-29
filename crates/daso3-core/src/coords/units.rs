@@ -7,12 +7,12 @@ use std::sync::Arc;
 use crate::coords::blank::Blank;
 use crate::coords::build::{Range, Step, frac_text, range_run};
 use crate::coords::index::stored_shaped;
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::window::Window;
 use crate::err;
 use crate::error::Result;
-use crate::values::{Column, DType, Num};
+use crate::values::{Column, CoordDType, DType, Num};
 
 /// What one run needs converted.
 pub enum Piece {

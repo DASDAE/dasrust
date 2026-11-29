@@ -26,7 +26,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::coords::Coord;
-use crate::coords::numeric::CoordDType;
 use crate::coords::string::StringCoord;
 use crate::io::file::read_exact_at;
 use crate::io::h5::{self, Decline, Elem, File, Obj, Result, declined, read};
@@ -35,7 +34,7 @@ use crate::lazy::source::{Identity, Layout, Stat, Stored, identity_of_open, stat
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
 use crate::pool::locked;
-use crate::values::{DType, Store};
+use crate::values::{CoordDType, DType, Store};
 use found::{Ctx, Found};
 
 /// A format the engine reads natively.

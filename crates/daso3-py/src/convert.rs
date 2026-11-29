@@ -5,11 +5,10 @@ use std::any::Any;
 use std::sync::Arc;
 
 use daso3_core::coords::build::Step;
-use daso3_core::coords::numeric::CoordDType;
 use daso3_core::error::Error;
 use daso3_core::values::column::owned_buffer;
 use daso3_core::values::store::Held;
-use daso3_core::values::{Column, DType, Frac, Num, Opaque, Store};
+use daso3_core::values::{Column, CoordDType, DType, Frac, Num, Opaque, Store};
 use numpy::npyffi::{NpyTypes, PY_ARRAY_API, get_type_object};
 use numpy::{PyArrayDescr, PyArrayDescrMethods, PyUntypedArray, PyUntypedArrayMethods};
 use pyo3::IntoPyObjectExt;

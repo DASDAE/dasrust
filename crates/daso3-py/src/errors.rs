@@ -12,7 +12,7 @@ use pyo3::types::{PyDict, PySet, PyString, PyTuple, PyType};
 
 use crate::convert::{dtype_out, num_out};
 use crate::py::obj;
-use daso3_core::coords::numeric::CoordDType;
+use daso3_core::values::CoordDType;
 
 static PREFIXES: PyOnceLock<Py<PyTuple>> = PyOnceLock::new();
 

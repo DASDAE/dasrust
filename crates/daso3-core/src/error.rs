@@ -61,7 +61,7 @@ pub enum Arg {
     /// `set(first) - set(second)`, in the order it iterates them.
     Difference(Vec<String>, Vec<String>),
     /// Several dtypes, byte order kept, printed as the Python set of them.
-    CoordDTypes(Vec<crate::coords::numeric::CoordDType>),
+    CoordDTypes(Vec<crate::values::CoordDType>),
     /// The coordinate the failing call was made on, printed as its repr.
     This,
     /// Another coordinate, printed as its repr.

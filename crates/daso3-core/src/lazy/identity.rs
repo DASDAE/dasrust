@@ -12,10 +12,9 @@ use std::collections::HashMap;
 
 use super::block::{Block, NEW_AXIS};
 use super::source::{Memory, Source};
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
 use crate::values::ids::{Json, h, hash_array, raw_digest};
-use crate::values::{DType, Num};
+use crate::values::{CoordDType, DType, Num};
 
 /// The version of the byte layout the digest is taken over.
 const DIGEST_LAYOUT: i64 = 3;

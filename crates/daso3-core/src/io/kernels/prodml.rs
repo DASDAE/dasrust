@@ -15,11 +15,10 @@ use super::{Kernel, child, dtype_of, layout_of, manager, members};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::coords::index::{self, Slice};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
 use crate::manager::CoordManager;
-use crate::values::{Column, Num, Store, TimeTy, TimeUnit};
+use crate::values::{Column, CoordDType, Num, Store, TimeTy, TimeUnit};
 
 const ROOT_ATTRS: &[(&str, &str)] = &[
     ("PulseWidth", "pulse_width"),

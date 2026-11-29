@@ -13,11 +13,10 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, Named, Patch, Payl
 use super::header::unpack;
 use super::{Kernel, child, dtype_of, layout_of, manager, members, read_numbers};
 use crate::coords::Coord;
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::h5simple::{DATA, FORMAT_ATTRS, TIME};
 use crate::io::h5::{Decline, File, Obj, Result, Value, declined, read};
-use crate::values::Column;
+use crate::values::{Column, CoordDType};
 
 /// `DEFAULT_ATTRS`: PyTables' own root attrs.
 const DEFAULT_ATTRS: &[&str] = &["CLASS", "PYTABLES_FORMAT_VERSION", "TITLE", "VERSION"];

@@ -7,12 +7,12 @@ use crate::coords::blank::Blank;
 use crate::coords::build::{
     self, Range, Snap, Step, diffs, grid_holds, range_run, too_many_segments,
 };
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::window::Window;
 use crate::err;
 use crate::error::{Error, Result};
-use crate::values::{Column, Num, Store};
+use crate::values::{Column, CoordDType, Num, Store};
 
 /// A Python `range`: `start, start + step, ...` short of `stop`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -17,7 +17,6 @@ use super::{Kernel, layout_of};
 use crate::coords::Coord;
 use crate::coords::build::{self, Range, Step};
 use crate::coords::float_grid::FloatGrid;
-use crate::coords::numeric::CoordDType;
 use crate::coords::request::{self, Data, Held, Request};
 use crate::coords::run::Run;
 use crate::coords::stored;
@@ -25,7 +24,7 @@ use crate::io::h5::{self, Attrs, Decline, Elem, File, Obj, Result, Value, declin
 use crate::lazy::source::Layout;
 use crate::manager::CoordManager;
 use crate::manager::build::{Form, Input, get_coord_manager};
-use crate::values::{DType, Num, NumTy, Store, TimeTy};
+use crate::values::{CoordDType, DType, Num, NumTy, Store, TimeTy};
 
 const SEPARATE: &str = "__attrs_coords_separate__";
 const COORD: &str = "_coord_";

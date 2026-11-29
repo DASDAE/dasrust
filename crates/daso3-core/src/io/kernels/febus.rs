@@ -14,11 +14,10 @@ use super::header::{self, float_of, items, need, text_of};
 use super::{Kernel, child, dtype_of, keyed_window, manager, members, read_numbers};
 use crate::coords::Coord;
 use crate::coords::build::{self, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::h5::{Attrs, Decline, File, Obj, Result, Value, declined, read};
 use crate::values::reduce::{mean, tukey_fence};
-use crate::values::{Column, FloatTy, Frac, Num, TimeTy};
+use crate::values::{Column, CoordDType, FloatTy, Frac, Num, TimeTy};
 
 /// The values of a numeric attribute array (or scalar), in C order;
 /// declined for float32, whose arithmetic numpy keeps in float32.

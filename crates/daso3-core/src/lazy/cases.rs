@@ -7,8 +7,7 @@ use std::sync::Arc;
 use super::block::{Block, Member, NEW_AXIS};
 use super::recipe::Recipe;
 use super::source::{Constant, Memory, OnChange, Source, Stored};
-use crate::coords::numeric::CoordDType;
-use crate::values::{DType, Num};
+use crate::values::{CoordDType, DType, Num};
 
 /// SplitMix64: seeded, so every failure names its case.
 pub struct Rng(pub u64);

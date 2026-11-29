@@ -9,11 +9,10 @@ use super::found::{Constant, Ctx, Field, Fields, Found, Make, NameSet, Named, Pa
 use super::header::{days_from_civil, py_space};
 use super::{Kernel, manager};
 use crate::coords::build::{self, Range, Step};
-use crate::coords::numeric::CoordDType;
 use crate::coords::stored::step_from_rate;
 use crate::io::bytes::{self, Block, Cursor, Order};
 use crate::io::h5::{Decline, File, Result, declined};
-use crate::values::{DType, FloatTy, IntTy, Num};
+use crate::values::{CoordDType, DType, FloatTy, IntTy, Num};
 
 /// The bytes of a segment's lead-in.
 pub const LEAD_IN: usize = 28;

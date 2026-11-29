@@ -8,12 +8,12 @@ use std::sync::Arc;
 use crate::coords::build::{self, Range, Snap, Step};
 use crate::coords::float_grid::FloatTerms;
 use crate::coords::index::{self, Slice};
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::coords::string::StringCoord;
 use crate::coords::{Coord, change, concat};
 use crate::error::{Arg, Error, Kind, Result};
-use crate::values::{DType, Frac, Num, NumTy, Store, TimeTy};
+use crate::values::{CoordDType, DType, Frac, Num, NumTy, Store, TimeTy};
 
 /// What `data=` or `values=` held.
 #[derive(Clone)]

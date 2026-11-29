@@ -7,8 +7,8 @@ use super::block::{Block, Member, NEW_AXIS};
 use super::chunk::Chunk;
 use super::members::{Members, Part, every_axis};
 use super::recipe::Recipe;
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
+use crate::values::CoordDType;
 use crate::values::text::py_ints;
 
 /// An array of fewer members than this joins by copying them; a larger

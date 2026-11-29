@@ -9,7 +9,7 @@ use num_traits::AsPrimitive;
 use crate::coords::change;
 use crate::coords::exact_grid::{ExactGrid, to_tick};
 use crate::coords::float_grid::FloatGrid;
-use crate::coords::numeric::{CoordDType, NumericCoord, strictly_monotonic};
+use crate::coords::numeric::{NumericCoord, strictly_monotonic};
 use crate::coords::query::is_close;
 use crate::coords::run::Run;
 use crate::err;
@@ -20,7 +20,9 @@ use crate::values::exact::py_round;
 use crate::values::num::subtract;
 use crate::values::tolerance::NS_PER_S;
 use crate::values::tolerance::{GRID_RTOL, GRID_ULPS};
-use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumError, NumTy, Store, TimeTy};
+use crate::values::{
+    Column, CoordDType, DType, FloatTy, Frac, IntTy, Num, NumError, NumTy, Store, TimeTy,
+};
 
 /// A step as get_coord takes it: a number, or an exact fraction, given as
 /// a `Fraction` or as a `(numerator, denominator)` tuple (which a blank

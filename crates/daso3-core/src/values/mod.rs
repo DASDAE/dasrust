@@ -14,7 +14,7 @@ pub mod text;
 pub mod tolerance;
 
 pub use column::Column;
-pub use dtype::{DType, FloatTy, IntTy, NumTy, Opaque, Prim, TimeTy, TimeUnit};
+pub use dtype::{CoordDType, DType, FloatTy, IntTy, NumTy, Opaque, Prim, TimeTy, TimeUnit};
 pub use exact::Frac;
 pub use num::{NAT, Num, NumError};
 pub use store::Store;

@@ -6,9 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use crate::coords::numeric::CoordDType;
 use crate::error::{Error, Result};
-use crate::values::Num;
+use crate::values::{CoordDType, Num};
 
 /// A file's modification time and size, as `os.stat` gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

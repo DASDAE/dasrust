@@ -2,8 +2,7 @@
 //! engine makes itself, exactly as numpy's `astype` makes them, and which
 //! treat every sample alike, so abutting windows may be read as one.
 
-use crate::coords::numeric::CoordDType;
-use crate::values::{FloatTy, Num, Prim};
+use crate::values::{CoordDType, FloatTy, Num, Prim};
 
 /// Whether a conversion treats every sample alike however many it sees:
 /// numeric kinds, and `np.can_cast(from, to, "same_kind")`.

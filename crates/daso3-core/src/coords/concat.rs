@@ -5,11 +5,11 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::coords::numeric::{CoordDType, NumericCoord};
+use crate::coords::numeric::NumericCoord;
 use crate::coords::run::Run;
 use crate::err;
 use crate::error::{Arg, Error, Kind, Result};
-use crate::values::{DType, Store};
+use crate::values::{CoordDType, DType, Store};
 
 /// One coordinate of the inputs' runs, ordered by their envelopes. The
 /// inputs are numeric, not degenerate, and already carry the units asked for.

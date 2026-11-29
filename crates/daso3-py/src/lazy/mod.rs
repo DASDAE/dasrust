@@ -10,7 +10,7 @@ mod memory;
 pub use array::{LazyArray, LazyPieces, lazy_concat, lazy_filled, lazy_held, lazy_reads};
 pub use host::{fill_running, filled_with};
 
-use daso3_core::coords::numeric::CoordDType;
+use daso3_core::values::CoordDType;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 

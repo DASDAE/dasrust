@@ -254,10 +254,7 @@ fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Res
             vec![],
         )
     })?;
-    let store = Arc::new(stored(
-        &column,
-        &crate::coords::numeric::CoordDType::native(dtype),
-    ));
+    let store = Arc::new(stored(&column, &crate::values::CoordDType::native(dtype)));
     let out = build::from_data(store, None, Snap::Exact, e.units.clone(), None, limit)?;
     Ok(Coord::Numeric(out))
 }

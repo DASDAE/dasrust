@@ -8,7 +8,7 @@ use super::block::Block;
 use super::cast::{Plan, constant_bytes};
 use super::fill::Readers;
 use super::source::Source;
-use crate::coords::numeric::CoordDType;
+use crate::values::CoordDType;
 
 /// The output is cut into bands of about this many bytes of native work,
 /// so a large fill runs on several threads, each writing one stretch of

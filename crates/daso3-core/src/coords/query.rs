@@ -602,7 +602,7 @@ pub fn intersect(a: &Column, b: &Column) -> Column {
 mod tests {
     use super::*;
     use crate::coords::exact_grid::ExactGrid;
-    use crate::coords::numeric::CoordDType;
+    use crate::values::CoordDType;
 
     fn grid(origin: i128, num: i128, den: i128, phase: i128, count: i64) -> NumericCoord {
         let g = ExactGrid::new(origin, num, den, count, 0, phase).unwrap();

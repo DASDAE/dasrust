@@ -702,15 +702,16 @@ def main():
     parser.add_argument("--csv", type=Path, help="a folder for the dashboard's CSVs")
     args = parser.parse_args()
     label = args.ledger or newest_ledger()
-    if label is None:
-        raise SystemExit(f"No ledger in bench/results/. {UNTRACKED}")
-    ledger = _read(f"{label}.json")
+    ledger = _read(f"{label}.json") if label else None
     previous = _read(f"{args.previous}.json") if args.previous else None
-    for name, data in ((label, ledger), (args.previous, previous)):
+    # a run asked for by name must be there
+    for name, data in ((args.ledger, ledger), (args.previous, previous)):
         if name and data is None:
             raise SystemExit(f"No bench/results/{name}.json. {UNTRACKED}")
     scaling, lazy = _read("scaling.json"), _read("lazy-compare.json")
     suite = _read("dascore-suite.json")
+    if not any((ledger, scaling, lazy, suite)):
+        raise SystemExit(f"No results in bench/results/. {UNTRACKED}")
     lines = []
     for data, make in (
         (ledger, ledger_lines),

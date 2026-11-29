@@ -847,12 +847,11 @@ mod tests {
 
     #[test]
     fn closing_a_block_never_opened_changes_nothing() {
-        // the bindings name only blocks they opened; no other test opens one
-        open_wrapping(u64::MAX, true);
-        close_wrapping(u64::MAX - 1);
-        assert_eq!(blocks().iter().filter(|b| b.0 == u64::MAX).count(), 1);
+        // the bindings close only blocks they opened; no Rust test opens
+        // one, and the setting itself is left alone for the tests that set it
+        let before = blocks().clone();
         close_wrapping(u64::MAX);
-        assert!(blocks().iter().all(|b| b.0 != u64::MAX));
+        assert_eq!(*blocks(), before);
     }
 
     #[test]

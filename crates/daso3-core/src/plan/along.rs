@@ -13,8 +13,8 @@ use crate::coords::lattice::{Label, Lattice};
 use crate::error::{Error, Kind, Result};
 use crate::relation::defs::{Bound, RunRow, Terms};
 use crate::relation::{Bounds, CoordCol, Family, Relation, Texts};
+use crate::values::DType;
 use crate::values::text::py_repr;
-use crate::values::{DType, Num};
 
 /// What converts units, which only pint knows.
 pub trait Units {
@@ -542,14 +542,6 @@ pub fn ends<T: Label>(e: &Env) -> (T, T) {
     match e.ticks {
         Some((lo, hi, _)) if T::TICKS => (T::from_i64(lo), T::from_i64(hi)),
         _ => (T::from_f64(e.lo), T::from_f64(e.hi)),
-    }
-}
-
-/// A row's step as the frame's number: ticks for times, a float else.
-pub fn step_num(e: &Env) -> Option<Num> {
-    match e.ticks {
-        Some((_, _, s)) => s.map(Num::i64),
-        None => (!e.step.is_nan()).then_some(Num::f64(e.step)),
     }
 }
 

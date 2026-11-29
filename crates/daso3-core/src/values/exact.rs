@@ -301,11 +301,6 @@ pub fn py_round(x: f64, ndigits: u32) -> f64 {
     if x < 0.0 { -out } else { out }
 }
 
-/// Python's `round(x)` on a float, as an int.
-pub fn py_round_int(x: f64) -> i128 {
-    x.round_ties_even() as i128
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,8 +381,6 @@ mod tests {
         assert_eq!(py_round(-0.04, 1), -0.0);
         assert_eq!(py_round(1.23456789012345, 10), 1.2345678901);
         assert_eq!(py_round(1e22, 1), 1e22);
-        assert_eq!(py_round_int(2.5), 2);
-        assert_eq!(py_round_int(3.5), 4);
     }
 
     #[test]

@@ -114,10 +114,13 @@ fn arange(start: Num, stop: Num, step: Num, time: bool, reach: Num) -> Result<Ve
     if start.is_int() && stop.is_int() && step.is_int() {
         let (a, b, s) = (whole(start), whole(stop), whole(step));
         let length = if time {
-            // numpy's datetime_arange, in its C int64, which wraps; the
-            // step, a length less its overlap, is positive
-            let length = if b > a {
-                b.wrapping_sub(a).wrapping_add(s - 1) / s
+            // numpy's datetime_arange, in its C int64, which wraps (a step
+            // of a length less its overlap is negative once that wraps too)
+            let span = b.wrapping_sub(a);
+            let length = if s > 0 && b > a {
+                span.wrapping_add(s - 1) / s
+            } else if s < 0 && b < a {
+                span.wrapping_add(s + 1) / s
             } else {
                 0
             };
@@ -264,6 +267,27 @@ mod tests {
             .map(whole)
             .zip(ends.iter().map(whole))
             .collect()
+    }
+
+    #[test]
+    fn a_wrapped_time_step_ranges_as_numpy_does() {
+        // a length less an overlap that wraps an int64 steps down
+        let ticks = |a, b, s| {
+            let made = arange(
+                Num::i64(a),
+                Num::i64(b),
+                Num::i64(s),
+                true,
+                Num::i64(i64::MAX),
+            );
+            made.expect("a range")
+                .iter()
+                .map(|x| x.int_value())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ticks(10, 0, -3), [10, 7, 4, 1].map(Some));
+        assert_eq!(ticks(0, 10, -3), []);
+        assert_eq!(ticks(0, 10, 3), [0, 3, 6, 9].map(Some));
     }
 
     #[test]

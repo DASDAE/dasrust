@@ -538,6 +538,45 @@ fn a_host_placing_nothing_fails_the_fill() {
     assert_eq!(error.kind, Kind::Value);
 }
 
+/// A host that places each window as an array of another shape, then
+/// answers as though each place took.
+struct IgnoringHost;
+
+impl Host for IgnoringHost {
+    fn read(&mut self, task: &Task<'_>, place: &mut Place<'_>) -> Result<(), Error> {
+        let values = [0i64];
+        for i in 0..task.reads.len() {
+            // SAFETY: one value, which lives through the call.
+            let array = unsafe { Strided::new(values.as_ptr().cast(), &[1], &[8]) };
+            let _ = place(i, array);
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_host_ignoring_a_refused_place_fails_the_fill() {
+    // the refused window was never written, so its samples are not handed out
+    let mut block = Block::empty(
+        vec![2, 3],
+        dt("<i8"),
+        Arc::from(vec![Source::Stored(stored("f"))]),
+        Arc::from(vec![]),
+    );
+    block.push(Member {
+        source: 0,
+        cast: None,
+        out_start: vec![0, 0],
+        out_stop: vec![2, 3],
+        src_axis: vec![0, 1],
+        src_start: vec![0, 0],
+        src_extent: vec![2, 3],
+    });
+    let prepared = prepare(&Recipe::new(block)).unwrap();
+    let filled = prepared.dense(&mut IgnoringHost, &super::fill::NoReaders);
+    assert_eq!(filled.map(|_| ()).unwrap_err().kind, Kind::Value);
+}
+
 /// A host holding one stored array, C-ordered, which it hands back whole
 /// as `given` shapes it, or places window by window.
 struct WholeHost {

@@ -1137,7 +1137,7 @@ fn summed<T: Sample>(
 }
 
 /// The largest magnitude in a finite lane, sixteen running at a time.
-fn largest_magnitude<T: Sample>(lane: ArrayView1<'_, T>) -> T {
+pub(super) fn largest_magnitude<T: Sample>(lane: ArrayView1<'_, T>) -> T {
     let Some(values) = lane.as_slice() else {
         return lane
             .iter()

@@ -13,6 +13,7 @@ use realfft::{FftNum, RealFftPlanner};
 
 use super::describe::magnitude;
 use super::lanes::{Sample, all_finite, laid};
+use super::ops::largest_magnitude;
 use super::spectral::in_blocks;
 use super::sum::{self, Order};
 
@@ -107,7 +108,7 @@ impl Lags {
                 (forward.process_with_scratch(input, out, scratch)).expect("the lengths");
                 if self.normalize {
                     unit_energy(out, m, order, self.step);
-                } else if !scaled_fits::<T>(out, self.step) {
+                } else if !scaled_fits(largest_magnitude(ArrayView1::from(lane)), n, self.step) {
                     out.fill(Complex::new(T::nan(), T::nan()));
                 }
             },
@@ -170,13 +171,16 @@ fn finite<T: Sample>(out: ArrayD<T>) -> Option<ArrayD<T>> {
 /// Whether dascore's spectrum times `step`, and its products with another
 /// of the same scale, stay among the normal floats (or are zero), as the
 /// engine, leaving the step out, assumes; else its lags underflow or
-/// overflow where the engine's do not, and the spectrum is NaN.
-fn scaled_fits<T: Sample>(spectrum: &[Complex<T>], step: f64) -> bool {
-    let peak = spectrum
-        .iter()
-        .fold(0.0, |a: f64, c| a.max(magnitude(*c).wide()));
-    let scaled = peak * step.abs();
-    peak == 0.0 || (T::narrow(scaled).is_normal() && T::narrow(scaled * scaled).is_normal())
+/// overflow where the engine's do not, and the spectrum is NaN. Judged
+/// from the lane's largest sample `top` of `n`: the spectrum's peak lies
+/// between it (Parseval's) and `n` times it.
+fn scaled_fits<T: Sample>(top: T, n: usize, step: f64) -> bool {
+    let low = top.wide() * step.abs();
+    let high = low * n as f64;
+    top == T::zero()
+        || (T::narrow(low).is_normal()
+            && T::narrow(low * low).is_normal()
+            && T::narrow(high * high).is_finite())
 }
 
 /// `lane` times `norm` into `out`, rolled `shift` samples on (numpy's

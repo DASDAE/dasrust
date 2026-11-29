@@ -57,7 +57,12 @@ fn args<'py>(
                 PySet::new(py, first)?.sub(PySet::new(py, second)?)?
             }
             Arg::This => this.cloned().unwrap_or_else(|| text("<coordinate>")),
-            Arg::Coord(c) => crate::public::coord_out(py, c.clone())?.into_bound(py),
+            Arg::Coord(c) => {
+                let c = c
+                    .downcast_ref::<daso3_core::coords::Coord>()
+                    .expect("an error's coordinate is a Coord, the one type the core puts there");
+                crate::public::coord_out(py, c.clone())?.into_bound(py)
+            }
             Arg::Given(_) => text(""),
             Arg::Input(i) => inputs.get(*i).cloned().unwrap_or_else(|| text("?")),
             Arg::Column(c) => crate::convert::flat_out(py, c)?,

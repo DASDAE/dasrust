@@ -9,7 +9,7 @@ use crate::coords::build::{self, Range, Snap};
 use crate::coords::index::{self, Slice, Span, stored_shaped};
 use crate::coords::numeric::{NumericCoord, opaque};
 use crate::coords::string::StringCoord;
-use crate::error::{Error, Kind, Result};
+use crate::error::{Error, Given, Kind, Result};
 use crate::manager::{CoordManager, Entry};
 use crate::values::{CoordDType, DType, Store};
 
@@ -135,7 +135,10 @@ fn numeric_taken(c: &NumericCoord, keys: &[Key]) -> Result<Store> {
         let row = |p: usize| (w.offset + (p / inner) as i64 * w.stride) as usize;
         let at: Vec<usize> = flat.iter().map(|&p| row(p) * inner + p % inner).collect();
         let taken = w.store.buffer().taken(&at, &shape);
-        return taken.unwrap_or_else(|| Err(opaque(&w.store.dtype)));
+        return match taken {
+            Some(taken) => taken.map_err(|e| Error::host(Given(e))),
+            None => Err(opaque(&w.store.dtype)),
+        };
     }
     if let Some(w) = c.lone_window() {
         let own = w.store.dtype == c.dtype.dtype && w.store.big_endian == c.dtype.big_endian;

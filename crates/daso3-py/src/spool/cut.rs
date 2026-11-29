@@ -354,8 +354,8 @@ impl<'py> Cut<'py> {
             self.owned(py, &cands, (rel, &names), &dims[0].spans, pieces)
         };
         let mut made = pieces(py, s.get(), over, &mut reads, &names, &found, own)?;
-        made.trimmed.extend(held);
-        if made.pieces.is_empty() {
+        made.cut.trimmed.extend(held);
+        if made.cut.pieces.is_empty() {
             return Ok(None);
         }
         let mut out = self.first_pass(py, s, &made, asks)?;
@@ -470,12 +470,13 @@ impl<'py> Cut<'py> {
         made: &Pieces,
         asks: &[usize],
     ) -> PyResult<Made> {
+        let (over, made) = (&made.over, &made.cut);
         let main = &made.names[0];
         let of: Vec<usize> = made.pieces.iter().map(|p| asks[p.window]).collect();
-        let rel = cut::stamped(made.cut.clone(), &self.columns(&of));
-        let policed = policed(&rel, &made.over.cands, main);
+        let rel = cut::stamped(made.rel.clone(), &self.columns(&of));
+        let policed = policed(&rel, &over.cands, main);
         let alone = core_windows::plan(&rel, main, &made.first, policed);
-        let at = (&made.over, made.rows.as_slice());
+        let at = (over, made.rows.as_slice());
         let trims = (main.as_str(), made.later(), &made.trimmed);
         let pieces = layer(
             py,

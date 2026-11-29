@@ -44,16 +44,29 @@ pub trait PiecesHost {
 
 /// Windows' pieces, cut to the samples their rows hold.
 pub struct Cut {
+    /// The windowed coordinates, the first the one the plan is along.
+    pub names: Vec<String>,
     pub pieces: Vec<Piece>,
     /// The row each piece is cut from.
     pub rows: Vec<usize>,
     /// One row per piece, its envelope narrowed on the windowed dimensions
     /// but the first.
-    pub cut: Relation,
+    pub rel: Relation,
     /// Each piece's bounds on the first dimension, where it cuts its row.
     pub first: Cuts,
     /// The dimensions a cut narrows.
     pub trimmed: HashSet<String>,
+}
+
+impl Cut {
+    /// The windowed dimensions besides the first a piece is cut on.
+    pub fn later(&self) -> Vec<String> {
+        let names = self.names[1..].iter();
+        names
+            .filter(|x| self.trimmed.contains(*x))
+            .cloned()
+            .collect()
+    }
 }
 
 /// Whether row `i` holds `name` as a dimension.
@@ -207,9 +220,10 @@ pub fn cut(
     }
     let first = pieces.iter().map(|p| changed(0, p)).collect();
     Ok(Cut {
+        names: names.to_vec(),
         pieces,
         rows,
-        cut,
+        rel: cut,
         first,
         trimmed,
     })
@@ -436,13 +450,14 @@ mod tests {
         )
         .unwrap();
         // the row's own dimension, which nothing rides, is cut as it stands
-        let y = made.cut.coords_named("y").next().unwrap();
+        let y = made.rel.coords_named("y").next().unwrap();
         assert_eq!(
             (y.lo.get(0), y.hi.get(0)),
             (Some(Bound::Num(3.0)), Some(Bound::Num(6.0)))
         );
-        assert!(made.cut.rows.modified.value(0));
+        assert!(made.rel.rows.modified.value(0));
         assert_eq!(made.trimmed, HashSet::from(["y".to_string()]));
+        assert_eq!(made.later(), ["y"]);
         assert!(sources.riders.is_empty());
         // a coordinate riding it: the row is read selected, and each one
         // along the same dimensions takes the samples kept
@@ -455,7 +470,7 @@ mod tests {
         ];
         let made = cut(&riding, &names, vec![window], (&[], false), &mut sources).unwrap();
         assert_eq!(sources.riders, [(0, "y".to_string())]);
-        let x = made.cut.coords_named("x").next().unwrap();
+        let x = made.rel.coords_named("x").next().unwrap();
         assert_eq!(
             (x.lo.get(0), x.hi.get(0)),
             (Some(Bound::Num(10.0)), Some(Bound::Num(11.0)))

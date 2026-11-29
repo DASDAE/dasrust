@@ -211,9 +211,6 @@ pub(super) fn dim<'py>(
     })
 }
 
-/// Each piece's bounds on a coordinate, where it cuts its row.
-pub(super) type Cuts = pieces::Cuts;
-
 /// The dimensions a cut narrows.
 pub(super) type Dims = HashSet<String>;
 
@@ -224,38 +221,19 @@ fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> P
     let made = pieces(py, s.get(), over, &mut reads, &names, found, |_, _, _| {
         Ok(())
     })?;
-    let policed = daso3_core::plan::chunk::policed(&made.cut, &made.over.cands, &names[0]);
-    let plan = windows::plan(&made.cut, &names[0], &made.first, policed);
-    let at = (&made.over, made.rows.as_slice());
+    let (over, made) = (made.over, made.cut);
+    let policed = daso3_core::plan::chunk::policed(&made.rel, &over.cands, &names[0]);
+    let plan = windows::plan(&made.rel, &names[0], &made.first, policed);
+    let at = (&over, made.rows.as_slice());
     let trims = (names[0].as_str(), made.later(), &made.trimmed);
-    layer(py, s, at, trims, made.cut.clone(), plan, Layer::default())
+    layer(py, s, at, trims, made.rel, plan, Layer::default())
 }
 
 /// Each window's pieces of the rows `over` holds, cut to the samples each
 /// row holds there.
 pub(super) struct Pieces {
     pub over: Over,
-    pub names: Vec<String>,
-    pub pieces: Vec<windows::Piece>,
-    /// The row each piece is cut from.
-    pub rows: Vec<usize>,
-    /// One row per piece, its envelope narrowed on the windowed dimensions
-    /// but the first.
-    pub cut: daso3_core::relation::Relation,
-    /// Each piece's bounds on the first dimension, where it cuts its row.
-    pub first: Cuts,
-    /// The dimensions a cut narrows.
-    pub trimmed: Dims,
-}
-
-impl Pieces {
-    /// The windowed dimensions besides the first a piece is cut on.
-    pub fn later(&self) -> Vec<String> {
-        let mut out = self.names.clone();
-        out.remove(0);
-        out.retain(|x| self.trimmed.contains(x));
-        out
-    }
+    pub cut: pieces::Cut,
 }
 
 /// The windows `found` holds paired with the rows of `over` they reach,
@@ -295,15 +273,7 @@ pub(super) fn pieces(
     };
     let made = pieces::cut(&rel, names, cut, (&selected, files), &mut sources);
     let made = made.map_err(|e| to_py(py, e, None))?;
-    Ok(Pieces {
-        over,
-        names: names.to_vec(),
-        pieces: made.pieces,
-        rows: made.rows,
-        cut: made.cut,
-        first: made.first,
-        trimmed: made.trimmed,
-    })
+    Ok(Pieces { over, cut: made })
 }
 
 /// The sources a cut reads labels from where the index holds no grid of

@@ -151,6 +151,7 @@ class Soak:
         for k, action in enumerate(actions):
             out = self.tmp / f"{tag}.{k}.json"
             out.unlink(missing_ok=True)
+            Path(f"{out}.ready").unlink(missing_ok=True)
             args = [WORKER, self.lib, str(root), action, str(go), str(out), str(stop)]
             proc = subprocess.Popen(
                 [sys.executable, "-c", *args],
@@ -158,8 +159,11 @@ class Soak:
                 stderr=subprocess.PIPE,
             )
             runs.append((proc, out))
-        for _, out in runs:
+        end = time.time() + 300
+        for proc, out in runs:
             while not Path(f"{out}.ready").exists():
+                if proc.poll() is not None or time.time() > end:
+                    raise RuntimeError(f"a worker never got ready: {proc.args[3:6]}")
                 time.sleep(0.01)
         go.touch()
         return runs, stop
@@ -202,15 +206,13 @@ class Soak:
 
 
 def same(a, b) -> bool:
-    """Whether two contents frames hold the same rows."""
+    """Whether two contents frames hold the same rows, in the same order."""
     import pandas as pd  # noqa: PLC0415
 
-    def canon(df):
-        cols = ["source_path", "source_patch_key"]
-        return df.sort_values(cols).reset_index(drop=True)
-
     try:
-        pd.testing.assert_frame_equal(canon(a), canon(b))
+        pd.testing.assert_frame_equal(
+            a.reset_index(drop=True), b.reset_index(drop=True)
+        )
     except AssertionError:
         return False
     return True
@@ -237,9 +239,24 @@ def index_problems(path: Path) -> list[str]:
         sql = "SELECT count(*) - count(DISTINCT source_path) FROM sources"
         if one(sql):
             bad.append("a source held twice")
-        ordinals = [r[0] for r in con.execute("SELECT ordinal FROM sources")]
-        if None in ordinals or sorted(ordinals) != list(range(len(ordinals))):
-            bad.append("ordinals not 0..n-1")
+        # each source numbered by its rank: earliest time, untimed last, path
+        sql = (
+            "SELECT s.source_path, s.ordinal, min(p.time_min) FROM sources s "
+            "LEFT JOIN patches p ON p.source_row = s.source_row GROUP BY s.source_row"
+        )
+        ranked = sorted(con.execute(sql), key=lambda r: (r[2] is None, r[2] or 0, r[0]))
+        if [r[1] for r in ranked] != list(range(len(ranked))):
+            bad.append("ordinals not the sources' ranks")
+        sql = (
+            "SELECT json_array(c.coord_name, c.dtype, d.value_kind, d.units, "
+            "d.is_relative), count(*) FROM patch_coords c "
+            "JOIN coord_defs d ON d.coord_row = c.coord_row GROUP BY 1"
+        )
+        counted = dict(
+            con.execute("SELECT variant_key, patch_count FROM coord_variants")
+        )
+        if dict(con.execute(sql)) != counted:
+            bad.append("coord_variants counts differ from the links")
         sql = "SELECT max(time_max - time_min) FROM patches"
         if (one(sql) or 0) > one("SELECT max_time_span FROM meta_data"):
             bad.append("max_time_span too small")

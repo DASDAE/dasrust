@@ -267,7 +267,122 @@ impl Texts {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::relation::codec::tests::{Held, numeric};
+    use crate::relation::defs::Bound;
+
+    /// Rows holding `name` in a family each, its envelope stated or blank,
+    /// or not holding it.
+    fn held(name: &str, rows: &[Option<(Family, bool)>]) -> Relation {
+        let empty: &[Held<'_>] = &[];
+        let ids: Vec<(i64, i64, &[Held<'_>])> =
+            (0..rows.len() as i64).map(|k| (k, 0, empty)).collect();
+        let mut rel = numeric(&ids);
+        let mut defs = Defs::default();
+        let bound = |f: Family| match f {
+            Family::Num => Bound::Num(1.0),
+            Family::Time | Family::Dur => Bound::Ticks(1),
+            Family::Str => Bound::Str(Arc::from("a")),
+        };
+        let mut families: Vec<Family> = rows.iter().flatten().map(|r| r.0).collect();
+        families.dedup();
+        for family in families {
+            let codes = rows
+                .iter()
+                .enumerate()
+                .map(|(k, r)| {
+                    let (f, stated) = (*r)?;
+                    (f == family).then(|| {
+                        defs.code(Def {
+                            key: Arc::from(format!("sum:{k}").as_str()),
+                            family,
+                            dtype: None,
+                            len: Some(1),
+                            units: None,
+                            exact: false,
+                            min: stated.then(|| bound(family)),
+                            max: stated.then(|| bound(family)),
+                            step: None,
+                            terms: None,
+                            float: None,
+                            run_count: Some(1),
+                            runs: vec![],
+                        })
+                    })
+                })
+                .collect::<Vec<_>>();
+            let on = codes.iter().map(|c| c.map(|_| Arc::from(name))).collect();
+            let dtypes = codes.iter().map(|_| None).collect();
+            rel.coords.push(CoordCol::of_defs(
+                Arc::from(name),
+                family,
+                codes,
+                on,
+                dtypes,
+                &defs,
+            ));
+        }
+        rel.defs = Arc::new(defs);
+        rel
+    }
+
+    #[test]
+    fn time_and_distance_show_their_hot_family_alone() {
+        use Family::*;
+        let one = held("time", &[Some((Time, true)), Some((Time, false))]);
+        assert_eq!(
+            (one.hot("time"), one.shown("time")),
+            (Some(Time), vec![Time])
+        );
+        // a blank envelope in another family leaves the hot one alone
+        let blank = held("time", &[Some((Time, true)), Some((Num, false))]);
+        assert_eq!(blank.hot("time"), Some(Time));
+        let mixed = held("time", &[Some((Time, true)), Some((Num, true))]);
+        assert_eq!(
+            (mixed.hot("time"), mixed.shown("time")),
+            (None, vec![Time, Num])
+        );
+        let cold = held("time", &[Some((Num, true))]);
+        assert_eq!(cold.hot("time"), None);
+        let distance = held("distance", &[Some((Num, true)), None]);
+        assert_eq!(distance.hot("distance"), Some(Num));
+        let other = held("x", &[Some((Num, true))]);
+        assert_eq!((other.hot("x"), other.shown("x")), (None, vec![Num]));
+        assert_eq!(held("x", &[None]).shown("x"), Vec::<Family>::new());
+        // a family no row holds the name in shows nothing
+        let mut idle = held("x", &[Some((Num, true)), None]);
+        let mut column = idle.coords[0].clone();
+        column.family = Time;
+        column.def = UInt32Array::from(vec![None, None]);
+        idle.coords.push(column);
+        assert_eq!(idle.shown("x"), vec![Num]);
+        assert_eq!(mixed.families("time", &[1, 0, 1]), vec![Num, Time]);
+    }
+
+    #[test]
+    fn a_mask_keeps_its_rows_and_names_find_their_columns() {
+        let x: &[Held<'_>] = &[("x", 0.0, 1.0, 1.0, 2)];
+        let rel = numeric(&[(5, 0, x), (6, 0, &[]), (7, 0, x)]);
+        assert_eq!(
+            rel.filter(&[true, false, true]).rows.patch_row.values(),
+            &[5, 7]
+        );
+        assert_eq!(rel.filter(&[true; 3]).len(), 3);
+        assert_eq!(rel.coords_named("x").count(), 1);
+        assert_eq!(rel.coords_named("y").count(), 0);
+        assert_eq!(rel.positions()[&7], 2);
+        let mut tagged = rel.clone();
+        tagged.attrs.push(AttrCol {
+            name: Arc::from("tag"),
+            kind: Kind::Str,
+            units: None,
+            values: AttrValues::Str(StringArray::from(vec![Some(""), None, Some("a")])),
+        });
+        assert_eq!(tagged.attrs_named("tag").count(), 1);
+        assert_eq!(tagged.attrs_named("other").count(), 0);
+        assert!(tagged.frames_attr("tag") && tagged.frames_attr("data_id"));
+        assert!(!tagged.filter(&[true, true, false]).frames_attr("tag"));
+    }
 
     #[test]
     fn source_order_is_by_ordinal_then_id() {

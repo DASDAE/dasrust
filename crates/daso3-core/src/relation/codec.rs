@@ -812,6 +812,142 @@ pub(crate) mod tests {
         assert!(decode(&encode(&short)).is_err());
     }
 
+    /// The sample with a text coordinate on the first row, and attrs of
+    /// the bool, time and duration kinds.
+    fn every_kind() -> Relation {
+        let mut rel = sample();
+        let mut defs = (*rel.defs).clone();
+        let code = defs.code(Def {
+            key: Arc::from("fp:txt"),
+            family: Family::Str,
+            dtype: Some(Arc::from("<U1")),
+            len: Some(2),
+            units: None,
+            exact: false,
+            min: Some(Bound::Str(Arc::from("a"))),
+            max: Some(Bound::Str(Arc::from("b"))),
+            step: None,
+            terms: None,
+            float: None,
+            run_count: None,
+            runs: vec![],
+        });
+        rel.coords.push(CoordCol::of_defs(
+            Arc::from("channel"),
+            Family::Str,
+            vec![Some(code), None],
+            vec![Some(Arc::from("channel")), None],
+            vec![Some(Arc::from("<U1")), None],
+            &defs,
+        ));
+        rel.defs = Arc::new(defs);
+        let col = |name: &str, kind, values| AttrCol {
+            name: Arc::from(name),
+            kind,
+            units: None,
+            values,
+        };
+        rel.attrs.extend([
+            col(
+                "flag",
+                Kind::Bool,
+                AttrValues::Bool(BooleanArray::from(vec![Some(true), None])),
+            ),
+            col(
+                "stamp",
+                Kind::Time,
+                AttrValues::Ticks(Int64Array::from(vec![Some(5), None])),
+            ),
+            col(
+                "span",
+                Kind::Dur,
+                AttrValues::Ticks(Int64Array::from(vec![None, Some(-3)])),
+            ),
+        ]);
+        rel
+    }
+
+    #[test]
+    fn round_trip_keeps_text_bounds_and_every_attr_kind() {
+        let rel = every_kind();
+        let back = decode(&encode(&rel)).expect("decodes");
+        let text = &back.coords[1];
+        assert_eq!((text.family, &*text.name), (Family::Str, "channel"));
+        assert_eq!(text.lo.get(0), Some(Bound::Str(Arc::from("a"))));
+        assert_eq!(text.hi.get(0), Some(Bound::Str(Arc::from("b"))));
+        assert!(text.lo.is_null(1));
+        assert_eq!(back.defs.items, rel.defs.items);
+        let kinds: Vec<_> = back.attrs.iter().map(|a| (&*a.name, a.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("tag", Kind::Str),
+                ("flag", Kind::Bool),
+                ("stamp", Kind::Time),
+                ("span", Kind::Dur)
+            ]
+        );
+        let shown: Vec<_> = back
+            .attrs
+            .iter()
+            .map(|a| format!("{:?}", a.values))
+            .collect();
+        let given: Vec<_> = rel
+            .attrs
+            .iter()
+            .map(|a| format!("{:?}", a.values))
+            .collect();
+        assert_eq!(shown, given);
+    }
+
+    #[test]
+    fn unknown_tags_and_trailing_bytes_are_refused() {
+        assert!(R(&[9]).bound().is_err());
+        assert!(R(&[9]).bounds().is_err());
+        assert!(family_of(9).is_err());
+        let bytes = encode(&every_kind());
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(decode(&longer).is_err());
+        // the "tag" attr's kind, then its values' tag after no units
+        let at = |bytes: &[u8], needle: &[u8]| {
+            bytes
+                .windows(needle.len())
+                .position(|w| w == needle)
+                .expect("found")
+        };
+        let kind = [&3u64.to_le_bytes()[..], b"str", &[0, 1]].concat();
+        let mut tagged = bytes.clone();
+        tagged[at(&bytes, &kind) + kind.len() - 1] = 9;
+        assert!(decode(&tagged).is_err());
+        let mut unknown = bytes.clone();
+        unknown[at(&bytes, &kind) + 8] = b'x';
+        assert!(decode(&unknown).is_err());
+        // each family's code reads back as itself
+        for f in [Family::Num, Family::Time, Family::Dur, Family::Str] {
+            assert!(matches!(family_of(family_code(f)), Ok(x) if x == f));
+        }
+    }
+
+    #[test]
+    fn codes_and_denominators_at_their_limits() {
+        let mut rel = sample();
+        rel.coords[0].def = UInt32Array::from(vec![Some(1), None]);
+        assert!(!whole(&rel), "a code one past the table");
+        for (den, kept) in [(Some(3), true), (Some(0), false), (Some(-1), false)] {
+            let mut rel = sample();
+            rel.coords[0].den = Int64Array::from(vec![den, None]);
+            assert_eq!(whole(&rel), kept, "{den:?}");
+        }
+        for (den, kept) in [(1, true), (0, false), (-1, false)] {
+            let mut rel = sample();
+            let mut defs = (*rel.defs).clone();
+            defs.items[0].terms = Some((1, den, 0));
+            rel.defs = Arc::new(defs);
+            assert_eq!(whole(&rel), kept, "{den}");
+        }
+    }
+
     #[test]
     fn a_slice_carries_only_its_definitions() {
         let mut defs = Defs::default();

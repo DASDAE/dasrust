@@ -36,3 +36,22 @@ impl Side {
         self.rows.get(&patch_row).cloned().unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_with_nothing_beside_them_are_not_kept() {
+        let mut side = Side::default();
+        side.insert(1, SideRow::default());
+        let row = SideRow {
+            data_chunk_rows: Some(8),
+            ..SideRow::default()
+        };
+        side.insert(2, row.clone());
+        assert_eq!(side.rows.len(), 1);
+        assert_eq!(side.get(2), row);
+        assert_eq!(side.get(1), SideRow::default());
+    }
+}

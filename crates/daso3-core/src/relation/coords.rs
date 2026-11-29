@@ -262,3 +262,55 @@ impl CoordCol {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn families_by_kind_and_relative() {
+        assert_eq!(Family::of("num", None), Some(Family::Num));
+        assert_eq!(Family::of("time", Some(true)), Some(Family::Dur));
+        assert_eq!(Family::of("time", None), Some(Family::Time));
+        assert_eq!(Family::of("str", None), Some(Family::Str));
+        assert_eq!(Family::of("bool", None), None);
+    }
+
+    #[test]
+    fn kinds_and_blanks_as_the_index_reads_them() {
+        let kinds: Vec<_> = [Family::Num, Family::Time, Family::Dur, Family::Str]
+            .map(Family::kind)
+            .into();
+        assert_eq!(kinds, ["num", "time", "time", "str"]);
+        let nums = Bounds::Num(Float64Array::from(vec![Some(1.0), Some(f64::NAN), None]));
+        assert_eq!(
+            (0..3).map(|i| nums.is_blank(i)).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        let ticks = Bounds::Ticks(Int64Array::from(vec![
+            Some(1),
+            Some(crate::values::NAT),
+            None,
+        ]));
+        assert_eq!(
+            (0..3).map(|i| ticks.is_blank(i)).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+    }
+
+    #[test]
+    fn rows_compare_with_bounds_of_their_own_family() {
+        let nums = Bounds::Num(Float64Array::from(vec![Some(1.0), None]));
+        assert_eq!(nums.cmp_at(0, &Bound::Num(2.0)), Some(Ordering::Less));
+        assert_eq!(nums.cmp_at(1, &Bound::Num(2.0)), None);
+        assert_eq!(nums.cmp_at(0, &Bound::Ticks(2)), None);
+        let texts = Bounds::Str(StringArray::from(vec![Some("a"), Some("b")]));
+        assert_eq!(
+            texts.cmp_at(1, &Bound::Str(Arc::from("a"))),
+            Some(Ordering::Greater)
+        );
+        let kept = texts.nulled(&[true, false]);
+        assert!(kept.is_null(0));
+        assert_eq!(kept.get(1), Some(Bound::Str(Arc::from("b"))));
+    }
+}

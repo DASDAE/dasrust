@@ -109,3 +109,16 @@ impl AttrCol {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_read_back_by_their_names() {
+        for kind in [Kind::Num, Kind::Str, Kind::Bool, Kind::Time, Kind::Dur] {
+            assert_eq!(Kind::parse(kind.name()), Some(kind));
+        }
+        assert_eq!(Kind::parse("timedelta"), None);
+    }
+}

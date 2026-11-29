@@ -106,7 +106,54 @@ impl Relation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::relation::Family;
+    use crate::relation::{CoordCol, Defs, Family};
+
+    #[test]
+    fn a_rider_of_no_range_and_no_identity_is_unknown() {
+        use crate::relation::codec::tests::numeric;
+        let x: &[crate::relation::codec::tests::Held<'_>] = &[];
+        let mut rel = numeric(&[(1, 0, x), (2, 0, x), (3, 0, x), (4, 0, x)]);
+        let mut defs = Defs::default();
+        let mut def = |key: &str, stated: bool| {
+            defs.code(Def {
+                key: Arc::from(key),
+                family: Family::Num,
+                dtype: None,
+                len: Some(2),
+                units: None,
+                exact: false,
+                min: stated.then_some(crate::relation::defs::Bound::Num(1.0)),
+                max: stated.then_some(crate::relation::defs::Bound::Num(2.0)),
+                step: None,
+                terms: None,
+                float: None,
+                run_count: None,
+                runs: vec![],
+            })
+        };
+        // unknown; stated; of value identity; on its own dimension
+        let codes = vec![
+            Some(def("sum:a", false)),
+            Some(def("sum:b", true)),
+            Some(def("fp:c", false)),
+            Some(def("sum:d", false)),
+        ];
+        let dims = ["time", "time", "time", "label"]
+            .map(|d| Some(Arc::from(d)))
+            .to_vec();
+        let col = CoordCol::of_defs(
+            Arc::from("label"),
+            Family::Num,
+            codes,
+            dims,
+            vec![None; 4],
+            &defs,
+        );
+        rel.coords.push(col);
+        rel.defs = Arc::new(defs);
+        assert_eq!(rel.unknown("label"), [true, false, false, false]);
+        assert_eq!(rel.unknown("other"), [false; 4]);
+    }
 
     #[test]
     fn an_unknown_definition_keeps_kind_and_units_alone() {

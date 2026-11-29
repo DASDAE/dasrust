@@ -193,18 +193,15 @@ mod of_coords {
     use crate::values::num::convert_ticks;
     use crate::values::{DType, Num, TimeTy};
 
-    /// A number as a family's stored bound: nanoseconds for times, a
-    /// float otherwise, none for NaN, which SQLite stores as NULL.
-    fn stored(value: Num, family: Family) -> Option<Bound> {
-        match (family, value) {
-            (Family::Time | Family::Dur, Num::Time(t, ty)) => {
-                convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks)
-            }
-            (Family::Num, v) => {
+    /// A number as its stored bound: nanoseconds for a time, a float
+    /// otherwise, none for NaN, which SQLite stores as NULL.
+    fn stored(value: Num) -> Option<Bound> {
+        match value {
+            Num::Time(t, ty) => convert_ticks(t, ty, TimeTy::ns(ty.delta)).map(Bound::Ticks),
+            v => {
                 let x = v.as_f64();
                 (!x.is_nan()).then_some(Bound::Num(x))
             }
-            _ => None,
         }
     }
 
@@ -227,7 +224,7 @@ mod of_coords {
                 _ => Family::Num,
             };
             let numeric = !matches!(coord.num_dtype(), DType::Bool);
-            let bound = |v: Num| if numeric { stored(v, family) } else { None };
+            let bound = |v: Num| if numeric { stored(v) } else { None };
             let runs = s
                 .runs
                 .unwrap_or_default()
@@ -236,16 +233,10 @@ mod of_coords {
                     count: count as i64,
                     min: bound(lo),
                     max: bound(hi),
-                    step: step.and_then(|x| match family {
-                        Family::Num => bound(x),
-                        _ => stored(x, Family::Dur),
-                    }),
+                    step: step.and_then(bound),
                 })
                 .collect();
-            let step = s.step.and_then(|x| match family {
-                Family::Num => bound(x),
-                _ => stored(x, Family::Dur),
-            });
+            let step = s.step.and_then(bound);
             // the index stores terms as SQLite integers, which refuse more
             let int = |x: i128| {
                 i64::try_from(x).map_err(|_| {
@@ -298,6 +289,103 @@ mod of_coords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_of_two_families_do_not_compare() {
+        let (num, ticks) = (Bound::Num(1.0), Bound::Ticks(5));
+        assert_eq!(num.partial_cmp(&ticks), None);
+        // the greater or lesser is this one where they do not compare
+        assert_eq!(num.clone().max(ticks.clone()), num);
+        assert_eq!(ticks.clone().min(num.clone()), ticks);
+        assert_eq!(Bound::Num(2.0).max(Bound::Num(3.0)), Bound::Num(3.0));
+        assert!(
+            Bound::Str(Arc::from("a"))
+                .number(Family::Str, None, false)
+                .is_none()
+        );
+        assert!(ticks.number(Family::Num, None, false).is_none());
+    }
+
+    #[test]
+    fn numbers_take_the_stored_dtype() {
+        let int = DType::Int(crate::values::IntTy::I32);
+        let got = Bound::Num(3.0).number(Family::Num, Some(&int), false);
+        assert!(matches!(got, Some(Num::Int(3, t)) if t == crate::values::IntTy::I32));
+        let f32 = DType::Float(FloatTy::F32);
+        let got = Bound::Num(0.1).number(Family::Num, Some(&f32), false);
+        assert!(matches!(got, Some(Num::Float(x, FloatTy::F32)) if x == f64::from(0.1f32)));
+        let got = Bound::Ticks(5).number(Family::Dur, None, false);
+        assert!(matches!(got, Some(Num::Time(5, t)) if t.delta));
+        // an instant's step is a duration
+        let got = Bound::Ticks(5).number(Family::Time, None, true);
+        assert!(matches!(got, Some(Num::Time(5, t)) if t.delta));
+    }
+
+    #[test]
+    fn equal_bounds_keep_this_one() {
+        // which of two equal zeros is kept shows in its sign
+        let (zero, negative) = (Bound::Num(0.0), Bound::Num(-0.0));
+        assert!(
+            matches!(zero.clone().max(negative.clone()), Bound::Num(x) if x.is_sign_positive())
+        );
+        assert!(matches!(zero.min(negative), Bound::Num(x) if x.is_sign_positive()));
+    }
+
+    #[test]
+    fn terms_stated_only_where_an_envelope_cannot_state_them() {
+        let stated = |num, den, phase| Terms::stated(num, den, phase, 3).is_some();
+        assert!(!stated(1, 1, 0));
+        assert!(!stated(0, 1, 0));
+        assert!(stated(1, 2, 0));
+        assert!(stated(1, 1, 1));
+        assert!(stated(-1, 1, 0));
+    }
+
+    #[test]
+    fn a_definition_states_its_grids_and_id() {
+        let def = Def {
+            key: Arc::from("fp:abc"),
+            family: Family::Num,
+            dtype: Some(Arc::from("float64")),
+            len: Some(4),
+            units: None,
+            exact: true,
+            min: None,
+            max: None,
+            step: None,
+            terms: Some((1, 3, 2)),
+            float: None,
+            run_count: None,
+            runs: vec![],
+        };
+        assert_eq!(def.data_id(), Some("abc"));
+        let grid = def.grid().expect("stated terms");
+        assert_eq!((grid.num, grid.den, grid.phase, grid.count), (1, 3, 2, 4));
+        assert!(def.float_grid().is_none());
+        let floats = Def {
+            float: Some(FloatTerms {
+                grid: crate::coords::float_grid::Linspace {
+                    origin: 0.5,
+                    step: 0.25,
+                    count: 4,
+                },
+                first: 0,
+                stride: 1,
+            }),
+            ..def.clone()
+        };
+        let grid = floats.float_grid().expect("float terms");
+        assert_eq!(
+            (grid.count, grid.origin.as_f64(), grid.step.as_f64()),
+            (4, 0.5, 0.25)
+        );
+        let summary = Def {
+            key: Arc::from("sum:abc"),
+            terms: Some((1, 1, 0)),
+            ..def
+        };
+        assert_eq!((summary.data_id(), summary.grid()), (None, None));
+    }
 
     #[test]
     fn a_descending_first_phase_past_an_i64() {

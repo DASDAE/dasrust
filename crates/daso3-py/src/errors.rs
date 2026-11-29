@@ -144,6 +144,7 @@ pub fn to_py_with<'py>(
         Kind::CoordMerge => dascore("CoordMergeError"),
         Kind::PatchBroadcast => dascore("PatchBroadcastError"),
         Kind::Patch => dascore("PatchError"),
+        Kind::MissingPatch => dascore("MissingPatchError"),
         Kind::TimeOverflow => dascore("TimeOverflowError"),
         Kind::Chunk => dascore("ChunkError"),
         Kind::NoOutput => match python!(py, "dascore.utils.chunk_plan", "_NoOutputError")

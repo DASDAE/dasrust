@@ -8,12 +8,13 @@ use std::sync::Arc;
 
 use arrow_array::Array;
 use daso3_core::assemble::{self, Merge, Mode};
-use daso3_core::catalog::replay::indexed_coord;
 use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::coords::Coord;
+use daso3_core::error::Result as CoreResult;
 use daso3_core::plan::chunk::Conflict;
 use daso3_core::plan::derived;
+use daso3_core::plan::pieces::{self, PiecesHost, Selected};
 use daso3_core::plan::windows::{self, Dim};
 use daso3_core::relation::Family;
 use daso3_core::relation::defs::Bound as End;
@@ -23,7 +24,7 @@ use pyo3::types::{PyDict, PyTuple};
 use super::chunk::{Over, Planned, presented, unemptied, value_of};
 use super::union::token;
 use super::{Source, State, spool_of, state};
-use crate::errors::dascore;
+use crate::errors::{dascore, host, to_py};
 
 /// The explicit windows a selection's coordinates hold, parsed as dascore
 /// parses them; None where it holds none.
@@ -211,16 +212,10 @@ pub(super) fn dim<'py>(
 }
 
 /// Each piece's bounds on a coordinate, where it cuts its row.
-pub(super) type Cuts = Vec<Option<(End, End)>>;
+pub(super) type Cuts = pieces::Cuts;
 
 /// The dimensions a cut narrows.
 pub(super) type Dims = HashSet<String>;
-
-/// Whether row `i` holds `name` as a dimension.
-fn is_dim(rel: &daso3_core::relation::Relation, i: usize, name: &str) -> bool {
-    let dims = &rel.rows.dims;
-    dims.is_valid(i) && dims.value(i).split(',').any(|d| d == name)
-}
 
 /// The pieces' plan over the rows `s` presents (`window_plan`).
 fn planned(py: Python<'_>, s: &Bound<'_, State>, found: &Bound<'_, PyDict>) -> PyResult<State> {
@@ -265,7 +260,8 @@ impl Pieces {
 
 /// The windows `found` holds paired with the rows of `over` they reach,
 /// `own` given the pairs before they are cut to their samples, each piece
-/// then cut to what its row holds, read where the index has no grid.
+/// then cut to what its row holds (`pieces::cut`), read where the index has
+/// no grid.
 pub(super) fn pieces(
     py: Python<'_>,
     s: &State,
@@ -276,19 +272,7 @@ pub(super) fn pieces(
     own: impl FnOnce(&daso3_core::relation::Relation, &[Dim], &mut Vec<windows::Piece>) -> PyResult<()>,
 ) -> PyResult<Pieces> {
     let rel = over.rel.clone();
-    if names.len() > 1 {
-        for x in names {
-            let off = (0..rel.len())
-                .any(|i| windows::envelope(&rel, x, i).is_some() && !is_dim(&rel, i, x));
-            if off {
-                let msg = format!(
-                    "{} is non-dimensional on some patches; window it alone.",
-                    pyo3::types::PyString::new(py, x).repr()?
-                );
-                return Err(dascore(py, "ParameterError", msg));
-            }
-        }
-    }
+    pieces::dimensional(&rel, names).map_err(|e| to_py(py, e, None))?;
     let mut dims = vec![];
     for x in names {
         dims.push(dim(
@@ -299,136 +283,85 @@ pub(super) fn pieces(
         )?);
     }
     let count = dims[0].spans.len();
-    let mut pieces = windows::pieces(&rel, &dims, count);
-    own(&rel, &dims, &mut pieces)?;
-    // each cut is the samples its row holds, read where the index has no grid
-    let mut coords: HashMap<(usize, usize), Option<Coord>> = HashMap::new();
+    let mut cut = windows::pieces(&rel, &dims, count);
+    own(&rel, &dims, &mut cut)?;
     let selected: Vec<&str> = s.residuals.names().collect();
-    // a selection sharing no dimension with the coordinate leaves it whole
-    let dims_of = |i: usize, n: &str| -> Vec<String> {
-        let col = rel
-            .coords_named(n)
-            .find(|c| c.held(i) && c.dims.is_valid(i));
-        col.map_or(vec![], |c| {
-            c.dims.value(i).split(',').map(String::from).collect()
-        })
+    let files = matches!(s.source, Source::Directory(_));
+    let mut sources = Sources {
+        py,
+        s,
+        rel: &rel,
+        reads,
     };
-    let unselected = |i: usize, x: &str| {
-        let on = dims_of(i, x);
-        !selected
-            .iter()
-            .any(|n| dims_of(i, n).iter().any(|d| on.contains(d)))
-    };
-    let mut keep = vec![true; pieces.len()];
-    for (d, x) in names.iter().enumerate() {
-        for (k, p) in pieces.iter_mut().enumerate() {
-            let Some((lo, hi)) = p.cuts[d].clone() else {
-                continue;
-            };
-            let coord = match coords.get(&(d, p.row)) {
-                Some(c) => c.clone(),
-                None => {
-                    // a file's grid of integers or ticks the index holds exactly
-                    let held = (matches!(s.source, Source::Directory(_)) && unselected(p.row, x))
-                        .then(|| indexed_coord(&rel, p.row, x))
-                        .flatten();
-                    let c = match held {
-                        Some(c) => Some(Coord::Numeric(c)),
-                        None => reads.coord(py, s, &rel, p.row, x)?,
-                    };
-                    coords.insert((d, p.row), c.clone());
-                    c
-                }
-            };
-            let Some(Coord::Numeric(coord)) = coord else {
-                let path = rel
-                    .rows
-                    .source_path
-                    .is_valid(p.row)
-                    .then(|| rel.rows.source_path.value(p.row));
-                let msg = format!(
-                    "No {} labels in {}: coordinate metadata is unavailable.",
-                    pyo3::types::PyString::new(py, x).repr()?,
-                    path.into_pyobject(py)?.repr()?
-                );
-                return Err(dascore(py, "MissingPatchError", msg));
-            };
-            // the step of the coordinate as it loads, which the row may not state
-            let step = coord.step.map(|n| n.as_f64());
-            let labels = coord
-                .labels()
-                .map_err(|e| crate::errors::to_py(py, e, None))?;
-            match windows::on_samples(labels, step, &lo, &hi) {
-                Some(cut) => p.cuts[d] = Some(cut),
-                None => keep[k] = false,
-            }
-        }
-    }
-    let pieces: Vec<_> = pieces
-        .into_iter()
-        .zip(keep)
-        .filter(|(_, k)| *k)
-        .map(|(p, _)| p)
-        .collect();
-    // a dimension no piece cuts keeps its identity
-    let rows: Vec<usize> = pieces.iter().map(|p| p.row).collect();
-    let changed = |d: usize, p: &windows::Piece| {
-        p.cuts[d]
-            .clone()
-            .filter(|c| Some(c) != windows::envelope(&rel, &names[d], p.row).as_ref())
-    };
-    let mut cut = rel.take(&rows);
-    let mut trimmed: HashSet<String> = HashSet::new();
-    for (d, x) in names.iter().enumerate() {
-        // a cut on a dimension, the plan's being its members', or on what
-        // a coordinate off the dimensions rides, cuts all on it
-        let is_dim = |i: usize| is_dim(&rel, i, x);
-        // where it states no step, the samples it keeps are not followed
-        // onto the others: they keep their ranges
-        let stepped = |i: usize| {
-            let step = rel
-                .coords_named(x)
-                .find(|c| c.held(i))
-                .and_then(|c| c.step.get(i));
-            step.is_some_and(|b| !matches!(b, End::Num(v) if v.is_nan()))
-        };
-        let mine = |p: &windows::Piece| changed(d, p).filter(|_| d > 0 || !is_dim(p.row));
-        let along: Vec<_> = pieces
-            .iter()
-            .map(|p| mine(p).filter(|_| stepped(p.row)))
-            .collect();
-        let alone: Vec<_> = pieces
-            .iter()
-            .map(|p| mine(p).filter(|_| !stepped(p.row)))
-            .collect();
-        if along.iter().any(Option::is_some) {
-            let (cuts, dims) = on_dimension(py, s, &rel, x, &rows, &along)?;
-            for (coord, held) in cuts {
-                cut = windows::narrowed(cut, &coord, &held);
-            }
-            trimmed.extend(dims);
-        }
-        if alone.iter().any(Option::is_some) {
-            cut = windows::narrowed(cut, x, &alone);
-            if pieces
-                .iter()
-                .zip(&alone)
-                .any(|(p, a)| a.is_some() && is_dim(p.row))
-            {
-                trimmed.insert(x.clone());
-            }
-        }
-    }
-    let first = pieces.iter().map(|p| changed(0, p)).collect();
+    let made = pieces::cut(&rel, names, cut, (&selected, files), &mut sources);
+    let made = made.map_err(|e| to_py(py, e, None))?;
     Ok(Pieces {
         over,
         names: names.to_vec(),
-        pieces,
-        rows,
-        cut,
-        first,
-        trimmed,
+        pieces: made.pieces,
+        rows: made.rows,
+        cut: made.cut,
+        first: made.first,
+        trimmed: made.trimmed,
     })
+}
+
+/// The sources a cut reads labels from where the index holds no grid of
+/// them, through the spool the rows load from.
+struct Sources<'a, 'py> {
+    py: Python<'py>,
+    s: &'a State,
+    rel: &'a daso3_core::relation::Relation,
+    reads: &'a mut super::chunk::Reads,
+}
+
+impl PiecesHost for Sources<'_, '_> {
+    fn coord(&mut self, row: usize, name: &str) -> CoreResult<Option<Coord>> {
+        self.reads
+            .coord(self.py, self.s, self.rel, row, name)
+            .map_err(host)
+    }
+
+    fn riders(
+        &mut self,
+        row: usize,
+        name: &str,
+        ends: (&End, &End),
+    ) -> CoreResult<Option<Selected>> {
+        self.selected(row, name, ends).map_err(host)
+    }
+}
+
+impl Sources<'_, '_> {
+    /// Row `row`'s coordinates as it loads, selected on `name` to the ends
+    /// given; None where it holds no `name`.
+    fn selected(
+        &self,
+        row: usize,
+        name: &str,
+        (lo, hi): (&End, &End),
+    ) -> PyResult<Option<Selected>> {
+        let py = self.py;
+        let Some(manager) = super::chunk::read_coords(py, self.s, self.rel, row, name, true)?
+        else {
+            return Ok(None);
+        };
+        let time = matches!(lo, End::Ticks(_)).then(|| {
+            self.rel
+                .coords_named(name)
+                .any(|c| c.held(row) && c.family == Family::Time)
+        });
+        let ranges = PyDict::new(py);
+        let ends = [value_of(py, lo, time)?, value_of(py, hi, time)?];
+        ranges.set_item(name, PyTuple::new(py, ends)?)?;
+        let selected = manager
+            .call_method("select", (), Some(&ranges))?
+            .get_item(0)?;
+        let selected = selected.cast::<crate::manager::Manager>()?;
+        let entries = selected.get().inner.entries.iter();
+        let held = entries.map(|e| (e.name.clone(), e.dims.clone(), e.coord.clone()));
+        Ok(Some(held.collect()))
+    }
 }
 
 /// What a layer of pieces' plan holds beyond its plan: how its members
@@ -508,80 +441,4 @@ pub(super) fn layer(
         Source::Plan(super::Held::new(py, source)?),
         Residuals::default(),
     ))
-}
-
-/// What `cuts` cuts on the dimension `name` lies on, as each row's
-/// coordinates load: by coordinate on it, each piece's ends where its row
-/// is cut; and the dimensions cut.
-fn on_dimension(
-    py: Python<'_>,
-    s: &State,
-    rel: &daso3_core::relation::Relation,
-    name: &str,
-    rows: &[usize],
-    cuts: &[Option<(End, End)>],
-) -> PyResult<(Vec<(String, Cuts)>, Dims)> {
-    let mut out: Vec<(String, Cuts)> = vec![];
-    let mut dims = HashSet::new();
-    for (k, cut) in cuts.iter().enumerate() {
-        let Some((lo, hi)) = cut else {
-            continue;
-        };
-        // a row with no coordinate riding the dimension is cut as it stands
-        let rides = |c: &daso3_core::relation::CoordCol| {
-            let i = rows[k];
-            &*c.name != name
-                && c.held(i)
-                && c.dims.is_valid(i)
-                && c.dims.value(i).split(',').any(|d| d == name)
-        };
-        let own = |c: &daso3_core::relation::CoordCol| {
-            c.held(rows[k]) && c.dims.is_valid(rows[k]) && c.dims.value(rows[k]) == name
-        };
-        if !rel.coords.iter().any(rides) && rel.coords_named(name).any(own) {
-            match out.iter_mut().find(|(n, _)| n == name) {
-                Some((_, held)) => held[k] = cut.clone(),
-                None => {
-                    let mut held = vec![None; cuts.len()];
-                    held[k] = cut.clone();
-                    out.push((name.to_string(), held));
-                }
-            }
-            dims.insert(name.to_string());
-            continue;
-        }
-        let Some(manager) = super::chunk::read_coords(py, s, rel, rows[k], name, true)? else {
-            continue;
-        };
-        let time = matches!(lo, End::Ticks(_)).then(|| {
-            rel.coords_named(name)
-                .any(|c| c.held(rows[k]) && c.family == Family::Time)
-        });
-        let ranges = PyDict::new(py);
-        let ends = [value_of(py, lo, time)?, value_of(py, hi, time)?];
-        ranges.set_item(name, PyTuple::new(py, ends)?)?;
-        let selected = manager
-            .call_method("select", (), Some(&ranges))?
-            .get_item(0)?;
-        let selected = selected.cast::<crate::manager::Manager>()?;
-        let entries = &selected.get().inner.entries;
-        let Some(on) = entries.iter().find(|e| e.name == name).map(|e| &e.dims) else {
-            continue;
-        };
-        dims.extend(on.iter().cloned());
-        for e in entries.iter().filter(|e| e.dims == *on) {
-            let Coord::Numeric(c) = &e.coord else {
-                continue;
-            };
-            let at = match out.iter().position(|(n, _)| *n == e.name) {
-                Some(at) => at,
-                None => {
-                    out.push((e.name.clone(), vec![None; cuts.len()]));
-                    out.len() - 1
-                }
-            };
-            out[at].1[k] = windows::extent(c);
-        }
-    }
-    Ok((out, dims))
 }

@@ -21,6 +21,8 @@ pub enum Kind {
     CoordMerge,
     PatchBroadcast,
     Patch,
+    /// A patch, or what it holds, that is not there to read.
+    MissingPatch,
     Chunk,
     /// A chunk no stretch is long enough to feed an output
     /// (`chunk_plan._NoOutputError`, a `ChunkError`).

@@ -230,19 +230,23 @@ fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Res
         .nums()
         .map(add)
         .collect::<std::result::Result<Vec<Num>, _>>()?;
-    // np.asarray of the sums: numpy scalars keep their dtype, Python ints
-    // are int64 (uint64 past it), Python floats float64
+    // np.asarray of the sums: numpy scalars keep their dtype; Python ints
+    // are int64, uint64 past it (the two together float64), objects past
+    // both, which daso3 refuses; Python floats float64
     let typed = values
         .iter()
         .find(|v| !matches!(v, Num::PyInt(_) | Num::PyFloat(_)));
+    let fits = |v: &Num| {
+        v.int_value()
+            .map(|i| (IntTy::I64.holds(i), IntTy::U64.holds(i)))
+    };
     let dtype = if let Some(v) = typed {
         v.dtype()
-    } else if values
-        .iter()
-        .all(|v| v.int_value().is_some_and(|i| IntTy::I64.holds(i)))
-    {
+    } else if values.iter().any(|v| fits(v) == Some((false, false))) {
+        return Err(crate::coords::lattice::overflow());
+    } else if values.iter().all(|v| matches!(fits(v), Some((true, _)))) {
         DType::I64
-    } else if values.iter().all(|v| v.int_value().is_some()) {
+    } else if values.iter().all(|v| fits(v) == Some((false, true))) {
         DType::Int(IntTy::U64)
     } else {
         DType::F64

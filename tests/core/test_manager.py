@@ -155,3 +155,23 @@ class TestReviewD1c:
         case, steps = manager_chain(0)
         out = run_manager_chain(daso3, case, [*steps, ("decimate", {"nope": 2})])
         assert isinstance(out[-1], AssertionError) and len(out) == len(steps) + 2
+
+
+class TestCellEdges:
+    """Cell edges moved with their labels, as dascore moves them."""
+
+    def test_int_edges_moved_astride_int64(self):
+        """Edges whose sums fall both sides of int64's top are float64 in
+        numpy, so the moved edges are refused as dascore refuses them.
+        """
+        big = np.array([2**63 - 20, 2**63 - 15, 2**63 - 8])
+
+        def moved(dc):
+            edges = {
+                "x_start": ("x", big - 1),
+                "x_stop": ("x", big + np.array([4, 5, 7])),
+            }
+            manager = dc.get_coord_manager({"x": big, **edges}, dims=("x",))
+            return manager.update(x=big + 3)
+
+        assert both(moved).error is not None

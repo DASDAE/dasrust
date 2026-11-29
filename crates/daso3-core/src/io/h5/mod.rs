@@ -38,6 +38,20 @@ impl From<crate::error::Error> for Decline {
 
 pub type Result<T> = std::result::Result<T, Decline>;
 
+/// Deflate's greatest ratio of inflated to stored bytes: a file holds at
+/// most this many times its size in values.
+pub const INFLATE: u64 = 1032;
+
+/// `count` values of `item` bytes, declined where a file of `size` bytes
+/// could not hold them: a size an unwritten or corrupt array states, of
+/// which the reader then makes labels.
+pub fn held(size: u64, count: u64, item: u64) -> Result<usize> {
+    match count.checked_mul(item) {
+        Some(bytes) if bytes <= size.saturating_mul(INFLATE) => self::size(count),
+        _ => Err(Decline::new("more values than the file could hold")),
+    }
+}
+
 /// A decline, as a result.
 pub fn declined<T>(why: impl Into<String>) -> Result<T> {
     Err(Decline::new(why))
@@ -67,6 +81,13 @@ fn too_large() -> Decline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_past_the_file_decline() {
+        assert_eq!(held(10, 1290, 8), Ok(1290));
+        assert!(held(10, 1291, 8).is_err());
+        assert!(held(u64::MAX, u64::MAX, 2).is_err());
+    }
 
     #[test]
     fn sizes_past_the_address_space_decline() {

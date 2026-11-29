@@ -5,7 +5,7 @@ use std::path::Path;
 
 use hdf5_reader::{Hdf5File, OpenOptions};
 
-use super::{Decline, File, Result};
+use super::{Decline, File, INFLATE, Result};
 use crate::io::file::read_exact_at;
 
 /// The bytes every HDF5 file starts with, at offset 0 or past a userblock.
@@ -13,11 +13,6 @@ pub const SIGNATURE: &[u8; 8] = b"\x89HDF\r\n\x1a\n";
 
 /// The most chunks a plain layout lists (`dascore.utils.hdf5.MAX_LAYOUT_CHUNKS`).
 pub const MAX_LAYOUT_CHUNKS: u64 = 1024;
-
-/// Deflate's greatest ratio of inflated to stored bytes. A read of a whole
-/// dataset past this many times the file's size makes values the file does
-/// not hold (fill values of unwritten storage), and is declined.
-const INFLATE: u64 = 1032;
 
 /// Where libhdf5 finds the signature in a file of `size` bytes: at offset
 /// 0, or at the first power of two from 512 on that holds it; None where
@@ -36,6 +31,8 @@ pub fn signed_at(raw: &std::fs::File, size: u64) -> Option<u64> {
 /// from the file; declined where libhdf5 would refuse it or this cannot be
 /// sure it reads what libhdf5 would.
 pub fn opened(path: &Path, size: u64, whole: Option<Vec<u8>>) -> Result<Hdf5File> {
+    // a whole dataset read past what the file could hold makes values it
+    // does not hold (fill values of unwritten storage), and is declined
     let options = OpenOptions {
         max_read_bytes: usize::try_from(size.saturating_mul(INFLATE)).unwrap_or(usize::MAX),
         ..OpenOptions::default()

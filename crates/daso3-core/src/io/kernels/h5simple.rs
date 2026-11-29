@@ -16,7 +16,7 @@ use crate::coords::Coord;
 use crate::coords::numeric::CoordDType;
 use crate::coords::stored::{self, Ask, Decode};
 use crate::io::detect::h5simple::{DATA, FORMAT_ATTRS, TIME};
-use crate::io::h5::{Decline, File, Obj, Result, Value, declined, read};
+use crate::io::h5::{self, Decline, File, Obj, Result, Value, declined, read};
 use crate::values::Column;
 
 /// `DEFAULT_ATTRS`: PyTables' own root attrs.
@@ -277,7 +277,8 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
     labels.push(("time".into(), read_numbers(&time)?, time_decode(&time)?));
     let channel = dims.iter().position(|d| d == "channel");
     if let Some(axis) = channel.filter(|_| others.iter().all(|(n, _)| n != "channel")) {
-        let numbers = (0..data_shape[axis] as i64).collect();
+        let count = h5::held(file.stat.size, data_shape[axis], 8)?;
+        let numbers = (0..count as i64).collect();
         labels.push(("channel".into(), Column::i64s(numbers), Decode::Same));
     }
     let mut coords = vec![];

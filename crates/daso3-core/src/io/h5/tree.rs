@@ -253,6 +253,11 @@ impl File {
             _ => None,
         };
         let shape = ds.shape().to_vec();
+        // libhdf5 refuses a dataspace whose dimension exceeds its maximum
+        let maxima = ds.max_dims().unwrap_or_default();
+        if shape.iter().zip(maxima).any(|(n, max)| n > max) {
+            return Err(Decline::new("a dimension past its maximum"));
+        }
         // a version 4 layout states the element size as a last dim
         let chunks = ds
             .chunks()

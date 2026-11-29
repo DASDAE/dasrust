@@ -587,12 +587,24 @@ class TestDatetimeEnds:
 class TestLogged:
     """The scope items Derrick left out, as they stand (docs/deviations.md)."""
 
-    def test_float16_coordinates_hold_values_only(self):
-        """A float16 coordinate holds its values; selecting on it is refused."""
-        coord = daso3.get_coord(data=np.arange(5, dtype="float16"))
-        assert coord.values.dtype == np.float16 and len(coord.data_id) == 32
-        with pytest.raises(NotImplementedError, match="float16 support values"):
-            coord.select((1, 3))
+    @pytest.mark.parametrize(
+        ("labels", "named"),
+        [
+            (np.arange(5, dtype="float16"), "float16"),
+            (np.array([b"ab"], dtype="V2"), r"\|V2"),
+        ],
+        ids=["float16", "void"],
+    )
+    def test_opaque_coordinates_hold_values_only(self, labels, named):
+        """A float16 or void coordinate holds its values; sorting, selecting
+        and a take repeating a label are refused.
+        """
+        coord = daso3.get_coord(data=labels)
+        assert coord.values.dtype == labels.dtype and len(coord.data_id) == 32
+        repeated = lambda: coord[[0, 0]]  # noqa: E731
+        for refused in (coord.sort, lambda: coord.select((1, 3)), repeated):
+            with pytest.raises(NotImplementedError, match=f"{named} support values"):
+                refused()
 
     def test_float128_scalars_refused(self):
         """A float128 number is not read."""

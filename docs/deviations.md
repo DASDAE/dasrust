@@ -46,11 +46,11 @@ A glob selecting string labels (a string coordinate's `select`, a spool's string
 
 Test: `tests/core/test_deviations.py::TestGlobs`.
 
-### float16, float128 and complex coordinates hold values only
+### float16, float128, complex and void coordinates hold values only
 
-A float16, float128 or complex coordinate holds its values, indexing, equality and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("daso3 coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). A piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([1 + 1j, 2, 3 - 1j, 5]))[:3]` has the step `1-1j` there and none here, so the pieces' ids differ. dascore computes with all three (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex).
+A float16, float128, complex or void coordinate holds its values, indexing, equality and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("daso3 coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). So does a positional take repeating a label (`coord[[0, 0]]`), which dascore's takes, or, of a lone void label, refuses with TypeError. dascore builds a void coordinate of one label only (two or more are refused in both), whose `sort` and `select` work there and raise here. A piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([1 + 1j, 2, 3 - 1j, 5]))[:3]` has the step `1-1j` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
 
-Tests: `tests/core/test_h2.py::TestLogged::test_float16_coordinates_hold_values_only`, `::test_float128_scalars_refused`, `::test_complex_coordinates_hold_values_only`, `::test_evenly_spaced_pieces_keep_their_labels`.
+Tests: `tests/core/test_h2.py::TestLogged::test_opaque_coordinates_hold_values_only` (`[float16]`, `[void]`), `::test_float128_scalars_refused`, `::test_complex_coordinates_hold_values_only`, `::test_evenly_spaced_pieces_keep_their_labels`.
 
 ### Labels of a structured dtype are refused
 

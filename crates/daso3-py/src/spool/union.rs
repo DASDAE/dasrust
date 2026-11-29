@@ -20,7 +20,7 @@ use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 
 use super::{Source, State, state};
-use crate::errors::to_py;
+use crate::errors::Raised;
 use crate::py::none;
 use daso3_core::coords::lattice::precision;
 
@@ -168,7 +168,7 @@ pub fn union_of<'py>(
         })
         .collect();
     let mut host = super::host::PyHost::new(py, 0.0);
-    let (rel, origins) = union(&taken, &mut host).map_err(|e| to_py(py, e, None))?;
+    let (rel, origins) = union(&taken, &mut host).raised(py)?;
     let parts = parts.into_iter().map(|(s, _, rows, _)| (s, rows)).collect();
     // as held: the first spelling of each file's snap
     let decodes = PyDict::new(py);

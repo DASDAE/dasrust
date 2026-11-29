@@ -47,7 +47,7 @@ use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
-use crate::errors::{dascore, to_py};
+use crate::errors::{Raised, dascore};
 use crate::py::none;
 use daso3_core::pool::locked;
 
@@ -339,7 +339,7 @@ impl State {
         self.ensure(py)?;
         self.read_runs(py)?;
         let view = self.view.clone();
-        py.detach(move || f(&view)).map_err(|e| to_py(py, e, None))
+        py.detach(move || f(&view)).raised(py)
     }
 
     /// Give the view, once, the runs a value range clips its rows past
@@ -354,7 +354,7 @@ impl State {
             let rel = (!wanted.is_empty()).then(|| view.matched()).transpose()?;
             daso3_core::error::Result::Ok((wanted, rel))
         });
-        let (wanted, rel) = found.map_err(|e| to_py(py, e, None))?;
+        let (wanted, rel) = found.raised(py)?;
         let mut runs = daso3_core::catalog::replay::SourceRuns::new();
         if let Some(rel) = rel {
             for (name, rows) in wanted {
@@ -393,8 +393,7 @@ impl State {
             Source::Directory(dir) => {
                 let dir = dir.clone();
                 let name = name.to_string();
-                py.detach(move || dir.distinct_texts(&name))
-                    .map_err(|e| to_py(py, e, None))
+                py.detach(move || dir.distinct_texts(&name)).raised(py)
             }
             Source::Live(_) | Source::Union(_) | Source::Plan(_) => {
                 let rel = self.engine(py, |v| v.base.candidates(&[], None))?;
@@ -472,7 +471,7 @@ impl State {
     ) -> PyResult<(&daso3_core::relation::Relation, usize)> {
         if self.outputs.get().is_none() {
             let rel = self.view.base.candidates(&[], None);
-            let rel = rel.map_err(|e| to_py(py, e, None))?;
+            let rel = rel.raised(py)?;
             let at = (0..rel.len())
                 .map(|k| (rel.rows.patch_row.value(k), k))
                 .collect();

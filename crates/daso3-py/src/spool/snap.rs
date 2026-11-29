@@ -17,7 +17,7 @@ use pyo3::types::{PyDict, PyTuple};
 use super::chunk::read_coords;
 use super::state;
 use super::union::{of_parts, token};
-use crate::errors::{dascore, to_py};
+use crate::errors::{Raised, dascore};
 use crate::py::none;
 
 /// Lazily snap each patch alone, as `Patch.snap_coords` does as it loads.
@@ -79,7 +79,7 @@ pub fn spool_snap_coords<'py>(
                 continue;
             };
             let def = match &entry.coord {
-                Coord::Numeric(c) => Def::of_numeric(c, limit).map_err(|e| to_py(py, e, None))?,
+                Coord::Numeric(c) => Def::of_numeric(c, limit).raised(py)?,
                 Coord::Text(t) => Def::of_text(t, &t.store.descr()),
             };
             snapped.insert((i, Arc::from(dim.as_str())), def);

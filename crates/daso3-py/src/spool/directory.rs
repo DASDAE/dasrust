@@ -19,7 +19,7 @@ use pyo3::types::{PyDict, PyList, PyString};
 
 use super::host::{PyHost, record};
 use super::{Source, State, spool_of, state};
-use crate::errors::{dascore, to_py};
+use crate::errors::{Raised, dascore};
 use crate::py::Maybe;
 
 /// dascore's `max_shift` setting.
@@ -106,9 +106,9 @@ pub fn directory_spool<'py>(
     };
     let dir = py
         .detach(|| Directory::open(&root, &path, false, &fresh))
-        .map_err(|e| to_py(py, e, None))?;
+        .raised(py)?;
     let mut host = PyHost::new(py, shift);
-    update::check_decode(&dir, &mut host).map_err(|e| to_py(py, e, None))?;
+    update::check_decode(&dir, &mut host).raised(py)?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir.clone()), Residuals::default());
@@ -138,7 +138,7 @@ pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<bool> {
         .lock_py_attached(py)
         .unwrap_or_else(|e| e.into_inner());
     let mut host = PyHost::of(py, dir)?;
-    update::ensure_updated(dir, &mut host).map_err(|e| to_py(py, e, None))
+    update::ensure_updated(dir, &mut host).raised(py)
 }
 
 /// The scopes an update names: each path, and how its object shows it.
@@ -264,13 +264,10 @@ pub fn file_spool<'py>(
         max_shift: shift,
     };
     let root = local.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    let mut dir = Directory::open(&root, Path::new(":memory:"), false, &fresh)
-        .map_err(|e| to_py(py, e, None))?;
+    let mut dir = Directory::open(&root, Path::new(":memory:"), false, &fresh).raised(py)?;
     dir.file = Some((local.clone(), format.clone(), version.clone()));
     let mut host = PyHost::new(py, shift);
-    let stored = dir
-        .read(write::stored_units)
-        .map_err(|e| to_py(py, e, None))?;
+    let stored = dir.read(write::stored_units).raised(py)?;
     let plan = ingest::plan_units(
         records
             .iter()
@@ -279,12 +276,12 @@ pub fn file_spool<'py>(
         &stored,
         &mut host,
     )
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     dir.write(|c| {
         write::write(c, &records, &plan, 0)?;
         order::renumber(c).map(|_| ())
     })
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     dir.set_standing(Standing {
         initial_done: true,
         reset: false,
@@ -334,7 +331,7 @@ pub fn spool_unread_sources<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'p
         return Ok(PyList::empty(py));
     }
     ensure(py, dir)?;
-    let stored = dir.unread_sources().map_err(|e| to_py(py, e, None))?;
+    let stored = dir.unread_sources().raised(py)?;
     // a read-only index's rows resolve against its root as a UPath
     let root = match dir.read_only() {
         true => python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&dir.root,))?,
@@ -388,8 +385,8 @@ pub fn read_only<'py>(
     };
     let dir = py
         .detach(|| Directory::open(&root, &file, true, &fresh))
-        .map_err(|e| to_py(py, e, None))?;
-    let meta = dir.metadata().map_err(|e| to_py(py, e, None))?;
+        .raised(py)?;
+    let meta = dir.metadata().raised(py)?;
     if meta.last_indexed_ns <= 0 {
         let msg = format!(
             "The read-only index {} has not completed its first update.",
@@ -528,7 +525,7 @@ pub fn update_index<'py>(
         retry: retry_unreadable,
         ext: None,
     };
-    update::update(dir, &opts, &mut host).map_err(|e| to_py(py, e, None))
+    update::update(dir, &opts, &mut host).raised(py)
 }
 
 /// A file spool's path as Python names it: a URI as the UPath it was

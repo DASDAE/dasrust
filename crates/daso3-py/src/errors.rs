@@ -100,6 +100,17 @@ pub fn to_py(py: Python<'_>, error: Error, this: Option<&Bound<'_, PyAny>>) -> P
     to_py_with(py, error, this, &[])
 }
 
+/// An engine result as Python's: its error raised as `to_py` raises it.
+pub trait Raised<T> {
+    fn raised(self, py: Python<'_>) -> PyResult<T>;
+}
+
+impl<T> Raised<T> for daso3_core::error::Result<T> {
+    fn raised(self, py: Python<'_>) -> PyResult<T> {
+        self.map_err(|e| to_py(py, e, None))
+    }
+}
+
 /// An exception a conversion raised, carried by the error that stands for
 /// it to where dispatch reads the argument.
 pub fn defer(error: PyErr) -> Arg {

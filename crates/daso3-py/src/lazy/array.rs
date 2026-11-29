@@ -14,7 +14,7 @@ use super::host::filled;
 use super::memory::memory_recipe;
 use super::sample_dtype;
 use crate::convert::{dtype_out, numpy, positions_in};
-use crate::errors::to_py;
+use crate::errors::{Raised, to_py};
 
 /// A key as the step-one box of the array it reads, what it takes of each
 /// axis of that box, and the key taking that from the box as numpy reads
@@ -395,10 +395,7 @@ impl LazyArray {
     /// The id of the array; nothing is read to work it out.
     #[getter]
     fn data_id(&self, py: Python<'_>) -> PyResult<String> {
-        self.recipe
-            .data_id()
-            .map(|id| id.to_string())
-            .map_err(|e| to_py(py, e, None))
+        self.recipe.data_id().map(|id| id.to_string()).raised(py)
     }
 
     fn __len__(&self) -> PyResult<usize> {
@@ -451,10 +448,7 @@ impl LazyArray {
         }
         match self.axes(axes) {
             Some(order) => {
-                let recipe = self
-                    .recipe
-                    .transpose(&order)
-                    .map_err(|e| to_py(py, e, None))?;
+                let recipe = self.recipe.transpose(&order).raised(py)?;
                 Ok(Py::new(py, LazyArray::of(recipe))?.into_any())
             }
             None => Ok(self.data(py)?.call_method1("transpose", axes)?.unbind()),
@@ -477,7 +471,7 @@ impl LazyArray {
         match LazyArray::squeeze_axes(axis).filter(|_| !zero_d) {
             Some(axes) => {
                 let recipe = self.recipe.squeezed(axes.as_deref());
-                LazyArray::lazy(py, recipe.map_err(|e| to_py(py, e, None))?)
+                LazyArray::lazy(py, recipe.raised(py)?)
             }
             None => numpy_does(self.data(py)?),
         }
@@ -605,9 +599,7 @@ impl LazyArray {
                 self.recipe().ndim()
             )));
         }
-        self.recipe()
-            .spans_along(axis)
-            .map_err(|e| to_py(py, e, None))
+        self.recipe().spans_along(axis).raised(py)
     }
 
     #[pyo3(signature = (bounds, axis=0))]
@@ -625,7 +617,7 @@ impl LazyArray {
             return Err(to_py(py, daso3_core::error::Error::parameter(msg), None));
         }
         let slabs = py.detach(|| self.recipe.slabs_along(at as usize));
-        if !slabs.map_err(|e| to_py(py, e, None))? {
+        if !slabs.raised(py)? {
             let msg = format!(
                 "Rechunking axis {at} needs members which are full width slabs stacked along it."
             );
@@ -761,7 +753,7 @@ pub fn lazy_concat(
     };
     daso3_core::lazy::join::concat(&recipes, axis, promoted)
         .map(LazyArray::of)
-        .map_err(|e| to_py(py, e, None))
+        .raised(py)
 }
 
 /// The bytes a lazy array's members hold in memory, beside the array.

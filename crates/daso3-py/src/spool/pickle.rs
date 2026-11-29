@@ -21,6 +21,7 @@ use super::memory::Live;
 use super::residuals::{as_tuple, merge_dict, merge_of, residuals_of};
 use super::union::Union;
 use super::{Source, State, state};
+use crate::errors::Raised;
 use daso3_core::assemble;
 
 /// What restores a pickled spool.
@@ -386,8 +387,7 @@ fn detached(py: Python<'_>, given: &Bound<'_, PyTuple>, riders: bool) -> PyResul
         snap: &snap,
         max_shift: given.get_item(5)?.extract()?,
     };
-    let dir = Directory::detached(&root, &fresh, riders, read_only)
-        .map_err(|e| crate::errors::to_py(py, e, None))?;
+    let dir = Directory::detached(&root, &fresh, riders, read_only).raised(py)?;
     Ok(Source::Directory(Arc::new(dir)))
 }
 

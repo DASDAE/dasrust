@@ -17,7 +17,7 @@ use super::report::{PyUnits, config_kinds, group_of};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, to_py, warn_with};
+use crate::errors::{Raised, dascore, warn_with};
 use crate::py::{Maybe, none};
 
 /// Members merged along the plan's dimension, as dascore's assembler
@@ -229,7 +229,7 @@ pub fn spool_concatenate<'py>(
     } else {
         concat::plan(&rel, &cands, &args, &mut units)
     };
-    let plan = planned.map_err(|e| to_py(py, e, None))?;
+    let plan = planned.raised(py)?;
     for w in &plan.warnings {
         warn_with(py, w, &[])?;
     }
@@ -245,7 +245,7 @@ pub fn spool_concatenate<'py>(
         &token,
         conflict_kind,
     )
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     let members = plan.members_by_output();
     let source = Planned {
         plan: assemble::Planned {

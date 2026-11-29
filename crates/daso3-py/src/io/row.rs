@@ -14,6 +14,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::attrs::{give, holding, passed};
 use super::{eligible, fiberio, ingest, kernel_io, meta, stamp};
+use crate::errors::Raised;
 use crate::lazy::LazyArray;
 use crate::manager::Manager;
 
@@ -217,7 +218,7 @@ fn read<'py>(
     let shape: Vec<i64> = patch
         .coords
         .shape()
-        .map_err(|e| crate::errors::to_py(py, e, None))?
+        .raised(py)?
         .iter()
         .map(|&n| n as i64)
         .collect();

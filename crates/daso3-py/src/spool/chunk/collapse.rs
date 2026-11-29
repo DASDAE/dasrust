@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use super::reads::Reads;
 use super::report::enveloped;
 use super::{Source, State};
-use crate::errors::to_py;
+use crate::errors::Raised;
 
 /// What a plan along a dimension plans over and its members load through.
 pub type Over = over::Over<Py<State>>;
@@ -43,7 +43,7 @@ pub fn unemptied(py: Python<'_>, s: &Bound<'_, State>, over: Over) -> PyResult<(
         let (from, at) = over.read_at(&[i]);
         if let (true, Some(&(_, k))) = (keep[i], at.first())
             && let Some(c) = reads.coord(py, s.get(), from, k, n)?
-            && c.length().map_err(|e| to_py(py, e, None))? == 0
+            && c.length().raised(py)? == 0
         {
             keep[i] = false;
         }
@@ -84,8 +84,6 @@ fn collapse(py: Python<'_>, s: &State, name: &str) -> PyResult<Option<Over>> {
         return Ok(None);
     }
     let presented = s.engine(py, |v| v.realized())?;
-    let found = c
-        .collapsed(name, presented)
-        .map_err(|e| to_py(py, e, None))?;
+    let found = c.collapsed(name, presented).raised(py)?;
     Ok(found.map(|o| o.through(planned.parent.clone_ref(py))))
 }

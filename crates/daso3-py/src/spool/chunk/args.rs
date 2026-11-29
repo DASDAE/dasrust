@@ -25,7 +25,7 @@ use super::residuals::{erased, held};
 use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
-use crate::errors::{dascore, deferred, host, to_py, to_py_with, warn_with};
+use crate::errors::{Raised, dascore, deferred, host, to_py_with, warn_with};
 use crate::py::{Maybe, none};
 
 /// A number as numpy reads it, with its strength (NEP 50).
@@ -522,7 +522,7 @@ pub fn plan_chunk<'py>(
         &token,
         conflict_kind,
     )
-    .map_err(|e| to_py(py, e, None))?;
+    .raised(py)?;
     let members = plan.members_by_output();
     let mut merge = merge_options(conflict_kind, &host);
     merge.fill = fill.as_ref().map(|f| erased(&f.value));

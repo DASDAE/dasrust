@@ -16,7 +16,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::convert::numpy;
-use crate::errors::{engine_with, to_py};
+use crate::errors::{Raised, engine_with, to_py};
 use crate::managed::{self, key_in};
 use crate::public::{Known, public};
 use crate::py::{Truth, along, iterate, max_index_runs, none, obj, slice_all, strings};
@@ -179,9 +179,7 @@ impl Manager {
     fn named<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
         let this = slf.get();
         // a lookup, which neither warns nor works long enough to detach
-        this.inner
-            .coord(name)
-            .map_err(|e| to_py(slf.py(), e, None))?;
+        this.inner.coord(name).raised(slf.py())?;
         let at = this
             .inner
             .entries

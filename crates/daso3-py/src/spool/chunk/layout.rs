@@ -8,7 +8,7 @@ use pyo3::types::{PyDict, PyTuple};
 
 use super::merge::merged_coord;
 use super::{Planned, Source, spec};
-use crate::errors::to_py;
+use crate::errors::Raised;
 
 /// The data id an output of files loads with, from its members' rows
 /// alone (`PlanResolver.layout_data_id`): each member its file's id, or the
@@ -84,12 +84,12 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
         let (spans, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
         let span = Slice::new(Some(spans[axis].0), Some(spans[axis].1));
         ids.push(window_id.call1((base, &spans, extent))?.extract()?);
-        coords.push(sliced(&whole, span).map_err(|e| to_py(py, e, None))?);
+        coords.push(sliced(&whole, span).raised(py)?);
         arrays.push((spans[axis].0, whole, def.data_id()));
     }
     let mut offsets = vec![0usize];
     for c in &coords[..coords.len() - 1] {
-        let n = c.len().map_err(|e| to_py(py, e, None))?;
+        let n = c.len().raised(py)?;
         offsets.push(offsets.last().copied().unwrap_or(0) + n);
     }
     let mut data_id = ids[0].clone();

@@ -287,6 +287,43 @@ class TestUpdateBatches:
         assert len(daso3.spool(tmp_path)) == 2_000
 
 
+# Holds an index open while a library rebuilds it: makes it a version
+# older, prints that version, and when told reads the version again.
+_HOLD = (
+    "import sqlite3, sys\n"
+    "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+    "con.execute('UPDATE meta_data SET index_version = index_version - 1')\n"
+    "print(con.execute('SELECT index_version FROM meta_data').fetchone()[0])\n"
+    "sys.stdout.flush()\n"
+    "sys.stdin.readline()\n"
+    "print(con.execute('SELECT index_version FROM meta_data').fetchone()[0])\n"
+)
+
+
+class TestRebuild:
+    """An index of an older version is rebuilt in place."""
+
+    def test_an_open_connection_reads_it(self, dasdae_file):
+        """A connection open on the index while daso3 rebuilds it reads the
+        rebuilt index, where dascore's new file leaves it on the old one.
+        """
+        for dc, moved in ((dascore, 0), (daso3, 1)):
+            folder = dasdae_file.parent / dc.__name__
+            folder.mkdir()
+            shutil.copy(dasdae_file, folder)
+            dc.spool(folder).update()
+            hold = subprocess.Popen(
+                [sys.executable, "-c", _HOLD, str(folder / ".dascore_index.sqlite3")],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            older = int(hold.stdout.readline())
+            assert len(dc.spool(folder)) == 1
+            seen, _ = hold.communicate("\n", timeout=60)
+            assert int(seen) == older + moved, dc.__name__
+
+
 class TestSpoolSelection:
     """Selections replayed onto a spool's rows where daso3 differs."""
 

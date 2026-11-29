@@ -48,4 +48,19 @@ pub trait Host {
     fn report(&mut self, problem: &Problem, path: &Path) -> Result<()>;
     /// Stop if the caller was interrupted.
     fn interrupted(&mut self) -> Result<()>;
+    /// Run `work`, which asks nothing of the host, with the caller's
+    /// runtime free to run its other threads meanwhile.
+    fn detached(&mut self, work: &mut (dyn FnMut() -> Result<()> + Send)) -> Result<()> {
+        work()
+    }
+}
+
+/// `f` run through `host.detached`, for its result.
+pub fn detached<T: Send>(host: &mut dyn Host, f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    let (mut f, mut out) = (Some(f), None);
+    host.detached(&mut || {
+        out = f.take().map(|f| f());
+        Ok(())
+    })?;
+    out.expect("a host runs the work it is given")
 }

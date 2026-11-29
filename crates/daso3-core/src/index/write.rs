@@ -122,6 +122,16 @@ pub fn floor(conn: &Connection) -> Result<i64> {
     Ok(one_int(conn, "SELECT next_row FROM patch_row_floor")?.unwrap_or(1))
 }
 
+/// Raise the first patch row never handed out to at least `next`.
+pub fn raise_floor(conn: &Connection, next: i64) -> Result<()> {
+    floor(conn)?;
+    conn.execute(
+        "UPDATE patch_row_floor SET next_row = max(next_row, ?)",
+        [next],
+    )?;
+    Ok(())
+}
+
 /// One `attr_meta` row.
 struct Column {
     name: String,
@@ -582,6 +592,13 @@ pub fn set_decode(conn: &Connection, snap: &str, max_shift: f64) -> Result<()> {
         rusqlite::params![snap, max_shift],
     )?;
     Ok(())
+}
+
+/// Whether a first update was marked complete.
+pub fn is_done(conn: &Connection) -> Result<bool> {
+    let sql = "SELECT last_indexed_ns FROM meta_data";
+    let mark: Option<i64> = conn.query_row(sql, [], |r| r.get(0))?;
+    Ok(mark.is_some_and(|m| m > 0))
 }
 
 /// Mark the first update complete.

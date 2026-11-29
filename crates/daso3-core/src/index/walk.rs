@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::index::host::{Host, Unit};
+use crate::index::host::{Host, Unit, detached};
 
 /// Why the walk left an entry out.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,25 +255,24 @@ impl Walker<'_> {
     }
 
     /// List one level of nodes; return the subdirectories met.
-    fn level(&mut self, level: &[usize]) -> Vec<Pending> {
-        let ext = self.ext;
-        let paths: Vec<PathBuf> = level.iter().map(|&i| self.nodes[i].path.clone()).collect();
+    fn level(nodes: &mut [Node], ext: Option<&[u8]>, level: &[usize]) -> Vec<Pending> {
+        let paths: Vec<PathBuf> = level.iter().map(|&i| nodes[i].path.clone()).collect();
         let listed = crate::pool::each(paths.len(), |k| list(&paths[k], ext));
         let mut pending = vec![];
         for (&node, listed) in level.iter().zip(listed) {
-            let top = self.nodes[node].top;
-            let path = self.nodes[node].path.clone();
-            let rel = self.nodes[node].rel.clone();
+            let top = nodes[node].top;
+            let path = nodes[node].path.clone();
+            let rel = nodes[node].rel.clone();
             let mut items = vec![];
             let (entries, failed) = match listed {
                 Ok(x) => x,
                 Err(e) if top => {
-                    self.nodes[node].items = vec![Item::Problem(fatal(&e), path)];
+                    nodes[node].items = vec![Item::Problem(fatal(&e), path)];
                     continue;
                 }
                 Err(e) if gone(&e) => continue,
                 Err(e) => {
-                    self.nodes[node].items = vec![Item::Problem(problem(&e), path)];
+                    nodes[node].items = vec![Item::Problem(problem(&e), path)];
                     continue;
                 }
             };
@@ -308,7 +307,7 @@ impl Walker<'_> {
                     items.push(Item::Problem(problem(&e), path));
                 }
             }
-            self.nodes[node].items = items;
+            nodes[node].items = items;
         }
         pending
     }
@@ -377,7 +376,8 @@ impl Walker<'_> {
     fn run(&mut self, mut level: Vec<usize>) -> Result<()> {
         while !level.is_empty() {
             self.host.interrupted()?;
-            let pending = self.level(&level);
+            let (nodes, ext) = (&mut self.nodes, self.ext);
+            let pending = detached(self.host, || Ok(Walker::level(nodes, ext, &level)))?;
             level = self.settle(pending)?;
         }
         Ok(())

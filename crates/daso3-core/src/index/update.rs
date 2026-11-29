@@ -1,7 +1,8 @@
 //! A directory index's update: walk, diff, apply moves and deletions,
 //! scan what changed, write it, keep the order, and mark a first update
 //! done. Every step that writes is one transaction, and no caller code
-//! runs while one is open.
+//! runs while one is open; every step on the index or the walk's listing
+//! runs detached from the caller (`Host::detached`).
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
@@ -10,7 +11,7 @@ use crate::error::Category;
 use crate::error::{Error, Kind, Result};
 use crate::index::base::{Directory, Standing};
 use crate::index::hive::Rules;
-use crate::index::host::{Host, Scan};
+use crate::index::host::{Host, Scan, detached};
 use crate::index::ingest::plan_units;
 use crate::index::order;
 use crate::index::records::Source;
@@ -40,7 +41,7 @@ fn now() -> i64 {
 /// decode, and note where it stands. Checked when opened and before each
 /// update, since another spool of the directory may have changed it.
 pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
-    let meta = dir.metadata()?;
+    let meta = detached(host, || dir.metadata())?;
     let mut marker = meta.last_indexed_ns;
     let (snap, shift) = &dir.decode;
     let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
@@ -54,11 +55,11 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
             py_float(*shift)
         );
         host.warn(Category::User, &msg)?;
-        dir.write(write::clear)?;
+        detached(host, || dir.write(write::clear))?;
         marker = -1;
     }
     if !same {
-        dir.write(|c| write::set_decode(c, snap, *shift))?;
+        detached(host, || dir.write(|c| write::set_decode(c, snap, *shift)))?;
     }
     dir.set_standing(Standing {
         initial_done: marker > 0 && same,
@@ -145,7 +146,8 @@ fn scopes(root: &Path, paths: &[(String, String)], stored: &[Stored]) -> Result<
 }
 
 /// Write records with their attr units planned, again where another
-/// writer moved the units in between; with `keep_order`, keep the order too.
+/// writer moved the units in between; with `keep_order`, or where the index
+/// is marked done, keep the order too.
 fn write_records(
     dir: &Directory,
     records: &[Source],
@@ -153,18 +155,21 @@ fn write_records(
     keep_order: bool,
 ) -> Result<()> {
     loop {
-        let stored = dir.read(write::stored_units)?;
+        let stored = detached(host, || dir.read(write::stored_units))?;
         let attrs = records
             .iter()
             .flat_map(|s| &s.patches)
             .flat_map(|p| &p.attrs);
         let plan = plan_units(attrs, &stored, host)?;
-        let wrote = dir.write(|c| {
-            let wrote = write::write(c, records, &plan, now())?;
-            if wrote == Wrote::Done && keep_order {
-                order::renumber(c)?;
-            }
-            Ok(wrote)
+        let wrote = detached(host, || {
+            dir.write(|c| {
+                let wrote = write::write(c, records, &plan, now())?;
+                // another update may have finished the first since this one began
+                if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
+                    order::renumber(c)?;
+                }
+                Ok(wrote)
+            })
         })?;
         if wrote == Wrote::Done {
             return Ok(());
@@ -209,7 +214,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     check_decode(dir, host)?;
     warn_legacy(dir, host)?;
     let standing = dir.standing();
-    let stored = dir.read(sync::stored)?;
+    let stored = detached(host, || dir.read(sync::stored))?;
     // only a new, empty index may be built a scope at a time
     let unfinished = !standing.initial_done && (!stored.is_empty() || standing.reset);
     if opts.paths.is_some() && unfinished {
@@ -261,21 +266,23 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
     }
     if !moves.is_empty() || !plan.stale.is_empty() {
         let stale: Vec<&str> = plan.stale.iter().map(String::as_str).collect();
-        dir.write(|c| {
-            write::floor(c)?;
-            write::move_rows(c, &moves, now())?;
-            write::delete(c, &stale)?;
-            order::renumber(c)?;
-            Ok(())
+        detached(host, || {
+            dir.write(|c| {
+                write::floor(c)?;
+                write::move_rows(c, &moves, now())?;
+                write::delete(c, &stale)?;
+                order::renumber(c)?;
+                Ok(())
+            })
         })?;
     }
     if !plan.changed.is_empty() {
         // An established index keeps its order with every batch, as reads
-        // see it between them. A first update keeps it once, with its last
-        // batch: one stopped before that is not marked done, so the next
-        // update walks the whole directory again and keeps the order.
-        let batches = plan.changed.chunks(batch).count();
-        for (k, changed) in plan.changed.chunks(batch).enumerate() {
+        // see it between them, and so does one another process marked done
+        // meanwhile. A first update keeps it once, with its mark: one
+        // stopped before that is not marked done, so the next update walks
+        // the whole directory again and keeps the order.
+        for changed in plan.changed.chunks(batch) {
             let units: Vec<Scan> = changed
                 .iter()
                 .map(|e| Scan {
@@ -295,16 +302,18 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                     records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
                 }
             }
-            let keep_order = standing.initial_done || k + 1 == batches;
-            write_records(dir, &records, host, keep_order)?;
+            write_records(dir, &records, host, standing.initial_done)?;
         }
-    } else if !standing.initial_done {
-        // a first update interrupted before its mark may have left the
-        // order unkept
-        dir.write(|c| order::renumber(c).map(|_| ()))?;
     }
     if !standing.initial_done {
-        dir.write(|c| write::mark_done(c, now()))?;
+        // ordered with the mark, so a batch another update writes before it
+        // is ordered by it, and one written after sees the index done
+        detached(host, || {
+            dir.write(|c| {
+                order::renumber(c)?;
+                write::mark_done(c, now())
+            })
+        })?;
         dir.set_standing(Standing {
             initial_done: true,
             reset: standing.reset,
@@ -406,6 +415,208 @@ mod tests {
         assert_eq!(rows.len(), 4, "the first batch was written");
         let ordinals: Vec<Option<i64>> = rows.iter().map(|r| r.1).collect();
         assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    /// A host whose first scan waits while another connection's update of
+    /// the same index runs whole, and which is stopped at its second.
+    struct Meanwhile<'a>(Option<&'a Directory>, usize);
+
+    impl Host for Meanwhile<'_> {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            if let Some(other) = self.0.take() {
+                let mut host = Counting(vec![], usize::MAX);
+                update_in(other, &Update::default(), &mut host, 2)?;
+            }
+            self.1 += 1;
+            match self.1 {
+                1 => Ok(vec![]),
+                _ => Err(Error::text(Kind::Value, "stopped")),
+            }
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_first_update_another_finished_meanwhile_keeps_its_order() {
+        let (dir, base) = indexed(5);
+        let fresh = Fresh {
+            version: "0",
+            snap: "null",
+            max_shift: 0.0,
+        };
+        let index = dir.path().join(".index.sqlite3");
+        let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+        let stopped = update_in(
+            &base,
+            &Update::default(),
+            &mut Meanwhile(Some(&other), 0),
+            2,
+        );
+        assert!(stopped.is_err());
+        // marked done by the other, so no later update walks it whole again
+        let ordinals: Vec<Option<i64>> = ordered(&base).iter().map(|r| r.1).collect();
+        assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+    }
+
+    /// A host for two updates of one index run side by side: `first`
+    /// stops in its first scan until told to go on, and fails its second;
+    /// the other tells it to go on once it wrote its last batch (the second
+    /// detached step after its third scan), and waits for it.
+    struct Paired {
+        first: bool,
+        scans: usize,
+        since_last: usize,
+        tell: std::sync::mpsc::Sender<()>,
+        hear: std::sync::mpsc::Receiver<()>,
+    }
+
+    impl Host for Paired {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            self.scans += 1;
+            match (self.first, self.scans) {
+                (true, 1) => {
+                    self.tell.send(()).unwrap();
+                    self.hear.recv().unwrap();
+                    Ok(vec![])
+                }
+                (true, _) => Err(Error::text(Kind::Value, "stopped")),
+                (false, _) => Ok(vec![]),
+            }
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn detached(&mut self, work: &mut (dyn FnMut() -> Result<()> + Send)) -> Result<()> {
+            work()?;
+            if !self.first && self.scans == 3 {
+                self.since_last += 1;
+                if self.since_last == 2 {
+                    self.tell.send(()).unwrap();
+                    self.hear.recv().unwrap();
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_batch_written_before_another_update_marks_it_done_is_ordered() {
+        let (dir, base) = indexed(5);
+        let fresh = Fresh {
+            version: "0",
+            snap: "null",
+            max_shift: 0.0,
+        };
+        let index = dir.path().join(".index.sqlite3");
+        let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+        let (to_first, first_hears) = std::sync::mpsc::channel();
+        let (to_main, main_hears) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let to_main_done = to_main.clone();
+            scope.spawn(move || {
+                let mut host = Paired {
+                    first: true,
+                    scans: 0,
+                    since_last: 0,
+                    tell: to_main,
+                    hear: first_hears,
+                };
+                // walked before the other wrote, so it rewrites the first batch
+                assert!(update_in(&other, &Update::default(), &mut host, 2).is_err());
+                to_main_done.send(()).unwrap();
+            });
+            main_hears.recv().unwrap();
+            let (to_self, self_hears) = std::sync::mpsc::channel();
+            let mut host = Paired {
+                first: false,
+                scans: 0,
+                since_last: 0,
+                tell: to_first,
+                hear: self_hears,
+            };
+            // the first update's stop is heard on main's channel and passed on
+            let relay = scope.spawn(move || {
+                main_hears.recv().unwrap();
+                to_self.send(()).unwrap();
+            });
+            update_in(&base, &Update::default(), &mut host, 2).unwrap();
+            relay.join().unwrap();
+        });
+        let ordinals: Vec<Option<i64>> = ordered(&base).iter().map(|r| r.1).collect();
+        assert_eq!(ordinals, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+    }
+
+    /// A host reading nothing, counting the work it runs detached.
+    struct Detaching(usize);
+
+    impl Host for Detaching {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            Ok(vec![])
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn detached(&mut self, work: &mut (dyn FnMut() -> Result<()> + Send)) -> Result<()> {
+            self.0 += 1;
+            work()
+        }
+    }
+
+    #[test]
+    fn an_update_detaches_by_step_not_by_statement() {
+        let (_dir, base) = indexed(5);
+        let mut host = Detaching(0);
+        update_in(&base, &Update::default(), &mut host, 2).unwrap();
+        // its decode, its stored sources, the one level walked, a read and a
+        // write for each of three batches, and the mark
+        assert_eq!(host.0, 1 + 1 + 1 + 3 * 2 + 1);
     }
 
     #[test]

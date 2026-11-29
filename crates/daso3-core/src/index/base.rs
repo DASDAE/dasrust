@@ -10,7 +10,7 @@ use rusqlite::OptionalExtension;
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
 use crate::catalog::view::{AttrMeta, Base, CoordMeta, Widest};
-use crate::error::{Error, Kind, Result};
+use crate::error::{Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
 use crate::index::meta::Meta;
@@ -53,17 +53,16 @@ const UNSEEN: i64 = i64::MIN;
 
 impl Directory {
     /// Open the index at `path`, of the directory `root`. An index of an
-    /// older schema is a cache to rebuild: deleted, made again and marked
+    /// older schema is a cache to rebuild: made again in place and marked
     /// cleared, unless it is read-only.
     pub fn open(root: &Path, path: &Path, read_only: bool, fresh: &Fresh<'_>) -> Result<Directory> {
         let conn = match Conn::open(path, read_only, fresh) {
             Err(e) if e.kind == Kind::InvalidIndexVersion && !read_only => {
-                std::fs::remove_file(path).map_err(|e| {
-                    Error::text(Kind::InvalidIndex, format!("{}: {e}", path.display()))
-                })?;
-                let mut conn = Conn::open(path, read_only, fresh)?;
-                conn.transaction(crate::index::write::clear)?;
-                conn
+                // a row a view still holds names no new patch
+                Conn::rebuild(path, fresh, |c, next| {
+                    crate::index::write::clear(c)?;
+                    crate::index::write::raise_floor(c, next)
+                })?
             }
             other => other?,
         };
@@ -400,6 +399,30 @@ pub fn variants(coords: &[CoordMeta]) -> Variants {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuilt_index_hands_out_no_patch_row_its_last_version_did() {
+        let dir = crate::tempdir::Dir::new("base");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        drop(Directory::open(dir.path(), &path, false, &fresh).unwrap());
+        let older = rusqlite::Connection::open(&path).unwrap();
+        older
+            .execute_batch(
+                "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5'); \
+                 INSERT INTO patches (patch_row, source_row, dims) VALUES (9, 1, 'time'); \
+                 UPDATE meta_data SET index_version = index_version - 1",
+            )
+            .unwrap();
+        drop(older);
+        let rebuilt = Directory::open(dir.path(), &path, false, &fresh).unwrap();
+        let next = rebuilt.read(crate::index::write::floor).unwrap();
+        assert_eq!(next, 10);
+    }
 
     /// An index in memory of `n` patches: starts drawn from few values, so
     /// many tie, some missing, each patch of its own source with a shuffled

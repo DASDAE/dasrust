@@ -380,6 +380,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unwritten_datasets_past_the_file_decline() {
+        // two 256 MiB datasets in a 2 KB file, neither written: a window of
+        // either is declined, not taken from the whole made in memory
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/unwritten.h5"
+        );
+        let file = File::open(std::path::Path::new(path)).unwrap().unwrap();
+        for name in ["/contiguous", "/chunked"] {
+            let obj = file.obj(name).unwrap().unwrap();
+            let (ds, info) = obj.dataset().unwrap();
+            let mut out = vec![0u8; 8];
+            let read = window(&file, ds, info, &[(0, 1), (0, 2)], &mut out);
+            assert!(read.is_err(), "{name}");
+        }
+    }
+
+    #[test]
     fn regions() {
         // a 3x4 array of bytes 0..12; its [1:3, 1:3] box
         let src: Vec<u8> = (0..12).collect();

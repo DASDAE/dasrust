@@ -3,6 +3,7 @@
 
 pub mod block;
 pub mod cast;
+pub mod chain_jobs;
 pub mod chunk;
 pub mod coalesce;
 pub mod columns;

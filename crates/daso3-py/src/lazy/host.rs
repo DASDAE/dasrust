@@ -3,8 +3,8 @@
 
 use daso3_core::error::Error;
 use daso3_core::kernels::dense::Dense;
-use daso3_core::kernels::jobs;
 use daso3_core::kernels::ops::{Float, Step};
+use daso3_core::lazy::chain_jobs;
 use daso3_core::lazy::fill::{self, Dest, Host, Place, Prepared, Readers, Strided};
 use daso3_core::lazy::jobs::{Read, Task};
 use daso3_core::lazy::recipe::Recipe;
@@ -182,7 +182,7 @@ pub(super) fn filled<'py>(py: Python<'py>, recipe: &Recipe) -> PyResult<Bound<'p
 /// The array a recipe describes, filled into an engine buffer with the
 /// interpreter released, and the leading `steps` that leave one of its
 /// axes whole run on it in jobs, each job filling and computing its slab
-/// on the pool (`kernels::jobs`); with how many steps ran. No numpy array
+/// on the pool (`lazy::chain_jobs`); with how many steps ran. No numpy array
 /// is made for it. Stored members of a native kernel's formats are read by
 /// the engine; where the host reads any, the array is filled whole, the
 /// rest through dascore on this thread, and no step is run.
@@ -195,10 +195,10 @@ pub fn fill_running(
     let prepared = prepared(py, recipe)?;
     let formats = prepared.stored().map(|s| (&*s.format, &*s.version));
     let readers = crate::io::natives(py, formats)?;
-    let free = jobs::free_axis(steps, recipe.ndim());
+    let free = chain_jobs::free_axis(steps, recipe.ndim());
     if let (Some(float), Some((axis, n))) = (float, free) {
         let leading = &steps[..n];
-        let ran = py.detach(|| jobs::run(recipe, &prepared, &readers, leading, axis, float));
+        let ran = py.detach(|| chain_jobs::run(recipe, &prepared, &readers, leading, axis, float));
         if let Some(dense) = ran.map_err(|e| to_py(py, e, None))? {
             return Ok((n, dense));
         }

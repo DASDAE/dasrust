@@ -11,15 +11,15 @@ use arrow_buffer::MutableBuffer;
 
 use ndarray::{ArrayViewD, ArrayViewMutD, Axis, IxDyn, ShapeBuilder};
 
-use super::chain;
-use super::dense::{Dense, advise_huge};
-use super::lanes::{Sample, view};
-use super::ops::{Float, Step};
-use super::samples;
-use super::spectral::Spectral;
+use super::fill::{Dest, Prepared, Readers, prepare};
+use super::recipe::Recipe;
 use crate::error::Error;
-use crate::lazy::fill::{Dest, Prepared, Readers, prepare};
-use crate::lazy::recipe::Recipe;
+use crate::kernels::chain;
+use crate::kernels::dense::{Dense, advise_huge};
+use crate::kernels::lanes::{Sample, view};
+use crate::kernels::ops::{Float, Step};
+use crate::kernels::samples;
+use crate::kernels::spectral::Spectral;
 use crate::pool;
 
 /// The bytes of input a job fills, about.
@@ -297,7 +297,7 @@ pub fn run(
     if declined.into_inner() {
         return Ok(None);
     }
-    super::count::JOBS.add(spans.len());
+    crate::kernels::count::JOBS.add(spans.len());
     // SAFETY: the spans cover the axis, so the jobs wrote all `len` bytes.
     unsafe { out.set_len(len) };
     Ok(Some(Dense::contiguous(

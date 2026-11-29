@@ -341,6 +341,14 @@ An update scans and writes its new and changed sources 2,000 at a time, in the o
 
 Test: `tests/core/test_deviations.py::TestUpdateBatches`.
 
+### An index of an older version is rebuilt in place
+
+dascore answers an index of another version by deleting the file and making a new one; daso3 rebuilds it in the same file, in one write transaction that checks the version again first. A connection open on the file then reads the rebuilt index, where after dascore's rebuild it goes on reading and writing the deleted file, which shares its journal's path with the new one. Several processes opening the old index at once (the first jobs after an upgrade) no longer delete each other's new files: with four at once, dascore's runs failed with `disk I/O error`, `attempt to write a readonly database` or `No such file or directory` in each of ten tries, and daso3's had in two.
+
+The trade is a process of an older version left open on the file, which now finds the rebuilt index under its connection where it used to keep the deleted one. An older dascore reads the rebuilt index as it is (empty until an update) and writes its own rows into it at its next update, under the newer version's number. daso3 checks the version inside each write transaction and refuses a write into an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of DASCore while this one (index version 42) had it open; open the spool again."), while its reads see the rebuilt index.
+
+Tests: `tests/core/test_deviations.py::TestRebuild`; `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
+
 ## Readers
 
 ### An update validates a file's attrs once

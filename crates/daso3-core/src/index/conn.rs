@@ -35,6 +35,12 @@ impl Conn {
     /// Open `path`, creating its schema when the file holds none, and
     /// check an existing one as dascore does.
     pub fn open(path: &Path, read_only: bool, fresh: &Fresh<'_>) -> Result<Conn> {
+        let out = Conn::connect(path, read_only)?;
+        out.ensure_schema(fresh)?;
+        Ok(out)
+    }
+
+    fn connect(path: &Path, read_only: bool) -> Result<Conn> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
@@ -45,14 +51,46 @@ impl Conn {
         if read_only {
             conn.execute_batch("PRAGMA query_only = ON")?;
         }
-        let mut out = Conn {
+        Ok(Conn {
             conn,
             path: path.to_path_buf(),
             read_only,
             writes: 0,
             closed: false,
-        };
-        out.ensure_schema(fresh)?;
+        })
+    }
+
+    /// Open `path`, an index of another version, rebuilding it in place: in
+    /// one write transaction, unless another connection rebuilt it while
+    /// this one waited, every table goes, the schema is made again and
+    /// `then` runs on it. Every connection open on the file sees the rebuilt
+    /// index, where one open on a file deleted and made again would go on
+    /// writing a file no other connection reads.
+    pub fn rebuild(
+        path: &Path,
+        fresh: &Fresh<'_>,
+        then: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<Conn> {
+        let out = Conn::connect(path, false)?;
+        // a table dropped whole, its rows neither deleted nor checked
+        out.conn.execute_batch("PRAGMA foreign_keys = OFF")?;
+        let rebuilt = out.locked(|c| {
+            let tables = c.tables()?;
+            if !tables.is_empty() {
+                match c.validate(&tables) {
+                    Err(e) if e.kind == Kind::InvalidIndexVersion => {}
+                    other => return other,
+                }
+            }
+            for table in &tables {
+                let sql = format!("DROP TABLE {}", schema::quote(table));
+                c.conn.execute_batch(&sql)?;
+            }
+            c.create(fresh)?;
+            then(&c.conn)
+        });
+        out.conn.execute_batch("PRAGMA foreign_keys = ON")?;
+        rebuilt?;
         Ok(out)
     }
 
@@ -64,45 +102,53 @@ impl Conn {
         Ok(names.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn ensure_schema(&mut self, fresh: &Fresh<'_>) -> Result<()> {
+    fn ensure_schema(&self, fresh: &Fresh<'_>) -> Result<()> {
         let tables = self.tables()?;
         if !tables.is_empty() {
             return self.validate(&tables);
         }
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        let made = (|| {
+        self.locked(|c| {
             // another connection may have made it while this one waited
-            let tables = self.tables()?;
+            let tables = c.tables()?;
             if !tables.is_empty() {
-                return self.validate(&tables);
+                return c.validate(&tables);
             }
-            for sql in schema::create_statements() {
-                self.conn.execute_batch(&sql)?;
-            }
-            self.conn.execute(
-                "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
-                 \"dascore_version\", \"last_indexed_ns\", \"patch_count\", \"snap\", \
-                 \"max_shift\", \"max_time_span\") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                rusqlite::params![
-                    WHAT_IS_THIS,
-                    INDEX_VERSION,
-                    fresh.version,
-                    0,
-                    0,
-                    "null",
-                    fresh.max_shift,
-                    0
-                ],
-            )?;
-            Ok(())
-        })();
-        match made {
-            Ok(()) => Ok(self.conn.execute_batch("COMMIT")?),
-            Err(e) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
+            c.create(fresh)
+        })
+    }
+
+    /// One write transaction, as `transaction` runs, `f` given this `Conn`.
+    fn locked<T>(&self, f: impl FnOnce(&Conn) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let out = f(self).and_then(|out| Ok(self.conn.execute_batch("COMMIT").map(|_| out)?));
+        // a failed rollback must not mask the error
+        if out.is_err() && !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
         }
+        out
+    }
+
+    /// The schema and the `meta_data` row of a new index.
+    fn create(&self, fresh: &Fresh<'_>) -> Result<()> {
+        for sql in schema::create_statements() {
+            self.conn.execute_batch(&sql)?;
+        }
+        self.conn.execute(
+            "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
+             \"dascore_version\", \"last_indexed_ns\", \"patch_count\", \"snap\", \
+             \"max_shift\", \"max_time_span\") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                WHAT_IS_THIS,
+                INDEX_VERSION,
+                fresh.version,
+                0,
+                0,
+                "null",
+                fresh.max_shift,
+                0
+            ],
+        )?;
+        Ok(())
     }
 
     /// Check an existing index before anything reads or writes it.
@@ -245,26 +291,33 @@ impl Conn {
     }
 
     /// Run `f` in one write transaction, committing what it did, or rolling
-    /// it back where it fails.
+    /// it back where it fails; refused where another version rebuilt the
+    /// index in place since this connection opened it.
     pub fn transaction<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.writes += 1;
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
-        match f(&self.conn) {
-            Ok(out) => match self.conn.execute_batch("COMMIT") {
-                Ok(()) => Ok(out),
-                Err(e) => {
-                    let _ = self.conn.execute_batch("ROLLBACK");
-                    Err(e.into())
-                }
-            },
-            Err(e) => {
-                // a failed rollback must not mask the error
-                if !self.conn.is_autocommit() {
-                    let _ = self.conn.execute_batch("ROLLBACK");
-                }
-                Err(e)
-            }
+        self.locked(|c| {
+            c.same_version()?;
+            f(&c.conn)
+        })
+    }
+
+    /// Refuse an index whose version is no longer the one it was opened at.
+    fn same_version(&self) -> Result<()> {
+        let sql = "SELECT index_version FROM meta_data";
+        let found: Option<i64> = self.conn.query_row(sql, [], |r| r.get(0))?;
+        if found == Some(INDEX_VERSION) {
+            return Ok(());
         }
+        Err(Error::text(
+            Kind::InvalidIndex,
+            format!(
+                "The index {} was rebuilt as index version {} by another version of \
+                 DASCore while this one (index version {INDEX_VERSION}) had it open; \
+                 open the spool again.",
+                self.path.display(),
+                found.map_or("None".to_string(), |v| v.to_string())
+            ),
+        ))
     }
 
     /// Run `f`'s reads in one read transaction, so they see one commit, with
@@ -372,6 +425,103 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// An index of the last version, holding one source, at `path`.
+    fn last_version(path: &Path, fresh: &Fresh<'_>) {
+        drop(Conn::open(path, false, fresh).unwrap());
+        let older = Connection::open(path).unwrap();
+        older
+            .execute_batch(
+                "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5')",
+            )
+            .unwrap();
+        older
+            .execute(
+                "UPDATE meta_data SET index_version = ?",
+                [INDEX_VERSION - 1],
+            )
+            .unwrap();
+    }
+
+    fn one_int(conn: &Connection, sql: &str) -> i64 {
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_rebuild_is_seen_by_a_connection_open_on_the_file() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        last_version(&path, &fresh);
+        let other = Connection::open(&path).unwrap();
+        let rebuilt = Conn::rebuild(&path, &fresh, |c| {
+            Ok(c.execute_batch("UPDATE meta_data SET last_indexed_ns = -1")?)
+        })
+        .unwrap();
+        for conn in [&other, &rebuilt.conn] {
+            let version = one_int(conn, "SELECT index_version FROM meta_data");
+            assert_eq!(version, INDEX_VERSION);
+            assert_eq!(one_int(conn, "SELECT last_indexed_ns FROM meta_data"), -1);
+            assert_eq!(one_int(conn, "SELECT count(*) FROM sources"), 0);
+        }
+        // foreign keys back on for the writes that follow
+        assert_eq!(one_int(&rebuilt.conn, "PRAGMA foreign_keys"), 1);
+    }
+
+    #[test]
+    fn an_index_rebuilt_meanwhile_is_kept() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        last_version(&path, &fresh);
+        // another connection's rebuild, done while this one waited
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meta_data SET index_version = ?", [INDEX_VERSION])
+            .unwrap();
+        let kept = Conn::rebuild(&path, &fresh, |_| panic!("rebuilt again")).unwrap();
+        assert_eq!(one_int(&kept.conn, "SELECT count(*) FROM sources"), 1);
+    }
+
+    #[test]
+    fn a_write_after_another_version_rebuilt_the_index_is_refused() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let mut conn = Conn::open(&path, false, &fresh).unwrap();
+        conn.transaction(|_| Ok(())).unwrap();
+        let newer = INDEX_VERSION + 1;
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meta_data SET index_version = ?", [newer])
+            .unwrap();
+        let e = conn
+            .transaction(|c| Ok(c.execute_batch("DELETE FROM sources")?))
+            .unwrap_err();
+        assert_eq!(e.kind, Kind::InvalidIndex);
+        assert_eq!(
+            e.message(),
+            format!(
+                "The index {} was rebuilt as index version {newer} by another version of \
+                 DASCore while this one (index version {INDEX_VERSION}) had it open; open \
+                 the spool again.",
+                path.display()
+            )
+        );
+        assert!(conn.conn.is_autocommit(), "the transaction was rolled back");
     }
 
     #[test]

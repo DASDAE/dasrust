@@ -10,7 +10,7 @@ use rusqlite::OptionalExtension;
 use crate::catalog::order::{Order, Variants};
 use crate::catalog::pred::{Pred, mask};
 use crate::catalog::view::{AttrMeta, Base, CoordMeta, Widest};
-use crate::error::{Error, Kind, Result};
+use crate::error::{Kind, Result};
 use crate::index::conn::{Conn, Fresh, Metadata};
 use crate::index::fetch::fetch;
 use crate::index::meta::Meta;
@@ -53,17 +53,12 @@ const UNSEEN: i64 = i64::MIN;
 
 impl Directory {
     /// Open the index at `path`, of the directory `root`. An index of an
-    /// older schema is a cache to rebuild: deleted, made again and marked
+    /// older schema is a cache to rebuild: made again in place and marked
     /// cleared, unless it is read-only.
     pub fn open(root: &Path, path: &Path, read_only: bool, fresh: &Fresh<'_>) -> Result<Directory> {
         let conn = match Conn::open(path, read_only, fresh) {
             Err(e) if e.kind == Kind::InvalidIndexVersion && !read_only => {
-                std::fs::remove_file(path).map_err(|e| {
-                    Error::text(Kind::InvalidIndex, format!("{}: {e}", path.display()))
-                })?;
-                let mut conn = Conn::open(path, read_only, fresh)?;
-                conn.transaction(crate::index::write::clear)?;
-                conn
+                Conn::rebuild(path, fresh, crate::index::write::clear)?
             }
             other => other?,
         };

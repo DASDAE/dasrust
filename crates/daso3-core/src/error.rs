@@ -332,3 +332,14 @@ pub fn warn(warning: Warning) {
 pub fn take_warnings() -> Vec<Warning> {
     WARNINGS.with(|w| w.borrow_mut().drain(..).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_callers_exception_debugs_without_its_value() {
+        let given = Given(std::sync::Arc::new(5u8));
+        assert_eq!(format!("{given:?}"), "Given(..)");
+    }
+}

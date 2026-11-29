@@ -461,6 +461,7 @@ impl Planned {
 mod tests {
     use super::*;
     use crate::relation::codec::tests::sample;
+    use arrow_array::{BooleanArray, StringArray};
 
     fn member(row: usize, lo: f64, hi: f64, modified: bool) -> Member {
         Member {
@@ -519,6 +520,66 @@ mod tests {
         assert_eq!(trims.len(), 1);
         assert_eq!((trims[0].dim.as_str(), trims[0].time), ("distance", None));
         assert_eq!(plan.order(0), vec![1, 0]);
+    }
+
+    #[test]
+    fn a_concatenated_member_cut_by_its_row_trims_its_other_dims() {
+        let mut plan = planned();
+        plan.mode = Mode::Concat;
+        let mut rows = (*plan.rows).clone();
+        rows.rows.dims = StringArray::from(vec!["distance,time"; 2]);
+        rows.rows.modified = BooleanArray::from(vec![true, true]);
+        plan.rows = Arc::new(rows);
+        // an uncut member of a cut row has no window along the plan's
+        // dimension, and a dimension of no coordinate no range
+        let trims = plan.trims(&plan.members[0][1]);
+        assert!(trims.is_empty());
+        plan.dim = "time".into();
+        let trims = plan.trims(&plan.members[0][1]);
+        assert_eq!(trims.len(), 0);
+        let cut = plan.trims(&plan.members[0][0]);
+        let dims: Vec<_> = cut.iter().map(|t| (t.dim.as_str(), t.lo.clone())).collect();
+        assert_eq!(dims, [("distance", Some(Bound::Num(0.0)))]);
+    }
+
+    #[test]
+    fn text_members_keep_their_order() {
+        let mut plan = planned();
+        let text = |row, lo: &str| Member {
+            lo: Bound::Str(Arc::from(lo)),
+            hi: Bound::Str(Arc::from(lo)),
+            step: None,
+            ..member(row, 0.0, 0.0, false)
+        };
+        plan.members[0] = vec![text(0, "b"), text(1, "a")];
+        assert_eq!(plan.order(0), vec![0, 1]);
+    }
+
+    #[test]
+    fn every_mode_conflict_and_origin_round_trips() {
+        let mut plan = planned();
+        plan.mode = Mode::Concat;
+        plan.ranged = None;
+        plan.origins = vec![Origin::Unknown, Origin::Source];
+        for conflict in [Conflict::Raise, Conflict::Drop] {
+            plan.conflict = conflict;
+            let back = Planned::decode(&plan.encode()).expect("decodes");
+            assert_eq!((back.mode, back.conflict), (Mode::Concat, conflict));
+            assert_eq!((&back.ranged, &back.origins), (&None, &plan.origins));
+        }
+        // the mode's tag follows the rows and the dimension, the
+        // conflict's the count, and the origins the raw and ranged flags
+        let bytes = plan.encode();
+        let n = u64::from_le_bytes(bytes[..8].try_into().expect("a length"));
+        let mode = 8 + n as usize + 8 + "distance".len();
+        let conflict = mode + 2;
+        let origin = conflict + 3 + 8;
+        assert_eq!((bytes[mode], bytes[conflict], bytes[origin]), (1, 1, 1));
+        for at in [mode, conflict, origin] {
+            let mut bad = bytes.clone();
+            bad[at] = 9;
+            assert!(Planned::decode(&bad).is_err(), "{at}");
+        }
     }
 
     #[test]

@@ -41,6 +41,11 @@ import fair
 from rows import GATE
 
 RESULTS = Path(__file__).parent / "results"
+# raw results are not tracked
+UNTRACKED = (
+    "Runs stay out of git (bench/ledger.md holds the last ledger's table): "
+    "bench/run.py LABEL writes bench/results/LABEL.json."
+)
 WIN = 0.95
 GROUPS = (
     "priority operations",
@@ -699,8 +704,14 @@ def main():
     label = args.ledger or newest_ledger()
     ledger = _read(f"{label}.json") if label else None
     previous = _read(f"{args.previous}.json") if args.previous else None
+    # a run asked for by name must be there
+    for name, data in ((args.ledger, ledger), (args.previous, previous)):
+        if name and data is None:
+            raise SystemExit(f"No bench/results/{name}.json. {UNTRACKED}")
     scaling, lazy = _read("scaling.json"), _read("lazy-compare.json")
     suite = _read("dascore-suite.json")
+    if not any((ledger, scaling, lazy, suite)):
+        raise SystemExit(f"No results in bench/results/. {UNTRACKED}")
     lines = []
     for data, make in (
         (ledger, ledger_lines),

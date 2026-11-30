@@ -50,7 +50,7 @@ uv pip install --python .venv/bin/python maturin
 VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release --uv -E test,dev
 ```
 
-Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger. `OMP_NUM_THREADS` does not reach the engine's pool, so every ledger row records the engine's thread count.
+Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger. The results stay out of git; `bench/ledger.md` holds the last full ledger's table. `OMP_NUM_THREADS` does not reach the engine's pool, so every ledger row records the engine's thread count.
 
 ## Tests
 

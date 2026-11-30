@@ -13,6 +13,11 @@ import json
 from pathlib import Path
 
 RESULTS = Path(__file__).parent / "results"
+# raw results are not tracked
+UNTRACKED = (
+    "Runs stay out of git (bench/ledger.md holds the last ledger's table): "
+    "bench/run.py LABEL writes bench/results/LABEL.json."
+)
 
 
 def seconds(value: float) -> str:
@@ -62,7 +67,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("labels", nargs="*", help="results to show; all by default")
     args = parser.parse_args()
-    paths = [RESULTS / f"{x}.json" for x in args.labels] or RESULTS.glob("*.json")
+    paths = [RESULTS / f"{x}.json" for x in args.labels]
+    paths = paths or sorted(RESULTS.glob("*.json"))
+    if missing := [p.name for p in paths if not p.exists()]:
+        raise SystemExit(f"No {', '.join(missing)} in bench/results/. {UNTRACKED}")
+    if not paths:
+        raise SystemExit(f"No results in bench/results/. {UNTRACKED}")
     results = [json.loads(p.read_text()) for p in paths]
     print(table(sorted(results, key=lambda r: r["created"])))
 

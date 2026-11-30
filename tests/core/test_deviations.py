@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import dascore
 import h5py
 import numpy as np
+import pandas as pd
 import pytest
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
@@ -803,3 +804,229 @@ class TestLeftAsTheyAre:
             assert len(view) == 0
             with pytest.raises(error):
                 list(view)
+
+
+def _edged(dc, labels, start, stop):
+    """A manager of one dimension `x` and its cell edges."""
+    coords = {"x": labels, "x_start": ("x", start), "x_stop": ("x", stop)}
+    return dc.get_coord_manager(coords, dims=("x",))
+
+
+def _labels(manager):
+    """A manager's labels by coordinate name, as plain lists."""
+    return {k: np.asarray(v.values).tolist() for k, v in manager.coord_map.items()}
+
+
+def _text(count):
+    return np.array([f"c{i:03d}" for i in range(count)])
+
+
+def _split(dc, dim, labels=None):
+    """The example patch in two halves along `dim`, its labels replaced."""
+    patch = dc.get_example_patch()
+    if labels is not None:
+        patch = patch.update_coords(**{dim: labels(patch.coords.coord_size(dim))})
+    middle = patch.coords.coord_size(dim) // 2
+    cut = lambda span: patch.select(**{dim: span}, samples=True)  # noqa: E731
+    return [cut((0, middle)), cut((middle, None))]
+
+
+MB = dascore.units.get_quantity("MB")
+# Calls dascore fails inside numpy or Python, and daso3's answer or refusal:
+# (call, dascore's exception, daso3's exception class or its answer).
+INTERNAL = {
+    "text edges, a limit cleared": (
+        lambda dc: _labels(
+            _edged(
+                dc, *(np.array(x) for x in (["b", "e"], ["a", "d"], ["c", "f"]))
+            ).update(x_min=None)
+        ),
+        TypeError,
+        {"x": ["b", "e"], "x_start": ["a", "d"], "x_stop": ["c", "f"]},
+    ),
+    "a dimension given anew beside its limit": (
+        lambda dc: _labels(
+            dc.get_coord_manager({"time": np.arange(3)}, dims=("time",)).update(
+                time=("time", np.arange(3)), time_min=2
+            )
+        ),
+        AttributeError,
+        {"time": [2, 3, 4]},
+    ),
+    "text edges given beside a limit": (
+        lambda dc: _edged(
+            dc, np.array([1, 3]), np.array([0, 2]), np.array([2, 4])
+        ).update(
+            x_start=("x", np.array(["a", "b"])),
+            x_stop=("x", np.array(["c", "d"])),
+            x_min=2,
+        ),
+        AttributeError,
+        dascore.exceptions.CoordError,
+    ),
+    "a text distance to xarray": (
+        lambda dc: dc.spool(
+            [dc.get_example_patch().update_coords(distance=_text(300))]
+        ).io.to_xarray(),
+        ValueError,
+        dascore.exceptions.PatchConversionError,
+    ),
+    "text distance halves concatenated": (
+        lambda dc: len(
+            dc.spool(_split(dc, "distance", _text)).concatenate(distance=None)
+        ),
+        ValueError,
+        1,
+    ),
+    "a size chunk beside a text dimension": (
+        lambda dc: dc.spool(
+            [
+                dc.get_example_patch()
+                .rename_coords(distance="channel")
+                .update_coords(channel=_text(300))
+            ]
+        ).chunk(time=1 * MB),
+        TypeError,
+        dascore.exceptions.ChunkError,
+    ),
+}
+
+
+class TestInternalRefusals:
+    """Calls dascore fails inside numpy or Python: daso3 answers or refuses its way."""
+
+    @pytest.mark.parametrize("case", INTERNAL)
+    def test_daso3s_answer(self, case):
+        """A numpy or Python error in dascore; daso3's own answer or refusal."""
+        call, theirs, ours = INTERNAL[case]
+        assert isinstance(run(call, dascore).error, theirs)
+        outcome = run(call, daso3)
+        if isinstance(ours, type):
+            assert type(outcome.error) is ours
+        else:
+            assert outcome.error is None and outcome.value == ours
+
+
+class TestPast64Bits:
+    """Cell edges and float bounds past the 64-bit integer ranges."""
+
+    def test_edges_moved_past_uint64(self):
+        """Held as objects in dascore, refused in daso3."""
+        x = np.array([0, 5])
+        moved = np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64)
+        edges = _edged(dascore, x, x - 1, x + 20).update(x=moved).coord_map["x_stop"]
+        assert edges.values.dtype == object
+        with pytest.raises(OverflowError):
+            _edged(daso3, x, x - 1, x + 20).update(x=moved)
+
+    def test_edges_moved_wholly_past_int64(self):
+        """The same uint64 edge, a ulonglong scalar in dascore and a uint64 one here."""
+        x = np.array([2**63 - 100, 2**63 - 90, 2**63 - 80])
+        moved = x.astype(np.uint64) + np.uint64(200)
+        lows = [
+            _edged(dc, x, x - 1, x + 1).update(x=moved).coord_map["x_stop"].min()
+            for dc in (dascore, daso3)
+        ]
+        assert lows[0] == lows[1] == 2**63 + 101
+        assert (type(lows[0]), type(lows[1])) == (np.ulonglong, np.uint64)
+
+    def test_a_grid_built_back_from_its_stop(self):
+        """A step past an i128: ValidationError in dascore, OverflowError here."""
+        kwargs = dict(stop=np.datetime64(0, "ns"), step=Fraction(2**120, 3), shape=(2,))
+        with pytest.raises(ValidationError, match="exceeds the datetime64"):
+            dascore.get_coord(**kwargs)
+        with pytest.raises(OverflowError):
+            daso3.get_coord(**kwargs)
+
+    def test_a_float_bound_past_uint64(self):
+        """2e19 is 0 as numpy casts it, so dascore keeps every label; daso3 none."""
+        kept = [
+            len(
+                dc.get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select(
+                    (2e19, None)
+                )[0]
+            )
+            for dc in (dascore, daso3)
+        ]
+        assert kept == [3, 0]
+
+
+class TestPlanContents:
+    """Contents of chunked spools, which their patches agree on."""
+
+    def test_a_dropped_rider_states_no_step(self):
+        """A dropped rider's `lat_step` stays in dascore's contents, none in daso3's."""
+
+        def columns(dc):
+            first, second = _split(dc, "time")
+            count = first.shape[0]
+            first = first.update_coords(lat=("distance", np.linspace(10, 11, count)))
+            second = second.update_coords(lat=("distance", np.linspace(20, 21, count)))
+            merged = dc.spool([first, second]).chunk(time=None, conflict="drop")
+            assert "lat" not in merged[0].coords.coord_map
+            return [x for x in merged.get_contents().columns if x.startswith("lat")]
+
+        assert [columns(dc) for dc in (dascore, daso3)] == [["lat_step"], []]
+
+    def test_a_shared_duration_attr_is_stated(self):
+        """Merged patches keep a duration attr dascore's contents drop."""
+        span = np.timedelta64(1, "s")
+
+        def stated(dc):
+            spool = dc.spool([p.update_attrs(span=span) for p in _split(dc, "time")])
+            merged = spool.chunk(time=None)
+            assert merged[0].attrs.span is not None
+            contents = merged.get_contents()
+            return contents["span"].tolist() if "span" in contents else None
+
+        assert [stated(dc) for dc in (dascore, daso3)] == [None, [span]]
+
+    def test_windows_after_an_uneven_run(self):
+        """
+        Windows of a patch whose second run is uneven end, in daso3's contents,
+        a tick short of the next window with no step, where dascore's end at
+        the last label with the grid's step; the patches agree.
+        """
+
+        def holed(dc):
+            patch = dc.get_example_patch()
+            first = patch.select(time=(0, 100), samples=True)
+            second = patch.select(time=(200, 300), samples=True)
+            labels = second.coords.get_array("time").copy()
+            labels[1] = labels[0] + (labels[1] - labels[0]) / 3
+            second = second.update_coords(time=labels)
+            joined = dc.spool([first, second]).concatenate(time=None)[0]
+            return dc.spool([joined]).chunk(time=0.1)
+
+        start = dascore.get_example_patch().get_coord("time").min()
+        ends, steps = {}, {}
+        for dc in (dascore, daso3):
+            rows = holed(dc).get_contents()
+            ends[dc] = [(x - start) / np.timedelta64(1, "ns") for x in rows["time_max"]]
+            steps[dc] = [None if pd.isna(x) else x for x in rows["time_step"]][4:]
+        assert ends[dascore][4:7] == [896e6, 996e6, 1096e6]
+        assert ends[daso3][4:7] == [900e6 - 1, 1000e6 - 1, 1100e6 - 1]
+        ms = pd.Timedelta(4, "ms")
+        assert steps == {dascore: [None, ms, ms, ms], daso3: [None] * 4}
+        both(lambda dc: list(holed(dc)))
+
+
+class TestIndexMtimes:
+    """A file whose mtime passes 2262, the last nanosecond an int64 counts."""
+
+    def test_skipped(self, tmp_path):
+        """OverflowError writing it in dascore's update; daso3's leaves it out."""
+        for dc in (dascore, daso3):
+            root = tmp_path / dc.__name__
+            patch = dascore.get_example_patch()
+            for name in ("a.h5", "b.h5"):
+                patch.io.write(root / name, "DASDAE")
+            os.utime(root / "b.h5", ns=(2**63 + 3_600_000_000_000,) * 2)
+            if dc is dascore:
+                with pytest.raises(OverflowError, match="SQLite INTEGER"):
+                    dc.spool(root).update(progress=None)
+                continue
+            spool = dc.spool(root).update(progress=None)
+            assert [
+                os.path.basename(x) for x in spool.get_contents()["source_path"]
+            ] == ["a.h5"]

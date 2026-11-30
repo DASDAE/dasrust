@@ -76,6 +76,12 @@ Tests: `tests/core/test_deviations.py::TestStepPastU64`.
 
 Tests: `tests/core/test_deviations.py::TestUnsignedPastInt64`, `tests/core/test_coord_value_fixes.py::TestCoords::test_unsigned_labels_past_an_i64`.
 
+### Cell edges and float bounds past the 64-bit integers
+
+Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and `x + 20`, `update(x=np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64))`) are an object array in dascore, which numpy makes of Python ints past both 64-bit types; daso3 holds no labels past uint64 and raises OverflowError ("Python int too large to convert to C long"). Edges moved wholly past int64 (`x = [2**63 - 100, 2**63 - 90, 2**63 - 80]`, edges `x - 1` and `x + 1`, moved by 200 as uint64) hold the same uint64 values in both, whose `min()` is numpy's `ulonglong` scalar in dascore and its `uint64` in daso3, two names numpy keeps apart for the one 64-bit unsigned type. numpy casts a float of 2**64 or more, or +inf, to uint64 as 0 on x86, warning; daso3 casts it as 2**63 and compares bounds with labels exactly, so `get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select((2e19, None))` keeps all three labels in dascore and none in daso3. A grid built back from its stop whose terms pass an i128 (`get_coord(stop=np.datetime64(0, "ns"), step=Fraction(2**120, 3), shape=(2,))`) is refused in both: by dascore's validator ("A grid of 2 samples ... exceeds the datetime64[ns] range."), and with OverflowError by daso3, which counts its terms in an i128; a grid built from its start is refused in dascore's words.
+
+Tests: `tests/core/test_deviations.py::TestPast64Bits`.
+
 ## Coordinate managers
 
 ### A blank's `Fraction` step survives the manager
@@ -135,6 +141,21 @@ Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and daso3, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree. One Python issued is given under the module loaded from its file, so a filter on the module that issued it judges it there; a warning issued under another module's name (`warnings.warn_explicit(module=...)`, or code run from a string) is given under its file's module, or none, and a filter on the name it was issued under misses it.
 
 Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`), `tests/core/test_thread_and_warning_fixes.py::test_a_module_filter_on_a_held_warning`.
+
+### A call dascore fails inside numpy or Python is answered or refused daso3's way
+
+Some calls fail in dascore inside a Python or numpy operation on a value dascore does not check, with an error of another class than daso3's; the comparator's incidental tier, which matches by class, does not cover them. daso3 answers them or refuses them with its own refusal:
+
+- text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; daso3 returns the manager;
+- a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; daso3 returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
+- a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
+- two halves of a text `distance` concatenated (`concatenate(distance=None)`): the same ValueError in dascore; one patch here, as both give for a text dimension named otherwise (`channel`);
+- a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
+- a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which daso3 runs first.
+
+Failing as dascore does would mean failing inside daso3's own code where it has no such operation.
+
+Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/test_kernel_corners.py::TestLazyRefusals::test_negative_shapes`.
 
 ## Spool selection
 
@@ -233,6 +254,24 @@ Tests: `tests/core/test_xarray_and_indexer.py::TestSpoolToXarray::test_memory` (
 `Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which daso3's relation does not hold in that form. The members hold dascore's columns but `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1).
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
+
+### A rider a drop removed states no step
+
+Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either; dascore's contents of them drop `lat_min` and `lat_max` but keep `lat_step`, the first patch's step, so they describe a coordinate no patch holds. daso3's contents state no `lat` column.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_states_no_step`.
+
+### A duration attr the merged patches keep is in their contents
+
+Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. daso3's contents state it, as they do before the chunk.
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
+
+### Windows past an uneven run end a tick short of the next window
+
+Windows of a patch whose time holds a hole and an uneven run after it (samples 0 to 100 and 200 to 300 of the example patch, the second piece's second label a third of a step on, concatenated, then `chunk(time=0.1)`) agree as patches. Their contents do not: from the window holding the moved label on, daso3's state no step for any window and end the next three a nanosecond before the next window's start (0.899999999 s, 0.999999999 s and 1.099999999 s past the start), where dascore's state no step for the window holding the moved label alone, 4 ms for the windows after it, and end each at its last label (0.896 s, 0.996 s and 1.096 s).
+
+Test: `tests/core/test_deviations.py::TestPlanContents::test_windows_after_an_uneven_run`.
 
 ### A member made from its index row does not repeat a dropped value's warning
 
@@ -337,7 +376,19 @@ The trade is a process of an older version left open on the file, which now find
 
 Tests: `tests/core/test_deviations.py::TestRebuild`; `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
+### A file whose mtime passes 2262 is left out
+
+A file whose mtime passes the last nanosecond an int64 counts (2262-04-11, `os.utime(path, ns=(2**63 + 3_600_000_000_000,) * 2)`) makes dascore's update raise OverflowError ("Python int too large to convert to SQLite INTEGER") partway, with what it wrote before kept. daso3's walk leaves the file out, without a warning, and indexes the rest.
+
+Test: `tests/core/test_deviations.py::TestIndexMtimes::test_skipped`.
+
 ## Readers
+
+### Chunks of an implicit index are read through dascore's reader
+
+A dataset stored in chunks placed when it was made (an implicit chunk index: fixed size, `ALLOC_TIME_EARLY`, the latest file format) reads the same values in both. dascore's scan states each chunk's byte offset (`data_offsets`); daso3's states none, and its fills hand such a file's reads to dascore's reader, so they take dascore's slower path while the index keeps no offsets for the file. The engine's HDF5 reader finds no chunks in an implicit index.
+
+Test: `tests/io/test_reader_corners.py::TestStorage::test_an_implicit_chunk_index`.
 
 ### An update validates a file's attrs once
 

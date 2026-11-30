@@ -605,6 +605,27 @@ class TestStorage:
         _, windowed = counted(lambda: both(_window, path))
         assert decoded and bool(read) == bool(windowed) == STORAGE[name][2]
 
+    def test_an_implicit_chunk_index(self, tmp_path):
+        """
+        Chunks placed when the dataset was made (an implicit index) read the
+        values dascore's do, through dascore's reader, and a scan states no
+        byte offsets for them, where dascore's states each chunk's.
+        """
+        path = tmp_path / "implicit.h5"
+        with h5py.File(path, "w", libver="latest") as h5:
+            dcpl = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+            dcpl.set_chunk((2, 4))
+            dcpl.set_alloc_time(h5py.h5d.ALLOC_TIME_EARLY)
+            space = h5py.h5s.create_simple(SAMPLES.shape)
+            dsid = h5py.h5d.create(h5.id, b"raw", h5py.h5t.IEEE_F32LE, space, dcpl=dcpl)
+            dsid.write(h5py.h5s.ALL, h5py.h5s.ALL, SAMPLES)
+            h5.create_dataset("timestamp", data=EPOCHS)
+        offsets = [len(dc.scan(path)[0].data_offsets) for dc in (dascore, daso3)]
+        assert offsets == [3, 0]
+        _, read = counted(lambda: both(lambda dc: np.asarray(dc.read(path)[0].data)))
+        _, windowed = counted(lambda: both(_window, path))
+        assert not read and not windowed
+
     @pytest.mark.parametrize("name", ["_external", "_corrupt", "_past_end"])
     def test_declined(self, stored, name):
         """Samples the engine does not read go to dascore's reader, errors

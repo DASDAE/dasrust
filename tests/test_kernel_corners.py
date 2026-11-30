@@ -9,6 +9,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore.core.source import ArraySource
+from dascore.exceptions import ParameterError
 from dascore.lazy.recipe import Recipe, RecipeTable, concat
 
 import daso3
@@ -431,3 +432,14 @@ class TestLazyRefusals:
     def test_refused(self, case):
         """The call fails with dascore's class and message."""
         assert both(REFUSED[case]).error is not None
+
+    def test_negative_shapes(self):
+        """
+        Negative shapes: Python's slice refuses them inside dascore's recipe;
+        daso3 refuses them in the words of dascore's own validation.
+        """
+        recipe = _edited(TWO, shapes=np.negative)
+        with pytest.raises(ValueError, match="length should not be negative"):
+            np.asarray(dascore.lazy.array.LazyArray(recipe))
+        with pytest.raises(ParameterError, match=r"cannot have shape \(-5, -4\)"):
+            np.asarray(daso3.lazy.array.LazyArray(recipe))

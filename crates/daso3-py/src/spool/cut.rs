@@ -81,9 +81,10 @@ pub fn spool_cut<'py>(
     python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
     // a cut replaces every cut label: its own kind's, and the other's blank
     let own = |x: &&str| stamps.iter().any(|(n, _)| n == x);
+    let shown = s.get().presented(py);
     let blank = STAMPS
         .into_iter()
-        .filter(|x| !own(x) && rel.frames_attr(x))
+        .filter(|x| !own(x) && (rel.frames_attr(x) || shown.iter().any(|n| n == x)))
         .collect();
     let cut = Cut {
         windows,

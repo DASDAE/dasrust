@@ -6,6 +6,8 @@ daso3 with dascore at the pin, through the public names they reach.
 import copy
 import datetime as dt
 import importlib
+import subprocess
+import sys
 import tempfile
 import types
 from pathlib import Path
@@ -241,6 +243,47 @@ class TestPatchToXarray:
 
         both(stacked)
 
+    def test_restated_units_reach_a_lazy_coordinate(self, xarray):
+        """Units an array states for a lazily served coordinate are its units."""
+
+        def back(dc):
+            array = dc.get_example_patch().io.to_xarray(lazy_coords=True)
+            array.coords["distance"].attrs["units"] = "ft"
+            return dc.xarray.xarray_to_patch(array).get_coord("distance")
+
+        both(back)
+
+    def test_jittered_labels_snap_to_a_grid(self, xarray):
+        """Labels within the snapping allowance of a grid convert to the grid."""
+
+        def back(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            jitter = np.arange(array.sizes["distance"]) % 2 * 1e-9
+            array = array.assign_coords(distance=array.distance.values + jitter)
+            return dc.xarray.xarray_to_patch(array).get_coord("distance")
+
+        both(back)
+
+    def test_the_lazy_index_is_daso3s(self, xarray):
+        """A daso3 patch's lazy index, and its namespace, are daso3's."""
+        array = daso3.get_example_patch().io.to_xarray(lazy_coords=True)
+        index = importlib.import_module("daso3.xarray.index")
+        assert type(array.xindexes["time"]) is index.CoordIndex
+        assert type(dascore.get_example_patch().io) is dascore.io.PatchIO
+        assert type(dascore.get_example_spool("random_das").io) is dascore.io.SpoolIO
+
+    def test_a_conversion_registers_the_accessor(self):
+        """Converting a patch is enough for ``.dc`` to be daso3's accessor."""
+        pytest.importorskip("xarray")
+        code = (
+            "import daso3; a = daso3.get_example_patch().io.to_xarray(); "
+            "print(type(a.dc).__module__)"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        )
+        assert out.stdout.strip() == "daso3.xarray.accessor"
+
     def test_unread_units_warn_the_caller(self, xarray):
         """Units the conversion cannot read warn, as dascore's do."""
 
@@ -345,6 +388,70 @@ class TestCoordIndex:
 
         both(joined)
 
+    @pytest.mark.parametrize(
+        "make",
+        [
+            lambda dc: dc.get_coord(start=5, step=0, shape=(3,)),
+            lambda dc: dc.get_coord(data=np.array([1.0, 2.5, 3.0])),
+            lambda dc: dc.get_coord(data=np.array(["a", "b"])),
+        ],
+        ids=["one label repeated", "labels", "text"],
+    )
+    def test_unservable(self, xarray, make):
+        """A coordinate of one label repeated, of labels or of text is not served."""
+
+        def served(dc):
+            index = _xarray_index(dc)
+            return index.is_servable(make(dc)), index.CoordIndex.from_coord(
+                "x", make(dc)
+            )
+
+        both(served)
+
+    @pytest.mark.parametrize(
+        "cuts",
+        [((0, 21), (20, None)), ((0, 20), (10, 40)), ((40, None), (20, 40), (0, 20))],
+        ids=["sharing a label", "overlapping", "three out of order"],
+    )
+    def test_concat_of_pieces(self, xarray, cuts):
+        """Pieces that do not abut in order concatenate to the labels they hold."""
+
+        def joined(dc):
+            array = self._array(dc)
+            pieces = [array.isel(x=slice(*c)) for c in cuts]
+            out = xarray_module().concat(pieces, "x")
+            return _described(out), out.xindexes["x"].coordinate
+
+        both(joined)
+
+    @pytest.mark.parametrize("labels", ["descending", "irregular", "text"])
+    def test_concat_in_order(self, xarray, labels):
+        """Descending, irregular and text pieces in order concatenate as dascore's."""
+
+        def joined(dc):
+            values = {
+                "descending": np.arange(30.0)[::-1],
+                "irregular": np.cumsum(np.linspace(1.0, 2.0, 30)),
+                "text": np.array([f"c{i:02d}" for i in range(30)]),
+            }[labels]
+            array = xarray_module().DataArray(
+                np.arange(30), dims=("x",), coords={"x": values}
+            )
+            array = array.drop_indexes("x").set_xindex(
+                "x", _xarray_index(dc).CoordIndex
+            )
+            out = xarray_module().concat(
+                [
+                    array.isel(x=slice(0, 10)),
+                    array.isel(x=slice(10, 20)),
+                    array.isel(x=slice(20, None)),
+                ],
+                "x",
+            )
+            return _described(out), out.xindexes["x"].coordinate
+
+        both(joined)
+
     def test_concat_at_positions(self, xarray):
         """Pieces given positions concatenate to their labels in that order."""
 
@@ -367,7 +474,8 @@ class TestCoordIndex:
         both(positions)
 
     @pytest.mark.parametrize(
-        "name, units", [("distance", None), ("distance", "ft"), ("time", "s")]
+        "name, units",
+        [("distance", None), ("distance", "ft"), ("time", "s"), ("time", "ms")],
     )
     def test_set_xindex(self, xarray, name, units):
         """
@@ -383,6 +491,19 @@ class TestCoordIndex:
                 name, _xarray_index(dc).CoordIndex
             )
             return out.xindexes[name].coordinate
+
+        both(indexed)
+
+    def test_set_xindex_keeps_jittered_labels(self, xarray):
+        """An index set on labels near a grid holds them as they are."""
+
+        def indexed(dc):
+            values = np.arange(20.0) + np.arange(20) % 2 * 1e-9
+            array = xarray_module().DataArray(
+                np.arange(20), dims=("x",), coords={"x": values}
+            )
+            out = array.drop_indexes("x").set_xindex("x", _xarray_index(dc).CoordIndex)
+            return out.xindexes["x"].coordinate
 
         both(indexed)
 
@@ -434,13 +555,28 @@ class TestSpoolToXarray:
 
         both(tree)
 
-    def test_conflict(self, xarray, tmp_path):
-        """A conflict rule reaches the merge, which names the outputs by it."""
-        both(
-            lambda dc: _leaves(
-                self._files(dc, tmp_path).io.to_xarray(conflict="keep_first")
-            )
-        )
+    @pytest.mark.parametrize("conflict", ["raise", "keep_first"])
+    def test_conflict(self, xarray, conflict):
+        """A conflict rule reaches the merge of patches whose attrs differ."""
+
+        def tree(dc):
+            first = dc.get_example_patch()
+            later = first.update_coords(time_min=first.get_coord("time").max())
+            spool = dc.spool([first, later.update_attrs(tag="other")])
+            return _leaves(spool.io.to_xarray(conflict=conflict))
+
+        both(tree)
+
+    def test_a_selection_states_no_data_id(self, xarray, tmp_path):
+        """Segments of a selected spool state no data id, as dascore's."""
+
+        def tree(dc):
+            spool = self._files(dc, tmp_path)
+            start = spool.get_contents()["time_min"].min()
+            selected = spool.select(time=(start + np.timedelta64(1, "s"), None))
+            return _leaves(selected.io.to_xarray())
+
+        both(tree)
 
     def test_negative_block_size_refused(self, xarray):
         """A block size is zero or more bytes."""
@@ -467,7 +603,7 @@ class TestSpoolToXarray:
             patch = dc.get_example_patch()
             spool = dc.spool([patch.update_attrs(tag=x) for x in ("a", "b")])
             tree = spool.io.to_xarray(group="tag")
-            return sorted(tree.children), _leaves(tree)
+            return list(tree.children), _leaves(tree)
 
         both(grouped)
 
@@ -651,11 +787,22 @@ class TestAccessor:
 
         both(reduced)
 
+    @pytest.mark.parametrize("by", ["position", "keyword"])
+    def test_arguments_are_the_librarys_patches(self, xarray, by):
+        """A DataArray given to a method reaches it as the library's patch."""
+
+        def compared(dc):
+            array = dc.get_example_patch().io.to_xarray()
+            equals = self._methods(dc, array).equals
+            return equals(array) if by == "position" else equals(other=array)
+
+        assert both(compared).value is True
+
     def test_dir(self, xarray):
         """The accessor lists the patch's public names and its own."""
         both(lambda dc: dir(self._methods(dc, dc.get_example_patch().io.to_xarray())))
 
-    @pytest.mark.parametrize("free", [1, 10**12])
+    @pytest.mark.parametrize("free", [1, 4_800_000, 10**12])
     def test_memory_guard(self, xarray, monkeypatch, free):
         """A conversion to numpy past the memory free is refused before it runs."""
         dask = pytest.importorskip("dask.array")

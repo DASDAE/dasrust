@@ -231,10 +231,10 @@ class TestNativeRows:
 
 # The native files whose later members of a run are made from their index
 # rows, the run's first two read from their files (the second checks what
-# the first gave); the rest read their file every time. PRODML's stock files
-# state a pulse rate in float64, whose type the row cannot tell (a Python
-# float where the file states its units), so a copy states none.
+# the first gave); the rest read their file every time.
 FROM_ROWS = {
+    "prodml_2.0.h5",
+    "prodml_2.1.h5",
     "febus_1.h5",
     "terra15_das_1_trimmed.hdf5",
     "opto_das_1.hdf5",
@@ -431,6 +431,19 @@ class TestRowsMade:
         decodes = self._compare(spool, monkeypatch, check=False, take=_in_order)
         assert decodes == {f"edited_{PRODML}": [1, 1, int(units[0] == "bogus")]}
 
+    def test_rate_either_way(self, tmp_path, monkeypatch):
+        """A pulse rate in float64, its units stated or not, is a float in Hz:
+        the run's last member is made from its row.
+        """
+        unstated = (_rate_unstated,)
+        for folder, edits in zip(FOLDERS, (unstated, unstated, ()), strict=True):
+            (tmp_path / folder).mkdir()
+            made = edited(tmp_path, PRODML, *edits)
+            made.rename(tmp_path / folder / made.name)
+        spool = daso3.spool(tmp_path).update(progress=None)
+        decodes = self._compare(spool, monkeypatch, check=False, take=_in_order)
+        assert decodes == {f"edited_{PRODML}": [1, 1, 0]}
+
 
 def _raw_moved(h5):
     h5.move("Acquisition/Raw[0]", "Acquisition/Raw[1]")
@@ -481,21 +494,6 @@ class TestRunsDiffer:
         actual = _rows(spool, native=True, take=_in_order)
         assert expected.error is None and len(expected.value) == 3
         assert_same(expected, actual)
-
-    def test_converted_extra(self, tmp_path, monkeypatch):
-        """A pulse rate in float64, a Python float where the file states its
-        units and numpy's where not: the run reads its files.
-        """
-        unstated = (_rate_unstated,)
-        for folder, edits in zip(FOLDERS, (unstated, unstated, ()), strict=True):
-            (tmp_path / folder).mkdir()
-            made = edited(tmp_path, PRODML, *edits)
-            made.rename(tmp_path / folder / made.name)
-        spool = daso3.spool(tmp_path).update(progress=None)
-        decodes = TestRowsMade()._compare(
-            spool, monkeypatch, check=False, take=_in_order
-        )
-        assert decodes == {f"edited_{PRODML}": [1, 1, 1]}
 
 
 @pytest.mark.filterwarnings("ignore:Dropping gauge_length:UserWarning")

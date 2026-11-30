@@ -418,6 +418,32 @@ fn opaque_labels_are_taken_as_stored() {
 }
 
 #[test]
+fn a_lone_big_endian_complex_label_is_native() {
+    // numpy's `np.array([1+2j, 3+4j, 5+6j], ">c16")[1]` is the native <c16 3+4j
+    let opaque = |descr: &str| {
+        DType::Opaque(Opaque {
+            descr: descr.into(),
+            name: "complex128".into(),
+            itemsize: 16,
+            kind: 'c',
+        })
+    };
+    let parts = [1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let bytes: Vec<u8> = parts.iter().flat_map(|v| v.to_be_bytes()).collect();
+    let complex = labelled(stored(opaque(">c16"), true, vec![3], bytes), None);
+    let cm = riding_x(&[1, 2, 4], vec![("c", complex)]);
+    let sliced = on_x(&cm, Key::Slice(Slice::new(Some(1), None)));
+    let native: Vec<u8> = [3.0f64, 4.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    for (cm, i) in [(&cm, 1), (&sliced, 0)] {
+        let out = on_x(cm, Key::Int(i));
+        let c = numeric(out.coord("c").unwrap());
+        let store = &c.lone_window().unwrap().store;
+        assert_eq!((&store.dtype, store.big_endian), (&opaque("<c16"), false));
+        assert_eq!(store.bytes(), &native[..]);
+    }
+}
+
+#[test]
 fn a_window_is_read_through_its_offset_and_stride() {
     let window = |values: &[i64], step| {
         let Coord::Numeric(c) = ints(values) else {
@@ -432,6 +458,7 @@ fn a_window_is_read_through_its_offset_and_stride() {
     // [5, 3, 7] read back from the end, and [7, 5, 1] every other label
     let windows = [
         (window(&[7, 3, 5], -1), 0, 5),
+        (window(&[7, 3, 5], -1), 2, 7),
         (window(&[7, 3, 5, 9, 1], 2), 1, 5),
     ];
     for (rider, i, label) in windows {

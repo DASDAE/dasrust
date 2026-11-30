@@ -11,7 +11,7 @@ use crate::coords::numeric::{NumericCoord, opaque};
 use crate::coords::string::StringCoord;
 use crate::error::{Error, Given, Kind, Result};
 use crate::manager::{CoordManager, Entry};
-use crate::values::{CoordDType, DType, Store};
+use crate::values::{CoordDType, DType, Opaque, Store};
 
 /// A positional key on one axis, as `positional_indexer` leaves it.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,10 +98,11 @@ fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
         return Store::new(store.dtype.clone(), store.big_endian, shape, out);
     }
     if store.big_endian && width > 1 {
-        let unit = if matches!(store.dtype, DType::Str(_)) {
-            4
-        } else {
-            width
+        // text swaps by characters, a complex number by its two parts
+        let unit = match &store.dtype {
+            DType::Str(_) => 4,
+            DType::Opaque(o) if o.kind == 'c' => width / 2,
+            _ => width,
         };
         out.chunks_exact_mut(unit).for_each(<[u8]>::reverse);
     }
@@ -114,7 +115,15 @@ fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
         out.resize(4 * used, 0);
         return Store::new(DType::Str(used), false, shape, out);
     }
-    Store::new(store.dtype.clone(), false, shape, out)
+    // an opaque dtype states its byte order in its own descr
+    let dtype = match &store.dtype {
+        DType::Opaque(o) if store.big_endian => DType::Opaque(Opaque {
+            descr: o.descr.replacen('>', "<", 1).into(),
+            ..o.clone()
+        }),
+        other => other.clone(),
+    };
+    Store::new(dtype, false, shape, out)
 }
 
 /// The labels of a numeric coordinate at these keys, as numpy indexes its

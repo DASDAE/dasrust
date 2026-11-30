@@ -499,3 +499,60 @@ fn digest(block: &Block, signature: &Signature) -> String {
     }
     crate::values::ids::digest(&[&bytes])
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::lazy::block::Member;
+    use crate::lazy::cases::dt;
+    use crate::lazy::source::Constant;
+
+    fn full(value: f64) -> Source {
+        Source::Constant(Constant {
+            value: Num::PyFloat(value),
+            dtype: dt("<f8"),
+        })
+    }
+
+    /// `rows` by 2 float64s, each `(source, start, stop)` a member filling
+    /// those rows.
+    fn laid(rows: i64, sources: Vec<Source>, members: &[(u32, i64, i64)]) -> Block {
+        let mut block = Block::empty(
+            vec![rows, 2],
+            dt("<f8"),
+            Arc::from(sources),
+            Arc::from(vec![]),
+        );
+        for &(source, start, stop) in members {
+            block.push(Member {
+                source,
+                cast: None,
+                out_start: vec![start, 0],
+                out_stop: vec![stop, 2],
+                src_axis: vec![0, 1],
+                src_start: vec![0, 0],
+                src_extent: vec![stop - start, 2],
+            });
+        }
+        block
+    }
+
+    #[test]
+    fn ids_are_dascores_however_the_array_is_cut() {
+        // Recipe.from_source(ArraySource.full((8, 2), 1.0)).data_id, which
+        // concat([array[0:4], array[4:8]]) keeps
+        let whole = "0e04ebe9224b912e5e8b17d05df8847e";
+        let one = laid(8, vec![full(1.0)], &[(0, 0, 8)]);
+        assert_eq!(data_id(&one, 2).unwrap(), whole);
+        let halves = laid(8, vec![full(1.0)], &[(0, 0, 4), (0, 4, 8)]);
+        assert_eq!(data_id(&halves, 2).unwrap(), whole);
+        // concat of ArraySource.full((2, 2), 1.0) and full((3, 2), 2.0)
+        let two = laid(5, vec![full(1.0), full(2.0)], &[(0, 0, 2), (1, 2, 5)]);
+        assert_eq!(
+            data_id(&two, 2).unwrap(),
+            "5f243b3824e996efcac273bfc4f6353e"
+        );
+    }
+}

@@ -660,6 +660,26 @@ mod tests {
     }
 
     #[test]
+    fn equal_grids_are_equal_as_a_python_bool() {
+        // approx_equal of two equal grids answers before all_close does
+        let (a, b) = (grid(0, 3, 2, 1, 5), grid(0, 3, 2, 1, 5));
+        assert_eq!(
+            approx_equal(&Arc::new(a), &Arc::new(b)).unwrap(),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn ints_and_instants_do_not_align() {
+        // numpy finds no common dtype for int64 and datetime64 labels
+        let ints = grid(0, 1, 1, 0, 10);
+        let g = ExactGrid::new(0, 1, 1, 10, 0, 0).unwrap();
+        let ns = Some(CoordDType::native(DType::ns(false)));
+        let times = NumericCoord::new(vec![Run::Exact(g)], ns, None, None).unwrap();
+        assert!(align(&ints, &times, None, None).is_err());
+    }
+
+    #[test]
     fn grid_overlap_matches_the_general_path() {
         let mut state = 7u64;
         let mut draw = |n: i128| {

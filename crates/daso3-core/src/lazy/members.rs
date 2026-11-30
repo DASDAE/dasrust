@@ -450,3 +450,16 @@ impl Members {
             + self.ends.capacity() * size_of::<usize>()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_axis_is_a_bit_each() {
+        assert_eq!(every_axis(0), 0);
+        assert_eq!(every_axis(3), 0b111);
+        assert_eq!(every_axis(64), u64::MAX);
+        assert_eq!(every_axis(65), UNSTACKED);
+    }
+}

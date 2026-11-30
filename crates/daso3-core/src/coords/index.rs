@@ -411,6 +411,8 @@ mod tests {
             }
         );
         assert_eq!(span(Some(8), Some(2), Some(-3)).len(), 2);
+        // range(10)[8:2:-3][-1] is 5
+        assert_eq!(span(Some(8), Some(2), Some(-3)).last(), 5);
         assert_eq!(span(Some(20), None, None).len(), 0);
         assert!(Span::of_slice(10, None, None, Some(0)).is_err());
     }

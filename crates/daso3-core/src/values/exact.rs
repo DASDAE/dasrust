@@ -331,6 +331,10 @@ mod tests {
         let x = Frac::new(4321, 8765);
         assert_eq!(x.limit_denominator(10_000), Some(x));
         assert_eq!(x.limit_denominator(0), None);
+        // the second candidate taken where it is the closer
+        let near = |a, b, max| Frac::new(a, b).limit_denominator(max).unwrap();
+        assert_eq!(near(151, 4436, 25), Frac::new(1, 25));
+        assert_eq!(near(6880, 6221, 7), Frac::new(8, 7));
     }
 
     #[test]
@@ -379,6 +383,12 @@ mod tests {
         assert_eq!(py_round(-0.04, 1), -0.0);
         assert_eq!(py_round(1.23456789012345, 10), 1.2345678901);
         assert_eq!(py_round(1e22, 1), 1e22);
+        // up past half, and the exact ties to even either way
+        assert_eq!(py_round(0.17, 1), 0.2);
+        assert_eq!(py_round(0.375, 2), 0.38);
+        assert_eq!(py_round(-0.375, 2), -0.38);
+        assert_eq!(py_round(0.125, 2), 0.12);
+        assert_eq!(py_round(3.5, 0), 4.0);
     }
 
     #[test]

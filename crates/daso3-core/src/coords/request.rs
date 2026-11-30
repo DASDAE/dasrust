@@ -671,3 +671,25 @@ pub fn reduce_text(coord: &Arc<StringCoord>, how: Reduce, limit: usize) -> Resul
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coords::exact_grid::ExactGrid;
+    use crate::values::Column;
+
+    #[test]
+    fn an_aggregation_keeps_the_labels_it_reduced_to() {
+        // dc.get_coord(start=0, stop=10, step=1, units="m").reduce_coord("mean")
+        let grid = Run::Exact(ExactGrid::new(0, 1, 1, 10, 0, 0).unwrap());
+        let i64s = Some(CoordDType::native(DType::I64));
+        let coord = NumericCoord::new(vec![grid], i64s, Some("m".into()), None).unwrap();
+        let mean = Arc::new(Store::from_column(&Column::f64s(vec![4.5]), vec![1]));
+        let reduced = reduce(&Arc::new(coord), Reduce::Values(mean), 256).unwrap();
+        let Some(Coord::Numeric(out)) = reduced else {
+            panic!("a numeric coordinate")
+        };
+        assert_eq!(out.labels().unwrap(), &Column::f64s(vec![4.5]));
+        assert_eq!(out.units.as_deref(), Some("m"));
+    }
+}

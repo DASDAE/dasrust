@@ -500,5 +500,26 @@ mod tests {
             ) == (&row.path, &row.key, &row.layout, row.stat, row.on_change);
             assert!(same && back.plain == row.plain, "row {r}: {back:?}");
         }
+        // the bytes held count at least every row's offsets and plain entry
+        let layouts = rows.iter().filter_map(|r| r.layout.as_ref());
+        let offsets: usize = layouts.map(|l| 8 * l.offsets.len()).sum();
+        assert!(stores.heap_bytes() >= offsets + size_of::<(usize, Plain)>());
+    }
+
+    #[test]
+    fn sources_count_up_where_each_member_reads_the_next() {
+        let chunk = |codes: &[i64]| {
+            let cast = Coded::of(codes.iter().map(|_| None));
+            Chunk::new(
+                codes.len(),
+                vec![],
+                Ints::of(codes),
+                cast,
+                None,
+                Arc::from(vec![]),
+            )
+        };
+        assert!(chunk(&[0, 1, 2]).sources_count_up() && chunk(&[5]).sources_count_up());
+        assert!(!chunk(&[0, 0, 1]).sources_count_up());
     }
 }

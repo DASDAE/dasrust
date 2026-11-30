@@ -707,4 +707,29 @@ mod tests {
         let step = narrow.runs()[0].grid_step(&DType::F64).unwrap();
         assert!(matches!(step, Num::Float(x, FloatTy::F32) if x == 0.5));
     }
+
+    #[test]
+    fn negative_indices_count_from_the_end() {
+        let i64s = Some(CoordDType::native(DType::I64));
+        let coord = NumericCoord::new(vec![ints(5)], i64s, None, None).unwrap();
+        let out = coord.index_values(&[-1, 0, -5]).unwrap();
+        assert_eq!(out, Column::i64s(vec![4, 0, 0]));
+    }
+
+    #[test]
+    fn strictly_monotonic_either_way() {
+        let check = |v: Vec<i64>| strictly_monotonic(&Column::i64s(v));
+        assert!(check(vec![1, 2, 3]) && check(vec![3, 2, 1]));
+        assert!(!check(vec![1, 1, 2]) && !check(vec![3, 1, 2]));
+    }
+
+    #[test]
+    fn data_ids_are_dascores() {
+        // dc.get_coord(start=0, stop=10, step=1).data_id
+        let i64s = Some(CoordDType::native(DType::I64));
+        let coord = NumericCoord::new(vec![ints(10)], i64s, None, None).unwrap();
+        let id = "12ca4d76f45764d61b3d5b13d3e9c654";
+        assert_eq!(coord.data_id().unwrap(), id);
+        assert_eq!(coord.data_id().unwrap(), id);
+    }
 }

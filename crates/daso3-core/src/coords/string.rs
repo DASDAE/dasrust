@@ -186,13 +186,20 @@ mod tests {
         assert_eq!(c.isin(&[encoded([lone])]), [true, false, false]);
         assert_eq!(c.glob(&Glob::parse("b*")), [false, false, true]);
         assert_eq!(c.text(0), "\u{FFFD}");
+        let ab = coord(&[&[a], &[u32::from('b')]]);
+        assert_eq!((ab.min(), ab.max()), (Some(0), Some(1)));
     }
 
     #[test]
     fn every_code_point_round_trips_in_order() {
         let mut points: Vec<u32> = (0..0x2_0000).step_by(7).collect();
         points.extend([0xD800, 0xDFFF, 0x10_FFFF, 0x11_0000, 0x7FFF_FFFF, u32::MAX]);
+        // each length's first point and the one before it
+        for first in [0x800, 0x1_0000, 0x20_0000, 0x400_0000, 0x8000_0000] {
+            points.extend([first - 1, first]);
+        }
         points.sort_unstable();
+        points.dedup();
         let labels: Vec<Vec<u8>> = points.iter().map(|&p| encoded([p])).collect();
         assert!(
             labels.windows(2).all(|w| w[0] < w[1]),
@@ -202,6 +209,8 @@ mod tests {
             assert_eq!(points_of(label), [p]);
         }
         assert_eq!(encoded("aé€😀".chars().map(u32::from)), "aé€😀".as_bytes());
+        let edges = "\u{7FF}\u{800}\u{FFFF}\u{10000}";
+        assert_eq!(encoded(edges.chars().map(u32::from)), edges.as_bytes());
     }
 
     fn points_of(bytes: &[u8]) -> Vec<u32> {

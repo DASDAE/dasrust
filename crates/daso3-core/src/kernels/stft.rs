@@ -406,6 +406,14 @@ mod tests {
             step: 0.5,
             cycles,
         };
+        // the plan's bins and windows, no others
+        let shape = spectra.shape().to_vec();
+        assert!(back.fits(&shape));
+        for (axis, more) in [(1, 1), (2, 1), (1, -1)] {
+            let mut other = shape.clone();
+            other[axis] = other[axis].saturating_add_signed(more);
+            assert!(!back.fits(&other), "{other:?}");
+        }
         let out = back.of(&spectra).expect("the lanes");
         let out = super::super::lanes::view::<f64>(&out).expect("real");
         for (a, b) in out.iter().zip(x.iter()) {

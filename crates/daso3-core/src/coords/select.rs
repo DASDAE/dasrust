@@ -837,3 +837,25 @@ fn refuse_missing(missing: &[Num]) -> Result<()> {
     let args = missing.iter().take(3).map(|x| Arg::Num(*x)).collect();
     Err(Error::new(Kind::Coord, template, args))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::coords::exact_grid::ExactGrid;
+    use crate::values::CoordDType;
+
+    #[test]
+    fn crossed_bounds_swap_unless_relative() {
+        // dc.get_coord(start=0, stop=10, step=1).select((7, 3)) takes 3..8,
+        // and with relative=True nothing
+        let grid = Run::Exact(ExactGrid::new(0, 1, 1, 10, 0, 0).unwrap());
+        let i64s = Some(CoordDType::native(DType::I64));
+        let coord = Arc::new(NumericCoord::new(vec![grid], i64s, None, None).unwrap());
+        let bounds = (Bound::Value(Num::PyInt(7)), Bound::Value(Num::PyInt(3)));
+        let taken = select_range(&coord, bounds, false, None).unwrap();
+        let three = Slice::new(Some(3), Some(8));
+        assert!(matches!(taken, (Chosen::Index, Indexer::Slice(s)) if s == three));
+        let none = select_range(&coord, bounds, true, None).unwrap();
+        assert_eq!(none.0, Chosen::Empty);
+    }
+}

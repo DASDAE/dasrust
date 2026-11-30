@@ -53,6 +53,9 @@ mod tests {
                 let mut got = vec![];
                 for b in blocks(start, step, count, per) {
                     assert!(b.out.1 - b.out.0 <= per);
+                    // each block's rows are its own samples' box alone
+                    let span = (b.out.1 - b.out.0 - 1) * step.abs() + 1;
+                    assert_eq!(b.rows.1 - b.rows.0, span);
                     let rows: Vec<i64> = (b.rows.0..b.rows.1).collect();
                     let mut at = b.first;
                     for _ in b.out.0..b.out.1 {

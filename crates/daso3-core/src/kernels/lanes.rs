@@ -361,6 +361,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocks_are_told_their_first_lane() {
+        let mut lanes: Vec<usize> = (0..10).collect();
+        let seen = std::sync::Mutex::new(vec![]);
+        let all = in_blocks(&mut lanes, 4, 10, |first, block| {
+            seen.lock().unwrap().push((first, block.to_vec()));
+            true
+        });
+        let mut seen = seen.into_inner().unwrap();
+        seen.sort();
+        let blocks = [
+            (0, vec![0, 1, 2, 3]),
+            (4, vec![4, 5, 6, 7]),
+            (8, vec![8, 9]),
+        ];
+        assert!(all && seen == blocks);
+        assert!(!in_blocks(&mut lanes, 4, 10, |first, _| first != 4));
+    }
+
+    #[test]
     fn views_keep_their_strides() {
         let dense = Dense::from_values((0..6).map(f64::from).collect(), vec![2, 3]);
         let transposed =

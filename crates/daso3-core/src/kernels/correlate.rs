@@ -373,11 +373,16 @@ mod tests {
     use super::*;
     use ndarray::IxDyn;
 
-    fn run(weights: Vec<f64>, mode: Mode, values: Vec<f64>) -> Vec<f64> {
-        let n = values.len();
-        let x = ArrayD::from_shape_vec(IxDyn(&[1, n]), values).expect("one lane");
+    fn along(
+        shape: &[usize],
+        axis: usize,
+        weights: Vec<f64>,
+        mode: Mode,
+        values: Vec<f64>,
+    ) -> Vec<f64> {
+        let x = ArrayD::from_shape_vec(IxDyn(shape), values).expect("the shape");
         let pass = Correlation {
-            axis: 1,
+            axis,
             weights,
             mode,
             cval: 0.0,
@@ -387,6 +392,28 @@ mod tests {
             .expect("finite")
             .into_raw_vec_and_offset()
             .0
+    }
+
+    fn run(weights: Vec<f64>, mode: Mode, values: Vec<f64>) -> Vec<f64> {
+        let n = values.len();
+        along(&[1, n], 1, weights, mode, values)
+    }
+
+    #[test]
+    fn any_axis_of_any_rank_is_scipys() {
+        // scipy.ndimage.correlate1d(x, [0.25, 0.5, 0.25], axis=0, mode="reflect")
+        let (w, reflect) = (vec![0.25, 0.5, 0.25], Mode::Reflect);
+        let x = vec![1.0, 2.0, 4.0, 8.0];
+        assert_eq!(
+            along(&[4], 0, w.clone(), reflect, x),
+            [1.25, 2.25, 4.5, 7.0]
+        );
+        let x: Vec<f64> = (0..24).map(|k| ((k * 37) % 11) as f64).collect();
+        let expected = [
+            0.5, 4.5, 8.5, 1.5, 5.5, 6.75, 2.0, 6.0, 7.25, 3.0, 7.0, 2.75, 4.0, 8.0, 3.75, 5.0,
+            6.25, 2.0, 5.5, 9.5, 2.5, 6.5, 2.25, 3.5,
+        ];
+        assert_eq!(along(&[4, 3, 2], 0, w, reflect, x), expected);
     }
 
     #[test]

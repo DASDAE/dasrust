@@ -647,6 +647,20 @@ mod tests {
     }
 
     #[test]
+    fn an_inverse_past_the_floats_is_scipys() {
+        // four of 1e308 sum past float64
+        let spectrum = ArrayD::from_elem(ndarray::IxDyn(&[4]), Complex::new(1e308, 0.0));
+        let idft = Spectral::Idft {
+            real: false,
+            step: 1.0,
+            size: None,
+            keep: None,
+        };
+        let spectrum = complex_dense_of(spectrum);
+        assert!(idft.run(&spectrum, 0, Float::C128).is_none());
+    }
+
+    #[test]
     fn strided_lanes_transform_as_contiguous_ones() {
         // along the first axis each lane is gathered from, and its spectrum
         // scattered to, samples a row apart

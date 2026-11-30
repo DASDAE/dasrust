@@ -722,6 +722,22 @@ mod tests {
         assert_eq!(d("<m8[10ms]").to_string(), "timedelta64[10ms]");
         assert_eq!(d("<M8").to_string(), "datetime64");
         assert_eq!(d("<U5").to_string(), "<U5");
+        // str(np.dtype(..)) of either byte order; a byte has none
+        for (descr, name) in [
+            (">f8", ">f8"),
+            ("<f8", "float64"),
+            (">i1", "int8"),
+            (">M8[ns]", ">M8[ns]"),
+            (">U5", ">U5"),
+        ] {
+            let (dtype, big_endian) = DType::parse(descr).unwrap();
+            assert_eq!(CoordDType { dtype, big_endian }.name(), name, "{descr}");
+        }
+    }
+
+    #[test]
+    fn kinds() {
+        assert!(d("<f4").is_float() && !d("<i8").is_float() && !d("<M8[ns]").is_float());
     }
 
     #[test]

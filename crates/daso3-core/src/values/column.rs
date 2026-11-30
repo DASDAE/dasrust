@@ -1114,6 +1114,9 @@ mod tests {
         assert_eq!(read, Column::i64s(vec![1, 2, 3]));
         // the stretch is a part of the whole's buffer, as itself
         assert!(held.as_any().is::<Part>());
+        // all of a buffer is that buffer
+        let all = Column::i64s(vec![0, 1, 2]);
+        assert!(Arc::ptr_eq(&all.contiguous(), all.layout().0));
     }
 
     #[test]
@@ -1122,8 +1125,8 @@ mod tests {
         let out = column.window(2, -1, 0);
         assert_eq!((out.len(), out.layout().1), (0, 0));
         assert!(out.is_empty() && !column.is_empty());
-        if let Column::I64(values) = &out {
-            assert!(values.is_empty());
+        if let (Column::I64(values), Column::I64(all)) = (&out, &column) {
+            assert!(values.is_empty() && !all.is_empty());
         }
         assert_eq!(out.get_or_zero().int_value(), Some(0));
         assert_eq!(column.window(1, 1, 2).get_or_zero().int_value(), Some(1));
@@ -1145,6 +1148,11 @@ mod tests {
         let a = Column::i64s(vec![1, 2]);
         assert!(!a.array_equal(&Column::i64s(vec![1]), true));
         assert!(a.array_equal(&Column::i64s(vec![1, 2]), true));
+        assert_ne!(a, Column::i64s(vec![1, 3]));
+        // np.array_equal(a, b, equal_nan=True) pairs a NaN only with a NaN
+        let (nan, one) = (Column::f64s(vec![f64::NAN]), Column::f64s(vec![1.0]));
+        assert!(nan.array_equal(&nan, true) && !nan.array_equal(&nan, false));
+        assert!(!nan.array_equal(&one, true) && !one.array_equal(&nan, true));
     }
 
     #[test]

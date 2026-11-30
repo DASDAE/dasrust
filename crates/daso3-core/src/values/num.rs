@@ -870,7 +870,16 @@ mod tests {
         assert_eq!(convert_ticks(3, generic, seconds), Some(3));
         // np.float64(1e19).astype(np.uint64), past an int64
         assert_eq!(float_to_int(1e19, IntTy::U64), 10_000_000_000_000_000_000);
+        // but int64's minimum as an int64, and NaN's as a uint64
+        assert_eq!(float_to_int(1e19, IntTy::I64), i64::MIN as i128);
+        assert_eq!(float_to_int(f64::NAN, IntTy::U64), 1 << 63);
         assert_eq!(Num::f64(1.0).ns_ticks(), None);
+        let us = TimeTy {
+            unit: TimeUnit::Us,
+            ..seconds
+        };
+        assert_eq!(Num::Time(5, us).ns_ticks(), Some(5000));
+        assert_eq!(Num::i64(7).ns_ticks(), Some(7));
         assert!(matches!(Num::f64(2.7).cast(NumTy::Bool), Num::Bool(true)));
         assert!(matches!(Num::f64(0.0).cast(NumTy::Bool), Num::Bool(false)));
         assert!(matches!(Num::f64(-2.7).cast(NumTy::PyInt), Num::PyInt(-2)));
@@ -886,6 +895,26 @@ mod tests {
         assert!(matches!(-Num::PyFloat(2.0), Num::PyFloat(x) if x == -2.0));
         assert!(matches!(Num::Bool(true).zero(), Num::Bool(false)));
         assert!(matches!(Num::PyFloat(-2.5).abs(), Num::PyFloat(x) if x == 2.5));
+        // np.abs(np.int8(-3)) and np.abs(np.timedelta64(-5, "ns"))
+        assert!(matches!(
+            Num::Int(-3, IntTy::I8).abs(),
+            Num::Int(3, IntTy::I8)
+        ));
+        assert!(matches!(Num::ns(-5, true).abs(), Num::Time(5, t) if t.delta));
+    }
+
+    #[test]
+    fn times_numpy_has_no_loop_for_are_refused() {
+        // an instant divided or scaled, or a number over a duration
+        let refused = |out: Result<Num, NumError>| matches!(out, Err(NumError::Types { .. }));
+        let (instant, duration) = (Num::ns(6, false), Num::ns(2, true));
+        assert!(refused(instant.div(Num::ns(2, false))));
+        assert!(refused(instant.div(duration)));
+        assert!(refused(duration.div(instant)));
+        assert!(refused(instant.mul(Num::PyInt(2))));
+        assert!(refused(Num::PyInt(2).mul(instant)));
+        assert!(refused(instant.div(Num::PyFloat(1.5))));
+        assert!(refused(Num::PyFloat(1.5).div(duration)));
     }
 
     #[test]
@@ -989,6 +1018,9 @@ mod tests {
         assert_eq!(convert_ticks(-1500, ns, us), Some(-2));
         assert_eq!(convert_ticks(1500, ns, us), Some(1));
         assert_eq!(convert_ticks(2, us, ns), Some(2000));
+        // NaT stays NaT in any unit
+        assert_eq!(convert_ticks(NAT, ns, us), Some(NAT));
+        assert_eq!(convert_ticks(NAT, us, ns), Some(NAT));
     }
 
     #[test]

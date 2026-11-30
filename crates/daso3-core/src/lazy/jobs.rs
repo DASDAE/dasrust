@@ -395,8 +395,13 @@ mod tests {
     fn members_no_larger_than_a_run_are_banded_along_their_axis() {
         // 51 MB in 64 rows: thirteen bands, which rows could hold, but
         // members of 51 KB are each read in one piece
-        let small = pieces(&laid(64, &[100; 1_000]), 16);
-        assert!(small.iter().all(|p| p.len() == 1));
+        let mut small = laid(64, &[100; 1_000]);
+        assert!(pieces(&small, 16).iter().all(|p| p.len() == 1));
+        assert_eq!(plan(&small, &Every, 16).bands.len(), 13);
+        // stored, each also costs a parse: 1.1 GB of work in bands of four
+        // members
+        small.sources = Arc::from(vec![Source::Stored(stored("a"))]);
+        assert_eq!(plan(&small, &Every, 16).bands.len(), 250);
         // members of 512 KB are cut into bands of rows, but for one thread
         let large = pieces(&laid(64, &[1_000; 100]), 16);
         assert!(large.iter().all(|p| p.len() == 13));

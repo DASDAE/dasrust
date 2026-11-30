@@ -1310,7 +1310,12 @@ mod tests {
         let column = Column::f64s(values);
         let out = exact_coord(&store(column.clone()), &column, None, None, 256).unwrap();
         assert!(out.evenly_sampled());
+        // a label off its grid by far less than the allowance is on it
         let mut jitter: Vec<f64> = (0..100).map(|k| k as f64 * 0.1).collect();
+        jitter[50] += 1e-12;
+        let column = Column::f64s(jitter.clone());
+        let out = exact_coord(&store(column.clone()), &column, None, None, 256).unwrap();
+        assert!(out.evenly_sampled());
         jitter[50] += 0.01;
         let column = Column::f64s(jitter);
         let out = exact_coord(&store(column.clone()), &column, None, None, 256).unwrap();
@@ -1336,6 +1341,11 @@ mod tests {
         let (run, dtype) = range_run(&range).unwrap();
         assert!(matches!(run, Run::Exact(g) if g.count == 10));
         assert_eq!(dtype, DType::I64);
+        // np.asarray(2**63 - 1 + 1).dtype: the anchor plus a step is uint64
+        let one = Some(Step::Num(Num::PyInt(1)));
+        let range = Range::new(int(i64::MAX.into()), None, one, Some(vec![1]));
+        let unsigned = DType::Int(IntTy::U64);
+        assert_eq!(exact_dtype(&range).unwrap(), Some(unsigned));
         // an int span the count does not divide is a float range
         let range = Range::new(int(0), int(10), None, Some(vec![3]));
         assert!(matches!(

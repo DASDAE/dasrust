@@ -569,4 +569,41 @@ mod tests {
             }
         }
     }
+
+    /// Windows of `size` every `step` from the first sample, all complete.
+    fn complete(op: Reduction, size: usize, step: usize, n: usize) -> Windows {
+        let count = (n - size) / step + 1;
+        Windows {
+            op,
+            size,
+            step,
+            before: 0,
+            first: 0,
+            valid: count,
+            total: count,
+            partial: false,
+            across: false,
+        }
+    }
+
+    #[test]
+    fn complete_windows_lie_as_numpys_do() {
+        // np.max(sliding_window_view(x, 2, axis=0)[::3], axis=-1) of x of
+        // shape (10, 2) is C-ordered
+        let x = ndarray::Array2::from_shape_fn((10, 2), |(r, c)| (2 * r + c) as f64);
+        let windows = complete(Reduction::Max, 2, 3, 10);
+        let out = reduce(&x.into_dyn().view(), 0, &windows).expect("finite");
+        assert_eq!(out.strides(), &[2, 1]);
+        assert!(out.iter().eq(&[2.0, 3.0, 8.0, 9.0, 14.0, 15.0]));
+    }
+
+    #[test]
+    fn a_zero_of_either_sign_is_numpys_to_pick() {
+        // the windows read whole: [-0.0, 0.0] has no largest the engine picks
+        let windows = complete(Reduction::Max, 2, 2, 4);
+        let both = ndarray::arr1(&[-0.0, 0.0, 1.0, 2.0]).into_dyn();
+        assert!(reduce(&both.view(), 0, &windows).is_none());
+        let one = ndarray::arr1(&[0.0, 0.0, 1.0, 2.0]).into_dyn();
+        assert!(reduce(&one.view(), 0, &windows).is_some());
+    }
 }

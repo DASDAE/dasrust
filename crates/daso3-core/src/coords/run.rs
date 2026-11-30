@@ -182,6 +182,10 @@ mod tests {
         let (a, b) = (g.sliced(0, 1, 20).unwrap(), g.sliced(20, 1, 10).unwrap());
         let fused = fuse(vec![Run::Float(a), Run::Float(b)]).unwrap();
         assert!(matches!(&fused[..], [Run::Float(g)] if g.count == 30));
+        // every other sample, the second slice where the first stops
+        let (a, b) = (g.sliced(0, 2, 10).unwrap(), g.sliced(20, 2, 10).unwrap());
+        let fused = fuse(vec![Run::Float(a), Run::Float(b)]).unwrap();
+        assert!(matches!(&fused[..], [Run::Float(g)] if (g.count, g.stride) == (20, 2)));
     }
 
     #[test]

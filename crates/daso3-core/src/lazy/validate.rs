@@ -171,3 +171,40 @@ fn overlaps(block: &Block) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::lazy::block::Member;
+    use crate::lazy::cases::dt;
+    use crate::lazy::source::Constant;
+    use crate::values::Num;
+
+    /// A constant `int8` array of `n` samples, one member.
+    fn bytes(n: i64) -> Block {
+        let constant = Source::Constant(Constant {
+            value: Num::PyInt(1),
+            dtype: dt("|i1"),
+        });
+        let sources = Arc::from(vec![constant]);
+        let mut block = Block::empty(vec![n], dt("|i1"), sources, Arc::from(vec![]));
+        block.push(Member {
+            source: 0,
+            cast: None,
+            out_start: vec![0],
+            out_stop: vec![n],
+            src_axis: vec![0],
+            src_start: vec![0],
+            src_extent: vec![n],
+        });
+        block
+    }
+
+    #[test]
+    fn the_largest_array_numpy_holds_is_valid() {
+        // np.empty(2**63 - 1, np.int8) only fails to allocate
+        assert!(validate(&bytes(i64::MAX)).is_ok());
+    }
+}

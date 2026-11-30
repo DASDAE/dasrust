@@ -93,6 +93,9 @@ mod tests {
         assert_eq!(percentile(&a, 25.0), Some(1.75));
         assert_eq!(percentile(&a, 75.0), Some(3.25));
         assert_eq!(tukey_fence(&[1.0, 1.0, 1.0, 9.0]), Some((1.0, 6.0)));
+        // a low outlier fenced off below
+        let low = [-20.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+        assert_eq!(tukey_fence(&low), Some((-2.5, 5.0)));
         assert_eq!(percentile(&[], 25.0), None);
         assert_eq!(tukey_fence(&[]), None);
         assert_eq!(tukey_fence(&[1.0, f64::NAN]), None);

@@ -92,6 +92,20 @@ mod tests {
         assert_eq!(convert(-1, d, y), Some(-1));
         assert_eq!(convert(601, m, y), Some(50));
         assert_eq!(civil_from_days(days(1999, 12, 31)), (1999, 12));
+        // np.datetime64("2020-05-01", "D") is day 18383, month 604; the day
+        // before is April's
+        assert_eq!(convert(18_383, d, m), Some(604));
+        assert_eq!(convert(18_382, d, m), Some(603));
+        for (y, month) in (1999..2002).flat_map(|y| (1..=12).map(move |k| (y, k))) {
+            let first = days(y, month, 1);
+            assert_eq!(civil_from_days(first), (y, month));
+            let before = if month == 1 {
+                (y - 1, 12)
+            } else {
+                (y, month - 1)
+            };
+            assert_eq!(civil_from_days(first - 1), before);
+        }
         // past int64 days refused, not wrapped; a far year that fits kept
         let far = i64::try_from((1i128 << 64) * 400 / 146_097).unwrap();
         assert_eq!(convert(far, y, d), None);

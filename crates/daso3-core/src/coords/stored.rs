@@ -588,6 +588,12 @@ mod tests {
         assert!(
             matches!(step_from_interval(0.001), Some(Step::Frac(f)) if f == Frac::new(1, 1000))
         );
+        // a step not above zero is the nearest nanosecond, as dascore's
+        let ticks = |x| match step_from_interval(x) {
+            Some(Step::Num(Num::Time(t, _))) => Some(t),
+            _ => None,
+        };
+        assert_eq!((ticks(-0.001), ticks(0.0)), (Some(-1_000_000), Some(0)));
     }
 
     #[test]

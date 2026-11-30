@@ -1247,4 +1247,38 @@ mod tests {
             assert_eq!(extreme.of(plain), extreme.of(strided), "{extreme:?}");
         }
     }
+
+    #[test]
+    fn extremes_and_taken_samples_read_nan_as_numpy_does() {
+        // np.nanmax([nan, 1, 3]) is 3 and the first sample NaN; a mean of
+        // NaN is numpy's to take
+        let x = Dense::from_values(vec![f64::NAN, 1.0, 3.0], vec![3]);
+        let value = |op| {
+            let out = Step::Reduce {
+                op,
+                axes: vec![(0, false)],
+            }
+            .run(&x, Float::F64)?;
+            view::<f64>(&out).and_then(|v| v.iter().next().copied())
+        };
+        assert_eq!(value(Reduction::Max), Some(3.0));
+        assert!(value(Reduction::First).is_some_and(f64::is_nan));
+        assert_eq!(value(Reduction::Mean), None);
+    }
+
+    #[test]
+    fn integrals_run_along_contiguous_lanes() {
+        // np.trapezoid([0, 1, 2, 3], dx=0.5)
+        let spacing = Spacing {
+            dx: 0.5,
+            wide: false,
+        };
+        let integral = Step::Integral { axis: 0, spacing };
+        let lane = Dense::from_values(vec![0.0, 1.0, 2.0, 3.0], vec![4]);
+        let out = integral.run(&lane, Float::F64).expect("the engine's");
+        assert!(view::<f64>(&out).unwrap().iter().eq(&[2.25]));
+        // across rows numpy's whole-array sum is quicker
+        let rows = Dense::from_values(vec![0.0; 8], vec![4, 2]);
+        assert!(integral.run(&rows, Float::F64).is_none());
+    }
 }

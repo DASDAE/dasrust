@@ -993,15 +993,13 @@ class TestLogged:
             with pytest.raises(NotImplementedError, match="complex128 support values"):
                 compute()
 
-    @pytest.mark.filterwarnings("ignore:Casting complex values")
     @pytest.mark.parametrize(
         "labels",
         [
             np.array([0, 1, 2, 4], dtype="float16"),
             np.array([0, 1, 2, 4], dtype="longdouble"),
-            np.array([1 + 1j, 2, 3 - 1j, 5]),
         ],
-        ids=["float16", "float128", "complex"],
+        ids=["float16", "float128"],
     )
     def test_evenly_spaced_pieces_keep_their_labels(self, labels):
         """A piece of evenly spaced labels has no step, where dascore's is a grid."""

@@ -617,21 +617,6 @@ class TestGlobs:
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
 
 
-class TestObjectTakes:
-    """Mixed object labels taken by position."""
-
-    @pytest.mark.parametrize("key", [[0, 2], [0, 1], np.array([0, 2])])
-    def test_returns_the_labels(self, key):
-        """daso3 keeps the labels taken, where dascore's bounds check raises
-        TypeError subtracting them.
-        """
-        labels = np.array([1, "a", None], dtype=object)
-        with pytest.raises(TypeError, match="unsupported operand"):
-            dascore.get_coord(data=labels)[key]
-        out = daso3.get_coord(data=labels)[key]
-        assert list(out.values) == list(labels[key])
-
-
 class TestCalendarBounds:
     """Descending month labels selected at a bound of two months."""
 
@@ -709,7 +694,7 @@ class TestRecordLabels:
         coords = {"x": np.arange(2), "r": ("x", records)}
         patch = dascore.Patch(data=np.ones(2), coords=coords, dims=("x",))
         assert patch.select(x=(1, 1)).coords.get_array("r").tolist() == [(1, 2.0)]
-        with pytest.raises(TypeError, match="did not contain a loop"):
+        with pytest.raises(TypeError, match="not understood"):
             dascore.spool([patch]).get_contents()
         for build in (
             lambda: daso3.get_coord(data=records),

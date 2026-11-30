@@ -48,13 +48,13 @@ Test: `tests/core/test_deviations.py::TestGlobs`.
 
 ### float16, float128, complex and void coordinates hold values only
 
-A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("daso3 coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing daso3's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([1 + 1j, 2, 3 - 1j, 5]))[:3]` has the step `1-1j` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
+A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("daso3 coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing daso3's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A float16 or float128 piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([0, 1, 2, 4], dtype="float16"))[:3]` has the step `1` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
 
 Tests: `tests/core/test_xarray_and_indexer.py::TestLogged::test_opaque_coordinates_hold_values_only` (`[float16]`, `[void]`), `::test_float128_scalars_refused`, `::test_complex_coordinates_hold_values_only`, `::test_evenly_spaced_pieces_keep_their_labels`.
 
 ### Labels of a structured dtype are refused
 
-dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, equality, id and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max`, `snap` and summary, a `select` of bounds, and a take by position (`coord[[1, 0]]`) raise numpy's UFuncTypeError, so the repr of a coordinate, manager or patch holding them, and a spool's contents of such a patch, fail. daso3 refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("daso3 coordinates do not hold record arrays.") (Derrick, 2026-11-29).
+dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, takes by position, equality, id, summary, repr and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max` and `snap`, and a `select` of bounds, raise numpy's UFuncTypeError, and a spool's contents of such a patch raise TypeError ("data type ... not understood"). daso3 refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("daso3 coordinates do not hold record arrays.") (Derrick, 2026-11-29).
 
 Test: `tests/core/test_deviations.py::TestRecordLabels`.
 
@@ -63,12 +63,6 @@ Test: `tests/core/test_deviations.py::TestRecordLabels`.
 `get_coord(start=datetime.datetime(...), stop=..., step=datetime.timedelta(...))` builds the `datetime64[ns]` grid numpy's nanosecond scalars of the same instants give, and `timedelta` ends a `timedelta64[ns]` one; dascore keeps a grid of the Python objects (object dtype), whose labels print as Python's (Derrick, 2026-11-26).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
-
-### Mixed object labels taken by position are kept
-
-`get_coord(data=np.array([1, "a", None], dtype=object))[[0, 2]]`, by a list or an array of positions, is the coordinate of the labels taken (`[1, None]`) in daso3; dascore's raises TypeError subtracting them ("unsupported operand type(s) for -: 'NoneType' and 'int'"), DASDAE/dascore#1778.
-
-Test: `tests/core/test_deviations.py::TestObjectTakes`.
 
 ### Descending months keep the label at a two-month bound
 

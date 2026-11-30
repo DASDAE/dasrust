@@ -188,13 +188,14 @@ fn run_span(span: Span, offset: i64, length: i64) -> (i64, i64) {
 /// The grid these labels are exactly, or None (`_promoted`): any two or
 /// more labels with one nonzero spacing that a grid holds. Labels in years
 /// or months stay labels: a grid's arithmetic cannot place bounds among
-/// their uneven lengths.
+/// their uneven lengths. So do labels which need not subtract, as booleans.
 pub fn promoted(values: &Column, coord: &NumericCoord) -> Result<Option<Run>> {
     let calendar = matches!(
         coord.dtype.dtype.num_ty(),
         Some(crate::values::NumTy::Time(t)) if crate::values::calendar::months(t).is_some()
     );
-    if values.len() < 2 || coord.dtype.dtype.num_ty().is_none() || calendar {
+    let subtracts = "iufmM".contains(coord.dtype.dtype.kind());
+    if values.len() < 2 || !subtracts || calendar {
         return Ok(None);
     }
     let spacing = diffs(values)?;

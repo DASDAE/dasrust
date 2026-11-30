@@ -21,6 +21,26 @@ pub struct ExactGrid {
     pub count: i64,
 }
 
+/// `_check_grid`'s refusal of a grid whose labels, or the arithmetic
+/// reaching them, do not fit `dtype`; its terms as Python prints them.
+pub fn past_range(
+    count: impl std::fmt::Display,
+    num: impl std::fmt::Display,
+    den: i128,
+    origin: i128,
+    dtype: &str,
+) -> Error {
+    err!(
+        Coord,
+        "A grid of {} samples with step {}/{} ticks from {} exceeds the {} range.",
+        count.to_string(),
+        num.to_string(),
+        den,
+        origin,
+        dtype
+    )
+}
+
 impl ExactGrid {
     /// The grid these terms describe, normalized; `k0` folds into the
     /// origin and phase.
@@ -124,12 +144,16 @@ impl ExactGrid {
 
     /// The whole-tick spacing between labels: a Python int, or nanoseconds
     /// for time even where the labels are coarser.
-    pub fn step(&self, dtype: &DType) -> Num {
+    /// A time step past an int64 of nanoseconds is numpy's OverflowError.
+    pub fn step(&self, dtype: &DType) -> Result<Num> {
         let tick = self.step_ticks().round();
-        match dtype {
-            DType::Time(_) => Num::ns(tick as i64, true),
+        Ok(match dtype {
+            DType::Time(_) => {
+                let tick = i64::try_from(tick).map_err(|_| super::lattice::overflow())?;
+                Num::ns(tick, true)
+            }
             _ => Num::PyInt(tick),
-        }
+        })
     }
 
     /// The exact spacing in coordinate units, seconds for time.
@@ -157,14 +181,12 @@ impl ExactGrid {
             .checked_mul(self.den)
             .is_none_or(|x| x >= 1i128 << 63);
         if too_long || wraps {
-            return Err(err!(
-                Coord,
-                "A grid of {} samples with step {}/{} ticks from {} exceeds the {} range.",
+            return Err(past_range(
                 self.count,
                 self.num,
                 self.den,
                 self.origin,
-                name
+                &name,
             ));
         }
         Ok(())
@@ -339,7 +361,7 @@ mod tests {
     #[test]
     fn steps() {
         let g = grid(0, 1_953_125, 2, 3, 0);
-        assert!(matches!(g.step(&DType::I64), Num::PyInt(976_562)));
+        assert!(matches!(g.step(&DType::I64), Ok(Num::PyInt(976_562))));
         assert_eq!(g.step_exact(&DType::ns(false)), Frac::new(1, 1024));
     }
 

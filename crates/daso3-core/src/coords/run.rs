@@ -45,7 +45,7 @@ impl Run {
     /// The spacing a grid states between neighbouring labels.
     pub fn grid_step(&self, dtype: &DType) -> Result<Num> {
         match self {
-            Run::Exact(g) => Ok(g.step(dtype)),
+            Run::Exact(g) => g.step(dtype),
             Run::Float(g) => g.step(),
             _ => unreachable!("only grids have a step"),
         }

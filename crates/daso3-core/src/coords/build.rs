@@ -7,6 +7,7 @@ use std::sync::Arc;
 use num_traits::AsPrimitive;
 
 use crate::coords::change;
+use crate::coords::exact_grid::past_range;
 use crate::coords::exact_grid::{ExactGrid, to_tick};
 use crate::coords::float_grid::FloatGrid;
 use crate::coords::lattice::overflow;
@@ -170,10 +171,11 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
         range.terms,
     ) {
         (Some(Step::Frac(f)), _) => {
-            let f = if dtype.is_time() {
-                f.checked_mul(Frac::int(NS_PER_S)).ok_or_else(overflow)?
-            } else {
-                f
+            let f = match dtype.is_time() {
+                true => f
+                    .checked_mul(Frac::int(NS_PER_S))
+                    .ok_or_else(|| past_ticks(f, (start_tick, stop_tick), count, dtype))?,
+                false => f,
             };
             (f.num, f.den)
         }
@@ -236,18 +238,72 @@ fn exact_run(range: &Range, dtype: &DType) -> Result<ExactGrid> {
         Some(a) => a,
         None => {
             let b = stop_tick.expect("start or stop is present");
-            let (origin, rest) = crate::values::exact::divmod(b * den - count * num, den);
+            let ends = (b.checked_mul(den))
+                .and_then(|x| x.checked_sub(count.checked_mul(num)?))
+                .ok_or_else(overflow)?;
+            let (origin, rest) = crate::values::exact::divmod(ends, den);
             phase = rest;
             origin
         }
     };
-    ExactGrid::new(
-        origin,
-        num,
-        den,
-        i64::try_from(count).map_err(|_| overflow())?,
-        0,
-        phase,
+    let length = i64::try_from(count).map_err(|_| {
+        let g = crate::values::exact::gcd(num, den);
+        past_range(count, num / g, den / g, origin, &dtype.to_string()).validated()
+    })?;
+    ExactGrid::new(origin, num, den, length, 0, phase)
+}
+
+/// The refusal of a grid of a fraction step in seconds whose nanosecond
+/// step passes an i128, as dascore's validator refuses it: a count of
+/// samples or a denominator its arithmetic cannot hold. A lone label, or a
+/// grid built back from its stop, overflows here alone.
+fn past_ticks(
+    step: Frac,
+    ends: (Option<i128>, Option<i128>),
+    count: Option<i128>,
+    dtype: &DType,
+) -> Error {
+    let ns = NS_PER_S;
+    let g = crate::values::exact::gcd(step.den, ns);
+    let (num, den) = (decimal_product(step.num, (ns / g) as u128), step.den / g);
+    let count = match (ends, count) {
+        (_, Some(n)) => n,
+        ((Some(a), Some(b)), None) if b != a && (b > a) != (step.num > 0) => {
+            return Error::coord("Sign of step must match sign of stop - start");
+        }
+        // the span in steps, as a float rounded to a tenth, as dascore counts it
+        ((Some(a), Some(b)), None) => {
+            let ticks = step.num as f64 * (ns / g) as f64;
+            let ratio = (b - a) as f64 * den as f64 / ticks;
+            (py_round(ratio, 1).ceil() as i128).max(1)
+        }
+        _ => return overflow(),
+    };
+    let held = count > 1 || count.checked_mul(den).is_none_or(|x| x >= 1 << 63);
+    match ends.0 {
+        Some(origin) if held => past_range(count, num, den, origin, &dtype.to_string()).validated(),
+        _ => overflow(),
+    }
+}
+
+/// `a * m` in decimal, past an i128 where it must be.
+fn decimal_product(a: i128, m: u128) -> String {
+    let mut digits: Vec<u8> = a.unsigned_abs().to_string().into_bytes();
+    let mut carry = 0u128;
+    for d in digits.iter_mut().rev() {
+        let x = u128::from(*d - b'0') * m + carry;
+        *d = b'0' + (x % 10) as u8;
+        carry = x / 10;
+    }
+    let lead = if carry > 0 {
+        carry.to_string()
+    } else {
+        String::new()
+    };
+    let sign = if a < 0 { "-" } else { "" };
+    format!(
+        "{sign}{lead}{}",
+        String::from_utf8(digits).expect("ascii digits")
     )
 }
 
@@ -1235,6 +1291,20 @@ fn released_or_exact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn products_past_an_i128_are_written_as_python_writes_them() {
+        // 2**120 * 10**9, its negative, and (2**127 - 1) * 999999999
+        let big = 1i128 << 120;
+        let ten = "1329227995784915872903807060280344576000000000";
+        assert_eq!(decimal_product(big, 1_000_000_000), ten);
+        assert_eq!(decimal_product(-big, 1_000_000_000), format!("-{ten}"));
+        assert_eq!(
+            decimal_product(i128::MAX, 999_999_999),
+            "170141183290328048271218071984196802011115894273"
+        );
+        assert_eq!(decimal_product(7, 3), "21");
+    }
     use crate::values::exact::floor_div;
 
     fn store(column: Column) -> Arc<Store> {

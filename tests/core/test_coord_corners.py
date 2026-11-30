@@ -160,6 +160,41 @@ def _segments(dc, step):
 
 
 COORD_REFUSALS = {
+    # grids past int64, and fraction steps whose nanoseconds pass an i128
+    "2**64 samples": lambda dc: dc.get_coord(start=0, stop=2**64, step=1),
+    "2**70 by three": lambda dc: dc.get_coord(start=0, stop=2**70, step=3),
+    "a time step of 2**120/3 s": lambda dc: dc.get_coord(
+        start=np.datetime64("2020-01-01"), step=Fraction(2**120, 3), shape=(3,)
+    ),
+    "a time step of -2**120/7 s": lambda dc: dc.get_coord(
+        start=np.datetime64("2020-01-01"), step=Fraction(-(2**120), 7), shape=(2,)
+    ),
+    "a duration step of 2**121/5 s": lambda dc: dc.get_coord(
+        start=np.timedelta64(0, "ns"), step=Fraction(2**121, 5), shape=(4,)
+    ),
+    "a huge step against its ends": lambda dc: dc.get_coord(
+        start=np.datetime64("2020-01-01"),
+        stop=np.datetime64("2019-12-31"),
+        step=Fraction(2**120, 3),
+    ),
+    "one sample of a huge step past its arithmetic": lambda dc: dc.get_coord(
+        start=np.datetime64("2020-01-01"),
+        step=Fraction(2**120 + 1, 2**64 + 1),
+        shape=(1,),
+    ),
+    "one sample of a time step past int64": lambda dc: dc.get_coord(
+        start=np.datetime64("2020-01-01"), step=Fraction(2**97, 3), shape=(1,)
+    ),
+    "a summary of unreduced terms past int64": lambda dc: (
+        dc.get_coord(start=0, step=Fraction(3, 2), shape=(4,))
+        .to_summary()
+        .model_copy(
+            update=dict(
+                len=2**63, step_numerator=6, step_denominator=4, origin_offset=0
+            )
+        )
+        .to_coord()
+    ),
     "NaT ends with a fraction step": lambda dc: dc.get_coord(
         start=NAT, stop=NAT, step=Fraction(1, 3)
     ),

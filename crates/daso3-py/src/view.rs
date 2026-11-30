@@ -308,6 +308,11 @@ pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
     let dtype = coord.getattr("dtype")?;
     let unit_str: Option<String> = coord.getattr("unit_str")?.extract()?;
     let step = coord.getattr("step")?;
+    // dascore's manager dumps a blank's Fraction step as its text, '1/40'
+    let step = match step.is_instance_of::<pyo3::types::PyString>() {
+        true => python!(py, "fractions", "Fraction")?.call1((step,))?,
+        false => step,
+    };
     let out = crate::coord::coord_new(py, &runs, &sources, Some(&dtype), unit_str, Some(&step))?;
     Ok(Bound::new(py, out)?.into_any())
 }

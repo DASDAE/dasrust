@@ -4,12 +4,14 @@ edited files of each native format, each compared with dascore at the pin.
 """
 
 import shutil
+from fractions import Fraction
 
 import dascore
 import h5py
 import numpy as np
 import pytest
 
+import daso3
 from boundary import both
 from daso3 import _engine
 from h5edits import del_attr, edited, replace, set_attr
@@ -746,6 +748,22 @@ class TestFebus:
             for edit in edits:
                 edit(h5)
         _check(path, native, filled)
+
+    def test_a_zone_keeping_no_rows(self, a1_base, tmp_path):
+        """
+        A zone whose blocks keep no rows reads as dascore's empty patch, its
+        empty time grid holding the Fraction step a blank keeps
+        (docs/deviations.md), where dascore's manager holds its text.
+        """
+        path = tmp_path / "a1.h5"
+        shutil.copy(a1_base, path)
+        with h5py.File(path, "a") as h5:
+            set_attr(ZONE, "BlockRate", np.array([1_000_000_000], "i4"))(h5)
+            _extent(0, 3, 1, 10, 0, 0)(h5)
+        theirs, ours = (dc.spool(path)[0] for dc in (dascore, daso3))
+        assert ours.shape == (0, 4) and theirs.equals(ours)
+        steps = theirs.get_coord("time").step, ours.get_coord("time").step
+        assert steps == ("1/40", Fraction(1, 40))
 
     @pytest.mark.parametrize("name", sorted(G1_T1_EDITS))
     def test_g1_t1(self, tmp_path, name):

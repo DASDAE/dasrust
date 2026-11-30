@@ -1138,6 +1138,10 @@ dascore = "d2e308ab122cee2bb01748ec366843b2045ce796"
 ["crates/daso3-py/src/spool/mod.rs::spool_path"]
 "dascore.core.spool.Spool.spool_path" = "6f767a83fc057884043cbcfe72ced4b7"
 
+["crates/daso3-py/src/spool/mod.rs::presented"]
+"dascore.io.index.catalog.PatchCatalog.union" = "46615fd1971af5c413d8e1c35d878adb"
+"dascore.io.index.catalog.PatchCatalog._frame" = "52850dd7865486370770875314141c3f"
+
 ["crates/daso3-py/src/spool/mod.rs::read_rows"]
 "dascore.io.index.catalog.PatchCatalog._cold_live_values" = "58bf9d96399f8c6b2759c628435011ce"
 

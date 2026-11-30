@@ -354,3 +354,24 @@ class TestReview:
             return (windows + both_kinds).get_contents().dtypes.to_dict()
 
         both(run)
+
+    @pytest.mark.parametrize("other", ["plain", "numbered", "annotated"])
+    def test_union_with_other_stamps(self, other):
+        """A cut's union with a spool stamped otherwise, or not at all: its
+        contents, a slice's, its first member, and a chunk of its others.
+        """
+
+        def run(dc):
+            spool = _spool(dc, "epochs")
+            start = _start(spool[0])
+            cut = spool.cut(time=_times(start, (3, 4)))
+            rest = {
+                "plain": spool,
+                "numbered": dc.spool([x.update_attrs(window=5) for x in spool]),
+                "annotated": spool.cut(_ranges(start, (3, 4))),
+            }[other]
+            union = cut + rest
+            types = union.get_contents().dtypes.to_dict()
+            return types, union[:2].get_contents(), union[0], union[1:].chunk(time=None)
+
+        both(run)

@@ -458,7 +458,7 @@ impl State {
         };
         let (frame, clobbered) = frame::frame(py, &rels)?;
         self.warn_collided(py, clobbered)?;
-        frame::stamped(py, &frame, &self.stamped(py))?;
+        frame::stamped(py, &frame, &self.presented(py))?;
         Ok(self.frame.get_or_init(|| frame.unbind()).bind(py).clone())
     }
 
@@ -504,6 +504,28 @@ impl State {
             }
             Source::Directory(_) | Source::Live(_) => vec![],
         }
+    }
+
+    /// The attrs a cut stated which the frame types as the cut does: the
+    /// stamps, and a union's each part states where every other part states
+    /// it too or holds no value of it, which plans over the union do not
+    /// stamp.
+    pub fn presented(&self, py: Python<'_>) -> Vec<String> {
+        let Source::Union(u) = &self.source else {
+            return self.stamped(py);
+        };
+        let parts: Vec<_> = u.parts.iter().map(|(p, _)| p.get().presented(py)).collect();
+        let mut out: Vec<String> = vec![];
+        for name in parts.iter().flatten() {
+            let kept = || {
+                let mut each = u.parts.iter().zip(&parts);
+                each.all(|((_, rel), own)| own.contains(name) || !rel.frames_attr(name))
+            };
+            if !out.contains(name) && kept() {
+                out.push(name.clone());
+            }
+        }
+        out
     }
 
     /// The presented rows as dascore's frame holds them: the attrs named

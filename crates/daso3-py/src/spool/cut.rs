@@ -95,15 +95,15 @@ pub fn spool_cut<'py>(
     };
     let mut parts = vec![];
     for (have, rows) in &groups {
+        // patches of no dimensions are left out of a cut
+        if have.is_empty() {
+            continue;
+        }
         let asks: Vec<usize> = (0..cut.windows.len())
             .filter(|&w| cut.windows[w].iter().all(|(d, _)| have.contains(d)))
             .collect();
         if asks.is_empty() {
             continue;
-        }
-        // dascore looks up the starts of the dimensionless group's "" dimension
-        if have.is_empty() {
-            return Err(pyo3::exceptions::PyKeyError::new_err("_min"));
         }
         let part = match rows.len() == rel.len() {
             true => s.clone(),

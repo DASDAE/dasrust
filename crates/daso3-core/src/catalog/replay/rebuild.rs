@@ -301,18 +301,28 @@ mod tests {
 
     #[test]
     fn a_row_rebuilds_its_grid_in_its_stored_dtype_and_units() {
-        let narrow = rebuilt(def(Family::Num, nums(0.0, 2.0, 0.5), 5), "float32");
+        let labels = |c: &NumericCoord| -> Vec<f64> {
+            c.labels()
+                .expect("labels")
+                .nums()
+                .map(Num::as_f64)
+                .collect()
+        };
+        let narrow = rebuilt(def(Family::Num, nums(1.5, 3.5, 0.5), 5), "float32");
         let narrow = narrow.expect("a float32 grid");
         assert_eq!(narrow.num_dtype(), &DType::Float(FloatTy::F32));
-        assert_eq!(narrow.len().unwrap(), 5);
-        let int = rebuilt(def(Family::Num, nums(0.0, 4.0, 1.0), 5), "int64");
-        assert!(int.expect("an integer grid").num_dtype().is_int());
+        assert_eq!(labels(&narrow), [1.5, 2.0, 2.5, 3.0, 3.5]);
+        let int = rebuilt(def(Family::Num, nums(10.0, 14.0, 1.0), 5), "int64");
+        let int = int.expect("an integer grid");
+        assert!(int.num_dtype().is_int());
+        assert_eq!(labels(&int), [10.0, 11.0, 12.0, 13.0, 14.0]);
         let metres = Def {
             units: Some(Arc::from("m")),
-            ..def(Family::Num, nums(0.0, 4.0, 1.0), 5)
+            ..def(Family::Num, nums(-2.0, 6.0, 2.0), 5)
         };
         let metres = rebuilt(metres, "float64").expect("a grid");
         assert_eq!(metres.units.as_deref(), Some("m"));
+        assert_eq!(labels(&metres), [-2.0, 0.0, 2.0, 4.0, 6.0]);
     }
 
     #[test]

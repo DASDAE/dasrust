@@ -7,6 +7,7 @@
 
 mod ai4eps;
 mod ap_sensing;
+mod aragon;
 mod asdf;
 mod binary;
 mod dasdae;
@@ -54,6 +55,7 @@ fn ask<T>(why: impl Into<String>) -> D<T> {
 pub enum Detector {
     Ai4eps,
     ApSensing,
+    Aragon,
     Asdf,
     Dasdae,
     Dashdf5,
@@ -88,9 +90,10 @@ pub enum Detector {
 
 impl Detector {
     /// Every detector.
-    pub const ALL: [Detector; 32] = [
+    pub const ALL: [Detector; 33] = [
         Detector::Ai4eps,
         Detector::ApSensing,
+        Detector::Aragon,
         Detector::Asdf,
         Detector::Dasdae,
         Detector::Dashdf5,
@@ -132,6 +135,7 @@ impl Detector {
         let out = match self {
             Detector::Ai4eps => ai4eps::detect(file, version),
             Detector::ApSensing => ap_sensing::detect(file),
+            Detector::Aragon => aragon::detect(file),
             Detector::Asdf => asdf::detect(file),
             Detector::Dasdae => dasdae::detect(file),
             Detector::Dashdf5 => dashdf5::detect(file),

@@ -48,6 +48,7 @@ const BUILTINS: &[(&str, Role)] = {
     &[
         ("dascore.io.ai4eps.core.AI4EPSV1", Detect(Ai4eps)),
         ("dascore.io.ap_sensing.core.APSensingV10", Detect(ApSensing)),
+        ("dascore.io.aragon.core.AragonNetCDFV1", Detect(Aragon)),
         ("dascore.io.asdf.core.ASDFV1", Detect(Asdf)),
         ("dascore.io.arrow.core.ArrowV1", RuledOut),
         ("dascore.io.dasdae.core.DASDAEV1", Detect(Dasdae)),

@@ -47,7 +47,9 @@ def _same(a, b) -> bool:
     if isinstance(a, np.ndarray):
         if a.dtype != b.dtype or a.shape != b.shape:
             return False
-        return a.tolist() == b.tolist() if a.dtype.hasobject else bool((a == b).all())
+        if a.dtype.hasobject:
+            return a.tolist() == b.tolist()
+        return bool(((a == b) | ((a != a) & (b != b))).all())
     if isinstance(a, np.generic):
         return a.dtype == b.dtype and bool(a == b or (a != a and b != b))
     return a == b

@@ -1,6 +1,7 @@
 """
 The fixes dascore dev took at d2e308ab1 that daso3 follows, each against
-dascore: labels taken by position kept as labels.
+dascore: object labels taken by position kept as labels, and descending
+months selected at a bound of two months.
 """
 
 import numpy as np
@@ -22,3 +23,14 @@ class TestObjectTakes:
         """Evenly spaced booleans sliced stay labels."""
         labels = np.array([False, True, True])
         both(lambda dc: dc.get_coord(data=labels)[:2])
+
+
+class TestCalendarBounds:
+    """Month labels selected at a bound of two months."""
+
+    @pytest.mark.parametrize("order", [1, -1], ids=["ascending", "descending"])
+    def test_the_label_at_the_bound(self, order):
+        """The label equal to the bound is kept, either way sorted."""
+        labels = np.array([0, 2, 4], dtype="timedelta64[M]")[::order]
+        bound = np.timedelta64(1, "2M")
+        both(lambda dc: dc.get_coord(data=labels).select((bound, bound)))

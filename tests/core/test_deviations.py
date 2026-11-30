@@ -617,21 +617,6 @@ class TestGlobs:
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
 
 
-class TestCalendarBounds:
-    """Descending month labels selected at a bound of two months."""
-
-    def test_descending_months_keep_the_label(self):
-        """daso3 keeps the label equal to the bound, where dascore keeps none."""
-        labels = np.array([4, 2, 0], dtype="timedelta64[M]")
-        bound = np.timedelta64(1, "2M")
-
-        def selected(dc):
-            return list(dc.get_coord(data=labels).select((bound, bound))[0].values)
-
-        assert selected(daso3) == [np.timedelta64(2, "M")]
-        assert selected(dascore) == []
-
-
 class TestStepPastU64:
     """A grid's Python-int step past u64."""
 

@@ -64,12 +64,6 @@ Test: `tests/core/test_deviations.py::TestRecordLabels`.
 
 Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
 
-### Descending months keep the label at a two-month bound
-
-`get_coord(data=np.array([4, 2, 0], dtype="timedelta64[M]")).select((b, b))`, with `b = np.timedelta64(1, "2M")`, keeps the label equal to the bound (two months) in daso3 and none in dascore; ascending labels, and datetime64 labels either way, keep it in both (DASDAE/dascore#1777).
-
-Test: `tests/core/test_deviations.py::TestCalendarBounds`.
-
 ### A grid's Python-int step past u64 is refused in other words
 
 `get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where daso3's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in daso3 (R2b).

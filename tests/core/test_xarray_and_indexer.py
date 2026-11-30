@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import types
+import warnings
 from pathlib import Path
 
 import dascore
@@ -451,6 +452,25 @@ class TestCoordIndex:
             return _described(out), out.xindexes["x"].coordinate
 
         both(joined)
+
+    @pytest.mark.parametrize("dtype", ["float16", "complex64"])
+    @pytest.mark.parametrize("ask", ["values", "equals", "sel"])
+    def test_labels_daso3_holds_only(self, xarray, dtype, ask):
+        """An index over labels daso3 only holds answers through dascore's twin."""
+
+        def asked(dc):
+            labels = np.array([1, 2, 4], dtype=dtype)
+            array = xarray_module().DataArray(
+                np.arange(3), dims=("x",), coords={"x": labels}
+            )
+            out = array.drop_indexes("x").set_xindex("x", _xarray_index(dc).CoordIndex)
+            if ask == "equals":
+                return out.equals(out.copy())
+            return np.asarray(out.x.values if ask == "values" else out.sel(x=2).values)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", FutureWarning)  # pandas on float16
+            both(asked)
 
     def test_concat_at_positions(self, xarray):
         """Pieces given positions concatenate to their labels in that order."""

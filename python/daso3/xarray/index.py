@@ -9,6 +9,7 @@ own. Importing this module imports xarray.
 from itertools import pairwise
 
 import numpy as np
+from dascore.core import coords
 from dascore.exceptions import CoordError
 from dascore.xarray import index
 
@@ -23,11 +24,32 @@ def is_servable(coord) -> bool:
     return bool(getattr(coord, "evenly_sampled", False) and coord.step)
 
 
+def _twin(coord):
+    """
+    The dascore coordinate of the same labels, which dascore's lookups read,
+    as daso3's can not where daso3 holds the values only (float16, complex).
+    """
+    if not isinstance(coord, NumericCoord | index.NumericCoord):
+        return coords.CoordString(values=coord.values)
+    return index.NumericCoord(
+        runs=coord.runs,
+        sources=coord.sources,
+        dtype=coord.dtype,
+        units=coord.unit_str,
+        step=coord.step,
+    )
+
+
 def _held(labels, units):
     """A coordinate holding these labels as they are."""
     if np.asarray(labels).dtype.kind in "USO":
         return get_coord(data=labels, units=units)
     return NumericCoord.from_labels(labels, units=units)
+
+
+def _same_labels(first, second) -> bool:
+    """Whether two coordinates label their samples alike, as dascore compares."""
+    return index._same_labels(_twin(first), _twin(second))
 
 
 def _chained(coords):
@@ -49,6 +71,26 @@ class CoordTransform(index.CoordTransform):
 
     See <https://dascore.org/api/dascore/xarray/index/CoordTransform.html>.
     """
+
+    def _theirs(self):
+        """The dascore transform over the twin of the coordinate."""
+        return index.CoordTransform(self.coord_names[0], _twin(self.coord), self.dim)
+
+    def forward(self, dim_positions) -> dict:
+        """The labels at these positions."""
+        return self._theirs().forward(dim_positions)
+
+    def reverse(self, coord_labels) -> dict:
+        """The positions of the samples nearest the labels, as dascore finds them."""
+        return self._theirs().reverse(coord_labels)
+
+    def equals(self, other, exclude=None, **kwargs) -> bool:
+        """Two transforms are equal when they label every sample alike."""
+        return (
+            isinstance(other, index.CoordTransform)
+            and self.dims == other.dims
+            and _same_labels(self.coord, other.coord)
+        )
 
 
 class CoordIndex(index.CoordIndex):
@@ -83,6 +125,10 @@ class CoordIndex(index.CoordIndex):
         """An index serving another coordinate under these names."""
         name = self.transform.coord_names[0]
         return type(self)(CoordTransform(name, coord, self.dim))
+
+    def sel(self, labels, method=None, tolerance=None):
+        """Resolve label selection as `Patch.sel` does, by dascore's lookup."""
+        return index.CoordIndex(self.transform._theirs()).sel(labels, method, tolerance)
 
     def _picked(self, positions):
         """An index holding the labels at these positions."""

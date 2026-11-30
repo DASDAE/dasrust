@@ -167,6 +167,36 @@ mod tests {
     }
 
     #[test]
+    fn counts_by_the_step_from_the_first_label() {
+        // five samples 10..=18 by 2, as dascore's frame counts them
+        assert_eq!(
+            counted(10.0, 18.0, 2.0, (Some(1), Some(3))),
+            Some((12.0, 14.0))
+        );
+        assert_eq!(
+            counted(10.0, 18.0, 2.0, (Some(-2), None)),
+            Some((16.0, 18.0))
+        );
+        assert_eq!(
+            counted(10.0, 18.0, -2.0, (Some(1), Some(3))),
+            Some((14.0, 16.0))
+        );
+        // six ticks 100..=120 by 4, either way
+        assert_eq!(counted_ticks(100, 120, 4, (Some(1), Some(3))), (104, 108));
+        assert_eq!(counted_ticks(100, 120, -4, (Some(1), Some(3))), (112, 116));
+    }
+
+    #[test]
+    fn counts_ticks_in_float_seconds() {
+        // 350 ms by 100 ms is 3.4999999999999996 steps in seconds: four
+        // samples, the last at 300 ms
+        let start = 1_704_153_600_000_000_000;
+        let (lo, hi) = counted_ticks(start, start + 350_000_000, 100_000_000, (Some(-1), None));
+        let start = start as i128;
+        assert_eq!((lo, hi), (start + 300_000_000, start + 350_000_000));
+    }
+
+    #[test]
     fn counts_round_half_to_even() {
         // an envelope cut between samples: 2.5 steps round to 2, as numpy does
         assert_eq!(counted(0.0, 2.5, 1.0, (Some(-1), None)), Some((2.0, 2.5)));

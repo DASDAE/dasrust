@@ -857,8 +857,10 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::pred::{AttrPred, AttrTest};
+    use crate::catalog::pred::{AttrPred, AttrTest, CoordPred, CoordRange, CoordTest, Span};
+    use crate::catalog::replay::{Amount, Offset, Rel};
     use crate::relation::codec::tests::numeric;
+    use arrow_array::StringArray;
 
     /// A memory base whose rows present by `x`, as an index's by time.
     struct Sorted(Memory);
@@ -944,5 +946,163 @@ mod tests {
         assert!(View::new(memory.clone(), spec).is_empty().unwrap());
         // a base without a time order to seek in says so
         assert_eq!(memory.by_time_at(0).unwrap(), None);
+    }
+
+    /// One selection of one coordinate, bare.
+    fn select(name: &str, sel: Sel, samples: bool, relative: bool) -> Selection {
+        Selection {
+            coords: vec![(Arc::from(name), sel)],
+            samples,
+            relative,
+            bare: vec![true],
+        }
+    }
+
+    /// A value range of numbers, both ends given.
+    fn range(lo: f64, hi: f64) -> Sel {
+        Sel::Range(CoordRange {
+            family: Family::Num,
+            native: Span {
+                lo: Some(Bound::Num(lo)),
+                hi: Some(Bound::Num(hi)),
+            },
+            by_unit: None,
+            times: None,
+        })
+    }
+
+    fn view(rel: Relation, log: Vec<Selection>) -> View {
+        let spec = Spec {
+            log,
+            ..Spec::default()
+        };
+        View::new(Arc::new(Memory::of(rel)), spec)
+    }
+
+    #[test]
+    fn a_sort_presents_the_candidates_in_its_order() {
+        let rel = numeric(&[
+            (1, 0, &[("x", 2.0, 3.0, 1.0, 2)]),
+            (2, 0, &[("x", 4.0, 5.0, 1.0, 2)]),
+            (3, 0, &[("x", 0.0, 1.0, 1.0, 2)]),
+        ]);
+        let spec = Spec {
+            order: Some(Order::Coord("x".into(), true)),
+            ..Spec::default()
+        };
+        let ordered = View::new(Arc::new(Memory::of(rel)), spec)
+            .ordered()
+            .unwrap();
+        assert_eq!(ordered.rows.patch_row.values(), &[3, 1, 2]);
+    }
+
+    #[test]
+    fn counting_replays_a_relative_range_or_a_range_after_a_local_one() {
+        let needs = |log| {
+            Spec {
+                log,
+                ..Spec::default()
+            }
+            .count_needs_rows()
+        };
+        let absolute = || select("x", range(0.0, 2.0), false, false);
+        let samples = || select("x", Sel::Samples(Some(1), None), true, false);
+        let relative = select("x", Sel::Relative(Rel::Open, Rel::Open), false, true);
+        assert!(!needs(vec![]));
+        assert!(!needs(vec![absolute(), samples()]));
+        assert!(needs(vec![relative]));
+        assert!(needs(vec![samples(), absolute()]));
+    }
+
+    #[test]
+    fn a_count_realizes_only_what_candidacy_cannot_see() {
+        let mut rel = numeric(&[
+            (1, 0, &[("x", 0.0, 9.0, 1.0, 10)]),
+            (2, 0, &[("x", 0.0, 1.0, 1.0, 2)]),
+        ]);
+        rel.rows.data_size = arrow_array::Int64Array::from(vec![10, 2]);
+        // five past each row's start: the shorter row holds none of it
+        let five = Rel::Offset(Offset {
+            from_start: true,
+            finite: true,
+            amount: Amount::Number {
+                num: 5.0,
+                ticks: None,
+            },
+        });
+        let relative = select("x", Sel::Relative(five, Rel::Open), false, true);
+        assert_eq!(view(rel.clone(), vec![relative]).len().unwrap(), 1);
+        // a range wider than a step, on rows of one run, is counted
+        let plain = view(rel, vec![select("x", range(0.5, 8.5), false, false)]);
+        assert_eq!(plain.len().unwrap(), 2);
+        assert!(!plain.is_realized());
+        // one between two samples empties the row its candidacy kept
+        let Sel::Range(between) = range(0.2, 0.8) else {
+            unreachable!()
+        };
+        let spec = Spec {
+            preds: vec![Pred::Coord(CoordPred {
+                name: "x".into(),
+                test: CoordTest::Overlap(between.clone()),
+            })],
+            log: vec![select("x", Sel::Range(between), false, false)],
+            ..Spec::default()
+        };
+        let narrow = View::new(Arc::new(Memory::of(rows([0, 1, 2]))), spec);
+        assert_eq!(narrow.len().unwrap(), 0);
+    }
+
+    #[test]
+    fn ranges_narrower_than_a_step_may_empty_a_row() {
+        let may = |rel, log| view(rel, log).ranges_may_empty().unwrap();
+        let x = |lo, hi| vec![select("x", range(lo, hi), false, false)];
+        assert!(may(rows([0, 1, 2]), x(0.2, 0.8)));
+        assert!(!may(rows([0, 1, 2]), x(0.5, 4.5)));
+        // a sample range is no value range
+        let samples = select("x", Sel::Samples(Some(1), Some(2)), true, false);
+        assert!(!may(rows([0, 1, 2]), vec![samples]));
+        // ranges on a dimension and a coordinate riding it trim each other
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 4.0, 1.0, 5)])]);
+        rel.coords[1].dims = StringArray::from(vec![Some("x")]);
+        rel.rows.dims = StringArray::from(vec![Some("x")]);
+        let wide = |name| select(name, range(0.5, 3.5), false, false);
+        assert!(may(rel.clone(), vec![wide("x"), wide("y")]));
+        assert!(!may(rel, vec![wide("y")]));
+    }
+
+    #[test]
+    fn variants_list_each_names_kinds_and_whether_time_is_held_elsewhere() {
+        use crate::catalog::order::tests::holding;
+        let of = |name, lows: &[Option<Bound>]| {
+            let found = variants_of(&holding(name, lows));
+            (found.kinds, found.time_elsewhere)
+        };
+        let (num, tick) = (Some(Bound::Num(1.0)), Some(Bound::Ticks(1)));
+        let x: Arc<str> = Arc::from("x");
+        let time: Arc<str> = Arc::from("time");
+        assert_eq!(
+            of("x", &[num.clone(), tick.clone()]),
+            (vec![(x, vec!["num", "time"])], false)
+        );
+        assert_eq!(
+            of("time", &[tick]),
+            (vec![(time.clone(), vec!["time"])], false)
+        );
+        assert_eq!(of("time", &[num]), (vec![(time, vec!["num"])], true));
+    }
+
+    #[test]
+    fn meta_lists_each_held_variant_once() {
+        let x: &[(&str, f64, f64, f64, i64)] = &[("x", 0.0, 1.0, 1.0, 2)];
+        let rel = numeric(&[(1, 0, x), (2, 0, &[]), (3, 0, x)]);
+        let meta = Memory::of(rel).meta().unwrap();
+        let held = CoordMeta {
+            name: Arc::from("x"),
+            kind: Arc::from("num"),
+            units: None,
+            relative: None,
+            dtype: Some(Arc::from("float64")),
+        };
+        assert_eq!(meta.coords, [held]);
     }
 }

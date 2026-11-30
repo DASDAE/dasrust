@@ -251,3 +251,102 @@ pub fn extremes(coord: &NumericCoord) -> Option<(Bound, Bound)> {
     };
     Some((held(coord.min().ok()?)?, held(coord.max().ok()?)?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relation::Defs;
+    use crate::relation::codec::tests::{numeric, sample};
+    use crate::values::FloatTy;
+    use arrow_array::StringArray;
+
+    /// One grid's definition: its ends and step, and its length.
+    fn def(family: Family, (min, max, step): (Bound, Bound, Bound), len: i64) -> Def {
+        Def {
+            key: Arc::from("sum:x"),
+            family,
+            dtype: None,
+            len: Some(len),
+            units: None,
+            exact: true,
+            min: Some(min),
+            max: Some(max),
+            step: Some(step),
+            terms: None,
+            float: None,
+            run_count: Some(1),
+            runs: vec![],
+        }
+    }
+
+    fn nums(min: f64, max: f64, step: f64) -> (Bound, Bound, Bound) {
+        (Bound::Num(min), Bound::Num(max), Bound::Num(step))
+    }
+
+    /// The coordinate a row holding `def`, stored as `dtype`, rebuilds.
+    fn rebuilt(def: Def, dtype: &str) -> Option<Arc<NumericCoord>> {
+        let mut defs = Defs::default();
+        let family = def.family;
+        let code = defs.code(def);
+        let col = CoordCol::of_defs(
+            Arc::from("x"),
+            family,
+            vec![Some(code)],
+            vec![Some(Arc::from("x"))],
+            vec![Some(Arc::from(dtype))],
+            &defs,
+        );
+        row_coord(&col, 0, defs.get(code))
+    }
+
+    #[test]
+    fn a_row_rebuilds_its_grid_in_its_stored_dtype_and_units() {
+        let narrow = rebuilt(def(Family::Num, nums(0.0, 2.0, 0.5), 5), "float32");
+        let narrow = narrow.expect("a float32 grid");
+        assert_eq!(narrow.num_dtype(), &DType::Float(FloatTy::F32));
+        assert_eq!(narrow.len().unwrap(), 5);
+        let int = rebuilt(def(Family::Num, nums(0.0, 4.0, 1.0), 5), "int64");
+        assert!(int.expect("an integer grid").num_dtype().is_int());
+        let metres = Def {
+            units: Some(Arc::from("m")),
+            ..def(Family::Num, nums(0.0, 4.0, 1.0), 5)
+        };
+        let metres = rebuilt(metres, "float64").expect("a grid");
+        assert_eq!(metres.units.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn an_integer_grid_past_two_to_the_53_is_not_rebuilt() {
+        // the index's float cannot have held the integer exactly
+        let past = 2f64.powi(53) + 2.0;
+        let def = def(Family::Num, nums(0.0, past, 2.0), 5);
+        assert!(rebuilt(def, "int64").is_none());
+    }
+
+    #[test]
+    fn an_exact_tick_grid_rebuilds_its_own_labels() {
+        // three samples a second, which a whole-tick step cannot count
+        let t0 = 1_704_153_600_000_000_000;
+        let ends = (
+            Bound::Ticks(t0),
+            Bound::Ticks(t0 + 1_000_000_000),
+            Bound::Ticks(333_333_333),
+        );
+        let grid = Def {
+            terms: Some((1_000_000_000, 3, 0)),
+            ..def(Family::Time, ends, 4)
+        };
+        let coord = rebuilt(grid, "datetime64[ns]").expect("a grid");
+        assert_eq!(coord.len().unwrap(), 4);
+        let last = Bound::Ticks(t0 + 1_000_000_000);
+        assert_eq!(extremes(&coord), Some((Bound::Ticks(t0), last)));
+    }
+
+    #[test]
+    fn the_index_states_integer_coordinates_exactly_and_floats_not() {
+        assert!(indexed_coord(&sample(), 0, "distance").is_none());
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        rel.coords[0].dtype = StringArray::from(vec![Some("int64")]);
+        assert!(indexed_coord(&rel, 0, "x").is_some());
+    }
+}

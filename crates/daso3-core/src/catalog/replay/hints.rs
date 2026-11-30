@@ -176,8 +176,10 @@ mod tests {
         let found = hints(std::slice::from_ref(&given), &rel, 0, true);
         assert_eq!(found.trim, vec![(Arc::from("distance"), Hint::Given(0))]);
         let local = selection(Sel::Opaque, false, true);
-        let found = hints(&[local, given], &rel, 0, true);
+        let found = hints(&[local.clone(), given.clone()], &rel, 0, true);
         assert!(found.trim.is_empty());
+        // one after the range takes it back too
+        assert!(hints(&[given, local], &rel, 0, true).trim.is_empty());
         // a range with units is not given to the reader
         let unitful = Selection {
             bare: vec![false],
@@ -185,5 +187,52 @@ mod tests {
         };
         let found = hints(&[unitful], &rel, 0, true);
         assert!(found.trim.is_empty());
+    }
+
+    #[test]
+    fn only_a_hintable_sample_range_picking_samples_is_restated() {
+        let rel = sample();
+        // past the row's three samples: the loaded patch takes it
+        let past = [selection(Sel::Samples(Some(5), None), true, false)];
+        let found = hints(&past, &rel, 0, true);
+        assert!(found.restated[0].is_empty() && found.trim.is_empty());
+        // a coordinate selected again is not restated, nor given after
+        let again = [
+            selection(Sel::Samples(Some(1), None), true, false),
+            selection(Sel::Opaque, false, false),
+        ];
+        let found = hints(&again, &rel, 0, true);
+        assert!(found.restated[0].is_empty() && found.trim.is_empty());
+    }
+
+    #[test]
+    fn the_last_of_two_value_ranges_is_given() {
+        let range = || selection(Sel::Opaque, false, false);
+        let found = hints(&[range(), range()], &sample(), 0, true);
+        assert_eq!(found.trim, vec![(Arc::from("distance"), Hint::Given(1))]);
+    }
+
+    #[test]
+    fn a_row_describes_a_coordinate_by_its_grid_or_its_two_ends() {
+        // the sample's distance stating no step: no grid to rebuild
+        let mut uneven = sample();
+        let mut defs = (*uneven.defs).clone();
+        defs.items[0].exact = false;
+        uneven.defs = Arc::new(defs);
+        let range = [selection(Sel::Opaque, false, false)];
+        let given = vec![(Arc::from("distance"), Hint::Given(0))];
+        // selected once, its least and greatest labels tell it
+        assert_eq!(hints(&range, &uneven, 0, true).trim, given);
+        // without the untrimmed envelopes, neither describes it
+        assert!(hints(&range, &uneven, 0, false).trim.is_empty());
+        assert!(hints(&range, &sample(), 0, false).trim.is_empty());
+    }
+
+    #[test]
+    fn a_coordinate_selected_twice_by_samples_or_relatively_is_not_hintable() {
+        let samples = || selection(Sel::Samples(Some(1), None), true, false);
+        assert_eq!(hintable(&[samples()]), ["distance"]);
+        assert!(hintable(&[samples(), samples()]).is_empty());
+        assert!(hintable(&[selection(Sel::Opaque, false, true)]).is_empty());
     }
 }

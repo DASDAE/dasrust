@@ -184,8 +184,97 @@ pub fn sorted(rel: &Relation, order: Option<&Order>, variants: &Variants) -> Vec
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::relation::CoordCol;
+    use crate::relation::codec::tests::{Held, numeric};
+    use crate::relation::defs::{Bound, Def, Defs};
+
+    /// Rows holding `name` from the low end given, in its bound's family
+    /// (ticks as absolute times), or not holding it; ids from 1, one
+    /// source.
+    pub(crate) fn holding(name: &str, lows: &[Option<Bound>]) -> Relation {
+        let empty: &[Held<'_>] = &[];
+        let ids: Vec<(i64, i64, &[Held<'_>])> =
+            (1..=lows.len() as i64).map(|k| (k, 0, empty)).collect();
+        let mut rel = numeric(&ids);
+        let mut defs = Defs::default();
+        for family in [Family::Num, Family::Time] {
+            let codes: Vec<Option<u32>> = lows
+                .iter()
+                .enumerate()
+                .map(|(k, lo)| {
+                    let lo = lo.clone().filter(|b| {
+                        matches!(
+                            (b, family),
+                            (Bound::Num(_), Family::Num) | (Bound::Ticks(_), Family::Time)
+                        )
+                    })?;
+                    Some(defs.code(Def {
+                        key: Arc::from(format!("sum:{name}{k}").as_str()),
+                        family,
+                        dtype: None,
+                        len: Some(1),
+                        units: None,
+                        exact: false,
+                        min: Some(lo.clone()),
+                        max: Some(lo),
+                        step: None,
+                        terms: None,
+                        float: None,
+                        run_count: Some(1),
+                        runs: vec![],
+                    }))
+                })
+                .collect();
+            if codes.iter().any(Option::is_some) {
+                let on = codes.iter().map(|c| c.map(|_| Arc::from(name))).collect();
+                let dtypes = codes.iter().map(|_| None).collect();
+                let col = CoordCol::of_defs(Arc::from(name), family, codes, on, dtypes, &defs);
+                rel.coords.push(col);
+            }
+        }
+        rel.defs = Arc::new(defs);
+        rel
+    }
+
+    fn kinds(name: &str, kinds: &[&'static str], time_elsewhere: bool) -> Variants {
+        Variants {
+            kinds: vec![(Arc::from(name), kinds.to_vec())],
+            time_elsewhere,
+        }
+    }
+
+    #[test]
+    fn rows_sort_by_their_key_with_nulls_last_either_way() {
+        let x = |lo| Some(Bound::Num(lo));
+        let rel = holding("x", &[x(4.0), None, x(0.0), x(2.0)]);
+        let variants = kinds("x", &["num"], false);
+        let by = |asc| sorted(&rel, Some(&Order::Coord("x".into(), asc)), &variants);
+        assert_eq!(by(true), [2, 3, 0, 1]);
+        assert_eq!(by(false), [0, 3, 2, 1]);
+    }
+
+    #[test]
+    fn time_sorts_absolute_times_before_its_other_kinds() {
+        let (num, tick) = (|x| Some(Bound::Num(x)), |t| Some(Bound::Ticks(t)));
+        let rel = holding("time", &[num(5.0), tick(100), num(3.0), None]);
+        let variants = kinds("time", &["num", "time"], true);
+        let by = |asc| sorted(&rel, Some(&Order::Coord("time".into(), asc)), &variants);
+        assert_eq!(by(true), [1, 2, 0, 3]);
+        // descending keeps the absolute times first
+        assert_eq!(by(false), [1, 0, 2, 3]);
+    }
+
+    #[test]
+    fn distance_sorts_by_its_numbers_alone() {
+        let tick = |t| Some(Bound::Ticks(t));
+        let rel = holding("distance", &[tick(20), tick(10), Some(Bound::Num(5.0))]);
+        let variants = kinds("distance", &["num", "time"], false);
+        let order = Order::Coord("distance".into(), true);
+        // rows holding it as times have no number: last, by their ids
+        assert_eq!(sorted(&rel, Some(&order), &variants), [2, 0, 1]);
+    }
 
     #[test]
     fn integers_and_reals_compare_exactly() {
@@ -195,6 +284,11 @@ mod tests {
         assert_eq!(cmp_int_real(-1, -1.5), Ordering::Greater);
         assert_eq!(cmp_int_real(i64::MAX, 9.3e18), Ordering::Less);
         assert_eq!(cmp_int_real(i64::MIN, -9.3e18), Ordering::Greater);
+        // -2**63 is an integer and a real alike
+        assert_eq!(
+            cmp_int_real(i64::MIN, -9.223_372_036_854_776e18),
+            Ordering::Equal
+        );
         // SQLite holds a NaN as NULL, which sorts before every integer
         assert_eq!(cmp_int_real(i64::MIN, f64::NAN), Ordering::Greater);
         assert_eq!(

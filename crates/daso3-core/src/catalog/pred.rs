@@ -341,4 +341,43 @@ mod tests {
         };
         assert_eq!(format!("{matches:?}"), r#"Matches { texts: {"abc"}, .. }"#);
     }
+
+    /// An attr predicate on `name`, as the sample's rows hold it.
+    fn on(name: &str, test: AttrTest) -> Pred {
+        Pred::Attr(AttrPred {
+            name: name.into(),
+            test,
+        })
+    }
+
+    #[test]
+    fn source_path_tests_the_rows_paths_and_other_names_their_attrs() {
+        let rel = crate::relation::codec::tests::sample();
+        let eq = |text: &str| {
+            AttrTest::Eq(Typed {
+                kind: Kind::Str,
+                value: Value::Str(text.into()),
+            })
+        };
+        assert_eq!(mask(&rel, &[on("source_path", eq("a.h5"))]), [true, false]);
+        assert_eq!(mask(&rel, &[on("tag", eq("a"))]), [true, false]);
+    }
+
+    #[test]
+    fn patterns_keep_only_their_matches() {
+        let rel = crate::relation::codec::tests::sample();
+        let pattern = |text: &str| {
+            AttrTest::Pattern(Arc::new(Matches {
+                texts: HashSet::from([Arc::from(text)]),
+                finder: Arc::new(()),
+            }))
+        };
+        let path = on("source_path", pattern("memorypatch://x"));
+        assert_eq!(patterns(&rel, &[path]), Some(vec![false, true]));
+        assert_eq!(
+            patterns(&rel, &[on("tag", pattern("a"))]),
+            Some(vec![true, false])
+        );
+        assert_eq!(patterns(&rel, &[on("tag", AttrTest::Nothing)]), None);
+    }
 }

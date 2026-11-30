@@ -330,6 +330,46 @@ mod tests {
     }
 
     #[test]
+    fn a_time_held_as_numbers_is_found_through_its_definition() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in create_statements() {
+            conn.execute_batch(&sql).unwrap();
+        }
+        // seconds from 0 to 10, which the patches table does not copy
+        conn.execute_batch(
+            "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a.h5'); \
+             INSERT INTO patches (patch_row, source_row, dims) VALUES (1, 1, 'time'); \
+             INSERT INTO coord_defs (coord_row, def_key, value_kind, is_exact, min_float, \
+             max_float) VALUES (1, 'k', 'num', 0, 0.0, 10.0); \
+             INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row) \
+             VALUES (1, 'time', 'time', 1)",
+        )
+        .unwrap();
+        let range = CoordRange {
+            family: Family::Num,
+            native: Span {
+                lo: Some(Bound::Num(5.0)),
+                hi: Some(Bound::Num(20.0)),
+            },
+            by_unit: None,
+            times: None,
+        };
+        let pred = Pred::Coord(CoordPred {
+            name: "time".into(),
+            test: CoordTest::Overlap(range),
+        });
+        let cond = lower(&[pred], &[], Some(0));
+        let sql = format!("SELECT p.patch_row {FROM}WHERE {}", cond.sql());
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let rows: Vec<i64> = stmt
+            .query_map(rusqlite::params_from_iter(cond.params.iter()), |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows, [1]);
+    }
+
+    #[test]
     fn a_test_of_a_kind_the_index_lacks_keeps_nothing() {
         use crate::catalog::pred::{Matches, Typed};
         use crate::values::glob::Glob;

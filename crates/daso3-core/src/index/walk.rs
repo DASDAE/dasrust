@@ -597,6 +597,16 @@ mod tests {
         let listing = walk(dir.path(), None, None, &mut Plain).unwrap();
         assert_eq!(listing.problems.len(), 1);
         assert_eq!(listing.problems[0].0, Problem::Loop);
+        // the link back is not entered
+        let mut got = rels(&listing);
+        got.sort();
+        assert_eq!(got, ["a/b/c.h5", "a/d.h5", "e.h5", "x.unit"]);
+        // nor is a link resolving to itself
+        let dir = tree();
+        let me = dir.path().join("me");
+        std::os::unix::fs::symlink("me", &me).unwrap();
+        let listing = walk(dir.path(), None, None, &mut Plain).unwrap();
+        assert_eq!(listing.problems, [(Problem::Loop, me)]);
     }
 
     #[test]
@@ -619,6 +629,8 @@ mod tests {
         let root = dir.path();
         // a link to a file is the file, by the target's stats
         std::os::unix::fs::symlink("../e.h5", root.join("a/link.h5")).unwrap();
+        // a link to nothing is neither a file nor a folder
+        std::os::unix::fs::symlink("nowhere.h5", root.join("a/dangling.h5")).unwrap();
         // a link whose target name is too long to resolve
         std::os::unix::fs::symlink("x".repeat(300), root.join("long")).unwrap();
         fs::create_dir(root.join(std::ffi::OsStr::from_bytes(b"bad\xff"))).unwrap();
@@ -673,11 +685,57 @@ mod tests {
         assert_eq!(root.unwrap().problems, [(denied, inner)]);
     }
 
+    /// A host whose format check deletes each `.vanish` directory it is
+    /// asked about, as another process might between the check and the
+    /// listing.
+    struct Vanishing;
+
+    impl Host for Vanishing {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            for d in dirs
+                .iter()
+                .filter(|d| d.extension() == Some("vanish".as_ref()))
+            {
+                fs::remove_dir_all(d).unwrap();
+            }
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            Ok(vec![])
+        }
+        fn warn(&mut self, _: Category, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_folder_gone_before_it_is_listed_is_skipped() {
+        let dir = tree();
+        fs::create_dir_all(dir.path().join("a/n.vanish")).unwrap();
+        fs::write(dir.path().join("a/n.vanish/f.h5"), b"x").unwrap();
+        let listing = walk(dir.path(), None, None, &mut Vanishing).unwrap();
+        assert!(listing.problems.is_empty(), "{:?}", listing.problems);
+        assert!(!rels(&listing).iter().any(|r| r.contains("vanish")));
+    }
+
     #[test]
     fn roots_that_are_units_or_filtered_files() {
         let dir = tree();
         let unmeasured = dir.path().join("y.unmeasured");
         fs::create_dir(&unmeasured).unwrap();
+        fs::write(unmeasured.join("m.h5"), b"x").unwrap();
         let listing = walk(&unmeasured, None, None, &mut Plain).unwrap();
         assert!(listing.entries.is_empty() && listing.problems.is_empty());
         // a unit root is its one entry; a hidden root is walked all the same

@@ -122,3 +122,84 @@ impl Source {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coord(name: &str, family: Family, exact: bool, ends: [Bound; 3]) -> Coord {
+        let [min, max, step] = ends.map(Some);
+        Coord {
+            name: name.into(),
+            dims: name.into(),
+            dtype: "float64".into(),
+            def: Def {
+                key: format!("sum:{name}").into(),
+                family,
+                dtype: None,
+                len: Some(3),
+                units: None,
+                exact,
+                min,
+                max,
+                step,
+                terms: None,
+                float: None,
+                run_count: None,
+                runs: vec![],
+            },
+        }
+    }
+
+    fn patch(coords: Vec<Coord>) -> Patch {
+        Patch {
+            key: String::new(),
+            dims: "distance,time".into(),
+            dtype: "float64".into(),
+            data_size: None,
+            attrs: vec![],
+            coords,
+            attrs_complete: false,
+            attr_dtypes: None,
+            attr_defaults: None,
+            data_offsets: None,
+            data_chunk_rows: None,
+        }
+    }
+
+    #[test]
+    fn the_hot_columns_copy_an_absolute_time_and_a_numeric_distance() {
+        let ticks = [Bound::Ticks(10), Bound::Ticks(30), Bound::Ticks(5)];
+        let nums = [Bound::Num(2.5), Bound::Num(7.5), Bound::Num(0.5)];
+        let held = patch(vec![
+            coord("distance", Family::Num, true, nums.clone()),
+            coord("time", Family::Time, true, ticks.clone()),
+        ]);
+        assert_eq!(held.time_envelope(), [Some(10), Some(30), Some(5)]);
+        assert_eq!(held.distance_envelope(), [Some(2.5), Some(7.5), Some(0.5)]);
+        // the step of a range only
+        let ranges = patch(vec![
+            coord("time", Family::Time, false, ticks.clone()),
+            coord("distance", Family::Num, false, nums.clone()),
+        ]);
+        assert_eq!(ranges.time_envelope(), [Some(10), Some(30), None]);
+        assert_eq!(ranges.distance_envelope(), [Some(2.5), Some(7.5), None]);
+        // a relative time, a distance held as times, or neither held
+        let others = patch(vec![
+            coord("time", Family::Dur, true, ticks.clone()),
+            coord("distance", Family::Time, true, ticks),
+        ]);
+        assert_eq!(others.time_envelope(), [None; 3]);
+        assert_eq!(others.distance_envelope(), [None; 3]);
+        assert_eq!(patch(vec![]).time_envelope(), [None; 3]);
+    }
+
+    #[test]
+    fn an_unread_source_states_its_path_attrs_only_where_it_has_some() {
+        assert_eq!(Source::unread("a/x", 1, 2, vec![]).path_attrs, None);
+        let pairs = vec![("k".to_string(), "v".to_string())];
+        let source = Source::unread("k=v/x", 1, 2, pairs.clone());
+        assert_eq!(source.path_attrs, Some(pairs));
+        assert_eq!((source.mtime_ns, source.size_bytes), (Some(1), Some(2)));
+    }
+}

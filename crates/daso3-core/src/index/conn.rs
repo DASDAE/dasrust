@@ -627,6 +627,101 @@ mod tests {
         assert_eq!(conn.snapshot(Ok).unwrap(), 0);
     }
 
+    const FRESH: Fresh<'static> = Fresh {
+        version: "",
+        snap: "null",
+        max_shift: 0.5,
+    };
+
+    #[test]
+    fn the_state_moves_with_each_write_change_and_outside_commit() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let mut conn = Conn::open(&path, false, &FRESH).unwrap();
+        let (writes, changes, version) = conn.state().unwrap();
+        // a write transaction counts, though it changes nothing
+        conn.transaction(|_| Ok(())).unwrap();
+        assert_eq!(conn.state().unwrap(), (writes + 1, changes, version));
+        conn.conn
+            .execute("UPDATE meta_data SET patch_count = 3", [])
+            .unwrap();
+        assert_eq!(conn.state().unwrap(), (writes + 1, changes + 1, version));
+        Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE meta_data SET patch_count = 4", [])
+            .unwrap();
+        let (_, _, moved) = conn.state().unwrap();
+        assert_ne!(moved, version);
+        assert_eq!(conn.data_version().unwrap(), moved);
+    }
+
+    /// `edit` run on a new index at `path`, outside any check.
+    fn edited(path: &Path, edit: &str) {
+        drop(Conn::open(path, false, &FRESH).unwrap());
+        Connection::open(path).unwrap().execute_batch(edit).unwrap();
+    }
+
+    fn refused(out: Result<Conn>) -> String {
+        match out {
+            Err(e) if e.kind == Kind::InvalidIndex => e.message(),
+            Err(e) => panic!("{:?}: {}", e.kind, e.message()),
+            Ok(_) => panic!("opened"),
+        }
+    }
+
+    #[test]
+    fn an_index_naming_the_wrong_rows_or_columns_is_refused() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("index.sqlite3");
+        let invalid = "File is not a valid DASCore spool index; delete it and rebuild.";
+        for edit in [
+            "DELETE FROM meta_data",
+            "PRAGMA ignore_check_constraints = ON; UPDATE meta_data SET what_is_this = 'x'",
+        ] {
+            let _ = std::fs::remove_file(&path);
+            edited(&path, edit);
+            assert_eq!(refused(Conn::open(&path, false, &FRESH)), invalid);
+        }
+        // the attr columns `attr_meta` names, held or not
+        let _ = std::fs::remove_file(&path);
+        edited(
+            &path,
+            "ALTER TABLE attrs ADD COLUMN a__num REAL; \
+             INSERT INTO attr_meta VALUES ('a', 'num', 'a__num', NULL)",
+        );
+        drop(Conn::open(&path, false, &FRESH).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("INSERT INTO attr_meta VALUES ('b', 'num', 'b__num', NULL)")
+            .unwrap();
+        assert_eq!(
+            refused(Conn::open(&path, false, &FRESH)),
+            "Spool index attrs table is missing dynamic columns ['b__num']; delete it and rebuild."
+        );
+    }
+
+    #[test]
+    fn a_rebuild_leaves_a_file_that_is_not_an_index_alone() {
+        let dir = crate::tempdir::Dir::new("conn");
+        let path = dir.path().join("other.sqlite3");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE foo (x INTEGER)")
+            .unwrap();
+        let out = Conn::rebuild(&path, &FRESH, |_, _| panic!("rebuilt"));
+        assert_eq!(
+            refused(out),
+            "Existing spool index is incomplete; missing tables ['attr_meta', 'attrs', \
+             'coord_defs', 'coord_runs', 'coord_variants', 'meta_data', 'patch_coords', \
+             'patches', 'sources']. Delete it and rebuild the index."
+        );
+        let held = one_int(
+            &Connection::open(&path).unwrap(),
+            "SELECT count(*) FROM sqlite_master WHERE name = 'foo'",
+        );
+        assert_eq!(held, 1);
+    }
+
     #[test]
     fn a_rebuild_of_a_file_emptied_meanwhile_makes_the_schema() {
         let dir = crate::tempdir::Dir::new("conn");

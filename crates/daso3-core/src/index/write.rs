@@ -829,6 +829,249 @@ mod tests {
         }
     }
 
+    /// A definition of `family`, its bounds `ends`.
+    fn def(key: &str, family: Family, ends: [Option<Bound>; 3]) -> Def {
+        let [min, max, step] = ends;
+        Def {
+            key: key.into(),
+            family,
+            dtype: Some("float64".into()),
+            len: Some(4),
+            units: None,
+            exact: step.is_some(),
+            min,
+            max,
+            step,
+            terms: None,
+            float: None,
+            run_count: Some(1),
+            runs: vec![],
+        }
+    }
+
+    fn link(name: &str, def: Def) -> Coord {
+        Coord {
+            name: name.into(),
+            dims: name.into(),
+            dtype: "float64".into(),
+            def,
+        }
+    }
+
+    /// A source at `path` of one patch per entry of `coords`, holding them
+    /// and no attrs.
+    fn holding(path: &str, coords: Vec<Vec<Coord>>) -> Source {
+        let mut out = source("m");
+        out.path = path.into();
+        let patch = out.patches.pop().unwrap();
+        for (num, coords) in coords.into_iter().enumerate() {
+            out.patches.push(Patch {
+                key: num.to_string(),
+                attrs: vec![],
+                coords,
+                ..patch.clone()
+            });
+        }
+        out
+    }
+
+    /// Write records holding no attrs.
+    fn written(conn: &Connection, records: &[Source]) {
+        let wrote = write(conn, records, &UnitPlan::default(), 0).unwrap();
+        assert_eq!(wrote, Wrote::Done);
+    }
+
+    /// Each row `sql` selects, its values as SQLite spells them.
+    fn rows(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let n = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        let mut out = vec![];
+        while let Some(row) = rows.next().unwrap() {
+            let cells: Vec<String> = (0..n)
+                .map(|i| match row.get_ref(i).unwrap() {
+                    rusqlite::types::ValueRef::Null => "NULL".into(),
+                    rusqlite::types::ValueRef::Integer(x) => x.to_string(),
+                    rusqlite::types::ValueRef::Real(x) => format!("{x:?}"),
+                    rusqlite::types::ValueRef::Text(t) => String::from_utf8_lossy(t).into(),
+                    rusqlite::types::ValueRef::Blob(_) => "BLOB".into(),
+                })
+                .collect();
+            out.push(cells.join(" "));
+        }
+        out
+    }
+
+    #[test]
+    fn a_definition_stores_each_bound_in_its_family_column() {
+        use crate::relation::defs::RunRow;
+        let num = |x: f64| Some(Bound::Num(x));
+        let ticks = |t: i64| Some(Bound::Ticks(t));
+        let mut runs = def("sum:r", Family::Num, [num(3.5), num(9.5), None]);
+        runs.run_count = Some(2);
+        runs.runs = vec![
+            RunRow {
+                count: 3,
+                min: num(3.5),
+                max: num(7.5),
+                step: num(2.0),
+            },
+            RunRow {
+                count: 1,
+                min: num(9.5),
+                max: num(9.5),
+                step: None,
+            },
+        ];
+        let text = |s: &str| Some(Bound::Str(s.into()));
+        let coords = vec![
+            link(
+                "time",
+                def(
+                    "sum:t",
+                    Family::Time,
+                    [ticks(1000), ticks(1900), ticks(300)],
+                ),
+            ),
+            link(
+                "distance",
+                def("sum:d", Family::Num, [num(2.5), num(4.0), num(0.5)]),
+            ),
+            link(
+                "lag",
+                def("sum:l", Family::Dur, [ticks(-30), ticks(70), None]),
+            ),
+            link(
+                "station",
+                def("sum:s", Family::Str, [text("ab"), text("cd"), None]),
+            ),
+            link("r", runs),
+        ];
+        let conn = index();
+        written(&conn, &[holding("a.h5", vec![coords])]);
+        let defs = rows(
+            &conn,
+            "SELECT def_key, value_kind, is_relative, min_float, max_float, step_float, \
+             min_int, max_int, step_int, min_str, max_str FROM coord_defs ORDER BY coord_row",
+        );
+        assert_eq!(
+            defs,
+            [
+                "sum:t time 0 NULL NULL NULL 1000 1900 300 NULL NULL",
+                "sum:d num NULL 2.5 4.0 0.5 NULL NULL NULL NULL NULL",
+                "sum:l time 1 NULL NULL NULL -30 70 NULL NULL NULL",
+                "sum:s str NULL NULL NULL NULL NULL NULL NULL ab cd",
+                "sum:r num NULL 3.5 9.5 NULL NULL NULL NULL NULL NULL",
+            ]
+        );
+        let runs = rows(&conn, "SELECT * FROM coord_runs ORDER BY coord_row, run");
+        assert_eq!(
+            runs,
+            [
+                "5 0 3 3.5 7.5 2.0 NULL NULL NULL",
+                "5 1 1 9.5 9.5 NULL NULL NULL NULL"
+            ]
+        );
+        // the patches table copies the time and distance envelopes
+        let hot = rows(
+            &conn,
+            "SELECT time_min, time_max, time_step, distance_min, distance_max, \
+             distance_step FROM patches",
+        );
+        assert_eq!(hot, ["1000 1900 300 2.5 4.0 0.5"]);
+    }
+
+    #[test]
+    fn a_write_counts_its_patches_and_hands_out_the_rows_after_the_last() {
+        let ticks = |t: i64| Some(Bound::Ticks(t));
+        let time = |key: &str, end: i64| {
+            let def = def(key, Family::Time, [ticks(0), ticks(end), ticks(1)]);
+            vec![link("time", def)]
+        };
+        let conn = index();
+        let records = [
+            holding("a.h5", vec![time("sum:1", 10), time("sum:2", 40)]),
+            holding("b.h5", vec![time("sum:1", 10)]),
+        ];
+        written(&conn, &records);
+        let counted = |conn: &Connection| {
+            rows(
+                conn,
+                "SELECT patch_count, max_time_span, \
+                 (SELECT sum(patch_count) FROM coord_variants) FROM meta_data",
+            )
+        };
+        assert_eq!(counted(&conn), ["3 40 3"]);
+        let placed = "SELECT patch_row, source_row FROM patches ORDER BY patch_row";
+        assert_eq!(rows(&conn, placed), ["1 1", "2 1", "3 2"]);
+        assert_eq!(floor(&conn).unwrap(), 4);
+        // a second write's rows and definitions follow the first's
+        written(&conn, &[holding("c.h5", vec![time("sum:3", 90)])]);
+        assert_eq!(counted(&conn), ["4 90 4"]);
+        assert_eq!(rows(&conn, placed), ["1 1", "2 1", "3 2", "4 3"]);
+        let defs = rows(
+            &conn,
+            "SELECT coord_row, def_key FROM coord_defs ORDER BY 1",
+        );
+        assert_eq!(defs, ["1 sum:1", "2 sum:2", "3 sum:3"]);
+    }
+
+    #[test]
+    fn path_attrs_are_stored_as_json_with_sorted_keys() {
+        let conn = index();
+        let mut keyed = source("m");
+        keyed.path_attrs = Some(vec![
+            ("site".into(), "é".into()),
+            ("cable".into(), "n".into()),
+        ]);
+        let mut empty = source("m");
+        empty.path = "b.h5".into();
+        empty.path_attrs = Some(vec![]);
+        write(&conn, &[keyed, empty], &holds("m"), 0).unwrap();
+        let stored = rows(&conn, "SELECT path_attrs FROM sources ORDER BY source_path");
+        assert_eq!(
+            stored,
+            ["{\"cable\": \"n\", \"site\": \"\\u00e9\"}", "NULL"]
+        );
+    }
+
+    #[test]
+    fn names_that_clean_to_one_column_take_the_next_free_suffix() {
+        let conn = index();
+        let mut many = source("m");
+        let attr = many.patches[0].attrs[0].clone();
+        many.patches[0].attrs = ["shot_number", "Shot Number", "shot number"]
+            .map(|name| Attr {
+                name: name.into(),
+                units: None,
+                ..attr.clone()
+            })
+            .to_vec();
+        write(&conn, &[many], &UnitPlan::default(), 0).unwrap();
+        let columns = rows(
+            &conn,
+            "SELECT attr_name, column_name FROM attr_meta ORDER BY 2",
+        );
+        assert_eq!(
+            columns,
+            [
+                "shot_number shot_number__num",
+                "Shot Number shot_number__num_2",
+                "shot number shot_number__num_3",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_first_update_is_done_once_marked_with_its_time() {
+        let conn = index();
+        assert!(!is_done(&conn).unwrap(), "a new index");
+        mark_done(&conn, 7).unwrap();
+        assert!(is_done(&conn).unwrap());
+        clear(&conn).unwrap();
+        assert!(!is_done(&conn).unwrap(), "a cleared index");
+    }
+
     #[test]
     fn a_column_of_an_unknown_kind_keeps_its_name_taken() {
         let conn = index();

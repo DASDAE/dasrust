@@ -507,6 +507,94 @@ mod tests {
         assert_eq!(dir.revision(), before + 1);
     }
 
+    const FRESH: Fresh<'static> = Fresh {
+        version: "",
+        snap: "null",
+        max_shift: 0.5,
+    };
+
+    #[test]
+    fn a_read_only_index_of_the_last_version_is_refused_not_rebuilt() {
+        let dir = crate::tempdir::Dir::new("base");
+        let path = dir.path().join("index.sqlite3");
+        drop(Directory::open(dir.path(), &path, false, &FRESH).unwrap());
+        let version = "SELECT index_version FROM meta_data";
+        let older = rusqlite::Connection::open(&path).unwrap();
+        older
+            .execute_batch("UPDATE meta_data SET index_version = index_version - 1")
+            .unwrap();
+        let held: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
+        let Err(e) = Directory::open(dir.path(), &path, true, &FRESH) else {
+            panic!("a read-only index of the last version opened");
+        };
+        assert_eq!(e.kind, Kind::InvalidIndexVersion);
+        let after: i64 = older.query_row(version, [], |r| r.get(0)).unwrap();
+        assert_eq!(after, held, "the file was left as it was");
+    }
+
+    #[test]
+    fn a_commit_through_another_connection_moves_the_revision_once() {
+        let dir = crate::tempdir::Dir::new("base");
+        let path = dir.path().join("index.sqlite3");
+        let base = Directory::open(dir.path(), &path, false, &FRESH).unwrap();
+        let before = base.revision();
+        assert_eq!(base.revision(), before);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("UPDATE meta_data SET max_time_span = 5")
+            .unwrap();
+        assert_eq!(base.revision(), before + 1);
+        assert_eq!(base.revision(), before + 1);
+    }
+
+    #[test]
+    fn a_detached_base_stands_done() {
+        let opened = directory(7, 0);
+        assert_eq!(opened.standing(), Standing::default());
+        let detached = Directory::detached(Path::new("."), &FRESH, true, false).unwrap();
+        let done = Standing {
+            initial_done: true,
+            reset: false,
+        };
+        assert_eq!(detached.standing(), done);
+        let reset = Standing {
+            initial_done: false,
+            reset: true,
+        };
+        detached.set_standing(reset);
+        assert_eq!(detached.standing(), reset);
+    }
+
+    #[test]
+    fn rows_asked_for_by_id_are_those_rows() {
+        let dir = directory(7, 4);
+        assert_eq!(dir.count(&[], Some(&[2, 4])).unwrap(), 2);
+        let rel = dir.candidates(&[], Some(&[3])).unwrap();
+        assert_eq!(rel.rows.patch_row.values().to_vec(), [3]);
+        assert_eq!(dir.count(&[], Some(&[])).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_attr_columns_are_the_index_attr_meta() {
+        let dir = directory(7, 0);
+        assert!(dir.attr_meta().unwrap().is_empty());
+        dir.write(|c| {
+            Ok(c.execute_batch(
+                "ALTER TABLE attrs ADD COLUMN gauge__num REAL; \
+                 INSERT INTO attr_meta VALUES ('gauge', 'num', 'gauge__num', 'm')",
+            )?)
+        })
+        .unwrap();
+        let want = AttrMeta {
+            name: "gauge".into(),
+            kind: "num".into(),
+            column: "gauge__num".into(),
+            units: Some("m".into()),
+        };
+        assert_eq!(*dir.attr_meta().unwrap(), std::slice::from_ref(&want));
+        assert_eq!(dir.meta().unwrap().attrs, [want]);
+    }
+
     #[test]
     fn tables_dropped_under_an_open_index_are_refused() {
         let dir = directory(7, 1);

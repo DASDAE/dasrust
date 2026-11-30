@@ -647,6 +647,17 @@ mod tests {
             refused("unit.x/m"),
             "unit.x/m is inside the indexed source unit.x; name that"
         );
+        // a root that is itself a source holds every scope but itself
+        let unit = [Stored {
+            path: ".".into(),
+            stats: None,
+            unread: false,
+        }];
+        assert_eq!(scopes(root, &[given(".")], &unit).unwrap(), ["."]);
+        let Err(e) = scopes(root, &[given("x")], &unit) else {
+            panic!("a scope inside the root's source");
+        };
+        assert_eq!(e.message(), "x is inside the indexed source .; name that");
     }
 
     /// A host scanning `f0.x` as a patch of resolution 2 metres and any
@@ -750,6 +761,195 @@ mod tests {
             .unwrap();
         // the seconds stay out of the column the other writer made metres
         assert_eq!(held, [("f0.x".into(), Some(2.0)), ("f1.x".into(), None)]);
+    }
+
+    /// A host reading nothing, keeping the warnings it is given.
+    #[derive(Default)]
+    struct Noting(Vec<(Category, String)>);
+
+    impl Host for Noting {
+        fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
+            Ok(dirs.iter().map(|_| Unit::No).collect())
+        }
+        fn key_problem(&mut self, _: &str) -> Result<Option<String>> {
+            Ok(None)
+        }
+        fn units_compatible(&mut self, _: &str, _: &str) -> Result<bool> {
+            Ok(true)
+        }
+        fn scan(&mut self, _: &Path, _: &[Scan]) -> Result<Vec<Source>> {
+            Ok(vec![])
+        }
+        fn warn(&mut self, category: Category, message: &str) -> Result<()> {
+            self.0.push((category, message.to_string()));
+            Ok(())
+        }
+        fn report(&mut self, _: &Problem, _: &Path) -> Result<()> {
+            Ok(())
+        }
+        fn interrupted(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    fn paths(base: &Directory) -> Vec<String> {
+        ordered(base).into_iter().map(|r| r.0).collect()
+    }
+
+    #[test]
+    fn a_decode_change_rescans_only_a_finished_index() {
+        let same = ("null", 0.0);
+        let shifted = ("null", 1.0);
+        let snapped = ("[\"time\"]", 0.0);
+        // the mark and the decode opened with; warned, the standing and the mark after
+        let cases = [
+            (5, same, false, (true, false), 5),
+            (0, same, false, (false, false), 0),
+            (-1, same, false, (false, true), -1),
+            (5, shifted, true, (false, true), -1),
+            (5, snapped, true, (false, true), -1),
+            (0, shifted, false, (false, false), 0),
+            (-1, snapped, false, (false, true), -1),
+        ];
+        for (mark, (snap, max_shift), warned, (initial_done, reset), after) in cases {
+            let (dir, base) = indexed(0);
+            base.write(|c| {
+                Ok(c.execute_batch(&format!(
+                    "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a'); \
+                     UPDATE meta_data SET last_indexed_ns = {mark}"
+                ))?)
+            })
+            .unwrap();
+            let fresh = Fresh {
+                version: "0",
+                snap,
+                max_shift,
+            };
+            let index = dir.path().join(".index.sqlite3");
+            let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
+            let mut host = Noting::default();
+            check_decode(&other, &mut host).unwrap();
+            let case = format!("{mark} {snap} {max_shift}");
+            let want = Standing {
+                initial_done,
+                reset,
+            };
+            assert_eq!(other.standing(), want, "{case}");
+            let stored = other.metadata().unwrap();
+            assert_eq!(stored.last_indexed_ns, after, "{case}");
+            assert_eq!(
+                (stored.snap.as_deref(), stored.max_shift),
+                (Some(snap), Some(max_shift)),
+                "{case}"
+            );
+            assert_eq!(paths(&other).len(), if warned { 0 } else { 1 }, "{case}");
+            let message = format!(
+                "The index of {} was scanned with snap=null and max_shift=0.0; rescanning \
+                 its files with snap={snap} and max_shift={}.",
+                dir.path().display(),
+                py_float(max_shift)
+            );
+            let want = if warned {
+                vec![(Category::User, message)]
+            } else {
+                vec![]
+            };
+            assert_eq!(host.0, want, "{case}");
+        }
+    }
+
+    #[test]
+    fn only_a_new_empty_index_is_built_a_scope_at_a_time() {
+        let scoped = |rel: &str| Update {
+            paths: Some(vec![(rel.to_string(), rel.to_string())]),
+            ..Update::default()
+        };
+        let (_dir, base) = indexed(2);
+        let mut host = Noting::default();
+        update(&base, &scoped("f0.x"), &mut host).unwrap();
+        assert!(host.0.is_empty());
+        assert_eq!(paths(&base), ["f0.x"]);
+        // partly built, or cleared: walked whole, with a warning
+        for edit in [
+            "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'f1.x')",
+            "UPDATE meta_data SET last_indexed_ns = -1",
+        ] {
+            let (dir, base) = indexed(2);
+            base.write(|c| Ok(c.execute_batch(edit)?)).unwrap();
+            let mut host = Noting::default();
+            update(&base, &scoped("f0.x"), &mut host).unwrap();
+            let message = format!(
+                "The index of {} was rebuilt or never finished its first update; ignoring \
+                 paths and walking the whole directory.",
+                dir.path().display()
+            );
+            assert_eq!(host.0, [(Category::User, message)], "{edit}");
+            assert_eq!(paths(&base), ["f0.x", "f1.x"], "{edit}");
+        }
+        // finished: the scope alone, quietly
+        let (dir, base) = indexed(2);
+        update(&base, &Update::default(), &mut Noting::default()).unwrap();
+        for k in 2..4 {
+            std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
+        }
+        let mut host = Noting::default();
+        update(&base, &scoped("f2.x"), &mut host).unwrap();
+        assert!(host.0.is_empty());
+        assert_eq!(paths(&base), ["f0.x", "f1.x", "f2.x"]);
+    }
+
+    #[test]
+    fn a_source_gone_from_the_directory_leaves_the_index() {
+        let (dir, base) = indexed(2);
+        update(&base, &Update::default(), &mut Noting::default()).unwrap();
+        std::fs::remove_file(dir.path().join("f1.x")).unwrap();
+        update(&base, &Update::default(), &mut Noting::default()).unwrap();
+        assert_eq!(paths(&base), ["f0.x"]);
+    }
+
+    #[test]
+    fn an_update_stamps_the_time_it_ran() {
+        let clock = || {
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            since.unwrap().as_nanos() as i64
+        };
+        let (_dir, base) = indexed(1);
+        let before = clock();
+        update(&base, &Update::default(), &mut Noting::default()).unwrap();
+        let after = clock();
+        let sql = "SELECT (SELECT last_indexed_ns FROM meta_data), last_indexed_ns FROM sources";
+        let (marked, scanned): (i64, i64) = base
+            .read(|c| Ok(c.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+            .unwrap();
+        assert!((before..=after).contains(&marked), "{marked}");
+        assert!((before..=after).contains(&scanned), "{scanned}");
+    }
+
+    #[test]
+    fn a_legacy_index_beside_the_files_is_warned_about() {
+        let heads: [(&[u8], bool); 3] = [
+            (b"\x89HDF\r\n\x1a\n\0\0\0\0\0\0\0\0", true),
+            (b"SQLite format 3\0", false),
+            (b"\x89HDF", false),
+        ];
+        for (head, warned) in heads {
+            let (dir, base) = indexed(0);
+            std::fs::write(dir.path().join(".dascore_index.h5"), head).unwrap();
+            let mut host = Noting::default();
+            update(&base, &Update::default(), &mut host).unwrap();
+            let message = format!(
+                "{} holds a legacy .dascore_index.h5, which DASCore no longer uses and can be \
+                 deleted; the index is now {}, so delete that file to reset the index.",
+                dir.path().display(),
+                base.path().display()
+            );
+            let want = if warned {
+                vec![(Category::DasCore, message)]
+            } else {
+                vec![]
+            };
+            assert_eq!(host.0, want, "{head:?}");
+        }
     }
 
     #[test]

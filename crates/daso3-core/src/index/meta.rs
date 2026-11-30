@@ -127,3 +127,38 @@ impl Meta {
         Ok(self.associated.insert(out).clone())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::conn::Fresh;
+
+    fn names(attrs: &[AttrMeta]) -> Vec<&str> {
+        attrs.iter().map(|m| &*m.name).collect()
+    }
+
+    #[test]
+    fn the_attrs_are_read_again_after_any_write_to_the_file() {
+        let dir = crate::tempdir::Dir::new("meta");
+        let path = dir.path().join("index.sqlite3");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let mut conn = Conn::open(&path, false, &fresh).unwrap();
+        let mut meta = Meta::default();
+        assert!(meta.attrs(&conn).unwrap().is_empty());
+        let add = |c: &rusqlite::Connection, name: &str| {
+            let sql = "INSERT INTO attr_meta VALUES (?, 'num', ?, 'm')";
+            c.execute(sql, [name, &format!("{name}__num")]).map(|_| ())
+        };
+        conn.transaction(|c| Ok(add(c, "a")?)).unwrap();
+        let attrs = meta.attrs(&conn).unwrap();
+        assert_eq!(names(&attrs), ["a"]);
+        assert_eq!(attrs[0].units.as_deref(), Some("m"));
+        // another connection's commit
+        add(&rusqlite::Connection::open(&path).unwrap(), "b").unwrap();
+        assert_eq!(names(&meta.attrs(&conn).unwrap()), ["a", "b"]);
+    }
+}

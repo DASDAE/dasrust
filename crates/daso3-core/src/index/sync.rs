@@ -246,6 +246,82 @@ mod tests {
         assert!(plan.moves.is_empty());
     }
 
+    fn held(path: &str, stats: (i64, i64), unread: bool) -> Stored {
+        Stored {
+            path: path.into(),
+            stats: Some(stats),
+            unread,
+        }
+    }
+
+    fn entry(rel: &str, mtime: i64, size: i64) -> Entry {
+        Entry {
+            rel: rel.into(),
+            mtime,
+            size,
+        }
+    }
+
+    /// The plan of a whole walk.
+    fn planned(stored: &[Stored], entries: Vec<Entry>, retry: bool) -> Plan {
+        let listing = Listing {
+            entries,
+            problems: vec![],
+        };
+        let root = Path::new("/");
+        plan(
+            root,
+            &listing,
+            stored,
+            None,
+            retry,
+            &mut Rules::default(),
+            &mut Silent,
+        )
+        .unwrap()
+    }
+
+    fn rels(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|e| e.rel.as_str()).collect()
+    }
+
+    #[test]
+    fn changed_sources_are_new_restated_or_retried() {
+        let stored = [
+            held("same.h5", (1, 2), false),
+            held("grown.h5", (1, 2), false),
+            held("touched.h5", (1, 2), false),
+            held("unread.txt", (1, 2), true),
+        ];
+        let entries = || {
+            vec![
+                entry("same.h5", 1, 2),
+                entry("grown.h5", 1, 3),
+                entry("touched.h5", 4, 2),
+                entry("unread.txt", 1, 2),
+                entry("new.h5", 7, 8),
+            ]
+        };
+        let plan = planned(&stored, entries(), false);
+        assert_eq!(rels(&plan.changed), ["grown.h5", "touched.h5", "new.h5"]);
+        let plan = planned(&stored, entries(), true);
+        let want = ["grown.h5", "touched.h5", "unread.txt", "new.h5"];
+        assert_eq!(rels(&plan.changed), want);
+    }
+
+    #[test]
+    fn a_source_still_in_place_is_no_move_target() {
+        // a stale source and a stored one walked again share stats
+        let stored = [
+            held("gone.h5", (1, 2), false),
+            held("kept.h5", (1, 2), false),
+        ];
+        let plan = planned(&stored, vec![entry("kept.h5", 1, 2)], false);
+        assert!(plan.moves.is_empty());
+        assert_eq!(plan.stale, ["gone.h5"]);
+        assert!(plan.changed.is_empty());
+    }
+
     #[test]
     fn stored_sources_without_their_table_are_refused() {
         let bare = Connection::open_in_memory().unwrap();

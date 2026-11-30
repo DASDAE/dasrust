@@ -491,6 +491,61 @@ mod tests {
     }
 
     #[test]
+    fn rows_read_as_the_index_holds_them() {
+        let dir = crate::tempdir::Dir::new("fetch");
+        let fresh = Fresh {
+            version: "",
+            snap: "null",
+            max_shift: 0.5,
+        };
+        let conn = Conn::open(&dir.path().join("index.sqlite3"), false, &fresh).unwrap();
+        conn.conn
+            .execute_batch(
+                "INSERT INTO sources (source_row, base_uri, source_path, source_format, \
+                 format_version, path_attrs, ordinal) \
+                 VALUES (1, '', 'k=v/a.h5', 'DASDAE', '1', '{\"k\": \"v\"}', 0); \
+                 INSERT INTO patches (patch_row, source_row, source_patch_key, dims, dtype, \
+                 attrs_complete, attr_dtypes) VALUES (1, 1, 'p', 'time', 'float32', 0, \
+                 '{\"x\": \"int8\"}'), (2, 1, 'q', 'time', 'float32', 1, NULL); \
+                 INSERT INTO coord_defs (coord_row, def_key, value_kind, dtype, units, \
+                 is_exact, is_relative, min_int, max_int, step_int) VALUES \
+                 (1, 'abs', 'time', 'datetime64[ns]', NULL, 1, 0, 0, 90, 10), \
+                 (2, 'rel', 'time', 'timedelta64[ns]', 's', 0, 1, 0, 90, NULL); \
+                 INSERT INTO patch_coords (patch_row, coord_name, coord_dims, coord_row, dtype) \
+                 VALUES (1, 'time', 'time', 1, 'datetime64[ns]'), \
+                 (2, 'time', 'time', 2, 'timedelta64[ns]')",
+            )
+            .unwrap();
+        let rel = fetch(&conn, &Where::default(), &[]).unwrap();
+        let at = rel.positions();
+        let (p, q) = (at[&1], at[&2]);
+        let rows = &rel.rows;
+        assert_eq!(rows.source_path.value(p), "k=v/a.h5");
+        for i in [p, q] {
+            assert_eq!(rows.source_format.value(i), "DASDAE");
+            assert_eq!(rows.source_version.value(i), "1");
+            assert_eq!(
+                (rows.dims.value(i), rows.dtype.value(i)),
+                ("time", "float32")
+            );
+        }
+        assert_eq!(
+            (rows.attrs_complete.value(p), rows.attrs_complete.value(q)),
+            (false, true)
+        );
+        let side = rel.side.get(1);
+        assert_eq!(side.path_attrs.as_deref(), Some("{\"k\": \"v\"}"));
+        assert_eq!(side.attr_dtypes.as_deref(), Some("{\"x\": \"int8\"}"));
+        let def = |key: &str| rel.defs.items.iter().find(|d| &*d.key == key).unwrap();
+        let (abs, rel_) = (def("abs"), def("rel"));
+        assert_eq!((abs.family, abs.exact), (Family::Time, true));
+        assert_eq!((rel_.family, rel_.exact), (Family::Dur, false));
+        assert_eq!(abs.dtype.as_deref(), Some("datetime64[ns]"));
+        assert_eq!(rel_.units.as_deref(), Some("s"));
+        assert_eq!(abs.step, Some(Bound::Ticks(10)));
+    }
+
+    #[test]
     fn a_definition_of_an_unknown_kind_is_refused() {
         let (_dir, conn) = one_patch("bogus", 1);
         let Err(e) = fetch(&conn, &Where::default(), &[]) else {

@@ -42,7 +42,7 @@ The other processing methods are attached too and measured. Failures are listed,
 - Protocol: `len`, iteration, indexing by int or slice, and `+` (union).
 
 **Backends**, dascore's model at the pin (#1737):
-- A backend is a registered `dascore.backends.ArrayBackend`: a `name`, an `array_type`, and options, which are its fields. A name is a registered backend with its default options, and `"lazy[jax]"` names a lazy backend computing on another.
+- A backend is a registered `dascore.backends.ArrayBackend`: a `name`, an `array_type`, and options, which are its fields. A name is a registered backend with its default options (`"numpy"`, `"lazy"`, or one another package registers), and `"lazy[<name>]"` names a lazy backend computing on another.
 - `Patch.backend` and `Spool.backend` return the backend object or `None`, and `set_backend` takes a backend, a name or `None`.
 - `None` is the default and changes nothing: a spool of no backend hands out what its readers return, and a patch of none holds the array it was given.
 - A patch of a backend holds that backend's arrays: data given to it, and what its operations make, are made the backend's own.

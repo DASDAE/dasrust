@@ -189,7 +189,7 @@ macro_rules! doc_url {
 
 /// The methods dascore's generic `_CoordModel` implementation serves on a
 /// string coordinate, reading only its public surface.
-const GENERIC: [&str; 18] = [
+const GENERIC: [&str; 19] = [
     "order",
     "_get_slice_tuple",
     "_get_index_values",
@@ -205,6 +205,7 @@ const GENERIC: [&str; 18] = [
     "get_discontinuities",
     "_gap_tolerance",
     "approx_equal",
+    "_stated_bounds",
     "_summary_fields",
     "_summary_update",
     "align_to",

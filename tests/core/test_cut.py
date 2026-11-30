@@ -187,12 +187,6 @@ def _group(start):
     return dascore.AnnotationSet(picks, dims=DIMS)
 
 
-# dascore's annotation cut of files loads with one data id read alone and
-# another read as the member of a plan over it, which then states the
-# latter's; daso3's states the one id (reported to the lead, IN-ab)
-DATA_ID = "a plan over an annotation cut of files: dascore's member data id"
-RESTAMPED = ("chunked", "then_windows")
-
 ANNOTATIONS = {
     "ranges": lambda s, t: s.cut(_ranges(t, (2, 6), (0.5, 1))),
     "features": lambda s, t: s.cut(_features(t)),
@@ -244,19 +238,15 @@ class TestCutAnnotations:
     @pytest.mark.parametrize("name", sorted(ANNOTATIONS))
     @pytest.mark.parametrize("kind", ["epochs", "zones"])
     def test_directory(self, kind, name, tmp_path_factory):
-        """DASDAE files indexed by each library, data ids aside where DATA_ID."""
+        """DASDAE files indexed by each library."""
         root = tmp_path_factory.getbasetemp() / "cut_directory"
 
         def run(dc):
             spool = _spool(dc, kind, root)
-            count, contents, patches = _seen(ANNOTATIONS[name](spool, _start(spool[0])))
-            if name in RESTAMPED:
-                patches = [x.update_attrs(data_id="") for x in patches]
-            return count, contents, patches
+            return _seen(ANNOTATIONS[name](spool, _start(spool[0])))
 
         both(run)
 
-    @pytest.mark.xfail(strict=True, reason=DATA_ID)
     def test_restamped_data_ids(self, tmp_path_factory):
         """The data ids dascore's plans over an annotation cut of files state."""
         root = tmp_path_factory.getbasetemp() / "cut_directory"

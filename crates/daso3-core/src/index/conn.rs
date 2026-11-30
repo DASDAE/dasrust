@@ -43,8 +43,7 @@ impl Conn {
     fn connect(path: &Path, read_only: bool) -> Result<Conn> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_URI;
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
         conn.busy_timeout(Duration::from_millis(30_000))?;
         conn.execute_batch("PRAGMA foreign_keys = ON")?;

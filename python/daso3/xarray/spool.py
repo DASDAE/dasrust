@@ -106,7 +106,6 @@ class _Made:
 
     def __init__(self, data):
         self.data, self.shape, self.dtype = data, data.shape, data.dtype
-        self.ndim = data.ndim
 
     def __getitem__(self, key):
         return np.asarray(self.data[key])
@@ -156,7 +155,7 @@ def spool_to_xarray(
     if conflict != "raise":
         kwargs["conflict"] = conflict
     chunked = spool.set_backend(None).chunk(**{dim: None}, **kwargs)
-    outputs = chunked.get_contents().reset_index(drop=True)
+    outputs = chunked.get_contents()
     names, codes = blocks._xarray_group_nodes(outputs, attrs)
     token, tree = uuid.uuid4().hex, {}
     selected = any(x[0] for x in spool._state.residuals)

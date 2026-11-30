@@ -89,12 +89,6 @@ class PatchMethods(accessor._PatchMethods):
                 setattr(call, extra, self._method(patch, nested, extra))
         return call
 
-    def __dir__(self) -> list[str]:
-        """The patch's own names, and its namespaces."""
-        patch = self.to_patch()
-        names = {*dir(patch), *patch.get_registered_namespaces(), "to_patch"}
-        return sorted(x for x in names if not x.startswith("_"))
-
     def to_patch(self):
         """Return the patch this DataArray describes."""
         return xarray_to_patch(self._data_array)
@@ -103,8 +97,6 @@ class PatchMethods(accessor._PatchMethods):
 def register() -> None:
     """Register daso3's ``.dc`` accessor on ``xarray.DataArray``, over dascore's."""
     xr = optional_import("xarray")
-    if getattr(xr.DataArray, "dc", None) is PatchMethods:
-        return
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", "registration of accessor")
         xr.register_dataarray_accessor("dc")(PatchMethods)

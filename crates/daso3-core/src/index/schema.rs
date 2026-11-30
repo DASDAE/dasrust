@@ -4,7 +4,7 @@
 //! version, so a file either library built reads the same to both.
 
 /// The schema version this engine reads and writes.
-pub const INDEX_VERSION: i64 = 42;
+pub const INDEX_VERSION: i64 = 43;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dascore_spool_index";
 /// The index file's name inside a data directory.

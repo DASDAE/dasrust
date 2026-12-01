@@ -412,6 +412,14 @@ impl Coord {
     /// The fields a summary is built from.
     fn summary_fields<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyDict>> {
         let py = slf.py();
+        if slf.get().objects() {
+            let twin = Coord::twin(slf)?;
+            let fields = twin
+                .call_method1("_summary_fields", (PyTuple::empty(py),))?
+                .cast_into::<PyDict>()?;
+            fields.call_method1("update", (twin.call_method0("_summary_update")?,))?;
+            return Ok(fields);
+        }
         let limit = max_index_runs(py)?;
         let s = Coord::call(slf, |c| daso3_core::coords::summary::summary(c, limit))?;
         let out = PyDict::new(py);

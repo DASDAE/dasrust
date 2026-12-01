@@ -4,12 +4,12 @@
 use daso3_core::coords::float_grid::{FloatTerms, Linspace};
 use daso3_core::coords::request::{Data, Held, Item, Request, Summary};
 use daso3_core::error::{Error, Kind, escape};
-use daso3_core::values::Num;
+use daso3_core::values::{Column, Num, Store};
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyMapping, PyTuple};
 
-use crate::convert::{dtype_in, num_in, opt_num, shape_in, step_in, store_copy};
+use crate::convert::{dtype_in, num_in, opt_num, shape_in, step_in, store_array, store_copy};
 use crate::coord::{Coord, get_coord_with};
 use crate::edge;
 use crate::public::{engine_of, public};
@@ -215,6 +215,32 @@ pub fn request_in(
         }
     }
     out.unread = unread.0;
+    if out
+        .step
+        .flatten()
+        .is_none_or(|s| s.num().is_some_and(|n| n.is_null()))
+    {
+        for data in [&mut out.data, &mut out.values]
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if let Held::Labels(store) = &mut data.held
+                && store.dtype.kind() == 'O'
+                && store.size() > 1
+                && python!(py, "pandas", "isnull")?
+                    .call1((store_array(py, store)?,))?
+                    .call_method0("all")?
+                    .is_truthy()?
+            {
+                // Missing objects state a blank, whose default nulls are floats.
+                *store = std::sync::Arc::new(Store::from_column(
+                    &Column::f64s(vec![f64::NAN; store.size()]),
+                    store.shape.clone(),
+                ));
+            }
+        }
+    }
     if let (Some(c), Some(given)) = (coord, kwargs.get_item("units")?) {
         let same = python!(py, "dascore.units", "units_match")?.call1((c.getattr("units")?, given));
         let np_true = python!(py, "numpy", "True_")?;

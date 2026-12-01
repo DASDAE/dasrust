@@ -325,6 +325,15 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
         fill.4.push(Some(data_size(&shape)?));
         for entry in &inner.entries {
             let (def, family) = match &entry.coord {
+                Coord::Numeric(c) if c.num_dtype().kind() == 'O' => {
+                    let coord = manager.call_method1("get_coord", (&entry.name,))?;
+                    let summary = coord.call_method0("to_summary")?;
+                    let record = python!(py, "dascore.io.index.ingest", "_coord_record")?
+                        .call1((&entry.name, summary))?;
+                    let def = super::host::coord(&record)?.def;
+                    let family = def.family;
+                    (def, family)
+                }
                 Coord::Numeric(c) => {
                     let def = Def::of_numeric(c, limit).raised(py)?;
                     let family = def.family;

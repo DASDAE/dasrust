@@ -328,7 +328,7 @@ fn flag(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<bool>> {
     Ok(Some(v.is_truthy()?))
 }
 
-fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
+pub(super) fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
     let kind: String = c.getattr("value_kind")?.extract()?;
     let family = Family::of(&kind, flag(c, "is_relative")?)
         .ok_or_else(|| PyValueError::new_err(format!("a value kind: {kind}")))?;

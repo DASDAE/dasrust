@@ -561,6 +561,8 @@ impl DType {
     pub fn promote(a: &DType, b: &DType) -> Option<DType> {
         use DType::*;
         Some(match (a, b) {
+            (Opaque(x), _) if x.kind == 'O' => Opaque(x.clone()),
+            (_, Opaque(x)) if x.kind == 'O' => Opaque(x.clone()),
             (Bool, Bool) => Bool,
             (Bool, x) | (x, Bool) if matches!(x, Int(_) | Float(_)) => x.clone(),
             (Int(x), Int(y)) => promote_ints(*x, *y).map_or(Float(FloatTy::F64), Int),
@@ -589,6 +591,9 @@ impl DType {
         let (ints, rest): (Vec<&DType>, Vec<&DType>) = dtypes
             .into_iter()
             .partition(|d| matches!(d, DType::Bool | DType::Int(_)));
+        if let Some(object) = rest.iter().find(|d| d.kind() == 'O') {
+            return Some((*object).clone());
+        }
         let fold = |from: DType, all: &[&DType]| {
             all.iter().try_fold(from, |acc, x| DType::promote(&acc, x))
         };
@@ -774,6 +779,25 @@ mod tests {
         assert_eq!(all(&["|u1", "|i1", "<u2"]), Some(d("<i4")));
         assert_eq!(all(&["<i4", "<f4", "<i2"]), Some(d("<f8")));
         assert_eq!(all(&["<m8[s]", "<i8"]), Some(d("<m8[s]")));
+    }
+
+    #[test]
+    fn object_labels_hold_every_kind_of_label() {
+        let object = DType::Opaque(Opaque {
+            name: Arc::from("object"),
+            descr: Arc::from("|O"),
+            kind: 'O',
+            itemsize: 8,
+        });
+        for other in [&object, &DType::I64, &DType::F64, &DType::Str(4)] {
+            assert_eq!(DType::promote(&object, other), Some(object.clone()));
+            assert_eq!(DType::promote(other, &object), Some(object.clone()));
+        }
+        assert_eq!(
+            DType::promote_all([&DType::ns(false), &DType::Str(4), &object]),
+            Some(object.clone())
+        );
+        assert_eq!(DType::promote_all([&object, &object]), Some(object));
     }
 
     #[test]

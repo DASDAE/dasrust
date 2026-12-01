@@ -166,6 +166,18 @@ pub fn reads_its_own_way(py: Python<'_>) -> PyResult<bool> {
     Ok(differs("from_recipe")? || differs("from_source")?)
 }
 
+/// A foreign lazy backend which can hold an indexed merge's recipe.
+pub fn lazy_reader(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>> {
+    let backend = python!(py, "dascore.backends", "read_backend")?.call0()?;
+    if backend.is_none() {
+        return Ok(None);
+    }
+    let backend = put_on(&backend)?;
+    Ok(backend
+        .is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
+        .then_some(backend))
+}
+
 /// A member of a plan, put on the backend of the spool handing the plan's
 /// output out before it is joined (`_of_the_spool`).
 pub fn of_the_spool<'py>(patch: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {

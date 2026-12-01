@@ -420,9 +420,16 @@ pub(super) fn concatenated<'py>(
                 .collect::<PyResult<Vec<_>>>()?,
         )?;
         let axis = dims.len() - 1;
-        let joined = numpy(py)?
-            .getattr("stack")?
-            .call1((PyList::new(py, arrays)?, axis))?;
+        let lazy = python!(py, "dascore.lazy.array", "LazyArray")?;
+        let any_lazy = arrays.iter().try_fold(false, |found, array| {
+            Ok::<_, PyErr>(found || array.is_instance(lazy)?)
+        })?;
+        let arrays = PyList::new(py, arrays)?;
+        let joined = if any_lazy {
+            python!(py, "dascore.lazy.array", "join")?.call1((arrays, axis, true))?
+        } else {
+            numpy(py)?.getattr("stack")?.call1((arrays, axis))?
+        };
         let update = PyDict::new(py);
         update.set_item(dim, (dim, patches.len()))?;
         let coords = first
@@ -694,6 +701,10 @@ fn join<'py>(
             let (mut array, via) = (d.clone(), via?);
             if !elsewhere {
                 array = np.getattr("asarray")?.call1((d,))?;
+            } else {
+                let loaded_to = python!(py, "dascore.utils.patch_assembly", "_loaded_to")?;
+                cast.push(loaded_to.call1((array, &dtype, via))?);
+                continue;
             }
             if !via.is_none() {
                 array = on_library.call1((array, via))?;

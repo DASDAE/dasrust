@@ -63,6 +63,34 @@ def gapped_files(files):
 
 
 @pytest.fixture
+def mixed_files(files):
+    """The first file holds float32 and the adjacent second holds float64."""
+    root, _ = files
+    original = dascore.read(root / "dascore" / "part_0.h5")[0]
+    patch = original.new(data=original.data.astype("float32"))
+    for dc in (dascore, daso3):
+        path = root / dc.__name__ / "part_0.h5"
+        path.unlink()
+        dascore.write(patch, path, "DASDAE")
+    return files
+
+
+@pytest.fixture
+def aligned_files(files):
+    """Both files share one coordinate grid, for a join along a new axis."""
+    root, times = files
+    for dc in (dascore, daso3):
+        path = root / dc.__name__ / "part_1.h5"
+        original = dascore.read(path)[0]
+        patch = original.update_coords(time_min=times[0]).update_attrs(
+            history=original.attrs.history
+        )
+        path.unlink()
+        dascore.write(patch, path, "DASDAE")
+    return files
+
+
+@pytest.fixture
 def opened(monkeypatch):
     """Count actual array readers, including the reference executor's reads."""
     sources = []
@@ -230,3 +258,115 @@ class TestRunChain:
             return out
 
         assert both(filled).error is None
+
+
+class TestLazyAssembly:
+    """Assembly obeys the lazy fallback policy before reading stored arrays."""
+
+    @pytest.mark.parametrize("route", ["chunk", "fill"])
+    def test_mixed_file_recipe_keeps_processing_lazy(self, mixed_files, opened, route):
+        """The index can describe promotion in a recipe without loading members."""
+
+        def loaded(dc):
+            opened.clear()
+            Recorded.chains.clear()
+            before = daso3._engine.lazy_reads()
+            (patch,) = prepared(dc, mixed_files, route)
+            pending = patch.abs().update_attrs(station="x").abs()
+            assert pending.shape == (3, 24) and pending.dtype == np.dtype("float64")
+            assert isinstance(pending.data, LazyArray)
+            assert pending.backend == get_backend(BACKEND)
+            assert not opened and not Recorded.chains
+            assert daso3._engine.lazy_reads() == before
+            out = pending.load()
+            assert opened and Recorded.chains
+            assert all(chain == ["Abs", "Abs"] for chain in Recorded.chains)
+            return out
+
+        assert both(loaded).error is None
+
+    @pytest.mark.parametrize("route", ["chunk", "fill"])
+    def test_mixed_dtypes_refuse_before_reading(self, mixed_files, opened, route):
+        """A per-member promotion refuses exactly as the reference merge does."""
+
+        def refused(dc):
+            opened.clear()
+            Recorded.chains.clear()
+            before = daso3._engine.lazy_reads()
+            spool = dc.spool(prepared(dc, mixed_files, "iteration"))
+            with pytest.raises(
+                LazyOperationError, match="This merge cannot stay lazy"
+            ) as error:
+                list(
+                    getattr(spool, "chunk" if route == "chunk" else "fill_gaps")(
+                        time=None
+                    )
+                )
+            assert not opened and not Recorded.chains
+            assert daso3._engine.lazy_reads() == before
+            return error.value
+
+        assert both(refused).error is None
+
+    @pytest.mark.parametrize("route", ["chunk", "fill"])
+    def test_mixed_dtypes_load_when_allowed(self, mixed_files, opened, route):
+        """Allowed promotion reads and retains the chosen computing backend."""
+
+        def loaded(dc):
+            opened.clear()
+            spool = dc.spool(prepared(dc, mixed_files, "iteration"))
+            assert not opened
+            with config_context(numpy_fallback="ignore"):
+                (patch,) = getattr(spool, "chunk" if route == "chunk" else "fill_gaps")(
+                    time=None
+                )
+            assert opened
+            assert patch.shape == (3, 24) and patch.dtype == np.dtype("float64")
+            assert isinstance(patch.data, np.ndarray)
+            assert patch.backend == Recorded()
+            out = patch.abs().update_attrs(station="x").abs()
+            assert out.backend == Recorded()
+            return out
+
+        assert both(loaded).error is None
+
+    def test_new_axis_refuses_before_reading(self, aligned_files, opened):
+        """A new-axis concatenate keeps the lazy join's explicit refusal."""
+
+        def refused(dc):
+            root, _ = aligned_files
+            spool = (
+                dc.spool(root / dc.__name__).update(progress=None).set_backend(BACKEND)
+            )
+            opened.clear()
+            Recorded.chains.clear()
+            before = daso3._engine.lazy_reads()
+            with pytest.raises(
+                LazyOperationError, match="a new axis is added to lazy data"
+            ) as error:
+                list(spool.concatenate(shot=None))
+            assert not opened and not Recorded.chains
+            assert daso3._engine.lazy_reads() == before
+            return error.value
+
+        assert both(refused).error is None
+
+    def test_new_axis_loads_when_allowed(self, aligned_files, opened):
+        """An allowed new-axis join reads and produces the reference's values."""
+
+        def loaded(dc):
+            root, _ = aligned_files
+            spool = (
+                dc.spool(root / dc.__name__).update(progress=None).set_backend(BACKEND)
+            )
+            opened.clear()
+            with config_context(numpy_fallback="ignore"):
+                (patch,) = spool.concatenate(shot=None)
+            assert opened
+            assert patch.dims == ("distance", "time", "shot")
+            assert patch.shape == (3, 12, 2)
+            assert isinstance(patch.data, np.ndarray)
+            assert patch.backend == Recorded()
+            return patch.abs()
+
+        assert both(loaded).error is None

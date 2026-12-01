@@ -74,7 +74,7 @@ def objects(tmp_path_factory):
     patch = daso3.get_example_patch()
     path = tmp_path_factory.mktemp("lazy") / "patch.h5"
     patch.io.write(path, "DASDAE")
-    lazy = daso3.spool(path).set_backend("lazy")[0]
+    lazy = daso3.spool(path)[0].set_backend("lazy")
     coords = _coords(daso3)
     return {
         interfaces.BaseNumericCoord: coords["range"],

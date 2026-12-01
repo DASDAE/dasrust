@@ -31,8 +31,8 @@ use crate::convert::numpy;
 
 pub(super) use args::merge_plan;
 pub use args::{Fill, Options, plan_chunk, spool_chunk, spool_chunk_plan};
-pub(super) use assembly::assembled;
 pub use assembly::load_output;
+pub(super) use assembly::{assembled, on_grid};
 pub(super) use collapse::{Over, over, presented, unemptied};
 pub use layout::layout_id;
 pub(super) use merge::merged_coord;

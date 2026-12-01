@@ -206,8 +206,18 @@ pub fn load<'py>(
     // a sample read beside a window inside a gap is no sample of it, so it
     // is placed by position, not relabelled
     let one = !grid.is_none() && grid.len()? == 1;
-    let patch = assembled(py, planned, output, !one, (keep.as_deref(), vec![]))?;
-    // fill_on_grid owns the lazy policy; only engine arrays need numpy views.
+    let backend = super::backend::lazy_reader(py)?;
+    let mut learned = vec![];
+    let indexed = match backend.filter(|_| keep.as_ref().is_none_or(|k| k.iter().all(|x| *x))) {
+        Some(backend) => super::indexed::merged(py, planned, output, &mut learned, Some(&backend))?,
+        None => None,
+    };
+    let patch = match indexed {
+        Some(patch) if !one => super::chunk::on_grid(py, plan, output, patch)?,
+        Some(patch) => patch,
+        None => assembled(py, planned, output, !one, (keep.as_deref(), learned))?,
+    };
+    // fill_on_grid owns the lazy policy; only daso3 arrays need numpy views.
     let daso3 = patch
         .getattr("data")?
         .is_instance_of::<crate::array::Array>();

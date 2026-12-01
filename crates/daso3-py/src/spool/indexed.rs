@@ -72,6 +72,7 @@ pub fn merged<'py>(
     planned: &Planned,
     output: usize,
     learned: &mut Vec<Bound<'py, PyAny>>,
+    backend: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let plan = &planned.plan;
     if plan.mode != Mode::Chunk || plan.members[output].len() < 2 {
@@ -135,7 +136,16 @@ pub fn merged<'py>(
     if read.is_some() && sized[0].coords[axis].num_dtype().is_float() {
         return Ok(None);
     }
-    let Some(data) = data(py, (&dirs, &index_rows), rel, &members, &sized, axis)? else {
+    let Some(data) = data(
+        py,
+        (&dirs, &index_rows),
+        rel,
+        &members,
+        &sized,
+        axis,
+        backend,
+    )?
+    else {
         return Ok(None);
     };
     let grid = match ids {
@@ -742,6 +752,7 @@ fn data<'py>(
     members: &[&Member],
     sized: &[Sized],
     axis: usize,
+    backend: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let r = &rel.rows;
     let first = row_dims(rel, members[0].row);
@@ -814,6 +825,14 @@ fn data<'py>(
         sources.push(source);
     }
     let ndim = first.len();
+    if backend.is_some() {
+        let dtypes = sources
+            .iter()
+            .map(|s| crate::convert::dtype_out(py, &s.dtype))
+            .collect::<PyResult<Vec<_>>>()?;
+        let (dtype, casts) = cast_chain(py, dtypes)?;
+        return recipe_data(py, &sources, sized, axis, &dtype, &casts, backend);
+    }
     let first = sources[0].dtype.clone();
     let text = sources
         .iter()
@@ -829,7 +848,7 @@ fn data<'py>(
                 .collect::<PyResult<Vec<_>>>()?;
             let (dtype, casts) = cast_chain(py, each)?;
             if text {
-                return read_now(py, &sources, sized, axis, &dtype, &casts);
+                return recipe_data(py, &sources, sized, axis, &dtype, &casts, None);
             }
             let via = casts
                 .try_iter()?
@@ -889,16 +908,16 @@ pub(super) fn cast_chain<'py>(
     Ok((chain.get_item(chain.len()? - 1)?, found.get_item(1)?))
 }
 
-/// The members' windows read now through dascore's readers, as dascore's
-/// merge from rows reads them (`Recipe.load`); None where a file did not
-/// hold the array its row states.
-fn read_now<'py>(
+/// The members' windows as a backend's recipe or read through dascore's
+/// readers; None where a file did not hold the array its row states.
+fn recipe_data<'py>(
     py: Python<'py>,
     sources: &[Stored],
     sized: &[Sized],
     axis: usize,
     dtype: &Bound<'py, PyAny>,
     casts: &Bound<'py, PyAny>,
+    backend: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let class = python!(py, "dascore.core.source", "ArraySource")?;
     let mut listed = vec![];
@@ -933,7 +952,11 @@ fn read_now<'py>(
         (listed,),
         Some(&kwargs),
     )?;
-    match recipe.call_method0("load") {
+    let data = match backend {
+        Some(backend) => backend.call_method1("from_recipe", (&recipe,)),
+        None => recipe.call_method0("load"),
+    };
+    match data {
         Ok(array) => Ok(Some(array)),
         Err(e)
             if e.is_instance(

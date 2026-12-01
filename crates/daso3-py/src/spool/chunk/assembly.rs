@@ -30,11 +30,18 @@ pub fn load_output<'py>(
     if planned.fills() {
         return super::fill::load(py, planned, output, dtype, trim);
     }
-    // members the rows describe merge from the rows, as dascore's do; a
-    // backend which reads its own way is handed each member's window
+    // Lazy backends can keep the indexed recipe, including its dtype casts.
     let own = super::backend::reads_its_own_way(py)?;
     let mut learned = vec![];
-    if !own && let Some(merged) = super::indexed::merged(py, planned, output, &mut learned)? {
+    let backend = if own {
+        super::backend::lazy_reader(py)?
+    } else {
+        None
+    };
+    if (!own || backend.is_some())
+        && let Some(merged) =
+            super::indexed::merged(py, planned, output, &mut learned, backend.as_ref())?
+    {
         return on_grid(py, &planned.plan, output, merged);
     }
     assembled(py, planned, output, true, (None, learned))
@@ -387,7 +394,7 @@ fn recovered<'py>(
 
 /// An output on its stretch's grid, the labels the grid moves joining its
 /// id (`_on_stretch_grid`).
-pub(super) fn on_grid<'py>(
+pub(in crate::spool) fn on_grid<'py>(
     py: Python<'py>,
     plan: &assemble::Planned,
     output: usize,

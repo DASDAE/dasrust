@@ -93,6 +93,8 @@ A known limit: lazy arrays are untracked by the cycle collector, since a rechunk
 
 ### 3.2 In a `daso3.Patch`
 
+The table describes the engine's `LazyArray`, used by opted-out spool reads and existing patches. The default `lazy[daso3]` path holds an engine `Array` and chains steps as `processing-compat.md` §5 describes. Fresh file reads under `lazy` or `lazy[X]`, for X other than daso3, instead retain the selected backend's `ArrayBackend.from_source` / `from_recipe` result: dascore's own `LazyArray` and `Recipe`. Their `data` stays lazy, metadata updates retain pending steps, and loading uses `dascore.lazy.execute.compute` and X's `run_chain`. Chunk and concatenate use dascore's lazy joins; fills use `dascore.utils.patch_assembly.fill_on_grid`, including its lazy fallback policy.
+
 | touchpoint (dascore) | with a lazy array |
 |---|---|
 | `patch._data` | the `LazyArray` |
@@ -103,11 +105,11 @@ A known limit: lazy arrays are untracked by the cycle collector, since a rechunk
 | `select`, `unselect`, `order`, `isel`, `sel`, `transpose`, `squeeze`, `append_dims` | `daso3.Patch` holds them as `_engine.Lazily(dascore's method)`: on unread data, dascore's own operation runs once with its kernel handed the unread `LazyArray`. The kernels' step-1 windows (and one index array of consecutive positions), `np.transpose`, `np.squeeze`, `np.reshape` adding trailing axes of length 1 and `np.broadcast_to` its own shape compose on the recipe, through `__getitem__`, the methods and `__array_function__`; any other index or shape reads once. Read: numpy views of the cached array (§3.1), so nothing is read again |
 | `load()` | dascore's: `_is_lazy` asks `BaseLazyArray` (dascore's interface), so `load` reads and returns the patch in memory under the same id |
 | `set_backend("numpy")` | `to_backend` sees a numpy array-like and hands the patch back, unread |
-| `set_backend("lazy")` | dascore's own path: `LazyArray(Recipe.from_source(self._lazy_source()))` over `_source`. It reads through dascore's readers (correct, slow); native recipes for the lazy backend come later (decisions) |
+| `set_backend("lazy")` on an existing engine lazy array | keeps that array unread; it does not convert an existing engine recipe or chain into dascore's recipe |
 | `equals`, `repr`, pickling | read the data, as dascore's do |
-| an operation dascore's lazy backend defers by its chunk contract (`abs`, filters, ...) | reads once and runs dascore's numpy kernel: daso3 has no chain of pending steps until phase K |
+| an operation dascore's lazy backend defers by its chunk contract (`abs`, filters, ...) | on an existing engine `LazyArray`, reads once and runs the computing backend's kernel; fresh foreign-lazy reads and the default engine backend record steps through their respective lazy machinery |
 
-So dascore's processing never sees a lazy object. A kernel receives `patch.data`, a plain read-only ndarray, and the gate subset runs unchanged. The gain is that `spool[i].select(time=...)`, `transpose`, `squeeze` and every metadata operation before the first `.data` read nothing, and the final read fills only the window. After the first `.data`, a `select` costs what it costs dascore: a view.
+For the engine `LazyArray`, a computing kernel receives `patch.data`, a plain read-only ndarray, and the gate subset runs unchanged. Windows, transposes, squeezes and metadata operations before the first `.data` read nothing, and the final read fills only the window. After the first `.data`, a `select` costs what it costs dascore: a view.
 
 ## 4. The buffer-fill engine (`lazy/fill.rs`, `lazy/jobs.rs`)
 
@@ -355,7 +357,7 @@ Each row records the engine's thread count (§4.1).
 3. **Native kernels are complete Rust mappings** (detection, attrs payloads, coordinates, summaries, jobs), and the h5py facade that ran dascore's reader code goes. With the facade, DASDAE scans stayed at 0.31 ms/file (dascore 2.62) against an estimated ~0.1 ms fully native, and each patch would also have to be converted from dascore's objects.
 4. **Attrs validation.** A kernel emits typed payloads, and Python validates each distinct payload once through the reader's own constructor. The alternative is re-implementing each vendor attrs class's validation in Rust.
 5. **Legacy DASDAE stays declined**; unpickling needs Python anyway.
-6. **`set_backend("lazy")`** goes through dascore's `LazyArray` over the `_source` property (slow, correct) until a native lazy backend is designed.
+6. **`set_backend("lazy")`.** A file spool set to a foreign lazy backend before reading uses dascore's `LazyArray` and executor. Setting the backend of an existing engine array keeps the conversion behavior documented in `docs/deviations.md`.
 7. **Native-reader switch** named `daso3.native_readers(False)`, a context manager, since dascore's config cannot take new fields.
 8. **HDF5 crate.** hdf5-reader 0.13 (P3b's pick: the only crate matching h5py on every DASDAE file, 2–5x faster than the next), with a faster deflate backend tried for gzip files.
 9. **`dc.scan`'s walk** becomes a mode of the engine walk, with its own rules tested at the boundary.

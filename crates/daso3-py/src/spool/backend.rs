@@ -150,19 +150,15 @@ pub fn patch_set_backend<'py>(
     made_its_own(patch.clone(), &found)
 }
 
-/// Whether the backend reads are handed to (`read_backend`), or the one a
-/// lazy one computes on, makes its arrays its own way: from a recipe or a
-/// source, rather than from the array a read fills. daso3's own backend
-/// overrides neither, so it reads natively.
+/// Whether the backend reads are handed to (`read_backend`) makes its
+/// arrays from a recipe or source. Foreign lazy backends keep their own
+/// constructors; daso3's compute backend reads natively.
 pub fn reads_its_own_way(py: Python<'_>) -> PyResult<bool> {
     let backend = python!(py, "dascore.backends", "read_backend")?.call0()?;
     if backend.is_none() {
         return Ok(false);
     }
-    let backend = match backend.is_instance(python!(py, "dascore.backends", "LazyBackend")?)? {
-        true => backend.getattr("compute")?,
-        false => backend,
-    };
+    let backend = put_on(&backend)?;
     let base = python!(py, "dascore.backends", "ArrayBackend")?;
     let kind = backend.get_type();
     let differs =

@@ -193,6 +193,7 @@ class TestLazyDaso3:
             assert counts == {}, name
         assert files.set_backend("lazy[daso3]") == files
         assert files.set_backend("lazy").backend == LazyBackend()
+        assert type(files.set_backend("lazy")[0].data) is DascoreLazyArray
         out, counts = counted(lambda: files.set_backend("daso3")[0])
         assert counts["fills"] == 1 and out.backend == DASO3
 

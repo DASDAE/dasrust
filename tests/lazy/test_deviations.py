@@ -109,7 +109,7 @@ class TestZeroWidthText:
 
 
 class TestLazyBackend:
-    """A patch a spool set to the lazy backend hands out."""
+    """An existing engine array set to another lazy backend stays the engine's."""
 
     def test_operations_read_it(self):
         """An operation computing data reads it, giving a patch in memory of
@@ -117,7 +117,7 @@ class TestLazyBackend:
         one it cannot run lazily.
         """
         path = fetch("example_dasdae_event_1.h5")
-        ours = daso3.spool(path).set_backend("lazy")[0]
+        ours = daso3.spool(path)[0].set_backend("lazy")
         theirs = dascore.spool(path).set_backend("lazy")[0]
         assert ours.backend == theirs.backend == LazyBackend()
         assert theirs.abs().backend == LazyBackend()
@@ -131,7 +131,7 @@ class TestLazyBackend:
     def test_stack_reads_it(self):
         """A stack reads its patches, where dascore's refuses to."""
         path = fetch("example_dasdae_event_1.h5")
-        ours = daso3.spool(path).set_backend("lazy")[0]
+        ours = daso3.spool(path)[0].set_backend("lazy")
         theirs = dascore.spool(path).set_backend("lazy")[0]
         with pytest.raises(LazyOperationError, match="stack"):
             dascore.spool([theirs, theirs]).stack()
@@ -154,7 +154,10 @@ class TestLazyBackend:
                     data=np.ones((3, 10)), coords=coords, dims=("distance", "time")
                 )
                 patch.io.write(folder / f"p{k}.h5", "DASDAE")
-            spools.append(dc.spool(folder).update(progress=None).set_backend("lazy"))
+            spool = dc.spool(folder).update(progress=None)
+            if dc is daso3:
+                spool = dc.spool(list(spool))
+            spools.append(spool.set_backend("lazy"))
         ours, theirs = spools
         with pytest.raises(LazyOperationError, match="fill cannot stay lazy"):
             list(theirs.fill_gaps(time=None))
@@ -172,7 +175,7 @@ class TestLazyBackend:
     def test_data_reads_it(self):
         """Its data are the values read, where dascore's are its lazy array."""
         path = fetch("example_dasdae_event_1.h5")
-        ours = daso3.spool(path).set_backend("lazy")[0]
+        ours = daso3.spool(path)[0].set_backend("lazy")
         theirs = dascore.spool(path).set_backend("lazy")[0]
         assert isinstance(ours._data, LazyArray)
         assert isinstance(theirs.data, DascoreLazyArray)

@@ -206,27 +206,8 @@ pub fn load<'py>(
     // a sample read beside a window inside a gap is no sample of it, so it
     // is placed by position, not relabelled
     let one = !grid.is_none() && grid.len()? == 1;
-    let mut patch = assembled(py, planned, output, !one, (keep.as_deref(), vec![]))?;
-    let lazy = py.get_type::<crate::lazy::LazyArray>();
-    if patch.getattr("data")?.is_instance(&lazy)? {
-        let coord = patch.call_method1("get_coord", (dim,))?;
-        let data_dtype = patch.getattr("data")?.getattr("dtype")?;
-        let np_dtype = python!(py, "numpy", "dtype")?;
-        let stated = match dtype {
-            None => true,
-            Some(d) => data_dtype.eq(np_dtype.call1((d,))?)?,
-        };
-        let even = coord.getattr("evenly_sampled")?.is_truthy()?;
-        if stated && even && (grid.is_none() || coord.eq(&grid)?) {
-            // no gap to fill and nothing to cast: left as lazy as it was
-            return Ok(patch);
-        }
-        let what = format!("This fill cannot stay lazy: filling along {dim} writes into the data");
-        python!(py, "dascore.utils.array_api", "decide_fallback")?
-            .call1((what, "its data were read into memory"))?;
-        patch = patch.call_method0("load")?;
-    }
-    // written into numpy's array: a daso3 patch's view, the result daso3's
+    let patch = assembled(py, planned, output, !one, (keep.as_deref(), vec![]))?;
+    // fill_on_grid owns the lazy policy; only engine arrays need numpy views.
     let daso3 = patch
         .getattr("data")?
         .is_instance_of::<crate::array::Array>();

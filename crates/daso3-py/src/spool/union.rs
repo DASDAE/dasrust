@@ -37,6 +37,8 @@ pub struct Union {
     /// Whether the union is one spool's rows restated as they load
     /// (`_materialize_lossy`), which keeps that spool's path.
     pub restated: bool,
+    /// The stamp columns presented when the operands were combined.
+    pub presented: Vec<String>,
     /// The decode each file the union's parts read is read under, by path,
     /// as its spools held them when combined (`hold_decodes`); none for one
     /// spool's rows restated, a plan in dascore.
@@ -194,11 +196,16 @@ pub fn of_parts<'py>(
     decodes: Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
+    let presented = match restated {
+        true => vec![],
+        false => presented(py, &parts)?,
+    };
     let source = Union {
         parts,
         origins,
         snap,
         restated,
+        presented,
         decodes: decodes.unbind(),
     };
     let view = View::new(Arc::new(Memory::of(rel)), Spec::default());
@@ -209,6 +216,57 @@ pub fn of_parts<'py>(
     );
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
+    Ok(out)
+}
+
+/// A union's stamp types depend on whole operand catalogs, except that a
+/// lossy operand enters as a new catalog of its presented rows and stamps.
+fn presented(py: Python<'_>, parts: &[(Py<State>, Arc<Relation>)]) -> PyResult<Vec<String>> {
+    let shown: Vec<_> = parts
+        .iter()
+        .map(|(p, _)| {
+            let lossy = p.get().engine(py, |v| v.lossy())?;
+            let own = match lossy {
+                true => p.get().stamped(py),
+                false => p.get().presented(py),
+            };
+            Ok((own, lossy))
+        })
+        .collect::<PyResult<_>>()?;
+    if shown.iter().all(|(own, _)| own.is_empty()) {
+        return Ok(vec![]);
+    }
+    let catalogs: Vec<HashSet<Arc<str>>> = parts
+        .iter()
+        .zip(&shown)
+        .map(|((p, rows), (_, lossy))| {
+            Ok(match lossy {
+                true => rows
+                    .attrs
+                    .iter()
+                    .filter(|a| rows.frames_attr(&a.name))
+                    .map(|a| a.name.clone())
+                    .collect(),
+                false => p
+                    .get()
+                    .engine(py, |v| v.base.meta())?
+                    .attrs
+                    .into_iter()
+                    .map(|a| a.name)
+                    .collect(),
+            })
+        })
+        .collect::<PyResult<_>>()?;
+    let mut out = vec![];
+    for name in shown.iter().flat_map(|(own, _)| own) {
+        let kept = shown
+            .iter()
+            .zip(&catalogs)
+            .all(|((own, _), attrs)| own.contains(name) || !attrs.contains(name.as_str()));
+        if !out.contains(name) && kept {
+            out.push(name.clone());
+        }
+    }
     Ok(out)
 }
 

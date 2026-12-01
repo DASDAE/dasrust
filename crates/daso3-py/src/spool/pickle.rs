@@ -165,7 +165,15 @@ fn source<'py>(
                 let part = nested(py, cls, part.get(), &held)?;
                 parts.append((part, PyBytes::new(py, &codec::encode(&held))))?;
             }
-            ("union", parts, origins, &u.snap, u.restated, &u.decodes)
+            (
+                "union",
+                parts,
+                origins,
+                &u.snap,
+                u.restated,
+                &u.decodes,
+                &u.presented,
+            )
                 .into_pyobject(py)?
                 .into_any()
         }
@@ -347,6 +355,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
                     snap: given.get_item(3)?.extract()?,
                     restated: given.get_item(4)?.extract()?,
                     decodes: given.get_item(5)?.cast_into::<PyDict>()?.unbind(),
+                    presented: given.get_item(6)?.extract()?,
                 },
             )?)
         }

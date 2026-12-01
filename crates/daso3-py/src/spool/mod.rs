@@ -507,25 +507,13 @@ impl State {
     }
 
     /// The attrs a cut stated which the frame types as the cut does: the
-    /// stamps, and a union's each part states where every other part states
-    /// it too or holds no value of it, which plans over the union do not
-    /// stamp.
+    /// stamps, or the presentation a union settled when its parts were
+    /// combined. Restating rows keeps only their stamps.
     pub fn presented(&self, py: Python<'_>) -> Vec<String> {
-        let Source::Union(u) = &self.source else {
-            return self.stamped(py);
-        };
-        let parts: Vec<_> = u.parts.iter().map(|(p, _)| p.get().presented(py)).collect();
-        let mut out: Vec<String> = vec![];
-        for name in parts.iter().flatten() {
-            let kept = || {
-                let mut each = u.parts.iter().zip(&parts);
-                each.all(|((_, rel), own)| own.contains(name) || !rel.frames_attr(name))
-            };
-            if !out.contains(name) && kept() {
-                out.push(name.clone());
-            }
+        match &self.source {
+            Source::Union(u) if !u.restated => u.presented.clone(),
+            _ => self.stamped(py),
         }
-        out
     }
 
     /// The presented rows as dascore's frame holds them: the attrs named

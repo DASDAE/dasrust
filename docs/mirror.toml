@@ -1243,3 +1243,6 @@ dascore = "d2e308ab122cee2bb01748ec366843b2045ce796"
 
 ["crates/daso3-py/src/spool/xarray.rs"]
 "dascore.xarray.spool.spool_to_xarray" = "ecea3a09df2c1926cf41ae9bd3226b0a"
+
+["python/daso3/core/_selection.py"]
+"dascore.io.index.catalog._canonical_coord_selectors" = "d4d31cbba5c98f7ed00fe5ae1712d7de"

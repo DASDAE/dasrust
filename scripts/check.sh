@@ -24,4 +24,11 @@ cargo test
 maturin develop --release --skip-install
 ruff check python tests bench scripts
 ruff format --check python tests bench scripts
+python_cap=909
+python_lines=$(python -c 'from pathlib import Path; print(sum(len(p.read_text().splitlines()) for p in Path("python/daso3").rglob("*.py")))')
+echo "python/daso3: $python_lines/$python_cap lines"
+if [ "$python_lines" -gt "$python_cap" ]; then
+    echo "Python line cap exceeded." >&2
+    exit 1
+fi
 pytest tests -n 3 -o tmp_path_retention_policy=failed "$@"

@@ -125,7 +125,6 @@ fn attr_pred(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<AttrPred> {
-    let query = py.import("dascore.io.index.query")?;
     let rows: Vec<_> = names
         .meta
         .attrs
@@ -141,125 +140,70 @@ fn attr_pred(
         }
         let units = rows
             .iter()
-            .map(|a| {
-                let u = a.units.as_deref().map(|u| u.to_string());
-                let u = match u {
-                    Some(u) => python!(py, "dascore.utils.misc", "stated_units")?
-                        .call1((u,))?
-                        .extract::<Option<String>>()?,
-                    None => None,
-                };
-                Ok((a.kind.to_string(), u))
-            })
-            .collect::<PyResult<Vec<_>>>()?;
+            .map(|a| (a.kind.to_string(), a.units.as_deref().map(str::to_string)))
+            .collect();
         (rows.iter().map(|a| a.kind.to_string()).collect(), units)
     };
-    let kind_set = PySet::new(py, &kinds)?;
-    let unit_of = |k: &str| {
-        units
-            .iter()
-            .find(|(x, _)| x == k)
-            .and_then(|(_, u)| u.clone())
-    };
-    let name_s = PyString::new(py, name);
-    let pattern = python!(py, "re", "Pattern")?;
-    let test = if value.is_instance(pattern)? {
-        // kept where no text matches yet, for a base written since to match
-        AttrTest::Pattern(Arc::new(Matches {
+    let (form, payload): (String, Bound<'_, PyAny>) =
+        python!(py, "daso3.core._selection", "attr_selector")?
+            .call1((value, &kinds, units, name))?
+            .extract()?;
+    let test = match form.as_str() {
+        "pattern" => AttrTest::Pattern(Arc::new(Matches {
+            // A later base can contain text the regex does not match yet.
             texts: matched(py, s, name, value)?,
             finder: Arc::new(value.clone().unbind()),
-        }))
-    } else if python!(py, "dascore.utils.misc", "is_range")?
-        .call1((value,))?
-        .is_truthy()?
-    {
-        let mut probe = None;
-        for x in value.try_iter()? {
-            let x = x?;
-            if !x.is_none() && !x.is(py.Ellipsis()) {
-                probe = Some(query.getattr("_coerce_scalar")?.call1((x, &kind_set))?);
-                break;
-            }
-        }
-        let target = match &probe {
-            Some(p) => unit_of(&p.getattr("kind")?.extract::<String>()?),
-            None => None,
-        };
-        let out = query
-            .getattr("_range_bounds")?
-            .call1((value, &kind_set, target, &name_s))?;
-        let kind: String = out.get_item(0)?.extract()?;
-        if !kinds.contains(&kind) {
-            AttrTest::Nothing
-        } else {
-            let k = Kind::parse(&kind).unwrap_or(Kind::Str);
-            let bound = |i: usize| -> PyResult<Option<Value>> {
-                let b = out.get_item(i)?;
-                if b.is_none() {
-                    Ok(None)
-                } else {
-                    value_of(k, &b).map(Some)
-                }
-            };
-            AttrTest::Range {
-                kind: k,
-                lo: bound(1)?,
-                hi: bound(2)?,
-            }
-        }
-    } else if query
-        .getattr("_is_collection")?
-        .call1((value,))?
-        .is_truthy()?
-    {
-        let mut items = vec![];
-        for v in value.try_iter()? {
-            let typed = query.getattr("_coerce_scalar")?.call1((v?, &kind_set))?;
-            let kind: String = typed.getattr("kind")?.extract()?;
+        })),
+        "range" => {
+            let kind: String = payload.get_item(0)?.extract()?;
             if !kinds.contains(&kind) {
-                continue;
+                AttrTest::Nothing
+            } else {
+                let k = Kind::parse(&kind).unwrap_or(Kind::Str);
+                let bound = |i: usize| -> PyResult<Option<Value>> {
+                    let b = payload.get_item(i)?;
+                    if b.is_none() {
+                        Ok(None)
+                    } else {
+                        value_of(k, &b).map(Some)
+                    }
+                };
+                AttrTest::Range {
+                    kind: k,
+                    lo: bound(1)?,
+                    hi: bound(2)?,
+                }
             }
-            let converted =
-                query
-                    .getattr("_to_target_unit")?
-                    .call1((&typed, unit_of(&kind), &name_s))?;
-            let k = Kind::parse(&kind).unwrap_or(Kind::Str);
-            items.push(Typed {
-                kind: k,
-                value: value_of(k, &converted)?,
-            });
         }
-        if items.is_empty() {
-            AttrTest::Nothing
-        } else {
-            AttrTest::In(items)
+        "eq" if value
+            .cast::<PyString>()
+            .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '[']))) =>
+        {
+            if kinds.iter().any(|k| k == "str") {
+                let pattern: String = value.extract()?;
+                AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(&pattern))
+            } else {
+                AttrTest::Nothing
+            }
         }
-    } else if value
-        .cast::<PyString>()
-        .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '['])))
-    {
-        if !kinds.iter().any(|k| k == "str") {
-            AttrTest::Nothing
-        } else {
-            let pattern: String = value.extract()?;
-            AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(&pattern))
+        "in" | "eq" => {
+            let mut items = vec![];
+            for item in payload.try_iter()? {
+                let item = item?;
+                let kind: String = item.get_item(0)?.extract()?;
+                let kind = Kind::parse(&kind).unwrap_or(Kind::Str);
+                items.push(Typed {
+                    kind,
+                    value: value_of(kind, &item.get_item(1)?)?,
+                });
+            }
+            match (form.as_str(), items.is_empty()) {
+                (_, true) => AttrTest::Nothing,
+                ("eq", false) => AttrTest::Eq(items.remove(0)),
+                _ => AttrTest::In(items),
+            }
         }
-    } else {
-        let typed = query.getattr("_coerce_scalar")?.call1((value, &kind_set))?;
-        let kind: String = typed.getattr("kind")?.extract()?;
-        if !kinds.contains(&kind) {
-            AttrTest::Nothing
-        } else {
-            let converted =
-                query
-                    .getattr("_to_target_unit")?
-                    .call1((&typed, unit_of(&kind), &name_s))?;
-            let k = Kind::parse(&kind).unwrap_or(Kind::Str);
-            AttrTest::Eq(Typed {
-                kind: k,
-                value: value_of(k, &converted)?,
-            })
-        }
+        _ => unreachable!("attr_selector returns a known selector form"),
     };
     Ok(AttrPred {
         name: Arc::from(name),
@@ -375,25 +319,10 @@ fn coord_range(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Range> {
-    let query = py.import("dascore.io.index.query")?;
     let held = || names.meta.coords.iter().filter(|c| &*c.name == name);
-    // on durations alone, numbers, text and time quantities are durations
-    // (`_canonical_coord_selectors`)
+    // On durations alone, numbers, text and time quantities are durations.
     let durations =
         held().next().is_some() && held().all(|c| &*c.kind == "time" && c.relative == Some(true));
-    let as_durations;
-    let value = match durations
-        && python!(py, "dascore.utils.misc", "is_range")?
-            .call1((value,))?
-            .is_truthy()?
-    {
-        true => {
-            as_durations =
-                python!(py, "dascore.io.index.catalog", "_as_durations")?.call1((value,))?;
-            &as_durations
-        }
-        false => value,
-    };
     let mut kinds: Vec<String> = vec![];
     for c in held() {
         if !kinds.contains(&c.kind.to_string()) {
@@ -408,8 +337,10 @@ fn coord_range(
     if timed && !kinds.iter().any(|k| k == "num") {
         kinds.push("num".into());
     }
-    let kind_set = PySet::new(py, &kinds)?;
-    let out = query.getattr("_range_bounds")?.call1((value, &kind_set))?;
+    let (value, out): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
+        python!(py, "daso3.core._selection", "coord_bounds")?
+            .call1((value, &kinds, durations))?
+            .extract()?;
     let kind: String = out.get_item(0)?.extract()?;
     if kind == "bool" {
         // dascore's clause builder has no column for booleans
@@ -506,7 +437,7 @@ fn coord_range(
         times: None,
     };
     // the load reads the range per row unit as dascore's canonical form
-    let canonical = python!(py, "dascore.utils.misc", "_canonical_range")?.call1((value,))?;
+    let canonical = python!(py, "dascore.utils.misc", "_canonical_range")?.call1((&value,))?;
     let replay = if canonical.is_none() {
         candidacy.clone()
     } else {
@@ -629,14 +560,11 @@ fn selected<'py>(
             found,
         );
     }
-    let call = PyDict::new(py);
-    call.set_item("_attrs", _attrs)?;
-    call.set_item("_coords", _coords)?;
-    for (k, v) in kwargs.iter() {
-        call.set_item(k, v)?;
-    }
-    let resolve = python!(py, "dascore.io.index.query", "resolve_query")?;
-    let q = resolve.call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
+    let known = (names.attr_set(py)?, names.coord_set(py)?);
+    let (q, call): (Bound<'_, PyAny>, Bound<'_, PyDict>) =
+        python!(py, "daso3.core._selection", "resolved")?
+            .call1((known, (_attrs, _coords), &kwargs))?
+            .extract()?;
     let attrs = q.getattr("attrs")?.cast_into::<PyDict>()?;
     let coords = q.getattr("coords")?.cast_into::<PyDict>()?;
     if let Some(known) = super::riders::resolving(spool, &coords)? {

@@ -75,3 +75,71 @@ impl File {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signatures_require_a_complete_signature_at_an_allowed_offset() {
+        let dir = crate::tempdir::Dir::new("h5-signature");
+        let path = dir.path().join("signature.h5");
+        for (offset, expected) in [
+            (0, Some(0)),
+            (512, Some(512)),
+            (768, None),
+            (1024, Some(1024)),
+        ] {
+            let mut bytes = vec![0; offset + SIGNATURE.len()];
+            bytes[offset..].copy_from_slice(SIGNATURE);
+            std::fs::write(&path, &bytes).unwrap();
+            let raw = std::fs::File::open(&path).unwrap();
+            assert_eq!(signed_at(&raw, bytes.len() as u64), expected);
+            assert_eq!(signed_at(&raw, bytes.len() as u64 - 1), None);
+        }
+    }
+
+    #[test]
+    fn complete_files_allow_trailing_bytes_but_decline_truncation() {
+        let source = super::super::layout_fixture();
+        let original = std::fs::read(&source.path).unwrap();
+        let dir = crate::tempdir::Dir::new("h5-length");
+        let path = dir.path().join("length.h5");
+        for delta in [-1, 0, 1] {
+            let mut bytes = original.clone();
+            if delta < 0 {
+                bytes.pop();
+            } else if delta > 0 {
+                bytes.push(0);
+            }
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                File::open(&path).is_ok_and(|file| file.is_some()),
+                delta >= 0,
+                "length change {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn modern_superblocks_decline_active_writers() {
+        let source = super::super::layout_fixture();
+        let original = std::fs::read(&source.path).unwrap();
+        assert!(original[8] >= 2);
+        let checksum_at = 12 + 4 * usize::from(original[9]);
+        let dir = crate::tempdir::Dir::new("h5-writer");
+        let path = dir.path().join("writer.h5");
+        for flags in [0, 1, 4, 5] {
+            let mut bytes = original.clone();
+            bytes[11] = flags;
+            let checksum = hdf5_reader::checksum::jenkins_lookup3(&bytes[..checksum_at]);
+            bytes[checksum_at..checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(
+                File::open(&path).is_ok_and(|file| file.is_some()),
+                flags == 0,
+                "consistency flags {flags}"
+            );
+        }
+    }
+}

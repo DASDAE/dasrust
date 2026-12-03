@@ -427,6 +427,120 @@ mod tests {
     }
 
     #[test]
+    fn allocated_sparse_windows_do_not_read_the_whole_dataset() {
+        let file = super::super::layout_fixture();
+        let obj = file.obj("sparse").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        assert!(bytes_of(&info.shape, 2).unwrap() as u64 > file.stat.size * super::super::INFLATE);
+        let mut out = [0u8; 12];
+        window(&file, ds, info, &[(4, 6), (0, 3)], &mut out).unwrap();
+        let expected: Vec<u8> = [20i16, 21, 22, 25, 26, 27]
+            .into_iter()
+            .flat_map(i16::to_ne_bytes)
+            .collect();
+        assert_eq!(out.as_slice(), expected);
+    }
+
+    #[test]
+    fn malformed_chunk_extents_decline_before_indexing() {
+        let file = super::super::layout_fixture();
+        let obj = file.obj("filtered").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        let stored = info.stored.as_ref().unwrap();
+        let valid = stored.chunking().unwrap();
+        for dims in [&[][..], &[0, 3][..], &[2][..]] {
+            let mut out = [0xbb; 2];
+            let err = chunked(
+                &file,
+                ds,
+                info,
+                stored,
+                Chunking { dims, ..valid },
+                &[(0, 1), (0, 1)],
+                &[1, 1],
+                2,
+                &mut out,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, "chunks of no extent");
+            assert_eq!(out, [0xbb; 2]);
+        }
+    }
+
+    #[test]
+    fn numeric_windows_preserve_values_and_requested_byte_order() {
+        let file = super::super::layout_fixture();
+        let values = [6i16, 7, 8, 11, 12, 13];
+        let native: Vec<u8> = values.into_iter().flat_map(i16::to_ne_bytes).collect();
+        for (name, big) in [
+            ("/contiguous", true),
+            ("/rows", false),
+            ("/filtered", false),
+        ] {
+            let obj = file.obj(name).unwrap().unwrap();
+            let (ds, info) = obj.dataset().unwrap();
+            let windows = [(1, 3), (1, 4)];
+            let mut out = vec![0xbb; native.len()];
+            window(&file, ds, info, &windows, &mut out).unwrap();
+            assert_eq!(out, native, "{name}");
+
+            out.fill(0xbb);
+            stored_window(&file, ds, info, &windows, &mut out).unwrap();
+            let stored: Vec<u8> = values
+                .into_iter()
+                .flat_map(|x| {
+                    if big {
+                        x.to_be_bytes()
+                    } else {
+                        x.to_le_bytes()
+                    }
+                })
+                .collect();
+            assert_eq!(out, stored, "{name}");
+        }
+    }
+
+    #[test]
+    fn invalid_extents_are_rejected_before_io() {
+        let layout = Layout {
+            offsets: vec![0],
+            chunk_rows: 4,
+        };
+        for (windows, size) in [(vec![(0, 3)], 12), (vec![(0, 2), (0, 1)], 8)] {
+            let mut out = vec![0xbb; size];
+            let read_at = |_: &mut [u8], _: u64| panic!("invalid window reached IO");
+            assert!(by_offsets(read_at, &layout, &[2], &windows, 4, &mut out).is_err());
+            assert_eq!(out, vec![0xbb; size]);
+        }
+    }
+
+    #[test]
+    fn narrow_multibyte_windows_keep_reads_bounded() {
+        let layout = Layout {
+            offsets: vec![0],
+            chunk_rows: 4,
+        };
+        let read_at = |buf: &mut [u8], _: u64| {
+            if buf.len() > 4096 {
+                return Err(std::io::Error::other("read past the window's byte budget"));
+            }
+            buf.fill(0x3c);
+            Ok(())
+        };
+        let mut out = [0u8; 160];
+        by_offsets(
+            read_at,
+            &layout,
+            &[4, 2048],
+            &[(0, 4), (0, 10)],
+            4,
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(out, [0x3c; 160]);
+    }
+
+    #[test]
     fn unwritten_datasets_past_the_file_decline() {
         // two 256 MiB datasets in a 2 KB file, neither written: a window of
         // either is declined, not taken from the whole made in memory
@@ -568,6 +682,7 @@ mod tests {
             });
             let mut out = vec![0u8; want.len()];
             let read_at = |buf: &mut [u8], at: u64| {
+                assert!(!buf.is_empty(), "each read must advance the output");
                 let at = at as usize;
                 buf.copy_from_slice(&file[at..at + buf.len()]);
                 Ok(())

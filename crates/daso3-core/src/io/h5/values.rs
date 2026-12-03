@@ -374,6 +374,138 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numeric_datatypes_preserve_width_sign_and_byte_order() {
+        for (byte_order, big) in [
+            (ByteOrder::LittleEndian, false),
+            (ByteOrder::BigEndian, true),
+        ] {
+            for (size, signed, ty) in [
+                (1, true, IntTy::I8),
+                (2, true, IntTy::I16),
+                (4, true, IntTy::I32),
+                (8, true, IntTy::I64),
+                (1, false, IntTy::U8),
+                (2, false, IntTy::U16),
+                (4, false, IntTy::U32),
+                (8, false, IntTy::U64),
+            ] {
+                let datatype = Datatype::FixedPoint {
+                    size,
+                    signed,
+                    byte_order,
+                };
+                assert_eq!(num_of(&datatype), Some((Prim::Int(ty), byte_order)));
+                assert_eq!(Elem::of(&datatype), Elem::Num(Prim::Int(ty), big));
+            }
+            for (size, ty) in [(4, FloatTy::F32), (8, FloatTy::F64)] {
+                let datatype = Datatype::FloatingPoint { size, byte_order };
+                assert_eq!(num_of(&datatype), Some((Prim::Float(ty), byte_order)));
+                assert_eq!(Elem::of(&datatype), Elem::Num(Prim::Float(ty), big));
+            }
+            for size in [0, 3, 16] {
+                assert!(
+                    num_of(&Datatype::FixedPoint {
+                        size,
+                        signed: true,
+                        byte_order
+                    })
+                    .is_none()
+                );
+                assert!(num_of(&Datatype::FloatingPoint { size, byte_order }).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn only_boolean_enum_names_values_and_base_map_to_bool() {
+        let datatype = |size, signed, entries: &[(&str, u8)]| Datatype::Enum {
+            base: Box::new(Datatype::FixedPoint {
+                size,
+                signed,
+                byte_order: ByteOrder::LittleEndian,
+            }),
+            members: entries
+                .iter()
+                .map(
+                    |(name, value)| hdf5_reader::messages::datatype::EnumMember {
+                        name: (*name).into(),
+                        value: vec![*value],
+                    },
+                )
+                .collect(),
+        };
+        let valid = [("FALSE", 0), ("TRUE", 1)];
+        for entries in [valid, [("TRUE", 1), ("FALSE", 0)]] {
+            assert_eq!(
+                num_of(&datatype(1, true, &entries)),
+                Some((Prim::Bool, ByteOrder::LittleEndian))
+            );
+        }
+        assert!(num_of(&datatype(1, false, &valid)).is_none());
+        assert!(num_of(&datatype(2, true, &valid)).is_none());
+        for entries in [
+            &[][..],
+            &[("FALSE", 0)][..],
+            &[("FALSE", 0), ("TRUE", 1), ("OTHER", 2)][..],
+            &[("false", 0), ("TRUE", 1)][..],
+            &[("FALSE", 0), ("true", 1)][..],
+            &[("FALSE", 2), ("TRUE", 1)][..],
+            &[("FALSE", 0), ("TRUE", 2)][..],
+        ] {
+            assert!(num_of(&datatype(1, true, entries)).is_none(), "{entries:?}");
+        }
+    }
+
+    #[test]
+    fn variable_string_attributes_preserve_text_and_array_shape() {
+        let mut attribute = Attribute {
+            name: "label".into(),
+            datatype: Datatype::String {
+                size: StringSize::Variable,
+                padding: StringPadding::NullTerminate,
+                encoding: hdf5_reader::messages::datatype::StringEncoding::Utf8,
+            },
+            shape: vec![],
+            raw_data: vec![],
+            decoded_strings: Some(vec!["µm".into()]),
+        };
+        assert!(matches!(value(&attribute), Value::Text(text) if text == "µm"));
+        attribute.shape = vec![2];
+        attribute.decoded_strings = Some(vec!["north".into(), "µm".into()]);
+        let Value::Strings {
+            vlen,
+            width,
+            items,
+            shape,
+        } = value(&attribute)
+        else {
+            panic!("a variable-length string array");
+        };
+        assert!(vlen);
+        assert_eq!(width, 0);
+        assert_eq!(items, [b"north".to_vec(), "µm".as_bytes().to_vec()]);
+        assert_eq!(shape, [2]);
+        attribute.decoded_strings.as_mut().unwrap().pop();
+        assert!(matches!(value(&attribute), Value::Unsupported));
+        attribute.shape[0] = 0;
+        attribute.decoded_strings.as_mut().unwrap().clear();
+        assert!(matches!(value(&attribute), Value::Unsupported));
+    }
+
+    #[test]
+    fn only_attributes_requiring_conversion_are_marked_unusual() {
+        let file = super::super::layout_fixture();
+        let obj = file.obj("cases/packed").unwrap().unwrap();
+        let (ds, _) = obj.dataset().unwrap();
+        assert_eq!(unusual(ds.raw_attributes().unwrap()), ["packed_attr"]);
+        assert!(matches!(
+            obj.attrs["plain_attr"],
+            Value::Number(Num::Int(7, IntTy::I16))
+        ));
+        assert!(matches!(obj.attrs["packed_attr"], Value::Unsupported));
+    }
+
+    #[test]
     fn padding() {
         assert_eq!(fixed_bytes(b"ab\0\0", StringPadding::NullPad), b"ab");
         assert_eq!(fixed_bytes(b"a\0b\0", StringPadding::NullTerminate), b"a");
@@ -383,6 +515,10 @@ mod tests {
 
     #[test]
     fn numbers() {
+        assert!(matches!(
+            decode(&[0, 1, 255], Prim::Bool, false).as_slice(),
+            [Num::Bool(false), Num::Bool(true), Num::Bool(true)]
+        ));
         let i16 = Prim::Int(IntTy::I16);
         assert!(matches!(
             decode(&[0xff, 0xfe], i16, false)[0],
@@ -405,5 +541,106 @@ mod tests {
         // class, bit fields and a four-byte size lead every datatype message
         assert!(!standard(&[0x10, 0, 0, 0, 4, 0, 0]));
         assert!(standard(&[0x10, 0, 0, 0, 4, 0, 0, 0, 0, 0, 32, 0]));
+        // A fixed-string datatype needs only its eight-byte header.
+        assert!(standard(&[0x13, 0, 0, 0, 1, 0, 0, 0]));
+    }
+
+    #[test]
+    fn integer_datatype_encodings_require_full_precision_at_zero_offset() {
+        for class in [0, 4] {
+            let mut raw = [0x10 | class, 0, 0, 0, 4, 0, 0, 0, 0, 0, 32, 0];
+            assert!(standard(&raw));
+            raw[8] = 1;
+            assert!(!standard(&raw), "class {class}: nonzero bit offset");
+            raw[8] = 0;
+            raw[10] = 31;
+            assert!(!standard(&raw), "class {class}: reduced precision");
+        }
+    }
+
+    #[test]
+    fn ieee_datatype_encodings_require_each_standard_field() {
+        let single = [
+            0x11, 0x20, 31, 0, 4, 0, 0, 0, 0, 0, 32, 0, 23, 8, 0, 23, 127, 0, 0, 0,
+        ];
+        let double = [
+            0x11, 0x20, 63, 0, 8, 0, 0, 0, 0, 0, 64, 0, 52, 11, 0, 52, 255, 3, 0, 0,
+        ];
+        for mut raw in [single, double] {
+            assert!(standard(&raw));
+            raw[1] |= 1; // Both little- and big-endian IEEE layouts are native.
+            assert!(standard(&raw));
+            for (at, mask) in [
+                (1, 0x40),
+                (1, 0x10),
+                (2, 1),
+                (8, 1),
+                (10, 1),
+                (12, 1),
+                (13, 1),
+                (14, 1),
+                (15, 1),
+                (16, 1),
+                (17, 1),
+            ] {
+                let mut changed = raw;
+                changed[at] ^= mask;
+                assert!(!standard(&changed), "field at {at}: {changed:?}");
+            }
+            for end in [8, 12, 16, 19] {
+                assert!(!standard(&raw[..end]));
+            }
+        }
+    }
+
+    #[test]
+    fn enum_datatypes_require_a_standard_integer_base() {
+        // An enum's eight-byte header is followed by its base datatype.
+        let mut raw = [
+            0x18, 0, 0, 0, 4, 0, 0, 0, 0x10, 0, 0, 0, 4, 0, 0, 0, 0, 0, 32, 0,
+        ];
+        assert!(standard(&raw));
+        raw[16] = 1; // a nonzero bit offset
+        assert!(!standard(&raw));
+        raw[16] = 0;
+        raw[18] = 31; // less than full precision
+        assert!(!standard(&raw));
+        assert!(!standard(&raw[..15])); // a truncated base datatype
+    }
+
+    #[test]
+    fn attributes_preserve_names_and_decoded_values_in_name_order() {
+        let number = Attribute {
+            name: "z_offset".into(),
+            datatype: Datatype::FixedPoint {
+                size: 2,
+                signed: true,
+                byte_order: ByteOrder::BigEndian,
+            },
+            shape: vec![],
+            raw_data: vec![0xfe, 0xff],
+            decoded_strings: None,
+        };
+        let text = Attribute {
+            name: "a_station".into(),
+            datatype: Datatype::String {
+                size: StringSize::Fixed(4),
+                padding: StringPadding::NullPad,
+                encoding: hdf5_reader::messages::datatype::StringEncoding::Ascii,
+            },
+            shape: vec![],
+            raw_data: b"AB\0\0".to_vec(),
+            decoded_strings: None,
+        };
+        let got = attrs(vec![number, text]);
+        assert_eq!(
+            got.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["a_station", "z_offset"]
+        );
+        assert!(matches!(
+            got["z_offset"],
+            Value::Number(Num::Int(-257, IntTy::I16))
+        ));
+        assert!(matches!(&got["a_station"], Value::Bytes(bytes) if bytes == b"AB"));
     }
 }

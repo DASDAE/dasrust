@@ -290,7 +290,28 @@ impl File {
 
 #[cfg(test)]
 mod tests {
-    use crate::io::h5::File;
+    use crate::io::h5::{Elem, File, read};
+
+    #[test]
+    fn a_scalar_dataset_is_not_a_null_dataspace() {
+        let file = super::super::layout_fixture();
+        let obj = file.obj("cases/scalar").unwrap().unwrap();
+        let info = obj.info().unwrap();
+        assert!(info.shape.is_empty());
+        assert!(!info.null);
+    }
+
+    #[test]
+    fn datasets_that_need_numeric_conversion_decline_native_reads() {
+        let file = super::super::layout_fixture();
+        let ordinary = file.obj("contiguous").unwrap().unwrap();
+        assert!(matches!(ordinary.info().unwrap().elem, Elem::Num(..)));
+        let obj = file.obj("cases/packed").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        assert_eq!(info.elem, Elem::Other);
+        assert!(info.layout.is_none());
+        assert!(read::window(&file, ds, info, &[(0, 4)], &mut [0u8; 16]).is_err());
+    }
 
     #[test]
     fn a_dimension_past_its_maximum_declines() {

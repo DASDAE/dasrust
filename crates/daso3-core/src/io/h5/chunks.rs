@@ -135,12 +135,46 @@ mod tests {
 
     #[test]
     fn the_oldest_goes_past_the_bound() {
-        let chunks = Chunks::default();
-        let size = KEPT_BYTES / 2;
-        for k in 0..3u64 {
-            chunks.cut(&[k], size, || Ok(vec![])).unwrap();
+        for capacity in [2, 3, 4] {
+            let chunks = Chunks::default();
+            let size = KEPT_BYTES / capacity;
+            for k in 0..capacity * 3 {
+                chunks.cut(&[k as u64], size, || Ok(vec![])).unwrap();
+                assert_eq!(chunks.kept(), (k + 1).min(capacity));
+            }
         }
-        assert_eq!(chunks.kept(), 2);
+    }
+
+    #[test]
+    fn taking_a_chunk_frees_its_budget_and_keeps_other_evictions_ordered() {
+        let chunks = Chunks::default();
+        let size = KEPT_BYTES / 4;
+        let decoded: [_; 8] = std::array::from_fn(|_| std::cell::Cell::new(0));
+        let read = |index: usize| {
+            chunks
+                .cut(&[index as u64], size, || {
+                    decoded[index].set(decoded[index].get() + 1);
+                    Ok(vec![])
+                })
+                .unwrap();
+        };
+        for index in 0..4 {
+            read(index);
+        }
+        chunks.taken(&[0], 1, 1, size);
+        assert_eq!(chunks.kept(), 3);
+        for index in 4..8 {
+            read(index);
+            assert_eq!(chunks.kept(), 4);
+        }
+        read(4);
+        assert_eq!(decoded[4].get(), 1, "a newer chunk is still cached");
+        read(1);
+        assert_eq!(
+            decoded[1].get(),
+            2,
+            "the oldest remaining chunk was evicted"
+        );
     }
 
     #[test]

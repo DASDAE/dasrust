@@ -243,3 +243,99 @@ pub fn plain(file: &File, ds: &Dataset, info: &DsInfo) -> Option<Layout> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocated_layouts_and_chunk_indexes_match_storage() {
+        let file = super::super::layout_fixture();
+        assert_eq!(file.undefined(), u32::MAX as u64);
+        for (name, rows, offsets) in [("contiguous", 4, 1), ("rows", 2, 2)] {
+            let obj = file.obj(name).unwrap().unwrap();
+            let layout = obj.info().unwrap().layout.as_ref().unwrap();
+            assert_eq!(layout.chunk_rows, rows);
+            assert_eq!(layout.offsets.len(), offsets);
+        }
+        let obj = file.obj("rows").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        let chunking = info.stored.as_ref().unwrap().chunking().unwrap();
+        let found = chunks(&file, ds, chunking).unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .map(|c| c.offsets.as_slice())
+                .collect::<Vec<_>>(),
+            [&[0, 0][..], &[2, 0][..]]
+        );
+        assert!(found.iter().all(|c| c.size == 20 && c.mask == 0));
+        for name in [
+            "filtered",
+            "partial",
+            "cases/scalar",
+            "cases/labels",
+            "cases/unwritten",
+        ] {
+            let obj = file.obj(name).unwrap().unwrap();
+            assert!(obj.info().unwrap().layout.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn unwritten_storage_still_describes_its_layout() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/unwritten.h5"
+        );
+        let file = File::open(std::path::Path::new(path)).unwrap().unwrap();
+        let contiguous = file.obj("/contiguous").unwrap().unwrap();
+        let stored = contiguous.info().unwrap().stored.as_ref().unwrap();
+        assert!(matches!(stored.layout, DataLayout::Contiguous { .. }));
+        assert!(stored.chunking().is_none());
+
+        let chunked = file.obj("/chunked").unwrap().unwrap();
+        let (ds, info) = chunked.dataset().unwrap();
+        let chunking = info.stored.as_ref().unwrap().chunking().unwrap();
+        assert_eq!(chunking.dims[..2], [1024, 1024]);
+        assert_eq!(chunking.address, file.undefined());
+        assert!(chunks(&file, ds, chunking).unwrap().is_empty());
+    }
+
+    #[test]
+    fn filtered_or_external_storage_has_no_plain_layout() {
+        let file = super::super::layout_fixture();
+        let obj = file.obj("contiguous").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        assert!(plain(&file, ds, info).is_some());
+
+        for (filtered, external) in [(true, false), (false, true), (true, true)] {
+            let mut info = info.clone();
+            let stored = info.stored.as_mut().unwrap();
+            if filtered {
+                stored.filters.push(FilterDescription {
+                    id: 1,
+                    name: None,
+                    client_data: vec![6],
+                });
+            }
+            stored.external = external;
+            assert!(
+                plain(&file, ds, &info).is_none(),
+                "filtered={filtered}, external={external}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_chunk_dimensions_decline_before_layout_arithmetic() {
+        let file = super::super::layout_fixture();
+        let obj = file.obj("rows").unwrap().unwrap();
+        let (ds, info) = obj.dataset().unwrap();
+        for dims in [vec![], vec![0, 5], vec![2], vec![2, 5, 1]] {
+            let mut info = info.clone();
+            info.chunks = Some(dims.clone());
+            assert!(plain(&file, ds, &info).is_none(), "{dims:?}");
+        }
+    }
+}

@@ -9,6 +9,7 @@ pub mod format;
 pub mod h5;
 pub mod ingest;
 pub mod meta;
+mod progress;
 pub mod provider;
 pub mod read;
 pub mod row;

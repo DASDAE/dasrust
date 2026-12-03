@@ -1246,3 +1246,11 @@ dascore = "d2e308ab122cee2bb01748ec366843b2045ce796"
 
 ["python/daso3/core/_selection.py"]
 "dascore.io.index.catalog._canonical_coord_selectors" = "d4d31cbba5c98f7ed00fe5ae1712d7de"
+
+["crates/daso3-py/src/io/progress.rs"]
+"dascore.io.core._iter_scan_results" = "cdbe71de683de6830b0c2bcb56a1785d"
+"dascore.utils.progress.get_track_length" = "b7b5aae8322795a6f2c1769955a0e00b"
+
+["crates/daso3-py/src/spool/host.rs::start_scan"]
+"dascore.utils.progress.track" = "06e0ecb0c95d846a53b7f4d584ca3840"
+"dascore.utils.progress.get_progress_instance" = "f8f469efd3cd4dc5488f86d5d95165f0"

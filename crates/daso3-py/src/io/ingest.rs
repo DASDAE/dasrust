@@ -21,7 +21,7 @@ use daso3_core::io::kernels::found::{Make, NameSet, Named};
 use daso3_core::relation::defs::Def as Defined;
 use daso3_core::values::ids::read::SnapNames;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyDict, PyIterator, PyList, PyString};
 
 use daso3_core::io::detect::steps::Step;
 use daso3_core::pool;
@@ -32,23 +32,65 @@ use super::{kernel_io, meta, stamp};
 use crate::errors::Raised;
 use crate::spool::host::record;
 
-/// The records of some units, in unit order, their paths relative to `root`;
-/// the files a kernel reads are made natively where `native`, as they are
-/// under their formats' default snaps.
+/// A delegated scan, optionally advancing the update's shared progress bar.
+type ScanCall<'a, 'py> =
+    dyn Fn(&Bound<'py, PyList>, Option<&Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> + 'a;
+
+/// The records of some units, in unit order, their paths relative to `root`.
 pub fn records<'py>(
     py: Python<'py>,
     root: &Path,
     units: &[Scan],
     native: bool,
-    scan: &dyn Fn(&Bound<'py, PyList>) -> PyResult<Bound<'py, PyAny>>,
+    steps: Option<&Bound<'py, PyIterator>>,
+    scan: &ScanCall<'_, 'py>,
 ) -> PyResult<Vec<Record>> {
-    let natively = native;
-    let mut native: Vec<Option<Record>> = vec![None; units.len()];
-    if natively && super::switch::enabled(py)? {
-        let mut ingest = Ingest::new(py)?;
-        let read = ingest.units(units)?;
-        native = ingest.records(read)?;
+    let mut ingest = match native && super::switch::enabled(py)? {
+        true => Some(Ingest::new(py)?),
+        false => None,
+    };
+    let mut native = vec![None; units.len()];
+    if let Some(ingest) = &mut ingest {
+        // Bound the time between progress updates while keeping pooled
+        // reads and attrs validation in batches. Reader caches span batches.
+        let size = if steps.is_some() {
+            128
+        } else {
+            units.len().max(1)
+        };
+        for (batch, output) in units.chunks(size).zip(native.chunks_mut(size)) {
+            let read = ingest.units(batch)?;
+            let made = ingest.records(read)?;
+            if let Some(steps) = steps {
+                advance(steps, made.iter().filter(|x| x.is_some()).count())?;
+            }
+            for (slot, made) in output.iter_mut().zip(made) {
+                *slot = made;
+            }
+        }
     }
+    let mut out = delegated(py, units, native, steps, scan)?;
+    relative(py, root, &mut out)?;
+    Ok(out)
+}
+
+/// Record completed sources, including skipped ones, on a shared tracker.
+pub(crate) fn advance(steps: &Bound<'_, PyIterator>, count: usize) -> PyResult<()> {
+    for _ in 0..count {
+        steps.clone().next().transpose()?;
+    }
+    Ok(())
+}
+
+/// Scan every remaining source together so reader hints and aggregate warnings
+/// span the core batch, independently of native progress batches.
+fn delegated<'py>(
+    py: Python<'py>,
+    units: &[Scan],
+    native: Vec<Option<Record>>,
+    steps: Option<&Bound<'py, PyIterator>>,
+    scan: &ScanCall<'_, 'py>,
+) -> PyResult<Vec<Record>> {
     let others: Vec<&Scan> = units
         .iter()
         .zip(&native)
@@ -59,7 +101,23 @@ pub fn records<'py>(
     let mut scanned: HashMap<String, Record> = HashMap::new();
     if !others.is_empty() {
         let paths = PyList::new(py, others.iter().map(|u| u.abs.as_os_str()))?;
-        let summaries = scan(&paths)?;
+        // The delegated scanner suppresses bars for fewer than twenty files.
+        let proxy = steps
+            .filter(|_| paths.len() >= 20)
+            .map(super::progress::proxy)
+            .transpose()?;
+        let summaries = scan(&paths, proxy.as_ref());
+        if let Some(steps) = steps.filter(|_| paths.len() < 20) {
+            let missing = python!(py, "dascore.exceptions", "MissingOptionalDependencyError")?;
+            if summaries.is_ok()
+                || summaries
+                    .as_ref()
+                    .is_err_and(|e| e.value(py).is_instance(missing).unwrap_or(false))
+            {
+                advance(steps, paths.len())?;
+            }
+        }
+        let summaries = summaries?;
         let (mtimes, sizes) = (PyDict::new(py), PyDict::new(py));
         for (unit, path) in others.iter().zip(paths.iter()) {
             let key = text.call1((path,))?;
@@ -78,10 +136,8 @@ pub fn records<'py>(
     }
     let mut out = vec![];
     for (unit, made) in units.iter().zip(native) {
-        let found = made.or_else(|| scanned.remove(&posix(&unit.abs)));
-        out.extend(found);
+        out.extend(made.or_else(|| scanned.remove(&posix(&unit.abs))));
     }
-    relative(py, root, &mut out)?;
     Ok(out)
 }
 

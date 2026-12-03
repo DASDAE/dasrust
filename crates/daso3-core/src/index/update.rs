@@ -283,28 +283,35 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         // meanwhile. A first update keeps it once, with its mark: one
         // stopped before that is not marked done, so the next update walks
         // the whole directory again and keeps the order.
-        for changed in plan.changed.chunks(batch) {
-            let units: Vec<Scan> = changed
-                .iter()
-                .map(|e| Scan {
-                    rel: e.rel.clone(),
-                    abs: abs_of(root, &e.rel),
-                    mtime_ns: e.mtime,
-                    size_bytes: e.size,
-                })
-                .collect();
-            let mut records = host.scan(root, &units)?;
-            // every unit walked gets a row, patches or none, so one no
-            // reader reads is not new on every update
-            let recorded: HashSet<String> = records.iter().map(|s| s.path.clone()).collect();
-            for e in changed {
-                if !recorded.contains(&e.rel) {
-                    let attrs = rules.attrs(&e.rel, host)?;
-                    records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
+        host.start_scan(plan.changed.len())?;
+        let scanned: Result<()> = (|| {
+            for changed in plan.changed.chunks(batch) {
+                let units: Vec<Scan> = changed
+                    .iter()
+                    .map(|e| Scan {
+                        rel: e.rel.clone(),
+                        abs: abs_of(root, &e.rel),
+                        mtime_ns: e.mtime,
+                        size_bytes: e.size,
+                    })
+                    .collect();
+                let mut records = host.scan(root, &units)?;
+                // every unit walked gets a row, patches or none, so one no
+                // reader reads is not new on every update
+                let recorded: HashSet<String> = records.iter().map(|s| s.path.clone()).collect();
+                for e in changed {
+                    if !recorded.contains(&e.rel) {
+                        let attrs = rules.attrs(&e.rel, host)?;
+                        records.push(Source::unread(&e.rel, e.mtime, e.size, attrs));
+                    }
                 }
+                write_records(dir, &records, host, standing.initial_done)?;
             }
-            write_records(dir, &records, host, standing.initial_done)?;
-        }
+            Ok(())
+        })();
+        let closed = host.end_scan();
+        scanned?;
+        closed?;
     }
     if !standing.initial_done {
         // ordered with the mark, so a batch another update writes before it

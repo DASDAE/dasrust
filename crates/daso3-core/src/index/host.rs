@@ -41,6 +41,14 @@ pub trait Host {
     /// The records of some units, scanned under the index's decode, their
     /// paths relative to `root`; a unit no reader read gives none.
     fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Source>>;
+    /// Begin reporting a scan across all index write batches.
+    fn start_scan(&mut self, _total: usize) -> Result<()> {
+        Ok(())
+    }
+    /// Finish reporting, including when scanning or writing failed.
+    fn end_scan(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// Emit a warning.
     fn warn(&mut self, category: Category, message: &str) -> Result<()>;
     /// Report what the walk could not read, as the update's `on_error`

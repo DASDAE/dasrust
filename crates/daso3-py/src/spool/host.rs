@@ -16,7 +16,7 @@ use daso3_core::relation::defs::{Def, RunRow};
 use daso3_core::relation::{Family, Kind};
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyIterator, PyList, PyTuple};
 
 use crate::errors::host;
 use crate::py::{kwarg, none};
@@ -36,6 +36,7 @@ pub struct PyHost<'py> {
     /// What a source no reader can read gets: "warn", "raise" or "ignore".
     pub on_error: String,
     pub progress: Bound<'py, PyAny>,
+    steps: Option<Bound<'py, PyIterator>>,
     /// The executor scanning batches, if the caller gave one.
     pub client: Option<Bound<'py, PyAny>>,
     max_shift: f64,
@@ -49,6 +50,7 @@ impl<'py> PyHost<'py> {
             py,
             on_error: "warn".into(),
             progress: none(py),
+            steps: None,
             client: None,
             max_shift,
             snap: none(py),
@@ -89,13 +91,20 @@ impl<'py> PyHost<'py> {
         let native = self.snap.is_none();
         crate::py::within(&context, |_| match &self.client {
             // the files a native kernel reads become records natively
-            None => crate::io::ingest::records(py, root, units, native, &|paths| {
-                let kwargs = PyDict::new(py);
-                kwargs.set_item("progress", &self.progress)?;
-                kwargs.set_item("snap", &self.snap)?;
-                kwargs.set_item("on_error", &self.on_error)?;
-                python!(py, "dascore", "scan")?.call((paths,), Some(&kwargs))
-            }),
+            None => crate::io::ingest::records(
+                py,
+                root,
+                units,
+                native,
+                self.steps.as_ref(),
+                &|paths, progress| {
+                    let kwargs = PyDict::new(py);
+                    kwargs.set_item("progress", progress)?;
+                    kwargs.set_item("snap", &self.snap)?;
+                    kwargs.set_item("on_error", &self.on_error)?;
+                    python!(py, "dascore", "scan")?.call((paths,), Some(&kwargs))
+                },
+            ),
             Some(client) => self.client_scanned(root, units, client),
         })
     }
@@ -177,6 +186,37 @@ impl<'py> PyHost<'py> {
 }
 
 impl Host for PyHost<'_> {
+    fn start_scan(&mut self, total: usize) -> Result<()> {
+        let py = self.py;
+        let started = (|| -> PyResult<()> {
+            if self.progress.is_none()
+                || total < 20
+                || self.client.is_some()
+                || python!(py, "dascore", "get_config")?
+                    .call0()?
+                    .getattr("debug")?
+                    .is_truthy()?
+            {
+                return Ok(());
+            }
+            let sequence = python!(py, "builtins", "range")?.call1((total,))?;
+            let steps = python!(py, "dascore.utils.progress", "track")?
+                .call1((sequence, "scan ", &self.progress, total, 20))?
+                .try_iter()?;
+            crate::io::ingest::advance(&steps, 1)?;
+            self.steps = Some(steps);
+            Ok(())
+        })();
+        started.map_err(host)
+    }
+
+    fn end_scan(&mut self) -> Result<()> {
+        if let Some(steps) = self.steps.take() {
+            steps.call_method0("close").map_err(host)?;
+        }
+        Ok(())
+    }
+
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>> {
         let out: PyResult<Vec<Unit>> = dirs.iter().map(|d| self.unit(d)).collect();
         out.map_err(host)

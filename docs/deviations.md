@@ -368,6 +368,12 @@ An update scans and writes its new and changed sources 2,000 at a time, in the o
 
 Test: `tests/core/test_deviations.py::TestUpdateBatches`.
 
+### Native scan progress advances between batches
+
+An update's scan bar counts every source, including native readers, across the whole update. Native scans report completion between pooled batches of at most 128 sources, where dascore advances its bar after each source. Creating and updating the Python display and dividing native work into batches add some cost: enabling standard progress added about 1–6 ms per update in local stand-ins of 400 DASDAE or 194 chunked PRODML files. `progress=None`, `progress=False` and debug mode retain bulk native scanning without that reporting work. A callback from each native worker into Python would add synchronization to every file; batching keeps that boundary outside the parallel scan.
+
+Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `::test_output`, `::test_large_update`.
+
 ### An index of an older version is rebuilt in place
 
 dascore answers an index of another version by deleting the file and making a new one; daso3 rebuilds it in the same file, in one write transaction that checks the version again first. A connection open on the file then reads the rebuilt index, where after dascore's rebuild it goes on reading and writing the deleted file, which shares its journal's path with the new one. Several processes opening the old index at once (the first jobs after an upgrade) no longer delete each other's new files: with four at once, dascore's runs failed with `disk I/O error`, `attempt to write a readonly database` or `No such file or directory` in each of ten tries, and daso3's had in two.

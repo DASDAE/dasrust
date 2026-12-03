@@ -82,6 +82,8 @@ impl File {
 
     /// Read exactly `buf.len()` bytes at `offset`.
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<()> {
+        #[cfg(test)]
+        tests::note_read_size(buf.len());
         read_exact_at(&self.raw, buf, offset)
     }
 }
@@ -120,5 +122,40 @@ pub fn read_exact_at(raw: &std::fs::File, buf: &mut [u8], offset: u64) -> std::i
         let mut raw = raw;
         raw.seek(SeekFrom::Start(offset))?;
         raw.read_exact(buf)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        static MAX_READ_SIZE: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note_read_size(size: usize) {
+        MAX_READ_SIZE.with(|max| max.set(max.get().max(size)));
+    }
+
+    /// The largest requested read on this thread while a synchronous read runs.
+    pub(crate) fn max_read_size<T>(read: impl FnOnce() -> T) -> (T, usize) {
+        MAX_READ_SIZE.with(|max| max.set(0));
+        let result = read();
+        (result, MAX_READ_SIZE.with(Cell::get))
+    }
+
+    #[test]
+    fn large_files_stay_out_of_the_whole_file_buffer() {
+        let dir = crate::tempdir::Dir::new("whole-file-limit");
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.path().join("large"))
+            .unwrap();
+        let size = 512 * 1024;
+        raw.set_len(size).unwrap();
+        assert!(whole(&raw, size).is_none());
     }
 }

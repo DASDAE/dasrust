@@ -237,6 +237,10 @@ mod tests {
             .map(|c| i16::from_ne_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(got, [1, -2]);
+
+        let mut native = [1u8, 2, 3, 4];
+        to_native(&mut native, 2, Order::NATIVE);
+        assert_eq!(native, [1, 2, 3, 4]);
     }
 
     #[test]
@@ -252,9 +256,65 @@ mod tests {
         let mut to = vec![9u8; 6];
         place(&from, src, &mut to, Block::rows_of(2, 3), 1).unwrap();
         assert_eq!(to, [0, 1, 2, 3, 4, 5]);
+        let mut scattered = vec![9u8; 6];
+        place(&to, Block::rows_of(2, 3), &mut scattered, src, 1).unwrap();
+        assert_eq!(scattered, from);
+
         // a block past its buffer is declined, nothing written
         let mut short = vec![9u8; 5];
         assert!(place(&from, src, &mut short, Block::rows_of(2, 3), 1).is_err());
         assert!(short.iter().all(|x| *x == 9));
+    }
+
+    #[test]
+    fn empty_blocks_leave_the_destination_alone() {
+        for (rows, cols) in [(0, 3), (2, 0)] {
+            let block = Block::rows_of(rows, cols);
+            let mut to = [9u8; 4];
+            place(&[], block, &mut to, block, 2).unwrap();
+            assert_eq!(to, [9; 4]);
+        }
+    }
+
+    #[test]
+    fn multibyte_blocks_check_both_buffers_before_writing() {
+        let from = [0u8, 10, 3, 13, 1, 11, 4, 14, 2, 12, 5, 15];
+        let src = Block {
+            rows: 2,
+            cols: 3,
+            row_stride: 1,
+            col_stride: 2,
+        };
+        let dst = Block::rows_of(2, 3);
+        let mut to = [9u8; 12];
+        place(&from, src, &mut to, dst, 2).unwrap();
+        assert_eq!(to, [0, 10, 1, 11, 2, 12, 3, 13, 4, 14, 5, 15]);
+
+        for (available, capacity) in [(11, 12), (12, 11)] {
+            let mut short = vec![9u8; capacity];
+            assert!(place(&from[..available], src, &mut short, dst, 2).is_err());
+            assert!(short.iter().all(|x| *x == 9));
+        }
+    }
+
+    #[test]
+    fn contiguous_rows_skip_padding_in_both_buffers() {
+        let from = [0u8, 10, 1, 11, 99, 99, 2, 12, 3, 13, 99, 99];
+        let src = Block {
+            rows: 2,
+            cols: 2,
+            row_stride: 3,
+            col_stride: 1,
+        };
+        let dst = Block {
+            row_stride: 4,
+            ..src
+        };
+        let mut to = [88u8; 16];
+        place(&from, src, &mut to, dst, 2).unwrap();
+        assert_eq!(
+            to,
+            [0, 10, 1, 11, 88, 88, 88, 88, 2, 12, 3, 13, 88, 88, 88, 88]
+        );
     }
 }

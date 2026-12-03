@@ -697,6 +697,10 @@ mod tests {
         assert_eq!(f32::from_bits(ibm_to_ieee(0xC276_A000)), -118.625);
         assert_eq!(f32::from_bits(ibm_to_ieee(0x4028_0000)), 0.15625);
         assert_eq!(ibm_to_ieee(0), 0);
+        // The saturation edge keeps its NaN payload, and the zero edge its sign.
+        assert_eq!(ibm_to_ieee(0x611f_ffff), 0x7fff_fff8);
+        assert_eq!(ibm_to_ieee(0x6120_0000), 0x7fff_ffff);
+        assert_eq!(ibm_to_ieee(0xa120_0000), (-0.0f32).to_bits());
     }
 
     /// A big-endian IEEE file of `traces` traces of `samples` samples, the
@@ -732,11 +736,17 @@ mod tests {
             ((4, 6), (1, 6), 3 * size, false),
             ((5, 79), (2, 7), size, true),
             ((0, 80), (0, 7), 1, true),
+            ((0, 80), (0, 7), 600, true),
         ] {
             let (n, m) = (rows.1 - rows.0, cols.1 - cols.0);
             assert_eq!(2 * n * traces.item >= size, whole, "the branch taken");
             let mut out = vec![0u8; (n * m * 4) as usize];
-            placed(&file, &traces, (rows.0, n), (cols.0, m), &mut out, span).unwrap();
+            let (result, largest) = crate::io::file::tests::max_read_size(|| {
+                placed(&file, &traces, (rows.0, n), (cols.0, m), &mut out, span)
+            });
+            result.unwrap();
+            // A whole trace may exceed the budget; a batch must not.
+            assert!(largest as u64 <= span.max(size));
             let got: Vec<f32> = out
                 .as_chunks::<4>()
                 .0
@@ -751,16 +761,149 @@ mod tests {
     }
 
     #[test]
+    fn binary_headers_require_complete_plausible_fields() {
+        let dir = crate::tempdir::Dir::new("segy-binary");
+        let source = made(&dir, 0, 4);
+        let original = std::fs::read(&source.path).unwrap();
+        let path = dir.path().join("header.sgy");
+        for size in [0, 7, 3599, 3600, 3601] {
+            let mut bytes = original.clone();
+            bytes.resize(size, 0);
+            std::fs::write(&path, bytes).unwrap();
+            let file = File::open(&path).unwrap().unwrap();
+            assert_eq!(binary_header(&file).unwrap().is_some(), size >= 3600);
+        }
+        for (at, value) in [(20, 0u16), (24, 0), (24, 17), (300, 4 << 8), (302, 2)] {
+            let mut bytes = original.clone();
+            bytes[TEXT + at..TEXT + at + 2].copy_from_slice(&value.to_be_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            let file = File::open(&path).unwrap().unwrap();
+            assert!(
+                binary_header(&file).unwrap().is_none(),
+                "field {at}={value}"
+            );
+        }
+    }
+
+    #[test]
+    fn binary_revisions_follow_the_detected_byte_order() {
+        let dir = crate::tempdir::Dir::new("segy-revision");
+        let source = made(&dir, 0, 4);
+        let original = std::fs::read(&source.path).unwrap();
+        let path = dir.path().join("revision.sgy");
+        for (order, revision, version) in [
+            (Order::Big, [0, 1], "0.1"),
+            (Order::Big, [1, 0], "1.0"),
+            (Order::Little, [0, 0], "0.0"),
+            (Order::Little, [0, 1], "1.0"),
+            (Order::Little, [0, 2], "2.0"),
+            (Order::Little, [0, 3], "3.0"),
+            (Order::Little, [1, 0], "1.0"),
+            (Order::Little, [1, 2], "1.2"),
+            (Order::Little, [0, 100], "0.100"),
+        ] {
+            let mut bytes = original.clone();
+            for (at, value) in [(20, 4u16), (24, 5)] {
+                let raw = match order {
+                    Order::Big => value.to_be_bytes(),
+                    Order::Little => value.to_le_bytes(),
+                };
+                bytes[TEXT + at..TEXT + at + 2].copy_from_slice(&raw);
+            }
+            bytes[TEXT + 300..TEXT + 302].copy_from_slice(&revision);
+            std::fs::write(&path, bytes).unwrap();
+            let file = File::open(&path).unwrap().unwrap();
+            let binary = binary_header(&file).unwrap().unwrap();
+            assert_eq!(binary.order, order);
+            assert_eq!(binary.version, version);
+        }
+    }
+
+    #[test]
+    fn an_hdf5_signature_precedes_plausible_trace_header_bytes() {
+        let dir = crate::tempdir::Dir::new("segy-signature");
+        let source = made(&dir, 0, 4);
+        let header = std::fs::read(&source.path).unwrap();
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/data/fuzz/unwritten.h5"
+        );
+        let mut bytes = std::fs::read(fixture).unwrap();
+        assert!(bytes.len() < TEXT);
+        bytes.resize(TEXT, 0);
+        bytes.extend_from_slice(&header[TEXT..]);
+        let path = dir.path().join("header.h5");
+        std::fs::write(&path, bytes).unwrap();
+        let file = File::open(&path).unwrap().unwrap();
+        assert!(file.is_hdf5());
+        assert!(binary_header(&file).unwrap().is_none());
+    }
+
+    #[test]
+    fn extended_fields_are_interpreted_by_revision() {
+        let dir = crate::tempdir::Dir::new("segy-extended");
+        let source = made(&dir, 2, 4);
+        let original = std::fs::read(&source.path).unwrap();
+        let path = dir.path().join("extended.sgy");
+        for (revision, samples, headers, accepted) in [
+            (1, 100i32, 0i16, true),
+            (2, 0, 0, true),
+            (2, 100, 0, false),
+            (1, 0, -1, false),
+            (1, 0, 2, true),
+        ] {
+            let mut bytes = original.clone();
+            if headers > 0 {
+                bytes.splice(
+                    TEXT + BINARY..TEXT + BINARY,
+                    vec![b' '; TEXT * headers as usize],
+                );
+            }
+            bytes[TEXT + 300] = revision;
+            bytes[TEXT + 68..TEXT + 72].copy_from_slice(&samples.to_be_bytes());
+            bytes[TEXT + 304..TEXT + 306].copy_from_slice(&headers.to_be_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            let file = File::open(&path).unwrap().unwrap();
+            let result = traces(&file);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "revision={revision}, extended samples={samples}, headers={headers}"
+            );
+            if accepted {
+                assert_eq!(result.unwrap().0.count, 2);
+            }
+        }
+        // A declared extended header must fit in the physical file.
+        let mut bytes = original.clone();
+        bytes[TEXT + 304..TEXT + 306].copy_from_slice(&2i16.to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        let file = File::open(&path).unwrap().unwrap();
+        assert!(traces(&file).is_err());
+        std::fs::write(&path, &original[..TEXT + BINARY]).unwrap();
+        let file = File::open(&path).unwrap().unwrap();
+        assert_eq!(traces(&file).err().unwrap().0, "no traces");
+    }
+
+    #[test]
     fn text_stamps() {
         let text = b"C13 GPS Time stamp: 2017/07/28 18:05:57.734000 (UTC)";
         let (date, clock) = (0..text.len()).find_map(|i| stamp_at(text, i)).unwrap();
         assert_eq!((date, clock), (&b"2017/07/28"[..], &b"18:05:57.734000"[..]));
         assert!(stamp_at(b"UTC Time stamp: 2017/07/28 18:05:57.", 0).is_none());
+        for clock in ["18-05:57.734000", "x8:05:57.734000"] {
+            let text = format!("GPS Time stamp: 2017/07/28 {clock}");
+            assert!(stamp_at(text.as_bytes(), 0).is_none(), "{clock}");
+        }
         assert_eq!(
             strain_rate("c14 amplitude values proportional to strainrate; SC= X11600 TO NM/M/S"),
             Some(Some("11600".into()))
         );
         assert_eq!(strain_rate("Proportional to strainrate."), Some(None));
         assert_eq!(strain_rate("strain"), None);
+        for (scale, want) in [("1.25", Some("1.25")), ("1.", None), ("1x25", None)] {
+            let text = format!("Proportional to strainrate; SC= X{scale} TO NM/M/S");
+            assert_eq!(strain_rate(&text), Some(want.map(str::to_owned)));
+        }
     }
 }

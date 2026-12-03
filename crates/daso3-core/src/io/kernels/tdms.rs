@@ -618,6 +618,13 @@ mod tests {
         assert_eq!(time_stamp(0, 1), Ok(Some(1_000_000)));
         // half of 2^64 is half a second
         assert_eq!(time_stamp(1 << 63, 2), Ok(Some(2_500_000)));
+        assert_eq!(time_stamp(1 << 44, 1), Ok(Some(1_000_001)));
+        // The last whole second of year 9999, measured from 1904-01-01.
+        assert_eq!(
+            time_stamp(0, 255_485_145_599),
+            Ok(Some(255_485_145_599_000_000))
+        );
+        assert!(time_stamp(0, 255_485_145_600).is_err());
         // past year 9999, where Python's datetime raises
         assert!(time_stamp(0, i64::MAX).is_err());
     }

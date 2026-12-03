@@ -344,6 +344,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn version_seven_reads_the_footer_and_samples() {
+        let dir = crate::tempdir::Dir::new("sac-footer");
+        let mut raw = vec![0u8; 632];
+        raw[..4].copy_from_slice(&0.5f32.to_le_bytes());
+        for word in raw[280..440].chunks_exact_mut(4) {
+            word.copy_from_slice(&(-12345i32).to_le_bytes());
+        }
+        for (index, value) in [(6, 7i32), (9, 3), (15, 1), (35, 1)] {
+            raw[280 + 4 * index..284 + 4 * index].copy_from_slice(&value.to_le_bytes());
+        }
+        raw[440..448].copy_from_slice(b"-12345  ");
+        for value in [1.0f32, -2.0, 3.5] {
+            raw.extend(value.to_le_bytes());
+        }
+        let mut footer = [0.0f64; 22];
+        footer[0] = 0.125;
+        footer[1] = 0.25;
+        for value in footer {
+            raw.extend(value.to_le_bytes());
+        }
+        let path = dir.path().join("trace.sac");
+        std::fs::write(&path, raw).unwrap();
+        let file = File::open(&path).unwrap().unwrap();
+        let head = trace_header(&file).unwrap();
+        assert_eq!(head.delta.value(), 0.125);
+        assert_eq!(head.begin.value(), 0.25);
+        assert!(head.station.is_empty());
+        assert!(matches!(
+            start(&head).unwrap(),
+            Num::Time(250_000_000, ty) if ty == crate::values::TimeTy::ns(true)
+        ));
+
+        let dtype = CoordDType::native(DType::Float(FloatTy::F32));
+        let mut out = [0u8; 8];
+        SAC.read(&file, "", &[(0, 1), (1, 3)], &dtype, &mut out)
+            .unwrap();
+        let want: Vec<u8> = [-2.0f32, 3.5]
+            .into_iter()
+            .flat_map(f32::to_ne_bytes)
+            .collect();
+        assert_eq!(out.as_slice(), want);
+    }
+
+    #[test]
     fn decimals_as_fractions() {
         assert_eq!(decimal("5e-2"), Some(Frac::new(1, 20)));
         assert_eq!(decimal("-1.25e1"), Some(Frac::new(-25, 2)));

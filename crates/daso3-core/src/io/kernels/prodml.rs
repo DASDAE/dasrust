@@ -775,6 +775,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn data_nodes_require_an_acquisition() {
+        let file = crate::io::h5::layout_fixture();
+        assert!(data_nodes(&file).is_err());
+    }
+
+    #[test]
     fn powers() {
         // _POWER.sub(r"\1**\2", text) as Python's re gives it
         for (text, out) in [

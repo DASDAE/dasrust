@@ -650,6 +650,64 @@ impl Kernel for Dasdae {
 mod tests {
     use super::*;
 
+    fn label_node() -> (File, Obj) {
+        let file = h5::layout_fixture();
+        let node = file.obj("cases/labels").unwrap().unwrap();
+        let (ds, info) = node.dataset().unwrap();
+        let labels = Obj {
+            path: node.path.clone(),
+            address: node.address,
+            kind: h5::tree::Kind::Dataset {
+                ds: Box::new(ds.clone()),
+                info: info.clone(),
+            },
+            attrs: Attrs::from([("is_string".into(), Value::Number(Num::Bool(true)))]),
+            attrs_ordered: false,
+        };
+        (file, labels)
+    }
+
+    #[test]
+    fn attribute_defaults_preserve_truth_and_text() {
+        let mut attrs = Attrs::default();
+        assert!(!truthy(&attrs, "flag").unwrap());
+        assert_eq!(text(&attrs, "unit", Some("default")).unwrap(), "default");
+        assert!(text(&attrs, "unit", None).is_err());
+        attrs.insert("flag".into(), Value::Number(Num::Bool(true)));
+        attrs.insert("unit".into(), Value::Bytes(b"metres".to_vec()));
+        assert!(truthy(&attrs, "flag").unwrap());
+        assert_eq!(text(&attrs, "unit", None).unwrap(), "metres");
+    }
+
+    #[test]
+    fn fixed_text_labels_decode_with_their_shape_and_width() {
+        let (file, node) = label_node();
+        let labels = stored_array(&node, file.stat.size).unwrap();
+        assert_eq!(labels.dtype, DType::Str(2));
+        assert_eq!(labels.shape, [2]);
+        let expected: Vec<u8> = b"abcd"
+            .iter()
+            .flat_map(|&byte| u32::from(byte).to_le_bytes())
+            .collect();
+        assert_eq!(labels.bytes(), expected);
+    }
+
+    #[test]
+    fn text_labels_decline_empty_widths_counts_and_short_storage() {
+        let (file, mut node) = label_node();
+        let Elem::Fixed(_, padding) = node.info().unwrap().elem else {
+            panic!("the labels fixture must contain fixed-width text");
+        };
+        for (width, count) in [(0, 2), (2, 0), (2, 3)] {
+            let h5::tree::Kind::Dataset { info, .. } = &mut node.kind else {
+                panic!("the labels fixture must be a dataset");
+            };
+            info.elem = Elem::Fixed(width, padding);
+            info.shape = vec![count];
+            assert!(text_array(&node, vec![count as usize], file.stat.size).is_err());
+        }
+    }
+
     #[test]
     fn text_labels_wider_than_the_file_could_hold_decline() {
         // three one-byte labels a writer recorded as 25,000,000 characters

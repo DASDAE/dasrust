@@ -249,6 +249,7 @@ mod tests {
 
     #[test]
     fn timestamps() {
+        assert_eq!(timestamp("1970-01-01T00:00:00").unwrap(), 0);
         assert_eq!(timestamp("1970-01-01T00:00:00.000000+00:00").unwrap(), 0);
         assert_eq!(
             timestamp("2023-03-01T23:18:27.215600Z").unwrap(),
@@ -278,6 +279,13 @@ mod tests {
         }
         // spellings declined to dascore's reader
         for declined in [
+            "",
+            "1970-01-01",
+            "1970-01-01X00:00:00",
+            "1970/01-01T00:00:00",
+            "1970-01-01T00:00:00+01X00",
+            "1970-01-01T00:00:00+24:00",
+            "1970-01-01T00:00:00+00:60",
             "2020-01-01T00:00:00.",
             "2020-01-01T00:00:00z",
             "2020-1-01T00:00:00",
@@ -291,5 +299,6 @@ mod tests {
         );
         assert_eq!(dayfirst("").unwrap(), None);
         assert!(dayfirst("1970-01-01 00:00:00").is_err());
+        assert!(dayfirst("01/02/\t1970 00:00:00").is_err());
     }
 }

@@ -441,6 +441,68 @@ mod tests {
     use crate::values::DType;
 
     #[test]
+    fn kernel_selection_matches_both_format_and_version() {
+        for (format, version, name) in [
+            ("sEgY", "2.1", "segy"),
+            ("DaSdAe", "1", "dasdae"),
+            ("DASDAE", "2", "dasdae"),
+        ] {
+            assert_eq!(kernel(format, version).unwrap().name(), name);
+        }
+        assert!(kernel("segy", "unsupported").is_none());
+        assert!(kernel("unknown", "2.1").is_none());
+        assert!(kernel("segy", "2.1 ").is_none());
+    }
+
+    #[test]
+    fn readers_reuse_parsed_and_explicitly_held_files() {
+        let held = Arc::new(h5::layout_fixture());
+        let path = &held.path;
+        let readers = Natives::default();
+        let file = readers.file(path).unwrap();
+        assert!(Arc::ptr_eq(&file, &readers.file(path).unwrap()));
+
+        let readers = Natives::default();
+        readers.hold(held.clone());
+        assert!(Arc::ptr_eq(&held, &readers.file(path).unwrap()));
+    }
+
+    #[test]
+    fn parsed_reads_require_supported_formats_and_matching_stats() {
+        let file = h5::layout_fixture();
+        let data = file.obj("/rows").unwrap().unwrap();
+        let mut stored = Stored {
+            path: file.path.to_str().unwrap().into(),
+            format: "H5Simple".into(),
+            version: "1".into(),
+            key: "/rows".into(),
+            origin_id: "".into(),
+            dtype: dtype_of(&data).unwrap(),
+            layout: None,
+            stat: Some(file.stat),
+            on_change: OnChange::Refuse,
+            plain: None,
+        };
+        for formats in [
+            vec![],
+            vec![("SEGY".into(), "1".into())],
+            vec![("H5SIMPLE".into(), "2".into())],
+        ] {
+            assert!(!Natives::new(formats).claims(&stored));
+        }
+        let readers = Natives::new(vec![("H5SIMPLE".into(), "1".into())]);
+        assert!(readers.claims(&stored));
+        let mut out = [0u8; 4];
+        assert!(readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
+        assert_eq!(out, [6, 0, 7, 0]);
+
+        stored.stat.as_mut().unwrap().size += 1;
+        out.fill(0xbb);
+        assert!(!readers.read(&stored, &[(1, 2), (1, 3)], &[4, 5], &mut out));
+        assert_eq!(out, [0xbb; 4]);
+    }
+
+    #[test]
     fn held_files_let_the_oldest_go() {
         let mut held = Held::default();
         let path = |i: usize| PathBuf::from(format!("f{i}"));

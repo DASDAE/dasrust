@@ -97,11 +97,11 @@ def snapped(snap, coords):
     return out[0]
 
 
-def bounded(coords):
+def bounded(selectors):
     """Names whose selectors bound an unresolved coordinate."""
     return [
         name
-        for name, value in coords.items()
+        for name, value in selectors.items()
         if value is not None and value is not ... and not _fully_open(value)
     ]
 

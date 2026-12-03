@@ -36,7 +36,7 @@ pub(super) use assembly::{assembled, on_grid};
 pub(super) use collapse::{Over, over, presented, unemptied};
 pub use layout::layout_id;
 pub(super) use merge::merged_coord;
-pub use merge::spool_concatenate;
+pub use merge::{assembly_coords, assembly_join, assembly_patch, spool_concatenate};
 pub use reads::Reads;
 pub(super) use reads::read_coords;
 

@@ -10,7 +10,7 @@ use daso3_core::catalog::view::{Memory, Spec, View};
 use daso3_core::plan::derived;
 use daso3_core::plan::output::{Conflict, Mode};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyRange, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use super::collapse::over;
 use super::report::{PyUnits, config_kinds, group_of};
@@ -18,12 +18,9 @@ use super::union::token;
 use super::{Planned, Source, State, spool_of, state};
 use crate::convert::numpy;
 use crate::errors::{Raised, dascore, warn_with};
-use crate::py::{Maybe, coord_map, kwarg, none};
+use crate::py::{Maybe, none};
 
-/// Members merged along the plan's dimension, as dascore's assembler
-/// merges them: the first member's units, its axes' order, the data laid
-/// end to end and promoted a member at a time, the coordinates and attrs
-/// merged under the plan's `conflict`.
+/// Merge member patches with Python's coordinate and attribute helpers.
 pub(super) fn merge<'py>(
     py: Python<'py>,
     planned: &Planned,
@@ -31,84 +28,30 @@ pub(super) fn merge<'py>(
     streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dim = planned.plan.dim.as_str();
-    let mut target: Option<Bound<'py, PyAny>> = None;
-    let mut aligned = vec![];
-    let dims: Bound<'py, PyAny> = patches[0].getattr("dims")?;
-    for p in patches {
-        let mut p = p.clone();
-        let match_units = python!(py, "dascore.utils.patch_assembly", "_match_merge_units")?;
-        let out = match_units.call1((&p, dim, target.clone()))?;
-        p = out.get_item(0)?;
-        target = Some(out.get_item(1)?).filter(|x| !x.is_none());
-        if !p.getattr("dims")?.eq(&dims)? {
-            p = p.call_method1(
-                "transpose",
-                PyTuple::new(py, dims.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
-            )?;
-        }
-        aligned.push(p);
-    }
-    let axis: usize = dims.call_method1("index", (dim,))?.extract()?;
-    refuse_mixed(py, &aligned, "Merging patches")?;
-    // data follow the merged coordinate's order; attrs keep plan order
-    let (mins, mut reverse) = (PyList::empty(py), false);
-    for p in &aligned {
-        let coord = p.call_method1("get_coord", (dim,))?;
-        reverse |= coord.getattr("reverse_sorted")?.is_truthy()?;
-        mins.append(coord.call_method0("min")?)?;
-    }
-    let sort = PyDict::new(py);
-    sort.set_item("key", mins.getattr("__getitem__")?)?;
-    sort.set_item("reverse", reverse)?;
-    let order: Vec<usize> = python!(py, "builtins", "sorted")?
-        .call((PyRange::new(py, 0, aligned.len() as isize)?,), Some(&sort))?
-        .extract()?;
-    let ordered: Vec<_> = order.iter().map(|&k| aligned[k].clone()).collect();
-    let joined = join(py, &ordered, axis, streamed)?;
-    let coords: Vec<Bound<'py, PyAny>> = aligned
-        .iter()
-        .map(|p| p.getattr("coords"))
-        .collect::<PyResult<_>>()?;
-    let attrs: Vec<Bound<'py, PyAny>> = aligned
-        .iter()
-        .map(|p| p.getattr("attrs"))
-        .collect::<PyResult<_>>()?;
+    let preparing = python!(py, "daso3.core._assembly", "prepare_merge")?.call1((
+        dim,
+        PyList::new(py, patches)?,
+        streamed,
+    ))?;
+    let prepared = joined_preparation(preparing)?;
+    let coords: Vec<Bound<'py, PyAny>> = prepared.getattr("coords")?.extract()?;
+    let attrs = prepared.getattr("attrs")?;
     let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
         .call1((planned.merge_py(py)?,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
-    let merged_coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
-    python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?
-        .call1((PyList::new(py, &attrs)?, "Merging"))?;
-    // the attrs a cut states are its outputs' own, not their members'
-    attr_kwargs.set_item("drop_attrs", PyTuple::new(py, planned.stamped(py))?)?;
-    // what the merge did: each member's offset along the dimension
-    let mut offsets = vec![0usize; aligned.len()];
-    let mut at = 0usize;
-    for &k in &order {
-        offsets[k] = at;
-        at += aligned[k]
-            .getattr("shape")?
-            .get_item(axis)?
-            .extract::<usize>()?;
-    }
-    let layout = python!(py, "dascore.utils.patch", "merge_layout")?.call1((
+    let coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
+    python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
+    python!(py, "daso3.core._assembly", "finish_merge")?.call1((
         dim,
-        offsets,
-        coord_kwargs.get_item("conflict")?,
-    ))?;
-    attr_kwargs.set_item("merge_params", layout)?;
-    let merged_attrs = python!(py, "dascore.utils.attrs", "combine_patch_attrs")?
-        .call((PyList::new(py, &attrs)?,), Some(&attr_kwargs))?;
-    let manager = python!(py, "daso3._engine", "get_coord_manager")?.call1((merged_coords,))?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("data", joined)?;
-    kwargs.set_item("coords", manager)?;
-    kwargs.set_item("attrs", merged_attrs)?;
-    kwargs.set_item("dims", python!(py, "builtins", "list")?.call1((dims,))?)?;
-    on_first_backend(crate::patch::new_patch(&kwargs)?, &patches[0])
+        prepared,
+        coords,
+        attr_kwargs,
+        coord_kwargs,
+        PyTuple::new(py, planned.stamped(py))?,
+    ))
 }
 
 /// The members' coordinates merged along `dim`, as dascore's
@@ -277,379 +220,76 @@ pub fn spool_concatenate<'py>(
     spool_of(spool, out)
 }
 
-/// The members of a concat output joined as dascore's
-/// `concatenate_planned` joins them: coordinates other than the dimension
-/// reconciled or refused, the attrs folded under `conflict`, data units
-/// made the first stated, then the dimension joined (a new one gaining a
-/// sample per member) and the data laid end to end.
+/// Reconcile the planned members, then concatenate them in their order.
 pub(super) fn concatenated<'py>(
     py: Python<'py>,
     plan: &assemble::Planned,
     patches: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let dim = plan.dim.as_str();
-    let conflict = PyString::new(py, plan.conflict.name());
-    let mut patches: Vec<Bound<'py, PyAny>> = patches
-        .into_iter()
-        .map(|p| p.call_method0("drop_private_coords"))
-        .collect::<PyResult<_>>()?;
-    let first_dims = patches[0].getattr("dims")?;
-    // the other coordinates: equal, or a rider every member states alike
-    let mut names: Vec<String> = vec![];
-    for p in &patches {
-        for k in coord_map(p)?.call_method0("keys")?.try_iter()? {
-            let k: String = k?.extract()?;
-            if k != dim && !names.contains(&k) {
-                names.push(k);
-            }
-        }
-    }
-    names.sort();
-    let mut unreconciled: Vec<String> = vec![];
-    for name in &names {
-        let holders: Vec<&Bound<'py, PyAny>> = patches
-            .iter()
-            .filter(|p| coord_map(p).and_then(|m| m.contains(name)).unwrap_or(false))
-            .collect();
-        let dim_of = |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
-            p.getattr("coords")?.getattr("dim_map")?.get_item(name)
-        };
-        let coord_of =
-            |p: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> { coord_map(p)?.get_item(name) };
-        let cdims = dim_of(holders[0])?;
-        let mut bad = false;
-        for h in &holders {
-            if !dim_of(h)?.eq(&cdims)? {
-                bad = true;
-            }
-        }
-        if !bad && cdims.contains(dim)? {
-            bad = holders.len() != patches.len();
-        } else if !bad {
-            let reference = coord_of(holders[0])?;
-            for h in &holders {
-                if coord_of(h)?.ne(&reference)? {
-                    bad = true;
-                }
-            }
-        }
-        if bad {
-            unreconciled.push(name.clone());
-            continue;
-        }
-        // one every holder states alike rides along on the first member
-        let first_holds = coord_map(&patches[0])?.contains(name)?;
-        if !cdims.contains(dim)? && holders.len() != patches.len() && !first_holds {
-            let update = PyDict::new(py);
-            update.set_item(name, (&cdims, coord_of(holders[0])?))?;
-            let coords = patches[0]
-                .getattr("coords")?
-                .call_method("update", (), Some(&update))?;
-            let kwargs = PyDict::new(py);
-            kwargs.set_item("coords", coords)?;
-            patches[0] = patches[0].call_method("update", (), Some(&kwargs))?;
-        }
-    }
-    if !unreconciled.is_empty() {
-        let listed = PyList::new(py, &unreconciled)?;
-        let msg = format!(
-            "Cannot concatenate along {}: the coordinates {} cannot be reconciled — the patches \
-             hold different values, attach them to different dimensions, or some patch does not \
-             state them. Drop them before concatenating.",
-            PyString::new(py, dim).repr()?,
-            listed.repr()?
-        );
-        return Err(dascore(py, "CoordMergeError", msg));
-    }
-    let attrs_of = |ps: &[Bound<'py, PyAny>]| -> PyResult<Bound<'py, PyList>> {
-        PyList::new(
-            py,
-            ps.iter()
-                .map(|p| p.getattr("attrs"))
-                .collect::<PyResult<Vec<_>>>()?,
-        )
-    };
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("conflict", &conflict)?;
-    let mut attrs = python!(py, "dascore.utils.attrs", "combine_patch_attrs")?
-        .call((attrs_of(&patches)?,), Some(&kwargs))?;
-    // data units: the first any member states, the rest converted
-    let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
-    let quantity = python!(py, "dascore.units", "get_quantity")?;
-    let mut kept: Option<Bound<'py, PyAny>> = None;
-    for p in &patches {
-        let units = p.getattr("attrs")?.getattr("data_units")?;
-        if !missing.call1((&units,))?.is_truthy()? {
-            kept = Some(units);
-            break;
-        }
-    }
-    if let Some(kept) = kept {
-        let same = quantity.call1((&kept,))?.str()?;
-        for p in patches.iter_mut() {
-            let units = p.getattr("attrs")?.getattr("data_units")?;
-            if !quantity
-                .call1((&units,))?
-                .str()?
-                .as_any()
-                .eq(same.as_any())?
-            {
-                *p = p.call_method1("convert_units", (&kept,))?;
-            }
-        }
-        attrs = attrs.call_method("update", (), Some(&kwarg(py, "data_units", &kept)?))?;
-    }
-    let arguments = PyDict::new(py);
-    arguments.set_item("arguments", ((dim, plan.count),))?;
-    arguments.set_item("conflict", &conflict)?;
-    let operation =
-        python!(py, "dascore.utils.identity", "operation_id")?.call1(("Concatenate", arguments))?;
-    let first = patches[0].clone();
-    let new_dim = !first_dims.contains(dim)?;
-    let (data, coords, dims) = if new_dim {
-        refuse_mixed(py, &patches, "Joining patches")?;
-        let arrays: Vec<Bound<'py, PyAny>> = patches
-            .iter()
-            .map(|p| p.getattr("data"))
-            .collect::<PyResult<_>>()?;
-        let dims = PyTuple::new(
-            py,
-            first_dims
-                .try_iter()?
-                .chain(std::iter::once(Ok(PyString::new(py, dim).into_any())))
-                .collect::<PyResult<Vec<_>>>()?,
-        )?;
-        let axis = dims.len() - 1;
-        let lazy = python!(py, "dascore.lazy.array", "LazyArray")?;
-        let any_lazy = arrays.iter().try_fold(false, |found, array| {
-            Ok::<_, PyErr>(found || array.is_instance(lazy)?)
-        })?;
-        let arrays = PyList::new(py, arrays)?;
-        let joined = if any_lazy {
-            python!(py, "dascore.lazy.array", "join")?.call1((arrays, axis, true))?
-        } else {
-            numpy(py)?.getattr("stack")?.call1((arrays, axis))?
-        };
-        let update = PyDict::new(py);
-        update.set_item(dim, (dim, patches.len()))?;
-        let coords = first
-            .getattr("coords")?
-            .call_method("update", (), Some(&update))?;
-        (joined, coords, dims.into_any())
-    } else {
-        let members: Vec<Bound<'py, PyAny>> = patches
-            .iter()
-            .map(|p| p.call_method1("get_coord", (dim,)))
-            .collect::<PyResult<_>>()?;
-        let lowest = python!(py, "dascore.utils.patch", "_lowest_units")?
-            .call1((PyList::new(py, &members)?,))?;
-        let mut units = lowest;
-        if units.is_none() {
-            for m in &members {
-                let u = m.getattr("units")?;
-                if !u.is_none() {
-                    units = u;
-                    break;
-                }
-            }
-        }
-        let members: Vec<Bound<'py, PyAny>> = if units.is_none() {
-            members
-        } else {
-            members
-                .into_iter()
-                .map(|m| {
-                    if m.getattr("units")?.is_none() {
-                        Ok(m)
-                    } else {
-                        m.call_method1("convert_units", (&units,))
-                    }
-                })
-                .collect::<PyResult<_>>()?
-        };
-        let joined = joined_coord(py, &members, dim, &units)?;
-        let update = PyDict::new(py);
-        update.set_item(dim, joined)?;
-        update.update(riders(py, &patches, dim)?.as_mapping())?;
-        let coords = first
-            .getattr("coords")?
-            .call_method("update", (), Some(&update))?;
-        let axis: usize = first_dims.call_method1("index", (dim,))?.extract()?;
-        refuse_mixed(py, &patches, "Joining patches")?;
-        let joined = join(py, &patches, axis, false)?;
-        (joined, coords, first_dims.clone())
-    };
-    let all = attrs_of(&patches)?;
+    let preparing = python!(py, "daso3.core._assembly", "prepare_concatenated")?.call1((
+        PyList::new(py, patches)?,
+        plan.dim.as_str(),
+        plan.count,
+        plan.conflict.name(),
+    ))?;
+    let prepared = joined_preparation(preparing)?;
     python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?
-        .call1((&all, "Concatenating"))?;
-    let attrs = python!(py, "dascore.utils.patch", "_maybe_add_history_str")?
-        .call1((attrs, "concatenate"))?;
-    let attrs = python!(py, "dascore.utils.identity", "stamp")?.call1((attrs, all, operation))?;
+        .call1((prepared.getattr("members")?, "Concatenating"))?;
+    python!(py, "daso3.core._assembly", "finish_concatenated")?.call1((prepared,))
+}
+
+/// Run the yielded data join with assembly frames suspended, so fallback
+/// warnings keep the public caller. Sending the result yields the prepared members.
+fn joined_preparation<'py>(preparing: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let (call, args): (Bound<'py, PyAny>, Bound<'py, PyTuple>) =
+        preparing.call_method0("__next__")?.extract()?;
+    let data = call.call1(args)?;
+    preparing.call_method1("send", (data,))
+}
+
+/// Quiet coordinate recovery through the native manager merge boundary.
+#[pyfunction]
+pub fn assembly_coords<'py>(
+    py: Python<'py>,
+    dim: &str,
+    coords: Vec<Bound<'py, PyAny>>,
+    options: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    merged_coord(py, dim, &coords, options)
+}
+
+/// Join prepared members without changing the engine's lazy-array handling.
+#[pyfunction]
+pub fn assembly_join<'py>(
+    py: Python<'py>,
+    patches: Vec<Bound<'py, PyAny>>,
+    axis: usize,
+    streamed: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    join(py, &patches, axis, streamed)
+}
+
+/// Construct an assembled patch inside its operation and on its first backend.
+#[pyfunction]
+pub fn assembly_patch<'py>(
+    first: &Bound<'py, PyAny>,
+    data: &Bound<'py, PyAny>,
+    coords: &Bound<'py, PyAny>,
+    attrs: &Bound<'py, PyAny>,
+    dims: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = first.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", data)?;
-    kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("coords", coords)?;
+    kwargs.set_item("attrs", attrs)?;
     kwargs.set_item("dims", dims)?;
-    on_first_backend(crate::patch::new_patch(&kwargs)?, &first)
-}
-
-/// dascore's refusal of members whose arrays are of different array
-/// libraries, before any is read (`_refuse_mixed`).
-fn refuse_mixed(py: Python<'_>, patches: &[Bound<'_, PyAny>], doing: &str) -> PyResult<()> {
-    let data: Vec<Bound<'_, PyAny>> = patches
-        .iter()
-        .map(|p| p.getattr("_data"))
-        .collect::<PyResult<_>>()?;
-    python!(py, "dascore.backends", "_refuse_mixed")?.call1((PyList::new(py, data)?, doing))?;
-    Ok(())
-}
-
-/// A patch made of several on the backend of the first, as dascore's are.
-fn on_first_backend<'py>(
-    out: Bound<'py, PyAny>,
-    first: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
+    let out = crate::patch::new_patch(&kwargs)?;
     let backend = first.getattr("_backend")?;
     if backend.is_none() {
         return Ok(out);
     }
     super::backend::on(out, &backend)
-}
-
-/// The coordinates riding the dimension, each joined along it as its
-/// dimension is: in the units of the member lowest along it, a member
-/// stating none taking the others' kind (`_concatenate_group`).
-fn riders<'py>(
-    py: Python<'py>,
-    patches: &[Bound<'py, PyAny>],
-    dim: &str,
-) -> PyResult<Bound<'py, PyDict>> {
-    let out = PyDict::new(py);
-    let dim_map = patches[0].getattr("coords")?.getattr("dim_map")?;
-    for item in dim_map.call_method0("items")?.try_iter()? {
-        let (name, cdims): (String, Bound<'py, PyTuple>) = item?.extract()?;
-        if name == dim || !cdims.contains(dim)? {
-            continue;
-        }
-        let mut members: Vec<Bound<'py, PyAny>> = patches
-            .iter()
-            .map(|p| p.call_method1("get_coord", (&name,)))
-            .collect::<PyResult<_>>()?;
-        let lowest = python!(py, "dascore.utils.patch", "_lowest_units")?;
-        let units = match lowest.call1((PyList::new(py, &members)?,)) {
-            Ok(units) => units,
-            Err(e) => return Err(unjoinable(py, e, dim, &name)),
-        };
-        if !units.is_none() {
-            members = members
-                .into_iter()
-                .map(|m| m.call_method1("convert_units", (&units,)))
-                .collect::<PyResult<_>>()
-                .map_err(|e| unjoinable(py, e, dim, &name))?;
-        }
-        let axis = cdims.index(dim)?;
-        let arrays = python!(py, "dascore.utils.patch", "_joinable")?
-            .call1((PyList::new(py, &members)?, dim))?;
-        let values = numpy(py)?.getattr("concatenate")?.call1((arrays, axis))?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("data", values)?;
-        kwargs.set_item("units", units)?;
-        let joined = python!(py, "daso3._engine", "get_coord")?.call((), Some(&kwargs))?;
-        out.set_item(name, (cdims, joined))?;
-    }
-    Ok(out)
-}
-
-/// The refusal of a rider whose members' units do not convert.
-fn unjoinable(py: Python<'_>, e: PyErr, dim: &str, name: &str) -> PyErr {
-    let pint = python!(py, "pint", "DimensionalityError")
-        .map(|t| e.is_instance(py, t))
-        .unwrap_or(false);
-    let units = python!(py, "dascore.exceptions", "UnitError")
-        .map(|t| e.is_instance(py, t))
-        .unwrap_or(false);
-    if !(pint || units) {
-        return e;
-    }
-    let msg = format!(
-        "Cannot concatenate along {}: the coordinate {} is stated in units which do not \
-         convert to one another ({}). Pass conflict='drop' to leave it out.",
-        PyString::new(py, dim)
-            .repr()
-            .map(|x| x.to_string())
-            .unwrap_or_default(),
-        PyString::new(py, name)
-            .repr()
-            .map(|x| x.to_string())
-            .unwrap_or_default(),
-        e.value(py)
-    );
-    dascore(py, "CoordMergeError", msg)
-}
-
-/// The members' coordinates of the dimension joined: in order, each its
-/// own segment, else by their values, warning where they come out of order.
-fn joined_coord<'py>(
-    py: Python<'py>,
-    members: &[Bound<'py, PyAny>],
-    dim: &str,
-    units: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let coord_error = python!(py, "dascore.exceptions", "CoordError")?;
-    let concat = python!(py, "daso3._engine", "concat_coords")?.call1(PyTuple::new(py, members)?);
-    if let Ok(joined) = &concat {
-        let mut lows: Vec<Bound<'py, PyAny>> = vec![];
-        for m in members {
-            if m.getattr("degenerate")?.is_truthy()? {
-                continue;
-            }
-            for seg in m.getattr("segments")?.try_iter()? {
-                lows.push(seg?.call_method0("min")?);
-            }
-        }
-        let listed = PyList::new(py, &lows)?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("reverse", joined.getattr("reverse_sorted")?)?;
-        let sorted = python!(py, "builtins", "sorted")?.call((&listed,), Some(&kwargs))?;
-        if listed.eq(sorted)? {
-            return Ok(joined.clone());
-        }
-    } else if let Err(e) = &concat
-        && !e.is_instance(py, coord_error)
-        && !e.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
-    {
-        return Err(e.clone_ref(py));
-    }
-    let arrays =
-        python!(py, "dascore.utils.patch", "_joinable")?.call1((PyList::new(py, members)?, dim))?;
-    let values = numpy(py)?.getattr("concatenate")?.call1((arrays, 0))?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("data", &values)?;
-    kwargs.set_item("units", units)?;
-    kwargs.set_item("snap", true)?;
-    let joined = python!(py, "daso3._engine", "get_coord")?.call((), Some(&kwargs))?;
-    let ordered =
-        joined.getattr("sorted")?.is_truthy()? || joined.getattr("reverse_sorted")?.is_truthy()?;
-    let partial = joined.getattr("_partial")?.is_truthy()?;
-    let null = python!(py, "pandas", "isnull")?
-        .call1((&values,))?
-        .call_method0("any")?
-        .is_truthy()?;
-    if !(ordered || partial || null) {
-        let msg = format!(
-            "Concatenating along {}: gave labels out of order, as the patches overlap or are not in order.",
-            PyString::new(py, dim).repr()?
-        );
-        let msg = msg.replace(": gave", " gave");
-        let category = python!(py, "dascore.warnings", "DASCoreWarning")?;
-        PyErr::warn(
-            py,
-            category.cast::<pyo3::types::PyType>()?,
-            &std::ffi::CString::new(msg)?,
-            2,
-        )?;
-    }
-    Ok(joined)
 }
 
 /// Members' data laid end to end along an axis: in memory where every

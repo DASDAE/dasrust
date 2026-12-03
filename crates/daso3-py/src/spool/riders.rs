@@ -112,12 +112,9 @@ pub fn resolving<'py>(
     if !cut {
         return Ok(None);
     }
-    let mut bounded = vec![];
-    for (k, v) in coords.iter() {
-        if !(v.is_none() || v.is(py.Ellipsis()) || fully_open(&v)?) {
-            bounded.push(k.extract::<String>()?);
-        }
-    }
+    let bounded: Vec<String> = python!(py, "daso3.core._members", "bounded")?
+        .call1((coords,))?
+        .extract()?;
     if bounded.is_empty() {
         return Ok(None);
     }
@@ -131,20 +128,4 @@ pub fn resolving<'py>(
     }
     let names = PyTuple::new(py, unknown.iter().map(|n| &**n))?;
     spool.call_method1("load_coords", names).map(Some)
-}
-
-/// A (start, stop) range with no bound on either end (`_fully_open`).
-fn fully_open(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    let Ok(pair) = value.cast::<PyTuple>() else {
-        return Ok(false);
-    };
-    if pair.len() != 2 {
-        return Ok(false);
-    }
-    for x in pair.iter() {
-        if !(x.is_none() || x.is(value.py().Ellipsis())) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }

@@ -10,12 +10,10 @@ use daso3_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use super::merge::{concatenated, merge, merged_coord};
+use super::merge::{concatenated, merge};
 use super::reads::projected;
 use super::{Planned, Source, spec, value_of};
-use crate::convert::numpy;
-use crate::errors::dascore;
-use crate::py::{coord_map, kwarg, none};
+use crate::py::none;
 
 /// The output patch of a plan row, assembled from its members; a fill's
 /// filled onto its slice of the stretch's grid, in `dtype`, its row's,
@@ -67,31 +65,14 @@ pub fn assembled<'py>(
     };
     let dim = &plan.dim;
     let members = &plan.members[output];
-    let quantity = python!(py, "dascore.units", "get_quantity")?;
     let kept = |k: &usize| keep.is_none_or(|x| x[*k]);
     let mut patches = loaded(py, planned, output, None, (keep, learned))?;
     if plan.mode == Mode::Concat {
         return concatenated(py, plan, patches);
     }
-    // members merge into the first data units any states (`plan_data_units`)
-    let missing = python!(py, "dascore.utils.attrs", "_is_missing")?;
-    let mut stated: Option<Bound<'py, PyAny>> = None;
-    for p in &patches {
-        let units = p.getattr("attrs")?.getattr("data_units")?;
-        if !missing.call1((&units,))?.is_truthy()? {
-            stated = Some(quantity.call1((units,))?);
-            break;
-        }
-    }
-    if let Some(units) = stated {
-        let want = units.str()?;
-        for p in patches.iter_mut() {
-            let have = quantity.call1((p.getattr("attrs")?.getattr("data_units")?,))?;
-            if !have.str()?.as_any().eq(want.as_any())? {
-                *p = p.call_method1("convert_units", (&units,))?;
-            }
-        }
-    }
+    patches = python!(py, "daso3.core._members", "data_units")?
+        .call1((PyList::new(py, patches)?,))?
+        .extract()?;
     if patches.len() == 1 {
         return placed(patches.remove(0));
     }
@@ -127,8 +108,8 @@ fn loaded<'py>(
     let plan = &planned.plan;
     let dim = &plan.dim;
     let parent = planned.parent.get();
-    let quantity = python!(py, "dascore.units", "get_quantity")?;
     let local = !plan.raw && parent.local();
+    let windows = PyList::new(py, planned.windows.as_deref().unwrap_or(&[]))?;
     let mut patches = vec![];
     let mut learned = learned.into_iter();
     for (k, m) in plan.members[output].iter().enumerate() {
@@ -171,98 +152,17 @@ fn loaded<'py>(
             },
         };
         patch = super::load::exact(py, patch, planned.outer_py(py)?.as_any())?;
-        // a piece is cut on the other dimensions its windows bound, where
-        // its trim does not span what loaded (`_plan_trim_kwargs`)
-        for t in plan.trims(m) {
-            if planned.windows.as_ref().is_some_and(|w| w.contains(&t.dim)) {
-                let ends = trims.get_item(&t.dim)?.expect("a trim of the member");
-                let coord = patch.call_method1("get_coord", (&t.dim,))?;
-                let (lo, hi) = (ends.get_item(0)?, ends.get_item(1)?);
-                if coord.len()? == 0
-                    || (lo.le(coord.call_method0("min")?)? && hi.ge(coord.call_method0("max")?)?)
-                {
-                    continue;
-                }
-                let ranges = PyDict::new(py);
-                ranges.set_item(
-                    &t.dim,
-                    PyTuple::new(py, ends.try_iter()?.collect::<PyResult<Vec<_>>>()?)?,
-                )?;
-                patch = patch.call_method("select", (), Some(&ranges))?;
-            }
-        }
-        // a member without labels on the dimension, which a selection
-        // emptied, loads as it is
-        let labelled = |p: &Bound<'py, PyAny>| -> PyResult<bool> {
-            let coord = coord_map(p)?.call_method1("get", (dim,))?;
-            Ok(!coord.is_none() && coord.len()? > 0)
-        };
-        // a member loaded under a sample or relative selection is cut to
-        // its row's range on the plan's dimension after
-        if local
-            && labelled(&patch)?
-            && let Some(range) = trims.get_item(dim)?
-            && patch.getattr("dims")?.contains(dim)?
-        {
-            let ranges = PyDict::new(py);
-            let ends = range.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-            ranges.set_item(dim, PyTuple::new(py, ends)?)?;
-            // a selection names the window of the member it keeps, an empty
-            // one too
-            patch = patch.call_method("select", (), Some(&ranges))?;
-        }
-        // the member in the unit the plan states
-        if let Some(units) = &m.units {
-            let coord = coord_map(&patch)?.get_item(dim).ok();
-            let current = match coord {
-                Some(c) => c.getattr("units")?,
-                None => none(py),
-            };
-            if !current.is_none()
-                && !quantity
-                    .call1((&current,))?
-                    .eq(quantity.call1((&**units,))?)?
-            {
-                patch = python!(py, "dascore.proc.units", "convert_units")?
-                    .getattr("raw_function")?
-                    .call((&patch,), Some(&kwarg(py, dim, &**units)?))?;
-            }
-        }
-        if let Some((lo, hi)) = window.clone()
-            && labelled(&patch)?
-        {
-            // a number in the plan's units is a quantity; a duration selects
-            // as itself
-            let numeric = matches!(m.lo, End::Num(_));
-            let (lo, hi) = match &m.units {
-                Some(u) if numeric && !u.is_empty() => {
-                    let q = quantity.call1((&**u,))?;
-                    (lo.mul(&q)?, hi.mul(&q)?)
-                }
-                _ => (lo, hi),
-            };
-            let kwargs = PyDict::new(py);
-            kwargs.set_item(dim, PyTuple::new(py, [lo, hi])?)?;
-            // a window on a coordinate off the dimensions cuts what it rides
-            let axis: Option<usize> = match patch.getattr("dims")?.contains(dim)? {
-                true => Some(patch.call_method1("get_axis", (dim,))?.extract()?),
-                false => None,
-            };
-            let length = |p: &Bound<'py, PyAny>| -> PyResult<usize> {
-                axis.map_or(Ok(1), |a| p.getattr("shape")?.get_item(a)?.extract())
-            };
-            let before = length(&patch)?;
-            // the cut, named by the samples it keeps
-            patch = patch.call_method("select", (), Some(&kwargs))?;
-            // a file read the plan's window leaves empty is no patch; one
-            // its selections emptied is an empty patch
-            let file = plan.rows.rows.resolver.value(m.row) == Resolver::File as u8;
-            if before > 0 && length(&patch)? == 0 && file {
-                let msg = "No patch remained after applying load filters; the requested range \
-                           may have trimmed it to nothing.";
-                return Err(dascore(py, "MissingPatchError", msg));
-            }
-        }
+        patch = python!(py, "daso3.core._members", "trimmed")?.call1((
+            patch,
+            dim,
+            &trims,
+            &windows,
+            local,
+            m.units.as_deref(),
+            window,
+            matches!(m.lo, End::Num(_)),
+            plan.rows.rows.resolver.value(m.row) == Resolver::File as u8,
+        ))?;
         patches.push(super::backend::of_the_spool(patch)?);
     }
     super::backend::taken_in(patches)
@@ -306,47 +206,23 @@ pub(super) fn output_coord<'py>(
         };
         managers.push(coords);
     }
-    let coords = match managers.len() {
-        1 => managers.remove(0),
-        _ => {
-            let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
-                .call1((planned.merge_py(py)?,))?;
-            let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
-            // the merge loading the output warns of what it settles
-            kwargs.set_item("warn", false)?;
-            let merged = merged_coord(py, dim, &managers, &kwargs)?;
-            python!(py, "daso3._engine", "get_coord_manager")?.call1((merged,))?
-        }
+    let options = match managers.len() {
+        1 => None,
+        _ => Some(planned.merge_py(py)?),
     };
+    let coords = python!(py, "daso3.core._members", "joined_managers")?.call1((
+        PyList::new(py, managers)?,
+        dim,
+        options,
+    ))?;
     let row = PyDict::new(py);
     if let Some(s) = &planned.plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    let mut coords = python!(py, "dascore.utils.patch_assembly", "on_stretch_grid")?
-        .call1((coords, dim, row))?;
-    let current = coords.getattr("coord_map")?.call_method1("get", (dim,))?;
-    if let Some(grid) = filled
-        && !current.is_none()
-        && !grid.eq(&current)?
-    {
-        // riders of the dimension hold no labels for the filled samples
-        let mut riding = vec![];
-        for item in coords
-            .getattr("dim_map")?
-            .call_method0("items")?
-            .try_iter()?
-        {
-            let (name, dims): (String, Vec<String>) = item?.extract()?;
-            if name != dim && dims.iter().any(|d| d == dim) {
-                riding.push(name);
-            }
-        }
-        coords = coords
-            .call_method1("drop_coords", PyTuple::new(py, riding)?)?
-            .get_item(0)?;
-        coords = coords.call_method("_update_grid", (dim,), Some(&kwarg(py, dim, grid)?))?;
-    }
-    alone(py, coords, projection)
+    python!(py, "daso3.core._members", "finished_coords")?
+        .call1((coords, dim, row, filled, projection))?
+        .extract()
+        .map_err(Into::into)
 }
 
 /// The coordinates with `name` alone where one is named (`_project_manager`);
@@ -356,19 +232,10 @@ fn alone<'py>(
     coords: Bound<'py, PyAny>,
     name: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let Some(name) = name else {
-        return Ok(Some(coords));
-    };
-    let coord = coords.getattr("coord_map")?.call_method1("get", (name,))?;
-    if coord.is_none() {
-        return Ok(None);
-    }
-    let given = PyDict::new(py);
-    given.set_item(name, coord)?;
-    let dims = PyTuple::new(py, [name])?;
-    python!(py, "daso3._engine", "get_coord_manager")?
-        .call1((given, dims))
-        .map(Some)
+    python!(py, "daso3.core._members", "alone")?
+        .call1((coords, name))?
+        .extract()
+        .map_err(Into::into)
 }
 
 /// A patch of output `output`'s coordinates as planning recovers them
@@ -382,14 +249,9 @@ fn recovered<'py>(
     let Some(coords) = output_coord(py, planned, output, projection)? else {
         return Ok(None);
     };
-    let np = numpy(py)?;
-    let zero = np.getattr("float64")?.call1((0,))?;
-    let kwargs = PyDict::new(py);
-    let shape = coords.getattr("shape")?;
-    kwargs.set_item("data", np.getattr("broadcast_to")?.call1((zero, shape))?)?;
-    kwargs.set_item("dims", coords.getattr("dims")?)?;
-    kwargs.set_item("coords", coords)?;
-    crate::patch::new_patch(&kwargs).map(Some)
+    python!(py, "daso3.core._members", "recovered")?
+        .call1((coords,))
+        .map(Some)
 }
 
 /// An output on its stretch's grid, the labels the grid moves joining its
@@ -405,24 +267,5 @@ pub(in crate::spool) fn on_grid<'py>(
     if let Some(s) = &plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    let coords = patch.getattr("coords")?;
-    let placed = python!(py, "dascore.utils.patch_assembly", "_regridded")?.call1((
-        &coords,
-        patch.getattr("attrs")?,
-        dim,
-        &row,
-    ))?;
-    let grid = placed.get_item(0)?;
-    if grid.is(&coords) {
-        return Ok(patch);
-    }
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("data", patch.getattr("_data")?)?;
-    kwargs.set_item("coords", grid)?;
-    kwargs.set_item("attrs", placed.get_item(1)?)?;
-    kwargs.set_item("dims", patch.getattr("dims")?)?;
-    // the same data on other labels, of the backend they were of
-    let out = crate::patch::new_patch(&kwargs)?;
-    out.setattr("_backend", patch.getattr("_backend")?)?;
-    Ok(out)
+    python!(py, "daso3.core._members", "on_grid")?.call1((patch, dim, row))
 }

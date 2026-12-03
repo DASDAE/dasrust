@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use daso3_core::relation::Relation;
 use daso3_core::relation::defs::Bound as End;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::PyTuple;
 
 use super::assembly::output_coord;
 use super::{Planned, Source, State};
@@ -110,24 +110,7 @@ fn snapped<'py>(
     snap: &Bound<'py, PyTuple>,
     coords: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let (names, kwargs) = snap.extract::<(Bound<'py, PyTuple>, Bound<'py, PyDict>)>()?;
-    let dims = coords.getattr("dims")?;
-    let given: Vec<Bound<'py, PyAny>> = match names.is_empty() {
-        true => dims.try_iter()?.collect::<PyResult<_>>()?,
-        false => names.iter().collect(),
-    };
-    let mut held = vec![];
-    for name in given {
-        if dims.contains(&name)? {
-            held.push(name);
-        }
-    }
-    let quiet = python!(py, "dascore.utils.misc", "suppress_warnings")?
-        .call1((py.get_type::<pyo3::exceptions::PyUserWarning>(),))?;
-    let out = crate::py::within(&quiet, |_| {
-        coords.call_method("snap", PyTuple::new(py, held)?, Some(&kwargs))
-    })?;
-    out.get_item(0)
+    python!(py, "daso3.core._members", "snapped")?.call1((snap, coords))
 }
 
 /// Whether a plan's outputs are recovered projected to `projection`: its

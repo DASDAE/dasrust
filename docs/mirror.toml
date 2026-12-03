@@ -464,17 +464,13 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 
 ["crates/daso3-py/src/spool/chunk/assembly.rs"]
 "dascore.io.index.planned.PlanResolver.resolve" = "4cb3df856eeaa56648a99bad1dcf5418"
-"dascore.io.index.planned.PlanResolver._in_plan_units" = "3ef3467120a929fa6129252954595944"
 "dascore.utils.patch_assembly.PatchAssembler._load_trimmed_patch" = "3341c8a19cb2f6528ce02f27961a0691"
-"dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"
 
 ["crates/daso3-py/src/spool/chunk/merge.rs"]
 "dascore.core.spool.Spool.concatenate" = "4f4b5d3252833f9f2895ff76ec0c72dc"
 "dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "6cd47d83e01bd50d0748b26dc69b9c35"
-"dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
 "dascore.utils.patch._concatenate_group" = "7f0562cd9c011dd3c7f5efbe0f6da316"
 "dascore.utils.patch._get_merged_coord" = "e3037ebfad8d74f50e48522daac3583e"
-"dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
 
 ["crates/daso3-py/src/spool/chunk/collapse.rs"]
 "dascore.io.index.planned.collapse_working_df" = "e121c84da7b5066c89e574fb818c0c33"
@@ -865,7 +861,6 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 "dascore.core.spool.Spool.load_coords" = "f01dc5615856c73bc885efab47d91c43"
 "dascore.core.spool.Spool._resolving" = "0c5d368c5c6c34a9ea10a0d370c2b08c"
 "dascore.core.spool._warn_read" = "c3eead4b022f42b2033feb245ea09c53"
-"dascore.core._spool_inventory._fully_open" = "ba4f55ba24719f07367787a2284a5479"
 
 ["crates/daso3-core/src/assemble/mod.rs"]
 "dascore.io.index.planned.PlanResolver._load_member" = "7a8a78ab76fd38aeb10d223c805f1970"
@@ -1265,3 +1260,18 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 "dascore.utils.pd.requested_selector_names" = "500c45634a4f546bb34e0c655d405f8c"
 "dascore.utils.pd.selector_spec_names" = "31321a7476fb3fad5c57b142e15e5747"
 "dascore.utils.pd.drop_selector_names" = "239ea4bda2abe16d44c37eb7da13c64e"
+
+["python/daso3/core/_assembly.py"]
+"dascore.utils.patch_assembly.PatchAssembler._merged_meta" = "6cd47d83e01bd50d0748b26dc69b9c35"
+"dascore.utils.patch.concatenate_planned" = "587881d0637adef67ed98d142ff69a22"
+"dascore.utils.patch._concatenate_group" = "7f0562cd9c011dd3c7f5efbe0f6da316"
+"dascore.utils.patch._lowest_units" = "186d02f86fcfbe1b198d1a767a850dc5"
+
+["python/daso3/core/_members.py"]
+"dascore.io.index.planned.PlanResolver.resolve" = "4cb3df856eeaa56648a99bad1dcf5418"
+"dascore.utils.patch_assembly.PatchAssembler._load_trimmed_patch" = "3341c8a19cb2f6528ce02f27961a0691"
+"dascore.core.spool.Spool._read_coord" = "d56466fc186c96e10b989891ad4636a7"
+"dascore.core.spool.Spool._resolving" = "0c5d368c5c6c34a9ea10a0d370c2b08c"
+"dascore.core._spool_inventory._fully_open" = "ba4f55ba24719f07367787a2284a5479"
+"dascore.io.index.planned.PlanResolver._in_plan_units" = "3ef3467120a929fa6129252954595944"
+"dascore.utils.patch_assembly._as_plan_units" = "4921943d580d2faa44f9c92477cae98a"

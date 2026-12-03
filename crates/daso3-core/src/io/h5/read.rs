@@ -87,6 +87,41 @@ pub fn stored_window(
     read_window(file, ds, info, windows, out, false)
 }
 
+/// Whether any requested point of a one-dimensional dataset needs the whole
+/// dataset, including fill values for unwritten chunks.
+pub fn points_need_whole(
+    file: &File,
+    ds: &Dataset,
+    info: &DsInfo,
+    positions: &[usize],
+) -> Result<bool> {
+    if info.layout.is_some() {
+        return Ok(false);
+    }
+    let Some(chunking) = info.stored.as_ref().and_then(Stored::chunking) else {
+        return Ok(true);
+    };
+    let width = chunking.dims.first().copied().unwrap_or(0) as u64;
+    if info.shape.len() != 1 || width == 0 {
+        return Err(Decline::new("invalid point-read chunks"));
+    }
+    let chunks = info
+        .chunked
+        .index(|| layout::chunks(file, ds, chunking))
+        .ok_or_else(|| Decline::new("a chunk index"))?;
+    Ok(positions.iter().any(|&at| {
+        chunks
+            .iter()
+            .filter(|c| {
+                c.offsets
+                    .first()
+                    .is_some_and(|&start| start <= at as u64 && at as u64 - start < width)
+            })
+            .count()
+            != 1
+    }))
+}
+
 fn read_window(
     file: &File,
     ds: &Dataset,

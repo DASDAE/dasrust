@@ -16,7 +16,7 @@ use crate::coords::Coord;
 use crate::coords::build::{self, Step};
 use crate::coords::index::{self, Slice};
 use crate::coords::stored::{self, Ask, Decode};
-use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read, values};
+use crate::io::h5::{Attrs, Decline, Elem, File, Obj, Result, Value, declined, read};
 use crate::manager::CoordManager;
 use crate::values::{Column, CoordDType, Num, Store, TimeTy, TimeUnit};
 
@@ -310,26 +310,38 @@ fn distance(acq: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
     )?)
 }
 
-/// A time array's first sample.
-fn first(obj: &Obj) -> Result<i64> {
+/// Read only the labels needed to judge a grid, using the existing window reader.
+fn sampled_labels(
+    file: &File,
+    obj: &Obj,
+    positions: &[usize],
+    whole: &mut Option<Column>,
+) -> Result<Column> {
     let (ds, info) = obj.dataset().ok_or_else(|| Decline::new("a group"))?;
     let Elem::Num(num, big) = info.elem else {
-        return declined("times of another type");
+        return declined("labels of another type");
     };
-    let raw = ds.read_raw_bytes()?;
-    let Some(x) = values::decode(&raw[..num.size().min(raw.len())], num, big)
-        .first()
-        .copied()
-    else {
-        return declined("an empty time array");
-    };
-    x.int_value()
-        .and_then(|v| i64::try_from(v).ok())
-        .ok_or_else(|| Decline::new("a first time that is not an integer"))
+    if info.shape.len() != 1 {
+        return declined("labels that are not one-dimensional");
+    }
+    if whole.is_some() || read::points_need_whole(file, ds, info, positions)? {
+        return Ok(labels(obj, whole)?.take(positions));
+    }
+    let mut bytes = vec![0; positions.len() * num.size()];
+    for (&at, out) in positions.iter().zip(bytes.chunks_exact_mut(num.size())) {
+        read::stored_window(file, ds, info, &[(at as u64, at as u64 + 1)], out)?;
+    }
+    Store::new(num.dtype(), big, vec![positions.len()], bytes)
+        .column()
+        .cloned()
+        .ok_or_else(|| Decline::new("labels not read"))
 }
 
 /// The labels of a 1-D dataset of numbers.
-fn labels(obj: &Obj) -> Result<Column> {
+fn labels(obj: &Obj, whole: &mut Option<Column>) -> Result<Column> {
+    if let Some(labels) = whole {
+        return Ok(labels.clone());
+    }
     let (ds, info) = obj.dataset().ok_or_else(|| Decline::new("a group"))?;
     let Elem::Num(num, big) = info.elem else {
         return declined("labels of another type");
@@ -339,10 +351,12 @@ fn labels(obj: &Obj) -> Result<Column> {
     }
     let bytes = ds.read_raw_bytes()?;
     let store = Store::new(num.dtype(), big, vec![info.shape[0] as usize], bytes);
-    store
+    let labels = store
         .column()
         .cloned()
-        .ok_or_else(|| Decline::new("labels not read"))
+        .ok_or_else(|| Decline::new("labels not read"))?;
+    *whole = Some(labels.clone());
+    Ok(labels)
 }
 
 /// `_part_time(attrs, name)`.
@@ -351,7 +365,7 @@ fn part_time(attrs: &Attrs, name: &str) -> Result<i64> {
 }
 
 /// The unit of a time array (`_time_unit`).
-fn time_unit(obj: &Obj) -> Result<TimeUnit> {
+fn time_unit(obj: &Obj, labels: &Column) -> Result<TimeUnit> {
     let uom = match obj.attrs.get("Uom") {
         None => String::new(),
         Some(v) => str_of(v)?,
@@ -369,7 +383,11 @@ fn time_unit(obj: &Obj) -> Result<TimeUnit> {
         return declined("a start time spelled otherwise");
     };
     let start_us = start.div_euclid(1000) as f64;
-    let first = first(obj)? as f64;
+    let first = labels
+        .get(0)
+        .int_value()
+        .and_then(|v| i64::try_from(v).ok())
+        .ok_or_else(|| Decline::new("a first time that is not an integer"))? as f64;
     Ok(
         if (first / 1000.0 - start_us).abs() < (first - start_us).abs() {
             TimeUnit::Ns
@@ -394,7 +412,6 @@ fn time(file: &File, node: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
     if info.shape.first().copied().unwrap_or(0) == 0 {
         return declined("an empty time array");
     }
-    let unit = time_unit(&array)?;
     let mut stated = None;
     if ctx.snap.names("time") {
         let rate = match node.attrs.get("OutputDataRate") {
@@ -408,10 +425,20 @@ fn time(file: &File, node: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
             stated = Some((Num::Time(start, TimeTy::ns(false)), step));
         }
     }
-    let labels = labels(&array)?;
+    let count = info.shape[0] as usize;
+    let snap = ctx.snap.names("time");
+    let mut whole = None;
+    let samples = if snap {
+        let positions = stored::checked_at(count, stated.is_none());
+        sampled_labels(file, &array, &positions, &mut whole)?
+    } else {
+        labels(&array, &mut whole)?
+    };
+    // The grid check and unit inference use the same first label.
+    let unit = time_unit(&array, &samples)?;
     let units = (ctx.units)("s")?;
     let ask = Ask {
-        snap: ctx.snap.names("time"),
+        snap,
         decode: Decode::Ticks(unit),
         stated,
         count: None,
@@ -420,7 +447,21 @@ fn time(file: &File, node: &Obj, ctx: &mut Ctx<'_>) -> Result<Coord> {
         max_shift_text: ctx.max_shift_text.clone(),
         limit: ctx.limit,
     };
-    let out = stored::stored_coord(&labels, &ask)
+    if ask.snap {
+        match stored::sampled_coord(&samples, count, &ask) {
+            Some(Ok(coord)) => return Ok(coord),
+            Some(Err(reason)) => {
+                ctx.kept.push(("time".into(), reason));
+                let values = ask
+                    .decode
+                    .apply(&labels(&array, &mut whole)?)
+                    .ok_or_else(|| Decline::new("time labels not decoded"))?;
+                return Ok(build::labelled(&values, ask.units, ask.limit)?);
+            }
+            None => return declined("time labels not read natively"),
+        }
+    }
+    let out = stored::stored_coord(&samples, &ask)
         .ok_or_else(|| Decline::new("time labels not read natively"))?;
     if let Some(kept) = out.kept {
         ctx.kept.push(("time".into(), kept));

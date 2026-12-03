@@ -97,6 +97,29 @@ def sac() -> dict[str, Path]:
     return {"dascore": root, "daso3": linked(root, "sac50-daso3")}
 
 
+def prodml_chunked() -> dict[str, Path]:
+    """194 small acquisitions with sixty uncompressed chunks of time labels."""
+    import dascore  # noqa: PLC0415
+    import h5py  # noqa: PLC0415
+
+    key = "prodml-chunked194"
+    root = DATA / key
+    if not made(key).exists():
+        shutil.rmtree(root, ignore_errors=True)
+        root.mkdir(parents=True)
+        base = dascore.get_example_patch(shape=(2, 60_000))
+        time = base.get_coord("time")
+        encoding = {"time": {"chunksizes": (1000,)}}
+        for i in range(194):
+            path = root / f"f_{i:03d}.h5"
+            patch = base.update_coords(time_min=time.min() + i * time.step * 60_000)
+            dascore.write(patch, path, "PRODML", file_version="2.1", encoding=encoding)
+            with h5py.File(path, "a") as h5:
+                h5["Acquisition"].attrs["schemaVersion"] = "2.0"
+        made(key).touch()
+    return {"dascore": root, "daso3": linked(root, key + "-daso3")}
+
+
 def registry(name: str) -> dict[str, Path]:
     """A directory of the format's registry files, per library, unindexed."""
     from dascore.utils.downloader import fetch  # noqa: PLC0415

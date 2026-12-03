@@ -743,4 +743,7 @@ ROWS = (
     ),
     *_reader_rows("SAC", formats.sac, formats.SAC_COUNT),
     _fresh_index("mixed-format directory fresh index", formats.mixed),
+    _fresh_index("DASDAE directory fresh index", formats.dasdae),
+    _fresh_index("PRODML directory fresh index", _registry("PRODML")),
+    _fresh_index("PRODML chunked time fresh index", formats.prodml_chunked),
 )

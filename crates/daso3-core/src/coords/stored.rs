@@ -18,7 +18,7 @@ use crate::values::{Column, DType, FloatTy, Frac, IntTy, Num, NumTy, TimeTy, Tim
 
 /// The positions of the labels a grid is checked against, ascending: the
 /// ends, and the quartiles where the grid spans them (`_checked_positions`).
-fn checked_at(count: usize, quartiles: bool) -> Vec<usize> {
+pub fn checked_at(count: usize, quartiles: bool) -> Vec<usize> {
     let mut out = vec![0, count - 1];
     if quartiles {
         out.extend([count / 4, count / 2, (3 * count) / 4]);
@@ -294,8 +294,23 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
     }
     let positions = checked_at(count, ask.stated.is_none());
     let stored = labels.take(&positions);
-    let values = widened(&ask.decode.apply(&stored)?)?;
-    let resolution = resolution_of(&stored, ask.decode)?;
+    match sampled_coord(&stored, count, ask)? {
+        Ok(coord) => Some(Labelled { coord, kept: None }),
+        Err(reason) => exact(Some(reason)),
+    }
+}
+
+/// Judge only the labels at `checked_at(count, ask.stated.is_none())`.
+/// A rejected grid returns its reason so the reader can fetch all labels.
+pub fn sampled_coord(
+    stored: &Column,
+    count: usize,
+    ask: &Ask,
+) -> Option<std::result::Result<Coord, String>> {
+    let positions = checked_at(count, ask.stated.is_none());
+    assert_eq!(stored.len(), positions.len());
+    let values = widened(&ask.decode.apply(stored)?)?;
+    let resolution = resolution_of(stored, ask.decode)?;
     let time = matches!(values.dtype(), DType::Time(_));
     let mut kept = None;
     if let DType::Int(IntTy::U64) = values.dtype()
@@ -318,7 +333,7 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
             let start = values.get(0);
             if count == 1 {
                 let coord = build::labelled(&values, ask.units.clone(), ask.limit).ok()?;
-                return Some(Labelled { coord, kept: None });
+                return Some(Ok(coord));
             }
             if start.is_null() || last.is_null() {
                 kept = Some("end in missing values".to_string());
@@ -352,11 +367,11 @@ pub fn stored_coord(labels: &Column, ask: &Ask) -> Option<Labelled> {
             kept = Some(off_grid(shift, how, &ask.max_shift_text));
         }
     }
-    if kept.is_some() {
-        return exact(kept);
+    if let Some(reason) = kept {
+        return Some(Err(reason));
     }
     let coord = build::sampled(start, step, count, ask.units.clone()).ok()?;
-    Some(Labelled { coord, kept: None })
+    Some(Ok(coord))
 }
 
 /// Why labels `shift` steps off a grid stay as stored (`_off_grid_reason`).

@@ -348,7 +348,7 @@ mod tests {
         let dir = crate::tempdir::Dir::new("sac-footer");
         let mut raw = vec![0u8; 632];
         raw[..4].copy_from_slice(&0.5f32.to_le_bytes());
-        for word in raw[280..440].chunks_exact_mut(4) {
+        for word in raw[280..440].as_chunks_mut::<4>().0 {
             word.copy_from_slice(&(-12345i32).to_le_bytes());
         }
         for (index, value) in [(6, 7i32), (9, 3), (15, 1), (35, 1)] {

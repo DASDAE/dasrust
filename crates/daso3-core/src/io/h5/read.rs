@@ -411,6 +411,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unfiltered_chunks_with_implicit_sizes_read_allocated_windows() {
+        let file = super::super::layout_fixture();
+        let expected: Vec<u8> = [0i16, 1, 2, 5, 6, 7]
+            .into_iter()
+            .flat_map(i16::to_ne_bytes)
+            .collect();
+        for name in ["partial", "cases/extensible"] {
+            let obj = file.obj(name).unwrap().unwrap();
+            let (ds, info) = obj.dataset().unwrap();
+            let mut out = [0u8; 12];
+            window(&file, ds, info, &[(0, 2), (0, 3)], &mut out).unwrap();
+            assert_eq!(out.as_slice(), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn unwritten_datasets_past_the_file_decline() {
         // two 256 MiB datasets in a 2 KB file, neither written: a window of
         // either is declined, not taken from the whole made in memory

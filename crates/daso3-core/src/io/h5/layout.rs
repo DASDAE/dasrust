@@ -177,13 +177,21 @@ pub fn chunks(file: &File, ds: &Dataset, chunking: Chunking<'_>) -> Option<Vec<C
             .ok()?
         }
     };
+    // Unfiltered modern indexes omit stored sizes; the chunk's dimensions
+    // and element width give that size without reading its samples.
+    let implied_size = dims
+        .iter()
+        .take(ndim)
+        .try_fold(ds.raw_element_size().ok()? as u64, |size, &dim| {
+            size.checked_mul(u64::from(dim))
+        })?;
     let mut out: Vec<Chunk> = entries
         .into_iter()
         .filter(|e| e.offsets.iter().zip(shape).all(|(o, n)| o < n))
         .map(|e| Chunk {
             offsets: e.offsets,
             address: e.address,
-            size: e.size,
+            size: if e.size == 0 { implied_size } else { e.size },
             mask: e.filter_mask,
         })
         .collect();

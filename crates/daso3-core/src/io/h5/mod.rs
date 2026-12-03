@@ -79,6 +79,15 @@ fn too_large() -> Decline {
 }
 
 #[cfg(test)]
+pub(crate) fn layout_fixture() -> File {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/h5_layouts.h5"
+    );
+    File::open(std::path::Path::new(path)).unwrap().unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

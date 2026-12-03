@@ -61,7 +61,7 @@ fn cmp_int_real(i: i64, r: f64) -> Ordering {
     match i.cmp(&t) {
         Ordering::Equal => (0.0f64)
             .partial_cmp(&(r - r.trunc()))
-            .map_or(Ordering::Equal, |o| o),
+            .unwrap_or(Ordering::Equal),
         other => other,
     }
 }

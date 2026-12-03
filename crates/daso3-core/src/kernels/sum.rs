@@ -20,7 +20,7 @@ pub fn pairwise<T: Sample>(values: &[T]) -> T {
         let mut r = [T::zero(); 8];
         r.copy_from_slice(&values[..8]);
         let whole = n - n % 8;
-        for chunk in values[8..whole].chunks_exact(8) {
+        for chunk in values[8..whole].as_chunks::<8>().0 {
             for (acc, &x) in r.iter_mut().zip(chunk) {
                 *acc = *acc + x;
             }

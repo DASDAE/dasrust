@@ -324,14 +324,14 @@ fn scaled(
     match dtype.dtype {
         DType::Float(FloatTy::F32) => {
             let s = scale as f32;
-            for slot in out.chunks_exact_mut(4) {
-                let x = f32::from_ne_bytes(slot.try_into().expect("four bytes"));
+            for slot in out.as_chunks_mut::<4>().0 {
+                let x = f32::from_ne_bytes(*slot);
                 slot.copy_from_slice(&(x * s).to_ne_bytes());
             }
         }
         _ => {
-            for slot in out.chunks_exact_mut(8) {
-                let x = f64::from_ne_bytes(slot.try_into().expect("eight bytes"));
+            for slot in out.as_chunks_mut::<8>().0 {
+                let x = f64::from_ne_bytes(*slot);
                 slot.copy_from_slice(&(x * scale).to_ne_bytes());
             }
         }
@@ -388,8 +388,10 @@ mod tests {
         let mut out = vec![0u8; 12];
         scaled(&raw, &int16, &float32, 0.5, &mut out).unwrap();
         let got: Vec<f32> = out
-            .chunks_exact(4)
-            .map(|c| f32::from_ne_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| f32::from_ne_bytes(c))
             .collect();
         assert_eq!(got, [0.5, -1.0, 1.5]);
         // a buffer of another size is declined, nothing written

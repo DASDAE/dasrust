@@ -42,12 +42,12 @@ impl Laid {
         let (mut start, mut extent) = (self.start.into_iter(), self.extent.into_iter());
         let mut place: Vec<Ints> = Vec::with_capacity(FIELDS * ndim);
         for field in 0..FIELDS {
-            for a in 0..ndim {
+            for (a, &width) in self.widths.iter().enumerate() {
                 place.push(match field {
                     OUT_START if a == axis => Ints::of(&ends[..count]),
                     OUT_STOP if a == axis => Ints::of(&ends[1..]),
                     OUT_START => Ints::same(0),
-                    OUT_STOP => Ints::same(self.widths[a]),
+                    OUT_STOP => Ints::same(width),
                     SRC_AXIS => Ints::same(a as i64),
                     SRC_START => start.next().expect("a start per axis"),
                     SRC_EXTENT => extent.next().expect("an extent per axis"),

@@ -30,7 +30,7 @@ pub(super) fn written<'py>(
     dtype: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     let bytes = PyByteArray::new_with(py, values.len() * 8, |buffer| {
-        for (slot, value) in buffer.chunks_exact_mut(8).zip(values) {
+        for (slot, value) in buffer.as_chunks_mut::<8>().0.iter_mut().zip(values) {
             slot.copy_from_slice(&value);
         }
         Ok(())

@@ -108,8 +108,10 @@ fn store_taken(store: &Store, flat: &[usize], shape: Vec<usize>) -> Store {
     }
     if let DType::Str(_) = store.dtype {
         let used = out
-            .chunks_exact(4)
-            .rposition(|c| c != [0; 4])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .rposition(|c| *c != [0; 4])
             .map_or(1, |i| i + 1);
         out.truncate(4 * used);
         out.resize(4 * used, 0);

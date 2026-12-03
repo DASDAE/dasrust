@@ -150,14 +150,14 @@ fn passes<T: Sample>(sections: &[[T; 5]], start: Option<&[[T; 2]]>, buffer: &mut
             buffer[at..at + LANES].try_into().expect("a row")
         };
         let mut state = states(sections.len(), start, row(buffer, 0));
-        for row in buffer.chunks_exact_mut(LANES) {
-            step(sections, &mut state, row.try_into().expect("a row"));
+        for row in buffer.as_chunks_mut::<LANES>().0 {
+            step(sections, &mut state, row);
         }
         if start.is_some() {
             let last = row(buffer, buffer.len() - LANES);
             let mut state = states(sections.len(), start, last);
-            for row in buffer.chunks_exact_mut(LANES).rev() {
-                step(sections, &mut state, row.try_into().expect("a row"));
+            for row in buffer.as_chunks_mut::<LANES>().0.iter_mut().rev() {
+                step(sections, &mut state, row);
             }
         }
     }

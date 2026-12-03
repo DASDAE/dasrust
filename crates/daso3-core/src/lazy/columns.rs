@@ -209,10 +209,12 @@ impl Texts {
         if hex {
             return Texts::Hex(
                 bytes
-                    .chunks_exact(32)
+                    .as_chunks::<32>()
+                    .0
+                    .iter()
                     .map(|digest| {
                         let mut out = [0u8; 16];
-                        for (o, pair) in out.iter_mut().zip(digest.chunks_exact(2)) {
+                        for (o, pair) in out.iter_mut().zip(digest.as_chunks::<2>().0) {
                             *o = nibble(pair[0]) << 4 | nibble(pair[1]);
                         }
                         out

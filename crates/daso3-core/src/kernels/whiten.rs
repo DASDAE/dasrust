@@ -185,9 +185,9 @@ impl<T: Sample + FftNum> Lane<T> {
         let length = window as f64;
         let mut top = T::zero();
         self.smooth[0] = T::narrow(sum / length);
-        for l in 1..bins {
+        for (l, smooth) in self.smooth[..bins].iter_mut().enumerate().skip(1) {
             sum += at(l + window - 1) - at(l - 1);
-            self.smooth[l] = T::narrow(sum / length);
+            *smooth = T::narrow(sum / length);
         }
         for s in &self.smooth {
             top = top.max(*s);

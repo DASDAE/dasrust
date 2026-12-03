@@ -198,7 +198,7 @@ impl Block {
     /// before ends: the axis binary searches run along.
     pub fn concat_axis(&self) -> Option<usize> {
         if self.len() < 2 {
-            return Some(0).filter(|_| self.ndim() > 0);
+            return (self.ndim() > 0).then_some(0);
         }
         (0..self.ndim())
             .find(|&a| (1..self.len()).all(|m| self.out_start(m)[a] >= self.out_stop(m - 1)[a]))

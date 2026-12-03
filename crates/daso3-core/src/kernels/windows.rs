@@ -307,10 +307,8 @@ fn whole<T: Sample, const MAX: bool>(
 #[inline(always)]
 fn extreme_of<T: Sample, const MAX: bool>(window: &[T]) -> T {
     let mut held = [window[0]; HELD];
-    let blocks = window.chunks_exact(HELD);
-    let rest = blocks.remainder();
+    let (blocks, rest) = window.as_chunks::<HELD>();
     for block in blocks {
-        let block: &[T; HELD] = block.try_into().expect("a whole block");
         for k in 0..HELD {
             held[k] = picked::<T, MAX>(held[k], block[k]);
         }

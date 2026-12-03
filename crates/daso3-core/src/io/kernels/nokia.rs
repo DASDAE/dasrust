@@ -96,7 +96,7 @@ fn spans(attrs: &Attrs, channels: u64, dx: f64) -> Result<Vec<Span>> {
     if dx == 0.0 && !pairs.is_empty() {
         return declined("a division Python refuses");
     }
-    for pair in pairs.chunks_exact(2) {
+    for pair in pairs.as_chunks::<2>().0 {
         let first = (pair[0] / dx).trunc();
         let last = (pair[1] / dx).trunc();
         if !first.is_finite() || !last.is_finite() || first.abs() >= 1e18 || last.abs() >= 1e18 {

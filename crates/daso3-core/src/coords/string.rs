@@ -74,8 +74,7 @@ impl StringCoord {
                 .bytes()
                 .chunks_exact(width)
                 .map(|c| {
-                    let points = c.chunks_exact(4).map(|p| {
-                        let b: [u8; 4] = p.try_into().expect("4 bytes");
+                    let points = c.as_chunks::<4>().0.iter().map(|&b| {
                         if store.big_endian {
                             u32::from_be_bytes(b)
                         } else {

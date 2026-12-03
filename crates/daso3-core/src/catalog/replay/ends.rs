@@ -64,9 +64,9 @@ impl Snapshot {
             if !state.shows(col) {
                 continue;
             }
-            for i in 0..state.len() {
+            for (i, &at) in state.at.iter().enumerate() {
                 if col.held(i) {
-                    ends.insert((c, state.at[i]), (col.lo.get(i), col.hi.get(i)));
+                    ends.insert((c, at), (col.lo.get(i), col.hi.get(i)));
                 }
             }
         }

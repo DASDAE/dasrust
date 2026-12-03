@@ -632,11 +632,11 @@ fn segments(
         let mut count =
             ((seconds(&high) - seconds(&low)) / seconds(&step).abs()).round_ties_even() as i64 + 1;
         let (mut low, mut high) = (low, high);
-        if let Some(prev) = out.last()
-            && prev.step.as_ref() == Some(&step)
-        {
-            let (pmin, pmax) = (prev.min.clone(), prev.max.clone());
-            let continues = match (&low, &high, &pmin, &pmax, &step) {
+        if let Some(prev) = out.pop_if(|prev| {
+            if prev.step.as_ref() != Some(&step) {
+                return false;
+            }
+            match (&low, &high, &prev.min, &prev.max, &step) {
                 (
                     Bound::Ticks(l),
                     Bound::Ticks(h),
@@ -664,13 +664,11 @@ fn segments(
                     }
                 }
                 _ => false,
-            };
-            if continues {
-                let prev = out.pop().expect("a run");
-                count += prev.count;
-                low = min_bound(&low, prev.min.as_ref().expect("a min"));
-                high = max_bound(&high, prev.max.as_ref().expect("a max"));
             }
+        }) {
+            count += prev.count;
+            low = min_bound(&low, prev.min.as_ref().expect("a min"));
+            high = max_bound(&high, prev.max.as_ref().expect("a max"));
         }
         out.push(RunRow {
             count,

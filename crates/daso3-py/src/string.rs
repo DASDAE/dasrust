@@ -102,7 +102,7 @@ impl StringCoord {
         };
         if pattern
             .iter()
-            .any(|&c| [b'*', b'?', b'['].map(u32::from).contains(&c))
+            .any(|&c| (*b"*?[").map(u32::from).contains(&c))
         {
             // a list of bools, as dascore builds it: no labels make a float array
             let glob = Glob::of(&pattern);
@@ -151,8 +151,12 @@ fn points(text: &Bound<'_, PyString>) -> PyResult<Vec<u32>> {
     }
     let wide = text.call_method1("encode", ("utf-32-le", "surrogatepass"))?;
     let bytes = wide.cast::<PyBytes>()?.as_bytes();
-    let point = |b: &[u8]| u32::from_le_bytes(b.try_into().expect("4 bytes"));
-    Ok(bytes.chunks_exact(4).map(point).collect())
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&b| u32::from_le_bytes(b))
+        .collect())
 }
 
 /// A Python string as a label is held: its UTF-8, a lone surrogate's too.

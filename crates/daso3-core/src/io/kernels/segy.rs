@@ -619,8 +619,8 @@ fn placed(
             let column = &mut held[start..start + length];
             bytes::to_native(column, item, traces.order);
             if traces.format == Format::Ibm {
-                for sample in column.chunks_exact_mut(4) {
-                    let bits = u32::from_ne_bytes(sample.try_into().expect("4 bytes"));
+                for sample in column.as_chunks_mut::<4>().0 {
+                    let bits = u32::from_ne_bytes(*sample);
                     sample.copy_from_slice(&ibm_to_ieee(bits).to_ne_bytes());
                 }
             }
@@ -738,8 +738,10 @@ mod tests {
             let mut out = vec![0u8; (n * m * 4) as usize];
             placed(&file, &traces, (rows.0, n), (cols.0, m), &mut out, span).unwrap();
             let got: Vec<f32> = out
-                .chunks_exact(4)
-                .map(|b| f32::from_ne_bytes(b.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&b| f32::from_ne_bytes(b))
                 .collect();
             let want: Vec<f32> = (rows.0..rows.1)
                 .flat_map(|r| (cols.0..cols.1).map(move |t| (t * 1000 + r) as f32))

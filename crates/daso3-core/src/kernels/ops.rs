@@ -1000,10 +1000,8 @@ impl Extreme {
         #[inline(always)]
         fn run<T: Sample, const MAX: bool>(start: T, values: &[T]) -> T {
             let mut acc = [start; RUNNING];
-            let blocks = values.chunks_exact(RUNNING);
-            let rest = blocks.remainder();
+            let (blocks, rest) = values.as_chunks::<RUNNING>();
             for block in blocks {
-                let block: &[T; RUNNING] = block.try_into().expect("a whole block");
                 for k in 0..RUNNING {
                     acc[k] = picked::<T, MAX>(acc[k], block[k]);
                 }
@@ -1144,8 +1142,7 @@ pub(super) fn largest_magnitude<T: Sample>(lane: ArrayView1<'_, T>) -> T {
             .fold(T::zero(), |a, v| picked::<T, true>(a, v.abs()));
     };
     let mut acc = [T::zero(); 16];
-    let blocks = values.chunks_exact(16);
-    let rest = blocks.remainder();
+    let (blocks, rest) = values.as_chunks::<16>();
     for block in blocks {
         for (a, v) in acc.iter_mut().zip(block) {
             *a = picked::<T, true>(*a, v.abs());

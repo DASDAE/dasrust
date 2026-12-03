@@ -272,8 +272,7 @@ impl<T: Sample, const MAX: bool> Form<T> for WholeExtremes<T, MAX> {
 #[inline(always)]
 fn each_row<T: Sample>(acc: &mut [T], rows: &[&[T]], join: impl Fn(T, T) -> T) {
     let n = acc.len();
-    let fours = rows.chunks_exact(4);
-    let rest = fours.remainder();
+    let (fours, rest) = rows.as_chunks::<4>();
     for four in fours {
         let [a, b, c, d] = [four[0], four[1], four[2], four[3]].map(|r| &r[..n]);
         for k in 0..n {

@@ -58,7 +58,13 @@ mod tests {
 
     #[test]
     fn no_step_or_a_descending_one_moves() {
-        let ok = [Bound::Num(1.0), Bound::Ticks(5)];
+        let ok = [
+            Bound::Num(1.0),
+            Bound::Num(0.0),
+            Bound::Num(-0.0),
+            Bound::Ticks(5),
+            Bound::Ticks(0),
+        ];
         let not = [Bound::Num(-1.0), Bound::Num(f64::NAN), Bound::Ticks(-5)];
         assert!(
             ok.iter()

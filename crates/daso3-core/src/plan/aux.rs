@@ -515,3 +515,394 @@ pub fn aux(
     }
     (out, refused)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_keep_zero_but_not_nan() {
+        let values = Bounds::Num(Float64Array::from(vec![Some(0.0), Some(f64::NAN), None]));
+        assert_eq!(bound(&values, 0), Some(Bound::Num(0.0)));
+        assert_eq!(bound(&values, 1), None);
+        assert_eq!(bound(&values, 2), None);
+    }
+
+    #[test]
+    fn extrema_ignore_absent_bounds() {
+        let (low, high) = (Some(Bound::Num(-2.0)), Some(Bound::Num(5.0)));
+        assert_eq!(extreme(low.clone(), high.clone(), true), Some(low.clone()));
+        assert_eq!(extreme(high.clone(), low.clone(), false), Some(high));
+        assert_eq!(extreme(None, low.clone(), true), Some(low.clone()));
+        assert_eq!(extreme(low, None, false), Some(Some(Bound::Num(-2.0))));
+        assert_eq!(extreme(None, None, true), Some(None));
+        assert_eq!(
+            extreme(Some(Bound::Num(0.0)), Some(Bound::Ticks(0)), true),
+            None
+        );
+    }
+
+    fn fed(row: usize) -> Fed {
+        Fed {
+            row,
+            window: None,
+            units: None,
+            modified: false,
+            ranged: false,
+        }
+    }
+
+    fn riders() -> Relation {
+        use crate::relation::codec::tests::numeric;
+        use crate::relation::strings;
+        let mut rel = numeric(&[
+            (
+                1,
+                0,
+                &[
+                    ("x", 0.0, 4.0, 1.0, 5),
+                    ("z", 0.0, 0.0, 1.0, 1),
+                    ("rider", 10.0, 18.0, 2.0, 5),
+                    ("_private", 7.0, 7.0, 0.0, 1),
+                ],
+            ),
+            (2, 1, &[("x", 0.0, 4.0, 1.0, 5), ("z", 0.0, 0.0, 1.0, 1)]),
+        ]);
+        rel.rows.dims = strings([Some("x,z"), Some("x,z")]);
+        rel.coords
+            .iter_mut()
+            .find(|c| &*c.name == "rider")
+            .unwrap()
+            .dims = strings([Some("x"), None]);
+        rel
+    }
+
+    #[test]
+    fn riders_keep_their_envelope_without_private_coordinates() {
+        let rel = riders();
+        assert!(column(&rel, &[Family::Num], "rider", 0).is_some());
+        assert!(column(&rel, &[Family::Num], "rider", 1).is_none());
+        assert!(column(&rel, &[Family::Time], "rider", 0).is_none());
+        let outputs = vec![
+            (Some(Arc::from("x,z")), vec![fed(0)]),
+            (Some(Arc::from("x,z")), vec![fed(1)]),
+        ];
+        let (held, refused) = aux(
+            &rel,
+            &outputs,
+            "x",
+            &HashSet::new(),
+            (false, Conflict::Raise),
+            None,
+        );
+        assert!(refused.is_none());
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].len(), 1);
+        assert_eq!(&*held[0][0].name, "rider");
+        assert_eq!(&*held[0][0].dims, "x");
+        let def = &held[0][0].def;
+        assert_eq!(def.min, Some(Bound::Num(10.0)));
+        assert_eq!(def.max, Some(Bound::Num(18.0)));
+        assert_eq!(def.step, Some(Bound::Num(2.0)));
+        assert_eq!(def.len, Some(5));
+        assert!(def.data_id().is_none());
+        assert!(held[1].is_empty());
+    }
+
+    fn rider_def() -> Def {
+        let rel = riders();
+        let c = column(&rel, &[Family::Num], "rider", 0).unwrap();
+        let mut def = rel.defs.get(c.def.value(0)).clone();
+        def.key = Arc::from("fp:rider");
+        def
+    }
+
+    fn with_riders(states: Vec<(usize, &str, Def)>) -> Relation {
+        let mut rel = riders();
+        rel.coords.retain(|c| &*c.name != "rider");
+        for family in [Family::Num, Family::Time, Family::Dur] {
+            let mut codes = vec![None; rel.len()];
+            let mut dims = vec![None; rel.len()];
+            let mut dtypes = vec![None; rel.len()];
+            for (row, on, def) in states.iter().filter(|s| s.2.family == family) {
+                codes[*row] = Some(Arc::make_mut(&mut rel.defs).code(def.clone()));
+                dims[*row] = Some(Arc::from(*on));
+                dtypes[*row] = def.dtype.clone();
+            }
+            if codes.iter().any(Option::is_some) {
+                rel.coords.push(CoordCol::of_defs(
+                    Arc::from("rider"),
+                    family,
+                    codes,
+                    dims,
+                    dtypes,
+                    &rel.defs,
+                ));
+            }
+        }
+        rel
+    }
+
+    fn described(
+        rel: &Relation,
+        members: Vec<Fed>,
+        dim: &str,
+        trimmed: &[&str],
+        mode: (bool, Conflict),
+    ) -> Vec<Held> {
+        let outputs = [(Some(Arc::from("x,z")), members)];
+        let trimmed = trimmed.iter().map(|s| String::from(*s)).collect();
+        let (mut held, refused) = aux(rel, &outputs, dim, &trimmed, mode, None);
+        assert!(refused.is_none());
+        held.pop().unwrap()
+    }
+
+    #[test]
+    fn identity_survives_only_unchanged_rider_values() {
+        let rel = with_riders(vec![(0, "x", rider_def())]);
+        let mode = (false, Conflict::Raise);
+        let whole = described(&rel, vec![fed(0)], "x", &[], mode);
+        assert_eq!(whole[0].def.data_id(), Some("rider"));
+        assert_eq!(whole[0].def.step, Some(Bound::Num(2.0)));
+        for (modified, trimmed, window) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut member = fed(0);
+            member.modified = modified;
+            member.window = window.then_some((Bound::Num(1.0), Bound::Num(3.0)));
+            let held = described(
+                &rel,
+                vec![member],
+                "x",
+                if trimmed { &["x"] } else { &[] },
+                mode,
+            );
+            let def = &held[0].def;
+            assert!(def.data_id().is_none());
+            assert_eq!(def.min, Some(Bound::Num(if window { 12.0 } else { 10.0 })));
+            assert_eq!(def.max, Some(Bound::Num(if window { 16.0 } else { 18.0 })));
+            assert_eq!(def.step, (!trimmed).then_some(Bound::Num(2.0)));
+        }
+        let mut unknown = rider_def();
+        unknown.key = Arc::from("sum:unknown");
+        (unknown.min, unknown.max, unknown.step, unknown.len) = (None, None, None, None);
+        let rel = with_riders(vec![(0, "x", unknown)]);
+        let held = described(&rel, vec![fed(0)], "x", &[], mode);
+        assert_eq!(held.len(), 1);
+        assert!(held[0].def.min.is_none() && held[0].def.max.is_none());
+        assert!(held[0].def.step.is_none() && held[0].def.data_id().is_none());
+    }
+
+    #[test]
+    fn blind_windows_only_erase_one_dimensional_riders() {
+        for dims in ["x", "x,z"] {
+            let mut def = rider_def();
+            if dims == "x,z" {
+                def.exact = false;
+                def.step = None;
+            }
+            let rel = with_riders(vec![(0, dims, def)]);
+            let mut member = fed(0);
+            member.window = Some((Bound::Num(1.0), Bound::Num(3.0)));
+            let held = described(&rel, vec![member], "x", &["x"], (false, Conflict::Raise));
+            assert_eq!(held[0].def.min, (dims != "x").then_some(Bound::Num(10.0)));
+            assert_eq!(held[0].def.max, (dims != "x").then_some(Bound::Num(18.0)));
+            assert!(held[0].def.step.is_none());
+        }
+    }
+
+    #[test]
+    fn window_units_and_each_members_dimensions_control_trimming() {
+        let mut multidimensional = rider_def();
+        multidimensional.key = Arc::from("fp:multidimensional");
+        multidimensional.exact = false;
+        multidimensional.step = None;
+        let mut rel = with_riders(vec![(0, "x", rider_def()), (1, "x,z", multidimensional)]);
+        let x = rel.coords.iter_mut().find(|c| &*c.name == "x").unwrap();
+        let mut def = rel.defs.get(x.def.value(0)).clone();
+        def.key = Arc::from("sum:x-meters");
+        def.units = Some(Arc::from("m"));
+        let code = Arc::make_mut(&mut rel.defs).code(def);
+        *x = CoordCol::of_defs(
+            Arc::from("x"),
+            Family::Num,
+            vec![Some(code); 2],
+            vec![Some(Arc::from("x")); 2],
+            vec![Some(Arc::from("float64")); 2],
+            &rel.defs,
+        );
+        for (units, low) in [(None, 12.0), (Some("m"), 12.0), (Some("s"), 10.0)] {
+            let mut member = fed(0);
+            member.units = units.map(Arc::from);
+            member.window = Some((Bound::Num(1.0), Bound::Num(3.0)));
+            let held = described(&rel, vec![member], "x", &[], (false, Conflict::Raise));
+            assert_eq!(held[0].def.min, Some(Bound::Num(low)));
+        }
+        let held = described(&rel, vec![fed(1)], "x", &[], (false, Conflict::Raise));
+        assert_eq!(&*held[0].dims, "x,z");
+    }
+
+    #[test]
+    fn changed_exact_tick_riders_keep_only_reconstructible_steps() {
+        for (num, den, hi, step, expected) in [(3, 2, 16, 1, None), (-2, 1, 18, -2, Some(-2))] {
+            let mut def = rider_def();
+            def.family = Family::Time;
+            def.dtype = Some(Arc::from("datetime64[ns]"));
+            def.min = Some(Bound::Ticks(10));
+            def.max = Some(Bound::Ticks(hi));
+            def.step = Some(Bound::Ticks(step));
+            def.terms = Some((num, den, 0));
+            let rel = with_riders(vec![(0, "x", def)]);
+            let mut member = fed(0);
+            member.modified = true;
+            let held = described(&rel, vec![member], "x", &[], (false, Conflict::Raise));
+            assert_eq!(held[0].def.step, expected.map(Bound::Ticks));
+            assert!(held[0].def.data_id().is_none());
+        }
+    }
+
+    #[test]
+    fn joining_riders_requires_contiguous_labels_but_not_for_other_dimensions() {
+        for (dim, concat, second_low, expected) in [
+            ("x", false, 10.0, None),
+            ("z", false, 10.0, Some(2.0)),
+            ("z", true, 10.0, Some(2.0)),
+            ("z", false, 12.0, None),
+            ("x", true, 20.0, Some(2.0)),
+            ("x", true, 22.0, None),
+        ] {
+            let mut first = rider_def();
+            first.key = Arc::from("sum:first");
+            let mut second = first.clone();
+            second.key = Arc::from("sum:second");
+            second.min = Some(Bound::Num(second_low));
+            second.max = Some(Bound::Num(second_low + 8.0));
+            let rel = with_riders(vec![(0, "x", first), (1, "x", second)]);
+            let held = described(
+                &rel,
+                vec![fed(0), fed(1)],
+                dim,
+                &[],
+                (concat, Conflict::Raise),
+            );
+            assert_eq!(
+                held[0].def.step,
+                expected.map(Bound::Num),
+                "{dim}/{concat}/{second_low}"
+            );
+        }
+    }
+
+    #[test]
+    fn incompatible_units_and_tick_families_have_no_shared_envelope() {
+        for (units, families) in [(false, false), (true, false), (false, true)] {
+            let mut first = rider_def();
+            first.family = Family::Time;
+            first.dtype = Some(Arc::from("datetime64[ns]"));
+            first.min = Some(Bound::Ticks(10));
+            first.max = Some(Bound::Ticks(18));
+            first.step = Some(Bound::Ticks(2));
+            first.units = Some(Arc::from("s"));
+            let mut second = first.clone();
+            second.key = Arc::from("fp:other");
+            if units {
+                second.units = Some(Arc::from("ms"));
+            }
+            if families {
+                second.family = Family::Dur;
+                second.dtype = Some(Arc::from("timedelta64[ns]"));
+            }
+            let rel = with_riders(vec![(0, "x", first), (1, "x", second)]);
+            let held = described(
+                &rel,
+                vec![fed(0), fed(1)],
+                "x",
+                &[],
+                (false, Conflict::Raise),
+            );
+            assert_eq!(
+                held[0].def.min,
+                (!(units || families)).then_some(Bound::Ticks(10))
+            );
+            assert_eq!(
+                held[0].def.max,
+                (!(units || families)).then_some(Bound::Ticks(18))
+            );
+            assert!(held[0].def.step.is_none());
+            assert_eq!(held[0].def.units.as_deref(), (!units).then_some("s"));
+        }
+    }
+
+    #[test]
+    fn conflicts_apply_to_stacking_but_not_concatenation() {
+        let mut second = rider_def();
+        second.key = Arc::from("fp:other");
+        second.min = Some(Bound::Num(20.0));
+        second.max = Some(Bound::Num(28.0));
+        let rel = with_riders(vec![(0, "x", rider_def()), (1, "x", second)]);
+        for (concat, conflict, high) in [
+            (false, Conflict::Raise, Some(28.0)),
+            (false, Conflict::KeepFirst, Some(18.0)),
+            (false, Conflict::Drop, None),
+            (true, Conflict::Drop, Some(28.0)),
+        ] {
+            let held = described(&rel, vec![fed(0), fed(1)], "z", &[], (concat, conflict));
+            if let Some(high) = high {
+                assert_eq!(held[0].def.max, Some(Bound::Num(high)));
+            } else {
+                assert!(held.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn boundless_values_keep_identity_but_partial_envelopes_do_not() {
+        // Restating a carried summary may withhold either endpoint while keeping its key.
+        for (lo, hi, kept) in [(None, None, true), (None, Some(18.0), false)] {
+            let mut def = rider_def();
+            def.min = lo.map(Bound::Num);
+            def.max = hi.map(Bound::Num);
+            def.step = None;
+            def.exact = false;
+            let rel = with_riders(vec![(0, "x", def)]);
+            let mut member = fed(0);
+            member.modified = true;
+            let held = described(&rel, vec![member], "x", &[], (false, Conflict::Raise));
+            assert_eq!(held[0].def.min, lo.map(Bound::Num));
+            assert_eq!(held[0].def.max, hi.map(Bound::Num));
+            assert_eq!(held[0].def.data_id(), kept.then_some("rider"));
+        }
+    }
+
+    #[test]
+    fn partial_tick_envelopes_keep_their_family_and_reject_mixed_families() {
+        let mut first = rider_def();
+        first.family = Family::Time;
+        first.dtype = Some(Arc::from("datetime64[ns]"));
+        first.min = Some(Bound::Ticks(10));
+        first.max = None;
+        first.step = None;
+        first.exact = false;
+        let mut second = first.clone();
+        second.key = Arc::from("fp:duration");
+        second.family = Family::Dur;
+        second.dtype = Some(Arc::from("timedelta64[ns]"));
+        second.min = None;
+        second.max = Some(Bound::Ticks(18));
+        let rel = with_riders(vec![(0, "x", first), (1, "x", second)]);
+        let one = described(&rel, vec![fed(0)], "x", &[], (false, Conflict::Raise));
+        assert_eq!(one[0].family, Family::Time);
+        assert_eq!(one[0].def.min, Some(Bound::Ticks(10)));
+        assert_eq!(one[0].def.max, None);
+        let both = described(
+            &rel,
+            vec![fed(0), fed(1)],
+            "x",
+            &[],
+            (false, Conflict::Raise),
+        );
+        assert!(both[0].def.min.is_none() && both[0].def.max.is_none());
+    }
+}

@@ -253,3 +253,99 @@ fn sliced_grids(rel: &Relation, name: &str, members: &[Member]) -> Vec<Option<Te
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_envelopes_ignore_null_labels_and_input_order() {
+        let labels = Column::f64s(vec![f64::NAN, 4.0, 1.0, 3.0, 2.0]);
+        assert_eq!(
+            on_samples(&labels, None, &Bound::Num(1.0), &Bound::Num(4.0)),
+            Some((Bound::Num(1.0), Bound::Num(4.0)))
+        );
+        assert_eq!(
+            on_samples(&labels, None, &Bound::Num(5.0), &Bound::Num(6.0)),
+            None
+        );
+        assert_eq!(
+            on_samples(
+                &Column::f64s(vec![f64::NAN]),
+                None,
+                &Bound::Num(0.0),
+                &Bound::Num(1.0)
+            ),
+            None
+        );
+        let ticks = Column::times(
+            vec![crate::values::NAT, 4, 1, 3, 2],
+            crate::values::TimeTy::ns(false),
+        );
+        assert_eq!(
+            on_samples(&ticks, Some(1e12), &Bound::Ticks(2), &Bound::Ticks(3)),
+            Some((Bound::Ticks(2), Bound::Ticks(3)))
+        );
+    }
+
+    #[test]
+    fn rounding_margin_uses_only_a_finite_nonzero_step() {
+        let labels = Column::f64s(vec![0.0, 1.0, 2.0]);
+        let near = Bound::Num(1.0 + GRID_SNAP_RTOL / 2.0);
+        for step in [Some(1.0), Some(-1.0)] {
+            assert_eq!(
+                on_samples(&labels, step, &near, &near),
+                Some((Bound::Num(1.0), Bound::Num(1.0)))
+            );
+            let outside = Bound::Num(1.0 + 2.0 * GRID_SNAP_RTOL);
+            assert_eq!(on_samples(&labels, step, &outside, &outside), None);
+        }
+        for step in [None, Some(0.0), Some(f64::NAN), Some(f64::INFINITY)] {
+            assert_eq!(on_samples(&labels, step, &near, &near), None);
+        }
+    }
+
+    #[test]
+    fn narrowing_preserves_absence_in_other_tick_families() {
+        use crate::relation::CoordCol;
+        use crate::relation::codec::tests::numeric;
+        let mut rel = numeric(&[
+            (1, 0, &[("x", 0.0, 4.0, 1.0, 5)]),
+            (2, 1, &[("x", 0.0, 4.0, 1.0, 5)]),
+        ]);
+        let base = rel.defs.get(rel.coords[0].def.value(0)).clone();
+        rel.coords.clear();
+        for (row, family, dtype) in [
+            (0, Family::Time, "datetime64[ns]"),
+            (1, Family::Dur, "timedelta64[ns]"),
+        ] {
+            let mut def = base.clone();
+            def.key = Arc::from(format!("sum:{dtype}"));
+            def.family = family;
+            def.dtype = Some(Arc::from(dtype));
+            def.min = Some(Bound::Ticks(0));
+            def.max = Some(Bound::Ticks(4));
+            def.step = Some(Bound::Ticks(1));
+            let mut codes = vec![None; 2];
+            codes[row] = Some(Arc::make_mut(&mut rel.defs).code(def));
+            let dims = codes.iter().map(|c| c.map(|_| Arc::from("x"))).collect();
+            let dtypes = codes.iter().map(|c| c.map(|_| Arc::from(dtype))).collect();
+            rel.coords.push(CoordCol::of_defs(
+                Arc::from("x"),
+                family,
+                codes,
+                dims,
+                dtypes,
+                &rel.defs,
+            ));
+        }
+        let cut = Some((Bound::Ticks(1), Bound::Ticks(3)));
+        let narrowed = narrowed(rel, "x", &[cut.clone(), cut]);
+        for (row, col) in narrowed.coords.iter().enumerate() {
+            assert_eq!(col.lo.get(row), Some(Bound::Ticks(1)));
+            assert_eq!(col.hi.get(row), Some(Bound::Ticks(3)));
+            assert_eq!(col.lo.get(1 - row), None);
+            assert_eq!(col.hi.get(1 - row), None);
+        }
+    }
+}

@@ -462,6 +462,12 @@ mod tests {
             assert_eq!(made.pieces[0].cuts[0], num(3.0, 6.0));
             assert_eq!(!sources.reads.is_empty(), reads, "{selected:?} {files}");
         }
+        // Unknown coordinate dimensions establish no shared selection dimension.
+        rel.coords[0].dims = strings([None::<&str>]);
+        let mut sources = Sources::default();
+        let made = cut(&rel, &x, pieces(), (&["x"], true), &mut sources).unwrap();
+        assert_eq!(made.pieces[0].cuts[0], num(3.0, 6.0));
+        assert!(sources.reads.is_empty());
     }
 
     /// A row along `x` and `y`, `x` riding `y` too where `riding`, cut on
@@ -545,5 +551,73 @@ mod tests {
             assert_eq!(ends(&made.rel, "x"), num(0.0, 4.0));
             assert_eq!(made.trimmed, HashSet::from(["y".to_string()]));
         }
+    }
+
+    #[test]
+    fn an_unstepped_rider_cut_does_not_mark_a_dimension_trimmed() {
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 4.0, 1.0, 5)])]);
+        rel.rows.dims = strings([Some("y")]);
+        rel.coords[0].dims = strings([Some("y")]);
+        rel.coords[0].step = Bounds::of(Family::Num, [None]);
+        let mut sources = Sources::of(&[(0, "x", vec![0.0, 1.0, 2.0, 3.0, 4.0])]);
+        let made = cut(
+            &rel,
+            &names(&["x"]),
+            vec![piece(0, 0, 1.0, 3.0)],
+            (&[], false),
+            &mut sources,
+        )
+        .unwrap();
+        assert_eq!(ends(&made.rel, "x"), num(1.0, 3.0));
+        assert_eq!(ends(&made.rel, "y"), num(0.0, 4.0));
+        assert!(made.trimmed.is_empty());
+        assert!(sources.riders.is_empty());
+    }
+
+    #[test]
+    fn stepped_rider_windows_follow_the_dimension_the_rider_names() {
+        let mut rel = numeric(&[(
+            1,
+            0,
+            &[
+                ("x", 0.0, 4.0, 1.0, 5),
+                ("y", 10.0, 14.0, 1.0, 5),
+                ("scalar", 99.0, 99.0, 0.0, 1),
+            ],
+        )]);
+        rel.rows.dims = strings([Some("y")]);
+        rel.coords[0].dims = strings([Some("y")]);
+        rel.coords[2].dims = strings([Some("")]);
+        let entry = |name: &str, dims: &[&str], labels: &[f64]| Entry {
+            name: name.into(),
+            dims: names(dims),
+            coord: coord(labels),
+        };
+        let mut sources = Sources::of(&[(0, "x", vec![0.0, 1.0, 2.0, 3.0, 4.0])]);
+        sources.selected = Some(Arc::new(CoordManager {
+            dims: names(&["y"]),
+            scalar: false,
+            entries: vec![
+                entry("scalar", &[], &[99.0]),
+                entry("x", &["y"], &[1.0, 2.0, 3.0]),
+                entry("y", &["y"], &[11.0, 12.0, 13.0]),
+            ],
+        }));
+        let made = cut(
+            &rel,
+            &names(&["x"]),
+            vec![piece(0, 0, 1.0, 3.0)],
+            (&[], false),
+            &mut sources,
+        )
+        .unwrap();
+        assert_eq!(ends(&made.rel, "x"), num(1.0, 3.0));
+        assert_eq!(ends(&made.rel, "y"), num(11.0, 13.0));
+        assert_eq!(ends(&made.rel, "scalar"), num(99.0, 99.0));
+        assert_eq!(made.trimmed, HashSet::from(["y".to_string()]));
+        assert_eq!(
+            sources.riders,
+            [(0, "x".to_string(), Bound::Num(1.0), Bound::Num(3.0))]
+        );
     }
 }

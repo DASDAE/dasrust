@@ -288,6 +288,10 @@ mod tests {
         assert_eq!(ticks(10, 0, -3), [10, 7, 4, 1].map(Some));
         assert_eq!(ticks(0, 10, -3), []);
         assert_eq!(ticks(0, 10, 3), [0, 3, 6, 9].map(Some));
+        assert_eq!(ticks(0, 9, 3), [0, 3, 6].map(Some));
+        assert_eq!(ticks(9, 0, -3), [9, 6, 3].map(Some));
+        assert_eq!(ticks(4, 4, 3), []);
+        assert_eq!(ticks(4, 4, -3), []);
     }
 
     #[test]
@@ -343,5 +347,90 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn the_i64_length_boundary_is_addressable_before_size_refusal() {
+        let boundary = i64::MAX as f64;
+        assert_eq!(arange_length(boundary, true), Err(Refusal::TooBig));
+        assert_eq!(arange_length(-boundary, true), Ok(0));
+    }
+
+    #[test]
+    fn mixed_numeric_aranges_keep_float_values_and_fractional_steps() {
+        for (start, stop, step, expected) in [
+            (Num::i64(0), Num::f64(4.5), Num::i64(2), vec![0.0, 2.0, 4.0]),
+            (
+                Num::i64(0),
+                Num::i64(2),
+                Num::f64(0.5),
+                vec![0.0, 0.5, 1.0, 1.5],
+            ),
+        ] {
+            let values = arange(start, stop, step, false, stop).unwrap();
+            assert!(values.iter().all(|v| !v.is_int()));
+            assert_eq!(
+                values.iter().map(|v| v.as_f64()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_window_includes_exactly_the_last_sample_and_rejects_short_tails() {
+        assert_eq!(windows(0, 4, 5, 0, false), [(0, 5)]);
+        assert_eq!(windows(0, 3, 5, 0, false), []);
+        assert_eq!(windows(0, 3, 5, 0, true), [(0, 5)]);
+        assert_eq!(windows(0, 8, 5, 0, false), [(0, 5)]);
+        assert_eq!(windows(0, 8, 5, 0, true), [(0, 5), (5, 10)]);
+    }
+
+    #[test]
+    fn integer_arange_excludes_its_stop_even_before_a_reach_cut() {
+        let values = arange(Num::i64(0), Num::i64(5), Num::i64(3), false, Num::i64(5)).unwrap();
+        assert_eq!(
+            values.iter().map(|n| n.int_value()).collect::<Vec<_>>(),
+            [Some(0), Some(3)]
+        );
+    }
+
+    #[test]
+    fn zero_overlap_uses_the_lengths_integer_kind() {
+        for overlap in [0.0, -0.0] {
+            let (starts, _, float) = get_intervals(
+                Num::i64(0),
+                Num::i64(10),
+                Num::i64(5),
+                Some(Num::f64(overlap)),
+                Some(Num::i64(1)),
+                true,
+                None,
+                false,
+            )
+            .unwrap()
+            .unwrap();
+            assert!(!float);
+            assert!(starts.iter().all(|n| n.is_int()));
+        }
+    }
+
+    #[test]
+    fn a_short_offset_stretch_is_absent_rather_than_an_empty_window_array() {
+        let made = get_intervals(
+            Num::i64(10),
+            Num::i64(13),
+            Num::i64(5),
+            None,
+            Some(Num::i64(1)),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(made.is_none());
+        assert_eq!(windows(10, 14, 5, 0, false), [(10, 15)]);
+    }
+    #[test]
+    fn negative_overlap_leaves_gaps_between_windows() {
+        assert_eq!(windows(0, 10, 3, -5, true), [(0, 3), (8, 11)]);
     }
 }

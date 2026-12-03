@@ -1064,4 +1064,580 @@ mod tests {
         assert_eq!(dims_of(Some("x"), new.clone()).as_deref(), Some("x,time"));
         assert_eq!(dims_of(None, new), None);
     }
+    fn stated_range() -> Stated {
+        Stated {
+            family: Family::Num,
+            dtype: Some(Arc::from("float64")),
+            units: Some(Arc::from("m")),
+            lo: Some(Bound::Num(1.5)),
+            hi: Some(Bound::Num(7.5)),
+            step: Some(Bound::Num(2.0)),
+            key: None,
+            grid: None,
+            float: None,
+        }
+    }
+
+    #[test]
+    fn stated_ranges_keep_valid_steps_and_inclusive_lengths() {
+        let stated = stated_range();
+        let def = stated.def();
+        assert_eq!(def.dtype.as_deref(), Some("float64"));
+        assert_eq!(def.units.as_deref(), Some("m"));
+        assert_eq!(def.len, Some(4));
+        assert_eq!(def.min, Some(Bound::Num(1.5)));
+        assert_eq!(def.max, Some(Bound::Num(7.5)));
+        assert_eq!(def.step, Some(Bound::Num(2.0)));
+        assert!(def.exact);
+        assert!(def.key.starts_with("fp:"));
+        assert!(stated.def_of(false).key.starts_with("sum:"));
+        for step in [0.0, -0.0, f64::NAN] {
+            let def = Stated {
+                step: Some(Bound::Num(step)),
+                ..stated.clone()
+            }
+            .def();
+            assert_eq!(def.step, None);
+            assert_eq!(def.len, None);
+            assert!(!def.exact);
+            assert!(def.key.starts_with("sum:"));
+        }
+        let descending = Stated {
+            step: Some(Bound::Num(-2.0)),
+            ..stated
+        }
+        .def();
+        assert_eq!(descending.len, Some(4));
+        assert_eq!(descending.step, Some(Bound::Num(-2.0)));
+    }
+
+    #[test]
+    fn integer_envelopes_truncate_but_float_envelopes_keep_fractions() {
+        for (dtype, lo, hi) in [
+            ("int32", 1.0, 7.0),
+            ("float32", 1.5, 7.5),
+            ("object", 1.5, 7.5),
+        ] {
+            let stated = Stated {
+                dtype: Some(Arc::from(dtype)),
+                ..stated_range()
+            };
+            let def = stated.def();
+            assert_eq!(def.min, Some(Bound::Num(lo)));
+            assert_eq!(def.max, Some(Bound::Num(hi)));
+            assert_eq!(
+                def.dtype.as_deref(),
+                Some(if dtype == "object" { "float64" } else { dtype })
+            );
+        }
+        for (family, dtype) in [
+            (Family::Time, "datetime64[ns]"),
+            (Family::Dur, "timedelta64[ns]"),
+            (Family::Str, "str"),
+        ] {
+            let stated = Stated {
+                family,
+                ..stated_range()
+            };
+            assert_eq!(&*recorded_dtype(&stated), dtype);
+        }
+    }
+
+    #[test]
+    fn an_exact_grid_needs_a_kept_identity_or_a_planned_dimension() {
+        let grid = Terms {
+            num: 7,
+            den: 2,
+            phase: 0,
+            count: 4,
+        };
+        let stated = Stated {
+            family: Family::Time,
+            lo: Some(Bound::Ticks(0)),
+            hi: Some(Bound::Ticks(10)),
+            step: None,
+            grid: Some(grid),
+            units: Some(Arc::from("s")),
+            ..stated_range()
+        };
+        for key in [None, Some(Arc::from("fp:source"))] {
+            let def = Stated {
+                key,
+                ..stated.clone()
+            }
+            .def();
+            assert_eq!(def.terms, Some((7, 2, 0)));
+            assert_eq!(def.len, Some(4));
+        }
+        let def = Stated {
+            key: Some(Arc::from("sum:source")),
+            ..stated
+        }
+        .def();
+        assert_eq!(def.terms, None);
+        assert_eq!(def.len, None);
+    }
+
+    #[test]
+    fn bare_coordinates_keep_only_value_and_concatenation_identities() {
+        for (key, expected) in [
+            ("fp:values", Some("fp:values")),
+            ("cat:joined", Some("fp:joined")),
+            ("sum:bounds", None),
+        ] {
+            let bare = Stated::bare(Some(Arc::from(key)), Some(Arc::from("m")));
+            assert_eq!(bare.as_ref().map(|d| &*d.key), expected);
+            if let Some(def) = bare {
+                assert_eq!(def.dtype.as_deref(), Some("float64"));
+                assert_eq!(def.units.as_deref(), Some("m"));
+                assert_eq!(
+                    (def.min, def.max, def.step, def.len),
+                    (None, None, None, None)
+                );
+                assert!(!def.exact);
+            }
+        }
+        assert!(Stated::bare(None, None).is_none());
+    }
+
+    #[test]
+    fn parent_runs_are_carried_only_for_a_whole_compatible_coordinate() {
+        use crate::relation::defs::RunRow;
+        for count in [1, 2] {
+            let mut rel = numeric(&[
+                (1, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
+                (2, 0, &[("y", 0.0, 1.0, 1.0, 2)]),
+            ]);
+            let runs: Vec<_> = (0..count)
+                .map(|i| RunRow {
+                    count: 2,
+                    min: Some(Bound::Num((i * 10) as f64)),
+                    max: Some(Bound::Num((i * 10 + 1) as f64)),
+                    step: Some(Bound::Num(1.0)),
+                })
+                .collect();
+            let mut parent = rel.defs.get(rel.coords[0].def.value(0)).clone();
+            parent.key = Arc::from("fp:parent");
+            parent.max = runs.last().unwrap().max.clone();
+            parent.len = Some(count * 2);
+            parent.exact = count == 1;
+            parent.step = (count == 1).then_some(Bound::Num(1.0));
+            parent.run_count = Some(count);
+            parent.runs = runs;
+            let mut defs = Defs::default();
+            let code = defs.code(parent.clone());
+            rel.coords = vec![CoordCol::of_defs(
+                Arc::from("y"),
+                Family::Num,
+                vec![Some(code); 2],
+                vec![Some(Arc::from("y")); 2],
+                vec![Some(Arc::from("float64")); 2],
+                &defs,
+            )];
+            rel.defs = Arc::new(defs);
+            let parents = Parents {
+                rel: &rel,
+                rows: vec![Some(0), Some(1)],
+            };
+            for (identified, ids, dims, units_match, expected) in [
+                (false, vec![Some(0)], "y", true, true),
+                (false, vec![Some(0), Some(1)], "y", true, false),
+                (true, vec![Some(0), Some(1)], "y", true, true),
+                (true, vec![Some(0)], "x", true, false),
+                (true, vec![Some(0)], "y", false, false),
+                (true, vec![None], "y", true, false),
+            ] {
+                let mut def = parent.clone();
+                def.key = Arc::from(if identified {
+                    "fp:parent"
+                } else {
+                    "sum:output"
+                });
+                def.runs.clear();
+                def.run_count = None;
+                if !units_match {
+                    def.units = Some(Arc::from("s"));
+                }
+                let actual = parents.carried(def.clone(), "y", dims, "x", &ids);
+                if expected && count == 2 {
+                    assert_eq!(actual.runs, parent.runs);
+                    assert_eq!(actual.run_count, Some(2));
+                    assert_eq!(actual.key, def.key);
+                } else {
+                    assert_eq!(actual, def);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn member_windows_require_a_member_cut_or_a_previously_ranged_row() {
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        for row_modified in [false, true] {
+            rel.rows.modified = BooleanArray::from(vec![row_modified]);
+            for ranged in [None, Some(false), Some(true)] {
+                for cut in [false, true] {
+                    let mut m = member(0, 0);
+                    m.modified = cut;
+                    m.units = Some(Arc::from("m"));
+                    let flags = ranged.map(|r| [r]);
+                    let fed = fed_of(
+                        &rel,
+                        &m,
+                        cut || row_modified,
+                        flags.as_ref().map(|r| &r[..]),
+                    );
+                    let was_ranged = ranged == Some(true) && row_modified;
+                    assert_eq!(fed.ranged, was_ranged);
+                    assert_eq!(
+                        fed.window,
+                        (cut || was_ranged).then(|| (m.lo.clone(), m.hi.clone()))
+                    );
+                    assert_eq!(fed.modified, cut || row_modified);
+                    assert_eq!(fed.units.as_deref(), Some("m"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outputs_restate_planned_and_carried_coordinates_independently() {
+        use crate::relation::{AttrCol, AttrValues, Kind};
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 10.0, 13.0, 1.0, 4)])]);
+        let mut ydef = Stated {
+            lo: Some(Bound::Num(10.0)),
+            hi: Some(Bound::Num(13.0)),
+            step: Some(Bound::Num(1.0)),
+            units: None,
+            ..stated_range()
+        }
+        .def();
+        ydef.float = Some(FloatTerms {
+            grid: crate::coords::float_grid::Linspace {
+                origin: 10.0,
+                step: 1.0,
+                count: 4,
+            },
+            first: 0,
+            stride: 1,
+        });
+        let ycode = Arc::make_mut(&mut rel.defs).code(ydef.clone());
+        rel.coords[1] = CoordCol::of_defs(
+            Arc::from("y"),
+            Family::Num,
+            vec![Some(ycode)],
+            vec![Some(Arc::from("y"))],
+            vec![Some(Arc::from("float64"))],
+            &rel.defs,
+        );
+        rel.attrs = vec![AttrCol {
+            name: Arc::from("quality"),
+            kind: Kind::Str,
+            units: None,
+            values: AttrValues::Str(strings([Some("good")])),
+        }];
+        for (trim, keep) in [
+            (false, [true; 3]),
+            (true, [true; 3]),
+            (false, [false, true, true]),
+            (false, [true, false, true]),
+            (false, [false; 3]),
+        ] {
+            let mut selected = rel.clone();
+            if trim {
+                selected.coords[1].lo = Bounds::of(Family::Num, [Some(Bound::Num(11.0))]);
+                selected.coords[1].hi = Bounds::of(Family::Num, [Some(Bound::Num(12.0))]);
+            }
+            let o = Output {
+                lo: Some(Bound::Num(1.0)),
+                hi: Some(Bound::Num(3.0)),
+                step: Some(Bound::Num(1.0)),
+                coord_dtype: Some(Arc::from("float64")),
+                carried: [keep.as_slice(), &[true]].concat(),
+                ..output(7, 0)
+            };
+            let m = Member {
+                lo: Bound::Num(1.0),
+                hi: Bound::Num(3.0),
+                step: Some(Bound::Num(1.0)),
+                modified: true,
+                ..member(7, 0)
+            };
+            let plan = Plan {
+                outputs: vec![o],
+                members: vec![m],
+                policed: ["y_min", "y_max", "y_step", "quality"]
+                    .map(String::from)
+                    .to_vec(),
+                ..Default::default()
+            };
+            let parents = Parents {
+                rel: &rel,
+                rows: vec![Some(0)],
+            };
+            let trimmed = if trim {
+                HashSet::from(["y".to_string()])
+            } else {
+                HashSet::new()
+            };
+            let out = outputs(
+                (&selected, &parents),
+                &plan,
+                "x",
+                &trimmed,
+                None,
+                "check",
+                Conflict::Raise,
+            )
+            .unwrap();
+            assert_eq!(out.len(), 1);
+            assert_eq!(out.rows.source_path.value(0), "plan://check/7");
+            assert_eq!(out.rows.dims.value(0), "x,y");
+            assert_eq!(out.attrs.len(), 1);
+            assert_eq!(&*out.attrs[0].name, "quality");
+            let AttrValues::Str(values) = &out.attrs[0].values else {
+                panic!("text quality");
+            };
+            assert_eq!(values.value(0), "good");
+            let x = out.coords_named("x").next().unwrap();
+            assert_eq!(x.lo.get(0), Some(Bound::Num(1.0)));
+            assert_eq!(x.hi.get(0), Some(Bound::Num(3.0)));
+            assert_eq!(out.defs.get(x.def.value(0)).len, Some(3));
+            let y = out.coords_named("y").next().unwrap();
+            let def = out.defs.get(y.def.value(0));
+            assert_eq!(
+                def.min,
+                keep[0].then_some(Bound::Num(if trim { 11.0 } else { 10.0 }))
+            );
+            assert_eq!(
+                def.max,
+                keep[1].then_some(Bound::Num(if trim { 12.0 } else { 13.0 }))
+            );
+            assert_eq!(def.step, keep[2].then_some(Bound::Num(1.0)));
+            assert_eq!(
+                def.float,
+                (!trim && (keep[0] || keep[1]))
+                    .then_some(ydef.float)
+                    .flatten()
+            );
+            assert_eq!(def.key == ydef.key, !trim);
+        }
+    }
+
+    #[test]
+    fn attribute_order_follows_first_held_row_then_frame_order() {
+        use crate::relation::{AttrCol, AttrValues, Kind};
+        let attr = |name: &str, values: [Option<&str>; 2]| AttrCol {
+            name: Arc::from(name),
+            kind: Kind::Str,
+            units: None,
+            values: AttrValues::Str(strings(values)),
+        };
+        let a = attr("a", [None, Some("a1")]);
+        let b = attr("b", [Some("b0"), None]);
+        let c = attr("c", [Some("c0"), None]);
+        let frame = [a.clone(), b.clone(), c.clone()];
+        let out = first_seen(vec![c, a, b], &frame);
+        assert_eq!(
+            out.iter().map(|a| &*a.name).collect::<Vec<_>>(),
+            ["b", "c", "a"]
+        );
+    }
+    #[test]
+    fn carried_exact_terms_leave_with_a_trimmed_identity() {
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5), ("y", 0.0, 3.0, 1.0, 4)])]);
+        let source = Stated {
+            family: Family::Time,
+            lo: Some(Bound::Ticks(0)),
+            hi: Some(Bound::Ticks(10)),
+            step: Some(Bound::Ticks(3)),
+            grid: Some(Terms {
+                num: 7,
+                den: 2,
+                phase: 0,
+                count: 4,
+            }),
+            units: Some(Arc::from("s")),
+            ..stated_range()
+        }
+        .def();
+        let code = Arc::make_mut(&mut rel.defs).code(source.clone());
+        rel.coords[1] = CoordCol::of_defs(
+            Arc::from("y"),
+            Family::Time,
+            vec![Some(code)],
+            vec![Some(Arc::from("y"))],
+            vec![Some(Arc::from("datetime64[ns]"))],
+            &rel.defs,
+        );
+        let o = Output {
+            lo: Some(Bound::Num(0.0)),
+            hi: Some(Bound::Num(4.0)),
+            step: Some(Bound::Num(1.0)),
+            coord_dtype: Some(Arc::from("float64")),
+            carried: vec![true; 3],
+            ..output(0, 0)
+        };
+        let m = Member {
+            hi: Bound::Num(4.0),
+            step: Some(Bound::Num(1.0)),
+            ..member(0, 0)
+        };
+        let plan = Plan {
+            outputs: vec![o],
+            members: vec![m],
+            policed: ["y_min", "y_max", "y_step"].map(String::from).to_vec(),
+            ..Default::default()
+        };
+        let parents = Parents {
+            rel: &rel,
+            rows: vec![Some(0)],
+        };
+        for trim in [false, true] {
+            let mut selected = rel.clone();
+            if trim {
+                selected.coords[1].lo = Bounds::of(Family::Time, [Some(Bound::Ticks(3))]);
+                selected.coords[1].hi = Bounds::of(Family::Time, [Some(Bound::Ticks(7))]);
+            }
+            let trimmed = if trim {
+                HashSet::from(["y".to_string()])
+            } else {
+                HashSet::new()
+            };
+            let out = outputs(
+                (&selected, &parents),
+                &plan,
+                "x",
+                &trimmed,
+                None,
+                "check",
+                Conflict::Raise,
+            )
+            .unwrap();
+            let y = out.coords_named("y").next().unwrap();
+            let def = out.defs.get(y.def.value(0));
+            assert_eq!(def.terms, if trim { None } else { Some((7, 2, 0)) });
+            assert_eq!(def.len, Some(if trim { 2 } else { 4 }));
+            assert_eq!(def.key == source.key, !trim);
+        }
+    }
+    #[test]
+    fn concatenation_reads_the_first_available_data_units() {
+        use crate::relation::{AttrCol, AttrValues, Kind};
+        let mut rel = numeric(&[
+            (1, 0, &[("x", 0.0, 1.0, 1.0, 2)]),
+            (2, 0, &[("x", 2.0, 3.0, 1.0, 2)]),
+        ]);
+        rel.attrs = vec![AttrCol {
+            name: Arc::from("data_units"),
+            kind: Kind::Str,
+            units: None,
+            values: AttrValues::Str(strings([None, Some("m/s")])),
+        }];
+        for mode in [Mode::Chunk, Mode::Concat] {
+            let plan = Plan {
+                mode,
+                outputs: vec![Output {
+                    lo: Some(Bound::Num(0.0)),
+                    hi: Some(Bound::Num(3.0)),
+                    step: Some(Bound::Num(1.0)),
+                    ..output(0, 0)
+                }],
+                members: vec![
+                    member(0, 0),
+                    Member {
+                        lo: Bound::Num(2.0),
+                        hi: Bound::Num(3.0),
+                        ..member(0, 1)
+                    },
+                ],
+                ..Default::default()
+            };
+            let parents = Parents {
+                rel: &rel,
+                rows: vec![Some(0), Some(1)],
+            };
+            let out = outputs(
+                (&rel, &parents),
+                &plan,
+                "x",
+                &HashSet::new(),
+                None,
+                "t",
+                Conflict::Raise,
+            )
+            .unwrap();
+            let units = out.attrs.iter().find(|a| &*a.name == "data_units");
+            if mode == Mode::Concat {
+                let AttrValues::Str(values) = &units.unwrap().values else {
+                    panic!("text units")
+                };
+                assert_eq!(values.value(0), "m/s");
+            } else {
+                assert!(units.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn concatenation_marks_a_previously_cut_rows_rider_modified() {
+        use crate::coords::numeric::NumericCoord;
+        use crate::values::{Column, Store};
+        let labels = Column::floats(vec![0.0, 1.0, 4.0, 9.0, 16.0], FloatTy::F64);
+        let coord = NumericCoord::from_labels(Arc::new(Store::from_column(&labels, vec![5])), None)
+            .unwrap();
+        let rider = Def::of_numeric(&coord, 8).unwrap();
+        assert_eq!(rider.step, None);
+        let mut rel = numeric(&[(1, 0, &[("x", 0.0, 4.0, 1.0, 5)])]);
+        let code = Arc::make_mut(&mut rel.defs).code(rider.clone());
+        rel.coords.push(CoordCol::of_defs(
+            Arc::from("squared"),
+            Family::Num,
+            vec![Some(code)],
+            vec![Some(Arc::from("x"))],
+            vec![Some(Arc::from("float64"))],
+            &rel.defs,
+        ));
+        for mode in [Mode::Chunk, Mode::Concat] {
+            for modified in [false, true] {
+                rel.rows.modified = BooleanArray::from(vec![modified]);
+                let o = Output {
+                    lo: Some(Bound::Num(0.0)),
+                    hi: Some(Bound::Num(4.0)),
+                    step: Some(Bound::Num(1.0)),
+                    ..output(0, 0)
+                };
+                let m = Member {
+                    hi: Bound::Num(4.0),
+                    step: Some(Bound::Num(1.0)),
+                    ..member(0, 0)
+                };
+                let plan = Plan {
+                    mode,
+                    outputs: vec![o],
+                    members: vec![m],
+                    ..Default::default()
+                };
+                let parents = Parents {
+                    rel: &rel,
+                    rows: vec![Some(0)],
+                };
+                let out = outputs(
+                    (&rel, &parents),
+                    &plan,
+                    "x",
+                    &HashSet::new(),
+                    None,
+                    "t",
+                    Conflict::Raise,
+                )
+                .unwrap();
+                let col = out.coords_named("squared").next().unwrap();
+                let def = out.defs.get(col.def.value(0));
+                assert_eq!(def.min, rider.min);
+                assert_eq!(def.max, rider.max);
+                assert_eq!(def.key == rider.key, !(mode == Mode::Concat && modified));
+            }
+        }
+    }
 }

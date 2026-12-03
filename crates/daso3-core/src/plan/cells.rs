@@ -527,6 +527,49 @@ mod tests {
     }
 
     #[test]
+    fn envelopes_mark_only_coordinates_riding_another_merged_dimension() {
+        use crate::relation::codec::tests::numeric;
+        use crate::relation::strings;
+        let mut rel = numeric(&[(
+            1,
+            0,
+            &[("x", 0.0, 2.0, 1.0, 3), ("rider", 10.0, 14.0, 2.0, 3)],
+        )]);
+        rel.rows.dims = strings([Some("x")]);
+        rel.coords[1].dims = strings([Some("x")]);
+        assert_eq!(
+            envelope_values(&rel, "x_min", Some("x"), false),
+            Some(vec![Key::num(0.0)])
+        );
+        assert_eq!(
+            envelope_values(&rel, "rider_min", Some("x"), false),
+            Some(vec![Key::Str(Arc::from("<rides the merged dimension> x"))])
+        );
+        for (suffix, value) in [("min", 10.0), ("max", 14.0), ("step", 2.0)] {
+            assert_eq!(
+                envelope_values(&rel, &format!("rider_{suffix}"), Some("z"), false),
+                Some(vec![Key::num(value)])
+            );
+        }
+    }
+
+    #[test]
+    fn absent_units_do_not_split_blank_placements() {
+        use crate::relation::codec::tests::numeric;
+        use crate::relation::strings;
+        let mut rel = numeric(&[
+            (1, 0, &[("distance", f64::NAN, f64::NAN, f64::NAN, 1)]),
+            (2, 1, &[]),
+        ]);
+        rel.rows.dims = strings([Some(""), Some("")]);
+        rel.coords[0].dims = strings([Some(""), None]);
+        assert_eq!(
+            placed_alike(&rel, &[0, 0], &["distance"]),
+            (vec![0], vec![0, 0])
+        );
+    }
+
+    #[test]
     fn distinct_codes_rows_by_their_keys_in_first_order() {
         let first = vec![Key::num(2.0), Key::num(1.0), Key::num(2.0)];
         let keys = vec![first.clone(), vec![Key::Missing; 3]];

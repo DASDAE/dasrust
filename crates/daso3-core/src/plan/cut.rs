@@ -310,6 +310,7 @@ mod tests {
         // adjacent rows meet at no sample; a shared end is an overlap
         assert!(!overlapping(ends(&[(5.0, 9.0), (0.0, 4.0)])));
         assert!(overlapping(ends(&[(4.0, 9.0), (0.0, 4.0)])));
+        assert!(overlapping(ends(&[(0.0, 1.0), (3.0, 5.0), (4.0, 6.0)])));
         // a row nested in an earlier, longer one
         assert!(overlapping(ends(&[(0.0, 10.0), (11.0, 12.0), (2.0, 3.0)])));
     }

@@ -1254,3 +1254,9 @@ dascore = "d2e308ab122cee2bb01748ec366843b2045ce796"
 ["crates/daso3-py/src/spool/host.rs::start_scan"]
 "dascore.utils.progress.track" = "06e0ecb0c95d846a53b7f4d584ca3840"
 "dascore.utils.progress.get_progress_instance" = "f8f469efd3cd4dc5488f86d5d95165f0"
+
+["crates/daso3-py/src/spool/mod.rs::hold_resolver"]
+"dascore.io.index.catalog.FileResolver.__init__" = "60a644c73926d9f15c405b3d4c6c337b"
+"dascore.utils.paths.coerce_to_upath" = "b497c094f8aafd3048776dd132b37a56"
+"dascore.utils.paths.coerce_to_local_path" = "d41dc45b1e98d8bedaa3e3acaf456920"
+"dascore.utils.hdf5.open_h5_resource" = "1cd3d694a08ed742dc7a89c8ca13005f"

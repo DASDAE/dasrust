@@ -248,7 +248,7 @@ impl State {
         if let Some(r) = self.resolver.get() {
             return Ok(r.bind(py).clone());
         }
-        self.hold_resolver(py, dir, &host::snap_of(py, dir)?)
+        self.hold_resolver(py, dir, &host::snap_of(py, dir)?, None)
     }
 
     /// The state's `FileResolver` of a directory, made under `snap` where
@@ -258,9 +258,19 @@ impl State {
         py: Python<'py>,
         dir: &Directory,
         snap: &Bound<'py, PyAny>,
+        root: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let kwargs = PyDict::new(py);
-        kwargs.set_item("root", &dir.root)?;
+        // Keep the index opener's path type and its file-opening errors.
+        if let Some(root) = root {
+            kwargs.set_item("root", root)?;
+        } else if dir.read_only() {
+            let root =
+                python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&dir.root,))?;
+            kwargs.set_item("root", root)?;
+        } else {
+            kwargs.set_item("root", &dir.root)?;
+        }
         kwargs.set_item("max_shift", dir.decode.1)?;
         kwargs.set_item("snap", snap)?;
         let made =

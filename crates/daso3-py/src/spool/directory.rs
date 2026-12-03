@@ -112,7 +112,7 @@ pub fn directory_spool<'py>(
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir.clone()), Residuals::default());
-    state.hold_resolver(py, &dir, snap)?;
+    state.hold_resolver(py, &dir, snap, None)?;
     let out = spool_of_class(cls, state)?;
     // filled once, on opening, so removing it sticks
     out.setattr("_inventory", super::inventory::blessed(&out, false)?)?;
@@ -364,10 +364,8 @@ pub fn read_only<'py>(
         ));
     }
     let to_local = paths.getattr("coerce_to_local_path")?;
-    let root: PathBuf = to_local
-        .call1((&root,))?
-        .call_method0("absolute")?
-        .extract()?;
+    let resolver_root = to_local.call1((&root,))?.call_method0("absolute")?;
+    let root: PathBuf = resolver_root.extract()?;
     let index = to_local.call1((&index,))?.call_method0("absolute")?;
     let file: PathBuf = index.extract()?;
     if !file.is_file() {
@@ -413,7 +411,7 @@ pub fn read_only<'py>(
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir.clone()), Residuals::default());
-    state.hold_resolver(py, &dir, snap)?;
+    state.hold_resolver(py, &dir, snap, Some(&resolver_root))?;
     spool_of_class(cls, state)
 }
 

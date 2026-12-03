@@ -378,7 +378,7 @@ fn restored<'py>(cls: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResul
         state.resolver = r;
     }
     if let (Some(snap), Source::Directory(dir)) = (snap, &state.source) {
-        state.hold_resolver(py, dir, &snap)?;
+        state.hold_resolver(py, dir, &snap, None)?;
     }
     Ok(state)
 }

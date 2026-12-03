@@ -98,7 +98,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(patch::from_dascore, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_patch, m)?)?;
     m.add_function(wrap_pyfunction!(examples::get_example_spool, m)?)?;
-    m.add_function(wrap_pyfunction!(spool::spool_class, m)?)?;
+    m.add_function(wrap_pyfunction!(spool::spool_methods, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool, m)?)?;
     m.add_function(wrap_pyfunction!(spool::spool_restore, m)?)?;
     m.add_function(wrap_pyfunction!(spool::selector_flags, m)?)?;

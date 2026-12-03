@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use numpy::{PyArray1, PyArrayMethods};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet};
+use pyo3::types::PyDict;
 
 use super::fiber;
 use super::resolution::{self, Answers};
@@ -61,102 +61,25 @@ pub fn classified<'py>(
     kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Query<'py>> {
     let py = spool.py();
-    let pd = py.import("dascore.utils.pd")?;
-    let requested = pd.call_method1("requested_selector_names", (attrs, coords, kwargs))?;
     let known_attrs = names.attr_set(py)?.into_any();
     let known_coords = names.coord_set(py)?.into_any();
-    let attached = !spool.getattr("_inventory")?.is_none();
-    let facts = match attached {
-        true => python!(py, "dascore.core.inventory", "_SYSTEM_FACT_NAMES")?.try_iter()?,
-        false => PySet::empty(py)?.try_iter()?,
-    };
-    let facts = PySet::new(py, facts.collect::<PyResult<Vec<_>>>()?)?;
-    let selectable = facts.into_any().sub(&known_coords)?;
-    let tagged = pd.call_method1("selector_spec_names", (coords,))?;
-    let outside = requested
-        .sub(&known_attrs)?
-        .sub(&known_coords)?
-        .sub(&selectable)?
-        .bitor(tagged.sub(&known_coords)?)?;
-    let channels = match attached && outside.is_truthy()? {
-        true => {
-            let known = known_attrs.bitor(&known_coords)?.bitor(&selectable)?;
-            along_fiber(
-                spool,
-                (&requested, &known, &known_coords, &tagged),
-                coords,
-                kwargs,
-            )?
-        }
-        false => PyDict::new(py),
-    };
-    let kept = PyDict::new(py);
-    for (k, v) in kwargs.iter() {
-        if !channels.contains(&k)? {
-            kept.set_item(k, v)?;
-        }
-    }
-    let coords = pd.call_method1("drop_selector_names", (coords, &channels))?;
+    let result = python!(py, "daso3.core._inventory", "classified")?.call1((
+        spool,
+        &known_attrs,
+        &known_coords,
+        attrs,
+        coords,
+        kwargs,
+    ))?;
     Ok(Query {
-        channels,
-        selectable,
+        channels: result.get_item(0)?.cast_into::<PyDict>()?,
+        selectable: result.get_item(1)?,
         known_attrs,
         known_coords,
-        requested,
-        coords,
-        kwargs: kept,
+        requested: result.get_item(2)?,
+        coords: result.get_item(3)?,
+        kwargs: result.get_item(4)?.cast_into::<PyDict>()?,
     })
-}
-
-/// The selectors naming coordinates the inventory runs along the fiber
-/// (`_channel_selectors`): a bare name the index knows as an attr stays
-/// one, so only `_coords` names a group sharing an acquisition field's
-/// name.
-fn along_fiber<'py>(
-    spool: &Bound<'py, PyAny>,
-    (requested, known, known_coords, tagged): (
-        &Bound<'py, PyAny>,
-        &Bound<'py, PyAny>,
-        &Bound<'py, PyAny>,
-        &Bound<'py, PyAny>,
-    ),
-    coords: Option<&Bound<'py, PyAny>>,
-    kwargs: &Bound<'py, PyDict>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let py = spool.py();
-    let fiber = PySet::new(py, fiber_names(spool)?)?
-        .into_any()
-        .sub(known_coords)?;
-    let candidates = requested.sub(known)?.bitor(tagged.bitand(&fiber)?)?;
-    let wanted = python!(py, "builtins", "sorted")?.call1((candidates.bitand(&fiber)?,))?;
-    let stated = PyDict::new(py);
-    // the tag form of `_coords` names bare kwargs; a mapping holds selectors
-    let mapping = python!(py, "collections.abc", "Mapping")?;
-    if let Some(c) = coords
-        && c.is_instance(mapping)?
-    {
-        stated.update(c.cast::<pyo3::types::PyMapping>()?)?;
-    }
-    stated.update(kwargs.as_mapping())?;
-    let out = PyDict::new(py);
-    let mut named = vec![];
-    for name in wanted.try_iter()? {
-        let name = name?;
-        match stated.get_item(&name)? {
-            Some(v) => out.set_item(&name, v)?,
-            None => named.push(name.repr()?.to_string()),
-        }
-    }
-    if !named.is_empty() {
-        let msg = format!(
-            "[{}] name coordinates the attached inventory defines along the fiber. They are \
-             selected as ordinary keywords or through _coords, not through _attrs, since they \
-             describe channels rather than whole patches.",
-            named.join(", ")
-        );
-        return Err(dascore(py, "InvalidSpoolQueryError", msg));
-    }
-    Ok(out)
 }
 
 /// The coordinates the spool's inventory defines along the fiber.

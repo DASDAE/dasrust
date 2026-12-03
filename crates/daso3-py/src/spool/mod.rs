@@ -1,4 +1,4 @@
-//! `daso3.Spool`: a spool by dascore's interface made here, its verbs the
+//! `daso3.Spool`: a spool by dascore's interface, its verbs the
 //! engine's. A verb dascore's class has that daso3 does not define is
 //! missing, so one dascore adds later arrives closed rather than running
 //! dascore's catalog code.
@@ -731,10 +731,6 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
         "get_coverage": report::get_coverage,
         "load_coords": riders::spool_load_coords,
         "get_unread_sources": directory::spool_unread_sources,
-        "set_backend": backend::spool_set_backend,
-        "attach_inventory": inventory::spool_attach_inventory,
-        "remove_inventory": inventory::spool_remove_inventory,
-        "enrich": inventory::spool_enrich,
         "expand_by": fiber::spool_expand_by,
         "conform_to_inventory": fiber::spool_conform_to_inventory,
         "snap_coords": snap::spool_snap_coords,
@@ -742,42 +738,14 @@ fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
     }
 }
 
-/// dascore's display of a spool, which reads its frame (`_df`), its path
-/// and its length, so a daso3 spool prints as dascore's does.
-const DISPLAY: &[&str] = &[
-    "_rich_style",
-    "_repr_node",
-    "_summary_blocks",
-    "_stated_dims",
-    "_measured",
-    "_comparable",
-    "_value_kinds",
-    "_dims_text",
-    "_dim_units",
-    "_span_text",
-    "_tracks_text",
-];
-
-/// Make `daso3.Spool`: a spool by dascore's interface, with dascore's
-/// namespaces and display and daso3's verbs.
+/// Engine methods and property getters for the Python spool class.
 #[pyfunction]
-pub fn spool_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    let ns = PyDict::new(py);
-    ns.set_item("__module__", "daso3.core.spool")?;
-    ns.set_item(
-        "__doc__",
-        "A container of patches, as dascore's `Spool` is, run by daso3's engine.\n\n\
-         See <https://dascore.org/api/dascore/core/spool/Spool.html>.",
-    )?;
+pub fn spool_methods(py: Python<'_>) -> PyResult<(Bound<'_, PyDict>, Bound<'_, PyDict>)> {
+    let methods = PyDict::new(py);
     for (name, func) in verbs(py)? {
-        let func = match name {
-            "enrich" => inventory::described(py, func)?,
-            _ => func,
-        };
-        ns.set_item(name, method(py, func)?)?;
+        methods.set_item(name, method(py, func)?)?;
     }
-    // what dascore's repr reads
-    let property = python!(py, "builtins", "property")?;
+    let getters = PyDict::new(py);
     for (name, getter) in [
         ("spool_path", wrap_pyfunction!(spool_path, py)?),
         ("_df", wrap_pyfunction!(spool_frame, py)?),
@@ -785,49 +753,11 @@ pub fn spool_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
             "unresolved_coords",
             wrap_pyfunction!(riders::unresolved_coords, py)?,
         ),
-        ("backend", wrap_pyfunction!(backend::spool_backend, py)?),
         ("indexer", wrap_pyfunction!(indexer::spool_indexer, py)?),
     ] {
-        ns.set_item(name, property.call1((getter,))?)?;
+        getters.set_item(name, getter)?;
     }
-    ns.set_item("__hash__", py.None())?;
-    // a spool's reads are lazy[daso3] until set_backend says otherwise
-    let default = python!(py, "dascore.backends", "get_backend")?.call1(("lazy[daso3]",))?;
-    ns.set_item("_backend", default)?;
-    inventory::defaults(&ns)?;
-    let namespaces = wrap_pyfunction!(registered_namespaces, py)?;
-    let namespaces = python!(py, "builtins", "classmethod")?.call1((namespaces,))?;
-    ns.set_item("get_registered_namespaces", namespaces)?;
-    // dascore's function, which reads only the spool's contents
-    let names = python!(py, "dascore.utils.patch", "get_patch_names")?;
-    ns.set_item("get_patch_names", names)?;
-    let theirs = python!(py, "dascore", "Spool")?;
-    let group = pyo3::intern!(py, "_namespace_entry_point_group");
-    ns.set_item(group, theirs.getattr(group)?)?;
-    let members = theirs.getattr("__dict__")?;
-    for name in DISPLAY {
-        ns.set_item(*name, members.get_item(*name)?)?;
-    }
-    let interface = python!(py, "dascore", "BaseSpool")?;
-    let bases = [
-        python!(py, "dascore.utils.display", "NodeRepr")?.clone(),
-        python!(py, "dascore.utils.namespace", "NamespaceOwner")?.clone(),
-        interface.clone(),
-    ];
-    interface
-        .get_type()
-        .call1(("Spool", PyTuple::new(py, bases)?, ns))
-}
-
-/// Return registered method namespaces on the class, from dascore's
-/// registry.
-///
-/// See <https://dascore.org/api/dascore/core/spool/Spool.html#get_registered_namespaces>.
-#[pyfunction]
-fn registered_namespaces<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let owner = python!(cls.py(), "dascore.utils.namespace", "NamespaceOwner")?;
-    let registered = owner.getattr("get_registered_namespaces")?;
-    registered.getattr("__func__")?.call1((cls,))
+    Ok((methods, getters))
 }
 
 /// The state of a memory spool of these patches, its rows built on first

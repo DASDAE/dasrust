@@ -13,44 +13,12 @@ use pyo3::types::PyDict;
 use super::inventory::Enrichment;
 use crate::array::{Array, Origin, Pending};
 use crate::lazy::LazyArray;
-use crate::py::{kwarg, none, within};
+use crate::py::{kwarg, within};
 
 /// The backend a spool was set to, None where it was set to none.
 pub fn of<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     let backend = spool.getattr(pyo3::intern!(spool.py(), "_backend"))?;
     Ok((!backend.is_none()).then_some(backend))
-}
-
-/// Return the backend the spool is on: daso3's unless it was set to
-/// another, None if it was set to none.
-///
-/// See <https://dascore.org/api/dascore/core/spool/Spool.html#backend>.
-#[pyfunction]
-pub fn spool_backend<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    spool.getattr(pyo3::intern!(spool.py(), "_backend"))
-}
-
-/// Return a spool whose patches hold arrays a backend makes.
-///
-/// See <https://dascore.org/api/dascore/core/spool/Spool.html#set_backend>.
-#[pyfunction]
-pub fn spool_set_backend<'py>(
-    spool: &Bound<'py, PyAny>,
-    backend: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = spool.py();
-    let backend = match backend.is_none() {
-        true => none(py),
-        false => {
-            let found = python!(py, "dascore.backends", "get_backend")?.call1((backend,))?;
-            // refused here, not at the first patch, if it cannot be used
-            found.call_method0("_check")?;
-            found
-        }
-    };
-    let new = spool.get_type().call1((spool,))?;
-    new.setattr(pyo3::intern!(py, "_backend"), backend)?;
-    Ok(new)
 }
 
 /// The patch `read` gets as the spool hands it out (`_handed_out`, then

@@ -1145,15 +1145,10 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 ["crates/daso3-py/src/spool/mod.rs::read_rows"]
 "dascore.io.index.catalog.PatchCatalog._cold_live_values" = "58bf9d96399f8c6b2759c628435011ce"
 
-["crates/daso3-py/src/spool/mod.rs::registered_namespaces"]
-"dascore.utils.namespace.NamespaceOwner.get_registered_namespaces" = "c28bcf398c50a4738e4c411ce65d2098"
-
 ["crates/daso3-core/src/index/base.rs::unread_sources"]
 "dascore.io.index.backend.SQLiteIndexBackend.unread_sources" = "c1cd2b36a44fd7e5dcd6d4041e306a78"
 
 ["crates/daso3-py/src/spool/backend.rs"]
-"dascore.core.spool.Spool.backend" = "f922d755f972e00033601beb3853f9c9"
-"dascore.core.spool.Spool.set_backend" = "31fc35f3a598533f2f5368abea6eb54e"
 "dascore.core.spool.Spool._handed_out" = "a2ba83d8b869a4788f8faec60d11b3a6"
 "dascore.core.spool.Spool._union" = "78ccda1944c586ed8d5c26f0c7a4e39d"
 "dascore.utils.patch_assembly._of_the_spool" = "8933d51314ffc533192c34cc7eebabcd"
@@ -1178,25 +1173,18 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 "dascore.core.spool._spool_from_patch" = "ee0b8171310b9fac4454c9c4e9c966c0"
 
 ["crates/daso3-py/src/spool/inventory.rs"]
-"dascore.core.spool.Spool.attach_inventory" = "13562e344f25b2912fb3cddfd4789358"
 "dascore.core.spool.Spool._blessed_inventory" = "9e7956166c2db72e8aecf47f300da3df"
-"dascore.core.spool.Spool.remove_inventory" = "c0a06ae7c8ab66babb89c25f4a4e947a"
-"dascore.core.spool.Spool.enrich" = "340984db09eb848dd0144bab415a3f63"
-"dascore.core.spool.Spool._check_inventory_policy" = "3733e541563d77f9e0d2d60d96335cda"
 "dascore.core.spool.Spool._resolved_inventory" = "2091d3022c520185c82883ae45fc5378"
 "dascore.core.spool.Spool._enrichment" = "59f5b27b59bfa98cccd4bd8c8bdb863a"
 "dascore.core.spool.Spool._maybe_enrich" = "fc66b8a8e67359fba8f6366c6a3cabce"
 "dascore.core.spool.Spool._from_directory" = "4b6854f4753ef45eb6fecdb0d2d33dbe"
 "dascore.core._spool_inventory.InventoryRef" = "e1eff67e3329ac682b3126ad95f1e827"
-"dascore.core._spool_inventory.normalize_enrich_kwargs" = "d7b8c1d17d56c012f0d2f9108e7abb50"
 "dascore.core._spool_inventory.combine_inventories" = "55c6efa415893f1bddf9c88fff7de74a"
 "dascore.core._spool_inventory._combine_state" = "39aacff69ccf36f3c80397c59b697b19"
 
 ["crates/daso3-py/src/spool/answers.rs"]
 "dascore.core.spool.Spool._select_counted" = "2f5b19be51904da668647d66dff9454f"
 "dascore.core.spool.Spool.unselect" = "450b956596f89dfd95e606ac46338032"
-"dascore.core.spool.Spool._classify_query" = "dc9b5841eee670c3e673684183c75883"
-"dascore.core.spool.Spool._channel_selectors" = "b0f92b2ab94e1fa6640380e90601677a"
 "dascore.core.spool.Spool._select_from_inventory" = "6931ea5c35cb8872ab64c7b855f9efa3"
 "dascore.core.spool.Spool._row_headers" = "cb2db30f2a9f76f6f6e7409b8bdf95ef"
 "dascore.core._spool_inventory.enriched_attr_names" = "9310713c8b9cdeeb04dcfe9db4ca1d75"
@@ -1205,8 +1193,6 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 "dascore.core._spool_inventory.match_resolved" = "a72711f220ddec0640dcb1a1c9f0461b"
 "dascore.core._spool_inventory.effective_matches" = "e53e26464cc2ce754e497fa0ac0962c1"
 "dascore.core.inventory.Inventory.get_names" = "45c7241d4b7547dcfc047756b55d8e5c"
-"dascore.utils.pd.requested_selector_names" = "500c45634a4f546bb34e0c655d405f8c"
-"dascore.utils.pd.selector_spec_names" = "31321a7476fb3fad5c57b142e15e5747"
 "dascore.utils.pd.drop_selector_names" = "239ea4bda2abe16d44c37eb7da13c64e"
 "dascore.utils.pd.resolve_selector_namespaces" = "81e5783baaf62cbb56456741ab1b06b3"
 
@@ -1260,3 +1246,22 @@ dascore = "88789bf94555be8e09c442ad215d39ff9f34eb25"
 "dascore.utils.paths.coerce_to_upath" = "b497c094f8aafd3048776dd132b37a56"
 "dascore.utils.paths.coerce_to_local_path" = "d41dc45b1e98d8bedaa3e3acaf456920"
 "dascore.utils.hdf5.open_h5_resource" = "1cd3d694a08ed742dc7a89c8ca13005f"
+
+["python/daso3/core/spool.py"]
+"dascore.utils.namespace.NamespaceOwner.get_registered_namespaces" = "c28bcf398c50a4738e4c411ce65d2098"
+"dascore.core.spool.Spool.backend" = "f922d755f972e00033601beb3853f9c9"
+"dascore.core.spool.Spool.set_backend" = "31fc35f3a598533f2f5368abea6eb54e"
+"dascore.core.spool.Spool.attach_inventory" = "13562e344f25b2912fb3cddfd4789358"
+"dascore.core.spool.Spool._blessed_inventory" = "9e7956166c2db72e8aecf47f300da3df"
+"dascore.core.spool.Spool.remove_inventory" = "c0a06ae7c8ab66babb89c25f4a4e947a"
+"dascore.core.spool.Spool.enrich" = "340984db09eb848dd0144bab415a3f63"
+"dascore.core.spool.Spool._check_inventory_policy" = "3733e541563d77f9e0d2d60d96335cda"
+"dascore.core._spool_inventory.normalize_enrich_kwargs" = "d7b8c1d17d56c012f0d2f9108e7abb50"
+
+["python/daso3/core/_inventory.py"]
+"dascore.core.spool.Spool._classify_query" = "dc9b5841eee670c3e673684183c75883"
+"dascore.core.spool.Spool._channel_selectors" = "b0f92b2ab94e1fa6640380e90601677a"
+"dascore.core.spool.Spool._resolved_inventory" = "2091d3022c520185c82883ae45fc5378"
+"dascore.utils.pd.requested_selector_names" = "500c45634a4f546bb34e0c655d405f8c"
+"dascore.utils.pd.selector_spec_names" = "31321a7476fb3fad5c57b142e15e5747"
+"dascore.utils.pd.drop_selector_names" = "239ea4bda2abe16d44c37eb7da13c64e"

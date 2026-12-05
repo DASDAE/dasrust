@@ -2,6 +2,7 @@
 
 import functools
 import importlib
+import importlib.util
 from pathlib import Path
 from types import ModuleType
 
@@ -81,6 +82,21 @@ class TestForwarded:
             except AttributeError:
                 missing.append(".".join(path))
         assert not missing, missing
+
+    def test_swap_answers_only_what_daso3_does_not(self):
+        """Each name the swap plugin answers is dascore's and not daso3's."""
+        pytest.importorskip("xarray")
+        path = Path(__file__).parents[1] / "swap" / "daso3_swap.py"
+        spec = importlib.util.spec_from_file_location("daso3_swap_listed", path)
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        for (*_, names), (module, _, forward) in zip(
+            plugin.FORWARDED, plugin.FORWARDS, strict=True
+        ):
+            for name in names:
+                forward(name)
+                with pytest.raises(AttributeError):
+                    getattr(module, name)
 
     def test_private_and_unlisted_modules_are_hidden(self):
         """Previously open-ended forwarding cannot expose a new private name."""

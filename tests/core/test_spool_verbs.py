@@ -317,8 +317,15 @@ class TestPickle:
         spool = _joined(daso3).select(time=(1, 4), samples=True)
         shape = spool[0].shape
         _, args, _ = spool.__reduce__()
-        args[3][0][0]["time"] = (5, 7)
+        args[4][0][0]["time"] = (5, 7)
         assert spool[0].shape == spool.select(station="S1")[0].shape == shape
+
+    def test_a_pickle_of_another_layout_is_refused(self):
+        """A pickle whose rows another daso3 version laid out is refused."""
+        restore, args, _ = _joined(daso3).select(time=(1, 4)).__reduce__()
+        for changed in [(*args[:2], args[2] + 1, *args[3:]), (*args[:2], *args[3:])]:
+            with pytest.raises(ValueError, match="another version of daso3"):
+                restore(*changed)
 
     def test_split_member_carries_its_rows(self, tmp_path):
         """A member of a split pickles none of the other members' rows."""

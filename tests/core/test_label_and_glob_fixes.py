@@ -170,7 +170,7 @@ class TestRestore:
         first = daso3.spool([daso3.get_example_patch()])
         other = daso3.spool([daso3.get_example_patch().update_attrs(station="x")])
         restore, args, _ = (first + other)[0:2].__reduce__()
-        tag, parts, origins, *rest = args[4]
+        tag, parts, origins, *rest = args[5]
         tampered = (tag, parts, [(9, 0), *origins[1:]], *rest)
         with pytest.raises(ValueError, match="no pickled spool"):
-            restore(*args[:4], tampered)
+            restore(*args[:5], tampered)

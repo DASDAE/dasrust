@@ -24,6 +24,11 @@ use super::{Source, State, state};
 use crate::errors::Raised;
 use daso3_core::assemble;
 
+/// The layout of a pickle of rows: raised with any change to what it holds
+/// or how its relation and plan are encoded, so a pickle of another layout
+/// is refused rather than misread.
+const ROWS_FORMAT: u32 = 2;
+
 /// What restores a pickled spool.
 fn restorer(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     Ok(python!(py, "daso3._engine", "spool_restore")?.clone())
@@ -232,6 +237,7 @@ pub fn spool_reduce<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTup
     let args = (
         &cls,
         "rows",
+        ROWS_FORMAT,
         rows(py, s)?,
         as_tuple(py, &s.residuals)?,
         source(py, &cls, s, false)?,
@@ -288,7 +294,12 @@ pub fn spool_restore<'py>(
     if kind == "opened" {
         return reopened(cls, &args.get_item(0)?.cast_into::<PyTuple>()?);
     }
-    let state = restored(cls, args)?;
+    if args.get_item(0)?.extract::<u32>().ok() != Some(ROWS_FORMAT) {
+        let msg =
+            "This spool was pickled by another version of daso3; pickle it again with this one.";
+        return Err(pyo3::exceptions::PyValueError::new_err(msg));
+    }
+    let state = restored(cls, &args.get_slice(1, args.len()))?;
     let out = python!(py, "builtins", "object")?.call_method1("__new__", (cls,))?;
     out.setattr(pyo3::intern!(py, "_state"), Bound::new(py, state)?)?;
     Ok(out)

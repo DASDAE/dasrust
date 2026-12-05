@@ -14,8 +14,8 @@ import dascore
 import numpy as np
 import pytest
 from dascore.backends import LazyBackend, reading_onto
-from dascore.io.index.catalog import _is_reader_hintable
-from dascore.io.index.planned import _value_residuals_on
+from dascore.io._index.catalog import _is_reader_hintable
+from dascore.io._index.planned import _value_residuals_on
 from dascore.units import get_quantity
 from dascore.utils.gaps import GapTolerance
 from dascore.utils.misc import _canonical_range

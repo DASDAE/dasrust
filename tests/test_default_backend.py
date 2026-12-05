@@ -12,9 +12,9 @@ import dascore
 import h5py
 import numpy as np
 import pytest
+from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore.backends import LazyBackend, NumpyBackend, get_backend
 from dascore.config import config_context
-from dascore.lazy.array import LazyArray as DascoreLazyArray
 
 import daso3
 from boundary import both

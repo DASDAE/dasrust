@@ -7,7 +7,7 @@ import sys
 import dascore
 import numpy as np
 import pytest
-from dascore.utils.display import render_text
+from dascore.utils._display import render_text
 
 import daso3
 from boundary import Outcome, assert_same, both, run

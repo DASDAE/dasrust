@@ -2,9 +2,9 @@
 
 import numpy as np
 import pytest
+from dascore._lazy.array import LazyArray as DascoreLazyArray
+from dascore._lazy.recipe import Recipe, concat
 from dascore.core.source import ArraySource
-from dascore.lazy.array import LazyArray as DascoreLazyArray
-from dascore.lazy.recipe import Recipe, concat
 from daso3._engine import lazy_concat
 
 from boundary import assert_same, both, run

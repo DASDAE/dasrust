@@ -19,7 +19,7 @@ use crate::convert::{dtype_out, num_in, numpy};
 use crate::errors::to_py;
 
 /// The columns of dascore's recipe frame that place a member, one row per
-/// member and output axis (`dascore.lazy.block.AXIS_FIELDS`).
+/// member and output axis (`dascore._lazy.block.AXIS_FIELDS`).
 const AXIS_FIELDS: [&str; 5] = [
     "out_start",
     "out_stop",

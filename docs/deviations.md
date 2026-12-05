@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (88789bf94, on dascore dev), with the test that pins it.
+Each deliberate difference between daso3 and dascore at the pinned commit (9706f19d5, on public-api-freeze, including dev 2cd35d727), with the test that pins it.
 
 ## Coordinates
 
@@ -335,7 +335,7 @@ Test: `tests/lazy/test_rows.py::TestRowsChanged`.
 
 ### `PatchCatalog` builds dascore's patches
 
-dascore's `PatchCatalog` (`dascore.io.index.catalog`), which daso3 does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, daso3.Patch)` is false for them; daso3's spool over the same files hands out daso3's (Derrick, 2026-11-26).
+dascore's `PatchCatalog` (`dascore.io._index.catalog`), which daso3 does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, daso3.Patch)` is false for them; daso3's spool over the same files hands out daso3's (Derrick, 2026-11-26).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_catalog_builds_dascores_patches`.
 

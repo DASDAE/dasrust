@@ -202,7 +202,7 @@ def _fill_memory(dc, state):
 def _file_recipe(count):
     """The recipe of `count` DASDAE files laid end to end along time."""
     import dascore  # noqa: PLC0415 (rows take the library as an argument)
-    from dascore.lazy.recipe import Recipe, concat  # noqa: PLC0415
+    from dascore._lazy.recipe import Recipe, concat  # noqa: PLC0415
 
     folder = DATA / "bench-lazy" / f"files-{count}"
     width = _LAZY_SHAPE[1] // count

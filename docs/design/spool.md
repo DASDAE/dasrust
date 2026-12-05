@@ -175,7 +175,7 @@ Each operation keeps dascore's semantics, exception classes and messages. Messag
 | `samples=True` | coordinate-only; never excludes patches; applied at load; envelopes adjusted only where the row is exact; `data_size` blanked on every row | same replay |
 | `(n, 2)` arrays | explicit windows: one piece per window per source, window order, duplicates kept | deferred with `cut` (decisions) |
 
-Errors, as dascore: `"{name!r} is not an attribute of any patch in this spool."`, `"Cannot use {value!r} as a spool query value."`, `"Range {value!r} has no usable bounds."`, `"Range bounds {value!r} have mixed kinds ({kind}, {knd})."`, `"Range {value!r} has lo > hi after coercion."` (all `InvalidSpoolQueryError`); `"Coordinate range for {name!r} must be a length 2 sequence."` (`ParameterError`); the boolean-mask and scalar refusals (`InvalidSpoolQueryError`, `dascore.io.index.query.resolve_query`); `"samples=True selections are coordinate-only; got attrs {sorted(...)}."`; `UnitError` `"Cannot query unitless {name!r} with units {units!r}."` and `"Coordinate {name!r} has no units compatible with {first!r}."`.
+Errors, as dascore: `"{name!r} is not an attribute of any patch in this spool."`, `"Cannot use {value!r} as a spool query value."`, `"Range {value!r} has no usable bounds."`, `"Range bounds {value!r} have mixed kinds ({kind}, {knd})."`, `"Range {value!r} has lo > hi after coercion."` (all `InvalidSpoolQueryError`); `"Coordinate range for {name!r} must be a length 2 sequence."` (`ParameterError`); the boolean-mask and scalar refusals (`InvalidSpoolQueryError`, `dascore.io._index.query.resolve_query`); `"samples=True selections are coordinate-only; got attrs {sorted(...)}."`; `UnitError` `"Cannot query unitless {name!r} with units {units!r}."` and `"Coordinate {name!r} has no units compatible with {first!r}."`.
 
 ### 3.2 `unselect`
 
@@ -227,7 +227,7 @@ Union: the operands' realized relations are concatenated. Attr and coordinate co
 - Rows are ordered along the dim, or by spool order where nothing orders them, and bundled by `count` (None means the whole partition).
 - A dim no patch has concatenates along a new axis.
 - Assembly keeps every label, each member its own segment unless it continues the one before exactly; overlapping labels give an unordered coordinate and a warning.
-- Errors (`dascore.utils.chunk_plan.build_concat_plan`): exactly one keyword; a whole number of at least 1; envelope attrs colliding with a new dim. Warnings: the all-missing new dim (`DASCoreWarning`), and the `check_behavior` deprecation.
+- Errors (`dascore.utils._chunk_plan.build_concat_plan`): exactly one keyword; a whole number of at least 1; envelope attrs colliding with a new dim. Warnings: the all-missing new dim (`DASCoreWarning`), and the `check_behavior` deprecation.
 
 ### 3.7 Derived and planned catalogs
 

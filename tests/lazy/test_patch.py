@@ -14,8 +14,8 @@ import pickle
 import dascore
 import numpy as np
 import pytest
+from dascore._lazy.recipe import Recipe
 from dascore.backends import LazyBackend, NumpyBackend
-from dascore.lazy.recipe import Recipe
 from dascore.utils.identity import operation_context
 
 import daso3

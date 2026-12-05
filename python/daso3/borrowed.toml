@@ -1,4 +1,4 @@
-# Runtime borrowing at 88789bf9. Shrink these lists; additions require an explicit boundary decision.
+# Runtime borrowing at 9706f19d. Shrink these lists; additions require an explicit boundary decision.
 
 # A. Spool inventory and display.
 [names.A]
@@ -35,61 +35,61 @@ stated_channels = "dascore.core._spool_inventory:stated_channels"
 
 # B. Index helpers; daso3 owns the on-disk file, schema and map.
 [names.B]
-_to_target_unit = "dascore.io.index.query:_to_target_unit"
-resolve_query = "dascore.io.index.query:resolve_query"
-_coerce_scalar = "dascore.io.index.query:_coerce_scalar"
-_range_bounds = "dascore.io.index.query:_range_bounds"
-FileResolver = "dascore.io.index.catalog:FileResolver"
-RESERVED_ATTR_COLUMNS = "dascore.io.index.schema:RESERVED_ATTR_COLUMNS"
-TypedValue = "dascore.io.index.ingest:TypedValue"
-_as_durations = "dascore.io.index.catalog:_as_durations"
-_coord_record = "dascore.io.index.ingest:_coord_record"
-_dimensional_bounds = "dascore.io.index.query:_dimensional_bounds"
-_scan_with_client = "dascore.io.index.indexer:_scan_with_client"
-_states_something_else = "dascore.io.index.ingest:_states_something_else"
-apply_exact_residuals = "dascore.io.index.catalog:apply_exact_residuals"
-directory_decodes = "dascore.io.index.catalog:directory_decodes"
-hive_path_attrs = "dascore.io.index.ingest:hive_path_attrs"
-is_directory_format = "dascore.io.index.indexer:is_directory_format"
-scan_unit_stats = "dascore.io.index.indexer:scan_unit_stats"
-snap_text = "dascore.io.index.indexer:snap_text"
-summaries_to_records = "dascore.io.index.ingest:summaries_to_records"
-typed_value = "dascore.io.index.ingest:typed_value"
+_to_target_unit = "dascore.io._index.query:_to_target_unit"
+resolve_query = "dascore.io._index.query:resolve_query"
+_coerce_scalar = "dascore.io._index.query:_coerce_scalar"
+_range_bounds = "dascore.io._index.query:_range_bounds"
+FileResolver = "dascore.io._index.catalog:FileResolver"
+RESERVED_ATTR_COLUMNS = "dascore.io._index.schema:RESERVED_ATTR_COLUMNS"
+TypedValue = "dascore.io._index.ingest:TypedValue"
+_as_durations = "dascore.io._index.catalog:_as_durations"
+_coord_record = "dascore.io._index.ingest:_coord_record"
+_dimensional_bounds = "dascore.io._index.query:_dimensional_bounds"
+_scan_with_client = "dascore.io._index.indexer:_scan_with_client"
+_states_something_else = "dascore.io._index.ingest:_states_something_else"
+apply_exact_residuals = "dascore.io._index.catalog:apply_exact_residuals"
+directory_decodes = "dascore.io._index.catalog:directory_decodes"
+hive_path_attrs = "dascore.io._index.ingest:hive_path_attrs"
+is_directory_format = "dascore.io._index.indexer:is_directory_format"
+scan_unit_stats = "dascore.io._index.indexer:scan_unit_stats"
+snap_text = "dascore.io._index.indexer:snap_text"
+summaries_to_records = "dascore.io._index.ingest:summaries_to_records"
+typed_value = "dascore.io._index.ingest:typed_value"
 
 # C. Chunk and cut planning.
 [names.C]
 spool_available_memory = "dascore.core.spool:available_memory"
-ChunkPlan = "dascore.utils.chunk_plan:ChunkPlan"
-ExplicitRanges = "dascore.utils.explicit_ranges:ExplicitRanges"
+ChunkPlan = "dascore.utils._chunk_plan:ChunkPlan"
+ExplicitRanges = "dascore.utils._explicit_ranges:ExplicitRanges"
 GapTolerance = "dascore.utils.gaps:GapTolerance"
 RunRecord = "dascore.utils.gaps:RunRecord"
-_NoOutputError = "dascore.utils.chunk_plan:_NoOutputError"
-_OPEN = "dascore.utils.chunk_plan:_OPEN"
+_NoOutputError = "dascore.utils._chunk_plan:_NoOutputError"
+_OPEN = "dascore.utils._chunk_plan:_OPEN"
 _UNSET = "dascore.core.spool:_UNSET"
-_absolute_bounds = "dascore.utils.chunk_plan:_absolute_bounds"
+_absolute_bounds = "dascore.utils._chunk_plan:_absolute_bounds"
 _cut_pad = "dascore.core.spool:_cut_pad"
-_own_dtypes = "dascore.utils.chunk_plan:_own_dtypes"
+_own_dtypes = "dascore.utils._chunk_plan:_own_dtypes"
 _quantity_to_dim_value = "dascore.utils.gaps:_quantity_to_dim_value"
-_resolve_group_attrs = "dascore.utils.chunk_plan:_resolve_group_attrs"
-_select_manager = "dascore.utils.explicit_ranges:_select_manager"
+_resolve_group_attrs = "dascore.utils._chunk_plan:_resolve_group_attrs"
+_select_manager = "dascore.utils._explicit_ranges:_select_manager"
 _spool_input_message = "dascore.core.spool:_spool_input_message"
-_validate_quantity = "dascore.utils.chunk_plan:_validate_quantity"
+_validate_quantity = "dascore.utils._chunk_plan:_validate_quantity"
 _warn_snap_coords = "dascore.core.spool:_warn_snap_coords"
 _window_rows = "dascore.core.spool:_window_rows"
-explicit_ranges = "dascore.utils.explicit_ranges:explicit_ranges"
-explicit_windows = "dascore.utils.explicit_ranges:explicit_windows"
-looks_explicit = "dascore.utils.explicit_ranges:looks_explicit"
-resolve_max_shift = "dascore.utils.chunk_plan:resolve_max_shift"
-stretch_coordinate = "dascore.utils.chunk_plan:stretch_coordinate"
-subdivision_pieces = "dascore.utils.chunk_plan:subdivision_pieces"
+explicit_ranges = "dascore.utils._explicit_ranges:explicit_ranges"
+explicit_windows = "dascore.utils._explicit_ranges:explicit_windows"
+looks_explicit = "dascore.utils._explicit_ranges:looks_explicit"
+resolve_max_shift = "dascore.utils._chunk_plan:resolve_max_shift"
+stretch_coordinate = "dascore.utils._chunk_plan:stretch_coordinate"
+subdivision_pieces = "dascore.utils._chunk_plan:subdivision_pieces"
 
 # D. Assembly, identity, lazy arrays and backends.
 [names.D]
 ArrayBackend = "dascore.backends:ArrayBackend"
-LazyArray = "dascore.lazy.array:LazyArray"
+LazyArray = "dascore._lazy.array:LazyArray"
 LazyBackend = "dascore.backends:LazyBackend"
 NumpyBackend = "dascore.backends:NumpyBackend"
-Recipe = "dascore.lazy.recipe:Recipe"
+Recipe = "dascore._lazy.recipe:Recipe"
 _SOURCE_COLUMNS = "dascore.utils.patch_assembly:_SOURCE_COLUMNS"
 _cast_chain = "dascore.utils.patch_assembly:_cast_chain"
 _held_grid = "dascore.utils.patch_assembly:_held_grid"
@@ -103,14 +103,14 @@ _match_merge_units = "dascore.utils.patch_assembly:_match_merge_units"
 _refuse_mixed = "dascore.backends:_refuse_mixed"
 _regridded = "dascore.utils.patch_assembly:_regridded"
 _split_coord_merge_kwargs = "dascore.utils.patch:_split_coord_merge_kwargs"
-cast_on_library = "dascore.lazy.array:cast_on_library"
+cast_on_library = "dascore._lazy.array:cast_on_library"
 combine_patch_attrs = "dascore.utils.attrs:combine_patch_attrs"
 coord_at_stored_unit = "dascore.utils.patch_assembly:coord_at_stored_unit"
 derive = "dascore.utils.identity:derive"
 fill_on_grid = "dascore.utils.patch_assembly:fill_on_grid"
 get_backend = "dascore.backends:get_backend"
 get_patch_names = "dascore.utils.patch:get_patch_names"
-join = "dascore.lazy.array:join"
+join = "dascore._lazy.array:join"
 known_only = "dascore.utils.attrs:known_only"
 merge_layout = "dascore.utils.patch:merge_layout"
 merge_operation = "dascore.utils.identity:merge_operation"
@@ -211,7 +211,7 @@ index = "dascore.xarray.index:"
 get_fetcher = "dascore.examples:get_fetcher"
 FrozenDict = "dascore.utils.mapping:FrozenDict"
 NamespaceOwner = "dascore.utils.namespace:NamespaceOwner"
-NodeRepr = "dascore.utils.display:NodeRepr"
+NodeRepr = "dascore.utils._display:NodeRepr"
 _AGG_FUNCS = "dascore.constants:_AGG_FUNCS"
 _apply_union_indexers = "dascore.utils.misc:_apply_union_indexers"
 _canonical_range = "dascore.utils.misc:_canonical_range"
@@ -282,7 +282,6 @@ inventory = { target = "dascore:inventory", kind = "pure" }
 io = { target = "dascore.io:", kind = "own" }
 models = { target = "dascore.models:", kind = "pure" }
 patch_function = { target = "dascore:patch_function", kind = "pure" }
-print = { target = "dascore:print", kind = "pure", reason = "Preserve the console printer exposed by the previous namespace." }
 proc = { target = "dascore.proc:", kind = "producer" }
 read = { target = "dascore:read", kind = "own" }
 read_array = { target = "dascore:read_array", kind = "pure" }
@@ -292,7 +291,6 @@ scan_payloads = { target = "dascore:scan_payloads", kind = "producer" }
 scan_to_df = { target = "dascore:scan_to_df", kind = "own" }
 set_config = { target = "dascore:set_config", kind = "pure" }
 spool = { target = "dascore:spool", kind = "own" }
-std_warnings = { target = "warnings:", kind = "pure", reason = "Preserve the standard warning-module alias exposed at the pin." }
 testing = { target = "dascore.testing:", kind = "pure", reason = "Conformance tests and the swapped suite use the testing kit." }
 to_datetime64 = { target = "dascore:to_datetime64", kind = "pure" }
 to_float = { target = "dascore:to_float", kind = "pure" }
@@ -520,9 +518,9 @@ entries = [
     "dascore.core._spool_inventory._fully_open",
     "dascore.core.processor._is_dascores",
     "dascore.core.processor._subclasses",
-    "dascore.io.index.query._is_collection",
+    "dascore.io._index.query._is_collection",
     "dascore.utils.array_api._as_numpy_dtype",
-    "dascore.utils.chunk_plan._validate_on_missing_dim",
+    "dascore.utils._chunk_plan._validate_on_missing_dim",
     "dascore.utils.misc._matches_prefix_suffix",
     "dascore.utils.misc._to_slice",
     "dascore.utils.misc.all_close",
@@ -566,10 +564,10 @@ entries = [
     "dascore.io.febus.t1utils",
     "dascore.io.gdr.utils_das",
     "dascore.io.h5simple.utils",
-    "dascore.io.index.catalog.FileResolver",
-    "dascore.io.index.catalog.PatchCatalog",
-    "dascore.io.index.catalog._is_reader_hintable",
-    "dascore.io.index.planned._value_residuals_on",
+    "dascore.io._index.catalog.FileResolver",
+    "dascore.io._index.catalog.PatchCatalog",
+    "dascore.io._index.catalog._is_reader_hintable",
+    "dascore.io._index.planned._value_residuals_on",
     "dascore.io.odh4.utils",
     "dascore.io.optodas.core.OptoDASPatchAttrs",
     "dascore.io.pickle.core.PickleIO",
@@ -579,12 +577,12 @@ entries = [
     "dascore.io.silixah5.utils._CARINA_EXPECTED_ATTRS",
     "dascore.io.uptech.utils",
     "dascore.io.utils",
-    "dascore.lazy.array.LazyArray",
-    "dascore.lazy.chain",
-    "dascore.lazy.recipe.Recipe",
-    "dascore.lazy.recipe.RecipeTable",
-    "dascore.lazy.recipe.concat",
-    "dascore.lazy.recipe.stack",
+    "dascore._lazy.array.LazyArray",
+    "dascore._lazy.chain",
+    "dascore._lazy.recipe.Recipe",
+    "dascore._lazy.recipe.RecipeTable",
+    "dascore._lazy.recipe.concat",
+    "dascore._lazy.recipe.stack",
     "dascore.proc.basic.Abs",
     "dascore.proc.coords.Select",
     "dascore.proc.detrend.Detrend",
@@ -604,7 +602,7 @@ entries = [
     "dascore.utils.array_api.backend_name",
     "dascore.utils.array_api.is_foreign",
     "dascore.utils.coordmanager.merge_coord_managers",
-    "dascore.utils.display.render_text",
+    "dascore.utils._display.render_text",
     "dascore.utils.downloader.fetch",
     "dascore.utils.downloader.fetcher",
     "dascore.utils.gaps.GapTolerance",
@@ -625,7 +623,7 @@ entries = [
     "patch:dascore.io.core.FiberIO.read",
     "patch:dascore.io.core._iter_scan_results",
     "patch:dascore.io.core._open_array_reader",
-    "patch:dascore.io.index.catalog.FileResolver.resolve",
+    "patch:dascore.io._index.catalog.FileResolver.resolve",
     "patch:dascore.io.optodas.core.OptoDASPatchAttrs.from_dict",
     "patch:dascore.io.pickle.core.PickleIO.scan",
     "patch:dascore.units._str_to_quant",
@@ -636,7 +634,7 @@ entries = [
     "patch:tests/io/test_reader_thread_fixes.py:module.[name]",
     "patch:tests/io/test_sac.py:cls.[method]",
     "patch:tests/io/test_stamp.py:cls.[name]",
-    "patch:tests/test_init.py:dascore if space is daso3 else dascore.lazy.[name]",
+    "patch:tests/test_init.py:dascore if space is daso3 else dascore._lazy.[name]",
 ]
 
 # Identity strings and the SEG-Y warning origin remain runtime data contracts.
@@ -663,16 +661,16 @@ names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const",
 
 # Legacy lazy submodules remain explicit; optional imports stay lazy.
 [forward.lazy]
-array = { target = "dascore.lazy.array:", kind = "producer" }
-block = { target = "dascore.lazy.block:", kind = "producer" }
-chain = { target = "dascore.lazy.chain:", kind = "producer" }
-columns = { target = "dascore.lazy.columns:", kind = "producer" }
-contract = { target = "dascore.lazy.contract:", kind = "producer" }
-execute = { target = "dascore.lazy.execute:", kind = "producer" }
-identity = { target = "dascore.lazy.identity:", kind = "producer" }
-kernels = { target = "dascore.lazy.kernels:", kind = "producer" }
-read = { target = "dascore.lazy.read:", kind = "producer" }
-recipe = { target = "dascore.lazy.recipe:", kind = "producer" }
+array = { target = "dascore._lazy.array:", kind = "producer" }
+block = { target = "dascore._lazy.block:", kind = "producer" }
+chain = { target = "dascore._lazy.chain:", kind = "producer" }
+columns = { target = "dascore._lazy.columns:", kind = "producer" }
+contract = { target = "dascore._lazy.contract:", kind = "producer" }
+execute = { target = "dascore._lazy.execute:", kind = "producer" }
+identity = { target = "dascore._lazy.identity:", kind = "producer" }
+kernels = { target = "dascore._lazy.kernels:", kind = "producer" }
+read = { target = "dascore._lazy.read:", kind = "producer" }
+recipe = { target = "dascore._lazy.recipe:", kind = "producer" }
 
 # The xarray submodules implemented here are imported before these fallbacks.
 [forward.xarray]

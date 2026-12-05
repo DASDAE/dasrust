@@ -13,7 +13,7 @@ use crate::py::Maybe;
 /// A directory's index as its spools share it: where the index and the
 /// files are, the decode it reads them under, and its update.
 ///
-/// See <https://dascore.org/api/dascore/io/index/indexer/DBDirectoryIndexer.html>.
+/// dascore's counterpart is `dascore.io._index.indexer.DBDirectoryIndexer`.
 #[pyclass(frozen, module = "daso3._engine")]
 pub struct DirectoryIndexer {
     dir: Arc<Directory>,

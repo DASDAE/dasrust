@@ -15,16 +15,17 @@ import importlib
 import os
 from types import ModuleType
 
-# The modules daso3 mirrors whole, forwarding the names it does not define.
+# The modules daso3 mirrors whole, forwarding the names it does not define:
+# dascore's suffix and daso3's.
 MIRRORED = (
-    "",
-    ".core",
-    ".core.coords",
-    ".examples",
-    ".lazy",
-    ".xarray",
-    ".xarray.index",
-    ".xarray.accessor",
+    ("", ""),
+    (".core", ".core"),
+    (".core.coords", ".core.coords"),
+    (".examples", ".examples"),
+    ("._lazy", ".lazy"),
+    (".xarray", ".xarray"),
+    (".xarray.index", ".xarray.index"),
+    (".xarray.accessor", ".xarray.accessor"),
 )
 
 _real_import = builtins.__import__
@@ -34,9 +35,9 @@ _root = ""
 def swaps() -> dict[int, object]:
     """daso3's object for each dascore object it replaces, by the latter's id."""
     found = {}
-    for suffix in MIRRORED:
-        theirs = importlib.import_module(f"dascore{suffix}")
-        ours = importlib.import_module(f"daso3{suffix}")
+    for their_suffix, our_suffix in MIRRORED:
+        theirs = importlib.import_module(f"dascore{their_suffix}")
+        ours = importlib.import_module(f"daso3{our_suffix}")
         found[id(theirs)] = ours
         for name, value in vars(ours).items():
             replaced = getattr(theirs, name, value)

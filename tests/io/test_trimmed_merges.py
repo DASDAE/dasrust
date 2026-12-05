@@ -15,8 +15,8 @@ import dascore
 import h5py
 import numpy as np
 import pytest
+from dascore.io._index.catalog import FileResolver
 from dascore.io.core import FiberIO
-from dascore.io.index.catalog import FileResolver
 from dascore.utils.downloader import fetch
 
 import daso3

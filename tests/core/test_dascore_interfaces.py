@@ -90,7 +90,7 @@ CONCRETE = {
     interfaces.BaseNumericCoord: dascore.core.coords.NumericCoord,
     interfaces.BaseStringCoord: dascore.core.coords.CoordString,
     interfaces.BaseCoordManager: dascore.CoordManager,
-    interfaces.BaseLazyArray: dascore.lazy.array.LazyArray,
+    interfaces.BaseLazyArray: dascore._lazy.array.LazyArray,
     interfaces.BaseSpool: dascore.Spool,
 }
 

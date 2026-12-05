@@ -11,16 +11,27 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-PUBLIC = {
-    line
-    for line in (Path(__file__).with_name("dascore_public.txt"))
-    .read_text()
-    .splitlines()
-    if line and not line.startswith("#")
-}
+
+
+def _baseline(filename):
+    return {
+        line
+        for line in Path(__file__).with_name(filename).read_text().splitlines()
+        if line and not line.startswith("#")
+    }
+
+
+PUBLIC_NAMES = _baseline("dascore_public.txt")
+EXTENSION_NAMES = _baseline("dascore_extensions.txt")
+PUBLIC = PUBLIC_NAMES | EXTENSION_NAMES
 PUBLIC |= {name.rsplit(".", 1)[0] for name in PUBLIC}
 PUBLIC.add("dascore")
 PRIVATE = re.compile(r"_[A-Za-z]\w*\Z")
+EXTENSION_ATTRIBUTES = {
+    name.rsplit(".", 1)[-1]
+    for name in EXTENSION_NAMES
+    if PRIVATE.fullmatch(name.rsplit(".", 1)[-1])
+}
 STRINGS = re.compile(r'"([^"\n]*)"')
 MACRO = re.compile(r'python!\(\s*[^,]+,\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?\s*,?\s*\)')
 IMPORT = re.compile(r'\.import\(\s*"([^"]+)"\s*\)')
@@ -362,6 +373,12 @@ def _runtime(table):
 class TestBorrowed:
     """The table is complete, used, and resolves against the installed pin."""
 
+    def test_public_tiers(self):
+        """The frozen surface and provisional extension tier stay distinct."""
+        assert len(PUBLIC_NAMES) == 412
+        assert len(EXTENSION_NAMES) == 175
+        assert PUBLIC_NAMES.isdisjoint(EXTENSION_NAMES)
+
     def test_counts_only_shrink(self):
         """Runtime and test borrowing stay within the recorded stage limits."""
         table = _table()
@@ -374,7 +391,11 @@ class TestBorrowed:
         table = _table()
         used, private, errors = _runtime(table)
         assert not errors, "\n".join(sorted(set(errors)))
-        classified = table["attributes"].keys() | table.get("foreign", {}).keys()
+        classified = (
+            table["attributes"].keys()
+            | table.get("foreign", {}).keys()
+            | EXTENSION_ATTRIBUTES
+        )
         assert private <= classified, sorted(private - classified)
         assert set(table["attributes"].values()) <= {"dascore", "daso3"}
         assert not set(_names(table)) - used, sorted(set(_names(table)) - used)
@@ -407,7 +428,9 @@ class TestBorrowed:
         with capsys.disabled():
             count = list(table["attributes"].values()).count("dascore")
             print(  # noqa: T201
-                f"\nborrowed names: {len(_names(table))}; "
+                f"\nfrozen public names: {len(PUBLIC_NAMES)}; "
+                f"provisional extension names: {len(EXTENSION_NAMES)}; "
+                f"borrowed names: {len(_names(table))}; "
                 f"dascore private attributes: {count}; "
                 f"test entries: {len(table['tests']['entries'])}"
             )
@@ -484,6 +507,40 @@ class TestGuardParsers:
         """Both cached and direct lookups validate the attribute."""
         paths, _ = _rust(source)
         assert "dascore.units._hidden" in paths - PUBLIC
+
+    @pytest.mark.parametrize(
+        ("source", "parser", "allowed", "unlisted"),
+        [
+            (
+                "from dascore.extensions import BaseCoord; "
+                "BaseCoord._samples_in; BaseCoord._unlisted",
+                _python,
+                "dascore.extensions.BaseCoord._samples_in",
+                "dascore.extensions.BaseCoord._unlisted",
+            ),
+            (
+                'python!(py, "dascore.extensions", "get_backend")?; '
+                'python!(py, "dascore.extensions", "_unlisted")?',
+                _rust,
+                "dascore.extensions.get_backend",
+                "dascore.extensions._unlisted",
+            ),
+        ],
+    )
+    def test_extension_members(self, source, parser, allowed, unlisted):
+        """Publishing a contract member does not open its owner's other members."""
+        paths = parser(source)[0]
+        assert allowed in paths & PUBLIC
+        assert unlisted in paths - PUBLIC
+
+    def test_extension_private_contract(self):
+        """Contract spellings are public; their borrowed implementations are not."""
+        assert {"_backend", "_patch_type", "_samples_in"} <= EXTENSION_ATTRIBUTES
+        assert "_unlisted" not in EXTENSION_ATTRIBUTES
+        target = "dascore.core.coords._CoordModel._samples_in"
+        assert target not in PUBLIC
+        methods = _table()["methods"]["dascore.core.coords:_CoordModel"]
+        assert "_samples_in" in methods
 
     def test_private_strings(self):
         """Interned and variable attribute names must be tagged."""

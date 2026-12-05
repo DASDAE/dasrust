@@ -16,7 +16,7 @@ from pathlib import Path
 import dascore
 import numpy as np
 import pytest
-from dascore.io.index.catalog import PatchCatalog
+from dascore.io._index.catalog import PatchCatalog
 from dascore.utils.coordmanager import merge_coord_managers
 
 import daso3

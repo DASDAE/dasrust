@@ -1,4 +1,4 @@
-# dascore #1464 public API snapshot, head 142fef9f; first column only.
+# Frozen public API at the pyproject.toml pin; public_api.tsv first column only.
 dascore.AnnotationSet
 dascore.BaseSpool
 dascore.CoordManager

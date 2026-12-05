@@ -1,6 +1,6 @@
 # dascore hooks daso3 pins
 
-daso3 pins dascore dev 88789bf94 through GitHub (`git+https://github.com/DASDAE/dascore@<commit>` in `pyproject.toml`), since dev holds every hook daso3 has needed; no hooks branch is pinned and no bundle is kept.
+daso3 pins dascore 9706f19d5 on `public-api-freeze` (including dev 2cd35d727) through GitHub (`git+https://github.com/DASDAE/dascore@<commit>` in `pyproject.toml`), since dev holds every hook daso3 has needed; no hooks branch is pinned and no bundle is kept.
 
 When daso3 next needs a hook dascore dev lacks, its branch is committed in the dascore worktree `worktrees/daso3-hooks`, never pushed, and the pin moves to that branch's tip through the local clone (`git+file:///home/derrick/Gits/dascore@<commit>`). A bundle of the branch's commits on top of dev then goes here, so a dascore clone can restore it:
 

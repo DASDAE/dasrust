@@ -4,10 +4,10 @@ import warnings
 
 import numpy as np
 import pytest
+from dascore._lazy.array import LazyArray
+from dascore._lazy.recipe import Recipe
 from dascore.config import config_context
 from dascore.core.source import ArraySource
-from dascore.lazy.array import LazyArray
-from dascore.lazy.recipe import Recipe
 from dascore.warnings import NumpyFallbackWarning
 
 from boundary import both

@@ -6,7 +6,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore.core._spool_inventory import _fully_open as reference_fully_open
-from dascore.io.index.query import _is_collection as reference_is_collection
+from dascore.io._index.query import _is_collection as reference_is_collection
 from dascore.utils.misc import is_range as reference_is_range
 from dascore.utils.misc import suppress_warnings as reference_suppress_warnings
 from dascore.utils.patch import _maybe_add_history_str as reference_history

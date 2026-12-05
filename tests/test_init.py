@@ -63,7 +63,7 @@ class TestForwarding:
 
     def test_lazy_submodule_is_dascores(self):
         """A `dc.lazy` submodule daso3 doesn't define is dascore's."""
-        assert daso3.lazy.chain is importlib.import_module("dascore.lazy.chain")
+        assert daso3.lazy.chain is importlib.import_module("dascore._lazy.chain")
 
     def test_xarray_submodule_is_daso3s(self, monkeypatch):
         """`dc.xarray.index` is daso3's module, imported on first access."""
@@ -81,7 +81,7 @@ class TestForwarding:
         "space, module",
         [
             (daso3, "dascore.cli"),
-            (daso3.lazy, "dascore.lazy.chain"),
+            (daso3.lazy, "dascore._lazy.chain"),
             (daso3.xarray, "daso3.xarray.probe"),
         ],
     )
@@ -90,7 +90,7 @@ class TestForwarding:
         name = module.rsplit(".", 1)[-1]
         monkeypatch.delitem(sys.modules, module, raising=False)
         monkeypatch.delattr(
-            dascore if space is daso3 else dascore.lazy, name, raising=False
+            dascore if space is daso3 else dascore._lazy, name, raising=False
         )
         finder = _MissingDependency(module)
         monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])

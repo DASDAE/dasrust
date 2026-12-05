@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from dascore.compat import is_array
 from dascore.core.processor import _is_dascores, _subclasses
+from dascore.utils._chunk_plan import _validate_on_missing_dim
 from dascore.utils.array_api import _as_numpy_dtype
-from dascore.utils.chunk_plan import _validate_on_missing_dim
 from dascore.utils.misc import (
     _matches_prefix_suffix,
     _to_slice,

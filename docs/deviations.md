@@ -2,6 +2,23 @@
 
 Each deliberate difference between daso3 and dascore at the pinned commit (9706f19d5, on public-api-freeze, including dev 2cd35d727), with the test that pins it.
 
+## Namespace
+
+### Only dascore's public names are forwarded
+
+daso3's modules forward to dascore only names in dascore's frozen public list and its provisional extension tier (`tests/guards/dascore_public.txt`, `dascore_extensions.txt`), as PB2 decision 1 settled (Derrick). Spellings dascore answers at the pin that raise `AttributeError` in daso3:
+
+- `dc.core.<name>` for dascore.core's submodules (`dc.core.inventory`, `dc.core._spool_inventory`, …) and the classes it holds besides daso3's own (`dc.core.Inventory`; `dc.Inventory` stays);
+- `dc.lazy.<module>` for `dascore._lazy`'s modules other than daso3's `array`;
+- `dc.io.<name>` for anything but `dascore.io`'s public names: its subpackages and modules (`dc.io.core`, `dc.io.dasdae`, …);
+- any name `dc.core.coords`, `dc.xarray.index` and `dc.xarray.accessor` do not define themselves, since dascore publishes none from those modules;
+- `dc.examples.<name>` for anything but the public examples: private helpers and constants, and the modules and functions dascore's module imports;
+- `dc.backends`, `dc.cli`, `dc.compat` and `dc.version`.
+
+dascore's suite run on daso3 still meets those it uses: the swap plugin lists them (`FORWARDED` in `tests/swap/daso3_swap.py`) and answers them with dascore's objects.
+
+Tests: `tests/test_init.py::TestForwarding::test_non_public_name_raises`; `tests/guards/test_forwarded.py::TestForwarded::test_only_public_names`.
+
 ## Coordinates
 
 ### A text stop on a time grid fails as numbers do

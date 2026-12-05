@@ -208,7 +208,7 @@ fn ahead(
                     Err(Decline::new("units not spelled yet"))
                 })
             };
-            let mut sets = |set: NameSet<'_>| {
+            let mut sets = |set: NameSet| {
                 cache.ordered_before(set).ok_or_else(|| {
                     asked.set(true);
                     Decline::new("a set not ordered yet")

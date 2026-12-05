@@ -382,12 +382,9 @@ impl Kernel for H5Simple {
 
 /// The dascore constants this kernel holds copies of.
 pub const CONSTANTS: &[(&str, Constant)] = &[
+    ("h5simple.default_attrs", Constant::Names(DEFAULT_ATTRS)),
     (
-        "dascore.io.h5simple.utils.DEFAULT_ATTRS",
-        Constant::Names(DEFAULT_ATTRS),
-    ),
-    (
-        "dascore.constants.STORAGE_PROVENANCE_ATTRS",
+        "h5simple.storage_provenance_attrs",
         Constant::Names(PROVENANCE),
     ),
 ];

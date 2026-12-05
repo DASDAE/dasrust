@@ -220,5 +220,4 @@ impl Kernel for Odh4 {
 }
 
 /// The dascore constants this kernel holds copies of.
-pub const CONSTANTS: &[(&str, Constant)] =
-    &[("dascore.io.odh4.utils._UNIT_MAP", Constant::Map(UNIT_MAP))];
+pub const CONSTANTS: &[(&str, Constant)] = &[("odh4.unit_map", Constant::Map(UNIT_MAP))];

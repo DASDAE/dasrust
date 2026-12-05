@@ -46,10 +46,7 @@ const ATTR_NAMES: &[&str] = &[
     "tag",
 ];
 
-/// The set the reader iterates them from.
-const ATTR_SET: &str = "dascore.io.tdms.core._ATTR_NAMES";
-
-pub const CONSTANTS: &[(&str, Constant)] = &[(ATTR_SET, Constant::Names(ATTR_NAMES))];
+pub const CONSTANTS: &[(&str, Constant)] = &[("tdms.attr_names", Constant::Names(ATTR_NAMES))];
 
 /// A segment's lead-in (`<4siiQQ`).
 pub struct LeadIn {
@@ -401,7 +398,7 @@ fn fields(info: &Info, ctx: &mut Ctx<'_>) -> Result<Fields> {
         Some(_) => return declined("a host name that is not text"),
     };
     let mut out = Fields::default();
-    for name in (ctx.sets)(NameSet::Held(ATTR_SET))? {
+    for name in (ctx.sets)(NameSet::TdmsAttrs)? {
         if !ATTR_NAMES.contains(&name.as_str()) {
             return declined("an attr name the reader keeps that is not known here");
         }

@@ -172,17 +172,8 @@ impl Kernel for Dashdf5 {
 
 /// The dascore constants this kernel holds copies of.
 pub const CONSTANTS: &[(&str, Constant)] = &[
-    (
-        "dascore.io.dashdf5.utils._ROOT_ATTR_MAPPING",
-        Constant::Map(ROOT_MAP),
-    ),
-    (
-        "dascore.io.dashdf5.utils._DAS_ATTR_MAPPING",
-        Constant::Map(DAS_MAP),
-    ),
-    (
-        "dascore.io.dashdf5.utils._CRS_MAPPING",
-        Constant::Map(CRS_MAP),
-    ),
-    ("dascore.io.dashdf5.utils._CF_DIMS", Constant::Names(&DIMS)),
+    ("dashdf5.root_attr_mapping", Constant::Map(ROOT_MAP)),
+    ("dashdf5.das_attr_mapping", Constant::Map(DAS_MAP)),
+    ("dashdf5.crs_mapping", Constant::Map(CRS_MAP)),
+    ("dashdf5.cf_dims", Constant::Names(&DIMS)),
 ];

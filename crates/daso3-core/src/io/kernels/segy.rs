@@ -42,10 +42,7 @@ const SAMPLE_BYTES: &[(&str, &str)] = &[
     ("16", "1"),
 ];
 
-pub const CONSTANTS: &[(&str, Constant)] = &[(
-    "dascore.io.segy.utils._SAMPLE_BYTES",
-    Constant::Map(SAMPLE_BYTES),
-)];
+pub const CONSTANTS: &[(&str, Constant)] = &[("segy.sample_bytes", Constant::Map(SAMPLE_BYTES))];
 
 fn sample_bytes(code: i16) -> u64 {
     let code = code.to_string();

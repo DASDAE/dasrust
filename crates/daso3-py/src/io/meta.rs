@@ -50,8 +50,8 @@ pub struct Found<'py> {
 pub struct Cache {
     /// Unit text as dascore spells it, None where it does not parse.
     spelled: HashMap<String, Option<Option<Arc<str>>>>,
-    /// The order Python iterates each set dascore holds, by its name.
-    sets: HashMap<String, Vec<String>>,
+    /// The order Python iterates each set dascore holds, by reader role.
+    sets: HashMap<NameSet, Vec<String>>,
     /// Whether `parse_units` keeps a text.
     parses: HashMap<String, bool>,
     quantities: HashMap<String, Py<PyAny>>,
@@ -68,9 +68,8 @@ impl Cache {
     }
 
     /// The order Python iterates a set in, where it was asked already.
-    pub fn ordered_before(&self, set: NameSet<'_>) -> Option<Vec<String>> {
-        let NameSet::Held(name) = set;
-        self.sets.get(name).cloned()
+    pub fn ordered_before(&self, set: NameSet) -> Option<Vec<String>> {
+        self.sets.get(&set).cloned()
     }
 
     /// Whether `parse_units` keeps a text: whether it reads as units.
@@ -323,14 +322,13 @@ pub fn found<'py>(
             };
             unspelled(text, found)
         };
-        let mut order = |set: NameSet<'_>| {
-            let NameSet::Held(name) = set;
-            if let Some(order) = sets.get(name) {
+        let mut order = |set: NameSet| {
+            if let Some(order) = sets.get(&set) {
                 return Ok(order.clone());
             }
             let order = stopping(py, &stopped, set_order(py, set))?
-                .ok_or_else(|| Decline::new(format!("{name} does not list its names")))?;
-            sets.insert(name.to_string(), order.clone());
+                .ok_or_else(|| Decline::new("reader attribute names are unavailable"))?;
+            sets.insert(set, order.clone());
             Ok(order)
         };
         parse(file, keys, &under, &mut units, &mut order)
@@ -475,12 +473,9 @@ fn snap_of(snap: &Bound<'_, PyAny>) -> PyResult<Option<Snap>> {
 }
 
 /// Python's iteration order of a set of names (`SetOrder`).
-fn set_order(py: Python<'_>, set: NameSet<'_>) -> PyResult<Vec<String>> {
+fn set_order(py: Python<'_>, set: NameSet) -> PyResult<Vec<String>> {
     let out = match set {
-        NameSet::Held(qualified) => {
-            let (module, name) = qualified.rsplit_once('.').expect("a qualified name");
-            py.import(module)?.getattr(name)?
-        }
+        NameSet::TdmsAttrs => python!(py, "daso3._borrowed", "TDMS_ATTR_NAMES")?.clone(),
     };
     out.try_iter()?.map(|x| x?.extract()).collect()
 }

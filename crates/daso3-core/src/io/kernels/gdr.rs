@@ -273,7 +273,4 @@ impl Kernel for Gdr {
 }
 
 /// The dascore constants this kernel holds copies of.
-pub const CONSTANTS: &[(&str, Constant)] = &[(
-    "dascore.io.gdr.utils_das._V1_ATTR_MAP",
-    Constant::Map(V1_ATTR_MAP),
-)];
+pub const CONSTANTS: &[(&str, Constant)] = &[("gdr.v1_attr_map", Constant::Map(V1_ATTR_MAP))];

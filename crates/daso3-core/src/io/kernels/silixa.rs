@@ -342,36 +342,15 @@ silixa_kernel!(
 
 /// The dascore constants these kernels hold copies of.
 pub const CONSTANTS: &[(&str, Constant)] = &[
+    ("silixa.attr_map", Constant::Map(ATTR_MAP)),
+    ("silixa.carina_attr_map", Constant::Map(CARINA_ATTR_MAP)),
+    ("silixa.idas2_attr_map", Constant::Map(IDAS2_ATTR_MAP)),
+    ("silixa.blankable_attrs", Constant::Names(BLANKABLE)),
     (
-        "dascore.io.silixah5.utils._ATTR_MAP",
-        Constant::Map(ATTR_MAP),
-    ),
-    (
-        "dascore.io.silixah5.utils._CARINA_ATTR_MAP",
-        Constant::Map(CARINA_ATTR_MAP),
-    ),
-    (
-        "dascore.io.silixah5.utils._IDAS2_ATTR_MAP",
-        Constant::Map(IDAS2_ATTR_MAP),
-    ),
-    (
-        "dascore.io.silixah5.utils._BLANKABLE_ATTRS",
-        Constant::Names(BLANKABLE),
-    ),
-    (
-        "dascore.io.silixah5.utils._PULSE_WIDTH_UNITS",
+        "silixa.pulse_width_units",
         Constant::Names(&[PULSE_WIDTH_UNITS]),
     ),
-    (
-        "dascore.io.silixah5.utils._CARINA_DATA_NAME",
-        Constant::Names(&[CARINA_DATA]),
-    ),
-    (
-        "dascore.io.silixah5.utils._CARINA_CHANNEL_MAP",
-        Constant::Names(&[CHANNEL_MAP]),
-    ),
-    (
-        "dascore.io.silixah5.utils._IDAS2_DATA_NAME",
-        Constant::Names(&[IDAS2_DATA]),
-    ),
+    ("silixa.carina_data_name", Constant::Names(&[CARINA_DATA])),
+    ("silixa.carina_channel_map", Constant::Names(&[CHANNEL_MAP])),
+    ("silixa.idas2_data_name", Constant::Names(&[IDAS2_DATA])),
 ];

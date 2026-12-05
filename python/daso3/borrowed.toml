@@ -156,6 +156,7 @@ reading_with = "dascore.core.provider:reading_with"
 
 # F. IO orchestration.
 [names.F]
+TDMS_ATTR_NAMES = "dascore.io.tdms.core:_ATTR_NAMES"
 _fetch_cached = "dascore.examples:_fetch_cached"
 _open_array_reader = "dascore.io.core:_open_array_reader"
 _decode_attr_value = "dascore.io.dasdae.utils:_decode_attr_value"
@@ -484,6 +485,34 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 
 [tests]
 entries = [
+    "dascore.constants.STORAGE_PROVENANCE_ATTRS",
+    "dascore.constants.VALID_DATA_TYPES",
+    "dascore.io.dashdf5.utils._CF_DIMS",
+    "dascore.io.dashdf5.utils._CRS_MAPPING",
+    "dascore.io.dashdf5.utils._DAS_ATTR_MAPPING",
+    "dascore.io.dashdf5.utils._ROOT_ATTR_MAPPING",
+    "dascore.io.febus.g1utils._G1_H5_ATTR_MAP",
+    "dascore.io.febus.t1utils._T1_ATTRS",
+    "dascore.io.febus.t1utils._T1_ROOT_ATTRS",
+    "dascore.io.gdr.utils_das._V1_ATTR_MAP",
+    "dascore.io.h5simple.utils.DEFAULT_ATTRS",
+    "dascore.io.odh4.utils._UNIT_MAP",
+    "dascore.io.prodml.utils._CUSTOM_ATTRS",
+    "dascore.io.prodml.utils._FBE_NODE_ATTRS",
+    "dascore.io.prodml.utils._FBE_PARENT_ATTRS",
+    "dascore.io.prodml.utils._FLAT_DATASET",
+    "dascore.io.prodml.utils._MEASURE_UNITS",
+    "dascore.io.prodml.utils._ROOT_ATTRS",
+    "dascore.io.segy.utils._SAMPLE_BYTES",
+    "dascore.io.silixah5.utils._ATTR_MAP",
+    "dascore.io.silixah5.utils._BLANKABLE_ATTRS",
+    "dascore.io.silixah5.utils._CARINA_ATTR_MAP",
+    "dascore.io.silixah5.utils._CARINA_CHANNEL_MAP",
+    "dascore.io.silixah5.utils._CARINA_DATA_NAME",
+    "dascore.io.silixah5.utils._IDAS2_ATTR_MAP",
+    "dascore.io.silixah5.utils._IDAS2_DATA_NAME",
+    "dascore.io.silixah5.utils._PULSE_WIDTH_UNITS",
+    "dascore.io.tdms.core._ATTR_NAMES",
     "dascore.proc.basic.Demean",
     "dascore.proc.window.Windowed",
     "patch:tests/guards/test_kernel_tags.py:ForeignDemean.name",
@@ -610,23 +639,14 @@ entries = [
     "patch:tests/test_init.py:dascore if space is daso3 else dascore.lazy.[name]",
 ]
 
-# Identity strings and constant comparisons are retained data contracts.
+# Identity strings and the SEG-Y warning origin remain runtime data contracts.
 # Only the untagged window/query processors retain path keys.
 [tables]
 "crates/daso3-py/src/array/bridge.rs:PATH_VIEWS" = ["dascore.proc.coords"]
 "crates/daso3-py/src/array/kernels.rs:PATH_OPS" = ["dascore.proc.window"]
 "crates/daso3-core/src/coords/identity.rs:NUMERIC_CLASS" = ["dascore.core.coords.NumericCoord"]
 "crates/daso3-core/src/coords/identity.rs:STRING_CLASS" = ["dascore.core.coords.CoordString"]
-"crates/daso3-core/src/io/kernels/febus.rs:CONSTANTS" = ["dascore.io.febus.g1utils._G1_H5_ATTR_MAP", "dascore.io.febus.t1utils._T1_ATTRS", "dascore.io.febus.t1utils._T1_ROOT_ATTRS"]
-"crates/daso3-core/src/io/kernels/odh4.rs:CONSTANTS" = ["dascore.io.odh4.utils._UNIT_MAP"]
-"crates/daso3-core/src/io/kernels/segy.rs:CONSTANTS" = ["dascore.io.segy.utils._SAMPLE_BYTES"]
 "crates/daso3-core/src/io/kernels/segy.rs:found" = ["dascore.io.segy.utils._get_time_from_header"]
-"crates/daso3-core/src/io/kernels/gdr.rs:CONSTANTS" = ["dascore.io.gdr.utils_das._V1_ATTR_MAP"]
-"crates/daso3-core/src/io/kernels/prodml.rs:CONSTANTS" = ["dascore.constants.VALID_DATA_TYPES", "dascore.io.prodml.utils._CUSTOM_ATTRS", "dascore.io.prodml.utils._FBE_NODE_ATTRS", "dascore.io.prodml.utils._FBE_PARENT_ATTRS", "dascore.io.prodml.utils._FLAT_DATASET", "dascore.io.prodml.utils._MEASURE_UNITS", "dascore.io.prodml.utils._ROOT_ATTRS"]
-"crates/daso3-core/src/io/kernels/tdms.rs:ATTR_SET" = ["dascore.io.tdms.core._ATTR_NAMES"]
-"crates/daso3-core/src/io/kernels/h5simple.rs:CONSTANTS" = ["dascore.constants.STORAGE_PROVENANCE_ATTRS", "dascore.io.h5simple.utils.DEFAULT_ATTRS"]
-"crates/daso3-core/src/io/kernels/dashdf5.rs:CONSTANTS" = ["dascore.io.dashdf5.utils._CF_DIMS", "dascore.io.dashdf5.utils._CRS_MAPPING", "dascore.io.dashdf5.utils._DAS_ATTR_MAPPING", "dascore.io.dashdf5.utils._ROOT_ATTR_MAPPING"]
-"crates/daso3-core/src/io/kernels/silixa.rs:CONSTANTS" = ["dascore.io.silixah5.utils._ATTR_MAP", "dascore.io.silixah5.utils._BLANKABLE_ATTRS", "dascore.io.silixah5.utils._CARINA_ATTR_MAP", "dascore.io.silixah5.utils._CARINA_CHANNEL_MAP", "dascore.io.silixah5.utils._CARINA_DATA_NAME", "dascore.io.silixah5.utils._IDAS2_ATTR_MAP", "dascore.io.silixah5.utils._IDAS2_DATA_NAME", "dascore.io.silixah5.utils._PULSE_WIDTH_UNITS"]
 "crates/daso3-py/src/io/eligible.rs:role" = ["dascore.io."]
 
 [processor]

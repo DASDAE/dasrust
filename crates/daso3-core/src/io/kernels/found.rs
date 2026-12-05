@@ -16,13 +16,14 @@ pub type Units<'a> = dyn FnMut(&str) -> Result<Option<Arc<str>>> + 'a;
 /// A set of names a reader iterates. A set of text iterates in an order
 /// the process's hash seed sets, and how the set was built, which only the
 /// interpreter knows.
-pub enum NameSet<'a> {
-    /// A set dascore holds, by its qualified name.
-    Held(&'a str),
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum NameSet {
+    /// The attrs TDMS keeps in interpreter iteration order.
+    TdmsAttrs,
 }
 
 /// The order Python iterates a set of names in.
-pub type SetOrder<'a> = dyn FnMut(NameSet<'_>) -> Result<Vec<String>> + 'a;
+pub type SetOrder<'a> = dyn FnMut(NameSet) -> Result<Vec<String>> + 'a;
 
 /// What a read's or scan's `snap` names (`should_snap`).
 #[derive(Clone, Debug, PartialEq)]

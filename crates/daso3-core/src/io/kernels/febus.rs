@@ -846,16 +846,7 @@ impl Kernel for FebusT1 {
 
 /// The dascore constants these kernels hold copies of.
 pub const CONSTANTS: &[(&str, Constant)] = &[
-    (
-        "dascore.io.febus.g1utils._G1_H5_ATTR_MAP",
-        Constant::Map(G1_ATTR_MAP),
-    ),
-    (
-        "dascore.io.febus.t1utils._T1_ATTRS",
-        Constant::Map(T1_ATTRS),
-    ),
-    (
-        "dascore.io.febus.t1utils._T1_ROOT_ATTRS",
-        Constant::Map(T1_ROOT_ATTRS),
-    ),
+    ("febus.g1_h5_attr_map", Constant::Map(G1_ATTR_MAP)),
+    ("febus.t1_attrs", Constant::Map(T1_ATTRS)),
+    ("febus.t1_root_attrs", Constant::Map(T1_ROOT_ATTRS)),
 ];

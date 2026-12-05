@@ -106,34 +106,13 @@ const FLAT_DATASET: &str = "DAS";
 
 /// The dascore constants these kernels hold copies of.
 pub const CONSTANTS: &[(&str, Constant)] = &[
-    (
-        "dascore.io.prodml.utils._ROOT_ATTRS",
-        Constant::Map(ROOT_ATTRS),
-    ),
-    (
-        "dascore.io.prodml.utils._CUSTOM_ATTRS",
-        Constant::Map(CUSTOM_ATTRS),
-    ),
-    (
-        "dascore.io.prodml.utils._MEASURE_UNITS",
-        Constant::Map(MEASURE_UNITS),
-    ),
-    (
-        "dascore.io.prodml.utils._FBE_NODE_ATTRS",
-        Constant::Map(FBE_NODE_ATTRS),
-    ),
-    (
-        "dascore.io.prodml.utils._FBE_PARENT_ATTRS",
-        Constant::Map(FBE_PARENT_ATTRS),
-    ),
-    (
-        "dascore.io.prodml.utils._FLAT_DATASET",
-        Constant::Names(&[FLAT_DATASET]),
-    ),
-    (
-        "dascore.constants.VALID_DATA_TYPES",
-        Constant::Names(DATA_TYPES),
-    ),
+    ("prodml.root_attrs", Constant::Map(ROOT_ATTRS)),
+    ("prodml.custom_attrs", Constant::Map(CUSTOM_ATTRS)),
+    ("prodml.measure_units", Constant::Map(MEASURE_UNITS)),
+    ("prodml.fbe_node_attrs", Constant::Map(FBE_NODE_ATTRS)),
+    ("prodml.fbe_parent_attrs", Constant::Map(FBE_PARENT_ATTRS)),
+    ("prodml.flat_dataset", Constant::Names(&[FLAT_DATASET])),
+    ("prodml.valid_data_types", Constant::Names(DATA_TYPES)),
 ];
 
 /// One data node (`_ProdMLNodeInfo`).

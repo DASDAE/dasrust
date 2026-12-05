@@ -484,6 +484,9 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 
 [tests]
 entries = [
+    "dascore.proc.basic.Demean",
+    "dascore.proc.window.Windowed",
+    "patch:tests/guards/test_kernel_tags.py:ForeignDemean.name",
     "dascore.compat.is_array",
     "dascore.core._spool_inventory._fully_open",
     "dascore.core.processor._is_dascores",
@@ -608,8 +611,10 @@ entries = [
 ]
 
 # Identity strings and constant comparisons are retained data contracts.
-# OPS/VIEWS include unregistered window/query processors with no registry tag.
+# Only the untagged window/query processors retain path keys.
 [tables]
+"crates/daso3-py/src/array/bridge.rs:PATH_VIEWS" = ["dascore.proc.coords"]
+"crates/daso3-py/src/array/kernels.rs:PATH_OPS" = ["dascore.proc.window"]
 "crates/daso3-core/src/coords/identity.rs:NUMERIC_CLASS" = ["dascore.core.coords.NumericCoord"]
 "crates/daso3-core/src/coords/identity.rs:STRING_CLASS" = ["dascore.core.coords.CoordString"]
 "crates/daso3-core/src/io/kernels/febus.rs:CONSTANTS" = ["dascore.io.febus.g1utils._G1_H5_ATTR_MAP", "dascore.io.febus.t1utils._T1_ATTRS", "dascore.io.febus.t1utils._T1_ROOT_ATTRS"]
@@ -622,9 +627,6 @@ entries = [
 "crates/daso3-core/src/io/kernels/h5simple.rs:CONSTANTS" = ["dascore.constants.STORAGE_PROVENANCE_ATTRS", "dascore.io.h5simple.utils.DEFAULT_ATTRS"]
 "crates/daso3-core/src/io/kernels/dashdf5.rs:CONSTANTS" = ["dascore.io.dashdf5.utils._CF_DIMS", "dascore.io.dashdf5.utils._CRS_MAPPING", "dascore.io.dashdf5.utils._DAS_ATTR_MAPPING", "dascore.io.dashdf5.utils._ROOT_ATTR_MAPPING"]
 "crates/daso3-core/src/io/kernels/silixa.rs:CONSTANTS" = ["dascore.io.silixah5.utils._ATTR_MAP", "dascore.io.silixah5.utils._BLANKABLE_ATTRS", "dascore.io.silixah5.utils._CARINA_ATTR_MAP", "dascore.io.silixah5.utils._CARINA_CHANNEL_MAP", "dascore.io.silixah5.utils._CARINA_DATA_NAME", "dascore.io.silixah5.utils._IDAS2_ATTR_MAP", "dascore.io.silixah5.utils._IDAS2_DATA_NAME", "dascore.io.silixah5.utils._PULSE_WIDTH_UNITS"]
-"crates/daso3-py/src/array/bridge.rs:VIEWS" = ["dascore.proc.coords"]
-"crates/daso3-py/src/array/kernels.rs:OPS" = ["dascore.proc.aggregate", "dascore.proc.basic", "dascore.proc.correlate", "dascore.proc.detrend", "dascore.proc.filter", "dascore.proc.hampel", "dascore.proc.mute", "dascore.proc.resample", "dascore.proc.taper", "dascore.proc.units", "dascore.proc.whiten", "dascore.proc.window", "dascore.transform.differentiate", "dascore.transform.fbe", "dascore.transform.fourier", "dascore.transform.hilbert", "dascore.transform.integrate", "dascore.transform.kurtosis", "dascore.transform.stalta", "dascore.transform.strain"]
-"crates/daso3-py/src/array/kernels.rs:DESCRIPTORS" = ["dascore.transform.spectral_descriptors"]
 "crates/daso3-py/src/io/eligible.rs:role" = ["dascore.io."]
 
 [processor]

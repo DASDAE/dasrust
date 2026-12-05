@@ -18,14 +18,10 @@ use daso3_core::lazy::recipe::Recipe;
 
 /// The operations whose kernel takes a view of the data, which composes on
 /// an unread recipe: those daso3's patch runs on lazy data unread.
-const VIEWS: [(&str, &str); 6] = [
-    ("dascore.proc.coords", "_Query"),
-    ("dascore.proc.coords", "Isel"),
-    ("dascore.proc.coords", "Sel"),
-    ("dascore.proc.coords", "Transpose"),
-    ("dascore.proc.coords", "Squeeze"),
-    ("dascore.proc.coords", "AppendDims"),
-];
+const VIEWS: [&str; 5] = ["isel", "sel", "transpose", "squeeze", "append_dims"];
+
+/// Query is an internal view with no method tag.
+const PATH_VIEWS: [(&str, &str); 1] = [("dascore.proc.coords", "_Query")];
 
 /// dascore's numpy kernel of an operation, run on views of daso3 arrays.
 #[pyclass(frozen, module = "daso3")]
@@ -42,7 +38,12 @@ impl Bridge {
         };
         Bridge {
             owner: owner.clone().unbind(),
-            views: VIEWS.iter().any(|(m, n)| named(m, n)),
+            views: crate::helpers::is_dascores(owner.as_any()).unwrap_or(false)
+                && (owner
+                    .getattr("name")
+                    .and_then(|n| n.extract::<String>())
+                    .is_ok_and(|tag| VIEWS.contains(&tag.as_str()))
+                    || PATH_VIEWS.iter().any(|(m, n)| named(m, n))),
         }
     }
 

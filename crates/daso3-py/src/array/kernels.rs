@@ -115,139 +115,93 @@ pub enum Op {
     Kurtosis,
 }
 
-/// The operations the engine computes, by the dascore class they run for.
-pub const OPS: [(&str, &str, Op); 64] = [
-    ("dascore.proc.detrend", "Detrend", Op::Detrend),
-    ("dascore.proc.basic", "Demean", Op::Demean),
-    ("dascore.proc.basic", "Standardize", Op::Standardize),
-    ("dascore.proc.basic", "Normalize", Op::Normalize),
-    ("dascore.proc.filter", "PassFilter", Op::PassFilter),
+/// The operations the engine computes, by the processor's own method tag.
+pub const OPS: [(&str, Op); 62] = [
+    ("detrend", Op::Detrend),
+    ("demean", Op::Demean),
+    ("standardize", Op::Standardize),
+    ("normalize", Op::Normalize),
+    ("pass_filter", Op::PassFilter),
+    ("mean", Op::Reduce(Reduction::Mean)),
+    ("sum", Op::Reduce(Reduction::Sum)),
+    ("max", Op::Reduce(Reduction::Max)),
+    ("min", Op::Reduce(Reduction::Min)),
+    ("std", Op::Reduce(Reduction::Std)),
+    ("dft", Op::Dft),
+    ("idft", Op::Idft),
+    ("stft", Op::Stft),
+    ("istft", Op::Istft),
+    ("hilbert", Op::Hilbert),
+    ("envelope", Op::Envelope),
+    ("differentiate", Op::Differentiate),
+    ("integrate", Op::Integrate),
+    ("decimate", Op::Decimate),
+    ("taper", Op::Taper),
+    ("abs", Op::Abs),
+    ("roll", Op::Roll),
+    ("fillna", Op::Fillna),
+    ("where", Op::Where),
+    ("velocity_to_strain_rate", Op::Differentiate),
+    ("convert_units", Op::Units),
+    ("simplify_units", Op::Units),
+    ("radians_to_strain", Op::Units),
+    ("velocity_to_strain_rate_edgeless", Op::Staggered),
+    ("interpolate", Op::Interpolate),
+    ("resample", Op::Resample),
+    ("pad", Op::Pad),
+    ("taper_range", Op::Gain),
+    ("line_mute", Op::Gain),
+    ("slope_mute", Op::Gain),
+    ("pow_coord", Op::PowCoord),
+    ("median_filter", Op::Median),
+    ("gaussian_filter", Op::Gaussian),
+    ("savgol_filter", Op::Savgol),
+    ("hampel_filter", Op::Hampel),
+    ("notch_filter", Op::Notch),
+    ("sobel_filter", Op::Sobel),
+    ("whiten", Op::Whiten),
+    ("correlate", Op::Correlate),
+    ("correlate_shift", Op::CorrelateShift),
+    ("slope_filter", Op::Slope),
+    ("spectral_centroid", Op::Describe(Kind::Centroid)),
+    ("median_frequency", Op::Describe(Kind::Median)),
+    ("spectral_peak_frequency", Op::Describe(Kind::PeakFrequency)),
+    ("spectral_peak_amplitude", Op::Describe(Kind::PeakAmplitude)),
     (
-        "dascore.proc.aggregate",
-        "Mean",
-        Op::Reduce(Reduction::Mean),
-    ),
-    ("dascore.proc.aggregate", "Sum", Op::Reduce(Reduction::Sum)),
-    ("dascore.proc.aggregate", "Max", Op::Reduce(Reduction::Max)),
-    ("dascore.proc.aggregate", "Min", Op::Reduce(Reduction::Min)),
-    ("dascore.proc.aggregate", "Std", Op::Reduce(Reduction::Std)),
-    ("dascore.proc.window", "Windowed", Op::Blend),
-    ("dascore.proc.window", "WindowReduce", Op::Windows),
-    ("dascore.transform.fourier", "Dft", Op::Dft),
-    ("dascore.transform.fourier", "Idft", Op::Idft),
-    ("dascore.transform.fourier", "Stft", Op::Stft),
-    ("dascore.transform.fourier", "Istft", Op::Istft),
-    ("dascore.transform.hilbert", "Hilbert", Op::Hilbert),
-    ("dascore.transform.hilbert", "Envelope", Op::Envelope),
-    (
-        "dascore.transform.differentiate",
-        "Differentiate",
-        Op::Differentiate,
-    ),
-    ("dascore.transform.integrate", "Integrate", Op::Integrate),
-    ("dascore.proc.resample", "Decimate", Op::Decimate),
-    ("dascore.proc.taper", "Taper", Op::Taper),
-    ("dascore.proc.basic", "Abs", Op::Abs),
-    ("dascore.proc.basic", "Roll", Op::Roll),
-    ("dascore.proc.basic", "Fillna", Op::Fillna),
-    ("dascore.proc.basic", "Where", Op::Where),
-    (
-        "dascore.transform.strain",
-        "VelocityToStrainRate",
-        Op::Differentiate,
-    ),
-    ("dascore.proc.units", "ConvertUnits", Op::Units),
-    ("dascore.proc.units", "SimplifyUnits", Op::Units),
-    ("dascore.transform.strain", "RadiansToStrain", Op::Units),
-    (
-        "dascore.transform.strain",
-        "VelocityToStrainRateEdgeless",
-        Op::Staggered,
-    ),
-    ("dascore.proc.resample", "Interpolate", Op::Interpolate),
-    ("dascore.proc.resample", "Resample", Op::Resample),
-    ("dascore.proc.basic", "Pad", Op::Pad),
-    ("dascore.proc.taper", "TaperRange", Op::Gain),
-    ("dascore.proc.mute", "LineMute", Op::Gain),
-    ("dascore.proc.mute", "SlopeMute", Op::Gain),
-    ("dascore.proc.basic", "PowCoord", Op::PowCoord),
-    ("dascore.proc.filter", "MedianFilter", Op::Median),
-    ("dascore.proc.filter", "GaussianFilter", Op::Gaussian),
-    ("dascore.proc.filter", "SavgolFilter", Op::Savgol),
-    ("dascore.proc.hampel", "HampelFilter", Op::Hampel),
-    ("dascore.proc.filter", "NotchFilter", Op::Notch),
-    ("dascore.proc.filter", "SobelFilter", Op::Sobel),
-    ("dascore.proc.whiten", "Whiten", Op::Whiten),
-    ("dascore.proc.correlate", "Correlate", Op::Correlate),
-    (
-        "dascore.proc.correlate",
-        "CorrelateShift",
-        Op::CorrelateShift,
-    ),
-    ("dascore.proc.filter", "SlopeFilter", Op::Slope),
-    (
-        DESCRIPTORS,
-        "SpectralCentroid",
-        Op::Describe(Kind::Centroid),
-    ),
-    (DESCRIPTORS, "MedianFrequency", Op::Describe(Kind::Median)),
-    (
-        DESCRIPTORS,
-        "SpectralPeakFrequency",
-        Op::Describe(Kind::PeakFrequency),
-    ),
-    (
-        DESCRIPTORS,
-        "SpectralPeakAmplitude",
-        Op::Describe(Kind::PeakAmplitude),
-    ),
-    (
-        DESCRIPTORS,
-        "SpectralEntropy",
+        "spectral_entropy",
         Op::Describe(Kind::Entropy { normalize: false }),
     ),
-    (
-        DESCRIPTORS,
-        "SpectralKurtosis",
-        Op::Describe(Kind::Kurtosis),
-    ),
-    (
-        DESCRIPTORS,
-        "SpectralFlatness",
-        Op::Describe(Kind::Flatness),
-    ),
-    ("dascore.transform.fbe", "Fbe", Op::Energy),
-    ("dascore.transform.hilbert", "PhaseWeightedStack", Op::Stack),
-    ("dascore.transform.stalta", "Stalta", Op::Stalta),
-    ("dascore.transform.kurtosis", "Kurtosis", Op::Kurtosis),
-    (
-        "dascore.proc.aggregate",
-        "Median",
-        Op::Reduce(Reduction::Median),
-    ),
-    (
-        "dascore.proc.aggregate",
-        "First",
-        Op::Reduce(Reduction::First),
-    ),
-    (
-        "dascore.proc.aggregate",
-        "Last",
-        Op::Reduce(Reduction::Last),
-    ),
-    ("dascore.proc.aggregate", "Aggregate", Op::Aggregate),
-    ("dascore.proc.basic", "Demedian", Op::Demedian),
+    ("spectral_kurtosis", Op::Describe(Kind::Kurtosis)),
+    ("spectral_flatness", Op::Describe(Kind::Flatness)),
+    ("fbe", Op::Energy),
+    ("phase_weighted_stack", Op::Stack),
+    ("stalta", Op::Stalta),
+    ("kurtosis", Op::Kurtosis),
+    ("median", Op::Reduce(Reduction::Median)),
+    ("first", Op::Reduce(Reduction::First)),
+    ("last", Op::Reduce(Reduction::Last)),
+    ("aggregate", Op::Aggregate),
+    ("demedian", Op::Demedian),
 ];
 
-/// The module of dascore's spectral descriptors.
-const DESCRIPTORS: &str = "dascore.transform.spectral_descriptors";
+/// Window processors have no public method tag.
+const PATH_OPS: [(&str, &str, Op); 2] = [
+    ("dascore.proc.window", "Windowed", Op::Blend),
+    ("dascore.proc.window", "WindowReduce", Op::Windows),
+];
 
-/// The engine's operation for a class of dascore's, by its own name: a
-/// subclass is not the class it inherits from.
+/// The engine's operation for this exact built-in processor class.
 pub fn op_for(cls: &Bound<'_, PyType>) -> Option<Op> {
+    if !crate::helpers::is_dascores(cls.as_any()).ok()? {
+        return None;
+    }
+    if let Ok(tag) = cls.getattr("name").and_then(|n| n.extract::<String>()) {
+        return OPS.iter().find(|(name, _)| *name == tag).map(|(_, op)| *op);
+    }
     let (name, module) = (cls.qualname().ok()?, cls.module().ok()?);
     let (name, module) = (name.to_str().ok()?, module.to_str().ok()?);
-    OPS.iter()
+    PATH_OPS
+        .iter()
         .find(|(m, n, _)| *m == module && *n == name)
         .map(|(_, _, op)| *op)
 }

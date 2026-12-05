@@ -7,10 +7,12 @@ import pytest
 pytest_plugins = ["pytester"]
 
 SUITE_TEST = """
+import importlib
 import sys
 
 import daso3
 import dascore as dc
+from dascore.core import inventory
 from dascore.core.coords import CoordString
 from dascore.core.spool import Spool
 from dascore.examples import get_example_patch
@@ -26,12 +28,14 @@ def test_dascore_names_resolve_to_daso3():
     assert dc.core.coords.concat_coords is daso3.concat_coords
     assert spool_to_xarray is daso3.xarray.spool_to_xarray
     assert dc._lazy is daso3.lazy
+    assert dc._lazy.recipe is importlib.import_module("dascore._lazy.recipe")
     assert type(spool) is daso3.Spool
     assert type(spool[0]) is daso3.Patch
 
 
 def test_names_outside_the_slice_stay_dascores():
     assert register_func is sys.modules["dascore.utils.misc"].register_func
+    assert inventory is sys.modules["dascore.core.inventory"]
 
 
 def test_dascore_itself_is_untouched():

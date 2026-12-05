@@ -7,7 +7,9 @@ daso3: `import dascore as dc` binds `daso3`, and `from dascore... import name`
 binds daso3's object wherever daso3 replaces the one dascore holds at that
 name. dascore and daso3 import dascore as they always do, so dascore's
 internals, which daso3 calls, are untouched; dascore's code meets daso3's
-objects only where a test hands them over, as it would for a user.
+objects only where a test hands them over, as it would for a user. daso3
+forwards only dascore's public names; the others the suite reaches through
+a daso3 module are listed in `FORWARDED` and are dascore's for the run.
 """
 
 import builtins
@@ -26,6 +28,52 @@ MIRRORED = (
     (".xarray", ".xarray"),
     (".xarray.index", ".xarray.index"),
     (".xarray.accessor", ".xarray.accessor"),
+)
+
+# The names dascore's suite reaches through a daso3 module that daso3 does
+# not forward, as daso3's suffix, dascore's, and the names: each is answered
+# with dascore's own object, as the suite would meet it without the swap.
+FORWARDED = (
+    ("", "", ("backends",)),
+    (
+        ".core",
+        ".core",
+        (
+            "Inventory",
+            "_spool_inventory",
+            "coordmanager",
+            "interfaces",
+            "inventory",
+            "inventory_loader",
+            "processor",
+        ),
+    ),
+    (
+        ".core.coords",
+        ".core.coords",
+        (
+            "BaseCoord",
+            "BaseNumericCoord",
+            "BaseStringCoord",
+            "Blank",
+            "Grid",
+            "Labels",
+            "_CoordModel",
+            "_blank_coord",
+            "_exact_dtype",
+            "_float_allowance",
+            "_grid_coord",
+            "_is_translation_equivariant",
+            "_reduce_time_like",
+            "_released_or_exact",
+            "get_compatible_values",
+            "hash_array",
+        ),
+    ),
+    (".io", ".io", ("core", "silixah5")),
+    (".lazy", "._lazy", ("block", "columns", "execute", "identity", "read", "recipe")),
+    (".xarray.accessor", ".xarray.accessor", ("_guarded",)),
+    (".xarray.index", ".xarray.index", ("_LABEL_BLOCK",)),
 )
 
 _real_import = builtins.__import__
@@ -70,6 +118,39 @@ def renamed() -> list[tuple[ModuleType, str, ModuleType]]:
 RENAMED = renamed()
 
 
+def forwarding(ours: ModuleType, own, theirs: ModuleType, names: tuple[str, ...]):
+    """
+    A module `__getattr__` for daso3's module answering each listed name
+    with dascore's object, and any other name as its own `__getattr__` does.
+    """
+
+    def forward(name: str):
+        if name in names:
+            try:
+                return getattr(theirs, name)
+            except AttributeError:
+                return importlib.import_module(f"{theirs.__name__}.{name}")
+        if own is None:
+            raise AttributeError(f"module {ours.__name__!r} has no attribute {name!r}")
+        return own(name)
+
+    return forward
+
+
+def forwards() -> list[tuple[ModuleType, object, object]]:
+    """Each daso3 module given names, with its own `__getattr__` and the swap's."""
+    found = []
+    for our_suffix, their_suffix, names in FORWARDED:
+        ours = importlib.import_module(f"daso3{our_suffix}")
+        theirs = importlib.import_module(f"dascore{their_suffix}")
+        own = vars(ours).get("__getattr__")
+        found.append((ours, own, forwarding(ours, own, theirs, names)))
+    return found
+
+
+FORWARDS = forwards()
+
+
 class Swapped(ModuleType):
     """A dascore module seen from the suite: daso3's object where it has one."""
 
@@ -105,6 +186,8 @@ def pytest_load_initial_conftests(early_config):
     builtins.__import__ = _import
     for parent, name, module in RENAMED:
         setattr(parent, name, module)
+    for module, _, swapped in FORWARDS:
+        module.__getattr__ = swapped
 
 
 def pytest_report_header():
@@ -118,3 +201,8 @@ def pytest_unconfigure():
     builtins.__import__ = _real_import
     for parent, name, _ in RENAMED:
         delattr(parent, name)
+    for module, own, _ in FORWARDS:
+        if own is None:
+            del module.__getattr__
+        else:
+            module.__getattr__ = own

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from dascore.exceptions import CoordError, CoordMergeError, UnitError
+from dascore.extensions import operation_id, stamp
 from dascore.units import get_quantity
 from dascore.warnings import DASCoreWarning
 from pint import DimensionalityError
@@ -21,8 +22,6 @@ from daso3._borrowed import (
     combine_patch_attrs,
     join,
     merge_layout,
-    operation_id,
-    stamp,
 )
 from daso3._helpers import maybe_add_history_str
 

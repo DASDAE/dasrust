@@ -15,8 +15,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore._lazy.recipe import Recipe
-from dascore.backends import LazyBackend, NumpyBackend
-from dascore.utils.identity import operation_context
+from dascore.extensions import LazyBackend, NumpyBackend, operation_context
 
 import daso3
 from boundary import assert_same, both, run
@@ -174,7 +173,7 @@ class TestUnread:
 
     def test_registered_kernels_get_arrays(self, path):
         """A kernel registered for an operation is handed the data read."""
-        from dascore.core.processor import register_kernel  # noqa: PLC0415
+        from dascore.extensions import register_kernel  # noqa: PLC0415
         from dascore.proc.coords import Select  # noqa: PLC0415
 
         def kernel(processor, data, **plan):

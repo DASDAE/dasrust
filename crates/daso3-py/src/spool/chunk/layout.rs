@@ -52,7 +52,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     if moved.iter().any(|m| *m) {
         return Ok(None);
     }
-    let window_id = python!(py, "daso3._borrowed", "window_data_id")?;
+    let window_id = python!(py, "dascore.extensions", "window_data_id")?;
     let (mut ids, mut coords) = (vec![], vec![]);
     // each member's first sample in its array, the array's coordinate as
     // rebuilt, and the id of the one it holds (`_member_layout`)
@@ -100,8 +100,8 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
             .map_or("raise", |m| m.conflict.name());
         let layout = python!(py, "daso3._borrowed", "merge_layout")?
             .call1((&plan.dim, &offsets, conflict))?;
-        let operation = python!(py, "daso3._borrowed", "merge_operation")?.call1((layout,))?;
-        data_id = python!(py, "daso3._borrowed", "derive")?
+        let operation = python!(py, "dascore.extensions", "merge_operation")?.call1((layout,))?;
+        data_id = python!(py, "dascore.extensions", "derive")?
             .call1((ids, operation))?
             .extract()?;
     }

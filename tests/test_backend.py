@@ -8,9 +8,9 @@ from itertools import pairwise
 
 import numpy as np
 import pytest
-from dascore.backends import LazyBackend, NumpyBackend, get_backend
 from dascore.config import config_context
-from dascore.core.processor import PatchProcessor, register_kernel
+from dascore.core.processor import PatchProcessor
+from dascore.extensions import LazyBackend, NumpyBackend, get_backend, register_kernel
 from dascore.proc.detrend import Detrend
 from dascore.warnings import NumpyFallbackWarning
 

@@ -10,7 +10,7 @@ import re
 import dascore
 import numpy as np
 import pytest
-from dascore.backends import LazyBackend, reading_onto
+from dascore.extensions import LazyBackend, reading_onto
 
 from boundary import both
 

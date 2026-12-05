@@ -2,6 +2,7 @@
 
 import numpy as np
 from dascore.exceptions import MissingPatchError
+from dascore.extensions import operation_context
 from dascore.units import get_quantity
 
 from daso3 import _borrowed, _engine
@@ -10,7 +11,6 @@ from daso3._borrowed import (
     _regridded,
     _split_coord_merge_kwargs,
     on_stretch_grid,
-    operation_context,
 )
 from daso3._helpers import fully_open, suppress_warnings
 from daso3.core._assembly import merged_coord

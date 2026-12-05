@@ -34,7 +34,7 @@ pub fn handed_out<'py>(
         Some(backend) => {
             let py = backend.py();
             let on = put_on(backend)?;
-            let context = python!(py, "daso3._borrowed", "reading_onto")?.call1((on,))?;
+            let context = python!(py, "dascore.extensions", "reading_onto")?.call1((on,))?;
             made_its_own(within(&context, |_| read())?, backend)?
         }
     };
@@ -68,7 +68,7 @@ fn is_daso3(backend: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// other as it is.
 fn put_on<'py>(backend: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = backend.py();
-    if backend.is_instance(python!(py, "daso3._borrowed", "LazyBackend")?)? {
+    if backend.is_instance(python!(py, "dascore.extensions", "LazyBackend")?)? {
         let compute = backend.getattr(pyo3::intern!(py, "compute"))?;
         if is_daso3(&compute)? {
             return Ok(compute);
@@ -93,7 +93,8 @@ pub fn patch_backend<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAn
     if !stored || backend.is_none() || !is_daso3(&backend)? {
         return Ok(backend);
     }
-    python!(py, "daso3._borrowed", "LazyBackend")?.call((), Some(&kwarg(py, "compute", backend)?))
+    python!(py, "dascore.extensions", "LazyBackend")?
+        .call((), Some(&kwarg(py, "compute", backend)?))
 }
 
 /// Return the patch as one of a backend's: `lazy[daso3]` keeps unread
@@ -112,7 +113,7 @@ pub fn patch_set_backend<'py>(
         let theirs = python!(py, "dascore", "Patch")?.getattr("set_backend")?;
         return theirs.call1((patch, backend));
     }
-    let found = python!(py, "daso3._borrowed", "get_backend")?.call1((backend,))?;
+    let found = python!(py, "dascore.extensions", "get_backend")?.call1((backend,))?;
     // refused here, if it cannot be used
     found.call_method0("_check")?;
     made_its_own(patch.clone(), &found)
@@ -122,12 +123,12 @@ pub fn patch_set_backend<'py>(
 /// arrays from a recipe or source. Foreign lazy backends keep their own
 /// constructors; daso3's compute backend reads natively.
 pub fn reads_its_own_way(py: Python<'_>) -> PyResult<bool> {
-    let backend = python!(py, "daso3._borrowed", "read_backend")?.call0()?;
+    let backend = python!(py, "dascore.extensions", "read_backend")?.call0()?;
     if backend.is_none() {
         return Ok(false);
     }
     let backend = put_on(&backend)?;
-    let base = python!(py, "daso3._borrowed", "ArrayBackend")?;
+    let base = python!(py, "dascore.extensions", "ArrayBackend")?;
     let kind = backend.get_type();
     let differs =
         |name: &str| -> PyResult<bool> { Ok(!kind.getattr(name)?.is(base.getattr(name)?)) };
@@ -136,13 +137,13 @@ pub fn reads_its_own_way(py: Python<'_>) -> PyResult<bool> {
 
 /// A foreign lazy backend which can hold an indexed merge's recipe.
 pub fn lazy_reader(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>> {
-    let backend = python!(py, "daso3._borrowed", "read_backend")?.call0()?;
+    let backend = python!(py, "dascore.extensions", "read_backend")?.call0()?;
     if backend.is_none() {
         return Ok(None);
     }
     let backend = put_on(&backend)?;
     Ok(backend
-        .is_instance(python!(py, "daso3._borrowed", "LazyBackend")?)?
+        .is_instance(python!(py, "dascore.extensions", "LazyBackend")?)?
         .then_some(backend))
 }
 
@@ -150,7 +151,7 @@ pub fn lazy_reader(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>> {
 /// output out before it is joined (`_of_the_spool`).
 pub fn of_the_spool<'py>(patch: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = patch.py();
-    let backend = python!(py, "daso3._borrowed", "spool_backend")?.call0()?;
+    let backend = python!(py, "dascore.extensions", "spool_backend")?.call0()?;
     match backend.is_none() {
         true => Ok(patch),
         false => on(patch, &backend),
@@ -175,7 +176,7 @@ pub fn taken_in<'py>(patches: Vec<Bound<'py, PyAny>>) -> PyResult<Vec<Bound<'py,
     {
         return Ok(patches);
     }
-    let backend = python!(py, "daso3._borrowed", "get_backend")?.call1(("daso3",))?;
+    let backend = python!(py, "dascore.extensions", "get_backend")?.call1(("daso3",))?;
     patches
         .into_iter()
         .map(
@@ -213,7 +214,7 @@ pub fn on<'py>(
         let array = Bound::new(py, Pending::of_recipe(py, recipe)?)?;
         return holding(&patch, array.into_any(), backend);
     }
-    if backend.is_instance(python!(py, "daso3._borrowed", "LazyBackend")?)?
+    if backend.is_instance(python!(py, "dascore.extensions", "LazyBackend")?)?
         && data.is_instance_of::<Array>()
     {
         let again = crate::array::as_lazy(data.clone())?;
@@ -238,7 +239,7 @@ fn holding<'py>(
     out.setattr(pyo3::intern!(py, "_instance_id"), id)?;
     out.setattr(pyo3::intern!(py, "_backend"), py.None())?;
     // inside an operation, so the attrs are taken to describe the array
-    let context = python!(py, "daso3._borrowed", "operation_context")?.call0()?;
+    let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", array)?;
     let out = within(&context, |_| out.call_method("update", (), Some(&kwargs)))?;
@@ -259,7 +260,7 @@ pub fn of_union<'py>(spools: &[Bound<'py, PyAny>]) -> PyResult<Option<Bound<'py,
     };
     let first = first?;
     let py = first.py();
-    let lazy = python!(py, "daso3._borrowed", "LazyBackend")?;
+    let lazy = python!(py, "dascore.extensions", "LazyBackend")?;
     let mut kinds: Vec<String> = vec![];
     for backend in spools.iter().map(of) {
         let Some(backend) = backend? else { continue };

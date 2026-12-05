@@ -5,7 +5,7 @@ from fractions import Fraction
 import dascore
 import numpy as np
 import pytest
-from dascore.core.coords import Grid
+from dascore.extensions import Grid
 
 import daso3
 from boundary import both

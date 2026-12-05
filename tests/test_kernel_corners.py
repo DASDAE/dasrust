@@ -9,8 +9,8 @@ import dascore
 import numpy as np
 import pytest
 from dascore._lazy.recipe import Recipe, RecipeTable, concat
-from dascore.core.source import ArraySource
 from dascore.exceptions import ParameterError
+from dascore.extensions import ArraySource
 
 import daso3
 from boundary import both

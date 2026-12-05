@@ -7,11 +7,12 @@ from pathlib import Path
 import dascore
 import numpy as np
 from dascore.exceptions import PatchConversionError
+from dascore.extensions import operation_context
 from dascore.units import get_quantity_str
 
 import daso3
 from daso3 import _borrowed
-from daso3._borrowed import operation_context, optional_import
+from daso3._borrowed import optional_import
 from daso3._helpers import is_temporal
 from daso3.core.coords import get_coord
 from daso3.core.patch import Patch

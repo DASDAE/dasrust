@@ -1117,7 +1117,7 @@ fn result_ids<'py>(
     layout: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (stored, origins) = (texts(rel, "data_id"), texts(rel, "origin_id"));
-    let window = python!(py, "daso3._borrowed", "window_data_id")?;
+    let window = python!(py, "dascore.extensions", "window_data_id")?;
     let mut parents: Vec<String> = vec![];
     for (m, s) in members.iter().zip(sized) {
         let base = held(stored, m.row).unwrap_or("");
@@ -1131,7 +1131,7 @@ fn result_ids<'py>(
     }
     let data_id = match parents.iter().all(|p| !p.is_empty()) {
         true => {
-            let operation: String = python!(py, "daso3._borrowed", "merge_operation")?
+            let operation: String = python!(py, "dascore.extensions", "merge_operation")?
                 .call1((layout,))?
                 .extract()?;
             let inputs: Vec<&str> = parents.iter().map(String::as_str).collect();

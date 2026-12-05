@@ -6,9 +6,9 @@ import dascore
 import numpy as np
 import pytest
 from dascore._lazy.array import LazyArray
-from dascore.backends import NumpyBackend, get_backend, reading_onto
 from dascore.config import config_context
 from dascore.exceptions import LazyOperationError
+from dascore.extensions import NumpyBackend, get_backend, reading_onto
 
 import daso3
 from boundary import both

@@ -809,7 +809,7 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
         Some(d) => d.try_iter()?.collect::<PyResult<_>>()?,
         None => vec![],
     };
-    let daso3 = python!(py, "daso3._borrowed", "get_backend")?.call1(("daso3",))?;
+    let daso3 = python!(py, "dascore.extensions", "get_backend")?.call1(("daso3",))?;
     let on = pyo3::intern!(py, "_backend");
     let mut all = !given.is_empty();
     for patch in &given {

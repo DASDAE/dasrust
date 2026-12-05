@@ -1259,7 +1259,7 @@ impl Coord {
                 out => Ok(obj(py, out?)?.unbind()),
             };
         }
-        let coord = other.is_instance(python!(py, "daso3._borrowed", "BaseCoord")?)?;
+        let coord = other.is_instance(python!(py, "dascore.extensions", "BaseCoord")?)?;
         not_equal(other, coord)
     }
 
@@ -1420,7 +1420,7 @@ impl Coord {
         let py = slf.py();
         let dtype = slf.get().dtype(py)?;
         let indices = indices.filter(|i| !i.is_none());
-        if run.is_instance(python!(py, "daso3._borrowed", "Labels")?)? {
+        if run.is_instance(python!(py, "dascore.extensions", "Labels")?)? {
             let sources = slf.get().sources(py)?;
             let values = python!(py, "daso3._borrowed", "_source")?.call1((sources, run, dtype))?;
             return match indices {

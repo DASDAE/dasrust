@@ -580,7 +580,7 @@ fn row_loads<'py>(
             let base = stored_id(rel, i);
             if let (Some(base), Some(window)) = (base, window(s, rel, i)) {
                 let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
-                let id = python!(py, "daso3._borrowed", "window_data_id")?
+                let id = python!(py, "dascore.extensions", "window_data_id")?
                     .call1((base, windows, extent))?;
                 return Ok(Loads::id(Some(&id.extract::<String>()?)));
             }

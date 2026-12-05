@@ -149,7 +149,7 @@ pub fn kernel_counts(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 #[pyfunction]
 pub fn register_kernels(py: Python<'_>) -> PyResult<()> {
     let base = python!(py, "dascore", "PatchProcessor")?;
-    let register = python!(py, "daso3._borrowed", "register_kernel")?;
+    let register = python!(py, "dascore.extensions", "register_kernel")?;
     let computes = python!(py, "daso3._borrowed", "_computes")?;
     for cls in crate::helpers::subclasses(base)?.try_iter()? {
         let cls = cls?.cast_into::<PyType>()?;

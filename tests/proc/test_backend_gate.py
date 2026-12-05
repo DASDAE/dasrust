@@ -11,7 +11,7 @@ import dascore
 import numpy as np
 import pyarrow as pa
 import pytest
-from dascore.utils.identity import operation_context
+from dascore.extensions import operation_context
 
 import daso3
 from boundary import both

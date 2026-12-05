@@ -254,7 +254,7 @@ fn readers(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         let format = wrap_pyfunction!(reader_format, py)?;
         let prepare = wrap_pyfunction!(reader_prepare, py)?;
         let reads = wrap_pyfunction!(reader_reads, py)?;
-        Ok(python!(py, "daso3._borrowed", "Readers")?
+        Ok(python!(py, "dascore.extensions", "Readers")?
             .call1((format, prepare, reads))?
             .unbind())
     })?;
@@ -267,7 +267,7 @@ pub fn natively<'py, T>(py: Python<'py>, body: impl FnOnce() -> PyResult<T>) -> 
     if !switch::enabled(py)? {
         return body();
     }
-    let context = python!(py, "daso3._borrowed", "reading_with")?.call1((readers(py)?,))?;
+    let context = python!(py, "dascore.extensions", "reading_with")?.call1((readers(py)?,))?;
     let out = crate::py::within(&context, |_| body());
     // nothing is held past the reads asked of it
     let (opened, orders) = (locked(&OPENED).take(), locked(&ORDERS).take());

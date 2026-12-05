@@ -140,19 +140,19 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register(py: Python<'_>) -> PyResult<()> {
     for (interface, class) in [
         (
-            python!(py, "daso3._borrowed", "BaseNumericCoord")?,
+            python!(py, "dascore.extensions", "BaseNumericCoord")?,
             py.get_type::<coord::Coord>(),
         ),
         (
-            python!(py, "daso3._borrowed", "BaseStringCoord")?,
+            python!(py, "dascore.extensions", "BaseStringCoord")?,
             py.get_type::<string::StringCoord>(),
         ),
         (
-            python!(py, "daso3._borrowed", "BaseCoordManager")?,
+            python!(py, "dascore.extensions", "BaseCoordManager")?,
             py.get_type::<manager::Manager>(),
         ),
         (
-            python!(py, "daso3._borrowed", "BaseLazyArray")?,
+            python!(py, "dascore.extensions", "BaseLazyArray")?,
             py.get_type::<lazy::LazyArray>(),
         ),
     ] {

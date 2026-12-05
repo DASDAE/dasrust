@@ -59,7 +59,6 @@ typed_value = "dascore.io._index.ingest:typed_value"
 # C. Chunk and cut planning.
 [names.C]
 spool_available_memory = "dascore.core.spool:available_memory"
-ChunkPlan = "dascore.utils._chunk_plan:ChunkPlan"
 ExplicitRanges = "dascore.utils._explicit_ranges:ExplicitRanges"
 GapTolerance = "dascore.utils.gaps:GapTolerance"
 RunRecord = "dascore.utils.gaps:RunRecord"
@@ -85,10 +84,7 @@ subdivision_pieces = "dascore.utils._chunk_plan:subdivision_pieces"
 
 # D. Assembly, identity, lazy arrays and backends.
 [names.D]
-ArrayBackend = "dascore.backends:ArrayBackend"
 LazyArray = "dascore._lazy.array:LazyArray"
-LazyBackend = "dascore.backends:LazyBackend"
-NumpyBackend = "dascore.backends:NumpyBackend"
 Recipe = "dascore._lazy.recipe:Recipe"
 _SOURCE_COLUMNS = "dascore.utils.patch_assembly:_SOURCE_COLUMNS"
 _cast_chain = "dascore.utils.patch_assembly:_cast_chain"
@@ -106,41 +102,19 @@ _split_coord_merge_kwargs = "dascore.utils.patch:_split_coord_merge_kwargs"
 cast_on_library = "dascore._lazy.array:cast_on_library"
 combine_patch_attrs = "dascore.utils.attrs:combine_patch_attrs"
 coord_at_stored_unit = "dascore.utils.patch_assembly:coord_at_stored_unit"
-derive = "dascore.utils.identity:derive"
 fill_on_grid = "dascore.utils.patch_assembly:fill_on_grid"
-get_backend = "dascore.backends:get_backend"
-get_patch_names = "dascore.utils.patch:get_patch_names"
 join = "dascore._lazy.array:join"
 known_only = "dascore.utils.attrs:known_only"
 merge_layout = "dascore.utils.patch:merge_layout"
-merge_operation = "dascore.utils.identity:merge_operation"
 on_stretch_grid = "dascore.utils.patch_assembly:on_stretch_grid"
-operation_context = "dascore.utils.identity:operation_context"
-operation_id = "dascore.utils.identity:operation_id"
-read_backend = "dascore.backends:read_backend"
-reading_onto = "dascore.backends:reading_onto"
-spool_backend = "dascore.backends:spool_backend"
-stack_patches = "dascore.utils.patch:stack_patches"
-stamp = "dascore.utils.identity:stamp"
 validate_conflict = "dascore.utils.attrs:validate_conflict"
 warn_if_histories_differ = "dascore.utils.attrs:warn_if_histories_differ"
-window_data_id = "dascore.utils.identity:window_data_id"
 
 # E. Coordinates, managers and provider interfaces.
 [names.E]
-BaseNumericCoord = "dascore.core.interfaces:BaseNumericCoord"
-BaseStringCoord = "dascore.core.interfaces:BaseStringCoord"
-BaseLazyArray = "dascore.core.interfaces:BaseLazyArray"
 CoordSummary = "dascore.core.coords:CoordSummary"
-BaseCoord = "dascore.core.coords:BaseCoord"
-BaseCoordManager = "dascore.core.interfaces:BaseCoordManager"
-Blank = "dascore.core.coords:Blank"
 CoordString = "dascore.core.coords:CoordString"
-Grid = "dascore.core.coords:Grid"
-Labels = "dascore.core.coords:Labels"
 NumericCoord = "dascore.core.coords:NumericCoord"
-Provider = "dascore.core.provider:Provider"
-Readers = "dascore.core.provider:Readers"
 _CoordModel = "dascore.core.coords:_CoordModel"
 _calendar_time = "dascore.core.coords:_calendar_time"
 _cast_summary_values = "dascore.core.coords:_cast_summary_values"
@@ -152,7 +126,6 @@ drop_unheld_attrs = "dascore.core.attrs:drop_unheld_attrs"
 get_compatible_values = "dascore.core.coords:get_compatible_values"
 merge_coord_managers = "dascore.utils.coordmanager:merge_coord_managers"
 normalize_source_patch_key = "dascore.core.summary:normalize_source_patch_key"
-reading_with = "dascore.core.provider:reading_with"
 
 # F. IO orchestration.
 [names.F]
@@ -181,7 +154,6 @@ get_tile_plan = "dascore.utils.tiles:get_tile_plan"
 get_window_nd = "dascore.utils.signal:get_window_nd"
 has_engine = "dascore.utils.moving:has_engine"
 is_foreign = "dascore.utils.array_api:is_foreign"
-register_kernel = "dascore.core.processor:register_kernel"
 to_numpy = "dascore.utils.array_api:to_numpy"
 
 # H. Optional xarray integration.
@@ -231,7 +203,6 @@ report_skipped_source = "dascore.utils.misc:report_skipped_source"
 requested_selector_names = "dascore.utils.pd:requested_selector_names"
 resolve_example_uri = "dascore.utils.downloader:resolve_example_uri"
 resolve_selector_namespaces = "dascore.utils.pd:resolve_selector_namespaces"
-resolve_tagged_model = "dascore.models.registry:resolve_tagged_model"
 sanitize_range_param = "dascore.utils.misc:sanitize_range_param"
 selector_spec_names = "dascore.utils.pd:selector_spec_names"
 stated_units = "dascore.utils.misc:stated_units"
@@ -339,7 +310,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_attr_type_" = "dascore"
 "_attrs" = "dascore"
 "_attrs_" = "dascore"
-"_backend" = "dascore"
 "_blessed_inventory" = "dascore"
 "_block" = "dascore"
 "_block_pieces" = "dascore"
@@ -361,7 +331,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_coord_record" = "dascore"
 "_coords" = "dascore"
 "_cut_pad" = "dascore"
-"_data" = "dascore"
 "_data_array" = "dascore"
 "_decode_attr_value" = "dascore"
 "_default_snap" = "dascore"
@@ -374,23 +343,17 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_enrich_kwargs" = "dascore"
 "_extents" = "dascore"
 "_fetch_cached" = "dascore"
-"_gap_tolerance" = "dascore"
-"_get_compatible_value" = "dascore"
-"_get_index_values" = "dascore"
 "_get_relative_values" = "dascore"
 "_get_reloadable_source_path" = "dascore"
-"_get_slice_tuple" = "dascore"
 "_get_value_index" = "dascore"
 "_guarded" = "dascore"
 "_held_grid" = "dascore"
 "_held_labels" = "dascore"
-"_instance_id" = "dascore"
 "_inventory" = "dascore"
 "_is_lazy" = "dascore"
 "_is_missing" = "dascore"
 "_is_text_coercible_array" = "dascore"
 "_joinable" = "dascore"
-"_kernel_key" = "dascore"
 "_labels" = "dascore"
 "_loaded_to" = "dascore"
 "_lowest_units" = "dascore"
@@ -408,28 +371,20 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_order_by_sample_array" = "dascore"
 "_order_by_value_array" = "dascore"
 "_own_dtypes" = "dascore"
-"_partial" = "dascore"
 "_patch_row" = "dascore"
-"_patch_type" = "dascore"
 "_path_attrs" = "dascore"
 "_prefetch" = "dascore"
 "_picked" = "daso3"
-"_provider" = "dascore"
 "_quantity_to_dim_value" = "dascore"
 "_range_bounds" = "dascore"
 "_reattach" = "dascore"
 "_reduce_time_like" = "dascore"
 "_refuse_mixed" = "dascore"
 "_regridded" = "dascore"
-"_repr_fields" = "dascore"
 "_repr_node" = "dascore"
-"_repr_section" = "dascore"
 "_resolve_group_attrs" = "dascore"
 "_resolved_inventory" = "dascore"
-"_rich_style" = "dascore"
-"_run_records" = "dascore"
 "_same_labels" = "dascore"
-"_samples_in" = "dascore"
 "_samples_per_block" = "dascore"
 "_scan_with_client" = "dascore"
 "_select_by_array" = "dascore"
@@ -439,7 +394,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_selected_read_attrs" = "dascore"
 "_snapped_dims" = "dascore"
 "_snaps" = "dascore"
-"_source" = "dascore"
 "_span" = "dascore"
 "_span_text" = "dascore"
 "_split_coord_merge_kwargs" = "dascore"
@@ -463,7 +417,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_to_target_unit" = "dascore"
 "_tracks_text" = "dascore"
 "_units" = "dascore"
-"_update_grid" = "dascore"
 "_validate_quantity" = "dascore"
 "_validate_sample_values" = "dascore"
 "_value_kinds" = "dascore"
@@ -472,14 +425,13 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_window_rows" = "dascore"
 "_windowed_kurtosis" = "dascore"
 "_with" = "daso3"
-"_with_backend" = "dascore"
 "_xarray_group_nodes" = "dascore"
 
 [methods]
 "dascore.io:SpoolNameSpace" = ["entry_point_group"]
 "dascore.core.coords:_CoordModel" = ["_gap_tolerance", "_get_compatible_value", "_get_index_values", "_get_relative_values", "_get_slice_tuple", "_get_value_index", "_order_by_sample_array", "_order_by_value_array", "_samples_in", "_select_by_array", "_select_by_sample_array", "_select_by_samples", "_stated_bounds", "_summary_fields", "_summary_update", "align_to", "approx_equal", "get_discontinuities", "get_next_index", "get_sample_count", "order", "to_summary"]
 "dascore:Patch" = ["__abs__", "__add__", "__and__", "__array_function__", "__array_ufunc__", "__bool__", "__floordiv__", "__ge__", "__gt__", "__invert__", "__le__", "__lt__", "__mod__", "__mul__", "__neg__", "__or__", "__pow__", "__radd__", "__rand__", "__rfloordiv__", "__rmod__", "__rmul__", "__ror__", "__rpow__", "__rsub__", "__rtruediv__", "__rxor__", "__sub__", "__truediv__", "__xor__", "append_dims", "isel", "order", "sel", "select", "set_backend", "squeeze", "transpose", "unselect"]
-"dascore:Spool" = ["_blessed_inventory", "_channel_selectors", "_check_inventory_policy", "_comparable", "_dim_units", "_dims_text", "_measured", "_repr_node", "_resolved_inventory", "_rich_style", "_span_text", "_stated_dims", "_summary_blocks", "_tracks_text", "_value_kinds", "attach_inventory", "enrich", "remove_inventory", "set_backend"]
+"dascore:Spool" = ["_blessed_inventory", "_channel_selectors", "_check_inventory_policy", "_comparable", "_dim_units", "_dims_text", "_measured", "_repr_node", "_resolved_inventory", "_rich_style", "_span_text", "_stated_dims", "_summary_blocks", "_tracks_text", "_value_kinds", "attach_inventory", "enrich", "get_patch_names", "remove_inventory", "set_backend", "stack"]
 
 [tests]
 entries = [
@@ -536,25 +488,15 @@ entries = [
     "dascore.utils.paths.is_local_path",
     "dascore.xarray.patch._is_temporal",
     "dascore.backends.ArrayAPIBackend",
-    "dascore.backends.LazyBackend",
-    "dascore.backends.NumpyBackend",
     "dascore.backends._BACKENDS",
-    "dascore.backends.get_backend",
-    "dascore.backends.reading_onto",
     "dascore.core._spool_inventory",
     "dascore.core.attrs.PatchAttrs",
-    "dascore.core.coords.Blank",
     "dascore.core.coords.CoordSummary",
-    "dascore.core.coords.Grid",
-    "dascore.core.coords.Labels",
     "dascore.core.coords.concat_coords",
     "dascore.core.coords.get_coord",
-    "dascore.core.interfaces",
     "dascore.core.inventory.OpticalPathLabel",
     "dascore.core.inventory_loader.BLESSED_NAME",
     "dascore.core.processor.PatchProcessor",
-    "dascore.core.processor.register_kernel",
-    "dascore.core.source.ArraySource",
     "dascore.io.ai4eps.utils",
     "dascore.io.core.FiberIO",
     "dascore.io.dashdf5.utils",
@@ -590,7 +532,6 @@ entries = [
     "dascore.proc.rolling._rolling_mean",
     "dascore.proc.units.ConvertUnits",
     "dascore.proc.whiten.Whiten",
-    "dascore.testing",
     "dascore.transform.fbe.Fbe",
     "dascore.transform.fourier._dft_kernel",
     "dascore.transform.stalta.Stalta",
@@ -609,7 +550,6 @@ entries = [
     "dascore.utils.hdf5.MAX_LAYOUT_CHUNKS",
     "dascore.utils.hdf5.stored_byte_layout",
     "dascore.utils.identity._WARNED_RANDOM_IDS",
-    "dascore.utils.identity.operation_context",
     "dascore.utils.misc._canonical_range",
     "dascore.utils.namespace.SpoolNameSpace",
     "dascore.utils.namespace._MethodNameSpace",

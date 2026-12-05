@@ -7,9 +7,9 @@ may be unread, of `lazy[daso3]`: windows compose and steps chain on them.
 """
 
 import dascore
+from dascore.extensions import Provider
 
 from daso3 import _engine
-from daso3._borrowed import Provider
 
 
 class PatchMeta(dascore.PatchMeta):

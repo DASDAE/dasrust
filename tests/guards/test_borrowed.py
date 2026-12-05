@@ -382,9 +382,9 @@ class TestBorrowed:
     def test_counts_only_shrink(self):
         """Runtime and test borrowing stay within the recorded stage limits."""
         table = _table()
-        assert sum(len(area) for area in table["names"].values()) <= 212
-        assert list(table["attributes"].values()).count("dascore") <= 144
-        assert len(table["tests"]["entries"]) <= 152
+        assert sum(len(area) for area in table["names"].values()) <= 183
+        assert list(table["attributes"].values()).count("dascore") <= 125
+        assert len(table["tests"]["entries"]) <= 140
 
     def test_runtime(self):
         """Runtime modules cannot bypass the public boundary or the resolver."""

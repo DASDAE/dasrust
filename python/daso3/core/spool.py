@@ -4,14 +4,13 @@ from inspect import signature
 
 from dascore import BaseSpool as BaseSpool
 from dascore import Spool as _Spool
+from dascore.extensions import get_backend
 from dascore.io import SpoolNameSpace
 
 from daso3 import _borrowed, _engine
 from daso3._borrowed import (
     NamespaceOwner,
     NodeRepr,
-    get_backend,
-    get_patch_names,
     normalize_enrich_kwargs,
 )
 
@@ -47,7 +46,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
     _enrich_kwargs = None
     _on_unresolved = "warn"
     _warned_unresolved = False
-    get_patch_names = get_patch_names
+    get_patch_names = _Spool.get_patch_names
 
     @classmethod
     def get_registered_namespaces(cls):

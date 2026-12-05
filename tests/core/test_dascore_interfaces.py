@@ -7,7 +7,7 @@ side rebuild the other's coordinates as their own.
 import dascore
 import numpy as np
 import pytest
-from dascore.core import interfaces
+from dascore import extensions as interfaces
 
 import daso3
 from boundary import both

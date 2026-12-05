@@ -11,7 +11,7 @@ import dascore
 import numpy as np
 import pytest
 from dascore._lazy.recipe import Recipe
-from dascore.core.source import ArraySource
+from dascore.extensions import ArraySource
 
 from boundary import both
 

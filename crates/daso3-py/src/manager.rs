@@ -1334,7 +1334,7 @@ fn manager_of<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Mana
         return Ok(Some(cm.clone()));
     }
     let py = value.py();
-    if !value.is_instance(python!(py, "daso3._borrowed", "BaseCoordManager")?)? {
+    if !value.is_instance(python!(py, "dascore.extensions", "BaseCoordManager")?)? {
         return Ok(None);
     }
     let names = ["dims", "coord_map", "dim_map", "scalar"];

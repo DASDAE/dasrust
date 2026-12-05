@@ -12,9 +12,8 @@ import numpy as np
 import pytest
 from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore._lazy.recipe import Recipe
-from dascore.core.coords import Labels
-from dascore.core.source import ArraySource
 from dascore.exceptions import PatchError
+from dascore.extensions import ArraySource, Labels
 
 import daso3
 from boundary import assert_same, both, run

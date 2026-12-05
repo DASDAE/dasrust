@@ -62,7 +62,7 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     // backend it computes on
     let mut reader = spool.clone();
     if let Some(on) = super::backend::of(spool)?
-        && on.is_instance(python!(py, "daso3._borrowed", "LazyBackend")?)?
+        && on.is_instance(python!(py, "dascore.extensions", "LazyBackend")?)?
     {
         reader = reader.call_method1("set_backend", (on.getattr("compute")?,))?;
     }
@@ -121,7 +121,7 @@ pub fn spool_stack<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let check = check_behavior.or(PyString::new(py, "warn").into_any());
-    let stack = python!(py, "daso3._borrowed", "stack_patches")?;
+    let stack = python!(py, "dascore", "Spool")?.getattr("stack")?;
     // dascore's patch over the first one's coordinates, made daso3's
     crate::patch::from_dascore(&stack.call1((spool, dim_vary, check))?)
 }

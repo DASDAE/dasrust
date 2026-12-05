@@ -8,7 +8,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from dascore.core.coords import Blank, Grid, Labels
+from dascore.extensions import Blank, Grid, Labels
 from upath import UPath
 
 import daso3

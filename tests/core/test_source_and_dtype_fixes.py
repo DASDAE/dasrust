@@ -12,7 +12,7 @@ import pytest
 from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore._lazy.recipe import Recipe
 from dascore.core.coords import CoordSummary as DascoreSummary
-from dascore.core.source import ArraySource
+from dascore.extensions import ArraySource
 from dascore.units import m
 
 from boundary import assert_same, both, run

@@ -8,9 +8,8 @@ import numpy as np
 import pytest
 from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore._lazy.recipe import Recipe
-from dascore.backends import LazyBackend, NumpyBackend, reading_onto
-from dascore.core.source import ArraySource
 from dascore.exceptions import LazyOperationError, PatchError
+from dascore.extensions import ArraySource, LazyBackend, NumpyBackend, reading_onto
 from dascore.utils.downloader import fetch
 
 import daso3

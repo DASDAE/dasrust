@@ -68,7 +68,7 @@ pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         let made = crate::array::Array::of_dense(me.dense(py)?.clone(), me.descr(py).clone());
         let kwargs = PyDict::new(py);
         kwargs.set_item("data", Bound::new(py, made)?)?;
-        let context = python!(py, "daso3._borrowed", "operation_context")?.call0()?;
+        let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
         return crate::py::within(&context, |_| patch.call_method("update", (), Some(&kwargs)));
     }
     python!(py, "dascore", "Patch")?
@@ -102,7 +102,7 @@ pub fn patch_drop_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Py
     let mut backend = patch.getattr(pyo3::intern!(py, "_backend"))?;
     let data = patch.getattr(pyo3::intern!(py, "_data"))?;
     if data.is_instance_of::<LazyArray>()
-        && backend.is_instance(python!(py, "daso3._borrowed", "LazyBackend")?)?
+        && backend.is_instance(python!(py, "dascore.extensions", "LazyBackend")?)?
     {
         backend = backend.getattr("compute")?;
     }
@@ -215,7 +215,7 @@ pub fn from_dascore<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny
 /// alone (`operation_context`).
 pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
     let py = kwargs.py();
-    let context = python!(py, "daso3._borrowed", "operation_context")?.call0()?;
+    let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
     crate::py::within(&context, |_| {
         python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs))
     })

@@ -109,8 +109,8 @@ impl Cache {
         if fallback {
             kwargs.set_item("default", python!(py, "dascore", "PatchAttrs")?)?;
         }
-        let cls =
-            python!(py, "daso3._borrowed", "resolve_tagged_model")?.call((tag,), Some(&kwargs))?;
+        let cls = python!(py, "dascore.extensions", "resolve_tagged_model")?
+            .call((tag,), Some(&kwargs))?;
         self.tags.insert(key, cls.clone().unbind());
         Ok(cls)
     }

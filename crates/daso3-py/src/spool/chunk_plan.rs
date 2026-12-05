@@ -63,7 +63,7 @@ pub fn chunk_plan<'py>(
         let members = members(py, plan, &rows, name, &outputs)?;
         (outputs, members)
     };
-    python!(py, "daso3._borrowed", "ChunkPlan")?.call1((outputs, members, name, value, params))
+    python!(py, "dascore.extensions", "ChunkPlan")?.call1((outputs, members, name, value, params))
 }
 
 /// The resolved parameters, as dascore's plan records them.

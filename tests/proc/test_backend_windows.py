@@ -8,7 +8,7 @@ for bit or within their stated bounds.
 import dascore
 import numpy as np
 import pytest
-from dascore.utils.identity import operation_context
+from dascore.extensions import operation_context
 
 import daso3
 from boundary import both

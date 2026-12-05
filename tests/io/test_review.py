@@ -8,7 +8,7 @@ import dascore as dc
 import h5py
 import numpy as np
 import pytest
-from dascore.core.source import ArraySource
+from dascore.extensions import ArraySource
 from dascore.io.core import FiberIO
 from dascore.io.silixah5.utils import _CARINA_EXPECTED_ATTRS
 

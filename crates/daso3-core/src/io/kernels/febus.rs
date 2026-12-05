@@ -368,7 +368,7 @@ fn a1(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&zone.data)?.name(),
             attrs: Payload {
-                class: ("daso3._borrowed", "FebusPatchAttrs"),
+                class: "FebusPatchAttrs",
                 make: Make::FromDict,
                 fields,
                 known: false,
@@ -663,7 +663,7 @@ fn g1(file: &File, ctx: &mut Ctx<'_>, mtx: bool) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: ("daso3._borrowed", class),
+                class,
                 make: Make::Call,
                 fields,
                 known: false,
@@ -803,7 +803,7 @@ fn t1(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: ("daso3._borrowed", "FebusT1V1"),
+                class: "PatchAttrs",
                 make: Make::Dict,
                 fields,
                 known: false,

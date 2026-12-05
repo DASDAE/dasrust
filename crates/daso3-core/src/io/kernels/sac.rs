@@ -278,7 +278,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: "float32".into(),
             attrs: Payload {
-                class: ("dascore", "PatchAttrs"),
+                class: "PatchAttrs",
                 make: Make::Dict,
                 fields: Fields(vec![("tag".into(), Field::Text(tag))]),
                 known: false,

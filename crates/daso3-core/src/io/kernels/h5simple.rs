@@ -316,7 +316,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: ("dascore", "PatchAttrs"),
+                class: "PatchAttrs",
                 make: Make::FromDict,
                 fields: Fields::default(),
                 known: false,

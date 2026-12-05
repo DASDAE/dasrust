@@ -136,8 +136,6 @@ pub const CONSTANTS: &[(&str, Constant)] = &[
     ),
 ];
 
-const UTILS: &str = "daso3._borrowed";
-
 /// One data node (`_ProdMLNodeInfo`).
 struct Node {
     name: String,
@@ -589,7 +587,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype,
             attrs: Payload {
-                class: (UTILS, class),
+                class,
                 make,
                 fields,
                 known: false,
@@ -721,7 +719,7 @@ fn flat(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype,
             attrs: Payload {
-                class: (UTILS, "ProdMLFlatPatchAttrs"),
+                class: "ProdMLFlatPatchAttrs",
                 make: Make::Validate,
                 fields,
                 known: false,

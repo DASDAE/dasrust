@@ -55,7 +55,7 @@ pub struct Cache {
     /// Whether `parse_units` keeps a text.
     parses: HashMap<String, bool>,
     quantities: HashMap<String, Py<PyAny>>,
-    tags: HashMap<String, Py<PyAny>>,
+    tags: HashMap<(String, bool), Py<PyAny>>,
     names: Vec<(Py<PyAny>, Py<PyAny>)>,
     converted: HashMap<String, (Option<Py<PyAny>>, Warnings)>,
 }
@@ -95,14 +95,21 @@ impl Cache {
         Ok(q)
     }
 
-    /// The attrs class a DASDAE group's tag names (`resolve_tagged_model`).
-    fn tagged<'py>(&mut self, py: Python<'py>, tag: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
-        let key = tag.unwrap_or("").to_string();
+    /// The attrs class a reader or DASDAE group names (`resolve_tagged_model`).
+    fn tagged<'py>(
+        &mut self,
+        py: Python<'py>,
+        tag: Option<&str>,
+        fallback: bool,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let key = (tag.unwrap_or("").to_string(), fallback);
         if let Some(cls) = self.tags.get(&key) {
             return Ok(cls.bind(py).clone());
         }
         let kwargs = PyDict::new(py);
-        kwargs.set_item("default", python!(py, "dascore", "PatchAttrs")?)?;
+        if fallback {
+            kwargs.set_item("default", python!(py, "dascore", "PatchAttrs")?)?;
+        }
         let cls =
             python!(py, "daso3._borrowed", "resolve_tagged_model")?.call((tag,), Some(&kwargs))?;
         self.tags.insert(key, cls.clone().unbind());
@@ -551,10 +558,9 @@ fn kernel_made<'py>(
             if !fill(py, cache, &attrs, &patch.attrs.fields)? {
                 return Ok(None);
             }
-            let (module, name) = patch.attrs.class;
             let class = match patch.attrs.make {
                 Make::Dict => python!(py, "dascore", "PatchAttrs")?.clone(),
-                _ => py.import(module)?.getattr(name)?,
+                _ => cache.tagged(py, Some(patch.attrs.class), false)?,
             };
             let payload = if patch.attrs.known {
                 let names = cache.names(&class)?;
@@ -724,7 +730,7 @@ fn dasdae_group<'py>(
         Some(None) => return Ok(None),
     };
     Ok(Some(Found {
-        class: cache.tagged(py, tag.as_deref())?,
+        class: cache.tagged(py, tag.as_deref(), true)?,
         make: Make::FromDict,
         payload: info,
         coords: group.coords,

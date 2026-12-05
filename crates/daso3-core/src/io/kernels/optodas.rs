@@ -265,7 +265,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype.name(),
             attrs: Payload {
-                class: ("daso3._borrowed", "OptoDASPatchAttrs"),
+                class: "OptoDASPatchAttrs",
                 make: Make::FromDict,
                 fields,
                 known: false,

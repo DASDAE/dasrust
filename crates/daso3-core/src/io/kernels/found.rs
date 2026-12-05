@@ -141,8 +141,8 @@ pub enum Make {
 /// A patch's attrs payload: the fields it adds to the file's shared ones.
 #[derive(Clone, Debug)]
 pub struct Payload {
-    /// The attrs class: its module and name.
-    pub class: (&'static str, &'static str),
+    /// The attrs class registered under this model tag.
+    pub class: &'static str,
     pub make: Make,
     pub fields: Fields,
     /// Only the fields the class takes are validated (`get_attr_names`).

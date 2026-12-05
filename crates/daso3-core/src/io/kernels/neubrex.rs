@@ -128,7 +128,7 @@ fn das(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         to: "m",
         from: "",
     }];
-    let class = ("daso3._borrowed", "NeubrexDASPatchAttrs");
+    let class = "NeubrexDASPatchAttrs";
     Ok(Found {
         shared,
         then,
@@ -191,7 +191,7 @@ fn rfs(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         return declined("a unit label that is not text");
     };
     shared.set("data_units", quantity(&label.replace('-', ""), ctx)?);
-    let class = ("daso3._borrowed", "NeubrexRFSPatchAttrs");
+    let class = "NeubrexRFSPatchAttrs";
     Ok(Found {
         shared,
         then: vec![],
@@ -208,7 +208,7 @@ fn quantity(text: &str, ctx: &mut Ctx<'_>) -> Result<Field> {
 }
 
 /// The one patch of a file, its data the dataset itself (`_dataset_meta`).
-fn patch(data: &Obj, coords: CoordManager, class: (&'static str, &'static str)) -> Result<Patch> {
+fn patch(data: &Obj, coords: CoordManager, class: &'static str) -> Result<Patch> {
     Ok(Patch {
         coords,
         dtype: dtype_of(data)?.name(),

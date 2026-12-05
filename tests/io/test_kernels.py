@@ -101,6 +101,11 @@ class TestBuiltin:
             lambda: found.append(run(lambda: list(daso3.read(path))))
         )
         assert_same(expected, found[0])
+        assert expected.error is None
+        assert expected.value
+        assert [type(p.attrs) for p in found[0].value] == [
+            type(p.attrs) for p in expected.value
+        ]
         assert decoded and read
 
     @pytest.mark.parametrize("reader", sorted(READERS))

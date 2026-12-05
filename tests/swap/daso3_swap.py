@@ -51,6 +51,25 @@ def swaps() -> dict[int, object]:
 SWAPS = swaps()
 
 
+def renamed() -> list[tuple[ModuleType, str, ModuleType]]:
+    """
+    Each mirrored module daso3 names otherwise, as its daso3 parent, dascore's
+    name and daso3's module, so `dascore._lazy` read as an attribute is
+    `daso3.lazy` too.
+    """
+    found = []
+    for their_suffix, our_suffix in MIRRORED:
+        parent, _, ours = our_suffix.rpartition(".")
+        theirs = their_suffix.rpartition(".")[2]
+        if theirs != ours:
+            module = importlib.import_module(f"daso3{our_suffix}")
+            found.append((importlib.import_module(f"daso3{parent}"), theirs, module))
+    return found
+
+
+RENAMED = renamed()
+
+
 class Swapped(ModuleType):
     """A dascore module seen from the suite: daso3's object where it has one."""
 
@@ -84,6 +103,8 @@ def pytest_load_initial_conftests(early_config):
     global _root
     _root = str(early_config.rootpath) + os.sep
     builtins.__import__ = _import
+    for parent, name, module in RENAMED:
+        setattr(parent, name, module)
 
 
 def pytest_report_header():
@@ -93,5 +114,7 @@ def pytest_report_header():
 
 
 def pytest_unconfigure():
-    """Put Python's import back."""
+    """Put Python's import and daso3's modules back."""
     builtins.__import__ = _real_import
+    for parent, name, _ in RENAMED:
+        delattr(parent, name)

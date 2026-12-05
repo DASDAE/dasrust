@@ -25,6 +25,7 @@ def test_dascore_names_resolve_to_daso3():
     assert CoordString is daso3.CoordString
     assert dc.core.coords.concat_coords is daso3.concat_coords
     assert spool_to_xarray is daso3.xarray.spool_to_xarray
+    assert dc._lazy is daso3.lazy
     assert type(spool) is daso3.Spool
     assert type(spool[0]) is daso3.Patch
 

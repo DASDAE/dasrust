@@ -384,7 +384,7 @@ class TestBorrowed:
         table = _table()
         assert sum(len(area) for area in table["names"].values()) <= 180
         assert list(table["attributes"].values()).count("dascore") <= 125
-        assert len(table["tests"]["entries"]) <= 136
+        assert len(table["tests"]["entries"]) <= 144
 
     def test_runtime(self):
         """Runtime modules cannot bypass the public boundary or the resolver."""

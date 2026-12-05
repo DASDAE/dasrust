@@ -8,14 +8,18 @@ import dataclasses
 import dascore
 import numpy as np
 import pytest
+from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore._lazy.recipe import Recipe, RecipeTable, concat
 from dascore.exceptions import ParameterError
 from dascore.extensions import ArraySource
 
 import daso3
 from boundary import both
+from daso3.lazy.array import LazyArray
 
 S = {"samples": True}
+# dascore's lazy array is private since its API freeze: each library's class.
+LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
 POWER = {"spectral_format": "power"}
 NAN_AT_3 = np.arange(64) == 3
 
@@ -363,7 +367,7 @@ class TestLazyArrays:
     def test_read(self, case, sources):
         """Shape, dtype, id and values are dascore's."""
         recipe = RECIPES[case](sources)
-        both(lambda dc: _described(dc.lazy.array.LazyArray(recipe)))
+        both(lambda dc: _described(LAZY[dc](recipe)))
 
     def test_squeezed_ids_name_the_array(self):
         """A squeezed array's id is its own, however its members were cut."""
@@ -407,13 +411,13 @@ DIAGONAL = _edited(
 )
 REFUSED = {
     "a stored axis past the source's": lambda dc: np.asarray(
-        dc.lazy.array.LazyArray(_edited(TWO, src_axis=lambda a: _first(a, 5)))
+        LAZY[dc](_edited(TWO, src_axis=lambda a: _first(a, 5)))
     ),
     "one stored axis read twice": lambda dc: np.asarray(
-        dc.lazy.array.LazyArray(_edited(TWO, src_axis=np.zeros_like))
+        LAZY[dc](_edited(TWO, src_axis=np.zeros_like))
     ),
     "stored axes not leading": lambda dc: np.asarray(
-        dc.lazy.array.LazyArray(
+        LAZY[dc](
             _edited(
                 TWO,
                 src_axis=lambda a: _first(a, -1),
@@ -421,7 +425,7 @@ REFUSED = {
             )
         )
     ),
-    "an id cut on too many axes": lambda dc: dc.lazy.array.LazyArray(DIAGONAL).data_id,
+    "an id cut on too many axes": lambda dc: LAZY[dc](DIAGONAL).data_id,
 }
 
 

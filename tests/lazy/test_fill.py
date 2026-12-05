@@ -10,6 +10,7 @@ import dascore
 import h5py
 import numpy as np
 import pytest
+from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore._lazy.recipe import Recipe
 from dascore.exceptions import PatchError
 from dascore.extensions import ArraySource
@@ -17,6 +18,9 @@ from dascore.extensions import ArraySource
 import daso3
 from boundary import both
 from daso3.lazy.array import LazyArray
+
+# dascore's lazy array is private since its API freeze: each library's class.
+LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
 
 
 @pytest.fixture(scope="module")
@@ -76,7 +80,7 @@ class TestMemory:
 
 def _recipe(dc, sources, **kwargs):
     """The library's lazy array of dascore's recipe of sources."""
-    return dc.lazy.array.LazyArray(Recipe.from_sources(sources, **kwargs))
+    return LAZY[dc](Recipe.from_sources(sources, **kwargs))
 
 
 class TestConstants:
@@ -123,7 +127,7 @@ class TestStored:
 
         def window(dc):
             recipe = Recipe.from_source(source)[10:50, 5:]
-            return np.asarray(dc.lazy.array.LazyArray(recipe))
+            return np.asarray(LAZY[dc](recipe))
 
         assert np.array_equal(both(window).value, patch.data[10:50, 5:])
 
@@ -170,7 +174,7 @@ class TestStored:
         source = ArraySource(
             path=str(tmp_path / "gone.h5"), format="DASDAE", version="2", key="x"
         ).describe((3,), "f8")
-        out = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(source)))
+        out = both(lambda dc: np.asarray(LAZY[dc](source)))
         assert out.error is not None
 
 
@@ -199,7 +203,7 @@ class TestOffsets:
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         recipe = Recipe.from_source(source)[10:50, 5:]
         before = daso3._engine.native_counts()[1]
-        out = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe)))
+        out = both(lambda dc: np.asarray(LAZY[dc](recipe)))
         assert daso3._engine.native_counts()[1] > before
         assert np.array_equal(out.value, data[10:50, 5:])
 
@@ -210,7 +214,7 @@ class TestOffsets:
         moved = ArraySource(**fields | {"offsets": (os.stat(path).st_size,)})
         recipe = Recipe.from_source(moved)[10:50]
         before = daso3._engine.native_counts()[1]
-        out = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe)))
+        out = both(lambda dc: np.asarray(LAZY[dc](recipe)))
         assert daso3._engine.native_counts()[1] > before
         assert np.array_equal(out.value, data[10:50])
 

@@ -1,5 +1,6 @@
 """The D2b counterpart review's accepted findings, each pinned at the boundary."""
 
+import dascore
 import numpy as np
 import pytest
 from dascore._lazy.array import LazyArray as DascoreLazyArray
@@ -7,8 +8,12 @@ from dascore._lazy.recipe import Recipe, concat
 from dascore.extensions import ArraySource
 from daso3._engine import lazy_concat
 
+import daso3
 from boundary import assert_same, both, run
 from daso3.lazy.array import LazyArray
+
+# dascore's lazy array is private since its API freeze: each library's class.
+LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
 
 
 def _described(array):
@@ -60,7 +65,7 @@ class TestDtypes:
 
         def read(dc):
             with np.errstate(over="raise"):
-                return np.asarray(dc.lazy.array.LazyArray(recipe))
+                return np.asarray(LAZY[dc](recipe))
 
         assert isinstance(both(read).error, FloatingPointError)
 

@@ -22,6 +22,9 @@ import daso3
 from boundary import assert_same, both, run
 from daso3.lazy.array import LazyArray
 
+# dascore's lazy array is private since its API freeze: each library's class.
+LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
+
 
 @pytest.fixture(scope="module")
 def files(tmp_path_factory):
@@ -125,7 +128,7 @@ class TestGenerated:
 
     def test_described_and_read(self, recipe):
         """Shape, dtype, sizes, id and values are dascore's."""
-        both(lambda dc: _described(dc.lazy.array.LazyArray(recipe)))
+        both(lambda dc: _described(LAZY[dc](recipe)))
 
     def test_slices_compose(self, recipe):
         """A step-1 slice is lazy and is dascore's recipe slice."""
@@ -431,7 +434,7 @@ class TestProtocol:
     def test_truth(self, shape):
         """One element reads as its truth; more are refused in dascore's words."""
         source = ArraySource.full(shape, 0.0)
-        both(lambda dc: bool(dc.lazy.array.LazyArray(Recipe.from_source(source))))
+        both(lambda dc: bool(LAZY[dc](Recipe.from_source(source))))
 
     def test_zero_dimensions(self):
         """A 0-d array has no length, as numpy's has none."""
@@ -505,15 +508,13 @@ class TestRefusals:
     def test_valid_recipe_loads(self, files):
         """The recipe the broken ones are made from loads in both."""
         recipe = _valid(files)
-        assert (
-            both(lambda dc: np.asarray(dc.lazy.array.LazyArray(recipe))).error is None
-        )
+        assert both(lambda dc: np.asarray(LAZY[dc](recipe))).error is None
 
     @pytest.mark.parametrize("how", ["overlap", "hole", "order", "outside", "window"])
     def test_broken_recipes(self, files, how):
         """Each broken rule fails as dascore's load fails."""
         broken = _broken(_valid(files), how)
-        error = both(lambda dc: np.asarray(dc.lazy.array.LazyArray(broken))).error
+        error = both(lambda dc: np.asarray(LAZY[dc](broken))).error
         assert isinstance(error, dascore.exceptions.ParameterError | ValueError)
 
     def test_pending_operations_are_refused(self, files):

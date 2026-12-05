@@ -265,7 +265,7 @@ impl State {
         if let Some(root) = root {
             kwargs.set_item("root", root)?;
         } else if dir.read_only() {
-            let root = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((&dir.root,))?;
+            let root = crate::helpers::coerce_to_upath(&crate::py::obj(py, &dir.root)?)?;
             kwargs.set_item("root", root)?;
         } else {
             kwargs.set_item("root", &dir.root)?;
@@ -855,8 +855,9 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     fn of<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyAny>> {
         match &s.source {
             Source::Directory(dir) => match &dir.file {
-                Some((file, ..)) => python!(py, "daso3._borrowed", "coerce_to_upath")?
-                    .call1((directory::file_path(py, s, dir, file)?,)),
+                Some((file, ..)) => {
+                    crate::helpers::coerce_to_upath(&directory::file_path(py, s, dir, file)?)
+                }
                 // a read-only index has no indexer to name a path
                 None if dir.read_only() => Ok(none(py)),
                 None => python!(py, "pathlib", "Path")?.call1((&dir.root,)),
@@ -1049,9 +1050,7 @@ fn spool_getitem<'py>(
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
     let series = python!(py, "pandas", "Series")?;
-    let is_array = python!(py, "daso3._borrowed", "is_array")?
-        .call1((item,))?
-        .is_truthy()?;
+    let is_array = crate::helpers::is_array(item)?;
     if is_array || item.is_instance(series)? || item.cast::<PyList>().is_ok() {
         let array = selector_array(spool, s.get(), item)?;
         let ids = s.get().engine(py, |v| v.ordered_ids())?;
@@ -1278,15 +1277,13 @@ fn path_spool<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let given = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((obj,))?;
-    let upath = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((&given,))?;
-    let remote = !python!(py, "daso3._borrowed", "is_local_path")?
-        .call1((&upath,))?
-        .is_truthy()?;
+    let upath = crate::helpers::coerce_to_upath(&given)?;
+    let remote = !crate::helpers::is_local_path(&upath)?;
     // a `file://` URI read as the path it names, and shown as given
     let shown = upath.str()?;
     let given = match remote {
         true => upath,
-        false => python!(py, "daso3._borrowed", "coerce_to_local_path")?.call1((given,))?,
+        false => crate::helpers::coerce_to_local_path(&given)?,
     };
     let rest = options.copy()?;
     let snap = match rest.get_item("snap")? {
@@ -1368,9 +1365,8 @@ fn index_spool<'py>(
         return directory::read_only(cls, index, None, &snap);
     };
     let given = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((root,))?;
-    let root = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((given,))?;
-    let local = python!(py, "daso3._borrowed", "is_local_path")?;
-    if !local.call1((&root,))?.is_truthy()? || !local.call1((index,))?.is_truthy()? {
+    let root = crate::helpers::coerce_to_upath(&given)?;
+    if !crate::helpers::is_local_path(&root)? || !crate::helpers::is_local_path(index)? {
         return directory::read_only(cls, index, Some(&root), &snap);
     }
     if !root.call_method0("is_dir")?.is_truthy()? {
@@ -1380,7 +1376,7 @@ fn index_spool<'py>(
         );
         return Err(dascore(py, "InvalidSpoolError", msg));
     }
-    let index = python!(py, "daso3._borrowed", "coerce_to_local_path")?.call1((index,))?;
+    let index = crate::helpers::coerce_to_local_path(index)?;
     let path = python!(py, "os.path", "abspath")?
         .call1((&root,))?
         .extract()?;

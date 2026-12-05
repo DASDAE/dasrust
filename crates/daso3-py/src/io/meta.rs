@@ -660,7 +660,7 @@ fn attr_value<'py>(
     let Some(v) = value_out(py, value)? else {
         return Ok(None);
     };
-    let v = python!(py, "daso3._borrowed", "unbyte")?.call1((v,))?;
+    let v = crate::helpers::unbyte(&v)?;
     Ok(Some(if unpacked {
         python!(py, "daso3._borrowed", "_maybe_unpack")?.call1((v,))?
     } else {
@@ -788,8 +788,5 @@ fn dasdae_value<'py>(
     if decoded.is_instance(&np.getattr("ndarray")?)? && decoded.getattr("shape")?.len()? == 0 {
         decoded = np.getattr("atleast_1d")?.call1((decoded,))?.get_item(0)?;
     }
-    passed(
-        py,
-        python!(py, "daso3._borrowed", "unbyte")?.call1((decoded,)),
-    )
+    passed(py, crate::helpers::unbyte(&decoded))
 }

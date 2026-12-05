@@ -707,9 +707,7 @@ fn relative_units(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Vec<Arc<str>>>> {
-    let is_range = python!(py, "daso3._borrowed", "is_range")?
-        .call1((value,))?
-        .is_truthy()?;
+    let is_range = crate::helpers::is_range(value)?;
     if !is_range {
         return Ok(None);
     }
@@ -740,9 +738,7 @@ fn relative_units(
 
 /// A sample selector as the envelopes follow it.
 pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
-    let is_range = python!(py, "daso3._borrowed", "is_range")?
-        .call1((value,))?
-        .is_truthy()?;
+    let is_range = crate::helpers::is_range(value)?;
     if !is_range {
         return Ok(Sel::Opaque);
     }
@@ -795,9 +791,7 @@ fn relative_sel(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Sel> {
-    let is_range = python!(py, "daso3._borrowed", "is_range")?
-        .call1((value,))?
-        .is_truthy()?;
+    let is_range = crate::helpers::is_range(value)?;
     if !is_range {
         return Ok(Sel::Opaque);
     }

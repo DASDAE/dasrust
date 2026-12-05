@@ -311,7 +311,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
             Some((_, name)) => name.clone(),
             None => {
                 let name: String = python!(py, "builtins", "str")?
-                    .call1((python!(py, "daso3._borrowed", "_as_numpy_dtype")?.call1((&given,))?,))?
+                    .call1((crate::helpers::as_numpy_dtype(&given)?,))?
                     .extract()?;
                 dtype_names.push((given, name.clone()));
                 name

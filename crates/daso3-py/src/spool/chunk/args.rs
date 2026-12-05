@@ -425,7 +425,7 @@ pub fn plan_chunk<'py>(
         }
     }
     let on_missing_dim = on_missing_dim.or(PyString::new(py, "raise").into_any());
-    python!(py, "daso3._borrowed", "_validate_on_missing_dim")?.call1((&on_missing_dim,))?;
+    crate::helpers::validate_on_missing_dim(&on_missing_dim)?;
     let quantity = python!(py, "pint", "Quantity")?;
     let per_partition = value.is_instance(quantity)?
         || overlap

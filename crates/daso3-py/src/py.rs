@@ -80,10 +80,7 @@ pub fn is_int(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 
 /// dascore's `iterate`: None as nothing, a string as one, else its items.
 pub fn iterate<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    python!(value.py(), "daso3._borrowed", "iterate")?
-        .call1((value,))?
-        .try_iter()?
-        .collect()
+    crate::helpers::iterate(value)?.try_iter()?.collect()
 }
 
 /// Names from an iterable.

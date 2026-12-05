@@ -590,7 +590,6 @@ impl StringCoord {
     fn update(slf: &Bound<'_, Self>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let close = python!(py, "daso3._borrowed", "all_close")?;
         let fields = PyDict::new(py);
         for (key, value) in kwargs
             .map(|k| k.iter().collect::<Vec<_>>())
@@ -602,7 +601,7 @@ impl StringCoord {
                 "values" => this.values(py)?,
                 _ => none(py),
             };
-            if !close.call1((&value, stated))?.is_truthy()? {
+            if !crate::helpers::all_close(&value, &stated)?.is_truthy()? {
                 fields.set_item(key, value)?;
             }
         }

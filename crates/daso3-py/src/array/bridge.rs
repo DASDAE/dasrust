@@ -150,11 +150,9 @@ pub fn register_kernels(py: Python<'_>) -> PyResult<()> {
     let base = python!(py, "dascore", "PatchProcessor")?;
     let register = python!(py, "daso3._borrowed", "register_kernel")?;
     let computes = python!(py, "daso3._borrowed", "_computes")?;
-    let dascores = python!(py, "daso3._borrowed", "_is_dascores")?;
-    let every = python!(py, "daso3._borrowed", "_subclasses")?;
-    for cls in every.call1((base,))?.try_iter()? {
+    for cls in crate::helpers::subclasses(base)?.try_iter()? {
         let cls = cls?.cast_into::<PyType>()?;
-        if !dascores.call1((&cls,))?.is_truthy()? {
+        if !crate::helpers::is_dascores(cls.as_any())? {
             continue;
         }
         // an engine kernel may answer for a class that inherits its kernel

@@ -511,7 +511,7 @@ impl Coord {
         // the runs as dascore's validator iterates them: one run alone, or
         // an array's rows each a run
         let runs = match given("runs")? {
-            Some(r) => python!(py, "daso3._borrowed", "iterate")?.call1((r,))?,
+            Some(r) => crate::helpers::iterate(&r)?,
             None => PyTuple::empty(py).into_any(),
         };
         let runs = PyTuple::new(py, runs.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any();

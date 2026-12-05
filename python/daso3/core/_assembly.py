@@ -17,7 +17,6 @@ from daso3._borrowed import (
     _joinable,
     _lowest_units,
     _match_merge_units,
-    _maybe_add_history_str,
     _refuse_mixed,
     combine_patch_attrs,
     join,
@@ -25,6 +24,7 @@ from daso3._borrowed import (
     operation_id,
     stamp,
 )
+from daso3._helpers import maybe_add_history_str
 
 
 def _aligned(patches, dim):
@@ -291,7 +291,7 @@ def prepare_concatenated(patches, dim, count, conflict):
 
 def finish_concatenated(prepared):
     """Stamp and construct the concatenation after its native history warning."""
-    attrs = _maybe_add_history_str(prepared.attrs, "concatenate")
+    attrs = maybe_add_history_str(prepared.attrs, "concatenate")
     attrs = stamp(attrs, prepared.members, prepared.operation)
     return _engine.assembly_patch(
         prepared.first, prepared.data, prepared.coords, attrs, prepared.dims

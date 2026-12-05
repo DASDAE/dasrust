@@ -3,7 +3,8 @@
 import re
 
 from daso3 import _borrowed
-from daso3._borrowed import _as_durations, is_range, stated_units
+from daso3._borrowed import _as_durations, stated_units
+from daso3._helpers import is_collection, is_range
 
 
 def _units(rows):
@@ -44,7 +45,7 @@ def attr_selector(value, kinds, rows, name):
         return "pattern", value
     if is_range(value):
         return "range", _bounds(value, kinds, units, name)
-    if _borrowed._is_collection(value):
+    if is_collection(value):
         return "in", _values(value, kinds, units, name)
     return "eq", _values((value,), kinds, units, name)
 

@@ -28,7 +28,6 @@ InventoryRef = "dascore.core._spool_inventory:InventoryRef"
 UNRESOLVED_WARNING = "dascore.core._spool_inventory:UNRESOLVED_WARNING"
 _SYSTEM_FACT_NAMES = "dascore.core.inventory:_SYSTEM_FACT_NAMES"
 _combine_state = "dascore.core._spool_inventory:_combine_state"
-_fully_open = "dascore.core._spool_inventory:_fully_open"
 normalize_enrich_kwargs = "dascore.core._spool_inventory:normalize_enrich_kwargs"
 refuse_rows = "dascore.core._spool_inventory:refuse_rows"
 report_unjudged = "dascore.core._spool_inventory:report_unjudged"
@@ -39,7 +38,6 @@ stated_channels = "dascore.core._spool_inventory:stated_channels"
 _to_target_unit = "dascore.io.index.query:_to_target_unit"
 resolve_query = "dascore.io.index.query:resolve_query"
 _coerce_scalar = "dascore.io.index.query:_coerce_scalar"
-_is_collection = "dascore.io.index.query:_is_collection"
 _range_bounds = "dascore.io.index.query:_range_bounds"
 FileResolver = "dascore.io.index.catalog:FileResolver"
 RESERVED_ATTR_COLUMNS = "dascore.io.index.schema:RESERVED_ATTR_COLUMNS"
@@ -75,7 +73,6 @@ _quantity_to_dim_value = "dascore.utils.gaps:_quantity_to_dim_value"
 _resolve_group_attrs = "dascore.utils.chunk_plan:_resolve_group_attrs"
 _select_manager = "dascore.utils.explicit_ranges:_select_manager"
 _spool_input_message = "dascore.core.spool:_spool_input_message"
-_validate_on_missing_dim = "dascore.utils.chunk_plan:_validate_on_missing_dim"
 _validate_quantity = "dascore.utils.chunk_plan:_validate_quantity"
 _warn_snap_coords = "dascore.core.spool:_warn_snap_coords"
 _window_rows = "dascore.core.spool:_window_rows"
@@ -103,7 +100,6 @@ _joinable = "dascore.utils.patch:_joinable"
 _loaded_to = "dascore.utils.patch_assembly:_loaded_to"
 _lowest_units = "dascore.utils.patch:_lowest_units"
 _match_merge_units = "dascore.utils.patch_assembly:_match_merge_units"
-_maybe_add_history_str = "dascore.utils.patch:_maybe_add_history_str"
 _refuse_mixed = "dascore.backends:_refuse_mixed"
 _regridded = "dascore.utils.patch_assembly:_regridded"
 _split_coord_merge_kwargs = "dascore.utils.patch:_split_coord_merge_kwargs"
@@ -191,12 +187,9 @@ parse_units = "dascore.io.utils:parse_units"
 _Made = "dascore.proc.window:_Made"
 _span = "dascore.proc.window:_span"
 convert_units_raw_function = "dascore.proc.units:convert_units.raw_function"
-_as_numpy_dtype = "dascore.utils.array_api:_as_numpy_dtype"
 _coerce_text_array = "dascore.utils.array:_coerce_text_array"
 _computes = "dascore.core.processor:_computes"
-_is_dascores = "dascore.core.processor:_is_dascores"
 _is_text_coercible_array = "dascore.utils.array:_is_text_coercible_array"
-_subclasses = "dascore.core.processor:_subclasses"
 _windowed_kurtosis = "dascore.transform._kurtosis_kernels:_windowed_kurtosis"
 get_tile_plan = "dascore.utils.tiles:get_tile_plan"
 get_window_nd = "dascore.utils.signal:get_window_nd"
@@ -219,7 +212,6 @@ PatchWindow = "dascore.xarray.accessor:PatchWindow"
 _PatchMethods = "dascore.xarray.accessor:_PatchMethods"
 _cf_attrs = "dascore.xarray.patch:_cf_attrs"
 _cf_units = "dascore.xarray.patch:_cf_units"
-_is_temporal = "dascore.xarray.patch:_is_temporal"
 _cf_unit_str = "dascore.xarray.patch:_cf_unit_str"
 _same_labels = "dascore.xarray.index:_same_labels"
 index_NumericCoord = "dascore.xarray.index:NumericCoord"
@@ -237,26 +229,16 @@ NodeRepr = "dascore.utils.display:NodeRepr"
 _AGG_FUNCS = "dascore.constants:_AGG_FUNCS"
 _apply_union_indexers = "dascore.utils.misc:_apply_union_indexers"
 _canonical_range = "dascore.utils.misc:_canonical_range"
-_matches_prefix_suffix = "dascore.utils.misc:_matches_prefix_suffix"
 _maybe_unpack = "dascore.utils.misc:_maybe_unpack"
 _prefetch = "dascore.utils.concurrency:_prefetch"
 _spool_map = "dascore.utils.misc:_spool_map"
-_to_slice = "dascore.utils.misc:_to_slice"
 _validate_sample_values = "dascore.utils.misc:_validate_sample_values"
-all_close = "dascore.utils.misc:all_close"
 available_memory = "dascore.utils.misc:available_memory"
-coerce_to_local_path = "dascore.utils.paths:coerce_to_local_path"
-coerce_to_upath = "dascore.utils.paths:coerce_to_upath"
 compose_indexers = "dascore.utils.indexing:compose_indexers"
 deep_equality_check = "dascore.utils.misc:deep_equality_check"
-directory_writable = "dascore.utils.paths:directory_writable"
 drop_selector_names = "dascore.utils.pd:drop_selector_names"
 get_indexers = "dascore.utils.indexing:get_indexers"
 get_registry_df = "dascore.utils.downloader:get_registry_df"
-is_array = "dascore.compat:is_array"
-is_local_path = "dascore.utils.paths:is_local_path"
-is_range = "dascore.utils.misc:is_range"
-iterate = "dascore.utils.misc:iterate"
 optional_import = "dascore.utils.misc:optional_import"
 positional_indexer = "dascore.utils.indexing:positional_indexer"
 report_skipped_source = "dascore.utils.misc:report_skipped_source"
@@ -267,12 +249,9 @@ resolve_tagged_model = "dascore.models.registry:resolve_tagged_model"
 sanitize_range_param = "dascore.utils.misc:sanitize_range_param"
 selector_spec_names = "dascore.utils.pd:selector_spec_names"
 stated_units = "dascore.utils.misc:stated_units"
-suppress_warnings = "dascore.utils.misc:suppress_warnings"
 track = "dascore.utils.progress:track"
-unbyte = "dascore.utils.misc:unbyte"
 validate_acquisition_key = "dascore.utils.misc:validate_acquisition_key"
 validate_progress_level = "dascore.utils.progress:validate_progress_level"
-validate_warn_level = "dascore.utils.misc:validate_warn_level"
 
 # K. Reader constants, retained until public-read coverage replaces comparisons.
 [names.K]
@@ -373,7 +352,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_absolute_bounds" = "dascore"
 "_apply_union_indexers" = "dascore"
 "_as_durations" = "dascore"
-"_as_numpy_dtype" = "dascore"
 "_attr_type_" = "dascore"
 "_attrs" = "dascore"
 "_attrs_" = "dascore"
@@ -412,7 +390,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_enrich_kwargs" = "dascore"
 "_extents" = "dascore"
 "_fetch_cached" = "dascore"
-"_fully_open" = "dascore"
 "_gap_tolerance" = "dascore"
 "_get_compatible_value" = "dascore"
 "_get_index_values" = "dascore"
@@ -425,11 +402,8 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_held_labels" = "dascore"
 "_instance_id" = "dascore"
 "_inventory" = "dascore"
-"_is_collection" = "dascore"
-"_is_dascores" = "dascore"
 "_is_lazy" = "dascore"
 "_is_missing" = "dascore"
-"_is_temporal" = "dascore"
 "_is_text_coercible_array" = "dascore"
 "_joinable" = "dascore"
 "_kernel_key" = "dascore"
@@ -437,9 +411,7 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_loaded_to" = "dascore"
 "_lowest_units" = "dascore"
 "_match_merge_units" = "dascore"
-"_matches_prefix_suffix" = "dascore"
 "_max" = "dascore"
-"_maybe_add_history_str" = "dascore"
 "_maybe_unpack" = "dascore"
 "_measured" = "dascore"
 "_method" = "daso3"
@@ -499,18 +471,15 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_step" = "dascore"
 "_store_attrs" = "dascore"
 "_stored_origin_id" = "dascore"
-"_subclasses" = "dascore"
 "_summary_blocks" = "dascore"
 "_summary_fields" = "dascore"
 "_summary_update" = "dascore"
 "_tapers" = "dascore"
 "_theirs" = "daso3"
-"_to_slice" = "dascore"
 "_to_target_unit" = "dascore"
 "_tracks_text" = "dascore"
 "_units" = "dascore"
 "_update_grid" = "dascore"
-"_validate_on_missing_dim" = "dascore"
 "_validate_quantity" = "dascore"
 "_validate_sample_values" = "dascore"
 "_value_kinds" = "dascore"
@@ -530,6 +499,27 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 
 [tests]
 entries = [
+    "dascore.compat.is_array",
+    "dascore.core._spool_inventory._fully_open",
+    "dascore.core.processor._is_dascores",
+    "dascore.core.processor._subclasses",
+    "dascore.io.index.query._is_collection",
+    "dascore.utils.array_api._as_numpy_dtype",
+    "dascore.utils.chunk_plan._validate_on_missing_dim",
+    "dascore.utils.misc._matches_prefix_suffix",
+    "dascore.utils.misc._to_slice",
+    "dascore.utils.misc.all_close",
+    "dascore.utils.misc.is_range",
+    "dascore.utils.misc.iterate",
+    "dascore.utils.misc.suppress_warnings",
+    "dascore.utils.misc.unbyte",
+    "dascore.utils.misc.validate_warn_level",
+    "dascore.utils.patch._maybe_add_history_str",
+    "dascore.utils.paths.coerce_to_local_path",
+    "dascore.utils.paths.coerce_to_upath",
+    "dascore.utils.paths.directory_writable",
+    "dascore.utils.paths.is_local_path",
+    "dascore.xarray.patch._is_temporal",
     "dascore.backends.ArrayAPIBackend",
     "dascore.backends.LazyBackend",
     "dascore.backends.NumpyBackend",

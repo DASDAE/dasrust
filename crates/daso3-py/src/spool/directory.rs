@@ -59,9 +59,7 @@ pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
             .call1((PyBytes::new(py, &mapped),))?
             .extract();
     }
-    let writable = python!(py, "daso3._borrowed", "directory_writable")?
-        .call1((root,))?
-        .is_truthy()?;
+    let writable = crate::helpers::directory_writable(&crate::py::obj(py, root)?)?;
     if unit || !writable {
         std::fs::create_dir_all(&map_dir)?;
         return Ok(map::fallback(&map_dir, &key));
@@ -194,14 +192,10 @@ pub fn file_spool<'py>(
     }
     let (format, version) = found;
     // a remote file is named by its URI and read through dascore
-    let remote = !python!(py, "daso3._borrowed", "is_local_path")?
-        .call1((path,))?
-        .is_truthy()?;
+    let remote = !crate::helpers::is_local_path(path)?;
     let local: PathBuf = match remote {
         true => PathBuf::from(path.str()?.extract::<String>()?),
-        false => python!(py, "daso3._borrowed", "coerce_to_local_path")?
-            .call1((path,))?
-            .extract()?,
+        false => crate::helpers::coerce_to_local_path(path)?.extract()?,
     };
     // measured around the scan, so a source replaced meanwhile is left
     // unmeasured rather than promised
@@ -336,7 +330,7 @@ pub fn spool_unread_sources<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     let stored = dir.unread_sources().raised(py)?;
     // a read-only index's rows resolve against its root as a UPath
     let root = match dir.read_only() {
-        true => python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((&dir.root,))?,
+        true => crate::helpers::coerce_to_upath(&crate::py::obj(py, &dir.root)?)?,
         false => python!(py, "pathlib", "Path")?.call1((&dir.root,))?,
     };
     let paths = stored.iter().map(|p| root.div(p.as_str()));
@@ -353,21 +347,19 @@ pub fn read_only<'py>(
     snap: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let index = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((index,))?;
-    let local = python!(py, "daso3._borrowed", "is_local_path")?;
+    let index = crate::helpers::coerce_to_upath(index)?;
     let root = match root {
         Some(root) => root.clone(),
         None => index.getattr("parent")?,
     };
-    if !(local.call1((&index,))?.is_truthy()? && local.call1((&root,))?.is_truthy()?) {
+    if !(crate::helpers::is_local_path(&index)? && crate::helpers::is_local_path(&root)?) {
         return Err(pyo3::exceptions::PyNotImplementedError::new_err(
             "daso3's spool does not open remote indexes.",
         ));
     }
-    let to_local = python!(py, "daso3._borrowed", "coerce_to_local_path")?;
-    let resolver_root = to_local.call1((&root,))?.call_method0("absolute")?;
+    let resolver_root = crate::helpers::coerce_to_local_path(&root)?.call_method0("absolute")?;
     let root: PathBuf = resolver_root.extract()?;
-    let index = to_local.call1((&index,))?.call_method0("absolute")?;
+    let index = crate::helpers::coerce_to_local_path(&index)?.call_method0("absolute")?;
     let file: PathBuf = index.extract()?;
     if !file.is_file() {
         return Err(pyo3::exceptions::PyFileNotFoundError::new_err(format!(
@@ -503,9 +495,7 @@ pub fn update_index<'py>(
     let progress = progress.or(PyString::new(py, "standard").into_any());
     let progress = python!(py, "daso3._borrowed", "validate_progress_level")?.call1((progress,))?;
     let on_error = on_error.or(PyString::new(py, "warn").into_any());
-    let on_error: String = python!(py, "daso3._borrowed", "validate_warn_level")?
-        .call1((on_error, "on_error"))?
-        .extract()?;
+    let on_error: String = crate::helpers::validate_warn_level(&on_error, "on_error")?.extract()?;
     let _syncing = dir
         .syncing
         .lock_py_attached(py)
@@ -540,7 +530,7 @@ pub fn file_path<'py>(
             let given = s
                 .resolver(py, dir)?
                 .call_method1("resolve_path", (&*text,))?;
-            python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((given,))
+            crate::helpers::coerce_to_upath(&given)
         }
         false => python!(py, "pathlib", "Path")?.call1((file,)),
     }

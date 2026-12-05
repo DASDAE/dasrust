@@ -45,7 +45,6 @@ pub fn spool_snap_coords<'py>(
         false => coords.clone(),
     };
     let limit = crate::py::max_index_runs(py)?;
-    let quiet = python!(py, "daso3._borrowed", "suppress_warnings")?;
     let warning = py.get_type::<pyo3::exceptions::PyUserWarning>();
     let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
     let frame = s.get().frame(py)?;
@@ -69,9 +68,10 @@ pub fn spool_snap_coords<'py>(
             let manager = read_coords(py, s.get(), &rows, i, dim, false)?;
             let manager = manager.unwrap_or_else(|| none(py));
             // warned as the patches load
-            let done = crate::py::within(&quiet.call1((&warning,))?, |_| {
-                manager.call_method("snap", (dim,), Some(&kwargs))
-            })?;
+            let done = crate::py::within(
+                &crate::helpers::suppress_warnings(warning.as_any())?,
+                |_| manager.call_method("snap", (dim,), Some(&kwargs)),
+            )?;
             let done = done.get_item(0)?;
             let done = done.cast::<crate::manager::Manager>()?;
             let entries = &done.get().inner.entries;

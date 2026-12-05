@@ -12,6 +12,7 @@ from dascore.units import get_quantity_str
 import daso3
 from daso3 import _borrowed
 from daso3._borrowed import operation_context, optional_import
+from daso3._helpers import is_temporal
 from daso3.core.coords import get_coord
 from daso3.core.patch import Patch
 
@@ -65,7 +66,7 @@ def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     for index in served.values():
         out = out.assign_coords(xr.Coordinates.from_xindex(index))
     for name, coord in full.items():
-        if coord.units is not None and not _borrowed._is_temporal(coord.dtype):
+        if coord.units is not None and not is_temporal(coord.dtype):
             out.coords[name].attrs["units"] = _borrowed._cf_unit_str(coord.units)
     return out
 
@@ -88,14 +89,14 @@ def _refuse_stacked(data_array):
 def _coord_from(data_array, name, coord):
     """A coordinate's dims and daso3 coordinate: one served lazily as it is."""
     units = None
-    if not _borrowed._is_temporal(coord.dtype):
+    if not is_temporal(coord.dtype):
         units = _borrowed._cf_units(coord.attrs.get("units"), name)
     served = getattr(data_array.xindexes.get(name), "coordinate", None)
     if served is None:
         return coord.dims, get_coord(
             data=np.asarray(coord.values), units=units, snap=True
         )
-    if not _borrowed._is_temporal(served.dtype):
+    if not is_temporal(served.dtype):
         served = served.set_units(units)
     return coord.dims, served
 

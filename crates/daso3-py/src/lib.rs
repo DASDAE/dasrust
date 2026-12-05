@@ -12,6 +12,7 @@ mod convert;
 pub mod coord;
 mod errors;
 mod examples;
+mod helpers;
 mod io;
 mod lazy;
 mod manager;
@@ -33,6 +34,7 @@ use pyo3::prelude::*;
 
 #[pymodule(gil_used = false)]
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    helpers::register(m)?;
     m.add("__version__", daso3_core::version::VERSION)?;
     m.add_class::<buffer::Bytes>()?;
     m.add_class::<array::Array>()?;

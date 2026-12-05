@@ -6,14 +6,13 @@ from dascore.units import get_quantity
 
 from daso3 import _borrowed, _engine
 from daso3._borrowed import (
-    _fully_open,
     _is_missing,
     _regridded,
     _split_coord_merge_kwargs,
     on_stretch_grid,
     operation_context,
-    suppress_warnings,
 )
+from daso3._helpers import fully_open, suppress_warnings
 from daso3.core._assembly import merged_coord
 from daso3.core.patch import Patch
 
@@ -104,7 +103,7 @@ def bounded(selectors):
     return [
         name
         for name, value in selectors.items()
-        if value is not None and value is not ... and not _fully_open(value)
+        if value is not None and value is not ... and not fully_open(value)
     ]
 
 

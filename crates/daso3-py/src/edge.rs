@@ -122,7 +122,6 @@ pub fn changed<'py>(
     kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = coord.py();
-    let close = python!(py, "daso3._borrowed", "all_close")?;
     let out = PyDict::new(py);
     for (key, value) in kwargs.iter() {
         let name: String = key.extract()?;
@@ -132,7 +131,7 @@ pub fn changed<'py>(
             "shape" => coord.getattr("shape")?,
             _ => none(py),
         };
-        if !close.call1((&value, stated))?.is_truthy()? {
+        if !crate::helpers::all_close(&value, &stated)?.is_truthy()? {
             out.set_item(key, value)?;
         }
     }
@@ -209,7 +208,7 @@ pub fn selection<'py>(
     }
     if samples && !blank {
         python!(py, "daso3._borrowed", "_validate_sample_values")?.call1((args,))?;
-        return python!(py, "daso3._borrowed", "_to_slice")?.call1((args,));
+        return crate::helpers::to_slice(args);
     }
     let pair = python!(py, "daso3._borrowed", "sanitize_range_param")?.call1((args,))?;
     let read = relative && !blank;

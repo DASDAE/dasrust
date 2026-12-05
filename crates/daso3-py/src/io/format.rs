@@ -20,16 +20,10 @@ pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     let py = path.py();
     let text = py.import("builtins")?.getattr("str")?;
     let path_like = path.is_instance(&text)? || path.hasattr("__fspath__")?;
-    if !path_like
-        || !python!(py, "daso3._borrowed", "is_local_path")?
-            .call1((path,))?
-            .is_truthy()?
-    {
+    if !path_like || !crate::helpers::is_local_path(path)? {
         return Ok(None);
     }
-    let local: PathBuf = python!(py, "daso3._borrowed", "coerce_to_local_path")?
-        .call1((path,))?
-        .extract()?;
+    let local: PathBuf = crate::helpers::coerce_to_local_path(path)?.extract()?;
     Ok(local.is_file().then_some(local))
 }
 

@@ -370,9 +370,7 @@ pub struct Placed {
 /// the reader is not a kernel's, or the place no longer hashes to the row's
 /// ids.
 pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Placed>> {
-    let ids_on = python!(py, "daso3._borrowed", "ids_enabled")?
-        .call0()?
-        .is_truthy()?;
+    let ids_on = crate::py::ids_enabled(py)?;
     let Ok(io) = crate::io::fiberio(py, row.reader.0, row.reader.1) else {
         return Ok(None);
     };

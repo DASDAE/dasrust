@@ -334,7 +334,7 @@ def _runtime(table):
         if relative.startswith(("python/", "crates/daso3-py/")):
             private |= attrs
         for name in paths:
-            name = name.removesuffix(".__func__")
+            name = name.removesuffix(".__func__").removesuffix(".__doc__")
             if name in {
                 "daso3._borrowed",
                 "daso3._borrowed.forward",

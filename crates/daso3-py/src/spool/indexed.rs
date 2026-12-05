@@ -95,9 +95,7 @@ pub fn merged<'py>(
     if !streams(rel, dim, &members) {
         return Ok(None);
     }
-    let ids = python!(py, "daso3._borrowed", "ids_enabled")?
-        .call0()?
-        .is_truthy()?;
+    let ids = crate::py::ids_enabled(py)?;
     // members the view cut merge as dascore merges them loaded
     let read = match loadable(py, planned, &members)? {
         None => return Ok(None),
@@ -1139,8 +1137,9 @@ fn result_ids<'py>(
             let inputs: Vec<&str> = parents.iter().map(String::as_str).collect();
             derive(&inputs, &operation)
         }
-        false => python!(py, "daso3._borrowed", "new_id")?
+        false => python!(py, "uuid", "uuid4")?
             .call0()?
+            .getattr("hex")?
             .extract()?,
     };
     // the distinct origins in the order first met

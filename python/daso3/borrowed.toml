@@ -4,7 +4,6 @@
 [names.A]
 Spool__check_inventory_policy = "dascore:Spool._check_inventory_policy"
 Spool__blessed_inventory = "dascore:Spool._blessed_inventory"
-Spool__namespace_entry_point_group = "dascore:Spool._namespace_entry_point_group"
 Spool__resolved_inventory = "dascore:Spool._resolved_inventory"
 Spool__channel_selectors = "dascore:Spool._channel_selectors"
 resolve_contexts = "dascore.core._spool_inventory:resolve_contexts"
@@ -115,12 +114,10 @@ derive = "dascore.utils.identity:derive"
 fill_on_grid = "dascore.utils.patch_assembly:fill_on_grid"
 get_backend = "dascore.backends:get_backend"
 get_patch_names = "dascore.utils.patch:get_patch_names"
-ids_enabled = "dascore.utils.identity:ids_enabled"
 join = "dascore.lazy.array:join"
 known_only = "dascore.utils.attrs:known_only"
 merge_layout = "dascore.utils.patch:merge_layout"
 merge_operation = "dascore.utils.identity:merge_operation"
-new_id = "dascore.utils.identity:new_id"
 on_stretch_grid = "dascore.utils.patch_assembly:on_stretch_grid"
 operation_context = "dascore.utils.identity:operation_context"
 operation_id = "dascore.utils.identity:operation_id"
@@ -220,7 +217,6 @@ _stated_coords = "dascore.xarray.accessor:_stated_coords"
 PatchImpulseWindow = "dascore.xarray.accessor:PatchImpulseWindow"
 PatchWindow = "dascore.xarray.accessor:PatchWindow"
 _PatchMethods = "dascore.xarray.accessor:_PatchMethods"
-dc = "dascore.xarray.patch:dc"
 _cf_attrs = "dascore.xarray.patch:_cf_attrs"
 _cf_units = "dascore.xarray.patch:_cf_units"
 _is_temporal = "dascore.xarray.patch:_is_temporal"
@@ -238,8 +234,6 @@ get_fetcher = "dascore.examples:get_fetcher"
 FrozenDict = "dascore.utils.mapping:FrozenDict"
 NamespaceOwner = "dascore.utils.namespace:NamespaceOwner"
 NodeRepr = "dascore.utils.display:NodeRepr"
-Quantity = "dascore.units:Quantity"
-UPath = "dascore.compat:UPath"
 _AGG_FUNCS = "dascore.constants:_AGG_FUNCS"
 _apply_union_indexers = "dascore.utils.misc:_apply_union_indexers"
 _canonical_range = "dascore.utils.misc:_canonical_range"
@@ -253,15 +247,10 @@ all_close = "dascore.utils.misc:all_close"
 available_memory = "dascore.utils.misc:available_memory"
 coerce_to_local_path = "dascore.utils.paths:coerce_to_local_path"
 coerce_to_upath = "dascore.utils.paths:coerce_to_upath"
-compose_docstring = "dascore.utils.docs:compose_docstring"
 compose_indexers = "dascore.utils.indexing:compose_indexers"
 deep_equality_check = "dascore.utils.misc:deep_equality_check"
 directory_writable = "dascore.utils.paths:directory_writable"
 drop_selector_names = "dascore.utils.pd:drop_selector_names"
-enrich_attrs_description = "dascore.constants:enrich_attrs_description"
-enrich_conflict_description = "dascore.constants:enrich_conflict_description"
-enrich_coords_description = "dascore.constants:enrich_coords_description"
-enrich_on_missing_description = "dascore.constants:enrich_on_missing_description"
 get_indexers = "dascore.utils.indexing:get_indexers"
 get_registry_df = "dascore.utils.downloader:get_registry_df"
 is_array = "dascore.compat:is_array"
@@ -269,7 +258,6 @@ is_local_path = "dascore.utils.paths:is_local_path"
 is_range = "dascore.utils.misc:is_range"
 iterate = "dascore.utils.misc:iterate"
 optional_import = "dascore.utils.misc:optional_import"
-percent = "dascore.units:percent"
 positional_indexer = "dascore.utils.indexing:positional_indexer"
 report_skipped_source = "dascore.utils.misc:report_skipped_source"
 requested_selector_names = "dascore.utils.pd:requested_selector_names"
@@ -535,6 +523,7 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_xarray_group_nodes" = "dascore"
 
 [methods]
+"dascore.io:SpoolNameSpace" = ["entry_point_group"]
 "dascore.core.coords:_CoordModel" = ["_gap_tolerance", "_get_compatible_value", "_get_index_values", "_get_relative_values", "_get_slice_tuple", "_get_value_index", "_order_by_sample_array", "_order_by_value_array", "_samples_in", "_select_by_array", "_select_by_sample_array", "_select_by_samples", "_stated_bounds", "_summary_fields", "_summary_update", "align_to", "approx_equal", "get_discontinuities", "get_next_index", "get_sample_count", "order", "to_summary"]
 "dascore:Patch" = ["__abs__", "__add__", "__and__", "__array_function__", "__array_ufunc__", "__bool__", "__floordiv__", "__ge__", "__gt__", "__invert__", "__le__", "__lt__", "__mod__", "__mul__", "__neg__", "__or__", "__pow__", "__radd__", "__rand__", "__rfloordiv__", "__rmod__", "__rmul__", "__ror__", "__rpow__", "__rsub__", "__rtruediv__", "__rxor__", "__sub__", "__truediv__", "__xor__", "append_dims", "isel", "order", "sel", "select", "set_backend", "squeeze", "transpose", "unselect"]
 "dascore:Spool" = ["_blessed_inventory", "_channel_selectors", "_check_inventory_policy", "_comparable", "_dim_units", "_dims_text", "_measured", "_repr_node", "_resolved_inventory", "_rich_style", "_span_text", "_stated_dims", "_summary_blocks", "_tracks_text", "_value_kinds", "attach_inventory", "enrich", "remove_inventory", "set_backend"]
@@ -547,7 +536,6 @@ entries = [
     "dascore.backends._BACKENDS",
     "dascore.backends.get_backend",
     "dascore.backends.reading_onto",
-    "dascore.constants.enrich_attrs_description",
     "dascore.core._spool_inventory",
     "dascore.core.attrs.PatchAttrs",
     "dascore.core.coords.Blank",

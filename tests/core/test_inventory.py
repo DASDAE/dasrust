@@ -15,7 +15,6 @@ import shutil
 import dascore
 import numpy as np
 import pytest
-from dascore.constants import enrich_attrs_description
 from dascore.core.inventory_loader import BLESSED_NAME
 
 import daso3
@@ -283,7 +282,7 @@ class TestShown:
     def test_docstring(self):
         """The class, the verb and the bound method show one docstring."""
         doc = daso3.Spool.enrich.__doc__
-        assert " ".join(enrich_attrs_description.split()) in " ".join(doc.split())
+        assert doc == dascore.Spool.enrich.__doc__
         assert vars(daso3.Spool)["enrich"].__doc__ == doc
         assert daso3.get_example_spool().enrich.__doc__ == doc
 

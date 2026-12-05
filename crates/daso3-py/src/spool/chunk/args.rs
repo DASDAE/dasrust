@@ -105,7 +105,7 @@ impl<'py> PyHost<'py> {
     fn length(&self, x: &Bound<'py, PyAny>, part: &PartInfo<'_>) -> PyResult<Length> {
         let py = x.py();
         let kind = part.kind;
-        let quantity = python!(py, "daso3._borrowed", "Quantity")?;
+        let quantity = python!(py, "pint", "Quantity")?;
         let time = kind.is_time();
         if x.is_instance(quantity)? {
             if python!(py, "dascore.units", "is_data_size")?
@@ -426,7 +426,7 @@ pub fn plan_chunk<'py>(
     }
     let on_missing_dim = on_missing_dim.or(PyString::new(py, "raise").into_any());
     python!(py, "daso3._borrowed", "_validate_on_missing_dim")?.call1((&on_missing_dim,))?;
-    let quantity = python!(py, "daso3._borrowed", "Quantity")?;
+    let quantity = python!(py, "pint", "Quantity")?;
     let per_partition = value.is_instance(quantity)?
         || overlap
             .as_ref()

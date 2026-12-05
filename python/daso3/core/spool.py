@@ -4,16 +4,12 @@ from inspect import signature
 
 from dascore import BaseSpool as BaseSpool
 from dascore import Spool as _Spool
+from dascore.io import SpoolNameSpace
 
 from daso3 import _borrowed, _engine
 from daso3._borrowed import (
     NamespaceOwner,
     NodeRepr,
-    compose_docstring,
-    enrich_attrs_description,
-    enrich_conflict_description,
-    enrich_coords_description,
-    enrich_on_missing_description,
     get_backend,
     get_patch_names,
     normalize_enrich_kwargs,
@@ -45,7 +41,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
     locals().update({name: property(getter) for name, getter in _GETTERS.items()})
     locals().update({name: vars(_Spool)[name] for name in _DISPLAY})
     __hash__ = None
-    _namespace_entry_point_group = _borrowed.Spool__namespace_entry_point_group
+    _namespace_entry_point_group = SpoolNameSpace.entry_point_group
     _backend = get_backend("lazy[daso3]")
     _inventory = None
     _enrich_kwargs = None
@@ -95,12 +91,6 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
         """
         return _Spool.remove_inventory(self)
 
-    @compose_docstring(
-        attrs_desc=enrich_attrs_description,
-        coords_desc=enrich_coords_description,
-        on_missing_desc=enrich_on_missing_description,
-        conflict_desc=enrich_conflict_description,
-    )
     def enrich(
         self,
         inventory=None,
@@ -113,32 +103,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
         conflict="raise",
         on_unresolved="warn",
     ):
-        """Enrich each patch this spool yields from an inventory.
-
-        The enrichment is pending: every view of the spool keeps it, and each
-        patch it hands out is enriched by `Patch.enrich` as it goes. No patch
-        is removed.
-
-        Parameters
-        ----------
-        inventory
-            The inventory to enrich from, or its path, attached first;
-            None uses the one attached.
-        {attrs_desc}
-        {coords_desc}
-        acquisition_key
-            The inventory identity to resolve, for patches which state none.
-        time
-            The instant to resolve at, for patches whose time axis is not physical.
-        {on_missing_desc}
-        {conflict_desc}
-        on_unresolved
-            What to do with a patch the inventory does not describe: "warn"
-            (the default) says so once per spool, "ignore" leaves it silently,
-            and "raise" fails.
-
-        See <https://dascore.org/api/dascore/core/spool/Spool.html#enrich>.
-        """
+        """Enrich each yielded patch; see `dascore.Spool.enrich`."""
         source = self if inventory is None else Spool.attach_inventory(self, inventory)
         pending = normalize_enrich_kwargs(
             attrs=attrs,
@@ -155,6 +120,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
         out._warned_unresolved = False
         return out
 
+    enrich.__doc__ = _Spool.enrich.__doc__
     enrich.__signature__ = signature(_Spool.enrich)
 
 

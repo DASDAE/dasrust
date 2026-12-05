@@ -1257,7 +1257,7 @@ fn is_path(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = obj.py();
     Ok(obj.is_instance_of::<pyo3::types::PyString>()
         || obj.is_instance(python!(py, "pathlib", "Path")?)?
-        || obj.is_instance(python!(py, "daso3._borrowed", "UPath")?)?)
+        || obj.is_instance(python!(py, "upath", "UPath")?)?)
 }
 
 /// The refusal of an option a constructor takes no keyword for, as

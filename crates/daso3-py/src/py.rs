@@ -57,6 +57,14 @@ pub fn max_index_runs(py: Python<'_>) -> PyResult<usize> {
         .extract()
 }
 
+/// Whether the public provenance setting keeps ids.
+pub fn ids_enabled(py: Python<'_>) -> PyResult<bool> {
+    python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("patch_provenance")?
+        .ne("disabled")
+}
+
 /// dascore's `dtype_time_like` of a dtype or array.
 pub fn time_like(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     python!(value.py(), "dascore.utils.time", "dtype_time_like")?

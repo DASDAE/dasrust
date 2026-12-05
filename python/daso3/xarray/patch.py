@@ -4,6 +4,7 @@ import importlib
 import warnings
 from pathlib import Path
 
+import dascore
 import numpy as np
 from dascore.exceptions import PatchConversionError
 from dascore.units import get_quantity_str
@@ -113,7 +114,7 @@ def xarray_to_patch(data_array):
         }
         attrs = _borrowed._cf_attrs(data_array.attrs, data_array.name)
     # dascore points its units warnings at its caller; so does daso3
-    own = tuple(str(Path(x.__file__).parent) for x in (_borrowed.dc, daso3))
+    own = tuple(str(Path(x.__file__).parent) for x in (dascore, daso3))
     for found in caught:
         warnings.warn(found.message, found.category, skip_file_prefixes=own)
     with operation_context():

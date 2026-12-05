@@ -151,7 +151,7 @@ pub fn bound<'py>(
     let mut value = value.clone();
     if value.hasattr("units")? {
         let (magnitude, unit) = (value.getattr("magnitude")?, value.getattr("units")?);
-        if unit.eq(python!(py, "daso3._borrowed", "percent")?)? {
+        if unit.eq(python!(py, "dascore", "get_quantity")?.call1(("percent",))?)? {
             return Ok(PyTuple::new(py, [obj(py, "%")?, magnitude])?.into_any());
         }
         let convert = python!(py, "dascore.units", "convert_units")?;

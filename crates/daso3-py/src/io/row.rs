@@ -198,9 +198,7 @@ fn read<'py>(
         io.getattr("version")?.extract()?,
     );
     let reader = (name.as_str(), version.as_str());
-    let ids_kept = python!(py, "daso3._borrowed", "ids_enabled")?
-        .call0()?
-        .is_truthy()?;
+    let ids_kept = crate::py::ids_enabled(py)?;
     let stated = stamp::Stated::of(&attrs)?;
     let ids = match ids_kept {
         true => {

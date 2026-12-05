@@ -1,5 +1,6 @@
 //! dascore's examples, their patches converted to daso3's.
 
+use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple, PyType};
 
@@ -151,10 +152,52 @@ pub fn get_example_spool<'py>(
     crate::io::read::converted(py, &function.call((), kwargs.as_ref())?)
 }
 
-/// A name of dascore's examples: a function gives daso3 patches, anything
-/// else is dascore's own.
+/// The public names of dascore's examples other than the two daso3 defines.
+const PUBLIC: [&str; 34] = [
+    "EXAMPLE_INVENTORIES",
+    "EXAMPLE_PATCHES",
+    "EXAMPLE_SPOOLS",
+    "chirp",
+    "deformation_rate_event_1",
+    "delta_patch",
+    "dispersion_event",
+    "diverse_spool",
+    "example_event_1",
+    "example_event_2",
+    "experimental_note",
+    "febus_dss_mine_1",
+    "febus_dss_mine_2",
+    "forge_dss",
+    "forge_dts",
+    "get_example_inventory",
+    "inventory_patch_pair",
+    "nd_patch",
+    "patch_with_null",
+    "plane_wave",
+    "random_das_inventory",
+    "random_directory_spool",
+    "random_patch",
+    "random_patch_lat_lon",
+    "random_patch_xyz",
+    "random_spool",
+    "ricker_moveout",
+    "sin_wave_patch",
+    "sparse_dss_spool",
+    "spool_to_directory",
+    "tunnel_inventory",
+    "tunnel_inventory_files",
+    "wacky_dim_coord_patch",
+    "write_tunnel_inventory",
+];
+
+/// A public name of dascore's examples: a function gives daso3 patches,
+/// anything else is dascore's own. No other name is forwarded.
 #[pyfunction]
 pub fn example<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    if !PUBLIC.contains(&name) {
+        let msg = format!("module 'daso3.examples' has no attribute '{name}'");
+        return Err(PyAttributeError::new_err(msg));
+    }
     let found = py.import("dascore.examples")?.getattr(name)?;
     if !found.is_callable() || found.is_instance_of::<PyType>() {
         return Ok(found);

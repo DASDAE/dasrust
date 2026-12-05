@@ -56,6 +56,8 @@ class TestForwarding:
             ("daso3.lazy", "chain"),
             ("daso3.io", "core"),
             ("daso3.core.coords", "BaseCoord"),
+            ("daso3.examples", "_TUNNEL_A"),
+            ("daso3.examples", "compose_docstring"),
             ("daso3.xarray.index", "label_indexer"),
             ("daso3.xarray.accessor", "PatchWindow"),
         ],

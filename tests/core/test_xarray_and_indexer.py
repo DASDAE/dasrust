@@ -44,11 +44,6 @@ class TestImportPaths:
         assert coords.get_coord is daso3.get_coord
         assert coords.concat_coords is daso3.concat_coords
 
-    def test_coords_module_forwards_the_rest(self):
-        """A name daso3 does not define is dascore's own."""
-        assert daso3.core.coords.Grid is dascore.core.coords.Grid
-        assert daso3.core.coords.BaseCoord is dascore.core.coords.BaseCoord
-
     def test_concat_through_the_module(self):
         """`dc.core.coords.concat_coords` joins as dascore's does."""
 

@@ -1,7 +1,9 @@
-"""Forwarding is explicit and classified in the runtime boundary table."""
+"""Forwarding is explicit, classified, and only of dascore's public names."""
 
+import functools
 import importlib
 from pathlib import Path
+from types import ModuleType
 
 import dascore
 import pytest
@@ -9,15 +11,41 @@ import pytest
 import daso3
 from daso3 import _borrowed
 
-NAMESPACES = {"top": (daso3, dascore), "core": (daso3.core, dascore.core)}
+NAMESPACES = {"top": (daso3, dascore), "io": (daso3.io, dascore.io)}
+
+
+def _listed(filename):
+    lines = Path(__file__).with_name(filename).read_text().splitlines()
+    return {line for line in lines if line and not line.startswith("#")}
+
+
+FROZEN = _listed("dascore_public.txt")
+PUBLIC = FROZEN | _listed("dascore_extensions.txt")
+
+
+def _members(names, module):
+    """The names one level below a dascore module, among the given names."""
+    prefix = f"{module.__name__}."
+    return {x.removeprefix(prefix).split(".")[0] for x in names if x.startswith(prefix)}
+
+
+def _spelling(name):
+    """A public name's path from dascore to its first member not a module."""
+    value, path = dascore, []
+    for part in name.split(".")[1:]:
+        value = getattr(value, part)
+        path.append(part)
+        if not isinstance(value, ModuleType):
+            break
+    return tuple(path)
 
 
 class TestForwarded:
-    """The public snapshot and explicit extras determine the namespace."""
+    """The public lists and the table determine the namespace."""
 
     @pytest.mark.parametrize("space", sorted(NAMESPACES))
     def test_listed_names_are_dascores(self, space):
-        """Forwarded members keep identity; every extra states its reason."""
+        """Forwarded members keep identity; own ones are daso3's."""
         ours, theirs = NAMESPACES[space]
         for name, entry in _borrowed.TABLE["forward"][space].items():
             assert entry["kind"] in {"own", "pure", "producer"}
@@ -35,21 +63,24 @@ class TestForwarded:
         with pytest.raises(AssertionError):
             self.test_listed_names_are_dascores("top")
 
-    def test_public_names_and_extras(self):
-        """The snapshot is complete and every extra explains its compatibility use."""
-        public = {
-            line.split(".")[1]
-            for line in Path(__file__)
-            .with_name("dascore_public.txt")
-            .read_text()
-            .splitlines()
-            if line and not line.startswith("#")
-        }
-        forwarded = _borrowed.TABLE["forward"]["top"]
-        assert public <= forwarded.keys()
-        assert {
-            name for name, entry in forwarded.items() if entry.get("reason")
-        } == forwarded.keys() - public
+    @pytest.mark.parametrize("space", sorted(NAMESPACES))
+    def test_only_public_names(self, space):
+        """A namespace lists every frozen name of its module and only public ones."""
+        listed = _borrowed.TABLE["forward"][space].keys()
+        theirs = NAMESPACES[space][1]
+        assert _members(FROZEN, theirs) <= listed
+        assert listed <= _members(PUBLIC, theirs)
+        assert _borrowed.TABLE["forward"].keys() == NAMESPACES.keys()
+
+    def test_public_spellings_resolve(self):
+        """Each frozen name is reached from daso3 as from dascore."""
+        missing = []
+        for path in sorted({_spelling(name) for name in FROZEN}):
+            try:
+                functools.reduce(getattr, path, daso3)
+            except AttributeError:
+                missing.append(".".join(path))
+        assert not missing, missing
 
     def test_private_and_unlisted_modules_are_hidden(self):
         """Previously open-ended forwarding cannot expose a new private name."""

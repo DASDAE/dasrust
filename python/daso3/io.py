@@ -6,7 +6,7 @@ Importing it puts daso3's `io` namespaces on daso3's patches and spools.
 
 import dascore.io
 
-from daso3 import _engine
+from daso3 import _borrowed, _engine
 from daso3.core import Patch, Spool
 from daso3.xarray import patch_to_xarray as patch_to_xarray
 from daso3.xarray import spool_to_xarray as spool_to_xarray
@@ -41,5 +41,5 @@ Spool.io = _engine.viewed_namespace(SpoolIO)
 
 
 def __getattr__(name: str):
-    """Forward a name daso3 doesn't define to dascore.io."""
-    return getattr(dascore.io, name)
+    """Forward one of dascore.io's public names daso3 doesn't define."""
+    return _borrowed.forward("io", name)

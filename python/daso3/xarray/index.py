@@ -12,7 +12,6 @@ import numpy as np
 from dascore.exceptions import CoordError
 
 from daso3 import _borrowed
-from daso3._borrowed import index
 from daso3.core.coords import NumericCoord, concat_coords, get_coord
 
 
@@ -152,8 +151,3 @@ class CoordIndex(_borrowed.CoordIndex):
         if positions is not None:
             labels = labels[np.argsort(np.concatenate([list(x) for x in positions]))]
         return first._with(_held(labels, first.coordinate.units))
-
-
-def __getattr__(name: str):
-    """Forward a name daso3 doesn't define to dascore.xarray.index."""
-    return getattr(index, name)

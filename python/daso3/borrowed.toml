@@ -121,7 +121,6 @@ _cast_summary_values = "dascore.core.coords:_cast_summary_values"
 _discontinuity_frame = "dascore.core.coords:_discontinuity_frame"
 _reduce_time_like = "dascore.core.coords:_reduce_time_like"
 _source = "dascore.core.coords:_source"
-coords = "dascore.core.coords:"
 drop_unheld_attrs = "dascore.core.attrs:drop_unheld_attrs"
 get_compatible_values = "dascore.core.coords:get_compatible_values"
 merge_coord_managers = "dascore.utils.coordmanager:merge_coord_managers"
@@ -175,8 +174,6 @@ _same_labels = "dascore.xarray.index:_same_labels"
 index_NumericCoord = "dascore.xarray.index:NumericCoord"
 CoordIndex = "dascore.xarray.index:CoordIndex"
 CoordTransform = "dascore.xarray.index:CoordTransform"
-accessor = "dascore.xarray.accessor:"
-index = "dascore.xarray.index:"
 
 # I. Small utilities and documentation.
 [names.I]
@@ -216,7 +213,7 @@ validate_progress_level = "dascore.utils.progress:validate_progress_level"
 # L. Reader classes now dispatch by public format name and version.
 [names.L]
 
-# Forwarding and its classification have one source of truth.
+# Forwarding and its classification have one source of truth: dascore's public names only.
 [forward.top]
 AnnotationSet = { target = "dascore:AnnotationSet", kind = "pure" }
 BaseSpool = { target = "dascore:BaseSpool", kind = "pure" }
@@ -231,9 +228,6 @@ PatchSummary = { target = "dascore:PatchSummary", kind = "producer" }
 Spool = { target = "dascore:Spool", kind = "own" }
 __version__ = { target = "dascore:__version__", kind = "own" }
 annotations = { target = "dascore:annotations", kind = "pure" }
-backends = { target = "dascore.backends:", kind = "pure", reason = "Keep backend selection and registration available to namespace clients." }
-cli = { target = "dascore.cli:", kind = "pure", reason = "Preserve lazy CLI module access tested by test_init." }
-compat = { target = "dascore.compat:", kind = "pure", reason = "Keep the compatibility helpers exposed by the previous namespace." }
 config = { target = "dascore.config:", kind = "pure" }
 config_context = { target = "dascore:config_context", kind = "pure" }
 constants = { target = "dascore.constants:", kind = "pure" }
@@ -262,35 +256,51 @@ scan_payloads = { target = "dascore:scan_payloads", kind = "producer" }
 scan_to_df = { target = "dascore:scan_to_df", kind = "own" }
 set_config = { target = "dascore:set_config", kind = "pure" }
 spool = { target = "dascore:spool", kind = "own" }
-testing = { target = "dascore.testing:", kind = "pure", reason = "Conformance tests and the swapped suite use the testing kit." }
+testing = { target = "dascore.testing:", kind = "pure" }
 to_datetime64 = { target = "dascore:to_datetime64", kind = "pure" }
 to_float = { target = "dascore:to_float", kind = "pure" }
 to_timedelta64 = { target = "dascore:to_timedelta64", kind = "pure" }
 transform = { target = "dascore.transform:", kind = "producer" }
 units = { target = "dascore.units:", kind = "pure" }
 utils = { target = "dascore.utils:", kind = "pure" }
-version = { target = "dascore.version:", kind = "pure", reason = "Keep the version metadata module exposed by the previous namespace." }
 viz = { target = "dascore.viz:", kind = "pure" }
 warnings = { target = "dascore.warnings:", kind = "pure" }
 write = { target = "dascore:write", kind = "own" }
 xarray = { target = "dascore.xarray:", kind = "own" }
 
-[forward.core]
-_spool_inventory = { target = "dascore.core._spool_inventory:", kind = "pure", reason = "The pinned inventory processing tests import this module from dascore.core." }
-Inventory = { target = "dascore.core:Inventory", kind = "pure" }
-annotation_loader = { target = "dascore.core.annotation_loader:", kind = "pure" }
-annotations = { target = "dascore.core.annotations:", kind = "pure" }
-interfaces = { target = "dascore.core.interfaces:", kind = "pure" }
-inventory = { target = "dascore.core.inventory:", kind = "pure" }
-inventory_loader = { target = "dascore.core.inventory_loader:", kind = "pure" }
-provider = { target = "dascore.core.provider:", kind = "pure" }
-PatchSummary = { target = "dascore.core:PatchSummary", kind = "producer" }
-attrs = { target = "dascore.core.attrs:", kind = "producer" }
-coordmanager = { target = "dascore.core.coordmanager:", kind = "producer" }
-patch_meta = { target = "dascore.core.patch_meta:", kind = "producer" }
-processor = { target = "dascore.core.processor:", kind = "producer" }
-source = { target = "dascore.core.source:", kind = "producer" }
-summary = { target = "dascore.core.summary:", kind = "producer" }
+[forward.io]
+AnnotationIO = { target = "dascore.io:AnnotationIO", kind = "pure" }
+AnnotationNameSpace = { target = "dascore.io:AnnotationNameSpace", kind = "pure" }
+ArraySource = { target = "dascore.io:ArraySource", kind = "pure" }
+BinaryReader = { target = "dascore.io:BinaryReader", kind = "pure" }
+BinaryWriter = { target = "dascore.io:BinaryWriter", kind = "pure" }
+FiberIO = { target = "dascore.io:FiberIO", kind = "producer" }
+H5ArrayMixin = { target = "dascore.io:H5ArrayMixin", kind = "pure" }
+H5Reader = { target = "dascore.io:H5Reader", kind = "pure" }
+H5Writer = { target = "dascore.io:H5Writer", kind = "pure" }
+InventoryIO = { target = "dascore.io:InventoryIO", kind = "pure" }
+InventoryNameSpace = { target = "dascore.io:InventoryNameSpace", kind = "pure" }
+PatchIO = { target = "dascore.io:PatchIO", kind = "own" }
+PatchNameSpace = { target = "dascore.io:PatchNameSpace", kind = "pure" }
+SpoolIO = { target = "dascore.io:SpoolIO", kind = "own" }
+SpoolNameSpace = { target = "dascore.io:SpoolNameSpace", kind = "pure" }
+annotation_set_to_csv = { target = "dascore.io:annotation_set_to_csv", kind = "pure" }
+annotation_set_to_parquet = { target = "dascore.io:annotation_set_to_parquet", kind = "pure" }
+dataframe_to_patch = { target = "dascore.io:dataframe_to_patch", kind = "producer" }
+inventory_to_yaml = { target = "dascore.io:inventory_to_yaml", kind = "pure" }
+obspy_to_patch = { target = "dascore.io:obspy_to_patch", kind = "own" }
+patch_to_dataframe = { target = "dascore.io:patch_to_dataframe", kind = "pure" }
+patch_to_obspy = { target = "dascore.io:patch_to_obspy", kind = "pure" }
+patch_to_xarray = { target = "dascore.io:patch_to_xarray", kind = "own" }
+read = { target = "dascore.io:read", kind = "producer" }
+read_array = { target = "dascore.io:read_array", kind = "pure" }
+save_annotation_set = { target = "dascore.io:save_annotation_set", kind = "pure" }
+scan = { target = "dascore.io:scan", kind = "producer" }
+scan_payloads = { target = "dascore.io:scan_payloads", kind = "producer" }
+scan_to_df = { target = "dascore.io:scan_to_df", kind = "pure" }
+spool_to_xarray = { target = "dascore.io:spool_to_xarray", kind = "own" }
+write = { target = "dascore.io:write", kind = "pure" }
+xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 
 [attributes]
 "_AGG_FUNCS" = "dascore"
@@ -574,7 +584,7 @@ entries = [
     "patch:tests/io/test_reader_thread_fixes.py:module.[name]",
     "patch:tests/io/test_sac.py:cls.[method]",
     "patch:tests/io/test_stamp.py:cls.[name]",
-    "patch:tests/test_init.py:dascore if space is daso3 else dascore._lazy.[name]",
+    "patch:dascore.[name]",
 ]
 
 # Identity strings and the SEG-Y warning origin remain runtime data contracts.
@@ -598,23 +608,3 @@ names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const",
 "_gaussian_kernel1d" = "scipy.ndimage._filters:_gaussian_kernel1d"
 "_getframe" = "sys:_getframe"
 "_implementation" = "NumPy array function dispatcher implementation"
-
-# Legacy lazy submodules remain explicit; optional imports stay lazy.
-[forward.lazy]
-array = { target = "dascore._lazy.array:", kind = "producer" }
-block = { target = "dascore._lazy.block:", kind = "producer" }
-chain = { target = "dascore._lazy.chain:", kind = "producer" }
-columns = { target = "dascore._lazy.columns:", kind = "producer" }
-contract = { target = "dascore._lazy.contract:", kind = "producer" }
-execute = { target = "dascore._lazy.execute:", kind = "producer" }
-identity = { target = "dascore._lazy.identity:", kind = "producer" }
-kernels = { target = "dascore._lazy.kernels:", kind = "producer" }
-read = { target = "dascore._lazy.read:", kind = "producer" }
-recipe = { target = "dascore._lazy.recipe:", kind = "producer" }
-
-# The xarray submodules implemented here are imported before these fallbacks.
-[forward.xarray]
-accessor = { target = "dascore.xarray.accessor:", kind = "producer" }
-index = { target = "dascore.xarray.index:", kind = "producer" }
-patch = { target = "dascore.xarray.patch:", kind = "producer" }
-spool = { target = "dascore.xarray.spool:", kind = "producer" }

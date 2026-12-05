@@ -1,7 +1,6 @@
 """dascore's `dascore.core.coords`, with daso3's coordinates in place."""
 
 from daso3 import _borrowed, _engine
-from daso3._borrowed import coords
 from daso3._engine import CoordString as CoordString
 from daso3._engine import NumericCoord as NumericCoord
 from daso3._engine import concat_coords as concat_coords
@@ -18,8 +17,3 @@ class CoordSummary(_borrowed.CoordSummary):
     def to_coord(self):
         """Return the evenly sampled coordinate the summary states."""
         return _engine.summary_coord(self)
-
-
-def __getattr__(name: str):
-    """Forward a name daso3 doesn't define to dascore.core.coords."""
-    return getattr(coords, name)

@@ -10,7 +10,7 @@ import functools
 import warnings
 
 from daso3 import _borrowed
-from daso3._borrowed import accessor, available_memory, is_foreign, optional_import
+from daso3._borrowed import available_memory, is_foreign, optional_import
 from daso3.core.patch import Patch
 from daso3.xarray.patch import patch_to_xarray, xarray_to_patch
 
@@ -101,8 +101,3 @@ def register() -> None:
 
 
 register()
-
-
-def __getattr__(name: str):
-    """Forward a name daso3 doesn't define to dascore.xarray.accessor."""
-    return getattr(accessor, name)

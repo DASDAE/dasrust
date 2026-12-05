@@ -12,7 +12,7 @@ import daso3
 
 
 class TestForwarding:
-    """Names daso3 doesn't define come from dascore."""
+    """dascore's public names daso3 doesn't define come from dascore."""
 
     @pytest.mark.parametrize("name", ["scan_payloads", "proc", "PatchAttrs"])
     def test_attribute_is_dascores(self, name):
@@ -27,15 +27,7 @@ class TestForwarding:
 
     def test_unimported_submodule(self):
         """A submodule dascore doesn't import up front is imported on access."""
-        assert daso3.cli is sys.modules["dascore.cli"]
-
-    def test_inventory_core_extra(self):
-        """The pinned inventory suite can import its explicitly borrowed module."""
-        from daso3.core import _spool_inventory  # noqa: PLC0415
-
-        assert _spool_inventory is importlib.import_module(
-            "dascore.core._spool_inventory"
-        )
+        assert daso3.viz is sys.modules["dascore.viz"]
 
     def test_missing_name_raises(self):
         """A name neither defines is an AttributeError naming daso3."""
@@ -47,23 +39,34 @@ class TestForwarding:
         names = dir(daso3)
         assert {"__version__", "Patch", "spool", "proc"} <= set(names)
 
+    @pytest.mark.parametrize("name", ["FiberIO", "ArraySource", "read"])
+    def test_io_name_is_dascores(self, name):
+        """A public `dascore.io` name daso3 doesn't define is dascore's."""
+        assert getattr(daso3.io, name) is getattr(dascore.io, name)
+
     @pytest.mark.parametrize(
-        "ours, theirs, name",
+        "module, name",
         [
-            ("daso3.io", "dascore.io", "FiberIO"),
-            ("daso3.xarray.accessor", "dascore.xarray.accessor", "PatchWindow"),
-            ("daso3.xarray.index", "dascore.xarray.index", "label_indexer"),
+            ("daso3", "backends"),
+            ("daso3", "cli"),
+            ("daso3", "compat"),
+            ("daso3", "version"),
+            ("daso3.core", "inventory"),
+            ("daso3.core", "_spool_inventory"),
+            ("daso3.lazy", "chain"),
+            ("daso3.io", "core"),
+            ("daso3.core.coords", "BaseCoord"),
+            ("daso3.xarray.index", "label_indexer"),
+            ("daso3.xarray.accessor", "PatchWindow"),
         ],
     )
-    def test_module_forwards(self, ours, theirs, name):
-        """A name a daso3 module doesn't define is its dascore module's."""
-        pytest.importorskip("xarray")
-        module = importlib.import_module(ours)
-        assert getattr(module, name) is getattr(importlib.import_module(theirs), name)
-
-    def test_lazy_submodule_is_dascores(self):
-        """A `dc.lazy` submodule daso3 doesn't define is dascore's."""
-        assert daso3.lazy.chain is importlib.import_module("dascore._lazy.chain")
+    def test_non_public_name_raises(self, module, name):
+        """A name dascore does not publish is not forwarded (docs/deviations.md)."""
+        if module.startswith("daso3.xarray."):
+            pytest.importorskip("xarray")
+        found = importlib.import_module(module)
+        with pytest.raises(AttributeError, match=f"module '{module}' has no attr"):
+            getattr(found, name)
 
     def test_xarray_submodule_is_daso3s(self, monkeypatch):
         """`dc.xarray.index` is daso3's module, imported on first access."""
@@ -80,8 +83,7 @@ class TestForwarding:
     @pytest.mark.parametrize(
         "space, module",
         [
-            (daso3, "dascore.cli"),
-            (daso3.lazy, "dascore._lazy.chain"),
+            (daso3, "dascore.viz"),
             (daso3.xarray, "daso3.xarray.probe"),
         ],
     )
@@ -89,9 +91,7 @@ class TestForwarding:
         """A submodule failing on a dependency raises that, not AttributeError."""
         name = module.rsplit(".", 1)[-1]
         monkeypatch.delitem(sys.modules, module, raising=False)
-        monkeypatch.delattr(
-            dascore if space is daso3 else dascore._lazy, name, raising=False
-        )
+        monkeypatch.delattr(dascore, name, raising=False)
         finder = _MissingDependency(module)
         monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
         with pytest.raises(ModuleNotFoundError, match="'absent'"):

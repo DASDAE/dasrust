@@ -17,7 +17,7 @@ use daso3_core::plan::seams::Tolerance;
 use daso3_core::relation::Relation;
 use daso3_core::values::{Num, TimeTy};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString, PyTuple};
 
 use super::collapse::over;
 use super::report::{PyTolerances, PyUnits, config_kinds, group_of, source_runs};
@@ -188,6 +188,36 @@ impl Host for PyHost<'_> {
                     Err(host(error))
                 }
             }
+        }
+    }
+
+    fn promoted_dtype(
+        &mut self,
+        dtypes: &[Arc<str>],
+        chained: bool,
+    ) -> PlanResult<Option<Arc<str>>> {
+        let py = self.units.py;
+        let promote = || -> PyResult<Option<Arc<str>>> {
+            let np = numpy(py)?;
+            let (dtype, result_type) = (np.getattr("dtype")?, np.getattr("result_type")?);
+            let read: Vec<Bound<'_, PyAny>> = dtypes
+                .iter()
+                .map(|x| dtype.call1((&**x,)))
+                .collect::<PyResult<_>>()?;
+            let Some(first) = read.first() else {
+                return Ok(None);
+            };
+            let out = match chained {
+                true => read[1..]
+                    .iter()
+                    .try_fold(first.clone(), |a, b| result_type.call1((a, b)))?,
+                false => result_type.call1(PyTuple::new(py, &read)?)?,
+            };
+            Ok(Some(Arc::from(out.str()?.to_str()?)))
+        };
+        match promote() {
+            Err(error) if error.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => Ok(None),
+            out => out.map_err(host),
         }
     }
 

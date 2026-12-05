@@ -17,6 +17,8 @@ use crate::values::DType;
 
 /// A dtype, and the units its data convert from and to.
 type Conversion = (Arc<str>, Arc<str>, Arc<str>);
+/// Dtypes, and whether they are promoted one after another.
+type Promotion = (Vec<Arc<str>>, bool);
 
 pub(super) struct Attributes {
     /// Under `drop`, the values of each attr a partition drops, which an
@@ -27,6 +29,7 @@ pub(super) struct Attributes {
     /// the policy raises.
     units: Option<Vec<Key>>,
     converted: HashMap<Conversion, Option<Arc<str>>>,
+    promoted: HashMap<Promotion, Option<Arc<str>>>,
 }
 
 impl Attributes {
@@ -59,6 +62,7 @@ impl Attributes {
             dropped,
             units: (conflict != Conflict::Raise).then(|| cells::values(rel, "data_units", false)),
             converted: HashMap::new(),
+            promoted: HashMap::new(),
         }
     }
 
@@ -77,17 +81,20 @@ impl Attributes {
     }
 
     /// The dtype an output of `members` loads as, its members converted to
-    /// the first data units any states and promoted in the order they load,
-    /// the top one first when descending. A member of unknown dtype, or in
-    /// units which cannot convert, leaves `original` for loading to settle.
+    /// the first data units any states and promoted one after another in
+    /// the order they load, the top one first when descending
+    /// (`_unit_converted_dtypes`). A member of unknown dtype, or in units
+    /// which cannot convert, leaves the members' dtype `names` promoted
+    /// together, for loading to settle.
     pub fn dtype(
         &mut self,
         rel: &Relation,
         members: &[usize],
         descending: bool,
-        original: Arc<str>,
+        names: &[Arc<str>],
         host: &mut dyn Host,
     ) -> Result<Arc<str>> {
+        let original = self.combined(names, host)?;
         let Some(units) = &self.units else {
             return Ok(original);
         };
@@ -104,7 +111,7 @@ impl Attributes {
         {
             return Ok(original);
         }
-        let mut types = Vec::with_capacity(members.len());
+        let mut loaded = Vec::with_capacity(members.len());
         for &i in members {
             let dtypes = &rel.rows.dtype;
             if !dtypes.is_valid(i) || dtypes.value(i).is_empty() {
@@ -122,24 +129,46 @@ impl Attributes {
                 };
                 dtype = found.clone();
             }
-            let Some(dtype) = DType::named(&dtype) else {
-                return Ok(original);
-            };
-            types.push(dtype);
+            loaded.push(dtype);
         }
         if descending {
-            types.reverse();
+            loaded.reverse();
         }
-        let mut loaded = types.into_iter();
-        let Some(mut dtype) = loaded.next() else {
-            return Ok(original);
-        };
-        for next in loaded {
-            let Some(promoted) = DType::promote(&dtype, &next) else {
-                return Ok(original);
-            };
-            dtype = promoted;
+        // a dtype met again changes nothing
+        let mut chain: Vec<Arc<str>> = vec![];
+        for dtype in loaded {
+            if !chain.contains(&dtype) {
+                chain.push(dtype);
+            }
         }
-        Ok(Arc::from(dtype.to_string()))
+        Ok(self.promoted(chain, true, host)?.unwrap_or(original))
+    }
+
+    /// The members' dtypes promoted together (`_combined_dtype`): numpy's
+    /// rule where the engine cannot read one, "" where numpy cannot either.
+    fn combined(&mut self, names: &[Arc<str>], host: &mut dyn Host) -> Result<Arc<str>> {
+        let mut named: Vec<Arc<str>> = names.iter().filter(|x| !x.is_empty()).cloned().collect();
+        if named.iter().all(|x| DType::named(x).is_some()) {
+            return Ok(super::chunk::combined(names));
+        }
+        named.sort();
+        named.dedup();
+        Ok(self
+            .promoted(named, false, host)?
+            .unwrap_or_else(|| Arc::from("")))
+    }
+
+    fn promoted(
+        &mut self,
+        dtypes: Vec<Arc<str>>,
+        chained: bool,
+        host: &mut dyn Host,
+    ) -> Result<Option<Arc<str>>> {
+        let key = (dtypes, chained);
+        if !self.promoted.contains_key(&key) {
+            let found = host.promoted_dtype(&key.0, chained)?;
+            self.promoted.insert(key.clone(), found);
+        }
+        Ok(self.promoted[&key].clone())
     }
 }

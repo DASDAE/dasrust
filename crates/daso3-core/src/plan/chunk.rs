@@ -84,6 +84,11 @@ pub trait Host: Units + Tolerances {
     /// None where they cannot be (`_converted_dtype`).
     fn converted_dtype(&mut self, dtype: &str, from: &str, to: &str) -> Result<Option<Arc<str>>>;
 
+    /// numpy's promotion of `dtypes`, one after another where `chained`
+    /// (`_cast_chain`), else together (`np.result_type`); None where numpy
+    /// cannot read or promote them.
+    fn promoted_dtype(&mut self, dtypes: &[Arc<str>], chained: bool) -> Result<Option<Arc<str>>>;
+
     /// The length and overlap, for a partition where they are quantities,
     /// else once for every partition.
     fn lengths(&mut self, part: &PartInfo<'_>) -> Result<(Length, Option<Length>)>;
@@ -455,7 +460,7 @@ fn plan_as<T: Label>(
             members.first()
         };
         let rows: Vec<usize> = members.iter().map(|&k| items[k].pos).collect();
-        let dtype = attributes.dtype(rel, &rows, descending, combined(&names), host)?;
+        let dtype = attributes.dtype(rel, &rows, descending, &names, host)?;
         out.outputs.push(Output {
             id,
             family,

@@ -1,6 +1,8 @@
 """Each chunk output states the attrs, units and dtype its own members load as."""
 
 import shutil
+import sqlite3
+from contextlib import closing
 
 import dascore
 import numpy as np
@@ -69,6 +71,7 @@ class TestOutputAttributes:
             ([None, "m", "cm"], ["int16"] * 3),
             (["m", "cm", "m"], ["float32"] * 3),
             (["m", "100 cm", "m"], ["int16", "float32", "float64"]),
+            (["m", "m", "cm"], ["int8", "uint8", "float16"]),
         ],
     )
     def test_units_and_dtype_follow_loaded_members(
@@ -79,7 +82,31 @@ class TestOutputAttributes:
         def run(dc):
             root = tmp_path if directory else None
             spool = _spool(dc, root, descending, units, dtypes)
-            chunked = spool.chunk(time=6, conflict="keep_first")
-            return chunked.get_contents(), list(chunked)
+            out = []
+            for kwargs in ({"time": 6, "keep_partial": True}, {"time": None}):
+                chunked = spool.chunk(conflict="keep_first", **kwargs)
+                out += [chunked.get_contents(), list(chunked)]
+            return out
+
+        assert both(run).error is None
+
+    @pytest.mark.parametrize("conflict", ["drop", "keep_first"])
+    @pytest.mark.parametrize("dtype", ["", "not a dtype"])
+    def test_unknown_member_dtype(self, tmp_path, conflict, dtype):
+        """A dtype the index states wrongly leaves the row's unconverted."""
+
+        def run(dc):
+            spool = _spool(dc, tmp_path, False, ["m", "mm"], ["int16"] * 2)
+            index = spool.indexer.index_path
+            with closing(sqlite3.connect(index)) as con:
+                con.execute(
+                    "UPDATE patches SET dtype = ? "
+                    "WHERE patch_row = (SELECT MIN(patch_row) FROM patches)",
+                    (dtype,),
+                )
+                con.commit()
+            # read-only, so the edited rows are not scanned again
+            spool = dc.spool(index=index)
+            return spool.chunk(time=None, conflict=conflict).get_contents()
 
         assert both(run).error is None

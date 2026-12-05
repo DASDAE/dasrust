@@ -6,7 +6,6 @@ import dascore
 import numpy as np
 import pytest
 from dascore.core._spool_inventory import _fully_open as reference_fully_open
-from dascore.io._index.query import _is_collection as reference_is_collection
 from dascore.utils.misc import is_range as reference_is_range
 from dascore.utils.misc import suppress_warnings as reference_suppress_warnings
 from dascore.utils.patch import _maybe_add_history_str as reference_history
@@ -14,7 +13,6 @@ from dascore.xarray.patch import _is_temporal as reference_is_temporal
 
 from daso3._helpers import (
     fully_open,
-    is_collection,
     is_range,
     is_temporal,
     maybe_add_history_str,
@@ -40,30 +38,6 @@ class TestSelectors:
     def test_is_range(self, value):
         """Only a tuple pair states a range."""
         assert _outcome(is_range, value) == _outcome(reference_is_range, value)
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            None,
-            "ab",
-            b"ab",
-            2,
-            np.int64(2),
-            np.array(2),
-            np.arange(2),
-            [],
-            (),
-            set(),
-            frozenset(),
-            {},
-            range(2),
-        ],
-    )
-    def test_is_collection(self, value):
-        """Membership selectors include arrays but exclude general iterables."""
-        assert _outcome(is_collection, value) == _outcome(
-            reference_is_collection, value
-        )
 
     @pytest.mark.parametrize(
         "value",

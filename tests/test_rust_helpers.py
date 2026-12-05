@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from dascore.compat import is_array
 from dascore.core.processor import _is_dascores, _subclasses
+from dascore.io._index.query import _is_collection
 from dascore.utils._chunk_plan import _validate_on_missing_dim
 from dascore.utils.array_api import _as_numpy_dtype
 from dascore.utils.misc import (
@@ -32,6 +33,7 @@ from daso3 import _engine
 REFERENCE = {
     "is_range": is_range,
     "is_array": is_array,
+    "is_collection": _is_collection,
     "iterate": iterate,
     "unbyte": unbyte,
     "matches_prefix_suffix": _matches_prefix_suffix,
@@ -117,6 +119,28 @@ class TestScalarHelpers:
     def test_collection(self, name, value):
         """Ranges, arrays, and iterable coercion preserve container behavior."""
         _same(name, (value,))
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            "ab",
+            b"ab",
+            2,
+            np.int64(2),
+            np.array(2),
+            np.arange(2),
+            [],
+            (),
+            set(),
+            frozenset(),
+            {},
+            range(2),
+        ],
+    )
+    def test_is_collection(self, value):
+        """Membership selectors include arrays but exclude general iterables."""
+        _same("is_collection", (value,))
 
     @pytest.mark.parametrize(
         "factory", [lambda: iter([1, 2]), lambda: (x for x in [1, 2])]

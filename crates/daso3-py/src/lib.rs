@@ -23,6 +23,7 @@ mod request;
 mod spool;
 mod string;
 mod twin;
+mod typed;
 pub(crate) mod viewed;
 
 // Python values as the engine reads them, and the dascore view.
@@ -35,6 +36,7 @@ use pyo3::prelude::*;
 #[pymodule(gil_used = false)]
 fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     helpers::register(m)?;
+    typed::register(m)?;
     m.add("__version__", daso3_core::version::VERSION)?;
     m.add_class::<buffer::Bytes>()?;
     m.add_class::<array::Array>()?;

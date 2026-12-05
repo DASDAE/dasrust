@@ -31,6 +31,7 @@ use super::format::{Detected, Orders, extension, open, walked};
 use super::{kernel_io, meta, stamp};
 use crate::errors::Raised;
 use crate::spool::host::record;
+use crate::typed::states_something_else;
 
 /// A delegated scan, optionally advancing the update's shared progress bar.
 type ScanCall<'a, 'py> =
@@ -716,17 +717,6 @@ fn unstored(py: Python<'_>, path: &str, name: &str, count: i64, limit: usize) ->
     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 3)
 }
 
-/// A record's attr as dascore's `TypedValue`.
-fn typed_value<'py>(py: Python<'py>, a: &Attr) -> PyResult<Bound<'py, PyAny>> {
-    let value = match &a.value {
-        AttrValue::Num(x) => x.into_pyobject(py)?.into_any(),
-        AttrValue::Str(s) => s.into_pyobject(py)?.into_any(),
-        AttrValue::Bool(b) => pyo3::types::PyBool::new(py, *b).to_owned().into_any(),
-        AttrValue::Ticks(t) => t.into_pyobject(py)?.into_any(),
-    };
-    python!(py, "daso3._borrowed", "TypedValue")?.call1((a.kind.name(), value, a.units.as_deref()))
-}
-
 /// Each source's path relative to the root, its hive attrs over the
 /// files', and dascore's one warning for those that override what a file
 /// states (`summaries_to_records` with `relative_to`). A path whose folders
@@ -734,7 +724,6 @@ fn typed_value<'py>(py: Python<'py>, a: &Attr) -> PyResult<Bound<'py, PyAny>> {
 fn relative(py: Python<'_>, root: &Path, records: &mut [Record]) -> PyResult<()> {
     let prefix = posix(root).trim_end_matches('/').to_string();
     let hive = python!(py, "daso3._borrowed", "hive_path_attrs")?;
-    let differs = python!(py, "daso3._borrowed", "_states_something_else")?;
     let mut overridden: Vec<(String, String)> = vec![];
     for record in records.iter_mut() {
         let path = record.path.clone();
@@ -762,8 +751,8 @@ fn relative(py: Python<'_>, root: &Path, records: &mut [Record]) -> PyResult<()>
         for patch in &mut record.patches {
             for (name, value) in &pairs {
                 if let Some(existing) = patch.attrs.iter().find(|a| a.name == *name) {
-                    let stated = differs.call1((typed_value(py, existing)?, value))?;
-                    if stated.is_truthy()? && !overridden.iter().any(|(n, _)| n == name) {
+                    let stated = states_something_else(py, existing.kind, &existing.value, value)?;
+                    if stated && !overridden.iter().any(|(n, _)| n == name) {
                         overridden.push((name.clone(), store.clone()));
                     }
                 }

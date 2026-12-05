@@ -14,6 +14,8 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
 
+use crate::typed::{self, typed_value};
+
 /// Warnings held to be given later (`give`): each one's category and what
 /// gives it again: the record Python made of it, which says where it was
 /// issued; a kernel's `(message, site)`, where dascore's reader warns from
@@ -392,8 +394,8 @@ impl Classes {
                 _ => None,
             });
             let typed = match stamped {
-                Some(id) => Some(Typed1::text(id)),
-                None if name == "data_id" => Some(Typed1::text(&value.str()?.to_string())),
+                Some(id) => Some(typed::Typed::text(id)),
+                None if name == "data_id" => Some(typed::Typed::text(&value.str()?.to_string())),
                 None => typed_value(&value)?,
             };
             match typed {
@@ -500,79 +502,6 @@ fn json_exact(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         || value.is_exact_instance_of::<PyString>()
         || value.is_exact_instance_of::<PyBool>()
         || value.is_exact_instance_of::<PyInt>())
-}
-
-/// One typed attr value (dascore's `TypedValue`).
-struct Typed1 {
-    kind: Kind,
-    value: Value,
-    units: Option<String>,
-}
-
-impl Typed1 {
-    fn text(text: &str) -> Typed1 {
-        Typed1 {
-            kind: Kind::Str,
-            value: Value::Str(text.to_string()),
-            units: None,
-        }
-    }
-
-    fn number(x: f64) -> Typed1 {
-        Typed1 {
-            kind: Kind::Num,
-            value: Value::Num(x),
-            units: None,
-        }
-    }
-}
-
-/// `typed_value`: the plain Python values attrs mostly hold typed here,
-/// any other by dascore's own function.
-fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed1>> {
-    if value.is_none() {
-        return Ok(None);
-    }
-    if value.is_exact_instance_of::<PyString>() {
-        let text = value.cast::<PyString>()?.to_str()?;
-        return Ok((!text.is_empty()).then(|| Typed1::text(text)));
-    }
-    if value.is_exact_instance_of::<PyBool>() {
-        return Ok(Some(Typed1 {
-            kind: Kind::Bool,
-            value: Value::Bool(value.is_truthy()?),
-            units: None,
-        }));
-    }
-    if value.is_exact_instance_of::<PyFloat>() {
-        let x: f64 = value.extract()?;
-        return Ok((!x.is_nan()).then(|| Typed1::number(x)));
-    }
-    if value.is_exact_instance_of::<PyInt>()
-        && let Ok(x) = value.extract::<i64>()
-    {
-        return Ok(Some(Typed1::number(x as f64)));
-    }
-    let py = value.py();
-    let out = python!(py, "daso3._borrowed", "typed_value")?.call1((value,))?;
-    if out.is_none() {
-        return Ok(None);
-    }
-    let kind: String = out.getattr("kind")?.extract()?;
-    let kind = Kind::parse(&kind)
-        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("an attr kind: {kind}")))?;
-    let v = out.getattr("value")?;
-    let value = match kind {
-        Kind::Num => Value::Num(v.extract()?),
-        Kind::Str => Value::Str(v.extract()?),
-        Kind::Bool => Value::Bool(v.is_truthy()?),
-        Kind::Time | Kind::Dur => Value::Ticks(v.extract()?),
-    };
-    Ok(Some(Typed1 {
-        kind,
-        value,
-        units: out.getattr("units")?.extract()?,
-    }))
 }
 
 /// Whether a value is a Python or numpy number (`int | float | np.number`).

@@ -35,18 +35,11 @@ stated_channels = "dascore.core._spool_inventory:stated_channels"
 
 # B. Index helpers; daso3 owns the on-disk file, schema and map.
 [names.B]
-_to_target_unit = "dascore.io._index.query:_to_target_unit"
 resolve_query = "dascore.io._index.query:resolve_query"
-_coerce_scalar = "dascore.io._index.query:_coerce_scalar"
-_range_bounds = "dascore.io._index.query:_range_bounds"
 FileResolver = "dascore.io._index.catalog:FileResolver"
 RESERVED_ATTR_COLUMNS = "dascore.io._index.schema:RESERVED_ATTR_COLUMNS"
-TypedValue = "dascore.io._index.ingest:TypedValue"
-_as_durations = "dascore.io._index.catalog:_as_durations"
 _coord_record = "dascore.io._index.ingest:_coord_record"
-_dimensional_bounds = "dascore.io._index.query:_dimensional_bounds"
 _scan_with_client = "dascore.io._index.indexer:_scan_with_client"
-_states_something_else = "dascore.io._index.ingest:_states_something_else"
 apply_exact_residuals = "dascore.io._index.catalog:apply_exact_residuals"
 directory_decodes = "dascore.io._index.catalog:directory_decodes"
 hive_path_attrs = "dascore.io._index.ingest:hive_path_attrs"
@@ -54,7 +47,6 @@ is_directory_format = "dascore.io._index.indexer:is_directory_format"
 scan_unit_stats = "dascore.io._index.indexer:scan_unit_stats"
 snap_text = "dascore.io._index.indexer:snap_text"
 summaries_to_records = "dascore.io._index.ingest:summaries_to_records"
-typed_value = "dascore.io._index.ingest:typed_value"
 
 # C. Chunk and cut planning.
 [names.C]

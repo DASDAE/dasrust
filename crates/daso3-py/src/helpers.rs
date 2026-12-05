@@ -2,7 +2,7 @@
 
 use pyo3::exceptions::{PyAssertionError, PyOSError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList, PySlice, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyFrozenSet, PyList, PySet, PySlice, PyString, PyTuple};
 
 use crate::py::{call_kw, is_int, none, obj, within};
 
@@ -14,6 +14,15 @@ pub fn is_range(value: &Bound<'_, PyAny>) -> PyResult<bool> {
 #[pyfunction]
 pub fn is_array(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     value.is_instance(python!(value.py(), "numpy", "ndarray")?)
+}
+
+#[pyfunction]
+pub fn is_collection(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    let listed = value.is_instance_of::<PyList>()
+        || value.is_instance_of::<PyTuple>()
+        || value.is_instance_of::<PySet>()
+        || value.is_instance_of::<PyFrozenSet>();
+    Ok(listed || is_array(value)?)
 }
 
 #[pyfunction]
@@ -284,6 +293,7 @@ pub fn suppress_warnings<'py>(category: &Bound<'py, PyAny>) -> PyResult<Bound<'p
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_range, m)?)?;
     m.add_function(wrap_pyfunction!(is_array, m)?)?;
+    m.add_function(wrap_pyfunction!(is_collection, m)?)?;
     m.add_function(wrap_pyfunction!(iterate, m)?)?;
     m.add_function(wrap_pyfunction!(unbyte, m)?)?;
     m.add_function(wrap_pyfunction!(to_slice, m)?)?;

@@ -12,11 +12,6 @@ def is_range(value):
     return isinstance(value, tuple) and len(value) == 2
 
 
-def is_collection(value):
-    """Whether a selector lists candidates rather than naming a scalar."""
-    return isinstance(value, (list, tuple, set, frozenset, np.ndarray))
-
-
 def fully_open(value):
     """Whether both ends of a range leave their bound unspecified."""
     return is_range(value) and all(item is None or item is ... for item in value)

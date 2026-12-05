@@ -1,7 +1,7 @@
 //! Selection at the edge: a caller's selectors resolved to names, their
 //! values typed as the index types the columns they meet, and turned into
-//! the engine's predicates and log. Name resolution and value coercion are
-//! dascore's own helpers, so every refusal is dascore's.
+//! the engine's predicates and log. Name resolution is dascore's own
+//! helper; values coerce as `crate::typed` does, refusing as dascore does.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -12,17 +12,21 @@ use daso3_core::catalog::pred::{
 use daso3_core::catalog::replay::{Amount, Offset, Rel, Sel, Selection};
 use daso3_core::catalog::residual::Residuals;
 use daso3_core::catalog::view::Meta;
+use daso3_core::index::records::Value as Coerced;
 use daso3_core::relation::defs::Bound as End;
 use daso3_core::relation::{Family, Kind};
 use daso3_core::values::glob::Glob;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet, PyString, PyTuple};
+use pyo3::types::{PyDict, PyFloat, PySet, PyString, PyTuple};
 
 use super::report::{convert, convertible};
 use super::residuals::residual;
 use super::{State, spool_of, state};
 use crate::errors::dascore;
+use crate::helpers::{is_collection, is_range};
 use crate::py::none;
+use crate::typed::to_target_unit;
+use crate::typed::{Target, as_durations, coerce_scalar, dimensional_bounds, range_bounds};
 
 /// The names a base's selectors resolve against.
 pub struct Names {
@@ -107,13 +111,13 @@ pub(super) fn matched(
     Ok(out)
 }
 
-fn value_of(kind: Kind, v: &Bound<'_, PyAny>) -> PyResult<Value> {
-    Ok(match kind {
-        Kind::Num => Value::Num(v.extract()?),
-        Kind::Str => Value::Str(Arc::from(v.extract::<String>()?)),
-        Kind::Bool => Value::Bool(v.extract()?),
-        Kind::Time | Kind::Dur => Value::Ticks(v.extract()?),
-    })
+fn value_of(v: Coerced) -> Value {
+    match v {
+        Coerced::Num(x) => Value::Num(x),
+        Coerced::Str(s) => Value::Str(Arc::from(s)),
+        Coerced::Bool(b) => Value::Bool(b),
+        Coerced::Ticks(t) => Value::Ticks(t),
+    }
 }
 
 /// One attr selector as a predicate, as dascore's `build_attr_clause`
@@ -131,79 +135,92 @@ fn attr_pred(
         .iter()
         .filter(|a| &*a.name == name)
         .collect();
-    let (kinds, units): (Vec<String>, Vec<(String, Option<String>)>) = if name == "source_path" {
-        (vec!["str".into()], vec![])
+    let mut kinds: Vec<Kind> = vec![];
+    // the unit each kind's values compare in: its first row's
+    let mut units: Vec<(Kind, Option<String>)> = vec![];
+    if name == "source_path" {
+        kinds.push(Kind::Str);
+    } else if rows.is_empty() {
+        let msg = format!("'{name}' is not an attribute of any patch in this spool.");
+        return Err(dascore(py, "InvalidSpoolQueryError", msg));
     } else {
-        if rows.is_empty() {
-            let msg = format!("'{name}' is not an attribute of any patch in this spool.");
-            return Err(dascore(py, "InvalidSpoolQueryError", msg));
+        for a in &rows {
+            let Some(kind) = Kind::parse(&a.kind) else {
+                continue;
+            };
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+                units.push((kind, stated(py, a.units.as_deref())?));
+            }
         }
-        let units = rows
-            .iter()
-            .map(|a| (a.kind.to_string(), a.units.as_deref().map(str::to_string)))
-            .collect();
-        (rows.iter().map(|a| a.kind.to_string()).collect(), units)
+    }
+    let unit_of = |kind: Kind| -> Option<&str> {
+        let found = units.iter().find(|(k, _)| *k == kind);
+        found.and_then(|(_, u)| u.as_deref())
     };
-    let (form, payload): (String, Bound<'_, PyAny>) =
-        python!(py, "daso3.core._selection", "attr_selector")?
-            .call1((value, &kinds, units, name))?
-            .extract()?;
-    let test = match form.as_str() {
-        "pattern" => AttrTest::Pattern(Arc::new(Matches {
+    let glob = |v: &Bound<'_, PyAny>| {
+        v.cast::<PyString>()
+            .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '['])))
+    };
+    let test = if value.is_instance(python!(py, "re", "Pattern")?)? {
+        AttrTest::Pattern(Arc::new(Matches {
             // A later base can contain text the regex does not match yet.
             texts: matched(py, s, name, value)?,
             finder: Arc::new(value.clone().unbind()),
-        })),
-        "range" => {
-            let kind: String = payload.get_item(0)?.extract()?;
-            if !kinds.contains(&kind) {
-                AttrTest::Nothing
-            } else {
-                let k = Kind::parse(&kind).unwrap_or(Kind::Str);
-                let bound = |i: usize| -> PyResult<Option<Value>> {
-                    let b = payload.get_item(i)?;
-                    if b.is_none() {
-                        Ok(None)
-                    } else {
-                        value_of(k, &b).map(Some)
-                    }
-                };
-                AttrTest::Range {
-                    kind: k,
-                    lo: bound(1)?,
-                    hi: bound(2)?,
-                }
+        }))
+    } else if is_range(value)? {
+        // the bounds compare in the stored unit of the first one's kind
+        let mut probe = None;
+        for item in value.try_iter()? {
+            let item = item?;
+            if !item.is_none() && !item.is(py.Ellipsis()) {
+                probe = Some(item);
+                break;
             }
         }
-        "eq" if value
-            .cast::<PyString>()
-            .is_ok_and(|v| v.to_str().is_ok_and(|t| t.contains(['*', '?', '[']))) =>
-        {
-            if kinds.iter().any(|k| k == "str") {
+        let target = match probe {
+            Some(p) => unit_of(coerce_scalar(&p, &kinds)?.kind),
+            None => None,
+        };
+        let bounds = range_bounds(value, &kinds, Target::Column(target, name))?;
+        match kinds.contains(&bounds.kind) {
+            true => AttrTest::Range {
+                kind: bounds.kind,
+                lo: bounds.lo.map(value_of),
+                hi: bounds.hi.map(value_of),
+            },
+            false => AttrTest::Nothing,
+        }
+    } else if glob(value) {
+        match kinds.contains(&Kind::Str) {
+            true => {
                 let pattern: String = value.extract()?;
                 AttrTest::Glob(Arc::from(pattern.as_str()), Glob::parse(&pattern))
-            } else {
-                AttrTest::Nothing
             }
+            false => AttrTest::Nothing,
         }
-        "in" | "eq" => {
-            let mut items = vec![];
-            for item in payload.try_iter()? {
-                let item = item?;
-                let kind: String = item.get_item(0)?.extract()?;
-                let kind = Kind::parse(&kind).unwrap_or(Kind::Str);
+    } else {
+        let listed = is_collection(value)?;
+        let values = match listed {
+            true => value.try_iter()?.collect::<PyResult<Vec<_>>>()?,
+            false => vec![value.clone()],
+        };
+        let mut items = vec![];
+        for v in &values {
+            let typed = coerce_scalar(v, &kinds)?;
+            if kinds.contains(&typed.kind) {
+                let v = to_target_unit(py, &typed, unit_of(typed.kind), name)?;
                 items.push(Typed {
-                    kind,
-                    value: value_of(kind, &item.get_item(1)?)?,
+                    kind: typed.kind,
+                    value: value_of(v),
                 });
             }
-            match (form.as_str(), items.is_empty()) {
-                (_, true) => AttrTest::Nothing,
-                ("eq", false) => AttrTest::Eq(items.remove(0)),
-                _ => AttrTest::In(items),
-            }
         }
-        _ => unreachable!("attr_selector returns a known selector form"),
+        match (listed, items.is_empty()) {
+            (_, true) => AttrTest::Nothing,
+            (false, false) => AttrTest::Eq(items.remove(0)),
+            (true, false) => AttrTest::In(items),
+        }
     };
     Ok(AttrPred {
         name: Arc::from(name),
@@ -219,25 +236,14 @@ struct Range {
     replay: CoordRange,
 }
 
-fn family_of(kind: &str) -> Option<Family> {
-    Some(match kind {
-        "num" => Family::Num,
-        "time" => Family::Time,
-        "dur" => Family::Dur,
-        "str" => Family::Str,
-        _ => return None,
-    })
-}
-
-fn bound_of(family: Family, v: &Bound<'_, PyAny>) -> PyResult<Option<End>> {
-    if v.is_none() {
-        return Ok(None);
+/// A coerced bound as a coordinate's envelope compares it.
+fn end_of(v: &Coerced) -> End {
+    match v {
+        Coerced::Num(x) => End::Num(*x),
+        Coerced::Ticks(t) => End::Ticks(*t),
+        Coerced::Str(s) => End::Str(Arc::from(s.as_str())),
+        Coerced::Bool(_) => unreachable!("a boolean range is refused before its ends"),
     }
-    Ok(Some(match family {
-        Family::Num => End::Num(v.extract()?),
-        Family::Time | Family::Dur => End::Ticks(v.extract()?),
-        Family::Str => End::Str(Arc::from(v.extract::<String>()?)),
-    }))
 }
 
 /// A duration range's ends in order: dascore keeps the members its overlap
@@ -262,22 +268,19 @@ fn ordered(range: &CoordRange) -> CoordRange {
 /// datetime as seconds since 1970 and on a duration as seconds, the same
 /// count. A bound past what nanoseconds hold opens its side, or leaves no
 /// time inside the range (None), as its sign says; an infinity opens it.
-fn numbers_on_times(
-    py: Python<'_>,
-    lo: &Bound<'_, PyAny>,
-    hi: &Bound<'_, PyAny>,
-) -> PyResult<Option<Span>> {
+fn numbers_on_times(py: Python<'_>, lo: Option<f64>, hi: Option<f64>) -> PyResult<Option<Span>> {
     let np = crate::convert::numpy(py)?;
     let to_timedelta = python!(py, "dascore.utils.time", "to_timedelta64")?;
     let mut ends = [None, None];
     for (k, (bound, side)) in [(lo, -1.0), (hi, 1.0)].into_iter().enumerate() {
-        if bound.is_none() {
+        let Some(bound) = bound else {
             continue;
-        }
-        let duration = match to_timedelta.call1((bound,)) {
+        };
+        let bound = PyFloat::new(py, bound);
+        let duration = match to_timedelta.call1((&bound,)) {
             Ok(d) => d,
             Err(e) if e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
-                let sign: f64 = np.call_method1("sign", (bound,))?.extract()?;
+                let sign: f64 = np.call_method1("sign", (&bound,))?.extract()?;
                 if sign == side {
                     continue;
                 }
@@ -296,16 +299,21 @@ fn numbers_on_times(
     Ok(Some(Span { lo, hi }))
 }
 
+/// A stored unit as dascore normalizes one, None where it states none.
+fn stated(py: Python<'_>, units: Option<&str>) -> PyResult<Option<String>> {
+    match units {
+        Some(u) => python!(py, "daso3._borrowed", "stated_units")?
+            .call1((u,))?
+            .extract(),
+        None => Ok(None),
+    }
+}
+
 /// The units a coordinate is stored under, as the index states them.
 fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Option<String>>> {
     let mut out = vec![];
     for c in names.meta.coords.iter().filter(|c| &*c.name == name) {
-        let u = match &c.units {
-            Some(u) => python!(py, "daso3._borrowed", "stated_units")?
-                .call1((u.as_ref(),))?
-                .extract::<Option<String>>()?,
-            None => None,
-        };
+        let u = stated(py, c.units.as_deref())?;
         if !out.contains(&u) {
             out.push(u);
         }
@@ -323,58 +331,51 @@ fn coord_range(
     // On durations alone, numbers, text and time quantities are durations.
     let durations =
         held().next().is_some() && held().all(|c| &*c.kind == "time" && c.relative == Some(true));
-    let mut kinds: Vec<String> = vec![];
-    for c in held() {
-        if !kinds.contains(&c.kind.to_string()) {
-            kinds.push(c.kind.to_string());
+    let mut kinds: Vec<Kind> = vec![];
+    for kind in held().filter_map(|c| Kind::parse(&c.kind)) {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
         }
     }
     if kinds.is_empty() {
-        kinds = vec!["time".into(), "num".into(), "str".into()];
+        kinds = vec![Kind::Time, Kind::Num, Kind::Str];
     }
     // times take numbers too, as seconds (`_numbers_on_times`)
-    let timed = kinds.iter().any(|k| k == "time");
-    if timed && !kinds.iter().any(|k| k == "num") {
-        kinds.push("num".into());
+    let timed = kinds.contains(&Kind::Time);
+    if timed && !kinds.contains(&Kind::Num) {
+        kinds.push(Kind::Num);
     }
-    let (value, out): (Bound<'_, PyAny>, Bound<'_, PyAny>) =
-        python!(py, "daso3.core._selection", "coord_bounds")?
-            .call1((value, &kinds, durations))?
-            .extract()?;
-    let kind: String = out.get_item(0)?.extract()?;
-    if kind == "bool" {
+    let value = match durations && is_range(value)? {
+        true => as_durations(value)?,
+        false => value.clone(),
+    };
+    let bounds = range_bounds(&value, &kinds, Target::Own)?;
+    let family = match bounds.kind {
         // dascore's clause builder has no column for booleans
-        return Err(pyo3::exceptions::PyKeyError::new_err("bool"));
-    }
-    let family = family_of(&kind).ok_or_else(|| {
-        dascore(
-            py,
-            "InvalidSpoolQueryError",
-            format!(
-                "Cannot use {} as a spool query value.",
-                value.repr().map(|r| r.to_string()).unwrap_or_default()
-            ),
-        )
-    })?;
-    let lo = out.get_item(1)?;
-    let hi = out.get_item(2)?;
-    let typed: Vec<Bound<'_, PyAny>> = out.get_item(3)?.extract()?;
+        Kind::Bool => return Err(pyo3::exceptions::PyKeyError::new_err("bool")),
+        Kind::Num => Family::Num,
+        Kind::Time => Family::Time,
+        Kind::Dur => Family::Dur,
+        Kind::Str => Family::Str,
+    };
     let native = Span {
-        lo: bound_of(family, &lo)?,
-        hi: bound_of(family, &hi)?,
+        lo: bounds.lo.as_ref().map(end_of),
+        hi: bounds.hi.as_ref().map(end_of),
     };
     // the units of the bounds that carry some
     let mut query_units: Vec<String> = vec![];
-    for t in &typed {
-        if let Some(u) = t.getattr("units")?.extract::<Option<String>>()?
-            && !query_units.contains(&u)
-        {
-            query_units.push(u);
+    for u in bounds.typed.iter().filter_map(|t| t.units.as_ref()) {
+        if !query_units.contains(u) {
+            query_units.push(u.clone());
         }
     }
     if query_units.is_empty() {
+        let number = |v: &Option<Coerced>| match v {
+            Some(Coerced::Num(x)) => Some(*x),
+            _ => None,
+        };
         let times = match family == Family::Num && timed {
-            true => numbers_on_times(py, &lo, &hi)?,
+            true => numbers_on_times(py, number(&bounds.lo), number(&bounds.hi))?,
             false => None,
         };
         let range = CoordRange {
@@ -405,27 +406,28 @@ fn coord_range(
         return Err(dascore(py, "UnitError", msg));
     }
     // each side's bound with the units it carries, in (lo, hi) order
-    let mut sides: Vec<(bool, Bound<'_, PyAny>, Option<String>)> = vec![];
-    for (is_lo, b) in [(true, &lo), (false, &hi)] {
-        if b.is_none() {
-            continue;
+    let mut sides: Vec<(bool, &Coerced, Option<&str>)> = vec![];
+    for (is_lo, b) in [(true, &bounds.lo), (false, &bounds.hi)] {
+        if let Some(b) = b {
+            let units = bounds.typed[sides.len()].units.as_deref();
+            sides.push((is_lo, b, units));
         }
-        let units: Option<String> = typed[sides.len()].getattr("units")?.extract()?;
-        sides.push((is_lo, b.clone(), units));
     }
     let mut by_unit = vec![];
     for unit in &compatible {
         let mut span = Span { lo: None, hi: None };
         for (is_lo, b, units) in &sides {
-            let v = match units {
-                None => b.clone(),
-                Some(u) => convert(py, b, unit, u)?,
+            let v = match (units, b) {
+                (Some(u), Coerced::Num(x)) => {
+                    let x = PyFloat::new(py, *x).into_any();
+                    End::Num(convert(py, &x, unit, u)?.extract()?)
+                }
+                _ => end_of(b),
             };
-            let v = bound_of(family, &v)?;
             if *is_lo {
-                span.lo = v;
+                span.lo = Some(v);
             } else {
-                span.hi = v;
+                span.hi = Some(v);
             }
         }
         by_unit.push((Arc::from(unit.as_str()), span));
@@ -707,24 +709,21 @@ fn relative_units(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Vec<Arc<str>>>> {
-    let is_range = crate::helpers::is_range(value)?;
-    if !is_range {
+    if !is_range(value)? {
         return Ok(None);
     }
-    let bounds = python!(py, "daso3._borrowed", "_dimensional_bounds")?.call1((value,))?;
-    let bounds: Vec<Bound<'_, PyAny>> = bounds.extract()?;
+    let bounds = dimensional_bounds(value)?;
     let stored = stored_units(py, names, name)?;
     if bounds.is_empty() || stored.is_empty() {
         return Ok(None);
     }
-    let first: String = bounds[0].getattr("units")?.extract()?;
-    for b in &bounds[1..] {
-        let u: String = b.getattr("units")?.extract()?;
-        convert(py, &1.0f64.into_pyobject(py)?.into_any(), &first, &u)?;
+    let first = &bounds[0];
+    for u in &bounds[1..] {
+        convert(py, &1.0f64.into_pyobject(py)?.into_any(), first, u)?;
     }
     let mut compatible = vec![];
     for u in stored.iter().flatten() {
-        if convertible(py, u, &first)? {
+        if convertible(py, u, first)? {
             compatible.push(Arc::from(u.as_str()));
         }
     }
@@ -738,8 +737,7 @@ fn relative_units(
 
 /// A sample selector as the envelopes follow it.
 pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
-    let is_range = crate::helpers::is_range(value)?;
-    if !is_range {
+    if !is_range(value)? {
         return Ok(Sel::Opaque);
     }
     let mut ends = vec![];
@@ -791,8 +789,7 @@ fn relative_sel(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Sel> {
-    let is_range = crate::helpers::is_range(value)?;
-    if !is_range {
+    if !is_range(value)? {
         return Ok(Sel::Opaque);
     }
     let ends: Vec<Bound<'_, PyAny>> = value.try_iter()?.collect::<PyResult<_>>()?;

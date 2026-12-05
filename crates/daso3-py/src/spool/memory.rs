@@ -21,10 +21,11 @@ use daso3_core::relation::{
 use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyString};
+use pyo3::types::{PyDict, PyString};
 
 use crate::errors::Raised;
 use crate::manager::Manager;
+use crate::typed::{Typed, typed_value};
 
 /// Live patches by path.
 pub type Patches = HashMap<Arc<str>, Py<PyAny>, rustc_hash::FxBuildHasher>;
@@ -71,60 +72,15 @@ impl Live {
     }
 }
 
-/// An attr value, typed as the index types it.
-enum Typed {
-    Num(f64, Option<String>),
-    Str(String),
-    Bool(bool),
-    Ticks(i64, Kind),
-}
-
-impl Typed {
-    fn kind(&self) -> Kind {
-        match self {
-            Typed::Num(..) => Kind::Num,
-            Typed::Str(_) => Kind::Str,
-            Typed::Bool(_) => Kind::Bool,
-            Typed::Ticks(_, k) => *k,
-        }
+/// One attr value typed, None where the index leaves it out; an empty
+/// `data_id` stays.
+fn typed(name: &str, value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
+    if name == "data_id"
+        && let Ok(s) = value.cast::<PyString>()
+    {
+        return Ok(Some(Typed::text(s.to_str()?)));
     }
-}
-
-/// One attr value typed, None where the index leaves it out.
-fn typed(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
-    if let Ok(s) = value.cast::<PyString>() {
-        let s = s.to_str()?;
-        return Ok((name == "data_id" || !s.is_empty()).then(|| Typed::Str(s.to_string())));
-    }
-    if value.is_none() {
-        return Ok(None);
-    }
-    if value.is_exact_instance_of::<PyBool>() {
-        return Ok(Some(Typed::Bool(value.extract()?)));
-    }
-    if value.is_exact_instance_of::<PyFloat>() {
-        let x: f64 = value.extract()?;
-        return Ok((!x.is_nan()).then_some(Typed::Num(x, None)));
-    }
-    if value.is_exact_instance_of::<PyInt>() {
-        return Ok(Some(Typed::Num(
-            value.call_method0("__float__")?.extract()?,
-            None,
-        )));
-    }
-    let out = python!(py, "daso3._borrowed", "typed_value")?.call1((value,))?;
-    if out.is_none() {
-        return Ok(None);
-    }
-    let kind: String = out.getattr("kind")?.extract()?;
-    let v = out.getattr("value")?;
-    Ok(Some(match kind.as_str() {
-        "num" => Typed::Num(v.extract()?, out.getattr("units")?.extract()?),
-        "str" => Typed::Str(v.extract()?),
-        "bool" => Typed::Bool(v.extract()?),
-        "time" => Typed::Ticks(v.extract()?, Kind::Time),
-        _ => Typed::Ticks(v.extract()?, Kind::Dur),
-    }))
+    typed_value(value)
 }
 
 /// Each patch's attrs dumped (`model_dump`), a class's at a time.
@@ -169,7 +125,7 @@ fn attrs_of(py: Python<'_>, dump: &Bound<'_, PyDict>) -> PyResult<Vec<(String, T
             PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 2)?;
             continue;
         }
-        if let Some(t) = typed(py, &name, &value)? {
+        if let Some(t) = typed(&name, &value)? {
             out.push((name, t));
         }
     }
@@ -357,17 +313,17 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
             col.dtype[row] = dtype;
         }
         for (name, t) in attrs_of(py, dump)? {
-            let k = (name, t.kind());
+            let k = (name, t.kind);
             if !attr_values.contains_key(&k) {
                 attr_order.push(k.clone());
                 attr_values.insert(k.clone(), (0..n).map(|_| None).collect());
             }
-            if let Typed::Num(x, u) = &t {
+            if t.kind == Kind::Num {
                 planned.push(Attr {
                     name: k.0.clone(),
                     kind: Kind::Num,
-                    value: Value::Num(*x),
-                    units: u.clone(),
+                    value: t.value.clone(),
+                    units: t.units.clone(),
                 });
             }
             attr_values.get_mut(&k).expect("made above")[row] = Some(t);
@@ -378,7 +334,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
     let plan = ingest::plan_units(&planned, &HashMap::new(), &mut host).raised(py)?;
     for (k, values) in attr_values.iter_mut() {
         for v in values.iter_mut() {
-            if let Some(Typed::Num(_, Some(u))) = v
+            if let Some(Typed { units: Some(u), .. }) = v
                 && plan.skip.contains(&(k.0.clone(), k.1, u.clone()))
             {
                 *v = None;
@@ -402,23 +358,35 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
             let values = match k.1 {
                 Kind::Num => {
                     AttrValues::Num(Float64Array::from_iter(values.iter().map(|v| match v {
-                        Some(Typed::Num(x, _)) => Some(*x),
+                        Some(Typed {
+                            value: Value::Num(x),
+                            ..
+                        }) => Some(*x),
                         _ => None,
                     })))
                 }
                 Kind::Str => AttrValues::Str(strings(values.iter().map(|v| match v {
-                    Some(Typed::Str(s)) => Some(s.as_str()),
+                    Some(Typed {
+                        value: Value::Str(s),
+                        ..
+                    }) => Some(s.as_str()),
                     _ => None,
                 }))),
                 Kind::Bool => {
                     AttrValues::Bool(BooleanArray::from_iter(values.iter().map(|v| match v {
-                        Some(Typed::Bool(b)) => Some(*b),
+                        Some(Typed {
+                            value: Value::Bool(b),
+                            ..
+                        }) => Some(*b),
                         _ => None,
                     })))
                 }
                 Kind::Time | Kind::Dur => {
                     AttrValues::Ticks(Int64Array::from_iter(values.iter().map(|v| match v {
-                        Some(Typed::Ticks(t, _)) => Some(*t),
+                        Some(Typed {
+                            value: Value::Ticks(t),
+                            ..
+                        }) => Some(*t),
                         _ => None,
                     })))
                 }

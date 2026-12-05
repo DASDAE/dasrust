@@ -21,7 +21,7 @@ mod load;
 pub mod made;
 mod memory;
 mod pickle;
-mod report;
+pub(crate) mod report;
 mod residuals;
 mod resolution;
 mod riders;

@@ -465,11 +465,7 @@ pub fn step_of(
         Op::Kurtosis => {
             // the engine's loops are numba's; without numba, dascore runs
             // others (and warns)
-            let windowed = python!(
-                processor.py(),
-                "dascore.transform._kurtosis_kernels",
-                "_windowed_kurtosis"
-            )?;
+            let windowed = python!(processor.py(), "daso3._borrowed", "_windowed_kurtosis")?;
             if !windowed.getattr("jit_available")?.is_truthy()? {
                 return Ok(None);
             }
@@ -557,7 +553,7 @@ fn stft_of(
         return Ok(None);
     }
     let window = processor.getattr("taper_window")?;
-    let taper = python!(processor.py(), "dascore.utils.signal", "get_window_nd")?;
+    let taper = python!(processor.py(), "daso3._borrowed", "get_window_nd")?;
     let steps: Vec<f64> = item("steps")?.extract()?;
     Ok(Some(Step::Stft(Stft {
         axis,
@@ -801,7 +797,7 @@ fn hampel_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
     };
     let medians = match processor.getattr("approximate")?.is_truthy()? {
         true => {
-            let engine = python!(py, "dascore.utils.moving", "has_engine")?;
+            let engine = python!(py, "daso3._borrowed", "has_engine")?;
             let trailing = engine.call1(("bottleneck",))?.is_truthy()?;
             Medians::Separable {
                 sizes: size,
@@ -1664,19 +1660,17 @@ fn blend_of(
     if along != axis || !blends {
         return Ok(None);
     }
-    let count: usize = python!(py, "dascore.utils.tiles", "get_tile_plan")?
+    let count: usize = python!(py, "daso3._borrowed", "get_tile_plan")?
         .call1(((length,), (size,), (stride,)))?
         .getattr("grid")?
         .get_item(0)?
         .extract()?;
-    let window = py.import("dascore.proc.window")?;
     let tiles = ((0, count),);
-    let (extent, inside): (Vec<usize>, Vec<Bound<'_, PyAny>>) = window
-        .getattr("_span")?
-        .call1((tiles, (size,), (stride,), (length,)))?
-        .extract()?;
-    let made = window
-        .getattr("_Made")?
+    let (extent, inside): (Vec<usize>, Vec<Bound<'_, PyAny>>) =
+        python!(py, "daso3._borrowed", "_span")?
+            .call1((tiles, (size,), (stride,), (length,)))?
+            .extract()?;
+    let made = python!(py, "daso3._borrowed", "_Made")?
         .call_method1("of", ((size,), (stride,), (length,), (1,), halo))?;
     let (_, synthesis, landed): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
         processor.call_method1("_tapers", (made,))?.extract()?;

@@ -27,7 +27,7 @@ pub fn spool_iterate<'py>(
         return Err(dascore(py, "ParameterError", msg));
     }
     let window = python!(py, "builtins", "int")?.call1((window,))?;
-    python!(py, "dascore.utils.concurrency", "_prefetch")?.call1((spool, window))
+    python!(py, "daso3._borrowed", "_prefetch")?.call1((spool, window))
 }
 
 /// Read every patch into memory and return a spool holding them.
@@ -40,9 +40,8 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     s.get().check(py)?;
     let rel = s.get().framed_rows(py)?;
     // read at each call, so a test can stand in for psutil
-    let available = py
-        .import("dascore.core.spool")?
-        .getattr("available_memory")?
+    let available = python!(py, "daso3._borrowed", "live")?
+        .call1(("spool_available_memory",))?
         .call0()?;
     if !available.is_none() {
         let available: i64 = available.extract()?;
@@ -63,7 +62,7 @@ pub fn spool_load<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
     // backend it computes on
     let mut reader = spool.clone();
     if let Some(on) = super::backend::of(spool)?
-        && on.is_instance(python!(py, "dascore.backends", "LazyBackend")?)?
+        && on.is_instance(python!(py, "daso3._borrowed", "LazyBackend")?)?
     {
         reader = reader.call_method1("set_backend", (on.getattr("compute")?,))?;
     }
@@ -107,7 +106,7 @@ pub fn spool_map<'py>(
         "progress",
         progress.or(PyString::new(py, "standard").into_any()),
     )?;
-    python!(py, "dascore.utils.misc", "_spool_map")?.call((spool, func), Some(&all))
+    python!(py, "daso3._borrowed", "_spool_map")?.call((spool, func), Some(&all))
 }
 
 /// Stack (add) all patches compatible with the first together.
@@ -122,7 +121,7 @@ pub fn spool_stack<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
     let check = check_behavior.or(PyString::new(py, "warn").into_any());
-    let stack = python!(py, "dascore.utils.patch", "stack_patches")?;
+    let stack = python!(py, "daso3._borrowed", "stack_patches")?;
     // dascore's patch over the first one's coordinates, made daso3's
     crate::patch::from_dascore(&stack.call1((spool, dim_vary, check))?)
 }

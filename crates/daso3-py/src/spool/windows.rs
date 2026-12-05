@@ -35,9 +35,9 @@ pub fn of<'py>(
     (attrs, coords): (Option<&Bound<'py, PyAny>>, Option<&Bound<'py, PyAny>>),
     kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let looks = python!(py, "dascore.utils.explicit_ranges", "looks_explicit")?;
+    let looks = python!(py, "daso3._borrowed", "looks_explicit")?;
     // the names `_coords` tags, and the values it maps, of any mapping
-    let tagged: HashSet<String> = python!(py, "dascore.utils.pd", "selector_spec_names")?
+    let tagged: HashSet<String> = python!(py, "daso3._borrowed", "selector_spec_names")?
         .call1((coords,))?
         .extract()?;
     let raw = kwargs.copy()?;
@@ -66,9 +66,9 @@ pub fn of<'py>(
     call.set_item("_attrs", attrs)?;
     call.set_item("_coords", coords)?;
     call.set_item("kwargs", kwargs)?;
-    let resolved = python!(py, "dascore.utils.pd", "resolve_selector_namespaces")?
+    let resolved = python!(py, "daso3._borrowed", "resolve_selector_namespaces")?
         .call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
-    let found = python!(py, "dascore.utils.explicit_ranges", "explicit_windows")?
+    let found = python!(py, "daso3._borrowed", "explicit_windows")?
         .call1((resolved.get_item(1)?,))?
         .cast_into::<PyDict>()?;
     Ok((!found.is_empty()).then_some(found))
@@ -89,7 +89,7 @@ pub fn select<'py>(
     }
     let names: Vec<String> = found.keys().extract()?;
     let given = pyo3::types::PySet::new(py, &names)?;
-    let others = python!(py, "dascore.utils.pd", "drop_selector_names")?.call1((coords, given))?;
+    let others = python!(py, "daso3._borrowed", "drop_selector_names")?.call1((coords, given))?;
     let rest = PyDict::new(py);
     for (k, v) in kwargs.iter() {
         if !names.contains(&k.extract::<String>()?) {
@@ -185,9 +185,9 @@ pub(super) fn dim<'py>(
         return Err(dascore(py, "ParameterError", msg));
     }
     let family = families.first().copied().unwrap_or(Family::Num);
-    let open = python!(py, "dascore.utils.chunk_plan", "_OPEN")?.get_item(family_name(family))?;
+    let open = python!(py, "daso3._borrowed", "_OPEN")?.get_item(family_name(family))?;
     let (start, stop) = (open.get_item(0)?, open.get_item(1)?);
-    let absolute = python!(py, "dascore.utils.chunk_plan", "_absolute_bounds")?;
+    let absolute = python!(py, "daso3._borrowed", "_absolute_bounds")?;
     let mut ends = vec![];
     for u in units.iter() {
         let mut out = vec![];

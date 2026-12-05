@@ -30,7 +30,7 @@ pub fn fiberio<'py>(
     let kw = PyDict::new(py);
     kw.set_item("format", format)?;
     kw.set_item("version", version)?;
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let manager = python!(py, "dascore.io", "FiberIO")?.getattr("manager")?;
     manager.call_method("get_fiberio", (), Some(&kw))
 }
 

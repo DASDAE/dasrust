@@ -108,7 +108,7 @@ pub fn get_example_spool<'py>(
     let name = example_name.or("random_das".into_pyobject(py)?.into_any());
     let examples = py.import("dascore.examples")?;
     let spool = python!(py, "daso3", "spool")?;
-    let registry = python!(py, "dascore.utils.downloader", "get_registry_df")?
+    let registry = python!(py, "daso3._borrowed", "get_registry_df")?
         .call0()?
         .get_item("name")?
         .getattr("values")?;
@@ -117,14 +117,13 @@ pub fn get_example_spool<'py>(
             .call0()?
             .getattr("downloader_cache_dir")?
             .str()?;
-        let path = examples.getattr("_fetch_cached")?.call1((&name, cache))?;
+        let path = python!(py, "daso3._borrowed", "_fetch_cached")?.call1((&name, cache))?;
         let format = python!(py, "daso3", "get_format")?.call1((&path,))?;
         if format.get_item(0)?.ne("DASDAE")? {
             return spool.call1((path,));
         }
         // a registry file's legacy pickles are trusted, its hash checked again
-        let fetched = examples
-            .getattr("get_fetcher")?
+        let fetched = python!(py, "daso3._borrowed", "get_fetcher")?
             .call0()?
             .call_method1("fetch", (&name,))?;
         let path = python!(py, "pathlib", "Path")?.call1((fetched,))?;

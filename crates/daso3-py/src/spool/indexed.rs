@@ -95,7 +95,7 @@ pub fn merged<'py>(
     if !streams(rel, dim, &members) {
         return Ok(None);
     }
-    let ids = python!(py, "dascore.utils.identity", "ids_enabled")?
+    let ids = python!(py, "daso3._borrowed", "ids_enabled")?
         .call0()?
         .is_truthy()?;
     // members the view cut merge as dascore merges them loaded
@@ -164,19 +164,19 @@ pub fn merged<'py>(
         })
         .collect();
     let merge = planned.merge_py(py)?;
-    let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?.call1((merge,))?;
+    let split = python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
-    let layout = python!(py, "dascore.utils.patch", "merge_layout")?.call1((
+    let layout = python!(py, "daso3._borrowed", "merge_layout")?.call1((
         dim,
         offsets,
         coord_kwargs.get_item("conflict")?,
     ))?;
     attr_kwargs.set_item("drop_attrs", PyTuple::empty(py))?;
     attr_kwargs.set_item("merge_params", &layout)?;
-    let mut merged = python!(py, "dascore.utils.attrs", "combine_patch_attrs")?
+    let mut merged = python!(py, "daso3._borrowed", "combine_patch_attrs")?
         .call((PyList::new(py, &attrs)?,), Some(&attr_kwargs))?;
     if ids {
         let kwargs = result_ids(py, rel, &members, &sized, &layout)?;
@@ -500,8 +500,11 @@ pub(super) fn at_stored_unit(
     }
     let row = PyDict::new(py);
     row.set_item(format!("_{name}_coord_dtype"), dtype)?;
-    let recounted = python!(py, "dascore.utils.patch_assembly", "coord_at_stored_unit")?
-        .call1((Coord::new(coord), row, name))?;
+    let recounted = python!(py, "daso3._borrowed", "coord_at_stored_unit")?.call1((
+        Coord::new(coord),
+        row,
+        name,
+    ))?;
     Ok(match crate::public::coord_in(&recounted)? {
         Some(daso3_core::coords::Coord::Numeric(c)) => Some(c),
         _ => None,
@@ -903,7 +906,7 @@ pub(super) fn cast_chain<'py>(
     py: Python<'py>,
     dtypes: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let found = python!(py, "dascore.utils.patch_assembly", "_cast_chain")?.call1((dtypes,))?;
+    let found = python!(py, "daso3._borrowed", "_cast_chain")?.call1((dtypes,))?;
     let chain = found.get_item(0)?;
     Ok((chain.get_item(chain.len()? - 1)?, found.get_item(1)?))
 }
@@ -919,7 +922,7 @@ fn recipe_data<'py>(
     casts: &Bound<'py, PyAny>,
     backend: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let class = python!(py, "dascore.core.source", "ArraySource")?;
+    let class = python!(py, "dascore.io", "ArraySource")?;
     let mut listed = vec![];
     for (source, s) in sources.iter().zip(sized) {
         let kwargs = PyDict::new(py);
@@ -947,7 +950,7 @@ fn recipe_data<'py>(
     kwargs.set_item("axis", axis)?;
     kwargs.set_item("dtype", dtype)?;
     kwargs.set_item("cast_via", casts)?;
-    let recipe = python!(py, "dascore.lazy.recipe", "Recipe")?.call_method(
+    let recipe = python!(py, "daso3._borrowed", "Recipe")?.call_method(
         "from_sources",
         (listed,),
         Some(&kwargs),
@@ -986,10 +989,9 @@ pub(super) fn unchanged(
         return Ok(false);
     };
     if meta.is_dir() {
-        let found: (Option<i64>, Option<i64>) =
-            python!(py, "dascore.io.index.indexer", "scan_unit_stats")?
-                .call1((path,))?
-                .extract()?;
+        let found: (Option<i64>, Option<i64>) = python!(py, "daso3._borrowed", "scan_unit_stats")?
+            .call1((path,))?
+            .extract()?;
         return Ok(found == (Some(mtime_ns), Some(size)));
     }
     let since = meta
@@ -1048,7 +1050,7 @@ fn coords<'py>(
                 .collect::<PyResult<Vec<_>>>()?;
             let merge = planned.merge_py(py)?;
             let split =
-                python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?.call1((merge,))?;
+                python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
             let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
             merged_coord(py, &planned.plan.dim, &managers, &kwargs).map(Some)
         }
@@ -1081,7 +1083,7 @@ fn stretch_held<'py>(
         return Ok(None);
     }
     let units = Bound::new(py, Coord::new(sized[0].coords[axis].clone()))?.getattr("units")?;
-    let held = python!(py, "dascore.utils.patch_assembly", "_held_grid")?;
+    let held = python!(py, "daso3._borrowed", "_held_grid")?;
     let mut at = 0;
     for (m, s) in members.iter().zip(sized) {
         let col = plan.rows.coords_named(&plan.dim).find(|c| c.held(m.row));
@@ -1095,7 +1097,7 @@ fn stretch_held<'py>(
     if at != spec.get_item(6)?.extract::<i64>()? {
         return Ok(None);
     }
-    python!(py, "dascore.utils.chunk_plan", "stretch_coordinate")?
+    python!(py, "daso3._borrowed", "stretch_coordinate")?
         .call1((spec, units))
         .map(Some)
 }
@@ -1117,7 +1119,7 @@ fn result_ids<'py>(
     layout: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (stored, origins) = (texts(rel, "data_id"), texts(rel, "origin_id"));
-    let window = python!(py, "dascore.utils.identity", "window_data_id")?;
+    let window = python!(py, "daso3._borrowed", "window_data_id")?;
     let mut parents: Vec<String> = vec![];
     for (m, s) in members.iter().zip(sized) {
         let base = held(stored, m.row).unwrap_or("");
@@ -1131,13 +1133,13 @@ fn result_ids<'py>(
     }
     let data_id = match parents.iter().all(|p| !p.is_empty()) {
         true => {
-            let operation: String = python!(py, "dascore.utils.identity", "merge_operation")?
+            let operation: String = python!(py, "daso3._borrowed", "merge_operation")?
                 .call1((layout,))?
                 .extract()?;
             let inputs: Vec<&str> = parents.iter().map(String::as_str).collect();
             derive(&inputs, &operation)
         }
-        false => python!(py, "dascore.utils.identity", "new_id")?
+        false => python!(py, "daso3._borrowed", "new_id")?
             .call0()?
             .extract()?,
     };

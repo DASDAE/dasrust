@@ -38,7 +38,7 @@ pub fn spool_fill_gaps<'py>(
         1 => (args.get_item(0)?, none(py)),
         _ => kwargs.items().get_item(0)?.extract()?,
     };
-    let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?;
+    let gap = python!(py, "daso3._borrowed", "GapTolerance")?;
     let given = PyDict::new(py);
     given.set_item("nearest", true)?;
     let samples = samples.map(|x| x.is_truthy()).transpose()?.unwrap_or(false);
@@ -70,7 +70,7 @@ pub fn spool_fill_gaps<'py>(
     let dim: String = dim.extract()?;
     // a policy dascore's validator refuses leaves no fill to chunk again;
     // the fill fails when first asked for, as its plan says
-    let policy = python!(py, "dascore.utils.attrs", "validate_conflict")?
+    let policy = python!(py, "daso3._borrowed", "validate_conflict")?
         .call1((&conflict,))
         .is_ok();
     let pending = match policy {
@@ -221,7 +221,7 @@ pub fn load<'py>(
     let daso3 = patch
         .getattr("data")?
         .is_instance_of::<crate::array::Array>();
-    let filled = python!(py, "dascore.utils.patch_assembly", "fill_on_grid")?.call1((
+    let filled = python!(py, "daso3._borrowed", "fill_on_grid")?.call1((
         crate::viewed::as_numpy(&patch)?,
         dim,
         grid,
@@ -242,9 +242,8 @@ fn sliced<'py>(
     stretch: &Stretch,
 ) -> PyResult<Bound<'py, PyAny>> {
     let units = planned.plan.members[output][0].units.as_deref();
-    let units = python!(py, "dascore.utils.misc", "stated_units")?.call1((units,))?;
-    python!(py, "dascore.utils.chunk_plan", "stretch_coordinate")?
-        .call1((spec(py, stretch)?, units))
+    let units = python!(py, "daso3._borrowed", "stated_units")?.call1((units,))?;
+    python!(py, "daso3._borrowed", "stretch_coordinate")?.call1((spec(py, stretch)?, units))
 }
 
 /// The grid a fill's output states (`_row_coordinate`), where it has one.

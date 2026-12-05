@@ -141,7 +141,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: ("dascore.io.ap_sensing.core", "APSensingPatchAttrs"),
+                class: ("daso3._borrowed", "APSensingPatchAttrs"),
                 make: Make::Validate,
                 fields: Fields::default(),
                 known: false,

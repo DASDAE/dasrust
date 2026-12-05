@@ -32,11 +32,11 @@ const AXIS_FIELDS: [&str; 5] = [
 /// recipe is.
 fn dascore_recipe<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = data.py();
-    let recipe = python!(py, "dascore.lazy.recipe", "Recipe")?;
-    if data.is_instance(python!(py, "dascore.core.source", "ArraySource")?)? {
+    let recipe = python!(py, "daso3._borrowed", "Recipe")?;
+    if data.is_instance(python!(py, "dascore.io", "ArraySource")?)? {
         return recipe.call_method1("from_source", (data,));
     }
-    if data.is_instance(python!(py, "dascore.lazy.array", "LazyArray")?)? {
+    if data.is_instance(python!(py, "daso3._borrowed", "LazyArray")?)? {
         if data.getattr("chain")?.len()? > 0 {
             let msg = "daso3 holds lazy arrays with no operations pending.";
             return Err(to_py(py, Error::parameter(msg), None));
@@ -220,7 +220,7 @@ pub(super) fn recipe_of(data: &Bound<'_, PyAny>) -> PyResult<Recipe> {
 /// state it; None for any other input, which goes through the frame.
 pub(super) fn source_recipe(data: &Bound<'_, PyAny>) -> PyResult<Option<Recipe>> {
     let py = data.py();
-    let source = if data.is_instance(python!(py, "dascore.core.source", "ArraySource")?)? {
+    let source = if data.is_instance(python!(py, "dascore.io", "ArraySource")?)? {
         data.clone()
     } else {
         return Ok(None);
@@ -295,7 +295,7 @@ pub(super) fn array_source<'py>(
     read: &Read<'_>,
     stored: &Stored,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let class = python!(py, "dascore.core.source", "ArraySource")?;
+    let class = python!(py, "dascore.io", "ArraySource")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("path", &*stored.path)?;
     kwargs.set_item("format", &*stored.format)?;

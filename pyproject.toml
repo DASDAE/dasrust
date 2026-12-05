@@ -31,7 +31,10 @@ python-source = "python"
 module-name = "daso3._engine"
 manifest-path = "crates/daso3-py/Cargo.toml"
 # the engine reads the pin from the mirror manifest when it is built
-include = [{ path = "docs/mirror.toml", format = "sdist" }]
+include = [
+    { path = "docs/mirror.toml", format = "sdist" },
+    { path = "python/daso3/borrowed.toml", format = ["sdist", "wheel"] },
+]
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"

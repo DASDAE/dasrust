@@ -9,14 +9,12 @@ and converts to daso3's patch and back. Importing it imports xarray.
 import functools
 import warnings
 
-from dascore.utils.array_api import is_foreign
-from dascore.utils.misc import available_memory, optional_import
-from dascore.xarray import accessor
-
+from daso3 import _borrowed
+from daso3._borrowed import accessor, available_memory, is_foreign, optional_import
 from daso3.core.patch import Patch
 from daso3.xarray.patch import patch_to_xarray, xarray_to_patch
 
-_WINDOWS = (accessor.PatchWindow, accessor.PatchImpulseWindow)
+_WINDOWS = (_borrowed.PatchWindow, _borrowed.PatchImpulseWindow)
 
 
 def _too_large_to_materialize(data) -> int | None:
@@ -47,7 +45,7 @@ def _as_xarray(value, lazy):
     )
 
 
-class PatchMethods(accessor._PatchMethods):
+class PatchMethods(_borrowed._PatchMethods):
     """
     dascore's patch methods on a DataArray, run on daso3's patch of it.
 
@@ -67,21 +65,21 @@ class PatchMethods(accessor._PatchMethods):
             raise AttributeError(msg) from error
         if callable(value):
             return self._method(patch, value, name)
-        return _as_xarray(value, accessor._stated_coords(self._data_array))
+        return _as_xarray(value, _borrowed._stated_coords(self._data_array))
 
     def _method(self, patch, bound, name: str):
         """One patch method taking and returning DataArrays."""
 
         @functools.wraps(bound)
         def call(*args, **kwargs):
-            lazy = accessor._stated_coords(self._data_array, *args, *kwargs.values())
+            lazy = _borrowed._stated_coords(self._data_array, *args, *kwargs.values())
             args = [_as_patch(x) for x in args]
             kwargs = {k: _as_patch(v) for k, v in kwargs.items()}
             run = functools.partial(bound, *args, **kwargs)
             size = _largest_to_materialize([patch, *args, *kwargs.values()])
-            out = run() if size is None else accessor._guarded(run, name, size)
+            out = run() if size is None else _borrowed._guarded(run, name, size)
             if isinstance(out, _WINDOWS):
-                return accessor._Windowed(self, patch, out)
+                return _borrowed._Windowed(self, patch, out)
             return _as_xarray(out, lazy)
 
         for extra in ("reduce", "accumulate", "outer", "at"):

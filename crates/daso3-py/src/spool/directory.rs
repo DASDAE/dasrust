@@ -33,7 +33,7 @@ fn max_shift(py: Python<'_>) -> PyResult<f64> {
 /// The index file of a directory, by dascore's rules.
 pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
-    let unit = python!(py, "dascore.io.index.indexer", "is_directory_format")?
+    let unit = python!(py, "daso3._borrowed", "is_directory_format")?
         .call1((root,))?
         .is_truthy()?;
     if !unit && expected.exists() {
@@ -42,19 +42,19 @@ pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let map_dir = python!(py, "dascore", "get_config")?
         .call0()?
         .getattr("directory_index_map_dir")?;
-    let mapped = python!(py, "dascore.io.index.indexer", "_get_mapped_index_path")?
-        .call1((root, &map_dir))?;
+    let mapped =
+        python!(py, "daso3._borrowed", "_get_mapped_index_path")?.call1((root, &map_dir))?;
     // a mapped index an older dascore kept in another format is replaced
-    let foreign = python!(py, "dascore.io.index.indexer", "DBDirectoryIndexer")?
+    let foreign = python!(py, "daso3._borrowed", "DBDirectoryIndexer")?
         .getattr("_is_legacy_or_foreign_index")?;
     if !mapped.is_none() && !foreign.call1((&mapped,))?.is_truthy()? {
         return mapped.extract();
     }
-    let writable = python!(py, "dascore.utils.paths", "directory_writable")?
+    let writable = python!(py, "daso3._borrowed", "directory_writable")?
         .call1((root,))?
         .is_truthy()?;
     if unit || !writable {
-        let digest: String = python!(py, "dascore.io.index.indexer", "_path_digest")?
+        let digest: String = python!(py, "daso3._borrowed", "_path_digest")?
             .call1((root,))?
             .extract()?;
         let map: PathBuf = map_dir.extract()?;
@@ -66,7 +66,7 @@ pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
 
 /// The JSON an index records a snap as (`snap_text`).
 pub fn snap_text(snap: &Bound<'_, PyAny>) -> PyResult<String> {
-    python!(snap.py(), "dascore.io.index.indexer", "snap_text")?
+    python!(snap.py(), "daso3._borrowed", "snap_text")?
         .call1((snap,))?
         .extract()
 }
@@ -90,7 +90,7 @@ pub fn directory_spool<'py>(
             let map_dir = python!(py, "dascore", "get_config")?
                 .call0()?
                 .getattr("directory_index_map_dir")?;
-            python!(py, "dascore.io.index.indexer", "_set_mapped_index_path")?
+            python!(py, "daso3._borrowed", "_set_mapped_index_path")?
                 .call1((&root, &given, map_dir))?;
             given.extract()?
         }
@@ -187,22 +187,19 @@ pub fn file_spool<'py>(
         )));
     }
     let (format, version) = found;
-    let paths = py.import("dascore.utils.paths")?;
     // a remote file is named by its URI and read through dascore
-    let remote = !paths
-        .getattr("is_local_path")?
+    let remote = !python!(py, "daso3._borrowed", "is_local_path")?
         .call1((path,))?
         .is_truthy()?;
     let local: PathBuf = match remote {
         true => PathBuf::from(path.str()?.extract::<String>()?),
-        false => paths
-            .getattr("coerce_to_local_path")?
+        false => python!(py, "daso3._borrowed", "coerce_to_local_path")?
             .call1((path,))?
             .extract()?,
     };
     // measured around the scan, so a source replaced meanwhile is left
     // unmeasured rather than promised
-    let stats = python!(py, "dascore.io.index.indexer", "scan_unit_stats")?;
+    let stats = python!(py, "daso3._borrowed", "scan_unit_stats")?;
     let measure = |local: &PathBuf| -> PyResult<(Option<i64>, Option<i64>)> {
         match remote {
             true => Ok((None, None)),
@@ -247,7 +244,7 @@ pub fn file_spool<'py>(
             let kwargs = PyDict::new(py);
             kwargs.set_item("mtimes_ns", mtimes)?;
             kwargs.set_item("sizes_bytes", sizes)?;
-            python!(py, "dascore.io.index.ingest", "summaries_to_records")?
+            python!(py, "daso3._borrowed", "summaries_to_records")?
                 .call((summaries,), Some(&kwargs))?
                 .try_iter()?
                 .map(|r| record(&r?))
@@ -308,8 +305,7 @@ pub fn file_spool<'py>(
         }
         kwargs.set_item("upaths", upaths)?;
     }
-    let resolver =
-        python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
+    let resolver = python!(py, "daso3._borrowed", "FileResolver")?.call((), Some(&kwargs))?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir), Residuals::default());
@@ -334,7 +330,7 @@ pub fn spool_unread_sources<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'p
     let stored = dir.unread_sources().raised(py)?;
     // a read-only index's rows resolve against its root as a UPath
     let root = match dir.read_only() {
-        true => python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&dir.root,))?,
+        true => python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((&dir.root,))?,
         false => python!(py, "pathlib", "Path")?.call1((&dir.root,))?,
     };
     let paths = stored.iter().map(|p| root.div(p.as_str()));
@@ -351,9 +347,8 @@ pub fn read_only<'py>(
     snap: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let paths = py.import("dascore.utils.paths")?;
-    let index = paths.getattr("coerce_to_upath")?.call1((index,))?;
-    let local = paths.getattr("is_local_path")?;
+    let index = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((index,))?;
+    let local = python!(py, "daso3._borrowed", "is_local_path")?;
     let root = match root {
         Some(root) => root.clone(),
         None => index.getattr("parent")?,
@@ -363,7 +358,7 @@ pub fn read_only<'py>(
             "daso3's spool does not open remote indexes.",
         ));
     }
-    let to_local = paths.getattr("coerce_to_local_path")?;
+    let to_local = python!(py, "daso3._borrowed", "coerce_to_local_path")?;
     let resolver_root = to_local.call1((&root,))?.call_method0("absolute")?;
     let root: PathBuf = resolver_root.extract()?;
     let index = to_local.call1((&index,))?.call_method0("absolute")?;
@@ -500,10 +495,9 @@ pub fn update_index<'py>(
     on_error: Maybe<'py>,
 ) -> PyResult<()> {
     let progress = progress.or(PyString::new(py, "standard").into_any());
-    let progress =
-        python!(py, "dascore.utils.progress", "validate_progress_level")?.call1((progress,))?;
+    let progress = python!(py, "daso3._borrowed", "validate_progress_level")?.call1((progress,))?;
     let on_error = on_error.or(PyString::new(py, "warn").into_any());
-    let on_error: String = python!(py, "dascore.utils.misc", "validate_warn_level")?
+    let on_error: String = python!(py, "daso3._borrowed", "validate_warn_level")?
         .call1((on_error, "on_error"))?
         .extract()?;
     let _syncing = dir
@@ -540,7 +534,7 @@ pub fn file_path<'py>(
             let given = s
                 .resolver(py, dir)?
                 .call_method1("resolve_path", (&*text,))?;
-            python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((given,))
+            python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((given,))
         }
         false => python!(py, "pathlib", "Path")?.call1((file,)),
     }

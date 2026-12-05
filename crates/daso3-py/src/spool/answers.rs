@@ -45,7 +45,7 @@ impl<'py> Query<'py> {
         call.set_item("_coords", &self.coords)?;
         call.set_item("kwargs", &self.kwargs)?;
         let known = self.known_attrs.bitor(&self.selectable)?;
-        python!(py, "dascore.utils.pd", "resolve_selector_namespaces")?
+        python!(py, "daso3._borrowed", "resolve_selector_namespaces")?
             .call((known, &self.known_coords), Some(&call))
     }
 }
@@ -107,8 +107,7 @@ pub fn counted<'py>(
             super::windows::select(spool, (attrs, coords), (samples, relative), kwargs, found)?;
         return Ok((out, 0));
     }
-    let module = py.import("dascore.core._spool_inventory")?;
-    let channels = module.call_method1("stated_channels", (&q.channels,))?;
+    let channels = python!(py, "daso3._borrowed", "stated_channels")?.call1((&q.channels,))?;
     // a coordinate some rows hold, the inventory answering for the others
     let partial = fiber::partly(spool, &q.split(attrs)?.get_item(1)?)?;
     for (flag, label) in [(samples, "samples"), (relative, "relative")] {
@@ -125,7 +124,7 @@ pub fn counted<'py>(
             return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
     }
-    let coords = python!(py, "dascore.utils.pd", "drop_selector_names")?;
+    let coords = python!(py, "daso3._borrowed", "drop_selector_names")?;
     let coords = coords.call1((&q.coords, &partial))?;
     let kwargs = PyDict::new(py);
     for (k, v) in q.kwargs.iter() {
@@ -223,7 +222,6 @@ fn by_answers<'py>(
         return Ok((out.clone(), 0));
     }
     let names = Names::of(py, s.get())?;
-    let module = py.import("dascore.core._spool_inventory")?;
     // how pending enrichment rewrites a stated header, if at all
     let pending = out.getattr("_enrich_kwargs")?;
     let conflict = match pending.is_none() {
@@ -233,8 +231,8 @@ fn by_answers<'py>(
     let rewrites = !conflict.is_none()
         && !["raise", "keep_first"].contains(&conflict.extract::<String>()?.as_str());
     let rewritten: HashSet<String> = match rewrites {
-        true => module
-            .call_method1("enriched_attr_names", (pending.get_item("attrs")?,))?
+        true => python!(py, "daso3._borrowed", "enriched_attr_names")?
+            .call1((pending.get_item("attrs")?,))?
             .extract()?,
         false => HashSet::new(),
     };
@@ -272,36 +270,36 @@ fn by_answers<'py>(
             let unknown = c.none();
             asked = (0..n).map(|i| !stated[i] && unknown[i]).collect();
             let inventory = super::inventory::read(&out.getattr("_inventory")?)?;
-            let answers =
-                module.call_method1("get_attr_values", (&inventory, c.array(py)?, &name))?;
+            let answers = python!(py, "daso3._borrowed", "get_attr_values")?.call1((
+                &inventory,
+                c.array(py)?,
+                &name,
+            ))?;
             let answers = super::frame::objects(py, answers.try_iter()?.collect::<PyResult<_>>()?)?;
             let units = PyDict::new(py);
             for a in names.meta.attrs.iter().filter(|a| *a.name == *name) {
                 let u = a.units.as_deref().map(|u| u.to_string());
-                let u = python!(py, "dascore.utils.misc", "stated_units")?.call1((u,))?;
+                let u = python!(py, "daso3._borrowed", "stated_units")?.call1((u,))?;
                 units.set_item(a.kind.to_string(), u)?;
             }
-            let by_inventory =
-                module.call_method1("match_resolved", (&answers, &name, &selector, units))?;
+            let by_inventory = python!(py, "daso3._borrowed", "match_resolved")?
+                .call1((&answers, &name, &selector, units))?;
             let headers = match rewriting {
                 true => headers(py, s.get(), &name, n)?,
                 false => none(py),
             };
-            let effective = module.call_method1(
-                "effective_matches",
-                (
-                    bools(py, &stated),
-                    bools(py, &matched),
-                    c.fanned(&answers)?,
-                    c.fanned(&by_inventory)?,
-                    headers,
-                    if rewriting {
-                        conflict.clone()
-                    } else {
-                        none(py)
-                    },
-                ),
-            )?;
+            let effective = python!(py, "daso3._borrowed", "effective_matches")?.call1((
+                bools(py, &stated),
+                bools(py, &matched),
+                c.fanned(&answers)?,
+                c.fanned(&by_inventory)?,
+                headers,
+                if rewriting {
+                    conflict.clone()
+                } else {
+                    none(py)
+                },
+            ))?;
             matched = read_bools(&effective)?;
         }
         for i in 0..n {
@@ -364,8 +362,7 @@ pub fn unselect<'py>(
             stated.set_item(k, v)?;
         }
     }
-    let module = py.import("dascore.core._spool_inventory")?;
-    let channels = module.call_method1("stated_channels", (&q.channels,))?;
+    let channels = python!(py, "daso3._borrowed", "stated_channels")?.call1((&q.channels,))?;
     if stated.is_empty() && !channels.is_truthy()? {
         let requested = python!(py, "builtins", "sorted")?.call1((&q.requested,))?;
         let requested: Vec<String> = requested.extract()?;

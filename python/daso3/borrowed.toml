@@ -1,0 +1,706 @@
+# Runtime borrowing at 88789bf9. Shrink these lists; additions require an explicit boundary decision.
+
+# A. Spool inventory and display.
+[names.A]
+Spool__check_inventory_policy = "dascore:Spool._check_inventory_policy"
+Spool__blessed_inventory = "dascore:Spool._blessed_inventory"
+Spool__namespace_entry_point_group = "dascore:Spool._namespace_entry_point_group"
+Spool__resolved_inventory = "dascore:Spool._resolved_inventory"
+Spool__channel_selectors = "dascore:Spool._channel_selectors"
+resolve_contexts = "dascore.core._spool_inventory:resolve_contexts"
+resolve_row_epochs = "dascore.core._spool_inventory:resolve_row_epochs"
+resolve_split_pieces = "dascore.core._spool_inventory:resolve_split_pieces"
+effective_matches = "dascore.core._spool_inventory:effective_matches"
+match_resolved = "dascore.core._spool_inventory:match_resolved"
+get_attr_values = "dascore.core._spool_inventory:get_attr_values"
+enriched_attr_names = "dascore.core._spool_inventory:enriched_attr_names"
+report_unconformed = "dascore.core._spool_inventory:report_unconformed"
+unsubdividable = "dascore.core._spool_inventory:unsubdividable"
+acquisition_conflicts = "dascore.core._spool_inventory:acquisition_conflicts"
+NO_EPOCHS = "dascore.core._spool_inventory:NO_EPOCHS"
+glob_filter = "dascore.core._spool_inventory:glob_filter"
+check_stampable = "dascore.core._spool_inventory:check_stampable"
+UNPLACEABLE = "dascore.core._spool_inventory:UNPLACEABLE"
+resolve_channel_pieces = "dascore.core._spool_inventory:resolve_channel_pieces"
+unjudged_rows = "dascore.core._spool_inventory:unjudged_rows"
+resolution_columns = "dascore.core._spool_inventory:resolution_columns"
+AXIS_COORDS = "dascore.core._spool_inventory:AXIS_COORDS"
+InventoryRef = "dascore.core._spool_inventory:InventoryRef"
+UNRESOLVED_WARNING = "dascore.core._spool_inventory:UNRESOLVED_WARNING"
+_SYSTEM_FACT_NAMES = "dascore.core.inventory:_SYSTEM_FACT_NAMES"
+_combine_state = "dascore.core._spool_inventory:_combine_state"
+_fully_open = "dascore.core._spool_inventory:_fully_open"
+normalize_enrich_kwargs = "dascore.core._spool_inventory:normalize_enrich_kwargs"
+refuse_rows = "dascore.core._spool_inventory:refuse_rows"
+report_unjudged = "dascore.core._spool_inventory:report_unjudged"
+stated_channels = "dascore.core._spool_inventory:stated_channels"
+
+# B. Index helpers; the file and schema split waits for stage 2.
+[names.B]
+_to_target_unit = "dascore.io.index.query:_to_target_unit"
+resolve_query = "dascore.io.index.query:resolve_query"
+_coerce_scalar = "dascore.io.index.query:_coerce_scalar"
+_is_collection = "dascore.io.index.query:_is_collection"
+_range_bounds = "dascore.io.index.query:_range_bounds"
+DBDirectoryIndexer = "dascore.io.index.indexer:DBDirectoryIndexer"
+FileResolver = "dascore.io.index.catalog:FileResolver"
+RESERVED_ATTR_COLUMNS = "dascore.io.index.schema:RESERVED_ATTR_COLUMNS"
+TypedValue = "dascore.io.index.ingest:TypedValue"
+_as_durations = "dascore.io.index.catalog:_as_durations"
+_coord_record = "dascore.io.index.ingest:_coord_record"
+_dimensional_bounds = "dascore.io.index.query:_dimensional_bounds"
+_get_mapped_index_path = "dascore.io.index.indexer:_get_mapped_index_path"
+_path_digest = "dascore.io.index.indexer:_path_digest"
+_scan_with_client = "dascore.io.index.indexer:_scan_with_client"
+_set_mapped_index_path = "dascore.io.index.indexer:_set_mapped_index_path"
+_states_something_else = "dascore.io.index.ingest:_states_something_else"
+apply_exact_residuals = "dascore.io.index.catalog:apply_exact_residuals"
+directory_decodes = "dascore.io.index.catalog:directory_decodes"
+hive_path_attrs = "dascore.io.index.ingest:hive_path_attrs"
+is_directory_format = "dascore.io.index.indexer:is_directory_format"
+scan_unit_stats = "dascore.io.index.indexer:scan_unit_stats"
+snap_text = "dascore.io.index.indexer:snap_text"
+summaries_to_records = "dascore.io.index.ingest:summaries_to_records"
+typed_value = "dascore.io.index.ingest:typed_value"
+
+# C. Chunk and cut planning.
+[names.C]
+spool_available_memory = "dascore.core.spool:available_memory"
+ChunkPlan = "dascore.utils.chunk_plan:ChunkPlan"
+ExplicitRanges = "dascore.utils.explicit_ranges:ExplicitRanges"
+GapTolerance = "dascore.utils.gaps:GapTolerance"
+RunRecord = "dascore.utils.gaps:RunRecord"
+_NoOutputError = "dascore.utils.chunk_plan:_NoOutputError"
+_OPEN = "dascore.utils.chunk_plan:_OPEN"
+_UNSET = "dascore.core.spool:_UNSET"
+_absolute_bounds = "dascore.utils.chunk_plan:_absolute_bounds"
+_cut_pad = "dascore.core.spool:_cut_pad"
+_own_dtypes = "dascore.utils.chunk_plan:_own_dtypes"
+_quantity_to_dim_value = "dascore.utils.gaps:_quantity_to_dim_value"
+_resolve_group_attrs = "dascore.utils.chunk_plan:_resolve_group_attrs"
+_select_manager = "dascore.utils.explicit_ranges:_select_manager"
+_spool_input_message = "dascore.core.spool:_spool_input_message"
+_validate_on_missing_dim = "dascore.utils.chunk_plan:_validate_on_missing_dim"
+_validate_quantity = "dascore.utils.chunk_plan:_validate_quantity"
+_warn_snap_coords = "dascore.core.spool:_warn_snap_coords"
+_window_rows = "dascore.core.spool:_window_rows"
+explicit_ranges = "dascore.utils.explicit_ranges:explicit_ranges"
+explicit_windows = "dascore.utils.explicit_ranges:explicit_windows"
+looks_explicit = "dascore.utils.explicit_ranges:looks_explicit"
+resolve_max_shift = "dascore.utils.chunk_plan:resolve_max_shift"
+stretch_coordinate = "dascore.utils.chunk_plan:stretch_coordinate"
+subdivision_pieces = "dascore.utils.chunk_plan:subdivision_pieces"
+
+# D. Assembly, identity, lazy arrays and backends.
+[names.D]
+ArrayBackend = "dascore.backends:ArrayBackend"
+LazyArray = "dascore.lazy.array:LazyArray"
+LazyBackend = "dascore.backends:LazyBackend"
+NumpyBackend = "dascore.backends:NumpyBackend"
+Recipe = "dascore.lazy.recipe:Recipe"
+_SOURCE_COLUMNS = "dascore.utils.patch_assembly:_SOURCE_COLUMNS"
+_cast_chain = "dascore.utils.patch_assembly:_cast_chain"
+_held_grid = "dascore.utils.patch_assembly:_held_grid"
+_held_labels = "dascore.utils.patch_assembly:_held_labels"
+_is_lazy = "dascore.core.patch:_is_lazy"
+_is_missing = "dascore.utils.attrs:_is_missing"
+_joinable = "dascore.utils.patch:_joinable"
+_loaded_to = "dascore.utils.patch_assembly:_loaded_to"
+_lowest_units = "dascore.utils.patch:_lowest_units"
+_match_merge_units = "dascore.utils.patch_assembly:_match_merge_units"
+_maybe_add_history_str = "dascore.utils.patch:_maybe_add_history_str"
+_refuse_mixed = "dascore.backends:_refuse_mixed"
+_regridded = "dascore.utils.patch_assembly:_regridded"
+_split_coord_merge_kwargs = "dascore.utils.patch:_split_coord_merge_kwargs"
+cast_on_library = "dascore.lazy.array:cast_on_library"
+combine_patch_attrs = "dascore.utils.attrs:combine_patch_attrs"
+coord_at_stored_unit = "dascore.utils.patch_assembly:coord_at_stored_unit"
+derive = "dascore.utils.identity:derive"
+fill_on_grid = "dascore.utils.patch_assembly:fill_on_grid"
+get_backend = "dascore.backends:get_backend"
+get_patch_names = "dascore.utils.patch:get_patch_names"
+ids_enabled = "dascore.utils.identity:ids_enabled"
+join = "dascore.lazy.array:join"
+known_only = "dascore.utils.attrs:known_only"
+merge_layout = "dascore.utils.patch:merge_layout"
+merge_operation = "dascore.utils.identity:merge_operation"
+new_id = "dascore.utils.identity:new_id"
+on_stretch_grid = "dascore.utils.patch_assembly:on_stretch_grid"
+operation_context = "dascore.utils.identity:operation_context"
+operation_id = "dascore.utils.identity:operation_id"
+read_backend = "dascore.backends:read_backend"
+reading_onto = "dascore.backends:reading_onto"
+spool_backend = "dascore.backends:spool_backend"
+stack_patches = "dascore.utils.patch:stack_patches"
+stamp = "dascore.utils.identity:stamp"
+validate_conflict = "dascore.utils.attrs:validate_conflict"
+warn_if_histories_differ = "dascore.utils.attrs:warn_if_histories_differ"
+window_data_id = "dascore.utils.identity:window_data_id"
+
+# E. Coordinates, managers and provider interfaces.
+[names.E]
+BaseNumericCoord = "dascore.core.interfaces:BaseNumericCoord"
+BaseStringCoord = "dascore.core.interfaces:BaseStringCoord"
+BaseLazyArray = "dascore.core.interfaces:BaseLazyArray"
+CoordSummary = "dascore.core.coords:CoordSummary"
+BaseCoord = "dascore.core.coords:BaseCoord"
+BaseCoordManager = "dascore.core.interfaces:BaseCoordManager"
+Blank = "dascore.core.coords:Blank"
+CoordString = "dascore.core.coords:CoordString"
+Grid = "dascore.core.coords:Grid"
+Labels = "dascore.core.coords:Labels"
+NumericCoord = "dascore.core.coords:NumericCoord"
+Provider = "dascore.core.provider:Provider"
+Readers = "dascore.core.provider:Readers"
+_CoordModel = "dascore.core.coords:_CoordModel"
+_calendar_time = "dascore.core.coords:_calendar_time"
+_cast_summary_values = "dascore.core.coords:_cast_summary_values"
+_discontinuity_frame = "dascore.core.coords:_discontinuity_frame"
+_reduce_time_like = "dascore.core.coords:_reduce_time_like"
+_source = "dascore.core.coords:_source"
+coords = "dascore.core.coords:"
+drop_unheld_attrs = "dascore.core.attrs:drop_unheld_attrs"
+get_compatible_values = "dascore.core.coords:get_compatible_values"
+merge_coord_managers = "dascore.utils.coordmanager:merge_coord_managers"
+normalize_source_patch_key = "dascore.core.summary:normalize_source_patch_key"
+reading_with = "dascore.core.provider:reading_with"
+
+# F. IO orchestration.
+[names.F]
+_fetch_cached = "dascore.examples:_fetch_cached"
+_open_array_reader = "dascore.io.core:_open_array_reader"
+SilixaPatchAttrs = "dascore.io.silixah5.core:SilixaPatchAttrs"
+OptoDASPatchAttrs = "dascore.io.optodas.core:OptoDASPatchAttrs"
+APSensingPatchAttrs = "dascore.io.ap_sensing.core:APSensingPatchAttrs"
+NokiaOFDRPatchAttrs = "dascore.io.nokia.core:NokiaOFDRPatchAttrs"
+ProdMLFlatPatchAttrs = "dascore.io.prodml.utils:ProdMLFlatPatchAttrs"
+ProdMLFbePatchAttrs = "dascore.io.prodml.utils:ProdMLFbePatchAttrs"
+ProdMLRawPatchAttrs = "dascore.io.prodml.utils:ProdMLRawPatchAttrs"
+NeubrexDASPatchAttrs = "dascore.io.neubrex.core:NeubrexDASPatchAttrs"
+NeubrexRFSPatchAttrs = "dascore.io.neubrex.core:NeubrexRFSPatchAttrs"
+GDRPatchAttrs = "dascore.io.gdr.core:GDRPatchAttrs"
+ODH4PatchAttrs = "dascore.io.odh4.core:ODH4PatchAttrs"
+FebusT1V1 = "dascore.io.febus.core:FebusT1V1"
+FebusMTXAttrs = "dascore.io.febus.core:FebusMTXAttrs"
+FebusBOTDRStrainAttrs = "dascore.io.febus.core:FebusBOTDRStrainAttrs"
+FebusPatchAttrs = "dascore.io.febus.core:FebusPatchAttrs"
+_decode_attr_value = "dascore.io.dasdae.utils:_decode_attr_value"
+_default_snap = "dascore.io.core:_default_snap"
+_get_reloadable_source_path = "dascore.io.core:_get_reloadable_source_path"
+_selected_read_attrs = "dascore.io.core:_selected_read_attrs"
+convert_attr_units = "dascore.io.utils:convert_attr_units"
+core_is_directory_format = "dascore.io.core:is_directory_format"
+get_attr_names = "dascore.io.utils:get_attr_names"
+parse_units = "dascore.io.utils:parse_units"
+
+# G. Kernel registration and processor plans.
+[names.G]
+_Made = "dascore.proc.window:_Made"
+_span = "dascore.proc.window:_span"
+convert_units_raw_function = "dascore.proc.units:convert_units.raw_function"
+_as_numpy_dtype = "dascore.utils.array_api:_as_numpy_dtype"
+_coerce_text_array = "dascore.utils.array:_coerce_text_array"
+_computes = "dascore.core.processor:_computes"
+_is_dascores = "dascore.core.processor:_is_dascores"
+_is_text_coercible_array = "dascore.utils.array:_is_text_coercible_array"
+_subclasses = "dascore.core.processor:_subclasses"
+_windowed_kurtosis = "dascore.transform._kurtosis_kernels:_windowed_kurtosis"
+get_tile_plan = "dascore.utils.tiles:get_tile_plan"
+get_window_nd = "dascore.utils.signal:get_window_nd"
+has_engine = "dascore.utils.moving:has_engine"
+is_foreign = "dascore.utils.array_api:is_foreign"
+register_kernel = "dascore.core.processor:register_kernel"
+to_numpy = "dascore.utils.array_api:to_numpy"
+
+# H. Optional xarray integration.
+[names.H]
+_block_pieces = "dascore.xarray.spool:_block_pieces"
+_xarray_group_nodes = "dascore.xarray.spool:_xarray_group_nodes"
+_samples_per_block = "dascore.xarray.spool:_samples_per_block"
+_store_attrs = "dascore.xarray.spool:_store_attrs"
+_Windowed = "dascore.xarray.accessor:_Windowed"
+_guarded = "dascore.xarray.accessor:_guarded"
+_stated_coords = "dascore.xarray.accessor:_stated_coords"
+PatchImpulseWindow = "dascore.xarray.accessor:PatchImpulseWindow"
+PatchWindow = "dascore.xarray.accessor:PatchWindow"
+_PatchMethods = "dascore.xarray.accessor:_PatchMethods"
+dc = "dascore.xarray.patch:dc"
+_cf_attrs = "dascore.xarray.patch:_cf_attrs"
+_cf_units = "dascore.xarray.patch:_cf_units"
+_is_temporal = "dascore.xarray.patch:_is_temporal"
+_cf_unit_str = "dascore.xarray.patch:_cf_unit_str"
+_same_labels = "dascore.xarray.index:_same_labels"
+index_NumericCoord = "dascore.xarray.index:NumericCoord"
+CoordIndex = "dascore.xarray.index:CoordIndex"
+CoordTransform = "dascore.xarray.index:CoordTransform"
+accessor = "dascore.xarray.accessor:"
+index = "dascore.xarray.index:"
+
+# I. Small utilities and documentation.
+[names.I]
+get_fetcher = "dascore.examples:get_fetcher"
+FrozenDict = "dascore.utils.mapping:FrozenDict"
+NamespaceOwner = "dascore.utils.namespace:NamespaceOwner"
+NodeRepr = "dascore.utils.display:NodeRepr"
+Quantity = "dascore.units:Quantity"
+UPath = "dascore.compat:UPath"
+_AGG_FUNCS = "dascore.constants:_AGG_FUNCS"
+_apply_union_indexers = "dascore.utils.misc:_apply_union_indexers"
+_canonical_range = "dascore.utils.misc:_canonical_range"
+_matches_prefix_suffix = "dascore.utils.misc:_matches_prefix_suffix"
+_maybe_unpack = "dascore.utils.misc:_maybe_unpack"
+_prefetch = "dascore.utils.concurrency:_prefetch"
+_spool_map = "dascore.utils.misc:_spool_map"
+_to_slice = "dascore.utils.misc:_to_slice"
+_validate_sample_values = "dascore.utils.misc:_validate_sample_values"
+all_close = "dascore.utils.misc:all_close"
+available_memory = "dascore.utils.misc:available_memory"
+coerce_to_local_path = "dascore.utils.paths:coerce_to_local_path"
+coerce_to_upath = "dascore.utils.paths:coerce_to_upath"
+compose_docstring = "dascore.utils.docs:compose_docstring"
+compose_indexers = "dascore.utils.indexing:compose_indexers"
+deep_equality_check = "dascore.utils.misc:deep_equality_check"
+directory_writable = "dascore.utils.paths:directory_writable"
+drop_selector_names = "dascore.utils.pd:drop_selector_names"
+enrich_attrs_description = "dascore.constants:enrich_attrs_description"
+enrich_conflict_description = "dascore.constants:enrich_conflict_description"
+enrich_coords_description = "dascore.constants:enrich_coords_description"
+enrich_on_missing_description = "dascore.constants:enrich_on_missing_description"
+get_indexers = "dascore.utils.indexing:get_indexers"
+get_registry_df = "dascore.utils.downloader:get_registry_df"
+is_array = "dascore.compat:is_array"
+is_local_path = "dascore.utils.paths:is_local_path"
+is_range = "dascore.utils.misc:is_range"
+iterate = "dascore.utils.misc:iterate"
+optional_import = "dascore.utils.misc:optional_import"
+percent = "dascore.units:percent"
+positional_indexer = "dascore.utils.indexing:positional_indexer"
+report_skipped_source = "dascore.utils.misc:report_skipped_source"
+requested_selector_names = "dascore.utils.pd:requested_selector_names"
+resolve_example_uri = "dascore.utils.downloader:resolve_example_uri"
+resolve_selector_namespaces = "dascore.utils.pd:resolve_selector_namespaces"
+resolve_tagged_model = "dascore.models.registry:resolve_tagged_model"
+sanitize_range_param = "dascore.utils.misc:sanitize_range_param"
+selector_spec_names = "dascore.utils.pd:selector_spec_names"
+stated_units = "dascore.utils.misc:stated_units"
+suppress_warnings = "dascore.utils.misc:suppress_warnings"
+track = "dascore.utils.progress:track"
+unbyte = "dascore.utils.misc:unbyte"
+validate_acquisition_key = "dascore.utils.misc:validate_acquisition_key"
+validate_progress_level = "dascore.utils.progress:validate_progress_level"
+validate_warn_level = "dascore.utils.misc:validate_warn_level"
+
+# K. Reader constants, retained until public-read coverage replaces comparisons.
+[names.K]
+
+# L. Reader classes now dispatch by public format name and version.
+[names.L]
+
+# Forwarding and its classification have one source of truth.
+[forward.top]
+AnnotationSet = { target = "dascore:AnnotationSet", kind = "pure" }
+BaseSpool = { target = "dascore:BaseSpool", kind = "pure" }
+CoordManager = { target = "dascore:CoordManager", kind = "own" }
+DascoreConfig = { target = "dascore:DascoreConfig", kind = "pure" }
+Inventory = { target = "dascore:Inventory", kind = "pure" }
+Patch = { target = "dascore:Patch", kind = "own" }
+PatchAttrs = { target = "dascore:PatchAttrs", kind = "producer" }
+PatchMeta = { target = "dascore:PatchMeta", kind = "own" }
+PatchProcessor = { target = "dascore:PatchProcessor", kind = "producer" }
+PatchSummary = { target = "dascore:PatchSummary", kind = "producer" }
+Spool = { target = "dascore:Spool", kind = "own" }
+__version__ = { target = "dascore:__version__", kind = "own" }
+annotations = { target = "dascore:annotations", kind = "pure" }
+backends = { target = "dascore.backends:", kind = "pure", reason = "Keep backend selection and registration available to namespace clients." }
+cli = { target = "dascore.cli:", kind = "pure", reason = "Preserve lazy CLI module access tested by test_init." }
+compat = { target = "dascore.compat:", kind = "pure", reason = "Keep the compatibility helpers exposed by the previous namespace." }
+config = { target = "dascore.config:", kind = "pure" }
+config_context = { target = "dascore:config_context", kind = "pure" }
+constants = { target = "dascore.constants:", kind = "pure" }
+core = { target = "dascore.core:", kind = "own" }
+examples = { target = "dascore.examples:", kind = "own" }
+exceptions = { target = "dascore.exceptions:", kind = "pure" }
+get_config = { target = "dascore:get_config", kind = "pure" }
+get_coord = { target = "dascore:get_coord", kind = "own" }
+get_coord_manager = { target = "dascore:get_coord_manager", kind = "own" }
+get_example_inventory = { target = "dascore:get_example_inventory", kind = "pure" }
+get_example_patch = { target = "dascore:get_example_patch", kind = "own" }
+get_example_spool = { target = "dascore:get_example_spool", kind = "own" }
+get_format = { target = "dascore:get_format", kind = "own" }
+get_quantity = { target = "dascore:get_quantity", kind = "pure" }
+get_unit = { target = "dascore:get_unit", kind = "pure" }
+inventory = { target = "dascore:inventory", kind = "pure" }
+io = { target = "dascore.io:", kind = "own" }
+models = { target = "dascore.models:", kind = "pure" }
+patch_function = { target = "dascore:patch_function", kind = "pure" }
+print = { target = "dascore:print", kind = "pure", reason = "Preserve the console printer exposed by the previous namespace." }
+proc = { target = "dascore.proc:", kind = "producer" }
+read = { target = "dascore:read", kind = "own" }
+read_array = { target = "dascore:read_array", kind = "pure" }
+reset_config = { target = "dascore:reset_config", kind = "pure" }
+scan = { target = "dascore:scan", kind = "own" }
+scan_payloads = { target = "dascore:scan_payloads", kind = "producer" }
+scan_to_df = { target = "dascore:scan_to_df", kind = "own" }
+set_config = { target = "dascore:set_config", kind = "pure" }
+spool = { target = "dascore:spool", kind = "own" }
+std_warnings = { target = "warnings:", kind = "pure", reason = "Preserve the standard warning-module alias exposed at the pin." }
+testing = { target = "dascore.testing:", kind = "pure", reason = "Conformance tests and the swapped suite use the testing kit." }
+to_datetime64 = { target = "dascore:to_datetime64", kind = "pure" }
+to_float = { target = "dascore:to_float", kind = "pure" }
+to_timedelta64 = { target = "dascore:to_timedelta64", kind = "pure" }
+transform = { target = "dascore.transform:", kind = "producer" }
+units = { target = "dascore.units:", kind = "pure" }
+utils = { target = "dascore.utils:", kind = "pure" }
+version = { target = "dascore.version:", kind = "pure", reason = "Keep the version metadata module exposed by the previous namespace." }
+viz = { target = "dascore.viz:", kind = "pure" }
+warnings = { target = "dascore.warnings:", kind = "pure" }
+write = { target = "dascore:write", kind = "own" }
+xarray = { target = "dascore.xarray:", kind = "own" }
+
+[forward.core]
+_spool_inventory = { target = "dascore.core._spool_inventory:", kind = "pure", reason = "The pinned inventory processing tests import this module from dascore.core." }
+Inventory = { target = "dascore.core:Inventory", kind = "pure" }
+annotation_loader = { target = "dascore.core.annotation_loader:", kind = "pure" }
+annotations = { target = "dascore.core.annotations:", kind = "pure" }
+interfaces = { target = "dascore.core.interfaces:", kind = "pure" }
+inventory = { target = "dascore.core.inventory:", kind = "pure" }
+inventory_loader = { target = "dascore.core.inventory_loader:", kind = "pure" }
+provider = { target = "dascore.core.provider:", kind = "pure" }
+PatchSummary = { target = "dascore.core:PatchSummary", kind = "producer" }
+attrs = { target = "dascore.core.attrs:", kind = "producer" }
+coordmanager = { target = "dascore.core.coordmanager:", kind = "producer" }
+patch_meta = { target = "dascore.core.patch_meta:", kind = "producer" }
+processor = { target = "dascore.core.processor:", kind = "producer" }
+source = { target = "dascore.core.source:", kind = "producer" }
+summary = { target = "dascore.core.summary:", kind = "producer" }
+
+[attributes]
+"_AGG_FUNCS" = "dascore"
+"_CoordModel" = "dascore"
+"_Made" = "dascore"
+"_NoOutputError" = "dascore"
+"_OPEN" = "dascore"
+"_PatchMethods" = "dascore"
+"_Query" = "dascore"
+"_SOURCE_COLUMNS" = "dascore"
+"_SYSTEM_FACT_NAMES" = "dascore"
+"_UNSET" = "dascore"
+"_Windowed" = "dascore"
+"_absolute_bounds" = "dascore"
+"_apply_union_indexers" = "dascore"
+"_as_durations" = "dascore"
+"_as_numpy_dtype" = "dascore"
+"_attr_type_" = "dascore"
+"_attrs" = "dascore"
+"_attrs_" = "dascore"
+"_backend" = "dascore"
+"_blessed_inventory" = "dascore"
+"_block" = "dascore"
+"_block_pieces" = "dascore"
+"_calendar_time" = "dascore"
+"_canonical_range" = "dascore"
+"_cast_chain" = "dascore"
+"_cast_summary_values" = "dascore"
+"_cf_attrs" = "dascore"
+"_cf_unit_str" = "dascore"
+"_cf_units" = "dascore"
+"_channel_selectors" = "dascore"
+"_check" = "dascore"
+"_check_inventory_policy" = "dascore"
+"_coerce_scalar" = "dascore"
+"_coerce_text_array" = "dascore"
+"_combine_state" = "dascore"
+"_comparable" = "dascore"
+"_computes" = "dascore"
+"_coord_record" = "dascore"
+"_coords" = "dascore"
+"_cut_pad" = "dascore"
+"_data" = "dascore"
+"_data_array" = "dascore"
+"_decode_attr_value" = "dascore"
+"_default_snap" = "dascore"
+"_df" = "dascore"
+"_dim_units" = "dascore"
+"_dimensional_bounds" = "dascore"
+"_dims_text" = "dascore"
+"_discontinuity_frame" = "dascore"
+"_engine" = "daso3"
+"_enrich_kwargs" = "dascore"
+"_extents" = "dascore"
+"_fetch_cached" = "dascore"
+"_fully_open" = "dascore"
+"_gap_tolerance" = "dascore"
+"_get_compatible_value" = "dascore"
+"_get_index_values" = "dascore"
+"_get_mapped_index_path" = "dascore"
+"_get_relative_values" = "dascore"
+"_get_reloadable_source_path" = "dascore"
+"_get_slice_tuple" = "dascore"
+"_get_value_index" = "dascore"
+"_guarded" = "dascore"
+"_held_grid" = "dascore"
+"_held_labels" = "dascore"
+"_instance_id" = "dascore"
+"_inventory" = "dascore"
+"_is_collection" = "dascore"
+"_is_dascores" = "dascore"
+"_is_lazy" = "dascore"
+"_is_legacy_or_foreign_index" = "dascore"
+"_is_missing" = "dascore"
+"_is_temporal" = "dascore"
+"_is_text_coercible_array" = "dascore"
+"_joinable" = "dascore"
+"_kernel_key" = "dascore"
+"_labels" = "dascore"
+"_loaded_to" = "dascore"
+"_lowest_units" = "dascore"
+"_match_merge_units" = "dascore"
+"_matches_prefix_suffix" = "dascore"
+"_max" = "dascore"
+"_maybe_add_history_str" = "dascore"
+"_maybe_unpack" = "dascore"
+"_measured" = "dascore"
+"_method" = "daso3"
+"_min" = "dascore"
+"_modified" = "dascore"
+"_namespace_entry_point_group" = "dascore"
+"_native" = "dascore"
+"_on_unresolved" = "dascore"
+"_open_array_reader" = "dascore"
+"_order_by_sample_array" = "dascore"
+"_order_by_value_array" = "dascore"
+"_own_dtypes" = "dascore"
+"_partial" = "dascore"
+"_patch_row" = "dascore"
+"_patch_type" = "dascore"
+"_path_attrs" = "dascore"
+"_path_digest" = "dascore"
+"_prefetch" = "dascore"
+"_picked" = "daso3"
+"_provider" = "dascore"
+"_quantity_to_dim_value" = "dascore"
+"_range_bounds" = "dascore"
+"_reattach" = "dascore"
+"_reduce_time_like" = "dascore"
+"_refuse_mixed" = "dascore"
+"_regridded" = "dascore"
+"_repr_fields" = "dascore"
+"_repr_node" = "dascore"
+"_repr_section" = "dascore"
+"_resolve_group_attrs" = "dascore"
+"_resolved_inventory" = "dascore"
+"_rich_style" = "dascore"
+"_run_records" = "dascore"
+"_same_labels" = "dascore"
+"_samples_in" = "dascore"
+"_samples_per_block" = "dascore"
+"_scan_with_client" = "dascore"
+"_select_by_array" = "dascore"
+"_select_by_sample_array" = "dascore"
+"_select_by_samples" = "dascore"
+"_select_manager" = "dascore"
+"_selected_read_attrs" = "dascore"
+"_set_mapped_index_path" = "dascore"
+"_snapped_dims" = "dascore"
+"_snaps" = "dascore"
+"_source" = "dascore"
+"_span" = "dascore"
+"_span_text" = "dascore"
+"_split_coord_merge_kwargs" = "dascore"
+"_spool_from_index" = "daso3"
+"_spool_from_patch" = "daso3"
+"_spool_input_message" = "dascore"
+"_spool_map" = "dascore"
+"_state" = "daso3"
+"_stated_bounds" = "dascore"
+"_stated_coords" = "dascore"
+"_stated_dims" = "dascore"
+"_states_something_else" = "dascore"
+"_step" = "dascore"
+"_store_attrs" = "dascore"
+"_stored_origin_id" = "dascore"
+"_subclasses" = "dascore"
+"_summary_blocks" = "dascore"
+"_summary_fields" = "dascore"
+"_summary_update" = "dascore"
+"_tapers" = "dascore"
+"_theirs" = "daso3"
+"_to_slice" = "dascore"
+"_to_target_unit" = "dascore"
+"_tracks_text" = "dascore"
+"_units" = "dascore"
+"_update_grid" = "dascore"
+"_validate_on_missing_dim" = "dascore"
+"_validate_quantity" = "dascore"
+"_validate_sample_values" = "dascore"
+"_value_kinds" = "dascore"
+"_warn_snap_coords" = "dascore"
+"_warned_unresolved" = "dascore"
+"_window_rows" = "dascore"
+"_windowed_kurtosis" = "dascore"
+"_with" = "daso3"
+"_with_backend" = "dascore"
+"_xarray_group_nodes" = "dascore"
+
+[methods]
+"dascore.core.coords:_CoordModel" = ["_gap_tolerance", "_get_compatible_value", "_get_index_values", "_get_relative_values", "_get_slice_tuple", "_get_value_index", "_order_by_sample_array", "_order_by_value_array", "_samples_in", "_select_by_array", "_select_by_sample_array", "_select_by_samples", "_stated_bounds", "_summary_fields", "_summary_update", "align_to", "approx_equal", "get_discontinuities", "get_next_index", "get_sample_count", "order", "to_summary"]
+"dascore:Patch" = ["__abs__", "__add__", "__and__", "__array_function__", "__array_ufunc__", "__bool__", "__floordiv__", "__ge__", "__gt__", "__invert__", "__le__", "__lt__", "__mod__", "__mul__", "__neg__", "__or__", "__pow__", "__radd__", "__rand__", "__rfloordiv__", "__rmod__", "__rmul__", "__ror__", "__rpow__", "__rsub__", "__rtruediv__", "__rxor__", "__sub__", "__truediv__", "__xor__", "append_dims", "isel", "order", "sel", "select", "set_backend", "squeeze", "transpose", "unselect"]
+"dascore:Spool" = ["_blessed_inventory", "_channel_selectors", "_check_inventory_policy", "_comparable", "_dim_units", "_dims_text", "_measured", "_repr_node", "_resolved_inventory", "_rich_style", "_span_text", "_stated_dims", "_summary_blocks", "_tracks_text", "_value_kinds", "attach_inventory", "enrich", "remove_inventory", "set_backend"]
+
+[tests]
+entries = [
+    "dascore.backends.ArrayAPIBackend",
+    "dascore.backends.LazyBackend",
+    "dascore.backends.NumpyBackend",
+    "dascore.backends._BACKENDS",
+    "dascore.backends.get_backend",
+    "dascore.backends.reading_onto",
+    "dascore.constants.INDEX_NAME",
+    "dascore.constants.enrich_attrs_description",
+    "dascore.core._spool_inventory",
+    "dascore.core.attrs.PatchAttrs",
+    "dascore.core.coords.Blank",
+    "dascore.core.coords.CoordSummary",
+    "dascore.core.coords.Grid",
+    "dascore.core.coords.Labels",
+    "dascore.core.coords.concat_coords",
+    "dascore.core.coords.get_coord",
+    "dascore.core.interfaces",
+    "dascore.core.inventory.OpticalPathLabel",
+    "dascore.core.inventory_loader.BLESSED_NAME",
+    "dascore.core.processor.PatchProcessor",
+    "dascore.core.processor.register_kernel",
+    "dascore.core.source.ArraySource",
+    "dascore.io.ai4eps.utils",
+    "dascore.io.core.FiberIO",
+    "dascore.io.dashdf5.utils",
+    "dascore.io.dasvader.utils",
+    "dascore.io.febus.core.FebusPatchAttrs",
+    "dascore.io.febus.g1utils",
+    "dascore.io.febus.t1utils",
+    "dascore.io.gdr.utils_das",
+    "dascore.io.h5simple.utils",
+    "dascore.io.index.catalog.FileResolver",
+    "dascore.io.index.catalog.PatchCatalog",
+    "dascore.io.index.catalog._is_reader_hintable",
+    "dascore.io.index.planned._value_residuals_on",
+    "dascore.io.odh4.utils",
+    "dascore.io.optodas.core.OptoDASPatchAttrs",
+    "dascore.io.pickle.core.PickleIO",
+    "dascore.io.prodml.utils",
+    "dascore.io.puniu.utils",
+    "dascore.io.silixah5.utils",
+    "dascore.io.silixah5.utils._CARINA_EXPECTED_ATTRS",
+    "dascore.io.uptech.utils",
+    "dascore.io.utils",
+    "dascore.lazy.array.LazyArray",
+    "dascore.lazy.chain",
+    "dascore.lazy.recipe.Recipe",
+    "dascore.lazy.recipe.RecipeTable",
+    "dascore.lazy.recipe.concat",
+    "dascore.lazy.recipe.stack",
+    "dascore.proc.basic.Abs",
+    "dascore.proc.coords.Select",
+    "dascore.proc.detrend.Detrend",
+    "dascore.proc.filter.PassFilter",
+    "dascore.proc.rolling._rolling_mean",
+    "dascore.proc.units.ConvertUnits",
+    "dascore.proc.whiten.Whiten",
+    "dascore.testing",
+    "dascore.transform.fbe.Fbe",
+    "dascore.transform.fourier._dft_kernel",
+    "dascore.transform.stalta.Stalta",
+    "dascore.units.Hz",
+    "dascore.units._str_to_quant",
+    "dascore.units.m",
+    "dascore.units.percent",
+    "dascore.utils.array_api.array_namespace",
+    "dascore.utils.array_api.backend_name",
+    "dascore.utils.array_api.is_foreign",
+    "dascore.utils.coordmanager.merge_coord_managers",
+    "dascore.utils.display.render_text",
+    "dascore.utils.downloader.fetch",
+    "dascore.utils.downloader.fetcher",
+    "dascore.utils.gaps.GapTolerance",
+    "dascore.utils.hdf5.MAX_LAYOUT_CHUNKS",
+    "dascore.utils.hdf5.stored_byte_layout",
+    "dascore.utils.identity._WARNED_RANDOM_IDS",
+    "dascore.utils.identity.operation_context",
+    "dascore.utils.misc._canonical_range",
+    "dascore.utils.namespace.SpoolNameSpace",
+    "dascore.utils.namespace._MethodNameSpace",
+    "dascore.utils.patch_assembly.PatchAssembler",
+    "dascore.utils.signal.get_dual_taper",
+    "dascore.xarray.accessor",
+    "dascore.xarray.index",
+    "patch:dascore.core.spool.available_memory",
+    "patch:dascore.io.core.FiberIO.manager.get_fiberio",
+    "patch:dascore.io.core.FiberIO.manager.yield_fiberio",
+    "patch:dascore.io.core.FiberIO.read",
+    "patch:dascore.io.core._iter_scan_results",
+    "patch:dascore.io.core._open_array_reader",
+    "patch:dascore.io.index.catalog.FileResolver.resolve",
+    "patch:dascore.io.optodas.core.OptoDASPatchAttrs.from_dict",
+    "patch:dascore.io.pickle.core.PickleIO.scan",
+    "patch:dascore.units._str_to_quant",
+    "patch:dascore.utils.gaps.GapTolerance.resolve",
+    "patch:dascore.utils.patch_assembly.PatchAssembler._member_meta_from_index",
+    "patch:tests/core/test_deviations.py:io.get_metadata",
+    "patch:tests/io/test_kernels.py:cls.[name]",
+    "patch:tests/io/test_reader_thread_fixes.py:module.[name]",
+    "patch:tests/io/test_sac.py:cls.[method]",
+    "patch:tests/io/test_stamp.py:cls.[name]",
+    "patch:tests/test_init.py:dascore if space is daso3 else dascore.lazy.[name]",
+]
+
+# Identity strings and constant comparisons are retained data contracts.
+# OPS/VIEWS include unregistered window/query processors with no registry tag.
+[tables]
+"crates/daso3-core/src/coords/identity.rs:NUMERIC_CLASS" = ["dascore.core.coords.NumericCoord"]
+"crates/daso3-core/src/coords/identity.rs:STRING_CLASS" = ["dascore.core.coords.CoordString"]
+"crates/daso3-core/src/io/kernels/febus.rs:CONSTANTS" = ["dascore.io.febus.g1utils._G1_H5_ATTR_MAP", "dascore.io.febus.t1utils._T1_ATTRS", "dascore.io.febus.t1utils._T1_ROOT_ATTRS"]
+"crates/daso3-core/src/io/kernels/odh4.rs:CONSTANTS" = ["dascore.io.odh4.utils._UNIT_MAP"]
+"crates/daso3-core/src/io/kernels/segy.rs:CONSTANTS" = ["dascore.io.segy.utils._SAMPLE_BYTES"]
+"crates/daso3-core/src/io/kernels/segy.rs:found" = ["dascore.io.segy.utils._get_time_from_header"]
+"crates/daso3-core/src/io/kernels/gdr.rs:CONSTANTS" = ["dascore.io.gdr.utils_das._V1_ATTR_MAP"]
+"crates/daso3-core/src/io/kernels/prodml.rs:CONSTANTS" = ["dascore.constants.VALID_DATA_TYPES", "dascore.io.prodml.utils._CUSTOM_ATTRS", "dascore.io.prodml.utils._FBE_NODE_ATTRS", "dascore.io.prodml.utils._FBE_PARENT_ATTRS", "dascore.io.prodml.utils._FLAT_DATASET", "dascore.io.prodml.utils._MEASURE_UNITS", "dascore.io.prodml.utils._ROOT_ATTRS"]
+"crates/daso3-core/src/io/kernels/tdms.rs:ATTR_SET" = ["dascore.io.tdms.core._ATTR_NAMES"]
+"crates/daso3-core/src/io/kernels/h5simple.rs:CONSTANTS" = ["dascore.constants.STORAGE_PROVENANCE_ATTRS", "dascore.io.h5simple.utils.DEFAULT_ATTRS"]
+"crates/daso3-core/src/io/kernels/dashdf5.rs:CONSTANTS" = ["dascore.io.dashdf5.utils._CF_DIMS", "dascore.io.dashdf5.utils._CRS_MAPPING", "dascore.io.dashdf5.utils._DAS_ATTR_MAPPING", "dascore.io.dashdf5.utils._ROOT_ATTR_MAPPING"]
+"crates/daso3-core/src/io/kernels/silixa.rs:CONSTANTS" = ["dascore.io.silixah5.utils._ATTR_MAP", "dascore.io.silixah5.utils._BLANKABLE_ATTRS", "dascore.io.silixah5.utils._CARINA_ATTR_MAP", "dascore.io.silixah5.utils._CARINA_CHANNEL_MAP", "dascore.io.silixah5.utils._CARINA_DATA_NAME", "dascore.io.silixah5.utils._IDAS2_ATTR_MAP", "dascore.io.silixah5.utils._IDAS2_DATA_NAME", "dascore.io.silixah5.utils._PULSE_WIDTH_UNITS"]
+"crates/daso3-py/src/array/bridge.rs:VIEWS" = ["dascore.proc.coords"]
+"crates/daso3-py/src/array/kernels.rs:OPS" = ["dascore.proc.aggregate", "dascore.proc.basic", "dascore.proc.correlate", "dascore.proc.detrend", "dascore.proc.filter", "dascore.proc.hampel", "dascore.proc.mute", "dascore.proc.resample", "dascore.proc.taper", "dascore.proc.units", "dascore.proc.whiten", "dascore.proc.window", "dascore.transform.differentiate", "dascore.transform.fbe", "dascore.transform.fourier", "dascore.transform.hilbert", "dascore.transform.integrate", "dascore.transform.kurtosis", "dascore.transform.stalta", "dascore.transform.strain"]
+"crates/daso3-py/src/array/kernels.rs:DESCRIPTORS" = ["dascore.transform.spectral_descriptors"]
+"crates/daso3-py/src/io/eligible.rs:role" = ["dascore.io."]
+
+[processor]
+names = ["_tapers", "analysis", "approximate", "cond", "constant_values", "cval", "db", "definite", "detrend", "ends", "fill", "filter_type", "function", "function_args", "function_kwargs", "include_inf", "interp_kind", "kind", "method", "mode", "norm", "normalize", "operation", "order", "other", "polyorder", "power", "recursive", "taper_window", "threshold", "truncate", "type", "value", "water_level", "window", "zerophase"]
+
+[plans]
+names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const", "coord", "curves", "cycles", "dft", "divisor", "energy", "env", "factor", "filters", "first", "fmt", "freqs", "gauge_length", "halo", "head", "idft", "index", "indexer", "inner", "keep", "length", "mask", "mult1", "mult2", "nffts", "num", "nwin", "order", "pad_width", "pair", "real", "samples", "scale", "shape", "shift", "size", "sizes", "slices", "sos", "source_axis", "spacing", "squeeze", "stack_axis", "starts", "step", "steps", "stride", "strides", "swap", "symmetric", "tail", "tiles", "total", "transform", "transform_axis", "valid", "weights", "window"]
+
+[foreign]
+"_fields_set" = "pydantic:BaseModel.model_construct keyword"
+"_gaussian_kernel1d" = "scipy.ndimage._filters:_gaussian_kernel1d"
+"_getframe" = "sys:_getframe"
+"_implementation" = "NumPy array function dispatcher implementation"
+
+# Legacy lazy submodules remain explicit; optional imports stay lazy.
+[forward.lazy]
+array = { target = "dascore.lazy.array:", kind = "producer" }
+block = { target = "dascore.lazy.block:", kind = "producer" }
+chain = { target = "dascore.lazy.chain:", kind = "producer" }
+columns = { target = "dascore.lazy.columns:", kind = "producer" }
+contract = { target = "dascore.lazy.contract:", kind = "producer" }
+execute = { target = "dascore.lazy.execute:", kind = "producer" }
+identity = { target = "dascore.lazy.identity:", kind = "producer" }
+kernels = { target = "dascore.lazy.kernels:", kind = "producer" }
+read = { target = "dascore.lazy.read:", kind = "producer" }
+recipe = { target = "dascore.lazy.recipe:", kind = "producer" }
+
+# The xarray submodules implemented here are imported before these fallbacks.
+[forward.xarray]
+accessor = { target = "dascore.xarray.accessor:", kind = "producer" }
+index = { target = "dascore.xarray.index:", kind = "producer" }
+patch = { target = "dascore.xarray.patch:", kind = "producer" }
+spool = { target = "dascore.xarray.spool:", kind = "producer" }

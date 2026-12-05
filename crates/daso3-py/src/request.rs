@@ -36,7 +36,7 @@ fn held(data: &Bound<'_, PyAny>, snap: Option<&Bound<'_, PyAny>>) -> PyResult<Op
 
 /// `data=` as get_coord reads it: what it holds, and a quantity's units.
 fn data_in(data: &Bound<'_, PyAny>, snap: Option<&Bound<'_, PyAny>>) -> PyResult<Option<Data>> {
-    if data.is_instance(python!(data.py(), "dascore.units", "Quantity")?)? {
+    if data.is_instance(python!(data.py(), "daso3._borrowed", "Quantity")?)? {
         let units = edge::units(&data.getattr("units")?)?;
         let held = held(&data.getattr("magnitude")?, snap)?;
         return Ok(held.map(|held| Data { held, units }));

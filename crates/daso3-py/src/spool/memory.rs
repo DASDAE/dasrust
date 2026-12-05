@@ -112,7 +112,7 @@ fn typed(py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<Optio
             None,
         )));
     }
-    let out = python!(py, "dascore.io.index.ingest", "typed_value")?.call1((value,))?;
+    let out = python!(py, "daso3._borrowed", "typed_value")?.call1((value,))?;
     if out.is_none() {
         return Ok(None);
     }
@@ -296,7 +296,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
             let key = source.getattr("key")?;
             match key.cast::<PyString>() {
                 Ok(text) => text.to_string(),
-                Err(_) => python!(py, "dascore.core.summary", "normalize_source_patch_key")?
+                Err(_) => python!(py, "daso3._borrowed", "normalize_source_patch_key")?
                     .call1((key,))?
                     .extract()?,
             }
@@ -311,8 +311,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
             Some((_, name)) => name.clone(),
             None => {
                 let name: String = python!(py, "builtins", "str")?
-                    .call1((python!(py, "dascore.utils.array_api", "_as_numpy_dtype")?
-                        .call1((&given,))?,))?
+                    .call1((python!(py, "daso3._borrowed", "_as_numpy_dtype")?.call1((&given,))?,))?
                     .extract()?;
                 dtype_names.push((given, name.clone()));
                 name
@@ -328,7 +327,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
                 Coord::Numeric(c) if c.num_dtype().kind() == 'O' => {
                     let coord = manager.call_method1("get_coord", (&entry.name,))?;
                     let summary = coord.call_method0("to_summary")?;
-                    let record = python!(py, "dascore.io.index.ingest", "_coord_record")?
+                    let record = python!(py, "daso3._borrowed", "_coord_record")?
                         .call1((&entry.name, summary))?;
                     let def = super::host::coord(&record)?.def;
                     let family = def.family;

@@ -279,7 +279,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>, variant: Variant) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: ("dascore.io.silixah5.core", "SilixaPatchAttrs"),
+                class: ("daso3._borrowed", "SilixaPatchAttrs"),
                 make: Make::Validate,
                 fields: Fields::default(),
                 known: true,

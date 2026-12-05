@@ -1,9 +1,6 @@
 """dascore's namespace, with daso3's implementations in place."""
 
-import importlib
-
-import dascore
-
+from daso3 import _borrowed
 from daso3 import core as core
 from daso3 import examples as examples
 from daso3 import io as io
@@ -38,19 +35,9 @@ from daso3.lazy import LazyArray as LazyArray
 
 
 def __getattr__(name: str):
-    """Forward a name daso3 doesn't define to dascore, submodules included."""
-    try:
-        return getattr(dascore, name)
-    except AttributeError:
-        pass
-    try:
-        return importlib.import_module(f"dascore.{name}")
-    except ModuleNotFoundError as exc:
-        if exc.name != f"dascore.{name}":
-            raise
-    msg = f"module {__name__!r} has no attribute {name!r}"
-    raise AttributeError(msg)
+    """Forward the public namespace and the table's explicit extras."""
+    return _borrowed.forward("top", name)
 
 
 def __dir__():
-    return sorted(set(globals()) | set(dir(dascore)))
+    return sorted(set(globals()) | set(_borrowed.TABLE["forward"]["top"]))

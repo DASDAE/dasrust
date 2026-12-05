@@ -147,11 +147,11 @@ pub fn kernel_counts(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 /// dascore's `numpy_fallback` setting says.
 #[pyfunction]
 pub fn register_kernels(py: Python<'_>) -> PyResult<()> {
-    let base = python!(py, "dascore.core.processor", "PatchProcessor")?;
-    let register = python!(py, "dascore.core.processor", "register_kernel")?;
-    let computes = python!(py, "dascore.core.processor", "_computes")?;
-    let dascores = python!(py, "dascore.core.processor", "_is_dascores")?;
-    let every = python!(py, "dascore.core.processor", "_subclasses")?;
+    let base = python!(py, "dascore", "PatchProcessor")?;
+    let register = python!(py, "daso3._borrowed", "register_kernel")?;
+    let computes = python!(py, "daso3._borrowed", "_computes")?;
+    let dascores = python!(py, "daso3._borrowed", "_is_dascores")?;
+    let every = python!(py, "daso3._borrowed", "_subclasses")?;
     for cls in every.call1((base,))?.try_iter()? {
         let cls = cls?.cast_into::<PyType>()?;
         if !dascores.call1((&cls,))?.is_truthy()? {

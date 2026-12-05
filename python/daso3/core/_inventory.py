@@ -4,9 +4,9 @@ from collections.abc import Mapping
 from functools import partial
 from types import SimpleNamespace
 
-from dascore import Spool
-from dascore.core.inventory import _SYSTEM_FACT_NAMES
-from dascore.utils.pd import (
+from daso3 import _borrowed
+from daso3._borrowed import (
+    _SYSTEM_FACT_NAMES,
     drop_selector_names,
     requested_selector_names,
     selector_spec_names,
@@ -25,9 +25,9 @@ def classified(spool, known_attrs, known_coords, attrs, coords, kwargs):
     if attached and outside:
         # The old binding resolves the attachment directly, bypassing overrides.
         reader = SimpleNamespace(
-            _resolved_inventory=partial(Spool._resolved_inventory, spool)
+            _resolved_inventory=partial(_borrowed.Spool__resolved_inventory, spool)
         )
-        channels = Spool._channel_selectors(
+        channels = _borrowed.Spool__channel_selectors(
             reader,
             requested,
             known_attrs | known_coords | selectable,

@@ -12,6 +12,8 @@ import importlib
 import itertools
 import os
 import struct
+import sys
+from types import ModuleType
 
 import dascore as dc
 import h5py
@@ -392,6 +394,33 @@ class TestOrder:
         monkeypatch.setattr(FiberIO.manager, "yield_fiberio", order)
         assert _engine.native_format(dasdae_file) is None
         assert _same_as_dascore(dasdae_file) is False
+
+    @pytest.mark.parametrize(
+        "module", ["dascore.io.relocated", "reader_plugin", "dascore.io_plugin"]
+    )
+    def test_reader_namespace(self, dasdae_file, monkeypatch, module):
+        """A moved built-in keeps its role; an external format override does not."""
+        reader = type(
+            "MovedReader",
+            (),
+            dict(
+                __module__=module,
+                name="DASDAE",
+                version="2",
+                input_type="file",
+                fallback=False,
+                before=(),
+                after=(),
+            ),
+        )
+        namespace = ModuleType(module)
+        namespace.MovedReader = reader
+        monkeypatch.setitem(sys.modules, module, namespace)
+        monkeypatch.setattr(
+            FiberIO.manager, "yield_fiberio", lambda *args, **kw: iter([reader()])
+        )
+        expected = ("DASDAE", "2") if module == "dascore.io.relocated" else None
+        assert _engine.native_format(dasdae_file) == expected
 
     def test_hint_first(self, tmp_path):
         """The previous file's reader is tried first, as dascore tries it."""

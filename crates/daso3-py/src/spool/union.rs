@@ -137,7 +137,7 @@ fn decodes<'py>(
                     )
                 })
                 .collect::<Vec<_>>();
-            let found = python!(py, "dascore.io.index.catalog", "directory_decodes")?
+            let found = python!(py, "daso3._borrowed", "directory_decodes")?
                 .call1((s.resolver(py, dir)?, sources))?;
             out.update(found.cast::<PyDict>()?.as_mapping())?;
         }
@@ -154,7 +154,7 @@ pub fn union_of<'py>(
     spools: &[Bound<'py, PyAny>],
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let held = python!(py, "dascore.io.index.catalog", "FileResolver")?.call0()?;
+    let held = python!(py, "daso3._borrowed", "FileResolver")?.call0()?;
     let mut parts = vec![];
     for x in spools {
         let s = state(x)?;
@@ -521,7 +521,7 @@ enum Loads<'py> {
 impl<'py> Loads<'py> {
     /// A patch: itself in memory, or its id while its values are unread.
     fn of(patch: &Bound<'py, PyAny>) -> PyResult<Loads<'py>> {
-        let lazy = python!(patch.py(), "dascore.core.patch", "_is_lazy")?
+        let lazy = python!(patch.py(), "daso3._borrowed", "_is_lazy")?
             .call1((patch.getattr("_data")?,))?
             .is_truthy()?;
         let id: String = patch.getattr("attrs")?.getattr("data_id")?.extract()?;
@@ -580,7 +580,7 @@ fn row_loads<'py>(
             let base = stored_id(rel, i);
             if let (Some(base), Some(window)) = (base, window(s, rel, i)) {
                 let (windows, extent): (Vec<_>, Vec<_>) = window.into_iter().unzip();
-                let id = python!(py, "dascore.utils.identity", "window_data_id")?
+                let id = python!(py, "daso3._borrowed", "window_data_id")?
                     .call1((base, windows, extent))?;
                 return Ok(Loads::id(Some(&id.extract::<String>()?)));
             }
@@ -690,7 +690,7 @@ fn compare(py: Python<'_>, one: &Loads<'_>, two: &Loads<'_>) -> PyResult<Option<
                 sources: y,
             },
         ) => {
-            let check = python!(py, "dascore.utils.misc", "deep_equality_check")?;
+            let check = python!(py, "daso3._borrowed", "deep_equality_check")?;
             if x.len() != y.len() || !check.call1((a, b))?.is_truthy()? {
                 return Ok(match one.in_memory() && two.in_memory() {
                     true => None,
@@ -752,7 +752,7 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     if spool.is(other) {
         return Ok(true);
     }
-    let check = python!(py, "dascore.utils.misc", "deep_equality_check")?;
+    let check = python!(py, "daso3._borrowed", "deep_equality_check")?;
     let on = pyo3::intern!(py, "_backend");
     // a spool's default, lazy[daso3], and none compare as one
     let default = python!(py, "daso3.core.spool", "Spool")?.getattr(on)?;

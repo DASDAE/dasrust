@@ -45,7 +45,7 @@ pub fn spool_snap_coords<'py>(
         false => coords.clone(),
     };
     let limit = crate::py::max_index_runs(py)?;
-    let quiet = python!(py, "dascore.utils.misc", "suppress_warnings")?;
+    let quiet = python!(py, "daso3._borrowed", "suppress_warnings")?;
     let warning = py.get_type::<pyo3::exceptions::PyUserWarning>();
     let mut snapped: HashMap<(usize, Arc<str>), Def> = HashMap::new();
     let frame = s.get().frame(py)?;

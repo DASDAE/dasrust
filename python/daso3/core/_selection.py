@@ -2,9 +2,8 @@
 
 import re
 
-from dascore.io.index import query
-from dascore.io.index.catalog import _as_durations
-from dascore.utils.misc import is_range, stated_units
+from daso3 import _borrowed
+from daso3._borrowed import _as_durations, is_range, stated_units
 
 
 def _units(rows):
@@ -19,17 +18,22 @@ def _bounds(value, kinds, units, name):
     """Normalize bounds against the first stated bound's stored unit."""
     probe = next((item for item in value if item is not None and item is not ...), None)
     target = (
-        None if probe is None else units.get(query._coerce_scalar(probe, kinds).kind)
+        None
+        if probe is None
+        else units.get(_borrowed._coerce_scalar(probe, kinds).kind)
     )
-    return query._range_bounds(value, kinds, target, name)
+    return _borrowed._range_bounds(value, kinds, target, name)
 
 
 def _values(values, kinds, units, name):
     """Normalize each attr value as the engine consumes it, in input order."""
     for value in values:
-        typed = query._coerce_scalar(value, kinds)
+        typed = _borrowed._coerce_scalar(value, kinds)
         if typed.kind in kinds:
-            yield typed.kind, query._to_target_unit(typed, units.get(typed.kind), name)
+            yield (
+                typed.kind,
+                _borrowed._to_target_unit(typed, units.get(typed.kind), name),
+            )
 
 
 def attr_selector(value, kinds, rows, name):
@@ -40,7 +44,7 @@ def attr_selector(value, kinds, rows, name):
         return "pattern", value
     if is_range(value):
         return "range", _bounds(value, kinds, units, name)
-    if query._is_collection(value):
+    if _borrowed._is_collection(value):
         return "in", _values(value, kinds, units, name)
     return "eq", _values((value,), kinds, units, name)
 
@@ -49,11 +53,11 @@ def coord_bounds(value, kinds, durations):
     """Resolve coordinate bounds with the pinned coercion helpers."""
     if durations and is_range(value):
         value = _as_durations(value)
-    bounds = query._range_bounds(value, set(kinds))
+    bounds = _borrowed._range_bounds(value, set(kinds))
     return value, bounds
 
 
 def resolved(known, selectors, kwargs):
     """Resolve namespaces while retaining the arguments needed after a read."""
     call = {"_attrs": selectors[0], "_coords": selectors[1], **kwargs}
-    return query.resolve_query(*known, **call), call
+    return _borrowed.resolve_query(*known, **call), call

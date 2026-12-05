@@ -301,7 +301,7 @@ fn stored_units(py: Python<'_>, names: &Names, name: &str) -> PyResult<Vec<Optio
     let mut out = vec![];
     for c in names.meta.coords.iter().filter(|c| &*c.name == name) {
         let u = match &c.units {
-            Some(u) => python!(py, "dascore.utils.misc", "stated_units")?
+            Some(u) => python!(py, "daso3._borrowed", "stated_units")?
                 .call1((u.as_ref(),))?
                 .extract::<Option<String>>()?,
             None => None,
@@ -437,7 +437,7 @@ fn coord_range(
         times: None,
     };
     // the load reads the range per row unit as dascore's canonical form
-    let canonical = python!(py, "dascore.utils.misc", "_canonical_range")?.call1((&value,))?;
+    let canonical = python!(py, "daso3._borrowed", "_canonical_range")?.call1((&value,))?;
     let replay = if canonical.is_none() {
         candidacy.clone()
     } else {
@@ -484,7 +484,7 @@ pub fn spool_select<'py>(
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     // the riders it bounds read first, so the rows judged are the ones kept
     // (`_resolving`): a bare name an attr's, as the selection resolves it
-    let tagged = python!(py, "dascore.utils.pd", "selector_spec_names")?.call1((_coords,))?;
+    let tagged = python!(py, "daso3._borrowed", "selector_spec_names")?.call1((_coords,))?;
     let attrs = Names::of(py, state(spool)?.get())?.attrs;
     let bounds = PyDict::new(py);
     for (k, v) in kwargs.iter() {
@@ -674,7 +674,7 @@ fn selected<'py>(
                 .iter()
                 .any(|c| *c.name == *name && &*c.kind == "num");
             let canonical = if numeric {
-                python!(py, "dascore.utils.misc", "_canonical_range")?.call1((&v,))?
+                python!(py, "daso3._borrowed", "_canonical_range")?.call1((&v,))?
             } else {
                 none(py)
             };
@@ -707,13 +707,13 @@ fn relative_units(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Option<Vec<Arc<str>>>> {
-    let is_range = python!(py, "dascore.utils.misc", "is_range")?
+    let is_range = python!(py, "daso3._borrowed", "is_range")?
         .call1((value,))?
         .is_truthy()?;
     if !is_range {
         return Ok(None);
     }
-    let bounds = python!(py, "dascore.io.index.query", "_dimensional_bounds")?.call1((value,))?;
+    let bounds = python!(py, "daso3._borrowed", "_dimensional_bounds")?.call1((value,))?;
     let bounds: Vec<Bound<'_, PyAny>> = bounds.extract()?;
     let stored = stored_units(py, names, name)?;
     if bounds.is_empty() || stored.is_empty() {
@@ -740,7 +740,7 @@ fn relative_units(
 
 /// A sample selector as the envelopes follow it.
 pub(super) fn sample_sel(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Sel> {
-    let is_range = python!(py, "dascore.utils.misc", "is_range")?
+    let is_range = python!(py, "daso3._borrowed", "is_range")?
         .call1((value,))?
         .is_truthy()?;
     if !is_range {
@@ -795,7 +795,7 @@ fn relative_sel(
     name: &str,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<Sel> {
-    let is_range = python!(py, "dascore.utils.misc", "is_range")?
+    let is_range = python!(py, "daso3._borrowed", "is_range")?
         .call1((value,))?
         .is_truthy()?;
     if !is_range {

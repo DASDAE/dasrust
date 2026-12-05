@@ -29,6 +29,14 @@ class TestForwarding:
         """A submodule dascore doesn't import up front is imported on access."""
         assert daso3.cli is sys.modules["dascore.cli"]
 
+    def test_inventory_core_extra(self):
+        """The pinned inventory suite can import its explicitly borrowed module."""
+        from daso3.core import _spool_inventory  # noqa: PLC0415
+
+        assert _spool_inventory is importlib.import_module(
+            "dascore.core._spool_inventory"
+        )
+
     def test_missing_name_raises(self):
         """A name neither defines is an AttributeError naming daso3."""
         with pytest.raises(AttributeError, match="module 'daso3' has no attribute"):
@@ -72,17 +80,22 @@ class TestForwarding:
     @pytest.mark.parametrize(
         "space, module",
         [
-            (daso3, "dascore.probe"),
-            (daso3.lazy, "dascore.lazy.probe"),
+            (daso3, "dascore.cli"),
+            (daso3.lazy, "dascore.lazy.chain"),
             (daso3.xarray, "daso3.xarray.probe"),
         ],
     )
     def test_missing_dependency_raises(self, monkeypatch, space, module):
         """A submodule failing on a dependency raises that, not AttributeError."""
+        name = module.rsplit(".", 1)[-1]
+        monkeypatch.delitem(sys.modules, module, raising=False)
+        monkeypatch.delattr(
+            dascore if space is daso3 else dascore.lazy, name, raising=False
+        )
         finder = _MissingDependency(module)
         monkeypatch.setattr(sys, "meta_path", [finder, *sys.meta_path])
         with pytest.raises(ModuleNotFoundError, match="'absent'"):
-            space.probe
+            getattr(space, name)
 
 
 class _MissingDependency(importlib.abc.MetaPathFinder):

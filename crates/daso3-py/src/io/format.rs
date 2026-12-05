@@ -21,13 +21,13 @@ pub fn local_file(path: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     let text = py.import("builtins")?.getattr("str")?;
     let path_like = path.is_instance(&text)? || path.hasattr("__fspath__")?;
     if !path_like
-        || !python!(py, "dascore.utils.paths", "is_local_path")?
+        || !python!(py, "daso3._borrowed", "is_local_path")?
             .call1((path,))?
             .is_truthy()?
     {
         return Ok(None);
     }
-    let local: PathBuf = python!(py, "dascore.utils.paths", "coerce_to_local_path")?
+    let local: PathBuf = python!(py, "daso3._borrowed", "coerce_to_local_path")?
         .call1((path,))?
         .extract()?;
     Ok(local.is_file().then_some(local))
@@ -62,7 +62,7 @@ pub fn detect<'py>(
         .extension()
         .and_then(|e| e.to_str())
         .filter(|e| !e.is_empty());
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let manager = python!(py, "dascore.io", "FiberIO")?.getattr("manager")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("extension", ext)?;
     kwargs.set_item("fiber_io_hint", hint)?;
@@ -171,7 +171,7 @@ fn steps(
     ext: Option<&str>,
     hint: &Bound<'_, PyDict>,
 ) -> PyResult<Option<Vec<Step>>> {
-    let manager = python!(py, "dascore.io.core", "FiberIO")?.getattr("manager")?;
+    let manager = python!(py, "dascore.io", "FiberIO")?.getattr("manager")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("extension", ext)?;
     kwargs.set_item("fiber_io_hint", hint)?;
@@ -223,7 +223,7 @@ pub fn get_format<'py>(
     if !switch::enabled(py)? {
         return dascore(&path);
     }
-    let path = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((&path,))?;
+    let path = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((&path,))?;
     let Some(local) = local_file(&path)? else {
         return dascore(&path);
     };

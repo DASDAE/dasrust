@@ -203,7 +203,7 @@ fn read<'py>(
     let read_patch = match remote || own {
         true => resolve()?,
         false => {
-            let context = python!(py, "dascore.backends", "reading_onto")?.call1((late(py)?,))?;
+            let context = python!(py, "daso3._borrowed", "reading_onto")?.call1((late(py)?,))?;
             within(&context, |_| resolve())?
         }
     };
@@ -223,7 +223,7 @@ fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         let lazy = py.get_type::<crate::lazy::LazyArray>();
         let from_source = python!(py, "builtins", "staticmethod")?.call1((lazy,))?;
         ns.set_item("from_source", from_source)?;
-        let base = python!(py, "dascore.backends", "NumpyBackend")?;
+        let base = python!(py, "daso3._borrowed", "NumpyBackend")?;
         let class =
             python!(py, "builtins", "type")?.call1(("LateReads", PyTuple::new(py, [base])?, ns))?;
         Ok(class.call0()?.unbind())
@@ -349,7 +349,7 @@ pub fn exact<'py>(
     if residuals.len()? == 0 {
         return Ok(patch);
     }
-    python!(py, "dascore.io.index.catalog", "apply_exact_residuals")?.call1((patch, residuals))
+    python!(py, "daso3._borrowed", "apply_exact_residuals")?.call1((patch, residuals))
 }
 
 /// The reader hints and the exact selections of a row, as dascore's

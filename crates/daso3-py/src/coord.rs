@@ -430,7 +430,7 @@ impl Coord {
         out.set_item("data_id", s.data_id)?;
         out.set_item("run_count", s.run_count)?;
         if let Some(records) = s.runs {
-            let record = python!(py, "dascore.utils.gaps", "RunRecord")?;
+            let record = python!(py, "daso3._borrowed", "RunRecord")?;
             let mut rows = vec![];
             for (count, low, high, step) in records {
                 rows.push(record.call1((
@@ -511,7 +511,7 @@ impl Coord {
         // the runs as dascore's validator iterates them: one run alone, or
         // an array's rows each a run
         let runs = match given("runs")? {
-            Some(r) => python!(py, "dascore.utils.misc", "iterate")?.call1((r,))?,
+            Some(r) => python!(py, "daso3._borrowed", "iterate")?.call1((r,))?,
             None => PyTuple::empty(py).into_any(),
         };
         let runs = PyTuple::new(py, runs.try_iter()?.collect::<PyResult<Vec<_>>>()?)?.into_any();
@@ -1205,7 +1205,7 @@ impl Coord {
             return Err(to_py(py, Error::parameter(msg), None));
         }
         let tolerance = Coord::_gap_tolerance(slf, tolerance)?;
-        python!(py, "dascore.core.coords", "_discontinuity_frame")?.call1((
+        python!(py, "daso3._borrowed", "_discontinuity_frame")?.call1((
             Coord::seams(slf)?,
             kind,
             tolerance,
@@ -1216,7 +1216,7 @@ impl Coord {
         slf: &Bound<'py, Self>,
         tolerance: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let base = python!(slf.py(), "dascore.core.coords", "_CoordModel")?;
+        let base = python!(slf.py(), "daso3._borrowed", "_CoordModel")?;
         base.getattr("_gap_tolerance")?.call1((slf, tolerance))
     }
 
@@ -1233,7 +1233,7 @@ impl Coord {
             fields.del_item("runs")?;
         }
         fields.set_item("dims", dims.or(PyTuple::empty(py).into_any()))?;
-        python!(py, "dascore.core.coords", "_cast_summary_values")?.call1((&fields,))?;
+        python!(py, "daso3._borrowed", "_cast_summary_values")?.call1((&fields,))?;
         let dims = python!(py, "builtins", "tuple")?.call1((fields.get_item("dims")?,))?;
         fields.set_item("dims", dims)?;
         if let Some(runs) = runs {
@@ -1244,7 +1244,7 @@ impl Coord {
 
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let theirs = other.is_instance(python!(py, "dascore.core.coords", "NumericCoord")?)?;
+        let theirs = other.is_instance(python!(py, "daso3._borrowed", "NumericCoord")?)?;
         if (other.cast::<Coord>().is_ok() || theirs)
             && let Some(given) = Coord::other(other)?
         {
@@ -1259,7 +1259,7 @@ impl Coord {
                 out => Ok(obj(py, out?)?.unbind()),
             };
         }
-        let coord = other.is_instance(python!(py, "dascore.core.coords", "BaseCoord")?)?;
+        let coord = other.is_instance(python!(py, "daso3._borrowed", "BaseCoord")?)?;
         not_equal(other, coord)
     }
 
@@ -1420,10 +1420,9 @@ impl Coord {
         let py = slf.py();
         let dtype = slf.get().dtype(py)?;
         let indices = indices.filter(|i| !i.is_none());
-        if run.is_instance(python!(py, "dascore.core.coords", "Labels")?)? {
+        if run.is_instance(python!(py, "daso3._borrowed", "Labels")?)? {
             let sources = slf.get().sources(py)?;
-            let values =
-                python!(py, "dascore.core.coords", "_source")?.call1((sources, run, dtype))?;
+            let values = python!(py, "daso3._borrowed", "_source")?.call1((sources, run, dtype))?;
             return match indices {
                 Some(i) => values.get_item(i),
                 None => Ok(values),
@@ -1582,7 +1581,7 @@ pub fn base_method<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = coord.py();
     let method = py
-        .import("dascore.core.coords")?
+        .import("daso3._borrowed")?
         .getattr(class)?
         .getattr(name)?;
     let all: Vec<Bound<'py, PyAny>> = std::iter::once(coord.clone()).chain(args.iter()).collect();

@@ -47,17 +47,17 @@ fn classes(py: Python<'_>) -> PyResult<[RunClass<'_>; 3]> {
     Ok([
         (
             "grid",
-            python!(py, "dascore.core.coords", "Grid")?.clone(),
+            python!(py, "daso3._borrowed", "Grid")?.clone(),
             &GRID,
         ),
         (
             "labels",
-            python!(py, "dascore.core.coords", "Labels")?.clone(),
+            python!(py, "daso3._borrowed", "Labels")?.clone(),
             &LABELS,
         ),
         (
             "blank",
-            python!(py, "dascore.core.coords", "Blank")?.clone(),
+            python!(py, "daso3._borrowed", "Blank")?.clone(),
             &BLANK,
         ),
     ])
@@ -110,7 +110,7 @@ fn run_out<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
     let n = |x: Num| num_out(py, x);
     let (class, fields, values): (_, &[&str], Vec<Bound<'py, PyAny>>) = match run {
         Run::Exact(g) => (
-            python!(py, "dascore.core.coords", "Grid")?,
+            python!(py, "daso3._borrowed", "Grid")?,
             &GRID,
             vec![
                 int(g.origin)?,
@@ -124,7 +124,7 @@ fn run_out<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
             ],
         ),
         Run::Float(g) => (
-            python!(py, "dascore.core.coords", "Grid")?,
+            python!(py, "daso3._borrowed", "Grid")?,
             &GRID,
             vec![
                 n(g.origin)?,
@@ -138,7 +138,7 @@ fn run_out<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
             ],
         ),
         Run::Labels(w) => (
-            python!(py, "dascore.core.coords", "Labels")?,
+            python!(py, "daso3._borrowed", "Labels")?,
             &LABELS,
             vec![
                 crate::py::obj(py, w.store.id().to_string())?,
@@ -150,7 +150,7 @@ fn run_out<'py>(py: Python<'py>, run: &Run) -> PyResult<Bound<'py, PyAny>> {
         Run::Blank(b) => {
             let end = |x: Option<Num>| x.map_or_else(|| Ok(none()), n);
             (
-                python!(py, "dascore.core.coords", "Blank")?,
+                python!(py, "daso3._borrowed", "Blank")?,
                 &BLANK,
                 vec![
                     PyTuple::new(py, &b.shape)?.into_any(),
@@ -224,11 +224,11 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
     }
     let run = if run.is_instance_of::<PyDict>() {
         let class = if run.contains("id")? {
-            python!(py, "dascore.core.coords", "Labels")?
+            python!(py, "daso3._borrowed", "Labels")?
         } else if run.contains("shape")? {
-            python!(py, "dascore.core.coords", "Blank")?
+            python!(py, "daso3._borrowed", "Blank")?
         } else {
-            python!(py, "dascore.core.coords", "Grid")?
+            python!(py, "daso3._borrowed", "Grid")?
         };
         class.call((), Some(run.cast::<PyDict>()?))?
     } else {
@@ -238,7 +238,7 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
     let int = |name: &str| -> PyResult<i64> { field(name)?.extract() };
     // a run is read inside dascore's validator, which wraps its refusals
     let fail = |e: Error| to_py(py, e.validated(), None);
-    if run.is_instance(python!(py, "dascore.core.coords", "Grid")?)? {
+    if run.is_instance(python!(py, "daso3._borrowed", "Grid")?)? {
         let (den, count, k0) = (int("step_den")?, int("count")?, int("k0")?);
         if den > 0 {
             let origin: i128 = field("origin")?.call_method0("__int__")?.extract()?;
@@ -252,7 +252,7 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
         let grid = FloatGrid::new(origin, step, count, k0, parent, int("stride")?);
         return Ok(Run::Float(grid.map_err(fail)?));
     }
-    if run.is_instance(python!(py, "dascore.core.coords", "Labels")?)? {
+    if run.is_instance(python!(py, "daso3._borrowed", "Labels")?)? {
         let window = Window {
             store: sources.store(&field("id")?)?,
             count: int("count")?,
@@ -262,7 +262,7 @@ fn run_in(run: &Bound<'_, PyAny>, sources: &mut Sources<'_, '_>) -> PyResult<Run
         window.check().map_err(fail)?;
         return Ok(Run::Labels(window));
     }
-    if run.is_instance(python!(py, "dascore.core.coords", "Blank")?)? {
+    if run.is_instance(python!(py, "daso3._borrowed", "Blank")?)? {
         return Ok(Run::Blank(Blank::new(
             crate::convert::shape_in(&field("shape")?)?,
             opt_num(Some(&field("start")?))?,
@@ -282,9 +282,9 @@ pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<
     let py = runs.py();
     let one = runs.is_instance_of::<PyDict>()
         || runs.is_instance(crate::convert::numpy(py)?.getattr("ndarray")?.as_any())?
-        || runs.is_instance(python!(py, "dascore.core.coords", "Grid")?)?
-        || runs.is_instance(python!(py, "dascore.core.coords", "Labels")?)?
-        || runs.is_instance(python!(py, "dascore.core.coords", "Blank")?)?;
+        || runs.is_instance(python!(py, "daso3._borrowed", "Grid")?)?
+        || runs.is_instance(python!(py, "daso3._borrowed", "Labels")?)?
+        || runs.is_instance(python!(py, "daso3._borrowed", "Blank")?)?;
     let mut read = Sources {
         given: sources,
         read: HashMap::new(),
@@ -299,7 +299,7 @@ pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<
 /// trusted.
 pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = coord.py();
-    if coord.is_instance(python!(py, "dascore.core.coords", "CoordString")?)? {
+    if coord.is_instance(python!(py, "daso3._borrowed", "CoordString")?)? {
         let values = crate::edge::text(&coord.getattr("values")?)?;
         return Ok(Bound::new(py, StringCoord::of(&values)?)?.into_any());
     }
@@ -328,11 +328,7 @@ pub fn numeric_twin<'py>(slf: &Bound<'py, Coord>) -> PyResult<Bound<'py, PyAny>>
         ("units", crate::py::obj(py, slf.getattr("unit_str")?)?),
         ("step", slf.getattr("step")?),
     ];
-    crate::py::call_kw(
-        python!(py, "dascore.core.coords", "NumericCoord")?,
-        (),
-        &kwargs,
-    )
+    crate::py::call_kw(python!(py, "daso3._borrowed", "NumericCoord")?, (), &kwargs)
 }
 
 /// Whether a coordinate holds a grid whose origin passes an int64, which
@@ -361,7 +357,7 @@ pub fn shown_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         ("dtype", coord.getattr("dtype")?),
         ("units", crate::py::obj(py, coord.getattr("unit_str")?)?),
     ];
-    let class = python!(py, "dascore.core.coords", "NumericCoord")?;
+    let class = python!(py, "daso3._borrowed", "NumericCoord")?;
     crate::py::call_kw(class, (), &kwargs)
 }
 
@@ -369,11 +365,7 @@ pub fn shown_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 pub fn string_twin<'py>(slf: &Bound<'py, StringCoord>) -> PyResult<Bound<'py, PyAny>> {
     let py = slf.py();
     let kwargs = [("values", slf.getattr("values")?)];
-    crate::py::call_kw(
-        python!(py, "dascore.core.coords", "CoordString")?,
-        (),
-        &kwargs,
-    )
+    crate::py::call_kw(python!(py, "daso3._borrowed", "CoordString")?, (), &kwargs)
 }
 
 /// dascore's `model_copy` of a coordinate's twin, as a daso3 coordinate.

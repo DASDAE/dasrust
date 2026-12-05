@@ -67,7 +67,7 @@ fn format_of<'py>(
     if !super::switch::enabled(py)? || (format.is_truthy()? && version.is_truthy()?) {
         return Ok((format, version));
     }
-    let source = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((path,))?;
+    let source = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((path,))?;
     let Some(local) = local_file(&source)? else {
         return Ok((format, version));
     };

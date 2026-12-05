@@ -66,7 +66,7 @@ impl<'py> PyHost<'py> {
 
     fn unit(&self, dir: &Path) -> PyResult<Unit> {
         let py = self.py;
-        let check = python!(py, "dascore.io.core", "is_directory_format")?.call1((dir,));
+        let check = python!(py, "daso3._borrowed", "core_is_directory_format")?.call1((dir,));
         match check {
             Ok(answer) if answer.is_truthy()? => {}
             Ok(_) => return Ok(Unit::No),
@@ -74,10 +74,9 @@ impl<'py> PyHost<'py> {
             Err(e) if e.is_instance_of::<PyOSError>(py) => return Ok(Unit::No),
             Err(e) => return Err(e),
         }
-        let stats: (Option<i64>, Option<i64>) =
-            python!(py, "dascore.io.index.indexer", "scan_unit_stats")?
-                .call1((dir,))?
-                .extract()?;
+        let stats: (Option<i64>, Option<i64>) = python!(py, "daso3._borrowed", "scan_unit_stats")?
+            .call1((dir,))?
+            .extract()?;
         Ok(match stats {
             (Some(m), Some(s)) => Unit::Stats(m, s),
             _ => Unit::Unmeasured,
@@ -123,7 +122,7 @@ impl<'py> PyHost<'py> {
             .map(|u| path.call1((u.abs.as_os_str(),)))
             .collect::<PyResult<Vec<_>>>()?;
         let paths = PyList::new(py, paths)?;
-        let summaries = python!(py, "dascore.io.index.indexer", "_scan_with_client")?.call1((
+        let summaries = python!(py, "daso3._borrowed", "_scan_with_client")?.call1((
             &paths,
             client,
             &self.progress,
@@ -142,7 +141,7 @@ impl<'py> PyHost<'py> {
         kwargs.set_item("relative_to", text.call1((root,))?)?;
         kwargs.set_item("mtimes_ns", mtimes)?;
         kwargs.set_item("sizes_bytes", sizes)?;
-        let records = python!(py, "dascore.io.index.ingest", "summaries_to_records")?
+        let records = python!(py, "daso3._borrowed", "summaries_to_records")?
             .call((summaries,), Some(&kwargs))?;
         records.try_iter()?.map(|r| record(&r?)).collect()
     }
@@ -176,7 +175,7 @@ impl<'py> PyHost<'py> {
                 )));
             }
         };
-        python!(py, "dascore.utils.misc", "report_skipped_source")?.call1((
+        python!(py, "daso3._borrowed", "report_skipped_source")?.call1((
             msg,
             &self.on_error,
             cause,
@@ -200,7 +199,7 @@ impl Host for PyHost<'_> {
                 return Ok(());
             }
             let sequence = python!(py, "builtins", "range")?.call1((total,))?;
-            let steps = python!(py, "dascore.utils.progress", "track")?
+            let steps = python!(py, "daso3._borrowed", "track")?
                 .call1((sequence, "scan ", &self.progress, total, 20))?
                 .try_iter()?;
             crate::io::ingest::advance(&steps, 1)?;
@@ -226,7 +225,7 @@ impl Host for PyHost<'_> {
         let py = self.py;
         let out = (|| -> PyResult<Option<String>> {
             let refused = python!(py, "dascore.exceptions", "InvalidInventoryError")?;
-            match python!(py, "dascore.utils.misc", "validate_acquisition_key")?.call1((value,)) {
+            match python!(py, "daso3._borrowed", "validate_acquisition_key")?.call1((value,)) {
                 Ok(_) => Ok(None),
                 Err(e) if e.value(py).is_instance(refused)? => {
                     Ok(Some(e.value(py).str()?.extract()?))

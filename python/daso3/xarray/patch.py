@@ -7,11 +7,10 @@ from pathlib import Path
 import numpy as np
 from dascore.exceptions import PatchConversionError
 from dascore.units import get_quantity_str
-from dascore.utils.identity import operation_context
-from dascore.utils.misc import optional_import
-from dascore.xarray import patch as cf
 
 import daso3
+from daso3 import _borrowed
+from daso3._borrowed import operation_context, optional_import
 from daso3.core.coords import get_coord
 from daso3.core.patch import Patch
 
@@ -40,7 +39,7 @@ def _store_attrs(attrs) -> dict:
     """Attrs as a DataArray states them: none unset, units as CF writes them."""
     out = {key: value for key, value in dict(attrs).items() if value is not None}
     if "data_units" in out:
-        out["units"] = cf._cf_unit_str(out["data_units"])
+        out["units"] = _borrowed._cf_unit_str(out["data_units"])
         out["data_units"] = get_quantity_str(out["data_units"])
     return out
 
@@ -65,8 +64,8 @@ def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     for index in served.values():
         out = out.assign_coords(xr.Coordinates.from_xindex(index))
     for name, coord in full.items():
-        if coord.units is not None and not cf._is_temporal(coord.dtype):
-            out.coords[name].attrs["units"] = cf._cf_unit_str(coord.units)
+        if coord.units is not None and not _borrowed._is_temporal(coord.dtype):
+            out.coords[name].attrs["units"] = _borrowed._cf_unit_str(coord.units)
     return out
 
 
@@ -88,14 +87,14 @@ def _refuse_stacked(data_array):
 def _coord_from(data_array, name, coord):
     """A coordinate's dims and daso3 coordinate: one served lazily as it is."""
     units = None
-    if not cf._is_temporal(coord.dtype):
-        units = cf._cf_units(coord.attrs.get("units"), name)
+    if not _borrowed._is_temporal(coord.dtype):
+        units = _borrowed._cf_units(coord.attrs.get("units"), name)
     served = getattr(data_array.xindexes.get(name), "coordinate", None)
     if served is None:
         return coord.dims, get_coord(
             data=np.asarray(coord.values), units=units, snap=True
         )
-    if not cf._is_temporal(served.dtype):
+    if not _borrowed._is_temporal(served.dtype):
         served = served.set_units(units)
     return coord.dims, served
 
@@ -112,9 +111,9 @@ def xarray_to_patch(data_array):
         coords = {
             k: _coord_from(data_array, k, v) for k, v in data_array.coords.items()
         }
-        attrs = cf._cf_attrs(data_array.attrs, data_array.name)
+        attrs = _borrowed._cf_attrs(data_array.attrs, data_array.name)
     # dascore points its units warnings at its caller; so does daso3
-    own = tuple(str(Path(x.__file__).parent) for x in (cf.dc, daso3))
+    own = tuple(str(Path(x.__file__).parent) for x in (_borrowed.dc, daso3))
     for found in caught:
         warnings.warn(found.message, found.category, skip_file_prefixes=own)
     with operation_context():

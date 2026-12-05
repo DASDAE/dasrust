@@ -6,9 +6,8 @@ dascore imports this module through the `dascore.kernels` entry point named
 backend, and the engine then registers its kernels.
 """
 
-from dascore.backends import ArrayBackend
-
 from daso3 import _engine
+from daso3._borrowed import ArrayBackend
 
 
 class Daso3Backend(ArrayBackend):

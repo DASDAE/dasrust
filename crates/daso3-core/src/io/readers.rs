@@ -1,8 +1,8 @@
-//! The built-in dascore readers the engine stands in for: each class, and
+//! The built-in dascore readers the engine stands in for: each format version, and
 //! what the engine does for it (runs its detector, or rules it out for a
 //! file starting with the HDF5 signature and leaves it to dascore for any
 //! other). A reader is the engine's when its
-//! class is one of these and the installed dascore is the pinned commit.
+//! class belongs to dascore, names one of these, and the installed dascore is the pin.
 
 use super::detect::Detector;
 
@@ -13,11 +13,11 @@ pub enum Role {
     RuledOut,
 }
 
-/// The role of a built-in reader, by its class's qualified name.
-pub fn builtin(class: &str) -> Option<Role> {
+/// The role of a built-in reader, by its public format name and version.
+pub fn builtin(name: &str, version: &str) -> Option<Role> {
     BUILTINS
         .iter()
-        .find(|(c, _)| *c == class)
+        .find(|(key, _)| *key == (name, version))
         .map(|(_, role)| *role)
 }
 
@@ -41,87 +41,100 @@ pub fn is_pin(version: &str) -> bool {
     commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit()) && pin().starts_with(commit)
 }
 
-/// Each built-in reader's class, by its qualified name, and its role.
-const BUILTINS: &[(&str, Role)] = {
+/// Each built-in reader's public format name and version, and its role.
+const BUILTINS: &[((&str, &str), Role)] = {
     use Detector::*;
     use Role::*;
     &[
-        ("dascore.io.ai4eps.core.AI4EPSV1", Detect(Ai4eps)),
-        ("dascore.io.ap_sensing.core.APSensingV10", Detect(ApSensing)),
-        ("dascore.io.aragon.core.AragonNetCDFV1", Detect(Aragon)),
-        ("dascore.io.asdf.core.ASDFV1", Detect(Asdf)),
-        ("dascore.io.arrow.core.ArrowV1", RuledOut),
-        ("dascore.io.dasdae.core.DASDAEV1", Detect(Dasdae)),
-        ("dascore.io.dasdae.core.DASDAEV2", Detect(Dasdae)),
-        ("dascore.io.dashdf5.core.DASHDF5", Detect(Dashdf5)),
-        ("dascore.io.dasvader.core.DASVaderV1", Detect(Dasvader)),
-        ("dascore.io.febus.core.Febus1", Detect(Febus)),
-        ("dascore.io.febus.core.Febus2", Detect(Febus)),
-        ("dascore.io.febus.core.FebusBSLH5V1", Detect(FebusBsl)),
-        ("dascore.io.febus.core.FebusG1CSV1", RuledOut),
-        ("dascore.io.febus.core.FebusMTXH5V1", Detect(FebusMtx)),
-        ("dascore.io.febus.core.FebusT1V1", Detect(FebusT1)),
-        ("dascore.io.gdr.core.GDR_V1", Detect(Gdr)),
-        ("dascore.io.h5simple.core.H5Simple", Detect(H5Simple)),
-        ("dascore.io.mseed.core.MSeedV2", Detect(Mseed)),
-        ("dascore.io.mseed.core.MSeedV3", Detect(Mseed)),
-        ("dascore.io.netcdf.core.NetCDF3V1", RuledOut),
-        ("dascore.io.netcdf.core.NetCDFNoCF", Detect(NetcdfNoCf)),
-        ("dascore.io.netcdf.core.NetCDFCFV18", Detect(NetcdfCf)),
-        ("dascore.io.neubrex.core.NeubrexDASV1", Detect(NeubrexDas)),
-        ("dascore.io.neubrex.core.NeubrexRFSV1", Detect(NeubrexRfs)),
-        ("dascore.io.nokia.core.NokiaOFDRV1", RuledOut),
-        ("dascore.io.nokia.core.NokiaOFDRH5V1", Detect(NokiaH5)),
-        ("dascore.io.odh4.core.ODH4V1", Detect(Odh4)),
-        ("dascore.io.optodas.core.OptoDASV10", Detect(OptoDas)),
-        ("dascore.io.optodas.core.OptoDASV11", Detect(OptoDas)),
-        ("dascore.io.optodas.core.OptoDASV7", Detect(OptoDas)),
-        ("dascore.io.optodas.core.OptoDASV8", Detect(OptoDas)),
-        ("dascore.io.optodas.core.OptoDASV9", Detect(OptoDas)),
-        ("dascore.io.pickle.core.PickleIO", RuledOut),
-        ("dascore.io.prodml.core.ProdMLV2_0", Detect(Prodml)),
-        ("dascore.io.prodml.core.ProdMLV2_1", Detect(Prodml)),
-        ("dascore.io.prodml.core.ProdMLFlatV1", Detect(ProdmlFlat)),
-        ("dascore.io.puniu.core.PuniuV1", Detect(Puniu)),
-        ("dascore.io.rsf.core.RSFV1", RuledOut),
-        ("dascore.io.sac.core.SacV6", Detect(Sac)),
-        ("dascore.io.sac.core.SacV7", Detect(Sac)),
-        ("dascore.io.segy.core.SegyV0_0", Detect(Segy)),
-        ("dascore.io.segy.core.SegyV0_100", Detect(Segy)),
-        ("dascore.io.segy.core.SegyV1_0", Detect(Segy)),
-        ("dascore.io.segy.core.SegyV2_0", Detect(Segy)),
-        ("dascore.io.segy.core.SegyV2_1", Detect(Segy)),
-        ("dascore.io.sentek.core.SentekV5", RuledOut),
-        ("dascore.io.silixah5.core.SilixaH5V1", Detect(SilixaH5)),
-        ("dascore.io.silixah5.core.SilixaH5V2", Detect(SilixaCarina)),
-        ("dascore.io.silixah5.core.SilixaH5V3", Detect(SilixaIdas2)),
-        ("dascore.io.sintela.core.SintelaBinaryV3", RuledOut),
-        ("dascore.io.sintela.core.SintelaProtobufV1", RuledOut),
-        ("dascore.io.sr4731.core.SR4731V200", RuledOut),
-        ("dascore.io.tdms.core.TDMSFormatterV4713", Detect(Tdms)),
-        (
-            "dascore.io.terra15.core.Terra15FormatterV4",
-            Detect(Terra15),
-        ),
-        (
-            "dascore.io.terra15.core.Terra15FormatterV5",
-            Detect(Terra15),
-        ),
-        (
-            "dascore.io.terra15.core.Terra15FormatterV6",
-            Detect(Terra15),
-        ),
-        ("dascore.io.uptech.core.UptechH5V1", Detect(Uptech)),
-        ("dascore.io.wav.core.WavIO", RuledOut),
-        ("dascore.io.witsml.core.WITSMLV1400", RuledOut),
-        ("dascore.io.witsml.core.WITSMLV1411", RuledOut),
-        ("dascore.io.xdas.core.XdasV1", Detect(Xdas)),
+        (("AI4EPS", "1"), Detect(Ai4eps)),
+        (("APSensing", "10"), Detect(ApSensing)),
+        (("ARAGON_NETCDF", "1"), Detect(Aragon)),
+        (("ASDF", "1.0"), Detect(Asdf)),
+        (("DASARROW", "1"), RuledOut),
+        (("DASDAE", "1"), Detect(Dasdae)),
+        (("DASDAE", "2"), Detect(Dasdae)),
+        (("DASHDF5", "1.0"), Detect(Dashdf5)),
+        (("DASVader", "1"), Detect(Dasvader)),
+        (("febus", "1"), Detect(Febus)),
+        (("febus", "2"), Detect(Febus)),
+        (("febus_bsl_h5", "1"), Detect(FebusBsl)),
+        (("febus_g1_csv", "1"), RuledOut),
+        (("febus_mtx_h5", "1"), Detect(FebusMtx)),
+        (("FEBUS_T1", "1"), Detect(FebusT1)),
+        (("GDR_DAS", "1"), Detect(Gdr)),
+        (("H5Simple", "1"), Detect(H5Simple)),
+        (("MSEED", "2"), Detect(Mseed)),
+        (("MSEED", "3"), Detect(Mseed)),
+        (("NETCDF3", "1"), RuledOut),
+        (("NETCDF_CF", "0"), Detect(NetcdfNoCf)),
+        (("NETCDF_CF", "1.8"), Detect(NetcdfCf)),
+        (("NeubrexDAS", "1"), Detect(NeubrexDas)),
+        (("NeubrexRFS", "1"), Detect(NeubrexRfs)),
+        (("NokiaOFDR", "1"), RuledOut),
+        (("NokiaOFDRH5", "1"), Detect(NokiaH5)),
+        (("ODH4", "1"), Detect(Odh4)),
+        (("OptoDAS", "10"), Detect(OptoDas)),
+        (("OptoDAS", "11"), Detect(OptoDas)),
+        (("OptoDAS", "7"), Detect(OptoDas)),
+        (("OptoDAS", "8"), Detect(OptoDas)),
+        (("OptoDAS", "9"), Detect(OptoDas)),
+        (("PICKLE", ""), RuledOut),
+        (("PRODML", "2.0"), Detect(Prodml)),
+        (("PRODML", "2.1"), Detect(Prodml)),
+        (("PRODML_FLAT", "1"), Detect(ProdmlFlat)),
+        (("PUNIU", "1"), Detect(Puniu)),
+        (("rsf", "1"), RuledOut),
+        (("SAC", "6"), Detect(Sac)),
+        (("SAC", "7"), Detect(Sac)),
+        (("segy", "0.0"), Detect(Segy)),
+        (("segy", "0.100"), Detect(Segy)),
+        (("segy", "1.0"), Detect(Segy)),
+        (("segy", "2.0"), Detect(Segy)),
+        (("segy", "2.1"), Detect(Segy)),
+        (("sentek", "5"), RuledOut),
+        (("Silixa_H5", "1"), Detect(SilixaH5)),
+        (("Silixa_H5", "2"), Detect(SilixaCarina)),
+        (("Silixa_H5", "3"), Detect(SilixaIdas2)),
+        (("Sintela_Binary", "3"), RuledOut),
+        (("Sintela_Protobuf", "1"), RuledOut),
+        (("SR4731", "200"), RuledOut),
+        (("TDMS", "4713"), Detect(Tdms)),
+        (("TERRA15", "4"), Detect(Terra15)),
+        (("TERRA15", "5"), Detect(Terra15)),
+        (("TERRA15", "6"), Detect(Terra15)),
+        (("Uptech_H5", "1"), Detect(Uptech)),
+        (("WAV", ""), RuledOut),
+        (("WITSML", "1.4.0.0"), RuledOut),
+        (("WITSML", "1.4.1.1"), RuledOut),
+        (("XDAS", "1"), Detect(Xdas)),
     ]
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reader_keys_are_names_and_versions() {
+        assert_eq!(builtin("DASDAE", "2"), Some(Role::Detect(Detector::Dasdae)));
+        assert_eq!(
+            builtin("Silixa_H5", "1"),
+            Some(Role::Detect(Detector::SilixaH5))
+        );
+        assert_eq!(
+            builtin("Silixa_H5", "2"),
+            Some(Role::Detect(Detector::SilixaCarina))
+        );
+        assert_eq!(builtin("WAV", ""), Some(Role::RuledOut));
+        assert_eq!(builtin("DASDAE", "3"), None);
+        assert_eq!(builtin("UNKNOWN", "2"), None);
+    }
+
+    #[test]
+    fn reader_keys_are_unique() {
+        let keys: std::collections::HashSet<_> = BUILTINS.iter().map(|(key, _)| key).collect();
+        assert_eq!(keys.len(), BUILTINS.len());
+    }
 
     #[test]
     fn the_pin_is_a_commit() {

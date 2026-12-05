@@ -177,5 +177,5 @@ pub fn source<'py>(
         source.set_item("mtime_ns", stat.mtime_ns)?;
         source.set_item("size_bytes", stat.size)?;
     }
-    python!(py, "dascore.core.source", "ArraySource")?.call((), Some(&source))
+    python!(py, "dascore.io", "ArraySource")?.call((), Some(&source))
 }

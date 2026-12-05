@@ -182,7 +182,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype_of(&data)?.name(),
             attrs: Payload {
-                class: ("dascore.io.gdr.core", "GDRPatchAttrs"),
+                class: ("daso3._borrowed", "GDRPatchAttrs"),
                 make: Make::FromDict,
                 fields: Fields::default(),
                 known: false,

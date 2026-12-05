@@ -35,7 +35,7 @@ pub struct Manager {
 }
 
 fn frozen<'py>(dict: Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-    python!(dict.py(), "dascore.utils.mapping", "FrozenDict")?.call1((dict,))
+    python!(dict.py(), "daso3._borrowed", "FrozenDict")?.call1((dict,))
 }
 
 fn pairs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<(String, String)>> {
@@ -52,7 +52,7 @@ fn kwargs_or<'py>(py: Python<'py>, kwargs: Option<&Bound<'py, PyDict>>) -> Bound
 
 /// `array[key]` along the union of the keys (`_apply_union_indexers`).
 fn indexed<'py>(key: &Bound<'py, PyAny>, array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    python!(key.py(), "dascore.utils.misc", "_apply_union_indexers")?.call1((key, array))
+    python!(key.py(), "daso3._borrowed", "_apply_union_indexers")?.call1((key, array))
 }
 
 /// A mapping's `(name, coordinate)` items, each a daso3 coordinate (a
@@ -256,7 +256,7 @@ impl Manager {
                 }
             }
         }
-        let positional = python!(py, "dascore.utils.indexing", "positional_indexer")?;
+        let positional = python!(py, "daso3._borrowed", "positional_indexer")?;
         let mut keys = vec![];
         for (dim, value) in raw {
             let size = Manager::length(slf, &dim)?;
@@ -287,7 +287,7 @@ impl Manager {
         };
         let original = slf.get().inner.clone();
         let sizes = Manager::call(slf, &[], |cm| cm.shape())?;
-        let compose = python!(py, "dascore.utils.indexing", "compose_indexers")?;
+        let compose = python!(py, "daso3._borrowed", "compose_indexers")?;
         let all = slice_all(py)?;
         let limit = max_index_runs(py)?;
         let (mut cm, mut array) = (slf.clone(), array);
@@ -405,7 +405,7 @@ impl Manager {
             ("coord_map", frozen(coords)?),
             ("dim_map", this.dim_map(py)?.into_bound(py)),
         ];
-        let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
+        let class = python!(py, "dascore", "CoordManager")?;
         crate::py::call_kw(&class.getattr("model_construct")?, (), &kwargs)
     }
 }
@@ -890,7 +890,7 @@ impl Manager {
         indexers_kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
         let py = slf.py();
-        let get = python!(py, "dascore.utils.indexing", "get_indexers")?;
+        let get = python!(py, "daso3._borrowed", "get_indexers")?;
         let requested = get.call1((
             indexers,
             kwargs_or(py, indexers_kwargs),
@@ -1220,7 +1220,7 @@ impl Manager {
         if let Ok(manager) = obj.cast::<Manager>() {
             return Ok(manager.clone().unbind());
         }
-        let class = python!(py, "dascore.core.coordmanager", "CoordManager")?;
+        let class = python!(py, "dascore", "CoordManager")?;
         let theirs = class.call_method("model_validate", (obj,), kwargs)?;
         get_coord_manager(py, Some(theirs), None, None)
     }
@@ -1334,7 +1334,7 @@ fn manager_of<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Mana
         return Ok(Some(cm.clone()));
     }
     let py = value.py();
-    if !value.is_instance(python!(py, "dascore.core.interfaces", "BaseCoordManager")?)? {
+    if !value.is_instance(python!(py, "daso3._borrowed", "BaseCoordManager")?)? {
         return Ok(None);
     }
     let names = ["dims", "coord_map", "dim_map", "scalar"];

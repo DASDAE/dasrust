@@ -79,7 +79,7 @@ pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     out.setattr(pyo3::intern!(py, "_instance_id"), id)?;
     out.setattr(pyo3::intern!(py, "_backend"), py.None())?;
     // inside an operation, so the attrs are taken to describe the array
-    let context = python!(py, "dascore.utils.identity", "operation_context")?.call0()?;
+    let context = python!(py, "daso3._borrowed", "operation_context")?.call0()?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("data", view)?;
     let out = within(&context, |_| out.call_method("update", (), Some(&kwargs)))?;
@@ -105,7 +105,7 @@ pub fn on_daso3_again<'py>(out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>
     if !out.is_instance(python!(py, "dascore", "Patch")?)? {
         return Ok(out);
     }
-    let backend = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    let backend = python!(py, "daso3._borrowed", "get_backend")?.call1(("daso3",))?;
     crate::spool::backend::on(out, &backend)
 }
 
@@ -297,6 +297,6 @@ pub fn write<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = path.py();
     let given = as_numpy(patch_or_spool)?;
-    let write = python!(py, "dascore.io.core", "write")?;
+    let write = python!(py, "dascore", "write")?;
     write.call((given, path, file_format, file_version), kwargs)
 }

@@ -136,7 +136,7 @@ pub const CONSTANTS: &[(&str, Constant)] = &[
     ),
 ];
 
-const UTILS: &str = "dascore.io.prodml.utils";
+const UTILS: &str = "daso3._borrowed";
 
 /// One data node (`_ProdMLNodeInfo`).
 struct Node {

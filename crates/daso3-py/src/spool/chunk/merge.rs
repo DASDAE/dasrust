@@ -36,14 +36,14 @@ pub(super) fn merge<'py>(
     let prepared = joined_preparation(preparing)?;
     let coords: Vec<Bound<'py, PyAny>> = prepared.getattr("coords")?.extract()?;
     let attrs = prepared.getattr("attrs")?;
-    let split = python!(py, "dascore.utils.patch", "_split_coord_merge_kwargs")?
+    let split = python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?
         .call1((planned.merge_py(py)?,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
     let coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
-    python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
+    python!(py, "daso3._borrowed", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
     python!(py, "daso3.core._assembly", "finish_merge")?.call1((
         dim,
         prepared,
@@ -68,7 +68,7 @@ pub fn merged_coord<'py>(
         .iter()
         .map(|c| c.getattr("coord_map")?.get_item(dim))
         .collect::<PyResult<_>>()?;
-    let merge = python!(py, "dascore.utils.coordmanager", "merge_coord_managers")?;
+    let merge = python!(py, "daso3._borrowed", "merge_coord_managers")?;
     let kwargs = kwargs.copy()?;
     kwargs.set_item("dim", dim)?;
     match python!(py, "daso3._engine", "concat_coords")?.call1(PyTuple::new(py, &members)?) {
@@ -112,7 +112,7 @@ pub fn spool_concatenate<'py>(
         )));
     }
     let conflict = conflict.or(PyString::new(py, "raise").into_any());
-    python!(py, "dascore.utils.attrs", "validate_conflict")?.call1((&conflict,))?;
+    python!(py, "daso3._borrowed", "validate_conflict")?.call1((&conflict,))?;
     let (name, value) = kwargs.iter().next().expect("one keyword");
     let name: String = name.extract()?;
     let value = if value.is(py.Ellipsis()) {
@@ -233,7 +233,7 @@ pub(super) fn concatenated<'py>(
         plan.conflict.name(),
     ))?;
     let prepared = joined_preparation(preparing)?;
-    python!(py, "dascore.utils.attrs", "warn_if_histories_differ")?
+    python!(py, "daso3._borrowed", "warn_if_histories_differ")?
         .call1((prepared.getattr("members")?, "Concatenating"))?;
     python!(py, "daso3.core._assembly", "finish_concatenated")?.call1((prepared,))
 }
@@ -321,28 +321,28 @@ fn join<'py>(
     }
     // another library's arrays are cast and joined there, as dascore's
     // join takes them; daso3's are read, as dascore's lazy arrays load
-    let is_foreign = python!(py, "dascore.utils.array_api", "is_foreign")?;
+    let is_foreign = python!(py, "daso3._borrowed", "is_foreign")?;
     let mut foreign = vec![];
     for d in &data {
         let ours = d.is_instance_of::<crate::array::Array>() || d.is_instance(lazy)?;
         foreign.push(!ours && is_foreign.call1((d,))?.is_truthy()?);
     }
     let joined = |arrays: &[Bound<'py, PyAny>]| match foreign.contains(&true) {
-        true => python!(py, "dascore.lazy.array", "join")?.call1((PyList::new(py, arrays)?, axis)),
+        true => python!(py, "daso3._borrowed", "join")?.call1((PyList::new(py, arrays)?, axis)),
         false => np
             .getattr("concatenate")?
             .call1((PyList::new(py, arrays)?, axis)),
     };
     if streamed && mixed {
         let (dtype, casts) = super::indexed::cast_chain(py, dtypes)?;
-        let on_library = python!(py, "dascore.lazy.array", "cast_on_library")?;
+        let on_library = python!(py, "daso3._borrowed", "cast_on_library")?;
         let mut cast = vec![];
         for ((d, via), &elsewhere) in data.iter().zip(casts.try_iter()?).zip(&foreign) {
             let (mut array, via) = (d.clone(), via?);
             if !elsewhere {
                 array = np.getattr("asarray")?.call1((d,))?;
             } else {
-                let loaded_to = python!(py, "dascore.utils.patch_assembly", "_loaded_to")?;
+                let loaded_to = python!(py, "daso3._borrowed", "_loaded_to")?;
                 cast.push(loaded_to.call1((array, &dtype, via))?);
                 continue;
             }

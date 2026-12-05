@@ -127,7 +127,7 @@ fn delegated<'py>(
         let kwargs = PyDict::new(py);
         kwargs.set_item("mtimes_ns", mtimes)?;
         kwargs.set_item("sizes_bytes", sizes)?;
-        let found = python!(py, "dascore.io.index.ingest", "summaries_to_records")?
+        let found = python!(py, "daso3._borrowed", "summaries_to_records")?
             .call((summaries,), Some(&kwargs))?;
         for r in found.try_iter()? {
             let r = record(&r?)?;
@@ -158,7 +158,7 @@ pub fn file_record(
     let Some(file) = open(py, local) else {
         return Ok(None);
     };
-    let reload = python!(py, "dascore.io.core", "_get_reloadable_source_path")?.call1((path,))?;
+    let reload = python!(py, "daso3._borrowed", "_get_reloadable_source_path")?.call1((path,))?;
     let shown: String = python!(py, "builtins", "str")?
         .call1((reload,))?
         .extract()?;
@@ -724,11 +724,7 @@ fn typed_value<'py>(py: Python<'py>, a: &Attr) -> PyResult<Bound<'py, PyAny>> {
         AttrValue::Bool(b) => pyo3::types::PyBool::new(py, *b).to_owned().into_any(),
         AttrValue::Ticks(t) => t.into_pyobject(py)?.into_any(),
     };
-    python!(py, "dascore.io.index.ingest", "TypedValue")?.call1((
-        a.kind.name(),
-        value,
-        a.units.as_deref(),
-    ))
+    python!(py, "daso3._borrowed", "TypedValue")?.call1((a.kind.name(), value, a.units.as_deref()))
 }
 
 /// Each source's path relative to the root, its hive attrs over the
@@ -737,8 +733,8 @@ fn typed_value<'py>(py: Python<'py>, a: &Attr) -> PyResult<Bound<'py, PyAny>> {
 /// name no `key=value` pair states none, asked of nobody.
 fn relative(py: Python<'_>, root: &Path, records: &mut [Record]) -> PyResult<()> {
     let prefix = posix(root).trim_end_matches('/').to_string();
-    let hive = python!(py, "dascore.io.index.ingest", "hive_path_attrs")?;
-    let differs = python!(py, "dascore.io.index.ingest", "_states_something_else")?;
+    let hive = python!(py, "daso3._borrowed", "hive_path_attrs")?;
+    let differs = python!(py, "daso3._borrowed", "_states_something_else")?;
     let mut overridden: Vec<(String, String)> = vec![];
     for record in records.iter_mut() {
         let path = record.path.clone();

@@ -78,7 +78,7 @@ impl Cache {
         if let Some(found) = self.parses.get(text) {
             return Ok(*found);
         }
-        let kept = !python!(py, "dascore.io.utils", "parse_units")?
+        let kept = !python!(py, "daso3._borrowed", "parse_units")?
             .call1((text,))?
             .is_none();
         self.parses.insert(text.to_string(), kept);
@@ -102,9 +102,9 @@ impl Cache {
             return Ok(cls.bind(py).clone());
         }
         let kwargs = PyDict::new(py);
-        kwargs.set_item("default", python!(py, "dascore.core.attrs", "PatchAttrs")?)?;
-        let cls = python!(py, "dascore.models.registry", "resolve_tagged_model")?
-            .call((tag,), Some(&kwargs))?;
+        kwargs.set_item("default", python!(py, "dascore", "PatchAttrs")?)?;
+        let cls =
+            python!(py, "daso3._borrowed", "resolve_tagged_model")?.call((tag,), Some(&kwargs))?;
         self.tags.insert(key, cls.clone().unbind());
         Ok(cls)
     }
@@ -115,7 +115,7 @@ impl Cache {
         if let Some((_, names)) = self.names.iter().find(|(c, _)| c.is(cls)) {
             return Ok(names.bind(py).clone());
         }
-        let names = python!(py, "dascore.io.utils", "get_attr_names")?.call1((cls,))?;
+        let names = python!(py, "daso3._borrowed", "get_attr_names")?.call1((cls,))?;
         self.names
             .push((cls.clone().unbind(), names.clone().unbind()));
         Ok(names)
@@ -158,7 +158,7 @@ impl Cache {
             let ((), warned) = holding(py, || {
                 let kwargs = PyDict::new(py);
                 kwargs.set_item("from_units", then.from)?;
-                python!(py, "dascore.io.utils", "convert_attr_units")?
+                python!(py, "daso3._borrowed", "convert_attr_units")?
                     .call((&alone, then.name, then.to), Some(&kwargs))?;
                 Ok(())
             })?;
@@ -429,7 +429,7 @@ fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<
 
 /// The `ArraySource` a reader names a patch's data with.
 fn source<'py>(py: Python<'py>, file: &File, named: &Named) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let class = python!(py, "dascore.core.source", "ArraySource")?;
+    let class = python!(py, "dascore.io", "ArraySource")?;
     let kwargs = PyDict::new(py);
     match named {
         Named::Nothing => return Ok(None),
@@ -517,7 +517,7 @@ fn kernel_made<'py>(
         };
         if drops_unheld {
             let (dropped, warned) = holding(py, || {
-                let drop = python!(py, "dascore.core.attrs", "drop_unheld_attrs")?;
+                let drop = python!(py, "daso3._borrowed", "drop_unheld_attrs")?;
                 Ok(drop.call1((&shared,))?.cast_into::<PyDict>()?)
             })?;
             shared = dropped;
@@ -553,7 +553,7 @@ fn kernel_made<'py>(
             }
             let (module, name) = patch.attrs.class;
             let class = match patch.attrs.make {
-                Make::Dict => python!(py, "dascore.core.attrs", "PatchAttrs")?.clone(),
+                Make::Dict => python!(py, "dascore", "PatchAttrs")?.clone(),
                 _ => py.import(module)?.getattr(name)?,
             };
             let payload = if patch.attrs.known {
@@ -660,9 +660,9 @@ fn attr_value<'py>(
     let Some(v) = value_out(py, value)? else {
         return Ok(None);
     };
-    let v = python!(py, "dascore.utils.misc", "unbyte")?.call1((v,))?;
+    let v = python!(py, "daso3._borrowed", "unbyte")?.call1((v,))?;
     Ok(Some(if unpacked {
-        python!(py, "dascore.utils.misc", "_maybe_unpack")?.call1((v,))?
+        python!(py, "daso3._borrowed", "_maybe_unpack")?.call1((v,))?
     } else {
         v
     }))
@@ -780,7 +780,7 @@ fn dasdae_value<'py>(
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("legacy", false)?;
-    let decode = python!(py, "dascore.io.dasdae.utils", "_decode_attr_value")?;
+    let decode = python!(py, "daso3._borrowed", "_decode_attr_value")?;
     let Some(mut decoded) = passed(py, decode.call((&attrs, key, v), Some(&kwargs)))? else {
         return Ok(None);
     };
@@ -790,6 +790,6 @@ fn dasdae_value<'py>(
     }
     passed(
         py,
-        python!(py, "dascore.utils.misc", "unbyte")?.call1((decoded,)),
+        python!(py, "daso3._borrowed", "unbyte")?.call1((decoded,)),
     )
 }

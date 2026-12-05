@@ -169,7 +169,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: dtype.clone(),
             attrs: Payload {
-                class: ("dascore.io.nokia.core", "NokiaOFDRPatchAttrs"),
+                class: ("daso3._borrowed", "NokiaOFDRPatchAttrs"),
                 make: Make::FromDict,
                 fields: Fields::default(),
                 known: false,

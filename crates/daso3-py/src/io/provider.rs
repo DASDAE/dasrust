@@ -35,8 +35,7 @@ type Opened = (Py<PyAny>, Option<PathBuf>, Option<Arc<File>>);
 fn path_of(manager: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     let py = manager.py();
     let source = manager.getattr("source")?;
-    let source =
-        python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((source,))?;
+    let source = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((source,))?;
     local_file(&source)
 }
 
@@ -255,7 +254,7 @@ fn readers(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         let format = wrap_pyfunction!(reader_format, py)?;
         let prepare = wrap_pyfunction!(reader_prepare, py)?;
         let reads = wrap_pyfunction!(reader_reads, py)?;
-        Ok(python!(py, "dascore.core.provider", "Readers")?
+        Ok(python!(py, "daso3._borrowed", "Readers")?
             .call1((format, prepare, reads))?
             .unbind())
     })?;
@@ -268,7 +267,7 @@ pub fn natively<'py, T>(py: Python<'py>, body: impl FnOnce() -> PyResult<T>) -> 
     if !switch::enabled(py)? {
         return body();
     }
-    let context = python!(py, "dascore.core.provider", "reading_with")?.call1((readers(py)?,))?;
+    let context = python!(py, "daso3._borrowed", "reading_with")?.call1((readers(py)?,))?;
     let out = crate::py::within(&context, |_| body());
     // nothing is held past the reads asked of it
     let (opened, orders) = (locked(&OPENED).take(), locked(&ORDERS).take());

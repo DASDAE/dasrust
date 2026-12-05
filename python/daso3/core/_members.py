@@ -1,17 +1,19 @@
 """Prepare patch members with the instructions already resolved by their plan."""
 
 import numpy as np
-from dascore.core._spool_inventory import _fully_open
 from dascore.exceptions import MissingPatchError
-from dascore.proc.units import convert_units
 from dascore.units import get_quantity
-from dascore.utils.attrs import _is_missing
-from dascore.utils.identity import operation_context
-from dascore.utils.misc import suppress_warnings
-from dascore.utils.patch import _split_coord_merge_kwargs
-from dascore.utils.patch_assembly import _regridded, on_stretch_grid
 
-from daso3 import _engine
+from daso3 import _borrowed, _engine
+from daso3._borrowed import (
+    _fully_open,
+    _is_missing,
+    _regridded,
+    _split_coord_merge_kwargs,
+    on_stretch_grid,
+    operation_context,
+    suppress_warnings,
+)
 from daso3.core._assembly import merged_coord
 from daso3.core.patch import Patch
 
@@ -141,7 +143,7 @@ def _convert_coord(patch, dim, units):
         return patch
     current = _coord_units(patch, dim)
     if current is not None and not get_quantity(current) == get_quantity(units):
-        return convert_units.raw_function(patch, **{dim: units})
+        return _borrowed.convert_units_raw_function(patch, **{dim: units})
     return patch
 
 

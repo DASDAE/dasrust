@@ -98,7 +98,7 @@ pub fn read_coords<'py>(
     let Some(coords) = coords else {
         return Ok(None);
     };
-    let select = python!(py, "dascore.utils.explicit_ranges", "_select_manager")?;
+    let select = python!(py, "daso3._borrowed", "_select_manager")?;
     select.call1((coords, s.residuals_py(py)?)).map(Some)
 }
 

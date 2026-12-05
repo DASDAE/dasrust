@@ -130,7 +130,7 @@ fn cut<'py>(
     kwargs.set_item("indexer", &index)?;
     kwargs.set_item("relative", false)?;
     kwargs.set_item("samples", false)?;
-    let attrs = python!(py, "dascore.io.core", "_selected_read_attrs")?
+    let attrs = python!(py, "daso3._borrowed", "_selected_read_attrs")?
         .call((attrs, source, &after, queries), Some(&kwargs))?;
     Ok(Some([kept, attrs, after]))
 }
@@ -198,7 +198,7 @@ fn read<'py>(
         io.getattr("version")?.extract()?,
     );
     let reader = (name.as_str(), version.as_str());
-    let ids_kept = python!(py, "dascore.utils.identity", "ids_enabled")?
+    let ids_kept = python!(py, "daso3._borrowed", "ids_enabled")?
         .call0()?
         .is_truthy()?;
     let stated = stamp::Stated::of(&attrs)?;

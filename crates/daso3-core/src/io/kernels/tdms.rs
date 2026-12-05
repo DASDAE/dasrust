@@ -443,7 +443,7 @@ fn found(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
             coords,
             dtype: info.dtype.to_string(),
             attrs: Payload {
-                class: ("dascore.core.attrs", "PatchAttrs"),
+                class: ("dascore", "PatchAttrs"),
                 make: Make::FromDict,
                 fields: fields(&info, ctx)?,
                 known: false,

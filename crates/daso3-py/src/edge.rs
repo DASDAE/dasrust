@@ -48,7 +48,7 @@ pub fn dtype<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny
 /// Text labels as dascore normalizes them, unicode.
 pub fn text<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = values.py();
-    let coerce = python!(py, "dascore.utils.array", "_coerce_text_array")?;
+    let coerce = python!(py, "daso3._borrowed", "_coerce_text_array")?;
     coerce
         .call1((values,))
         .map_err(|e| match e.is_instance_of::<PyValueError>(py) {
@@ -82,7 +82,7 @@ pub fn labels<'py>(
     if !array || (unsnapped && zero_d) {
         data = np.getattr("atleast_1d")?.call1((&data,))?;
     }
-    let coercible = python!(py, "dascore.utils.array", "_is_text_coercible_array")?;
+    let coercible = python!(py, "daso3._borrowed", "_is_text_coercible_array")?;
     if coercible.call1((&data,))?.is_truthy()? {
         return text(&data);
     }
@@ -97,7 +97,7 @@ pub fn compatible<'py>(
     if value.is_none() {
         return Ok(value.clone());
     }
-    python!(value.py(), "dascore.core.coords", "get_compatible_values")?
+    python!(value.py(), "daso3._borrowed", "get_compatible_values")?
         .call1((value, coord.getattr("dtype")?))
 }
 
@@ -122,7 +122,7 @@ pub fn changed<'py>(
     kwargs: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = coord.py();
-    let close = python!(py, "dascore.utils.misc", "all_close")?;
+    let close = python!(py, "daso3._borrowed", "all_close")?;
     let out = PyDict::new(py);
     for (key, value) in kwargs.iter() {
         let name: String = key.extract()?;
@@ -151,7 +151,7 @@ pub fn bound<'py>(
     let mut value = value.clone();
     if value.hasattr("units")? {
         let (magnitude, unit) = (value.getattr("magnitude")?, value.getattr("units")?);
-        if unit.eq(python!(py, "dascore.units", "percent")?)? {
+        if unit.eq(python!(py, "daso3._borrowed", "percent")?)? {
             return Ok(PyTuple::new(py, [obj(py, "%")?, magnitude])?.into_any());
         }
         let convert = python!(py, "dascore.units", "convert_units")?;
@@ -169,7 +169,7 @@ pub fn bound<'py>(
     if relative {
         // a numpy duration meets labels in years or months as it is
         let dtype = coord.getattr("dtype")?;
-        let kept = python!(py, "dascore.core.coords", "_calendar_time")?
+        let kept = python!(py, "daso3._borrowed", "_calendar_time")?
             .call1((&value, &dtype, "m"))?
             .is_truthy()?;
         if time_like(&dtype)? && !kept {
@@ -177,8 +177,7 @@ pub fn bound<'py>(
         }
         return Ok(value);
     }
-    python!(py, "dascore.core.coords", "get_compatible_values")?
-        .call1((value, coord.getattr("dtype")?))
+    python!(py, "daso3._borrowed", "get_compatible_values")?.call1((value, coord.getattr("dtype")?))
 }
 
 /// A select argument as the engine reads it: an array (values in the
@@ -209,10 +208,10 @@ pub fn selection<'py>(
             .call1((coord.getattr("values")?, values));
     }
     if samples && !blank {
-        python!(py, "dascore.utils.misc", "_validate_sample_values")?.call1((args,))?;
-        return python!(py, "dascore.utils.misc", "_to_slice")?.call1((args,));
+        python!(py, "daso3._borrowed", "_validate_sample_values")?.call1((args,))?;
+        return python!(py, "daso3._borrowed", "_to_slice")?.call1((args,));
     }
-    let pair = python!(py, "dascore.utils.misc", "sanitize_range_param")?.call1((args,))?;
+    let pair = python!(py, "daso3._borrowed", "sanitize_range_param")?.call1((args,))?;
     let read = relative && !blank;
     let ends = [
         bound(coord, &pair.get_item(0)?, read)?,
@@ -267,7 +266,7 @@ pub fn reduced<'py>(
     let func = if dim_reduce.is_callable() {
         Some(dim_reduce.clone())
     } else {
-        python!(py, "dascore.constants", "_AGG_FUNCS")?
+        python!(py, "daso3._borrowed", "_AGG_FUNCS")?
             .call_method1("get", (dim_reduce,))
             .ok()
             .filter(|f| !f.is_none())
@@ -278,7 +277,7 @@ pub fn reduced<'py>(
     };
     let values = coord.getattr("values")?;
     let out = if time_like(&values)? {
-        python!(py, "dascore.core.coords", "_reduce_time_like")?.call1((func, values))?
+        python!(py, "daso3._borrowed", "_reduce_time_like")?.call1((func, values))?
     } else {
         func.call1((values,))?
     };

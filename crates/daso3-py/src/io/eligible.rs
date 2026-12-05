@@ -63,16 +63,18 @@ fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
     }
     let module: String = cls.getattr("__module__")?.extract()?;
     let name: String = cls.getattr("__qualname__")?.extract()?;
-    let qualified = format!("{module}.{name}");
-    let found = match readers::builtin(&qualified) {
-        Some(role) => {
-            let defined = python!(cls.py(), "sys", "modules")?
-                .get_item(&module)
-                .and_then(|m| m.getattr(&name));
-            defined.is_ok_and(|d| d.is(cls)).then_some(role)
-        }
-        None => None,
-    };
+    let format: String = cls.getattr("name")?.extract()?;
+    let version: String = cls.getattr("version")?.extract()?;
+    let found =
+        match readers::builtin(&format, &version).filter(|_| module.starts_with("dascore.io.")) {
+            Some(role) => {
+                let defined = python!(cls.py(), "sys", "modules")?
+                    .get_item(&module)
+                    .and_then(|m| m.getattr(&name));
+                defined.is_ok_and(|d| d.is(cls)).then_some(role)
+            }
+            None => None,
+        };
     locked(&ROLES).push(Met {
         class: cls.clone().unbind(),
         role: found,
@@ -83,5 +85,5 @@ fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
 /// The snap a reader reads with unless told otherwise, as dascore's
 /// `_default_snap` finds it from the metadata method the class holds.
 pub fn default_snap<'py>(io: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    python!(io.py(), "dascore.io.core", "_default_snap")?.call1((io.get_type(),))
+    python!(io.py(), "daso3._borrowed", "_default_snap")?.call1((io.get_type(),))
 }

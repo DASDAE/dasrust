@@ -140,7 +140,7 @@ pub fn update(
     known: &mut Known,
 ) -> PyResult<Update> {
     let py = kwargs.py();
-    let matches = python!(py, "dascore.utils.misc", "_matches_prefix_suffix")?;
+    let matches = python!(py, "daso3._borrowed", "_matches_prefix_suffix")?;
     let limits_of = PyTuple::new(py, ["step", "min", "max"])?;
     // the keys in the order Python's set gives them, as dascore reads them
     let mut keys = vec![];

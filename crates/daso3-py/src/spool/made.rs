@@ -200,8 +200,8 @@ pub(super) fn attr_columns(py: Python<'_>, rel: &Relation) -> PyResult<Vec<usize
         None => {
             let mut names = vec![];
             for set in [
-                python!(py, "dascore.utils.patch_assembly", "_SOURCE_COLUMNS")?,
-                python!(py, "dascore.io.index.schema", "RESERVED_ATTR_COLUMNS")?,
+                python!(py, "daso3._borrowed", "_SOURCE_COLUMNS")?,
+                python!(py, "daso3._borrowed", "RESERVED_ATTR_COLUMNS")?,
             ] {
                 for name in set.try_iter()? {
                     names.push(name?.extract()?);
@@ -370,7 +370,7 @@ pub struct Placed {
 /// the reader is not a kernel's, or the place no longer hashes to the row's
 /// ids.
 pub fn placed(py: Python<'_>, t: &Template, row: &Row<'_>) -> PyResult<Option<Placed>> {
-    let ids_on = python!(py, "dascore.utils.identity", "ids_enabled")?
+    let ids_on = python!(py, "daso3._borrowed", "ids_enabled")?
         .call0()?
         .is_truthy()?;
     let Ok(io) = crate::io::fiberio(py, row.reader.0, row.reader.1) else {

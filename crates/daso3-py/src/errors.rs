@@ -158,7 +158,7 @@ pub fn to_py_with<'py>(
         Kind::MissingPatch => dascore("MissingPatchError"),
         Kind::TimeOverflow => dascore("TimeOverflowError"),
         Kind::Chunk => dascore("ChunkError"),
-        Kind::NoOutput => match python!(py, "dascore.utils.chunk_plan", "_NoOutputError")
+        Kind::NoOutput => match python!(py, "daso3._borrowed", "_NoOutputError")
             .and_then(|class| class.call1((message,)))
         {
             Ok(exc) => PyErr::from_value(exc),

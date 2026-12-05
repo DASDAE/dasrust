@@ -104,12 +104,12 @@ impl<'py> PyTolerances<'py> {
     pub fn read(&mut self) -> PyResult<f64> {
         let py = self.py;
         if let Some(given) = &self.given {
-            let gap = python!(py, "dascore.utils.gaps", "GapTolerance")?
+            let gap = python!(py, "daso3._borrowed", "GapTolerance")?
                 .getattr("from_user")?
                 .call((given, &self.name), Some(&kwarg(py, "seam", true)?))?;
             self.gap = Some(gap);
         }
-        python!(py, "dascore.utils.chunk_plan", "resolve_max_shift")?
+        python!(py, "daso3._borrowed", "resolve_max_shift")?
             .call1((self.max_shift.clone(),))?
             .extract()
     }
@@ -563,7 +563,7 @@ pub fn get_gaps<'py>(
             .get_item(PyList::new(py, &names)?)?
             .getattr("iloc")?
             .get_item(PyList::new(py, rows)?)?;
-        let ends = python!(py, "dascore.utils.chunk_plan", "_own_dtypes")?.call1((ends, &dim))?;
+        let ends = python!(py, "daso3._borrowed", "_own_dtypes")?.call1((ends, &dim))?;
         let low = ends.get_item(&names[0])?;
         let high = ends.get_item(&names[1])?;
         let series = |dtype: &str| {

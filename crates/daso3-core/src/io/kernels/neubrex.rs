@@ -128,7 +128,7 @@ fn das(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         to: "m",
         from: "",
     }];
-    let class = ("dascore.io.neubrex.core", "NeubrexDASPatchAttrs");
+    let class = ("daso3._borrowed", "NeubrexDASPatchAttrs");
     Ok(Found {
         shared,
         then,
@@ -191,7 +191,7 @@ fn rfs(file: &File, ctx: &mut Ctx<'_>) -> Result<Found> {
         return declined("a unit label that is not text");
     };
     shared.set("data_units", quantity(&label.replace('-', ""), ctx)?);
-    let class = ("dascore.io.neubrex.core", "NeubrexRFSPatchAttrs");
+    let class = ("daso3._borrowed", "NeubrexRFSPatchAttrs");
     Ok(Found {
         shared,
         then: vec![],

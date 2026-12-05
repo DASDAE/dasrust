@@ -12,12 +12,10 @@ import numpy as np
 import pandas as pd
 from dascore.config import get_config
 from dascore.exceptions import PatchConversionError
-from dascore.utils.chunk_plan import _resolve_group_attrs
-from dascore.utils.misc import optional_import
 from dascore.utils.time import to_float
-from dascore.xarray import spool as blocks
 
-from daso3 import _engine
+from daso3 import _borrowed, _engine
+from daso3._borrowed import _resolve_group_attrs, optional_import
 from daso3.xarray.patch import to_dataarray
 
 
@@ -80,7 +78,9 @@ def _pieces(spans, count, limit):
     """Samples per block along the dimension: per member, a stored one cut."""
     out, at = [], 0
     for start, stop, stored in spans:
-        pieces = blocks._block_pieces(stop - max(start, at), limit if stored else None)
+        pieces = _borrowed._block_pieces(
+            stop - max(start, at), limit if stored else None
+        )
         out.extend(high - low for low, high in pieces)
         at = max(at, stop)
     return [*out, count - at] if at < count else out
@@ -91,7 +91,7 @@ def _stated_attrs(patch, selected: bool) -> dict:
     A segment's attrs as a store holds them: no history, and no data id
     where a selection left the members' ids unknown without loading.
     """
-    attrs = blocks._store_attrs(patch.attrs)
+    attrs = _borrowed._store_attrs(patch.attrs)
     if selected:
         attrs.pop("data_id", None)
     return attrs
@@ -117,7 +117,7 @@ def _segment(patch, dim, block_size, name, selected):
     data, axis = patch._data, patch.dims.index(dim)
     spans = getattr(data, "member_spans", lambda axis: [])(axis)
     sizes = dict(zip(patch.dims, data.shape, strict=True))
-    limit = blocks._samples_per_block(block_size, data.dtype, sizes, dim)
+    limit = _borrowed._samples_per_block(block_size, data.dtype, sizes, dim)
     along = _pieces(spans, data.shape[axis], limit)
     chunks = tuple(tuple(along) if d == dim else (sizes[d],) for d in patch.dims)
     meta = np.empty((0,) * data.ndim, dtype=data.dtype)
@@ -156,7 +156,7 @@ def spool_to_xarray(
         kwargs["conflict"] = conflict
     chunked = spool.set_backend(None).chunk(**{dim: None}, **kwargs)
     outputs = chunked.get_contents()
-    names, codes = blocks._xarray_group_nodes(outputs, attrs)
+    names, codes = _borrowed._xarray_group_nodes(outputs, attrs)
     token, tree = uuid.uuid4().hex, {}
     selected = any(x[0] for x in spool._state.residuals)
     stepless = _stepless(contents, _dims(contents))

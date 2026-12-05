@@ -5,26 +5,26 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
-from dascore.backends import _refuse_mixed
 from dascore.exceptions import CoordError, CoordMergeError, UnitError
-from dascore.lazy.array import LazyArray, join
 from dascore.units import get_quantity
-from dascore.utils.attrs import (
-    _is_missing,
-    combine_patch_attrs,
-)
-from dascore.utils.identity import operation_id, stamp
-from dascore.utils.patch import (
-    _joinable,
-    _lowest_units,
-    _maybe_add_history_str,
-    merge_layout,
-)
-from dascore.utils.patch_assembly import _match_merge_units
 from dascore.warnings import DASCoreWarning
 from pint import DimensionalityError
 
 from daso3 import _engine
+from daso3._borrowed import (
+    LazyArray,
+    _is_missing,
+    _joinable,
+    _lowest_units,
+    _match_merge_units,
+    _maybe_add_history_str,
+    _refuse_mixed,
+    combine_patch_attrs,
+    join,
+    merge_layout,
+    operation_id,
+    stamp,
+)
 
 
 def _aligned(patches, dim):

@@ -2,22 +2,22 @@
 
 from inspect import signature
 
+from dascore import BaseSpool as BaseSpool
 from dascore import Spool as _Spool
-from dascore.backends import get_backend
-from dascore.constants import (
+
+from daso3 import _borrowed, _engine
+from daso3._borrowed import (
+    NamespaceOwner,
+    NodeRepr,
+    compose_docstring,
     enrich_attrs_description,
     enrich_conflict_description,
     enrich_coords_description,
     enrich_on_missing_description,
+    get_backend,
+    get_patch_names,
+    normalize_enrich_kwargs,
 )
-from dascore.core._spool_inventory import normalize_enrich_kwargs
-from dascore.core.interfaces import BaseSpool as BaseSpool
-from dascore.utils.display import NodeRepr
-from dascore.utils.docs import compose_docstring
-from dascore.utils.namespace import NamespaceOwner
-from dascore.utils.patch import get_patch_names
-
-from daso3 import _engine
 
 _METHODS, _GETTERS = _engine.spool_methods()
 _DISPLAY = (
@@ -45,7 +45,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
     locals().update({name: property(getter) for name, getter in _GETTERS.items()})
     locals().update({name: vars(_Spool)[name] for name in _DISPLAY})
     __hash__ = None
-    _namespace_entry_point_group = _Spool._namespace_entry_point_group
+    _namespace_entry_point_group = _borrowed.Spool__namespace_entry_point_group
     _backend = get_backend("lazy[daso3]")
     _inventory = None
     _enrich_kwargs = None
@@ -59,7 +59,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
 
         See <https://dascore.org/api/dascore/core/spool/Spool.html#get_registered_namespaces>.
         """
-        return NamespaceOwner.get_registered_namespaces.__func__(cls)
+        return _Spool.get_registered_namespaces.__func__(cls)
 
     @property
     def backend(self):
@@ -83,7 +83,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
         """
         if inventory is not None:
             return _Spool.attach_inventory(self, inventory)
-        attached = _Spool._blessed_inventory(self, True)
+        attached = _borrowed.Spool__blessed_inventory(self, True)
         out = type(self)(self)
         out._inventory, out._enrich_kwargs = attached, None
         return out
@@ -148,7 +148,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
             on_missing=on_missing,
             conflict=conflict,
         )
-        _Spool._check_inventory_policy(source, on_unresolved, "enrich")
+        _borrowed.Spool__check_inventory_policy(source, on_unresolved, "enrich")
         out = type(source)(source)
         out._enrich_kwargs = pending
         out._on_unresolved = on_unresolved

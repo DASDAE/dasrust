@@ -362,7 +362,7 @@ pub fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if value.is_instance_of::<Array>() {
         return Ok(value.clone());
     }
-    let read = python!(value.py(), "dascore.utils.array_api", "to_numpy")?.call1((value,))?;
+    let read = python!(value.py(), "daso3._borrowed", "to_numpy")?.call1((value,))?;
     Ok(Bound::new(value.py(), Array::of_numpy(&read)?)?.into_any())
 }
 

@@ -72,7 +72,7 @@ impl<'py> Placed<'py> {
     /// (`cells::placed_alike`), on the coordinates a distance map is read
     /// on.
     fn alike(&self, py: Python<'py>, codes: &[usize]) -> PyResult<(Vec<usize>, Vec<usize>)> {
-        let axes = python!(py, "dascore.core._spool_inventory", "AXIS_COORDS")?;
+        let axes = python!(py, "daso3._borrowed", "AXIS_COORDS")?;
         let mut names: Vec<String> = vec![];
         for held in axes.call_method0("values")?.try_iter()? {
             names.extend(held?.extract::<Vec<String>>()?);
@@ -91,7 +91,7 @@ impl<'py> Placed<'py> {
         if reasons.iter().all(|r| r.is_none()) {
             return Ok(());
         }
-        let refuse = python!(py, "dascore.core._spool_inventory", "refuse_rows")?;
+        let refuse = python!(py, "daso3._borrowed", "refuse_rows")?;
         refuse.call1((self.paths(py, None)?, PyList::new(py, reasons)?, summary))?;
         Ok(())
     }
@@ -204,15 +204,13 @@ pub fn channels<'py>(
     if n == 0 {
         return Ok((spool.clone(), 0));
     }
-    let module = py.import("dascore.core._spool_inventory")?;
     let c = &placed.contexts;
     let kept: Vec<bool> = placed
         .ids()
         .iter()
         .map(|x| judged.is_none_or(|j| j.contains(x)))
         .collect();
-    let outside = module
-        .getattr("unjudged_rows")?
+    let outside = python!(py, "daso3._borrowed", "unjudged_rows")?
         .call((c.array(py)?,), Some(&kwarg(py, "along_fiber", true)?))?;
     let outside: Vec<bool> = c.fanned(&outside)?.extract()?;
     let count = (0..n).filter(|&i| outside[i] && kept[i]).count();
@@ -235,7 +233,7 @@ pub fn channels<'py>(
         firsts.iter().map(|&f| distinct[codes[f]].clone()).collect(),
     )?;
     let inventory = super::inventory::read(&spool.getattr("_inventory")?)?;
-    let found = module.getattr("resolve_channel_pieces")?.call(
+    let found = python!(py, "daso3._borrowed", "resolve_channel_pieces")?.call(
         (inventory, contexts, frame, query),
         Some(&kwarg(py, "complement", complement)?),
     )?;
@@ -244,7 +242,7 @@ pub fn channels<'py>(
     placed.refuse(
         py,
         &reasons,
-        &module.getattr("UNPLACEABLE")?.extract::<String>()?,
+        &python!(py, "daso3._borrowed", "UNPLACEABLE")?.extract::<String>()?,
     )?;
     let name = found.get_item(0)?;
     if name.is_none() {
@@ -285,8 +283,7 @@ pub fn partly<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = spool.py();
     let out = PyDict::new(py);
-    let stated =
-        python!(py, "dascore.core._spool_inventory", "stated_channels")?.call1((coords,))?;
+    let stated = python!(py, "daso3._borrowed", "stated_channels")?.call1((coords,))?;
     let stated = stated.cast_into::<PyDict>()?;
     if stated.iter().all(|(_, v)| v.is_none()) {
         return Ok(out);
@@ -387,10 +384,10 @@ pub fn spool_expand_by<'py>(
         );
         return Err(dascore(py, "InvalidSpoolQueryError", msg));
     }
-    let module = py.import("dascore.core._spool_inventory")?;
     let placed = Placed::of(spool, "distance", true)?;
     if stamp {
-        module.call_method1("check_stampable", (name, placed.s.get().frame(py)?))?;
+        python!(py, "daso3._borrowed", "check_stampable")?
+            .call1((name, placed.s.get().frame(py)?))?;
     }
     let n = placed.rel().len();
     let c = &placed.contexts;
@@ -403,21 +400,18 @@ pub fn spool_expand_by<'py>(
             .map(|&f| c.distinct[c.codes[f]].clone())
             .collect(),
     )?;
-    let keep = module.call_method1("glob_filter", (include, exclude))?;
+    let keep = python!(py, "daso3._borrowed", "glob_filter")?.call1((include, exclude))?;
     let inventory = super::inventory::read(&spool.getattr("_inventory")?)?;
-    let found = module.call_method1(
-        "resolve_split_pieces",
-        (inventory, contexts, frame, name, keep),
-    )?;
+    let found = python!(py, "daso3._borrowed", "resolve_split_pieces")?
+        .call1((inventory, contexts, frame, name, keep))?;
     let reasons: Vec<Bound<'py, PyAny>> = found.get_item(2)?.extract()?;
     let reasons: Vec<_> = of.iter().map(|&k| reasons[k].clone()).collect();
     placed.refuse(
         py,
         &reasons,
-        &module.getattr("UNPLACEABLE")?.extract::<String>()?,
+        &python!(py, "daso3._borrowed", "UNPLACEABLE")?.extract::<String>()?,
     )?;
-    let outside = module
-        .getattr("unjudged_rows")?
+    let outside = python!(py, "daso3._borrowed", "unjudged_rows")?
         .call((c.array(py)?,), Some(&kwarg(py, "along_fiber", true)?))?;
     let outside: Vec<bool> = c.fanned(&outside)?.extract()?;
     resolution::unjudged(py, outside.iter().filter(|x| **x).count())?;
@@ -498,24 +492,24 @@ pub fn spool_conform_to_inventory<'py>(
     python!(py, "dascore", "Spool")?
         .getattr("_check_inventory_policy")?
         .call1((spool, &policy, "conform_to_inventory"))?;
-    let module = py.import("dascore.core._spool_inventory")?;
     // conformed by epochs alone, as dascore resolves no contexts for it
     let placed = Placed::of(spool, "time", false)?;
     let n = placed.rel().len();
-    let no_epochs = module.getattr("NO_EPOCHS")?;
+    let no_epochs = python!(py, "daso3._borrowed", "NO_EPOCHS")?;
     let epochs = resolution::asked(
         spool,
         placed.s.get(),
         placed.rel(),
-        "resolve_row_epochs",
-        no_epochs,
+        python!(py, "daso3._borrowed", "resolve_row_epochs")?,
+        no_epochs.clone(),
     )?;
     let epochs: Vec<Bound<'py, PyAny>> = epochs
         .codes
         .iter()
         .map(|&k| epochs.distinct[k].clone())
         .collect();
-    let conflicts = module.call_method1("acquisition_conflicts", (PyList::new(py, &epochs)?,))?;
+    let conflicts = python!(py, "daso3._borrowed", "acquisition_conflicts")?
+        .call1((PyList::new(py, &epochs)?,))?;
     placed.refuse(
         py,
         &conflicts.extract::<Vec<_>>()?,
@@ -534,7 +528,8 @@ pub fn spool_conform_to_inventory<'py>(
             .map(|&i| epochs[i].getattr("cuts"))
             .collect::<PyResult<Vec<_>>>()?,
     )?;
-    let unsplit = module.call_method1("unsubdividable", (&candidates, &cuts, "time"))?;
+    let unsplit =
+        python!(py, "daso3._borrowed", "unsubdividable")?.call1((&candidates, &cuts, "time"))?;
     let mut reasons = vec![none(py); n];
     for (k, r) in rows.iter().zip(unsplit.try_iter()?) {
         reasons[*k] = r?;
@@ -548,7 +543,7 @@ pub fn spool_conform_to_inventory<'py>(
     let any_cut = cuts.iter().any(|x| x.is_truthy().unwrap_or(false));
     let split = match any_cut {
         true => Some(
-            python!(py, "dascore.utils.chunk_plan", "subdivision_pieces")?.call1((
+            python!(py, "daso3._borrowed", "subdivision_pieces")?.call1((
                 &candidates,
                 &cuts,
                 "time",
@@ -579,7 +574,7 @@ pub fn spool_conform_to_inventory<'py>(
     }
     if described.iter().any(|d| !d) {
         let gone: Vec<bool> = described.iter().map(|d| !d).collect();
-        let report = module.getattr("report_unconformed")?;
+        let report = python!(py, "daso3._borrowed", "report_unconformed")?;
         resolution::said(py, || {
             report
                 .call1((placed.paths(py, Some(&gone))?, &policy))

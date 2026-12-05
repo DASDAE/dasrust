@@ -63,8 +63,7 @@ pub fn chunk_plan<'py>(
         let members = members(py, plan, &rows, name, &outputs)?;
         (outputs, members)
     };
-    python!(py, "dascore.utils.chunk_plan", "ChunkPlan")?
-        .call1((outputs, members, name, value, params))
+    python!(py, "daso3._borrowed", "ChunkPlan")?.call1((outputs, members, name, value, params))
 }
 
 /// The resolved parameters, as dascore's plan records them.
@@ -148,7 +147,7 @@ fn outputs<'py>(
     let out = frame.get_item(PyList::new(py, &order[..3])?.add(PyList::new(py, &carried)?)?)?;
     // "" and null are one missing value, which the plan holds as null
     let held = PyList::new(py, &carried)?;
-    let known = python!(py, "dascore.utils.attrs", "known_only")?;
+    let known = python!(py, "daso3._borrowed", "known_only")?;
     out.set_item(&held, known.call1((out.get_item(&held)?,))?)?;
     let objects = PyDict::new(py);
     for x in &carried {

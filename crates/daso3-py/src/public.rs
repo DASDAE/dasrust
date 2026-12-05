@@ -28,10 +28,10 @@ pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAn
         return Ok(Some(value.clone()));
     }
     let py = value.py();
-    if value.is_instance(python!(py, "dascore.core.coords", "_CoordModel")?)? {
+    if value.is_instance(python!(py, "daso3._borrowed", "_CoordModel")?)? {
         return crate::view::from_dascore(value).map(Some);
     }
-    if !value.is_instance(python!(py, "dascore.core.coords", "BaseCoord")?)? {
+    if !value.is_instance(python!(py, "daso3._borrowed", "BaseCoord")?)? {
         return Ok(None);
     }
     let kwargs = PyDict::new(py);

@@ -258,7 +258,7 @@ pub type Typed = (Vec<Attr>, bool, Option<String>, Option<String>);
 
 impl Classes {
     pub fn new(py: Python<'_>) -> PyResult<Classes> {
-        let fields = python!(py, "dascore.core.attrs", "PatchAttrs")?.getattr("model_fields")?;
+        let fields = python!(py, "dascore", "PatchAttrs")?.getattr("model_fields")?;
         let base = fields
             .try_iter()?
             .map(|x| x?.extract())
@@ -451,7 +451,7 @@ fn dumped<'py>(dumps: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyDict>>> {
 /// validating its payloads as a list runs the same validators.
 fn plain(cls: &Bound<'_, PyAny>, make: Make) -> PyResult<bool> {
     let py = cls.py();
-    let base = python!(py, "dascore.core.attrs", "PatchAttrs")?;
+    let base = python!(py, "dascore", "PatchAttrs")?;
     let same =
         |name: &str| -> PyResult<bool> { Ok(function(cls, name)?.is(function(base, name)?)) };
     Ok(same("__init__")?
@@ -472,7 +472,7 @@ fn function<'py>(cls: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, PyA
 /// them gives each one's `model_dump()`.
 fn plain_dump(cls: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = cls.py();
-    let base = python!(py, "dascore.core.attrs", "PatchAttrs")?;
+    let base = python!(py, "dascore", "PatchAttrs")?;
     Ok(cls.getattr("model_dump")?.is(base.getattr("model_dump")?))
 }
 
@@ -554,7 +554,7 @@ fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed1>> {
         return Ok(Some(Typed1::number(x as f64)));
     }
     let py = value.py();
-    let out = python!(py, "dascore.io.index.ingest", "typed_value")?.call1((value,))?;
+    let out = python!(py, "daso3._borrowed", "typed_value")?.call1((value,))?;
     if out.is_none() {
         return Ok(None);
     }
@@ -626,7 +626,7 @@ fn missing(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         return Ok(text.to_str()?.is_empty());
     }
     let py = value.py();
-    python!(py, "dascore.utils.attrs", "_is_missing")?
+    python!(py, "daso3._borrowed", "_is_missing")?
         .call1((value,))?
         .is_truthy()
 }

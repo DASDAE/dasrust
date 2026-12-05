@@ -89,7 +89,7 @@ pub fn asked<'py>(
     spool: &Bound<'py, PyAny>,
     s: &State,
     rel: &Relation,
-    func: &str,
+    func: &Bound<'py, PyAny>,
     none: Bound<'py, PyAny>,
 ) -> PyResult<Answers<'py>> {
     let py = spool.py();
@@ -106,19 +106,16 @@ pub fn asked<'py>(
             .collect(),
     );
     let (firsts, codes) = distinct(&keys, rel.len());
-    let module = py.import("dascore.core._spool_inventory")?;
     let frame = framed(py, s, rel, &firsts)?;
     let pending = spool.getattr("_enrich_kwargs")?;
-    let columns = module.call_method1("resolution_columns", (frame, pending))?;
+    let columns = python!(py, "daso3._borrowed", "resolution_columns")?.call1((frame, pending))?;
     let given: Vec<Bound<'py, PyAny>> = match columns.is_none() {
         true => vec![none; firsts.len()],
         false => {
             let attached = inventory::read(&spool.getattr("_inventory")?)?;
             let mut args = vec![attached];
             args.extend(columns.try_iter()?.collect::<PyResult<Vec<_>>>()?);
-            let found = module
-                .getattr(func)?
-                .call1(pyo3::types::PyTuple::new(py, args)?)?;
+            let found = func.call1(pyo3::types::PyTuple::new(py, args)?)?;
             found.try_iter()?.collect::<PyResult<_>>()?
         }
     };
@@ -131,7 +128,13 @@ pub fn contexts<'py>(
     s: &State,
     rel: &Relation,
 ) -> PyResult<Answers<'py>> {
-    asked(spool, s, rel, "resolve_contexts", none(spool.py()))
+    asked(
+        spool,
+        s,
+        rel,
+        python!(spool.py(), "daso3._borrowed", "resolve_contexts")?,
+        none(spool.py()),
+    )
 }
 
 /// Run `f`, saying each warning it gives again at the caller's line: a
@@ -157,6 +160,6 @@ pub fn said<'py, T>(py: Python<'py>, f: impl FnOnce() -> PyResult<T>) -> PyResul
 /// Warn once that `count` patches no single context described were taken
 /// as not matching (`report_unjudged`).
 pub fn unjudged(py: Python<'_>, count: usize) -> PyResult<()> {
-    let report = python!(py, "dascore.core._spool_inventory", "report_unjudged")?;
+    let report = python!(py, "daso3._borrowed", "report_unjudged")?;
     said(py, || report.call1((count,)).map(drop))
 }

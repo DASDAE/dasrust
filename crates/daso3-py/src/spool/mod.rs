@@ -265,16 +265,14 @@ impl State {
         if let Some(root) = root {
             kwargs.set_item("root", root)?;
         } else if dir.read_only() {
-            let root =
-                python!(py, "dascore.utils.paths", "coerce_to_upath")?.call1((&dir.root,))?;
+            let root = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((&dir.root,))?;
             kwargs.set_item("root", root)?;
         } else {
             kwargs.set_item("root", &dir.root)?;
         }
         kwargs.set_item("max_shift", dir.decode.1)?;
         kwargs.set_item("snap", snap)?;
-        let made =
-            python!(py, "dascore.io.index.catalog", "FileResolver")?.call((), Some(&kwargs))?;
+        let made = python!(py, "daso3._borrowed", "FileResolver")?.call((), Some(&kwargs))?;
         Ok(self.resolver.get_or_init(|| made.unbind()).bind(py).clone())
     }
 
@@ -440,7 +438,7 @@ impl State {
             }
             _ => return Ok(out),
         };
-        let is_lazy = python!(py, "dascore.core.patch", "_is_lazy")?;
+        let is_lazy = python!(py, "daso3._borrowed", "_is_lazy")?;
         for (path, patch) in &live.patches {
             if is_lazy
                 .call1((patch.bind(py).getattr("_data")?,))?
@@ -801,7 +799,7 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     };
     let Some(state) = state else {
         let given = data.expect("only a given sequence holds no patch");
-        let msg = python!(py, "dascore.core.spool", "_spool_input_message")?.call1((given,))?;
+        let msg = python!(py, "daso3._borrowed", "_spool_input_message")?.call1((given,))?;
         return Err(dascore(py, "InvalidSpoolError", msg.extract::<String>()?));
     };
     // a spool of patches hands each back as it was given: on a file
@@ -811,7 +809,7 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
         Some(d) => d.try_iter()?.collect::<PyResult<_>>()?,
         None => vec![],
     };
-    let daso3 = python!(py, "dascore.backends", "get_backend")?.call1(("daso3",))?;
+    let daso3 = python!(py, "daso3._borrowed", "get_backend")?.call1(("daso3",))?;
     let on = pyo3::intern!(py, "_backend");
     let mut all = !given.is_empty();
     for patch in &given {
@@ -857,7 +855,7 @@ fn spool_path<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     fn of<'py>(py: Python<'py>, s: &State) -> PyResult<Bound<'py, PyAny>> {
         match &s.source {
             Source::Directory(dir) => match &dir.file {
-                Some((file, ..)) => python!(py, "dascore.utils.paths", "coerce_to_upath")?
+                Some((file, ..)) => python!(py, "daso3._borrowed", "coerce_to_upath")?
                     .call1((directory::file_path(py, s, dir, file)?,)),
                 // a read-only index has no indexer to name a path
                 None if dir.read_only() => Ok(none(py)),
@@ -1051,7 +1049,7 @@ fn spool_getitem<'py>(
         return spool_of(spool, s.get().derive(py, with_ids(s.get(), picked), None));
     }
     let series = python!(py, "pandas", "Series")?;
-    let is_array = python!(py, "dascore.compat", "is_array")?
+    let is_array = python!(py, "daso3._borrowed", "is_array")?
         .call1((item,))?
         .is_truthy()?;
     if is_array || item.is_instance(series)? || item.cast::<PyList>().is_ok() {
@@ -1259,7 +1257,7 @@ fn is_path(obj: &Bound<'_, PyAny>) -> PyResult<bool> {
     let py = obj.py();
     Ok(obj.is_instance_of::<pyo3::types::PyString>()
         || obj.is_instance(python!(py, "pathlib", "Path")?)?
-        || obj.is_instance(python!(py, "dascore.compat", "UPath")?)?)
+        || obj.is_instance(python!(py, "daso3._borrowed", "UPath")?)?)
 }
 
 /// The refusal of an option a constructor takes no keyword for, as
@@ -1279,18 +1277,16 @@ fn path_spool<'py>(
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let given = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((obj,))?;
-    let paths = py.import("dascore.utils.paths")?;
-    let upath = paths.getattr("coerce_to_upath")?.call1((&given,))?;
-    let remote = !paths
-        .getattr("is_local_path")?
+    let given = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((obj,))?;
+    let upath = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((&given,))?;
+    let remote = !python!(py, "daso3._borrowed", "is_local_path")?
         .call1((&upath,))?
         .is_truthy()?;
     // a `file://` URI read as the path it names, and shown as given
     let shown = upath.str()?;
     let given = match remote {
         true => upath,
-        false => paths.getattr("coerce_to_local_path")?.call1((given,))?,
+        false => python!(py, "daso3._borrowed", "coerce_to_local_path")?.call1((given,))?,
     };
     let rest = options.copy()?;
     let snap = match rest.get_item("snap")? {
@@ -1371,10 +1367,9 @@ fn index_spool<'py>(
     let Some(root) = root else {
         return directory::read_only(cls, index, None, &snap);
     };
-    let paths = py.import("dascore.utils.paths")?;
-    let given = python!(py, "dascore.utils.downloader", "resolve_example_uri")?.call1((root,))?;
-    let root = paths.getattr("coerce_to_upath")?.call1((given,))?;
-    let local = paths.getattr("is_local_path")?;
+    let given = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((root,))?;
+    let root = python!(py, "daso3._borrowed", "coerce_to_upath")?.call1((given,))?;
+    let local = python!(py, "daso3._borrowed", "is_local_path")?;
     if !local.call1((&root,))?.is_truthy()? || !local.call1((index,))?.is_truthy()? {
         return directory::read_only(cls, index, Some(&root), &snap);
     }
@@ -1385,7 +1380,7 @@ fn index_spool<'py>(
         );
         return Err(dascore(py, "InvalidSpoolError", msg));
     }
-    let index = paths.getattr("coerce_to_local_path")?.call1((index,))?;
+    let index = python!(py, "daso3._borrowed", "coerce_to_local_path")?.call1((index,))?;
     let path = python!(py, "os.path", "abspath")?
         .call1((&root,))?
         .extract()?;

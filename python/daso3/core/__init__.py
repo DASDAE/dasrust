@@ -1,7 +1,6 @@
 """daso3's coordinates, coordinate manager and patches, with dascore's API."""
 
-import dascore.core
-
+from daso3 import _borrowed
 from daso3._engine import CoordManager as CoordManager
 from daso3._engine import get_coord_manager as get_coord_manager
 from daso3.core import coords as coords
@@ -18,4 +17,4 @@ from daso3.core.spool import Spool as Spool
 
 def __getattr__(name: str):
     """Forward a name daso3 doesn't define to dascore.core."""
-    return getattr(dascore.core, name)
+    return _borrowed.forward("core", name)

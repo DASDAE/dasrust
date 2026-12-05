@@ -223,7 +223,7 @@ impl StringCoord {
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn __new__(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<StringCoord> {
-        let theirs = python!(py, "dascore.core.coords", "CoordString")?.call((), kwargs)?;
+        let theirs = python!(py, "daso3._borrowed", "CoordString")?.call((), kwargs)?;
         string_coord(&theirs.getattr("values")?)
     }
 
@@ -239,7 +239,7 @@ impl StringCoord {
         if obj.cast::<StringCoord>().is_ok() {
             return Ok(obj.clone());
         }
-        let class = python!(cls.py(), "dascore.core.coords", "CoordString")?;
+        let class = python!(cls.py(), "daso3._borrowed", "CoordString")?;
         let theirs = class.call_method("model_validate", (obj,), kwargs)?;
         view::from_dascore(&theirs)
     }
@@ -251,7 +251,7 @@ impl StringCoord {
             let msg = format!("'CoordString' object has no attribute '{name}'");
             return Err(PyAttributeError::new_err(msg));
         }
-        let method = python!(py, "dascore.core.coords", "_CoordModel")?.getattr(name)?;
+        let method = python!(py, "daso3._borrowed", "_CoordModel")?.getattr(name)?;
         python!(py, "types", "MethodType")?.call1((method, slf))
     }
 
@@ -590,7 +590,7 @@ impl StringCoord {
     fn update(slf: &Bound<'_, Self>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
         let this = slf.get();
-        let close = python!(py, "dascore.utils.misc", "all_close")?;
+        let close = python!(py, "daso3._borrowed", "all_close")?;
         let fields = PyDict::new(py);
         for (key, value) in kwargs
             .map(|k| k.iter().collect::<Vec<_>>())
@@ -671,7 +671,7 @@ impl StringCoord {
 
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let theirs = other.is_instance(python!(py, "dascore.core.coords", "CoordString")?)?;
+        let theirs = other.is_instance(python!(py, "daso3._borrowed", "CoordString")?)?;
         if other.cast::<StringCoord>().is_err() && !theirs {
             return not_equal(other, other.cast::<Coord>().is_ok());
         }

@@ -154,6 +154,7 @@ impl Stated {
             step,
             terms: grid.map(|g| (g.num, g.den, g.phase)),
             float: float.map(|f| f.0),
+            direction: None,
             run_count: None,
             runs: vec![],
         }
@@ -422,6 +423,7 @@ impl Stated {
                 step: None,
                 terms: None,
                 float: None,
+                direction: None,
                 run_count: None,
                 runs: vec![],
             }
@@ -449,6 +451,7 @@ impl Stated {
             step: None,
             terms: None,
             float: None,
+            direction: None,
             run_count: None,
             runs: vec![],
         })

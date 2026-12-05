@@ -420,6 +420,7 @@ fn coord_defs<'a>(
             int(d.float.map(|t| t.first)),
             int(d.float.map(|t| t.stride)),
             int(d.run_count),
+            int(d.direction),
         ]))?;
         for (num, r) in d.runs.iter().enumerate() {
             let (lo, hi, step) = (columns(&r.min), columns(&r.max), columns(&r.step));
@@ -730,6 +731,7 @@ mod tests {
             terms: None,
             float: None,
             run_count: None,
+            direction: None,
             runs: vec![],
         };
         source.patches[0].coords.push(Coord {
@@ -845,6 +847,7 @@ mod tests {
             terms: None,
             float: None,
             run_count: Some(1),
+            direction: None,
             runs: vec![],
         }
     }

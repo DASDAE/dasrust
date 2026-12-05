@@ -97,6 +97,8 @@ pub fn cell_codes_of<T: Label>(
     start: &[T],
     stop: &[T],
     tolerance: f64,
+    direction: &[Option<i64>],
+    patch_rows: &[i64],
 ) -> Vec<i64> {
     let n = base.len();
     let mut samp = sampling_group(step, tolerance);
@@ -165,9 +167,92 @@ pub fn cell_codes_of<T: Label>(
             }
         }
     }
+    let eligible: Vec<bool> = (0..n).map(|i| step[i].is_nan() && !lone[i]).collect();
+    split_directions(
+        &mut samp,
+        base,
+        (start, stop),
+        &eligible,
+        direction,
+        patch_rows,
+    );
     let width = samp.iter().copied().max().map_or(1, |x| x + 1);
     let keys: Vec<i64> = (0..n).map(|i| base[i] * width + samp[i]).collect();
     factorize(&keys)
+}
+
+/// Split descending labels from ascending ones, attaching unknown directions
+/// to the closest directed row of the same structural group.
+fn split_directions<T: Label>(
+    sampling: &mut [i64],
+    base: &[i64],
+    (start, stop): (&[T], &[T]),
+    eligible: &[bool],
+    direction: &[Option<i64>],
+    patch_rows: &[i64],
+) {
+    let ways: Vec<i64> = (0..base.len())
+        .map(|i| {
+            if eligible[i] && start[i] != stop[i] {
+                direction[i].unwrap_or(0)
+            } else {
+                0
+            }
+        })
+        .collect();
+    if !ways.iter().any(|&way| way < 0) {
+        return;
+    }
+    let descending = sampling.iter().copied().max().unwrap_or(0) + 1;
+    let mut order: Vec<usize> = (0..base.len()).filter(|&i| eligible[i]).collect();
+    order.sort_by(|&a, &b| {
+        base[a]
+            .cmp(&base[b])
+            .then_with(|| start[a].order(start[b]))
+            .then_with(|| stop[a].order(stop[b]))
+            .then_with(|| patch_rows[a].cmp(&patch_rows[b]))
+    });
+    let mut after = vec![None; order.len()];
+    let mut next = None;
+    for (at, &row) in order.iter().enumerate().rev() {
+        if next.is_some_and(|other| base[other] != base[row]) {
+            next = None;
+        }
+        if ways[row] != 0 {
+            next = Some(row);
+        }
+        after[at] = next;
+    }
+    let mut before = None;
+    for (at, &row) in order.iter().enumerate() {
+        if before.is_some_and(|other| base[other] != base[row]) {
+            before = None;
+        }
+        let way = if ways[row] != 0 {
+            ways[row]
+        } else {
+            let chosen = match (before, after[at]) {
+                (Some(left), Some(right)) => {
+                    let right_nearer = if T::TICKS {
+                        start[right].as_i128() - stop[row].as_i128()
+                            < start[row].as_i128() - stop[left].as_i128()
+                    } else {
+                        start[right].f() - stop[row].f() < start[row].f() - stop[left].f()
+                    };
+                    if right_nearer { right } else { left }
+                }
+                (Some(one), None) | (None, Some(one)) => one,
+                (None, None) => continue,
+            };
+            ways[chosen]
+        };
+        if way < 0 {
+            sampling[row] = descending;
+        }
+        if ways[row] != 0 && before.is_none_or(|other| stop[row] >= stop[other]) {
+            before = Some(row);
+        }
+    }
 }
 
 // --- the cell columns of a relation along one dimension
@@ -491,6 +576,56 @@ pub fn placed_alike(rel: &Relation, codes: &[usize], axes: &[&str]) -> (Vec<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_direction_uses_nearest_in_its_group_and_prefers_before_on_ties() {
+        let group = [0, 0, 0, 1];
+        let steps = [f64::NAN; 4];
+        let ways = [Some(1), None, Some(-1), None];
+        let ids = [1, 2, 3, 4];
+        for (middle, neighbor) in [(6, 0), (7, 2)] {
+            let start = [0i64, middle, 10, middle];
+            let stop = [2i64, middle, 12, middle];
+            let labels = cell_codes_of(&group, &steps, &start, &stop, 0.01, &ways, &ids);
+            assert_ne!(labels[0], labels[2]);
+            assert_eq!(labels[1], labels[neighbor]);
+            assert_ne!(labels[3], labels[neighbor]);
+        }
+    }
+
+    #[test]
+    fn nearest_direction_compares_tick_distances_beyond_i64() {
+        for center in [0, 1000] {
+            let start = [i64::MIN + 100, center - 5, i64::MAX - 103];
+            let stop = [i64::MIN + 102, center + 5, i64::MAX - 101];
+            let labels = cell_codes_of(
+                &[0; 3],
+                &[f64::NAN; 3],
+                &start,
+                &stop,
+                0.01,
+                &[Some(1), Some(0), Some(-1)],
+                &[1, 2, 3],
+            );
+            assert_eq!(labels[1], labels[2]);
+            assert_ne!(labels[0], labels[2]);
+        }
+    }
+
+    #[test]
+    fn overlapping_predecessor_with_greatest_reach_decides_direction() {
+        let labels = cell_codes_of(
+            &[0; 4],
+            &[f64::NAN; 4],
+            &[0i64, 2, 8, 20],
+            &[10i64, 4, 8, 24],
+            0.01,
+            &[Some(-1), Some(1), None, Some(1)],
+            &[1, 2, 3, 4],
+        );
+        assert_eq!(labels[2], labels[0]);
+        assert_ne!(labels[2], labels[1]);
+    }
 
     #[test]
     fn rows_are_placed_alike_by_context_dimensions_and_fiber_envelopes() {

@@ -4,7 +4,8 @@
 //! dascore's schema statements or version changes.
 
 /// The schema version this engine reads and writes.
-pub const INDEX_VERSION: i64 = 1;
+// Version 2 records the direction of coordinates without a grid step.
+pub const INDEX_VERSION: i64 = 2;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "daso3_spool_index";
 /// The index file's name inside a data directory.
@@ -161,6 +162,7 @@ pub const TABLES: &[Table] = &[
             ("grid_first", Int),
             ("grid_stride", Int),
             ("run_count", Int),
+            ("direction", Int),
         ],
         constraints: &[
             "PRIMARY KEY (coord_row)",

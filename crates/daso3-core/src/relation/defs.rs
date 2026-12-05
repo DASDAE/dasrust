@@ -91,6 +91,8 @@ pub struct Def {
     /// A float grid's own terms, which rebuild its labels bit for bit.
     pub float: Option<FloatTerms>,
     pub run_count: Option<i64>,
+    /// Ordering of labels without a grid step: -1, 0, or 1.
+    pub direction: Option<i64>,
     pub runs: Vec<RunRow>,
 }
 
@@ -261,6 +263,7 @@ mod of_coords {
                 terms: terms.transpose()?,
                 float: s.float,
                 run_count: Some(s.run_count as i64),
+                direction: s.direction,
                 runs,
             })
         }
@@ -280,6 +283,7 @@ mod of_coords {
                 terms: None,
                 float: None,
                 run_count: None,
+                direction: None,
                 runs: vec![],
             }
         }
@@ -356,6 +360,7 @@ mod tests {
             terms: Some((1, 3, 2)),
             float: None,
             run_count: None,
+            direction: None,
             runs: vec![],
         };
         assert_eq!(def.data_id(), Some("abc"));

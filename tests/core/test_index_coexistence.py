@@ -50,7 +50,7 @@ class TestIndependentIndexes:
         with closing(sqlite3.connect(indexes[daso3])) as con:
             assert con.execute(
                 "SELECT what_is_this, index_version FROM meta_data"
-            ).fetchone() == ("daso3_spool_index", 1)
+            ).fetchone() == ("daso3_spool_index", 2)
 
     @pytest.mark.parametrize("version", [1, 44, 999])
     def test_foreign_versions_and_legacy_are_untouched(self, archive, version):

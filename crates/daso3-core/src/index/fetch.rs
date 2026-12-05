@@ -244,7 +244,7 @@ const DEF_COLUMNS: &str = "cd.coord_row, cd.def_key, cd.value_kind, cd.dtype, cd
     cd.units, cd.is_exact, cd.min_float, cd.max_float, cd.step_float, cd.min_int, cd.max_int, \
     cd.step_int, cd.min_str, cd.max_str, cd.is_relative, cd.step_numerator, \
     cd.step_denominator, cd.origin_offset, cd.run_count, cd.grid_origin, cd.grid_step, \
-    cd.grid_count, cd.grid_first, cd.grid_stride";
+    cd.grid_count, cd.grid_first, cd.grid_stride, cd.direction";
 
 pub fn bounds_of(
     family: Family,
@@ -314,6 +314,7 @@ fn def_from(row: &rusqlite::Row<'_>, at: usize, held: &mut Texts) -> Result<(i64
         terms,
         float,
         run_count: int(g(19)?)?,
+        direction: int(g(25)?)?,
         runs: vec![],
     };
     Ok((coord_row, def))

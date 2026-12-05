@@ -248,7 +248,20 @@ pub fn cell_labels<T: Label>(
     let step: Vec<f64> = items.iter().map(|x| to_float(read, x.env.step)).collect();
     let start: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).0).collect();
     let stop: Vec<T> = items.iter().map(|x| along::ends::<T>(&x.env).1).collect();
-    cell_codes_of(&base, &step, &start, &stop, sampling_tolerance)
+    let direction: Vec<Option<i64>> = positions.iter().map(|&i| read.direction[i]).collect();
+    let patch_rows: Vec<i64> = positions
+        .iter()
+        .map(|&i| rel.rows.patch_row.value(i))
+        .collect();
+    cell_codes_of(
+        &base,
+        &step,
+        &start,
+        &stop,
+        sampling_tolerance,
+        &direction,
+        &patch_rows,
+    )
 }
 
 /// A step as dascore's `to_float` gives it: seconds for times.

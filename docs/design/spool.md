@@ -117,7 +117,7 @@ Presenters run as dascore's `PRESENTERS` (`utils/pd.py` 104): `_{c}_units` → `
 
 ### 2.1 Decision: own the index
 
-daso3 owns `.daso3_index.sqlite3`, identified by `daso3_spool_index` in `meta_data`, at schema version 1 (PB1 decision 1, 2026-12-04). Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
+daso3 owns `.daso3_index.sqlite3`, identified by `daso3_spool_index` in `meta_data`, at schema version 2, which records the direction of coordinates stating no step (PB1 decision 1, 2026-12-04). Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
 
 The public `dascore.get_config().directory_index_map_dir` setting controls where external index locations are cached. daso3 uses its own hidden `.daso3` child: `.daso3_index_map.sqlite3` maps fsencoded root paths to explicit index paths, and `.daso3_index_<BLAKE2b of fsencoded path>.sqlite3` holds indexes for read-only roots and directory formats. No dascore map helper is called. Dascore's non-hidden map artifacts are excluded from scans at the configured map location.
 
@@ -191,7 +191,7 @@ Planner semantics are `spool_chunking.qmd` and coordinate rules 5, 6, 8 and 9, u
 
 | piece | rule |
 |---|---|
-| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction) |
+| cells | kind (`group=`, default `patch_kind_attrs`; explicit names must exist somewhere); structure (dims, every other dim's coordinate identity, the chunked dim's units normalized per dimensionality, family); sampling (steps within `sampling_group_tolerance` of the group's smallest, same direction; step-less rows by the direction their labels run, one running neither way taking its nearest directed neighbour's, `_split_directions`) |
 | seams | furthest label so far; join within `max_shift` of one step on the earlier patch's step, at label precision; overlaps trimmed, earlier patch wins; `tolerance` as steps, a width (quantity, timedelta) or a `GapTolerance`; a seam wider than 1.5 steps joined by `tolerance` warns |
 | holes | rows cut at their stored runs along the dim, or at runs read from the source past `max_index_runs` (`with_runs`) |
 | grid | one per stretch: the roundest stated step that keeps every patch's ends within `max_shift` of their numbered positions, else spread evenly; exact tick fractions; no grid for a stretch holding a stepless piece or needing a fractional step under 100 ticks |

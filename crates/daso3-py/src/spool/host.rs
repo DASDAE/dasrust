@@ -465,6 +465,7 @@ pub(super) fn coord(c: &Bound<'_, PyAny>) -> PyResult<Coord> {
             terms,
             float,
             run_count: opt(c, "run_count")?,
+            direction: opt(c, "direction")?,
             runs,
         },
     })

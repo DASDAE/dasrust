@@ -429,6 +429,7 @@ impl Coord {
         out.set_item("len", s.len)?;
         out.set_item("data_id", s.data_id)?;
         out.set_item("run_count", s.run_count)?;
+        out.set_item("direction", s.direction)?;
         if let Some(records) = s.runs {
             let record = python!(py, "daso3._borrowed", "RunRecord")?;
             let mut rows = vec![];

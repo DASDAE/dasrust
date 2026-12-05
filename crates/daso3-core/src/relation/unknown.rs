@@ -29,6 +29,7 @@ fn unknown_def(def: &Def) -> Def {
         terms: None,
         float: None,
         run_count: None,
+        direction: None,
         runs: vec![],
     }
 }
@@ -128,6 +129,7 @@ mod tests {
                 terms: None,
                 float: None,
                 run_count: None,
+                direction: None,
                 runs: vec![],
             })
         };
@@ -170,6 +172,7 @@ mod tests {
             terms: None,
             float: None,
             run_count: None,
+            direction: None,
             runs: vec![],
         };
         let out = unknown_def(&def);

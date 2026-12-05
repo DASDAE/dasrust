@@ -146,6 +146,7 @@ mod tests {
                 terms: None,
                 float: None,
                 run_count: None,
+                direction: None,
                 runs: vec![],
             },
         }

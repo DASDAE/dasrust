@@ -223,6 +223,7 @@ pub(crate) mod tests {
                         terms: None,
                         float: None,
                         run_count: Some(1),
+                        direction: None,
                         runs: vec![],
                     }))
                 })

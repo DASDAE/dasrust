@@ -364,6 +364,7 @@ pub fn encode(rel: &Relation) -> Vec<u8> {
             }
         }
         w.opt_i64(d.run_count);
+        w.opt_i64(d.direction);
         w.u64(d.runs.len() as u64);
         for run in &d.runs {
             w.i64(run.count);
@@ -488,6 +489,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
             None
         };
         let run_count = r.opt_i64()?;
+        let direction = r.opt_i64()?;
         let mut runs = vec![];
         for _ in 0..r.len()? {
             runs.push(RunRow {
@@ -510,6 +512,7 @@ pub fn decode(bytes: &[u8]) -> Result<Relation, Malformed> {
             terms,
             float,
             run_count,
+            direction,
             runs,
         });
     }
@@ -639,6 +642,7 @@ pub(crate) mod tests {
             terms: None,
             float: None,
             run_count: Some(1),
+            direction: None,
             runs: vec![],
         };
         let code = defs.code(def);
@@ -727,6 +731,7 @@ pub(crate) mod tests {
                             terms: None,
                             float: None,
                             run_count: Some(1),
+                            direction: None,
                             runs: vec![],
                         })
                     });
@@ -830,6 +835,7 @@ pub(crate) mod tests {
             terms: None,
             float: None,
             run_count: None,
+            direction: None,
             runs: vec![],
         });
         rel.coords.push(CoordCol::of_defs(
@@ -964,6 +970,7 @@ pub(crate) mod tests {
             terms: None,
             float: None,
             run_count: None,
+            direction: None,
             runs: vec![],
         };
         let a = defs.code(mk("sum:a"));

@@ -164,6 +164,33 @@ fn coerced(x: &Bound<'_, PyAny>, time: bool) -> PyResult<Num> {
 }
 
 impl Host for PyHost<'_> {
+    fn converted_dtype(
+        &mut self,
+        dtype: &str,
+        from: &str,
+        to: &str,
+    ) -> PlanResult<Option<Arc<str>>> {
+        let py = self.units.py;
+        let convert = || -> PyResult<Arc<str>> {
+            let empty = numpy(py)?.getattr("empty")?.call1((0, dtype))?;
+            let array = python!(py, "dascore.units", "convert_units")?.call1((empty, to, from))?;
+            Ok(Arc::from(array.getattr("dtype")?.str()?.to_str()?))
+        };
+        match convert() {
+            Ok(dtype) => Ok(Some(dtype)),
+            Err(error) => {
+                let unit_error = python!(py, "dascore.exceptions", "UnitError").map_err(host)?;
+                if error.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
+                    || error.is_instance(py, unit_error)
+                {
+                    Ok(None)
+                } else {
+                    Err(host(error))
+                }
+            }
+        }
+    }
+
     fn lengths(&mut self, part: &PartInfo<'_>) -> PlanResult<(Length, Option<Length>)> {
         let value = self.value.clone().expect("a length");
         let length = self.length(&value, part).map_err(host)?;

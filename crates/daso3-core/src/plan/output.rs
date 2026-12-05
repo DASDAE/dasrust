@@ -77,7 +77,8 @@ pub struct Output {
     pub id: i64,
     /// The family its rows hold the dimension in.
     pub family: Family,
-    /// The relation row its partition's carried columns are read from.
+    /// The relation row its carried columns are read from: the member it
+    /// loads first, else its partition's first.
     pub first: usize,
     /// Its envelope; none where its members state no values along the
     /// dimension, which only a concatenation plans.

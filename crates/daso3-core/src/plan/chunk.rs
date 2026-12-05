@@ -13,6 +13,7 @@ use super::cells::frame_columns;
 use super::framing;
 use super::grids::Grid;
 use super::output::{Conflict, Member, Output, Plan, Reason, Record, Size, Stretch};
+use super::output_attrs::Attributes;
 use super::planner::{Cut, Kinds, Piece, Planner, Rows};
 use super::police;
 use super::report::{LabelKind, Tolerances, adopt, cell_labels};
@@ -79,6 +80,10 @@ pub struct PartInfo<'a> {
 
 /// What resolves the caller's arguments, which needs Python.
 pub trait Host: Units + Tolerances {
+    /// The dtype `dtype` data take converted from units `from` to `to`;
+    /// None where they cannot be (`_converted_dtype`).
+    fn converted_dtype(&mut self, dtype: &str, from: &str, to: &str) -> Result<Option<Arc<str>>>;
+
     /// The length and overlap, for a partition where they are quantities,
     /// else once for every partition.
     fn lengths(&mut self, part: &PartInfo<'_>) -> Result<(Length, Option<Length>)>;
@@ -415,7 +420,13 @@ fn plan_as<T: Label>(
         let units_of = |k: usize| read.units[items[k].pos].clone();
         return Err(no_segments(&planner, &planned, args, time, &units_of));
     }
-    // the outputs, their members and pieces
+    // the outputs, their members and pieces; each output's attrs and dtype
+    // are its own members', and it is read from the one it loads first
+    let mut attributes = Attributes::new(rel, name, policed, &keeps, args.conflict);
+    let mut by_output: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (&id, &k) in planned.m_out.iter().zip(&planned.m_row) {
+        by_output.entry(id).or_default().push(k);
+    }
     let units_of = |p: usize| read.units[items[first_rows[p]].pos].clone();
     for (j, &id) in planned.out_id.iter().enumerate() {
         let p = planned.out_part[j];
@@ -432,19 +443,32 @@ fn plan_as<T: Label>(
             .iter()
             .map(|&c| dtype_codes[c as usize].clone())
             .collect();
+        let members = by_output.get(&id).map_or(&[][..], Vec::as_slice);
+        // a descending output loads its members from the top down
+        let descending = !members.is_empty()
+            && members
+                .iter()
+                .all(|&k| !adopted[k] && planner.rows.step[k].is_some_and(|s| s.as_f64() < 0.0));
+        let head = if descending {
+            members.last()
+        } else {
+            members.first()
+        };
+        let rows: Vec<usize> = members.iter().map(|&k| items[k].pos).collect();
+        let dtype = attributes.dtype(rel, &rows, descending, combined(&names), host)?;
         out.outputs.push(Output {
             id,
             family,
-            first: items[first_rows[p]].pos,
+            first: items[head.copied().unwrap_or(first_rows[p])].pos,
             lo: Some(bound(planned.out_start[j], time)),
             hi: Some(bound(planned.out_stop[j], time)),
             step,
             grid: exact,
             stretch,
-            dtype: combined(&names),
+            dtype,
             coord_dtype: stated.clone(),
             units: units_of(p),
-            carried: (0..policed.len()).map(|c| keeps[c][p]).collect(),
+            carried: attributes.carried(keeps.iter().map(|c| c[p]), &rows),
             size: None,
             new_dim: false,
             runs: vec![],

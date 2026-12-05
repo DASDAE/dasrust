@@ -608,9 +608,10 @@ pub fn outputs(
         .iter()
         .map(|held| held.iter().map(|m| read(m)).collect())
         .collect();
-    // a concatenation's: the first data units any member states
-    // (`build_concat_plan`)
-    let data_units = concat.then(|| {
+    // the first data units any member states, which loading converts the
+    // others to: a concatenation's, and a chunk's under a policy which does
+    // not raise (`_carried_columns`)
+    let data_units = (concat || conflict != Conflict::Raise).then(|| {
         let units = crate::plan::cells::values(rel, "data_units", false);
         let first = |held: &Vec<&Member>| {
             held.iter().find_map(|m| match &units[m.row] {
@@ -960,8 +961,8 @@ fn restate(
         attrs.push(AttrCol { values, ..picked });
     }
     if let Some(units) = joined.data_units {
-        // a concatenation converts its members to the first data units
-        // any states, which its row states too
+        // members convert to the first data units any states, which the
+        // row states too
         attrs.retain(|a| &*a.name != "data_units");
         attrs.push(AttrCol {
             name: Arc::from("data_units"),
@@ -1525,7 +1526,7 @@ mod tests {
         }
     }
     #[test]
-    fn concatenation_reads_the_first_available_data_units() {
+    fn loosened_merges_read_the_first_available_data_units() {
         use crate::relation::{AttrCol, AttrValues, Kind};
         let mut rel = numeric(&[
             (1, 0, &[("x", 0.0, 1.0, 1.0, 2)]),
@@ -1537,7 +1538,12 @@ mod tests {
             units: None,
             values: AttrValues::Str(strings([None, Some("m/s")])),
         }];
-        for mode in [Mode::Chunk, Mode::Concat] {
+        let cases = [
+            (Mode::Chunk, Conflict::Raise),
+            (Mode::Chunk, Conflict::KeepFirst),
+            (Mode::Concat, Conflict::Raise),
+        ];
+        for (mode, conflict) in cases {
             let plan = Plan {
                 mode,
                 outputs: vec![Output {
@@ -1567,11 +1573,11 @@ mod tests {
                 &HashSet::new(),
                 None,
                 "t",
-                Conflict::Raise,
+                conflict,
             )
             .unwrap();
             let units = out.attrs.iter().find(|a| &*a.name == "data_units");
-            if mode == Mode::Concat {
+            if (mode, conflict) != (Mode::Chunk, Conflict::Raise) {
                 let AttrValues::Str(values) = &units.unwrap().values else {
                     panic!("text units")
                 };

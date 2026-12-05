@@ -19,6 +19,7 @@ pub mod intervals;
 pub mod kinds;
 pub mod labels;
 pub mod output;
+mod output_attrs;
 pub mod pieces;
 pub mod planner;
 pub mod police;

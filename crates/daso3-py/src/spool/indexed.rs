@@ -33,7 +33,7 @@ use daso3_core::relation::defs::Bound as Edge;
 use daso3_core::relation::{AttrValues, CoordCol, Family, Kind, Relation, Resolver};
 use daso3_core::values::{CoordDType, Num};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use super::chunk::{Planned, merged_coord};
 use super::made::{self, Placed, Template};
@@ -609,8 +609,8 @@ fn cut(
 
 /// The attrs each distinct row states (`_attrs_from_row`), in the order
 /// first met, the first member's first; with `read`, as each member's read
-/// gives them. None where they state more than one data unit, which
-/// dascore's merge converts loaded members to.
+/// gives them. None where their data units differ, however alike the
+/// quantities (`units_match`): dascore's merge converts loaded members.
 fn attrs<'py>(
     py: Python<'py>,
     rel: &Relation,
@@ -662,11 +662,20 @@ fn attrs<'py>(
             None => return Ok(None),
         }
     }
-    let units = PySet::empty(py)?;
-    for a in &out {
-        units.add(a.getattr("data_units")?)?;
+    let units_match = python!(py, "dascore.units", "units_match")?;
+    let Some(first) = out.first() else {
+        return Ok(None);
+    };
+    let units = first.getattr("data_units")?;
+    for attrs in &out[1..] {
+        if !units_match
+            .call1((attrs.getattr("data_units")?, &units))?
+            .is_truthy()?
+        {
+            return Ok(None);
+        }
     }
-    Ok((units.len() == 1).then_some(out))
+    Ok(Some(out))
 }
 
 /// The attrs row `i` states, validated as dascore's base attrs.

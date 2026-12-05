@@ -1,12 +1,10 @@
-"""daso3's Spool: dascore's index opened by the engine, and the surface."""
+"""daso3's Spool: its independent index and the public surface."""
 
 import copy
 import hashlib
 import shutil
-import sqlite3
 import subprocess
 import sys
-from contextlib import closing
 from pathlib import Path
 
 import dascore
@@ -24,22 +22,23 @@ def _digest(path):
 
 @pytest.fixture(scope="module")
 def indexed(tmp_path_factory):
-    """A directory of dascore's example spool, indexed by dascore, a copy each."""
+    """Example files indexed independently by each library."""
     root = tmp_path_factory.mktemp("indexed")
     source = dascore.examples.spool_to_directory(
         dascore.get_example_spool("diverse_das"), root / "dascore"
     )
     dascore.spool(source).update(progress=None)
     shutil.copytree(source, root / "daso3")
+    daso3.spool(root / "daso3").update(progress=None)
     return {"dascore": source, "daso3": root / "daso3"}
 
 
 class TestOpen:
-    """daso3 opens an index dascore built, rescanning nothing."""
+    """daso3 reopens its own index, rescanning nothing."""
 
     def test_unchanged(self, indexed):
         """Opening, selecting and reading leave the index file as it was."""
-        index = indexed["daso3"] / ".dascore_index.sqlite3"
+        index = indexed["daso3"] / ".daso3_index.sqlite3"
         before = (_digest(index), index.stat().st_mtime_ns)
         spool = daso3.spool(indexed["daso3"])
         spool.select(time=(None, "2020-01-03T00:00:10")).get_contents()
@@ -62,30 +61,6 @@ class TestOpen:
     def test_select(self, indexed, query):
         """A selection on the index, as dascore's."""
         both(lambda dc: dc.spool(indexed[dc.__name__]).select(**query))
-
-
-def _master(path):
-    """The schema a file states, rowpages aside."""
-    with closing(sqlite3.connect(path)) as con:
-        rows = con.execute("SELECT type, name, tbl_name, sql FROM sqlite_master")
-        return sorted(rows.fetchall())
-
-
-class TestSchema:
-    """daso3 makes the schema dascore makes, triggers included."""
-
-    def test_sqlite_master(self, tmp_path):
-        """A new index of each library states the same tables and triggers."""
-        theirs = tmp_path / "dascore.sqlite3"
-        code = (
-            "from dascore.io.index.backend import get_backend;"
-            f"get_backend({str(theirs)!r}).close()"
-        )
-        subprocess.run([sys.executable, "-c", code], check=True)
-        (tmp_path / "data").mkdir()
-        assert len(daso3.spool(tmp_path / "data")) == 0
-        ours = tmp_path / "data" / ".dascore_index.sqlite3"
-        assert _master(ours) == _master(theirs)
 
 
 class TestSurface:
@@ -495,16 +470,6 @@ class TestIndexing:
 
         both(run)
 
-    def test_legacy_index_warns(self, area):
-        """An old index file left in the directory is named."""
-
-        def run(dc):
-            path = area.reset()
-            (path / ".dascore_index.h5").write_bytes(b"\x89HDF\r\n\x1a\n" + bytes(16))
-            return _read_now(dc.spool(path).update(progress=None))
-
-        both(run)
-
 
 class TestFileSpool:
     """A spool of one file."""
@@ -673,33 +638,6 @@ def _write_one_patch(patch, path):
     """A patch as one DASDAE file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     dascore.write(patch, path, "DASDAE")
-
-
-class TestIndexVersion:
-    """An index of an older schema is rebuilt, as dascore rebuilds it."""
-
-    @pytest.mark.parametrize("version", [38, 40])
-    def test_older_index_is_rebuilt(self, area, version):
-        """The file is made again and the directory walked whole; 40 is the
-        last before the time index.
-        """
-        built = area.reset()
-        code = f"import dascore; len(dascore.spool({str(built)!r}))"
-        subprocess.run([sys.executable, "-c", code], check=True)
-        with closing(sqlite3.connect(built / ".dascore_index.sqlite3")) as con:
-            con.execute("UPDATE meta_data SET index_version = ?", (version,))
-            con.commit()
-        old = area.root / "old"
-        shutil.rmtree(old, ignore_errors=True)
-        shutil.copytree(built, old)
-
-        def run(dc):
-            path = area.root / "work"
-            shutil.rmtree(path, ignore_errors=True)
-            shutil.copytree(old, path)
-            return _read_now(dc.spool(path).update(paths=["nothing"], progress=None))
-
-        both(run)
 
 
 class _Scope:

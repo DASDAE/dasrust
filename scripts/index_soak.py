@@ -29,7 +29,6 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-INDEX = ".dascore_index.sqlite3"
 # what a batch of an update writes, which a reader or a kill may stop between
 BATCH = 2_000
 
@@ -81,6 +80,7 @@ class Soak:
 
     def __init__(self, lib: str, files: int, tmp: Path):
         self.lib, self.files, self.tmp = lib, files, tmp
+        self.index = f".{lib}_index.sqlite3"
         self.failed = 0
         self.made: dict[tuple, Path] = {}
 
@@ -190,7 +190,7 @@ class Soak:
         the index it leaves.
         """
         n, frame = self.contents(root)
-        bad = index_problems(root / INDEX)
+        bad = index_problems(root / self.index)
         if n != want or len(frame) != want:
             bad.append(f"len {n}, rows {len(frame)}, want {want}")
         if reference is not None and not same(frame, reference):
@@ -201,7 +201,7 @@ class Soak:
         """A clean single-process update's contents of root's files."""
         ref = self.tmp / f"{root.name}-ref"
         shutil.rmtree(ref, ignore_errors=True)
-        shutil.copytree(root, ref, ignore=shutil.ignore_patterns(f"{INDEX}*"))
+        shutil.copytree(root, ref, ignore=shutil.ignore_patterns(f"{self.index}*"))
         return self.contents(ref)[1]
 
 
@@ -320,7 +320,7 @@ def upgrade(soak: Soak, rounds: int):
         for r in range(rounds):
             root = soak.copy(f"upgrade-{procs}-{r}", 300)
             soak.contents(root)
-            with closing(sqlite3.connect(root / INDEX)) as con:
+            with closing(sqlite3.connect(root / soak.index)) as con:
                 con.execute("UPDATE meta_data SET index_version = index_version - 1")
                 con.commit()
             runs, _ = soak.start(root, ["update"] * procs)
@@ -362,18 +362,18 @@ def kill_when(proc, journal: Path, how: str, delay: float, k: int, t0: float):
     time.sleep(delay)
 
 
-def batches_whole(root: Path, before: int, total: int) -> list[str]:
+def batches_whole(root: Path, before: int, total: int, index_name: str) -> list[str]:
     """Whether a copy of the killed index, its journal rolled back, holds whole
     batches of a first update, and counts its patches as its triggers would.
     """
     copy = root.parent / f"{root.name}.copy"
     shutil.rmtree(copy, ignore_errors=True)
     copy.mkdir()
-    for p in root.glob(f"{INDEX}*"):
+    for p in root.glob(f"{index_name}*"):
         shutil.copyfile(p, copy / p.name)
-    if not (copy / INDEX).exists():
+    if not (copy / index_name).exists():
         return []
-    with closing(sqlite3.connect(copy / INDEX)) as con:
+    with closing(sqlite3.connect(copy / index_name)) as con:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
         if "sources" not in tables:
             return []
@@ -407,17 +407,21 @@ def kills(soak: Soak, rounds: int):
             # its files' stats kept, so its index still holds them
             shutil.copytree(template, root, copy_function=shutil.copy2)
             runs, _ = soak.start(root, ["update"])
-            proc, journal = runs[0][0], root / f"{INDEX}-journal"
+            proc, journal = runs[0][0], root / f"{soak.index}-journal"
             kill_when(proc, journal, how, delay, k, time.perf_counter())
             if proc.poll() is None:
                 os.kill(proc.pid, signal.SIGKILL)
             proc.wait()
-            bad = batches_whole(root, before, total) if soak.lib == "daso3" else []
+            bad = (
+                batches_whole(root, before, total, soak.index)
+                if soak.lib == "daso3"
+                else []
+            )
             try:
                 bad += soak.checked(root, total, reference)
             except subprocess.CalledProcessError as e:
                 bad.append(f"the next update failed: {e.stderr.decode()[-300:]}")
-            left = sorted(p.name for p in root.glob(f"{INDEX}?*"))
+            left = sorted(p.name for p in root.glob(f"{soak.index}?*"))
             if left:
                 bad.append(f"left after the next update: {left}")
             soak.say(f"kill {name} {how} {delay:.3f} #{k}", bad)

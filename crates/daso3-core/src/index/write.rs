@@ -612,7 +612,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute(
-            "INSERT INTO meta_data VALUES ('dascore_spool_index', 42, '', 0, 0, 'null', 0.5, 0)",
+            "INSERT INTO meta_data VALUES ('daso3_spool_index', 1, '', 0, 0, 'null', 0.5, 0)",
             [],
         )
         .unwrap();

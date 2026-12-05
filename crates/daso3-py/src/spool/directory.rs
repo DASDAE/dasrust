@@ -11,11 +11,11 @@ use daso3_core::index::conn::Fresh;
 use daso3_core::index::records::Source as Record;
 use daso3_core::index::schema::INDEX_NAME;
 use daso3_core::index::update::{self, Update};
-use daso3_core::index::{ingest, order, write};
+use daso3_core::index::{ingest, map, order, write};
 use daso3_core::values::text::py_float;
 use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
 use super::host::{PyHost, record};
 use super::{Source, State, spool_of, state};
@@ -30,7 +30,20 @@ fn max_shift(py: Python<'_>) -> PyResult<f64> {
         .extract()
 }
 
-/// The index file of a directory, by dascore's rules.
+/// The public cache setting also controls daso3's separate, hidden map.
+fn map_dir(py: Python<'_>) -> PyResult<PathBuf> {
+    let path: PathBuf = python!(py, "dascore", "get_config")?
+        .call0()?
+        .getattr("directory_index_map_dir")?
+        .extract()?;
+    Ok(path.join(".daso3"))
+}
+
+fn path_bytes(py: Python<'_>, path: &Path) -> PyResult<Vec<u8>> {
+    python!(py, "os", "fsencode")?.call1((path,))?.extract()
+}
+
+/// The index file of a directory, in place or in our external map.
 pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
     let unit = python!(py, "daso3._borrowed", "is_directory_format")?
@@ -39,27 +52,19 @@ pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     if !unit && expected.exists() {
         return Ok(expected);
     }
-    let map_dir = python!(py, "dascore", "get_config")?
-        .call0()?
-        .getattr("directory_index_map_dir")?;
-    let mapped =
-        python!(py, "daso3._borrowed", "_get_mapped_index_path")?.call1((root, &map_dir))?;
-    // a mapped index an older dascore kept in another format is replaced
-    let foreign = python!(py, "daso3._borrowed", "DBDirectoryIndexer")?
-        .getattr("_is_legacy_or_foreign_index")?;
-    if !mapped.is_none() && !foreign.call1((&mapped,))?.is_truthy()? {
-        return mapped.extract();
+    let map_dir = map_dir(py)?;
+    let key = path_bytes(py, root)?;
+    if let Some(mapped) = map::location(&map_dir, &key, None).raised(py)? {
+        return python!(py, "os", "fsdecode")?
+            .call1((PyBytes::new(py, &mapped),))?
+            .extract();
     }
     let writable = python!(py, "daso3._borrowed", "directory_writable")?
         .call1((root,))?
         .is_truthy()?;
     if unit || !writable {
-        let digest: String = python!(py, "daso3._borrowed", "_path_digest")?
-            .call1((root,))?
-            .extract()?;
-        let map: PathBuf = map_dir.extract()?;
-        std::fs::create_dir_all(&map)?;
-        return Ok(map.join(format!("_dascore_index_{digest}.sqlite3")));
+        std::fs::create_dir_all(&map_dir)?;
+        return Ok(map::fallback(&map_dir, &key));
     }
     Ok(expected)
 }
@@ -87,11 +92,6 @@ pub fn directory_spool<'py>(
             let given = python!(py, "pathlib", "Path")?
                 .call1((given,))?
                 .call_method0("absolute")?;
-            let map_dir = python!(py, "dascore", "get_config")?
-                .call0()?
-                .getattr("directory_index_map_dir")?;
-            python!(py, "daso3._borrowed", "_set_mapped_index_path")?
-                .call1((&root, &given, map_dir))?;
             given.extract()?
         }
         None => index_path(py, &root)?,
@@ -109,6 +109,12 @@ pub fn directory_spool<'py>(
         .raised(py)?;
     let mut host = PyHost::new(py, shift);
     update::check_decode(&dir, &mut host).raised(py)?;
+    if index.is_some() {
+        let map_dir = map_dir(py)?;
+        let (root, path) = (path_bytes(py, &root)?, path_bytes(py, &path)?);
+        py.detach(|| map::location(&map_dir, &root, Some(&path)))
+            .raised(py)?;
+    }
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir.clone()), Residuals::default());

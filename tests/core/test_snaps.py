@@ -13,7 +13,6 @@ import dascore
 import numpy as np
 import pytest
 from dascore.config import config_context
-from dascore.constants import INDEX_NAME
 from dascore.utils.downloader import fetch
 
 from boundary import both
@@ -241,7 +240,9 @@ class TestWithoutItsIndex:
         def name(dc):
             folder = _written(_fresh(dc, tmp_path))
             dc.spool(folder).update()
-            plan = dc.spool(index=folder / INDEX_NAME).chunk(time=None)
+            plan = dc.spool(index=folder / f".{dc.__name__}_index.sqlite3").chunk(
+                time=None
+            )
             return plan.spool_path, _restored(plan).spool_path, len(plan)
 
         both(name)

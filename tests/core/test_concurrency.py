@@ -17,7 +17,7 @@ import pytest
 
 import daso3
 
-INDEX = ".dascore_index.sqlite3"
+INDEX = ".daso3_index.sqlite3"
 
 # Opens the spool once a go file appears, and prints its length.
 _OPEN = (
@@ -98,7 +98,7 @@ class TestOpenAfterUpgrade:
         _set_version(root / INDEX, 1)
         shutil.copy(root / "0.h5", root / "2.h5")
         said = (
-            f"rebuilt as index version {ours + 1} by another version of DASCore "
+            f"rebuilt as index version {ours + 1} by another version of daso3 "
             f"while this one \\(index version {ours}\\) had it open"
         )
         with pytest.raises(dascore.exceptions.InvalidIndexError, match=said):
@@ -176,7 +176,7 @@ class TestThreads:
             root = _folder(tmp_path / dc.__name__, 2)
             spool = dc.spool(root).update(progress=None)
             shutil.copy(root / "0.h5", root / "2.h5")
-            index = root / INDEX
+            index = root / f".{dc.__name__}_index.sqlite3"
             waiting, raised, gap = _while_locked(
                 index, lambda: spool.update(progress=None)
             )

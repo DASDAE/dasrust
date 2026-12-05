@@ -21,14 +21,18 @@ pub fn builtin(name: &str, version: &str) -> Option<Role> {
         .map(|(_, role)| *role)
 }
 
-/// The dascore commit the engine was written against: the mirror manifest's
-/// pin.
+/// The dependency commit the engine was written against.
 pub fn pin() -> &'static str {
-    const MANIFEST: &str = include_str!("../../../../docs/mirror.toml");
-    MANIFEST
-        .lines()
-        .find_map(|line| line.strip_prefix("dascore = \"")?.strip_suffix('"'))
-        .expect("the manifest states its pin")
+    dependency_pin(include_str!("../../../../pyproject.toml"))
+        .expect("the runtime dependency states a commit pin")
+}
+
+fn dependency_pin(project: &str) -> Option<&str> {
+    project.split(['"', '\'']).find_map(|value| {
+        let requirement = value.strip_prefix("dascore @ ")?;
+        let commit = requirement.rsplit_once('@')?.1.split(';').next()?.trim();
+        (commit.len() == 40 && commit.bytes().all(|c| c.is_ascii_hexdigit())).then_some(commit)
+    })
 }
 
 /// Whether a dascore version (`0.1.26.dev730+g2acc27c4d`) is a build of the
@@ -140,6 +144,25 @@ mod tests {
     fn the_pin_is_a_commit() {
         assert_eq!(pin().len(), 40);
         assert!(pin().bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn dependency_pin_ignores_list_layout_and_markers() {
+        for quote in ['"', '\''] {
+            for tail in ["", ","] {
+                let project = format!(
+                    "dependencies = [{quote}dascore @ git+https://host/repo@{}{quote}{tail}]",
+                    pin()
+                );
+                assert_eq!(dependency_pin(&project), Some(pin()));
+            }
+        }
+        let marked = format!(
+            "dependencies = [\"dascore @ git+https://host/repo@{}; python_version >= '3.13'\"]",
+            pin()
+        );
+        assert_eq!(dependency_pin(&marked), Some(pin()));
+        assert_eq!(dependency_pin("dependencies = []"), None);
     }
 
     #[test]

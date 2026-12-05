@@ -83,7 +83,7 @@ class TestReview:
 
         def update(dc):
             # each library indexes the same folder afresh
-            for index in folder.glob(".dascore_index*"):
+            for index in folder.glob(f".{dc.__name__}_index*"):
                 index.unlink()
             return len(dc.spool(folder).update(progress=None))
 

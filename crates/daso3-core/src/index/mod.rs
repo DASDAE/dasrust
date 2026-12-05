@@ -1,4 +1,4 @@
-//! The index on disk: dascore's SQLite file, opened through the engine's
+//! The index on disk: daso3's SQLite file, opened through the engine's
 //! own SQLite, its schema held here, read into relations and kept current
 //! with the directory it indexes.
 
@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod hive;
 pub mod host;
 pub mod ingest;
+pub mod map;
 pub mod meta;
 pub mod order;
 pub mod query;

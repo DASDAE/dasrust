@@ -115,22 +115,17 @@ Presenters run as dascore's `PRESENTERS` (`utils/pd.py` 104): `_{c}_units` → `
 
 ## 2. The index on disk
 
-### 2.1 Decision: share dascore's index
+### 2.1 Decision: own the index
 
-daso3 reads and writes dascore's own index (Derrick, 2026-11-21): the same file, schema, version and triggers. Either library opens, updates or extends an index the other built, and moving a script from `import dascore` to `import daso3` costs no rescan. daso3 opens index files only through the SQLite its engine bundles, never through Python's `sqlite3`, and will in time replace dascore's indexer and spool. Opening one index file through both libraries in one process is not supported, since their two SQLite copies do not share locks.
+daso3 owns `.daso3_index.sqlite3`, identified by `daso3_spool_index` in `meta_data`, at schema version 1 (PB1 decision 1, 2026-12-04). Its schema and triggers live in `index/schema.rs` and no longer track dascore's statements or version. Archives already indexed by dascore are scanned again on first use; each library leaves the other's index and legacy files alone. Hidden indexes are skipped by both walks.
 
-- **The file and its map.** `.dascore_index.sqlite3` (dascore's `INDEX_NAME`), dascore's `what_is_this` and `INDEX_VERSION` at the pin (41), and dascore's index map for read-only roots and directory formats: `_dascore_index_<SHA-256 of the fsencoded path>.sqlite3` in dascore's configured map directory (`DBDirectoryIndexer._find_index_path`).
-- **One schema, held in Rust.** The DDL and trigger bodies live in `index/schema.rs`, as daso3 will own the schema. A test compares `sqlite_master` (tables, columns, indexes, trigger bodies) of a dascore-built and a daso3-built index at the pin.
-- **The same rows whoever scans.** A directory indexed by dascore and a copy indexed by daso3 dump to equal tables, up to row ids and the `last_indexed_ns` stamp. This binds D4: a native kernel's summaries give the rows dascore's FiberIO gives for the same file.
-- **daso3's own version.** daso3 compiles in the `INDEX_VERSION` of its pin and opens a file by dascore's rules with it (§2.5): an older index is rebuilt, a newer one raises. It never reads the installed dascore's version. Since daso3 never downgrades a file, the two libraries cannot rebuild one file back and forth.
-- **Triggers kept.** dascore's count and span triggers stay in the file. Bulk inserts mute them on their own connection, then count the block and widen `meta_data.max_time_span` with one statement each, as `SQLiteIndexBackend._counted_inserts` does; `clear()` sets the span back to 0.
-- **Schema changes go into dascore.** A change that pays lands as a dascore PR with dascore's version bump, measured against dev, and daso3 follows by moving its pin. Candidates, each measured before it is proposed: `data_offsets` as a little-endian u64 blob instead of space-separated text; an explicit `ordered` flag in `meta_data` (the earlier engine used the presence of `idx_sources_ordinal`); exact integer ends and a `family` column in `coord_defs`. The time index (`idx_patches_time` with `max_time_span`) came this way, as dascore's version 41.
+The public `dascore.get_config().directory_index_map_dir` setting controls where external index locations are cached. daso3 uses its own hidden `.daso3` child: `.daso3_index_map.sqlite3` maps fsencoded root paths to explicit index paths, and `.daso3_index_<BLAKE2b of fsencoded path>.sqlite3` holds indexes for read-only roots and directory formats. No dascore map helper is called. Dascore's non-hidden map artifacts are excluded from scans at the configured map location.
 
 SQLite stays: one connection per index, owned by the engine, `BEGIN IMMEDIATE` writes, 30 s busy timeout, many readers and one writer. The earlier engine already has measured walk, diff, order and write paths for this schema, and SQLite updates in place, which Arrow or Parquet files would not without a compaction scheme.
 
 ### 2.2 Tables
 
-dascore's v41 tables, unchanged: `meta_data`, `sources`, `patches`, `attrs`, `attr_meta`, `coord_defs`, `coord_runs`, `patch_coords`, `coord_variants`, `patch_row_floor`, the four count triggers and the two span triggers. Columns and encodings are dascore's (`schema.py`); `index/fetch.rs` decodes them into the relation's columns (§1), so numbers dascore stores as float64 arrive as float64.
+The retained tables are: `meta_data`, `sources`, `patches`, `attrs`, `attr_meta`, `coord_defs`, `coord_runs`, `patch_coords`, `coord_variants`, `patch_row_floor`, the four count triggers and the two span triggers. Columns and encodings are owned here; `index/fetch.rs` decodes them into the relation's columns (§1), so numbers stored as float64 arrive as float64.
 
 ### 2.3 Writes and ordering
 
@@ -157,7 +152,7 @@ P3's departures from dascore (symlink loops, non-UTF-8 names, vanished subdirect
 
 ### 2.5 Version, decode and concurrency
 
-As dascore's `spool_index.qmd`, against daso3's compiled `INDEX_VERSION` (§2.1): not a dascore index or incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b). A dascore process and a daso3 process can share one file, each writing under `BEGIN IMMEDIATE` and waiting on the busy timeout.
+Against daso3's compiled `INDEX_VERSION` (§2.1): another identity → request a separate index path; incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b). Multiple daso3 processes share one file, writing under `BEGIN IMMEDIATE` and waiting on the busy timeout.
 
 ## 3. Operations over the relation
 
@@ -383,7 +378,7 @@ Literal tests pin each oddity in §8 and every deviation in `docs/deviations.md`
 - selection: classifying on the envelope columns and cutting exact grids on columns (§1.5) agrees with replaying every row through the coordinate core, on generated rows;
 - the presentation dtype table.
 
-Shared-index tests run dascore in a subprocess, so each process holds one SQLite: the `sqlite_master` comparison (§2.1); a directory indexed by each library dumps to equal tables; each library opens the other's index without a rescan (the file is unchanged afterwards) and gives the same `get_contents`; update chains that alternate libraries end equal to a fresh scan by either.
+Coexistence tests build and read each library's own index in the same directory in both orders, checking that the other file is unchanged. Native indexing tests compare public contents and read-ahead behavior.
 
 Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`, union; chunk50k chunk-all-10 min, `time=None`, gaps, coverage; memory 5k contents, select and chunk; update noop, small change and rename at 30k; walk 200k; dir 3k fresh scan.
 
@@ -403,8 +398,8 @@ Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`,
 ## 9. Decisions for Derrick
 
 1. **One predicate evaluator.** Rust over Arrow decides for every base; SQL only narrows a directory's candidates to a superset. Alternative: memory spools write an in-memory SQLite index as dascore does, so SQL is the one evaluator. That costs about 40 ms per 5k-patch spool and keeps the union fixed cost.
-2. **The index file.** Shared with dascore (decided; §2.1).
-3. **Triggers.** Kept, since dascore reads and writes the same file.
+2. **The index file.** Owned by daso3 (PB1 decision 1; §2.1).
+3. **Triggers.** Kept to maintain the index's counts and spans across writes.
 4. **P3's walk departures.** Symlink loops, non-UTF-8 names, vanished folders and unsearchable folders are reported through `on_error` instead of raising as dascore does. Keep them, logged as deviations, or match dascore's raises.
 5. **Verbs outside the MVP** (`fill_gaps`, `cut`, `snap_coords`, `stack`, `chunk_plan`, explicit-window `select`, inventory verbs, `set_backend`): raise `NotImplementedError` naming the verb. `split`, `iterate` and `load` are included because `map` and read-ahead need them and they are small.
 6. **`daso3.Spool` subclasses `dascore.Spool`**, inheriting no public method: daso3 defines its verbs, and every other public callable is a generated `NotImplementedError` stub (§3.11). dascore's `isinstance` checks, `get_patch_names` and `map` work unchanged.
@@ -414,7 +409,7 @@ Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`,
 ## Decided (2026-11-21)
 
 - One predicate evaluator: Rust over Arrow. SQL only narrows a directory's candidates to a superset.
-- daso3 reads and writes dascore's index: the same file, schema, version (39 at the pin) and triggers. Index changes that pay go into dascore as PRs, and daso3 follows the pin. (Revised the same day; the first call was an own `.daso3_index.sqlite3`.)
+- PB1 decision 1 supersedes the shared-index decision: daso3 owns its filename, identity, version and map (§2.1).
 - The walk's departures (symlink loops, non-UTF-8 names, vanished or unsearchable folders reported through `on_error`) are kept and logged in `docs/deviations.md`.
 - Verbs outside the MVP raise `NotImplementedError` naming the verb. `split`, `iterate` and `load` are in.
 - `daso3.Spool` subclasses `dascore.Spool` (dascore defines `BaseSpool = Spool`, and its `isinstance` checks name `Spool`), overriding every inherited method. The repr binds dascore's `_repr_node`.
@@ -422,14 +417,14 @@ Bench rows (dascore column): q20k get_contents, select station+hour, `spool[i]`,
 
 ### Revised after the design review (2026-11-21)
 
-- daso3 opens index files only through its engine's SQLite; one index opened through both libraries in one process is not supported (§2.1).
-- The schema is held in Rust and checked against a dascore-built index; daso3 opens by dascore's rules with its own compiled `INDEX_VERSION` and never reads the installed dascore's (§2.1, §2.5).
+- daso3 opens its index files through the engine's SQLite; each library has its own file (§2.1).
+- The schema is held in Rust and checked by core tests; the version is independent of the installed dependency (§2.1, §2.5).
 - Coordinate envelopes are columns per name and family; run lists and full definitions sit in one defs table per relation; `def_key` is 16 bytes with a tag; `origin_id` and `data_id` are plain utf8 (§1.2, §1.3).
 - Load-only columns sit in a side table keyed by `_patch_row` (§1.1).
 - Selection classifies rows on the envelope columns first and cuts single exact grids arithmetically (§1.5, §3.1).
 - A realization is batches filled on demand by keyset paging; count, `LIMIT` and `OFFSET` reach SQL only for an exact plan (§1.5, §3.9).
 - Every public callable daso3 does not define is a generated stub (§3.11).
-- Shared-index tests run dascore in a subprocess, and `boundary.both` gives each library its own copy of a directory (§7).
+- Coexistence tests use both libraries in one directory; ordinary `boundary.both` tests give each its own copy (§7).
 
 ### Revised for P5 (2026-11-26)
 

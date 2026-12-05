@@ -34,6 +34,8 @@ import numpy as np
 from dascore.units import get_quantity
 from dascore.utils.gaps import GapTolerance
 
+import daso3
+
 TIMES = ["datetime64[ns]", "datetime64[us]", "timedelta64[ns]", "float", "int"]
 # a step of 0 draws irregular labels
 STEPS = {
@@ -176,7 +178,7 @@ def _holed(values) -> bool:
 
 
 def materialize(case, root: Path) -> Path:
-    """The case's DASDAE files, indexed by dascore, made once."""
+    """The case's DASDAE files, independently indexed by both libraries once."""
     source = root / "pristine"
     if not (source / ".dascore_index.sqlite3").exists():
         shutil.rmtree(source, ignore_errors=True)
@@ -186,6 +188,8 @@ def materialize(case, root: Path) -> Path:
             folder.mkdir(exist_ok=True)
             dascore.write(build_patch(dascore, spec), folder / f"p{i}.h5", "DASDAE")
         dascore.spool(source).update(progress=None)
+    if not (source / ".daso3_index.sqlite3").exists():
+        daso3.spool(source).update(progress=None)
     return source
 
 

@@ -178,27 +178,6 @@ fn write_records(
     }
 }
 
-/// The legacy index a directory may still hold, warned about.
-fn warn_legacy(dir: &Directory, host: &mut dyn Host) -> Result<()> {
-    let legacy = dir.root.join(".dascore_index.h5");
-    let Ok(mut file) = std::fs::File::open(&legacy) else {
-        return Ok(());
-    };
-    let mut head = [0u8; 16];
-    let foreign = std::io::Read::read_exact(&mut file, &mut head).is_ok()
-        && !head.starts_with(b"SQLite format 3");
-    if foreign {
-        let msg = format!(
-            "{} holds a legacy .dascore_index.h5, which DASCore no longer uses and can be \
-             deleted; the index is now {}, so delete that file to reset the index.",
-            dir.root.display(),
-            dir.path().display()
-        );
-        host.warn(Category::DasCore, &msg)?;
-    }
-    Ok(())
-}
-
 /// Sources scanned, validated and written this many at a time, so an
 /// update holds no more than a batch of them.
 const BATCH: usize = 2_000;
@@ -213,7 +192,6 @@ pub fn update(dir: &Directory, opts: &Update, host: &mut dyn Host) -> Result<()>
 /// `update`, scanning and writing `batch` sources at a time.
 fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) -> Result<()> {
     check_decode(dir, host)?;
-    warn_legacy(dir, host)?;
     let standing = dir.standing();
     let stored = detached(host, || dir.read(sync::stored))?;
     // only a new, empty index may be built a scope at a time
@@ -231,7 +209,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         _ => None,
     };
     let root = &dir.root;
-    let listing = match &scoped {
+    let mut listing = match &scoped {
         // a vanished root raises rather than reading as deletions
         Some(scopes) if root.is_dir() => {
             let present: Vec<String> = scopes
@@ -243,6 +221,22 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         }
         _ => walk::walk(root, None, opts.ext.as_deref(), host)?,
     };
+    if let Some(map_dir) = host.index_map_dir()? {
+        let relative = map_dir
+            .strip_prefix(root)
+            .ok()
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                let root = root.canonicalize().ok()?;
+                let map = map_dir.canonicalize().ok()?;
+                map.strip_prefix(root).ok().map(Path::to_path_buf)
+            });
+        if let Some(relative) = relative {
+            listing
+                .entries
+                .retain(|entry| !super::map::foreign_artifact(Path::new(&entry.rel), &relative));
+        }
+    }
     for (problem, path) in &listing.problems {
         host.report(problem, path)?;
     }
@@ -930,33 +924,6 @@ mod tests {
             .unwrap();
         assert!((before..=after).contains(&marked), "{marked}");
         assert!((before..=after).contains(&scanned), "{scanned}");
-    }
-
-    #[test]
-    fn a_legacy_index_beside_the_files_is_warned_about() {
-        let heads: [(&[u8], bool); 3] = [
-            (b"\x89HDF\r\n\x1a\n\0\0\0\0\0\0\0\0", true),
-            (b"SQLite format 3\0", false),
-            (b"\x89HDF", false),
-        ];
-        for (head, warned) in heads {
-            let (dir, base) = indexed(0);
-            std::fs::write(dir.path().join(".dascore_index.h5"), head).unwrap();
-            let mut host = Noting::default();
-            update(&base, &Update::default(), &mut host).unwrap();
-            let message = format!(
-                "{} holds a legacy .dascore_index.h5, which DASCore no longer uses and can be \
-                 deleted; the index is now {}, so delete that file to reset the index.",
-                dir.path().display(),
-                base.path().display()
-            );
-            let want = if warned {
-                vec![(Category::DasCore, message)]
-            } else {
-                vec![]
-            };
-            assert_eq!(host.0, want, "{head:?}");
-        }
     }
 
     #[test]

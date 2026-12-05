@@ -500,7 +500,7 @@ class Spools:
 
     def forget(self, root: Path) -> None:
         """Remove the directory's index."""
-        for path in root.glob(".dascore_index*"):
+        for path in root.glob(f".{self.dc.__name__}_index*"):
             path.unlink()
 
     def spool(self, root: Path):

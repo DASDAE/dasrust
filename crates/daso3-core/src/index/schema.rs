@@ -1,14 +1,14 @@
 //! The index's schema, as the file holds it: the tables and their columns,
 //! constraints, indexes and the counting and span triggers, at daso3's compiled
-//! `INDEX_VERSION`. The statements are the ones dascore issues for the same
-//! version, so a file either library built reads the same to both.
+//! `INDEX_VERSION`. This schema is owned by daso3 and no longer follows
+//! dascore's schema statements or version changes.
 
 /// The schema version this engine reads and writes.
-pub const INDEX_VERSION: i64 = 43;
+pub const INDEX_VERSION: i64 = 1;
 /// The identity string the `meta_data` table holds.
-pub const WHAT_IS_THIS: &str = "dascore_spool_index";
+pub const WHAT_IS_THIS: &str = "daso3_spool_index";
 /// The index file's name inside a data directory.
-pub const INDEX_NAME: &str = ".dascore_index.sqlite3";
+pub const INDEX_NAME: &str = ".daso3_index.sqlite3";
 
 /// A column's storage type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +54,7 @@ pub const TABLES: &[Table] = &[
         ],
         constraints: &[
             "PRIMARY KEY (what_is_this)",
-            "CHECK (what_is_this = 'dascore_spool_index')",
+            "CHECK (what_is_this = 'daso3_spool_index')",
         ],
         without_rowid: false,
     },
@@ -428,7 +428,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dascore_spool_index', 42, '', 0, 0, 'null', 0.5, 0);\
+            "INSERT INTO meta_data VALUES ('daso3_spool_index', 1, '', 0, 0, 'null', 0.5, 0);\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

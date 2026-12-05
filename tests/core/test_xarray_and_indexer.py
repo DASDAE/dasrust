@@ -78,7 +78,8 @@ class TestIndexer:
             root = _folder(dc, tmp_path)
             indexer = dc.spool(root, snap=["time"]).indexer
             index = indexer.index_path.relative_to(root)
-            return indexer.path == root, str(index), indexer.snap, indexer.max_shift
+            assert str(index) == f".{dc.__name__}_index.sqlite3"
+            return indexer.path == root, indexer.snap, indexer.max_shift
 
         both(stated)
 

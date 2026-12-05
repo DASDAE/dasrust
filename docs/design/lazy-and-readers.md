@@ -168,7 +168,7 @@ pub trait Kernel: Sync {
 | byte detector only | MSEED 2, 3 | dascore's FiberIO |
 | detectors only | ai4eps, ap_sensing, asdf, dashdf5, dasvader, gdr, h5simple, neubrex_das, neubrex_rfs, nokia_h5, odh4, optodas 7–11, puniu, silixa_h5 1–3, uptech, xdas, netcdf_cf, netcdf_nocf (29 detectors in all) | dascore's FiberIO |
 
-OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. The dascore functions a kernel stands for (the detector, `get_version`, the scan and read methods and the helpers they call) are listed in the mirror manifest under the kernel's module, with their source hashes at the pin, as the work order for a pin move (`.agents/agents.md`); the engine does not read them. A kernel's `PatchMeta` holds:
+OptoDAS, Sintela and Silixa H5 join later in D4, each with a full kernel. `docs/follows.toml` records the dascore source files each kernel follows. At a pin move, `scripts/pin_changes.py OLD NEW --repo /path/to/dascore` lists changes to those files and borrowed modules for inspection. The engine reads the dependency pin from `pyproject.toml`; native readers still require that exact installed commit. A kernel's `PatchMeta` holds:
 
 - dims and coordinates, built with the D1 core, including the reader snap helper (`dascore.io.utils.stored_coord`, rule 3, `step_from_rate`, `step_from_interval`), which D1 must add as `coords/stored.rs`;
 - an attrs payload: the attrs class's import path, which of its constructors the reader calls (`from_dict`, `model_validate` or the class itself), and typed field values;

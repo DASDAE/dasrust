@@ -288,8 +288,9 @@ def _file(work):
 
 def _read_only(dc, work, **kwargs):
     """The directory's index built, then opened read-only."""
-    dc.spool(work).update(progress=None)
-    return dc.spool(index=work / ".dascore_index.sqlite3", **kwargs)
+    index = work / ".read_only.sqlite3"
+    dc.spool(work, index=index).update(progress=None)
+    return dc.spool(index=index, **kwargs)
 
 
 OPTIONS = {
@@ -303,7 +304,7 @@ OPTIONS = {
     "index": lambda dc, w, s: (
         _read_now(dc.spool(w, index=s / "index.sqlite3")),
         sorted(x.name for x in s.iterdir()),
-        (w / ".dascore_index.sqlite3").exists(),
+        (w / f".{dc.__name__}_index.sqlite3").exists(),
     ),
     "index_path": lambda dc, w, s: _read_now(dc.spool(w, index_path=s / "i.sqlite3")),
     "index_and_path": lambda dc, w, s: dc.spool(w, index=s / "a", index_path=s / "b"),
@@ -350,7 +351,9 @@ class TestSpoolOptions:
             work, _ = _options_area(tmp_path)
             spool = dc.spool(work, snap=False).update(progress=None)
             if how == "read_only":
-                spool = dc.spool(index=work / ".dascore_index.sqlite3", snap=False)
+                spool = dc.spool(
+                    index=work / f".{dc.__name__}_index.sqlite3", snap=False
+                )
             again = [pickle.loads(pickle.dumps(x)) for x in (spool, spool[1:])]
             return [_read_now(x) for x in again]
 
@@ -416,7 +419,9 @@ class TestReviewMv1:
             restated = spool.select(time=(None, "2020-01-03T00:00:05")).load_coords(
                 "time"
             )
-            read_only = dc.spool(index=spool.spool_path / ".dascore_index.sqlite3")
+            read_only = dc.spool(
+                index=spool.spool_path / f".{dc.__name__}_index.sqlite3"
+            )
             return (
                 spool.snap_coords("time").spool_path,
                 restated.spool_path,
@@ -448,7 +453,7 @@ class TestReviewMv1:
             work, _ = _options_area(tmp_path)
             with dascore.config_context(max_shift=0.1):
                 dc.spool(work).update(progress=None)
-                spool = dc.spool(index=work / ".dascore_index.sqlite3")
+                spool = dc.spool(index=work / f".{dc.__name__}_index.sqlite3")
                 dumped = pickle.dumps(spool)
             return _read_now(pickle.loads(dumped))
 

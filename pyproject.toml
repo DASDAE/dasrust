@@ -30,9 +30,9 @@ daso3 = "daso3.backend"
 python-source = "python"
 module-name = "daso3._engine"
 manifest-path = "crates/daso3-py/Cargo.toml"
-# the engine reads the pin from the mirror manifest when it is built
+# The engine reads the dependency pin from this file at build time.
 include = [
-    { path = "docs/mirror.toml", format = "sdist" },
+    { path = "docs/follows.toml", format = "sdist" },
     { path = "python/daso3/borrowed.toml", format = ["sdist", "wheel"] },
 ]
 

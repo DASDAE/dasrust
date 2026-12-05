@@ -126,7 +126,7 @@ def _report(path, on_error="warn"):
         said = tuple(w for w in made.warnings if w[0] is not ResourceWarning)
         error = made.error and (type(made.error), str(made.error))
         out[dc.__name__] = SimpleNamespace(error=error, value=made.value, warnings=said)
-        (path / ".dascore_index.sqlite3").unlink()
+        (path / f".{dc.__name__}_index.sqlite3").unlink()
         # the listings an error held close here, not in a later test's capture
         del made
         with warnings.catch_warnings():
@@ -269,7 +269,7 @@ class TestUpdateBatches:
             made = run(kept, dc)
             assert made.value == count, dc.__name__
             assert (UserWarning, said.format(skipped, indexed)) in made.warnings
-            (tmp_path / ".dascore_index.sqlite3").unlink()
+            (tmp_path / f".{dc.__name__}_index.sqlite3").unlink()
 
     def test_a_failure_keeps_earlier_batches(self, tmp_path):
         """An update raising in its second batch keeps its first, where
@@ -314,7 +314,12 @@ class TestRebuild:
             shutil.copy(dasdae_file, folder)
             dc.spool(folder).update()
             hold = subprocess.Popen(
-                [sys.executable, "-c", _HOLD, str(folder / ".dascore_index.sqlite3")],
+                [
+                    sys.executable,
+                    "-c",
+                    _HOLD,
+                    str(folder / f".{dc.__name__}_index.sqlite3"),
+                ],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 text=True,

@@ -211,15 +211,15 @@ impl Conn {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         if rows.len() != 1 || rows[0].0.as_deref() != Some(WHAT_IS_THIS) {
-            let msg = "File is not a valid DASCore spool index; delete it and rebuild.";
+            let msg = "File is not a valid daso3 spool index; give daso3 its own index path.";
             return Err(Error::text(Kind::InvalidIndex, msg));
         }
         let version = rows[0].1.unwrap_or(0);
         if version > INDEX_VERSION {
             let msg = format!(
-                "Spool index version {version} was written by a newer DASCore, which \
+                "Spool index version {version} was written by a newer daso3, which \
                  this version (index version {INDEX_VERSION}) cannot read. Upgrade \
-                 DASCore, or give this version its own index."
+                 daso3, or give this version its own index."
             );
             return Err(if self.read_only {
                 Error::text(Kind::InvalidIndexVersion, msg)
@@ -346,7 +346,7 @@ impl Conn {
             Kind::InvalidIndex,
             format!(
                 "The index {} was rebuilt as index version {} by another version of \
-                 DASCore while this one (index version {INDEX_VERSION}) had it open; \
+                 daso3 while this one (index version {INDEX_VERSION}) had it open; \
                  open the spool again.",
                 self.path.display(),
                 found.map_or("None".to_string(), |v| v.to_string())
@@ -556,7 +556,7 @@ mod tests {
             e.message(),
             format!(
                 "The index {} was rebuilt as index version {newer} by another version of \
-                 DASCore while this one (index version {INDEX_VERSION}) had it open; open \
+                 daso3 while this one (index version {INDEX_VERSION}) had it open; open \
                  the spool again.",
                 path.display()
             )
@@ -672,7 +672,7 @@ mod tests {
     fn an_index_naming_the_wrong_rows_or_columns_is_refused() {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
-        let invalid = "File is not a valid DASCore spool index; delete it and rebuild.";
+        let invalid = "File is not a valid daso3 spool index; give daso3 its own index path.";
         for edit in [
             "DELETE FROM meta_data",
             "PRAGMA ignore_check_constraints = ON; UPDATE meta_data SET what_is_this = 'x'",

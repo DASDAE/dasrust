@@ -35,24 +35,20 @@ refuse_rows = "dascore.core._spool_inventory:refuse_rows"
 report_unjudged = "dascore.core._spool_inventory:report_unjudged"
 stated_channels = "dascore.core._spool_inventory:stated_channels"
 
-# B. Index helpers; the file and schema split waits for stage 2.
+# B. Index helpers; daso3 owns the on-disk file, schema and map.
 [names.B]
 _to_target_unit = "dascore.io.index.query:_to_target_unit"
 resolve_query = "dascore.io.index.query:resolve_query"
 _coerce_scalar = "dascore.io.index.query:_coerce_scalar"
 _is_collection = "dascore.io.index.query:_is_collection"
 _range_bounds = "dascore.io.index.query:_range_bounds"
-DBDirectoryIndexer = "dascore.io.index.indexer:DBDirectoryIndexer"
 FileResolver = "dascore.io.index.catalog:FileResolver"
 RESERVED_ATTR_COLUMNS = "dascore.io.index.schema:RESERVED_ATTR_COLUMNS"
 TypedValue = "dascore.io.index.ingest:TypedValue"
 _as_durations = "dascore.io.index.catalog:_as_durations"
 _coord_record = "dascore.io.index.ingest:_coord_record"
 _dimensional_bounds = "dascore.io.index.query:_dimensional_bounds"
-_get_mapped_index_path = "dascore.io.index.indexer:_get_mapped_index_path"
-_path_digest = "dascore.io.index.indexer:_path_digest"
 _scan_with_client = "dascore.io.index.indexer:_scan_with_client"
-_set_mapped_index_path = "dascore.io.index.indexer:_set_mapped_index_path"
 _states_something_else = "dascore.io.index.ingest:_states_something_else"
 apply_exact_residuals = "dascore.io.index.catalog:apply_exact_residuals"
 directory_decodes = "dascore.io.index.catalog:directory_decodes"
@@ -432,7 +428,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_gap_tolerance" = "dascore"
 "_get_compatible_value" = "dascore"
 "_get_index_values" = "dascore"
-"_get_mapped_index_path" = "dascore"
 "_get_relative_values" = "dascore"
 "_get_reloadable_source_path" = "dascore"
 "_get_slice_tuple" = "dascore"
@@ -445,7 +440,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_is_collection" = "dascore"
 "_is_dascores" = "dascore"
 "_is_lazy" = "dascore"
-"_is_legacy_or_foreign_index" = "dascore"
 "_is_missing" = "dascore"
 "_is_temporal" = "dascore"
 "_is_text_coercible_array" = "dascore"
@@ -474,7 +468,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_patch_row" = "dascore"
 "_patch_type" = "dascore"
 "_path_attrs" = "dascore"
-"_path_digest" = "dascore"
 "_prefetch" = "dascore"
 "_picked" = "daso3"
 "_provider" = "dascore"
@@ -500,7 +493,6 @@ summary = { target = "dascore.core.summary:", kind = "producer" }
 "_select_by_samples" = "dascore"
 "_select_manager" = "dascore"
 "_selected_read_attrs" = "dascore"
-"_set_mapped_index_path" = "dascore"
 "_snapped_dims" = "dascore"
 "_snaps" = "dascore"
 "_source" = "dascore"
@@ -555,7 +547,6 @@ entries = [
     "dascore.backends._BACKENDS",
     "dascore.backends.get_backend",
     "dascore.backends.reading_onto",
-    "dascore.constants.INDEX_NAME",
     "dascore.constants.enrich_attrs_description",
     "dascore.core._spool_inventory",
     "dascore.core.attrs.PatchAttrs",

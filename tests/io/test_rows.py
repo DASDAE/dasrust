@@ -406,7 +406,7 @@ class TestRowsMade:
         index may, read the file.
         """
         daso3.spool(runs).update(progress=None)
-        db = sqlite3.connect(runs / ".dascore_index.sqlite3")
+        db = sqlite3.connect(runs / ".daso3_index.sqlite3")
         with db:
             db.execute("UPDATE patches SET data_offsets = NULL, data_chunk_rows = NULL")
         db.close()

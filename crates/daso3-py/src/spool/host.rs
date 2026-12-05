@@ -185,6 +185,19 @@ impl<'py> PyHost<'py> {
 }
 
 impl Host for PyHost<'_> {
+    fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
+        let py = self.py;
+        (|| -> PyResult<Option<PathBuf>> {
+            let map = python!(py, "dascore", "get_config")?
+                .call0()?
+                .getattr("directory_index_map_dir")?;
+            python!(py, "os.path", "abspath")?
+                .call1((map,))?
+                .extract()
+                .map(Some)
+        })()
+        .map_err(host)
+    }
     fn start_scan(&mut self, total: usize) -> Result<()> {
         let py = self.py;
         let started = (|| -> PyResult<()> {

@@ -16,7 +16,6 @@ from pathlib import Path
 import dascore
 import numpy as np
 import pytest
-from dascore.constants import INDEX_NAME
 
 import daso3
 from boundary import both
@@ -353,19 +352,18 @@ class TestIndexRefusals:
     """An index file out of shape is refused as dascore refuses it."""
 
     @pytest.mark.parametrize("edit", INDEX_EDITS)
-    def test_refused(self, folders, tmp_path, edit):
-        """The edited index, opened to update or read only, fails as dascore's."""
-
-        def run(dc):
-            work = shutil.copytree(folders[dc.__name__], _fresh(dc, tmp_path) / "w")
-            index = work / INDEX_NAME
-            with closing(sqlite3.connect(index)) as con:
-                con.executescript(f"PRAGMA synchronous = OFF; {INDEX_EDITS[edit]}")
-            read_only = edit.endswith("read only")
-            spool = dc.spool(index=index) if read_only else dc.spool(work)
-            return spool.get_contents()
-
-        assert both(run).error is not None
+    @pytest.mark.parametrize("dc", [dascore, daso3])
+    def test_refused(self, folders, tmp_path, edit, dc):
+        """Each library refuses its own malformed or newer index."""
+        work = shutil.copytree(folders[dc.__name__], _fresh(dc, tmp_path) / "w")
+        index = work / f".{dc.__name__}_index.sqlite3"
+        with closing(sqlite3.connect(index)) as con:
+            con.executescript(f"PRAGMA synchronous = OFF; {INDEX_EDITS[edit]}")
+        with pytest.raises(dascore.exceptions.InvalidIndexError):
+            spool = (
+                dc.spool(index=index) if edit.endswith("read only") else dc.spool(work)
+            )
+            spool.get_contents()
 
 
 @pytest.fixture(scope="module")
@@ -534,17 +532,6 @@ class TestIndexUpdate:
             return [f[["tag", "time_min"]] for f in frames]
 
         both(run)
-
-    @pytest.mark.parametrize("head", [b"SQLite format 3\x00", b"short"])
-    def test_legacy_index_name_not_foreign(self, tmp_path, head):
-        """A legacy index name holding SQLite, or too short to tell, warns of none."""
-
-        def run(dc):
-            root = _fresh(dc, tmp_path)
-            (root / ".dascore_index.h5").write_bytes(head)
-            return len(dc.spool(root).update(progress=None))
-
-        assert not both(run).warnings
 
 
 def _halves(patch, dim, at=100):

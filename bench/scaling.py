@@ -79,7 +79,9 @@ from idle import load, wait_idle
 
 ROOT = Path(__file__).parents[1]
 RESULTS = ROOT / "bench" / "results" / "scaling.json"
-INDEX = ".dascore_index.sqlite3"
+SYNTHETIC_UNAVAILABLE = (
+    "Separate-index synthetic fixtures are needed; deferred to the scale pass."
+)
 LIBRARIES = ("daso3", "dascore")
 # The parts whose daso3 rows run at one thread too: those loading data, and
 # the walk, which stats on the pool.
@@ -100,7 +102,6 @@ STATIONS, SHAPE = 5, (4, 100)
 STEP = np.timedelta64(100_000_000, "ns")
 SPAN = STEP * SHAPE[1]
 START = np.datetime64("2024-01-01T00:00:00", "ns")
-BATCH = 20_000
 # The varied rows: a gap of GAP after every GAP_EVERY files of a station.
 GAP, GAP_EVERY = np.timedelta64(2, "s"), 10
 # The realistic part's member sets, by the fill its rows record.
@@ -301,9 +302,14 @@ def _describe(out) -> str | dict:
     return type(out).__name__
 
 
-def _index_bytes(root: Path) -> int:
-    """The index file's size, with its write-ahead log if any."""
-    return sum(x.stat().st_size for x in root.glob(INDEX + "*"))
+def _index_name(dc) -> str:
+    """The library's independent index filename."""
+    return f".{dc.__name__}_index.sqlite3"
+
+
+def _index_bytes(root: Path, dc) -> int:
+    """The library's index size, with its write-ahead log if any."""
+    return sum(x.stat().st_size for x in root.glob(_index_name(dc) + "*"))
 
 
 def _library(name: str):
@@ -334,13 +340,13 @@ def _rewrite(root: Path, n: int, bump: int) -> None:
 def _walk(dc, spec: dict) -> dict:
     """A walk operation over spec's root."""
     root, saved = Path(spec["root"]), Path(spec["saved"])
-    index = root / INDEX
+    index = root / _index_name(dc)
 
     def update(_):
         return dc.spool(root).update(progress=None)
 
     def unindexed():
-        for path in root.glob(INDEX + "*"):
+        for path in root.glob(_index_name(dc) + "*"):
             path.unlink()
 
     def put_back():
@@ -357,7 +363,7 @@ def _walk(dc, spec: dict) -> dict:
     if op == "fresh scan":
         result = measure(update, unindexed)
         shutil.copyfile(index, saved)
-        result["index_bytes"] = _index_bytes(root)
+        result["index_bytes"] = _index_bytes(root, dc)
         return result
     if op == "no-op update":
         return measure(update, lambda: put_back() if not index.exists() else None)
@@ -384,10 +390,10 @@ def _query(dc, spec: dict) -> dict:
         ).get_contents(),
     }
     fresh = op in ("open and get_contents", "len")
-    index = Path(root) / INDEX
+    index = Path(root) / _index_name(dc)
     before = index.stat().st_mtime_ns
     result = measure(calls[op], (lambda: None) if fresh else (lambda: dc.spool(root)))
-    result["index_bytes"] = _index_bytes(Path(root))
+    result["index_bytes"] = _index_bytes(Path(root), dc)
     result["index_written"] = index.stat().st_mtime_ns != before
     return result
 
@@ -424,10 +430,10 @@ def _ops(dc, spec: dict) -> dict:
             s.select(time=win["narrow"])
         ),
     }
-    index = Path(root) / INDEX
+    index = Path(root) / _index_name(dc)
     before = index.stat().st_mtime_ns
     result = measure(calls[op], lambda: dc.spool(root), again_too=False)
-    result["index_bytes"] = _index_bytes(Path(root))
+    result["index_bytes"] = _index_bytes(Path(root), dc)
     result["index_written"] = index.stat().st_mtime_ns != before
     return _throughput(result)
 
@@ -532,7 +538,7 @@ def _realistic(dc, spec: dict) -> dict:
             _cold(files)
         return spool
 
-    index = root / INDEX
+    index = root / _index_name(dc)
     before = index.stat().st_mtime_ns
     result = measure(
         lambda s: _loaded(patches(s)), reset, again_too=False, warm=cache == "warm"
@@ -606,119 +612,17 @@ def _make_files(spec: dict) -> dict:
 
 
 def _hex(*parts) -> str:
-    """A 32-hex-digit id for a synthetic row's part."""
+    """A digest of an ordered collection of values."""
     return hashlib.blake2b(repr(parts).encode(), digest_size=16).hexdigest()
-
-
-def _synthetic_batch(
-    templates: dict, root: Path, rows: range, real: dict, varied: bool = False
-) -> list:
-    """
-    The summaries of rows, each a copy of its station's template at its
-    place; with varied, its own file attr too.
-    """
-    import pandas as pd  # noqa: PLC0415
-    from dascore.utils.patch import get_patch_names  # noqa: PLC0415
-
-    first = next(iter(templates.values()))
-    starts = [start_of(i, varied) for i in rows]
-    ends = [x + SPAN - STEP for x in starts]
-    frame = pd.DataFrame(
-        {
-            "acquisition_key": first.attrs.acquisition_key,
-            "tag": first.attrs.tag,
-            "time_min": starts,
-            "time_max": ends,
-        }
-    )
-    keys = get_patch_names(frame).tolist()
-    out = []
-    for i, key, t0, t1 in zip(rows, keys, starts, ends, strict=True):
-        if i in real:
-            out.append(real[i])
-            continue
-        station = where(i)[0]
-        template = templates[station]
-        coords = dict(template.coords)
-        coords["time"] = template.coords["time"].model_copy(
-            update={"min": t0, "max": t1, "data_id": _hex("time", i)}
-        )
-        update = {"station": f"S{station}", "data_id": _hex("data", i)}
-        if varied:
-            update["file_id"] = f"F{i:08d}"
-        attrs = template.attrs.model_copy(update=update)
-        path = type(template.source_path)(root / relpath(i))
-        out.append(
-            template.model_copy(
-                update={
-                    "attrs": attrs,
-                    "coords": coords,
-                    "source_path": path,
-                    "source_patch_key": key,
-                }
-            )
-        )
-    return out
-
-
-def _make_synthetic(spec: dict) -> dict:
-    """
-    An index of spec's n synthetic rows at its root, and real files for the
-    middle rows of every station, which spool[i] reads; each station's rows
-    copy its real file's summary.
-    """
-    import dascore  # noqa: PLC0415
-    from dascore.config import get_config  # noqa: PLC0415
-    from dascore.io.index.backend import get_backend  # noqa: PLC0415
-    from dascore.io.index.indexer import snap_text  # noqa: PLC0415
-    from dascore.io.index.ingest import summaries_to_records  # noqa: PLC0415
-
-    root, n, varied = Path(spec["root"]), spec["n"], spec.get("varied", False)
-    start = time.perf_counter()
-    base = base_patch(dascore)
-    middle = windows(n)["row"]
-    real = {}
-    for i in range(middle, middle + STATIONS):
-        path = root / relpath(i)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        dascore.write(nth_patch(base, i, varied), path, "DASDAE")
-        (real[i],) = dascore.scan(path, progress=None)
-    templates = {where(i)[0]: real[i] for i in real}
-    for i, template in real.items():
-        (check,) = _synthetic_batch(templates, root, range(i, i + 1), {}, varied)
-        assert check.source_patch_key == template.source_patch_key
-        assert check.coords["time"].max == template.coords["time"].max
-        same = {"exclude": {"data_id"}}
-        assert check.attrs.model_dump(**same) == template.attrs.model_dump(**same)
-    stat = (root / relpath(middle)).stat()
-    backend = get_backend(root / INDEX)
-    backend.set_decode(snap_text(None), get_config().max_shift)
-    for first in range(0, n, BATCH):
-        rows = range(first, min(n, first + BATCH))
-        batch = _synthetic_batch(templates, root, rows, real, varied)
-        paths = [str(x.source_path) for x in batch]
-        stats = {p: os.stat(p) if Path(p).exists() else stat for p in paths}
-        records = summaries_to_records(
-            batch,
-            relative_to=str(root),
-            mtimes_ns={p: x.st_mtime_ns for p, x in stats.items()},
-            sizes_bytes={p: x.st_size for p, x in stats.items()},
-        )
-        backend.write_sources(records)
-    backend.renumber_ordinals_by_time()
-    backend.mark_initial_update_done()
-    backend.close()
-    return {"seconds": time.perf_counter() - start, "index_bytes": _index_bytes(root)}
 
 
 def _build_index(spec: dict) -> dict:
     """
-    daso3's index of spec's root: of the first n files of spec's files
+    The requested library's index of spec's root: of the first n files of spec's files
     folder, linked in and updated BUILD_BATCH files at a time, or of the
     root as it stands where no folder is given.
     """
-    import daso3  # noqa: PLC0415
-
+    dc = _library(spec.get("lib", "daso3"))
     root, files = Path(spec["root"]), spec.get("files")
     start = time.perf_counter()
     batches = range(0, spec["n"], BUILD_BATCH) if files else (None,)
@@ -727,11 +631,11 @@ def _build_index(spec: dict) -> dict:
             path = root / relpath(i)
             path.parent.mkdir(parents=True, exist_ok=True)
             os.link(Path(files) / relpath(i), path)
-        daso3.spool(root).update(progress=None)
+        dc.spool(root).update(progress=None)
     return {
         "seconds": time.perf_counter() - start,
         "peak_rss": _status("VmHWM:"),
-        "index_bytes": _index_bytes(root),
+        "index_bytes": _index_bytes(root, dc),
     }
 
 
@@ -747,7 +651,9 @@ def _make_members(spec: dict) -> dict:
 
 def worker(spec: dict) -> dict:
     """Run one worker's job, in this subprocess."""
-    makers = {"files": _make_files, "synthetic": _make_synthetic}
+    if spec["job"] == "synthetic":
+        raise NotImplementedError(SYNTHETIC_UNAVAILABLE)
+    makers = {"files": _make_files}
     makers |= {"build": _build_index, "members": _make_members}
     if spec["job"] in makers:
         return makers[spec["job"]](spec)
@@ -983,29 +889,18 @@ class Driver:
 
     def synthetic_sizes(self, sizes, fill: str = "synthetic") -> None:
         """The index queries on synthetic indexes, varied or not."""
-        for n in sizes:
-            what = f"{fill} {n}"
-            if self.free() - n * 6_000 < FREE_FLOOR:
-                self.data["made"].append({"what": what, "error": "disk"})
-                self.save()
-                break
-            root = Path(self.paths("index", n, "", fill)["root"])
-            shutil.rmtree(root, ignore_errors=True)
-            root.mkdir(parents=True)
-            spec = {"job": "synthetic", "n": n, "root": str(root)}
-            if "error" in self.make(spec | {"varied": fill != "synthetic"}, what):
-                break
-            for op in OPS["index"]:
-                self.measured("index", op, n, fill, n == sizes[-1])
-            shutil.rmtree(root, ignore_errors=True)
+        self.data["made"].append(
+            {"what": fill, "sizes": list(sizes), "error": SYNTHETIC_UNAVAILABLE}
+        )
+        self.save()
+        sys.stdout.write(f"{fill}: {SYNTHETIC_UNAVAILABLE}\n")
 
     def indexed_copies(
         self, roots: dict[str, Path], spec: dict, what: str, links=()
     ) -> bool:
         """
-        daso3's index of roots["daso3"] by spec, after hard links to links
-        are put there, and dascore's root a hard linked copy with the index
-        copied; whether it was made.
+        Each library's independently built index over hard-linked data;
+        whether both were made before measurements start.
         """
         for root in roots.values():
             shutil.rmtree(root, ignore_errors=True)
@@ -1015,15 +910,22 @@ class Driver:
         spec = {"job": "build", "root": str(roots["daso3"]), "timeout": 3600} | spec
         if "error" in self.make(spec, what):
             return False
-        shutil.copytree(roots["daso3"], roots["dascore"], copy_function=os.link)
-        (roots["dascore"] / INDEX).unlink()
-        shutil.copy2(roots["daso3"] / INDEX, roots["dascore"] / INDEX)
-        return True
+        if spec.get("files"):
+            roots["dascore"].mkdir(parents=True)
+        else:
+            shutil.copytree(
+                roots["daso3"],
+                roots["dascore"],
+                copy_function=os.link,
+                ignore=shutil.ignore_patterns(".daso3_index*", ".dascore_index*"),
+            )
+        spec = spec | {"lib": "dascore", "root": str(roots["dascore"])}
+        return "error" not in self.make(spec, f"{what} reference")
 
     def ops_sizes(self, sizes) -> None:
         """
-        The operational calls at each size, on daso3's index of the files,
-        copied for dascore beside the same files.
+        The operational calls at each size, on independently built indexes
+        beside the same data files.
         """
         largest = max(sizes)
         if self.free() - largest * 20_000 < FREE_FLOOR:
@@ -1042,8 +944,8 @@ class Driver:
 
     def realistic_sizes(self, sizes) -> None:
         """
-        The realistic calls over each member set at each size, on daso3's
-        index of the members, copied for dascore; at the smallest size each
+        The realistic calls over each member set at each size, on each
+        library's own index; at the smallest size each
         library's patches are checked to hold the same samples first.
         """
         data, largest = self.work / "data", max(sizes)

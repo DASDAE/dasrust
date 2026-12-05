@@ -32,6 +32,10 @@ pub struct Scan {
 
 /// The caller's side of an update.
 pub trait Host {
+    /// External index artifacts in this directory are not data sources.
+    fn index_map_dir(&mut self) -> Result<Option<PathBuf>> {
+        Ok(None)
+    }
     /// The directory-format check, for each directory.
     fn units(&mut self, dirs: &[PathBuf]) -> Result<Vec<Unit>>;
     /// Why an acquisition key is refused, if it is.

@@ -1,4 +1,4 @@
-# Runtime borrowing at 9706f19d. Shrink these lists; additions require an explicit boundary decision.
+# Runtime borrowing at a25901f5. Shrink these lists; additions require an explicit boundary decision.
 
 # A. Spool inventory and display.
 [names.A]

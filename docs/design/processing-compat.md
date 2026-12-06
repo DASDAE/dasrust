@@ -248,4 +248,4 @@ dascore dev holds the interfaces (#1755, `dascore/core/interfaces.py`) and the h
 
 ### Revised for P7 (2026-11-27)
 
-dascore dev holds every hook daso3 used: the provider (#1756), the readers (#1764), `ArrayBackend.from_source` (#1765) and the one-element range fix (#1766). daso3 pins `public-api-freeze` (9706f19d5), which includes dev 2cd35d727 and the public API freeze; no hooks branch is pinned. The readers dascore merged leave the default snap and the ids' stamp to dascore (`lazy-and-readers.md` §5.4, §6).
+dascore dev holds every hook daso3 used: the provider (#1756), the readers (#1764), `ArrayBackend.from_source` (#1765) and the one-element range fix (#1766). daso3 pins dascore dev a25901f56, which includes the public API freeze (#1795); no hooks branch is pinned. The readers dascore merged leave the default snap and the ids' stamp to dascore (`lazy-and-readers.md` §5.4, §6).

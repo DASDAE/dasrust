@@ -1,6 +1,6 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (9706f19d5, on public-api-freeze, including dev 2cd35d727), with the test that pins it.
+Each deliberate difference between daso3 and dascore at the pinned commit (a25901f56, on dascore dev), with the test that pins it.
 
 ## Namespace
 

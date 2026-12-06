@@ -18,6 +18,7 @@ from dascore.io._index.query import (
     _to_target_unit,
 )
 
+from boundary import both
 from daso3 import _engine
 
 q = dascore.get_quantity
@@ -33,6 +34,17 @@ class Number(enum.IntEnum):
 
 class Text(str):
     """A str subclass outside the exact-type fast paths."""
+
+
+class Floated(float):
+    """A float subclass whose `float()` is not its own value."""
+
+    def __float__(self):
+        return 42.0
+
+
+# Text no UTF-8 encodes, as a surrogate-escaped file name can be.
+UNENCODABLE = b"\xff".decode("utf-8", "surrogateescape")
 
 
 def _typed(value):
@@ -90,6 +102,8 @@ TYPED = [
     np.float32(2.5),
     np.longdouble(1.5),
     Number.TWO,
+    Floated(1.0),
+    Floated(1.0) * dascore.get_unit("m"),
     np.complex64(1),
     1 + 2j,
     decimal.Decimal("1.5"),
@@ -261,3 +275,31 @@ class TestTyping:
     def test_parity(self, name, args):
         """Each row types, converts or refuses as the pin does."""
         assert _result(OWNED[name], args) == _result(REFERENCE[name], args)
+
+
+class TestSelected:
+    """Values reach a spool's selection as the pin's do."""
+
+    @pytest.mark.parametrize(
+        "selectors",
+        [
+            {"gain": Floated(1.0)},
+            {"gain": UNENCODABLE},
+            {"gain": [UNENCODABLE, 1.0]},
+            {"gain": (UNENCODABLE, None)},
+            {"gain": UNENCODABLE + "*"},
+            {"station": UNENCODABLE},
+            {"station": ("a", UNENCODABLE)},
+            {"station": UNENCODABLE + "*"},
+            {"distance": (UNENCODABLE, None)},
+            {"time": (UNENCODABLE, None)},
+        ],
+    )
+    def test_select(self, selectors):
+        """Each selector keeps the patches, or refuses, as the pin does."""
+
+        def run(dc):
+            patch = dc.get_example_patch().update_attrs(gain=1.0, station="abc")
+            return len(dc.spool([patch]).select(**selectors))
+
+        both(run)

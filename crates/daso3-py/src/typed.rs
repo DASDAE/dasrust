@@ -100,7 +100,7 @@ pub fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
             .call_method0("to_base_units")?;
         return Ok(Some(Typed {
             kind: Kind::Num,
-            value: Value::Num(base.getattr("magnitude")?.extract()?),
+            value: Value::Num(float(&base.getattr("magnitude")?)?),
             units: Some(base.getattr("units")?.str()?.to_string()),
         }));
     }
@@ -109,7 +109,7 @@ pub fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
         || value.is_instance(python!(py, "numpy", "integer")?)?
         || value.is_instance(python!(py, "numpy", "floating")?)?;
     if number {
-        return Ok(Some(Typed::plain(Kind::Num, Value::Num(value.extract()?))));
+        return Ok(Some(Typed::plain(Kind::Num, Value::Num(float(value)?))));
     }
     if value.is_instance_of::<PyString>() {
         return Ok(Some(Typed::text(&value.extract::<String>()?)));
@@ -129,6 +129,17 @@ pub fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
     }
 }
 
+/// A number as `float()` reads it: a float subclass's `__float__` may state
+/// other than the value it holds.
+fn float(value: &Bound<'_, PyAny>) -> PyResult<f64> {
+    if value.is_instance_of::<PyFloat>() && !value.is_exact_instance_of::<PyFloat>() {
+        return python!(value.py(), "builtins", "float")?
+            .call1((value,))?
+            .extract();
+    }
+    value.extract()
+}
+
 /// A numpy instant or span in its nanoseconds.
 fn ticks(value: &Bound<'_, PyAny>) -> PyResult<i64> {
     value.call_method1("view", ("int64",))?.extract()
@@ -141,7 +152,15 @@ pub fn coerce_scalar(value: &Bound<'_, PyAny>, kinds: &[Kind]) -> PyResult<Typed
     if kinds.contains(&Kind::Str) && value.is_instance_of::<PyString>() && value.len()? == 0 {
         return Ok(Typed::text(""));
     }
-    let Some(typed) = typed_value(value)? else {
+    let typed = match value.cast::<PyString>() {
+        // meeting no text column, text compares by its kind alone, so text
+        // UTF-8 cannot encode is no refusal
+        Ok(text) if !kinds.contains(&Kind::Str) && text.len()? > 0 => {
+            Some(Typed::text(&text.to_string_lossy()))
+        }
+        _ => typed_value(value)?,
+    };
+    let Some(typed) = typed else {
         let msg = format!("Cannot use {} as a spool query value.", value.repr()?);
         return Err(dascore(py, "InvalidSpoolQueryError", msg));
     };
@@ -224,6 +243,10 @@ pub fn range_bounds(
             continue;
         }
         let typed = coerce_scalar(&raw, kinds)?;
+        // a coordinate's text bounds are read whatever its kinds
+        if matches!(target, Target::Own) && typed.kind == Kind::Str {
+            raw.cast::<PyString>()?.to_str()?;
+        }
         if let Some((_, first)) = sides.first()
             && first.kind != typed.kind
         {

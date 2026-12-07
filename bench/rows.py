@@ -199,8 +199,11 @@ def _fill_memory(dc, state):
     return np.concatenate(state, axis=1)
 
 
-def _file_recipe(count):
-    """The recipe of `count` DASDAE files laid end to end along time."""
+def _file_recipe(count, shared=False):
+    """
+    The recipe of `count` DASDAE files laid end to end along time; shared,
+    the first of them `count` times over, every member reading one source.
+    """
     import dascore  # noqa: PLC0415 (rows take the library as an argument)
     from dascore._lazy.recipe import Recipe, concat  # noqa: PLC0415
 
@@ -218,7 +221,8 @@ def _file_recipe(count):
             patch = dascore.Patch(data=data, coords=coords, dims=("distance", "time"))
             dascore.write(patch, path, "DASDAE")
     sources = [dascore.read(x)[0]._source for x in paths]
-    return concat([Recipe.from_source(x) for x in sources], axis=1)
+    members = [Recipe.from_source(x) for x in sources]
+    return concat(members[:1] * count if shared else members, axis=1)
 
 
 def _from_recipe(dc, recipe):
@@ -226,6 +230,17 @@ def _from_recipe(dc, recipe):
     from dascore.extensions import LazyArray  # noqa: PLC0415
 
     return (dc.LazyArray if _is_daso3(dc) else LazyArray)(recipe)
+
+
+# Setup: each case's dascore recipe. The row times the lazy array made from
+# it, which daso3 decodes and dascore wraps.
+_RECIPES = {
+    "one member": lambda dc: _file_recipe(1),
+    "100 members": lambda dc: _file_recipe(100),
+    "100 members sharing one source": lambda dc: _file_recipe(100, shared=True),
+    "a sliced recipe": lambda dc: _file_recipe(100)[10:90, 12_345:87_655],
+    "a transposed recipe": lambda dc: _file_recipe(100).transpose(),
+}
 
 
 def _file_members(count):
@@ -608,6 +623,10 @@ ROWS = (
     *(
         Row(f"lazy fill of {n} file members", _fill, _file_members(n))
         for n in (1, 10, 100)
+    ),
+    *(
+        Row(f"lazy array from a dascore recipe, {case}", _from_recipe, setup)
+        for case, setup in _RECIPES.items()
     ),
     Row(
         "lazy .data then 100 selects of one file",

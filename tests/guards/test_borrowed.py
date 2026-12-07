@@ -435,7 +435,7 @@ class TestBorrowed:
         the recorded stage limits.
         """
         table = _table()
-        assert sum(len(area) for area in table["names"].values()) <= 170
+        assert sum(len(area) for area in table["names"].values()) <= 159
         assert list(table["attributes"].values()).count("dascore") <= 106
         assert len(table["tests"]["entries"]) <= 87
         assert len(table["tests"]["parity"]) <= 57

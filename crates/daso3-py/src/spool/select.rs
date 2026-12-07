@@ -486,7 +486,7 @@ pub fn spool_select<'py>(
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     // the riders it bounds read first, so the rows judged are the ones kept
     // (`_resolving`): a bare name an attr's, as the selection resolves it
-    let tagged = python!(py, "daso3._borrowed", "selector_spec_names")?.call1((_coords,))?;
+    let tagged = python!(py, "dascore.extensions", "selector_spec_names")?.call1((_coords,))?;
     let attrs = Names::of(py, state(spool)?.get())?.attrs;
     let bounds = PyDict::new(py);
     for (k, v) in kwargs.iter() {

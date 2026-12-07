@@ -6,14 +6,13 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 from dascore.exceptions import CoordError, CoordMergeError, UnitError
-from dascore.extensions import operation_id, stamp
+from dascore.extensions import LazyArray, operation_id, stamp
 from dascore.units import get_quantity
 from dascore.warnings import DASCoreWarning
 from pint import DimensionalityError
 
 from daso3 import _engine
 from daso3._borrowed import (
-    LazyArray,
     _is_missing,
     _joinable,
     _lowest_units,

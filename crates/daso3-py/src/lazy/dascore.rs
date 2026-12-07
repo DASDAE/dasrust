@@ -32,11 +32,11 @@ const AXIS_FIELDS: [&str; 5] = [
 /// recipe is.
 fn dascore_recipe<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = data.py();
-    let recipe = python!(py, "daso3._borrowed", "Recipe")?;
+    let recipe = python!(py, "dascore.extensions", "Recipe")?;
     if data.is_instance(python!(py, "dascore.io", "ArraySource")?)? {
         return recipe.call_method1("from_source", (data,));
     }
-    if data.is_instance(python!(py, "daso3._borrowed", "LazyArray")?)? {
+    if data.is_instance(python!(py, "dascore.extensions", "LazyArray")?)? {
         if data.getattr("chain")?.len()? > 0 {
             let msg = "daso3 holds lazy arrays with no operations pending.";
             return Err(to_py(py, Error::parameter(msg), None));

@@ -51,8 +51,6 @@ summaries_to_records = "dascore.io._index.ingest:summaries_to_records"
 [names.C]
 spool_available_memory = "dascore.core.spool:available_memory"
 ExplicitRanges = "dascore.utils._explicit_ranges:ExplicitRanges"
-GapTolerance = "dascore.utils.gaps:GapTolerance"
-RunRecord = "dascore.utils.gaps:RunRecord"
 _NoOutputError = "dascore.utils._chunk_plan:_NoOutputError"
 _OPEN = "dascore.utils._chunk_plan:_OPEN"
 _UNSET = "dascore.core.spool:_UNSET"
@@ -75,8 +73,6 @@ subdivision_pieces = "dascore.utils._chunk_plan:subdivision_pieces"
 
 # D. Assembly, identity, lazy arrays and backends.
 [names.D]
-LazyArray = "dascore._lazy.array:LazyArray"
-Recipe = "dascore._lazy.recipe:Recipe"
 _SOURCE_COLUMNS = "dascore.utils.patch_assembly:_SOURCE_COLUMNS"
 _cast_chain = "dascore.utils.patch_assembly:_cast_chain"
 _held_grid = "dascore.utils.patch_assembly:_held_grid"
@@ -103,9 +99,6 @@ warn_if_histories_differ = "dascore.utils.attrs:warn_if_histories_differ"
 
 # E. Coordinates, managers and provider interfaces.
 [names.E]
-CoordSummary = "dascore.core.coords:CoordSummary"
-CoordString = "dascore.core.coords:CoordString"
-NumericCoord = "dascore.core.coords:NumericCoord"
 _CoordModel = "dascore.core.coords:_CoordModel"
 _calendar_time = "dascore.core.coords:_calendar_time"
 _cast_summary_values = "dascore.core.coords:_cast_summary_values"
@@ -181,17 +174,13 @@ _validate_sample_values = "dascore.utils.misc:_validate_sample_values"
 available_memory = "dascore.utils.misc:available_memory"
 compose_indexers = "dascore.utils.indexing:compose_indexers"
 deep_equality_check = "dascore.utils.misc:deep_equality_check"
-drop_selector_names = "dascore.utils.pd:drop_selector_names"
 get_indexers = "dascore.utils.indexing:get_indexers"
 get_registry_df = "dascore.utils.downloader:get_registry_df"
 optional_import = "dascore.utils.misc:optional_import"
 positional_indexer = "dascore.utils.indexing:positional_indexer"
 report_skipped_source = "dascore.utils.misc:report_skipped_source"
-requested_selector_names = "dascore.utils.pd:requested_selector_names"
 resolve_example_uri = "dascore.utils.downloader:resolve_example_uri"
-resolve_selector_namespaces = "dascore.utils.pd:resolve_selector_namespaces"
 sanitize_range_param = "dascore.utils.misc:sanitize_range_param"
-selector_spec_names = "dascore.utils.pd:selector_spec_names"
 stated_units = "dascore.utils.misc:stated_units"
 track = "dascore.utils.progress:track"
 validate_acquisition_key = "dascore.utils.misc:validate_acquisition_key"
@@ -418,6 +407,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 
 [methods]
 "dascore.io:SpoolNameSpace" = ["entry_point_group"]
+"dascore.extensions:CoordString" = ["_get_compatible_value"]
 "dascore.core.coords:_CoordModel" = ["_gap_tolerance", "_get_compatible_value", "_get_index_values", "_get_relative_values", "_get_slice_tuple", "_get_value_index", "_order_by_sample_array", "_order_by_value_array", "_samples_in", "_select_by_array", "_select_by_sample_array", "_select_by_samples", "_stated_bounds", "_summary_fields", "_summary_update", "align_to", "approx_equal", "get_discontinuities", "get_next_index", "get_sample_count", "order", "to_summary"]
 "dascore:Patch" = ["__abs__", "__add__", "__and__", "__array_function__", "__array_ufunc__", "__bool__", "__floordiv__", "__ge__", "__gt__", "__invert__", "__le__", "__lt__", "__mod__", "__mul__", "__neg__", "__or__", "__pow__", "__radd__", "__rand__", "__rfloordiv__", "__rmod__", "__rmul__", "__ror__", "__rpow__", "__rsub__", "__rtruediv__", "__rxor__", "__sub__", "__truediv__", "__xor__", "append_dims", "isel", "order", "sel", "select", "set_backend", "squeeze", "transpose", "unselect"]
 "dascore:Spool" = ["_blessed_inventory", "_channel_selectors", "_check_inventory_policy", "_comparable", "_dim_units", "_dims_text", "_measured", "_repr_node", "_resolved_inventory", "_rich_style", "_span_text", "_stated_dims", "_summary_blocks", "_tracks_text", "_value_kinds", "attach_inventory", "enrich", "get_patch_names", "remove_inventory", "set_backend", "stack"]

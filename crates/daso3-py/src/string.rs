@@ -75,7 +75,13 @@ impl StringCoord {
         args: &Bound<'py, PyTuple>,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        base_method(slf.as_any(), "_CoordModel", name, args, kwargs)
+        base_method(
+            slf.as_any(),
+            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            name,
+            args,
+            kwargs,
+        )
     }
 
     /// The labels a value, glob or compiled regex selects.
@@ -223,7 +229,7 @@ impl StringCoord {
     #[new]
     #[pyo3(signature = (**kwargs))]
     fn __new__(py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<StringCoord> {
-        let theirs = python!(py, "daso3._borrowed", "CoordString")?.call((), kwargs)?;
+        let theirs = python!(py, "dascore.extensions", "CoordString")?.call((), kwargs)?;
         string_coord(&theirs.getattr("values")?)
     }
 
@@ -239,7 +245,7 @@ impl StringCoord {
         if obj.cast::<StringCoord>().is_ok() {
             return Ok(obj.clone());
         }
-        let class = python!(cls.py(), "daso3._borrowed", "CoordString")?;
+        let class = python!(cls.py(), "dascore.extensions", "CoordString")?;
         let theirs = class.call_method("model_validate", (obj,), kwargs)?;
         view::from_dascore(&theirs)
     }
@@ -423,7 +429,7 @@ impl StringCoord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            "CoordString",
+            python!(slf.py(), "dascore.extensions", "CoordString")?,
             "_get_compatible_value",
             args,
             kwargs,
@@ -670,7 +676,7 @@ impl StringCoord {
 
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let theirs = other.is_instance(python!(py, "daso3._borrowed", "CoordString")?)?;
+        let theirs = other.is_instance(python!(py, "dascore.extensions", "CoordString")?)?;
         if other.cast::<StringCoord>().is_err() && !theirs {
             return not_equal(other, other.cast::<Coord>().is_ok());
         }

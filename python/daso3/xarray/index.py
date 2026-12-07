@@ -9,6 +9,7 @@ own. Importing this module imports xarray.
 from itertools import pairwise
 
 import numpy as np
+from dascore import extensions
 from dascore.exceptions import CoordError
 
 from daso3 import _borrowed
@@ -28,9 +29,9 @@ def _twin(coord):
     The dascore coordinate of the same labels, which dascore's lookups read,
     as daso3's can not where daso3 holds the values only (float16, complex).
     """
-    if not isinstance(coord, NumericCoord | _borrowed.NumericCoord):
-        return _borrowed.CoordString(values=coord.values)
-    return _borrowed.NumericCoord(
+    if not isinstance(coord, NumericCoord | extensions.NumericCoord):
+        return extensions.CoordString(values=coord.values)
+    return extensions.NumericCoord(
         runs=coord.runs,
         sources=coord.sources,
         dtype=coord.dtype,

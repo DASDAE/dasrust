@@ -37,7 +37,7 @@ pub fn of<'py>(
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let looks = python!(py, "daso3._borrowed", "looks_explicit")?;
     // the names `_coords` tags, and the values it maps, of any mapping
-    let tagged: HashSet<String> = python!(py, "daso3._borrowed", "selector_spec_names")?
+    let tagged: HashSet<String> = python!(py, "dascore.extensions", "selector_spec_names")?
         .call1((coords,))?
         .extract()?;
     let raw = kwargs.copy()?;
@@ -66,7 +66,7 @@ pub fn of<'py>(
     call.set_item("_attrs", attrs)?;
     call.set_item("_coords", coords)?;
     call.set_item("kwargs", kwargs)?;
-    let resolved = python!(py, "daso3._borrowed", "resolve_selector_namespaces")?
+    let resolved = python!(py, "dascore.extensions", "resolve_selector_namespaces")?
         .call((names.attr_set(py)?, names.coord_set(py)?), Some(&call))?;
     let found = python!(py, "daso3._borrowed", "explicit_windows")?
         .call1((resolved.get_item(1)?,))?
@@ -89,7 +89,8 @@ pub fn select<'py>(
     }
     let names: Vec<String> = found.keys().extract()?;
     let given = pyo3::types::PySet::new(py, &names)?;
-    let others = python!(py, "daso3._borrowed", "drop_selector_names")?.call1((coords, given))?;
+    let others =
+        python!(py, "dascore.extensions", "drop_selector_names")?.call1((coords, given))?;
     let rest = PyDict::new(py);
     for (k, v) in kwargs.iter() {
         if !names.contains(&k.extract::<String>()?) {

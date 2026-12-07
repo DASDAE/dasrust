@@ -104,7 +104,7 @@ impl<'py> PyTolerances<'py> {
     pub fn read(&mut self) -> PyResult<f64> {
         let py = self.py;
         if let Some(given) = &self.given {
-            let gap = python!(py, "daso3._borrowed", "GapTolerance")?
+            let gap = python!(py, "dascore.extensions", "GapTolerance")?
                 .getattr("from_user")?
                 .call((given, &self.name), Some(&kwarg(py, "seam", true)?))?;
             self.gap = Some(gap);

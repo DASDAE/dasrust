@@ -431,7 +431,7 @@ impl Coord {
         out.set_item("run_count", s.run_count)?;
         out.set_item("direction", s.direction)?;
         if let Some(records) = s.runs {
-            let record = python!(py, "daso3._borrowed", "RunRecord")?;
+            let record = python!(py, "dascore.extensions", "RunRecord")?;
             let mut rows = vec![];
             for (count, low, high, step) in records {
                 rows.push(record.call1((
@@ -481,7 +481,13 @@ impl Coord {
         other: &Bound<'py, PyAny>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let args = PyTuple::new(slf.py(), [other])?;
-        base_method(slf.as_any(), "_CoordModel", name, &args, None)
+        base_method(
+            slf.as_any(),
+            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            name,
+            &args,
+            None,
+        )
     }
 }
 
@@ -1245,7 +1251,7 @@ impl Coord {
 
     fn __eq__(slf: &Bound<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = slf.py();
-        let theirs = other.is_instance(python!(py, "daso3._borrowed", "NumericCoord")?)?;
+        let theirs = other.is_instance(python!(py, "dascore.extensions", "NumericCoord")?)?;
         if (other.cast::<Coord>().is_ok() || theirs)
             && let Some(given) = Coord::other(other)?
         {
@@ -1276,7 +1282,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            "_CoordModel",
+            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
             "_get_compatible_value",
             args,
             kwargs,
@@ -1291,7 +1297,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            "_CoordModel",
+            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
             "_get_relative_values",
             args,
             kwargs,
@@ -1312,7 +1318,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            "_CoordModel",
+            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
             "_get_slice_tuple",
             args,
             kwargs,
@@ -1571,20 +1577,17 @@ impl Coord {
     }
 }
 
-/// dascore's `{class}.{name}(coord, *args, **kwargs)`: the generic paths that
+/// dascore's `class.name(coord, *args, **kwargs)`: the generic paths that
 /// read only a coordinate's public surface.
 pub fn base_method<'py>(
     coord: &Bound<'py, PyAny>,
-    class: &str,
+    class: &Bound<'py, PyAny>,
     name: &str,
     args: &Bound<'py, PyTuple>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = coord.py();
-    let method = py
-        .import("daso3._borrowed")?
-        .getattr(class)?
-        .getattr(name)?;
+    let method = class.getattr(name)?;
     let all: Vec<Bound<'py, PyAny>> = std::iter::once(coord.clone()).chain(args.iter()).collect();
     method.call(PyTuple::new(py, all)?, kwargs)
 }

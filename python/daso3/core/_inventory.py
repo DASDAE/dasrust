@@ -4,22 +4,19 @@ from collections.abc import Mapping
 from functools import partial
 from types import SimpleNamespace
 
+from dascore import extensions
+
 from daso3 import _borrowed
-from daso3._borrowed import (
-    _SYSTEM_FACT_NAMES,
-    drop_selector_names,
-    requested_selector_names,
-    selector_spec_names,
-)
+from daso3._borrowed import _SYSTEM_FACT_NAMES
 
 
 def classified(spool, known_attrs, known_coords, attrs, coords, kwargs):
     """Split index names from inventory facts without reading known queries."""
-    requested = requested_selector_names(attrs, coords, kwargs)
+    requested = extensions.requested_selector_names(attrs, coords, kwargs)
     attached = spool._inventory is not None
     selectable = (set(_SYSTEM_FACT_NAMES) if attached else set()) - known_coords
     outside = requested - known_attrs - known_coords - selectable
-    tagged = selector_spec_names(coords)
+    tagged = extensions.selector_spec_names(coords)
     outside |= tagged - known_coords
     channels = {}
     if attached and outside:
@@ -39,6 +36,6 @@ def classified(spool, known_attrs, known_coords, attrs, coords, kwargs):
         channels,
         selectable,
         requested,
-        drop_selector_names(coords, channels),
+        extensions.drop_selector_names(coords, channels),
         {key: value for key, value in kwargs.items() if key not in channels},
     )

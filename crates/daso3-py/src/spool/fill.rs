@@ -38,7 +38,7 @@ pub fn spool_fill_gaps<'py>(
         1 => (args.get_item(0)?, none(py)),
         _ => kwargs.items().get_item(0)?.extract()?,
     };
-    let gap = python!(py, "daso3._borrowed", "GapTolerance")?;
+    let gap = python!(py, "dascore.extensions", "GapTolerance")?;
     let given = PyDict::new(py);
     given.set_item("nearest", true)?;
     let samples = samples.map(|x| x.is_truthy()).transpose()?.unwrap_or(false);

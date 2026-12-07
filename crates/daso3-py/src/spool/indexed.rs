@@ -957,7 +957,7 @@ fn recipe_data<'py>(
     kwargs.set_item("axis", axis)?;
     kwargs.set_item("dtype", dtype)?;
     kwargs.set_item("cast_via", casts)?;
-    let recipe = python!(py, "daso3._borrowed", "Recipe")?.call_method(
+    let recipe = python!(py, "dascore.extensions", "Recipe")?.call_method(
         "from_sources",
         (listed,),
         Some(&kwargs),

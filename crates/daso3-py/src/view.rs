@@ -299,7 +299,7 @@ pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<
 /// trusted.
 pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = coord.py();
-    if coord.is_instance(python!(py, "daso3._borrowed", "CoordString")?)? {
+    if coord.is_instance(python!(py, "dascore.extensions", "CoordString")?)? {
         let values = crate::edge::text(&coord.getattr("values")?)?;
         return Ok(Bound::new(py, StringCoord::of(&values)?)?.into_any());
     }
@@ -328,7 +328,11 @@ pub fn numeric_twin<'py>(slf: &Bound<'py, Coord>) -> PyResult<Bound<'py, PyAny>>
         ("units", crate::py::obj(py, slf.getattr("unit_str")?)?),
         ("step", slf.getattr("step")?),
     ];
-    crate::py::call_kw(python!(py, "daso3._borrowed", "NumericCoord")?, (), &kwargs)
+    crate::py::call_kw(
+        python!(py, "dascore.extensions", "NumericCoord")?,
+        (),
+        &kwargs,
+    )
 }
 
 /// Whether a coordinate holds a grid whose origin passes an int64, which
@@ -357,7 +361,7 @@ pub fn shown_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         ("dtype", coord.getattr("dtype")?),
         ("units", crate::py::obj(py, coord.getattr("unit_str")?)?),
     ];
-    let class = python!(py, "daso3._borrowed", "NumericCoord")?;
+    let class = python!(py, "dascore.extensions", "NumericCoord")?;
     crate::py::call_kw(class, (), &kwargs)
 }
 
@@ -365,7 +369,11 @@ pub fn shown_of<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 pub fn string_twin<'py>(slf: &Bound<'py, StringCoord>) -> PyResult<Bound<'py, PyAny>> {
     let py = slf.py();
     let kwargs = [("values", slf.getattr("values")?)];
-    crate::py::call_kw(python!(py, "daso3._borrowed", "CoordString")?, (), &kwargs)
+    crate::py::call_kw(
+        python!(py, "dascore.extensions", "CoordString")?,
+        (),
+        &kwargs,
+    )
 }
 
 /// dascore's `model_copy` of a coordinate's twin, as a daso3 coordinate.

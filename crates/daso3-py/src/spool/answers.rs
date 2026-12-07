@@ -45,7 +45,7 @@ impl<'py> Query<'py> {
         call.set_item("_coords", &self.coords)?;
         call.set_item("kwargs", &self.kwargs)?;
         let known = self.known_attrs.bitor(&self.selectable)?;
-        python!(py, "daso3._borrowed", "resolve_selector_namespaces")?
+        python!(py, "dascore.extensions", "resolve_selector_namespaces")?
             .call((known, &self.known_coords), Some(&call))
     }
 }
@@ -124,7 +124,7 @@ pub fn counted<'py>(
             return Err(dascore(py, "InvalidSpoolQueryError", msg));
         }
     }
-    let coords = python!(py, "daso3._borrowed", "drop_selector_names")?;
+    let coords = python!(py, "dascore.extensions", "drop_selector_names")?;
     let coords = coords.call1((&q.coords, &partial))?;
     let kwargs = PyDict::new(py);
     for (k, v) in q.kwargs.iter() {

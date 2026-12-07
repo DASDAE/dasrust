@@ -28,9 +28,9 @@ def _twin(coord):
     The dascore coordinate of the same labels, which dascore's lookups read,
     as daso3's can not where daso3 holds the values only (float16, complex).
     """
-    if not isinstance(coord, NumericCoord | _borrowed.index_NumericCoord):
+    if not isinstance(coord, NumericCoord | _borrowed.NumericCoord):
         return _borrowed.CoordString(values=coord.values)
-    return _borrowed.index_NumericCoord(
+    return _borrowed.NumericCoord(
         runs=coord.runs,
         sources=coord.sources,
         dtype=coord.dtype,

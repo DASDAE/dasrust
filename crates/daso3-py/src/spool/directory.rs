@@ -46,7 +46,7 @@ fn path_bytes(py: Python<'_>, path: &Path) -> PyResult<Vec<u8>> {
 /// The index file of a directory, in place or in our external map.
 pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
-    let unit = python!(py, "daso3._borrowed", "is_directory_format")?
+    let unit = python!(py, "daso3._borrowed", "core_is_directory_format")?
         .call1((root,))?
         .is_truthy()?;
     if !unit && expected.exists() {

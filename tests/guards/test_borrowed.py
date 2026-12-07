@@ -38,6 +38,10 @@ IMPORT = re.compile(r'\.import\(\s*"([^"]+)"\s*\)')
 GETATTR = re.compile(
     r'\??\s*\.(?:getattr|call_method[01]?)\(\s*(?:(?:\w+::)*intern!\(\s*[^,]+,\s*)?"([^"]+)"'
 )
+TRIVIA = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
+SIGNATURE = re.compile(
+    r"\blet\s+(\w+)\s*=\s*(?:move\s*)?\|([^|]*)\||\bfn\s+(\w+)[^(]*\(([^)]*)\)"
+)
 
 
 def _string(node):
@@ -264,13 +268,61 @@ def _rust(text, module_aliases=(), exemptions=()):
     return paths, private
 
 
+def _code(text):
+    """Rust source with its comments and strings blanked, offsets kept."""
+    return TRIVIA.sub(lambda match: " " * len(match[0]), text)
+
+
+def _body(code, start):
+    """A closure's or function's body: to its closing brace, or to the `;`
+    ending its statement.
+    """
+    depth = 0
+    for at in range(start, len(code)):
+        if code[at] in "([{":
+            depth += 1
+        elif code[at] in ")]}":
+            depth -= 1
+            if depth == 0 and code[at] == "}":
+                return code[start : at + 1]
+        elif code[at] == ";" and depth == 0:
+            return code[start:at]
+    return code[start:]
+
+
+def _calls(readers):
+    """A call of `.get_item`, or a bare call of one of these readers."""
+    return "|".join([r"\.get_item", *(rf"(?<![.\w]){name}" for name in readers)])
+
+
+def _plan_readers(text):
+    """The closures and helpers that pass a `&str` parameter to `.get_item`,
+    directly or through another of them.
+    """
+    code, declared = _code(text), []
+    for match in SIGNATURE.finditer(code):
+        name, parameters = match.group(1, 2) if match[1] else match.group(3, 4)
+        body = _body(code, match.end())
+        for key in re.findall(r"(\w+)\s*:\s*&str\b", parameters):
+            declared.append((name, key, body))
+    readers, grown = set(), True
+    while grown:
+        call = rf"(?:{_calls(readers)})\(\s*(?:&?\w+,\s*)?"
+        found = {
+            name
+            for name, key, body in declared
+            if re.search(rf"{call}{key}\s*\)", body)
+        }
+        grown, readers = not found <= readers, readers | found
+    return readers
+
+
 def _kernel_keys(text):
     fields = set(
         re.findall(r'processor\.(?:getattr|call_method[01]?)\(\s*"([^"\n]+)"', text)
     )
-    plans = set(
-        re.findall(r'(?:\.get_item|\bitem|axes_of)\(\s*(?:plan,\s*)?"([^"\n]+)"', text)
-    )
+    calls = _calls(_plan_readers(text))
+    plans = set(re.findall(rf'(?:{calls})\(\s*(?:&?\w+,\s*)?"([^"\n]+)"', text))
     for expression in re.findall(r"let key\s*=([^;]+);", text):
         plans.update(STRINGS.findall(expression))
     return {"processor": fields, "plans": plans}
@@ -291,8 +343,7 @@ def _destination(path):
 
 
 def _declaration_span(text, name):
-    trivia = r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"'
-    code = re.sub(trivia, lambda match: " " * len(match[0]), text, flags=re.S)
+    code = _code(text)
     match = re.search(rf"\b(const|fn)\s+{re.escape(name)}\b", code)
     assert match, f"missing Rust declaration: {name}"
     constant = match[1] == "const"
@@ -573,11 +624,20 @@ class TestGuardParsers:
         assert paths == {"dascore.private"}
 
     def test_kernel_mutations(self):
-        """New processor fields and plan keys must be allowlisted."""
+        """New processor fields and plan keys must be allowlisted, read directly
+        or through a local closure or helper whose key reaches `.get_item`.
+        """
         found = _kernel_keys(
             'processor.getattr("new_field"); plan.get_item("new_key");'
+            'let get = |key: &str| plan.get_item(key); get("closure_key");'
+            "fn only(plan: &Bound<'_, PyDict>, key: &str) -> usize {"
+            ' plan.get_item(key)?.extract() } only(plan, "helper_key");'
+            'get(&dft, "nested_key"); let cuts = |name: &str| get(name);'
+            'cuts("wrapped_key"); let end = |key: &str| c.getattr(key);'
+            'end("slice_end"); map.get("map_key");'
         )
-        assert found == {"processor": {"new_field"}, "plans": {"new_key"}}
+        plans = {"new_key", "closure_key", "helper_key", "nested_key", "wrapped_key"}
+        assert found == {"processor": {"new_field"}, "plans": plans}
 
     @pytest.mark.parametrize(
         "expression", ['py.import("dascore.units")?', 'python!(py, "dascore.units")?']

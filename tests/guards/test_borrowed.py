@@ -431,11 +431,14 @@ class TestBorrowed:
         assert PUBLIC_NAMES.isdisjoint(EXTENSION_NAMES)
 
     def test_counts_only_shrink(self):
-        """Runtime and test borrowing stay within the recorded stage limits."""
+        """Runtime borrowing, test borrowing and parity references stay within
+        the recorded stage limits.
+        """
         table = _table()
         assert sum(len(area) for area in table["names"].values()) <= 170
         assert list(table["attributes"].values()).count("dascore") <= 106
-        assert len(table["tests"]["entries"]) <= 144
+        assert len(table["tests"]["entries"]) <= 87
+        assert len(table["tests"]["parity"]) <= 57
 
     def test_runtime(self):
         """Runtime modules cannot bypass the public boundary or the resolver."""
@@ -464,7 +467,9 @@ class TestBorrowed:
                 assert hasattr(obj, method), (owner, method)
 
     def test_tests(self, capsys):
-        """Test imports and patches have their own visible allowlist."""
+        """Test imports and patches have their own visible allowlist: the parity
+        references, and the entries, which are every other name found.
+        """
         table, found = _table(), set()
         for path in ROOT.glob("tests/**/*.py"):
             paths, _, patches = _python(
@@ -473,9 +478,11 @@ class TestBorrowed:
             found |= {
                 p for p in paths if p.startswith("dascore") and p not in PUBLIC
             } | patches
-        assert found <= set(table["tests"]["entries"]), sorted(
-            found - set(table["tests"]["entries"])
-        )
+        tests = table["tests"]
+        listed = [*tests["entries"], *tests["parity"]]
+        assert len(listed) == len(set(listed)), "a test name is listed twice"
+        entries, others = set(tests["entries"]), found - set(tests["parity"])
+        assert entries == others, (sorted(others - entries), sorted(entries - others))
         with capsys.disabled():
             count = list(table["attributes"].values()).count("dascore")
             print(  # noqa: T201
@@ -483,7 +490,8 @@ class TestBorrowed:
                 f"provisional extension names: {len(EXTENSION_NAMES)}; "
                 f"borrowed names: {len(_names(table))}; "
                 f"dascore private attributes: {count}; "
-                f"test entries: {len(table['tests']['entries'])}"
+                f"test entries: {len(entries)}; "
+                f"parity references: {len(tests['parity'])}"
             )
 
     def test_kernel_contract(self):

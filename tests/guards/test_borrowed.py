@@ -383,7 +383,7 @@ class TestBorrowed:
         """Runtime and test borrowing stay within the recorded stage limits."""
         table = _table()
         assert sum(len(area) for area in table["names"].values()) <= 170
-        assert list(table["attributes"].values()).count("dascore") <= 119
+        assert list(table["attributes"].values()).count("dascore") <= 112
         assert len(table["tests"]["entries"]) <= 144
 
     def test_runtime(self):

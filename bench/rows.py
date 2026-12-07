@@ -221,9 +221,16 @@ def _file_recipe(count):
     return concat([Recipe.from_source(x) for x in sources], axis=1)
 
 
+def _from_recipe(dc, recipe):
+    """The library's lazy array of a dascore recipe."""
+    from dascore.extensions import LazyArray  # noqa: PLC0415
+
+    return (dc.LazyArray if _is_daso3(dc) else LazyArray)(recipe)
+
+
 def _file_members(count):
     """Setup: the library's lazy array of `count` file members."""
-    return lambda dc: dc.lazy.array.LazyArray(_file_recipe(count))
+    return lambda dc: _from_recipe(dc, _file_recipe(count))
 
 
 def _fill(dc, lazy):
@@ -237,11 +244,11 @@ def _data_then_selects(dc, recipe):
     and slices what it holds, dascore's lazy windows each read again.
     """
     if _is_daso3(dc):
-        array = dc.lazy.array.LazyArray(recipe)
+        array = _from_recipe(dc, recipe)
         np.asarray(array)
         return [np.asarray(array[i : i + 10]) for i in range(100)]
-    np.asarray(dc.lazy.array.LazyArray(recipe))
-    return [np.asarray(dc.lazy.array.LazyArray(recipe[i : i + 10])) for i in range(100)]
+    np.asarray(_from_recipe(dc, recipe))
+    return [np.asarray(_from_recipe(dc, recipe[i : i + 10])) for i in range(100)]
 
 
 def _example_file():

@@ -27,10 +27,11 @@ PUBLIC = PUBLIC_NAMES | EXTENSION_NAMES
 PUBLIC |= {name.rsplit(".", 1)[0] for name in PUBLIC}
 PUBLIC.add("dascore")
 PRIVATE = re.compile(r"_[A-Za-z]\w*\Z")
+# A member's last name, or a frame column's, as in `ChunkPlan.members[_patch_row]`.
 EXTENSION_ATTRIBUTES = {
-    name.rsplit(".", 1)[-1]
+    last
     for name in EXTENSION_NAMES
-    if PRIVATE.fullmatch(name.rsplit(".", 1)[-1])
+    if PRIVATE.fullmatch(last := re.split(r"[.[]", name.removesuffix("]"))[-1])
 }
 STRINGS = re.compile(r'"([^"\n]*)"')
 MACRO = re.compile(r'python!\(\s*[^,]+,\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?\s*,?\s*\)')
@@ -436,7 +437,7 @@ class TestBorrowed:
         """
         table = _table()
         assert sum(len(area) for area in table["names"].values()) <= 159
-        assert list(table["attributes"].values()).count("dascore") <= 106
+        assert list(table["attributes"].values()).count("dascore") <= 101
         assert len(table["tests"]["entries"]) <= 87
         assert len(table["tests"]["parity"]) <= 57
 
@@ -594,7 +595,8 @@ class TestGuardParsers:
 
     def test_extension_private_contract(self):
         """Contract spellings are public; their borrowed implementations are not."""
-        assert {"_backend", "_patch_type", "_samples_in"} <= EXTENSION_ATTRIBUTES
+        listed = {"_backend", "_patch_type", "_samples_in", "_patch_row"}
+        assert listed <= EXTENSION_ATTRIBUTES
         assert "_unlisted" not in EXTENSION_ATTRIBUTES
         target = "dascore.core.coords._CoordModel._samples_in"
         assert target not in PUBLIC

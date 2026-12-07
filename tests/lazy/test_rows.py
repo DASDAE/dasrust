@@ -12,9 +12,8 @@ from pathlib import Path
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.recipe import Recipe
 from dascore.exceptions import PatchError
-from dascore.extensions import LazyBackend, reading_onto
+from dascore.extensions import LazyBackend, Recipe, reading_onto
 
 import daso3
 from boundary import assert_same, run

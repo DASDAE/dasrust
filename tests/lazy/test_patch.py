@@ -14,8 +14,7 @@ import pickle
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.recipe import Recipe
-from dascore.extensions import LazyBackend, NumpyBackend, operation_context
+from dascore.extensions import LazyBackend, NumpyBackend, Recipe, operation_context
 
 import daso3
 from boundary import assert_same, both, run

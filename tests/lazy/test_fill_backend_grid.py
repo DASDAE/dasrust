@@ -3,8 +3,8 @@
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray
 from dascore.config import config_context
+from dascore.extensions import LazyArray
 
 import daso3
 from boundary import both

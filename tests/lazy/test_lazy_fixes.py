@@ -5,9 +5,8 @@ R3a), each a case that failed before its fix.
 
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
-from dascore._lazy.recipe import Recipe
-from dascore.extensions import ArraySource
+from dascore.extensions import ArraySource, Recipe
+from dascore.extensions import LazyArray as DascoreLazyArray
 
 from boundary import assert_same, run
 from daso3.lazy.array import LazyArray

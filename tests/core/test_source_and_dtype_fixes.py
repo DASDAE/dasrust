@@ -9,10 +9,9 @@ import types
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
-from dascore._lazy.recipe import Recipe
-from dascore.core.coords import CoordSummary as DascoreSummary
-from dascore.extensions import ArraySource
+from dascore.extensions import ArraySource, Recipe
+from dascore.extensions import CoordSummary as DascoreSummary
+from dascore.extensions import LazyArray as DascoreLazyArray
 from dascore.units import m
 
 from boundary import assert_same, both, run

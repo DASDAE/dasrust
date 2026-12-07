@@ -9,10 +9,10 @@ import pickle
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
-from dascore._lazy.recipe import Recipe, concat
+from dascore._lazy.recipe import concat
 from dascore.exceptions import ParameterError
-from dascore.extensions import ArraySource
+from dascore.extensions import ArraySource, Recipe
+from dascore.extensions import LazyArray as DascoreLazyArray
 
 import daso3
 from boundary import assert_same, run

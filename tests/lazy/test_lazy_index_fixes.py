@@ -10,10 +10,9 @@ import dascore
 import fsspec
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
-from dascore._lazy.recipe import Recipe
 from dascore.exceptions import PatchError
-from dascore.extensions import ArraySource, Labels
+from dascore.extensions import ArraySource, Labels, Recipe
+from dascore.extensions import LazyArray as DascoreLazyArray
 
 import daso3
 from boundary import assert_same, both, run

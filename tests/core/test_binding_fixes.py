@@ -7,8 +7,8 @@ R3a), each a case that failed before its fix; the pool's are Rust tests in
 import dascore
 import numpy as np
 import pytest
-from dascore.core.coords import CoordSummary as DascoreSummary
 from dascore.extensions import Blank, Grid
+from dascore.extensions import CoordSummary as DascoreSummary
 
 from boundary import assert_same, both, run
 from daso3.core.coords import CoordSummary

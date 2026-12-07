@@ -5,10 +5,9 @@ from typing import ClassVar
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray
 from dascore.config import config_context
 from dascore.exceptions import LazyOperationError
-from dascore.extensions import NumpyBackend, get_backend, reading_onto
+from dascore.extensions import LazyArray, NumpyBackend, get_backend, reading_onto
 
 import daso3
 from boundary import both

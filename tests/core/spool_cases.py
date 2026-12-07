@@ -31,8 +31,8 @@ from pathlib import Path
 
 import dascore
 import numpy as np
+from dascore.extensions import GapTolerance
 from dascore.units import get_quantity
-from dascore.utils.gaps import GapTolerance
 
 import daso3
 

@@ -12,8 +12,8 @@ import dascore
 import h5py
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
 from dascore.config import config_context
+from dascore.extensions import LazyArray as DascoreLazyArray
 from dascore.extensions import LazyBackend, NumpyBackend, get_backend
 
 import daso3

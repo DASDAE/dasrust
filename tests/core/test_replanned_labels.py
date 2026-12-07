@@ -11,8 +11,8 @@ the dascore bugs they met, fixed on the hooks branch.
 import dascore
 import numpy as np
 import pytest
+from dascore.extensions import GapTolerance
 from dascore.units import get_quantity
-from dascore.utils.gaps import GapTolerance
 
 from boundary import both
 from core.spool_cases import build_patch, spool_case

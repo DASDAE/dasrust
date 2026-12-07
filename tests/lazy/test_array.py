@@ -14,9 +14,9 @@ import pickle
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
-from dascore._lazy.recipe import Recipe, RecipeTable, concat, stack
-from dascore.extensions import ArraySource
+from dascore._lazy.recipe import RecipeTable, concat, stack
+from dascore.extensions import ArraySource, Recipe
+from dascore.extensions import LazyArray as DascoreLazyArray
 
 import daso3
 from boundary import assert_same, both, run

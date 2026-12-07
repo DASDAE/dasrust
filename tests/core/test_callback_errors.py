@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 from dascore.core.coords import concat_coords as dascore_concat
-from dascore.utils.gaps import GapTolerance
+from dascore.extensions import GapTolerance
 
 import daso3
 from boundary import both

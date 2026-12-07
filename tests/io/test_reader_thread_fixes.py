@@ -13,8 +13,7 @@ import dascore.io.utils as io_utils
 import h5py
 import numpy as np
 import pytest
-from dascore._lazy.recipe import Recipe
-from dascore.extensions import ArraySource
+from dascore.extensions import ArraySource, Recipe
 from dascore.io.optodas.core import OptoDASPatchAttrs
 from dascore.proc.basic import Abs
 from dascore.utils.downloader import fetch

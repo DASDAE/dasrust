@@ -3,9 +3,9 @@
 import dascore
 import numpy as np
 import pytest
-from dascore._lazy.array import LazyArray as DascoreLazyArray
-from dascore._lazy.recipe import Recipe, concat
-from dascore.extensions import ArraySource
+from dascore._lazy.recipe import concat
+from dascore.extensions import ArraySource, Recipe
+from dascore.extensions import LazyArray as DascoreLazyArray
 from daso3._engine import lazy_concat
 
 import daso3

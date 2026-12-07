@@ -205,7 +205,8 @@ def _file_recipe(count, shared=False):
     the first of them `count` times over, every member reading one source.
     """
     import dascore  # noqa: PLC0415 (rows take the library as an argument)
-    from dascore._lazy.recipe import Recipe, concat  # noqa: PLC0415
+    from dascore._lazy.recipe import concat  # noqa: PLC0415
+    from dascore.extensions import Recipe  # noqa: PLC0415
 
     folder = DATA / "bench-lazy" / f"files-{count}"
     width = _LAZY_SHAPE[1] // count
@@ -225,11 +226,22 @@ def _file_recipe(count, shared=False):
     return concat(members[:1] * count if shared else members, axis=1)
 
 
-def _from_recipe(dc, recipe):
-    """The library's lazy array of a dascore recipe."""
+def _lazy_class(dc):
+    """The library's lazy-array class, which takes a dascore recipe."""
     from dascore.extensions import LazyArray  # noqa: PLC0415
 
-    return (dc.LazyArray if _is_daso3(dc) else LazyArray)(recipe)
+    return dc.LazyArray if _is_daso3(dc) else LazyArray
+
+
+def _from_recipe(dc, recipe):
+    """The library's lazy array of a dascore recipe."""
+    return _lazy_class(dc)(recipe)
+
+
+def _built(dc, state):
+    """The lazy array of a recipe, by the class setup chose."""
+    cls, recipe = state
+    return cls(recipe)
 
 
 # Setup: each case's dascore recipe. The row times the lazy array made from
@@ -625,7 +637,11 @@ ROWS = (
         for n in (1, 10, 100)
     ),
     *(
-        Row(f"lazy array from a dascore recipe, {case}", _from_recipe, setup)
+        Row(
+            f"lazy array from a dascore recipe, {case}",
+            _built,
+            lambda dc, setup=setup: (_lazy_class(dc), setup(dc)),
+        )
         for case, setup in _RECIPES.items()
     ),
     Row(

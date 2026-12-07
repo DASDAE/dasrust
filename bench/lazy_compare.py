@@ -219,8 +219,8 @@ class Daso3:
     }
 
     def __init__(self, threads: int | None = None):
-        from dascore._lazy.recipe import Recipe  # noqa: PLC0415
         from dascore.core.source import ArraySource  # noqa: PLC0415
+        from dascore.extensions import Recipe  # noqa: PLC0415
 
         import daso3  # noqa: PLC0415 (a worker imports only its contender)
 
@@ -285,10 +285,10 @@ class Dascore:
     }
 
     def __init__(self):
-        from dascore._lazy.array import LazyArray  # noqa: PLC0415
-        from dascore._lazy.recipe import Recipe, concat  # noqa: PLC0415
+        from dascore._lazy.recipe import concat  # noqa: PLC0415
         from dascore.core.source import ArraySource  # noqa: PLC0415
         from dascore.exceptions import ParameterError  # noqa: PLC0415
+        from dascore.extensions import LazyArray, Recipe  # noqa: PLC0415
 
         self.recipe, self.lazy, self.concat_ = Recipe, LazyArray, concat
         self.source, self.refused = ArraySource, ParameterError

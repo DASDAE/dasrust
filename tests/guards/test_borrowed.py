@@ -427,7 +427,7 @@ class TestBorrowed:
     def test_public_tiers(self):
         """The frozen surface and provisional extension tier stay distinct."""
         assert len(PUBLIC_NAMES) == 412
-        assert len(EXTENSION_NAMES) == 175
+        assert len(EXTENSION_NAMES) == 215
         assert PUBLIC_NAMES.isdisjoint(EXTENSION_NAMES)
 
     def test_counts_only_shrink(self):

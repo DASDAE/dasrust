@@ -292,6 +292,8 @@ spool_to_xarray = { target = "dascore.io:spool_to_xarray", kind = "own" }
 write = { target = "dascore.io:write", kind = "pure" }
 xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 
+# Who owns each underscored name runtime code spells; "public" is a keyword or
+# frame column of dascore's frozen API, as `Spool.select(_attrs=...)` or `time_min`.
 [attributes]
 "_AGG_FUNCS" = "dascore"
 "_CoordModel" = "dascore"
@@ -306,7 +308,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_absolute_bounds" = "dascore"
 "_apply_union_indexers" = "dascore"
 "_attr_type_" = "dascore"
-"_attrs" = "dascore"
+"_attrs" = "public"
 "_attrs_" = "dascore"
 "_blessed_inventory" = "dascore"
 "_block" = "dascore"
@@ -325,7 +327,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_comparable" = "dascore"
 "_computes" = "dascore"
 "_coord_record" = "dascore"
-"_coords" = "dascore"
+"_coords" = "public"
 "_cut_pad" = "dascore"
 "_data_array" = "dascore"
 "_decode_attr_value" = "dascore"
@@ -350,11 +352,11 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_is_text_coercible_array" = "dascore"
 "_labels" = "dascore"
 "_loaded_to" = "dascore"
-"_max" = "dascore"
+"_max" = "public"
 "_maybe_unpack" = "dascore"
 "_measured" = "dascore"
 "_method" = "daso3"
-"_min" = "dascore"
+"_min" = "public"
 "_modified" = "dascore"
 "_namespace_entry_point_group" = "dascore"
 "_native" = "dascore"
@@ -394,7 +396,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_stated_bounds" = "dascore"
 "_stated_coords" = "dascore"
 "_stated_dims" = "dascore"
-"_step" = "dascore"
+"_step" = "public"
 "_store_attrs" = "dascore"
 "_stored_origin_id" = "dascore"
 "_summary_blocks" = "dascore"
@@ -403,7 +405,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_tapers" = "dascore"
 "_theirs" = "daso3"
 "_tracks_text" = "dascore"
-"_units" = "dascore"
+"_units" = "public"
 "_validate_quantity" = "dascore"
 "_validate_sample_values" = "dascore"
 "_value_kinds" = "dascore"

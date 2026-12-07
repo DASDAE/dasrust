@@ -383,7 +383,7 @@ class TestBorrowed:
         """Runtime and test borrowing stay within the recorded stage limits."""
         table = _table()
         assert sum(len(area) for area in table["names"].values()) <= 170
-        assert list(table["attributes"].values()).count("dascore") <= 112
+        assert list(table["attributes"].values()).count("dascore") <= 106
         assert len(table["tests"]["entries"]) <= 144
 
     def test_runtime(self):
@@ -397,7 +397,7 @@ class TestBorrowed:
             | EXTENSION_ATTRIBUTES
         )
         assert private <= classified, sorted(private - classified)
-        assert set(table["attributes"].values()) <= {"dascore", "daso3"}
+        assert set(table["attributes"].values()) <= {"dascore", "daso3", "public"}
         assert not set(_names(table)) - used, sorted(set(_names(table)) - used)
 
     def test_resolve(self):

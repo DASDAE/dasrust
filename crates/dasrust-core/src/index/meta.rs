@@ -142,7 +142,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("meta");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };

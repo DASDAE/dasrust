@@ -166,7 +166,7 @@ fn write_records(
         let plan = plan_units(attrs, &stored, host)?;
         let wrote = detached(host, || {
             dir.write(|c| {
-                let wrote = write::write(c, records, &plan, now())?;
+                let wrote = write::write(c, records, &plan)?;
                 // another update may have finished the first since this one began
                 if wrote == Wrote::Done && (keep_order || write::is_done(c)?) {
                     order::renumber(c)?;
@@ -266,7 +266,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
         detached(host, || {
             dir.write(|c| {
                 write::floor(c)?;
-                write::move_rows(c, &moves, now())?;
+                write::move_rows(c, &moves)?;
                 write::delete(c, &stale)?;
                 order::renumber(c)?;
                 Ok(())
@@ -482,7 +482,6 @@ mod tests {
             std::fs::write(dir.path().join(format!("f{k}.x")), b"x").unwrap();
         }
         let fresh = Fresh {
-            version: "0",
             snap: "null",
             max_shift: 0.0,
         };
@@ -649,7 +648,6 @@ mod tests {
     fn a_first_update_another_finished_meanwhile_keeps_its_order() {
         let (dir, base) = indexed(5);
         let fresh = Fresh {
-            version: "0",
             snap: "null",
             max_shift: 0.0,
         };
@@ -727,7 +725,6 @@ mod tests {
     fn a_batch_written_before_another_update_marks_it_done_is_ordered() {
         let (dir, base) = indexed(5);
         let fresh = Fresh {
-            version: "0",
             snap: "null",
             max_shift: 0.0,
         };
@@ -1017,11 +1014,7 @@ mod tests {
                 ))?)
             })
             .unwrap();
-            let fresh = Fresh {
-                version: "0",
-                snap,
-                max_shift,
-            };
+            let fresh = Fresh { snap, max_shift };
             let index = dir.path().join(".index.sqlite3");
             let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
             let mut host = Noting::default();
@@ -1114,12 +1107,11 @@ mod tests {
         let before = clock();
         update(&base, &Update::default(), &mut Noting::default()).unwrap();
         let after = clock();
-        let sql = "SELECT (SELECT last_indexed_ns FROM meta_data), last_indexed_ns FROM sources";
-        let (marked, scanned): (i64, i64) = base
-            .read(|c| Ok(c.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?))
+        let sql = "SELECT last_indexed_ns FROM meta_data";
+        let marked: i64 = base
+            .read(|c| Ok(c.query_row(sql, [], |r| r.get(0))?))
             .unwrap();
         assert!((before..=after).contains(&marked), "{marked}");
-        assert!((before..=after).contains(&scanned), "{scanned}");
     }
 
     #[test]

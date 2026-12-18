@@ -12,8 +12,6 @@ use crate::values::text::py_list;
 
 /// What a new index records beside its schema.
 pub struct Fresh<'a> {
-    /// The library version the `dascore_version` column names.
-    pub version: &'a str,
     /// The snap, as JSON, and the `max_shift` the index's files are read
     /// under.
     pub snap: &'a str,
@@ -164,12 +162,11 @@ impl Conn {
         }
         self.conn.execute(
             "INSERT INTO \"meta_data\" (\"what_is_this\", \"index_version\", \
-             \"dascore_version\", \"last_indexed_ns\", \"patch_count\", \"snap\", \
-             \"max_shift\", \"max_time_span\") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             \"last_indexed_ns\", \"patch_count\", \"snap\", \"max_shift\", \
+             \"max_time_span\") VALUES (?, ?, ?, ?, ?, ?, ?)",
             rusqlite::params![
                 WHAT_IS_THIS,
                 INDEX_VERSION,
-                fresh.version,
                 0,
                 0,
                 "null",
@@ -441,7 +438,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -494,7 +490,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -520,7 +515,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -539,7 +533,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -571,7 +564,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -594,7 +586,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("conn");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -611,7 +602,6 @@ mod tests {
     fn a_snapshot_inside_a_transaction_reads_in_it() {
         let dir = crate::tempdir::Dir::new("conn");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -629,7 +619,6 @@ mod tests {
     }
 
     const FRESH: Fresh<'static> = Fresh {
-        version: "",
         snap: "null",
         max_shift: 0.5,
     };
@@ -727,7 +716,6 @@ mod tests {
     fn a_rebuild_of_a_file_emptied_meanwhile_makes_the_schema() {
         let dir = crate::tempdir::Dir::new("conn");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };

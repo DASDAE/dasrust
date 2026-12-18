@@ -405,7 +405,6 @@ mod tests {
         let dir = crate::tempdir::Dir::new("base");
         let path = dir.path().join("index.sqlite3");
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -429,7 +428,6 @@ mod tests {
     /// ordinal.
     fn directory(seed: u64, n: i64) -> Directory {
         let fresh = Fresh {
-            version: "",
             snap: "null",
             max_shift: 0.5,
         };
@@ -508,7 +506,6 @@ mod tests {
     }
 
     const FRESH: Fresh<'static> = Fresh {
-        version: "",
         snap: "null",
         max_shift: 0.5,
     };

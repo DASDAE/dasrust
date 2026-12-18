@@ -66,39 +66,17 @@ pub struct Coord {
 }
 
 impl Patch {
-    /// The hot time columns: an absolute `time` coordinate's ends, and its
-    /// step where it is one grid.
-    pub fn time_envelope(&self) -> [Option<i64>; 3] {
+    /// The hot time columns: an absolute `time` coordinate's ends.
+    pub fn time_envelope(&self) -> [Option<i64>; 2] {
         let ticks = |b: &Option<Bound>| match b {
             Some(Bound::Ticks(t)) => Some(*t),
             _ => None,
         };
-        match self.coord("time", Family::Time) {
-            Some(d) => [
-                ticks(&d.min),
-                ticks(&d.max),
-                ticks(&d.step).filter(|_| d.exact),
-            ],
-            None => [None; 3],
+        let found = self.coords.iter().find(|c| c.name == "time");
+        match found.map(|c| &c.def).filter(|d| d.family == Family::Time) {
+            Some(d) => [ticks(&d.min), ticks(&d.max)],
+            None => [None; 2],
         }
-    }
-
-    /// The hot distance columns, as `time_envelope` for a numeric
-    /// `distance`.
-    pub fn distance_envelope(&self) -> [Option<f64>; 3] {
-        let num = |b: &Option<Bound>| match b {
-            Some(Bound::Num(x)) => Some(*x),
-            _ => None,
-        };
-        match self.coord("distance", Family::Num) {
-            Some(d) => [num(&d.min), num(&d.max), num(&d.step).filter(|_| d.exact)],
-            None => [None; 3],
-        }
-    }
-
-    fn coord(&self, name: &str, family: Family) -> Option<&Def> {
-        let found = self.coords.iter().find(|c| c.name == name);
-        found.map(|c| &c.def).filter(|d| d.family == family)
     }
 }
 
@@ -169,30 +147,16 @@ mod tests {
     }
 
     #[test]
-    fn the_hot_columns_copy_an_absolute_time_and_a_numeric_distance() {
+    fn the_hot_columns_copy_an_absolute_time() {
         let ticks = [Bound::Ticks(10), Bound::Ticks(30), Bound::Ticks(5)];
-        let nums = [Bound::Num(2.5), Bound::Num(7.5), Bound::Num(0.5)];
-        let held = patch(vec![
-            coord("distance", Family::Num, true, nums.clone()),
-            coord("time", Family::Time, true, ticks.clone()),
-        ]);
-        assert_eq!(held.time_envelope(), [Some(10), Some(30), Some(5)]);
-        assert_eq!(held.distance_envelope(), [Some(2.5), Some(7.5), Some(0.5)]);
-        // the step of a range only
-        let ranges = patch(vec![
-            coord("time", Family::Time, false, ticks.clone()),
-            coord("distance", Family::Num, false, nums.clone()),
-        ]);
-        assert_eq!(ranges.time_envelope(), [Some(10), Some(30), None]);
-        assert_eq!(ranges.distance_envelope(), [Some(2.5), Some(7.5), None]);
-        // a relative time, a distance held as times, or neither held
-        let others = patch(vec![
-            coord("time", Family::Dur, true, ticks.clone()),
-            coord("distance", Family::Time, true, ticks),
-        ]);
-        assert_eq!(others.time_envelope(), [None; 3]);
-        assert_eq!(others.distance_envelope(), [None; 3]);
-        assert_eq!(patch(vec![]).time_envelope(), [None; 3]);
+        for exact in [true, false] {
+            let held = patch(vec![coord("time", Family::Time, exact, ticks.clone())]);
+            assert_eq!(held.time_envelope(), [Some(10), Some(30)]);
+        }
+        // a relative time, or none held
+        let relative = patch(vec![coord("time", Family::Dur, true, ticks)]);
+        assert_eq!(relative.time_envelope(), [None; 2]);
+        assert_eq!(patch(vec![]).time_envelope(), [None; 2]);
     }
 
     #[test]

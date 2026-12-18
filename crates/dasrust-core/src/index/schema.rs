@@ -6,7 +6,8 @@
 /// The schema version this engine reads and writes.
 // Version 2 records the direction of coordinates without a grid step;
 // version 3 drops the rows of Febus A1 power spectral density, which earlier
-// versions indexed as time series.
+// versions indexed as time series, and the columns nothing read (dascore's
+// version, a source's scan time, the time step and the distance envelope).
 pub const INDEX_VERSION: i64 = 3;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
@@ -48,7 +49,6 @@ pub const TABLES: &[Table] = &[
         columns: &[
             ("what_is_this", Text),
             ("index_version", Int),
-            ("dascore_version", Text),
             ("last_indexed_ns", Int),
             ("patch_count", Int),
             ("snap", Text),
@@ -72,7 +72,6 @@ pub const TABLES: &[Table] = &[
             ("mtime_ns", Int),
             ("size_bytes", Int),
             ("path_attrs", Text),
-            ("last_indexed_ns", Int),
             ("ordinal", Int),
         ],
         constraints: &[
@@ -94,10 +93,6 @@ pub const TABLES: &[Table] = &[
             ("data_size", Int),
             ("time_min", Int),
             ("time_max", Int),
-            ("time_step", Int),
-            ("distance_min", Real),
-            ("distance_max", Real),
-            ("distance_step", Real),
             ("attrs_complete", Int),
             ("attr_dtypes", Text),
             ("attr_defaults", Text),
@@ -425,6 +420,26 @@ mod tests {
         assert_eq!(count, 6);
     }
 
+    #[test]
+    fn the_tables_hold_no_column_nothing_reads() {
+        // dropped as dascore 1.0.0b1 dropped them
+        let dropped = [
+            ("meta_data", "dascore_version"),
+            ("sources", "last_indexed_ns"),
+            ("patches", "time_step"),
+            ("patches", "distance_min"),
+            ("patches", "distance_max"),
+            ("patches", "distance_step"),
+        ];
+        for (table, column) in dropped {
+            let held = TABLES
+                .iter()
+                .filter(|t| t.name == table)
+                .any(|t| t.columns.iter().any(|c| c.0 == column));
+            assert!(!held, "{table}.{column}");
+        }
+    }
+
     /// An empty schema with its `meta_data` row.
     fn schema() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -432,7 +447,7 @@ mod tests {
             conn.execute_batch(&sql).unwrap();
         }
         conn.execute_batch(
-            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, '', 0, 0, 'null', 0.5, 0);\
+            "INSERT INTO meta_data VALUES ('dasrust_spool_index', 1, 0, 0, 'null', 0.5, 0);\
              INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a')",
         )
         .unwrap();

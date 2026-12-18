@@ -81,7 +81,7 @@ Derrick, 2026-11-26; each is logged in `docs/deviations.md`:
 
 - **Annotations:** `AnnotationSet`.
 - **Plan builders:** dascore's `build_chunk_plan` and its kin, which plan over a frame rather than a spool.
-- **Other:** `PatchProcessor` and processors, and `scan_payloads`.
+- **Other:** `PatchProcessor` and processors, `Pipeline` (dascore's, forwarded: it runs dasrust's patches and predicts their metadata as dascore's), and `scan_payloads`.
 - **Spool input types:** `dc.spool.register`, `dispatch` and `registry` (the hook for spools from new input types).
 - **Pickle files:** dascore's PICKLE file format for dasrust objects. dasrust's patches and spools pickle (`copy`, multiprocessing, `map`), but dascore's format does not detect their pickles (Derrick, 2026-11-25).
 - **Remote paths:** remote indexing was already dropped. Reads of a remote single file come through dascore.

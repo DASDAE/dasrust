@@ -18,6 +18,10 @@ dascore.PatchMeta._source
 dascore.extensions.ArrayBackend
 dascore.extensions.ArrayBackend._check
 dascore.extensions.ArrayBackend._native
+dascore.extensions.ArrayBackend.from_array
+dascore.extensions.ArrayBackend.from_recipe
+dascore.extensions.ArrayBackend.from_source
+dascore.extensions.ArrayBackend.run_chain
 dascore.extensions.ArraySource
 dascore.extensions.BaseCoord
 dascore.extensions.BaseCoord.__eq__
@@ -192,6 +196,12 @@ dascore.extensions.Recipe.shape
 dascore.extensions.Recipe.to_frame
 dascore.extensions.Recipe.to_frame()
 dascore.extensions.RunRecord
+dascore.extensions.Step
+dascore.extensions.Step.arrays
+dascore.extensions.Step.check
+dascore.extensions.Step.key
+dascore.extensions.Step.run
+dascore.extensions.Step.static
 dascore.extensions.derive
 dascore.extensions.drop_selector_names
 dascore.extensions.get_backend

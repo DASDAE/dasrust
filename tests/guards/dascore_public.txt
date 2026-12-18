@@ -176,6 +176,7 @@ dascore.PatchAttrs
 dascore.PatchMeta
 dascore.PatchProcessor
 dascore.PatchSummary
+dascore.Pipeline
 dascore.Spool
 dascore.Spool.attach_inventory
 dascore.Spool.backend

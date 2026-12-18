@@ -1,4 +1,4 @@
-# Runtime borrowing at 15645889. Shrink these lists; additions require an explicit boundary decision.
+# Runtime borrowing at 1.0.0b1. Shrink these lists; additions require an explicit boundary decision.
 
 # A. Spool inventory and display.
 [names.A]
@@ -204,6 +204,7 @@ PatchAttrs = { target = "dascore:PatchAttrs", kind = "producer" }
 PatchMeta = { target = "dascore:PatchMeta", kind = "own" }
 PatchProcessor = { target = "dascore:PatchProcessor", kind = "producer" }
 PatchSummary = { target = "dascore:PatchSummary", kind = "producer" }
+Pipeline = { target = "dascore:Pipeline", kind = "producer" }
 Spool = { target = "dascore:Spool", kind = "own" }
 __version__ = { target = "dascore:__version__", kind = "own" }
 annotations = { target = "dascore:annotations", kind = "pure" }

@@ -131,6 +131,21 @@ class TestTheBackend:
         out = patch.set_backend("dasrust") + patch
         assert type(out.data) is dasrust.Array and out.backend.name == "dasrust"
 
+    def test_pipeline(self):
+        """dascore's pipeline runs on the backend's arrays as on numpy's, and
+        predicts a PatchMeta's metadata as dascore's does.
+        """
+
+        def piped(dc, meta):
+            pipe = dc.Pipeline().pass_filter(time=(None, 10)).decimate(time=4)
+            patch = dc.get_example_patch()
+            if meta:
+                return pipe(patch.drop_data())
+            return pipe(patch.set_backend("dasrust") if dc is dasrust else patch)
+
+        assert type(both(piped, False).value.data) is dasrust.Array
+        assert isinstance(both(piped, True).value, dasrust.PatchMeta)
+
 
 class TestReadBackends:
     """A backend which makes its arrays its own way is handed each read."""

@@ -7,10 +7,12 @@ patch, and a reader's missing dependency judged over the whole update.
 
 import shutil
 import sqlite3
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import dascore
+import numpy as np
 import pytest
 from dascore.exceptions import MissingOptionalDependencyError, ScanError
 from dascore.io.pickle.core import PickleIO
@@ -43,6 +45,26 @@ def seconds(tmp_path_factory):
     return root
 
 
+@pytest.fixture(scope="module")
+def uneven(tmp_path_factory):
+    """A batch of files whose times a snap evens in a/, and one more in b/."""
+    root = tmp_path_factory.mktemp("uneven")
+    (root / "a").mkdir()
+    (root / "b").mkdir()
+    patch = dascore.get_example_patch().select(
+        time=(None, 30), distance=(None, 2), samples=True
+    )
+    times = patch.get_array("time")
+    # each time off its grid by a hundredth of a step, or on it
+    off = (np.arange(len(times)) % 3 - 1) * (np.diff(times)[0] / 100)
+    first = root / "a" / "0000.h5"
+    dascore.write(patch.update_coords(time=times + off), first, "DASDAE")
+    for k in range(1, BATCH):
+        shutil.copy(first, root / "a" / f"{k:04}.h5")
+    shutil.copy(first, root / "b" / "last.h5")
+    return root
+
+
 def _work(source, root, dc):
     """A copy of source for dc alone."""
     work = root / dc.__name__
@@ -57,13 +79,16 @@ def _sources(dc, work):
         return con.execute("SELECT count(*) FROM sources").fetchone()[0]
 
 
-def _refused(dc, work, **kwargs):
-    """The update of a/ then b/, which b/'s unreadable file stops."""
+def _refused(dc, work, decode=None, **kwargs):
+    """The update of a/ then b/ (of a spool opened with decode), which b/'s
+    unreadable file stops.
+    """
     bad = work / "b" / "bad.h5"
     bad.write_bytes(b"x")
     bad.chmod(0)
     try:
-        dc.spool(work).update(paths=["a", "b"], on_error="raise", **kwargs)
+        spool = dc.spool(work, **(decode or {}))
+        spool.update(paths=["a", "b"], on_error="raise", **kwargs)
     except ScanError:
         return True
     finally:
@@ -133,6 +158,27 @@ class TestInterrupted:
             return _refused(dc, work, progress=None), _sources(dc, work)
 
         assert both(kept).value == (True, 0)
+
+    def test_resumed_under_another_snap(self, uneven, tmp_path):
+        """Resumed under another snap, the batch kept is scanned again, so no
+        file keeps the snap it was first read with (dascore#1825).
+        """
+
+        def resumed(dc):
+            work = _work(uneven, tmp_path, dc)
+            assert _refused(dc, work, decode={"snap": True}, progress=None)
+            (work / "b" / "bad.h5").unlink()
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                spool = dc.spool(work, snap=False).update(progress=None)
+            contents = spool.get_contents()
+            # each names the library's own copy
+            said = [str(x.message).replace(str(work), "<work>") for x in caught]
+            return said, len(contents), int(contents["time_step"].notna().sum())
+
+        said, count, stepped = both(resumed).value
+        assert any("rescanning its files with snap=[]" in x for x in said)
+        assert (count, stepped) == (BATCH + 1, 0)
 
 
 class TestMissingDependency:

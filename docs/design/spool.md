@@ -152,7 +152,7 @@ P3's departures from dascore (symlink loops, non-UTF-8 names, vanished subdirect
 
 ### 2.5 Version, decode and concurrency
 
-Against dasrust's compiled `INDEX_VERSION` (§2.1): another identity → request a separate index path; incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b). Multiple dasrust processes share one file, writing under `BEGIN IMMEDIATE` and waiting on the busy timeout.
+Against dasrust's compiled `INDEX_VERSION` (§2.1): another identity → request a separate index path; incomplete → raise and say to delete it; older → rebuild; newer → error; read-only → raise on any mismatch. The `snap` and `max_shift` an index was scanned under are recorded, and opening under others an index that finished its first update or holds sources (an interrupted first update's batches) rescans with dascore's `UserWarning` ("The index of {path} was scanned with snap=...; rescanning its files with ..."). The page cache grows to 64 MB only inside write transactions (P3b). Multiple dasrust processes share one file, writing under `BEGIN IMMEDIATE` and waiting on the busy timeout.
 
 ## 3. Operations over the relation
 

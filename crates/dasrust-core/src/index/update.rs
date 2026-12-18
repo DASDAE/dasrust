@@ -45,7 +45,9 @@ pub fn check_decode(dir: &Directory, host: &mut dyn Host) -> Result<()> {
     let mut marker = meta.last_indexed_ns;
     let (snap, shift) = &dir.decode;
     let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
-    if !same && marker > 0 {
+    // rows an interrupted first update wrote are as stale; it leaves them
+    // under the mark 0, or -1 after a rebuild
+    if !same && (marker > 0 || detached(host, || dir.read(sync::holds_sources))?) {
         let msg = format!(
             "The index of {} was scanned with snap={} and max_shift={}; rescanning its \
              files with snap={snap} and max_shift={}.",
@@ -938,26 +940,32 @@ mod tests {
     }
 
     #[test]
-    fn a_decode_change_rescans_only_a_finished_index() {
+    fn a_decode_change_rescans_what_was_scanned() {
         let same = ("null", 0.0);
         let shifted = ("null", 1.0);
         let snapped = ("[\"time\"]", 0.0);
-        // the mark and the decode opened with; warned, the standing and the mark after
+        // the mark, whether a source is held, and the decode opened with;
+        // warned, the standing and the mark after: rows an interrupted first
+        // update wrote are rescanned too
         let cases = [
-            (5, same, false, (true, false), 5),
-            (0, same, false, (false, false), 0),
-            (-1, same, false, (false, true), -1),
-            (5, shifted, true, (false, true), -1),
-            (5, snapped, true, (false, true), -1),
-            (0, shifted, false, (false, false), 0),
-            (-1, snapped, false, (false, true), -1),
+            (5, true, same, false, (true, false), 5),
+            (0, true, same, false, (false, false), 0),
+            (-1, true, same, false, (false, true), -1),
+            (5, true, shifted, true, (false, true), -1),
+            (5, true, snapped, true, (false, true), -1),
+            (0, true, shifted, true, (false, true), -1),
+            (-1, true, snapped, true, (false, true), -1),
+            (0, false, shifted, false, (false, false), 0),
+            (-1, false, snapped, false, (false, true), -1),
         ];
-        for (mark, (snap, max_shift), warned, (initial_done, reset), after) in cases {
+        for (mark, held, (snap, max_shift), warned, (initial_done, reset), after) in cases {
             let (dir, base) = indexed(0);
+            let source =
+                "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a');";
             base.write(|c| {
                 Ok(c.execute_batch(&format!(
-                    "INSERT INTO sources (source_row, base_uri, source_path) VALUES (1, '', 'a'); \
-                     UPDATE meta_data SET last_indexed_ns = {mark}"
+                    "{} UPDATE meta_data SET last_indexed_ns = {mark}",
+                    if held { source } else { "" }
                 ))?)
             })
             .unwrap();
@@ -970,7 +978,7 @@ mod tests {
             let other = Directory::open(dir.path(), &index, false, &fresh).unwrap();
             let mut host = Noting::default();
             check_decode(&other, &mut host).unwrap();
-            let case = format!("{mark} {snap} {max_shift}");
+            let case = format!("{mark} {held} {snap} {max_shift}");
             let want = Standing {
                 initial_done,
                 reset,
@@ -983,7 +991,7 @@ mod tests {
                 (Some(snap), Some(max_shift)),
                 "{case}"
             );
-            assert_eq!(paths(&other).len(), if warned { 0 } else { 1 }, "{case}");
+            assert_eq!(paths(&other).len(), usize::from(held && !warned), "{case}");
             let message = format!(
                 "The index of {} was scanned with snap=null and max_shift=0.0; rescanning \
                  its files with snap={snap} and max_shift={}.",

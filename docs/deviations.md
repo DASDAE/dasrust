@@ -378,6 +378,12 @@ An update scans and writes its changed sources 500 at a time, as dascore's does,
 
 Test: `tests/core/test_deviations.py::TestMissingDependencyCounts`.
 
+### An update stopped in dascore's scan of a batch drops the batches waiting
+
+An update's own batches that give no patch wait, as dascore's do, until the scan meets one, and are written as it does, though the scan then stops in the same batch (raising for an unreadable file, or interrupted). dasrust reads the batch's files a kernel reads before dascore scans the rest of it, and dascore's scan of a batch says what it met only once it ends: where it stops partway, the batches waiting are written only if a native read of that batch gave a patch. 500 files no reader reads, then a DASDAE file, then an unreadable one, updated with `on_error="raise"` and native readers off (or under a `snap`, which dascore's readers scan): dascore keeps the 500 rows and dasrust none, so its next update scans them again. Knowing what dascore's scan met as it went would mean reading its private scan steps.
+
+Test: `tests/core/test_deviations.py::TestWaitingBatches`.
+
 ### Native scan progress advances between batches
 
 An update's scan bar counts every source, including native readers, across the whole update. Native scans report completion between pooled batches of at most 128 sources, where dascore advances its bar after each source. Creating and updating the Python display and dividing native work into batches add some cost: enabling standard progress added about 1–6 ms per update in local stand-ins of 400 DASDAE or 194 chunked PRODML files. `progress=None`, `progress=False` and debug mode retain bulk native scanning without that reporting work. A callback from each native worker into Python would add synchronization to every file; batching keeps that boundary outside the parallel scan.

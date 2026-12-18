@@ -300,18 +300,30 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                 let n = units.len();
                 (0..n).step_by(batch).map(|k| batch.min(n - k)).collect()
             });
-            // the update's own batches wait for the first patch: a scan
-            // finding none raises at its end where a reader's dependency is
-            // missing, and must not first store the files it skipped
-            let (mut found, mut waiting) = (resumed || !own, vec![]);
-            let mut start = 0;
-            for size in sizes {
+            // the update's own batches wait for the scan to meet a patch: a
+            // scan finding none raises at its end where a reader's
+            // dependency is missing, and must not first store the files it
+            // skipped; the last waits for that end
+            let (mut found, mut waiting): (bool, Vec<Vec<Source>>) = (resumed || !own, vec![]);
+            let (mut start, last) = (0, sizes.len());
+            for (k, size) in sizes.into_iter().enumerate() {
                 let (changed, units) = (
                     &plan.changed[start..start + size],
                     &units[start..start + size],
                 );
                 start += size;
-                let mut records = host.scan(root, units)?;
+                let mut records = match host.scan(root, units) {
+                    Ok(records) => records,
+                    Err(e) => {
+                        // the patch met before a failure wrote those waiting
+                        if host.met_a_patch() {
+                            for records in waiting {
+                                write_records(dir, &records, host, standing.initial_done)?;
+                            }
+                        }
+                        return Err(e);
+                    }
+                };
                 found = found || records.iter().any(|s| !s.patches.is_empty());
                 // every unit walked gets a row, patches or none, so one no
                 // reader reads is not new on every update
@@ -323,7 +335,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
                     }
                 }
                 waiting.push(records);
-                if found {
+                if found && (k + 1 < last || !own) {
                     for records in std::mem::take(&mut waiting) {
                         write_records(dir, &records, host, standing.initial_done)?;
                     }
@@ -333,7 +345,7 @@ fn update_in(dir: &Directory, opts: &Update, host: &mut dyn Host, batch: usize) 
             for records in waiting {
                 write_records(dir, &records, host, standing.initial_done)?;
             }
-            Ok(())
+            host.wrote_all()
         })();
         let closed = host.end_scan();
         scanned?;
@@ -399,6 +411,10 @@ mod tests {
         reads_from: usize,
         given: Option<Vec<usize>>,
         found: Option<bool>,
+        /// The failing scan met a patch first.
+        met: bool,
+        /// The scan's end refuses the update.
+        refuses: bool,
     }
 
     impl Counting {
@@ -409,6 +425,8 @@ mod tests {
                 reads_from: 0,
                 given: None,
                 found: None,
+                met: false,
+                refuses: false,
             }
         }
     }
@@ -433,12 +451,18 @@ mod tests {
                 false => Ok(vec![]),
             }
         }
+        fn met_a_patch(&mut self) -> bool {
+            self.met
+        }
         fn batches(&mut self, _: &[Scan]) -> Result<Option<Vec<usize>>> {
             Ok(self.given.clone())
         }
         fn scanned_all(&mut self, found: bool) -> Result<()> {
             self.found = Some(found);
-            Ok(())
+            match self.refuses {
+                true => Err(Error::text(Kind::Value, "refused")),
+                false => Ok(()),
+            }
         }
         fn warn(&mut self, _: Category, _: &str) -> Result<()> {
             Ok(())
@@ -528,6 +552,30 @@ mod tests {
         host.reads_from = usize::MAX;
         update_in(&base, &Update::default(), &mut host, 2).unwrap();
         assert_eq!((paths(&base).len(), host.found), (3, Some(false)));
+    }
+
+    #[test]
+    fn a_patch_met_before_a_failure_writes_the_batches_waiting() {
+        // the second batch gives the first patch, then fails
+        for (met, written) in [(true, 2), (false, 0)] {
+            let (_dir, base) = indexed(6);
+            let mut host = Counting::new(1);
+            (host.reads_from, host.met) = (1, met);
+            assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+            assert_eq!(paths(&base).len(), written, "{met}");
+        }
+    }
+
+    #[test]
+    fn the_last_batch_waits_for_the_scans_end() {
+        // the update's own batches, then a host's, written as scanned
+        for (given, written) in [(None, 4), (Some(vec![2, 2, 1]), 5)] {
+            let (_dir, base) = indexed(5);
+            let mut host = Counting::new(usize::MAX);
+            (host.given, host.refuses) = (given, true);
+            assert!(update_in(&base, &Update::default(), &mut host, 2).is_err());
+            assert_eq!(paths(&base).len(), written);
+        }
     }
 
     #[test]

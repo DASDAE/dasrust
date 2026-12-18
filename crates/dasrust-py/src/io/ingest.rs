@@ -39,7 +39,9 @@ type ScanCall<'a, 'py> =
 
 /// The records of some units, in unit order, their paths relative to `root`;
 /// the attrs their hive paths override are added to `overridden`, for one
-/// warning of an update's (`warn_overridden`).
+/// warning of an update's (`warn_overridden`). `met` is set once a native
+/// read, made before dascore scans the rest, gives a patch.
+#[expect(clippy::too_many_arguments)]
 pub fn records<'py>(
     py: Python<'py>,
     root: &Path,
@@ -48,6 +50,7 @@ pub fn records<'py>(
     steps: Option<&Bound<'py, PyIterator>>,
     scan: &ScanCall<'_, 'py>,
     overridden: &mut Vec<(String, String)>,
+    met: &std::cell::Cell<bool>,
 ) -> PyResult<Vec<Record>> {
     let mut ingest = match native && super::switch::enabled(py)? {
         true => Some(Ingest::new(py)?),
@@ -65,6 +68,9 @@ pub fn records<'py>(
         for (batch, output) in units.chunks(size).zip(native.chunks_mut(size)) {
             let read = ingest.units(batch)?;
             let made = ingest.records(read)?;
+            if made.iter().flatten().any(|r| !r.patches.is_empty()) {
+                met.set(true);
+            }
             if let Some(steps) = steps {
                 advance(steps, made.iter().filter(|x| x.is_some()).count())?;
             }

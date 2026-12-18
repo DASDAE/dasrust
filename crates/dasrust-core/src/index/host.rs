@@ -45,17 +45,28 @@ pub trait Host {
     /// The records of some units, scanned under the index's decode, their
     /// paths relative to `root`; a unit no reader read gives none.
     fn scan(&mut self, root: &Path, units: &[Scan]) -> Result<Vec<Source>>;
+    /// Whether the `scan` that just failed had met a patch first, in the
+    /// order the host scans its units.
+    fn met_a_patch(&mut self) -> bool {
+        false
+    }
     /// The sizes of the batches the host scans an update's changed units
     /// in, in order, each written as it is scanned; None for the update's
-    /// own batches, written once a batch gives a patch.
+    /// own batches, which wait for the scan to meet a patch, the last for
+    /// the scan's end.
     fn batches(&mut self, _units: &[Scan]) -> Result<Option<Vec<usize>>> {
         Ok(None)
     }
-    /// The update's batches are scanned and, but for the update's own
-    /// batches that gave no patch, written: `found` says whether they or
-    /// the batches an interrupted first update wrote before gave a patch,
-    /// and is true of the host's own batches.
+    /// The update's batches are scanned, and written but for those of its
+    /// own still waiting: what the scan reports at its end, before they
+    /// are. `found` says whether the batches or those an interrupted first
+    /// update wrote before gave a patch, and is true of the host's own
+    /// batches.
     fn scanned_all(&mut self, _found: bool) -> Result<()> {
+        Ok(())
+    }
+    /// The update's batches are all written.
+    fn wrote_all(&mut self) -> Result<()> {
         Ok(())
     }
     /// Begin reporting a scan across all index write batches.

@@ -48,8 +48,10 @@ pub struct PyHost<'py> {
     /// once they are all scanned.
     missing: std::cell::RefCell<Vec<PyErr>>,
     /// The attrs the update's hive paths override, each with the first
-    /// path naming it, for one warning once its batches are scanned.
+    /// path naming it, for one warning once its batches are written.
     overridden: std::cell::RefCell<Vec<(String, String)>>,
+    /// The scan of a batch has met a patch.
+    met: std::cell::Cell<bool>,
 }
 
 impl<'py> PyHost<'py> {
@@ -65,6 +67,7 @@ impl<'py> PyHost<'py> {
             scanning: None,
             missing: Default::default(),
             overridden: Default::default(),
+            met: Default::default(),
         }
     }
 
@@ -103,6 +106,7 @@ impl<'py> PyHost<'py> {
         let config = python!(py, "dascore.config", "config_context")?;
         let context = config.call((), Some(&kwarg(py, "max_shift", self.max_shift)?))?;
         let native = self.snap.is_none();
+        self.met.set(false);
         crate::py::within(&context, |_| match &self.client {
             // the files a native kernel reads become records natively
             None => crate::io::ingest::records(
@@ -129,6 +133,7 @@ impl<'py> PyHost<'py> {
                     }
                 },
                 &mut self.overridden.borrow_mut(),
+                &self.met,
             ),
             Some(_) => self.client_scanned(root, units),
         })
@@ -338,6 +343,12 @@ impl Host for PyHost<'_> {
         out.map_err(host)
     }
 
+    fn met_a_patch(&mut self) -> bool {
+        // dascore's scan of the rest says nothing of what it met before
+        // failing (docs/deviations.md)
+        self.met.get()
+    }
+
     fn batches(&mut self, units: &[Scan]) -> Result<Option<Vec<usize>>> {
         let Some(client) = self.client.clone() else {
             return Ok(None);
@@ -356,6 +367,10 @@ impl Host for PyHost<'_> {
             let message = e.value(self.py).str().map_err(host)?;
             self.warn(Category::User, &message.to_string_lossy())?;
         }
+        Ok(())
+    }
+
+    fn wrote_all(&mut self) -> Result<()> {
         let overridden = std::mem::take(self.overridden.get_mut());
         let out = crate::io::ingest::warn_overridden(self.py, overridden);
         out.map_err(host)

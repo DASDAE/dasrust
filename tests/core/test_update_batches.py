@@ -1,8 +1,9 @@
 """
 An update scanning and writing its sources in batches as dascore 1.0.0b1's
 does (dascore#1825): 500 at a time, or the batches a caller's executor is
-handed, each written as the scan moves past it once a batch has given a
-patch, and a reader's missing dependency judged over the whole update.
+handed, each written as the scan moves past it, those giving no patch once
+the scan meets one and the last at its end, and a reader's missing
+dependency judged over the whole update.
 """
 
 import shutil
@@ -17,6 +18,7 @@ import pytest
 from dascore.exceptions import MissingOptionalDependencyError, ScanError
 from dascore.io.pickle.core import PickleIO
 
+import dasrust
 from boundary import both
 
 # An update's batch, as dascore's indexer writes them.
@@ -159,6 +161,32 @@ class TestInterrupted:
 
         assert both(kept).value == (True, 0)
 
+    def test_batches_waiting_kept_once_a_patch_is_met(self, tmp_path):
+        """A batch of files no reader reads, waiting, is kept once the scan
+        meets a patch, though the scan then stops in the same batch.
+        """
+        source = tmp_path / "source"
+        for name in "abc":
+            (source / name).mkdir(parents=True)
+        for k in range(BATCH):
+            (source / "a" / f"{k:04}.txt").write_text("x")
+        dascore.get_example_patch().io.write(source / "b" / "good.h5", "DASDAE")
+
+        def kept(dc):
+            work = _work(source, tmp_path, dc)
+            bad = work / "c" / "bad.h5"
+            bad.write_bytes(b"x")
+            bad.chmod(0)
+            try:
+                spool = dc.spool(work)
+                spool.update(paths=["a", "b", "c"], on_error="raise", progress=None)
+            except ScanError:
+                return _sources(dc, work)
+            finally:
+                bad.chmod(0o644)
+
+        assert both(kept).value == BATCH
+
     def test_resumed_under_another_snap(self, uneven, tmp_path):
         """Resumed under another snap, the batch kept is scanned again, so no
         file keeps the snap it was first read with (dascore#1825).
@@ -209,6 +237,27 @@ class TestMissingDependency:
             try:
                 dc.spool(work).update(progress=None)
             except MissingOptionalDependencyError:
+                return _sources(dc, work)
+
+        assert both(update).value == 0
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_warned_as_an_error(self, tmp_path, unreadable_pickles, native):
+        """Its warning raised as an error stores nothing: the last batch waits
+        for the scan's end.
+        """
+
+        def update(dc):
+            work = tmp_path / dc.__name__
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir()
+            dascore.get_example_patch().io.write(work / "a.h5", "DASDAE")
+            dascore.get_example_patch().io.write(work / "b.pkl", "PICKLE")
+            try:
+                with dasrust.native_readers(native), warnings.catch_warnings():
+                    warnings.simplefilter("error", UserWarning)
+                    dc.spool(work).update(progress=None)
+            except UserWarning:
                 return _sources(dc, work)
 
         assert both(update).value == 0

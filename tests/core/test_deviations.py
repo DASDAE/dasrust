@@ -3,9 +3,11 @@
 import gc
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import warnings
+from contextlib import closing
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -258,6 +260,44 @@ class TestMissingDependencyCounts:
                 made.error, dascore.exceptions.MissingOptionalDependencyError
             )
             assert f"hf1_missing ({count} files)" in str(made.error), dc.__name__
+
+
+class TestWaitingBatches:
+    """An update stopped in dascore's scan of a batch keeps the batches
+    waiting only where a native read of it gave a patch.
+    """
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_stopped_after_a_patch(self, tmp_path, native):
+        """500 files no reader reads, a patch, then an unreadable file: both
+        keep the 500 where the patch is read natively, dascore alone where
+        its scan reads it.
+        """
+        source = tmp_path / "source"
+        for name in "abc":
+            (source / name).mkdir(parents=True)
+        for k in range(500):
+            (source / "a" / f"{k:03}.txt").write_text("x")
+        dascore.get_example_patch().io.write(source / "b" / "good.h5", "DASDAE")
+        for dc, kept in ((dascore, 500), (dasrust, 500 if native else 0)):
+            work = Path(shutil.copytree(source, tmp_path / dc.__name__))
+            bad = work / "c" / "bad.h5"
+            bad.write_bytes(b"x")
+            bad.chmod(0)
+            try:
+                with dasrust.native_readers(native):
+                    made = run(
+                        lambda: dc.spool(work).update(
+                            paths=["a", "b", "c"], on_error="raise", progress=None
+                        )
+                    )
+            finally:
+                bad.chmod(0o644)
+            assert isinstance(made.error, dascore.exceptions.ScanError)
+            index = work / f".{dc.__name__}_index.sqlite3"
+            with closing(sqlite3.connect(index)) as con:
+                rows = con.execute("SELECT count(*) FROM sources").fetchone()[0]
+            assert rows == kept, dc.__name__
 
 
 class TestSpoolSelection:

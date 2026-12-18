@@ -2,6 +2,7 @@
 
 import gc
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -260,6 +261,37 @@ class TestMissingDependencyCounts:
                 made.error, dascore.exceptions.MissingOptionalDependencyError
             )
             assert f"hf1_missing ({count} files)" in str(made.error), dc.__name__
+
+    def test_warned_per_batch(self, tmp_path, monkeypatch):
+        """600 files needing it beside a patch: dascore warns once, counting
+        600, dasrust once for each of its two batches.
+        """
+
+        def unavailable(self, *args, **kwargs):
+            raise dascore.exceptions.MissingOptionalDependencyError(
+                "fixture", name="hf1_missing"
+            )
+
+        monkeypatch.setattr(PickleIO, "scan", unavailable)
+        source = tmp_path / "source"
+        source.mkdir()
+        dascore.get_example_patch().io.write(source / "000.pkl", "PICKLE")
+        for k in range(1, 600):
+            shutil.copy(source / "000.pkl", source / f"{k:03}.pkl")
+        dascore.get_example_patch().io.write(source / "patch.h5", "DASDAE")
+        counted = {}
+        for dc in (dascore, dasrust):
+            work = Path(shutil.copytree(source, tmp_path / dc.__name__))
+            with dascore.config_context(allow_pickle_format=True):
+                made = run(lambda: dc.spool(work).update(progress=None))
+            assert made.error is None and len(made.value) == 1
+            found = [
+                re.search(r"hf1_missing \((\d+) files\)", w) for _, w in made.warnings
+            ]
+            counted[dc] = [int(x[1]) for x in found if x]
+        assert counted[dascore] == [600]
+        # as the walk orders the patch's file among the pickles
+        assert sorted(counted[dasrust]) in ([100, 500], [101, 499])
 
 
 class TestWaitingBatches:

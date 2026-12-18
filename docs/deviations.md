@@ -374,7 +374,7 @@ Test: `tests/core/test_deviations.py::TestUpdateWarnings`.
 
 ### An update counts a missing dependency's files a batch at a time
 
-An update scans and writes its changed sources 500 at a time, as dascore's does, but scans each batch's files that no kernel reads in a scan of their own, where dascore's one scan spans the update. The files a reader's missing optional dependency skips are therefore counted per batch: an update of 600 files needing it, and nothing else, raises `MissingOptionalDependencyError` counting "hf1_missing (500 files)", the first batch's, where dascore's counts 600; where the update finds a patch, it warns once for each batch holding such files, where dascore warns once. Updates of 500 sources or fewer agree. Counting across batches would mean rebuilding dascore's message from the counts in each batch's.
+An update scans and writes its changed sources 500 at a time, as dascore's does, but scans each batch's files that no kernel reads in a scan of their own, where dascore's one scan spans the update. The files a reader's missing optional dependency skips are therefore counted per batch: an update of 600 files needing it, and nothing else, raises `MissingOptionalDependencyError` counting "hf1_missing (500 files)", the first batch's, where dascore's counts 600; where the update finds a patch, it warns once for each batch holding such files, where dascore warns once: those 600 and a DASDAE file walked among the first batch's give "hf1_missing (499 files)" and "hf1_missing (101 files)", where dascore gives "hf1_missing (600 files)". Updates of 500 sources or fewer agree. Counting across batches would mean rebuilding dascore's message from the counts in each batch's.
 
 Test: `tests/core/test_deviations.py::TestMissingDependencyCounts`.
 
@@ -392,7 +392,7 @@ Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `:
 
 ### An index another version rebuilt while open is refused
 
-Both rebuild an index of an older version in the same file, in one write transaction that checks the version again first, keeping the first patch row the old index never handed out, so a connection open on the file reads the rebuilt index. dasrust also checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of dasrust while this one (index version 42) had it open; open the spool again."), so a row a view of the old index holds names no patch of the new one. dascore checks the version only when it opens the index, and goes on reading and writing the rebuilt one.
+Both rebuild an index of an older version in the same file, in one write transaction that checks the version again first, keeping the first patch row the old index never handed out, so a connection open on the file reads the rebuilt index. dasrust also checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 3 by another version of dasrust while this one (index version 2) had it open; open the spool again."), so a row a view of the old index holds names no patch of the new one. dascore checks the version only when it opens the index, and goes on reading and writing the rebuilt one.
 
 Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
@@ -442,7 +442,7 @@ Tests: `tests/test_default_backend.py` (`TestReadErrors` for the errors), `tests
 
 ### A patch prints a dasrust array as numpy prints it
 
-dascore 1.0.0b1 prints a patch's numpy data at its display precision (`display_float_precision`, three places) and another library's array as that library prints it. A patch of a dasrust spool holds a `dasrust.Array`, which prints as numpy prints the array it views, so `str(patch)` shows its values to numpy's eight places where dascore's patch of the same file shows three; `str(patch.data)` agrees. Printing it as numpy data would mean dasrust's patch building dascore's display around a numpy view of its array.
+dascore 1.0.0b1 prints a patch's numpy data at its display settings, to `display_float_precision` places (three) and summarised past `display_array_threshold` values (100), prints a lazy patch's data it has not read as "not read yet", and prints another library's array as that library prints it. A patch of a dasrust spool holds a `dasrust.Array`, its values not yet read, which prints as numpy prints the array it views: `str(patch)` reads the values, and shows them to numpy's eight places and in full up to numpy's threshold of 1000 values. A 6 × 100 float64 patch of a spool of DASDAE files prints in 159 lines, where dascore's patch of the same file prints in 15, three places to a value and summarised; `str(patch.data)` agrees. Printing it as numpy data would mean dasrust's patch building dascore's display around a numpy view of its array.
 
 Test: `tests/test_default_backend.py::TestDefault::test_printed_as_numpy_prints_its_array`.
 

@@ -98,13 +98,16 @@ class TestDefault:
         assert files != files.set_backend("numpy") and files == files.set_backend(None)
 
     def test_printed_as_numpy_prints_its_array(self, tmp_path):
-        """A patch prints a dasrust array as numpy prints it, as dascore
-        1.0.0b1 prints another library's array, where it prints a numpy
-        array at its display precision.
+        """A patch prints a dasrust array as numpy prints it, reading it, as
+        dascore 1.0.0b1 prints another library's array, where it prints a
+        numpy array at its display precision and threshold, and a lazy
+        patch's data unread.
         """
-        shown = {}
-        for dc in (dascore, dasrust):
-            shown[dc] = str(written(dc, tmp_path / dc.__name__)[0])
+        shown = {dascore: str(written(dascore, tmp_path / "dascore")[0])}
+        patch = written(dasrust, tmp_path / "dasrust")[0]
+        before = counts()["reads"]
+        shown[dasrust] = str(patch)
+        assert counts()["reads"] - before == 1
         data = np.asarray(dasrust.spool(tmp_path / "dasrust")[0].data)
         config = dascore.get_config()
         theirs = np.array2string(
@@ -114,6 +117,11 @@ class TestDefault:
         )
         assert textwrap.indent(theirs, "   ") in shown[dascore]
         assert textwrap.indent(str(data), "   ") in shown[dasrust]
+        # 6 by 100 values: summarised by dascore, every one by dasrust
+        assert "..." in theirs and "..." not in str(data)
+        assert [len(shown[x].splitlines()) for x in (dascore, dasrust)] == [15, 159]
+        lazy = dascore.spool(tmp_path / "dascore").set_backend("lazy")[0]
+        assert "not read yet" in str(lazy)
         both(lambda dc: str(written(dc, tmp_path / f"again_{dc.__name__}")[0].data))
 
     def test_a_patch_built_by_hand_is_numpys(self, plain):

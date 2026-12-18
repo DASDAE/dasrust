@@ -66,18 +66,27 @@ impl Stated {
     pub fn def_of(&self, identified: bool) -> Def {
         let dtype = recorded_dtype(self);
         let named = DType::named(&dtype);
+        // a zero step between different ends is not a range; between
+        // equal ones it is the one sample they name
+        let one = self.lo == self.hi;
         let step = self.step.clone().filter(|b| match b {
-            Bound::Num(x) => *x != 0.0 && !x.is_nan(),
-            Bound::Ticks(x) => *x != 0,
+            Bound::Num(x) => !x.is_nan() && (*x != 0.0 || one),
+            Bound::Ticks(x) => *x != 0 || one,
             Bound::Str(_) => false,
         });
         // a range rebuilds every value
         let len = match (&self.lo, &self.hi, &step) {
             (Some(Bound::Num(a)), Some(Bound::Num(b)), Some(Bound::Num(s))) => {
-                Some(((b - a) / s).abs().round_ties_even() as i64 + 1)
+                let span = if *s == 0.0 { 0.0 } else { (b - a) / s };
+                Some(span.abs().round_ties_even() as i64 + 1)
             }
             (Some(Bound::Ticks(a)), Some(Bound::Ticks(b)), Some(Bound::Ticks(s))) => {
-                Some((((b - a) as f64) / (*s as f64)).abs().round_ties_even() as i64 + 1)
+                let span = if *s == 0 {
+                    0.0
+                } else {
+                    ((b - a) as f64) / (*s as f64)
+                };
+                Some(span.abs().round_ties_even() as i64 + 1)
             }
             _ => None,
         };

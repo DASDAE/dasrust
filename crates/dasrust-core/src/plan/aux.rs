@@ -124,10 +124,13 @@ fn cell(rel: &Relation, families: &[Family], name: &str, fed: &Fed, cut: Cut, lo
         return Cell::default();
     };
     let def = rel.defs.get(c.def.value(i));
+    let (lo, hi) = (bound(&c.lo, i), bound(&c.hi, i));
+    // a zero step is kept only between equal ends, the one sample they name
+    let step = bound(&c.step, i).filter(|s| !matches!(s, Bound::Num(x) if *x == 0.0) || lo == hi);
     let mut out = Cell {
-        lo: bound(&c.lo, i),
-        hi: bound(&c.hi, i),
-        step: bound(&c.step, i).filter(|s| !matches!(s, Bound::Num(x) if *x == 0.0)),
+        lo,
+        hi,
+        step,
         // only a value identity is a key the members can share; a summary
         // states none (the frame's `_{name}_def_key`)
         key: def.data_id().map(|_| def.key.clone()),

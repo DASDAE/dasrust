@@ -132,7 +132,7 @@ class TestTheBackend:
         assert type(out.data) is dasrust.Array and out.backend.name == "dasrust"
 
     def test_pipeline(self):
-        """dascore's pipeline runs on the backend's arrays as on numpy's, and
+        """A pipeline runs on the backend's arrays as on numpy's, and
         predicts a PatchMeta's metadata as dascore's does.
         """
 

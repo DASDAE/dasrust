@@ -5,7 +5,7 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 ## Rules
 
 - **Copy nothing from dascore, code or tests.** Read dascore to learn its behaviour, build that behaviour here, and check it with boundary tests. Leave its internal structure behind.
-- **Python boundary and orchestration.** Public coordinate and manager classes and conversions of Python values remain in `crates/daso3-py`; Python subclasses the classes defined by dascore and forwards its namespace. Stage A1h also permits spool orchestration over dascore objects in `python/daso3`, calling existing helpers instead of copying them. Each moved piece must keep every affected benchmark within 1.05x of its before build at default and one thread by the median of four interleaved blocks, with no block above 1.10x, and keep every prior win below 0.95x of dascore. Planning, selection rules, fills and the engine stay in Rust. Docstrings are daso3's own and link to dascore's API. Ruff's C901 stays capped at max-complexity 5 on `python/daso3`. The Python line cap is 1577, enforced by `scripts/check.sh`; a change that grows it says why.
+- **Python boundary and orchestration.** Public coordinate and manager classes and conversions of Python values remain in `crates/daso3-py`; Python subclasses the classes defined by dascore and forwards its namespace. Stage A1h also permits spool orchestration over dascore objects in `python/daso3`, calling existing helpers instead of copying them. Each moved piece must keep every affected benchmark within 1.05x of its before build at default and one thread by the median of four interleaved blocks, with no block above 1.10x, and keep every prior win below 0.95x of dascore. Planning, selection rules, fills and the engine stay in Rust. Docstrings are daso3's own and link to dascore's API. Ruff's C901 stays capped at max-complexity 5 on `python/daso3`. The Python line cap is set and enforced in `scripts/check.sh`; a change that grows it says why.
 - **dascore hooks.** Where daso3 needs dascore to call it instead of building its own objects (a construction seam, a coordinate factory, type checks), the hook is added in dascore on a local hooks branch (in the dascore worktree `worktrees/daso3-hooks`, based on dev), as a small commit with dascore's tests green, and daso3 pins that branch's commit through the local clone. Hooks reach dascore's dev as PRs when Derrick decides; with none outstanding, daso3 pins dev itself, through GitHub (`hooks/README.md`).
 - **Core and bindings stay apart.** `crates/daso3-core` holds the logic, has no pyo3, and is tested with `cargo test`. `crates/daso3-py` only translates types.
 - **Data crosses the boundary as Arrow or numpy buffers.** Arrow goes through the PyCapsule interface. Copy only where a caller needs to own the data.
@@ -29,16 +29,20 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 
 ## Checks
 
-`scripts/check.sh` runs every check, in this order, inside `.venv`:
+`scripts/check.sh` runs every check, in this order, inside `.venv`; `scripts/check.sh STAGE` runs one stage:
 
 ```bash
+# rust
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo +1.89 check --workspace --all-targets   # the declared rust-version, where installed
 cargo test
+# engine
 maturin develop --release --skip-install   # rebuilds daso3/_engine in place
-ruff check python tests bench
-ruff format --check python tests bench
+# lint, then the python/daso3 line cap
+ruff check python tests bench scripts
+ruff format --check python tests bench scripts
+# tests
 pytest tests -n 3
 ```
 
@@ -49,6 +53,8 @@ uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python maturin
 VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release --uv -E test,dev
 ```
+
+CI (`.github/workflows/ci.yml`) runs on every pull request: the `rust`, `lint` and `tests` stages as jobs, the engine built once as a wheel, and the tests split across shards (`--shard K/N`).
 
 Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger. The results stay out of git; `bench/ledger.md` holds the last full ledger's table. `OMP_NUM_THREADS` does not reach the engine's pool, so every ledger row records the engine's thread count.
 
@@ -64,5 +70,5 @@ Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py L
 ## Commits
 
 - One logical change per commit, written as the repo owner: no AI or tool attribution, no Co-Authored-By trailers, and no other libraries named.
-- The repo is local only. Push nowhere until Derrick says.
+- Changes reach `main` through pull requests on `DASDAE/daso3`, and CI must pass before a merge.
 - Don't hard-wrap Markdown prose.

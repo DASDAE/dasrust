@@ -1,8 +1,8 @@
 //! dascore's `fbe`, a frequency band's energy, as its numpy kernel computes
 //! it: the band's sections run forward and back as `pass_filter` runs them
-//! (bit for bit), each sample squared, their uncentred rolling mean (the
-//! window reductions' sums, §5 of `docs/design/kernels.md`, so within
-//! their bound), its root, in decibels where asked.
+//! (bit for bit), each sample squared in float64, their uncentred rolling
+//! mean (the window reductions' sums, §5 of `docs/design/kernels.md`, so
+//! within their bound), its root, in decibels where asked.
 
 use ndarray::{ArrayD, ArrayViewD};
 
@@ -25,8 +25,10 @@ impl Energy {
     /// declines the data, or, in decibels, an energy is zero (numpy takes
     /// its logarithm, and warns).
     pub fn of<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<f64>> {
-        let mut squared = self.sections.filtered(x, axis)?;
-        squared.mapv_inplace(|v| v * v);
+        let squared = self
+            .sections
+            .filtered(x, axis)?
+            .mapv(|v| v.wide() * v.wide());
         let windows = rolling(x.shape()[axis], self.window, self.step)?;
         let mut out = windows::reduce(&squared.view(), axis, &windows)?;
         let mut zero = false;

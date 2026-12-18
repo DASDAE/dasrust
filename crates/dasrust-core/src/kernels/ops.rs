@@ -21,8 +21,8 @@ use super::iir::Filtfilt;
 use super::interpolate::Linear;
 use super::lags::Lags;
 use super::lanes::{
-    Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, reduce_lanes,
-    view, view_mut,
+    Sample, all_finite, around, dense_of, each_lane, k_order, laid, like, map_lanes, narrowed,
+    reduce_lanes, view, view_mut,
 };
 use super::pointwise::{Arith, Condition, Gains, Map, Other};
 use super::rank::Median;
@@ -308,9 +308,8 @@ impl Step {
         }
         if let Step::Staggered { axis, lag, gauge } = self {
             return match float {
-                Float::F32 if gauge.wide => staggered::<f32, f64>(input, *axis, *lag, gauge.dx),
-                Float::F32 => staggered::<f32, f32>(input, *axis, *lag, gauge.dx),
-                Float::F64 => staggered::<f64, f64>(input, *axis, *lag, gauge.dx),
+                Float::F32 => staggered::<f32>(input, *axis, *lag, gauge.dx),
+                Float::F64 => staggered::<f64>(input, *axis, *lag, gauge.dx),
                 Float::C64 | Float::C128 => None,
             };
         }
@@ -330,10 +329,10 @@ impl Step {
                     .of_coefficients(&view::<Complex<f64>>(input)?)
                     .map(|o| o.dense()),
                 (Float::F32, Format::Amplitude | Format::Power) => {
-                    d.of_real(&view::<f32>(input)?).map(|o| o.dense())
+                    d.of_real(&view::<f32>(input)?).map(|o| o.of_data::<f32>())
                 }
                 (Float::F64, Format::Amplitude | Format::Power) => {
-                    d.of_real(&view::<f64>(input)?).map(|o| o.dense())
+                    d.of_real(&view::<f64>(input)?).map(|o| o.of_data::<f64>())
                 }
                 _ => None,
             };
@@ -361,7 +360,7 @@ impl Step {
         }
         if let Step::Slope(slope) = self {
             return match float {
-                Float::F32 => slope.filtered(&view::<f32>(input)?).map(dense_of),
+                Float::F32 => slope.filtered(&view::<f32>(input)?).map(narrowed::<f32>),
                 Float::F64 => slope.filtered(&view::<f64>(input)?).map(dense_of),
                 Float::C64 | Float::C128 => None,
             };
@@ -391,7 +390,7 @@ impl Step {
             }
             Step::Windows { axis, windows } => {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
-                windows::reduce(&x, *axis, windows).map(dense_of)
+                windows::reduce(&x, *axis, windows).map(narrowed::<T>)
             }
             Step::Filter { axis, sections } => {
                 let x = view::<T>(input)?;
@@ -440,11 +439,11 @@ impl Step {
                 for filter in rest {
                     held = filter.filtered(&held.view())?;
                 }
-                Some(dense_of(held))
+                Some(narrowed::<T>(held))
             }
             Step::Interpolate(linear) => {
                 let x = view::<T>(input).filter(|x| !x.is_empty())?;
-                linear.interpolated(&x).map(dense_of)
+                linear.interpolated(&x).map(narrowed::<T>)
             }
             Step::Pad { widths, value } => {
                 let x = view::<T>(input)?;
@@ -458,10 +457,14 @@ impl Step {
             | Step::Stack(_)
             | Step::Stft(_)
             | Step::Istft(_) => None,
-            Step::Energy { axis, energy } => energy.of(&view::<T>(input)?, *axis).map(dense_of),
-            Step::Stalta { axis, stalta } => stalta.ratio(&view::<T>(input)?, *axis).map(dense_of),
+            Step::Energy { axis, energy } => {
+                energy.of(&view::<T>(input)?, *axis).map(narrowed::<T>)
+            }
+            Step::Stalta { axis, stalta } => {
+                stalta.ratio(&view::<T>(input)?, *axis).map(narrowed::<T>)
+            }
             Step::Kurtosis { axis, kurtosis } => {
-                kurtosis.of(&view::<T>(input)?, *axis).map(dense_of)
+                kurtosis.of(&view::<T>(input)?, *axis).map(narrowed::<T>)
             }
         }
     }
@@ -503,12 +506,12 @@ impl Step {
     }
 
     /// Whether the engine runs the step on data of `shape` and `float`; a
-    /// step it does not is dascore's from the start. A filter runs on data
-    /// of its sections' precision, along lanes it fits; a transform on the
-    /// data it takes; any other on real data.
+    /// step it does not is dascore's from the start. A filter runs along
+    /// lanes it fits, float32 sections on float32 data only; a transform on
+    /// the data it takes; any other on real data.
     pub fn accepts(&self, shape: &[usize], float: Float) -> bool {
         let filters = |axis: usize, sections: &Sections| {
-            sections.fits(shape[axis]) && sections.single == (float == Float::F32)
+            sections.fits(shape[axis]) && (!sections.single || float == Float::F32)
         };
         let real = !float.is_complex();
         match self {
@@ -559,28 +562,22 @@ impl Step {
         }
     }
 
-    /// The float the step makes of data of `float`: float64 for the
-    /// reductions of windows, as dascore's are; a transform's own; the
-    /// data's for any other.
+    /// The float the step makes of data of `float`: a transform's own;
+    /// float64 for a descriptor not in the power's float, and where numpy
+    /// promotes; the data's for any other, as dascore casts single data's
+    /// results back.
     pub fn float_out(&self, float: Float) -> Float {
         match self {
-            Step::Windows { .. } => Float::F64,
             Step::Spectral { op, .. } => op.float_out(float),
             Step::Stft(_) => float.complex(),
             Step::Istft(_) => float.real(),
-            Step::Integral { spacing, .. } if spacing.wide => Float::F64,
             Step::Where(Condition {
                 other: Other::Value(_),
                 ..
             }) => Float::F64,
             Step::Arith(arith) if arith.widens() => Float::F64,
-            Step::Staggered { gauge, .. } if gauge.wide => Float::F64,
-            Step::Interpolate(_) | Step::Notch(_) | Step::Slope(_) => Float::F64,
-            Step::Describe(d) if d.in_power() && d.format == Format::Fft => float.real(),
-            Step::Describe(_)
-            | Step::Energy { .. }
-            | Step::Stalta { .. }
-            | Step::Kurtosis { .. } => Float::F64,
+            Step::Describe(d) if d.in_power() => float.real(),
+            Step::Describe(_) => Float::F64,
             _ => float,
         }
     }
@@ -740,18 +737,13 @@ fn reduced_all<T: Sample>(op: Reduction, axes: &[(usize, bool)], input: &Dense) 
     held.map(dense_of)
 }
 
-/// The difference of samples `lag` apart along `axis` over the gauge, `T`
-/// data made `U`, into an output laid out as the data are.
-fn staggered<T: Sample, U: Sample>(
-    input: &Dense,
-    axis: usize,
-    lag: usize,
-    gauge: f64,
-) -> Option<Dense> {
+/// The difference of samples `lag` apart along `axis` over the gauge, into
+/// an output laid out as the data are.
+fn staggered<T: Sample>(input: &Dense, axis: usize, lag: usize, gauge: f64) -> Option<Dense> {
     let x = view::<T>(input).filter(|x| !x.is_empty())?;
     let mut shape = x.shape().to_vec();
     shape[axis] -= lag;
-    let mut out = laid::<U>(&shape, &k_order(x.strides()));
+    let mut out = laid::<T>(&shape, &k_order(x.strides()));
     calculus::staggered(&x, axis, lag, gauge, out.view_mut()).then(|| dense_of(out))
 }
 

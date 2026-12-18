@@ -1071,19 +1071,34 @@ fn slope_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
             keep[a] = (start as usize, stop as usize);
         }
     }
-    let Ok(mask) = item("mask")?.cast_into::<numpy::PyArrayDyn<f64>>() else {
-        return Ok(None);
+    // float32 for float32 data, float64 for others
+    let mask = item("mask")?;
+    let (shape, mask): (Vec<usize>, Vec<f64>) = match (
+        mask.cast::<numpy::PyArrayDyn<f64>>(),
+        mask.cast::<numpy::PyArrayDyn<f32>>(),
+    ) {
+        (Ok(mask), _) => {
+            let mask = mask.readonly();
+            (
+                mask.as_array().shape().to_vec(),
+                mask.as_array().iter().copied().collect(),
+            )
+        }
+        (_, Ok(mask)) => {
+            let mask = mask.readonly();
+            let values = mask.as_array().iter().map(|&v| f64::from(v)).collect();
+            (mask.as_array().shape().to_vec(), values)
+        }
+        _ => return Ok(None),
     };
-    let mask = mask.readonly();
-    let mask = mask.as_array();
-    if mask.shape() != sizes || pad.len() != 2 {
+    if shape != sizes || pad.len() != 2 {
         return Ok(None);
     }
     Ok(Some(Step::Slope(SlopeMask {
         pad: [pad[0], pad[1]],
         keep,
         sizes,
-        mask: mask.iter().copied().collect(),
+        mask,
         step: get(&dft, "step")?.extract()?,
     })))
 }
@@ -1517,7 +1532,7 @@ fn idft_of(plan: &Bound<'_, PyDict>) -> PyResult<Option<Step>> {
     Ok(Some(Step::Spectral { axis, op }))
 }
 
-/// A pass filter's sections as dascore designed them (float32 for float32
+/// A pass filter's sections as dascore designed them (float64, for any
 /// data), and, run forward and back, scipy's start states (`sosfilt_zi`)
 /// and the extension `sosfiltfilt` gives it. None for sections scipy would
 /// refuse.

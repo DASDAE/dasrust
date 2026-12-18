@@ -46,8 +46,6 @@ ruff format --check python tests bench scripts
 pytest tests -n 3
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same stages on every pull request and push to `main`, one job each, with the tests split across shards (`--shard K/N`) on an engine wheel built once.
-
 It points `PYO3_PYTHON` at the venv's Python, so cargo and maturin share one build cache. Set the venv up once, and rerun the last line after changing `pyproject.toml`:
 
 ```bash
@@ -55,6 +53,8 @@ uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python maturin
 VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release --uv -E test,dev
 ```
+
+CI (`.github/workflows/ci.yml`) runs on every pull request: the `rust`, `lint` and `tests` stages as jobs, the engine built once as a wheel, and the tests split across shards (`--shard K/N`).
 
 Benchmarks run one at a time: `OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL` writes `bench/results/LABEL.json`, and `.venv/bin/python bench/summarize.py` prints the ledger. The results stay out of git; `bench/ledger.md` holds the last full ledger's table. `OMP_NUM_THREADS` does not reach the engine's pool, so every ledger row records the engine's thread count.
 

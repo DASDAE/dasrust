@@ -2,10 +2,10 @@
 # the engine wheel built once.
 name: CI
 
+# Pull requests test the merge with main, so a merge needs no run of its own.
 on:
   pull_request:
-  push:
-    branches: [main]
+    paths-ignore: [".agents/**", "README.md"]
   workflow_dispatch:
 
 permissions:
@@ -52,6 +52,7 @@ jobs:
       - run: scripts/check.sh lint
 
   engine:
+    needs: lint
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -68,7 +69,7 @@ jobs:
           name: engine
           path: dist/*.whl
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   tests:
     name: tests (${{ matrix.shard }})
@@ -76,7 +77,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         shard: [1, 2, 3, 4]
     steps:
@@ -101,7 +102,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/dascore/data
-          key: dascore-data-${{ hashFiles('.venv/lib/python3.13/site-packages/dascore/data_registry.txt') }}
+          key: dascore-data-${{ hashFiles(format('.venv/lib/python{0}/site-packages/dascore/data_registry.txt', env.UV_PYTHON)) }}
       - name: Download dascore's test data
         if: steps.data.outputs.cache-hit != 'true'
         run: .venv/bin/python -c 'from dascore.utils.downloader import fetcher; [fetcher.fetch(name) for name in fetcher.registry]'

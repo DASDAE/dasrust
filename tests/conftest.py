@@ -39,7 +39,10 @@ def pytest_generate_tests(metafunc):
 def pytest_collection_modifyitems(config, items):
     """Keep this shard's tests, every Nth from the Kth, in collection order."""
     if shard := config.getoption("shard"):
-        index, count = map(int, shard.split("/"))
+        index, _, count = shard.partition("/")
+        if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
+            raise pytest.UsageError(f"--shard takes K/N with 1 <= K <= N, not {shard}")
+        index, count = int(index), int(count)
         shards = [items[k::count] for k in range(count)]
         items[:] = shards.pop(index - 1)
         config.hook.pytest_deselected(items=[x for rest in shards for x in rest])

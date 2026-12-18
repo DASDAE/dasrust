@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Run the checks inside the venv from .agents/agents.md "Checks". A stage runs
-# alone, as CI does; with none, all four run in order, and any arguments go to
-# pytest:
+# alone; with none, all four run in order, and any options go to pytest:
 #   rust    Rust format, lints, the declared minimum Rust and tests
 #   engine  rebuild daso3/_engine in place
 #   lint    Python lint, format and line cap
@@ -25,6 +24,7 @@ rust() {
         cargo "+$msrv" check --workspace --all-targets
     else
         echo "Rust $msrv is not installed; the minimum is not checked." >&2
+        [ -z "${CI:-}" ] || return 1
     fi
     cargo test
 }
@@ -46,10 +46,12 @@ lint() {
 }
 
 tests() {
-    pytest tests -n 3 -o tmp_path_retention_policy=failed "$@"
+    pytest -n 3 -o tmp_path_retention_policy=failed "$@"
 }
 
 case "${1:-}" in
-    rust | engine | lint | tests) stage=$1; shift; "$stage" "$@" ;;
-    *) rust; engine; lint; tests "$@" ;;
+    tests) shift; tests "$@" ;;
+    rust | engine | lint) [ $# -eq 1 ] || { echo "$1 takes no arguments" >&2; exit 2; }; "$1" ;;
+    "" | -*) rust; engine; lint; tests "$@" ;;
+    *) echo "Unknown stage $1: use rust, engine, lint or tests" >&2; exit 2 ;;
 esac

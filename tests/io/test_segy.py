@@ -414,7 +414,10 @@ class TestWarnings:
         expected = [x[:2] for x in self.given(update(dascore), "always")]
         actual = [x[:2] for x in self.given(update(daso3), "always")]
         assert sorted(map(str, actual)) == sorted(map(str, expected))
-        assert len(expected) == 3 and actual[0] == expected[-1] != expected[0]
+        # dascore walks in the directory's listing order, which varies by
+        # filesystem; the native file's warning is the one naming its date.
+        native = [x for x in expected if "(year 0, day 0)" in x[1]]
+        assert len(expected) == 3 and native == actual[:1]
 
 
 def _binary(path, **fields):

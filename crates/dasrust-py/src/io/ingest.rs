@@ -37,7 +37,9 @@ use crate::typed::states_something_else;
 type ScanCall<'a, 'py> =
     dyn Fn(&Bound<'py, PyList>, Option<&Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> + 'a;
 
-/// The records of some units, in unit order, their paths relative to `root`.
+/// The records of some units, in unit order, their paths relative to `root`;
+/// the attrs their hive paths override are added to `overridden`, for one
+/// warning of an update's (`warn_overridden`).
 pub fn records<'py>(
     py: Python<'py>,
     root: &Path,
@@ -45,6 +47,7 @@ pub fn records<'py>(
     native: bool,
     steps: Option<&Bound<'py, PyIterator>>,
     scan: &ScanCall<'_, 'py>,
+    overridden: &mut Vec<(String, String)>,
 ) -> PyResult<Vec<Record>> {
     let mut ingest = match native && super::switch::enabled(py)? {
         true => Some(Ingest::new(py)?),
@@ -71,7 +74,7 @@ pub fn records<'py>(
         }
     }
     let mut out = delegated(py, units, native, steps, scan)?;
-    relative(py, root, &mut out)?;
+    relative(py, root, &mut out, overridden)?;
     Ok(out)
 }
 
@@ -717,14 +720,19 @@ fn unstored(py: Python<'_>, path: &str, name: &str, count: i64, limit: usize) ->
     PyErr::warn(py, &category, &std::ffi::CString::new(msg)?, 3)
 }
 
-/// Each source's path relative to the root, its hive attrs over the
-/// files', and dascore's one warning for those that override what a file
-/// states (`summaries_to_records` with `relative_to`). A path whose folders
-/// name no `key=value` pair states none, asked of nobody.
-fn relative(py: Python<'_>, root: &Path, records: &mut [Record]) -> PyResult<()> {
+/// Each source's path relative to the root and its hive attrs over the
+/// files', those that override what a file states added to `overridden`,
+/// each with the first path naming it (`summaries_to_records` with
+/// `relative_to`). A path whose folders name no `key=value` pair states
+/// none, asked of nobody.
+fn relative(
+    py: Python<'_>,
+    root: &Path,
+    records: &mut [Record],
+    overridden: &mut Vec<(String, String)>,
+) -> PyResult<()> {
     let prefix = posix(root).trim_end_matches('/').to_string();
     let hive = python!(py, "dasrust._borrowed", "hive_path_attrs")?;
-    let mut overridden: Vec<(String, String)> = vec![];
     for record in records.iter_mut() {
         let path = record.path.clone();
         let inside = path == prefix || path.starts_with(&format!("{prefix}/"));
@@ -770,6 +778,12 @@ fn relative(py: Python<'_>, root: &Path, records: &mut [Record]) -> PyResult<()>
         }
         record.path_attrs = Some(pairs);
     }
+    Ok(())
+}
+
+/// dascore's one warning of an update for the attrs hive paths override,
+/// if any (`warn_path_overrides`).
+pub fn warn_overridden(py: Python<'_>, mut overridden: Vec<(String, String)>) -> PyResult<()> {
     if overridden.is_empty() {
         return Ok(());
     }

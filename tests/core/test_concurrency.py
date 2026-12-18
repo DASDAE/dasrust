@@ -16,6 +16,7 @@ import dascore
 import pytest
 
 import dasrust
+from boundary import both
 
 INDEX = ".dasrust_index.sqlite3"
 
@@ -57,8 +58,43 @@ def _set_version(index: Path, change: int):
     subprocess.run([sys.executable, "-c", code, str(index), str(change)], check=True)
 
 
+# Holds an index open while a library rebuilds it: makes it a version
+# older, prints that version, and when told reads the version again.
+_HOLD = (
+    "import sqlite3, sys\n"
+    "con = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+    "con.execute('UPDATE meta_data SET index_version = index_version - 1')\n"
+    "print(con.execute('SELECT index_version FROM meta_data').fetchone()[0])\n"
+    "sys.stdout.flush()\n"
+    "sys.stdin.readline()\n"
+    "print(con.execute('SELECT index_version FROM meta_data').fetchone()[0])\n"
+)
+
+
 class TestOpenAfterUpgrade:
     """An index of an older version, opened by several processes at once."""
+
+    def test_an_open_connection_reads_it(self, tmp_path):
+        """A connection open on the index while it is rebuilt in place reads
+        the rebuilt index.
+        """
+
+        def moved(dc):
+            folder = _folder(tmp_path / dc.__name__, 1)
+            dc.spool(folder).update()
+            index = folder / f".{dc.__name__}_index.sqlite3"
+            hold = subprocess.Popen(
+                [sys.executable, "-c", _HOLD, str(index)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            older = int(hold.stdout.readline())
+            count = len(dc.spool(folder))
+            seen, _ = hold.communicate("\n", timeout=60)
+            return count, int(seen) - older
+
+        assert both(moved).value == (1, 1)
 
     def test_processes_opening_it_at_once(self, tmp_path):
         """Each opens the rebuilt index, and it holds every file once."""

@@ -372,11 +372,11 @@ The warnings dasrust's engine raises while it indexes a file natively, such as a
 
 Test: `tests/core/test_deviations.py::TestUpdateWarnings`.
 
-### An update writes its sources 2,000 at a time
+### An update counts a missing dependency's files a batch at a time
 
-An update scans and writes its new and changed sources 2,000 at a time, in the order its walk lists them, so it holds no more than a batch of records; dascore's scans them all, then writes them at once. An update raising partway (`update(paths=["a", "b"], on_error="raise")`, with 2,000 new files in `a` and an unreadable one in `b`) leaves the 2,000 in the index, and the next update scans only the rest, where dascore's leaves none of them. Each batch plans its attrs' units against what earlier batches wrote: with every file in `a` stating a `resolution` of 1 s and one in `b` stating 1 m, dasrust indexes the seconds and skips the metres ("Attr 'resolution' has units 'm' incompatible with the indexed units 's'; skipping these values in the index."), where dascore, planning over the whole update, indexes the metres and skips the seconds. Updates of 2,000 sources or fewer agree, as do units met in separate updates. Matching dascore would mean holding a whole update's records before writing them (Derrick, 2026-11-29).
+An update scans and writes its changed sources 500 at a time, as dascore's does, but scans each batch's files that no kernel reads in a scan of their own, where dascore's one scan spans the update. The files a reader's missing optional dependency skips are therefore counted per batch: an update of 600 files needing it, and nothing else, raises `MissingOptionalDependencyError` counting "hf1_missing (500 files)", the first batch's, where dascore's counts 600; where the update finds a patch, it warns once for each batch holding such files, where dascore warns once. Updates of 500 sources or fewer agree. Counting across batches would mean rebuilding dascore's message from the counts in each batch's.
 
-Test: `tests/core/test_deviations.py::TestUpdateBatches`.
+Test: `tests/core/test_deviations.py::TestMissingDependencyCounts`.
 
 ### Native scan progress advances between batches
 
@@ -384,13 +384,11 @@ An update's scan bar counts every source, including native readers, across the w
 
 Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `::test_output`, `::test_large_update`.
 
-### An index of an older version is rebuilt in place
+### An index another version rebuilt while open is refused
 
-dascore answers an index of another version by deleting the file and making a new one; dasrust rebuilds it in the same file, in one write transaction that checks the version again first. A connection open on the file then reads the rebuilt index, where after dascore's rebuild it goes on reading and writing the deleted file, which shares its journal's path with the new one. Several processes opening the old index at once (the first jobs after an upgrade) no longer delete each other's new files: with four at once, dascore's runs failed with `disk I/O error`, `attempt to write a readonly database` or `No such file or directory` in each of ten tries, and dasrust's had in two.
+Both rebuild an index of an older version in the same file, in one write transaction that checks the version again first, keeping the first patch row the old index never handed out, so a connection open on the file reads the rebuilt index. dasrust also checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of dasrust while this one (index version 42) had it open; open the spool again."), so a row a view of the old index holds names no patch of the new one. dascore checks the version only when it opens the index, and goes on reading and writing the rebuilt one.
 
-The trade is a process of an older version left open on the file, which now finds the rebuilt index under its connection where it used to keep the deleted one. An older dascore reads the rebuilt index as it is (empty until an update) and writes its own rows into it at its next update, under the newer version's number. dasrust checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of DASCore while this one (index version 42) had it open; open the spool again."). The rebuild keeps the first patch row the old index never handed out, so a row an older process's view still holds names no new patch.
-
-Tests: `tests/core/test_deviations.py::TestRebuild`; `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
+Tests: `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### A file whose mtime passes 2262 is left out
 

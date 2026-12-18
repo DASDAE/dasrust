@@ -231,8 +231,9 @@ impl Conn {
             return Err(Error::text(
                 Kind::InvalidIndexVersion,
                 format!(
-                    "Spool index version {version} is incompatible with supported version \
-                 {INDEX_VERSION}; delete it and rebuild."
+                    "Spool index version {version} is older than supported version \
+                     {INDEX_VERSION}; open its data directory with `dc.spool(directory)` to \
+                     rebuild it."
                 ),
             ));
         }
@@ -458,8 +459,9 @@ mod tests {
             assert_eq!(
                 e.message(),
                 format!(
-                    "Spool index version {older} is incompatible with supported version \
-                     {INDEX_VERSION}; delete it and rebuild."
+                    "Spool index version {older} is older than supported version \
+                     {INDEX_VERSION}; open its data directory with `dc.spool(directory)` to \
+                     rebuild it."
                 )
             );
         }

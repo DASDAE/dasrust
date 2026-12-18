@@ -146,7 +146,7 @@ Moved in from the earlier engine, reorganized, behaviour as P3 measured it again
 | moves | path and path attrs rewritten without opening the file; rescanned instead when the move drops a key or is ambiguous |
 | scoped (`paths=`) | only the named files or folders; moves in caught by mtime; moved-out sources wait for a full update; a rebuilt or never-finished index ignores `paths` with a warning |
 | hive (`hive.rs`) | `key=value` folder segments, `__` separated, file name never parsed, values stay strings, reserved and `_` keys skipped, path wins over file; percent-decoding in Rust; acquisition-key validation asks dascore's `validate_acquisition_key` once per distinct key |
-| scan | native kernels on engine threads for formats they claim; every other file through dascore's FiberIO (lazy-and-readers.md §6); results become records in one write |
+| scan | native kernels on engine threads for formats they claim; every other file through dascore's FiberIO (lazy-and-readers.md §6); 500 sources at a time, each batch written in its own transaction once a batch has given a patch, as dascore's indexer writes them; a reader's missing dependency raises only where the update, or the batches an interrupted first update wrote, found no patch |
 
 P3's departures from dascore (symlink loops, non-UTF-8 names, vanished subdirectories, unsearchable folders reported instead of raising) go to `docs/deviations.md` with their tests. See decisions.
 
@@ -260,7 +260,7 @@ The presented realization (§1.6), a caller-owned writable copy. One pass, no pr
 
 ### 3.10 `update`
 
-As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` with the "only allowed on a root spool" message; a directory re-indexes (§2.4) with `paths`, `retry_unreadable`, `on_error` and `client`; a file rescans and re-sniffs; a memory spool returns itself. With `client`, the files no native kernel claims are scanned in its workers through dascore's batch scan; native ones stay on engine threads.
+As dascore (spool.py 3419): read-only raises; a view raises `InvalidSpoolError` with the "only allowed on a root spool" message; a directory re-indexes (§2.4) with `paths`, `retry_unreadable`, `on_error` and `client`; a file rescans and re-sniffs; a memory spool returns itself. With `client`, the changed files are scanned in its workers through dascore's batch scan, in the batches dascore's indexer hands it, each written as it comes back.
 
 ### 3.11 `map` and `get_patch_names`
 

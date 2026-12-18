@@ -110,9 +110,6 @@ fn keys(rel: &Relation, order: &Order, variants: &Variants, i: usize) -> Vec<(Ke
             };
             vec![(missing, true), (key, *asc)]
         }
-        Order::Coord(name, asc) if &**name == "distance" => {
-            vec![(lo_key(rel, "distance", Some(Family::Num), i), *asc)]
-        }
         Order::Coord(name, asc) => {
             let kinds = variants
                 .kinds
@@ -268,13 +265,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn distance_sorts_by_its_numbers_alone() {
+    fn distance_sorts_each_kind_among_itself() {
         let tick = |t| Some(Bound::Ticks(t));
         let rel = holding("distance", &[tick(20), tick(10), Some(Bound::Num(5.0))]);
         let variants = kinds("distance", &["num", "time"], false);
         let order = Order::Coord("distance".into(), true);
-        // rows holding it as times have no number: last, by their ids
-        assert_eq!(sorted(&rel, Some(&order), &variants), [2, 0, 1]);
+        // the numbers first, then the times, as for any other coordinate
+        assert_eq!(sorted(&rel, Some(&order), &variants), [2, 1, 0]);
     }
 
     #[test]

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import dascore
 import pytest
+from packaging.requirements import Requirement
+from packaging.version import Version
 
 SCRIPT = Path(__file__).parents[2] / "scripts/pin_changes.py"
 spec = importlib.util.spec_from_file_location("pin_changes", SCRIPT)
@@ -96,9 +98,11 @@ class TestPinChanges:
         project = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
         project = project["project"]
         groups = [project["dependencies"], *project["optional-dependencies"].values()]
-        pins = {
-            x.partition("==")[2] for g in groups for x in g if x.startswith("dascore")
-        }
+        named = [Requirement(x) for g in groups for x in g]
+        named = [x for x in named if x.name == "dascore"]
+        assert all(x.url is None and len(x.specifier) == 1 for x in named)
+        assert all(next(iter(x.specifier)).operator == "==" for x in named)
+        pins = {Version(next(iter(x.specifier)).version) for x in named}
         assert len(pins) == 1
         pin = pins.pop()
-        assert pin[:1].isdigit() and "+" not in pin and "@" not in pin
+        assert pin.local is None and not pin.is_devrelease

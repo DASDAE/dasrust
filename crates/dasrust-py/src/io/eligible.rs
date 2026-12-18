@@ -21,11 +21,33 @@ struct Met {
 
 static ROLES: Mutex<Vec<Met>> = Mutex::new(Vec::new());
 
+/// Whether a dascore version is the pinned release, compared as PEP 440
+/// versions: an equal release however spelled, or a build of it with a
+/// local part (`1.0.0b1+local`), as the requirement's `==` matches; a
+/// `.dev`, `.post` or any other release, or no version, is not.
+fn is_pin(py: Python<'_>, version: &str) -> PyResult<bool> {
+    let parse = python!(py, "packaging.version", "Version")?;
+    let installed = match parse.call1((version,)) {
+        Ok(installed) => installed,
+        Err(e) if e.is_instance_of::<pyo3::exceptions::PyValueError>(py) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    parse
+        .call1((installed.getattr("public")?,))?
+        .eq(parse.call1((readers::pin(),))?)
+}
+
 /// Check that the installed dascore is the pinned release; where it is not,
 /// every format reads through dascore, with a warning saying so.
 pub fn check_pin(py: Python<'_>) -> PyResult<()> {
     let version: String = py.import("dascore")?.getattr("__version__")?.extract()?;
-    let pinned = *PINNED.get_or_init(|| readers::is_pin(&version));
+    let pinned = match PINNED.get() {
+        Some(pinned) => *pinned,
+        None => {
+            let found = is_pin(py, &version)?;
+            *PINNED.get_or_init(|| found)
+        }
+    };
     if pinned {
         return Ok(());
     }

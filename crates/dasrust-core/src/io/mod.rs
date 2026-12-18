@@ -7,4 +7,6 @@ pub mod detect;
 pub mod file;
 pub mod h5;
 pub mod kernels;
+#[cfg(test)]
+mod pin;
 pub mod readers;

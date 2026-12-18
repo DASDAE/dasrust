@@ -412,6 +412,32 @@ class TestReaders:
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
+    @pytest.mark.parametrize(
+        ("version", "pinned"),
+        [
+            ("1.0b1", True),
+            ("1.0.0b1+local.1", True),
+            ("1.0.0b1.post1", False),
+            ("1.0.0b1.dev3+g1234567", False),
+            ("1.0.0b2", False),
+            ("not a version", False),
+        ],
+    )
+    def test_versions_of_the_pin(self, version, pinned):
+        """The installed dascore is the pin where its version equals the
+        pinned release as PEP 440 compares them, a local part aside.
+        """
+        code = (
+            "import warnings, dascore\n"
+            f"dascore.__version__ = {version!r}\n"
+            "with warnings.catch_warnings(record=True) as caught:\n"
+            "    warnings.simplefilter('always')\n"
+            "    import dasrust\n"
+            "warned = any('not the release' in str(w.message) for w in caught)\n"
+            f"assert warned is {not pinned}, warned\n"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
 
 class TestPlanAccidents:
     """Re-planned members load as the plain path loads them."""

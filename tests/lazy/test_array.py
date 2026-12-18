@@ -1,5 +1,5 @@
 """
-daso3's LazyArray against dascore's over the same recipes.
+dasrust's LazyArray against dascore's over the same recipes.
 
 Recipes are generated from dascore's public `Recipe` and `ArraySource`:
 constants of several dtypes (NaN among them) and windows of DASDAE files,
@@ -18,12 +18,12 @@ from dascore._lazy.recipe import RecipeTable, concat, stack
 from dascore.extensions import ArraySource, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 # dascore's lazy array is private since its API freeze: each library's class.
-LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
+LAZY = {dascore: DascoreLazyArray, dasrust: LazyArray}
 
 
 @pytest.fixture(scope="module")
@@ -146,7 +146,7 @@ class TestGenerated:
             lambda: _described(DascoreLazyArray(concat([recipe, other], axis)))
         )
         parts = [LazyArray(recipe), LazyArray(other)]
-        joined = run(lambda: _described(daso3._engine.lazy_concat(parts, axis)))
+        joined = run(lambda: _described(dasrust._engine.lazy_concat(parts, axis)))
         assert_same(expected, joined, provenance=False)
 
     def test_transposes_compose(self, recipe):
@@ -224,9 +224,9 @@ class TestIndexing:
             assert_same(
                 run(lambda e=expected: e), run(lambda o=out: o), provenance=False
             )
-        before = daso3._engine.lazy_reads()
+        before = dasrust._engine.lazy_reads()
         np.asarray(array[key])
-        assert daso3._engine.lazy_reads() == before
+        assert dasrust._engine.lazy_reads() == before
 
     @pytest.mark.parametrize(
         "key",
@@ -261,9 +261,9 @@ class TestIndexing:
     def test_stepped_keys_read_their_box(self, files):
         """A stepped key reads only the members its samples lie among."""
         recipe = concat([Recipe.from_source(files[0])] * 5, axis=0)
-        before = daso3._engine.lazy_reads()
+        before = dasrust._engine.lazy_reads()
         out = LazyArray(recipe)[45:95:7]
-        assert daso3._engine.lazy_reads() - before == 2
+        assert dasrust._engine.lazy_reads() - before == 2
         assert_same(
             run(lambda: recipe.load()[45:95:7]), run(lambda: out), provenance=False
         )
@@ -272,7 +272,7 @@ class TestIndexing:
         """Wrong axes fail as numpy's transpose fails, without a read."""
         recipe = recipe_case(3, files)
         loaded = recipe.load()
-        before = daso3._engine.lazy_reads()
+        before = dasrust._engine.lazy_reads()
         for axes in [
             (0,) * (recipe.ndim + 1),
             (recipe.ndim, *range(1, recipe.ndim)),
@@ -281,7 +281,7 @@ class TestIndexing:
             expected = run(lambda axes=axes: loaded.transpose(*axes))
             actual = run(lambda axes=axes: LazyArray(recipe).transpose(*axes))
             assert_same(expected, actual, provenance=False)
-        assert daso3._engine.lazy_reads() == before
+        assert dasrust._engine.lazy_reads() == before
 
 
 def _read(out):
@@ -291,8 +291,8 @@ def _read(out):
 
 def _as_numpy(loaded, recipe, call):
     """
-    Compare `call` on the array dascore loads with it on daso3's lazy array;
-    return what daso3's gave.
+    Compare `call` on the array dascore loads with it on dasrust's lazy array;
+    return what dasrust's gave.
     """
     made = []
 
@@ -330,10 +330,10 @@ class TestShapes:
             out = _as_numpy(loaded, recipe, lambda x, axis=axis: x.squeeze(axis))
             if axis is not True and out is not None:
                 assert isinstance(out, LazyArray)
-        before = daso3._engine.lazy_reads()
+        before = dasrust._engine.lazy_reads()
         assert isinstance(np.squeeze(LazyArray(recipe)), LazyArray)
         assert isinstance(LazyArray(recipe).squeeze(), LazyArray)
-        assert daso3._engine.lazy_reads() == before
+        assert dasrust._engine.lazy_reads() == before
 
     @pytest.mark.parametrize("number", range(40))
     def test_reshape(self, files, number):

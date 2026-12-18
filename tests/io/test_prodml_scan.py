@@ -48,7 +48,8 @@ def _trace(path, tmp_path, library):
     code = (
         "import importlib, json, sys; dc=importlib.import_module(sys.argv[1]); "
         "dc.scan(sys.argv[2]); "
-        "print(json.dumps(dc._engine.native_counts() if sys.argv[1]=='daso3' else []))"
+        "print(json.dumps("
+        "dc._engine.native_counts() if sys.argv[1]=='dasrust' else []))"
     )
     result = subprocess.run(
         [
@@ -67,7 +68,7 @@ def _trace(path, tmp_path, library):
         check=True,
         capture_output=True,
     )
-    if library == "daso3":
+    if library == "dasrust":
         assert json.loads(result.stdout)[0] > 0
     return len(re.findall(r" = 8000$", trace.read_text(), re.M))
 
@@ -99,8 +100,8 @@ class TestChunkedTimes:
     def test_time_chunk_reads(self, tmp_path, unit):
         """A single scan reads no more complete time chunks than the reference."""
         path = chunked_times(tmp_path, unit=unit)
-        counts = {lib: _trace(path, tmp_path, lib) for lib in ("dascore", "daso3")}
-        assert counts["daso3"] <= counts["dascore"], counts
+        counts = {lib: _trace(path, tmp_path, lib) for lib in ("dascore", "dasrust")}
+        assert counts["dasrust"] <= counts["dascore"], counts
 
     @pytest.mark.skipif(shutil.which("strace") is None, reason="strace unavailable")
     @pytest.mark.parametrize("ends", [False, True])
@@ -126,5 +127,5 @@ class TestChunkedTimes:
             times.attrs.update(attrs)
         outcome = both(lambda lib: lib.scan(path))
         assert outcome.error is None
-        counts = {lib: _trace(path, tmp_path, lib) for lib in ("dascore", "daso3")}
-        assert counts["daso3"] <= counts["dascore"], counts
+        counts = {lib: _trace(path, tmp_path, lib) for lib in ("dascore", "dasrust")}
+        assert counts["dasrust"] <= counts["dascore"], counts

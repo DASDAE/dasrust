@@ -1,6 +1,6 @@
 """
-Boundary tests for the bugs dascore's own suite found with daso3 in its
-place (H1b): each compares daso3 with dascore at the pin.
+Boundary tests for the bugs dascore's own suite found with dasrust in its
+place (H1b): each compares dasrust with dascore at the pin.
 """
 
 import pickle
@@ -11,7 +11,7 @@ import pytest
 from dascore.extensions import Blank, Grid, Labels
 from upath import UPath
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -40,7 +40,7 @@ class TestOneElementArrays:
 
 
 class TestZarrAppend:
-    """dascore's zarr writer extends a stored patch with a daso3 patch."""
+    """dascore's zarr writer extends a stored patch with a dasrust patch."""
 
     def test_extended_along_time(self, tmp_path):
         """The two halves read back as the one patch, from either library."""
@@ -116,9 +116,9 @@ class TestRemoteFile:
     @pytest.fixture
     def remote(self):
         """A DASDAE file and a folder of text on fsspec's memory filesystem."""
-        path = UPath("memory://daso3_h1b/remote/example.h5")
-        daso3.write(daso3.get_example_patch(), path, "dasdae")
-        (UPath("memory://daso3_h1b/folder") / "file.txt").write_text("x")
+        path = UPath("memory://dasrust_h1b/remote/example.h5")
+        dasrust.write(dasrust.get_example_patch(), path, "dasdae")
+        (UPath("memory://dasrust_h1b/folder") / "file.txt").write_text("x")
         return path
 
     @pytest.mark.parametrize("named", [UPath, str])
@@ -143,7 +143,7 @@ class TestRemoteFile:
 
     def test_folder_refused(self, remote):
         """A remote folder of files is no spool."""
-        both(lambda dc: dc.spool(UPath("memory://daso3_h1b/folder")))
+        both(lambda dc: dc.spool(UPath("memory://dasrust_h1b/folder")))
 
 
 class TestDurationBounds:

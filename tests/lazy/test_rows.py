@@ -15,9 +15,9 @@ import pytest
 from dascore.exceptions import PatchError
 from dascore.extensions import LazyBackend, Recipe, reading_onto
 
-import daso3
+import dasrust
 from boundary import assert_same, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 STEP = np.timedelta64(10, "ms")
 START = np.datetime64("2024-01-01T00:00:00", "ns")
@@ -47,13 +47,13 @@ def folder(tmp_path):
     """COUNT consecutive DASDAE files, indexed."""
     for k in range(COUNT):
         _write(tmp_path, k)
-    daso3.spool(tmp_path).update(progress=None)
+    dasrust.spool(tmp_path).update(progress=None)
     return tmp_path
 
 
 def _merged(folder):
     """The folder's files merged into one patch, unread."""
-    spool = daso3.spool(folder).update(progress=None).set_backend(None)
+    spool = dasrust.spool(folder).update(progress=None).set_backend(None)
     (patch,) = spool.chunk(time=None)
     return patch
 
@@ -77,10 +77,10 @@ class TestRowsKept:
     def test_holds_less_than_its_sources(self, folder):
         """Rows held, a few bytes a member, below its sources' columns."""
         patch = _merged(folder)
-        rows = daso3._engine.lazy_held(patch._data)
+        rows = dasrust._engine.lazy_held(patch._data)
         sources = [dascore.read(p)[0]._source for p in sorted(folder.glob("*.h5"))]
         laid = LazyArray(Recipe.from_sources(sources, axis=1))
-        assert rows < daso3._engine.lazy_held(laid) / 2
+        assert rows < dasrust._engine.lazy_held(laid) / 2
 
     def test_outlives_its_spool(self, folder):
         """The index the rows are in stays open for the array."""
@@ -98,7 +98,7 @@ class TestRowsKept:
         """Rows and memory joined lazily, read as numpy joins them."""
         data = _merged(folder)._data
         ones = LazyArray(np.ones((3, 7), np.float32))
-        joined = daso3._engine.lazy_concat([ones, data[:, 5:300], ones], 1)
+        joined = dasrust._engine.lazy_concat([ones, data[:, 5:300], ones], 1)
         ours = np.asarray(joined)
         ones = np.ones((3, 7), np.float32)
         assert np.array_equal(
@@ -113,7 +113,7 @@ class TestRowsChanged:
         """A file removed and the index updated: its row is gone."""
         patch = _merged(folder)
         (folder / "p007.h5").unlink()
-        daso3.spool(folder).update(progress=None)
+        dasrust.spool(folder).update(progress=None)
         with pytest.raises(PatchError, match="no longer holds row"):
             np.asarray(patch.data)
         # members the update left read still
@@ -126,7 +126,7 @@ class TestRowsChanged:
         path = _write(folder, 3, scale=2)
         later = os.stat(path).st_mtime_ns + 10**9
         os.utime(path, ns=(later, later))
-        daso3.spool(folder).update(progress=None)
+        dasrust.spool(folder).update(progress=None)
         with pytest.raises(PatchError, match="no longer holds row"):
             np.asarray(patch.data)
 
@@ -134,7 +134,7 @@ class TestRowsChanged:
         """A file an update records as moved keeps its row, at its new path."""
         patch = _merged(folder)
         (folder / "p007.h5").rename(folder / "moved.h5")
-        daso3.spool(folder).update(progress=None)
+        dasrust.spool(folder).update(progress=None)
         assert np.array_equal(patch.data, _expected())
 
     def test_a_file_rewritten_alike_reads_its_new_data(self, tmp_path):
@@ -156,4 +156,4 @@ class TestRowsChanged:
             os.utime(path, ns=(later, later))
             return np.asarray(patch.data)
 
-        assert_same(run(rewritten, dascore), run(rewritten, daso3), provenance=False)
+        assert_same(run(rewritten, dascore), run(rewritten, dasrust), provenance=False)

@@ -1,5 +1,5 @@
 """
-daso3's classes at dascore's interfaces (P5): registered, they pass the
+dasrust's classes at dascore's interfaces (P5): registered, they pass the
 checks dascore makes of objects it did not build, and the builders on each
 side rebuild the other's coordinates as their own.
 """
@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from dascore import extensions as interfaces
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -70,18 +70,18 @@ def _coords(dc):
 
 @pytest.fixture(scope="module")
 def objects(tmp_path_factory):
-    """One of each kind of daso3 object, by the interface it registers with."""
-    patch = daso3.get_example_patch()
+    """One of each kind of dasrust object, by the interface it registers with."""
+    patch = dasrust.get_example_patch()
     path = tmp_path_factory.mktemp("lazy") / "patch.h5"
     patch.io.write(path, "DASDAE")
-    lazy = daso3.spool(path)[0].set_backend("lazy")
-    coords = _coords(daso3)
+    lazy = dasrust.spool(path)[0].set_backend("lazy")
+    coords = _coords(dasrust)
     return {
         interfaces.BaseNumericCoord: coords["range"],
         interfaces.BaseStringCoord: coords["text"],
         interfaces.BaseCoordManager: patch.coords,
         interfaces.BaseLazyArray: lazy._data,
-        interfaces.BaseSpool: daso3.spool(patch),
+        interfaces.BaseSpool: dasrust.spool(patch),
     }
 
 
@@ -96,7 +96,7 @@ CONCRETE = {
 
 
 class TestRegistered:
-    """Each daso3 object is an instance of its interface, with its members."""
+    """Each dasrust object is an instance of its interface, with its members."""
 
     @pytest.mark.parametrize("interface", CONCRETE, ids=lambda x: x.__name__)
     def test_instance(self, objects, interface):
@@ -130,7 +130,7 @@ class TestRebuilt:
         """get_coord(data=...) of the other library's coordinate."""
 
         def rebuilt(dc):
-            other = daso3 if dc is dascore else dascore
+            other = dasrust if dc is dascore else dascore
             coord = _coords(other)[name]
             out = dc.get_coord(data=coord)
             return out, out.data_id == coord.data_id
@@ -142,7 +142,7 @@ class TestRebuilt:
         """A manager built of the other library's coordinate holds its own."""
 
         def rebuilt(dc):
-            other = daso3 if dc is dascore else dascore
+            other = dasrust if dc is dascore else dascore
             coord = _coords(other)[name]
             return dc.get_coord_manager({"x": coord}, dims=("x",))
 
@@ -177,7 +177,7 @@ class TestRebuilt:
         """concat_coords joins the other library's or a stand-in's pieces."""
 
         def joined(dc):
-            other = daso3 if dc is dascore else dascore
+            other = dasrust if dc is dascore else dascore
             pieces = _coords(dc if theirs else other)["gapped"].segments
             given = [_NumericCoord(x) for x in pieces] if theirs else pieces
             return dc.core.concat_coords(*given)
@@ -192,7 +192,7 @@ class TestManagerEquality:
         """Equal coordinates are equal managers, whichever library holds them."""
 
         def compared(dc):
-            other = daso3 if dc is dascore else dascore
+            other = dasrust if dc is dascore else dascore
             mine = dc.get_example_patch().coords
             theirs = other.get_example_patch().coords
             renamed = theirs.rename_coord(time="t")
@@ -201,12 +201,12 @@ class TestManagerEquality:
         both(compared)
 
     def test_stand_in(self):
-        """A stand-in manager compares, and builds a daso3 manager."""
+        """A stand-in manager compares, and builds a dasrust manager."""
         coords = dascore.get_example_patch().coords
-        mine = daso3.get_example_patch().coords
+        mine = dasrust.get_example_patch().coords
         assert mine.equals(_Manager(coords))
-        built = daso3.get_coord_manager(_Manager(coords))
-        assert type(built) is daso3.CoordManager and built == mine
+        built = dasrust.get_coord_manager(_Manager(coords))
+        assert type(built) is dasrust.CoordManager and built == mine
 
 
 class TestStringConstruction:

@@ -5,7 +5,7 @@ import shutil
 import dascore
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -43,7 +43,7 @@ class TestMissingIndexedSource:
                     spool = lib.spool(index=index.as_uri() if index_uri else index)
                 return spool[1].select(time=(0, 40), distance=(0, 9), samples=True)
 
-        with daso3.native_readers(native):
+        with dasrust.native_readers(native):
             outcome = both(run)
         if kind == "present":
             assert outcome.error is None

@@ -10,7 +10,7 @@ import h5py
 import numpy as np
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -44,8 +44,8 @@ class TestRelativeRows:
         """The row's data, read after a change of directory, are the file's."""
         path = Path(shutil.copy(fetch("opto_das_1.hdf5"), tmp_path / "x.hdf5"))
         monkeypatch.chdir(tmp_path)
-        patch = daso3.spool(path.name)[0]
-        expected = daso3.read(path)[0].data
+        patch = dasrust.spool(path.name)[0]
+        expected = dasrust.read(path)[0].data
         monkeypatch.chdir(os.path.dirname(os.getcwd()))
         assert np.array_equal(patch.data, expected)
         assert Path(patch._source.path).is_absolute()

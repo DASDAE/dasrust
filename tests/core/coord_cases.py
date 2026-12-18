@@ -251,7 +251,7 @@ def construction(seed: int) -> dict:
 
 
 def build(dc, spec: dict):
-    """Build a case's coordinate with dc as dascore or daso3."""
+    """Build a case's coordinate with dc as dascore or dasrust."""
     spec = dict(spec)
     if "from_labels" in spec:
         values = spec.pop("from_labels")
@@ -352,7 +352,7 @@ def manager_case(seed: int) -> dict:
 
 
 def build_manager(dc, case: dict):
-    """A case's manager, built with dc as dascore or daso3."""
+    """A case's manager, built with dc as dascore or dasrust."""
     coords = {}
     for name, (dims, value) in case["coords"].items():
         if isinstance(value, dict):

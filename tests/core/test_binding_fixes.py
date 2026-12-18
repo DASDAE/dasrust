@@ -11,11 +11,11 @@ from dascore.extensions import Blank, Grid
 from dascore.extensions import CoordSummary as DascoreSummary
 
 from boundary import assert_same, both, run
-from daso3.core.coords import CoordSummary
+from dasrust.core.coords import CoordSummary
 
 
 def test_xarray_concat_with_dascores_index():
-    """A daso3 lazy index joins a dascore one."""
+    """A dasrust lazy index joins a dascore one."""
     xr = pytest.importorskip("xarray")
 
     def joined(dc):

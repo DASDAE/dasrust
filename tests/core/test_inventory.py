@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 from dascore.core.inventory_loader import BLESSED_NAME
 
-import daso3
+import dasrust
 from boundary import both
 
 PIECES = ("pair", "epochs", "zones")
@@ -135,11 +135,11 @@ class TestEnrich:
     def test_lazy_patches_stay_unread(self, tmp_path_factory):
         """Enrichment is metadata only: a directory's patches stay unread."""
         root = tmp_path_factory.getbasetemp() / "inventory_directory"
-        spool = _spool(daso3, "zones", root).enrich()
+        spool = _spool(dasrust, "zones", root).enrich()
         before = _reads()
         patch = spool[0]
         assert _reads() == before
-        assert str(patch.backend) == "lazy[daso3]"
+        assert str(patch.backend) == "lazy[dasrust]"
         assert "zone" in patch.coords.coord_map
         np.asarray(patch.data)
         assert _reads() != before
@@ -147,7 +147,7 @@ class TestEnrich:
 
 def _reads():
     """The engine's counts of stored members read and of windows decoded."""
-    return daso3._engine.lazy_reads(), daso3._engine.native_counts()[1]
+    return dasrust._engine.lazy_reads(), dasrust._engine.native_counts()[1]
 
 
 def _mixed(dc):
@@ -271,20 +271,20 @@ class TestShown:
     """`enrich` shows dascore's signature and the options' shared descriptions."""
 
     def test_signature(self):
-        """daso3's verb takes dascore's arguments, annotations and all."""
+        """DASRust's verb takes dascore's arguments, annotations and all."""
         theirs = inspect.signature(dascore.Spool.enrich)
-        assert inspect.signature(daso3.Spool.enrich) == theirs
-        spool = daso3.get_example_spool()
+        assert inspect.signature(dasrust.Spool.enrich) == theirs
+        spool = dasrust.get_example_spool()
         assert inspect.signature(spool.enrich) == inspect.signature(
             dascore.get_example_spool().enrich
         )
 
     def test_docstring(self):
         """The class, the verb and the bound method show one docstring."""
-        doc = daso3.Spool.enrich.__doc__
+        doc = dasrust.Spool.enrich.__doc__
         assert doc == dascore.Spool.enrich.__doc__
-        assert vars(daso3.Spool)["enrich"].__doc__ == doc
-        assert daso3.get_example_spool().enrich.__doc__ == doc
+        assert vars(dasrust.Spool)["enrich"].__doc__ == doc
+        assert dasrust.get_example_spool().enrich.__doc__ == doc
 
 
 SELECT = {

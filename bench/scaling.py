@@ -1,5 +1,5 @@
 """
-Scaling toward ten million patches, daso3 beside dascore.
+Scaling toward ten million patches, dasrust beside dascore.
 
 Seven parts, at geometric sizes:
 - ops: the spool's operational work over N tiny DASDAE files on an index
@@ -37,7 +37,7 @@ Every (part, operation, size, library) runs in its own subprocess under a
 cap (12 GB, 20 GB for the realistic part) and a timeout, on an idle box,
 once per round: the libraries interleave, in alternating order, and a row
 past about 1 GB takes at least three rounds, each started at a load under
-2 (`fair.py`). daso3 runs again at one thread ("daso3 1t") in the parts
+2 (`fair.py`). dasrust runs again at one thread ("dasrust 1t") in the parts
 that load data and in the walk. Each timed call follows an untimed reset
 that makes its input fresh (a new spool object, the index put back);
 "first" is that call, "again" the same call repeated on the same input
@@ -82,8 +82,8 @@ RESULTS = ROOT / "bench" / "results" / "scaling.json"
 SYNTHETIC_UNAVAILABLE = (
     "Separate-index synthetic fixtures are needed; deferred to the scale pass."
 )
-LIBRARIES = ("daso3", "dascore")
-# The parts whose daso3 rows run at one thread too: those loading data, and
+LIBRARIES = ("dasrust", "dascore")
+# The parts whose dasrust rows run at one thread too: those loading data, and
 # the walk, which stats on the pool.
 ONE_THREAD_PARTS = ("ops", "realistic", "walk")
 CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=12G"]
@@ -91,7 +91,7 @@ CAP += ["-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue"]
 # The realistic part holds up to 4 GB of page cache beside a 4 GB output.
 CAP_LARGE = [x.replace("12G", "20G") for x in CAP]
 TIMEOUT_S = 1800
-# Growth stops past these for daso3; dascore stops beside it past its own.
+# Growth stops past these for dasrust; dascore stops beside it past its own.
 STOP_S, STOP_RSS = 600, 6 * 2**30
 DASCORE_STOP_S, DASCORE_STOP_RSS = 300, 8 * 2**30
 FREE_FLOOR = 30 * 2**30
@@ -157,7 +157,7 @@ OPS = {
         "open and get_contents",
     ),
 }
-# An index for the ops part is built by daso3's update this many files at a
+# An index for the ops part is built by dasrust's update this many files at a
 # time, which bounds the update's memory.
 BUILD_BATCH = 50_000
 # Real files index the index part up to this size; synthetic rows past it,
@@ -200,9 +200,9 @@ def start_of(i: int, varied: bool = False):
 
 
 def libraries(part: str, op: str) -> tuple[str, ...]:
-    """The libraries an operation runs on: daso3 at one thread too where due."""
+    """The libraries an operation runs on: dasrust at one thread too where due."""
     if part in ONE_THREAD_PARTS or op.endswith("loading"):
-        return ("daso3", "daso3 1t", "dascore")
+        return ("dasrust", "dasrust 1t", "dascore")
     return LIBRARIES
 
 
@@ -313,11 +313,13 @@ def _index_bytes(root: Path, dc) -> int:
 
 
 def _library(name: str):
-    """The library under test; "daso3 1t" is daso3, its threads set by the driver."""
-    if name.startswith("daso3"):
-        import daso3  # noqa: PLC0415 (a worker imports only its own library)
+    """
+    The library under test; "dasrust 1t" is dasrust, its threads set by the driver.
+    """
+    if name.startswith("dasrust"):
+        import dasrust  # noqa: PLC0415 (a worker imports only its own library)
 
-        return daso3
+        return dasrust
     import dascore  # noqa: PLC0415
 
     return dascore
@@ -622,7 +624,7 @@ def _build_index(spec: dict) -> dict:
     folder, linked in and updated BUILD_BATCH files at a time, or of the
     root as it stands where no folder is given.
     """
-    dc = _library(spec.get("lib", "daso3"))
+    dc = _library(spec.get("lib", "dasrust"))
     root, files = Path(spec["root"]), spec.get("files")
     start = time.perf_counter()
     batches = range(0, spec["n"], BUILD_BATCH) if files else (None,)
@@ -753,7 +755,7 @@ class Driver:
         """
         Measure one operation at one size on each of its libraries, unless
         stopped, in interleaved rounds, and record a row for each; profile
-        daso3's at the last size it runs if its fit is flagged.
+        dasrust's at the last size it runs if its fit is flagged.
         """
         rows, specs = {}, {}
         for lib in libraries(part, op):
@@ -786,7 +788,7 @@ class Driver:
         # judged once recorded, so a flagged fit includes this size
         for lib, spec in specs.items():
             stops = self.judge(rows[lib])
-            if lib == "daso3" and (last or stops):
+            if lib == "dasrust" and (last or stops):
                 self.profile_if_flagged(rows[lib], spec)
         self.save()
 
@@ -808,7 +810,7 @@ class Driver:
         return False
 
     def profile_if_flagged(self, row: dict, spec: dict) -> None:
-        """py-spy of daso3's operation at this size, if its fit is flagged."""
+        """py-spy of dasrust's operation at this size, if its fit is flagged."""
         name = fit_name(row)
         entry = fits(self.data["rows"]).get(name)
         if not entry or not entry["flag"] or "error" in row:
@@ -825,12 +827,12 @@ class Driver:
 
     def paths(self, part: str, n: int, lib: str, fill: str) -> dict:
         """
-        The folders a job reads: daso3 at one thread reads daso3's, except
+        The folders a job reads: dasrust at one thread reads dasrust's, except
         in the walk, which writes its index.
         """
         if part == "memory":
             return {}
-        folder = "daso3" if lib == "daso3 1t" and part != "walk" else _folder(lib)
+        folder = "dasrust" if lib == "dasrust 1t" and part != "walk" else _folder(lib)
         if part == "ops":
             return {"root": str(self.work / f"ops-{n}-{folder}")}
         if part == "realistic":
@@ -904,20 +906,20 @@ class Driver:
         """
         for root in roots.values():
             shutil.rmtree(root, ignore_errors=True)
-        roots["daso3"].mkdir(parents=True)
+        roots["dasrust"].mkdir(parents=True)
         for path in links:
-            os.link(path, roots["daso3"] / path.name)
-        spec = {"job": "build", "root": str(roots["daso3"]), "timeout": 3600} | spec
+            os.link(path, roots["dasrust"] / path.name)
+        spec = {"job": "build", "root": str(roots["dasrust"]), "timeout": 3600} | spec
         if "error" in self.make(spec, what):
             return False
         if spec.get("files"):
             roots["dascore"].mkdir(parents=True)
         else:
             shutil.copytree(
-                roots["daso3"],
+                roots["dasrust"],
                 roots["dascore"],
                 copy_function=os.link,
-                ignore=shutil.ignore_patterns(".daso3_index*", ".dascore_index*"),
+                ignore=shutil.ignore_patterns(".dasrust_index*", ".dascore_index*"),
             )
         spec = spec | {"lib": "dascore", "root": str(roots["dascore"])}
         return "error" not in self.make(spec, f"{what} reference")

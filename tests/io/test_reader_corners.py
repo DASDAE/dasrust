@@ -11,9 +11,9 @@ import h5py
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 from h5edits import del_attr, edited, replace, set_attr
 from parity import counted
 
@@ -620,7 +620,7 @@ class TestStorage:
             dsid = h5py.h5d.create(h5.id, b"raw", h5py.h5t.IEEE_F32LE, space, dcpl=dcpl)
             dsid.write(h5py.h5s.ALL, h5py.h5s.ALL, SAMPLES)
             h5.create_dataset("timestamp", data=EPOCHS)
-        offsets = [len(dc.scan(path)[0].data_offsets) for dc in (dascore, daso3)]
+        offsets = [len(dc.scan(path)[0].data_offsets) for dc in (dascore, dasrust)]
         assert offsets == [3, 0]
         _, read = counted(lambda: both(lambda dc: np.asarray(dc.read(path)[0].data)))
         _, windowed = counted(lambda: both(_window, path))
@@ -781,7 +781,7 @@ class TestFebus:
         with h5py.File(path, "a") as h5:
             set_attr(ZONE, "BlockRate", np.array([1_000_000_000], "i4"))(h5)
             _extent(0, 3, 1, 10, 0, 0)(h5)
-        theirs, ours = (dc.spool(path)[0] for dc in (dascore, daso3))
+        theirs, ours = (dc.spool(path)[0] for dc in (dascore, dasrust))
         assert ours.shape == (0, 4) and theirs.equals(ours)
         steps = theirs.get_coord("time").step, ours.get_coord("time").step
         assert steps == ("1/40", Fraction(1, 40))
@@ -1051,7 +1051,7 @@ class TestH5Simple:
 
     def test_dims_short(self, simple_files):
         """Dims fewer than the samples' axes are dascore's to scan (its read
-        then refuses them; daso3's rows are read lazily, as logged).
+        then refuses them; dasrust's rows are read lazily, as logged).
         """
         path = simple_files["dims short"]
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))

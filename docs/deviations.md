@@ -1,21 +1,21 @@
 # Deviations from dascore
 
-Each deliberate difference between daso3 and dascore at the pinned commit (15645889d, on dascore dev), with the test that pins it.
+Each deliberate difference between dasrust and dascore at the pinned commit (15645889d, on dascore dev), with the test that pins it.
 
 ## Namespace
 
 ### Only dascore's public names are forwarded
 
-daso3's modules forward to dascore only names in dascore's frozen public list and its provisional extension tier (`tests/guards/dascore_public.txt`, `dascore_extensions.txt`), as PB2 decision 1 settled (Derrick). Spellings dascore answers at the pin that raise `AttributeError` in daso3:
+dasrust's modules forward to dascore only names in dascore's frozen public list and its provisional extension tier (`tests/guards/dascore_public.txt`, `dascore_extensions.txt`), as PB2 decision 1 settled (Derrick). Spellings dascore answers at the pin that raise `AttributeError` in dasrust:
 
-- `dc.core.<name>` for dascore.core's submodules (`dc.core.inventory`, `dc.core._spool_inventory`, …) and the classes it holds besides daso3's own (`dc.core.Inventory`; `dc.Inventory` stays);
-- `dc.lazy.<module>` for `dascore._lazy`'s modules other than daso3's `array`;
+- `dc.core.<name>` for dascore.core's submodules (`dc.core.inventory`, `dc.core._spool_inventory`, …) and the classes it holds besides dasrust's own (`dc.core.Inventory`; `dc.Inventory` stays);
+- `dc.lazy.<module>` for `dascore._lazy`'s modules other than dasrust's `array`;
 - `dc.io.<name>` for anything but `dascore.io`'s public names: its subpackages and modules (`dc.io.core`, `dc.io.dasdae`, …);
 - any name `dc.core.coords`, `dc.xarray.index` and `dc.xarray.accessor` do not define themselves, since dascore publishes none from those modules;
 - `dc.examples.<name>` for anything but the public examples: private helpers and constants, and the modules and functions dascore's module imports;
 - `dc.backends`, `dc.cli`, `dc.compat` and `dc.version`.
 
-dascore's suite run on daso3 still meets those it uses: the swap plugin lists them (`FORWARDED` in `tests/swap/daso3_swap.py`) and answers them with dascore's objects.
+dascore's suite run on dasrust still meets those it uses: the swap plugin lists them (`FORWARDED` in `tests/swap/dasrust_swap.py`) and answers them with dascore's objects.
 
 Tests: `tests/test_init.py::TestForwarding::test_non_public_name_raises`; `tests/guards/test_forwarded.py::TestForwarded::test_only_public_names`.
 
@@ -23,31 +23,31 @@ Tests: `tests/test_init.py::TestForwarding::test_non_public_name_raises`; `tests
 
 ### A text stop on a time grid fails as numbers do
 
-`get_coord(start=T0, stop="tomorrow", step=(1, 2))` raises dascore's CoordError ("not an integer or time"); daso3 raises the TypeError its shared number reader raises for text, since giving that reader dascore's class would change it for every caller (lead, H1c/H1d).
+`get_coord(start=T0, stop="tomorrow", step=(1, 2))` raises dascore's CoordError ("not an integer or time"); dasrust raises the TypeError its shared number reader raises for text, since giving that reader dascore's class would change it for every caller (lead, H1c/H1d).
 
 Test: `tests/core/test_deviations.py::TestLeftAsTheyAre::test_text_stop_on_a_time_grid`.
 
 ### `empty()` of a 0-d coordinate is a blank
 
-dascore builds `get_coord(data=np.empty((), dtype))`, which keeps the 0-d array's uninitialized value as one stored label, so its labels and id change from call to call. daso3 returns a 0-d blank of the dtype, with no units, as `empty()` gives for every other shape.
+dascore builds `get_coord(data=np.empty((), dtype))`, which keeps the 0-d array's uninitialized value as one stored label, so its labels and id change from call to call. dasrust returns a 0-d blank of the dtype, with no units, as `empty()` gives for every other shape.
 
 Test: `tests/core/test_deviations.py::TestEmpty::test_scalar_coord_empties_to_a_blank`.
 
 ### A length past a machine word is refused when built
 
-dascore builds `get_coord(shape=(1 << 64,))`, or `change_length(1 << 64)`, and raises Python's OverflowError ("cannot fit 'int' into an index-sized integer") only at `len()`. daso3 holds lengths in machine words and raises that error when the coordinate is built or its length changed. A size past a word is still counted exactly, as dascore's `math.prod` counts it.
+dascore builds `get_coord(shape=(1 << 64,))`, or `change_length(1 << 64)`, and raises Python's OverflowError ("cannot fit 'int' into an index-sized integer") only at `len()`. dasrust holds lengths in machine words and raises that error when the coordinate is built or its length changed. A size past a word is still counted exactly, as dascore's `math.prod` counts it.
 
 Tests: `tests/core/test_label_and_glob_fixes.py::TestShapes::test_a_length_past_an_index`, `tests/core/test_coord_fixes.py::TestRefusedNotWrapped::test_change_length_past_an_index`.
 
 ### A stride past an i64 is held at its limit
 
-A stored window's stride is an i64. Stepping a one-sample window of stride `1 << 62` by four gives dascore's `Labels` a stride of `1 << 64`, a Python int; daso3 holds it at `2**63 - 1`. The window reads the same sample either way, but the run's `stride` and the coordinate's `data_id` differ. A float grid's slice is held the same way: `get_coord(start=0.1, step=0.1, shape=(10,))[::1 << 62][::4]` holds one sample in both, whose `values` daso3 reads (`[0.1]`) where dascore's raise OverflowError. So is an exact grid's step past an i128: `get_coord(start=0, step=1, shape=(2,))[::1 << 62][::1 << 62][::16]` has the step `2**128` in dascore, whose `values` raise OverflowError, and `2**127 - 1` in daso3, which reads its one label.
+A stored window's stride is an i64. Stepping a one-sample window of stride `1 << 62` by four gives dascore's `Labels` a stride of `1 << 64`, a Python int; dasrust holds it at `2**63 - 1`. The window reads the same sample either way, but the run's `stride` and the coordinate's `data_id` differ. A float grid's slice is held the same way: `get_coord(start=0.1, step=0.1, shape=(10,))[::1 << 62][::4]` holds one sample in both, whose `values` dasrust reads (`[0.1]`) where dascore's raise OverflowError. So is an exact grid's step past an i128: `get_coord(start=0, step=1, shape=(2,))[::1 << 62][::1 << 62][::16]` has the step `2**128` in dascore, whose `values` raise OverflowError, and `2**127 - 1` in dasrust, which reads its one label.
 
 Tests: `tests/core/test_label_and_glob_fixes.py::TestWindows::test_a_stride_past_an_i64_is_held_at_its_limit`, `tests/core/test_coord_fixes.py::TestFloatSliceStride`, `::TestExactSliceStep`.
 
 ### A sample count past an i128 is refused
 
-dascore counts `get_sample_count`'s samples with Python's unbounded integers, so a value of `2.0**133` samples on a grid of step one counts them all. daso3 counts in an i128 and raises OverflowError for a count an i128 cannot hold, on an integer grid and a float one, in place of the count or of the ParameterError `enforce_lt_coord=True` raises (R2b, for the lead to confirm).
+dascore counts `get_sample_count`'s samples with Python's unbounded integers, so a value of `2.0**133` samples on a grid of step one counts them all. dasrust counts in an i128 and raises OverflowError for a count an i128 cannot hold, on an integer grid and a float one, in place of the count or of the ParameterError `enforce_lt_coord=True` raises (R2b, for the lead to confirm).
 
 Test: `tests/core/test_coord_fixes.py::TestRefusedNotWrapped::test_sample_count_past_an_i128`.
 
@@ -65,13 +65,13 @@ Test: `tests/core/test_deviations.py::TestGlobs`.
 
 ### float16, float128, complex and void coordinates hold values only
 
-A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("daso3 coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("daso3 cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing daso3's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A float16 or float128 piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([0, 1, 2, 4], dtype="float16"))[:3]` has the step `1` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
+A float16, float128, complex or void coordinate holds its values and id; selecting on one, or computing with it (`min`, `sort`, `snap`, its summary, so a spool's contents of a patch holding one), raises NotImplementedError ("dasrust coordinates of dtype complex128 support values, indexing, equality and ids only"), and a float128 number given to `get_coord` raises TypeError ("dasrust cannot compute with float128 scalars"). Its slices, and its takes and masks of two or more positions, none repeated, are dascore's; an integer index, a take or mask of one position, or a take repeating one (`coord[0]`, `coord[[0]]`, `coord[[0, 0]]`) raises NotImplementedError too, where dascore's gives the label or the coordinate. Equality is dascore's: float16, float128 and complex coordinates compare, and void ones raise TypeError in both. dascore builds a void coordinate of one label only (two or more are refused in both), so slices are the only indexing dasrust's takes; its `sort` and `select` work there and raise here, and a take repeating its label raises TypeError there. A float16 or float128 piece taken by position keeps its labels, where dascore's is a grid wherever the labels taken are evenly spaced: `get_coord(data=np.array([0, 1, 2, 4], dtype="float16"))[:3]` has the step `1` there and none here, so the pieces' ids differ. dascore computes with float16, float128 and complex labels (Derrick: out of scope, 2026-11-26 for float16 and float128, 2026-11-29 for complex and void).
 
 Tests: `tests/core/test_xarray_and_indexer.py::TestLogged::test_opaque_coordinates_hold_values_only` (`[float16]`, `[void]`), `::test_float128_scalars_refused`, `::test_complex_coordinates_hold_values_only`, `::test_evenly_spaced_pieces_keep_their_labels`.
 
 ### Labels of a structured dtype are refused
 
-dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, takes by position, equality, id, summary, repr and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max` and `snap`, and a `select` of bounds, raise numpy's UFuncTypeError, and a spool's contents of such a patch raise TypeError ("data type ... not understood"). daso3 refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("daso3 coordinates do not hold record arrays.") (Derrick, 2026-11-29).
+dascore holds labels of a structured dtype (`np.array([(3, 4.0), (1, 2.0)], dtype=[("a", "i4"), ("b", "f8")])`) in a coordinate, a manager and a patch: their values, slices, takes by position, equality, id, summary, repr and `sort`, a `select` of open bounds, and a selection along the dimension they ride; their `min`, `max` and `snap`, and a `select` of bounds, raise numpy's UFuncTypeError, and a spool's contents of such a patch raise TypeError ("data type ... not understood"). dasrust refuses them wherever they are given (`get_coord`, a manager, a patch) with TypeError ("dasrust coordinates do not hold record arrays.") (Derrick, 2026-11-29).
 
 Test: `tests/core/test_deviations.py::TestRecordLabels`.
 
@@ -83,19 +83,19 @@ Test: `tests/core/test_xarray_and_indexer.py::TestDatetimeEnds`.
 
 ### A grid's Python-int step past u64 is refused in other words
 
-`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where daso3's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in daso3 (R2b).
+`get_coord(start=0, step=1 << 64, shape=(2,))` raises ValidationError in both, dascore's saying the grid "exceeds the object range" (numpy's dtype for an int past u64) where dasrust's says "the int64 range". A grid of one sample (`shape=(1,)`) builds in both; its `values`, `min` and `max` raise OverflowError in dascore ("Python int too large to convert to C long") and are its one label, `0`, in dasrust (R2b).
 
 Tests: `tests/core/test_deviations.py::TestStepPastU64`.
 
 ### uint64 labels past an int64 are held as a grid
 
-`get_coord(data=np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64"))` holds its labels in dascore, with no step (not `evenly_sampled`), and is an exact grid of step 2 in daso3, whose `data_id` is the one dascore gives the grid of the same start, step and length (`get_coord(start=np.uint64(2**63 + 2), step=np.uint64(2), shape=(3,))`), not its labels' id. Their values, selections and `get_next_index` agree. One quirk of dascore's labels is not followed: descending labels at the top of uint64 (`[2**64 - 1, 2**64 - 2, 2**64 - 3]`) selected from `2**64` (`select((2**64, None))`) give all three in dascore and none in daso3, as ascending ones give none in both (Derrick, 2026-11-29).
+`get_coord(data=np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64"))` holds its labels in dascore, with no step (not `evenly_sampled`), and is an exact grid of step 2 in dasrust, whose `data_id` is the one dascore gives the grid of the same start, step and length (`get_coord(start=np.uint64(2**63 + 2), step=np.uint64(2), shape=(3,))`), not its labels' id. Their values, selections and `get_next_index` agree. One quirk of dascore's labels is not followed: descending labels at the top of uint64 (`[2**64 - 1, 2**64 - 2, 2**64 - 3]`) selected from `2**64` (`select((2**64, None))`) give all three in dascore and none in dasrust, as ascending ones give none in both (Derrick, 2026-11-29).
 
 Tests: `tests/core/test_deviations.py::TestUnsignedPastInt64`, `tests/core/test_coord_value_fixes.py::TestCoords::test_unsigned_labels_past_an_i64`.
 
 ### Cell edges and float bounds past the 64-bit integers
 
-Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and `x + 20`, `update(x=np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64))`) are an object array in dascore, which numpy makes of Python ints past both 64-bit types; daso3 holds no labels past uint64 and raises OverflowError ("Python int too large to convert to C long"). Edges moved wholly past int64 (`x = [2**63 - 100, 2**63 - 90, 2**63 - 80]`, edges `x - 1` and `x + 1`, moved by 200 as uint64) hold the same uint64 values in both, whose `min()` is numpy's `ulonglong` scalar in dascore and its `uint64` in daso3, two names numpy keeps apart for the one 64-bit unsigned type. numpy casts a float of 2**64 or more, or +inf, to uint64 as 0 on x86, warning; daso3 casts it as 2**63 and compares bounds with labels exactly, so `get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select((2e19, None))` keeps all three labels in dascore and none in daso3. A grid built back from its stop whose terms pass an i128 (`get_coord(stop=np.datetime64(0, "ns"), step=Fraction(2**120, 3), shape=(2,))`) is refused in both: by dascore's validator ("A grid of 2 samples ... exceeds the datetime64[ns] range."), and with OverflowError by daso3, which counts its terms in an i128; a grid built from its start is refused in dascore's words.
+Cell edges moved with their labels past uint64 (`x = [0, 5]`, edges `x - 1` and `x + 20`, `update(x=np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64))`) are an object array in dascore, which numpy makes of Python ints past both 64-bit types; dasrust holds no labels past uint64 and raises OverflowError ("Python int too large to convert to C long"). Edges moved wholly past int64 (`x = [2**63 - 100, 2**63 - 90, 2**63 - 80]`, edges `x - 1` and `x + 1`, moved by 200 as uint64) hold the same uint64 values in both, whose `min()` is numpy's `ulonglong` scalar in dascore and its `uint64` in dasrust, two names numpy keeps apart for the one 64-bit unsigned type. numpy casts a float of 2**64 or more, or +inf, to uint64 as 0 on x86, warning; dasrust casts it as 2**63 and compares bounds with labels exactly, so `get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select((2e19, None))` keeps all three labels in dascore and none in dasrust. A grid built back from its stop whose terms pass an i128 (`get_coord(stop=np.datetime64(0, "ns"), step=Fraction(2**120, 3), shape=(2,))`) is refused in both: by dascore's validator ("A grid of 2 samples ... exceeds the datetime64[ns] range."), and with OverflowError by dasrust, which counts its terms in an i128; a grid built from its start is refused in dascore's words.
 
 Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
@@ -103,25 +103,25 @@ Tests: `tests/core/test_deviations.py::TestPast64Bits`.
 
 ### A blank's `Fraction` step survives the manager
 
-A manager reads each coordinate it is given again, and dascore does so for a blank through `model_dump`, which writes a `Fraction` step as text: `get_coord(step=Fraction(1, 1024), shape=(101,))` comes out of `get_coord_manager` with the step `'1/1024'`, a string, and an id hashed from it. daso3 keeps the `Fraction`.
+A manager reads each coordinate it is given again, and dascore does so for a blank through `model_dump`, which writes a `Fraction` step as text: `get_coord(step=Fraction(1, 1024), shape=(101,))` comes out of `get_coord_manager` with the step `'1/1024'`, a string, and an id hashed from it. dasrust keeps the `Fraction`.
 
 Test: `tests/core/test_deviations.py::TestManager::test_blank_keeps_its_fraction_step`.
 
 ### A blank's step of a pair of Fractions is held as their quotient
 
-`get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). daso3 holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (Derrick, 2026-11-29).
+`get_coord(step=(Fraction(1, 2), Fraction(1, 4)), shape=(3,))` keeps the pair as its step in dascore, dumped as `('1/2', '1/4')`, with no id (`data_id` raises ParameterError, "hash_array does not support object arrays."), and a manager given it reads the dumped text back and raises TypeError ("both arguments should be Rational instances"). dasrust holds their quotient, `Fraction(2, 1)`, dumped as `'2'`, with the id dascore gives `get_coord(step=Fraction(2), shape=(3,))`. So it holds a pair of ints past an i128 (`(2**128, 2**128)` as `Fraction(1, 1)`), which dascore keeps, with no id. A pair of ints within an i128 (`(1, 2)`) is the pair in both, and a coordinate with values takes any pair's quotient in both (Derrick, 2026-11-29).
 
 Test: `tests/core/test_deviations.py::TestManager::test_blank_holds_a_pair_step_as_its_quotient`.
 
 ### An unknown private name says so
 
-`cm._x` for a name the manager does not hold raises `AttributeError` with "dascore private `_x` is not provided by daso3" where dascore's names the coordinates it holds, so a dascore path reaching a private name daso3 lacks says which. A private coordinate the manager holds is returned, as in dascore.
+`cm._x` for a name the manager does not hold raises `AttributeError` with "dascore private `_x` is not provided by dasrust" where dascore's names the coordinates it holds, so a dascore path reaching a private name dasrust lacks says which. A private coordinate the manager holds is returned, as in dascore.
 
 Test: `tests/core/test_deviations.py::TestManager::test_unknown_private_says_so`.
 
 ### `merge_coord_managers` merges into dascore's managers
 
-dascore's `dascore.utils.coordmanager.merge_coord_managers` builds dascore's manager and coordinates from daso3's; daso3 does not wrap it (Derrick, 2026-11-26: out of scope).
+dascore's `dascore.utils.coordmanager.merge_coord_managers` builds dascore's manager and coordinates from dasrust's; dasrust does not wrap it (Derrick, 2026-11-26: out of scope).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_merge_coord_managers_is_dascores`.
 
@@ -129,48 +129,48 @@ Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_merge_coord_manag
 
 ### A patch never equals another library's
 
-A daso3 patch's `equals` given a dascore one is False whatever they hold, since dascore's `Patch.equals` asks the other to be of the patch's own class, and `==` either way asks the daso3 patch first, as a subclass's; only a dascore patch's `equals` given a daso3 one holding the same is True, since managers compare across libraries (#1755). A dascore reader's own output is dascore's patch, so dascore's tests comparing it with a daso3 patch fail under the swap (Derrick, 2026-11-26: a swap artefact).
+A dasrust patch's `equals` given a dascore one is False whatever they hold, since dascore's `Patch.equals` asks the other to be of the patch's own class, and `==` either way asks the dasrust patch first, as a subclass's; only a dascore patch's `equals` given a dasrust one holding the same is True, since managers compare across libraries (#1755). A dascore reader's own output is dascore's patch, so dascore's tests comparing it with a dasrust patch fail under the swap (Derrick, 2026-11-26: a swap artefact).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_equals_across_libraries`.
 
-### A patch function hands daso3's spool back as it is
+### A patch function hands dasrust's spool back as it is
 
-A function made with `patch_function` (dascore's, which daso3 forwards) that returns a daso3 spool hands that spool back as it is, its members keeping the ids they were made with, where dascore stamps each member of a spool of its own with an id derived from the input's, the call's and its position. dascore keeps another package's spool as it is (#1755), and daso3 leaves the decorator dascore's (Derrick, 2026-11-26).
+A function made with `patch_function` (dascore's, which dasrust forwards) that returns a dasrust spool hands that spool back as it is, its members keeping the ids they were made with, where dascore stamps each member of a spool of its own with an id derived from the input's, the call's and its position. dascore keeps another package's spool as it is (#1755), and dasrust leaves the decorator dascore's (Derrick, 2026-11-26).
 
-Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_hands_daso3s_spool_back`.
+Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_function_hands_dasrusts_spool_back`.
 
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure
 
-Where dascore fails through Python or numpy rather than on purpose, daso3 fails the same way but not in the same words. An `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError` or `MemoryError` (numpy's ufunc refusals are `TypeError`s, its refused allocations `MemoryError`s) is raised as that builtin class with daso3's own message. numpy's `RuntimeWarning`s (overflow in scalar arithmetic, all-NaN slices) are not issued. A pydantic `ValidationError` holds dascore's error under dascore's title but shows none of the constructor's input. The boundary comparator counts these differences in its ledger instead of failing on them; dascore's own exceptions and warnings still match exactly.
+Where dascore fails through Python or numpy rather than on purpose, dasrust fails the same way but not in the same words. An `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError` or `MemoryError` (numpy's ufunc refusals are `TypeError`s, its refused allocations `MemoryError`s) is raised as that builtin class with dasrust's own message. numpy's `RuntimeWarning`s (overflow in scalar arithmetic, all-NaN slices) are not issued. A pydantic `ValidationError` holds dascore's error under dascore's title but shows none of the constructor's input. The boundary comparator counts these differences in its ledger instead of failing on them; dascore's own exceptions and warnings still match exactly.
 
 Test: `tests/core/test_deviations.py::TestIncidental`.
 
 ### Integer overflow raises
 
-numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. daso3 raises OverflowError instead ("add overflows int8; daso3.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both, wrapping or not. `with daso3.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `daso3.set_integer_wrapping(True)` sets it for the process (Derrick, 2026-11-23). The boundary comparator runs a call daso3 refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
+numpy wraps integer arithmetic past its type, silently on arrays and with a RuntimeWarning on scalars, and dascore computes on the wrapped values. dasrust raises OverflowError instead ("add overflows int8; dasrust.integer_wrapping() wraps it as numpy does") wherever it computes on numbers as numpy would: a coordinate's start, stop and step, the spacings it infers its grid from (`np.diff` of its labels), its labels shifted by `update`, relative selections, and durations scaled by floats past int64 (which numpy makes NaT). Times added, subtracted or multiplied by integers past int64 raise numpy's own OverflowError ("Overflow in datetime64 + timedelta64 addition") in both, wrapping or not. `with dasrust.integer_wrapping(): ...` restores numpy's wrapping for a block of code, the way to opt out; `dasrust.set_integer_wrapping(True)` sets it for the process (Derrick, 2026-11-23). The boundary comparator runs a call dasrust refused this way again inside the opt-out, and compares that with dascore's outcome, counting the refusal in its ledger.
 
 Test: `tests/core/test_deviations.py::TestIntegerOverflow`.
 
 ### A native read's warnings repeat under the default filter
 
-A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and daso3, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree. One Python issued is given under the module loaded from its file, so a filter on the module that issued it judges it there; a warning issued under another module's name (`warnings.warn_explicit(module=...)`, or code run from a string) is given under its file's module, or none, and a filter on the name it was issued under misses it.
+A file a kernel reads gives the warnings dascore's reader would, held while it is read and given afterwards: one Python issued from where Python recorded it, into that module's registry; the SEG-Y kernel's date warning from the line of dascore's `_get_time_from_header` that issues it; a snap warning from the first frame outside dascore and dasrust, where dascore gives its own from the first frame outside dascore (which, for a spool made through its `singledispatch`, is a frame of `functools`). A warning dascore issues through a helper with a `stacklevel` is recorded at the frame that called into the engine, so a filter on dascore's module misses it there. The warnings are held under `catch_warnings`, and each change to the filters makes Python forget what every registry holds, so under the default filter a repeat that dascore's registry would hold back is shown again: nine reads, scans and spool loads of one undated SEG-Y file give its warning 12 times, dascore 5 times. Catching them without changing the filters (at `warnings._showwarnmsg`) would keep the registries, but is not safe across threads or under a `catch_warnings` nested in the held call (the lead, 2026-11-28: keep this logged). Under "always", "error" and "ignore" they agree. One Python issued is given under the module loaded from its file, so a filter on the module that issued it judges it there; a warning issued under another module's name (`warnings.warn_explicit(module=...)`, or code run from a string) is given under its file's module, or none, and a filter on the name it was issued under misses it.
 
 Tests: `tests/io/test_segy.py::TestWarnings` (`test_where`, `test_snap_where`, `test_repeats`), `tests/core/test_thread_and_warning_fixes.py::test_a_module_filter_on_a_held_warning`.
 
-### A call dascore fails inside numpy or Python is answered or refused daso3's way
+### A call dascore fails inside numpy or Python is answered or refused dasrust's way
 
-Some calls fail in dascore inside a Python or numpy operation on a value dascore does not check, with an error of another class than daso3's; the comparator's incidental tier, which matches by class, does not cover them. daso3 answers them or refuses them with its own refusal:
+Some calls fail in dascore inside a Python or numpy operation on a value dascore does not check, with an error of another class than dasrust's; the comparator's incidental tier, which matches by class, does not cover them. dasrust answers them or refuses them with its own refusal:
 
-- text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; daso3 returns the manager;
-- a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; daso3 returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
+- text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; dasrust returns the manager;
+- a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; dasrust returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
 - two halves of a text `distance` concatenated (`concatenate(distance=None)`): the same ValueError in dascore; one patch here, as both give for a text dimension named otherwise (`channel`);
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
-- a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which daso3 runs first.
+- a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which dasrust runs first.
 
-Failing as dascore does would mean failing inside daso3's own code where it has no such operation.
+Failing as dascore does would mean failing inside dasrust's own code where it has no such operation.
 
 Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/test_kernel_corners.py::TestLazyRefusals::test_negative_shapes`.
 
@@ -178,25 +178,25 @@ Tests: `tests/core/test_deviations.py::TestInternalRefusals`, `tests/test_kernel
 
 ### An empty duration range fails as its numbers do
 
-A spool of durations selected by text bounds holding no sample (`select(time=("10 seconds", "20 seconds"))`) has no members in either library, and listing it or its contents raises: dascore's TimeOverflowError (its `_convert_times` reads the emptied frame's bounds as datetimes), daso3's TypeError, which dascore itself raises for `timedelta64` bounds. Left raising (lead, H1d).
+A spool of durations selected by text bounds holding no sample (`select(time=("10 seconds", "20 seconds"))`) has no members in either library, and listing it or its contents raises: dascore's TimeOverflowError (its `_convert_times` reads the emptied frame's bounds as datetimes), dasrust's TypeError, which dascore itself raises for `timedelta64` bounds. Left raising (lead, H1d).
 
 Test: `tests/core/test_deviations.py::TestLeftAsTheyAre::test_empty_duration_range`.
 
 ### Envelopes present as float64 after a relative selection
 
-Where every row holds a coordinate as float32, dascore's frame presents its `_min` and `_max` columns as float32 after a relative selection, its per-group float32 arithmetic concatenated back. daso3 resolves the window in float32 as dascore does and presents the values as float64, as after every other selection.
+Where every row holds a coordinate as float32, dascore's frame presents its `_min` and `_max` columns as float32 after a relative selection, its per-group float32 arithmetic concatenated back. dasrust resolves the window in float32 as dascore does and presents the values as float64, as after every other selection.
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_float32_envelopes_present_as_float64`.
 
 ### A plan row's sample range at an integer dtype's edge restates
 
-A sample range on a plan's rows is restated as values on the row's untrimmed coordinate. Where that coordinate's last label is its dtype's largest, dascore rebuilds it with a stop one step past, which wraps, and raises `CoordError` ("Sign of step must match sign of stop - start"); daso3 rebuilds it without the overflow and selects the samples.
+A sample range on a plan's rows is restated as values on the row's untrimmed coordinate. Where that coordinate's last label is its dtype's largest, dascore rebuilds it with a stop one step past, which wraps, and raises `CoordError` ("Sign of step must match sign of stop - start"); dasrust rebuilds it without the overflow and selects the samples.
 
 Test: `tests/core/test_deviations.py::TestPlanSamples`.
 
 ### A non-integer sample range raises when a patch loads
 
-`select(x=(0.5, 2), samples=True)` raises `ParameterError` when a patch loads, in both. Followed by a relative selection of the same coordinate, dascore raises it already at `len` and `get_contents`, where its replay reselects the coordinate; daso3 raises it at load.
+`select(x=(0.5, 2), samples=True)` raises `ParameterError` when a patch loads, in both. Followed by a relative selection of the same coordinate, dascore raises it already at `len` and `get_contents`, where its replay reselects the coordinate; dasrust raises it at load.
 
 Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_error_at_load`.
 
@@ -204,59 +204,59 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 
 ### Re-planned members load as the plain path loads them
 
-A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); daso3 selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave out re-plans along durations of a plan stating its units, a concatenation or a chunk by a quantity (`_plan_accident`).
+A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); dasrust selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave out re-plans along durations of a plan stating its units, a concatenation or a chunk by a quantity (`_plan_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
 
 ### A chunk along a distance a snap turned around states its windows alike
 
-`snap_coords` turning a descending distance around restates the row's coordinate as it loads, while the distance envelope the row caches stays the descending one, in both (dascore's `write_sources` restates only the time envelope; daso3 follows it). A later chunk along distance by a length in other units then states an end differently: in spool chain 190 dascore states two windows over the same 10 to 12 ft as ending at 3.6575999999999995 and 3.657600000000001 m, daso3 both at 3.6575999999999995. The data and coordinates the outputs load agree. Where dascore's planner takes the other spelling is not traced; the spool chains leave such steps out.
+`snap_coords` turning a descending distance around restates the row's coordinate as it loads, while the distance envelope the row caches stays the descending one, in both (dascore's `write_sources` restates only the time envelope; dasrust follows it). A later chunk along distance by a length in other units then states an end differently: in spool chain 190 dascore states two windows over the same 10 to 12 ft as ending at 3.6575999999999995 and 3.657600000000001 m, dasrust both at 3.6575999999999995. The data and coordinates the outputs load agree. Where dascore's planner takes the other spelling is not traced; the spool chains leave such steps out.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_distance_a_snap_turned_around`.
 
 ### A fill of a fill loads
 
-dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). daso3's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.
+dascore's `Spool.fill_gaps` of a spool `fill_gaps` already made (`spool.fill_gaps(time=0.5).fill_gaps("time")`) plans the second fill over the first's outputs but loads them through the first fill's parent, which knows no `plan://` path, so every patch raises (`ValueError: Unsupported filesystem: 'plan'` in memory, `UnknownFiberFormatError` for a directory). dasrust's loads them through the first fill, so the second fill joins its outputs as it would join any patches. Following dascore would mean breaking a load that works.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_of_a_fill`.
 
 ### A view of a fill over times of several kinds loads
 
-A fill of a spool holding times of several kinds (a union of patches timed in numbers and in durations, say) plans each kind apart, in both. A view trimming one of its outputs (`select(time=...)`) loads, in dascore, only the members within half a step of the view, finding that step in a column of the fill's members that holds the other kind's durations too, which raises `TypeError: bad operand type for abs(): 'NaTType'`. daso3 reads each member's own step and loads the view. The spool chains leave out fills of such spools (`_fill_accident`).
+A fill of a spool holding times of several kinds (a union of patches timed in numbers and in durations, say) plans each kind apart, in both. A view trimming one of its outputs (`select(time=...)`) loads, in dascore, only the members within half a step of the view, finding that step in a column of the fill's members that holds the other kind's durations too, which raises `TypeError: bad operand type for abs(): 'NaTType'`. dasrust reads each member's own step and loads the view. The spool chains leave out fills of such spools (`_fill_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_fill_over_kinds`.
 
 ### Explicit windows' pieces are planned once
 
-dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. daso3 plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which daso3's plans have nowhere else.
+dascore's `select` with explicit windows plans its pieces whenever they are first asked for after the source catalog changed, and anew for each view of them (a selection, a sort, a position): a spool of a directory updated after the `select` shows pieces of the new files too, and each view's `source_path` names a plan of its own. dasrust plans the pieces as `select` is called, as it plans a fill, keeping any failure until they are first asked for: an update after the `select` is not seen, and views share the pieces' plan. Following dascore would mean a plan source that re-plans on every change of its parent, which dasrust's plans have nowhere else.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_pieces_planned_once`. The spool chains leave out views of pieces (`_windows_accident`).
 
 ### Plans over explicit windows' pieces use their rows' runs and sizes
 
-dascore's pieces keep neither the runs nor the private data sizes of the rows they were cut from, so a plan (chunk, concatenate, fill) or a gap or coverage report over them works from what it reads anew: it reads the labels of a coordinate with holes or no step from the pieces' sources (warning, for files, that planning read them), numbers the windows falling in a hole before leaving them out, finds no sampling interval for a chunk by data size where a patch states no step (`ChunkError`, though a chunk of the patches themselves plans), and states no size for an output of one whole piece. daso3 plans over pieces as over any other plan's outputs, from the runs and sizes of the rows they were cut from. The spool chains leave out plans and reports over pieces, or over a plan of them, along a coordinate with holes, or with no step in a directory, and chunks by data size (`_windows_accident`); they compare the rest. `tests/core/test_explicit_windows.py` compares chunks over pieces of gridded patches.
+dascore's pieces keep neither the runs nor the private data sizes of the rows they were cut from, so a plan (chunk, concatenate, fill) or a gap or coverage report over them works from what it reads anew: it reads the labels of a coordinate with holes or no step from the pieces' sources (warning, for files, that planning read them), numbers the windows falling in a hole before leaving them out, finds no sampling interval for a chunk by data size where a patch states no step (`ChunkError`, though a chunk of the patches themselves plans), and states no size for an output of one whole piece. dasrust plans over pieces as over any other plan's outputs, from the runs and sizes of the rows they were cut from. The spool chains leave out plans and reports over pieces, or over a plan of them, along a coordinate with holes, or with no step in a directory, and chunks by data size (`_windows_accident`); they compare the rest. `tests/core/test_explicit_windows.py` compares chunks over pieces of gridded patches.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_size_chunk_of_pieces`.
 
 ### Windows on a coordinate off the dimensions state its units and step
 
-Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut the dimension it rides, in both. dascore's contents of the pieces then leave out the rider's `_units` column, and its `_step` column where no piece states a step, and place its envelope after every other column; daso3's state both, in the coordinate's place, as its other views do. Later views differ the same way: a selection cutting the dimension keeps the rider's envelope in dascore's contents, where daso3 states it unknown, and a chunk refusing to join pieces names the rider's `_min` where daso3 may name its `_step`. The pieces, their data and coordinates agree.
+Windows on a rider (`select(lat=[[3, 5]])`, a coordinate riding `distance`) cut the dimension it rides, in both. dascore's contents of the pieces then leave out the rider's `_units` column, and its `_step` column where no piece states a step, and place its envelope after every other column; dasrust's state both, in the coordinate's place, as its other views do. Later views differ the same way: a selection cutting the dimension keeps the rider's envelope in dascore's contents, where dasrust states it unknown, and a chunk refusing to join pieces names the rider's `_min` where dasrust may name its `_step`. The pieces, their data and coordinates agree.
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_windows_on_a_rider`.
 
 ### A split by a group named as cut's labels types it as cut does
 
-`expand_by` of a label group named `window`, `annotation` or `feature_id` stamps its values under the names `cut` stamps, and daso3 types those as cut's labels when a patch loads and in the contents: a fractional value loads as a whole number, and a text or fractional value (an integer one for `feature_id`) fails building the contents, where dascore keeps each value as the group holds it. Telling the two apart needs each stamp's provenance carried through plans, loads and pickles, and a group so named is unlikely in an inventory.
+`expand_by` of a label group named `window`, `annotation` or `feature_id` stamps its values under the names `cut` stamps, and dasrust types those as cut's labels when a patch loads and in the contents: a fractional value loads as a whole number, and a text or fractional value (an integer one for `feature_id`) fails building the contents, where dascore keeps each value as the group holds it. Telling the two apart needs each stamp's provenance carried through plans, loads and pickles, and a group so named is unlikely in an inventory.
 
 Test: `tests/core/test_deviations.py::TestCutLabelNames`.
 
 ### A live plan whose index file is replaced refuses to list its patches
 
-A plan of uncut members reads its merges' riders from the index when its patches are listed. If the index file is overwritten after the plan is made, daso3 raises `InvalidIndexError` there, where dascore loads from the rows it planned with. Keeping the planned rows' columns instead would grow each member's record, against the member-memory budget (`docs/plan.md` Measures), for a case dascore's suite doesn't reach: DAS files are written once, and an index replaced under a live plan is rarer still. Not pinned by a test.
+A plan of uncut members reads its merges' riders from the index when its patches are listed. If the index file is overwritten after the plan is made, dasrust raises `InvalidIndexError` there, where dascore loads from the rows it planned with. Keeping the planned rows' columns instead would grow each member's record, against the member-memory budget (`docs/plan.md` Measures), for a case dascore's suite doesn't reach: DAS files are written once, and an index replaced under a live plan is rarer still. Not pinned by a test.
 
 ### A re-chunked selection converts to xarray
 
-`spool_to_xarray` of a chunk along its dimension made after a sample or relative selection, or of a sample selection of a chunk that snapped its members, builds the tree where dascore refuses with PatchConversionError: dascore re-plans the chunk from its source rows and would lose the selection, while daso3's tree is made from the outputs its `chunk` merges. Each segment holds the values and coordinates loading the chunk gives, in both libraries (lead, H2; checked for memory and DASDAE spools, on and off the dimension, whole and windowed, relative, and snapped).
+`spool_to_xarray` of a chunk along its dimension made after a sample or relative selection, or of a sample selection of a chunk that snapped its members, builds the tree where dascore refuses with PatchConversionError: dascore re-plans the chunk from its source rows and would lose the selection, while dasrust's tree is made from the outputs its `chunk` merges. Each segment holds the values and coordinates loading the chunk gives, in both libraries (lead, H2; checked for memory and DASDAE spools, on and off the dimension, whole and windowed, relative, and snapped).
 
 Swapped: `tests/test_xarray/test_xr_spool.py::TestTreeMatchesChunk::test_rechunked_sample_selection_refused`, `::test_rechunked_relative_selection_refused`, `::test_selection_of_a_snapped_chunk_refused`.
 
@@ -268,25 +268,25 @@ Tests: `tests/core/test_xarray_and_indexer.py::TestSpoolToXarray::test_memory` (
 
 ### A chunk plan's outputs hold dascore's public columns
 
-`Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which daso3's relation does not hold in that form. The members hold dascore's columns but `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1).
+`Spool.chunk_plan(...).outputs` states the envelope and step along the dimension, the columns each output carries (as objects, a missing value null) and `output_id`, as dascore's do. dascore's also hold its relation's private columns (`_{dim}_def_key`, `_{dim}_grid`, `_{dim}_coord_dtype`, `_{dim}_units`, `_dtype`, `_{dim}_stretch`), its catalog's internals, which dasrust's relation does not hold in that form. The members hold dascore's columns but `_{dim}_source_envelope`, which dascore states for a member cut from its row's runs (CP1).
 
 Test: `tests/core/test_chunk_plan.py::TestEdges::test_public_columns`.
 
 ### A rider a drop removed states no step
 
-Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either; dascore's contents of them drop `lat_min` and `lat_max` but keep `lat_step`, the first patch's step, so they describe a coordinate no patch holds. daso3's contents state no `lat` column.
+Patches merged with `conflict="drop"` whose rider differs (two time halves of the example patch, `lat` on `distance` of other values in each) hold no `lat` in either; dascore's contents of them drop `lat_min` and `lat_max` but keep `lat_step`, the first patch's step, so they describe a coordinate no patch holds. dasrust's contents state no `lat` column.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_dropped_rider_states_no_step`.
 
 ### A duration attr the merged patches keep is in their contents
 
-Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. daso3's contents state it, as they do before the chunk.
+Patches sharing an attr of a duration (`span=np.timedelta64(1, "s")`) merge with it in both, and a spool of them states it in its contents; dascore's contents of the chunked spool leave its column out, so a `select(span=...)` there is refused as naming no attribute. dasrust's contents state it, as they do before the chunk.
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_a_shared_duration_attr_is_stated`.
 
 ### Windows past an uneven run end a tick short of the next window
 
-Windows of a patch whose time holds a hole and an uneven run after it (samples 0 to 100 and 200 to 300 of the example patch, the second piece's second label a third of a step on, concatenated, then `chunk(time=0.1)`) agree as patches. Their contents do not: from the window holding the moved label on, daso3's state no step for any window and end the next three a nanosecond before the next window's start (0.899999999 s, 0.999999999 s and 1.099999999 s past the start), where dascore's state no step for the window holding the moved label alone, 4 ms for the windows after it, and end each at its last label (0.896 s, 0.996 s and 1.096 s).
+Windows of a patch whose time holds a hole and an uneven run after it (samples 0 to 100 and 200 to 300 of the example patch, the second piece's second label a third of a step on, concatenated, then `chunk(time=0.1)`) agree as patches. Their contents do not: from the window holding the moved label on, dasrust's state no step for any window and end the next three a nanosecond before the next window's start (0.899999999 s, 0.999999999 s and 1.099999999 s past the start), where dascore's state no step for the window holding the moved label alone, 4 ms for the windows after it, and end each at its last label (0.896 s, 0.996 s and 1.096 s).
 
 Test: `tests/core/test_deviations.py::TestPlanContents::test_windows_after_an_uneven_run`.
 
@@ -306,39 +306,39 @@ Test: `tests/io/test_rows.py::TestRewrittenInPlace`.
 
 ### A file changed since its metadata were read refuses the read
 
-A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, daso3's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does. Building an xarray tree does not measure the files first, as dascore's `spool_to_xarray` does to refuse a changed one with PatchConversionError: DAS files are written once, and the read refuses one that changed (lead, H2; swapped `TestToXarrayReadArray::test_a_changed_local_file_is_refused` and its four siblings).
+A stored source states the `(mtime_ns, size_bytes)` its metadata were read under. When the file no longer has them, dasrust's `LazyArray` raises `PatchError`, saying the file changed after the patch was read from it, where dascore's reads the file as it is now (falling back from stored offsets to the reader). The patch no longer describes the file, so reading it again is the caller's call. A spool's member falls back as dascore's does. Building an xarray tree does not measure the files first, as dascore's `spool_to_xarray` does to refuse a changed one with PatchConversionError: DAS files are written once, and the read refuses one that changed (lead, H2; swapped `TestToXarrayReadArray::test_a_changed_local_file_is_refused` and its four siblings).
 
 Tests: `tests/lazy/test_deviations.py::TestChangedFile::test_refused_where_dascore_reads_it_again`; a DASDAE row, now that dascore's reader states its offsets, `tests/lazy/test_fill.py::TestOffsets::test_rewritten_dasdae_file_is_refused`.
 
 ### A spool's rows read their data when asked
 
-On the engine's read path, a spool's row is a patch whose data are a lazy array, read when its data are asked for. dascore's spool reads each row's data as it hands the patch out, unless it reads lazily (`set_backend("lazy")`), so a file whose stored data the coordinates do not shape (an H5Simple file whose `dims` attr names them the other way round) raises `InvalidFiberIOError` at `list(spool)` in dascore and at `patch.data` in daso3, with the message dascore gives when it reads lazily. Fresh reads under a foreign lazy backend use dascore's lazy array and its read timing.
+On the engine's read path, a spool's row is a patch whose data are a lazy array, read when its data are asked for. dascore's spool reads each row's data as it hands the patch out, unless it reads lazily (`set_backend("lazy")`), so a file whose stored data the coordinates do not shape (an H5Simple file whose `dims` attr names them the other way round) raises `InvalidFiberIOError` at `list(spool)` in dascore and at `patch.data` in dasrust, with the message dascore gives when it reads lazily. Fresh reads under a foreign lazy backend use dascore's lazy array and its read timing.
 
 Test: `tests/lazy/test_deviations.py::TestRowsReadLazily`.
 
 ### An engine lazy array computes when an operation asks
 
-A patch already holding the engine's lazy array keeps that array when `Patch.set_backend("lazy")` or `"lazy[X]"` selects a backend computing elsewhere. An operation that computes data (`abs`, `pass_filter`, `mean`) reads it and gives a patch in memory of the backend computed on, where dascore's own lazy array records the step or refuses an unsupported operation with `LazyOperationError` unless `numpy_fallback` allows the read. A spool of these existing patches also reads them for `stack` and a fill across a gap; windows stay lazy; a fill with no gap keeps the engine lazy-array object but reads its cache. Its `data` returns the values, read once, while the engine's lazy array stays in `_data`. This includes engine arrays made from memory. Fresh file reads from a spool set to `"lazy"` or `"lazy[X]"` for X other than daso3 instead hold dascore's own lazy array: processing records steps and loading hands each supported run to X's `run_chain`.
+A patch already holding the engine's lazy array keeps that array when `Patch.set_backend("lazy")` or `"lazy[X]"` selects a backend computing elsewhere. An operation that computes data (`abs`, `pass_filter`, `mean`) reads it and gives a patch in memory of the backend computed on, where dascore's own lazy array records the step or refuses an unsupported operation with `LazyOperationError` unless `numpy_fallback` allows the read. A spool of these existing patches also reads them for `stack` and a fill across a gap; windows stay lazy; a fill with no gap keeps the engine lazy-array object but reads its cache. Its `data` returns the values, read once, while the engine's lazy array stays in `_data`. This includes engine arrays made from memory. Fresh file reads from a spool set to `"lazy"` or `"lazy[X]"` for X other than dasrust instead hold dascore's own lazy array: processing records steps and loading hands each supported run to X's `run_chain`.
 
-A patch already holding a `lazy[daso3]` engine chain, set to a lazy backend computing elsewhere (`"lazy"`, `"lazy[jax]"`), runs its chain then and is a patch in memory of the backend computed on, where dascore's lazy patch keeps its pending steps: the engine's lazy-array conversion holds stored windows, not its chained steps. Setting a file spool's backend before reading its patches does not use this conversion.
+A patch already holding a `lazy[dasrust]` engine chain, set to a lazy backend computing elsewhere (`"lazy"`, `"lazy[jax]"`), runs its chain then and is a patch in memory of the backend computed on, where dascore's lazy patch keeps its pending steps: the engine's lazy-array conversion holds stored windows, not its chained steps. Setting a file spool's backend before reading its patches does not use this conversion.
 
-Tests: existing engine arrays, `tests/lazy/test_deviations.py::TestLazyBackend`, `tests/lazy/test_patch.py::TestPatch::test_lazy_backend_keeps_it`; existing chains, `tests/test_default_backend.py::TestLazyDaso3::test_a_chain_set_to_another_lazy_backend_runs`; fresh file reads, `tests/lazy/test_run_chain.py`.
+Tests: existing engine arrays, `tests/lazy/test_deviations.py::TestLazyBackend`, `tests/lazy/test_patch.py::TestPatch::test_lazy_backend_keeps_it`; existing chains, `tests/test_default_backend.py::TestLazyDasrust::test_a_chain_set_to_another_lazy_backend_runs`; fresh file reads, `tests/lazy/test_run_chain.py`.
 
 ### A lazy array fills once and holds its array read-only
 
-`np.asarray` of daso3's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.
+`np.asarray` of dasrust's `LazyArray` reads the recipe once and returns the same read-only array every time after, where dascore's reads again on every call and returns a new writable array. A patch's data are read-only in dascore already.
 
 Test: `tests/lazy/test_deviations.py::TestCache::test_filled_array_is_held_read_only`.
 
 ### A text recipe of no width reads as numpy allocates it
 
-A recipe of a zero-width text dtype (`U0`) loads as the `U1` array numpy allocates for it in daso3, as it did in dascore before the registered backends. dascore's lazy load now checks the array its backend read against the recipe's dtype, and refuses its own NumPy read with `PatchError` ("read an array of ... dtype <U1 where the stored one has ... <U0").
+A recipe of a zero-width text dtype (`U0`) loads as the `U1` array numpy allocates for it in dasrust, as it did in dascore before the registered backends. dascore's lazy load now checks the array its backend read against the recipe's dtype, and refuses its own NumPy read with `PatchError` ("read an array of ... dtype <U1 where the stored one has ... <U0").
 
 Test: `tests/lazy/test_deviations.py::TestZeroWidthText`.
 
 ### A lazy array pickles as its array
 
-dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). daso3's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
+dascore's `LazyArray` cannot be pickled (its recipe table holds a `mappingproxy`). dasrust's reads its recipe once and pickles the array it holds, which unpickles as a filled `LazyArray`, so a patch carries its data across processes.
 
 Test: `tests/lazy/test_deviations.py::TestPickling::test_pickles_where_dascore_refuses`.
 
@@ -352,7 +352,7 @@ Test: `tests/lazy/test_rows.py::TestRowsChanged`.
 
 ### `PatchCatalog` builds dascore's patches
 
-dascore's `PatchCatalog` (`dascore.io._index.catalog`), which daso3 does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, daso3.Patch)` is false for them; daso3's spool over the same files hands out daso3's (Derrick, 2026-11-26).
+dascore's `PatchCatalog` (`dascore.io._index.catalog`), which dasrust does not implement, hands out dascore's patches, read by dascore's readers, so `isinstance(patch, dasrust.Patch)` is false for them; dasrust's spool over the same files hands out dasrust's (Derrick, 2026-11-26).
 
 Test: `tests/core/test_xarray_and_indexer.py::TestLogged::test_patch_catalog_builds_dascores_patches`.
 
@@ -375,13 +375,13 @@ Test: `tests/io/test_segy.py::TestWarnings::test_update_order`.
 
 ### An update's native warnings come at the next engine call
 
-The warnings daso3's engine raises while it indexes a file natively, such as a coordinate of more segments than `dascore.config.max_index_runs`, are held by the engine and issued at the next call into it, not during the update as dascore issues them. The messages, their categories and their order are dascore's, at one thread or many; only a `catch_warnings` block around the update alone misses them.
+The warnings dasrust's engine raises while it indexes a file natively, such as a coordinate of more segments than `dascore.config.max_index_runs`, are held by the engine and issued at the next call into it, not during the update as dascore issues them. The messages, their categories and their order are dascore's, at one thread or many; only a `catch_warnings` block around the update alone misses them.
 
 Test: `tests/core/test_deviations.py::TestUpdateWarnings`.
 
 ### An update writes its sources 2,000 at a time
 
-An update scans and writes its new and changed sources 2,000 at a time, in the order its walk lists them, so it holds no more than a batch of records; dascore's scans them all, then writes them at once. An update raising partway (`update(paths=["a", "b"], on_error="raise")`, with 2,000 new files in `a` and an unreadable one in `b`) leaves the 2,000 in the index, and the next update scans only the rest, where dascore's leaves none of them. Each batch plans its attrs' units against what earlier batches wrote: with every file in `a` stating a `resolution` of 1 s and one in `b` stating 1 m, daso3 indexes the seconds and skips the metres ("Attr 'resolution' has units 'm' incompatible with the indexed units 's'; skipping these values in the index."), where dascore, planning over the whole update, indexes the metres and skips the seconds. Updates of 2,000 sources or fewer agree, as do units met in separate updates. Matching dascore would mean holding a whole update's records before writing them (Derrick, 2026-11-29).
+An update scans and writes its new and changed sources 2,000 at a time, in the order its walk lists them, so it holds no more than a batch of records; dascore's scans them all, then writes them at once. An update raising partway (`update(paths=["a", "b"], on_error="raise")`, with 2,000 new files in `a` and an unreadable one in `b`) leaves the 2,000 in the index, and the next update scans only the rest, where dascore's leaves none of them. Each batch plans its attrs' units against what earlier batches wrote: with every file in `a` stating a `resolution` of 1 s and one in `b` stating 1 m, dasrust indexes the seconds and skips the metres ("Attr 'resolution' has units 'm' incompatible with the indexed units 's'; skipping these values in the index."), where dascore, planning over the whole update, indexes the metres and skips the seconds. Updates of 2,000 sources or fewer agree, as do units met in separate updates. Matching dascore would mean holding a whole update's records before writing them (Derrick, 2026-11-29).
 
 Test: `tests/core/test_deviations.py::TestUpdateBatches`.
 
@@ -393,15 +393,15 @@ Tests: `tests/core/test_scan_progress.py::TestScanProgress::test_custom_bar`, `:
 
 ### An index of an older version is rebuilt in place
 
-dascore answers an index of another version by deleting the file and making a new one; daso3 rebuilds it in the same file, in one write transaction that checks the version again first. A connection open on the file then reads the rebuilt index, where after dascore's rebuild it goes on reading and writing the deleted file, which shares its journal's path with the new one. Several processes opening the old index at once (the first jobs after an upgrade) no longer delete each other's new files: with four at once, dascore's runs failed with `disk I/O error`, `attempt to write a readonly database` or `No such file or directory` in each of ten tries, and daso3's had in two.
+dascore answers an index of another version by deleting the file and making a new one; dasrust rebuilds it in the same file, in one write transaction that checks the version again first. A connection open on the file then reads the rebuilt index, where after dascore's rebuild it goes on reading and writing the deleted file, which shares its journal's path with the new one. Several processes opening the old index at once (the first jobs after an upgrade) no longer delete each other's new files: with four at once, dascore's runs failed with `disk I/O error`, `attempt to write a readonly database` or `No such file or directory` in each of ten tries, and dasrust's had in two.
 
-The trade is a process of an older version left open on the file, which now finds the rebuilt index under its connection where it used to keep the deleted one. An older dascore reads the rebuilt index as it is (empty until an update) and writes its own rows into it at its next update, under the newer version's number. daso3 checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of DASCore while this one (index version 42) had it open; open the spool again."). The rebuild keeps the first patch row the old index never handed out, so a row an older process's view still holds names no new patch.
+The trade is a process of an older version left open on the file, which now finds the rebuilt index under its connection where it used to keep the deleted one. An older dascore reads the rebuilt index as it is (empty until an update) and writes its own rows into it at its next update, under the newer version's number. dasrust checks the version inside each read and write transaction and refuses an index another version rebuilt since it opened it (`InvalidIndexError`: "The index ... was rebuilt as index version 43 by another version of DASCore while this one (index version 42) had it open; open the spool again."). The rebuild keeps the first patch row the old index never handed out, so a row an older process's view still holds names no new patch.
 
 Tests: `tests/core/test_deviations.py::TestRebuild`; `tests/core/test_concurrency.py::TestOpenAfterUpgrade`.
 
 ### A file whose mtime passes 2262 is left out
 
-A file whose mtime passes the last nanosecond an int64 counts (2262-04-11, `os.utime(path, ns=(2**63 + 3_600_000_000_000,) * 2)`) makes dascore's update raise OverflowError ("Python int too large to convert to SQLite INTEGER") partway, with what it wrote before kept. daso3's walk leaves the file out, without a warning, and indexes the rest.
+A file whose mtime passes the last nanosecond an int64 counts (2262-04-11, `os.utime(path, ns=(2**63 + 3_600_000_000_000,) * 2)`) makes dascore's update raise OverflowError ("Python int too large to convert to SQLite INTEGER") partway, with what it wrote before kept. dasrust's walk leaves the file out, without a warning, and indexes the rest.
 
 Test: `tests/core/test_deviations.py::TestIndexMtimes::test_skipped`.
 
@@ -409,25 +409,25 @@ Test: `tests/core/test_deviations.py::TestIndexMtimes::test_skipped`.
 
 ### Chunks of an implicit index are read through dascore's reader
 
-A dataset stored in chunks placed when it was made (an implicit chunk index: fixed size, `ALLOC_TIME_EARLY`, the latest file format) reads the same values in both. dascore's scan states each chunk's byte offset (`data_offsets`); daso3's states none, and its fills hand such a file's reads to dascore's reader, so they take dascore's slower path while the index keeps no offsets for the file. The engine's HDF5 reader finds no chunks in an implicit index.
+A dataset stored in chunks placed when it was made (an implicit chunk index: fixed size, `ALLOC_TIME_EARLY`, the latest file format) reads the same values in both. dascore's scan states each chunk's byte offset (`data_offsets`); dasrust's states none, and its fills hand such a file's reads to dascore's reader, so they take dascore's slower path while the index keeps no offsets for the file. The engine's HDF5 reader finds no chunks in an implicit index.
 
 Test: `tests/io/test_reader_corners.py::TestStorage::test_an_implicit_chunk_index`.
 
 ### An update validates a file's attrs once
 
-dascore's scan validates a DASDAE payload's attrs at each step it takes (stamping, the summary, the record), up to three times for a file that states its ids. daso3's update validates each native file's attrs once, in one batch per attrs class (`TypeAdapter(list[cls])`), and builds its records from that. The ids and records are equal; only a validator with side effects, such as one that warns, sees the difference.
+dascore's scan validates a DASDAE payload's attrs at each step it takes (stamping, the summary, the record), up to three times for a file that states its ids. dasrust's update validates each native file's attrs once, in one batch per attrs class (`TypeAdapter(list[cls])`), and builds its records from that. The ids and records are equal; only a validator with side effects, such as one that warns, sees the difference.
 
 Test: `tests/io/test_stamp.py::TestStamp::test_update_validates_once`.
 
 ### A built-in reader's replaced methods are not followed
 
-dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. daso3 reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when daso3 first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. The snap a read takes by default is dascore's, from the metadata method the class holds, so a replacement stating another snap is read under it; where the kernel does not read under that snap (DASDAE's under `True` or names), the reader's methods run, replacements included, as in dascore. A single-file spool's row daso3 reads takes the default in force at its read, where dascore's takes the one in force when the spool was made. `daso3.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
+dascore reads with whatever methods a built-in reader holds, including ones a user replaced on its class or instance. dasrust reads natively wherever the reader's class is a dascore built-in (the class dascore's module defined at its name when dasrust first met it; rebinding the name later is not followed either) and the installed dascore is the pinned commit, checked once at import from dascore's version; a replaced detector, metadata or array method is not run. The snap a read takes by default is dascore's, from the metadata method the class holds, so a replacement stating another snap is read under it; where the kernel does not read under that snap (DASDAE's under `True` or names), the reader's methods run, replacements included, as in dascore. A single-file spool's row dasrust reads takes the default in force at its read, where dascore's takes the one in force when the spool was made. `dasrust.native_readers(False)` reads through dascore's readers, replacements included. Off the pin, every format reads through dascore, with one `UserWarning` at import. A plugin's reader, or a subclass, is dascore's to run, as before.
 
 Tests: `tests/core/test_deviations.py::TestReaders`, `tests/io/test_kernels.py::TestBuiltin::test_replaced_not_followed`.
 
 ### A DASHDF5 manager's dim map iterates as its coordinates do
 
-dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, time, x, y, z and a `dim_map` written time, trace, channel, x, y, z, and keeps the two orders apart until a change rebuilds it, so `list(patch.coords.dim_map)` of a read or spool row starts with time. daso3's manager holds one order for both, so its `dim_map` iterates channel first. The mappings are equal; only their iteration order differs.
+dascore builds a DASHDF5 file's manager from a `coord_map` of channel, trace, time, x, y, z and a `dim_map` written time, trace, channel, x, y, z, and keeps the two orders apart until a change rebuilds it, so `list(patch.coords.dim_map)` of a read or spool row starts with time. dasrust's manager holds one order for both, so its `dim_map` iterates channel first. The mappings are equal; only their iteration order differs.
 
 Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 
@@ -435,42 +435,42 @@ Test: `tests/core/test_deviations.py::TestReaders::test_dashdf5_dim_map_order`.
 
 h5py's file locking refuses a file another process holds open for writing; the engine sees a writer's mark only from superblock version 2 on, so a version 0 file being written is read as it stands. Not pinned by a test: it needs a second process holding the file open.
 
-## The daso3 array backend
+## The dasrust array backend
 
-### A daso3 spool's patches are on `lazy[daso3]`
+### A dasrust spool's patches are on `lazy[dasrust]`
 
-A spool over files is on `lazy[daso3]` until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `daso3`, and holds a `daso3.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view; dascore code that branches on it takes its other path (`Patch.rolling` slides NumPy over every window where it would reduce long ones through pandas, slower but equal within rounding). The data are read when they are first used, so an error reading them (a compression filter not installed, a file cut short) surfaces there, at `np.asarray(patch.data)`, a computation or `Spool.load`, with dascore's class and message, not at `spool[i]` or a selection's `[i]`, where dascore's reads and raises. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[daso3]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a daso3 patch of this default, loaded or not, with a dascore patch of no backend, and dascore's spool tests (`dascore.testing.BaseSpoolTests`) compare a daso3 spool of files with dascore's set to `lazy[daso3]`.
+A spool over files is on `lazy[dasrust]` until `set_backend` says otherwise (Derrick, 2026-11-26), so `spool.backend` is that backend where dascore's is None, and each patch it hands out states it as `patch.backend` until it is loaded, then `dasrust`, and holds a `dasrust.Array` (read-only, numpy's dtype and layout, read by numpy in place) where dascore's holds a numpy array: `isinstance(patch.data, np.ndarray)` is false, and code that needs an exact `ndarray` (a C extension's typed argument) reads `np.asarray(patch.data)`, a view; dascore code that branches on it takes its other path (`Patch.rolling` slides NumPy over every window where it would reduce long ones through pandas, slower but equal within rounding). The data are read when they are first used, so an error reading them (a compression filter not installed, a file cut short) surfaces there, at `np.asarray(patch.data)`, a computation or `Spool.load`, with dascore's class and message, not at `spool[i]` or a selection's `[i]`, where dascore's reads and raises. `set_backend(None)` hands them out as dascore's are. A spool of patches hands each back as given, as dascore's does. Spool equality takes `lazy[dasrust]` and none as one, so a spool of files equals a spool of the patches written to them, as in dascore. `tests/boundary.py` pairs a dasrust patch of this default, loaded or not, with a dascore patch of no backend, and dascore's spool tests (`dascore.testing.BaseSpoolTests`) compare a dasrust spool of files with dascore's set to `lazy[dasrust]`.
 
 Tests: `tests/test_default_backend.py` (`TestReadErrors` for the errors), `tests/test_interfaces.py::TestSpool::test_call`.
 
 ### A linear detrend fits its line in closed form
 
-Under `set_backend("daso3")`, `detrend` (linear) fits each lane's least-squares line in float64 about the lane's middle sample, where dascore's numpy kernel solves scipy's `lstsq`; the two agree within 16 epsilons of the dtype times the lane's largest magnitude (measured at most 5). Every other engine kernel matches dascore's numpy kernel bit for bit (`docs/design/kernels.md` §3).
+Under `set_backend("dasrust")`, `detrend` (linear) fits each lane's least-squares line in float64 about the lane's middle sample, where dascore's numpy kernel solves scipy's `lstsq`; the two agree within 16 epsilons of the dtype times the lane's largest magnitude (measured at most 5). Every other engine kernel matches dascore's numpy kernel bit for bit (`docs/design/kernels.md` §3).
 
 Tests: `tests/test_kernels.py::TestDetrend`, and the bounded forms of `tests/proc/test_backend_gate.py`.
 
 ### A broadcast of a writable array may sum differently in the last place
 
-A daso3 array copies bytes another array can still write (a writable base) before the engine reads them, so a broadcast view of a writable array (`np.broadcast_to` of one) becomes a dense copy. numpy's reductions over the broadcast decide their order from the copies they make of the view; the engine sums the dense copy in its own order, so such a sum may differ from dascore's in the last place. Accepted by the lead (brief K2). Views whose samples share bytes and are not copied go to the bridge and match.
+A dasrust array copies bytes another array can still write (a writable base) before the engine reads them, so a broadcast view of a writable array (`np.broadcast_to` of one) becomes a dense copy. numpy's reductions over the broadcast decide their order from the copies they make of the view; the engine sums the dense copy in its own order, so such a sum may differ from dascore's in the last place. Accepted by the lead (brief K2). Views whose samples share bytes and are not copied go to the bridge and match.
 
 Test: `tests/test_backend_fixes.py::TestOrders::test_broadcast_view`.
 
 ### Windows: a detrend in each window, and the reductions of windows
 
-Under `set_backend("daso3")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean` and `sum` a window at every sample, `max`, `min`) are summed in float64 from runs within blocks of the window's length (compensated for float64 data), where dascore sums each window in the data's dtype (numpy, pairwise) or keeps running sums (pandas): a window's mean agrees within log2 of its length plus three epsilons of the data's dtype times the data's largest magnitude, its sum within its length times that; extremes exactly. Along an axis whose lanes are strided (distance, in a patch laid out distance by time), windows shorter than 24 steps are read whole across rows instead (K9): each window's rows added in turn to zero in the data's dtype, a mean divided in float64 and rounded to the dtype, as numpy reduces a window across rows, so those sums and means are dascore's bit for bit (dascore takes pandas' running sums only for windows of 100 steps or more, which the runs take, within the bound above). Stepped sums and means along such an axis are the engine's only where read whole, so they are dascore's bits; in a layout the rows cannot take (the axis contiguous, or the output's rows lying otherwise than the data's), numpy reduces them.
+Under `set_backend("dasrust")`, `patch.window(...).detrend(...)` detrends each window as the linear detrend above, so the blend is within 16 epsilons of the dtype times the data's largest magnitude of dascore's (measured at most 0.9); the other operations the engine blends (demean, normalize, standardize) match bit for bit. The reductions of windows (`mean` and `sum` a window at every sample, `max`, `min`) are summed in float64 from runs within blocks of the window's length (compensated for float64 data), where dascore sums each window in the data's dtype (numpy, pairwise) or keeps running sums (pandas): a window's mean agrees within log2 of its length plus three epsilons of the data's dtype times the data's largest magnitude, its sum within its length times that; extremes exactly. Along an axis whose lanes are strided (distance, in a patch laid out distance by time), windows shorter than 24 steps are read whole across rows instead (K9): each window's rows added in turn to zero in the data's dtype, a mean divided in float64 and rounded to the dtype, as numpy reduces a window across rows, so those sums and means are dascore's bit for bit (dascore takes pandas' running sums only for windows of 100 steps or more, which the runs take, within the bound above). Stepped sums and means along such an axis are the engine's only where read whole, so they are dascore's bits; in a layout the rows cannot take (the axis contiguous, or the output's rows lying otherwise than the data's), numpy reduces them.
 
 Tests: `tests/proc/test_backend_windows.py::TestEngineWindows` and `::TestAcrossRows`, `tests/test_chains.py::TestWindows`, `tests/test_window_sum_fixes.py`.
 
 ### Transforms are rustfft's, within a bound of scipy's
 
-Under `set_backend("daso3")`, `dft` and `idft` of one axis, `hilbert` and `envelope` transform each lane through realfft and rustfft, where dascore's numpy kernels call scipy's pocketfft. The two split a transform into different butterflies, so each sample agrees within 4 epsilons of the dtype times log2 of the transform's length times the largest magnitude in its lane of dascore's result (measured at most 1.3); for an `idft` trimmed of `dft`'s padding, the lane's largest magnitude before the trim, since rounding follows the whole inverse. dascore's metadata, coordinates, padding (`Pad`) and trim are its own; dtypes and shapes match. Transforms along several axes, `dft`'s amplitude and density outputs, and spectra of float32 data one-sided or along any axis but the last run dascore's kernels. `resample` (K6, no window) is two such transforms, a lane's real FFT and its inverse to the new length, then dascore's linear interpolation where its new step is not exact: each sample within 4 epsilons of the data's float (float32's for float32 data, interpolated into float64) times log2 of the longer of the two lengths (at least 1) times the larger of the lane's largest magnitudes in the data and in dascore's result (measured at most 1.46, a lane of three resampled to two and interpolated to one: the output can be far smaller than the input whose rounding it carries); float32 data along any axis but the last run scipy's. Tests: `tests/test_resampling.py::TestResample`, the resampling forms of `tests/proc/test_backend_gate.py`.
+Under `set_backend("dasrust")`, `dft` and `idft` of one axis, `hilbert` and `envelope` transform each lane through realfft and rustfft, where dascore's numpy kernels call scipy's pocketfft. The two split a transform into different butterflies, so each sample agrees within 4 epsilons of the dtype times log2 of the transform's length times the largest magnitude in its lane of dascore's result (measured at most 1.3); for an `idft` trimmed of `dft`'s padding, the lane's largest magnitude before the trim, since rounding follows the whole inverse. dascore's metadata, coordinates, padding (`Pad`) and trim are its own; dtypes and shapes match. Transforms along several axes, `dft`'s amplitude and density outputs, and spectra of float32 data one-sided or along any axis but the last run dascore's kernels. `resample` (K6, no window) is two such transforms, a lane's real FFT and its inverse to the new length, then dascore's linear interpolation where its new step is not exact: each sample within 4 epsilons of the data's float (float32's for float32 data, interpolated into float64) times log2 of the longer of the two lengths (at least 1) times the larger of the lane's largest magnitudes in the data and in dascore's result (measured at most 1.46, a lane of three resampled to two and interpolated to one: the output can be far smaller than the input whose rounding it carries); float32 data along any axis but the last run scipy's. Tests: `tests/test_resampling.py::TestResample`, the resampling forms of `tests/proc/test_backend_gate.py`.
 
 Tests: `tests/test_spectral.py`, `tests/test_chains.py::TestSpectralChains`, the transforms' forms of `tests/proc/test_backend_gate.py`.
 
 
 ### Short-time transforms are within the FFT bound of each window
 
-Under the daso3 backend (K10), `stft` of real data along the last axis (not detrended) and `istft` of its spectra transform each window through realfft, where dascore's numpy kernels call scipy's and numpy's pocketfft. The windows' zeros, the taper's and the dual window's products and the order the windows are added in are dascore's; the transforms' rounding is not:
+Under the dasrust backend (K10), `stft` of real data along the last axis (not detrended) and `istft` of its spectra transform each window through realfft, where dascore's numpy kernels call scipy's and numpy's pocketfft. The windows' zeros, the taper's and the dual window's products and the order the windows are added in are dascore's; the transforms' rounding is not:
 
 - `stft`: each bin within 4 epsilons of the data's float times log2 of the FFT's length times its window's largest magnitude of dascore's result (measured at most 0.35 of it; dascore's own float32 and float64 results lie within 0.12 of it of a long-double reference, `.scratch/timing-k10/bounds.txt` in the kernels worktree).
 - `istft`: each sample within 4 epsilons of the data's float times log2 of the FFT's length times the largest sum of the dual window's magnitudes over the windows covering a sample, times the lane's largest magnitude of its windows' inverses (measured at most 0.13 of it; dascore's own within 0.05). Each bin is multiplied by the reciprocal of its factor where numpy divides by it.
@@ -481,7 +481,7 @@ Tests: `tests/test_stft.py`, `tests/test_chains.py::TestK10Families`.
 
 ### Spectral analyses are within the FFT bound carried through them
 
-Under the daso3 backend (K8), `whiten`, `correlate` (sources among the traces), `slope_filter` and `phase_weighted_stack` transform through realfft and rustfft where dascore's numpy kernels call scipy's pocketfft, so each carries the transforms' rounding (4 epsilons of the data's float times log2 of the length times a magnitude, as above) through what follows it:
+Under the dasrust backend (K8), `whiten`, `correlate` (sources among the traces), `slope_filter` and `phase_weighted_stack` transform through realfft and rustfft where dascore's numpy kernels call scipy's pocketfft, so each carries the transforms' rounding (4 epsilons of the data's float times log2 of the length times a magnitude, as above) through what follows it:
 
 - `whiten`: each bin is divided by its smoothed amplitude (its own magnitude with no smoothing), so a bin's error is the FFT's (4 epsilons of the data's float times log2 of the padded length times the lane's root sum of squares, in the spectrum's scale) over that amplitude, times one and the bin's whitened magnitude; each sample of a lane is within twice the mean of those over the bins, plus the bins' own rounding and the inverse's, over the step the inverse divides by (measured at most 0.008 of it). A bin whose amplitude is near the transform's rounding has a phase set by rounding alone, in dascore as here; the bound grows with the lane's dynamic range.
 - `correlate`: each lag within 4 epsilons times log2 of the padded length times the root of the trace's and the source's energies (one for normalized traces; measured at most 0.32 of it).
@@ -501,8 +501,8 @@ In its default mode (`"interp"`), dascore's `savgol_filter` fits a polynomial to
 
 ### Separate directory index and map
 
-daso3 writes `.daso3_index.sqlite3`, with identity `daso3_spool_index` and its own schema version (2, since it records which way coordinates with no step run). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through daso3, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force daso3 schema updates.
+dasrust writes `.dasrust_index.sqlite3`, with identity `dasrust_spool_index` and its own schema version (2, since it records which way coordinates with no step run). It neither opens nor upgrades dascore's index or legacy `.dascore_index.h5`. An archive already indexed by dascore is indexed again on first use through dasrust, costing one extra scan and index file. PB1 decision 1 separates the formats so dependency index changes no longer force dasrust schema updates.
 
-The public `directory_index_map_dir` setting also controls daso3's cache location, in a hidden `.daso3` child. Its `.daso3_index_map.sqlite3` map and `.daso3_index_<digest>.sqlite3` fallback files are separate. No additional configuration option is needed. If that map directory sits inside an archive, daso3 excludes its non-hidden `<64 hex digits>.json` and `_dascore_index_*` artifacts, while dascore reports them as unread sources at the pin; ordinary files there remain visible. Missing or unreadable map caches are treated as misses, and explicit paths are recorded only after successful index validation. Tests: `tests/core/test_index_coexistence.py::TestIndependentIndexes`.
+The public `directory_index_map_dir` setting also controls dasrust's cache location, in a hidden `.dasrust` child. Its `.dasrust_index_map.sqlite3` map and `.dasrust_index_<digest>.sqlite3` fallback files are separate. No additional configuration option is needed. If that map directory sits inside an archive, dasrust excludes its non-hidden `<64 hex digits>.json` and `_dascore_index_*` artifacts, while dascore reports them as unread sources at the pin; ordinary files there remain visible. Missing or unreadable map caches are treated as misses, and explicit paths are recorded only after successful index validation. Tests: `tests/core/test_index_coexistence.py::TestIndependentIndexes`.
 
-Swapped, failing by design because they open, edit or version dascore's index or map where daso3 keeps its own: `tests/test_io/test_index/test_read_only_index.py::TestIndexArgument::{test_index_alone_reads_its_directory,test_relocated_index,test_read_only_never_scans,test_relative_index,test_unfinished_index_raises,test_pickled_spool_stays_read_only,test_other_snap_raises,test_other_index_version_raises}`; `test_hive_attrs.py::TestEdgeCases::{test_old_index_version_rebuilds,test_rebuild_drops_source_name_attrs}`; `test_coord_catalog.py::TestOlderIndex::test_directory_spool_rebuilds`; `test_index_edge_cases.py::TestIndexerEdges::test_empty_index_file_updates_on_first_query`; and `tests/test_core/test_spool_chunk_seams.py::TestSteplessDirection::test_older_index_rebuilt`, which writes dascore's version 43 into daso3's index, a version newer than daso3's, which daso3 refuses rather than rebuilds.
+Swapped, failing by design because they open, edit or version dascore's index or map where dasrust keeps its own: `tests/test_io/test_index/test_read_only_index.py::TestIndexArgument::{test_index_alone_reads_its_directory,test_relocated_index,test_read_only_never_scans,test_relative_index,test_unfinished_index_raises,test_pickled_spool_stays_read_only,test_other_snap_raises,test_other_index_version_raises}`; `test_hive_attrs.py::TestEdgeCases::{test_old_index_version_rebuilds,test_rebuild_drops_source_name_attrs}`; `test_coord_catalog.py::TestOlderIndex::test_directory_spool_rebuilds`; `test_index_edge_cases.py::TestIndexerEdges::test_empty_index_file_updates_on_first_query`; and `tests/test_core/test_spool_chunk_seams.py::TestSteplessDirection::test_older_index_rebuilt`, which writes dascore's version 43 into dasrust's index, a version newer than dasrust's, which dasrust refuses rather than rebuilds.

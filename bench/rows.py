@@ -1,4 +1,4 @@
-"""The ledger's rows: each times one call against dascore and against daso3."""
+"""The ledger's rows: each times one call against dascore and against dasrust."""
 
 import functools
 from collections.abc import Callable
@@ -168,8 +168,8 @@ GATE = {
 _LAZY_SHAPE = (100, 100_000)
 
 
-def _is_daso3(dc) -> bool:
-    return dc.__name__ == "daso3"
+def _is_dasrust(dc) -> bool:
+    return dc.__name__ == "dasrust"
 
 
 def _memory_members(count):
@@ -181,7 +181,7 @@ def _memory_members(count):
         arrays = [rng.random((_LAZY_SHAPE[0], width), np.float32) for _ in range(count)]
         for array in arrays:
             array.flags.writeable = False
-        if not _is_daso3(dc):
+        if not _is_dasrust(dc):
             return arrays
         parts = [dc.lazy.array.LazyArray(x) for x in arrays]
         return dc._engine.lazy_concat(parts, axis=1)
@@ -191,10 +191,10 @@ def _memory_members(count):
 
 def _fill_memory(dc, state):
     """
-    daso3 fills its lazy join; dascore concatenates the arrays, as it
+    DASRust fills its lazy join; dascore concatenates the arrays, as it
     streams loaded patches into one buffer.
     """
-    if _is_daso3(dc):
+    if _is_dasrust(dc):
         return np.asarray(state[...])
     return np.concatenate(state, axis=1)
 
@@ -230,7 +230,7 @@ def _lazy_class(dc):
     """The library's lazy-array class, which takes a dascore recipe."""
     from dascore.extensions import LazyArray  # noqa: PLC0415
 
-    return dc.LazyArray if _is_daso3(dc) else LazyArray
+    return dc.LazyArray if _is_dasrust(dc) else LazyArray
 
 
 def _from_recipe(dc, recipe):
@@ -245,7 +245,7 @@ def _built(dc, state):
 
 
 # Setup: each case's dascore recipe. The row times the lazy array made from
-# it, which daso3 decodes and dascore wraps.
+# it, which dasrust decodes and dascore wraps.
 _RECIPES = {
     "one member": lambda dc: _file_recipe(1),
     "100 members": lambda dc: _file_recipe(100),
@@ -261,16 +261,16 @@ def _file_members(count):
 
 
 def _fill(dc, lazy):
-    """A fill: daso3's of a fresh view, as its array is read once and held."""
-    return np.asarray(lazy[...] if _is_daso3(dc) else lazy)
+    """A fill: dasrust's of a fresh view, as its array is read once and held."""
+    return np.asarray(lazy[...] if _is_dasrust(dc) else lazy)
 
 
 def _data_then_selects(dc, recipe):
     """
-    `.data` of a one-file array, then 100 windows of it: daso3 reads once
+    `.data` of a one-file array, then 100 windows of it: dasrust reads once
     and slices what it holds, dascore's lazy windows each read again.
     """
-    if _is_daso3(dc):
+    if _is_dasrust(dc):
         array = _from_recipe(dc, recipe)
         np.asarray(array)
         return [np.asarray(array[i : i + 10]) for i in range(100)]
@@ -299,13 +299,13 @@ def _stored():
 
 def _read_patch(dc, lazy):
     """
-    The example file's patch, nothing read: daso3's lazy over its source, as
+    The example file's patch, nothing read: dasrust's lazy over its source, as
     a reader builds one; dascore's lazy patch, or the patch it read.
     """
     from dascore.utils.identity import operation_context  # noqa: PLC0415
 
     stored = _stored()
-    if not _is_daso3(dc):
+    if not _is_dasrust(dc):
         return stored.set_backend("lazy") if lazy else stored
     with operation_context():
         return dc.Patch(
@@ -421,7 +421,7 @@ def _filtered(dc, patch):
     """pass_filter on a fresh lazy patch, read and computed."""
     patch = _read_patch(dc, lazy=True)
     out = patch.pass_filter(time=(None, 50))
-    return out.data if _is_daso3(dc) else out.load().data
+    return out.data if _is_dasrust(dc) else out.load().data
 
 
 def _union(dc, spool):

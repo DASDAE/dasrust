@@ -70,7 +70,7 @@ def main(argv=None):
     parser.add_argument("--repo", type=Path, default=ROOT.parent / "dascore")
     args = parser.parse_args(argv)
     record = tomllib.loads((ROOT / "docs/follows.toml").read_text())
-    borrowed = tomllib.loads((ROOT / "python/daso3/borrowed.toml").read_text())
+    borrowed = tomllib.loads((ROOT / "python/dasrust/borrowed.toml").read_text())
     result = changes(args.repo, args.old, args.new, record, borrowed)
     sys.stdout.write(result or "no followed or borrowed file changed\n")
 

@@ -53,7 +53,7 @@ class TestStack:
         root = tmp_path_factory.getbasetemp() / "stack_directory"
         both(lambda dc: CALLS[name](_directory(dc, root)))
 
-    @pytest.mark.parametrize("backend", ["numpy", "daso3"])
+    @pytest.mark.parametrize("backend", ["numpy", "dasrust"])
     def test_backend(self, backend):
         """The stack is of the first patch's backend."""
 

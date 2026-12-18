@@ -17,9 +17,9 @@ from dascore.extensions import (
 from dascore.extensions import LazyArray as DascoreLazyArray
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 from h5edits import edited, set_attr
 
 
@@ -44,7 +44,7 @@ class TestChangedFile:
     """A lazy array whose file changed after its metadata were read."""
 
     def test_refused_where_dascore_reads_it_again(self, changed):
-        """The new contents for dascore; a PatchError for daso3."""
+        """The new contents for dascore; a PatchError for dasrust."""
         source, patch = changed
         again = np.asarray(DascoreLazyArray(Recipe.from_source(source)))
         assert np.array_equal(again, patch.data * 2)
@@ -67,7 +67,7 @@ class TestPickling:
     """A lazy array pickles as the array it holds."""
 
     def test_pickles_where_dascore_refuses(self):
-        """A TypeError from dascore's; daso3's carries its array across."""
+        """A TypeError from dascore's; dasrust's carries its array across."""
         recipe = Recipe.from_source(ArraySource.full((4, 3), 2.0))
         with pytest.raises(TypeError):
             pickle.dumps(DascoreLazyArray(recipe))
@@ -80,7 +80,7 @@ class TestRowsReadLazily:
 
     def test_unshaped_data_raise_when_read(self, tmp_path):
         """A file whose coordinates do not shape its data: dascore's spool
-        raises as it hands out the row, daso3's as its data are read, as
+        raises as it hands out the row, dasrust's as its data are read, as
         dascore's does when it reads lazily.
         """
         path = edited(
@@ -88,7 +88,7 @@ class TestRowsReadLazily:
         )
         with pytest.raises(dascore.exceptions.InvalidFiberIOError):
             list(dascore.spool(path))
-        (patch,) = list(daso3.spool(path))
+        (patch,) = list(dasrust.spool(path))
 
         def data(dc):
             with reading_onto(LazyBackend()):
@@ -104,7 +104,7 @@ class TestZeroWidthText:
     """A recipe of a text dtype of no width."""
 
     def test_reads_as_numpy_allocates_it(self):
-        """daso3 reads the array numpy allocates; dascore refuses it."""
+        """DASRust reads the array numpy allocates; dascore refuses it."""
         recipe = Recipe.from_sources([ArraySource.full((3,), 12)], dtype="U0")
         with pytest.raises(PatchError, match="dtype <U1 where the stored one"):
             np.asarray(DascoreLazyArray(recipe))
@@ -121,7 +121,7 @@ class TestLazyBackend:
         one it cannot run lazily.
         """
         path = fetch("example_dasdae_event_1.h5")
-        ours = daso3.spool(path)[0].set_backend("lazy")
+        ours = dasrust.spool(path)[0].set_backend("lazy")
         theirs = dascore.spool(path).set_backend("lazy")[0]
         assert ours.backend == theirs.backend == LazyBackend()
         assert theirs.abs().backend == LazyBackend()
@@ -135,12 +135,12 @@ class TestLazyBackend:
     def test_stack_reads_it(self):
         """A stack reads its patches, where dascore's refuses to."""
         path = fetch("example_dasdae_event_1.h5")
-        ours = daso3.spool(path)[0].set_backend("lazy")
+        ours = dasrust.spool(path)[0].set_backend("lazy")
         theirs = dascore.spool(path).set_backend("lazy")[0]
         with pytest.raises(LazyOperationError, match="stack"):
             dascore.spool([theirs, theirs]).stack()
         loaded = dascore.spool([theirs.load()] * 2).stack()
-        assert_same(run(lambda: loaded), run(lambda: daso3.spool([ours] * 2).stack()))
+        assert_same(run(lambda: loaded), run(lambda: dasrust.spool([ours] * 2).stack()))
 
     def test_fill_reads_it(self, tmp_path):
         """A fill across a gap reads, where dascore's refuses to; one with
@@ -149,7 +149,7 @@ class TestLazyBackend:
         second = np.timedelta64(1, "s")
         time = np.datetime64("2024-01-01", "ns") + np.arange(10) * second
         spools = []
-        for dc in (daso3, dascore):
+        for dc in (dasrust, dascore):
             folder = tmp_path / dc.__name__
             folder.mkdir()
             for k, offset in enumerate((0, 20)):
@@ -159,7 +159,7 @@ class TestLazyBackend:
                 )
                 patch.io.write(folder / f"p{k}.h5", "DASDAE")
             spool = dc.spool(folder).update(progress=None)
-            if dc is daso3:
+            if dc is dasrust:
                 spool = dc.spool(list(spool))
             spools.append(spool.set_backend("lazy"))
         ours, theirs = spools
@@ -179,7 +179,7 @@ class TestLazyBackend:
     def test_data_reads_it(self):
         """Its data are the values read, where dascore's are its lazy array."""
         path = fetch("example_dasdae_event_1.h5")
-        ours = daso3.spool(path)[0].set_backend("lazy")
+        ours = dasrust.spool(path)[0].set_backend("lazy")
         theirs = dascore.spool(path).set_backend("lazy")[0]
         assert isinstance(ours._data, LazyArray)
         assert isinstance(theirs.data, DascoreLazyArray)

@@ -1,5 +1,5 @@
 """What the spool chains, widened over kinds of time, re-chunks and runs
-off each other's grids, found daso3 doing apart from dascore, each case
+off each other's grids, found dasrust doing apart from dascore, each case
 against dascore.
 """
 

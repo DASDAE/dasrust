@@ -15,9 +15,9 @@ import pytest
 from dascore.io.optodas.core import OptoDASPatchAttrs
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 from h5edits import edited, set_attr
 
 # A Febus file's format, run apart under a hash seed: it turns on the order
@@ -77,7 +77,7 @@ class TestReaders:
         """Ctrl+C while a file's attrs validate stops the read, as in dascore."""
         path = fetch("opto_das_1.hdf5")
         validate = OptoDASPatchAttrs.from_dict.__func__
-        for dc in (dascore, daso3):
+        for dc in (dascore, dasrust):
             calls = []
 
             def interrupted(cls, *args, calls=calls, **kwargs):
@@ -97,7 +97,7 @@ class TestReaders:
         """
         path = fetch("opto_das_1.hdf5")
         parse = dascore.units._str_to_quant
-        for dc in (dascore, daso3):
+        for dc in (dascore, dasrust):
             calls = []
 
             def interrupted(*args, calls=calls, **kwargs):

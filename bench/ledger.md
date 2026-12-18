@@ -1,6 +1,6 @@
 # Ledger
 
-The last full ledger, run m1 (2026-11-23), as `.venv/bin/python bench/summarize.py m1` prints it: daso3's median and its ratio to dascore's in the same run. Raw runs are not tracked; `bench/run.py LABEL` writes them to `bench/results/`.
+The last full ledger, run m1 (2026-11-23), as `.venv/bin/python bench/summarize.py m1` prints it: dasrust's median and its ratio to dascore's in the same run. Raw runs are not tracked; `bench/run.py LABEL` writes them to `bench/results/`.
 
 The separate-index change preserves real-file benchmarks by building each library's index before timing. `chunk50k`, `upd30k`, `walk200k`, and scaling's synthetic/varied modes are unavailable until the scale pass gives their synthetic fixtures independent indexes. Those modes report an explicit error; the historical measurements below remain unchanged.
 

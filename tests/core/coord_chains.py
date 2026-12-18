@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import dascore
 import numpy as np
 
-import daso3
+import dasrust
 from boundary import run
 from core.coord_cases import build, construction
 
@@ -376,7 +376,7 @@ def _concat(coord, cuts, gaps, order):
         pieces.append(coord[start:cut])
         start = cut + gap
     pieces.append(coord[start:])
-    module = daso3 if type(coord).__module__.startswith("daso3") else dascore
+    module = dasrust if type(coord).__module__.startswith("dasrust") else dascore
     return module.core.concat_coords(*[pieces[i] for i in order])
 
 

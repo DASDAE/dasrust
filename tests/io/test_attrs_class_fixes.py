@@ -11,7 +11,7 @@ from dascore.core.attrs import PatchAttrs
 from dascore.io.febus.core import FebusPatchAttrs
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -40,7 +40,7 @@ def _patch(attrs_class=PatchAttrs, **attrs):
 
 
 class TestReview:
-    """Each finding: daso3 as dascore."""
+    """Each finding: dasrust as dascore."""
 
     def test_finalizer_reading_again(self, tmp_path):
         """A finalizer which scans, run while the engine replaces the file it
@@ -49,18 +49,18 @@ class TestReview:
         path = tmp_path / "example.h5"
         dc.write(dc.get_example_patch(), path, "DASDAE")
         code = (
-            "import io, sys, daso3\n"
+            "import io, sys, dasrust\n"
             "path = sys.argv[1]\n"
             "class Named(io.BytesIO):\n"
             "    name = path\n"
             "    def __del__(self):\n"
-            "        daso3.scan(path, progress=None)\n"
+            "        dasrust.scan(path, progress=None)\n"
             "data = open(path, 'rb').read()\n"
             "try:\n"
-            "    daso3.scan((Named(data) for _ in range(3)), progress=None)\n"
+            "    dasrust.scan((Named(data) for _ in range(3)), progress=None)\n"
             "except TypeError:\n"
             "    pass  # as dascore raises\n"
-            "daso3.scan(path, progress=None)\n"
+            "dasrust.scan(path, progress=None)\n"
         )
         done = subprocess.run(
             [sys.executable, "-c", code, str(path)], timeout=120, capture_output=True
@@ -128,4 +128,4 @@ class TestReview:
         path = tmp_path / "example.h5"
         dc.write(dc.get_example_patch(), path, "DASDAE")
         both(lambda lib: np.asarray(lib.read(path, distance=(10, 20))[0].data))
-        assert isinstance(daso3.read(path)[0], daso3.Patch)
+        assert isinstance(dasrust.read(path)[0], dasrust.Patch)

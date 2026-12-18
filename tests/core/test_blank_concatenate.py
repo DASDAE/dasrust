@@ -1,6 +1,6 @@
 """
-Boundary tests for the last dascore-suite bugs with daso3 in dascore's place
-(H1d): each compares daso3 with dascore at the pin.
+Boundary tests for the last dascore-suite bugs with dasrust in dascore's place
+(H1d): each compares dasrust with dascore at the pin.
 """
 
 from decimal import Decimal
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from dascore.warnings import DASCoreWarning
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -83,7 +83,7 @@ class TestBlankConcatenate:
 
         both(join)
 
-    @pytest.mark.parametrize("lib", [dascore, daso3])
+    @pytest.mark.parametrize("lib", [dascore, dasrust])
     def test_warning_names_the_caller(self, lib):
         """The all-missing warning points at the call, not at either library."""
         reduced = lib.spool([p.mean("time") for p in lib.get_example_spool()])

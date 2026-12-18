@@ -1,4 +1,4 @@
-"""The swap that runs dascore's suite on daso3 is real, and only where meant."""
+"""The swap that runs dascore's suite on dasrust is real, and only where meant."""
 
 from pathlib import Path
 
@@ -10,7 +10,7 @@ SUITE_TEST = """
 import importlib
 import sys
 
-import daso3
+import dasrust
 import dascore as dc
 from dascore.core import inventory
 from dascore.core.coords import CoordString
@@ -20,17 +20,17 @@ from dascore.xarray import spool_to_xarray
 from dascore.utils.misc import register_func
 
 
-def test_dascore_names_resolve_to_daso3():
+def test_dascore_names_resolve_to_dasrust():
     spool = dc.spool(get_example_patch())
-    assert dc is daso3
-    assert Spool is daso3.Spool
-    assert CoordString is daso3.CoordString
-    assert dc.core.coords.concat_coords is daso3.concat_coords
-    assert spool_to_xarray is daso3.xarray.spool_to_xarray
-    assert dc._lazy is daso3.lazy
+    assert dc is dasrust
+    assert Spool is dasrust.Spool
+    assert CoordString is dasrust.CoordString
+    assert dc.core.coords.concat_coords is dasrust.concat_coords
+    assert spool_to_xarray is dasrust.xarray.spool_to_xarray
+    assert dc._lazy is dasrust.lazy
     assert dc._lazy.recipe is importlib.import_module("dascore._lazy.recipe")
-    assert type(spool) is daso3.Spool
-    assert type(spool[0]) is daso3.Patch
+    assert type(spool) is dasrust.Spool
+    assert type(spool[0]) is dasrust.Patch
 
 
 def test_names_outside_the_slice_stay_dascores():
@@ -39,12 +39,12 @@ def test_names_outside_the_slice_stay_dascores():
 
 
 def test_dascore_itself_is_untouched():
-    assert sys.modules["dascore"].Patch is not daso3.Patch
+    assert sys.modules["dascore"].Patch is not dasrust.Patch
 """
 
 
 class TestSwap:
-    """A suite run with the plugin meets daso3 where it imports dascore."""
+    """A suite run with the plugin meets dasrust where it imports dascore."""
 
     @pytest.fixture
     def suite(self, pytester, monkeypatch):
@@ -54,11 +54,11 @@ class TestSwap:
         pytester.makepyfile(test_suite=SUITE_TEST)
         return pytester
 
-    def test_suite_meets_daso3(self, suite):
-        """Under the plugin, the suite's dascore names are daso3's."""
-        result = suite.runpytest_subprocess("-p", "daso3_swap")
+    def test_suite_meets_dasrust(self, suite):
+        """Under the plugin, the suite's dascore names are dasrust's."""
+        result = suite.runpytest_subprocess("-p", "dasrust_swap")
         result.assert_outcomes(passed=3)
-        result.stdout.fnmatch_lines(["daso3_swap: daso3's *Patch*Spool*spool*"])
+        result.stdout.fnmatch_lines(["dasrust_swap: dasrust's *Patch*Spool*spool*"])
 
     def test_without_plugin_dascore_stays(self, suite):
         """Without it, the same suite meets dascore."""

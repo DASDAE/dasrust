@@ -14,7 +14,7 @@ import pytest
 from dascore.io.optodas.core import OptoDASPatchAttrs
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
 from test_spectral_analyses import numpys
 
@@ -50,14 +50,14 @@ def test_a_validation_waiting_on_another_scan(monkeypatch):
     (item 2).
     """
     path = fetch("opto_das_1.hdf5")
-    daso3.scan(path)
+    dasrust.scan(path)
     original = OptoDASPatchAttrs.from_dict.__func__
     finished = []
 
     def validate(cls, *args, **kwargs):
         if threading.current_thread() is threading.main_thread() and not finished:
             worker = threading.Thread(
-                target=lambda: finished.append(len(daso3.scan(path)))
+                target=lambda: finished.append(len(dasrust.scan(path)))
             )
             worker.start()
             worker.join(20)
@@ -65,7 +65,7 @@ def test_a_validation_waiting_on_another_scan(monkeypatch):
         return original(cls, *args, **kwargs)
 
     monkeypatch.setattr(OptoDASPatchAttrs, "from_dict", classmethod(validate))
-    daso3.scan(path)
+    dasrust.scan(path)
     assert finished == [1, True]
 
 
@@ -124,10 +124,10 @@ def test_a_small_exact_float_step():
 
 def test_a_shared_wrapping_block_in_three_threads():
     """A shared block closing in one thread leaves another's open (item 10)."""
-    shared, off = daso3.integer_wrapping(True), daso3.integer_wrapping(False)
+    shared, off = dasrust.integer_wrapping(True), dasrust.integer_wrapping(False)
     steps = [threading.Event() for _ in range(4)]
     seen = []
-    before = daso3.set_integer_wrapping(False)
+    before = dasrust.set_integer_wrapping(False)
 
     def a():
         with shared:
@@ -147,21 +147,21 @@ def test_a_shared_wrapping_block_in_three_threads():
         with shared:
             steps[2].set()
             steps[3].wait(5)
-            seen.append(daso3.set_integer_wrapping(False))
-            daso3.set_integer_wrapping(True)
+            seen.append(dasrust.set_integer_wrapping(False))
+            dasrust.set_integer_wrapping(True)
 
     threads = [threading.Thread(target=f) for f in (a, c, b)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(10)
-    daso3.set_integer_wrapping(before)
+    dasrust.set_integer_wrapping(before)
     assert seen == [True]
 
 
 def test_native_readers_in_two_contexts():
     """Blocks of two contexts on one thread close their own (item 11)."""
-    cm = daso3.native_readers(False)
+    cm = dasrust.native_readers(False)
     a, b = contextvars.Context(), contextvars.Context()
     a.run(cm.__enter__)
     b.run(cm.__enter__)
@@ -192,16 +192,16 @@ def test_setting_wrapping_inside_a_block():
     """The setter takes effect at once inside a block and says the setting
     before (item 13).
     """
-    before = daso3.set_integer_wrapping(False)
+    before = dasrust.set_integer_wrapping(False)
     try:
-        with daso3.integer_wrapping():
-            assert daso3.set_integer_wrapping(False) is True
-            coord = daso3.get_coord(data=np.array([1, 5, 120], dtype=np.int8))
+        with dasrust.integer_wrapping():
+            assert dasrust.set_integer_wrapping(False) is True
+            coord = dasrust.get_coord(data=np.array([1, 5, 120], dtype=np.int8))
             with pytest.raises(OverflowError):
                 coord.update(min=np.int8(100))
-        assert daso3.set_integer_wrapping(False) is False
+        assert dasrust.set_integer_wrapping(False) is False
     finally:
-        daso3.set_integer_wrapping(before)
+        dasrust.set_integer_wrapping(before)
 
 
 def test_a_module_filter_on_a_held_warning(tmp_path, monkeypatch):

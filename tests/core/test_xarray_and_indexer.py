@@ -1,6 +1,6 @@
 """
 Boundary tests for the scope items Derrick settled (H2): each compares
-daso3 with dascore at the pin, through the public names they reach.
+dasrust with dascore at the pin, through the public names they reach.
 """
 
 import copy
@@ -19,7 +19,7 @@ import pytest
 from dascore.io._index.catalog import PatchCatalog
 from dascore.utils.coordmanager import merge_coord_managers
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
 
 
@@ -33,16 +33,16 @@ def _folder(dc, tmp_path, count=2) -> Path:
 
 
 class TestImportPaths:
-    """`dc.core.coords` names daso3's coordinates; `dc.core.spool` is a module."""
+    """`dc.core.coords` names dasrust's coordinates; `dc.core.spool` is a module."""
 
-    def test_coords_module_holds_daso3s_classes(self):
-        """The coordinate names daso3 defines are daso3's under `core.coords`."""
-        coords = daso3.core.coords
-        assert coords.NumericCoord is daso3.NumericCoord
-        assert coords.CoordString is daso3.CoordString
-        assert coords.CoordSummary is daso3.CoordSummary
-        assert coords.get_coord is daso3.get_coord
-        assert coords.concat_coords is daso3.concat_coords
+    def test_coords_module_holds_dasrusts_classes(self):
+        """The coordinate names dasrust defines are dasrust's under `core.coords`."""
+        coords = dasrust.core.coords
+        assert coords.NumericCoord is dasrust.NumericCoord
+        assert coords.CoordString is dasrust.CoordString
+        assert coords.CoordSummary is dasrust.CoordSummary
+        assert coords.get_coord is dasrust.get_coord
+        assert coords.concat_coords is dasrust.concat_coords
 
     def test_concat_through_the_module(self):
         """`dc.core.coords.concat_coords` joins as dascore's does."""
@@ -55,12 +55,12 @@ class TestImportPaths:
         both(joined)
 
     def test_spool_is_a_module(self):
-        """`dc.core.spool` is the module, holding daso3's spool names."""
-        module = daso3.core.spool
+        """`dc.core.spool` is the module, holding dasrust's spool names."""
+        module = dasrust.core.spool
         assert isinstance(module, types.ModuleType)
-        assert module.Spool is daso3.Spool
-        assert module.spool is daso3.spool
-        assert module.BaseSpool is daso3.BaseSpool is dascore.BaseSpool
+        assert module.Spool is dasrust.Spool
+        assert module.spool is dasrust.spool
+        assert module.BaseSpool is dasrust.BaseSpool is dascore.BaseSpool
 
 
 class TestIndexer:
@@ -160,7 +160,7 @@ class TestIndexer:
 
     def test_closed_index_refuses(self, tmp_path):
         """A spool whose index was closed reads nothing more from it."""
-        spool = daso3.spool(_folder(daso3, tmp_path))
+        spool = dasrust.spool(_folder(dasrust, tmp_path))
         spool.indexer.close()
         with pytest.raises(dascore.exceptions.InvalidIndexError, match="is closed"):
             spool.get_contents()
@@ -261,25 +261,25 @@ class TestPatchToXarray:
 
         both(back)
 
-    def test_the_lazy_index_is_daso3s(self, xarray):
-        """A daso3 patch's lazy index, and its namespace, are daso3's."""
-        array = daso3.get_example_patch().io.to_xarray(lazy_coords=True)
-        index = importlib.import_module("daso3.xarray.index")
+    def test_the_lazy_index_is_dasrusts(self, xarray):
+        """A dasrust patch's lazy index, and its namespace, are dasrust's."""
+        array = dasrust.get_example_patch().io.to_xarray(lazy_coords=True)
+        index = importlib.import_module("dasrust.xarray.index")
         assert type(array.xindexes["time"]) is index.CoordIndex
         assert type(dascore.get_example_patch().io) is dascore.io.PatchIO
         assert type(dascore.get_example_spool("random_das").io) is dascore.io.SpoolIO
 
     def test_a_conversion_registers_the_accessor(self):
-        """Converting a patch is enough for ``.dc`` to be daso3's accessor."""
+        """Converting a patch is enough for ``.dc`` to be dasrust's accessor."""
         pytest.importorskip("xarray")
         code = (
-            "import daso3; a = daso3.get_example_patch().io.to_xarray(); "
+            "import dasrust; a = dasrust.get_example_patch().io.to_xarray(); "
             "print(type(a.dc).__module__)"
         )
         out = subprocess.run(
             [sys.executable, "-c", code], capture_output=True, text=True, check=True
         )
-        assert out.stdout.strip() == "daso3.xarray.accessor"
+        assert out.stdout.strip() == "dasrust.xarray.accessor"
 
     def test_unread_units_warn_the_caller(self, xarray):
         """Units the conversion cannot read warn, as dascore's do."""
@@ -298,7 +298,7 @@ def _xarray_index(dc):
 
 
 class TestCoordIndex:
-    """daso3's lazy index answers as dascore's over a segmented coordinate."""
+    """dasrust's lazy index answers as dascore's over a segmented coordinate."""
 
     @staticmethod
     def _segmented(dc):
@@ -451,8 +451,8 @@ class TestCoordIndex:
 
     @pytest.mark.parametrize("dtype", ["float16", "complex64"])
     @pytest.mark.parametrize("ask", ["values", "equals", "sel"])
-    def test_labels_daso3_holds_only(self, xarray, dtype, ask):
-        """An index over labels daso3 only holds answers through dascore's twin."""
+    def test_labels_dasrust_holds_only(self, xarray, dtype, ask):
+        """An index over labels dasrust only holds answers through dascore's twin."""
 
         def asked(dc):
             labels = np.array([1, 2, 4], dtype=dtype)
@@ -733,14 +733,14 @@ class TestSpoolToXarray:
 
 
 class TestAccessor:
-    """The ``.dc`` accessor runs daso3's patch methods on daso3's arrays."""
+    """The ``.dc`` accessor runs dasrust's patch methods on dasrust's arrays."""
 
     @staticmethod
     def _methods(dc, array):
         """The library's own accessor on an array, whichever ``.dc`` names."""
         if dc is dascore:
             return dascore.xarray.accessor._PatchMethods(array)
-        return daso3.xarray.accessor.PatchMethods(array)
+        return dasrust.xarray.accessor.PatchMethods(array)
 
     def test_method_round_trips(self, xarray):
         """A method's patch comes back as a DataArray, its lazy index kept."""
@@ -770,9 +770,9 @@ class TestAccessor:
         )
 
     def test_registered_once(self, xarray):
-        """daso3's accessor names ``.dc``, and registering it again is silent."""
-        daso3.xarray.accessor.register()
-        assert xarray.DataArray.dc is daso3.xarray.accessor.PatchMethods
+        """DASRust's accessor names ``.dc``, and registering it again is silent."""
+        dasrust.xarray.accessor.register()
+        assert xarray.DataArray.dc is dasrust.xarray.accessor.PatchMethods
 
     @pytest.mark.parametrize("name", ["dims", "T", "not_a_method"])
     def test_attribute(self, xarray, name):
@@ -822,7 +822,7 @@ class TestAccessor:
     def test_memory_guard(self, xarray, monkeypatch, free):
         """A conversion to numpy past the memory free is refused before it runs."""
         dask = pytest.importorskip("dask.array")
-        for name in ("dascore", "daso3"):
+        for name in ("dascore", "dasrust"):
             module = importlib.import_module(f"{name}.xarray.accessor")
             monkeypatch.setattr(module, "available_memory", lambda: free)
 
@@ -925,7 +925,7 @@ class TestDatetimeEnds:
                 for k, v in dict(start=start, stop=stop, step=step).items()
             },
         )
-        assert_same(expected, run(daso3.get_coord, start=start, stop=stop, step=step))
+        assert_same(expected, run(dasrust.get_coord, start=start, stop=stop, step=step))
 
 
 class TestLogged:
@@ -955,7 +955,7 @@ class TestLogged:
         selecting, and an index or take of one position or a repeated one
         are refused.
         """
-        coord = daso3.get_coord(data=labels)
+        coord = dasrust.get_coord(data=labels)
         assert coord.values.dtype == labels.dtype and len(coord.data_id) == 32
         for key in kept:
             assert coord[key].values.tolist() == labels[key].tolist()
@@ -969,7 +969,7 @@ class TestLogged:
         """A float128 number is not read."""
         ends = (np.float128(x) for x in (0, 5, 1))
         with pytest.raises(TypeError, match="float128 scalars"):
-            daso3.get_coord(**dict(zip(("start", "stop", "step"), ends, strict=True)))
+            dasrust.get_coord(**dict(zip(("start", "stop", "step"), ends, strict=True)))
 
     @pytest.mark.filterwarnings("ignore:Casting complex values")
     def test_complex_coordinates_hold_values_only(self):
@@ -983,7 +983,7 @@ class TestLogged:
             return coord.values, coord[1:].values, coord[1:].data_id
 
         both(held)
-        theirs, ours = dascore.get_coord(data=labels), daso3.get_coord(data=labels)
+        theirs, ours = dascore.get_coord(data=labels), dasrust.get_coord(data=labels)
         assert theirs.min() == 1 + 1j and len(theirs.select((1, 2))[0]) == 2
         for compute in (ours.min, ours.sort, lambda: ours.select((1, 2))):
             with pytest.raises(NotImplementedError, match="complex128 support values"):
@@ -1000,40 +1000,40 @@ class TestLogged:
     def test_evenly_spaced_pieces_keep_their_labels(self, labels):
         """A piece of evenly spaced labels has no step, where dascore's is a grid."""
         theirs = dascore.get_coord(data=labels)[:3]
-        ours = daso3.get_coord(data=labels)[:3]
+        ours = dasrust.get_coord(data=labels)[:3]
         assert theirs.step == labels[1] - labels[0] and ours.step is None
         assert theirs.data_id != ours.data_id
 
     def test_merge_coord_managers_is_dascores(self):
-        """The dascore helper merges daso3's managers into its own."""
-        coords = daso3.get_example_patch().coords
+        """The dascore helper merges dasrust's managers into its own."""
+        coords = dasrust.get_example_patch().coords
         merged = merge_coord_managers([coords, coords], dim="time")
         assert type(merged) is dascore.core.CoordManager
 
     def test_equals_across_libraries(self):
-        """A daso3 patch never equals a dascore one; only dascore's equals says so."""
-        mine, theirs = daso3.get_example_patch(), dascore.get_example_patch()
+        """A dasrust patch never equals a dascore one; only dascore's equals says so."""
+        mine, theirs = dasrust.get_example_patch(), dascore.get_example_patch()
         assert not mine.equals(theirs) and not mine == theirs and not theirs == mine
         assert theirs.equals(mine)
 
-    def test_patch_function_hands_daso3s_spool_back(self):
-        """A patch function hands daso3's spool back as it is, its member
+    def test_patch_function_hands_dasrusts_spool_back(self):
+        """A patch function hands dasrust's spool back as it is, its member
         keeping the id it was made with.
         """
-        patch = daso3.get_example_patch()
+        patch = dasrust.get_example_patch()
 
-        @daso3.patch_function()
+        @dasrust.patch_function()
         def as_spool(patch):
             """Return a spool of a new patch."""
-            return daso3.spool([patch.new(data=patch.data)])
+            return dasrust.spool([patch.new(data=patch.data)])
 
         out = as_spool(patch)
-        assert isinstance(out, daso3.Spool)
+        assert isinstance(out, dasrust.Spool)
         assert out[0].attrs.data_id == patch.new(data=patch.data).attrs.data_id
 
     def test_patch_catalog_builds_dascores_patches(self, tmp_path):
         """A PatchCatalog over a folder hands out dascore's patches."""
-        catalog = PatchCatalog.from_directory(_folder(daso3, tmp_path))
+        catalog = PatchCatalog.from_directory(_folder(dasrust, tmp_path))
         patches = list(catalog.update(progress=None))
         catalog.close()
         assert patches and all(type(x) is dascore.Patch for x in patches)

@@ -16,7 +16,7 @@ import pytest
 from dascore.units import _str_to_quant
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
 from h5edits import edited, replace, set_attr, truncated
 from parity import alike, counted, directory
@@ -138,7 +138,7 @@ class TestEdited:
             _str_to_quant.cache_clear()
             return dc.scan(path)
 
-        actual = run(cold, daso3)
+        actual = run(cold, dasrust)
         assert_same(run(cold, dascore), actual)
 
     @pytest.mark.parametrize("name", REGISTRY)

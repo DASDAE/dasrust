@@ -1,9 +1,9 @@
 """
-daso3's lazy arrays beside dascore's and xdas's tiled and virtual arrays.
+dasrust's lazy arrays beside dascore's and xdas's tiled and virtual arrays.
 
 The contenders, each run in its own subprocess from its own venv:
-- daso3: its LazyArray, an engine recipe filled on the engine's pool and
-  then held, built from sources through dascore's recipes; "daso3 1t" is
+- dasrust: its LazyArray, an engine recipe filled on the engine's pool and
+  then held, built from sources through dascore's recipes; "dasrust 1t" is
   the same with the pool at one thread;
 - dascore: its Recipe and LazyArray, at the pin;
 - xdas tiles: xdas's TileArray, a manifest of per-axis tile sizes, each tile
@@ -27,7 +27,7 @@ groups:
   each piece made) and into 1,000 windows;
 - directory: what a user does from a folder of realistic files, warm in the
   page cache: a window across four members loaded, and the whole folder
-  as one loaded array. daso3 and dascore through their spools (update,
+  as one loaded array. dasrust and dascore through their spools (update,
   select, chunk(time=None)); xdas through `open_mfdataarray`, at its
   default scan workers (`scan_workers`, a process pool) and serially, the
   better of the two being xdas's best. "fresh" times a folder with no index,
@@ -47,15 +47,15 @@ over the timed calls, its input included. Each row records the run it came
 from; a later run over the same WORK measures again what has no time, or
 failed.
 
-xdas runs from its own venv, in DASO3_BENCH_XDAS (default
+xdas runs from its own venv, in DASRUST_BENCH_XDAS (default
 `.scratch/tmp-xdas`): a worktree of xdas at the compared commit in `xdas/`
 and a venv with it installed in `xdas-venv/`, numpy and h5py at this venv's
 versions:
 
-    git -C XDAS_CHECKOUT worktree add --detach $DASO3_BENCH_XDAS/xdas 8235e3e
-    uv venv --python 3.13 $DASO3_BENCH_XDAS/xdas-venv
-    uv pip install --python $DASO3_BENCH_XDAS/xdas-venv/bin/python \
-        $DASO3_BENCH_XDAS/xdas numpy==2.5.5 h5py==3.16.0
+    git -C XDAS_CHECKOUT worktree add --detach $DASRUST_BENCH_XDAS/xdas 8235e3e
+    uv venv --python 3.13 $DASRUST_BENCH_XDAS/xdas-venv
+    uv pip install --python $DASRUST_BENCH_XDAS/xdas-venv/bin/python \
+        $DASRUST_BENCH_XDAS/xdas numpy==2.5.5 h5py==3.16.0
 
 Then:
 
@@ -63,7 +63,7 @@ Then:
     .venv/bin/python bench/lazy_compare.py check WORK
     OMP_NUM_THREADS=1 .venv/bin/python bench/lazy_compare.py run WORK \
         [--groups load,compute,meta,directory] [--sizes 1e3,1e4] \
-        [--who daso3,dascore] [--op "full load" --op ...] [--shapes tiny] \
+        [--who dasrust,dascore] [--op "full load" --op ...] [--shapes tiny] \
         [--rounds 2]
     .venv/bin/python bench/lazy_compare.py fit
 
@@ -98,7 +98,7 @@ from members import SHAPES, member
 ROOT = Path(__file__).parents[1]
 RESULTS = ROOT / "bench" / "results"
 XDAS_HOME = Path(
-    os.environ.get("DASO3_BENCH_XDAS", ROOT / ".scratch" / "tmp-xdas")
+    os.environ.get("DASRUST_BENCH_XDAS", ROOT / ".scratch" / "tmp-xdas")
 ).resolve()
 XDAS = XDAS_HOME / "xdas"
 XDAS_PYTHON = XDAS_HOME / "xdas-venv" / "bin" / "python"
@@ -114,7 +114,7 @@ SETUP_RSS_MAX = 10 * 2**30
 RAW = "/Acquisition/Raw[0]/RawData"
 FILES = {"realistic": 1_000, "tiny": 10_000}
 
-WHO = ("daso3", "daso3 1t", "dascore", "xdas tiles", "xdas vds")
+WHO = ("dasrust", "dasrust 1t", "dascore", "xdas tiles", "xdas vds")
 DIRECTORY_WHO = (*WHO, "xdas tiles serial", "xdas vds serial")
 # Operations reading every sample of the array, which past fair.LARGE_BYTES
 # take at least fair.LARGE_ROUNDS rounds.
@@ -160,7 +160,7 @@ GROUPS = {
         ),
         "shapes": ("realistic",),
         "sizes": {"realistic": (1_000, 10_000, 100_000, 1_000_000)},
-        "who": ("daso3", "dascore", "xdas tiles", "xdas vds"),
+        "who": ("dasrust", "dascore", "xdas tiles", "xdas vds"),
     },
     "directory": {
         "ops": tuple(
@@ -209,8 +209,8 @@ class UnsupportedError(Exception):
     """An operation a contender cannot express."""
 
 
-class Daso3:
-    """daso3's LazyArray, of dascore's recipes of the sources."""
+class Dasrust:
+    """dasrust's LazyArray, of dascore's recipes of the sources."""
 
     notes: ClassVar[dict[str, str]] = {
         "every 10th sample [:, ::10]": "reads every sample, then strides",
@@ -222,13 +222,16 @@ class Daso3:
         from dascore.core.source import ArraySource  # noqa: PLC0415
         from dascore.extensions import Recipe  # noqa: PLC0415
 
-        import daso3  # noqa: PLC0415 (a worker imports only its contender)
+        import dasrust  # noqa: PLC0415 (a worker imports only its contender)
 
         if threads:
-            daso3.set_num_threads(threads)
-        self.lazy, self.concat_ = daso3.lazy.array.LazyArray, daso3._engine.lazy_concat
+            dasrust.set_num_threads(threads)
+        self.lazy, self.concat_ = (
+            dasrust.lazy.array.LazyArray,
+            dasrust._engine.lazy_concat,
+        )
         self.recipe, self.source = Recipe, ArraySource
-        self.threads = daso3.get_num_threads()
+        self.threads = dasrust.get_num_threads()
 
     def columns(self, paths, ids, shape):
         """The array of synthetic sources, of dascore's recipe of them."""
@@ -250,7 +253,7 @@ class Daso3:
         return x[key]
 
     def load(self, x, key):
-        """The samples of a fresh view, as daso3 holds what it has read."""
+        """The samples of a fresh view, as dasrust holds what it has read."""
         return np.asarray(x[...][key])
 
     def transpose(self, x):
@@ -488,10 +491,10 @@ class Spools:
     }
 
     def __init__(self, who: str):
-        if who.startswith("daso3"):
-            import daso3 as dc  # noqa: PLC0415 (a worker imports only its contender)
+        if who.startswith("dasrust"):
+            import dasrust as dc  # noqa: PLC0415 (a worker imports only its contender)
 
-            if who == "daso3 1t":
+            if who == "dasrust 1t":
                 dc.set_num_threads(1)
             self.threads = dc.get_num_threads()
         else:
@@ -564,9 +567,14 @@ def contender(who: str, group: str = ""):
             vtype = "tiles" if "tiles" in who else "hdf5"
             return Scan(vtype, serial=who.endswith("serial"))
         return Spools(who)
-    if who == "daso3 1t":
-        return Daso3(threads=1)
-    kinds = {"daso3": Daso3, "dascore": Dascore, "xdas tiles": Tiles, "xdas vds": Vds}
+    if who == "dasrust 1t":
+        return Dasrust(threads=1)
+    kinds = {
+        "dasrust": Dasrust,
+        "dascore": Dascore,
+        "xdas tiles": Tiles,
+        "xdas vds": Vds,
+    }
     return kinds[who]()
 
 
@@ -682,7 +690,7 @@ def _files(lib, spec: dict, n: int, shape: tuple[int, int]):
     data = Path(spec["data"])
     paths = [str(members.path(data, spec["shape"], i)) for i in range(n)]
     sources = None
-    if isinstance(lib, Daso3 | Dascore):
+    if isinstance(lib, Dasrust | Dascore):
         with open(data / spec["shape"] / "sources.pkl", "rb") as fi:
             sources = pickle.load(fi)[:n]
     return lib.files(sources, paths, shape)
@@ -805,10 +813,10 @@ def _check(spec: dict) -> dict:
     out["max along time over the window"] = bool(
         np.array_equal(peak, truth[window].max(axis=1))
     )
-    if isinstance(lib, Daso3):
-        import daso3  # noqa: PLC0415
+    if isinstance(lib, Dasrust):
+        import dasrust  # noqa: PLC0415
 
-        out["native window reads"] = daso3._engine.native_counts()[1]
+        out["native window reads"] = dasrust._engine.native_counts()[1]
     if isinstance(lib, Tiles | Vds):
         out |= _xdas_scan(spec, x, "tiles" if isinstance(lib, Tiles) else "hdf5")
     return out
@@ -909,7 +917,7 @@ class Driver:
         spec_path.write_text(json.dumps(spec))
         out_path.unlink(missing_ok=True)
         command = [python_of(spec["who"]), __file__, "worker", str(spec_path)]
-        env = dict(os.environ, OMP_NUM_THREADS="1", DASO3_BENCH_XDAS=str(XDAS_HOME))
+        env = dict(os.environ, OMP_NUM_THREADS="1", DASRUST_BENCH_XDAS=str(XDAS_HOME))
         start_load = wait_idle(need_load=strict) if timed else load()
         start = time.perf_counter()
         done = subprocess.run(
@@ -932,7 +940,7 @@ class Driver:
     def versions(self) -> None:
         """Each venv's library versions."""
         found = {}
-        for who in ("daso3", "xdas tiles"):
+        for who in ("dasrust", "xdas tiles"):
             found[python_of(who)] = self.run(
                 {"job": "versions", "who": who}, timed=False
             )
@@ -964,7 +972,7 @@ class Driver:
     def directories(self, sizes, remove: bool = False) -> None:
         """Each family's directory of links to the first n realistic files."""
         source = self.work / "data" / "realistic"
-        for n, who in itertools.product(sizes, ("daso3", "dascore", "xdas")):
+        for n, who in itertools.product(sizes, ("dasrust", "dascore", "xdas")):
             folder = self.folder(n, who)
             shutil.rmtree(folder, ignore_errors=True)
             if remove:
@@ -1054,7 +1062,7 @@ class Driver:
         self.save()
 
     def group(self, name: str, sizes: list[int], who: list[str], ops=(), shapes=()):
-        """A group's operations, size by size, each contender beside daso3."""
+        """A group's operations, size by size, each contender beside dasrust."""
         spec = GROUPS[name]
         chosen_ops = [op for op in spec["ops"] if not ops or op in ops]
         for shape in [s for s in spec["shapes"] if not shapes or s in shapes]:
@@ -1117,7 +1125,7 @@ def fits(rows: list[dict]) -> dict:
 
 
 def _cell(row: dict | None, base: dict | None) -> str:
-    """A table cell: the time, and its ratio to daso3's."""
+    """A table cell: the time, and its ratio to dasrust's."""
     if row is None:
         return ""
     for field in ("unsupported", "skipped", "error"):
@@ -1131,7 +1139,7 @@ def _cell(row: dict | None, base: dict | None) -> str:
 
 
 def tables(data: dict) -> None:
-    """Print each group's table, with ratios to daso3 and slopes."""
+    """Print each group's table, with ratios to dasrust and slopes."""
     rows = {_key(r): r for r in data["rows"]}
     slopes = data.get("fits", {})
     for name, spec in GROUPS.items():
@@ -1141,7 +1149,7 @@ def tables(data: dict) -> None:
             print("| op | n | " + " | ".join(who) + " |")
             print("|---|---|" + "---|" * len(who))
             for op, n in itertools.product(spec["ops"], spec["sizes"][shape]):
-                base = rows.get((name, op, shape, n, "daso3"))
+                base = rows.get((name, op, shape, n, "dasrust"))
                 cells = [_cell(rows.get((name, op, shape, n, w)), base) for w in who]
                 if any(cells):
                     print(f"| {op} | {n:,} | " + " | ".join(cells) + " |")

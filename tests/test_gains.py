@@ -11,7 +11,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_filters import outcome
 from test_kernels import VIEWS, computed
 from test_steps import matches
@@ -56,13 +56,13 @@ class TestGains:
     def test_matches(self, name, dtype, view):
         """The values, dtype and layout dascore gives, run by the engine."""
         shape, call = VIEWS[view], GAINS[name]
-        theirs, ours = shape(shot(dascore, dtype)), shape(shot(daso3, dtype))
+        theirs, ours = shape(shot(dascore, dtype)), shape(shot(dasrust, dtype))
         # pow_coord's curves are of the data's float
         widens = dtype == "float32" and not name.startswith("pow_coord")
         matches(call, theirs, ours, run=widens)
         expected = outcome(call, theirs)
         if not isinstance(expected, type):
-            got = call(ours.set_backend("daso3")).data
+            got = call(ours.set_backend("dasrust")).data
             assert np.asarray(got).strides == expected.strides
 
     @pytest.mark.parametrize("name", ["taper_range", "line_mute_lines"])
@@ -71,7 +71,7 @@ class TestGains:
         data = shot(dascore, "float32").data.copy()
         data[3, 4] = np.nan
         expected = GAINS[name](shot(dascore, "float32").new(data=data)).data
-        got, ran = computed(GAINS[name], shot(daso3, "float32").new(data=data))
+        got, ran = computed(GAINS[name], shot(dasrust, "float32").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -79,12 +79,12 @@ class TestGains:
         """A chained product past the float runs numpy's kernel, which warns of it."""
         data = shot(dascore, "float32").data.copy()
         data[0, -1] = 3e38
-        shot(daso3, "float32").new(data=data).io.write(tmp_path / "a.h5", "dasdae")
+        shot(dasrust, "float32").new(data=data).io.write(tmp_path / "a.h5", "dasdae")
         call = GAINS["pow_coord"]
-        before = daso3._engine.kernel_counts()["reentries"]
+        before = dasrust._engine.kernel_counts()["reentries"]
         with pytest.warns(RuntimeWarning):
-            got = np.asarray(call(daso3.spool(tmp_path / "a.h5")[0]).data)
-        assert daso3._engine.kernel_counts()["reentries"] == before + 1
+            got = np.asarray(call(dasrust.spool(tmp_path / "a.h5")[0]).data)
+        assert dasrust._engine.kernel_counts()["reentries"] == before + 1
         assert np.isinf(got[0, -1])
 
     def test_integers_are_numpys(self):
@@ -92,7 +92,7 @@ class TestGains:
         data = np.arange(40 * 300).reshape(40, 300)
         call = GAINS["taper_range"]
         expected = call(shot(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, shot(daso3, "float64").new(data=data))
+        got, ran = computed(call, shot(dasrust, "float64").new(data=data))
         assert not ran and got.dtype == expected.dtype
         np.testing.assert_array_equal(got, expected)
 
@@ -101,7 +101,7 @@ class TestGains:
 def shot_file(tmp_path_factory):
     """A DASDAE file of a shot record, large enough to be cut into jobs."""
     out = tmp_path_factory.mktemp("gains") / "shot.h5"
-    shot(daso3, "float32", rows=200, length=6000).io.write(out, "dasdae")
+    shot(dasrust, "float32", rows=200, length=6000).io.write(out, "dasdae")
     return out
 
 
@@ -121,10 +121,10 @@ class TestChained:
 
     def test_one_run(self, shot_file):
         """Five steps in one run: the gains along time in jobs, the mute after."""
-        lazy = daso3.spool(shot_file)[0]
-        before = daso3._engine.kernel_counts()
+        lazy = dasrust.spool(shot_file)[0]
+        before = dasrust._engine.kernel_counts()
         values = np.asarray(muted(lazy).data)
-        after = daso3._engine.kernel_counts()
+        after = dasrust._engine.kernel_counts()
         done = {k: after[k] - before[k] for k in ("runs", "computed", "bridged")}
         assert done == {"runs": 1, "computed": 5, "bridged": 0}
         assert after["jobs"] > before["jobs"]
@@ -142,9 +142,9 @@ class TestChained:
                 .mean("distance")
             )
 
-        before = daso3._engine.kernel_counts()
-        values = np.asarray(call(daso3.spool(shot_file)[0]).data)
-        after = daso3._engine.kernel_counts()
+        before = dasrust._engine.kernel_counts()
+        values = np.asarray(call(dasrust.spool(shot_file)[0]).data)
+        after = dasrust._engine.kernel_counts()
         assert (
             after["runs"] - before["runs"],
             after["computed"] - before["computed"],
@@ -160,8 +160,8 @@ class TestChained:
             demeaned = patch.detrend("time", type="constant")
             return demeaned.pow_coord(distance=1).mean("distance")
 
-        before = daso3._engine.kernel_counts()
-        values = np.asarray(call(daso3.spool(shot_file)[0]).data)
-        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        before = dasrust._engine.kernel_counts()
+        values = np.asarray(call(dasrust.spool(shot_file)[0]).data)
+        after = {k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()}
         assert (after["runs"], after["computed"], after["bridged"]) == (2, 2, 1)
         np.testing.assert_array_equal(values, call(dascore.spool(shot_file)[0]).data)

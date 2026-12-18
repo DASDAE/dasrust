@@ -10,19 +10,19 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-import daso3
+import dasrust
 from test_spectral_analyses import numpys
 
 TINY = np.nextafter(np.float32(0), np.float32(1))
 
 
 def _both(call, make):
-    """`call` of the patch `make` builds, dascore's and daso3's backend's."""
+    """`call` of the patch `make` builds, dascore's and dasrust's backend's."""
     out = []
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         patch = make(dc)
-        if dc is daso3:
-            patch = patch.set_backend("daso3")
+        if dc is dasrust:
+            patch = patch.set_backend("dasrust")
         out.append(np.asarray(call(patch).data))
     return out
 
@@ -63,7 +63,7 @@ def test_a_zero_peak_amplitude_keeps_numpys_sign():
 def test_nat_exports_as_null(dtype):
     """NaT is Arrow's null (kernels-b B2)."""
     values = np.array([0, -(2**63)], dtype="i8").view(dtype)
-    theirs, ours = pa.array(values), pa.array(daso3.Array(values))
+    theirs, ours = pa.array(values), pa.array(dasrust.Array(values))
     assert ours.null_count == theirs.null_count == 1
     assert ours.equals(theirs)
 
@@ -108,9 +108,9 @@ def test_a_kurtosis_variance_underflowing_is_dascores():
             dims=("time",),
         )
 
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         patch = make(dc)
-        if dc is daso3:
-            patch = patch.set_backend("daso3")
+        if dc is dasrust:
+            patch = patch.set_backend("dasrust")
         with pytest.raises(ZeroDivisionError):
             np.asarray(patch.kurtosis(time=3, samples=True, recursive=False).data)

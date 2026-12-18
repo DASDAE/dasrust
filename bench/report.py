@@ -2,14 +2,14 @@
 The benchmark results judged by the plan's rules, group by group, and the
 dashboard's CSVs.
 
-The rules (docs/plan.md, phase B): a row is won when daso3's median is
+The rules (docs/plan.md, phase B): a row is won when dasrust's median is
 under 0.95x the contender's in two interleaved runs: here the ratio of the
 medians over the rounds is under 0.95, and so is the ratio in at least two
-paired rounds, all from one run of the driver. At one thread daso3 must not
+paired rounds, all from one run of the driver. At one thread dasrust must not
 lose to dascore, losing being the same rule turned round. A row whose
-libraries' outputs differ, or where daso3 has no time (or a failed round)
+libraries' outputs differ, or where dasrust has no time (or a failed round)
 and the contender has one, is not won. Exempt by name: rows running
-dascore's processing code on both sides (until K), and rows daso3 reads
+dascore's processing code on both sides (until K), and rows dasrust reads
 through dascore's FiberIO (until D6). A row reading over about 1 GB with a
 round started at a load over 2 is refused. Rows with one round, or whose
 libraries came from different runs, are not judged. The contenders are
@@ -63,7 +63,7 @@ PROCESSING = {f"{name} on the example patch" for name in GATE} | {
     "dft then idft with six coordinates",
     "lazy patch pass_filter read, dascore's lazy patch loaded",
 }
-# Exempt until D6: files of formats daso3 reads through dascore's FiberIO.
+# Exempt until D6: files of formats dasrust reads through dascore's FiberIO.
 FIBERIO = ("sintela_protobuf",)
 READER_FORMATS = (
     "DASDAE", "PRODML", "Febus", "Terra15", "OptoDAS", "Silixa", "TDMS",
@@ -71,7 +71,7 @@ READER_FORMATS = (
     "DASHDF5", "SAC",
 )  # fmt: skip
 WHO_NAMES = {
-    "daso3 1t": "daso3 1 thread",
+    "dasrust 1t": "dasrust 1 thread",
     "xdas tiles": "xdas TileArray",
     "xdas vds": "xdas VirtualStack",
     "xdas tiles serial": "xdas TileArray, serial scan",
@@ -81,7 +81,7 @@ WHO_NAMES = {
 
 @dataclass
 class Line:
-    """One comparison of daso3 with a contender, round by round."""
+    """One comparison of dasrust with a contender, round by round."""
 
     source: str
     name: str
@@ -117,7 +117,7 @@ class Line:
 
     @property
     def one_loses(self) -> bool | None:
-        """Whether daso3 at one thread loses to dascore; None if not known."""
+        """Whether dasrust at one thread loses to dascore; None if not known."""
         if self.contender != "dascore" or len(_ratios(self.one, self.theirs)) < 2:
             return None
         return beats(self.theirs, self.one)
@@ -134,7 +134,7 @@ def _ratios(ours: list, theirs: list) -> list[float]:
 
 
 def ratio(ours: list, theirs: list) -> float | None:
-    """daso3's median over the contender's, over the rounds with a time."""
+    """DASRust's median over the contender's, over the rounds with a time."""
     if not _timed(ours) or not _timed(theirs):
         return None
     return statistics.median(_timed(ours)) / statistics.median(_timed(theirs))
@@ -174,7 +174,7 @@ def _loads(result: dict | None) -> list[float]:
 
 
 def _missing(result: dict | None, field_: str) -> str:
-    """Why daso3's result has no time or a failed round, if so."""
+    """Why dasrust's result has no time or a failed round, if so."""
     result = result or {}
     if "error" in result or field_ not in result:
         return result.get("error") or result.get("skipped") or "not run"
@@ -230,7 +230,7 @@ def dashboard_group(name: str) -> str:
 
 
 def ledger_lines(result: dict) -> list[Line]:
-    """The ledger's comparisons, daso3 with dascore."""
+    """The ledger's comparisons, dasrust with dascore."""
     lines = []
     for name, row in result["rows"].items():
         lines.append(
@@ -239,16 +239,16 @@ def ledger_lines(result: dict) -> list[Line]:
                 name,
                 ledger_group(name),
                 "dascore",
-                _runs(row.get("daso3"), "median_s"),
+                _runs(row.get("dasrust"), "median_s"),
                 _runs(row.get("dascore"), "median_s"),
-                _runs(row.get("daso3 1t"), "median_s")
-                if _together(row.get("daso3 1t"), row.get("dascore"))
+                _runs(row.get("dasrust 1t"), "median_s")
+                if _together(row.get("dasrust 1t"), row.get("dascore"))
                 else [],
                 exempt="dascore's processing on both sides"
                 if name in PROCESSING
                 else "",
-                missing=_missing(row.get("daso3"), "median_s"),
-                apart=not _together(row.get("daso3"), row.get("dascore")),
+                missing=_missing(row.get("dasrust"), "median_s"),
+                apart=not _together(row.get("dasrust"), row.get("dascore")),
             )
         )
     return [x for x in lines if x.theirs]
@@ -259,8 +259,8 @@ def ledger_csv(result: dict, previous: dict | None) -> list[dict]:
     lines = {x.name: x for x in ledger_lines(result)}
     out = []
     for name, row in result["rows"].items():
-        ours, theirs = row.get("daso3", {}), row.get("dascore", {})
-        one = row.get("daso3 1t", {})
+        ours, theirs = row.get("dasrust", {}), row.get("dascore", {})
+        one = row.get("dasrust 1t", {})
         line = lines.get(name) or Line("ledger", name, ledger_group(name), "", [], [])
         r = ratio(line.ours, line.theirs)
         before = (previous or {}).get("rows", {}).get(name)
@@ -268,18 +268,18 @@ def ledger_csv(result: dict, previous: dict | None) -> list[dict]:
             {
                 "row": name,
                 "group": dashboard_group(name),
-                "daso3_ms": _ms(ours.get("median_s")),
+                "dasrust_ms": _ms(ours.get("median_s")),
                 "dascore_ms": _ms(theirs.get("median_s")),
                 "ratio": _sig(r, 3),
                 "previous_ratio": _sig(
                     ratio(
-                        _runs((before or {}).get("daso3"), "median_s"),
+                        _runs((before or {}).get("dasrust"), "median_s"),
                         _runs((before or {}).get("dascore"), "median_s"),
                     ),
                     3,
                 ),
                 "verdict": _verdict(r),
-                "daso3_1t_ms": _ms(one.get("median_s")),
+                "dasrust_1t_ms": _ms(one.get("median_s")),
                 "ratio_1t": _sig(ratio(line.one, line.theirs), 3),
                 "rule": line.rule,
                 "one_thread_loses": line.one_loses,
@@ -304,14 +304,14 @@ def _scaling_key(row: dict) -> tuple:
 
 
 def scaling_lines(data: dict) -> list[Line]:
-    """The scaling run's comparisons, daso3 with dascore, size by size."""
+    """The scaling run's comparisons, dasrust with dascore, size by size."""
     by_key: dict[tuple, dict[str, dict]] = {}
     for row in data["rows"]:
         by_key.setdefault(_scaling_key(row), {})[row["lib"]] = row
     lines = []
     for (part, op, n, fill), libs in by_key.items():
-        ours, theirs = libs.get("daso3") or {}, libs.get("dascore") or {}
-        one = libs.get("daso3 1t")
+        ours, theirs = libs.get("dasrust") or {}, libs.get("dascore") or {}
+        one = libs.get("dasrust 1t")
         if "first_s" not in theirs:
             continue
         again = ""
@@ -345,7 +345,7 @@ def scaling_csv(data: dict) -> tuple[list[dict], list[dict]]:
     for r in data["rows"]:
         line = judged.get(f"{r['part']} | {r['op']} | {r['fill']} | n={r['n']:,}")
         mine = r["lib"] != "dascore" and line is not None
-        ours = (line.one if r["lib"] == "daso3 1t" else line.ours) if mine else []
+        ours = (line.one if r["lib"] == "dasrust 1t" else line.ours) if mine else []
         rows.append(
             {
                 "part": r["part"],
@@ -393,8 +393,8 @@ def scaling_csv(data: dict) -> tuple[list[dict], list[dict]]:
 
 
 def _rule_of(lib: str, line: Line) -> str:
-    """The rule a daso3 row of a line meets: its own, or the one-thread rule."""
-    if lib == "daso3 1t":
+    """The rule a dasrust row of a line meets: its own, or the one-thread rule."""
+    if lib == "dasrust 1t":
         loses = line.one_loses
         return "not known" if loses is None else ("loses" if loses else "does not lose")
     return line.rule
@@ -409,7 +409,7 @@ def _lazy_key(row: dict) -> tuple:
 
 def lazy_lines(data: dict) -> list[Line]:
     """
-    The lazy comparison's rows, daso3 with dascore and with xdas at its best
+    The lazy comparison's rows, dasrust with dascore and with xdas at its best
     (its quickest array or scan at that row).
     """
     by_key: dict[tuple, dict[str, dict]] = {}
@@ -417,13 +417,13 @@ def lazy_lines(data: dict) -> list[Line]:
         by_key.setdefault(_lazy_key(row), {})[row["who"]] = row
     lines = []
     for (group, op, shape, n), who in by_key.items():
-        ours = who.get("daso3") or {}
+        ours = who.get("dasrust") or {}
         xdas = [r for w, r in who.items() if w.startswith("xdas") and "first_s" in r]
         best = min(xdas, key=lambda r: r["first_s"], default=None)
         for contender in (who.get("dascore"), best):
             if not contender or "first_s" not in contender:
                 continue
-            one = who.get("daso3 1t")
+            one = who.get("dasrust 1t")
             lines.append(
                 Line(
                     "lazy",
@@ -444,12 +444,12 @@ def lazy_lines(data: dict) -> list[Line]:
 def lazy_csv(data: dict) -> list[dict]:
     """
     The lazy comparison's rows, as the dashboard takes them. A contender's
-    ratio is daso3's time over its own, and its rule daso3's against it
-    where it is the contender judged; daso3 at one thread's is its time over
+    ratio is dasrust's time over its own, and its rule dasrust's against it
+    where it is the contender judged; dasrust at one thread's is its time over
     dascore's, and whether it loses.
     """
     judged = {(x.name, x.contender): x for x in lazy_lines(data)}
-    daso3 = {_lazy_key(r): r for r in data["rows"] if r["who"] == "daso3"}
+    dasrust = {_lazy_key(r): r for r in data["rows"] if r["who"] == "dasrust"}
     out = []
     for r in data["rows"]:
         name = f"{r['group']} | {r['op']} | {r['shape']} | n={r['n']:,}"
@@ -457,12 +457,12 @@ def lazy_csv(data: dict) -> list[dict]:
         if "skipped" in r or "error" in r:
             status = "not run"
         r_ratio, rule = None, ""
-        if r["who"] == "daso3 1t" and (line := judged.get((name, "dascore"))):
-            r_ratio, rule = ratio(line.one, line.theirs), _rule_of("daso3 1t", line)
+        if r["who"] == "dasrust 1t" and (line := judged.get((name, "dascore"))):
+            r_ratio, rule = ratio(line.one, line.theirs), _rule_of("dasrust 1t", line)
         elif line := judged.get((name, r["who"])):
             r_ratio, rule = ratio(line.ours, line.theirs), line.rule
-        elif r["who"] != "daso3" and "first_s" in r:
-            ours = daso3.get(_lazy_key(r), {})
+        elif r["who"] != "dasrust" and "first_s" in r:
+            ours = dasrust.get(_lazy_key(r), {})
             r_ratio = ratio(_runs(ours, "first_s"), _runs(r, "first_s"))
         out.append(
             {
@@ -513,25 +513,25 @@ def _suite_exempt(uri: str, row: dict) -> str:
     if row["kind"] == "same code: processing":
         return "dascore's processing on both sides"
     if row["kind"].startswith("same code"):
-        return f"{row['kind'].removeprefix('same code: ')}: no daso3 code timed"
+        return f"{row['kind'].removeprefix('same code: ')}: no dasrust code timed"
     if any(x in uri for x in FIBERIO):
         return "read through dascore's FiberIO"
     return ""
 
 
 def suite_lines(data: dict) -> list[Line]:
-    """The suite run with daso3 swapped in, each benchmark beside dascore's."""
+    """The suite run with dasrust swapped in, each benchmark beside dascore's."""
     return [
         Line(
             "suite",
             uri,
             suite_group(uri, row),
             "dascore",
-            row.get("daso3_runs_s", []),
+            row.get("dasrust_runs_s", []),
             row.get("dascore_runs_s", []),
-            row.get("daso3_1t_runs_s", []),
+            row.get("dasrust_1t_runs_s", []),
             exempt=_suite_exempt(uri, row),
-            missing="" if row.get("daso3_runs_s") else "no daso3 run",
+            missing="" if row.get("dasrust_runs_s") else "no dasrust run",
         )
         for uri, row in data["benchmarks"].items()
         if row.get("dascore_runs_s")
@@ -556,12 +556,12 @@ def suite_csv(data: dict) -> list[dict]:
             {
                 "benchmark": uri.partition("::")[2],
                 "file": files.get(b["file"], b["file"]),
-                "timed_code": "dascore's own" if b["kind"] != "daso3" else "daso3",
+                "timed_code": "dascore's own" if b["kind"] != "dasrust" else "dasrust",
                 "kind": b["kind"],
-                "daso3_ms": _ms(b.get("daso3_s")),
+                "dasrust_ms": _ms(b.get("dasrust_s")),
                 "dascore_ms": _ms(b.get("dascore_s")),
                 "ratio": _sig(b.get("ratio"), 3),
-                "daso3_1t_ms": _ms(b.get("daso3_1t_s")),
+                "dasrust_1t_ms": _ms(b.get("dasrust_1t_s")),
                 "ratio_1t": _sig(b.get("ratio_1t"), 3),
                 "rule": line.rule,
                 "one_thread_loses": line.one_loses,
@@ -606,7 +606,7 @@ def _described(line: Line) -> str:
     """A line not won: its ratio, the rounds' ratios, the one-thread ratio."""
     text = f"{line.source} | {line.name} vs {line.contender}: "
     if line.missing:
-        return text + f"daso3 has no time ({line.missing[:160]})"
+        return text + f"dasrust has no time ({line.missing[:160]})"
     rounds = ", ".join(f"{x:.2f}x" for x in _ratios(line.ours, line.theirs))
     text += f"{ratio(line.ours, line.theirs):.2f}x (rounds {rounds})"
     if line.contender == "dascore" and (one := ratio(line.one, line.theirs)):
@@ -655,7 +655,7 @@ def report(lines: list[Line]) -> None:
         if g := geomean(ratio(x.one, x.theirs) for x in ones):
             notes.append(f"{g:.3f} at one thread against dascore over {len(ones)}")
         if notes:
-            print(f"\nFootnote, geomean of daso3's ratio: {'; '.join(notes)}.")
+            print(f"\nFootnote, geomean of dasrust's ratio: {'; '.join(notes)}.")
 
 
 def failed_checks(scaling: dict | None, lazy: dict | None) -> list[str]:

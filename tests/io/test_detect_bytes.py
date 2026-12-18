@@ -16,7 +16,7 @@ from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch, fetcher
 
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 
 SIGNATURE = b"\x89HDF\r\n\x1a\n"
 BYTE_FORMATS = {"SAC", "TDMS", "segy", "MSEED"}
@@ -53,7 +53,7 @@ READERS = _byte_readers()
 
 
 def _same(path, **kwargs):
-    """daso3's answer equals dascore's; the engine's own, where it has one,
+    """DASRust's answer equals dascore's; the engine's own, where it has one,
     too.
     """
     both(lambda dc: dc.get_format(path, **kwargs))
@@ -76,7 +76,7 @@ class TestRegistry:
 
     @pytest.mark.parametrize("name", [x for x in FILES if _not_hdf5(x)])
     def test_formats(self, name, tmp_path):
-        """Under its own name, no extension and a foreign one, daso3
+        """Under its own name, no extension and a foreign one, dasrust
         answers as dascore; a byte format's file natively under its own.
         """
         for ext in ("", ".xyz", None):

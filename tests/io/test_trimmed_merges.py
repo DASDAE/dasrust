@@ -19,7 +19,7 @@ from dascore.io._index.catalog import FileResolver
 from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import assert_same, run
 
 # A date and time as the formats state them: ISO's, or day first.
@@ -173,7 +173,7 @@ def _write_members(root: Path, name: str, edits=(), last=()) -> Members:
             _marked(h5, k)
         paths.append(path)
     folders = {}
-    for lib in ("dascore", "again", "daso3"):
+    for lib in ("dascore", "again", "dasrust"):
         folders[lib] = root / lib
         folders[lib].mkdir()
         for path in paths:
@@ -245,19 +245,19 @@ def _natively(monkeypatch):
 
 
 def _compared(members, monkeypatch, view):
-    """daso3's outputs of a view, reading nothing through dascore, against
+    """DASRust's outputs of a view, reading nothing through dascore, against
     its outputs of dascore's reads of the same files (ids exactly) and
     dascore's of its own copies (ids pairing, as their paths name them).
     """
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        daso3.spool(members.folders["daso3"]).update(progress=None)
+        dasrust.spool(members.folders["dasrust"]).update(progress=None)
         theirs, again = (_spool(dascore, members, x) for x in ("dascore", "again"))
     theirs, again = run(view, theirs), run(view, again)
-    with daso3.native_readers(False):
-        expected = run(view, _spool(daso3, members, "daso3"))
+    with dasrust.native_readers(False):
+        expected = run(view, _spool(dasrust, members, "dasrust"))
     _natively(monkeypatch)
-    actual = run(view, _spool(daso3, members, "daso3"))
+    actual = run(view, _spool(dasrust, members, "dasrust"))
     assert theirs.error is None and len(theirs.value) == 1
     assert_same(expected, actual)
     assert_same(theirs, actual, lambda: again)
@@ -280,17 +280,17 @@ class TestFromRows:
         (`associated_coord_names`).
         """
         view = _merged(_query(members, "both"))
-        daso3.spool(members.folders["daso3"]).update(progress=None)
-        spool = _spool(daso3, members, "daso3")
+        dasrust.spool(members.folders["dasrust"]).update(progress=None)
+        spool = _spool(dasrust, members, "dasrust")
         view(spool)
         selected = []
-        select = daso3.Patch.select
+        select = dasrust.Patch.select
 
         def counted(self, *args, **kwargs):
             selected.append(kwargs)
             return select(self, *args, **kwargs)
 
-        monkeypatch.setattr(daso3.Patch, "select", counted)
+        monkeypatch.setattr(dasrust.Patch, "select", counted)
         (merged,) = view(spool)
         assert bool(selected) == (members.name == "optasense_odh4_1.h5")
         assert merged.attrs.data_id
@@ -309,7 +309,7 @@ class TestLoaded:
 
     def test_dasdae(self, tmp_path, monkeypatch):
         """DASDAE members, whose reads state what their rows cannot."""
-        folders = {x: tmp_path / x for x in ("dascore", "again", "daso3")}
+        folders = {x: tmp_path / x for x in ("dascore", "again", "dasrust")}
         for folder in folders.values():
             folder.mkdir()
             for k in range(3):
@@ -362,9 +362,9 @@ class TestLoaded:
         no longer hash to their rows' ids.
         """
         members = _write_members(tmp_path, PRODML)
-        daso3.spool(members.folders["daso3"]).update(progress=None)
-        moved = members.folders["daso3"].rename(tmp_path / "moved")
-        members.folders["daso3"] = moved
+        dasrust.spool(members.folders["dasrust"]).update(progress=None)
+        moved = members.folders["dasrust"].rename(tmp_path / "moved")
+        members.folders["dasrust"] = moved
         _compared(members, monkeypatch, _merged(_query(members, "time")))
 
     def test_changed_file(self, tmp_path, monkeypatch):
@@ -373,16 +373,16 @@ class TestLoaded:
         and iteration skips it.
         """
         members = _write_members(tmp_path, PRODML)
-        daso3.spool(members.folders["daso3"]).update(progress=None)
-        first, second = sorted(members.folders["daso3"].glob("*.h5"))[:2]
+        dasrust.spool(members.folders["dasrust"]).update(progress=None)
+        first, second = sorted(members.folders["dasrust"].glob("*.h5"))[:2]
         with h5py.File(first, "a") as h5:
             day = 86_400 * 1_000_000_000
             for edit in SHIFTS[PRODML][1:]:
                 edit(h5, day)
         second.unlink()
         view = _merged({"distance": (0, 100)})
-        with daso3.native_readers(False):
-            expected = run(view, _spool(daso3, members, "daso3"))
-        actual = run(view, _spool(daso3, members, "daso3"))
+        with dasrust.native_readers(False):
+            expected = run(view, _spool(dasrust, members, "dasrust"))
+        actual = run(view, _spool(dasrust, members, "dasrust"))
         assert expected.error is None and "Skipping patch" in expected.warnings[0][1]
         assert_same(expected, actual)

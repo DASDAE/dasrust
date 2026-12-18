@@ -1,5 +1,5 @@
 """
-The fixes dascore dev took at d2e308ab1 that daso3 follows, each against
+The fixes dascore dev took at d2e308ab1 that dasrust follows, each against
 dascore: object labels taken by position kept as labels, and descending
 months selected at a bound of two months.
 """

@@ -9,7 +9,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_kernels import VIEWS, computed, signal
 
 # Each sample within this many epsilons of the dtype, times log2 of the
@@ -68,15 +68,15 @@ class TestTransforms:
             expected = call(theirs)
         except Exception as error:
             with pytest.raises(type(error)):
-                computed(call, shape(signal(daso3, length, dtype)))
+                computed(call, shape(signal(dasrust, length, dtype)))
             return
-        ours = shape(signal(daso3, length, dtype))
+        ours = shape(signal(dasrust, length, dtype))
         got, ran = computed(call, ours)
         dim = "distance" if name == "dft_distance" else "time"
         axis = theirs.get_axis(dim)
         assert ran != scipys(name, dtype, axis, theirs.ndim)
         assert got.dtype == expected.dtype and got.shape == expected.shape
-        # the metadata are dascore's, as daso3's numpy backend gives them
-        out, numpys = call(ours.set_backend("daso3")), call(ours)
+        # the metadata are dascore's, as dasrust's numpy backend gives them
+        out, numpys = call(ours.set_backend("dasrust")), call(ours)
         assert out.coords == numpys.coords and out.dims == numpys.dims
         assert within(got, expected.data, axis, theirs.shape[axis])

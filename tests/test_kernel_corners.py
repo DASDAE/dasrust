@@ -13,20 +13,20 @@ from dascore.exceptions import ParameterError
 from dascore.extensions import ArraySource, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
 
-import daso3
+import dasrust
 from boundary import both
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 S = {"samples": True}
 # dascore's lazy array is private since its API freeze: each library's class.
-LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
+LAZY = {dascore: DascoreLazyArray, dasrust: LazyArray}
 POWER = {"spectral_format": "power"}
 NAN_AT_3 = np.arange(64) == 3
 
 
 def _computed():
     """How many steps the engine has computed."""
-    return daso3._engine.kernel_counts()["computed"]
+    return dasrust._engine.kernel_counts()["computed"]
 
 
 def _record(dc, rows=8, length=64, dtype="f8"):
@@ -42,8 +42,8 @@ def _with(dc, data):
 
 
 def _engine(dc, patch):
-    """daso3's patch on the daso3 backend; dascore's as it is."""
-    return patch.set_backend("daso3") if dc is daso3 else patch
+    """DASRust's patch on the dasrust backend; dascore's as it is."""
+    return patch.set_backend("dasrust") if dc is dasrust else patch
 
 
 def _counted(dc):
@@ -256,7 +256,7 @@ def stored(tmp_path_factory):
     return out
 
 
-# each a file, and a call on its patch; a spool's patches on daso3 chain
+# each a file, and a call on its patch; a spool's patches on dasrust chain
 # their steps onto the unread data
 CHAINED = {
     "sobel across three axes": ("cube", lambda p: p.sobel_filter("distance")),
@@ -371,9 +371,9 @@ class TestLazyArrays:
 
     def test_squeezed_ids_name_the_array(self):
         """A squeezed array's id is its own, however its members were cut."""
-        whole = daso3.lazy.array.LazyArray(_full(1.0, shape=(1, 4)))
+        whole = dasrust.lazy.array.LazyArray(_full(1.0, shape=(1, 4)))
         halves = concat([_full(1.0, shape=(1, 2)), _full(1.0, shape=(1, 2))], axis=1)
-        cut = daso3.lazy.array.LazyArray(halves)
+        cut = dasrust.lazy.array.LazyArray(halves)
         squeezed = whole.squeeze()
         assert squeezed.shape == (4,)
         assert squeezed.data_id == cut.squeeze().data_id != whole.data_id
@@ -440,10 +440,10 @@ class TestLazyRefusals:
     def test_negative_shapes(self):
         """
         Negative shapes: Python's slice refuses them inside dascore's recipe;
-        daso3 refuses them in the words of dascore's own validation.
+        dasrust refuses them in the words of dascore's own validation.
         """
         recipe = _edited(TWO, shapes=np.negative)
         with pytest.raises(ValueError, match="length should not be negative"):
             np.asarray(DascoreLazyArray(recipe))
         with pytest.raises(ParameterError, match=r"cannot have shape \(-5, -4\)"):
-            np.asarray(daso3.lazy.array.LazyArray(recipe))
+            np.asarray(dasrust.lazy.array.LazyArray(recipe))

@@ -17,7 +17,7 @@ import pytest
 from dascore.utils.downloader import fetch
 from pydantic_core import ValidationError
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run, take_ledger
 from core.spool_cases import _step, build_spool, spool_chain
 
@@ -27,7 +27,7 @@ class TestEmpty:
 
     def test_scalar_coord_empties_to_a_blank(self):
         """A 0-d blank, where dascore keeps an uninitialized label."""
-        coord = daso3.core.get_coord(data=np.array(5.0))
+        coord = dasrust.core.get_coord(data=np.array(5.0))
         out = coord.empty()
         assert out._partial and out.shape == () and out.dtype == np.float64
 
@@ -36,14 +36,14 @@ class TestManager:
     """Coordinate managers."""
 
     def test_blank_keeps_its_fraction_step(self):
-        """Where dascore's step reads back as text, daso3's stays a Fraction."""
+        """Where dascore's step reads back as text, dasrust's stays a Fraction."""
 
         def step(dc):
             blank = dc.core.get_coord(step=Fraction(1, 1024), shape=(101,))
             return dc.get_coord_manager({"time": blank}, dims=("time",))["time"].step
 
         assert step(dascore) == "1/1024"
-        assert step(daso3) == Fraction(1, 1024)
+        assert step(dasrust) == Fraction(1, 1024)
 
     @pytest.mark.parametrize(
         ("step", "quotient"),
@@ -54,20 +54,20 @@ class TestManager:
         ids=["fractions", "wide"],
     )
     def test_blank_holds_a_pair_step_as_its_quotient(self, step, quotient):
-        """Where dascore's blank keeps the pair, with no id, daso3's holds
+        """Where dascore's blank keeps the pair, with no id, dasrust's holds
         their quotient, with the id of a blank of that step.
         """
         theirs = dascore.get_coord(step=step, shape=(3,))
         assert theirs.step == step
         with pytest.raises(dascore.exceptions.ParameterError, match="object arrays"):
             theirs.data_id
-        ours = daso3.get_coord(step=step, shape=(3,))
+        ours = dasrust.get_coord(step=step, shape=(3,))
         assert type(ours.step) is Fraction and ours.step == quotient
         assert ours.data_id == dascore.get_coord(step=quotient, shape=(3,)).data_id
 
     def test_unknown_private_says_so(self):
         """A private name the manager lacks is named a dascore private."""
-        cm = daso3.get_coord_manager({"x": np.arange(3)}, dims=("x",))
+        cm = dasrust.get_coord_manager({"x": np.arange(3)}, dims=("x",))
         with pytest.raises(AttributeError, match="dascore private `_nope` is not"):
             cm._nope
         held = cm.update(_extra=("x", np.ones(3)))
@@ -89,19 +89,19 @@ class TestIncidental:
     """Incidental exceptions match by class of failure."""
 
     def test_numpy_refusal_is_a_builtin_type_error(self):
-        """Where dascore raises numpy's TypeError subclass, daso3 raises TypeError."""
+        """Where dascore raises numpy's TypeError subclass, dasrust raises TypeError."""
         with pytest.raises(TypeError) as info:
-            _snap_by_time(daso3)
+            _snap_by_time(dasrust)
         assert type(info.value) is TypeError
         both(_snap_by_time)
 
     def test_no_numpy_warnings_or_validator_input(self):
-        """Where dascore warns of overflow and shows its input, daso3 does neither."""
-        before = daso3.set_integer_wrapping(True)
+        """Where dascore warns of overflow and shows its input, dasrust does neither."""
+        before = dasrust.set_integer_wrapping(True)
         try:
-            made = run(_int8_overflow, daso3)
+            made = run(_int8_overflow, dasrust)
         finally:
-            daso3.set_integer_wrapping(before)
+            dasrust.set_integer_wrapping(before)
         assert isinstance(made.error, ValidationError) and not made.warnings
         assert "exceeds the int8 range" in str(made.error)
         take_ledger()
@@ -121,7 +121,7 @@ def _report(path, on_error="warn"):
     listings dascore's walk leaves open when it raises.
     """
     out = {}
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         made = run(lambda d: len(d.spool(path).update(on_error=on_error)), dc)
         said = tuple(w for w in made.warnings if w[0] is not ResourceWarning)
         error = made.error and (type(made.error), str(made.error))
@@ -150,15 +150,15 @@ class TestWalk:
         (walked / "sub" / "up").symlink_to(walked / "sub")
         out = _report(walked)
         assert issubclass(out["dascore"].error[0], OSError)
-        assert out["daso3"].value == 1
-        assert out["daso3"].warnings[0][1].startswith("Symlink loop; skipping ")
+        assert out["dasrust"].value == 1
+        assert out["dasrust"].warnings[0][1].startswith("Symlink loop; skipping ")
 
     def test_link_to_itself(self, walked):
         """A link resolving to itself is reported too, or raised on asking."""
         (walked / "sub" / "me").symlink_to(walked / "sub" / "me")
         out = _report(walked, on_error="raise")
-        assert out["daso3"].error[0] is dascore.exceptions.ScanError
-        assert "Symlink loop" in out["daso3"].error[1]
+        assert out["dasrust"].error[0] is dascore.exceptions.ScanError
+        assert "Symlink loop" in out["dasrust"].error[1]
 
     def test_name_not_utf8(self, walked):
         """A name an index cannot store is reported, not written and failed."""
@@ -167,9 +167,11 @@ class TestWalk:
             file.write(b"x")
         out = _report(walked)
         assert out["dascore"].error[0] is UnicodeEncodeError
-        assert out["daso3"].value == 1
+        assert out["dasrust"].value == 1
         assert (
-            out["daso3"].warnings[0][1].startswith("Name is not valid UTF-8; skipping ")
+            out["dasrust"]
+            .warnings[0][1]
+            .startswith("Name is not valid UTF-8; skipping ")
         )
 
     def test_folder_without_search_permission(self, walked):
@@ -183,14 +185,14 @@ class TestWalk:
         finally:
             locked.chmod(0o755)
         assert out["dascore"].error[0] is PermissionError
-        assert out["daso3"].value == 1
-        assert out["daso3"].warnings[0][1].startswith("Permission denied; skipping ")
+        assert out["dasrust"].value == 1
+        assert out["dasrust"].warnings[0][1].startswith("Permission denied; skipping ")
 
     def test_link_through_a_file(self, walked):
         """A link through a file is a dangling link; the folder's files stay."""
         (walked / "sub" / "through.h5").symlink_to(walked / "sub" / "a.h5" / "x")
         out = _report(walked)
-        assert out["daso3"].value == 1 and not out["daso3"].warnings
+        assert out["dasrust"].value == 1 and not out["dasrust"].warnings
         assert out["dascore"].value <= 1
 
 
@@ -219,9 +221,9 @@ class TestUpdateWarnings:
             theirs = _caught(lambda: dascore.spool(tmp_path).update())
             assert any("4 segments" in w for w in theirs)
             (tmp_path / ".dascore_index.sqlite3").unlink(missing_ok=True)
-            ours = _caught(lambda: daso3.spool(tmp_path).update())
+            ours = _caught(lambda: dasrust.spool(tmp_path).update())
             assert not any("4 segments" in w for w in ours)
-            later = _caught(lambda: daso3.get_coord(data=np.arange(3.0)))
+            later = _caught(lambda: dasrust.get_coord(data=np.arange(3.0)))
         assert any("4 segments" in w for w in later)
 
 
@@ -264,7 +266,7 @@ class TestUpdateBatches:
 
         for dc, skipped, indexed, count in (
             (dascore, "s", "m", 1),
-            (daso3, "m", "s", 2_000),
+            (dasrust, "m", "s", 2_000),
         ):
             made = run(kept, dc)
             assert made.value == count, dc.__name__
@@ -275,17 +277,17 @@ class TestUpdateBatches:
         """An update raising in its second batch keeps its first, where
         dascore's writes once it has scanned every source.
         """
-        daso3.spool(tmp_path).update()
+        dasrust.spool(tmp_path).update()
         _a_batch_in_seconds(tmp_path)
         bad = tmp_path / "b" / "bad.h5"
         bad.write_bytes(b"x")
         bad.chmod(0)
         try:
             with pytest.raises(dascore.exceptions.ScanError, match="Permission"):
-                daso3.spool(tmp_path).update(paths=["a", "b"], on_error="raise")
+                dasrust.spool(tmp_path).update(paths=["a", "b"], on_error="raise")
         finally:
             bad.chmod(0o644)
-        assert len(daso3.spool(tmp_path)) == 2_000
+        assert len(dasrust.spool(tmp_path)) == 2_000
 
 
 # Holds an index open while a library rebuilds it: makes it a version
@@ -305,10 +307,10 @@ class TestRebuild:
     """An index of an older version is rebuilt in place."""
 
     def test_an_open_connection_reads_it(self, dasdae_file):
-        """A connection open on the index while daso3 rebuilds it reads the
+        """A connection open on the index while dasrust rebuilds it reads the
         rebuilt index, where dascore's new file leaves it on the old one.
         """
-        for dc, moved in ((dascore, 0), (daso3, 1)):
+        for dc, moved in ((dascore, 0), (dasrust, 1)):
             folder = dasdae_file.parent / dc.__name__
             folder.mkdir()
             shutil.copy(dasdae_file, folder)
@@ -331,7 +333,7 @@ class TestRebuild:
 
 
 class TestSpoolSelection:
-    """Selections replayed onto a spool's rows where daso3 differs."""
+    """Selections replayed onto a spool's rows where dasrust differs."""
 
     def test_float32_envelopes_present_as_float64(self):
         """After a relative selection, float32 envelopes present as float64."""
@@ -341,7 +343,7 @@ class TestSpoolSelection:
             patch = dc.Patch(data=np.zeros(5), coords={"x": x}, dims=("x",))
             return dc.spool([patch]).select(x=(0.1, None), relative=True).get_contents()
 
-        expected, out = contents(dascore), contents(daso3)
+        expected, out = contents(dascore), contents(dasrust)
         assert expected["x_min"].dtype == np.float32
         assert out["x_min"].dtype == np.float64
         assert out["x_min"].tolist() == expected["x_min"].astype("float64").tolist()
@@ -356,7 +358,7 @@ class TestSpoolSelection:
 
         with pytest.raises(dascore.exceptions.ParameterError):
             len(spool(dascore))
-        out = spool(daso3)
+        out = spool(dasrust)
         assert len(out) == 1
         with pytest.raises(dascore.exceptions.ParameterError, match="integers"):
             list(out)
@@ -374,7 +376,7 @@ class TestReaders:
     """A built-in reader is the engine's by its class and the pin."""
 
     def test_replaced_method_not_followed(self, dasdae_file, monkeypatch):
-        """A method replaced on a built-in reader runs in dascore; daso3 reads
+        """A method replaced on a built-in reader runs in dascore; dasrust reads
         natively, unless native readers are off.
         """
         io = dascore.io.core.FiberIO.manager.get_fiberio(format="DASDAE", version="2")
@@ -385,15 +387,15 @@ class TestReaders:
         monkeypatch.setattr(type(io), "get_metadata", get_metadata)
         with pytest.raises(RuntimeError, match="replaced"):
             dascore.read(dasdae_file)
-        assert len(daso3.read(dasdae_file)) == 1
-        with daso3.native_readers(False), pytest.raises(RuntimeError):
-            daso3.read(dasdae_file)
+        assert len(dasrust.read(dasdae_file)) == 1
+        with dasrust.native_readers(False), pytest.raises(RuntimeError):
+            dasrust.read(dasdae_file)
 
     def test_replaced_default_snap_followed(self, monkeypatch):
         """The snap a read takes by default is the one dascore finds on the
-        metadata method the class holds, a replacement's too: daso3 reads
+        metadata method the class holds, a replacement's too: dasrust reads
         under it natively, the replacement not run. A single-file spool's
-        row daso3 reads takes the default in force at its read, where
+        row dasrust reads takes the default in force at its read, where
         dascore's takes the one in force when the spool was made.
         """
         path = fetch("terra15_das_1_trimmed.hdf5")
@@ -409,11 +411,11 @@ class TestReaders:
             replaced.setattr(cls, "get_metadata", get_metadata)
             expected = run(lambda: list(dascore.read(path)))
             assert ran == [False]
-            before = daso3._engine.native_counts()[0]
-            assert_same(expected, run(lambda: list(daso3.read(path))))
+            before = dasrust._engine.native_counts()[0]
+            assert_same(expected, run(lambda: list(dasrust.read(path))))
             assert ran == [False]
-            assert daso3._engine.native_counts()[0] > before
-            spools = [lib.spool(path) for lib in (dascore, daso3)]
+            assert dasrust._engine.native_counts()[0] > before
+            spools = [lib.spool(path) for lib in (dascore, dasrust)]
         theirs, ours = (x[0].get_coord("time") for x in spools)
         assert theirs == dascore.read(path, snap=False)[0].get_coord("time")
         assert ours == dascore.read(path)[0].get_coord("time")
@@ -421,13 +423,13 @@ class TestReaders:
     def test_dashdf5_dim_map_order(self):
         """A DASHDF5 manager's dim map iterates in its coordinates' order."""
         path = fetch("PoroTomo_iDAS_1.h5")
-        expected, actual = (lib.read(path)[0].coords for lib in (dascore, daso3))
+        expected, actual = (lib.read(path)[0].coords for lib in (dascore, dasrust))
         assert list(expected.dim_map) == ["time", "trace", "channel", "x", "y", "z"]
         assert list(actual.dim_map) == list(actual.coord_map)
         assert dict(expected.dim_map) == dict(actual.dim_map)
 
     def test_off_the_pin(self, dasdae_file):
-        """With another dascore installed, daso3 warns at import and reads
+        """With another dascore installed, dasrust warns at import and reads
         every format through dascore.
         """
         code = (
@@ -435,10 +437,10 @@ class TestReaders:
             "dascore.__version__ = '0.1.27'\n"
             "with warnings.catch_warnings(record=True) as caught:\n"
             "    warnings.simplefilter('always')\n"
-            "    import daso3\n"
+            "    import dasrust\n"
             "assert any('not the commit' in str(w.message) for w in caught)\n"
-            f"daso3.read({str(dasdae_file)!r})\n"
-            "assert daso3._engine.native_counts() == (0, 0)\n"
+            f"dasrust.read({str(dasdae_file)!r})\n"
+            "assert dasrust._engine.native_counts() == (0, 0)\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
@@ -465,7 +467,7 @@ class TestPlanAccidents:
             spool = dc.spool(patches).concatenate(time=None)
             return spool.chunk(time=np.timedelta64(4, "s"), keep_partial=True)
 
-        theirs, mine = planned(dascore), planned(daso3)
+        theirs, mine = planned(dascore), planned(dasrust)
         ids = [[p.attrs.data_id for p in x] for x in (theirs, mine)]
         assert ids[0] != ids[1]
         both(lambda dc: [p.data for p in planned(dc)])
@@ -474,7 +476,7 @@ class TestPlanAccidents:
     def test_distance_a_snap_turned_around(self):
         """A chunk by feet along a distance a snap turned around (spool
         chain 190): dascore states the second of two windows over the same
-        feet a few ulps from the first, daso3 states both alike.
+        feet a few ulps from the first, dasrust states both alike.
         """
         case, steps = spool_chain(190)
 
@@ -486,10 +488,10 @@ class TestPlanAccidents:
             return spool.get_contents()["distance_max"].tolist()[:2]
 
         assert ends(dascore) == [3.6575999999999995, 3.657600000000001]
-        assert ends(daso3) == [3.6575999999999995, 3.6575999999999995]
+        assert ends(dasrust) == [3.6575999999999995, 3.6575999999999995]
 
     def test_fill_of_a_fill(self):
-        """A fill of a fill loads in daso3; dascore's raises."""
+        """A fill of a fill loads in dasrust; dascore's raises."""
         filled = lambda dc: (  # noqa
             dc.get_example_spool("random_das", time_gap=1, length=4)
             .fill_gaps(time=0.5)
@@ -497,7 +499,7 @@ class TestPlanAccidents:
         )
         with pytest.raises(ValueError, match="Unsupported filesystem"):
             list(filled(dascore))
-        (patch,) = filled(daso3)
+        (patch,) = filled(dasrust)
         (want,) = dascore.get_example_spool(
             "random_das", time_gap=1, length=4
         ).fill_gaps("time")
@@ -506,7 +508,7 @@ class TestPlanAccidents:
 
     def test_fill_over_kinds(self):
         """A view of a fill over numbers and durations (spool chain 856):
-        dascore's raises as it loads, daso3's loads.
+        dascore's raises as it loads, dasrust's loads.
         """
         case, steps = spool_chain(856)
 
@@ -519,11 +521,11 @@ class TestPlanAccidents:
 
         with pytest.raises(TypeError, match="NaTType"):
             viewed(dascore)
-        assert viewed(daso3)
+        assert viewed(dasrust)
 
     def test_pieces_planned_once(self, tmp_path):
         """Explicit windows' pieces: dascore's follow an update of their
-        source and plan each view anew; daso3's are planned once.
+        source and plan each view anew; dasrust's are planned once.
         """
         spool = dascore.get_example_spool("random_das", time_gap=1, length=3)
         windows = np.array([[10, 20]])
@@ -545,11 +547,11 @@ class TestPlanAccidents:
             )[0]
 
         assert pieces(dascore) == (3, False)
-        assert pieces(daso3) == (2, True)
+        assert pieces(dasrust) == (2, True)
 
     def test_size_chunk_of_pieces(self):
         """A chunk by data size over pieces of patches stating no time
-        step (spool chain 756): dascore's raises, daso3's plans.
+        step (spool chain 756): dascore's raises, dasrust's plans.
         """
         case, steps = spool_chain(756)
 
@@ -560,7 +562,7 @@ class TestPlanAccidents:
 
         with pytest.raises(dascore.exceptions.ChunkError, match="sampling interval"):
             chunked(dascore)
-        assert chunked(daso3) == 13
+        assert chunked(dasrust) == 13
 
     def test_windows_on_a_rider(self):
         """Pieces of windows on a rider: dascore's contents leave out its
@@ -574,10 +576,10 @@ class TestPlanAccidents:
             return spool.select(lat=[[3, 9]])
 
         assert {"lat_units", "lat_step"} - set(pieces(dascore).get_contents())
-        assert {"lat_units", "lat_step"} <= set(pieces(daso3).get_contents())
+        assert {"lat_units", "lat_step"} <= set(pieces(dasrust).get_contents())
         cut = lambda dc: pieces(dc).select(distance=(None, 2)).get_contents()  # noqa
         assert cut(dascore)["lat_max"].notna().all()
-        assert cut(daso3)["lat_max"].isna().all()
+        assert cut(dasrust)["lat_max"].isna().all()
         both(
             lambda dc: (
                 pieces(dc)
@@ -594,7 +596,7 @@ class TestPlanSamples:
 
     def test_at_the_dtype_edge(self):
         """An int8 coordinate ending at 127: dascore's rebuild wraps and
-        refuses; daso3's selects.
+        refuses; dasrust's selects.
         """
 
         def selected(dc):
@@ -604,7 +606,7 @@ class TestPlanSamples:
 
         with pytest.raises(dascore.exceptions.CoordError):
             selected(dascore)
-        assert selected(daso3).get_array("x").tolist() == [125, 126]
+        assert selected(dasrust).get_array("x").tolist() == [125, 126]
 
 
 class TestGlobs:
@@ -618,7 +620,7 @@ class TestGlobs:
     def test_labels_read_as_sqlite_reads_them(self, label, pattern, matched):
         """A NUL ends a label, and a lone surrogate reads as U+FFFD."""
         data = np.array([label, "c"])
-        for dc, want in ((daso3, matched), (dascore, not matched)):
+        for dc, want in ((dasrust, matched), (dascore, not matched)):
             _, indexer = dc.get_coord(data=data).select(pattern)
             assert bool(np.asarray(indexer)[0]) is want, dc.__name__
 
@@ -629,7 +631,7 @@ class TestStepPastU64:
     @pytest.mark.parametrize("step", [1 << 64, 1 << 70])
     def test_refused_naming_int64(self, step):
         """Both refuse a grid of two samples; dascore's text names object."""
-        for dc, kind in ((dascore, "object"), (daso3, "int64")):
+        for dc, kind in ((dascore, "object"), (dasrust, "int64")):
             with pytest.raises(ValidationError, match=f"exceeds the {kind} range"):
                 dc.get_coord(start=0, step=step, shape=(2,))
 
@@ -644,29 +646,29 @@ class TestStepPastU64:
 
         with pytest.raises(OverflowError, match="too large to convert"):
             got(dascore)
-        assert got(daso3) in ([0], 0)
+        assert got(dasrust) in ([0], 0)
 
 
 class TestUnsignedPastInt64:
     """uint64 labels past an int64."""
 
     def test_held_as_a_grid(self):
-        """daso3's grid has a step and the grid's id; dascore's labels neither."""
+        """DASRust's grid has a step and the grid's id; dascore's labels neither."""
         labels = np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64")
-        theirs, ours = dascore.get_coord(data=labels), daso3.get_coord(data=labels)
+        theirs, ours = dascore.get_coord(data=labels), dasrust.get_coord(data=labels)
         assert theirs.step is None and not theirs.evenly_sampled
         assert ours.step == 2 and ours.evenly_sampled
         grid = dascore.get_coord(start=labels[0], step=np.uint64(2), shape=(3,))
         assert ours.data_id == grid.data_id != theirs.data_id
 
     def test_descending_top_from_past_the_range(self):
-        """From 2**64, daso3's grid gives none; dascore's labels all of themselves."""
+        """From 2**64, dasrust's grid gives none; dascore's labels all of themselves."""
         labels = np.array([2**64 - 1, 2**64 - 2, 2**64 - 3], dtype="uint64")
 
         def selected(dc):
             return dc.get_coord(data=labels).select((2**64, None))[0].values.tolist()
 
-        assert selected(dascore) == labels.tolist() and selected(daso3) == []
+        assert selected(dascore) == labels.tolist() and selected(dasrust) == []
 
 
 class TestRecordLabels:
@@ -688,8 +690,8 @@ class TestRecordLabels:
         with pytest.raises(TypeError, match="not understood"):
             dascore.spool([patch]).get_contents()
         for build in (
-            lambda: daso3.get_coord(data=records),
-            lambda: daso3.Patch(data=np.ones(2), coords=coords, dims=("x",)),
+            lambda: dasrust.get_coord(data=records),
+            lambda: dasrust.Patch(data=np.ones(2), coords=coords, dims=("x",)),
         ):
             with pytest.raises(TypeError, match="do not hold record arrays"):
                 build()
@@ -705,32 +707,32 @@ class TestIntegerOverflow:
     """Integer overflow raises where numpy wraps."""
 
     def test_refused_where_numpy_wraps(self):
-        """The labels wrap in dascore; daso3 refuses, naming the opt-out, and
+        """The labels wrap in dascore; dasrust refuses, naming the opt-out, and
         wraps alike inside it.
         """
-        with pytest.raises(OverflowError, match=r"daso3.integer_wrapping\(\)"):
-            _shifted_past_int8(daso3)
+        with pytest.raises(OverflowError, match=r"dasrust.integer_wrapping\(\)"):
+            _shifted_past_int8(dasrust)
         assert _shifted_past_int8(dascore)[-1] < 0
-        with daso3.integer_wrapping():
-            wrapped = _shifted_past_int8(daso3)
+        with dasrust.integer_wrapping():
+            wrapped = _shifted_past_int8(dasrust)
         np.testing.assert_array_equal(wrapped, _shifted_past_int8(dascore))
         with pytest.raises(OverflowError):
-            _shifted_past_int8(daso3)
+            _shifted_past_int8(dasrust)
 
     def test_setting_for_the_process(self):
         """`set_integer_wrapping` sets it until set back, giving the setting
         before; the context manager restores whatever was set.
         """
-        before = daso3.set_integer_wrapping(True)
+        before = dasrust.set_integer_wrapping(True)
         try:
             assert not before
-            with daso3.integer_wrapping(False), pytest.raises(OverflowError):
-                _shifted_past_int8(daso3)
+            with dasrust.integer_wrapping(False), pytest.raises(OverflowError):
+                _shifted_past_int8(dasrust)
             np.testing.assert_array_equal(
-                _shifted_past_int8(daso3), _shifted_past_int8(dascore)
+                _shifted_past_int8(dasrust), _shifted_past_int8(dascore)
             )
         finally:
-            daso3.set_integer_wrapping(before)
+            dasrust.set_integer_wrapping(before)
 
     @pytest.mark.parametrize(
         "labels",
@@ -745,7 +747,7 @@ class TestIntegerOverflow:
         and as numpy's wrapped ones inside the opt-out.
         """
         with pytest.raises(OverflowError, match="subtract overflows"):
-            daso3.get_coord(data=labels)
+            dasrust.get_coord(data=labels)
         both(lambda dc: dc.get_coord(data=labels))
 
     def test_compared_wrapping(self):
@@ -780,7 +782,7 @@ class TestCutLabelNames:
         theirs = _expanded_by_window(dascore, value)
         assert theirs.get_contents()["window"].tolist() == [value]
         assert [p.attrs.window for p in theirs] == [value]
-        mine = _expanded_by_window(daso3, value)
+        mine = _expanded_by_window(dasrust, value)
         assert [p.attrs.window for p in mine] == [loaded]
         with pytest.raises(refused):
             mine.get_contents()
@@ -790,18 +792,18 @@ class TestLeftAsTheyAre:
     """Refusals whose class differs, left as they are (H1d)."""
 
     def test_text_stop_on_a_time_grid(self):
-        """The class differs: CoordError in dascore, TypeError in daso3."""
+        """The class differs: CoordError in dascore, TypeError in dasrust."""
         t0 = np.datetime64("2020-01-01T00:00:00", "ns")
         kwargs = dict(start=t0, stop="tomorrow", step=(1, 2))
         with pytest.raises(dascore.exceptions.CoordError, match="not an integer"):
             dascore.get_coord(**kwargs)
         with pytest.raises(TypeError, match="as a number"):
-            daso3.get_coord(**kwargs)
+            dasrust.get_coord(**kwargs)
 
     def test_empty_duration_range(self):
         """No members in either; listing raises TimeOverflowError or TypeError."""
         bounds = ("10 seconds", "20 seconds")
-        errors = {dascore: dascore.exceptions.TimeOverflowError, daso3: TypeError}
+        errors = {dascore: dascore.exceptions.TimeOverflowError, dasrust: TypeError}
         for dc, error in errors.items():
             time = np.arange(5) * np.timedelta64(1, "s")
             patch = dc.Patch(data=np.arange(5.0), coords={"time": time}, dims=("time",))
@@ -837,8 +839,8 @@ def _split(dc, dim, labels=None):
 
 
 MB = dascore.units.get_quantity("MB")
-# Calls dascore fails inside numpy or Python, and daso3's answer or refusal:
-# (call, dascore's exception, daso3's exception class or its answer).
+# Calls dascore fails inside numpy or Python, and dasrust's answer or refusal:
+# (call, dascore's exception, dasrust's exception class or its answer).
 INTERNAL = {
     "text edges, a limit cleared": (
         lambda dc: _labels(
@@ -898,14 +900,16 @@ INTERNAL = {
 
 
 class TestInternalRefusals:
-    """Calls dascore fails inside numpy or Python: daso3 answers or refuses its way."""
+    """
+    Calls dascore fails inside numpy or Python: dasrust answers or refuses its way.
+    """
 
     @pytest.mark.parametrize("case", INTERNAL)
-    def test_daso3s_answer(self, case):
-        """A numpy or Python error in dascore; daso3's own answer or refusal."""
+    def test_dasrusts_answer(self, case):
+        """A numpy or Python error in dascore; dasrust's own answer or refusal."""
         call, theirs, ours = INTERNAL[case]
         assert isinstance(run(call, dascore).error, theirs)
-        outcome = run(call, daso3)
+        outcome = run(call, dasrust)
         if isinstance(ours, type):
             assert type(outcome.error) is ours
         else:
@@ -916,13 +920,13 @@ class TestPast64Bits:
     """Cell edges and float bounds past the 64-bit integer ranges."""
 
     def test_edges_moved_past_uint64(self):
-        """Held as objects in dascore, refused in daso3."""
+        """Held as objects in dascore, refused in dasrust."""
         x = np.array([0, 5])
         moved = np.array([2**64 - 10, 2**64 - 5], dtype=np.uint64)
         edges = _edged(dascore, x, x - 1, x + 20).update(x=moved).coord_map["x_stop"]
         assert edges.values.dtype == object
         with pytest.raises(OverflowError):
-            _edged(daso3, x, x - 1, x + 20).update(x=moved)
+            _edged(dasrust, x, x - 1, x + 20).update(x=moved)
 
     def test_edges_moved_wholly_past_int64(self):
         """The same uint64 edge, a ulonglong scalar in dascore and a uint64 one here."""
@@ -930,7 +934,7 @@ class TestPast64Bits:
         moved = x.astype(np.uint64) + np.uint64(200)
         lows = [
             _edged(dc, x, x - 1, x + 1).update(x=moved).coord_map["x_stop"].min()
-            for dc in (dascore, daso3)
+            for dc in (dascore, dasrust)
         ]
         assert lows[0] == lows[1] == 2**63 + 101
         assert (type(lows[0]), type(lows[1])) == (np.ulonglong, np.uint64)
@@ -941,17 +945,17 @@ class TestPast64Bits:
         with pytest.raises(ValidationError, match="exceeds the datetime64"):
             dascore.get_coord(**kwargs)
         with pytest.raises(OverflowError):
-            daso3.get_coord(**kwargs)
+            dasrust.get_coord(**kwargs)
 
     def test_a_float_bound_past_uint64(self):
-        """2e19 is 0 as numpy casts it, so dascore keeps every label; daso3 none."""
+        """2e19 is 0 as numpy casts it, so dascore keeps every label; dasrust none."""
         kept = [
             len(
                 dc.get_coord(data=np.array([0, 1, 2], dtype=np.uint64)).select(
                     (2e19, None)
                 )[0]
             )
-            for dc in (dascore, daso3)
+            for dc in (dascore, dasrust)
         ]
         assert kept == [3, 0]
 
@@ -960,7 +964,9 @@ class TestPlanContents:
     """Contents of chunked spools, which their patches agree on."""
 
     def test_a_dropped_rider_states_no_step(self):
-        """A dropped rider's `lat_step` stays in dascore's contents, none in daso3's."""
+        """
+        A dropped rider's `lat_step` stays in dascore's contents, none in dasrust's.
+        """
 
         def columns(dc):
             first, second = _split(dc, "time")
@@ -971,7 +977,7 @@ class TestPlanContents:
             assert "lat" not in merged[0].coords.coord_map
             return [x for x in merged.get_contents().columns if x.startswith("lat")]
 
-        assert [columns(dc) for dc in (dascore, daso3)] == [["lat_step"], []]
+        assert [columns(dc) for dc in (dascore, dasrust)] == [["lat_step"], []]
 
     def test_a_shared_duration_attr_is_stated(self):
         """Merged patches keep a duration attr dascore's contents drop."""
@@ -984,11 +990,11 @@ class TestPlanContents:
             contents = merged.get_contents()
             return contents["span"].tolist() if "span" in contents else None
 
-        assert [stated(dc) for dc in (dascore, daso3)] == [None, [span]]
+        assert [stated(dc) for dc in (dascore, dasrust)] == [None, [span]]
 
     def test_windows_after_an_uneven_run(self):
         """
-        Windows of a patch whose second run is uneven end, in daso3's contents,
+        Windows of a patch whose second run is uneven end, in dasrust's contents,
         a tick short of the next window with no step, where dascore's end at
         the last label with the grid's step; the patches agree.
         """
@@ -1005,14 +1011,14 @@ class TestPlanContents:
 
         start = dascore.get_example_patch().get_coord("time").min()
         ends, steps = {}, {}
-        for dc in (dascore, daso3):
+        for dc in (dascore, dasrust):
             rows = holed(dc).get_contents()
             ends[dc] = [(x - start) / np.timedelta64(1, "ns") for x in rows["time_max"]]
             steps[dc] = [None if pd.isna(x) else x for x in rows["time_step"]][4:]
         assert ends[dascore][4:7] == [896e6, 996e6, 1096e6]
-        assert ends[daso3][4:7] == [900e6 - 1, 1000e6 - 1, 1100e6 - 1]
+        assert ends[dasrust][4:7] == [900e6 - 1, 1000e6 - 1, 1100e6 - 1]
         ms = pd.Timedelta(4, "ms")
-        assert steps == {dascore: [None, ms, ms, ms], daso3: [None] * 4}
+        assert steps == {dascore: [None, ms, ms, ms], dasrust: [None] * 4}
         both(lambda dc: list(holed(dc)))
 
 
@@ -1020,8 +1026,8 @@ class TestIndexMtimes:
     """A file whose mtime passes 2262, the last nanosecond an int64 counts."""
 
     def test_skipped(self, tmp_path):
-        """OverflowError writing it in dascore's update; daso3's leaves it out."""
-        for dc in (dascore, daso3):
+        """OverflowError writing it in dascore's update; dasrust's leaves it out."""
+        for dc in (dascore, dasrust):
             root = tmp_path / dc.__name__
             patch = dascore.get_example_patch()
             for name in ("a.h5", "b.h5"):

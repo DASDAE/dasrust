@@ -19,7 +19,7 @@ from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 from pydantic import ConfigDict, model_validator
 
-import daso3
+import dasrust
 from boundary import Outcome, assert_same, both, run
 from h5edits import edited, set_attr
 from parity import NATIVE_FILES
@@ -117,7 +117,7 @@ class TestStamp:
                 expected = run(lambda: _stamped(call(dascore, path, key)))
                 if path.name != FIBERIO:
                     _refuse_reader(patched, path)
-                actual = run(lambda: _stamped(call(daso3, path, key)))
+                actual = run(lambda: _stamped(call(dasrust, path, key)))
             assert_same(expected, actual)
 
     def test_spool(self, folder):
@@ -152,7 +152,7 @@ class TestStamp:
                 dc.spool(copied).update(progress=None)
             return sum("validated" in str(x.message) for x in caught)
 
-        assert validations(daso3, "once") == 1
+        assert validations(dasrust, "once") == 1
         assert validations(dascore, "each") > 1
 
     def test_threads(self, folder, monkeypatch):
@@ -167,7 +167,7 @@ class TestStamp:
         sys.setswitchinterval(1e-6)
         try:
             with ThreadPoolExecutor(4) as pool:
-                actual = list(pool.map(lambda x: _stamped(daso3.read(x)), paths))
+                actual = list(pool.map(lambda x: _stamped(dasrust.read(x)), paths))
         finally:
             sys.setswitchinterval(interval)
         assert_same(Outcome(expected), Outcome(actual))

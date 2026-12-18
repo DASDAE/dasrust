@@ -7,7 +7,7 @@ kernels decoded and the windows they read meanwhile.
 import shutil
 
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 
 # A registry file of each format a native kernel reads.
 NATIVE_FILES = (

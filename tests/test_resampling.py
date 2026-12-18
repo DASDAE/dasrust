@@ -9,7 +9,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_filters import outcome
 from test_kernels import VIEWS, computed
 from test_spectral import FFT_EPSILONS
@@ -65,25 +65,28 @@ class TestInterpolate:
         call = INTERPOLATIONS[name]
         theirs, ours = (
             shape(sampled(dascore, dtype, clock)),
-            shape(sampled(daso3, dtype, clock)),
+            shape(sampled(dasrust, dtype, clock)),
         )
         matches(call, theirs, ours)
         expected = call(theirs).data
         assert (
-            np.asarray(call(ours.set_backend("daso3")).data).strides == expected.strides
+            np.asarray(call(ours.set_backend("dasrust")).data).strides
+            == expected.strides
         )
 
     def test_other_kinds_are_scipys(self):
         """A kind other than linear runs scipy's."""
         call = lambda p: p.interpolate(time=between(p), kind="cubic")  # noqa: E731
-        matches(call, sampled(dascore, "float64"), sampled(daso3, "float64"), run=False)
+        matches(
+            call, sampled(dascore, "float64"), sampled(dasrust, "float64"), run=False
+        )
 
     def test_nan_is_numpys(self):
         """NaN among the samples runs numpy's kernel, as it does in dascore."""
         data = sampled(dascore, "float64").data.copy()
         data[2, 11] = np.nan
         call = INTERPOLATIONS["time"]
-        got, ran = computed(call, sampled(daso3, "float64").new(data=data))
+        got, ran = computed(call, sampled(dasrust, "float64").new(data=data))
         assert not ran
         expected = call(sampled(dascore, "float64").new(data=data)).data
         np.testing.assert_array_equal(got, expected)
@@ -99,7 +102,7 @@ class TestResample:
         """The dtype and layout dascore gives; values within the bound."""
         shape = VIEWS[view]
         call = RESAMPLES[name]
-        theirs, ours = shape(sampled(dascore, dtype)), shape(sampled(daso3, dtype))
+        theirs, ours = shape(sampled(dascore, dtype)), shape(sampled(dasrust, dtype))
         expected = outcome(call, theirs)
         if isinstance(expected, type):
             # a descending coordinate, which dascore refuses
@@ -126,24 +129,26 @@ class TestResample:
         data = np.array([2, -1, -1, 2, 0, -1, 2], dtype="float32") * np.float32(1e38)
         kwargs = dict(data=data, coords={"time": np.arange(7.0)}, dims=("time",))
         call = lambda p: p.resample(time=3, samples=True)  # noqa: E731
-        matches(call, dascore.Patch(**kwargs), daso3.Patch(**kwargs), run=False)
+        matches(call, dascore.Patch(**kwargs), dasrust.Patch(**kwargs), run=False)
 
     def test_a_window_is_scipys(self):
         """A Fourier window runs scipy's resample."""
         call = lambda p: p.resample(time=0.02, window="hann")  # noqa: E731
-        matches(call, sampled(dascore, "float64"), sampled(daso3, "float64"), run=False)
+        matches(
+            call, sampled(dascore, "float64"), sampled(dasrust, "float64"), run=False
+        )
 
     def test_chained(self, tmp_path):
         """Resampled and interpolated in one run on a file's unread patch."""
-        sampled(daso3, "float64").io.write(tmp_path / "a.h5", "dasdae")
+        sampled(dasrust, "float64").io.write(tmp_path / "a.h5", "dasdae")
 
         def call(patch):
             resampled = patch.resample(time=0.02)
             return resampled.interpolate(time=between(resampled)).mean("distance")
 
-        counts = daso3._engine.kernel_counts()
-        got = np.asarray(call(daso3.spool(tmp_path / "a.h5")[0]).data)
-        after = daso3._engine.kernel_counts()
+        counts = dasrust._engine.kernel_counts()
+        got = np.asarray(call(dasrust.spool(tmp_path / "a.h5")[0]).data)
+        after = dasrust._engine.kernel_counts()
         assert (
             after["runs"] - counts["runs"],
             after["bridged"] - counts["bridged"],
@@ -161,7 +166,9 @@ class TestPad:
     def test_values_made_are_numpys(self):
         """On values already made it only copies, so numpy's kernel runs it."""
         call = lambda p: p.pad(time=(2, 3), samples=True)  # noqa: E731
-        matches(call, sampled(dascore, "float64"), sampled(daso3, "float64"), run=False)
+        matches(
+            call, sampled(dascore, "float64"), sampled(dasrust, "float64"), run=False
+        )
 
     @pytest.mark.parametrize("value", [0, 1.5])
     @pytest.mark.parametrize(
@@ -169,7 +176,7 @@ class TestPad:
     )
     def test_chained(self, tmp_path, widths, value):
         """In one run on a file's unread patch, a pad along time in its jobs."""
-        sampled(daso3, "float32", rows=300, length=4000).io.write(
+        sampled(dasrust, "float32", rows=300, length=4000).io.write(
             tmp_path / "a.h5", "dasdae"
         )
 
@@ -179,9 +186,9 @@ class TestPad:
             )
             return padded.normalize("distance")
 
-        counts = daso3._engine.kernel_counts()
-        got = np.asarray(call(daso3.spool(tmp_path / "a.h5")[0]).data)
-        after = {k: v - counts[k] for k, v in daso3._engine.kernel_counts().items()}
+        counts = dasrust._engine.kernel_counts()
+        got = np.asarray(call(dasrust.spool(tmp_path / "a.h5")[0]).data)
+        after = {k: v - counts[k] for k, v in dasrust._engine.kernel_counts().items()}
         assert (after["runs"], after["bridged"], after["computed"]) == (1, 0, 3)
         # cut along distance; a pad along time alone lands in the jobs' output
         assert after["jobs"] > 0

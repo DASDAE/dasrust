@@ -9,7 +9,7 @@ from dascore.config import config_context
 from dascore.exceptions import LazyOperationError
 from dascore.extensions import LazyArray, NumpyBackend, get_backend, reading_onto
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -37,7 +37,7 @@ def files(tmp_path):
         coords={"distance": np.arange(3), "time": times},
         dims=("distance", "time"),
     )
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         directory = tmp_path / dc.__name__
         directory.mkdir()
         for index, start in enumerate((0, 12)):
@@ -50,7 +50,7 @@ def files(tmp_path):
 def gapped_files(files):
     """Move the second file three samples later, leaving a stored gap."""
     root, times = files
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         path = root / dc.__name__ / "part_1.h5"
         original = dascore.read(path)[0]
         patch = original.update_coords(time_min=times[15]).update_attrs(
@@ -67,7 +67,7 @@ def mixed_files(files):
     root, _ = files
     original = dascore.read(root / "dascore" / "part_0.h5")[0]
     patch = original.new(data=original.data.astype("float32"))
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         path = root / dc.__name__ / "part_0.h5"
         path.unlink()
         dascore.write(patch, path, "DASDAE")
@@ -78,7 +78,7 @@ def mixed_files(files):
 def aligned_files(files):
     """Both files share one coordinate grid, for a join along a new axis."""
     root, times = files
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         path = root / dc.__name__ / "part_1.h5"
         original = dascore.read(path)[0]
         patch = original.update_coords(time_min=times[0]).update_attrs(
@@ -138,7 +138,7 @@ class TestRunChain:
         def loaded(dc):
             opened.clear()
             Recorded.chains.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             patches = prepared(dc, files, route)
             if route in ("chunk", "concatenate", "fill"):
                 assert len(patches) == 1 and patches[0].shape == (3, 24)
@@ -147,7 +147,7 @@ class TestRunChain:
             backend = None if route == "read" else get_backend(BACKEND)
             assert all(p.backend == backend for p in pending)
             assert not opened and not Recorded.chains
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             out = [p.load() for p in pending]
             assert opened and Recorded.chains
             assert all(chain == ["Abs", "Abs"] for chain in Recorded.chains)
@@ -155,7 +155,7 @@ class TestRunChain:
                 assert Recorded.chains == [["Abs", "Abs"]]
             return out
 
-        with daso3.native_readers(native):
+        with dasrust.native_readers(native):
             assert both(loaded).error is None
 
     def test_spool_load_executes_pending_chains(self, files, opened):
@@ -183,7 +183,7 @@ class TestRunChain:
         def refused(dc):
             opened.clear()
             Recorded.chains.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             patches = prepared(dc, files, "iteration")
             with pytest.raises(LazyOperationError) as error:
                 if operation == "mean":
@@ -191,7 +191,7 @@ class TestRunChain:
                 else:
                     dc.spool(patches).stack()
             assert not opened and not Recorded.chains
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             return error.value
 
         assert both(refused).error is None
@@ -204,10 +204,10 @@ class TestRunChain:
             root, _ = files
             spool = dc.spool(root / dc.__name__).update(progress=None)
             opened.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             lazy = spool.set_backend(backend)
             assert not opened
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             out = list(lazy.load())
             assert out and all(p.backend == get_backend(backend).compute for p in out)
             # Spool.load reads on the compute backend directly, without recipes.
@@ -241,13 +241,13 @@ class TestRunChain:
         def filled(dc):
             opened.clear()
             Recorded.chains.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             pending = [
                 p.abs().update_attrs(station="x").abs()
                 for p in prepared(dc, gapped_files, "iteration")
             ]
             assert not opened and not Recorded.chains
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             with config_context(numpy_fallback="ignore"):
                 out = list(dc.spool(pending).fill_gaps(time=None))
             assert len(out) == 1 and out[0].shape == (3, 27)
@@ -269,14 +269,14 @@ class TestLazyAssembly:
         def loaded(dc):
             opened.clear()
             Recorded.chains.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             (patch,) = prepared(dc, mixed_files, route)
             pending = patch.abs().update_attrs(station="x").abs()
             assert pending.shape == (3, 24) and pending.dtype == np.dtype("float64")
             assert isinstance(pending.data, LazyArray)
             assert pending.backend == get_backend(BACKEND)
             assert not opened and not Recorded.chains
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             out = pending.load()
             assert opened and Recorded.chains
             assert all(chain == ["Abs", "Abs"] for chain in Recorded.chains)
@@ -291,7 +291,7 @@ class TestLazyAssembly:
         def refused(dc):
             opened.clear()
             Recorded.chains.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             spool = dc.spool(prepared(dc, mixed_files, "iteration"))
             with pytest.raises(
                 LazyOperationError, match="This merge cannot stay lazy"
@@ -302,7 +302,7 @@ class TestLazyAssembly:
                     )
                 )
             assert not opened and not Recorded.chains
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             return error.value
 
         assert both(refused).error is None
@@ -339,13 +339,13 @@ class TestLazyAssembly:
             )
             opened.clear()
             Recorded.chains.clear()
-            before = daso3._engine.lazy_reads()
+            before = dasrust._engine.lazy_reads()
             with pytest.raises(
                 LazyOperationError, match="a new axis is added to lazy data"
             ) as error:
                 list(spool.concatenate(shot=None))
             assert not opened and not Recorded.chains
-            assert daso3._engine.lazy_reads() == before
+            assert dasrust._engine.lazy_reads() == before
             return error.value
 
         assert both(refused).error is None

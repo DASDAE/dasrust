@@ -14,9 +14,9 @@ import pytest
 from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import assert_same, run
-from daso3 import _engine
+from dasrust import _engine
 from parity import counted
 
 # A file each kernel reads, by the reader standing for it.
@@ -136,7 +136,7 @@ class TestBuiltin:
             monkeypatch.setattr(cls, name, replaced(getattr(cls, name)))
         found = []
         decoded, read = counted(
-            lambda: found.append(run(lambda: list(daso3.read(path))))
+            lambda: found.append(run(lambda: list(dasrust.read(path))))
         )
         assert_same(expected, found[0])
         assert expected.error is None
@@ -150,9 +150,13 @@ class TestBuiltin:
     def test_switch(self, reader):
         """With native readers off nothing is read natively."""
         path = fetch(READERS[reader])
-        with daso3.native_readers(False):
+        with dasrust.native_readers(False):
             decoded, read = counted(
-                lambda: [daso3.read(path), daso3.scan(path), daso3.spool(path)[0].data]
+                lambda: [
+                    dasrust.read(path),
+                    dasrust.scan(path),
+                    dasrust.spool(path)[0].data,
+                ]
             )
         assert (decoded, read) == (0, 0)
         assert dc.get_format(path) == reader
@@ -162,9 +166,10 @@ class TestBuiltin:
         code = (
             "import warnings\n"
             "warnings.simplefilter('error')\n"
-            "import daso3\n"
-            f"daso3.read({str(fetch(READERS[('Silixa_H5', '1')]))!r})\n"
-            "assert all(daso3._engine.native_counts()), daso3._engine.native_counts()\n"
+            "import dasrust\n"
+            f"dasrust.read({str(fetch(READERS[('Silixa_H5', '1')]))!r})\n"
+            "assert all(dasrust._engine.native_counts()), "
+            "dasrust._engine.native_counts()\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
@@ -193,7 +198,7 @@ class TestWindowReads:
         found = []
         decoded, read = counted(
             lambda: found.append(
-                run(lambda: list(daso3.read(path, samples=True, time=(1, 3))))
+                run(lambda: list(dasrust.read(path, samples=True, time=(1, 3))))
             )
         )
         assert expected.error is None

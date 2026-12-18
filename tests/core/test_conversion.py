@@ -1,5 +1,5 @@
 """
-dascore's patches, managers and coordinates become daso3's without copying,
+dascore's patches, managers and coordinates become dasrust's without copying,
 but for stored labels, which another reference to dascore's arrays could
 write (docs/design/coordinates.md §5).
 """
@@ -8,7 +8,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -38,8 +38,8 @@ class TestNothingCopied:
     def test_patch(self):
         """A patch keeps its data, attrs and source by reference."""
         patch = _patch()
-        out = daso3._engine.from_dascore(patch)
-        assert type(out) is daso3.Patch
+        out = dasrust._engine.from_dascore(patch)
+        assert type(out) is dasrust.Patch
         assert out.data is patch.data and out.attrs is patch.attrs
         assert out._source is patch._source
 
@@ -49,7 +49,7 @@ class TestNothingCopied:
         patch = _patch()
         theirs, ours = (
             patch.get_coord(name),
-            daso3._engine.from_dascore(patch).get_coord(name),
+            dasrust._engine.from_dascore(patch).get_coord(name),
         )
         assert ours.data_id == theirs.data_id
         if name == "lat":
@@ -62,13 +62,13 @@ class TestNothingCopied:
         cm = dascore.core.CoordManager(
             dims=("x",), coord_map={"x": coord}, dim_map={"x": ("x",)}
         )
-        out = daso3.get_coord_manager(cm).get_coord("x")
+        out = dasrust.get_coord_manager(cm).get_coord("x")
         assert out.data_id == coord.data_id
-        assert out.data_id != daso3.core.get_coord(data=coord.values).data_id
+        assert out.data_id != dasrust.core.get_coord(data=coord.values).data_id
 
 
 class TestEntryPoints:
-    """daso3's entry points take dascore's objects and give daso3's."""
+    """dasrust's entry points take dascore's objects and give dasrust's."""
 
     @pytest.mark.parametrize(
         "make",

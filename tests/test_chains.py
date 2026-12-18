@@ -1,5 +1,5 @@
 """
-Chains pushed down: on the daso3 backend, the operations the engine
+Chains pushed down: on the dasrust backend, the operations the engine
 computes chain onto a spool patch's unread data, and run, the fill with
 them, in one engine call when the data are asked for. The engine's counts
 show it: no spies.
@@ -14,7 +14,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_kernels import DETREND_EPSILONS
 
 COUNTS = ("computed", "bridged", "runs", "fills", "jobs", "materialized", "reentries")
@@ -22,7 +22,7 @@ COUNTS = ("computed", "bridged", "runs", "fills", "jobs", "materialized", "reent
 
 def counts():
     """The engine's kernel counts now."""
-    return dict(daso3._engine.kernel_counts())
+    return dict(dasrust._engine.kernel_counts())
 
 
 def since(before):
@@ -38,15 +38,15 @@ def path(tmp_path_factory):
     data = (rng.standard_normal((40, 3000)) * 50).astype(np.float32)
     data[5] = 7.0
     coords = {"distance": np.arange(40.0), "time": np.arange(3000) * 0.001}
-    patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+    patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
     out = tmp_path_factory.mktemp("chains") / "one.h5"
     patch.io.write(out, "dasdae")
     return out
 
 
 def lazy(path):
-    """The file's patch, of lazy[daso3]: its data unread."""
-    return daso3.spool(path)[0]
+    """The file's patch, of lazy[dasrust]: its data unread."""
+    return dasrust.spool(path)[0]
 
 
 def chain(patch):
@@ -69,7 +69,7 @@ class TestPushedDown:
         before = counts()
         out = chain(patch)
         assert since(before) == dict.fromkeys(COUNTS, 0)
-        assert type(out.data) is daso3.Array and out.shape == (1, 3000)
+        assert type(out.data) is dasrust.Array and out.shape == (1, 3000)
 
     def test_one_run(self, path):
         """Asked for, the fill and all five steps run in one engine call."""
@@ -87,7 +87,7 @@ class TestPushedDown:
     def test_same_as_eager(self, path):
         """The chain gives what the operations give one at a time, in memory."""
         pushed = np.asarray(chain(lazy(path)).data)
-        eager = np.asarray(chain(daso3.read(path)[0].set_backend("daso3")).data)
+        eager = np.asarray(chain(dasrust.read(path)[0].set_backend("dasrust")).data)
         np.testing.assert_array_equal(pushed, eager)
 
     def test_load_keeps_the_id(self, path):
@@ -95,7 +95,7 @@ class TestPushedDown:
         out = chain(lazy(path))
         loaded = out.load()
         assert loaded.attrs.data_id == out.attrs.data_id
-        assert str(out.backend) == "lazy[daso3]" and str(loaded.backend) == "daso3"
+        assert str(out.backend) == "lazy[dasrust]" and str(loaded.backend) == "dasrust"
         np.testing.assert_array_equal(np.asarray(loaded.data), np.asarray(out.data))
 
 
@@ -130,8 +130,8 @@ class TestBrokenChains:
         assert done["computed"] == 1 and done["bridged"] == 1
         with pytest.warns(RuntimeWarning):
             eager = (
-                daso3.read(path)[0]
-                .set_backend("daso3")
+                dasrust.read(path)[0]
+                .set_backend("dasrust")
                 .standardize("time")
                 .mean("time")
             )
@@ -143,7 +143,7 @@ def write(path, data):
     """A DASDAE file of `data`, distance by time."""
     rows, columns = data.shape
     coords = {"distance": np.arange(float(rows)), "time": np.arange(columns) * 0.001}
-    patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+    patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
     patch.io.write(path, "dasdae")
     return path
 
@@ -158,7 +158,7 @@ def large(tmp_path_factory):
 
 def eager(path, call):
     """`call`'s values on the file's patch read into memory first."""
-    return np.asarray(call(daso3.read(path)[0].set_backend("daso3")).data)
+    return np.asarray(call(dasrust.read(path)[0].set_backend("dasrust")).data)
 
 
 class TestJobs:
@@ -218,7 +218,7 @@ class TestWindows:
         assert done["reentries"] == 0 and done["bridged"] == 0
         np.testing.assert_array_equal(values, eager(path, call))
         theirs = np.asarray(call(dascore.read(path)[0]).data)
-        scale = np.abs(np.asarray(daso3.read(path)[0].data)).max()
+        scale = np.abs(np.asarray(dasrust.read(path)[0].data)).max()
         bound = 2 * DETREND_EPSILONS * np.finfo(np.float32).eps * scale
         assert values.dtype == theirs.dtype
         assert np.all(np.abs(values - theirs) <= bound)
@@ -274,7 +274,7 @@ class TestFilterChains:
         """The chain is within the detrend's bound, filtered, of dascore's."""
         values = np.asarray(self.call(lazy(path)).data)
         theirs = np.asarray(self.call(dascore.read(path)[0]).data)
-        scale = np.abs(np.asarray(daso3.read(path)[0].data)).max()
+        scale = np.abs(np.asarray(dasrust.read(path)[0].data)).max()
         # the filter's gain is under two at every frequency
         bound = 2 * DETREND_EPSILONS * np.finfo(np.float32).eps * scale
         assert values.dtype == theirs.dtype
@@ -339,7 +339,7 @@ class TestSpectralChains:
         assert done["runs"] == 1 and done["computed"] == 2 and done["bridged"] == 0
         assert values.dtype == np.complex64 and out.dims == ("distance", "time")
         np.testing.assert_array_equal(values, eager(path, call))
-        data = np.asarray(daso3.read(path)[0].data)
+        data = np.asarray(dasrust.read(path)[0].data)
         atol = 1e-4 * np.abs(data).max()
         np.testing.assert_allclose(values, data, rtol=0, atol=atol)
 
@@ -376,7 +376,7 @@ class TestSpectralChains:
 MEMORY = """
 import gc, sys
 import numpy as np
-import daso3
+import dasrust
 
 path, rows, columns = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 data = np.empty((rows, columns), dtype=np.float32)
@@ -384,7 +384,7 @@ rng = np.random.default_rng(0)
 for start in range(0, rows, 64):
     data[start:start + 64] = rng.standard_normal((64, columns))
 coords = {"distance": np.arange(float(rows)), "time": np.arange(columns) * 0.001}
-daso3.Patch(data=data, coords=coords, dims=("distance", "time")).io.write(
+dasrust.Patch(data=data, coords=coords, dims=("distance", "time")).io.write(
     path, "dasdae"
 )
 del data, coords
@@ -396,7 +396,7 @@ def status(key):
         return next(int(x.split()[1]) * 1024 for x in f if x.startswith(key))
 
 
-patch = daso3.spool(path)[0]
+patch = dasrust.spool(path)[0]
 out = patch.detrend("time").normalize("time").mean("time")
 before = status("VmRSS:")
 with open("/proc/self/clear_refs", "w") as f:  # the peak starts again here
@@ -466,7 +466,7 @@ class TestProcessingChains:
 
     def test_where_with_a_mask(self, path):
         """A mask held in memory chains: one run, float64 as numpy's `where`."""
-        mask = np.asarray(daso3.read(path)[0].data) > 0
+        mask = np.asarray(dasrust.read(path)[0].data) > 0
 
         def call(p):
             return p.demean("time").where(mask, other=0).abs()
@@ -509,7 +509,7 @@ class TestMemory:
         rows, columns = 256, 1 << 18
         script = tmp_path / "memory.py"
         script.write_text(textwrap.dedent(MEMORY))
-        env = {**os.environ, "DASO3_NUM_THREADS": "2"}
+        env = {**os.environ, "DASRUST_NUM_THREADS": "2"}
         path = tmp_path / "big.h5"
         args = [sys.executable, script, path, str(rows), str(columns)]
         ran = subprocess.run(args, env=env, capture_output=True, text=True, check=True)
@@ -526,7 +526,7 @@ class TestK7Families:
         rng = np.random.default_rng(7)
         data = rng.standard_normal((200, 6000)).astype("float32")
         coords = {"distance": np.arange(200) * 2.0, "time": np.arange(6000) * 0.001}
-        patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+        patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
         out = tmp_path_factory.mktemp("k7") / "record.h5"
         patch.io.write(out, "dasdae")
         return out
@@ -549,9 +549,9 @@ class TestK7Families:
 
     def test_one_run(self, record):
         """Eight steps, one run, no bridge, in jobs; dascore's values."""
-        before = daso3._engine.kernel_counts()
-        got = np.asarray(self.flow(daso3.spool(record)[0]).data)
-        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        before = dasrust._engine.kernel_counts()
+        got = np.asarray(self.flow(dasrust.spool(record)[0]).data)
+        after = {k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()}
         assert (after["runs"], after["computed"], after["bridged"]) == (1, 8, 0)
         assert after["jobs"] > 0
         expected = self.flow(dascore.spool(record)[0]).data
@@ -594,7 +594,7 @@ class TestK8Families:
         t = np.arange(6000) * 0.001
         data = np.sin(2 * np.pi * 40 * t) + rng.standard_normal((200, 6000))
         coords = {"distance": np.arange(200) * 2.0, "time": t}
-        patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+        patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
         out = tmp_path_factory.mktemp("k8") / "record.h5"
         patch.set_units(time="s", distance="m").io.write(out, "dasdae")
         return out
@@ -605,9 +605,9 @@ class TestK8Families:
         their steps compose.
         """
         flow = K8_FLOWS[name]
-        before = daso3._engine.kernel_counts()
-        got = np.asarray(flow(daso3.spool(record)[0]).data)
-        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        before = dasrust._engine.kernel_counts()
+        got = np.asarray(flow(dasrust.spool(record)[0]).data)
+        after = {k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()}
         steps = {"spectral": 4, "detection": 4, "described": 3, "stacked": 2}[name]
         assert (after["runs"], after["computed"], after["bridged"]) == (1, steps, 0)
         expected = np.asarray(flow(dascore.spool(record)[0]).data)
@@ -642,7 +642,7 @@ class TestK10Families:
         t = np.arange(6000) * 0.001
         data = np.sin(2 * np.pi * 40 * t) + rng.standard_normal((50, 6000))
         coords = {"distance": np.arange(50) * 2.0, "time": t}
-        patch = daso3.Patch(data=data, coords=coords, dims=("distance", "time"))
+        patch = dasrust.Patch(data=data, coords=coords, dims=("distance", "time"))
         out = tmp_path_factory.mktemp("k10") / "record.h5"
         patch.set_units(time="s", distance="m").io.write(out, "dasdae")
         return out
@@ -653,9 +653,9 @@ class TestK10Families:
         their transforms compose.
         """
         flow = K10_FLOWS[name]
-        before = daso3._engine.kernel_counts()
-        got = np.asarray(flow(daso3.spool(record)[0]).data)
-        after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+        before = dasrust._engine.kernel_counts()
+        got = np.asarray(flow(dasrust.spool(record)[0]).data)
+        after = {k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()}
         assert (after["runs"], after["computed"], after["bridged"]) == (1, 3, 0)
         expected = np.asarray(flow(dascore.spool(record)[0]).data)
         assert got.dtype == expected.dtype and got.shape == expected.shape

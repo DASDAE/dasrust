@@ -34,7 +34,7 @@ import numpy as np
 from dascore.extensions import GapTolerance
 from dascore.units import get_quantity
 
-import daso3
+import dasrust
 
 TIMES = ["datetime64[ns]", "datetime64[us]", "timedelta64[ns]", "float", "int"]
 # a step of 0 draws irregular labels
@@ -188,8 +188,8 @@ def materialize(case, root: Path) -> Path:
             folder.mkdir(exist_ok=True)
             dascore.write(build_patch(dascore, spec), folder / f"p{i}.h5", "DASDAE")
         dascore.spool(source).update(progress=None)
-    if not (source / ".daso3_index.sqlite3").exists():
-        daso3.spool(source).update(progress=None)
+    if not (source / ".dasrust_index.sqlite3").exists():
+        dasrust.spool(source).update(progress=None)
     return source
 
 
@@ -520,7 +520,7 @@ def spool_chain(seed: int):
             steps[k] = _pick(apart, [s_select_rider, s_chunk_distance])(apart, case)
     # so do re-chunks of re-chunks, of patches in memory: a directory's
     # members merge from the index in dascore, without their history and
-    # with numpy's steps, which daso3 does not follow yet
+    # with numpy's steps, which dasrust does not follow yet
     again = np.random.default_rng([seed, 5])
     if again.random() < 0.2 and case["where"] == "memory":
         at = int(again.integers(len(steps) + 1))
@@ -559,7 +559,7 @@ def _index(spool, how, rng):
 
 
 # a working copy's folder, which differs between the two libraries' runs
-_COPY = re.compile(r"/(dascore|daso3)\d+/")
+_COPY = re.compile(r"/(dascore|dasrust)\d+/")
 
 
 def _seen(spool):
@@ -624,7 +624,7 @@ def _step(dc, spool, step, rng, root):
 
 def _plan_accident(case, done, step) -> bool:
     """
-    Whether a step meets a plan difference daso3 keeps (docs/deviations.md):
+    Whether a step meets a plan difference dasrust keeps (docs/deviations.md):
     a re-plan along durations of a plan stating its units (a concatenation,
     or a chunk by a quantity), whose member windows dascore selects as
     quantities.
@@ -660,7 +660,7 @@ def _along(step) -> str | None:
 
 def _lazy_accident(done, step) -> bool:
     """
-    Whether a step computes on patches of the lazy backend, which daso3
+    Whether a step computes on patches of the lazy backend, which dasrust
     reads where dascore's stay lazy or refuse (docs/deviations.md): a map,
     or any step once a plan's members are joined as they are handed out.
     """
@@ -673,7 +673,7 @@ def _lazy_accident(done, step) -> bool:
 def _snap_accident(case, done, step) -> bool:
     """
     Whether a step plans along distance after a snap turned a descending
-    distance around, where dascore states a window's end apart from daso3's
+    distance around, where dascore states a window's end apart from dasrust's
     by a float's last digits (docs/deviations.md).
     """
     if _along(step) != "distance":
@@ -695,7 +695,7 @@ def _fill_accident(case, done, step) -> bool:
 
 def _windows_accident(case, ran, step) -> bool:
     """
-    Whether a step meets explicit windows' pieces where daso3 differs
+    Whether a step meets explicit windows' pieces where dasrust differs
     (docs/deviations.md), `ran` being the steps run so far: a view of them,
     which dascore plans anew under a plan id of its own, until a later plan
     replaces them; or a plan or report over them, or over a plan of them,

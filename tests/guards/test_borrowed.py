@@ -198,7 +198,7 @@ def _python(text, filename="", tests=False):
         ):
             name = _string(member) or f"[{ast.unparse(member)}]"
             target = f"{target or ast.unparse(arg)}.{name}"
-        if target.startswith(("daso3.", "sys.")):
+        if target.startswith(("dasrust.", "sys.")):
             continue
         patches.add(
             f"patch:{target}"
@@ -206,7 +206,7 @@ def _python(text, filename="", tests=False):
             else f"patch:{filename}:{target}"
         )
     return (
-        {p for p in paths if p.startswith(("dascore", "daso3._borrowed"))},
+        {p for p in paths if p.startswith(("dascore", "dasrust._borrowed"))},
         private,
         patches,
     )
@@ -223,8 +223,8 @@ def _rust(text, module_aliases=(), exemptions=()):
         )
     }
     paths.update(
-        f"daso3._borrowed.{a}"
-        for a in re.findall(r'"daso3\._borrowed"\s*,\s*"([^"\n]+)"', text)
+        f"dasrust._borrowed.{a}"
+        for a in re.findall(r'"dasrust\._borrowed"\s*,\s*"([^"\n]+)"', text)
     )
     private = {s for s in STRINGS.findall(text) if PRIVATE.fullmatch(s)}
     for pattern in (MACRO, IMPORT):
@@ -232,14 +232,14 @@ def _rust(text, module_aliases=(), exemptions=()):
             name = match[1]
             if pattern is MACRO and match[2]:
                 name += f".{match[2]}"
-            if not name.startswith(("dascore", "daso3._borrowed")):
+            if not name.startswith(("dascore", "dasrust._borrowed")):
                 continue
             paths.add(name)
             following = GETATTR.match(text, match.end())
             module = (
                 pattern is IMPORT
                 or not match[2]
-                or (match[1] == "daso3._borrowed" and match[2] in module_aliases)
+                or (match[1] == "dasrust._borrowed" and match[2] in module_aliases)
             )
             if following and module:
                 paths.add(f"{name}.{following[1]}")
@@ -251,7 +251,7 @@ def _rust(text, module_aliases=(), exemptions=()):
             if value:
                 module = value[1]
                 if value[2]:
-                    if module != "daso3._borrowed" or value[2] not in module_aliases:
+                    if module != "dasrust._borrowed" or value[2] not in module_aliases:
                         continue
                     module += f".{value[2]}"
             else:
@@ -259,7 +259,7 @@ def _rust(text, module_aliases=(), exemptions=()):
                 if not value:
                     continue
                 module = value[1]
-            if not module.startswith(("dascore", "daso3._borrowed")):
+            if not module.startswith(("dascore", "dasrust._borrowed")):
                 continue
             if re.fullmatch(r"\??(?:\.clone\(\))?\s*", match[2][value.end() :]):
                 access = re.compile(rf"\b{re.escape(match[1])}" + GETATTR.pattern)
@@ -330,7 +330,7 @@ def _kernel_keys(text):
 
 
 def _table():
-    return tomllib.loads((ROOT / "python/daso3/borrowed.toml").read_text())
+    return tomllib.loads((ROOT / "python/dasrust/borrowed.toml").read_text())
 
 
 def _names(table):
@@ -382,7 +382,7 @@ def _runtime(table):
     }
     permitted |= methods
     used, errors, private = set(), [], set()
-    files = [*ROOT.glob("python/daso3/**/*.py"), *ROOT.glob("crates/**/*.rs")]
+    files = [*ROOT.glob("python/dasrust/**/*.py"), *ROOT.glob("crates/**/*.rs")]
     for path in files:
         if path.name == "_borrowed.py":
             continue
@@ -392,21 +392,23 @@ def _runtime(table):
             if path.suffix == ".py"
             else _rust(text, modules, _table_spans(text, relative, table))
         )
-        if path.suffix == ".rs" and '"daso3._borrowed"' in text:
+        if path.suffix == ".rs" and '"dasrust._borrowed"' in text:
             used.update(set(STRINGS.findall(text)) & names.keys())
-        if relative.startswith(("python/", "crates/daso3-py/")):
+        if relative.startswith(("python/", "crates/dasrust-py/")):
             private |= attrs
         for name in paths:
             name = name.removesuffix(".__func__").removesuffix(".__doc__")
             if name in {
-                "daso3._borrowed",
-                "daso3._borrowed.forward",
-                "daso3._borrowed.live",
-                "daso3._borrowed.TABLE",
+                "dasrust._borrowed",
+                "dasrust._borrowed.forward",
+                "dasrust._borrowed.live",
+                "dasrust._borrowed.TABLE",
             }:
                 continue
-            if name.startswith("daso3._borrowed."):
-                alias, _, member = name.removeprefix("daso3._borrowed.").partition(".")
+            if name.startswith("dasrust._borrowed."):
+                alias, _, member = name.removeprefix("dasrust._borrowed.").partition(
+                    "."
+                )
                 used.add(alias)
                 target = _destination(names.get(alias, alias))
                 name = f"{target}.{member}" if member else target
@@ -452,13 +454,13 @@ class TestBorrowed:
             | EXTENSION_ATTRIBUTES
         )
         assert private <= classified, sorted(private - classified)
-        assert set(table["attributes"].values()) <= {"dascore", "daso3", "public"}
+        assert set(table["attributes"].values()) <= {"dascore", "dasrust", "public"}
         assert not set(_names(table)) - used, sorted(set(_names(table)) - used)
 
     def test_resolve(self):
         """Every named borrow still exists; method contracts are explicit."""
         table = _table()
-        borrowed = importlib.import_module("daso3._borrowed")
+        borrowed = importlib.import_module("dasrust._borrowed")
         for alias in _names(table):
             getattr(borrowed, alias)
         for owner, methods in table.get("methods", {}).items():
@@ -498,7 +500,7 @@ class TestBorrowed:
     def test_kernel_contract(self):
         """Processor fields and plan keys remain visible borrowing."""
         table = _table()
-        text = (ROOT / "crates/daso3-py/src/array/kernels.rs").read_text()
+        text = (ROOT / "crates/dasrust-py/src/array/kernels.rs").read_text()
         for area, names in _kernel_keys(text).items():
             assert names <= set(table[area]["names"]), (
                 area,
@@ -525,7 +527,7 @@ assert module.probe is value and module.probe is value
 assert calls == ['dascore.example'] and vars(module)['probe'] is value
 """
         subprocess.run(
-            [sys.executable, "-c", script, str(ROOT / "python/daso3/_borrowed.py")],
+            [sys.executable, "-c", script, str(ROOT / "python/dasrust/_borrowed.py")],
             check=True,
             timeout=30,
         )
@@ -619,10 +621,10 @@ class TestGuardParsers:
     def test_module_members(self):
         """A lookup through a borrowed module still records its member."""
         source = (
-            'let m = python!(py, "daso3._borrowed", "core")?; m.getattr("_hidden")?;'
+            'let m = python!(py, "dasrust._borrowed", "core")?; m.getattr("_hidden")?;'
         )
         paths, _ = _rust(source, {"core"})
-        assert "daso3._borrowed.core._hidden" in paths
+        assert "dasrust._borrowed.core._hidden" in paths
 
     def test_import_context(self):
         """Dynamic module tables count; unrelated filenames do not."""

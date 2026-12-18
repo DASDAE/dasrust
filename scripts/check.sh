@@ -2,7 +2,7 @@
 # Run the checks inside the venv from .agents/agents.md "Checks". A stage runs
 # alone; with none, all four run in order, and any options go to pytest:
 #   rust    Rust format, lints, the declared minimum Rust and tests
-#   engine  rebuild daso3/_engine in place
+#   engine  rebuild dasrust/_engine in place
 #   lint    Python lint, format and line cap
 #   tests   pytest, with the remaining arguments
 set -euo pipefail
@@ -37,8 +37,8 @@ lint() {
     ruff check python tests bench scripts
     ruff format --check python tests bench scripts
     local cap=1520 lines
-    lines=$(python -c 'from pathlib import Path; print(sum(len(p.read_text().splitlines()) for p in Path("python/daso3").rglob("*.py")))')
-    echo "python/daso3: $lines/$cap lines"
+    lines=$(python -c 'from pathlib import Path; print(sum(len(p.read_text().splitlines()) for p in Path("python/dasrust").rglob("*.py")))')
+    echo "python/dasrust: $lines/$cap lines"
     if [ "$lines" -gt "$cap" ]; then
         echo "Python line cap exceeded." >&2
         return 1

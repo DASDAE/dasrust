@@ -1,11 +1,11 @@
 """
-Run dascore's own benchmark suite against dascore and against daso3.
+Run dascore's own benchmark suite against dascore and against dasrust.
 
 The pinned dascore source's `benchmarks/` files are copied unchanged into a
 work folder and run with pytest-codspeed's walltime mode, one process per
 file and library: (a) as they are, (b) with `dascore_swap` swapping each
-module's dascore names for daso3's, and (c) the same with the engine's pool
-at one thread ("daso3 1t"). They run interleaved by file, in alternating
+module's dascore names for dasrust's, and (c) the same with the engine's pool
+at one thread ("dasrust 1t"). They run interleaved by file, in alternating
 order, twice, on an idle box, each pytest under a memory cap; every
 benchmark's time is the median of the two runs' medians.
 
@@ -38,10 +38,10 @@ SOURCE = ROOT / ".scratch" / f"dascore-{PIN}" / "benchmarks"
 RESULTS = ROOT / "bench" / "results" / "dascore-suite.json"
 CAP = ["systemd-run", "--user", "--scope", "-q", "-p", "MemoryMax=12G"]
 CAP += ["-p", "MemorySwapMax=0", "-p", "OOMPolicy=continue", "timeout", "3600"]
-LIBRARIES = ("dascore", "daso3", "daso3 1t")
+LIBRARIES = ("dascore", "dasrust", "dasrust 1t")
 
-# Benchmarks whose timed code daso3 does not replace: the ratio compares the
-# same code, run on daso3's objects (processing, viz) or on none of them.
+# Benchmarks whose timed code dasrust does not replace: the ratio compares the
+# same code, run on dasrust's objects (processing, viz) or on none of them.
 PROCESSING = (
     "pass_filter",
     "median_filter",
@@ -75,7 +75,7 @@ DASCORE_ONLY = (
 
 
 def kind(uri: str) -> str:
-    """What the benchmark's timed code is: daso3's, or the same code."""
+    """What the benchmark's timed code is: dasrust's, or the same code."""
     for label, names in (
         ("same code: dascore only", DASCORE_ONLY),
         ("same code: viz", VIZ),
@@ -83,7 +83,7 @@ def kind(uri: str) -> str:
     ):
         if any(x in uri for x in names):
             return label
-    return "daso3"
+    return "dasrust"
 
 
 def prepare(work: Path) -> list[str]:
@@ -111,14 +111,14 @@ def run_file(work: Path, codspeed: Path, name: str, lib: str, tag: str) -> dict:
     out = work / "runs" / tag
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    swapped = lib.startswith("daso3")
+    swapped = lib.startswith("dasrust")
     paths = [str(codspeed)] + ([str(work / "plugin")] if swapped else [])
     env = dict(
         os.environ,
         PYTHONPATH=os.pathsep.join(paths),
         CODSPEED_PROFILE_FOLDER=str(out),
         OMP_NUM_THREADS="1",
-        DASO3_SWAPPED=str(out / "swapped.json"),
+        DASRUST_SWAPPED=str(out / "swapped.json"),
         MPLBACKEND="Agg",
     ) | fair.env_for(lib)
     command = [sys.executable, "-m", "pytest", f"benchmarks/{name}", "--codspeed"]
@@ -191,7 +191,7 @@ def summarize(work: Path, runs: list[dict]) -> dict:
         for lib in LIBRARIES:
             got = row[f"{field(lib)}_runs_s"] = times[uri].get(lib, [])
             row[f"{field(lib)}_s"] = statistics.median(got) if got else None
-        for lib, ratio in (("daso3", "ratio"), ("daso3 1t", "ratio_1t")):
+        for lib, ratio in (("dasrust", "ratio"), ("dasrust 1t", "ratio_1t")):
             ours = row.get(f"{field(lib)}_s")
             row[ratio] = ours / row["dascore_s"] if ours and row["dascore_s"] else None
         benches[uri] = row
@@ -201,11 +201,11 @@ def summarize(work: Path, runs: list[dict]) -> dict:
         per_file[name] = {
             "count": len(rows),
             "geomean": geomean(x["ratio"] for x in rows),
-            "daso3_code_geomean": geomean(
-                x["ratio"] for x in rows if x["kind"] == "daso3"
+            "dasrust_code_geomean": geomean(
+                x["ratio"] for x in rows if x["kind"] == "dasrust"
             ),
             "same_code_geomean": geomean(
-                x["ratio"] for x in rows if x["kind"] != "daso3"
+                x["ratio"] for x in rows if x["kind"] != "dasrust"
             ),
         }
     ratios = [x["ratio"] for x in benches.values()]
@@ -213,11 +213,11 @@ def summarize(work: Path, runs: list[dict]) -> dict:
         "count": len(benches),
         "measured_both": sum(x is not None for x in ratios),
         "geomean": geomean(ratios),
-        "daso3_code_geomean": geomean(
-            x["ratio"] for x in benches.values() if x["kind"] == "daso3"
+        "dasrust_code_geomean": geomean(
+            x["ratio"] for x in benches.values() if x["kind"] == "dasrust"
         ),
         "same_code_geomean": geomean(
-            x["ratio"] for x in benches.values() if x["kind"] != "daso3"
+            x["ratio"] for x in benches.values() if x["kind"] != "dasrust"
         ),
         "slower_by_10pct": sorted(
             uri for uri, x in benches.items() if x["ratio"] and x["ratio"] > 1.1

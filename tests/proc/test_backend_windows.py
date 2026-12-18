@@ -1,7 +1,7 @@
 """
-Windows on the daso3 backend: an operation run in each window and blended,
+Windows on the dasrust backend: an operation run in each window and blended,
 `apply`, the window reductions and `rolling` give what dascore's numpy
-backend gives, their data daso3 arrays; the forms the engine computes, bit
+backend gives, their data dasrust arrays; the forms the engine computes, bit
 for bit or within their stated bounds.
 """
 
@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from dascore.extensions import operation_context
 
-import daso3
+import dasrust
 from boundary import both
 from proc.signal_cases import build_signal, signal_case
 from proc.test_backend_gate import checked, on_backend
@@ -60,16 +60,16 @@ BOUNDS = {"detrend": DETREND_EPSILONS, "mean": np.log2(8) + 3}
 
 def within(call, make, epsilons):
     """
-    fn(dc) as `on_backend`'s, daso3's data held within `epsilons` of the
+    fn(dc) as `on_backend`'s, dasrust's data held within `epsilons` of the
     data's dtype times their largest magnitude of dascore's, and then
     compared as dascore's.
     """
 
     def run(dc):
         patch = make(dc)
-        if dc is not daso3:
+        if dc is not dasrust:
             return call(patch)
-        out = checked(call(patch.set_backend("daso3")))
+        out = checked(call(patch.set_backend("dasrust")))
         expected = call(patch)
         got, want = np.asarray(out.data), np.asarray(expected.data)
         data = np.asarray(patch.data)
@@ -88,7 +88,7 @@ def within(call, make, epsilons):
 
 
 class TestBackendWindows:
-    """Each window form on the daso3 backend, as on dascore's numpy one."""
+    """Each window form on the dasrust backend, as on dascore's numpy one."""
 
     @pytest.mark.parametrize("number", range(4))
     @pytest.mark.parametrize("form", FORMS)
@@ -140,7 +140,7 @@ class TestEngineWindows:
         """The engine runs the form and gives dascore's values, or within bound."""
         call, epsilons = ENGINE[form]
         expected = call(signal(dascore, 300, dtype)).data
-        got, ran = computed(call, signal(daso3, 300, dtype))
+        got, ran = computed(call, signal(dasrust, 300, dtype))
         assert ran and got.dtype == expected.dtype and got.shape == expected.shape
         finite = np.isfinite(expected)
         np.testing.assert_array_equal(got[~finite], expected[~finite])
@@ -155,7 +155,7 @@ class TestEngineWindows:
         data = signal(dascore, 300, "float64").data.copy()
         data[2, 40] = np.nan
         theirs = signal(dascore, 300, "float64").new(data=data)
-        got, ran = computed(call, signal(daso3, 300, "float64").new(data=data))
+        got, ran = computed(call, signal(dasrust, 300, "float64").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, call(theirs).data)
 
@@ -166,7 +166,7 @@ class TestEngineWindows:
             return p.window(distance=4, samples=True).demean("distance")
 
         expected = call(signal(dascore, 300, "float64")).data
-        got, ran = computed(call, signal(daso3, 300, "float64"))
+        got, ran = computed(call, signal(dasrust, 300, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -197,7 +197,7 @@ class TestEngineWindows:
             return getattr(p.window(samples=True, **window), name)()
 
         expected = call(signal(dascore, 1001, dtype)).data
-        got, ran = computed(call, signal(daso3, 1001, dtype))
+        got, ran = computed(call, signal(dasrust, 1001, dtype))
         assert ran and got.dtype == expected.dtype
         np.testing.assert_array_equal(got, expected)
 
@@ -212,7 +212,7 @@ class TestEngineWindows:
         data = signal(dascore, 300, "float32").data.copy()
         data[2, 40] = value
         expected = call(signal(dascore, 300, "float32").new(data=data)).data
-        got, ran = computed(call, signal(daso3, 300, "float32").new(data=data))
+        got, ran = computed(call, signal(dasrust, 300, "float32").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -237,7 +237,7 @@ class TestEngineWindows:
         expected = call(signal(dascore, 300, "float64").new(data=data)).data
         one_sign = data.copy()
         one_sign[2:4, 32:48] = sign
-        ours = signal(daso3, 300, "float64")
+        ours = signal(dasrust, 300, "float64")
         got, ran = computed(call, ours.new(data=data))
         assert not ran
         np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
@@ -254,7 +254,7 @@ class TestEngineWindows:
             return p.window(time=16, step=4, samples=True).sum()
 
         expected = call(signal(dascore, 300, "float64")).data
-        got, ran = computed(call, signal(daso3, 300, "float64"))
+        got, ran = computed(call, signal(dasrust, 300, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -307,7 +307,7 @@ class TestAcrossRows:
             return getattr(p.window(samples=True, **window), name)()
 
         expected = call(rows(dascore, dtype)).data
-        got, ran = computed(call, rows(daso3, dtype))
+        got, ran = computed(call, rows(dasrust, dtype))
         assert ran and got.dtype == expected.dtype and got.shape == expected.shape
         if not epsilons:
             np.testing.assert_array_equal(got, expected)
@@ -328,7 +328,7 @@ class TestAcrossRows:
 
         shape = (200, 700)
         expected = call(rows(dascore, "float32", shape=shape)).data
-        got, ran = computed(call, rows(daso3, "float32", shape=shape))
+        got, ran = computed(call, rows(dasrust, "float32", shape=shape))
         assert ran
         scale = np.max(np.abs(rows(dascore, "float32", shape=shape).data))
         bound = epsilons * np.finfo(np.float32).eps * scale
@@ -343,7 +343,7 @@ class TestAcrossRows:
             return p.window(distance=50, step=2, samples=True).mean()
 
         expected = call(rows(dascore, "float64")).data
-        got, ran = computed(call, rows(daso3, "float64"))
+        got, ran = computed(call, rows(dasrust, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -364,7 +364,7 @@ class TestAcrossRows:
             return getattr(window, name)()
 
         expected = call(dascore.Patch(data=data, coords=coords, dims=dims)).data
-        got, ran = computed(call, daso3.Patch(data=data, coords=coords, dims=dims))
+        got, ran = computed(call, dasrust.Patch(data=data, coords=coords, dims=dims))
         assert ran == (ends == "drop")
         np.testing.assert_array_equal(got, expected)
 
@@ -380,7 +380,7 @@ class TestAcrossRows:
         data = rows(dascore, "float32").data.copy()
         data[30, 40] = np.nan
         expected = call(rows(dascore, "float32").new(data=data)).data
-        got, ran = computed(call, rows(daso3, "float32").new(data=data))
+        got, ran = computed(call, rows(dasrust, "float32").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -394,13 +394,13 @@ class TestAcrossRows:
         data = -np.abs(rows(dascore, "float64").data)
         data[20, 40], data[22, 40] = 0.0, -0.0
         expected = call(rows(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, rows(daso3, "float64").new(data=data))
+        got, ran = computed(call, rows(dasrust, "float64").new(data=data))
         assert not ran
         np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
         data = data.copy()
         data[22, 40] = 0.0
         expected = call(rows(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, rows(daso3, "float64").new(data=data))
+        got, ran = computed(call, rows(dasrust, "float64").new(data=data))
         assert ran
         np.testing.assert_array_equal(got, expected)
         np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
@@ -417,6 +417,6 @@ class TestAcrossRows:
         with pytest.warns(RuntimeWarning, match="overflow"):
             expected = call(theirs).data
         with pytest.warns(RuntimeWarning, match="overflow"):
-            got, ran = computed(call, rows(daso3, "float32").new(data=data))
+            got, ran = computed(call, rows(dasrust, "float32").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)

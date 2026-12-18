@@ -22,9 +22,9 @@ import pytest
 import segyio
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 from parity import alike, counted, directory
 
 REGISTRY = ["conoco_segy_1.sgy", "small_channel_patch.sgy"]
@@ -357,13 +357,13 @@ class TestWarnings:
             return lambda: (dc.scan(path), dc.read(path))
 
         expected = self.given(calls(dascore), "always")
-        decoded, _ = counted(lambda: self.given(calls(daso3), "always"))
+        decoded, _ = counted(lambda: self.given(calls(dasrust), "always"))
         assert expected and decoded
-        assert self.given(calls(daso3), "always") == expected
+        assert self.given(calls(dasrust), "always") == expected
 
     def test_snap_where(self):
         """A native read's snap warning comes from the first frame outside
-        dascore and daso3, as dascore's comes from the first outside dascore.
+        dascore and dasrust, as dascore's comes from the first outside dascore.
         """
         path = fetch("terra15_v5_test_file.hdf5")
 
@@ -371,9 +371,9 @@ class TestWarnings:
             return lambda: dc.read(path)
 
         expected = self.given(calls(dascore), "always")
-        decoded, _ = counted(lambda: self.given(calls(daso3), "always"))
+        decoded, _ = counted(lambda: self.given(calls(dasrust), "always"))
         assert decoded and any("snap_coords" in w[1] for w in expected)
-        assert self.given(calls(daso3), "always") == expected
+        assert self.given(calls(dasrust), "always") == expected
 
     def test_repeats(self, tmp_path):
         """Repeated scans and reads under the default filter give it from
@@ -390,8 +390,8 @@ class TestWarnings:
             return run
 
         expected = self.given(calls(dascore), "default")
-        decoded, _ = counted(lambda: self.given(calls(daso3), "default"))
-        actual = self.given(calls(daso3), "default")
+        decoded, _ = counted(lambda: self.given(calls(dasrust), "default"))
+        actual = self.given(calls(dasrust), "default")
         assert decoded and {w[2:] for w in actual} == {w[2:] for w in expected}
         assert len(actual) >= len(expected) > 0
 
@@ -412,7 +412,7 @@ class TestWarnings:
             return lambda: dc.spool(folder, index=index).update(progress=None)
 
         expected = [x[:2] for x in self.given(update(dascore), "always")]
-        actual = [x[:2] for x in self.given(update(daso3), "always")]
+        actual = [x[:2] for x in self.given(update(dasrust), "always")]
         assert sorted(map(str, actual)) == sorted(map(str, expected))
         # dascore walks in the directory's listing order, which varies by
         # filesystem; the native file's warning is the one naming its date.

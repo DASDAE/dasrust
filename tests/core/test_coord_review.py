@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from dascore.extensions import Grid
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -96,10 +96,10 @@ class TestIdentity:
 
     def test_same_object(self):
         """get_coord(data=c) is c."""
-        coord = _grid(daso3)
-        assert daso3.core.get_coord(data=coord) is coord
-        text = daso3.core.get_coord(data=np.array(["a", "b"]))
-        assert daso3.core.get_coord(data=text) is text
+        coord = _grid(dasrust)
+        assert dasrust.core.get_coord(data=coord) is coord
+        text = dasrust.core.get_coord(data=np.array(["a", "b"]))
+        assert dasrust.core.get_coord(data=text) is text
 
 
 class TestMemory:
@@ -145,7 +145,7 @@ class TestReviewD1c:
 
     def test_held_arrays_stay_read_only(self):
         """The arrays a coordinate shows cannot be made writable or moved."""
-        coord = daso3.core.NumericCoord.from_labels(np.array([3.0, 1.0, 2.0]))
+        coord = dasrust.core.NumericCoord.from_labels(np.array([3.0, 1.0, 2.0]))
         for array in (next(iter(coord.sources.values())), coord.values):
             with pytest.raises(ValueError):
                 array.flags.writeable = True

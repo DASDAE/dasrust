@@ -19,7 +19,7 @@ import pytest
 from dascore.utils.downloader import fetch
 
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 from parity import alike, counted, directory
 
 REGISTRY = ["iDAS005_tdms_example.626.tdms", "sample_tdms_file_v4713.tdms"]

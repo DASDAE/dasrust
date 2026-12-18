@@ -1,0 +1,43 @@
+[package]
+name = "dasrust-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+arrow-array = "60.1"
+arrow-buffer = "60.1"
+arrow-schema = "60.1"
+arrow-select = "60.1"
+blake2 = "0.10.6"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
+# HDF5 read without the C library: lock-free, read-only.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hdf5-reader = { version = "0.13.0", default-features = false }
+ndarray = "0.17"
+num-integer = "0.1.47"
+num-rational = { version = "0.4.2", default-features = false, features = ["std"] }
+num-traits = "0.2.19"
+# FFTs for the spectral kernels: realfft's real transforms over rustfft's.
+realfft = "3.5.1"
+# The index is SQLite, bundled, so the engine never shares the process's
+# other SQLite library and its locks.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+# A faster hasher for the replay's per-row maps.
+rustc-hash = "2.1"
+rustfft = "6.4.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+
+# Pyodide (wasm) runs without threads; the pool is the calling thread there.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ndarray = { version = "0.17", features = ["rayon"] }
+rayon = "1.12.0"

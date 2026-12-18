@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
 from h5edits import edited, rechunk, replace, set_attr, truncated
 from parity import alike, counted, directory
@@ -155,7 +155,7 @@ class TestEdited:
         """A file with both data arrays is dascore's to refuse."""
         path = edited(tmp_path, ONE, _array("data", np.ones((200, 100))))
         with pytest.warns(UserWarning, match="exactly one data node"):
-            decoded, _ = counted(lambda: daso3.scan(path))
+            decoded, _ = counted(lambda: dasrust.scan(path))
         assert not decoded
 
     @pytest.mark.parametrize("name", REGISTRY)
@@ -177,7 +177,7 @@ class TestStatedSizes:
         """
         path = FUZZ / "h5simple_channels.h5"
         with pytest.warns(UserWarning, match="exactly one data node"):
-            decoded, _ = counted(lambda: daso3.scan(path))
+            decoded, _ = counted(lambda: dasrust.scan(path))
         assert not decoded
 
     def test_unwritten_channels_past_the_file(self, tmp_path):

@@ -15,8 +15,8 @@ from dascore.extensions import LazyArray as DascoreLazyArray
 from dascore.units import m
 
 from boundary import assert_same, both, run
-from daso3.core.coords import CoordSummary
-from daso3.lazy.array import LazyArray
+from dasrust.core.coords import CoordSummary
+from dasrust.lazy.array import LazyArray
 
 
 class Held:

@@ -14,28 +14,28 @@ import pyarrow as pa
 import pytest
 from numpy.lib.stride_tricks import sliding_window_view
 
-import daso3
-from daso3.lazy.array import LazyArray
+import dasrust
+from dasrust.lazy.array import LazyArray
 from test_spectral_analyses import numpys
 
 
 class TestDataOwnership:
     """Data a writer can be found for are copied; the rest are the caller's
-    not to write while daso3 reads them (docs/design/kernels.md §1).
+    not to write while dasrust reads them (docs/design/kernels.md §1).
     """
 
     def test_a_sliding_window_of_a_writable_array_is_copied(self):
         """The DummyArray behind the window is followed to its base."""
         base = np.arange(6.0)
-        array = daso3.Array(sliding_window_view(base, 2))
+        array = dasrust.Array(sliding_window_view(base, 2))
         base[0] = 77.0
         assert np.asarray(array)[0, 0] == 0.0
 
     def test_an_alias_made_before_the_freeze_still_writes(self):
-        """Open: a view made writable before daso3 froze its base."""
+        """Open: a view made writable before dasrust froze its base."""
         base = np.arange(4.0)
         alias = base.view()
-        array = daso3.Array(base)
+        array = dasrust.Array(base)
         alias[0] = 99.0
         assert np.asarray(array)[0] == 99.0
 
@@ -44,14 +44,14 @@ class TestDataOwnership:
         base = np.arange(4.0)
         sibling = base[:]
         base.flags.writeable = False
-        array = daso3.Array(base[:2])
+        array = dasrust.Array(base[:2])
         sibling[0] = 55.0
         assert np.asarray(array)[0] == 55.0
 
     def test_a_flag_set_back_still_writes(self):
         """Open: an owning array made writable again after it was frozen."""
         base = np.arange(4.0)
-        array = daso3.Array(base)
+        array = dasrust.Array(base)
         base.flags.writeable = True
         base[0] = 7.0
         assert np.asarray(array)[0] == 7.0
@@ -66,11 +66,11 @@ class TestKernels:
         def call(dc, data):
             coords = {"distance": [0.0], "ft_time": [0.0, 1.0]}
             patch = dc.Patch(data=data, coords=coords, dims=("distance", "ft_time"))
-            return patch.set_backend("lazy[daso3]").spectral_peak_amplitude("ft_time")
+            return patch.set_backend("lazy[dasrust]").spectral_peak_amplitude("ft_time")
 
         data = np.array([[3 + 4j, 0j]], dtype="c16")
         expected = np.asarray(call(dascore, data).data)
-        got = np.asarray(call(daso3, LazyArray(data)).data)
+        got = np.asarray(call(dasrust, LazyArray(data)).data)
         assert got.dtype == expected.dtype
         np.testing.assert_array_equal(got, expected)
 
@@ -99,14 +99,14 @@ class TestKernels:
             sys.modules["numba"] = None
             import warnings
             import numpy as np
-            import dascore, daso3
+            import dascore, dasrust
 
             def kurtosis(dc, recursive):
                 data = (1e8 + np.arange(8, dtype=float))[None, :]
                 coords = {"distance": [0.0], "time": np.arange(8.0)}
                 patch = dc.Patch(data=data, coords=coords, dims=("distance", "time"))
-                if dc is daso3:
-                    patch = patch.set_backend("daso3")
+                if dc is dasrust:
+                    patch = patch.set_backend("dasrust")
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
                     out = patch.kurtosis(time=3, samples=True, recursive=recursive)
@@ -114,7 +114,7 @@ class TestKernels:
 
             for recursive in (False, True):
                 (theirs, said), (ours, told) = (
-                    kurtosis(dc, recursive) for dc in (dascore, daso3)
+                    kurtosis(dc, recursive) for dc in (dascore, dasrust)
                 )
                 assert said == told, (said, told)
                 np.testing.assert_array_equal(ours, theirs)
@@ -127,4 +127,4 @@ class TestKernels:
         raw = np.zeros(33, dtype=np.uint8)
         raw.flags.writeable = False
         values = raw[1:].view(np.float64)
-        assert pa.array(daso3.Array(values)).equals(pa.array(np.zeros(4)))
+        assert pa.array(dasrust.Array(values)).equals(pa.array(np.zeros(4)))

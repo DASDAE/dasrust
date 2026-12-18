@@ -1,5 +1,5 @@
 """
-Compare what dascore and daso3 give back, through public API only.
+Compare what dascore and dasrust give back, through public API only.
 
 `run` records what a call gives back: its result or exception, and the
 warnings it issued. `assert_same` compares two of those and names the first
@@ -22,12 +22,12 @@ infers it from the rows (docs/deviations.md): outside the base, size, time,
 distance and report columns, their values compare with every null alike,
 and a dtype difference is counted.
 
-On the daso3 side every patch, patch metadata, coordinate, manager and
-summary must be daso3's own class.
+On the dasrust side every patch, patch metadata, coordinate, manager and
+summary must be dasrust's own class.
 
 Ids compare exactly, except those from a random root (a patch made in
 memory, an object array's labels): an id dascore gives differently when the
-call runs again pairs with daso3's, one to one throughout.
+call runs again pairs with dasrust's, one to one throughout.
 """
 
 import reprlib
@@ -45,7 +45,7 @@ from dascore.utils.identity import _WARNED_RANDOM_IDS
 from pandas.errors import PandasChangeWarning
 from pydantic_core import ValidationError
 
-import daso3
+import dasrust
 
 ID_FIELDS = frozenset({"origin_id", "data_id"})
 # Paths naming what a run made afresh: a live patch's instance, a plan's token.
@@ -128,7 +128,7 @@ def assert_same(
 
     `again` reruns the expected call, to tell ids from random roots; without
     it every id compares exactly. `provenance` checks that the actual side's
-    coordinates are daso3's.
+    coordinates are dasrust's.
     """
     __tracebackhide__ = True
     comparer = _Comparer(provenance, again)
@@ -137,29 +137,29 @@ def assert_same(
 
 
 def both(fn: Callable, *args, **kwargs) -> Outcome:
-    """Run fn(dc, ...) with dc as dascore and as daso3; compare the outcomes."""
+    """Run fn(dc, ...) with dc as dascore and as dasrust; compare the outcomes."""
     __tracebackhide__ = True
     expected = run(fn, dascore, *args, **kwargs)
-    actual = wrapped(run(fn, daso3, *args, **kwargs), fn, *args, **kwargs)
+    actual = wrapped(run(fn, dasrust, *args, **kwargs), fn, *args, **kwargs)
     assert_same(expected, actual, lambda: run(fn, dascore, *args, **kwargs))
     return actual
 
 
 def wrapped(outcome: Outcome, fn: Callable, *args, **kwargs) -> Outcome:
     """
-    daso3's outcome, or where daso3 refused an integer overflow numpy wraps
+    DASRust's outcome, or where dasrust refused an integer overflow numpy wraps
     (docs/deviations.md), raised or kept among its results, its outcome run
     again wrapping, counted.
     """
     if not (_refused(outcome.error) or _refused(outcome.value)):
         return outcome
     LEDGER["integer overflow"] += 1
-    with daso3.integer_wrapping():
-        return run(fn, daso3, *args, **kwargs)
+    with dasrust.integer_wrapping():
+        return run(fn, dasrust, *args, **kwargs)
 
 
 def _refused(obj) -> bool:
-    """Whether obj is, or holds, daso3's refusal of an integer overflow."""
+    """Whether obj is, or holds, dasrust's refusal of an integer overflow."""
     if isinstance(obj, list | tuple):
         return any(_refused(x) for x in obj)
     return isinstance(obj, OverflowError) and "integer_wrapping()" in str(obj)
@@ -173,9 +173,9 @@ def take_ledger() -> Counter[str]:
 
 
 def _types(name: str) -> tuple[type, ...]:
-    """The classes a dotted name gives in dascore and in daso3."""
+    """The classes a dotted name gives in dascore and in dasrust."""
     found = []
-    for obj in (dascore, daso3):
+    for obj in (dascore, dasrust):
         for part in name.split("."):
             obj = getattr(obj, part)
         found.append(obj)
@@ -187,7 +187,7 @@ _META = _types("PatchMeta")
 _SPOOL = _types("BaseSpool")
 _COORDS = _types("CoordManager")
 _COORD = dascore.core.coords.BaseCoord
-# What daso3 must make itself rather than forward.
+# What dasrust must make itself rather than forward.
 _PRODUCED = (
     dascore.PatchMeta,
     dascore.core.coords.BaseCoord,
@@ -315,7 +315,7 @@ class _Comparer:
         if type(a).__name__ != type(b).__name__:
             _fail(path, f"type {type(a).__name__} != {type(b).__name__}")
         if self._provenance and isinstance(a, _PRODUCED):
-            _check_made_by_daso3(b, path)
+            _check_made_by_dasrust(b, path)
         if isinstance(a, _PATCH):
             self._patch(a, b, path)
         elif isinstance(a, _META):
@@ -383,10 +383,10 @@ class _Comparer:
         self.compare(a.dims, b.dims, f"{path}.dims")
         self.compare(a.coords, b.coords, f"{path}.coords")
         self._array(np.asarray(a.data), np.asarray(b.data), f"{path}.data")
-        # a daso3 spool's patches are on lazy[daso3], then daso3, where
+        # a dasrust spool's patches are on lazy[dasrust], then dasrust, where
         # dascore's are on none (docs/deviations.md)
         on = b.backend
-        if a.backend is None and str(on) in ("daso3", "lazy[daso3]"):
+        if a.backend is None and str(on) in ("dasrust", "lazy[dasrust]"):
             on = None
         self.compare(a.backend, on, f"{path}.backend")
         self.compare(a.attrs, b.attrs, f"{path}.attrs")
@@ -536,11 +536,11 @@ def _incidental(category, message: str) -> bool:
     )
 
 
-def _check_made_by_daso3(obj, path):
-    """Fail unless daso3 made obj itself, rather than forwarding dascore's."""
+def _check_made_by_dasrust(obj, path):
+    """Fail unless dasrust made obj itself, rather than forwarding dascore's."""
     cls = type(obj)
-    if cls.__module__.split(".")[0] != "daso3":
-        _fail(path, f"daso3 gave {cls.__module__}.{cls.__qualname__}")
+    if cls.__module__.split(".")[0] != "dasrust":
+        _fail(path, f"dasrust gave {cls.__module__}.{cls.__qualname__}")
 
 
 class _Probe(_Comparer):

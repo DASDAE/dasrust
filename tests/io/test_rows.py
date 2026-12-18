@@ -21,7 +21,7 @@ from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch
 from pydantic import ConfigDict, model_validator
 
-import daso3
+import dasrust
 from boundary import assert_same, run
 from h5edits import edited
 from parity import NATIVE_FILES, counted
@@ -81,7 +81,7 @@ def _rows(spool, native: bool, take=iter):
     """Each row's patch and every field of its source, its byte layout
     included, read natively or by dascore, as `take` hands them out.
     """
-    with daso3.native_readers(native):
+    with dasrust.native_readers(native):
         return run(lambda: [(p, asdict(p._source)) for p in take(spool)])
 
 
@@ -106,7 +106,7 @@ class TestNativeRows:
         held or not.
         """
         with dascore.config_context(**config):
-            spool = daso3.spool(folder).update(progress=None)
+            spool = dasrust.spool(folder).update(progress=None)
         kept = {k: v for k, v in config.items() if k != "max_shift"}
         with dascore.config_context(**kept):
             expected = _rows(spool, native=False)
@@ -120,7 +120,9 @@ class TestNativeRows:
         its rows' sources anchored.
         """
         monkeypatch.chdir(folder)
-        spools = [daso3.spool(p.name) for p in sorted(folder.iterdir()) if p.is_file()]
+        spools = [
+            dasrust.spool(p.name) for p in sorted(folder.iterdir()) if p.is_file()
+        ]
         expected = [_rows(spool, native=False) for spool in spools]
         _natively(monkeypatch)
         for spool, rows in zip(spools, expected, strict=True):
@@ -130,7 +132,7 @@ class TestNativeRows:
         """Under a selection, rows keyed by place read their whole source,
         the selection then applied exactly.
         """
-        spool = daso3.spool(folder).update(progress=None)
+        spool = dasrust.spool(folder).update(progress=None)
         spool = spool.select(source_path=f"edited_{NOKIA}")
         spool = spool.select(distance=(10, 150), samples=True)
         expected = _rows(spool, native=False)
@@ -151,7 +153,7 @@ class TestNativeRows:
         """Rows a value range trims read natively, cut as dascore's read
         cuts them.
         """
-        spool = daso3.spool(folder).update(progress=None).select(**query)
+        spool = dasrust.spool(folder).update(progress=None).select(**query)
         expected = _rows(spool, native=False)
         _natively(monkeypatch)
         actual = _rows(spool, native=True)
@@ -170,7 +172,7 @@ class TestNativeRows:
         patch = dascore.get_example_patch()
         attrs = WatchedAttrs(**patch.attrs.model_dump())
         dascore.write(patch.update(attrs=attrs), tmp_path / "watched.h5", "DASDAE")
-        spool = daso3.spool(tmp_path).update(progress=None).select(**query)
+        spool = dasrust.spool(tmp_path).update(progress=None).select(**query)
         with dascore.config_context(**config):
             expected = _rows(spool, native=False)
             _natively(monkeypatch)
@@ -185,7 +187,7 @@ class TestNativeRows:
         folder = tmp_path / "folder"
         folder.mkdir()
         shutil.copy(fetch(NOKIA), folder / "n.h5")
-        spool = daso3.spool(folder).update(progress=None)
+        spool = dasrust.spool(folder).update(progress=None)
         shutil.copy(edited(tmp_path, NOKIA, _two_spans), folder / "n.h5")
         expected = _rows(spool, native=False)
         assert expected.error is not None
@@ -205,7 +207,7 @@ class TestNativeRows:
         watched = patch.update_coords(time=times).update(attrs=attrs)
         dascore.write(watched, tmp_path / "watched.h5", "DASDAE")
         with dascore.config_context(max_shift=0.3):
-            spool = daso3.spool(tmp_path).update(progress=None)
+            spool = dasrust.spool(tmp_path).update(progress=None)
         expected = _rows(spool, native=False)
         _natively(monkeypatch)
         actual = _rows(spool, native=True)
@@ -220,7 +222,7 @@ class TestNativeRows:
         folder.mkdir()
         patch = dascore.get_example_patch()
         dascore.write(patch, folder / "p.h5", "DASDAE")
-        spool = daso3.spool(folder).update(progress=None)
+        spool = dasrust.spool(folder).update(progress=None)
         strict = patch.update(attrs=StrictAttrs(tag="strict"))
         dascore.write(strict, tmp_path / "strict.h5", "DASDAE")
         shutil.copy(tmp_path / "strict.h5", folder / "p.h5")
@@ -321,7 +323,7 @@ class TestRowsMade:
     """Members made from their index rows, equal to dascore's reads of them."""
 
     def _compare(self, spool, monkeypatch, check=True, ids=True, take=iter):
-        """The members dascore's reads give and daso3's, compared, and each
+        """The members dascore's reads give and dasrust's, compared, and each
         name's decodes checked where asked.
         """
         expected = _rows(spool, native=False, take=take)
@@ -346,7 +348,7 @@ class TestRowsMade:
         config still held or not.
         """
         with dascore.config_context(**config):
-            spool = daso3.spool(runs).update(progress=None)
+            spool = dasrust.spool(runs).update(progress=None)
         kept = {k: v for k, v in config.items() if k != "max_shift"}
         with dascore.config_context(**kept):
             decodes = self._compare(spool, monkeypatch, ids=not kept)
@@ -354,7 +356,7 @@ class TestRowsMade:
 
     def test_positions(self, runs, monkeypatch):
         """Every member handed out by position."""
-        spool = daso3.spool(runs).update(progress=None)
+        spool = dasrust.spool(runs).update(progress=None)
         self._compare(spool, monkeypatch, take=lambda s: (s[i] for i in range(len(s))))
 
     @pytest.mark.parametrize(
@@ -367,7 +369,7 @@ class TestRowsMade:
     )
     def test_trimmed(self, runs, monkeypatch, query):
         """Members a value range trims, cut as dascore's read cuts them."""
-        spool = daso3.spool(runs).update(progress=None).select(**query)
+        spool = dasrust.spool(runs).update(progress=None).select(**query)
         decodes = self._compare(spool, monkeypatch)
         assert sum(map(len, decodes.values())) > 10
 
@@ -376,7 +378,7 @@ class TestRowsMade:
         file, as the stat check finds.
         """
         name = "terra15_das_1_trimmed.hdf5"
-        spool = daso3.spool(runs).update(progress=None)
+        spool = dasrust.spool(runs).update(progress=None)
         for folder in FOLDERS[:2]:
             assert spool.select(source_path=f"*{folder}/{name}")[0] is not None
         path = runs / "three" / name
@@ -392,7 +394,7 @@ class TestRowsMade:
         member's read does.
         """
         name = "terra15_das_1_trimmed.hdf5"
-        spool = daso3.spool(runs).update(progress=None)
+        spool = dasrust.spool(runs).update(progress=None)
 
         def views(spool):
             for folder in ("one", "one", "two", "three"):
@@ -405,12 +407,12 @@ class TestRowsMade:
         """Rows their index states without the data's offsets, as an older
         index may, read the file.
         """
-        daso3.spool(runs).update(progress=None)
-        db = sqlite3.connect(runs / ".daso3_index.sqlite3")
+        dasrust.spool(runs).update(progress=None)
+        db = sqlite3.connect(runs / ".dasrust_index.sqlite3")
         with db:
             db.execute("UPDATE patches SET data_offsets = NULL, data_chunk_rows = NULL")
         db.close()
-        spool = daso3.spool(runs).select(source_path="*silixa*")
+        spool = dasrust.spool(runs).select(source_path="*silixa*")
         decodes = self._compare(spool, monkeypatch, check=False)
         assert decodes == {"silixa_h5_1.hdf5": [1, 1, 1]}
 
@@ -427,7 +429,7 @@ class TestRowsMade:
             (tmp_path / folder).mkdir()
             made = edited(tmp_path, PRODML, _no_pulse_rate, _gauge_in(stated))
             made.rename(tmp_path / folder / made.name)
-        spool = daso3.spool(tmp_path).update(progress=None)
+        spool = dasrust.spool(tmp_path).update(progress=None)
         decodes = self._compare(spool, monkeypatch, check=False, take=_in_order)
         assert decodes == {f"edited_{PRODML}": [1, 1, int(units[0] == "bogus")]}
 
@@ -440,7 +442,7 @@ class TestRowsMade:
             (tmp_path / folder).mkdir()
             made = edited(tmp_path, PRODML, *edits)
             made.rename(tmp_path / folder / made.name)
-        spool = daso3.spool(tmp_path).update(progress=None)
+        spool = dasrust.spool(tmp_path).update(progress=None)
         decodes = self._compare(spool, monkeypatch, check=False, take=_in_order)
         assert decodes == {f"edited_{PRODML}": [1, 1, 0]}
 
@@ -464,7 +466,7 @@ class TestRunsDiffer:
             (tmp_path / folder).mkdir()
             made = edited(tmp_path, PRODML, _no_pulse_rate, *edit)
             made.rename(tmp_path / folder / made.name)
-        spool = daso3.spool(tmp_path).update(progress=None)
+        spool = dasrust.spool(tmp_path).update(progress=None)
         return TestRowsMade()._compare(spool, monkeypatch, check=False, take=_in_order)
 
     def test_another_key(self, tmp_path, monkeypatch):
@@ -489,7 +491,7 @@ class TestRunsDiffer:
             (tmp_path / folder).mkdir()
             made = edited(tmp_path, name, *edits)
             made.rename(tmp_path / folder / made.name)
-        spool = daso3.spool(tmp_path).update(progress=None)
+        spool = dasrust.spool(tmp_path).update(progress=None)
         expected = _rows(spool, native=False, take=_in_order)
         actual = _rows(spool, native=True, take=_in_order)
         assert expected.error is None and len(expected.value) == 3
@@ -513,7 +515,7 @@ class TestDroppedValueSaidOnce:
             (tmp_path / folder).mkdir()
             made = edited(tmp_path, PRODML, _no_pulse_rate, _gauge_in(units))
             names.append(made.rename(tmp_path / folder / made.name))
-        spool = daso3.spool(tmp_path).update(progress=None)
+        spool = dasrust.spool(tmp_path).update(progress=None)
         return [spool.select(source_path=f"*{n.parent.name}/*") for n in names]
 
     def test_said_by_the_read_not_the_row(self, members, monkeypatch):
@@ -541,7 +543,7 @@ class TestRewrittenInPlace:
             (tmp_path / folder).mkdir()
             made = edited(tmp_path, name)
             made.rename(tmp_path / folder / made.name)
-        spool = daso3.spool(tmp_path).update(progress=None)
+        spool = dasrust.spool(tmp_path).update(progress=None)
         first, second, third = (spool.select(source_path=f"*{f}/*") for f in FOLDERS)
         assert first[0] is not None and second[0] is not None
         path = Path(third[0]._source.path)
@@ -550,6 +552,6 @@ class TestRewrittenInPlace:
             h5.attrs.modify("gauge_length", 9.75)
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         assert path.stat().st_size == stat.st_size
-        with daso3.native_readers(False):
+        with dasrust.native_readers(False):
             assert third[0].attrs.gauge_length == 9.75
         assert third[0].attrs.gauge_length == 2.45

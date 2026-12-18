@@ -14,9 +14,9 @@ from dascore.exceptions import PatchError
 from dascore.extensions import ArraySource, Labels, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 
 class TestLabelOwnership:
@@ -29,7 +29,7 @@ class TestLabelOwnership:
         base = np.arange(10.0)
         view = base.view()
         view.flags.writeable = False
-        coord = daso3.get_coord(runs=[Labels("x", 10)], sources={"x": view})
+        coord = dasrust.get_coord(runs=[Labels("x", 10)], sources={"x": view})
         base[0] = 42.0
         assert coord.values[0] == 0.0
 
@@ -37,16 +37,16 @@ class TestLabelOwnership:
         """Labels another reference holds can be made writable again."""
         labels = np.arange(10.0)
         labels.flags.writeable = False
-        coord = daso3.get_coord(runs=[Labels("x", 10)], sources={"x": labels})
+        coord = dasrust.get_coord(runs=[Labels("x", 10)], sources={"x": labels})
         labels.flags.writeable = True
         labels[0] = 5.0
         assert coord.values[0] == 0.0
 
-    def test_a_coordinate_copies_labels_a_daso3_array_borrows(self):
-        """A daso3 array's bytes may be a caller's (the counterpart review)."""
+    def test_a_coordinate_copies_labels_a_dasrust_array_borrows(self):
+        """A dasrust array's bytes may be a caller's (the counterpart review)."""
         raw = np.array([3.0, 1.0, 2.0])
-        labels = daso3.Array(raw).__array__()
-        coord = daso3.get_coord(runs=[Labels("x", 3)], sources={"x": labels})
+        labels = dasrust.Array(raw).__array__()
+        coord = dasrust.get_coord(runs=[Labels("x", 3)], sources={"x": labels})
         raw.flags.writeable = True
         raw[0] = 9.0
         assert coord.values[0] == 3.0
@@ -57,7 +57,7 @@ class TestLabelOwnership:
         labels = np.empty(1, dtype=object)
         labels[0] = base.reshape(())
         coords = {"x": [0.0], "label": ("x", labels)}
-        manager = daso3.get_coord_manager(coords, dims=("x",))
+        manager = dasrust.get_coord_manager(coords, dims=("x",))
         out = manager.isel(x=0)[0].get_coord("label")
         base[0] = 99.0
         assert out.values == 1.0
@@ -65,8 +65,8 @@ class TestLabelOwnership:
 
     def test_a_coordinates_own_labels_are_borrowed(self):
         """Labels the engine holds are read in place, not copied."""
-        coord = daso3.get_coord(data=np.array([3.0, 1.0, 2.0]))
-        again = daso3.get_coord(runs=coord.runs, sources=coord.sources)
+        coord = dasrust.get_coord(data=np.array([3.0, 1.0, 2.0]))
+        again = dasrust.get_coord(runs=coord.runs, sources=coord.sources)
         assert np.shares_memory(again.values, coord.values)
 
 

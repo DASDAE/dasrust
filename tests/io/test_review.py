@@ -12,7 +12,7 @@ from dascore.extensions import ArraySource
 from dascore.io.core import FiberIO
 from dascore.io.silixah5.utils import _CARINA_EXPECTED_ATTRS
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
 
 
@@ -87,7 +87,7 @@ class TestReview:
                 index.unlink()
             return len(dc.spool(folder).update(progress=None))
 
-        expected, actual = run(update, dascore), run(update, daso3)
+        expected, actual = run(update, dascore), run(update, dasrust)
         assert_same(expected, actual)
 
     def test_directory_members_by_timestamp(self, tmp_path):

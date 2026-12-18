@@ -19,9 +19,9 @@ import numpy as np
 import pytest
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 
 REGISTRY = [
     "example_dasdae_event_1.h5",
@@ -224,10 +224,13 @@ class TestWritten:
         natively, lazily, and filled natively.
         """
         path = _write(tmp_path, "example", "2")
-        assert _native(lambda: daso3.spool(path)) == (1, 0)
-        spool = daso3.spool(path)
+        assert _native(lambda: dasrust.spool(path)) == (1, 0)
+        spool = dasrust.spool(path)
         assert _native(lambda: spool[0]) == (1, 0)
-        assert _native(lambda: daso3.spool(tmp_path).update(progress=None)[0]) == (2, 0)
+        assert _native(lambda: dasrust.spool(tmp_path).update(progress=None)[0]) == (
+            2,
+            0,
+        )
         both(lambda dc: dc.spool(path).get_contents())
         _, read = _native(lambda: both(lambda dc: dc.spool(path)[0]))
         assert read
@@ -239,7 +242,7 @@ class TestWritten:
     def test_big_endian_rows(self, tmp_path, native):
         """Spools of big-endian data read as dascore's, either reader."""
         path = _write(tmp_path, "big_endian", "2")
-        with daso3.native_readers(native):
+        with dasrust.native_readers(native):
             both(lambda dc: dc.spool(path)[0])
             both(lambda dc: dc.spool(tmp_path).update(progress=None)[0])
 
@@ -260,7 +263,8 @@ class TestIngest:
             dc.write(CASES[name], folder / f"{name}.h5", "DASDAE")
         (source / "junk.txt").write_text("not data")
         paths = {
-            lib: shutil.copytree(source, tmp_path / lib) for lib in ("dascore", "daso3")
+            lib: shutil.copytree(source, tmp_path / lib)
+            for lib in ("dascore", "dasrust")
         }
 
         def seen(dc):
@@ -305,7 +309,7 @@ class TestIngest:
             return real(path, **kwargs)
 
         monkeypatch.setattr(dc.io.core, "_iter_scan_results", spy)
-        seen(daso3)
+        seen(dasrust)
         assert scanned == ["float32.h5"]
 
 
@@ -397,13 +401,13 @@ class TestSwitch:
     def test_switch(self, tmp_path):
         """With native readers off nothing is read natively."""
         path = _write(tmp_path, "example", "2")
-        with daso3.native_readers(False):
+        with dasrust.native_readers(False):
             decoded, read = _native(
                 lambda: [
-                    daso3.read(path),
-                    daso3.scan(path),
-                    daso3.spool(path)[0].data,
-                    daso3.spool(tmp_path).update(progress=None)[0].data,
+                    dasrust.read(path),
+                    dasrust.scan(path),
+                    dasrust.spool(path)[0].data,
+                    dasrust.spool(tmp_path).update(progress=None)[0].data,
                 ]
             )
         assert (decoded, read) == (0, 0)

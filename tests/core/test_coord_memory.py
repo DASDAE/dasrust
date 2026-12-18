@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-import daso3
-from daso3 import _engine
+import dasrust
+from dasrust import _engine
 
 
 def _irregular(n, dtype, seed=0):
@@ -19,14 +19,14 @@ class TestSharedLabels:
     @pytest.mark.parametrize(
         "coord",
         [
-            daso3.core.get_coord(start=0.0, stop=10.0, step=0.5),
-            daso3.core.get_coord(
+            dasrust.core.get_coord(start=0.0, stop=10.0, step=0.5),
+            dasrust.core.get_coord(
                 start=np.datetime64("2020-01-01"),
                 step=np.timedelta64(1, "s"),
                 shape=(9,),
             ),
-            daso3.core.get_coord(data=_irregular(50, "f4")),
-            daso3.core.get_coord(shape=(4,)),
+            dasrust.core.get_coord(data=_irregular(50, "f4")),
+            dasrust.core.get_coord(shape=(4,)),
         ],
     )
     def test_two_wrappers_share_memory(self, coord):
@@ -37,7 +37,7 @@ class TestSharedLabels:
 
     def test_engine_labels_are_read_only(self):
         """Computed labels cannot be written through numpy."""
-        values = daso3.core.get_coord(start=0, stop=10, step=1).values
+        values = dasrust.core.get_coord(start=0, stop=10, step=1).values
         with pytest.raises(ValueError, match="read-only"):
             values[0] = 5
 
@@ -49,7 +49,7 @@ class TestNativeWidth:
         """10^6 float32 labels stay float32 and the engine copies none."""
         labels = _irregular(10**6, "f4")
         before = _engine.owned_bytes()
-        coord = daso3.core.get_coord(data=labels)
+        coord = dasrust.core.get_coord(data=labels)
         assert coord.values.dtype == np.float32
         coord.min(), coord.max(), coord.sorted, coord.get_next_index(labels[500])
         coord.select((labels[10], labels[1000]))
@@ -61,7 +61,7 @@ class TestNativeWidth:
         labels = np.arange(120, 0, -1).astype(dtype)
         labels[50:] -= 1  # a hole, so they are stored
         before = _engine.owned_bytes()
-        coord = daso3.core.get_coord(data=labels)[::2]
+        coord = dasrust.core.get_coord(data=labels)[::2]
         out, _ = coord.select((labels[80], labels[20]))
         assert out.values.dtype == np.dtype(dtype)
         assert np.shares_memory(out.values, coord.values)
@@ -73,8 +73,8 @@ class TestAlignGrids:
 
     def test_no_labels_are_made(self):
         """Two 10^7-sample grids align without filling their labels."""
-        one = daso3.core.get_coord(start=0, stop=10**7, step=1)
-        two = daso3.core.get_coord(start=5 * 10**6, stop=2 * 10**7, step=1)
+        one = dasrust.core.get_coord(start=0, stop=10**7, step=1)
+        two = dasrust.core.get_coord(start=5 * 10**6, stop=2 * 10**7, step=1)
         before = _engine.owned_bytes()
         first, second, at, other_at = one.align_to(two)
         assert (at, other_at) == (slice(5 * 10**6, 10**7), slice(0, 5 * 10**6))

@@ -1,4 +1,4 @@
-"""The fixes dascore dev took at 865d88cd that daso3 follows, each against
+"""The fixes dascore dev took at 865d88cd that dasrust follows, each against
 dascore: riders a window keeps whole, re-chunked riders
 and labels beside runs, members with no step judged by their labels,
 year and month durations against fixed units, and rows a drop leaves of
@@ -19,7 +19,7 @@ from core.spool_cases import build_patch, spool_case
 
 
 class TestPlans:
-    """Plans dascore's dev now makes as daso3 made them."""
+    """Plans dascore's dev now makes as dasrust made them."""
 
     def test_rider_of_a_replanned_dimension(self):
         """A rider of time, re-chunked along time after a concatenation,

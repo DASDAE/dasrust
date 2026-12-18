@@ -9,7 +9,7 @@ from contextlib import closing
 import dascore
 import pytest
 
-import daso3
+import dasrust
 
 
 def _stamp(path):
@@ -28,10 +28,10 @@ def archive(tmp_path):
 class TestIndependentIndexes:
     """Indexes and maps remain independent in a shared data directory."""
 
-    @pytest.mark.parametrize("first", [dascore, daso3], ids=lambda lib: lib.__name__)
+    @pytest.mark.parametrize("first", [dascore, dasrust], ids=lambda lib: lib.__name__)
     def test_coexist(self, archive, first):
         """Both orders build separate files and leave the other's bytes alone."""
-        second = daso3 if first is dascore else dascore
+        second = dasrust if first is dascore else dascore
         indexes = {
             lib: archive / f".{lib.__name__}_index.sqlite3" for lib in (first, second)
         }
@@ -47,10 +47,10 @@ class TestIndependentIndexes:
             assert spool[0].shape == (3, 10)
             assert not spool.get_unread_sources()
         assert {lib: _stamp(path) for lib, path in indexes.items()} == stamps
-        with closing(sqlite3.connect(indexes[daso3])) as con:
+        with closing(sqlite3.connect(indexes[dasrust])) as con:
             assert con.execute(
                 "SELECT what_is_this, index_version FROM meta_data"
-            ).fetchone() == ("daso3_spool_index", 2)
+            ).fetchone() == ("dasrust_spool_index", 2)
 
     @pytest.mark.parametrize("version", [1, 44, 999])
     def test_foreign_versions_and_legacy_are_untouched(self, archive, version):
@@ -64,15 +64,15 @@ class TestIndependentIndexes:
         legacy.write_bytes(b"\x89HDF\r\n\x1a\n" + bytes(16))
         before = _stamp(foreign), _stamp(legacy)
         with warnings.catch_warnings(record=True) as caught:
-            assert len(daso3.spool(archive).update(progress=None)) == 1
+            assert len(dasrust.spool(archive).update(progress=None)) == 1
         assert not caught
-        assert (archive / ".daso3_index.sqlite3").exists()
+        assert (archive / ".dasrust_index.sqlite3").exists()
         assert (_stamp(foreign), _stamp(legacy)) == before
 
     def test_custom_maps(self, archive, tmp_path):
         """Each map remembers its own custom index for the same directory."""
         indexes = {
-            lib: tmp_path / f"{lib.__name__}.sqlite3" for lib in (dascore, daso3)
+            lib: tmp_path / f"{lib.__name__}.sqlite3" for lib in (dascore, dasrust)
         }
         with dascore.config_context(directory_index_map_dir=tmp_path / "maps"):
             for lib, path in indexes.items():
@@ -82,7 +82,7 @@ class TestIndependentIndexes:
                 assert lib.spool(archive).indexer.index_path == path
                 assert len(lib.spool(archive)) == 1
             assert {lib: _stamp(path) for lib, path in indexes.items()} == stamps
-        assert (tmp_path / "maps" / ".daso3" / ".daso3_index_map.sqlite3").exists()
+        assert (tmp_path / "maps" / ".dasrust" / ".dasrust_index_map.sqlite3").exists()
 
     @pytest.mark.parametrize("spelling", ["plain", "parent", "symlink"])
     def test_map_files_are_not_data(self, archive, tmp_path, spelling):
@@ -101,7 +101,7 @@ class TestIndependentIndexes:
         with dascore.config_context(directory_index_map_dir=configured):
             theirs = dascore.spool(archive)
             assert set(theirs.get_unread_sources()) == set(maps.iterdir())
-            spool = daso3.spool(archive)
+            spool = dasrust.spool(archive)
             assert len(spool) == 1
             assert spool.get_unread_sources() == [maps / "notes.txt"]
 
@@ -109,10 +109,10 @@ class TestIndependentIndexes:
     def test_unreadable_map_is_a_miss(self, archive, tmp_path, contents):
         """A missing table or corrupt map cannot stop unrelated directory opens."""
         maps = tmp_path / "maps"
-        (maps / ".daso3").mkdir(parents=True)
-        (maps / ".daso3" / ".daso3_index_map.sqlite3").write_bytes(contents)
+        (maps / ".dasrust").mkdir(parents=True)
+        (maps / ".dasrust" / ".dasrust_index_map.sqlite3").write_bytes(contents)
         with dascore.config_context(directory_index_map_dir=maps):
-            assert len(daso3.spool(archive)) == 1
+            assert len(dasrust.spool(archive)) == 1
 
     def test_invalid_explicit_index_is_not_remembered(self, archive, tmp_path):
         """Rejecting a foreign index leaves both it and later default opens safe."""
@@ -123,10 +123,10 @@ class TestIndependentIndexes:
             with pytest.raises(
                 dascore.exceptions.InvalidIndexError, match="own index path"
             ):
-                daso3.spool(archive, index=foreign)
-            spool = daso3.spool(archive)
+                dasrust.spool(archive, index=foreign)
+            spool = dasrust.spool(archive)
             assert len(spool) == 1
-            assert spool.indexer.index_path == archive / ".daso3_index.sqlite3"
+            assert spool.indexer.index_path == archive / ".dasrust_index.sqlite3"
         assert _stamp(foreign) == before
 
     def test_directory_format_uses_own_fallback(self, tmp_path):
@@ -135,13 +135,13 @@ class TestIndependentIndexes:
         dascore.write(dascore.get_example_patch(shape=(3, 10)), root, "ZARR")
         with dascore.config_context(directory_index_map_dir=tmp_path / "maps"):
             theirs = dascore.spool(root)
-            ours = daso3.spool(root)
+            ours = dasrust.spool(root)
             assert len(theirs) == len(ours) == 1
             path = ours.indexer.index_path
-            assert path.parent == tmp_path / "maps" / ".daso3"
-            assert path.name.startswith(".daso3_index_")
+            assert path.parent == tmp_path / "maps" / ".dasrust"
+            assert path.name.startswith(".dasrust_index_")
             assert path != theirs.indexer.index_path
-            assert daso3.spool(root).indexer.index_path == path
+            assert dasrust.spool(root).indexer.index_path == path
 
     def test_read_only_directory_uses_own_fallback(self, archive, tmp_path):
         """An unwritable archive uses stable external indexes in both libraries."""
@@ -152,11 +152,11 @@ class TestIndependentIndexes:
                     "Filesystem does not enforce read-only directory permissions"
                 )
             with dascore.config_context(directory_index_map_dir=tmp_path / "maps"):
-                theirs, ours = dascore.spool(archive), daso3.spool(archive)
+                theirs, ours = dascore.spool(archive), dasrust.spool(archive)
                 assert len(theirs) == len(ours) == 1
                 path = ours.indexer.index_path
-                assert path.parent == tmp_path / "maps" / ".daso3"
+                assert path.parent == tmp_path / "maps" / ".dasrust"
                 assert path != theirs.indexer.index_path
-                assert daso3.spool(archive).indexer.index_path == path
+                assert dasrust.spool(archive).indexer.index_path == path
         finally:
             archive.chmod(0o755)

@@ -9,11 +9,11 @@ from dascore.extensions import ArraySource, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
 
 from boundary import assert_same, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 
 def _same(ours, theirs):
-    """`ours` of daso3's lazy array, `theirs` of dascore's, alike."""
+    """`ours` of dasrust's lazy array, `theirs` of dascore's, alike."""
     assert_same(run(theirs), run(ours), provenance=False)
 
 

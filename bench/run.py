@@ -1,13 +1,13 @@
 """
-Time each row against dascore and daso3, writing bench/results/<label>.json.
+Time each row against dascore and dasrust, writing bench/results/<label>.json.
 
 Run one benchmark at a time on a shared machine:
 
     OMP_NUM_THREADS=1 .venv/bin/python bench/run.py LABEL [-k NAME] \
-        [--rounds 2] [--who "dascore,daso3,daso3 1t"]
+        [--rounds 2] [--who "dascore,dasrust,dasrust 1t"]
 
-Each library runs in its own subprocess: dascore, daso3 at its default
-threads, and "daso3 1t" with the engine's pool at one thread. The rows go in
+Each library runs in its own subprocess: dascore, dasrust at its default
+threads, and "dasrust 1t" with the engine's pool at one thread. The rows go in
 batches, each batch once per round with the libraries in alternating order,
 and a row's time per library is the median of its rounds' medians. A call
 taking under a millisecond, with nothing put back before it, is timed in
@@ -35,7 +35,7 @@ import fair
 from idle import wait_idle
 
 RESULTS = Path(__file__).parent / "results"
-WHO = ("dascore", "daso3", "daso3 1t")
+WHO = ("dascore", "dasrust", "dasrust 1t")
 # Rows per subprocess.
 BATCH = 8
 
@@ -74,8 +74,8 @@ def worker(spec: dict) -> dict:
     """Measure spec's rows on its library, in this subprocess."""
     from rows import ROWS  # noqa: PLC0415 (a worker imports only its library)
 
-    if spec["who"].startswith("daso3"):
-        import daso3 as dc  # noqa: PLC0415
+    if spec["who"].startswith("dasrust"):
+        import dasrust as dc  # noqa: PLC0415
     else:
         import dascore as dc  # noqa: PLC0415
     out = {}
@@ -137,7 +137,7 @@ def save(path: Path, label: str, rows: dict, versions: dict) -> None:
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
         "python": platform.python_version(),
         "dascore": versions.get("dascore"),
-        "daso3": versions.get("daso3"),
+        "dasrust": versions.get("dasrust"),
         "omp_num_threads": os.environ.get("OMP_NUM_THREADS"),
         "rows": rows,
     }

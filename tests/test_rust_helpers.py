@@ -28,7 +28,7 @@ from dascore.utils.paths import (
 )
 from upath import UPath
 
-from daso3 import _engine
+from dasrust import _engine
 
 REFERENCE = {
     "is_range": is_range,

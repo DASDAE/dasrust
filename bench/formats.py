@@ -70,7 +70,7 @@ def dasdae() -> dict[str, Path]:
             patch = base.update_coords(time_min=time.min() + i * span)
             dascore.write(patch, root / f"f_{i:05d}.h5", "DASDAE")
         made("dasdae400").touch()
-    return {"dascore": root, "daso3": linked(root, "dasdae400-daso3")}
+    return {"dascore": root, "dasrust": linked(root, "dasdae400-dasrust")}
 
 
 def sac() -> dict[str, Path]:
@@ -94,7 +94,7 @@ def sac() -> dict[str, Path]:
             trace = obspy.Trace(data, header=header)
             trace.write(str(root / f"s_{i:03d}.sac"), format="SAC")
         made("sac50").touch()
-    return {"dascore": root, "daso3": linked(root, "sac50-daso3")}
+    return {"dascore": root, "dasrust": linked(root, "sac50-dasrust")}
 
 
 def prodml_chunked() -> dict[str, Path]:
@@ -117,7 +117,7 @@ def prodml_chunked() -> dict[str, Path]:
             with h5py.File(path, "a") as h5:
                 h5["Acquisition"].attrs["schemaVersion"] = "2.0"
         made(key).touch()
-    return {"dascore": root, "daso3": linked(root, key + "-daso3")}
+    return {"dascore": root, "dasrust": linked(root, key + "-dasrust")}
 
 
 def registry(name: str) -> dict[str, Path]:

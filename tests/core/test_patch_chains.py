@@ -1,4 +1,4 @@
-"""Seeded chains of patch-core operations match between dascore and daso3."""
+"""Seeded chains of patch-core operations match between dascore and dasrust."""
 
 import pytest
 
@@ -15,7 +15,7 @@ class TestPatchChains:
         both(run_patch_chain, case, steps)
 
     def test_seeded_lazy(self, seed):
-        """The same chains with daso3's data lazy until something reads them."""
+        """The same chains with dasrust's data lazy until something reads them."""
         case, steps = patch_chain(seed)
         both(run_patch_chain, case, steps, lazy=True)
 

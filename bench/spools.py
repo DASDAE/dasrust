@@ -1,5 +1,5 @@
 """
-The spool ledger's data, made once under DASO3_BENCH_DATA (default
+The spool ledger's data, made once under DASRUST_BENCH_DATA (default
 `.scratch/tmp-b`): directories of DASDAE files and patches in memory.
 
 Each library builds its own index, with data files shared by hard links.
@@ -15,12 +15,14 @@ from pathlib import Path
 import numpy as np
 
 DATA = Path(
-    os.environ.get("DASO3_BENCH_DATA", Path(__file__).parents[1] / ".scratch" / "tmp-b")
+    os.environ.get(
+        "DASRUST_BENCH_DATA", Path(__file__).parents[1] / ".scratch" / "tmp-b"
+    )
 )
 INDEX = ".dascore_index.sqlite3"
 STATIONS, MINUTES = 100, 200
 START = np.datetime64("2024-01-01T00:00:00", "ns")
-LIBRARIES = ("dascore", "daso3")
+LIBRARIES = ("dascore", "dasrust")
 UNAVAILABLE = (
     "Separate-index synthetic fixtures are needed; deferred to the scale pass."
 )
@@ -37,7 +39,7 @@ def _patch(dascore, station: int, minute: int):
 
 
 def _index_files(_, names):
-    return [x for x in names if x.startswith((".dascore_index", ".daso3_index"))]
+    return [x for x in names if x.startswith((".dascore_index", ".dasrust_index"))]
 
 
 def made(name: str) -> Path:
@@ -52,8 +54,8 @@ def linked(root: Path, name: str) -> Path:
         shutil.rmtree(copy, ignore_errors=True)
         shutil.copytree(root, copy, copy_function=os.link, ignore=_index_files)
         made(name).touch()
-    if not (copy / ".daso3_index.sqlite3").exists():
-        code = "import sys, daso3; daso3.spool(sys.argv[1]).update(progress=None)"
+    if not (copy / ".dasrust_index.sqlite3").exists():
+        code = "import sys, dasrust; dasrust.spool(sys.argv[1]).update(progress=None)"
         subprocess.run([sys.executable, "-c", code, str(copy)], check=True)
     return copy
 
@@ -73,7 +75,7 @@ def q20k() -> dict[str, Path]:
         made("q20k").touch()
     if not (root / INDEX).exists():
         dascore.spool(root).update(progress=None)
-    return {"dascore": root, "daso3": linked(root, "q20k-daso3")}
+    return {"dascore": root, "dasrust": linked(root, "q20k-dasrust")}
 
 
 def memory_patches(dc, count: int = 5000) -> list:
@@ -130,7 +132,7 @@ def dir3k() -> dict[str, Path]:
         made("dir3k").touch()
     if not (root / INDEX).exists():
         dascore.spool(root).update(progress=None)
-    return {"dascore": root, "daso3": linked(root, "dir3k-daso3")}
+    return {"dascore": root, "dasrust": linked(root, "dir3k-dasrust")}
 
 
 def unindexed(root: Path) -> None:

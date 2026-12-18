@@ -371,6 +371,13 @@ impl Host for PyHost<'_> {
     }
 
     fn wrote_all(&mut self) -> Result<()> {
+        // the client's batches run out, so its bar finishes
+        if let Some(batches) = self.scanning.take()
+            && batches.clone().next().transpose().map_err(host)?.is_some()
+        {
+            let msg = "the client gave more batches than asked for";
+            return Err(host(PyValueError::new_err(msg)));
+        }
         let overridden = std::mem::take(self.overridden.get_mut());
         let out = crate::io::ingest::warn_overridden(self.py, overridden);
         out.map_err(host)

@@ -2,9 +2,9 @@
 
 Phase K (brief K1, 2026-11-25) makes patch data an Arrow-backed array, registers it as dascore's `daso3` array backend, and computes the common operations in Rust. dascore's `PatchProcessor` stays dascore's: `get_metadata` derives every result's metadata and the kernel's plan, and daso3 reimplements compute only (`processing-compat.md` §5).
 
-## 1. The array (`daso3.Array`, `crates/daso3-py/src/array`)
+## 1. The array (`daso3.Array`, `crates/dasrust-py/src/array`)
 
-**Layout.** One arrow-rs `Buffer` holds the bytes; a shape, byte strides and the offset of the first element lay them out, as numpy lays out an array (`daso3_core::kernels::dense::Dense`). The dtype is numpy's descriptor, so every dtype a reader makes is held as it is, records and datetimes included; object arrays are refused (their samples are references the engine does not own).
+**Layout.** One arrow-rs `Buffer` holds the bytes; a shape, byte strides and the offset of the first element lay them out, as numpy lays out an array (`dasrust_core::kernels::dense::Dense`). The dtype is numpy's descriptor, so every dtype a reader makes is held as it is, records and datetimes included; object arrays are refused (their samples are references the engine does not own).
 
 - **From numpy, no copy.** A numpy array's bytes become the buffer through `Buffer::from_custom_allocation`, the array kept alive as the allocation's owner and made read-only. Bytes a writer can be found for are copied first, since the engine reads them with the interpreter released: a writable base, a writable buffer behind the bases, or an owner that cannot say (one with no buffer is followed to its own `base`, as numpy's `DummyArray` behind a `sliding_window_view` is, else copied). Views (a `select`, a transpose) keep their strides, so nothing is copied to wrap a kernel's result or a view.
 - **The contract.** Data handed to daso3 must not be written through another reference while daso3 reads them, as with numpy's own loops that release the interpreter. No freeze can prove that: a view made writable before the array was frozen, a writable view of a base frozen since, and an owning array whose `writeable` flag is set back on all still write the bytes, and nothing tells them from the references that only read. dascore freezes and shares alike (`dascore.compat.array`: "logically immutable"). Copying every array a caller still holds would cost a copy on each in-memory patch set to the backend (10 ms for 80 MB, against 12.5 ms for the `abs` after it; R2a). Tests: `tests/test_kernel_fixes.py::TestDataOwnership`, `tests/lazy/test_lazy_index_fixes.py::TestLabelOwnership`.
@@ -27,7 +27,7 @@ Phase K (brief K1, 2026-11-25) makes patch data an Arrow-backed array, registers
 
 **Reads under other backends.** A spool whose backend (or the one a lazy backend computes on) makes its arrays its own way, overriding `from_recipe` or `from_source`, reads each file row through dascore's reader, which hands it each stored window (`reads_its_own_way`); the index merge is skipped for it, so each member is checked as dascore checks it. Every other backend, and none, reads natively as before.
 
-## 3. The engine's kernels (`crates/daso3-core/src/kernels`)
+## 3. The engine's kernels (`crates/dasrust-core/src/kernels`)
 
 ### Survey of crates (lead's direction, 2026-11-25)
 

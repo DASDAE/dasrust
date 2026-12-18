@@ -5,9 +5,9 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 ## Rules
 
 - **Copy nothing from dascore, code or tests.** Read dascore to learn its behaviour, build that behaviour here, and check it with boundary tests. Leave its internal structure behind.
-- **Python boundary and orchestration.** Public coordinate and manager classes and conversions of Python values remain in `crates/daso3-py`; Python subclasses the classes defined by dascore and forwards its namespace. Stage A1h also permits spool orchestration over dascore objects in `python/daso3`, calling existing helpers instead of copying them. Each moved piece must keep every affected benchmark within 1.05x of its before build at default and one thread by the median of four interleaved blocks, with no block above 1.10x, and keep every prior win below 0.95x of dascore. Planning, selection rules, fills and the engine stay in Rust. Docstrings are daso3's own and link to dascore's API. Ruff's C901 stays capped at max-complexity 5 on `python/daso3`. The Python line cap is set and enforced in `scripts/check.sh`; a change that grows it says why.
+- **Python boundary and orchestration.** Public coordinate and manager classes and conversions of Python values remain in `crates/dasrust-py`; Python subclasses the classes defined by dascore and forwards its namespace. Stage A1h also permits spool orchestration over dascore objects in `python/daso3`, calling existing helpers instead of copying them. Each moved piece must keep every affected benchmark within 1.05x of its before build at default and one thread by the median of four interleaved blocks, with no block above 1.10x, and keep every prior win below 0.95x of dascore. Planning, selection rules, fills and the engine stay in Rust. Docstrings are daso3's own and link to dascore's API. Ruff's C901 stays capped at max-complexity 5 on `python/daso3`. The Python line cap is set and enforced in `scripts/check.sh`; a change that grows it says why.
 - **dascore hooks.** Where daso3 needs dascore to call it instead of building its own objects (a construction seam, a coordinate factory, type checks), the hook is added in dascore on a local hooks branch (in the dascore worktree `worktrees/daso3-hooks`, based on dev), as a small commit with dascore's tests green, and daso3 pins that branch's commit through the local clone. Hooks reach dascore's dev as PRs when Derrick decides; with none outstanding, daso3 pins dev itself, through GitHub (`hooks/README.md`).
-- **Core and bindings stay apart.** `crates/daso3-core` holds the logic, has no pyo3, and is tested with `cargo test`. `crates/daso3-py` only translates types.
+- **Core and bindings stay apart.** `crates/dasrust-core` holds the logic, has no pyo3, and is tested with `cargo test`. `crates/dasrust-py` only translates types.
 - **Data crosses the boundary as Arrow or numpy buffers.** Arrow goes through the PyCapsule interface. Copy only where a caller needs to own the data.
 - **Behaviour matches dascore dev at the pinned commit** (`pyproject.toml`). Each deliberate difference goes in `docs/deviations.md` with the test that pins it.
 - **Pin moves follow source files.** `docs/follows.toml` records the source files each module or area follows; `scripts/pin_changes.py OLD NEW` lists changes in those files and the modules in `python/daso3/borrowed.toml`. The engine reads the dependency pin from `pyproject.toml` at build time: a built-in reader is native only while installed dascore is that commit, checked once at import. The pin moves on a cadence.
@@ -20,8 +20,8 @@ DASO3 (`daso3`) implements dascore's spool, catalog, coordinates and lazy arrays
 
 ## Layout
 
-- `crates/daso3-core/`: coordinates, patch metadata, the relation (Arrow), catalog and index, planning, lazy arrays and buffer filling, native readers.
-- `crates/daso3-py/`: pyo3 bindings, built as `daso3._engine`.
+- `crates/dasrust-core/`: coordinates, patch metadata, the relation (Arrow), catalog and index, planning, lazy arrays and buffer filling, native readers.
+- `crates/dasrust-py/`: pyo3 bindings, built as `daso3._engine`.
 - `python/daso3/`: the wrappers and dascore's namespace with daso3's pieces in place.
 - `tests/`: pytest, mirroring `python/daso3`; Rust unit tests sit next to the code.
 - `bench/`: the ledger, with a dascore column for each row.

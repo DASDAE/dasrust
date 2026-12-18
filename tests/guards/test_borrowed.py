@@ -394,7 +394,7 @@ def _runtime(table):
         )
         if path.suffix == ".rs" and '"daso3._borrowed"' in text:
             used.update(set(STRINGS.findall(text)) & names.keys())
-        if relative.startswith(("python/", "crates/daso3-py/")):
+        if relative.startswith(("python/", "crates/dasrust-py/")):
             private |= attrs
         for name in paths:
             name = name.removesuffix(".__func__").removesuffix(".__doc__")
@@ -498,7 +498,7 @@ class TestBorrowed:
     def test_kernel_contract(self):
         """Processor fields and plan keys remain visible borrowing."""
         table = _table()
-        text = (ROOT / "crates/daso3-py/src/array/kernels.rs").read_text()
+        text = (ROOT / "crates/dasrust-py/src/array/kernels.rs").read_text()
         for area, names in _kernel_keys(text).items():
             assert names <= set(table[area]["names"]), (
                 area,

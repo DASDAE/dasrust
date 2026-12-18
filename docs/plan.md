@@ -33,7 +33,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
 ## Phases
 
 - **D0 Setup.**
-  - Cargo workspace (`daso3-core`, `daso3-py`), maturin mixed layout and a uv venv.
+  - Cargo workspace (`dasrust-core`, `dasrust-py`), maturin mixed layout and a uv venv.
   - dascore pinned at a dev commit, with `tests/boundary.py`.
   - cargo and pytest checks, and a bench harness with a dascore column.
   - A survey of how dascore's processing touches coordinates and patches: constructors, `isinstance` checks, private attributes. It ends with the compatibility mechanism chosen.
@@ -55,7 +55,7 @@ Rust implementations of dascore's spool machinery (indexing, the catalog, planni
     4. Lazy sources as shared column chunks (concatenation appends chunks, a split makes pieces on demand), with index-backed sources last and kept only if one-member reads stay within 1.2x.
     5. Benchmarks that look like the workload, added before the rerun: spool operations on 4 MB and gzip files, a cold-cache variant, a one-thread column everywhere, xdas end to end through `open_mfdataarray`, and results reported by group.
     6. The full rerun, with xdas, and the dashboard updated, moves to phase S (Derrick, 2026-11-24). Until then each stage proves its fixes on smaller benchmarks, and later phases check the ledger alone for regressions.
-- **T Reflect and refactor.** After B (Derrick, 2026-11-22): combine abstractions and shrink the codebase. One typed request per engine call in place of hand-parsed bindings, logic out of `daso3-py/spool` into the core, the dascore view and twins audited against what the hooks now cover, duplication removed from the coordinate core. Every boundary test stays green, and B's ledger shows no regression.
+- **T Reflect and refactor.** After B (Derrick, 2026-11-22): combine abstractions and shrink the codebase. One typed request per engine call in place of hand-parsed bindings, logic out of `dasrust-py/spool` into the core, the dascore view and twins audited against what the hooks now cover, duplication removed from the coordinate core. Every boundary test stays green, and B's ledger shows no regression.
 - **R Reviews.** After T (Derrick, 2026-11-22): two Fable reviewers, one for Rust style ("rustic") and one for abstraction layers and consolidation; their accepted findings applied; then two Astra reviewers on the same two lenses, and theirs applied.
 - **O Oddities.** Which dascore behaviours daso3 should stop following, for faster code and for less code: a ranked list with the cost of each, for Derrick to decide (they are boundary changes).
 - **D6 More readers.** Native kernels for more formats, and a SAC reader.

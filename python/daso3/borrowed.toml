@@ -560,12 +560,12 @@ parity = [
 # Identity strings and the SEG-Y warning origin remain runtime data contracts.
 # Only the untagged window/query processors retain path keys.
 [tables]
-"crates/daso3-py/src/array/bridge.rs:PATH_VIEWS" = ["dascore.proc.coords"]
-"crates/daso3-py/src/array/kernels.rs:PATH_OPS" = ["dascore.proc.window"]
-"crates/daso3-core/src/coords/identity.rs:NUMERIC_CLASS" = ["dascore.core.coords.NumericCoord"]
-"crates/daso3-core/src/coords/identity.rs:STRING_CLASS" = ["dascore.core.coords.CoordString"]
-"crates/daso3-core/src/io/kernels/segy.rs:found" = ["dascore.io.segy.utils._get_time_from_header"]
-"crates/daso3-py/src/io/eligible.rs:role" = ["dascore.io."]
+"crates/dasrust-py/src/array/bridge.rs:PATH_VIEWS" = ["dascore.proc.coords"]
+"crates/dasrust-py/src/array/kernels.rs:PATH_OPS" = ["dascore.proc.window"]
+"crates/dasrust-core/src/coords/identity.rs:NUMERIC_CLASS" = ["dascore.core.coords.NumericCoord"]
+"crates/dasrust-core/src/coords/identity.rs:STRING_CLASS" = ["dascore.core.coords.CoordString"]
+"crates/dasrust-core/src/io/kernels/segy.rs:found" = ["dascore.io.segy.utils._get_time_from_header"]
+"crates/dasrust-py/src/io/eligible.rs:role" = ["dascore.io."]
 
 [processor]
 names = ["_tapers", "analysis", "approximate", "cond", "constant_values", "cval", "db", "definite", "detrend", "ends", "fill", "filter_type", "function", "function_args", "function_kwargs", "include_inf", "interp_kind", "kind", "method", "mode", "norm", "normalize", "operation", "order", "other", "polyorder", "power", "recursive", "taper_window", "threshold", "truncate", "type", "value", "water_level", "window", "zerophase"]

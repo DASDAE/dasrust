@@ -1,6 +1,6 @@
 # D3 design: the spool, the relation and the index
 
-What D3 builds: dascore's spool at the pinned dev commit aa861252, on an engine-held typed Arrow relation, with the index, selection, planning and patch assembly in `daso3-core`. Ground truth: `.scratch/dascore-aa861252/dascore/core/spool.py` (4,090 lines), `io/index/*` (8,379), `utils/chunk_plan.py` (4,546), `utils/patch_assembly.py` (1,273), `utils/gaps.py` (401), `docs/notes/spool_chunking.qmd`, `spool_index.qmd` and `coordinates.qmd`. Line numbers below are in those files. Selection on coordinates is the coordinate core's (`docs/design/coordinates.md` §2.3, §2.8); this design only says where it is called.
+What D3 builds: dascore's spool at the pinned dev commit aa861252, on an engine-held typed Arrow relation, with the index, selection, planning and patch assembly in `dasrust-core`. Ground truth: `.scratch/dascore-aa861252/dascore/core/spool.py` (4,090 lines), `io/index/*` (8,379), `utils/chunk_plan.py` (4,546), `utils/patch_assembly.py` (1,273), `utils/gaps.py` (401), `docs/notes/spool_chunking.qmd`, `spool_index.qmd` and `coordinates.qmd`. Line numbers below are in those files. Selection on coordinates is the coordinate core's (`docs/design/coordinates.md` §2.3, §2.8); this design only says where it is called.
 
 ## 0. Why the earlier engine stalled, and what changes
 
@@ -13,7 +13,7 @@ daso3 removes both. The relation is a typed Arrow table that never leaves the en
 
 ## 1. The relation
 
-One row per patch, in presentation order, held as Arrow record batches in `daso3-core`. Every spool kind produces the same schema; every operation reads and writes it. Two tables sit beside the rows: the defs table of coordinate definitions (§1.2) and the side table of load-only columns (§1.1).
+One row per patch, in presentation order, held as Arrow record batches in `dasrust-core`. Every spool kind produces the same schema; every operation reads and writes it. Two tables sit beside the rows: the defs table of coordinate definitions (§1.2) and the side table of load-only columns (§1.1).
 
 ### 1.1 Patch and source columns
 
@@ -74,7 +74,7 @@ A trim overrides the row's envelope children and keeps its `def` code, so the un
 
 | base | built from | held | dascore today |
 |---|---|---|---|
-| memory | daso3 summaries of the patches (D2), one per distinct instance; the patch objects sit in a registry in `daso3-py`, keyed by instance id | the relation itself | an in-memory SQLite index per spool |
+| memory | daso3 summaries of the patches (D2), one per distinct instance; the patch objects sit in a registry in `dasrust-py`, keyed by instance id | the relation itself | an in-memory SQLite index per spool |
 | directory | SQL candidates over the on-disk index (§2), fetched into batches | a realization per view, filled batch by batch (§1.5) | SQLite → pandas |
 | file | one scan of the file | as memory | an in-memory index |
 | plan | a plan's output rows (§3.7), same schema | with the plan's members table | a fresh in-memory SQLite index per derived catalog |
@@ -101,7 +101,7 @@ Realization: candidates (SQL for a directory, else the whole base) → exact pre
 
 ### 1.6 The pandas edge
 
-pandas appears only where the public API returns a frame (`get_contents`, `get_gaps`, `get_coverage`, `scan_to_df`). `daso3-py` turns each presented column into a numpy array, numeric ones without a copy, and Python calls `pd.DataFrame(columns, copy=False)` and then copies once, since `get_contents` returns a writable copy. pyarrow is not needed; dascore does not depend on it at the pin. The relation also exports `__arrow_c_stream__` for callers who want Arrow.
+pandas appears only where the public API returns a frame (`get_contents`, `get_gaps`, `get_coverage`, `scan_to_df`). `dasrust-py` turns each presented column into a numpy array, numeric ones without a copy, and Python calls `pd.DataFrame(columns, copy=False)` and then copies once, since `get_contents` returns a writable copy. pyarrow is not needed; dascore does not depend on it at the pin. The relation also exports `__arrow_c_stream__` for callers who want Arrow.
 
 | relation | presented as (dascore's dtypes) |
 |---|---|
@@ -156,7 +156,7 @@ Against daso3's compiled `INDEX_VERSION` (§2.1): another identity → request a
 
 ## 3. Operations over the relation
 
-Each operation keeps dascore's semantics, exception classes and messages. Messages are built in Rust; `daso3-py` fills in `repr()` of the caller's original arguments where dascore's f-strings use `!r`, and emits warnings from the calling thread with dascore's categories. The edge converts quantities, percentages, datetime-likes and `GapTolerance` into the relation's units and ticks, once per distinct unit present.
+Each operation keeps dascore's semantics, exception classes and messages. Messages are built in Rust; `dasrust-py` fills in `repr()` of the caller's original arguments where dascore's f-strings use `!r`, and emits warnings from the calling thread with dascore's categories. The edge converts quantities, percentages, datetime-likes and `GapTolerance` into the relation's units and ticks, once per distinct unit present.
 
 ### 3.1 `select`
 
@@ -291,7 +291,7 @@ Identity mode loads one member and applies the parent log by selecting on its co
 
 ## 5. Module layout
 
-**`crates/daso3-core/src/`** (beside D1's `values/` with its `ids/`, `coords/`, `manager/`)
+**`crates/dasrust-core/src/`** (beside D1's `values/` with its `ids/`, `coords/`, `manager/`)
 
 ```
 relation/   schema.rs (columns, families, kinds), defs.rs (the defs table), side.rs (load-only columns), batch.rs (builders), unify.rs (union of schemas and defs), present.rs (edge column plan), ipc.rs
@@ -302,9 +302,9 @@ assemble/   mod.rs (the plan a spool keeps: members' windows, trims and order, i
 error.rs    kinds with message text; warnings collected per call
 ```
 
-Host callbacks (directory-format checks, acquisition-key validation, Python-only scans, regex masks) go through a `Host` trait that `daso3-py` implements. Core never names Python.
+Host callbacks (directory-format checks, acquisition-key validation, Python-only scans, regex masks) go through a `Host` trait that `dasrust-py` implements. Core never names Python.
 
-**`crates/daso3-py/src/`**: `spool.rs` (the `View` pyclass), `relation.rs` (numpy columns for pandas, `__arrow_c_stream__`), `host.rs`, `errors.rs`.
+**`crates/dasrust-py/src/`**: `spool.rs` (the `View` pyclass), `relation.rs` (numpy columns for pandas, `__arrow_c_stream__`), `host.rs`, `errors.rs`.
 
 **`python/daso3/core/spool.py`**: `Spool(dascore.Spool)`, `spool()`, docstrings taken from dascore's at import; `_edge.py` additions (selector values, quantities per unit, `GapTolerance`, regex masks, frame building). Estimated under 600 Python lines for D3.
 
@@ -330,7 +330,7 @@ Host callbacks (directory-format checks, acquisition-key validation, Python-only
 | `plan.rs` (1,775) | keep the kernels; inputs from the relation | `plan/seams.rs`, `cells.rs`, `grids.rs` | `PyResult` returns in kernels, five pyfunctions (135 refs) |
 | `chunk.rs` (2,747) | keep the planner (lines 1–2030); drop the 700 lines of dict-of-arrays glue | `plan/chunk.rs`, `intervals.rs`, `police.rs` | 155 refs |
 | `summary.rs` (3,192) | redesign as D1 `CoordSummary` and D2 `PatchSummary` over native runs; nothing Python-held | D1 `coords/summary.rs`, D2 | 394 refs |
-| `lib.rs` (76) | drop | `daso3-py` | — |
+| `lib.rs` (76) | drop | `dasrust-py` | — |
 
 ## 7. Boundary test plan
 

@@ -255,7 +255,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "daso3-core"
+name = "dasrust-core"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
@@ -280,14 +280,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "daso3-py"
+name = "dasrust-py"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-data",
  "arrow-schema",
- "daso3-core",
+ "dasrust-core",
  "numpy",
  "pyo3",
  "rustc-hash",

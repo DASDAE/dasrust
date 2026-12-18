@@ -7,16 +7,16 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use daso3_core::values::CoordDType;
-use daso3_core::io::detect::Detector;
-use daso3_core::io::file::File;
-use daso3_core::io::h5::{Elem, Result, read};
-use daso3_core::io::kernels::found::{Constant, Ctx, NameSet, Named, Snap};
-use daso3_core::io::kernels::{self, Kernel, Natives, dasdae};
-use daso3_core::lazy::fill::Readers;
-use daso3_core::lazy::source::{OnChange, Stored};
-use daso3_core::manager::CoordManager;
-use daso3_core::values::DType;
+use dasrust_core::io::detect::Detector;
+use dasrust_core::io::file::File;
+use dasrust_core::io::h5::{Elem, Result, read};
+use dasrust_core::io::kernels::found::{Constant, Ctx, NameSet, Named, Snap};
+use dasrust_core::io::kernels::{self, Kernel, Natives, dasdae};
+use dasrust_core::lazy::fill::Readers;
+use dasrust_core::lazy::source::{OnChange, Stored};
+use dasrust_core::manager::CoordManager;
+use dasrust_core::values::CoordDType;
+use dasrust_core::values::DType;
 
 /// The most bytes one read of a window takes.
 const READ_BYTES: u64 = 1 << 20;
@@ -28,7 +28,7 @@ const OBJECTS: usize = 256;
 /// The file each input is written to, one per process, in the temp dir.
 fn scratch() -> &'static PathBuf {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| std::env::temp_dir().join(format!("daso3-fuzz-{}", std::process::id())))
+    PATH.get_or_init(|| std::env::temp_dir().join(format!("dasrust-fuzz-{}", std::process::id())))
 }
 
 /// The input as the readers open a file; None where they open none. A
@@ -153,7 +153,7 @@ fn read_patch(
     key: &str,
     coords: &CoordManager,
     dtype: &str,
-    plain: Option<(daso3_core::lazy::source::Layout, Vec<u64>)>,
+    plain: Option<(dasrust_core::lazy::source::Layout, Vec<u64>)>,
 ) {
     let Ok(shape) = coords.shape() else { return };
     let shape: Vec<u64> = shape.into_iter().map(|n| n as u64).collect();

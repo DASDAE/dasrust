@@ -19,7 +19,7 @@ There are two coordinate classes. The old ones (`CoordRange`, `CoordArray`, `Coo
 
 The public names daso3 must provide are `NumericCoord`, `CoordString`, `CoordSummary`, `concat_coords`, `get_coord`, `CoordManager` and `get_coord_manager`, as `docs/mvp_api.md` lists them.
 
-## 1. Rust type model (`daso3-core`)
+## 1. Rust type model (`dasrust-core`)
 
 ### 1.1 Values
 
@@ -94,7 +94,7 @@ Construction validates as `NumericCoord._validate_runs`:
 
 Everything is immutable and `Send + Sync`. Caches are `OnceLock`s in the core value, behind its `Arc`. The labels are filled there once, at the dtype's native width, and every Python wrapper over the same `Arc` exports that one buffer (§5).
 
-**The GIL.** Arguments are converted before a coordinate's engine call, and no coordinate or manager call calls back into Python. Any kernel linear in samples (inference, hashing, label fills, label comparisons behind `==`, `isin` and `intersect1d`, unordered min and max) runs detached from the GIL above a size threshold, applied in the one `engine()` wrapper of `daso3-py`. Kernels that run in parallel use the engine's one pool (lazy-and-readers.md §4.1).
+**The GIL.** Arguments are converted before a coordinate's engine call, and no coordinate or manager call calls back into Python. Any kernel linear in samples (inference, hashing, label fills, label comparisons behind `==`, `isin` and `intersect1d`, unordered min and max) runs detached from the GIL above a size threshold, applied in the one `engine()` wrapper of `dasrust-py`. Kernels that run in parallel use the engine's one pool (lazy-and-readers.md §4.1).
 
 ### 1.4 Families: what each must preserve
 
@@ -346,7 +346,7 @@ Cell edges are `{dim}_start` and `{dim}_stop`, held when both are present (136).
 
 ## 4. Errors and warnings
 
-daso3 raises dascore's own exception classes (`dascore.exceptions`). Rust returns `(kind, message)`, and `daso3-py` maps the kind to the class. The messages of dascore's own exceptions, and the warnings dascore issues on purpose, are byte-identical to dascore's: they are the comparator's contract tier (§6). Each template is read from the function named below. Several embed `str(coord)`: the coordinate repr must therefore match too. It is built in Python from dascore's display helpers (`range_texts`, `span_text`, `rate_text`, `get_nice_text`), fed with daso3's facts.
+daso3 raises dascore's own exception classes (`dascore.exceptions`). Rust returns `(kind, message)`, and `dasrust-py` maps the kind to the class. The messages of dascore's own exceptions, and the warnings dascore issues on purpose, are byte-identical to dascore's: they are the comparator's contract tier (§6). Each template is read from the function named below. Several embed `str(coord)`: the coordinate repr must therefore match too. It is built in Python from dascore's display helpers (`range_texts`, `span_text`, `rate_text`, `get_nice_text`), fed with daso3's facts.
 
 | class | `dascore.core.coords` | `dascore.core.coordmanager` |
 |---|---|---|
@@ -358,7 +358,7 @@ daso3 raises dascore's own exception classes (`dascore.exceptions`). Rust return
 | `AssertionError` | `NumericCoord._spread` (spread of constant labels) | `CoordManager._validate_coords` (dim association), `_get_coord_dim_map` (input shape) |
 | warnings | `_too_many_segments` `DASCoreWarning` (too many segments), `NumericCoord.snap` `UserWarning` (snap moved > 1 step) | `_warn_dropped` `DASCoreWarning` (dropped riders), from `CoordManager.update` and `CoordManager.drop_associated` |
 
-Rust errors are a class, a Python `str.format` template and its arguments (numbers, dtypes, the coordinate itself), so `daso3-py` formats each value as numpy prints it and the coordinate as its repr.
+Rust errors are a class, a Python `str.format` template and its arguments (numbers, dtypes, the coordinate itself), so `dasrust-py` formats each value as numpy prints it and the coordinate as its repr.
 
 **Incidental failures.** Some exceptions reach dascore's callers from Python or numpy rather than by design: `AssertionError`, `TypeError`, `OverflowError`, `ZeroDivisionError`, and numpy's ufunc refusals, which are `TypeError`s. daso3 raises the same builtin class with its own message; the text is incidental (§6). numpy's RuntimeWarnings (overflow, invalid value, divide by zero, all-NaN slices) are incidental too, and daso3 does not issue them, so it keeps no record of which of dascore's arithmetic is scalar and which is array.
 
@@ -368,7 +368,7 @@ Warnings cross from Rust as values and are emitted in Python with `skip_file_pre
 
 ## 5. Module layout
 
-**`crates/daso3-core/src/`**
+**`crates/dasrust-core/src/`**
 
 ```
 values/     dtype.rs, num.rs (numpy kinds + NEP 50), exact.rs (i128 fractions), column.rs (typed native columns, numpy casts),
@@ -390,14 +390,14 @@ Each module tests its invariants in place:
 - the JSON writer against Python's escaping rules;
 - the `hash_array` header.
 
-**`crates/daso3-py/src/`.** The public classes are pyclasses in `daso3.core`, all `frozen`: `NumericCoord` (`coord.rs`), `CoordString` (`string.rs`) and `CoordManager` (`manager.rs`), with `get_coord`, `concat_coords` and `get_coord_manager`. Beside them:
+**`crates/dasrust-py/src/`.** The public classes are pyclasses in `daso3.core`, all `frozen`: `NumericCoord` (`coord.rs`), `CoordString` (`string.rs`) and `CoordManager` (`manager.rs`), with `get_coord`, `concat_coords` and `get_coord_manager`. Beside them:
 - `edge.rs`: Python values as a coordinate reads them (units through pint, datetime-likes, dtypes, query values, percent, aggregations), converted with dascore's own helpers;
 - `request.rs`: a call's keyword arguments read into the core's request, a conversion's failure deferred to where dispatch reads the argument;
 - `managed.rs`: a manager's inputs (coordinate inputs, `{dim}_{attr}` keys, positional keys) and the public coordinates its entries stand for;
 - `view.rs`: the dascore view (below) and conversion from dascore's objects;
 - `convert.rs` (numpy in and out, scalars, dtype descriptors), `errors.rs` (kind → `dascore.exceptions` class, warnings out, and the `engine()` wrapper every engine call goes through), `py.rs` (Python callables imported once).
 
-Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `daso3-py` keeps alive, so a stored run's `values` is a view of it with no copy. A store borrows only labels nothing can write: the engine's own (read-only views down to an engine buffer, as a coordinate's `sources` are; a daso3 array is no proof, as its bytes may be a caller's) or objects, whose bytes the engine never reads. Any other array is copied, a dascore coordinate's sources among them, since a store's cached order, extremes and id rest on its labels, and an array another reference holds can be written again (its flag set back on, or a view made before it was frozen); a copy costs 0.3 ms for 10^6 float64 labels (R2a). Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
+Stores keep their bytes in a `Held` buffer: a C-contiguous, read-only numpy array that `dasrust-py` keeps alive, so a stored run's `values` is a view of it with no copy. A store borrows only labels nothing can write: the engine's own (read-only views down to an engine buffer, as a coordinate's `sources` are; a daso3 array is no proof, as its bytes may be a caller's) or objects, whose bytes the engine never reads. Any other array is copied, a dascore coordinate's sources among them, since a store's cached order, extremes and id rest on its labels, and an array another reference holds can be written again (its flag set back on, or a view made before it was frozen); a copy costs 0.3 ms for 10^6 float64 labels (R2a). Store ids are hashed only when asked for, so labels inferred as a grid are never hashed.
 
 **How values cross:**
 - **Arrays in.** numpy arrays come in through `PyReadonlyArray`/the buffer protocol and are copied once into a `Store` at their own width, as dascore copies. Long kernels run detached from the GIL (§1.3).
@@ -478,7 +478,7 @@ Within the tiers:
 - exact grids against Python-generated tables;
 - `index_of(labels(k)) == k`;
 - `_fractional_grid` against brute force;
-- JSON and BLAKE2b vectors captured once from Python into `crates/daso3-core/tests/vectors.json`. These are data, not copied code.
+- JSON and BLAKE2b vectors captured once from Python into `crates/dasrust-core/tests/vectors.json`. These are data, not copied code.
 
 **Bench rows** (with a dascore column):
 - `get_coord(data=1e6 float64 grid)`;

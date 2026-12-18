@@ -2,4 +2,4 @@
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| daso3_fuzz::scan(data, &["sac"]));
+fuzz_target!(|data: &[u8]| dasrust_fuzz::scan(data, &["sac"]));

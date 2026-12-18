@@ -1,5 +1,5 @@
 [package]
-name = "daso3-fuzz"
+name = "dasrust-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -8,7 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-daso3-core = { path = "../crates/daso3-core" }
+dasrust-core = { path = "../crates/dasrust-core" }
 libfuzzer-sys = "0.4"
 
 # Not a member of the engine's workspace, so cargo test and check.sh never

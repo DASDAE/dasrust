@@ -16,7 +16,7 @@ from dascore.core.coords import Grid
 from dascore.utils.array import hash_array
 from dascore.utils.identity import H
 
-OUT = Path(__file__).parents[1] / "crates/daso3-core/tests/vectors.json"
+OUT = Path(__file__).parents[1] / "crates/dasrust-core/tests/vectors.json"
 
 STRINGS = [
     "",

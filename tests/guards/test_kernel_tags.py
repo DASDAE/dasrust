@@ -15,8 +15,8 @@ from dascore.warnings import NumpyFallbackWarning
 import daso3
 from guards.test_borrowed import ROOT, _declaration_span
 
-KERNELS = "crates/daso3-py/src/array/kernels.rs"
-BRIDGES = "crates/daso3-py/src/array/bridge.rs"
+KERNELS = "crates/dasrust-py/src/array/kernels.rs"
+BRIDGES = "crates/dasrust-py/src/array/bridge.rs"
 
 
 def _declaration(path, name):

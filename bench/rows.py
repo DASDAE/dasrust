@@ -466,6 +466,11 @@ def _read_all(dc, path):
     return [x.data for x in dc.read(path)]
 
 
+def _read_readable(dc, path):
+    """A file's patches' data, or nothing for a file a read refuses."""
+    return None if path.name in formats.UNREADABLE else _read_all(dc, path)
+
+
 def _indexed(folder):
     """Setup: a spool of the library's copy of a directory, indexed."""
 
@@ -482,26 +487,31 @@ def _filled(dc, spool):
     return [x.data for x in spool]
 
 
-def _reader_rows(name: str, folder, count: int, earlier=(None, None, None)) -> list:
-    """get_format, scan and read of each file in a directory, and its spool's fill."""
+def _reader_rows(
+    name: str, folder, count: int, earlier=(None, None, None), unread: int = 0
+) -> list:
+    """
+    get_format, scan and read of each file in a directory, and its spool's
+    fill; the read leaves out the `unread` files a read refuses.
+    """
 
     def setup(dc):
         return formats.files(folder()[dc.__name__])
 
     each = {
-        "get_format": lambda dc, x: dc.get_format(x),
-        "scan": lambda dc, x: dc.scan(x, progress=None),
-        "read": _read_all,
+        "get_format": (lambda dc, x: dc.get_format(x), count),
+        "scan": (lambda dc, x: dc.scan(x, progress=None), count),
+        "read": (_read_readable, count - unread),
     }
     rows = [
         Row(
             f"{name} {verb} per file",
             call=lambda dc, paths, how=how: [how(dc, x) for x in paths],
             setup=setup,
-            per=count,
+            per=per,
             earlier=before,
         )
-        for (verb, how), before in zip(each.items(), earlier, strict=True)
+        for (verb, (how, per)), before in zip(each.items(), earlier, strict=True)
     ]
     return [*rows, Row(f"{name} spool fill", call=_filled, setup=_indexed(folder))]
 
@@ -781,7 +791,12 @@ ROWS = (
     *(
         row
         for name, files in formats.REGISTRY.items()
-        for row in _reader_rows(name, _registry(name), len(files))
+        for row in _reader_rows(
+            name,
+            _registry(name),
+            len(files),
+            unread=len(formats.UNREADABLE.intersection(files)),
+        )
     ),
     *_reader_rows("SAC", formats.sac, formats.SAC_COUNT),
     _fresh_index("mixed-format directory fresh index", formats.mixed),

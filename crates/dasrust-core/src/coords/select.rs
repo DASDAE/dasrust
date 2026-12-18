@@ -630,8 +630,57 @@ fn range_search(coord: &NumericCoord, bound: Num, left: bool) -> Result<usize> {
     Ok(low)
 }
 
+/// A float grid's terms for looking labels up (`_lookup_terms`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookupTerms {
+    pub first: f64,
+    pub step: f64,
+    /// How far a value may lie from a label and be it.
+    pub slack: f64,
+    /// The labels' spacing where Python computes them (float64 terms on a
+    /// float64 coordinate), else zero.
+    pub spacing: f64,
+    pub last: f64,
+}
+
+/// The lookup terms of a coordinate that is one float grid; None for any
+/// other.
+pub fn lookup_terms(coord: &NumericCoord) -> Result<Option<LookupTerms>> {
+    let Some(Run::Float(grid)) = coord.grid() else {
+        return Ok(None);
+    };
+    let dtype = coord.num_dtype();
+    let ends = grid.labels(&[0, grid.count - 1], dtype)?;
+    let (first, last) = (ends.get(0).as_f64(), ends.get(1).as_f64());
+    let step = grid.step()?.cast(NumTy::PyFloat).as_f64();
+    let width = match dtype {
+        DType::Float(t) => Some(*t),
+        _ => None,
+    };
+    let slack = 2.0 * float_allowance(&ends, step, width.or(Some(FloatTy::F64)));
+    // labels Python can compute: float64 terms on a float64 coordinate
+    let terms = NumTy::promote(grid.origin.ty(), grid.step.ty())
+        .and_then(|t| NumTy::promote(t, NumTy::PyFloat));
+    let simple = (grid.k0, grid.stride, grid.parent) == (0, 1, None)
+        && *dtype == DType::F64
+        && terms.map(NumTy::dtype) == Some(DType::F64)
+        && !coord.dtype.big_endian;
+    let spacing = match simple {
+        true => (last - first) / ((grid.count - 1).max(1) as f64),
+        false => 0.0,
+    };
+    Ok(Some(LookupTerms {
+        first,
+        step,
+        slack,
+        spacing,
+        last,
+    }))
+}
+
 /// Float values within a float grid's allowance of a label, as that label
-/// (`_onto_grid`), in a dtype holding both.
+/// (`_onto_grid`), in a dtype holding both; as they are where the
+/// allowance reaches half a step, which would leave the label ambiguous.
 pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
     let Some(Run::Float(grid)) = coord.grid() else {
         return Ok(values.clone());
@@ -639,25 +688,23 @@ pub fn onto_grid(coord: &NumericCoord, values: &Column) -> Result<Column> {
     if !values.dtype().is_float() || values.is_empty() {
         return Ok(values.clone());
     }
-    let dtype = coord.num_dtype();
-    let ends = grid.labels(&[0, grid.count - 1], dtype)?;
-    let (first, last) = (ends.get(0).as_f64(), ends.get(1).as_f64());
-    let step = grid.step()?.cast(NumTy::PyFloat).as_f64();
-    if step == 0.0 {
+    let Some(terms) = lookup_terms(coord)? else {
+        return Ok(values.clone());
+    };
+    let LookupTerms {
+        first,
+        step,
+        slack,
+        spacing,
+        last,
+    } = terms;
+    if step == 0.0 || 2.0 * slack >= step.abs() {
         return Ok(values.clone());
     }
-    let width = match dtype {
-        DType::Float(t) => Some(*t),
-        _ => None,
-    };
-    let slack = 2.0 * float_allowance(&ends, step, width.or(Some(FloatTy::F64)));
+    let dtype = coord.num_dtype();
     let out_dtype = DType::promote(&values.dtype(), dtype).unwrap_or(DType::F64);
-    let simple = (grid.k0, grid.stride, grid.parent) == (0, 1, None)
-        && *dtype == DType::F64
-        && !coord.dtype.big_endian;
     let numbers = |out: Vec<Num>| Ok(Column::from_nums(&out_dtype, out).expect("numeric"));
-    if simple && values.len() == 1 {
-        let spacing = (last - first) / ((grid.count - 1).max(1) as f64);
+    if spacing != 0.0 && values.len() == 1 {
         let value = values.get(0).as_f64();
         let index = (value - first) / step;
         let index = if index.is_finite() {

@@ -716,6 +716,16 @@ impl Coord {
         self.inner.is_blank()
     }
 
+    /// A float grid's first label, step, lookup slack, spacing and last
+    /// label, as dascore's `_onto_grid` reads them.
+    fn _lookup_terms(slf: &Bound<'_, Self>) -> PyResult<(f64, f64, f64, f64, f64)> {
+        let Some(t) = Coord::call(slf, |c| select::lookup_terms(c))? else {
+            let msg = "only a float grid has lookup terms";
+            return Err(pyo3::exceptions::PyAttributeError::new_err(msg));
+        };
+        Ok((t.first, t.step, t.slack, t.spacing, t.last))
+    }
+
     /// A coordinate holding these labels exactly, as one stored run.
     #[doc = doc_url!("from_labels")]
     #[staticmethod]

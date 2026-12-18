@@ -4,7 +4,7 @@
 
 [follows]
 "crates/dasrust-core/src/assemble" = ["dascore/io/_index/planned.py", "dascore/utils/patch_assembly.py"]
-"crates/dasrust-core/src/catalog" = ["dascore/core/spool.py", "dascore/io/_index/catalog.py", "dascore/io/_index/ingest.py", "dascore/io/_index/planned.py", "dascore/io/_index/query.py"]
+"crates/dasrust-core/src/catalog" = ["dascore/core/spool.py", "dascore/io/_index/catalog.py", "dascore/io/_index/ingest.py", "dascore/io/_index/planned.py", "dascore/io/_index/query.py", "dascore/io/_index/schema.py"]
 "crates/dasrust-core/src/catalog/replay" = ["dascore/io/_index/catalog.py", "dascore/utils/_chunk_plan.py", "dascore/utils/_explicit_ranges.py", "dascore/utils/patch_assembly.py", "dascore/utils/pd.py"]
 "crates/dasrust-core/src/coords" = ["dascore/core/coords.py", "dascore/io/dasdae/utils.py", "dascore/io/utils.py", "dascore/utils/_chunk_plan.py"]
 "crates/dasrust-core/src/index" = ["dascore/io/_index/backend.py", "dascore/io/_index/catalog.py", "dascore/io/_index/indexer.py", "dascore/io/_index/ingest.py", "dascore/utils/misc.py", "dascore/utils/paths.py"]

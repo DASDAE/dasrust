@@ -14,7 +14,6 @@ pub const RESERVED: &[&str] = &[
     "source_path",
     "source_format",
     "format_version",
-    "base_uri",
     "mtime_ns",
     "size_bytes",
     "path_attrs",

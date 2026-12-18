@@ -6,7 +6,7 @@ import pytest
 from dascore.config import config_context
 from dascore.extensions import LazyArray
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -15,7 +15,7 @@ def float_files(tmp_path, request):
     """Two adjacent files, optionally shifted within the fill's tolerance."""
     dtype, drift = request.param
     scalar = np.dtype(dtype).type
-    directories = {dc.__name__: tmp_path / dc.__name__ for dc in (dascore, daso3)}
+    directories = {dc.__name__: tmp_path / dc.__name__ for dc in (dascore, dasrust)}
     for directory in directories.values():
         directory.mkdir()
     for index, start in enumerate((0.3, 0.9 + drift)):

@@ -1,5 +1,5 @@
 //! The public objects of engine coordinates, and the engine coordinates of
-//! public ones: daso3's, or dascore's converted.
+//! public ones: dasrust's, or dascore's converted.
 
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use pyo3::types::PyDict;
 use crate::coord::Coord as Numeric;
 use crate::string::StringCoord;
 
-/// The engine coordinate of a daso3 coordinate.
+/// The engine coordinate of a dasrust coordinate.
 pub fn engine_of(value: &Bound<'_, PyAny>) -> Option<Coord> {
     if let Ok(c) = value.cast::<Numeric>() {
         return Some(Coord::Numeric(c.get().inner.clone()));
@@ -20,7 +20,7 @@ pub fn engine_of(value: &Bound<'_, PyAny>) -> Option<Coord> {
     Some(Coord::Text(text.get().inner.clone()))
 }
 
-/// A daso3 coordinate as it is; a dascore one converted; another
+/// A dasrust coordinate as it is; a dascore one converted; another
 /// package's rebuilt from its `model_dump`, as dascore's `get_coord`
 /// rebuilds one; else None.
 pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -28,7 +28,7 @@ pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAn
         return Ok(Some(value.clone()));
     }
     let py = value.py();
-    if value.is_instance(python!(py, "daso3._borrowed", "_CoordModel")?)? {
+    if value.is_instance(python!(py, "dasrust._borrowed", "_CoordModel")?)? {
         return crate::view::from_dascore(value).map(Some);
     }
     if !value.is_instance(python!(py, "dascore.extensions", "BaseCoord")?)? {
@@ -40,7 +40,7 @@ pub fn public<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAn
     crate::coord::get_coord_with(fields.cast()?).map(Some)
 }
 
-/// The engine coordinate of a daso3 or dascore coordinate, else None.
+/// The engine coordinate of a dasrust or dascore coordinate, else None.
 pub fn coord_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Coord>> {
     Ok(public(value)?.as_ref().and_then(engine_of))
 }
@@ -79,7 +79,7 @@ impl Known {
         self.0.extend(other.0);
     }
 
-    /// Note a daso3 coordinate given from Python, and read it.
+    /// Note a dasrust coordinate given from Python, and read it.
     pub fn add(&mut self, value: &Bound<'_, PyAny>) -> PyResult<Coord> {
         let Some(coord) = engine_of(value) else {
             let name = value.get_type().name()?;

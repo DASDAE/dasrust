@@ -1,4 +1,4 @@
-"""Conversions between daso3's patches and xarray DataArrays, as dascore's."""
+"""Conversions between dasrust's patches and xarray DataArrays, as dascore's."""
 
 import importlib
 import warnings
@@ -10,17 +10,17 @@ from dascore.exceptions import PatchConversionError
 from dascore.extensions import operation_context
 from dascore.units import get_quantity_str
 
-import daso3
-from daso3 import _borrowed
-from daso3._borrowed import optional_import
-from daso3._helpers import is_temporal
-from daso3.core.coords import get_coord
-from daso3.core.patch import Patch
+import dasrust
+from dasrust import _borrowed
+from dasrust._borrowed import optional_import
+from dasrust._helpers import is_temporal
+from dasrust.core.coords import get_coord
+from dasrust.core.patch import Patch
 
 
 def _lazy_index(name, coord, held: bool):
-    """daso3's lazy index of a coordinate, or None where it serves none."""
-    index = importlib.import_module("daso3.xarray.index")
+    """DASRust's lazy index of a coordinate, or None where it serves none."""
+    index = importlib.import_module("dasrust.xarray.index")
     if held or index.is_servable(coord):
         return index.CoordIndex(index.CoordTransform(name, coord))
     return None
@@ -50,7 +50,7 @@ def _store_attrs(attrs) -> dict:
 def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     """A DataArray of data, a coordinate manager and attrs (patch_to_xarray)."""
     xr = optional_import("xarray")
-    importlib.import_module("daso3.xarray.accessor")
+    importlib.import_module("dasrust.xarray.accessor")
     full = {k: v for k, v in manager.coord_map.items() if not v._partial}
     served = {
         name: index
@@ -61,8 +61,8 @@ def to_dataarray(data, manager, attrs, lazy_coords, held: bool):
     labels = {
         k: (manager.dim_map[k], v.values) for k, v in full.items() if k not in served
     }
-    # xarray keeps a daso3 array as a duck array; it is numpy's memory
-    data, attrs = daso3._engine.as_numpy(data), _store_attrs(attrs)
+    # xarray keeps a dasrust array as a duck array; it is numpy's memory
+    data, attrs = dasrust._engine.as_numpy(data), _store_attrs(attrs)
     out = xr.DataArray(data, attrs=attrs, dims=manager.dims, coords=labels)
     for index in served.values():
         out = out.assign_coords(xr.Coordinates.from_xindex(index))
@@ -88,7 +88,7 @@ def _refuse_stacked(data_array):
 
 
 def _coord_from(data_array, name, coord):
-    """A coordinate's dims and daso3 coordinate: one served lazily as it is."""
+    """A coordinate's dims and dasrust coordinate: one served lazily as it is."""
     units = None
     if not is_temporal(coord.dtype):
         units = _borrowed._cf_units(coord.attrs.get("units"), name)
@@ -104,7 +104,7 @@ def _coord_from(data_array, name, coord):
 
 def xarray_to_patch(data_array):
     """
-    Convert an xarray DataArray to a daso3 patch.
+    Convert an xarray DataArray to a dasrust patch.
 
     See <https://dascore.org/api/dascore/xarray/patch/xarray_to_patch.html>.
     """
@@ -115,8 +115,8 @@ def xarray_to_patch(data_array):
             k: _coord_from(data_array, k, v) for k, v in data_array.coords.items()
         }
         attrs = _borrowed._cf_attrs(data_array.attrs, data_array.name)
-    # dascore points its units warnings at its caller; so does daso3
-    own = tuple(str(Path(x.__file__).parent) for x in (dascore, daso3))
+    # dascore points its units warnings at its caller; so does dasrust
+    own = tuple(str(Path(x.__file__).parent) for x in (dascore, dasrust))
     for found in caught:
         warnings.warn(found.message, found.category, skip_file_prefixes=own)
     with operation_context():

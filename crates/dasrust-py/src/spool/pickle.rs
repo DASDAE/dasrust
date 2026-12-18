@@ -31,7 +31,7 @@ const ROWS_FORMAT: u32 = 2;
 
 /// What restores a pickled spool.
 fn restorer(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    Ok(python!(py, "daso3._engine", "spool_restore")?.clone())
+    Ok(python!(py, "dasrust._engine", "spool_restore")?.clone())
 }
 
 /// The rows of a state, as bytes.
@@ -83,7 +83,7 @@ fn reopened<'py>(
         kwargs.set_item("snap", &snap)?;
         kwargs.set_item("index", &kept)?;
         let path = file.unwrap_or_else(|| root.clone());
-        python!(py, "daso3", "spool")?.call((path,), Some(&kwargs))
+        python!(py, "dasrust", "spool")?.call((path,), Some(&kwargs))
     })
 }
 
@@ -296,7 +296,7 @@ pub fn spool_restore<'py>(
     }
     if args.get_item(0)?.extract::<u32>().ok() != Some(ROWS_FORMAT) {
         let msg =
-            "This spool was pickled by another version of daso3; pickle it again with this one.";
+            "This spool was pickled by another version of dasrust; pickle it again with this one.";
         return Err(pyo3::exceptions::PyValueError::new_err(msg));
     }
     let state = restored(cls, &args.get_slice(1, args.len()))?;

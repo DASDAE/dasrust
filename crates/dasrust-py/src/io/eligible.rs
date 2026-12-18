@@ -1,7 +1,7 @@
 //! Whether a dascore reader is the engine's to stand in for: its class one
 //! of dascore's built-ins, and the installed dascore the pinned commit,
 //! checked once at import. Methods replaced on a built-in are not followed;
-//! `daso3.native_readers(False)` reads every format through dascore.
+//! `dasrust.native_readers(False)` reads every format through dascore.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -30,8 +30,8 @@ pub fn check_pin(py: Python<'_>) -> PyResult<()> {
         return Ok(());
     }
     let msg = format!(
-        "daso3 reads every format through dascore's readers: dascore {version} is \
-         not the commit daso3 was written against ({}).",
+        "dasrust reads every format through dascore's readers: dascore {version} is \
+         not the commit dasrust was written against ({}).",
         readers::pin()
     );
     let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
@@ -85,5 +85,5 @@ fn role(cls: &Bound<'_, PyType>) -> PyResult<Option<Role>> {
 /// The snap a reader reads with unless told otherwise, as dascore's
 /// `_default_snap` finds it from the metadata method the class holds.
 pub fn default_snap<'py>(io: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    python!(io.py(), "daso3._borrowed", "_default_snap")?.call1((io.get_type(),))
+    python!(io.py(), "dasrust._borrowed", "_default_snap")?.call1((io.get_type(),))
 }

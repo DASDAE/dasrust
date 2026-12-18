@@ -1,4 +1,4 @@
-//! `daso3.LazyArray`: a recipe with numpy's protocol, filled once by the
+//! `dasrust.LazyArray`: a recipe with numpy's protocol, filled once by the
 //! engine with the interpreter released, and the host that reads what the
 //! engine cannot through dascore's readers.
 
@@ -22,7 +22,7 @@ fn sample_dtype(dtype: &Bound<'_, PyAny>) -> PyResult<CoordDType> {
     let out = dtype_in(dtype)?;
     if out.dtype.kind() == 'O' {
         return Err(PyTypeError::new_err(
-            "daso3 lazy arrays do not hold objects.",
+            "dasrust lazy arrays do not hold objects.",
         ));
     }
     Ok(out)

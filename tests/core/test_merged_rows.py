@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from dascore.utils.patch_assembly import PatchAssembler
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
 
 STEP = np.timedelta64(10, "ms")
@@ -49,11 +49,11 @@ def _indexed(dc, root, patches) -> "dascore.Spool":
 
 
 def _outputs(dc, chunked, decoded: list) -> list:
-    """A chunk's outputs, and for daso3, how many files it decoded making them."""
-    before = daso3._engine.native_counts()[0]
+    """A chunk's outputs, and for dasrust, how many files it decoded making them."""
+    before = dasrust._engine.native_counts()[0]
     outputs = list(chunked)
-    if dc is daso3:
-        decoded.append(daso3._engine.native_counts()[0] - before)
+    if dc is dasrust:
+        decoded.append(dasrust._engine.native_counts()[0] - before)
     return outputs
 
 
@@ -190,10 +190,10 @@ class TestFromRows:
 
     def test_no_member_read(self, tmp_path):
         """Merging reads no member's metadata from its file."""
-        spool = _indexed(daso3, tmp_path, [_patch(k) for k in range(3)])
-        before = daso3._engine.native_counts()[0]
+        spool = _indexed(dasrust, tmp_path, [_patch(k) for k in range(3)])
+        before = dasrust._engine.native_counts()[0]
         (merged,) = spool.chunk(time=None)
-        assert daso3._engine.native_counts()[0] == before
+        assert dasrust._engine.native_counts()[0] == before
         assert merged.data.shape == (3, 60)
 
     @pytest.mark.parametrize("kwargs", [{"time": None}, {"time": 0.25}])
@@ -210,7 +210,7 @@ class TestFromRows:
         monkeypatch.setattr(PatchAssembler, "_member_meta_from_index", lambda *_: None)
         loaded = run(chunked, dascore)
         assert_same(rows, loaded, provenance=False)
-        assert_same(loaded, run(chunked, daso3))
+        assert_same(loaded, run(chunked, dasrust))
 
 
 def _renamed(dc, root):
@@ -389,12 +389,12 @@ class TestUnread:
     @pytest.mark.parametrize("route", ["rows", "patches"])
     def test_until_its_data(self, tmp_path, route):
         """Merged from rows, or from members loaded under a sample selection."""
-        spool = _indexed(daso3, tmp_path, [_patch(k) for k in range(3)])
+        spool = _indexed(dasrust, tmp_path, [_patch(k) for k in range(3)])
         spool = spool.set_backend(None)
         if route == "patches":
             spool = spool.select(time=(0, 20), samples=True)
-        before = daso3._engine.lazy_reads()
+        before = dasrust._engine.lazy_reads()
         (merged,) = spool.chunk(time=None)
-        assert daso3._engine.lazy_reads() == before
+        assert dasrust._engine.lazy_reads() == before
         assert merged.data.shape == (3, 60)
-        assert daso3._engine.lazy_reads() > before
+        assert dasrust._engine.lazy_reads() > before

@@ -15,18 +15,18 @@ from pathlib import Path
 import dascore
 import pytest
 
-import daso3
+import dasrust
 
-INDEX = ".daso3_index.sqlite3"
+INDEX = ".dasrust_index.sqlite3"
 
 # Opens the spool once a go file appears, and prints its length.
 _OPEN = (
-    "import os, sys, time, daso3\n"
+    "import os, sys, time, dasrust\n"
     "root, go = sys.argv[1:3]\n"
     "print(flush=True)\n"
     "while not os.path.exists(go):\n"
     "    time.sleep(0.001)\n"
-    "print(len(daso3.spool(root)))\n"
+    "print(len(dasrust.spool(root)))\n"
 )
 
 
@@ -63,7 +63,7 @@ class TestOpenAfterUpgrade:
     def test_processes_opening_it_at_once(self, tmp_path):
         """Each opens the rebuilt index, and it holds every file once."""
         source = _folder(tmp_path / "source", 3)
-        len(daso3.spool(source))
+        len(dasrust.spool(source))
         for round_ in range(2):
             root = Path(shutil.copytree(source, tmp_path / f"r{round_}"))
             _set_version(root / INDEX, -1)
@@ -92,13 +92,13 @@ class TestOpenAfterUpgrade:
         refuses to write into it, naming both versions.
         """
         root = _folder(tmp_path / "data", 2)
-        spool = daso3.spool(root).update()
+        spool = dasrust.spool(root).update()
         with _read_only(root / INDEX) as con:
             (ours,) = con.execute("SELECT index_version FROM meta_data").fetchone()
         _set_version(root / INDEX, 1)
         shutil.copy(root / "0.h5", root / "2.h5")
         said = (
-            f"rebuilt as index version {ours + 1} by another version of daso3 "
+            f"rebuilt as index version {ours + 1} by another version of dasrust "
             f"while this one \\(index version {ours}\\) had it open"
         )
         with pytest.raises(dascore.exceptions.InvalidIndexError, match=said):
@@ -109,7 +109,7 @@ class TestOpenAfterUpgrade:
         refuses to read it too, so a row it holds names no other patch.
         """
         root = _folder(tmp_path / "data", 2)
-        spool = daso3.spool(root).update()
+        spool = dasrust.spool(root).update()
         assert len(spool.get_contents()) == 2
         _set_version(root / INDEX, 1)
         with pytest.raises(dascore.exceptions.InvalidIndexError, match="rebuilt as"):
@@ -172,7 +172,7 @@ class TestThreads:
         interpreter released, as dascore's does, so the process's other
         threads keep running.
         """
-        for dc in (dascore, daso3):
+        for dc in (dascore, dasrust):
             root = _folder(tmp_path / dc.__name__, 2)
             spool = dc.spool(root).update(progress=None)
             shutil.copy(root / "0.h5", root / "2.h5")

@@ -14,9 +14,9 @@ from dascore.exceptions import ParameterError
 from dascore.extensions import ArraySource, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
 
-import daso3
+import dasrust
 from boundary import assert_same, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 # past the texts a column holds as codes
 COUNT = 70
@@ -38,7 +38,7 @@ def stored(tmp_path_factory):
 
 
 def _laid(sources):
-    """daso3's array of the sources, laid end to end along time."""
+    """DASRust's array of the sources, laid end to end along time."""
     return LazyArray(Recipe.from_sources(sources, axis=1))
 
 
@@ -129,12 +129,12 @@ class TestJoins:
         joined = concat([made[0], made[1], window], axis=1)
         ours = [LazyArray(made[0]), LazyArray(made[1]), LazyArray(made[0])[:, 25:200]]
         expected = run(lambda: _described(DascoreLazyArray(joined)))
-        actual = run(lambda: _described(daso3._engine.lazy_concat(ours, 1)))
+        actual = run(lambda: _described(dasrust._engine.lazy_concat(ours, 1)))
         assert_same(expected, actual, provenance=False)
         cut = joined[:, 300:1500]
         expected = run(lambda: _described(DascoreLazyArray(cut)))
         actual = run(
-            lambda: _described(daso3._engine.lazy_concat(ours, 1)[:, 300:1500])
+            lambda: _described(dasrust._engine.lazy_concat(ours, 1)[:, 300:1500])
         )
         assert_same(expected, actual, provenance=False)
 
@@ -142,7 +142,7 @@ class TestJoins:
         """An array's two halves joined are the array, its id too."""
         array = _laid(stored)
         halves = [array[:, :333], array[:, 333:]]
-        joined = daso3._engine.lazy_concat(halves, 1)
+        joined = dasrust._engine.lazy_concat(halves, 1)
         assert_same(run(lambda: _described(array)), run(lambda: _described(joined)))
 
 
@@ -167,7 +167,7 @@ class TestHeld:
             )
             for i in range(COUNT)
         ]
-        each = daso3._engine.lazy_held(_laid(sources)) / COUNT
+        each = dasrust._engine.lazy_held(_laid(sources)) / COUNT
         assert each < len("f_000.h5") + 16 + 32
 
 

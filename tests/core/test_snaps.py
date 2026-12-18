@@ -1,6 +1,6 @@
 """
-Boundary tests for the MVP verbs' dascore-suite bugs with daso3 in dascore's
-place (H1f): each compares daso3 with dascore at the pin.
+Boundary tests for the MVP verbs' dascore-suite bugs with dasrust in dascore's
+place (H1f): each compares dasrust with dascore at the pin.
 """
 
 import gc

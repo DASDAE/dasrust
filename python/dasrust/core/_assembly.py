@@ -11,8 +11,8 @@ from dascore.units import get_quantity
 from dascore.warnings import DASCoreWarning
 from pint import DimensionalityError
 
-from daso3 import _engine
-from daso3._borrowed import (
+from dasrust import _engine
+from dasrust._borrowed import (
     _is_missing,
     _joinable,
     _lowest_units,
@@ -22,7 +22,7 @@ from daso3._borrowed import (
     join,
     merge_layout,
 )
-from daso3._helpers import maybe_add_history_str
+from dasrust._helpers import maybe_add_history_str
 
 
 def _aligned(patches, dim):

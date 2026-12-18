@@ -4,7 +4,7 @@ build process, and a one-minute load under 2. One bench script runs at a
 time: the first wait takes a lock every worktree shares, held for the
 script's life, so a second script waits on it rather than on the first.
 
-With DASO3_BENCH_ANYWAY set (a smoke run on a busy box) nothing waits and
+With DASRUST_BENCH_ANYWAY set (a smoke run on a busy box) nothing waits and
 no lock is taken; the load is still recorded, and the report refuses what
 it should.
 """
@@ -22,7 +22,7 @@ BUSY_NAMES = ("pytest", "cargo", "maturin", "rustc")
 # is not counted: the lock keeps it waiting, so counting it would deadlock.
 BUSY_ARGS = re.compile(r"\S*python[0-9.]*( -\S+)* -m pytest")
 # Outside the repository, so the worktrees share it.
-LOCK = Path.home() / ".cache" / "daso3" / "bench.lock"
+LOCK = Path.home() / ".cache" / "dasrust" / "bench.lock"
 _held = None
 
 
@@ -86,9 +86,9 @@ def wait_idle(log=print, need_load: bool = True) -> float:
     wait, and with need_load a load of 2 or more with none (often our own
     last run) a minute.
     """
-    if not os.environ.get("DASO3_BENCH_ANYWAY"):
+    if not os.environ.get("DASRUST_BENCH_ANYWAY"):
         _hold_lock(log)
-    while not os.environ.get("DASO3_BENCH_ANYWAY"):
+    while not os.environ.get("DASRUST_BENCH_ANYWAY"):
         others = busy()
         if not others and (load() < 2 or not need_load):
             break

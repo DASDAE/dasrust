@@ -1,7 +1,7 @@
 """
 A spool as a lazy, dask-backed xarray DataTree, as dascore converts one.
 
-The segments are the outputs daso3's `chunk` merges along the dimension, each
+The segments are the outputs dasrust's `chunk` merges along the dimension, each
 read through its lazy array (no backend, as dascore reads its own source): a
 block per member, a member read from a stored array cut where the block size asks.
 """
@@ -14,9 +14,9 @@ from dascore.config import get_config
 from dascore.exceptions import PatchConversionError
 from dascore.utils.time import to_float
 
-from daso3 import _borrowed, _engine
-from daso3._borrowed import _resolve_group_attrs, optional_import
-from daso3.xarray.patch import to_dataarray
+from dasrust import _borrowed, _engine
+from dasrust._borrowed import _resolve_group_attrs, optional_import
+from dasrust.xarray.patch import to_dataarray
 
 
 def _block_size(block_size) -> int:
@@ -165,7 +165,7 @@ def spool_to_xarray(
         stated = {key: first[key] for key in attrs if pd.notnull(first[key])}
         tree[node] = xr.Dataset(attrs=stated)
         for num, row in enumerate(sub.sort_values(f"{dim}_min").index):
-            name = f"daso3-segment-{token}-{row}"
+            name = f"dasrust-segment-{token}-{row}"
             patch, ends = chunked[row], outputs.loc[row, [f"{dim}_min", f"{dim}_max"]]
             _refuse_stepless(patch, stepless, *ends)
             array = _segment(patch, dim, block_size, name, selected)

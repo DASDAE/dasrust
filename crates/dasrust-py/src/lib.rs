@@ -1,4 +1,4 @@
-//! Python bindings for the daso3 engine, built as `daso3._engine`: the
+//! Python bindings for the dasrust engine, built as `dasrust._engine`: the
 //! public coordinates and manager, lazy arrays and what a patch adds for
 //! them, the conversion of Python values, and the dascore view. The logic is
 //! the core's; these translate types.
@@ -137,7 +137,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-/// Register daso3's classes with the interfaces dascore checks the objects
+/// Register dasrust's classes with the interfaces dascore checks the objects
 /// it did not build against.
 fn register(py: Python<'_>) -> PyResult<()> {
     for (interface, class) in [

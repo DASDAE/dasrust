@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import CoordError
 
-import daso3
+import dasrust
 
 
 class TestReviewT1:
@@ -16,7 +16,7 @@ class TestReviewT1:
         for keys in (("segments", "shape"), ("shape", "segments")):
             shared = iter([3])
             with pytest.raises(CoordError) as found:
-                daso3.get_coord(**dict.fromkeys(keys, shared))
+                dasrust.get_coord(**dict.fromkeys(keys, shared))
             messages.append(str(found.value))
         assert messages[0] == messages[1]
 
@@ -30,5 +30,5 @@ class TestReviewT1:
         data = np.empty(1, dtype=object)
         data[0] = BadText("x")
         with pytest.raises(CoordError) as found:
-            daso3.get_coord(data=data)
+            dasrust.get_coord(data=data)
         assert found.value.args[0] == "\ud800"

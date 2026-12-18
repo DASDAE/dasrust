@@ -1,5 +1,5 @@
-//! `daso3.Spool`: a spool by dascore's interface, its verbs the
-//! engine's. A verb dascore's class has that daso3 does not define is
+//! `dasrust.Spool`: a spool by dascore's interface, its verbs the
+//! engine's. A verb dascore's class has that dasrust does not define is
 //! missing, so one dascore adds later arrives closed rather than running
 //! dascore's catalog code.
 
@@ -117,7 +117,7 @@ impl<T: pyo3::PyClass<Frozen = pyo3::pyclass::boolean_struct::True> + Sync> std:
 
 /// One spool's state: its view, what loads its rows, and the selections
 /// a load applies to each patch, as the caller gave them.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct State {
     pub view: Arc<View>,
     pub source: Source,
@@ -272,7 +272,7 @@ impl State {
         }
         kwargs.set_item("max_shift", dir.decode.1)?;
         kwargs.set_item("snap", snap)?;
-        let made = python!(py, "daso3._borrowed", "FileResolver")?.call((), Some(&kwargs))?;
+        let made = python!(py, "dasrust._borrowed", "FileResolver")?.call((), Some(&kwargs))?;
         Ok(self.resolver.get_or_init(|| made.unbind()).bind(py).clone())
     }
 
@@ -438,7 +438,7 @@ impl State {
             }
             _ => return Ok(out),
         };
-        let is_lazy = python!(py, "daso3._borrowed", "_is_lazy")?;
+        let is_lazy = python!(py, "dasrust._borrowed", "_is_lazy")?;
         for (path, patch) in &live.patches {
             if is_lazy
                 .call1((patch.bind(py).getattr("_data")?,))?
@@ -658,7 +658,7 @@ fn keep<'py>(like: &Bound<'py, PyAny>, out: Bound<'py, PyAny>) -> PyResult<Bound
 // A spool's method: the engine function, bound to the spool it is read
 // from, as a Python function is. Not a doc comment: the class's docstring
 // would hide the `__doc__` getter.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct Method {
     func: Py<PyAny>,
 }
@@ -696,7 +696,7 @@ pub fn method<'py>(py: Python<'py>, func: Bound<'py, PyAny>) -> PyResult<Bound<'
     .into_any())
 }
 
-/// The verbs daso3 defines, by name.
+/// The verbs dasrust defines, by name.
 fn verbs(py: Python<'_>) -> PyResult<Vec<(&'static str, Bound<'_, PyAny>)>> {
     macro_rules! verbs {
         ($($name:literal: $func:path,)*) => {
@@ -782,7 +782,7 @@ fn memory_state<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
 fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
     let py = spool.py();
     let patch_cls = python!(py, "dascore", "Patch")?;
-    let spool_cls = python!(py, "daso3.core.spool", "Spool")?;
+    let spool_cls = python!(py, "dasrust.core.spool", "Spool")?;
     let state = match data.filter(|d| !d.is_none()) {
         None => memory_state(py, PyTuple::empty(py).as_any())?,
         Some(d) if d.is_instance(spool_cls)? => {
@@ -799,21 +799,21 @@ fn spool_init(spool: &Bound<'_, PyAny>, data: Option<&Bound<'_, PyAny>>) -> PyRe
     };
     let Some(state) = state else {
         let given = data.expect("only a given sequence holds no patch");
-        let msg = python!(py, "daso3._borrowed", "_spool_input_message")?.call1((given,))?;
+        let msg = python!(py, "dasrust._borrowed", "_spool_input_message")?.call1((given,))?;
         return Err(dascore(py, "InvalidSpoolError", msg.extract::<String>()?));
     };
     // a spool of patches hands each back as it was given: on a file
-    // spool's backend where every one is on daso3's, else on none
+    // spool's backend where every one is on dasrust's, else on none
     let given: Vec<Bound<'_, PyAny>> = match data.filter(|d| !d.is_none()) {
         Some(d) if d.is_instance(patch_cls)? => vec![d.clone()],
         Some(d) => d.try_iter()?.collect::<PyResult<_>>()?,
         None => vec![],
     };
-    let daso3 = python!(py, "dascore.extensions", "get_backend")?.call1(("daso3",))?;
+    let dasrust = python!(py, "dascore.extensions", "get_backend")?.call1(("dasrust",))?;
     let on = pyo3::intern!(py, "_backend");
     let mut all = !given.is_empty();
     for patch in &given {
-        all &= patch.getattr(on)?.eq(&daso3)?;
+        all &= patch.getattr(on)?.eq(&dasrust)?;
     }
     let backend = match all {
         true => spool.get_type().getattr(on)?,
@@ -948,7 +948,7 @@ fn spool_iter<'py>(spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Patches>> {
 
 /// The patches of a spool, one at a time; one that cannot be resolved is
 /// skipped with a warning (dascore's #583).
-#[pyclass(module = "daso3._engine")]
+#[pyclass(module = "dasrust._engine")]
 pub struct Patches {
     state: Py<State>,
     /// The backend the spool hands its patches out on.
@@ -1276,7 +1276,7 @@ fn path_spool<'py>(
     options: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let given = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((obj,))?;
+    let given = python!(py, "dasrust._borrowed", "resolve_example_uri")?.call1((obj,))?;
     let upath = crate::helpers::coerce_to_upath(&given)?;
     let remote = !crate::helpers::is_local_path(&upath)?;
     // a `file://` URI read as the path it names, and shown as given
@@ -1308,7 +1308,7 @@ fn path_spool<'py>(
         return directory::directory_spool(cls, path, index.as_ref(), &snap);
     }
     if given.call_method0("exists")?.is_truthy()? {
-        let found = python!(py, "daso3._engine", "get_format")?.call((&given,), Some(&rest));
+        let found = python!(py, "dasrust._engine", "get_format")?.call((&given,), Some(&rest));
         let found = match found {
             Err(e)
                 if remote
@@ -1364,7 +1364,7 @@ fn index_spool<'py>(
     let Some(root) = root else {
         return directory::read_only(cls, index, None, &snap);
     };
-    let given = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((root,))?;
+    let given = python!(py, "dasrust._borrowed", "resolve_example_uri")?.call1((root,))?;
     let root = crate::helpers::coerce_to_upath(&given)?;
     if !crate::helpers::is_local_path(&root)? || !crate::helpers::is_local_path(index)? {
         return directory::read_only(cls, index, Some(&root), &snap);
@@ -1394,7 +1394,7 @@ pub fn spool<'py>(
     index: Option<&Bound<'py, PyAny>>,
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let cls = python!(py, "daso3.core.spool", "Spool")?;
+    let cls = python!(py, "dasrust.core.spool", "Spool")?;
     let options = PyDict::new(py);
     if let Some(given) = kwargs {
         options.update(given.as_mapping())?;
@@ -1434,7 +1434,7 @@ pub fn spool<'py>(
     }
     if obj.is_instance(base_spool)? {
         return Err(PyTypeError::new_err(
-            "daso3.spool does not convert dascore spools.",
+            "dasrust.spool does not convert dascore spools.",
         ));
     }
     // another package's spool, as dascore's dispatch returns it

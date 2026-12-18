@@ -1,4 +1,4 @@
-"""Coordinates built through dascore and daso3 match at the boundary."""
+"""Coordinates built through dascore and dasrust match at the boundary."""
 
 import numpy as np
 import pytest

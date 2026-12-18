@@ -563,7 +563,7 @@ fn cached(cell: &OnceLock<Num>, compute: impl FnOnce() -> Result<Num>) -> Result
 pub fn opaque(dtype: &DType) -> Error {
     err!(
         NotImplemented,
-        "daso3 coordinates of dtype {} support values, indexing, equality and ids only.",
+        "dasrust coordinates of dtype {} support values, indexing, equality and ids only.",
         dtype.clone()
     )
 }

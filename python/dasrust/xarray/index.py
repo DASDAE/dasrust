@@ -1,8 +1,8 @@
 """
-dascore's lazy xarray index, serving daso3's coordinates.
+dascore's lazy xarray index, serving dasrust's coordinates.
 
-dascore's `CoordIndex` asks the coordinate it holds for labels; daso3's
-builds, compares and joins daso3's coordinates where dascore's builds its
+dascore's `CoordIndex` asks the coordinate it holds for labels; dasrust's
+builds, compares and joins dasrust's coordinates where dascore's builds its
 own. Importing this module imports xarray.
 """
 
@@ -12,8 +12,8 @@ import numpy as np
 from dascore import extensions
 from dascore.exceptions import CoordError
 
-from daso3 import _borrowed
-from daso3.core.coords import NumericCoord, concat_coords, get_coord
+from dasrust import _borrowed
+from dasrust.core.coords import NumericCoord, concat_coords, get_coord
 
 
 def is_servable(coord) -> bool:
@@ -27,7 +27,7 @@ def is_servable(coord) -> bool:
 def _twin(coord):
     """
     The dascore coordinate of the same labels, which dascore's lookups read,
-    as daso3's can not where daso3 holds the values only (float16, complex).
+    as dasrust's can not where dasrust holds the values only (float16, complex).
     """
     if not isinstance(coord, NumericCoord | extensions.NumericCoord):
         return extensions.CoordString(values=coord.values)
@@ -67,7 +67,7 @@ def _chained(coords):
 
 class CoordTransform(_borrowed.CoordTransform):
     """
-    dascore's positions-to-labels transform, over a daso3 coordinate.
+    dascore's positions-to-labels transform, over a dasrust coordinate.
 
     See <https://dascore.org/api/dascore/xarray/index/CoordTransform.html>.
     """
@@ -97,7 +97,7 @@ class CoordTransform(_borrowed.CoordTransform):
 
 class CoordIndex(_borrowed.CoordIndex):
     """
-    dascore's lazy xarray index, serving a daso3 coordinate.
+    dascore's lazy xarray index, serving a dasrust coordinate.
 
     See <https://dascore.org/api/dascore/xarray/index/CoordIndex.html>.
     """
@@ -119,7 +119,7 @@ class CoordIndex(_borrowed.CoordIndex):
 
     @classmethod
     def from_coord(cls, name, coord):
-        """Serve a range or segmented daso3 coordinate as ``name``."""
+        """Serve a range or segmented dasrust coordinate as ``name``."""
         assert is_servable(coord), f"{type(coord).__name__} is not servable"
         return cls(CoordTransform(name, coord))
 

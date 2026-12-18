@@ -1,4 +1,4 @@
-//! A daso3 array as an Arrow array, through the PyCapsule interface.
+//! A dasrust array as an Arrow array, through the PyCapsule interface.
 //!
 //! One axis is a primitive array; more are a fixed-shape tensor array
 //! (`arrow.fixed_shape_tensor`), a tensor of the other axes per sample of

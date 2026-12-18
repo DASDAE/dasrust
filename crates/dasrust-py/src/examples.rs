@@ -1,4 +1,4 @@
-//! dascore's examples, their patches converted to daso3's.
+//! dascore's examples, their patches converted to dasrust's.
 
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
@@ -7,7 +7,7 @@ use pyo3::types::{PyDict, PyTuple, PyType};
 use crate::patch::from_dascore;
 use crate::py::Maybe;
 
-/// A dascore patch or memory spool as daso3's, in a tuple too; anything
+/// A dascore patch or memory spool as dasrust's, in a tuple too; anything
 /// else as it is.
 fn converted<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
@@ -24,8 +24,8 @@ fn converted<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     Ok(value)
 }
 
-/// One of dascore's example functions, giving daso3 patches.
-#[pyclass(frozen, dict, module = "daso3.examples")]
+/// One of dascore's example functions, giving dasrust patches.
+#[pyclass(frozen, dict, module = "dasrust.examples")]
 pub struct Example {
     function: Py<PyAny>,
 }
@@ -49,7 +49,7 @@ impl Example {
 }
 
 /// `random_directory_spool(path=None, **kwargs)`, its files indexed by
-/// daso3 alone.
+/// dasrust alone.
 fn directory_example<'py>(
     py: Python<'py>,
     args: &Bound<'py, PyTuple>,
@@ -71,10 +71,10 @@ fn directory_example<'py>(
     let path = examples
         .getattr("spool_to_directory")?
         .call1((made, path))?;
-    python!(py, "daso3", "spool")?.call1((path,))
+    python!(py, "dasrust", "spool")?.call1((path,))
 }
 
-/// Load one of dascore's example patches, as a daso3 patch.
+/// Load one of dascore's example patches, as a dasrust patch.
 ///
 /// See <https://dascore.org/api/dascore/examples/get_example_patch.html>.
 #[pyfunction]
@@ -91,9 +91,9 @@ pub fn get_example_patch<'py>(
     from_dascore(&found.call(args, kwargs)?)
 }
 
-/// Load one of dascore's example spools, as a daso3 spool: a registry file
-/// or another existing path spooled by daso3, a memory spool's patches
-/// converted, and a directory example's files indexed by daso3.
+/// Load one of dascore's example spools, as a dasrust spool: a registry file
+/// or another existing path spooled by dasrust, a memory spool's patches
+/// converted, and a directory example's files indexed by dasrust.
 ///
 /// See <https://dascore.org/api/dascore/examples/get_example_spool.html>.
 #[pyfunction]
@@ -108,8 +108,8 @@ pub fn get_example_spool<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let name = example_name.or("random_das".into_pyobject(py)?.into_any());
     let examples = py.import("dascore.examples")?;
-    let spool = python!(py, "daso3", "spool")?;
-    let registry = python!(py, "daso3._borrowed", "get_registry_df")?
+    let spool = python!(py, "dasrust", "spool")?;
+    let registry = python!(py, "dasrust._borrowed", "get_registry_df")?
         .call0()?
         .get_item("name")?
         .getattr("values")?;
@@ -118,13 +118,13 @@ pub fn get_example_spool<'py>(
             .call0()?
             .getattr("downloader_cache_dir")?
             .str()?;
-        let path = python!(py, "daso3._borrowed", "_fetch_cached")?.call1((&name, cache))?;
-        let format = python!(py, "daso3", "get_format")?.call1((&path,))?;
+        let path = python!(py, "dasrust._borrowed", "_fetch_cached")?.call1((&name, cache))?;
+        let format = python!(py, "dasrust", "get_format")?.call1((&path,))?;
         if format.get_item(0)?.ne("DASDAE")? {
             return spool.call1((path,));
         }
         // a registry file's legacy pickles are trusted, its hash checked again
-        let fetched = python!(py, "daso3._borrowed", "get_fetcher")?
+        let fetched = python!(py, "dasrust._borrowed", "get_fetcher")?
             .call0()?
             .call_method1("fetch", (&name,))?;
         let path = python!(py, "pathlib", "Path")?.call1((fetched,))?;
@@ -132,7 +132,7 @@ pub fn get_example_spool<'py>(
         allow.set_item("allow_dasdae_format_unpickle", true)?;
         let context = python!(py, "dascore", "config_context")?.call((), Some(&allow))?;
         return crate::py::within(&context, |_| {
-            spool.call1((python!(py, "daso3", "read")?.call1((path,))?,))
+            spool.call1((python!(py, "dasrust", "read")?.call1((path,))?,))
         });
     }
     let spools = examples.getattr("EXAMPLE_SPOOLS")?;
@@ -152,7 +152,7 @@ pub fn get_example_spool<'py>(
     crate::io::read::converted(py, &function.call((), kwargs.as_ref())?)
 }
 
-/// The public names of dascore's examples other than the two daso3 defines.
+/// The public names of dascore's examples other than the two dasrust defines.
 const PUBLIC: [&str; 34] = [
     "EXAMPLE_INVENTORIES",
     "EXAMPLE_PATCHES",
@@ -190,12 +190,12 @@ const PUBLIC: [&str; 34] = [
     "write_tunnel_inventory",
 ];
 
-/// A public name of dascore's examples: a function gives daso3 patches,
+/// A public name of dascore's examples: a function gives dasrust patches,
 /// anything else is dascore's own. No other name is forwarded.
 #[pyfunction]
 pub fn example<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     if !PUBLIC.contains(&name) {
-        let msg = format!("module 'daso3.examples' has no attribute '{name}'");
+        let msg = format!("module 'dasrust.examples' has no attribute '{name}'");
         return Err(PyAttributeError::new_err(msg));
     }
     let found = py.import("dascore.examples")?.getattr(name)?;

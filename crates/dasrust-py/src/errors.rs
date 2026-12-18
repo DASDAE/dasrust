@@ -26,7 +26,7 @@ fn prefixes(py: Python<'_>) -> PyResult<&Bound<'_, PyTuple>> {
                 .map(|p| p.display().to_string());
             Ok(parent.unwrap_or(file))
         };
-        Ok::<_, PyErr>(PyTuple::new(py, [dir("daso3")?, dir("dascore")?])?.unbind())
+        Ok::<_, PyErr>(PyTuple::new(py, [dir("dasrust")?, dir("dascore")?])?.unbind())
     })?;
     Ok(tuple.bind(py))
 }
@@ -158,7 +158,7 @@ pub fn to_py_with<'py>(
         Kind::MissingPatch => dascore("MissingPatchError"),
         Kind::TimeOverflow => dascore("TimeOverflowError"),
         Kind::Chunk => dascore("ChunkError"),
-        Kind::NoOutput => match python!(py, "daso3._borrowed", "_NoOutputError")
+        Kind::NoOutput => match python!(py, "dasrust._borrowed", "_NoOutputError")
             .and_then(|class| class.call1((message,)))
         {
             Ok(exc) => PyErr::from_value(exc),
@@ -222,7 +222,7 @@ pub fn category(py: Python<'_>, category: Category) -> PyResult<Bound<'_, PyType
     Ok(class.cast_into::<PyType>()?)
 }
 
-/// Issue a warning from the first frame outside daso3 and dascore, its
+/// Issue a warning from the first frame outside dasrust and dascore, its
 /// message formatted with the call's own arguments.
 pub fn warn_with(py: Python<'_>, warning: &Warning, inputs: &[Bound<'_, PyAny>]) -> PyResult<()> {
     let message = format(py, &warning.template, &warning.args, None, inputs)?;
@@ -231,7 +231,7 @@ pub fn warn_with(py: Python<'_>, warning: &Warning, inputs: &[Bound<'_, PyAny>])
     PyErr::warn(py, &class, &message, user_level(py)?)
 }
 
-/// How many Python frames, from the innermost, lie inside daso3 and
+/// How many Python frames, from the innermost, lie inside dasrust and
 /// dascore, plus one: the stack level of the caller's frame.
 fn user_level(py: Python<'_>) -> PyResult<i32> {
     let prefixes: Vec<String> = prefixes(py)?.extract()?;

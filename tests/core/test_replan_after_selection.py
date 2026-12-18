@@ -1,4 +1,4 @@
-"""The fixes dascore dev took at 924c528b that daso3 follows, each against
+"""The fixes dascore dev took at 924c528b that dasrust follows, each against
 dascore: sample counts of negative values, big-endian time labels, a
 selection over a coordinate held in two kinds, and re-plans after a
 selection on another dimension; with the segment starts a plan places
@@ -20,7 +20,7 @@ def _shown(spool):
     contents = spool.get_contents()
     if "source_path" in contents:
         contents["source_path"] = contents["source_path"].map(
-            lambda x: re.sub(r"/(dascore|daso3)\d+/", "/<copy>/", x)
+            lambda x: re.sub(r"/(dascore|dasrust)\d+/", "/<copy>/", x)
         )
     return len(spool), contents, list(spool)
 

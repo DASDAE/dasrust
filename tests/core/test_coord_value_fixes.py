@@ -26,7 +26,7 @@ class TestCoords:
             labels = np.array([2**63 + 2, 2**63 + 4, 2**63 + 6], dtype="uint64")
             coord = dc.get_coord(data=labels)
             value = np.uint64(2**63 + 4)
-            # the values: dascore keeps such labels stored, daso3 on a grid
+            # the values: dascore keeps such labels stored, dasrust on a grid
             return coord.select((value, value))[0].values, coord.get_next_index(value)
 
         both(found)

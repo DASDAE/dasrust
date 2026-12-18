@@ -20,7 +20,7 @@ from dascore.transform.stalta import Stalta
 from scipy.ndimage import uniform_filter1d
 from scipy.signal import hilbert
 
-import daso3
+import dasrust
 from test_kernels import VIEWS, computed
 
 
@@ -81,7 +81,7 @@ def whitening_bound(patch, kwargs):
 
 
 def raised(call, theirs, ours):
-    """Whether dascore refused `call`; if so, daso3 refused it alike."""
+    """Whether dascore refused `call`; if so, dasrust refused it alike."""
     try:
         call(theirs)
     except Exception as error:
@@ -112,7 +112,7 @@ class TestWhiten:
     def test_within_bound(self, name, dtype, view):
         """The values, dtype and shape dascore gives, run by the engine."""
         shape, kwargs = VIEWS[view], WHITEN[name]
-        theirs, ours = shape(record(dascore, dtype)), shape(record(daso3, dtype))
+        theirs, ours = shape(record(dascore, dtype)), shape(record(dasrust, dtype))
         call = lambda p: p.whiten(**kwargs)  # noqa: E731
         if raised(call, theirs, ours):
             return
@@ -124,7 +124,7 @@ class TestWhiten:
     def test_along_distance(self):
         """Whitened along the axis not innermost in memory."""
         kwargs = {"distance": None, "smooth_size": 0.02}
-        theirs, ours = record(dascore, "float64", 64), record(daso3, "float64", 64)
+        theirs, ours = record(dascore, "float64", 64), record(dasrust, "float64", 64)
         call = lambda p: p.whiten(**kwargs)  # noqa: E731
         got, ran = computed(call, ours)
         assert ran
@@ -136,7 +136,7 @@ class TestWhiten:
         data[2, 40] = np.nan
         call = lambda p: p.whiten(smooth_size=5.0)  # noqa: E731
         expected = call(record(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, record(daso3, "float64").new(data=data))
+        got, ran = computed(call, record(dasrust, "float64").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -148,13 +148,13 @@ class TestWhiten:
         with pytest.warns(RuntimeWarning):
             expected = call(theirs).data
         with pytest.warns(RuntimeWarning):
-            got, ran = computed(call, record(daso3, "float64", 4, 200).new(data=data))
+            got, ran = computed(call, record(dasrust, "float64", 4, 200).new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
     def test_spectrum_is_numpys(self):
         """A patch transformed already whitens its spectrum through numpy."""
-        spectrum = record(daso3, "float64").dft("time", real=True)
+        spectrum = record(dasrust, "float64").dft("time", real=True)
         call = lambda p: p.whiten(smooth_size=5.0)  # noqa: E731
         expected = call(spectrum).data
         got, ran = computed(call, spectrum)
@@ -181,7 +181,7 @@ class TestCorrelate:
     def test_within_bound(self, name, dtype, view):
         """The values, dtype and shape dascore gives, run by the engine."""
         shape, call = VIEWS[view], CORRELATE[name]
-        theirs, ours = shape(record(dascore, dtype)), shape(record(daso3, dtype))
+        theirs, ours = shape(record(dascore, dtype)), shape(record(dasrust, dtype))
         if raised(call, theirs, ours):
             return
         expected = call(theirs)
@@ -207,7 +207,7 @@ class TestCorrelate:
         data[2, 40] = np.nan
         call = CORRELATE["one"]
         expected = call(record(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, record(daso3, "float64").new(data=data))
+        got, ran = computed(call, record(dasrust, "float64").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -219,7 +219,7 @@ class TestCorrelate:
             return patch.correlate(other=other, lag_dim="time")
 
         expected = call(record(dascore, "float64")).data
-        got, ran = computed(call, record(daso3, "float64"))
+        got, ran = computed(call, record(dasrust, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -246,7 +246,7 @@ class TestSlopeFilter:
         """
         shape, call = VIEWS[view], SLOPES[name]
         theirs = shape(record(dascore, dtype, 40))
-        ours = shape(record(daso3, dtype, 40))
+        ours = shape(record(dasrust, dtype, 40))
         if raised(call, theirs, ours):
             return
         expected = np.asarray(call(theirs).data)
@@ -262,7 +262,7 @@ class TestSlopeFilter:
         data[2, 40] = np.nan
         call = SLOPES["pass"]
         expected = call(record(dascore, "float64", 40).new(data=data)).data
-        got, ran = computed(call, record(daso3, "float64", 40).new(data=data))
+        got, ran = computed(call, record(dasrust, "float64", 40).new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -305,7 +305,7 @@ class TestDescriptors:
     def test_exact(self, name, dtype, form, view):
         """The values, dtype and shape dascore gives, run by the engine."""
         call = EXACT_DESCRIPTORS[name]
-        theirs, ours = spectrum(dascore, dtype, form), spectrum(daso3, dtype, form)
+        theirs, ours = spectrum(dascore, dtype, form), spectrum(dasrust, dtype, form)
         theirs, ours = _viewed(theirs, view), _viewed(ours, view)
         expected = np.asarray(call(theirs).data)
         got, ran = computed(call, ours)
@@ -325,7 +325,7 @@ class TestDescriptors:
         vector loops round their own way.
         """
         call = BOUNDED_DESCRIPTORS[name]
-        theirs, ours = spectrum(dascore, dtype, form), spectrum(daso3, dtype, form)
+        theirs, ours = spectrum(dascore, dtype, form), spectrum(dasrust, dtype, form)
         expected = np.asarray(call(theirs).data)
         got, ran = computed(call, ours)
         assert ran == (form != "fft" or dtype == "float64" or name == "kurtosis")
@@ -337,7 +337,7 @@ class TestDescriptors:
         """A two-sided spectrum's symmetry check (and refusal) is dascore's."""
         call = EXACT_DESCRIPTORS["centroid"]
         theirs = spectrum(dascore, "float64", "two_sided")
-        ours = spectrum(daso3, "float64", "two_sided")
+        ours = spectrum(dasrust, "float64", "two_sided")
         expected = np.asarray(call(theirs).data)
         got, ran = computed(call, ours)
         assert not ran
@@ -347,7 +347,7 @@ class TestDescriptors:
         """Negative frequencies dropped: the kept bins, bit for bit."""
         call = lambda p: p.spectral_centroid(negative_frequencies="drop")  # noqa: E731
         theirs = spectrum(dascore, "float64", "two_sided")
-        ours = spectrum(daso3, "float64", "two_sided")
+        ours = spectrum(dasrust, "float64", "two_sided")
         expected = np.asarray(call(theirs).data)
         got, ran = computed(call, ours)
         assert ran
@@ -381,7 +381,7 @@ class TestFbe:
     def test_within_bound(self, name, dtype, view):
         """The values, dtype and shape dascore gives, NaN where dascore's are."""
         shape, kwargs = VIEWS[view], FBE[name]
-        theirs, ours = shape(record(dascore, dtype)), shape(record(daso3, dtype))
+        theirs, ours = shape(record(dascore, dtype)), shape(record(dasrust, dtype))
         call = lambda p: p.fbe(**kwargs)  # noqa: E731
         if raised(call, theirs, ours):
             return
@@ -425,7 +425,7 @@ class TestPhaseWeightedStack:
     def test_within_bound(self, name, dtype, view):
         """The values, dtype and shape dascore gives."""
         shape, kwargs = VIEWS[view], PWS[name]
-        theirs, ours = shape(record(dascore, dtype)), shape(record(daso3, dtype))
+        theirs, ours = shape(record(dascore, dtype)), shape(record(dasrust, dtype))
         call = lambda p: p.phase_weighted_stack(**kwargs)  # noqa: E731
         if raised(call, theirs, ours):
             return
@@ -477,7 +477,7 @@ class TestStalta:
         shape, call = VIEWS[view], STALTA[name]
         # one trace rolls through pandas
         make = lambda dc: shape(record(dc, dtype, rows))  # noqa: E731
-        theirs, ours = make(dascore), make(daso3)
+        theirs, ours = make(dascore), make(dasrust)
         if energy:  # an envelope's square, as detection runs it
             squared = (p.new(data=np.asarray(p.data) ** 2) for p in (theirs, ours))
             theirs, ours = squared
@@ -518,7 +518,7 @@ class TestKurtosis:
     def test_matches(self, name, dtype, view):
         """The values, dtype, shape and strides dascore gives."""
         shape, call = VIEWS[view], KURTOSIS[name]
-        theirs, ours = shape(record(dascore, dtype)), shape(record(daso3, dtype))
+        theirs, ours = shape(record(dascore, dtype)), shape(record(dasrust, dtype))
         if raised(call, theirs, ours):
             return
         expected = np.asarray(call(theirs).data)
@@ -534,7 +534,7 @@ class TestKurtosis:
         data[1] = 3.0
         call = KURTOSIS["recursive"]
         expected = call(record(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, record(daso3, "float64").new(data=data))
+        got, ran = computed(call, record(dasrust, "float64").new(data=data))
         assert ran
         np.testing.assert_array_equal(got, expected)
 
@@ -549,7 +549,7 @@ def plain(dc, data, dims=("distance", "time"), step=0.004):
 
 
 def numpys(call, data, **kwargs):
-    """`call` of `data` is numpy's on the daso3 backend: the engine
+    """`call` of `data` is numpy's on the dasrust backend: the engine
     declines it, and the values and warnings are dascore's.
     """
     with warnings.catch_warnings(record=True) as theirs:
@@ -557,7 +557,7 @@ def numpys(call, data, **kwargs):
         expected = np.asarray(call(plain(dascore, data, **kwargs)).data)
     with warnings.catch_warnings(record=True) as ours:
         warnings.simplefilter("always")
-        got, ran = computed(call, plain(daso3, data, **kwargs))
+        got, ran = computed(call, plain(dasrust, data, **kwargs))
     assert not ran
     assert [type(w.message) for w in ours] == [type(w.message) for w in theirs]
     assert got.dtype == expected.dtype
@@ -573,7 +573,7 @@ class TestReview:
         call = lambda p: p.phase_weighted_stack("distance")  # noqa: E731
         dims = ("time", "distance")
         expected = np.asarray(call(plain(dascore, data, dims=dims)).data)
-        got, ran = computed(call, plain(daso3, data, dims=dims))
+        got, ran = computed(call, plain(dasrust, data, dims=dims))
         assert ran
         np.testing.assert_allclose(got, expected, rtol=8 * eps("float32"))
 
@@ -583,7 +583,7 @@ class TestReview:
         data[:, 5000] = 0.1
         call = lambda p: p.correlate(distance=0, samples=True, normalize=True)  # noqa: E731
         expected = np.asarray(call(plain(dascore, data)).data)
-        got, ran = computed(call, plain(daso3, data))
+        got, ran = computed(call, plain(dasrust, data))
         assert ran
         m = expected.shape[1]
         within(got, expected, 4 * eps("float64") * np.log2(m) + 0 * expected)
@@ -614,7 +614,7 @@ class TestReview:
             expected = np.asarray(call(spectrum(dascore)).data)
         with warnings.catch_warnings(record=True) as ours:
             warnings.simplefilter("always")
-            got, ran = computed(call, spectrum(daso3))
+            got, ran = computed(call, spectrum(dasrust))
         assert not ran and len(ours) == len(theirs) > 0
         np.testing.assert_array_equal(got, expected)
 

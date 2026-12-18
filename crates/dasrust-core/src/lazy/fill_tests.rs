@@ -254,7 +254,7 @@ fn coalescing_reads_abutting_windows_once() {
 
 #[test]
 fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
-    let dir = std::env::temp_dir().join(format!("daso3-lazy-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("dasrust-lazy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("changed.bin");
     std::fs::write(&path, b"one").unwrap();
@@ -304,7 +304,7 @@ fn a_changed_file_refuses_a_patch_and_rereads_a_row() {
 fn each_source_of_a_file_is_checked_against_it() {
     // Two sources of one file, one stating its stat now and one an earlier
     // one: the patch the earlier one belongs to refuses, in either order.
-    let dir = std::env::temp_dir().join(format!("daso3-two-stats-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("dasrust-two-stats-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("two.bin");
     std::fs::write(&path, b"one").unwrap();

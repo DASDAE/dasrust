@@ -60,7 +60,7 @@ pub fn typed_value(value: &Bound<'_, PyAny>) -> PyResult<Option<Typed>> {
         let x: f64 = value.extract()?;
         return Ok((!x.is_nan()).then(|| Typed::plain(Kind::Num, Value::Num(x))));
     }
-    if python!(py, "daso3._borrowed", "_is_missing")?
+    if python!(py, "dasrust._borrowed", "_is_missing")?
         .call1((value,))?
         .is_truthy()?
     {

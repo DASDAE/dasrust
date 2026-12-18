@@ -147,7 +147,7 @@ fn blocks(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("default", PyTuple::empty(py))?;
         python!(py, "contextvars", "ContextVar")?
-            .call(("daso3_blocks",), Some(&kwargs))
+            .call(("dasrust_blocks",), Some(&kwargs))
             .map(Bound::unbind)
     })
     .map(|v| v.bind(py))

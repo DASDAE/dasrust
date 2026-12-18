@@ -1,4 +1,4 @@
-//! What daso3's `Patch` adds to dascore's: data read once when asked for,
+//! What dasrust's `Patch` adds to dascore's: data read once when asked for,
 //! and the methods whose kernels are given lazy data unread, so the
 //! windows, transposes and squeezes they take compose on the recipe.
 
@@ -76,7 +76,7 @@ pub fn patch_load<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
         .call1((patch,))
 }
 
-/// Return this patch's metadata, without its data, as daso3's PatchMeta.
+/// Return this patch's metadata, without its data, as dasrust's PatchMeta.
 /// A lazy backend's patch whose engine array is read when an operation
 /// asks runs the kernels of the backend it computes on, as dascore's lazy
 /// patch does when an operation reads it into memory.
@@ -94,7 +94,7 @@ pub fn patch_drop_data<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, Py
     ] {
         kwargs.set_item(key, patch.getattr(name)?)?;
     }
-    let out = python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
+    let out = python!(py, "dasrust.core.patch", "PatchMeta")?.call((), Some(&kwargs))?;
     out.setattr(
         pyo3::intern!(py, "_kernel_key"),
         patch.getattr(pyo3::intern!(py, "_kernel_key"))?,
@@ -139,7 +139,7 @@ pub fn patch_reattach<'py>(
 /// of length 1 it takes compose on the recipe; anything else reads them.
 /// Only the operation's own kernel is handed them: one registered for numpy
 /// in its place gets the array read.
-#[pyclass(frozen, dict, module = "daso3.core")]
+#[pyclass(frozen, dict, module = "dasrust.core")]
 pub struct Lazily {
     method: Py<PyAny>,
     operation: Py<PyAny>,
@@ -200,23 +200,23 @@ impl Lazily {
     }
 }
 
-/// The daso3 patch of a dascore one: its data, attrs, source and identity
+/// The dasrust patch of a dascore one: its data, attrs, source and identity
 /// as they are, so a spool keys it as dascore's keys the patch given.
 #[pyfunction]
 pub fn from_dascore<'py>(patch: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let out = python!(patch.py(), "daso3.core.patch", "Patch")?.call1((patch,))?;
+    let out = python!(patch.py(), "dasrust.core.patch", "Patch")?.call1((patch,))?;
     for name in ["_source", "_instance_id"] {
         out.setattr(name, patch.getattr(name)?)?;
     }
     Ok(out)
 }
 
-/// A daso3 patch made inside an operation's body, which leaves its ids
+/// A dasrust patch made inside an operation's body, which leaves its ids
 /// alone (`operation_context`).
 pub fn new_patch<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
     let py = kwargs.py();
     let context = python!(py, "dascore.extensions", "operation_context")?.call0()?;
     crate::py::within(&context, |_| {
-        python!(py, "daso3.core.patch", "Patch")?.call((), Some(kwargs))
+        python!(py, "dasrust.core.patch", "Patch")?.call((), Some(kwargs))
     })
 }

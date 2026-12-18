@@ -1,4 +1,4 @@
-"""daso3's Spool: Python orchestration over the engine's spool state."""
+"""dasrust's Spool: Python orchestration over the engine's spool state."""
 
 from inspect import signature
 
@@ -7,8 +7,8 @@ from dascore import Spool as _Spool
 from dascore.extensions import get_backend
 from dascore.io import SpoolNameSpace
 
-from daso3 import _borrowed, _engine
-from daso3._borrowed import (
+from dasrust import _borrowed, _engine
+from dasrust._borrowed import (
     NamespaceOwner,
     NodeRepr,
     normalize_enrich_kwargs,
@@ -31,7 +31,7 @@ _DISPLAY = (
 
 
 class Spool(NodeRepr, NamespaceOwner, BaseSpool):
-    """A container of patches, as dascore's `Spool` is, run by daso3's engine.
+    """A container of patches, as dascore's `Spool` is, run by dasrust's engine.
 
     See <https://dascore.org/api/dascore/core/spool/Spool.html>.
     """
@@ -41,7 +41,7 @@ class Spool(NodeRepr, NamespaceOwner, BaseSpool):
     locals().update({name: vars(_Spool)[name] for name in _DISPLAY})
     __hash__ = None
     _namespace_entry_point_group = SpoolNameSpace.entry_point_group
-    _backend = get_backend("lazy[daso3]")
+    _backend = get_backend("lazy[dasrust]")
     _inventory = None
     _enrich_kwargs = None
     _on_unresolved = "warn"

@@ -48,7 +48,7 @@ pub fn dtype<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny
 /// Text labels as dascore normalizes them, unicode.
 pub fn text<'py>(values: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = values.py();
-    let coerce = python!(py, "daso3._borrowed", "_coerce_text_array")?;
+    let coerce = python!(py, "dasrust._borrowed", "_coerce_text_array")?;
     coerce
         .call1((values,))
         .map_err(|e| match e.is_instance_of::<PyValueError>(py) {
@@ -82,7 +82,7 @@ pub fn labels<'py>(
     if !array || (unsnapped && zero_d) {
         data = np.getattr("atleast_1d")?.call1((&data,))?;
     }
-    let coercible = python!(py, "daso3._borrowed", "_is_text_coercible_array")?;
+    let coercible = python!(py, "dasrust._borrowed", "_is_text_coercible_array")?;
     if coercible.call1((&data,))?.is_truthy()? {
         return text(&data);
     }
@@ -97,7 +97,7 @@ pub fn compatible<'py>(
     if value.is_none() {
         return Ok(value.clone());
     }
-    python!(value.py(), "daso3._borrowed", "get_compatible_values")?
+    python!(value.py(), "dasrust._borrowed", "get_compatible_values")?
         .call1((value, coord.getattr("dtype")?))
 }
 
@@ -168,7 +168,7 @@ pub fn bound<'py>(
     if relative {
         // a numpy duration meets labels in years or months as it is
         let dtype = coord.getattr("dtype")?;
-        let kept = python!(py, "daso3._borrowed", "_calendar_time")?
+        let kept = python!(py, "dasrust._borrowed", "_calendar_time")?
             .call1((&value, &dtype, "m"))?
             .is_truthy()?;
         if time_like(&dtype)? && !kept {
@@ -176,7 +176,8 @@ pub fn bound<'py>(
         }
         return Ok(value);
     }
-    python!(py, "daso3._borrowed", "get_compatible_values")?.call1((value, coord.getattr("dtype")?))
+    python!(py, "dasrust._borrowed", "get_compatible_values")?
+        .call1((value, coord.getattr("dtype")?))
 }
 
 /// A select argument as the engine reads it: an array (values in the
@@ -207,10 +208,10 @@ pub fn selection<'py>(
             .call1((coord.getattr("values")?, values));
     }
     if samples && !blank {
-        python!(py, "daso3._borrowed", "_validate_sample_values")?.call1((args,))?;
+        python!(py, "dasrust._borrowed", "_validate_sample_values")?.call1((args,))?;
         return crate::helpers::to_slice(args);
     }
-    let pair = python!(py, "daso3._borrowed", "sanitize_range_param")?.call1((args,))?;
+    let pair = python!(py, "dasrust._borrowed", "sanitize_range_param")?.call1((args,))?;
     let read = relative && !blank;
     let ends = [
         bound(coord, &pair.get_item(0)?, read)?,
@@ -265,7 +266,7 @@ pub fn reduced<'py>(
     let func = if dim_reduce.is_callable() {
         Some(dim_reduce.clone())
     } else {
-        python!(py, "daso3._borrowed", "_AGG_FUNCS")?
+        python!(py, "dasrust._borrowed", "_AGG_FUNCS")?
             .call_method1("get", (dim_reduce,))
             .ok()
             .filter(|f| !f.is_none())
@@ -276,7 +277,7 @@ pub fn reduced<'py>(
     };
     let values = coord.getattr("values")?;
     let out = if time_like(&values)? {
-        python!(py, "daso3._borrowed", "_reduce_time_like")?.call1((func, values))?
+        python!(py, "dasrust._borrowed", "_reduce_time_like")?.call1((func, values))?
     } else {
         func.call1((values,))?
     };

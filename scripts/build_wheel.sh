@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build daso3's Linux wheels and its sdist into dist/ (or $1); nothing is
+# Build dasrust's Linux wheels and its sdist into dist/ (or $1); nothing is
 # uploaded or tagged. zig links them against glibc 2.28, so they install on
 # manylinux_2_28 and later, and cross-compiles the aarch64 wheel:
 #   - cp313-abi3, x86_64 and aarch64: one wheel for CPython 3.13 and later;

@@ -217,7 +217,7 @@ pub fn get_format<'py>(
     if !switch::enabled(py)? {
         return dascore(&path);
     }
-    let path = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((&path,))?;
+    let path = python!(py, "dasrust._borrowed", "resolve_example_uri")?.call1((&path,))?;
     let Some(local) = local_file(&path)? else {
         return dascore(&path);
     };

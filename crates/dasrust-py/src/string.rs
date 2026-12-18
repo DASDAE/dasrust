@@ -1,4 +1,4 @@
-//! The string coordinate, `daso3.core.CoordString`, with dascore's API.
+//! The string coordinate, `dasrust.core.CoordString`, with dascore's API.
 
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ use crate::view;
 
 /// A coordinate of text labels. See
 /// <https://dascore.org/api/dascore/core/coords/CoordString.html>.
-#[pyclass(frozen, weakref, name = "CoordString", module = "daso3.core")]
+#[pyclass(frozen, weakref, name = "CoordString", module = "dasrust.core")]
 pub struct StringCoord {
     pub inner: Arc<Engine>,
     twin: Twin,
@@ -77,7 +77,7 @@ impl StringCoord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            python!(slf.py(), "dasrust._borrowed", "_CoordModel")?,
             name,
             args,
             kwargs,
@@ -257,7 +257,7 @@ impl StringCoord {
             let msg = format!("'CoordString' object has no attribute '{name}'");
             return Err(PyAttributeError::new_err(msg));
         }
-        let method = python!(py, "daso3._borrowed", "_CoordModel")?.getattr(name)?;
+        let method = python!(py, "dasrust._borrowed", "_CoordModel")?.getattr(name)?;
         python!(py, "types", "MethodType")?.call1((method, slf))
     }
 
@@ -731,7 +731,7 @@ impl StringCoord {
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
-        let rebuild = py.import("daso3._engine")?.getattr("string_coord")?;
+        let rebuild = py.import("dasrust._engine")?.getattr("string_coord")?;
         Ok((rebuild, PyTuple::new(py, [slf.get().values(py)?])?))
     }
 

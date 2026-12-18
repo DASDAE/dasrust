@@ -15,19 +15,19 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// One engine buffer, kept alive as the base of the arrays viewing it.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct Bytes {
     _held: Buffer,
 }
 
 /// Whether an object holds bytes the engine owns, which nothing writes: an
-/// engine buffer, or a daso3 array.
+/// engine buffer, or a dasrust array.
 pub fn engine_owned(owner: &Bound<'_, PyAny>) -> bool {
     owner.is_instance_of::<Bytes>() || owner.is_instance_of::<crate::array::Array>()
 }
 
 /// Whether an array's bytes are the engine's own: read-only numpy arrays
-/// down to an engine buffer (a view numpy cannot make writable). A daso3
+/// down to an engine buffer (a view numpy cannot make writable). A dasrust
 /// array is no proof: its bytes may be a caller's (`Array::of_numpy`).
 pub fn of_engine(array: &Bound<'_, PyAny>) -> PyResult<bool> {
     let mut base = array.getattr("base")?;

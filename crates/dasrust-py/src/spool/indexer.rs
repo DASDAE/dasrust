@@ -1,5 +1,5 @@
 //! `Spool.indexer`: what keeps a directory spool's index current, over
-//! daso3's index.
+//! dasrust's index.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use crate::py::Maybe;
 /// files are, the decode it reads them under, and its update.
 ///
 /// dascore's counterpart is `dascore.io._index.indexer.DBDirectoryIndexer`.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct DirectoryIndexer {
     dir: Arc<Directory>,
 }

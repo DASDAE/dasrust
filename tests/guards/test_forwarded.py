@@ -9,10 +9,10 @@ from types import ModuleType
 import dascore
 import pytest
 
-import daso3
-from daso3 import _borrowed
+import dasrust
+from dasrust import _borrowed
 
-NAMESPACES = {"top": (daso3, dascore), "io": (daso3.io, dascore.io)}
+NAMESPACES = {"top": (dasrust, dascore), "io": (dasrust.io, dascore.io)}
 
 
 def _listed(filename):
@@ -46,7 +46,7 @@ class TestForwarded:
 
     @pytest.mark.parametrize("space", sorted(NAMESPACES))
     def test_listed_names_are_dascores(self, space):
-        """Forwarded members keep identity; own ones are daso3's."""
+        """Forwarded members keep identity; own ones are dasrust's."""
         ours, theirs = NAMESPACES[space]
         for name, entry in _borrowed.TABLE["forward"][space].items():
             assert entry["kind"] in {"own", "pure", "producer"}
@@ -60,7 +60,7 @@ class TestForwarded:
 
     def test_missing_own_name_is_caught(self, monkeypatch):
         """Losing an implementation must not silently forward a foreign producer."""
-        monkeypatch.delattr(daso3, "read")
+        monkeypatch.delattr(dasrust, "read")
         with pytest.raises(AssertionError):
             self.test_listed_names_are_dascores("top")
 
@@ -74,20 +74,20 @@ class TestForwarded:
         assert _borrowed.TABLE["forward"].keys() == NAMESPACES.keys()
 
     def test_public_spellings_resolve(self):
-        """Each frozen name is reached from daso3 as from dascore."""
+        """Each frozen name is reached from dasrust as from dascore."""
         missing = []
         for path in sorted({_spelling(name) for name in FROZEN}):
             try:
-                functools.reduce(getattr, path, daso3)
+                functools.reduce(getattr, path, dasrust)
             except AttributeError:
                 missing.append(".".join(path))
         assert not missing, missing
 
-    def test_swap_answers_only_what_daso3_does_not(self):
-        """Each name the swap plugin answers is dascore's and not daso3's."""
+    def test_swap_answers_only_what_dasrust_does_not(self):
+        """Each name the swap plugin answers is dascore's and not dasrust's."""
         pytest.importorskip("xarray")
-        path = Path(__file__).parents[1] / "swap" / "daso3_swap.py"
-        spec = importlib.util.spec_from_file_location("daso3_swap_listed", path)
+        path = Path(__file__).parents[1] / "swap" / "dasrust_swap.py"
+        spec = importlib.util.spec_from_file_location("dasrust_swap_listed", path)
         plugin = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(plugin)
         for (*_, names), (module, _, forward) in zip(
@@ -101,6 +101,6 @@ class TestForwarded:
     def test_private_and_unlisted_modules_are_hidden(self):
         """Previously open-ended forwarding cannot expose a new private name."""
         for name in ("_missing", "__last_version__", "compat_unlisted"):
-            with pytest.raises(AttributeError, match="module 'daso3'"):
-                getattr(daso3, name)
-            assert name not in dir(daso3)
+            with pytest.raises(AttributeError, match="module 'dasrust'"):
+                getattr(dasrust, name)
+            assert name not in dir(dasrust)

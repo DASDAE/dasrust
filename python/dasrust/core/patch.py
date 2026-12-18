@@ -1,20 +1,20 @@
 """
-daso3's Patch and PatchMeta: dascore's, holding daso3's coordinate manager.
+dasrust's Patch and PatchMeta: dascore's, holding dasrust's coordinate manager.
 
 dascore builds a patch's manager, and an operation's coordinates, with the
-patch class's provider, which is daso3's (`dascore.core.provider`). Data
-may be unread, of `lazy[daso3]`: windows compose and steps chain on them.
+patch class's provider, which is dasrust's (`dascore.core.provider`). Data
+may be unread, of `lazy[dasrust]`: windows compose and steps chain on them.
 """
 
 import dascore
 from dascore.extensions import Provider
 
-from daso3 import _engine
+from dasrust import _engine
 
 
 class PatchMeta(dascore.PatchMeta):
     """
-    dascore's PatchMeta, holding a daso3 coordinate manager.
+    dascore's PatchMeta, holding a dasrust coordinate manager.
 
     See <https://dascore.org/api/dascore/core/patch_meta/PatchMeta.html>.
     """
@@ -26,7 +26,7 @@ class PatchMeta(dascore.PatchMeta):
 
 class Patch(dascore.Patch, PatchMeta):
     """
-    dascore's Patch, holding a daso3 coordinate manager and maybe lazy data.
+    dascore's Patch, holding a dasrust coordinate manager and maybe lazy data.
 
     See <https://dascore.org/api/dascore/core/patch/Patch.html>.
     """

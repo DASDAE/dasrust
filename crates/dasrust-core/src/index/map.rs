@@ -20,7 +20,7 @@ pub fn location(dir: &Path, root: &[u8], index: Option<&[u8]>) -> Result<Option<
 }
 
 fn stored_location(dir: &Path, root: &[u8], index: Option<&[u8]>) -> Result<Option<Vec<u8>>> {
-    let path = dir.join(".daso3_index_map.sqlite3");
+    let path = dir.join(".dasrust_index_map.sqlite3");
     if index.is_none() && !path.exists() {
         return Ok(None);
     }
@@ -50,7 +50,7 @@ fn stored_location(dir: &Path, root: &[u8], index: Option<&[u8]>) -> Result<Opti
 /// A stable hidden filename for roots that cannot contain their index.
 pub fn fallback(dir: &Path, root: &[u8]) -> PathBuf {
     dir.join(format!(
-        ".daso3_index_{:x}.sqlite3",
+        ".dasrust_index_{:x}.sqlite3",
         Blake2b512::digest(root)
     ))
 }
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn cache_misses_and_replacements() {
         let dir = crate::tempdir::Dir::new("map");
-        let path = dir.path().join(".daso3_index_map.sqlite3");
+        let path = dir.path().join(".dasrust_index_map.sqlite3");
         assert_eq!(location(dir.path(), b"root", None).unwrap(), None);
         for bytes in [b"".as_slice(), b"not sqlite"] {
             std::fs::write(&path, bytes).unwrap();
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(location(dir.path(), b"other", None).unwrap(), None);
         assert_eq!(
             fallback(dir.path(), b"root").file_name().unwrap(),
-            ".daso3_index_da23f3a4e096b0816ec2070050eac6cd9243240dad0b5cde6573e41d6852939ac5468aa9d81b5fbe156feb231a069f5afe8a5146630abc7807b1e0dcdaeb049a.sqlite3"
+            ".dasrust_index_da23f3a4e096b0816ec2070050eac6cd9243240dad0b5cde6573e41d6852939ac5468aa9d81b5fbe156feb231a069f5afe8a5146630abc7807b1e0dcdaeb049a.sqlite3"
         );
         assert_ne!(
             fallback(dir.path(), b"root"),

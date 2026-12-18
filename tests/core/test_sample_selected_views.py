@@ -1,6 +1,6 @@
 """
-Boundary tests for the last dascore-suite bugs with daso3 in dascore's place
-(H1e): each compares daso3 with dascore at the pin.
+Boundary tests for the last dascore-suite bugs with dasrust in dascore's place
+(H1e): each compares dasrust with dascore at the pin.
 """
 
 import warnings

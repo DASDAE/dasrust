@@ -302,7 +302,7 @@ fn numbers_on_times(py: Python<'_>, lo: Option<f64>, hi: Option<f64>) -> PyResul
 /// A stored unit as dascore normalizes one, None where it states none.
 fn stated(py: Python<'_>, units: Option<&str>) -> PyResult<Option<String>> {
     match units {
-        Some(u) => python!(py, "daso3._borrowed", "stated_units")?
+        Some(u) => python!(py, "dasrust._borrowed", "stated_units")?
             .call1((u,))?
             .extract(),
         None => Ok(None),
@@ -439,7 +439,7 @@ fn coord_range(
         times: None,
     };
     // the load reads the range per row unit as dascore's canonical form
-    let canonical = python!(py, "daso3._borrowed", "_canonical_range")?.call1((&value,))?;
+    let canonical = python!(py, "dasrust._borrowed", "_canonical_range")?.call1((&value,))?;
     let replay = if canonical.is_none() {
         candidacy.clone()
     } else {
@@ -564,7 +564,7 @@ fn selected<'py>(
     }
     let known = (names.attr_set(py)?, names.coord_set(py)?);
     let (q, call): (Bound<'_, PyAny>, Bound<'_, PyDict>) =
-        python!(py, "daso3.core._selection", "resolved")?
+        python!(py, "dasrust.core._selection", "resolved")?
             .call1((known, (_attrs, _coords), &kwargs))?
             .extract()?;
     let attrs = q.getattr("attrs")?.cast_into::<PyDict>()?;
@@ -676,7 +676,7 @@ fn selected<'py>(
                 .iter()
                 .any(|c| *c.name == *name && &*c.kind == "num");
             let canonical = if numeric {
-                python!(py, "daso3._borrowed", "_canonical_range")?.call1((&v,))?
+                python!(py, "dasrust._borrowed", "_canonical_range")?.call1((&v,))?
             } else {
                 none(py)
             };

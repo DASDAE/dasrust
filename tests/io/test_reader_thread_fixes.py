@@ -18,9 +18,9 @@ from dascore.io.optodas.core import OptoDASPatchAttrs
 from dascore.proc.basic import Abs
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 
 DASHDF5_GROUPS = ("channel", "das", "t", "trace", "x", "y", "z")
 
@@ -61,7 +61,7 @@ class TestDetect:
         path = fetch("silixa_h5_1.hdf5")
         calls = _interrupting(monkeypatch, io_utils, "convert_units")
         with pytest.raises(KeyboardInterrupt):
-            daso3.read(path)
+            dasrust.read(path)
         assert len(calls) == 1
 
     def test_a_validation_warning_the_caller_ignores(self, monkeypatch):
@@ -128,7 +128,7 @@ class TestReaders:
         path = tmp_path / "big.h5"
         dascore.write(patch, path, "DASDAE")
         dtypes = [
-            str(dc.read(path)[0].get_coord("time").dtype) for dc in (dascore, daso3)
+            str(dc.read(path)[0].get_coord("time").dtype) for dc in (dascore, dasrust)
         ]
         assert dtypes == [dtype, dtype]
         both(lambda dc: dc.read(path))
@@ -164,7 +164,7 @@ class TestThreads:
         (threads B1).
         """
         path = fetch("opto_das_1.hdf5")
-        daso3.scan(path)
+        dasrust.scan(path)
         original = OptoDASPatchAttrs.from_dict.__func__
         handler = warnings._showwarnmsg_impl
         main, other, done = threading.Event(), threading.Event(), threading.Event()
@@ -182,11 +182,11 @@ class TestThreads:
 
         def worker():
             assert main.wait(5)
-            daso3.scan(path)
+            dasrust.scan(path)
 
         thread = threading.Thread(target=worker)
         thread.start()
-        daso3.scan(path)
+        dasrust.scan(path)
         done.set()
         thread.join(10)
         assert warnings._showwarnmsg_impl is handler
@@ -196,17 +196,17 @@ class TestThreads:
         (threads B3).
         """
         entered_a, entered_b, exited_a = (threading.Event() for _ in range(3))
-        before = daso3.set_integer_wrapping(False)
+        before = dasrust.set_integer_wrapping(False)
 
         def a():
-            with daso3.integer_wrapping():
+            with dasrust.integer_wrapping():
                 entered_a.set()
                 assert entered_b.wait(3)
             exited_a.set()
 
         def b():
             assert entered_a.wait(3)
-            with daso3.integer_wrapping():
+            with dasrust.integer_wrapping():
                 entered_b.set()
                 assert exited_a.wait(3)
 
@@ -216,15 +216,15 @@ class TestThreads:
         for t in threads:
             t.join(5)
         try:
-            assert daso3.set_integer_wrapping(False) is False
+            assert dasrust.set_integer_wrapping(False) is False
         finally:
-            daso3.set_integer_wrapping(before)
+            dasrust.set_integer_wrapping(before)
 
     def test_native_readers_shared_by_threads(self):
         """One native_readers block shared by two threads resets each
         thread's own setting (threads B4).
         """
-        ctx = daso3.native_readers(False)
+        ctx = dasrust.native_readers(False)
         entered, leave = threading.Event(), threading.Event()
         errors = []
 
@@ -262,8 +262,8 @@ class TestThreads:
 
         labels = np.empty(1, dtype=object)
         labels[0] = Label()
-        coord = daso3.NumericCoord.from_labels(labels)
-        cm = daso3.get_coord_manager(
+        coord = dasrust.NumericCoord.from_labels(labels)
+        cm = dasrust.get_coord_manager(
             coords={"x": [0], "label": ("x", coord)}, dims=("x",)
         )
         labels[0].fail = True
@@ -273,10 +273,10 @@ class TestThreads:
     def test_a_pending_array_in_a_cycle(self):
         """A processor holding its output is collected with it (threads B7)."""
         recipe = Recipe.from_source(ArraySource.full((4,), -2.0))
-        data = daso3.lazy.array.LazyArray(recipe)
-        patch = daso3.Patch(data=data, coords={"x": np.arange(4.0)}, dims=("x",))
+        data = dasrust.lazy.array.LazyArray(recipe)
+        patch = dasrust.Patch(data=data, coords={"x": np.arange(4.0)}, dims=("x",))
         proc = Abs()
-        out = proc(patch.set_backend("lazy[daso3]"))
+        out = proc(patch.set_backend("lazy[dasrust]"))
         assert type(out._data).__name__ == "Array"
         proc._output = out
         ref = weakref.ref(proc)

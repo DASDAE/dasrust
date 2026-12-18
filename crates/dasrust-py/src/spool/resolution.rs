@@ -108,7 +108,8 @@ pub fn asked<'py>(
     let (firsts, codes) = distinct(&keys, rel.len());
     let frame = framed(py, s, rel, &firsts)?;
     let pending = spool.getattr("_enrich_kwargs")?;
-    let columns = python!(py, "daso3._borrowed", "resolution_columns")?.call1((frame, pending))?;
+    let columns =
+        python!(py, "dasrust._borrowed", "resolution_columns")?.call1((frame, pending))?;
     let given: Vec<Bound<'py, PyAny>> = match columns.is_none() {
         true => vec![none; firsts.len()],
         false => {
@@ -132,13 +133,13 @@ pub fn contexts<'py>(
         spool,
         s,
         rel,
-        python!(spool.py(), "daso3._borrowed", "resolve_contexts")?,
+        python!(spool.py(), "dasrust._borrowed", "resolve_contexts")?,
         none(spool.py()),
     )
 }
 
 /// Run `f`, saying each warning it gives again at the caller's line: a
-/// dascore report points two frames above itself, where daso3's verbs
+/// dascore report points two frames above itself, where dasrust's verbs
 /// add none.
 pub fn said<'py, T>(py: Python<'py>, f: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     let warnings = py.import("warnings")?;
@@ -160,6 +161,6 @@ pub fn said<'py, T>(py: Python<'py>, f: impl FnOnce() -> PyResult<T>) -> PyResul
 /// Warn once that `count` patches no single context described were taken
 /// as not matching (`report_unjudged`).
 pub fn unjudged(py: Python<'_>, count: usize) -> PyResult<()> {
-    let report = python!(py, "daso3._borrowed", "report_unjudged")?;
+    let report = python!(py, "dasrust._borrowed", "report_unjudged")?;
     said(py, || report.call1((count,)).map(drop))
 }

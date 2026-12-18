@@ -112,7 +112,7 @@ pub fn resolving<'py>(
     if !cut {
         return Ok(None);
     }
-    let bounded: Vec<String> = python!(py, "daso3.core._members", "bounded")?
+    let bounded: Vec<String> = python!(py, "dasrust.core._members", "bounded")?
         .call1((coords,))?
         .extract()?;
     if bounded.is_empty() {

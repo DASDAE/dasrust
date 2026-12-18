@@ -98,7 +98,7 @@ pub fn read_coords<'py>(
     let Some(coords) = coords else {
         return Ok(None);
     };
-    let select = python!(py, "daso3._borrowed", "_select_manager")?;
+    let select = python!(py, "dasrust._borrowed", "_select_manager")?;
     select.call1((coords, s.residuals_py(py)?)).map(Some)
 }
 
@@ -110,7 +110,7 @@ fn snapped<'py>(
     snap: &Bound<'py, PyTuple>,
     coords: Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    python!(py, "daso3.core._members", "snapped")?.call1((snap, coords))
+    python!(py, "dasrust.core._members", "snapped")?.call1((snap, coords))
 }
 
 /// Whether a plan's outputs are recovered projected to `projection`: its

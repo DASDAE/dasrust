@@ -43,7 +43,7 @@ pub(super) use reads::read_coords;
 /// A plan's outputs, and what assembles each from its members: the
 /// engine's plan, the spool its members load through, the selections they
 /// take after, and the options they merge with.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct Planned {
     pub plan: assemble::Planned,
     /// The spool the plan was made over, whose rows the members are.

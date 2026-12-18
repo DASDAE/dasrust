@@ -1,7 +1,7 @@
-//! The dascore view of daso3 coordinates, and conversion from dascore's.
+//! The dascore view of dasrust coordinates, and conversion from dascore's.
 //!
 //! dascore's processing reads coordinates through their runs, sources and
-//! dump, so a daso3 coordinate states them in dascore's own classes: runs
+//! dump, so a dasrust coordinate states them in dascore's own classes: runs
 //! as its `Grid`, `Labels` and `Blank` dataclasses built by keyword, and a
 //! dump, a repr and a manager's repr section read from a dascore twin built
 //! once.
@@ -295,7 +295,7 @@ pub fn runs_in(runs: &Bound<'_, PyAny>, sources: &Bound<'_, PyAny>) -> PyResult<
     runs.try_iter()?.map(|r| run_in(&r?, &mut read)).collect()
 }
 
-/// The daso3 coordinate of a dascore one, converted, its sources' ids
+/// The dasrust coordinate of a dascore one, converted, its sources' ids
 /// trusted.
 pub fn from_dascore<'py>(coord: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = coord.py();
@@ -376,7 +376,7 @@ pub fn string_twin<'py>(slf: &Bound<'py, StringCoord>) -> PyResult<Bound<'py, Py
     )
 }
 
-/// dascore's `model_copy` of a coordinate's twin, as a daso3 coordinate.
+/// dascore's `model_copy` of a coordinate's twin, as a dasrust coordinate.
 pub fn copied<'py>(
     twin: Bound<'py, PyAny>,
     kwargs: Option<&Bound<'py, PyDict>>,

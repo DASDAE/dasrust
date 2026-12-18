@@ -775,7 +775,7 @@ pub fn frac_text(f: Frac) -> String {
 }
 
 /// Neighbour spacings (`_diffs`): signed even for unsigned labels (cast to
-/// int64 as numpy casts), in the labels' type, overflow refused as daso3
+/// int64 as numpy casts), in the labels' type, overflow refused as dasrust
 /// refuses it unless wrapping is set.
 pub fn diffs(values: &Column) -> Result<Column> {
     fn signed<T: Native + Into<i64>>(v: &Values<T>) -> Column {

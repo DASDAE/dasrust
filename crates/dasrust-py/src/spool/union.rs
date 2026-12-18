@@ -25,7 +25,7 @@ use crate::py::{kwarg, none};
 use dasrust_core::coords::lattice::precision;
 
 /// A union's parts, and where each of its rows loads from.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct Union {
     /// Each part's state and the rows it loads, by position.
     pub parts: Vec<(Py<State>, Arc<Relation>)>,
@@ -137,7 +137,7 @@ fn decodes<'py>(
                     )
                 })
                 .collect::<Vec<_>>();
-            let found = python!(py, "daso3._borrowed", "directory_decodes")?
+            let found = python!(py, "dasrust._borrowed", "directory_decodes")?
                 .call1((s.resolver(py, dir)?, sources))?;
             out.update(found.cast::<PyDict>()?.as_mapping())?;
         }
@@ -154,7 +154,7 @@ pub fn union_of<'py>(
     spools: &[Bound<'py, PyAny>],
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
-    let held = python!(py, "daso3._borrowed", "FileResolver")?.call0()?;
+    let held = python!(py, "dasrust._borrowed", "FileResolver")?.call0()?;
     let mut parts = vec![];
     for x in spools {
         let s = state(x)?;
@@ -279,7 +279,7 @@ pub fn spool_add<'py>(
     other: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
-    let cls = python!(py, "daso3.core.spool", "Spool")?;
+    let cls = python!(py, "dasrust.core.spool", "Spool")?;
     if !other.is_instance(cls)? {
         return Ok(py.NotImplemented().into_bound(py));
     }
@@ -521,7 +521,7 @@ enum Loads<'py> {
 impl<'py> Loads<'py> {
     /// A patch: itself in memory, or its id while its values are unread.
     fn of(patch: &Bound<'py, PyAny>) -> PyResult<Loads<'py>> {
-        let lazy = python!(patch.py(), "daso3._borrowed", "_is_lazy")?
+        let lazy = python!(patch.py(), "dasrust._borrowed", "_is_lazy")?
             .call1((patch.getattr("_data")?,))?
             .is_truthy()?;
         let id: String = patch.getattr("attrs")?.getattr("data_id")?.extract()?;
@@ -690,7 +690,7 @@ fn compare(py: Python<'_>, one: &Loads<'_>, two: &Loads<'_>) -> PyResult<Option<
                 sources: y,
             },
         ) => {
-            let check = python!(py, "daso3._borrowed", "deep_equality_check")?;
+            let check = python!(py, "dasrust._borrowed", "deep_equality_check")?;
             if x.len() != y.len() || !check.call1((a, b))?.is_truthy()? {
                 return Ok(match one.in_memory() && two.in_memory() {
                     true => None,
@@ -752,15 +752,15 @@ pub fn spool_eq<'py>(spool: &Bound<'py, PyAny>, other: &Bound<'py, PyAny>) -> Py
     if spool.is(other) {
         return Ok(true);
     }
-    let check = python!(py, "daso3._borrowed", "deep_equality_check")?;
+    let check = python!(py, "dasrust._borrowed", "deep_equality_check")?;
     let on = pyo3::intern!(py, "_backend");
-    // a spool's default, lazy[daso3], and none compare as one
-    let default = python!(py, "daso3.core.spool", "Spool")?.getattr(on)?;
+    // a spool's default, lazy[dasrust], and none compare as one
+    let default = python!(py, "dasrust.core.spool", "Spool")?.getattr(on)?;
     let backend = |s: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PyAny>> {
         let b = s.getattr(on)?;
         Ok(if b.eq(&default)? { none(py) } else { b })
     };
-    let ours = other.is_instance(python!(py, "daso3.core.spool", "Spool")?)?;
+    let ours = other.is_instance(python!(py, "dasrust.core.spool", "Spool")?)?;
     if ours && backend(spool)?.ne(backend(other)?)? {
         return Ok(false);
     }

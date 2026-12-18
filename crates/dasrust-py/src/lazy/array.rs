@@ -37,7 +37,7 @@ fn taken<'py>(py: Python<'py>, first: i64, step: i64, length: i64) -> PyResult<B
 
 /// An array described by a recipe, read only when its data are asked for,
 /// then held: dascore's `LazyArray` with numpy's protocol.
-#[pyclass(frozen, module = "daso3.lazy", name = "LazyArray")]
+#[pyclass(frozen, module = "dasrust.lazy", name = "LazyArray")]
 pub struct LazyArray {
     recipe: Recipe,
     cache: PyOnceLock<Py<PyAny>>,
@@ -647,7 +647,7 @@ impl LazyArray {
 
     /// A lazy array pickles as the array it holds, read once.
     fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let rebuild = py.import("daso3._engine")?.getattr("lazy_filled")?;
+        let rebuild = py.import("dasrust._engine")?.getattr("lazy_filled")?;
         PyTuple::new(
             py,
             [rebuild, PyTuple::new(py, [self.data(py)?])?.into_any()],
@@ -658,7 +658,7 @@ impl LazyArray {
 /// The pieces a lazy array is cut into along one axis, each made as a lazy
 /// array of its window when it is asked for: dascore's `RecipeTable` of a
 /// rechunk, as a sequence.
-#[pyclass(frozen, module = "daso3.lazy", name = "LazyPieces", sequence)]
+#[pyclass(frozen, module = "dasrust.lazy", name = "LazyPieces", sequence)]
 pub struct LazyPieces {
     array: LazyArray,
     /// The array read, where it had been when cut.

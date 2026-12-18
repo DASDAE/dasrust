@@ -266,7 +266,7 @@ impl From<NumError> for Error {
             }
             NumError::Wraps { op, ty } => Error::new(
                 Kind::Overflow,
-                "{} overflows {}; daso3.integer_wrapping() wraps it as numpy does",
+                "{} overflows {}; dasrust.integer_wrapping() wraps it as numpy does",
                 vec![Arg::Str(op.to_string()), Arg::DType(ty.dtype())],
             ),
             NumError::TimeArithmetic { op, a, b } => {

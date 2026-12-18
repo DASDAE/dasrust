@@ -14,12 +14,12 @@ from dascore.exceptions import PatchError
 from dascore.extensions import ArraySource, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
 
-import daso3
+import dasrust
 from boundary import both
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 # dascore's lazy array is private since its API freeze: each library's class.
-LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
+LAZY = {dascore: DascoreLazyArray, dasrust: LazyArray}
 
 
 @pytest.fixture(scope="module")
@@ -143,7 +143,7 @@ class TestStored:
 
         monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
         marker.set("caller")
-        with daso3.native_readers(False):
+        with dasrust.native_readers(False):
             np.asarray(LazyArray(patch._source))
         assert seen == [(threading.get_ident(), "caller")]
 
@@ -161,12 +161,12 @@ class TestStored:
             return original(source, *args, **kwargs)
 
         monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
-        before = daso3._engine.lazy_reads()
-        with daso3.native_readers(False):
+        before = dasrust._engine.lazy_reads()
+        with dasrust.native_readers(False):
             out = np.asarray(LazyArray(recipe))
         assert np.array_equal(out, np.concatenate([patch.data, patch.data[:50]]))
         assert len(opened) == 1
-        assert daso3._engine.lazy_reads() - before == 2
+        assert dasrust._engine.lazy_reads() - before == 2
 
     def test_reader_errors_propagate(self, tmp_path):
         """A file the reader cannot open fails as dascore's read fails."""
@@ -201,9 +201,9 @@ class TestOffsets:
             handle.write(bytes(8))
         os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
         recipe = Recipe.from_source(source)[10:50, 5:]
-        before = daso3._engine.native_counts()[1]
+        before = dasrust._engine.native_counts()[1]
         out = both(lambda dc: np.asarray(LAZY[dc](recipe)))
-        assert daso3._engine.native_counts()[1] > before
+        assert dasrust._engine.native_counts()[1] > before
         assert np.array_equal(out.value, data[10:50, 5:])
 
     def test_offsets_past_the_file_read_by_the_parse(self, prodml):
@@ -212,9 +212,9 @@ class TestOffsets:
         fields = {**source.to_dict(), "dtype": source.dtype}
         moved = ArraySource(**fields | {"offsets": (os.stat(path).st_size,)})
         recipe = Recipe.from_source(moved)[10:50]
-        before = daso3._engine.native_counts()[1]
+        before = dasrust._engine.native_counts()[1]
         out = both(lambda dc: np.asarray(LAZY[dc](recipe)))
-        assert daso3._engine.native_counts()[1] > before
+        assert dasrust._engine.native_counts()[1] > before
         assert np.array_equal(out.value, data[10:50])
 
     @pytest.fixture()
@@ -223,7 +223,7 @@ class TestOffsets:
         path = tmp_path / "data" / "example.h5"
         path.parent.mkdir()
         dascore.write(dascore.get_example_patch(), path, "DASDAE")
-        return path, daso3.spool(path.parent)[0]
+        return path, dasrust.spool(path.parent)[0]
 
     def test_dasdae_row_read_natively(self, dasdae_row):
         """
@@ -232,9 +232,9 @@ class TestOffsets:
         """
         path, patch = dasdae_row
         assert patch._source.offsets == dascore.read(path)[0]._source.offsets != ()
-        before = daso3._engine.native_counts()[1]
+        before = dasrust._engine.native_counts()[1]
         assert np.array_equal(np.asarray(patch.data), dascore.read(path)[0].data)
-        assert daso3._engine.native_counts()[1] > before
+        assert dasrust._engine.native_counts()[1] > before
 
     def test_dasdae_file_edited_in_place_reads_as_it_is(self, dasdae_row):
         """
@@ -312,10 +312,10 @@ class TestHeldFiles:
             sources.append(meta._source)
             arrays.append(patch.data + i)
         recipe = Recipe.from_sources([*sources, sources[0]], axis=1)
-        before = daso3._engine.native_counts()[1]
+        before = dasrust._engine.native_counts()[1]
         out = np.asarray(LazyArray(recipe))
         assert np.array_equal(out, np.concatenate([*arrays, arrays[0]], axis=1))
-        assert daso3._engine.native_counts()[1] - before == 71
+        assert dasrust._engine.native_counts()[1] - before == 71
 
 
 class TestDetached:
@@ -352,7 +352,7 @@ class TestOnce:
         """Eight threads asking at once see one read and one array."""
         _, patch = stored
         array = LazyArray(patch._source)
-        before = daso3._engine.lazy_reads()
+        before = dasrust._engine.lazy_reads()
         results = []
         threads = [
             threading.Thread(target=lambda: results.append(np.asarray(array)))
@@ -362,7 +362,7 @@ class TestOnce:
             thread.start()
         for thread in threads:
             thread.join()
-        assert daso3._engine.lazy_reads() - before == 1
+        assert dasrust._engine.lazy_reads() - before == 1
         assert all(x is results[0] for x in results)
 
 
@@ -408,8 +408,8 @@ class TestHeldArrays:
             return np.memmap(mapped, array.dtype, "r", shape=array.shape)
 
         _loading(monkeypatch, mapping)
-        with daso3.native_readers(False):
-            data = np.asarray(daso3.spool(path)[0].data)
+        with dasrust.native_readers(False):
+            data = np.asarray(dasrust.spool(path)[0].data)
         (patch.data + 1).astype(patch.data.dtype).tofile(mapped)
         assert np.array_equal(data, patch.data)
 
@@ -427,9 +427,9 @@ class TestHeldArrays:
             return kept[0]
 
         _loading(monkeypatch, keeping)
-        with daso3.native_readers(False):
-            first = np.asarray(daso3.spool(path)[0].data)
+        with dasrust.native_readers(False):
+            first = np.asarray(dasrust.spool(path)[0].data)
             kept[0][...] = 0
-            second = np.asarray(daso3.spool(path)[0].data)
+            second = np.asarray(dasrust.spool(path)[0].data)
         assert np.array_equal(first, patch.data)
         assert np.array_equal(second, patch.data)

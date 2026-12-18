@@ -5,7 +5,7 @@ import pickle
 import dascore
 import numpy as np
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -22,13 +22,13 @@ class TestPickledHints:
 
     def test_selected_plan_reads_its_selection(self):
         """A selected plan's rows load as selected after a round trip."""
-        spool = daso3.spool([_along_x(daso3)]).chunk(x=None).select(x=(2, 4))
+        spool = dasrust.spool([_along_x(dasrust)]).chunk(x=None).select(x=(2, 4))
         back = pickle.loads(pickle.dumps(spool))
         assert back[0].get_array("x").tolist() == spool[0].get_array("x").tolist()
 
     def test_a_later_selection_reads(self):
         """A selection after the round trip loads, as before it."""
-        spool = daso3.spool([_along_x(daso3, (6, 6), ("x", "y"))])
+        spool = dasrust.spool([_along_x(dasrust, (6, 6), ("x", "y"))])
         spool = spool.chunk(x=None).select(x=(1, 4))
         back = pickle.loads(pickle.dumps(spool)).select(x=(2, 3), y=(1, 2))
         assert back[0].shape == spool.select(x=(2, 3), y=(1, 2))[0].shape
@@ -65,9 +65,9 @@ class TestPickledContents:
 
     def test_equal_after_a_round_trip(self):
         """The first of a number and a duration patch, presented alike."""
-        p = _along_x(daso3, (3,))
+        p = _along_x(dasrust, (3,))
         q = p.update_coords(x=np.arange(3) * np.timedelta64(1, "s"))
-        spool = daso3.spool([p, q])[:1]
+        spool = dasrust.spool([p, q])[:1]
         back = pickle.loads(pickle.dumps(spool))
         assert spool.get_contents()["x_min"].dtype == back.get_contents()["x_min"].dtype
         assert spool == back
@@ -142,4 +142,4 @@ class TestCarriedDtypes:
             )
             return [str(r["flag"].dtype) for r in reports]
 
-        assert dtypes(daso3) == dtypes(dascore)
+        assert dtypes(dasrust) == dtypes(dascore)

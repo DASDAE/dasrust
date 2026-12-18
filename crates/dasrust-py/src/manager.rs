@@ -1,4 +1,4 @@
-//! The coordinate manager, `daso3.CoordManager`, with dascore's API.
+//! The coordinate manager, `dasrust.CoordManager`, with dascore's API.
 
 use std::sync::Arc;
 
@@ -25,7 +25,7 @@ use crate::view;
 
 /// A coordinate manager held by the engine, with its public coordinates.
 /// See <https://dascore.org/api/dascore/core/coordmanager/CoordManager.html>.
-#[pyclass(frozen, weakref, name = "CoordManager", module = "daso3.core")]
+#[pyclass(frozen, weakref, name = "CoordManager", module = "dasrust.core")]
 pub struct Manager {
     pub inner: Arc<CoordManager>,
     coords: Vec<Py<PyAny>>,
@@ -35,7 +35,7 @@ pub struct Manager {
 }
 
 fn frozen<'py>(dict: Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-    python!(dict.py(), "daso3._borrowed", "FrozenDict")?.call1((dict,))
+    python!(dict.py(), "dasrust._borrowed", "FrozenDict")?.call1((dict,))
 }
 
 fn pairs(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<(String, String)>> {
@@ -52,10 +52,10 @@ fn kwargs_or<'py>(py: Python<'py>, kwargs: Option<&Bound<'py, PyDict>>) -> Bound
 
 /// `array[key]` along the union of the keys (`_apply_union_indexers`).
 fn indexed<'py>(key: &Bound<'py, PyAny>, array: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    python!(key.py(), "daso3._borrowed", "_apply_union_indexers")?.call1((key, array))
+    python!(key.py(), "dasrust._borrowed", "_apply_union_indexers")?.call1((key, array))
 }
 
-/// A mapping's `(name, coordinate)` items, each a daso3 coordinate (a
+/// A mapping's `(name, coordinate)` items, each a dasrust coordinate (a
 /// dascore one converted) or None, noted in `known`.
 fn coords_in(map: &Bound<'_, PyAny>, known: &mut Known) -> PyResult<Vec<(String, Coord)>> {
     let mut out = vec![];
@@ -256,7 +256,7 @@ impl Manager {
                 }
             }
         }
-        let positional = python!(py, "daso3._borrowed", "positional_indexer")?;
+        let positional = python!(py, "dasrust._borrowed", "positional_indexer")?;
         let mut keys = vec![];
         for (dim, value) in raw {
             let size = Manager::length(slf, &dim)?;
@@ -287,7 +287,7 @@ impl Manager {
         };
         let original = slf.get().inner.clone();
         let sizes = Manager::call(slf, &[], |cm| cm.shape())?;
-        let compose = python!(py, "daso3._borrowed", "compose_indexers")?;
+        let compose = python!(py, "dasrust._borrowed", "compose_indexers")?;
         let all = slice_all(py)?;
         let limit = max_index_runs(py)?;
         let (mut cm, mut array) = (slf.clone(), array);
@@ -535,7 +535,7 @@ impl Manager {
     fn __getattr__<'py>(slf: &Bound<'py, Self>, item: &str) -> PyResult<Bound<'py, PyAny>> {
         Manager::named(slf, item).map_err(|e| {
             let message = match item.starts_with('_') {
-                true => format!("dascore private `{item}` is not provided by daso3"),
+                true => format!("dascore private `{item}` is not provided by dasrust"),
                 false => e.value(slf.py()).to_string(),
             };
             PyAttributeError::new_err(message)
@@ -890,7 +890,7 @@ impl Manager {
         indexers_kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<(Py<Manager>, Bound<'py, PyAny>)> {
         let py = slf.py();
-        let get = python!(py, "daso3._borrowed", "get_indexers")?;
+        let get = python!(py, "dasrust._borrowed", "get_indexers")?;
         let requested = get.call1((
             indexers,
             kwargs_or(py, indexers_kwargs),
@@ -1307,7 +1307,7 @@ impl Manager {
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
         let this = slf.get();
-        let engine = py.import("daso3._engine")?;
+        let engine = py.import("dasrust._engine")?;
         let kwargs = PyDict::new(py);
         kwargs.set_item("dims", this.dims(py)?)?;
         kwargs.set_item("coord_map", this.coord_map(py)?)?;
@@ -1327,7 +1327,7 @@ pub fn manager_new<'py>(
     cls.call((), Some(kwargs))
 }
 
-/// A daso3 manager as it is, another one converted from the fields its
+/// A dasrust manager as it is, another one converted from the fields its
 /// interface states (dascore's coordinates borrowed); else None.
 fn manager_of<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Manager>>> {
     if let Ok(cm) = value.cast::<Manager>() {

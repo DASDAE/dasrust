@@ -1,5 +1,5 @@
 //! The engine's own kernels for dascore's operations, registered under the
-//! daso3 backend in place of their bridges: the plan dascore derived read
+//! dasrust backend in place of their bridges: the plan dascore derived read
 //! into a step, computed with the interpreter released, or chained onto
 //! pending values. Data a kernel does not compute (NaN, another dtype, a
 //! reversed axis) go to the bridge.
@@ -206,7 +206,7 @@ pub fn op_for(cls: &Bound<'_, PyType>) -> Option<Op> {
         .map(|(_, _, op)| *op)
 }
 
-/// The float a daso3 array holds natively, if it is one the engine computes.
+/// The float a dasrust array holds natively, if it is one the engine computes.
 pub fn float_of(array: &Bound<'_, Array>) -> Option<Float> {
     float_in(array.get().descr(array.py()))
 }
@@ -419,7 +419,7 @@ pub fn step_of(
         Op::Kurtosis => {
             // the engine's loops are numba's; without numba, dascore runs
             // others (and warns)
-            let windowed = python!(processor.py(), "daso3._borrowed", "_windowed_kurtosis")?;
+            let windowed = python!(processor.py(), "dasrust._borrowed", "_windowed_kurtosis")?;
             if !windowed.getattr("jit_available")?.is_truthy()? {
                 return Ok(None);
             }
@@ -507,7 +507,7 @@ fn stft_of(
         return Ok(None);
     }
     let window = processor.getattr("taper_window")?;
-    let taper = python!(processor.py(), "daso3._borrowed", "get_window_nd")?;
+    let taper = python!(processor.py(), "dasrust._borrowed", "get_window_nd")?;
     let steps: Vec<f64> = item("steps")?.extract()?;
     Ok(Some(Step::Stft(Stft {
         axis,
@@ -751,7 +751,7 @@ fn hampel_of(processor: &Bound<'_, PyAny>, plan: &Bound<'_, PyDict>) -> PyResult
     };
     let medians = match processor.getattr("approximate")?.is_truthy()? {
         true => {
-            let engine = python!(py, "daso3._borrowed", "has_engine")?;
+            let engine = python!(py, "dasrust._borrowed", "has_engine")?;
             let trailing = engine.call1(("bottleneck",))?.is_truthy()?;
             Medians::Separable {
                 sizes: size,
@@ -1614,17 +1614,17 @@ fn blend_of(
     if along != axis || !blends {
         return Ok(None);
     }
-    let count: usize = python!(py, "daso3._borrowed", "get_tile_plan")?
+    let count: usize = python!(py, "dasrust._borrowed", "get_tile_plan")?
         .call1(((length,), (size,), (stride,)))?
         .getattr("grid")?
         .get_item(0)?
         .extract()?;
     let tiles = ((0, count),);
     let (extent, inside): (Vec<usize>, Vec<Bound<'_, PyAny>>) =
-        python!(py, "daso3._borrowed", "_span")?
+        python!(py, "dasrust._borrowed", "_span")?
             .call1((tiles, (size,), (stride,), (length,)))?
             .extract()?;
-    let made = python!(py, "daso3._borrowed", "_Made")?
+    let made = python!(py, "dasrust._borrowed", "_Made")?
         .call_method1("of", ((size,), (stride,), (length,), (1,), halo))?;
     let (_, synthesis, landed): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) =
         processor.call_method1("_tapers", (made,))?.extract()?;
@@ -1697,7 +1697,7 @@ fn windows_of(
 
 /// An operation the engine computes, dascore's numpy kernel (through the
 /// bridge) where it does not.
-#[pyclass(frozen, module = "daso3")]
+#[pyclass(frozen, module = "dasrust")]
 pub struct Kernel {
     op: Op,
     bridge: Py<Bridge>,
@@ -1795,6 +1795,6 @@ impl Kernel {
     }
 
     fn __repr__(&self) -> String {
-        format!("<daso3 kernel {:?}>", self.op)
+        format!("<dasrust kernel {:?}>", self.op)
     }
 }

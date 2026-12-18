@@ -1,9 +1,9 @@
 """
-Tally dascore's processing beyond the gate on daso3 patches, and viz.
+Tally dascore's processing beyond the gate on dasrust patches, and viz.
 
 Every method attached to Patch that is neither patch core nor in the gate
 subset (docs/mvp_api.md), and every viz function, runs the examples of
-its docstring with dascore and with daso3, as written and then on a few
+its docstring with dascore and with dasrust, as written and then on a few
 generated patches standing in for the example patch. The outcomes, the
 values each statement binds or shows among them, are compared as the
 boundary tests compare them. A method whose examples never call it (none,
@@ -31,7 +31,7 @@ import dascore
 import matplotlib
 import numpy as np
 
-import daso3
+import dasrust
 
 matplotlib.use("Agg")
 sys.path.insert(0, str(Path(__file__).parents[1] / "tests"))
@@ -44,8 +44,11 @@ from proc.signal_cases import build_signal, signal_case
 RESULTS = Path(__file__).parent / "results" / "tally"
 MVP = (Path(__file__).parents[1] / "docs" / "mvp_api.md").read_text()
 EXAMPLE = "dc.get_example_patch()"
-# dascore modules examples import from, and daso3's in their place.
-MODULES = {"dascore.examples": "daso3.examples", "dascore.core.coords": "daso3.core"}
+# dascore modules examples import from, and dasrust's in their place.
+MODULES = {
+    "dascore.examples": "dasrust.examples",
+    "dascore.core.coords": "dasrust.core",
+}
 # Generated stand-ins for the example patch: two dimensions, distance and time.
 SEEDS = (2, 4, 7)
 # Calls for the methods whose docstrings hold no example.
@@ -188,12 +191,12 @@ def _kept(namespace) -> dict:
 
 
 def _spelled(lib, statement: str, given) -> str:
-    """A statement as it runs with lib: daso3 imported where dascore was."""
-    if lib is daso3:
+    """A statement as it runs with lib: dasrust imported where dascore was."""
+    if lib is dasrust:
         statement = re.sub(
-            r"^import dascore$", "import daso3 as dascore", statement, flags=re.M
+            r"^import dascore$", "import dasrust as dascore", statement, flags=re.M
         )
-        statement = statement.replace("import dascore as dc", "import daso3 as dc")
+        statement = statement.replace("import dascore as dc", "import dasrust as dc")
         for theirs, ours in MODULES.items():
             statement = statement.replace(
                 f"from {theirs} import", f"from {ours} import"
@@ -230,7 +233,7 @@ def _given(seed, lib=dascore):
 
 def measure(code: list[str], seed=None) -> str:
     """One example on one patch: pass, fail and the difference, or dascore raises."""
-    given = [_given(seed, lib) for lib in (dascore, daso3)]
+    given = [_given(seed, lib) for lib in (dascore, dasrust)]
     if seed is not None and EXAMPLE not in "".join(code):
         return "no example patch"
     expected = execute(dascore, code, given[0])
@@ -244,7 +247,7 @@ def measure(code: list[str], seed=None) -> str:
         assert_same(expected, again(), again, provenance=False)
     except (AssertionError, TypeError) as exc:
         return f"unstable: {str(exc)[:200]}"
-    actual = execute(daso3, code, given[1])
+    actual = execute(dasrust, code, given[1])
     try:
         assert_same(expected, actual, again)
     except AssertionError as exc:
@@ -273,7 +276,7 @@ def main():
         for outcome in row.values():
             kind = outcome.split(":")[0]
             counts[kind] = counts.get(kind, 0) + 1
-    out = {"threads": daso3.get_num_threads(), "counts": counts, "methods": table}
+    out = {"threads": dasrust.get_num_threads(), "counts": counts, "methods": table}
     RESULTS.mkdir(parents=True, exist_ok=True)
     (RESULTS / f"{args.label}.json").write_text(json.dumps(out, indent=1) + "\n")
     print(counts)

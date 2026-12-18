@@ -78,7 +78,7 @@ pub fn spool_cut<'py>(
         Some(a) => annotation_windows(py, a, &present, &kwargs)?,
     };
     let conflict = conflict.or(PyString::new(py, "raise").into_any());
-    python!(py, "daso3._borrowed", "validate_conflict")?.call1((&conflict,))?;
+    python!(py, "dasrust._borrowed", "validate_conflict")?.call1((&conflict,))?;
     // a cut replaces every cut label: its own kind's, and the other's blank
     let own = |x: &&str| stamps.iter().any(|(n, _)| n == x);
     let shown = s.get().presented(py);
@@ -153,7 +153,7 @@ fn window_rows<'py>(
     present: &[String],
 ) -> PyResult<Vec<Window<'py>>> {
     let present = pyo3::types::PySet::new(py, present)?;
-    let rows = python!(py, "daso3._borrowed", "_window_rows")?.call1((kwargs, present))?;
+    let rows = python!(py, "dasrust._borrowed", "_window_rows")?.call1((kwargs, present))?;
     let mut windows = vec![];
     for row in rows.try_iter()? {
         let row = row?.cast_into::<PyDict>()?;
@@ -186,7 +186,7 @@ fn annotation_windows<'py>(
             column.getattr("dtype")?.getattr("kind")?.extract()
         };
         let timed = known && matches!(kind(&dim)?.as_str(), "m" | "M");
-        let pad = python!(py, "daso3._borrowed", "_cut_pad")?.call1((&dim, pad, known, timed))?;
+        let pad = python!(py, "dasrust._borrowed", "_cut_pad")?.call1((&dim, pad, known, timed))?;
         padded.insert(dim.clone(), (pad.get_item(0)?, pad.get_item(1)?));
     }
     let isna = python!(py, "pandas", "isna")?;
@@ -341,7 +341,7 @@ impl<'py> Cut<'py> {
         let (mut over, held) = segmented(py, s.get(), over, &names)?;
         over.rel = Arc::new(cut::unstamped((*over.rel).clone()));
         let found = PyDict::new(py);
-        let ranges = python!(py, "daso3._borrowed", "ExplicitRanges")?;
+        let ranges = python!(py, "dasrust._borrowed", "ExplicitRanges")?;
         let open = PyTuple::new(py, [py.None(), py.None()])?.into_any();
         for x in &names {
             let rows = asks.iter().map(|&w| {

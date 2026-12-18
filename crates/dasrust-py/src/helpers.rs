@@ -229,7 +229,7 @@ pub fn directory_writable(value: &Bound<'_, PyAny>) -> PyResult<bool> {
             (),
             &[
                 ("dir", path.clone()),
-                ("prefix", obj(py, "._daso3_write_test_")?),
+                ("prefix", obj(py, "._dasrust_write_test_")?),
             ],
         )?;
         within(&file, |_| Ok(()))

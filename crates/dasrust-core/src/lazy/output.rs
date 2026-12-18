@@ -21,7 +21,7 @@ pub unsafe fn written<E>(
         let owner = std::sync::Arc::new(kept::Kept(Some(mapping)));
         // SAFETY: the mapping holds `len` written bytes (the caller's
         // contract). The buffer's every clone and slice, an Arrow export and
-        // the daso3 array a numpy view keeps as its base all hold `owner`,
+        // the dasrust array a numpy view keeps as its base all hold `owner`,
         // which gives the mapping back only when the last of them drops.
         return Ok(unsafe { Buffer::from_custom_allocation(at, len, owner) });
     }

@@ -1,4 +1,4 @@
-//! The daso3 engine: logic with no Python in it.
+//! The dasrust engine: logic with no Python in it.
 
 pub mod assemble;
 pub mod catalog;

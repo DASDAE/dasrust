@@ -12,9 +12,9 @@ import pytest
 from dascore.extensions import LazyArray as DascoreLazyArray
 from dascore.extensions import Recipe
 
-import daso3
+import dasrust
 from boundary import both
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 
 def _example(dc):
@@ -27,7 +27,7 @@ def _line(dc):
 
 def _unread(dc, source):
     """The example patch on a lazy array of `source`, unread."""
-    if dc is daso3:
+    if dc is dasrust:
         lazy = LazyArray(source)
     else:
         lazy = DascoreLazyArray(Recipe.from_source(source))
@@ -80,7 +80,7 @@ class TestSpool:
     @pytest.mark.parametrize("held", sorted(HOLDERS))
     def test_a_patch_holding_its_spool_is_collected(self, held):
         """A cycle through a memory spool's patches is the collector's."""
-        for dc in (dascore, daso3):
+        for dc in (dascore, dasrust):
             patch = _line(dc)
             patch.backref = HOLDERS[held](dc.spool([patch]))
             gone = weakref.ref(patch)
@@ -92,7 +92,7 @@ class TestSpool:
         """A collection frees nothing a live spool reaches (the counterpart
         review): views and plans of a spool dropped still load its patch.
         """
-        spool = daso3.spool([_line(daso3)])
+        spool = dasrust.spool([_line(dasrust)])
         held = {k: make(spool) for k, make in HOLDERS.items() if "failed" not in k}
         del spool
         gc.collect()

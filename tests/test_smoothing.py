@@ -11,7 +11,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_filters import outcome
 from test_kernels import VIEWS, computed
 from test_steps import matches
@@ -101,7 +101,9 @@ class TestExact:
     def test_matches(self, name, dtype, view):
         """The values, signs, dtype and shape dascore gives, run by the engine."""
         shape = VIEWS[view]
-        matches(EXACT[name], shape(record(dascore, dtype)), shape(record(daso3, dtype)))
+        matches(
+            EXACT[name], shape(record(dascore, dtype)), shape(record(dasrust, dtype))
+        )
 
     @pytest.mark.parametrize("name", ["median", "hampel_exact", "gaussian", "notch"])
     def test_nan_is_numpys(self, name):
@@ -109,7 +111,7 @@ class TestExact:
         data = record(dascore, "float64").data.copy()
         data[3, 40] = np.nan
         expected = outcome(EXACT[name], record(dascore, "float64").new(data=data))
-        got, ran = computed(EXACT[name], record(daso3, "float64").new(data=data))
+        got, ran = computed(EXACT[name], record(dasrust, "float64").new(data=data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -130,18 +132,18 @@ class TestExact:
 
         size = {"time": 5, "distance": 5} if axes == 2 else {"time": 3, "channel": 3}
         call = lambda p: p.median_filter(**size, **S)  # noqa: E731
-        matches(call, deep(dascore), deep(daso3))
+        matches(call, deep(dascore), deep(dasrust))
 
     def test_sobel_is_scipys(self):
         """The Sobel gradient's two short correlations lose to scipy's at one thread."""
         call = lambda p: p.sobel_filter("time")  # noqa: E731
-        matches(call, record(dascore, "float64"), record(daso3, "float64"), run=False)
+        matches(call, record(dascore, "float64"), record(dasrust, "float64"), run=False)
 
     def test_short_lanes_are_scipys(self):
         """A notch along lanes no longer than its extension raises scipy's error."""
         call = lambda p: p.notch_filter(distance=0.1, q=10)  # noqa: E731
         matches(
-            call, record(dascore, "float64", rows=8), record(daso3, "float64", rows=8)
+            call, record(dascore, "float64", rows=8), record(dasrust, "float64", rows=8)
         )
 
 
@@ -155,14 +157,14 @@ class TestHampel:
         """The values dascore gives, run by the engine."""
         shape = VIEWS[view]
         theirs = shape(record(dascore, dtype, zeros=False))
-        ours = shape(record(daso3, dtype, zeros=False))
+        ours = shape(record(dasrust, dtype, zeros=False))
         matches(HAMPEL[name], theirs, ours)
 
     def test_a_zero_median_is_dascores(self):
         """An outlier replaced by a zero median: its sign is bottleneck's to pick."""
         call = HAMPEL["hampel_time"]
         expected = outcome(call, record(dascore, "float64"))
-        got, ran = computed(call, record(daso3, "float64"))
+        got, ran = computed(call, record(dasrust, "float64"))
         assert not ran
         np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
 
@@ -177,7 +179,7 @@ class TestFitted:
         shape = VIEWS[view]
         data = shape(scaled(dascore)).data
         expected = FITTED[name](shape(scaled(dascore))).data
-        got, ran = computed(FITTED[name], shape(scaled(daso3)))
+        got, ran = computed(FITTED[name], shape(scaled(dasrust)))
         assert ran
         window = {"savgol_1": 5, "savgol_2": 9, "savgol_3": 11}[name]
         within_fit(got, expected, data, window)
@@ -187,7 +189,7 @@ class TestFitted:
         call = FITTED["savgol_3"]
         data = scaled(dascore).data
         expected = call(scaled(dascore).transpose("time", "distance")).data
-        got, ran = computed(call, scaled(daso3).transpose("time", "distance"))
+        got, ran = computed(call, scaled(dasrust).transpose("time", "distance"))
         assert ran
         within_fit(got.T, expected.T, data, 11)
 
@@ -195,7 +197,7 @@ class TestFitted:
         """Along time, then along distance on its result, within the bound."""
         call = lambda p: p.savgol_filter(polyorder=2, time=9, distance=5, **S)  # noqa: E731
         expected = call(record(dascore, "float64")).data
-        got, ran = computed(call, record(daso3, "float64"))
+        got, ran = computed(call, record(dasrust, "float64"))
         assert ran
         bound = 512 * np.finfo(np.float64).eps * np.max(np.abs(expected))
         assert np.all(np.abs(got - expected) <= bound)
@@ -215,34 +217,34 @@ class TestFitted:
         """
         if call is FITTED["savgol_3"] and dtype == "float64":
             pytest.skip("the engine's")
-        matches(call, record(dascore, dtype), record(daso3, dtype), run=False)
+        matches(call, record(dascore, dtype), record(dasrust, dtype), run=False)
 
     def test_huge_windows_are_scipys(self):
         """Samples near the float's limit overflow scipy's fit, as it reports."""
         data = np.full((20, 200), 1e308)
         call = FITTED["savgol_1"]
         expected = call(record(dascore, "float64").new(data=data)).data
-        got, ran = computed(call, record(daso3, "float64").new(data=data))
+        got, ran = computed(call, record(dasrust, "float64").new(data=data))
         assert not ran and np.isinf(expected).any()
         np.testing.assert_array_equal(got, expected)
 
     def test_long_windows_are_scipys(self):
         """A window longer than the lane raises scipy's error."""
         call = lambda p: p.savgol_filter(polyorder=2, distance=31, **S)  # noqa: E731
-        matches(call, record(dascore, "float64"), record(daso3, "float64"))
+        matches(call, record(dascore, "float64"), record(dasrust, "float64"))
 
 
 def test_a_negative_radius_is_scipys():
     """A truncation making the Gaussian's radius negative raises scipy's error."""
     call = lambda p: p.gaussian_filter(time=1, truncate=-10, **S)  # noqa: E731
-    matches(call, record(dascore, "float64"), record(daso3, "float64"))
+    matches(call, record(dascore, "float64"), record(dasrust, "float64"))
 
 
 @pytest.fixture(scope="module")
 def record_file(tmp_path_factory):
     """A DASDAE file of a record, large enough to be cut into jobs."""
     out = tmp_path_factory.mktemp("smoothing") / "record.h5"
-    record(daso3, "float32", rows=200, length=6000).io.write(out, "dasdae")
+    record(dasrust, "float32", rows=200, length=6000).io.write(out, "dasdae")
     return out
 
 
@@ -264,9 +266,9 @@ class TestChained:
 
     def test_one_run(self, record_file):
         """Seven steps in one engine call, those along time in jobs."""
-        before = daso3._engine.kernel_counts()
-        values = np.asarray(smoothed(daso3.spool(record_file)[0]).data)
-        after = daso3._engine.kernel_counts()
+        before = dasrust._engine.kernel_counts()
+        values = np.asarray(smoothed(dasrust.spool(record_file)[0]).data)
+        after = dasrust._engine.kernel_counts()
         done = {k: after[k] - before[k] for k in ("runs", "computed", "bridged")}
         assert done == {"runs": 1, "computed": 7, "bridged": 0}
         assert after["jobs"] > before["jobs"]
@@ -286,9 +288,11 @@ class TestChained:
                 demeaned = patch.detrend("time", type="constant")
                 return demeaned.sobel_filter(dim, mode=mode).mean("distance")
 
-            before = daso3._engine.kernel_counts()
-            values = np.asarray(call(daso3.spool(record_file)[0]).data)
-            after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+            before = dasrust._engine.kernel_counts()
+            values = np.asarray(call(dasrust.spool(record_file)[0]).data)
+            after = {
+                k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()
+            }
             assert (after["runs"], after["computed"], after["bridged"]) == counts
             expected = call(dascore.spool(record_file)[0]).data
             assert values.dtype == expected.dtype

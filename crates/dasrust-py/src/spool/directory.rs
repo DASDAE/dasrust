@@ -30,13 +30,13 @@ fn max_shift(py: Python<'_>) -> PyResult<f64> {
         .extract()
 }
 
-/// The public cache setting also controls daso3's separate, hidden map.
+/// The public cache setting also controls dasrust's separate, hidden map.
 fn map_dir(py: Python<'_>) -> PyResult<PathBuf> {
     let path: PathBuf = python!(py, "dascore", "get_config")?
         .call0()?
         .getattr("directory_index_map_dir")?
         .extract()?;
-    Ok(path.join(".daso3"))
+    Ok(path.join(".dasrust"))
 }
 
 fn path_bytes(py: Python<'_>, path: &Path) -> PyResult<Vec<u8>> {
@@ -46,7 +46,7 @@ fn path_bytes(py: Python<'_>, path: &Path) -> PyResult<Vec<u8>> {
 /// The index file of a directory, in place or in our external map.
 pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
     let expected = root.join(INDEX_NAME);
-    let unit = python!(py, "daso3._borrowed", "core_is_directory_format")?
+    let unit = python!(py, "dasrust._borrowed", "core_is_directory_format")?
         .call1((root,))?
         .is_truthy()?;
     if !unit && expected.exists() {
@@ -69,7 +69,7 @@ pub(super) fn index_path(py: Python<'_>, root: &Path) -> PyResult<PathBuf> {
 
 /// The JSON an index records a snap as (`snap_text`).
 pub fn snap_text(snap: &Bound<'_, PyAny>) -> PyResult<String> {
-    python!(snap.py(), "daso3._borrowed", "snap_text")?
+    python!(snap.py(), "dasrust._borrowed", "snap_text")?
         .call1((snap,))?
         .extract()
 }
@@ -199,7 +199,7 @@ pub fn file_spool<'py>(
     };
     // measured around the scan, so a source replaced meanwhile is left
     // unmeasured rather than promised
-    let stats = python!(py, "daso3._borrowed", "scan_unit_stats")?;
+    let stats = python!(py, "dasrust._borrowed", "scan_unit_stats")?;
     let measure = |local: &PathBuf| -> PyResult<(Option<i64>, Option<i64>)> {
         match remote {
             true => Ok((None, None)),
@@ -244,7 +244,7 @@ pub fn file_spool<'py>(
             let kwargs = PyDict::new(py);
             kwargs.set_item("mtimes_ns", mtimes)?;
             kwargs.set_item("sizes_bytes", sizes)?;
-            python!(py, "daso3._borrowed", "summaries_to_records")?
+            python!(py, "dasrust._borrowed", "summaries_to_records")?
                 .call((summaries,), Some(&kwargs))?
                 .try_iter()?
                 .map(|r| record(&r?))
@@ -305,7 +305,7 @@ pub fn file_spool<'py>(
         }
         kwargs.set_item("upaths", upaths)?;
     }
-    let resolver = python!(py, "daso3._borrowed", "FileResolver")?.call((), Some(&kwargs))?;
+    let resolver = python!(py, "dasrust._borrowed", "FileResolver")?.call((), Some(&kwargs))?;
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());
     let state = State::new(view, Source::Directory(dir), Residuals::default());
@@ -354,7 +354,7 @@ pub fn read_only<'py>(
     };
     if !(crate::helpers::is_local_path(&index)? && crate::helpers::is_local_path(&root)?) {
         return Err(pyo3::exceptions::PyNotImplementedError::new_err(
-            "daso3's spool does not open remote indexes.",
+            "dasrust's spool does not open remote indexes.",
         ));
     }
     let resolver_root = crate::helpers::coerce_to_local_path(&root)?.call_method0("absolute")?;
@@ -493,7 +493,8 @@ pub fn update_index<'py>(
     on_error: Maybe<'py>,
 ) -> PyResult<()> {
     let progress = progress.or(PyString::new(py, "standard").into_any());
-    let progress = python!(py, "daso3._borrowed", "validate_progress_level")?.call1((progress,))?;
+    let progress =
+        python!(py, "dasrust._borrowed", "validate_progress_level")?.call1((progress,))?;
     let on_error = on_error.or(PyString::new(py, "warn").into_any());
     let on_error: String = crate::helpers::validate_warn_level(&on_error, "on_error")?.extract()?;
     let _syncing = dir

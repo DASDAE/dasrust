@@ -1,6 +1,6 @@
-//! The array namespace of daso3 arrays: numpy's functions, called on views
-//! of the arrays they are given, the arrays they make wrapped as daso3's.
-//! dascore names a backend by its namespace's package, so this is `daso3`.
+//! The array namespace of dasrust arrays: numpy's functions, called on views
+//! of the arrays they are given, the arrays they make wrapped as dasrust's.
+//! dascore names a backend by its namespace's package, so this is `dasrust`.
 
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -9,8 +9,8 @@ use pyo3::types::{PyDict, PyModule, PyTuple};
 use super::{unwrapped, wrapped};
 
 /// numpy's namespace, or one of its submodules (`fft`, `linalg`), seen as
-/// daso3's: one object per module, so two arrays' namespaces are one.
-#[pyclass(frozen, module = "daso3")]
+/// dasrust's: one object per module, so two arrays' namespaces are one.
+#[pyclass(frozen, module = "dasrust")]
 pub struct Namespace {
     module: Py<PyModule>,
     name: String,
@@ -42,9 +42,9 @@ impl Namespace {
         .map(|x| x.bind(py).clone())
     }
 
-    /// The namespace of every daso3 array.
+    /// The namespace of every dasrust array.
     pub fn top(py: Python<'_>) -> PyResult<Bound<'_, Namespace>> {
-        Namespace::of(py, &TOP, "numpy", "daso3")
+        Namespace::of(py, &TOP, "numpy", "dasrust")
     }
 }
 
@@ -55,7 +55,7 @@ impl Namespace {
         &self.name
     }
 
-    /// numpy's name: a function forwarding to it, a submodule as daso3's,
+    /// numpy's name: a function forwarding to it, a submodule as dasrust's,
     /// anything else (dtypes, constants) as numpy holds it.
     fn __getattr__<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
         let py = slf.py();
@@ -65,9 +65,9 @@ impl Namespace {
             return Ok(held);
         }
         let out = match (me.name.as_str(), name) {
-            ("daso3", "fft") => Namespace::of(py, &FFT, "numpy.fft", "daso3.fft")?.into_any(),
-            ("daso3", "linalg") => {
-                Namespace::of(py, &LINALG, "numpy.linalg", "daso3.linalg")?.into_any()
+            ("dasrust", "fft") => Namespace::of(py, &FFT, "numpy.fft", "dasrust.fft")?.into_any(),
+            ("dasrust", "linalg") => {
+                Namespace::of(py, &LINALG, "numpy.linalg", "dasrust.linalg")?.into_any()
             }
             _ => {
                 let value = me.module.bind(py).getattr(name)?;
@@ -83,13 +83,13 @@ impl Namespace {
     }
 
     fn __repr__(&self) -> String {
-        format!("<namespace '{}' (numpy's, over daso3 arrays)>", self.name)
+        format!("<namespace '{}' (numpy's, over dasrust arrays)>", self.name)
     }
 }
 
-/// A numpy callable, given views of the daso3 arrays it is passed, its
-/// arrays wrapped as daso3's.
-#[pyclass(frozen, module = "daso3")]
+/// A numpy callable, given views of the dasrust arrays it is passed, its
+/// arrays wrapped as dasrust's.
+#[pyclass(frozen, module = "dasrust")]
 pub struct Forward {
     func: Py<PyAny>,
 }
@@ -143,6 +143,9 @@ impl Forward {
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        Ok(format!("<daso3 forward of {}>", self.func.bind(py).repr()?))
+        Ok(format!(
+            "<dasrust forward of {}>",
+            self.func.bind(py).repr()?
+        ))
     }
 }

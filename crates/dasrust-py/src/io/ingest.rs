@@ -128,7 +128,7 @@ fn delegated<'py>(
         let kwargs = PyDict::new(py);
         kwargs.set_item("mtimes_ns", mtimes)?;
         kwargs.set_item("sizes_bytes", sizes)?;
-        let found = python!(py, "daso3._borrowed", "summaries_to_records")?
+        let found = python!(py, "dasrust._borrowed", "summaries_to_records")?
             .call((summaries,), Some(&kwargs))?;
         for r in found.try_iter()? {
             let r = record(&r?)?;
@@ -159,7 +159,7 @@ pub fn file_record(
     let Some(file) = open(py, local) else {
         return Ok(None);
     };
-    let reload = python!(py, "daso3._borrowed", "_get_reloadable_source_path")?.call1((path,))?;
+    let reload = python!(py, "dasrust._borrowed", "_get_reloadable_source_path")?.call1((path,))?;
     let shown: String = python!(py, "builtins", "str")?
         .call1((reload,))?
         .extract()?;
@@ -723,7 +723,7 @@ fn unstored(py: Python<'_>, path: &str, name: &str, count: i64, limit: usize) ->
 /// name no `key=value` pair states none, asked of nobody.
 fn relative(py: Python<'_>, root: &Path, records: &mut [Record]) -> PyResult<()> {
     let prefix = posix(root).trim_end_matches('/').to_string();
-    let hive = python!(py, "daso3._borrowed", "hive_path_attrs")?;
+    let hive = python!(py, "dasrust._borrowed", "hive_path_attrs")?;
     let mut overridden: Vec<(String, String)> = vec![];
     for record in records.iter_mut() {
         let path = record.path.clone();

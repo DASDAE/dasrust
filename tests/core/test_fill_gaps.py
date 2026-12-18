@@ -10,7 +10,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 
 DIMS = ("distance", "time")
@@ -188,8 +188,8 @@ class TestFillGaps:
         both(run)
 
     def test_class(self):
-        """The method is daso3's."""
-        assert "fill_gaps" in vars(daso3.Spool)
+        """The method is dasrust's."""
+        assert "fill_gaps" in vars(dasrust.Spool)
 
 
 class TestReviewMv2:

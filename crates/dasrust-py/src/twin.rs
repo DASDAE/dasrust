@@ -6,7 +6,7 @@ use pyo3::PyTraverseError;
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 
-/// A once-cell holding the dascore object built to match a daso3 one.
+/// A once-cell holding the dascore object built to match a dasrust one.
 #[derive(Default)]
 pub struct Twin(OnceLock<Py<PyAny>>);
 

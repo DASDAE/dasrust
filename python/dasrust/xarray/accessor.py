@@ -1,18 +1,18 @@
 """
-The ``.dc`` accessor: patch methods on an xarray DataArray, through daso3.
+The ``.dc`` accessor: patch methods on an xarray DataArray, through dasrust.
 
-dascore's accessor converts a DataArray to dascore's patch; daso3's takes
-its place when this module is imported, which any daso3 conversion does,
-and converts to daso3's patch and back. Importing it imports xarray.
+dascore's accessor converts a DataArray to dascore's patch; dasrust's takes
+its place when this module is imported, which any dasrust conversion does,
+and converts to dasrust's patch and back. Importing it imports xarray.
 """
 
 import functools
 import warnings
 
-from daso3 import _borrowed
-from daso3._borrowed import available_memory, is_foreign, optional_import
-from daso3.core.patch import Patch
-from daso3.xarray.patch import patch_to_xarray, xarray_to_patch
+from dasrust import _borrowed
+from dasrust._borrowed import available_memory, is_foreign, optional_import
+from dasrust.core.patch import Patch
+from dasrust.xarray.patch import patch_to_xarray, xarray_to_patch
 
 _WINDOWS = (_borrowed.PatchWindow, _borrowed.PatchImpulseWindow)
 
@@ -33,7 +33,7 @@ def _largest_to_materialize(values) -> int | None:
 
 
 def _as_patch(value):
-    """A DataArray as daso3's patch of it; anything else unchanged."""
+    """A DataArray as dasrust's patch of it; anything else unchanged."""
     xr = optional_import("xarray")
     return xarray_to_patch(value) if isinstance(value, xr.DataArray) else value
 
@@ -47,7 +47,7 @@ def _as_xarray(value, lazy):
 
 class PatchMethods(_borrowed._PatchMethods):
     """
-    dascore's patch methods on a DataArray, run on daso3's patch of it.
+    dascore's patch methods on a DataArray, run on dasrust's patch of it.
 
     See <https://dascore.org/api/dascore/xarray/accessor.html>.
     """
@@ -93,7 +93,7 @@ class PatchMethods(_borrowed._PatchMethods):
 
 
 def register() -> None:
-    """Register daso3's ``.dc`` accessor on ``xarray.DataArray``, over dascore's."""
+    """Register dasrust's ``.dc`` accessor on ``xarray.DataArray``, over dascore's."""
     xr = optional_import("xarray")
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", "registration of accessor")

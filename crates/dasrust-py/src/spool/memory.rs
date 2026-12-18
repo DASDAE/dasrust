@@ -1,4 +1,4 @@
-//! A memory spool's base: the relation of its patches, built from daso3's
+//! A memory spool's base: the relation of its patches, built from dasrust's
 //! coordinates and the attrs each patch holds, and the registry that holds
 //! the patches by instance.
 
@@ -33,7 +33,7 @@ pub type Patches = HashMap<Arc<str>, Py<PyAny>, rustc_hash::FxBuildHasher>;
 /// The patches a memory spool holds, by `memorypatch://` path, and, for
 /// one built from patches, their paths in the order given and its base,
 /// built on first use.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct Live {
     pub patches: Patches,
     pub given: Vec<Arc<str>>,
@@ -147,7 +147,7 @@ const PATCH_SCHEME: &str = "memorypatch://";
 /// no patch. One pass over the patches, which at a spool's sizes are mostly
 /// out of cache.
 pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<Option<Live>> {
-    let daso3_patch = python!(py, "daso3.core.patch", "Patch")?;
+    let dasrust_patch = python!(py, "dasrust.core.patch", "Patch")?;
     let dascore_patch = python!(py, "dascore", "Patch")?;
     let size = patches.len()?;
     let mut live = Patches::with_capacity_and_hasher(size, Default::default());
@@ -159,7 +159,7 @@ pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
     let mut checked = false;
     for i in 0..size {
         let p = patches.get_item(i)?;
-        let p = if p.get_type().is(daso3_patch) {
+        let p = if p.get_type().is(dasrust_patch) {
             p
         } else {
             // every item is known to be a patch before any is converted
@@ -175,7 +175,7 @@ pub fn registry<'py>(py: Python<'py>, patches: &Bound<'py, PyAny>) -> PyResult<O
                 }
                 checked = true;
             }
-            if p.is_instance(daso3_patch)? {
+            if p.is_instance(dasrust_patch)? {
                 p
             } else {
                 let own: String = p.getattr(instance)?.extract()?;
@@ -252,7 +252,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
             let key = source.getattr("key")?;
             match key.cast::<PyString>() {
                 Ok(text) => text.to_string(),
-                Err(_) => python!(py, "daso3._borrowed", "normalize_source_patch_key")?
+                Err(_) => python!(py, "dasrust._borrowed", "normalize_source_patch_key")?
                     .call1((key,))?
                     .extract()?,
             }
@@ -283,7 +283,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
                 Coord::Numeric(c) if c.num_dtype().kind() == 'O' => {
                     let coord = manager.call_method1("get_coord", (&entry.name,))?;
                     let summary = coord.call_method0("to_summary")?;
-                    let record = python!(py, "daso3._borrowed", "_coord_record")?
+                    let record = python!(py, "dasrust._borrowed", "_coord_record")?
                         .call1((&entry.name, summary))?;
                     let def = super::host::coord(&record)?.def;
                     let family = def.family;

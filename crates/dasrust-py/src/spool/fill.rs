@@ -70,7 +70,7 @@ pub fn spool_fill_gaps<'py>(
     let dim: String = dim.extract()?;
     // a policy dascore's validator refuses leaves no fill to chunk again;
     // the fill fails when first asked for, as its plan says
-    let policy = python!(py, "daso3._borrowed", "validate_conflict")?
+    let policy = python!(py, "dasrust._borrowed", "validate_conflict")?
         .call1((&conflict,))
         .is_ok();
     let pending = match policy {
@@ -117,7 +117,7 @@ pub fn spool_fill_gaps<'py>(
 
 /// What a fill was asked (`_PendingFill`): the spool, the dimension and
 /// the merge's options, which a chunk of the fill along it plans with.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 pub struct Pending {
     pub origin: Py<PyAny>,
     pub dim: String,
@@ -217,19 +217,19 @@ pub fn load<'py>(
         Some(patch) => patch,
         None => assembled(py, planned, output, !one, (keep.as_deref(), learned))?,
     };
-    // fill_on_grid owns the lazy policy; only daso3 arrays need numpy views.
-    let daso3 = patch
+    // fill_on_grid owns the lazy policy; only dasrust arrays need numpy views.
+    let dasrust = patch
         .getattr("data")?
         .is_instance_of::<crate::array::Array>();
-    let filled = python!(py, "daso3._borrowed", "fill_on_grid")?.call1((
+    let filled = python!(py, "dasrust._borrowed", "fill_on_grid")?.call1((
         crate::viewed::as_numpy(&patch)?,
         dim,
         grid,
         planned.merge_py(py)?,
         dtype,
     ))?;
-    match daso3 {
-        true => crate::viewed::on_daso3_again(filled),
+    match dasrust {
+        true => crate::viewed::on_dasrust_again(filled),
         false => Ok(filled),
     }
 }
@@ -242,8 +242,8 @@ fn sliced<'py>(
     stretch: &Stretch,
 ) -> PyResult<Bound<'py, PyAny>> {
     let units = planned.plan.members[output][0].units.as_deref();
-    let units = python!(py, "daso3._borrowed", "stated_units")?.call1((units,))?;
-    python!(py, "daso3._borrowed", "stretch_coordinate")?.call1((spec(py, stretch)?, units))
+    let units = python!(py, "dasrust._borrowed", "stated_units")?.call1((units,))?;
+    python!(py, "dasrust._borrowed", "stretch_coordinate")?.call1((spec(py, stretch)?, units))
 }
 
 /// The grid a fill's output states (`_row_coordinate`), where it has one.

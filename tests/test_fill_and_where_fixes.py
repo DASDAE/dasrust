@@ -7,7 +7,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_chains import counts, eager, large, lazy, path, since, write  # noqa: F401
 
 
@@ -19,9 +19,9 @@ def five(dc, dtype=np.float32):
 
 
 def both(call, make):
-    """`call` on dascore's patch and on daso3's on the daso3 backend."""
+    """`call` on dascore's patch and on dasrust's on the dasrust backend."""
     theirs = np.asarray(call(make(dascore)).data)
-    ours = np.asarray(call(make(daso3).set_backend("daso3")).data)
+    ours = np.asarray(call(make(dasrust).set_backend("dasrust")).data)
     return theirs, ours
 
 
@@ -73,7 +73,7 @@ class TestOddArguments:
         with pytest.raises(ValueError):
             five(dascore).differentiate("time", step=6148914691236517206)
         with pytest.raises(ValueError):
-            patch = five(daso3).set_backend("daso3")
+            patch = five(dasrust).set_backend("dasrust")
             patch.differentiate("time", step=6148914691236517206)
 
     def test_huge_roll(self):

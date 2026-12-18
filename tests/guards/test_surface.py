@@ -1,11 +1,11 @@
 """
-The names dascore reads on a lazy patch's data source, which daso3 provides.
+The names dascore reads on a lazy patch's data source, which dasrust provides.
 
 An AST pass over the installed dascore follows, within each function,
 `._source` and the local names assigned from it, and collects every
 attribute read on one. dascore's own guard checks what it reads on
 coordinates, managers, lazy arrays and spools against its interfaces, and
-`tests/core/test_dascore_interfaces.py` that daso3's classes give every
+`tests/core/test_dascore_interfaces.py` that dasrust's classes give every
 member those state; no interface states a data source, so this guard keeps
 its names.
 """
@@ -68,7 +68,7 @@ class _Reads(ast.NodeVisitor):
 
 
 class TestSurface:
-    """dascore reads on a data source the names daso3's provide."""
+    """dascore reads on a data source the names dasrust's provide."""
 
     def test_sources(self):
         """The names read on data sources are those D2 has to provide."""

@@ -232,7 +232,7 @@ fn shift_ints(e: &Arc<NumericCoord>, ty: IntTy, delta: Num, limit: usize) -> Res
         .collect::<std::result::Result<Vec<Num>, _>>()?;
     // np.asarray of the sums: numpy scalars keep their dtype; Python ints
     // are int64, uint64 past it (the two together float64), objects past
-    // both, which daso3 refuses; Python floats float64
+    // both, which dasrust refuses; Python floats float64
     let typed = values
         .iter()
         .find(|v| !matches!(v, Num::PyInt(_) | Num::PyFloat(_)));

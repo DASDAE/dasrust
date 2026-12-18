@@ -1,4 +1,4 @@
-//! The numeric coordinate, `daso3.core.NumericCoord`, with dascore's API.
+//! The numeric coordinate, `dasrust.core.NumericCoord`, with dascore's API.
 
 use std::sync::Arc;
 
@@ -54,7 +54,7 @@ const SAMPLE_INTS: &str = "Using an array input for select with samples requires
 
 /// A numeric coordinate: grids, stored labels and blanks, held by the
 /// engine. See <https://dascore.org/api/dascore/core/coords/NumericCoord.html>.
-#[pyclass(frozen, weakref, name = "NumericCoord", module = "daso3.core")]
+#[pyclass(frozen, weakref, name = "NumericCoord", module = "dasrust.core")]
 pub struct Coord {
     pub inner: Arc<NumericCoord>,
     values: PyOnceLock<Py<PyAny>>,
@@ -458,7 +458,7 @@ impl Coord {
         Ok(out)
     }
 
-    /// The engine coordinate of another numeric coordinate: daso3's,
+    /// The engine coordinate of another numeric coordinate: dasrust's,
     /// dascore's or another package's registered one; None for a
     /// coordinate of text.
     fn other<'py>(other: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, Coord>>> {
@@ -483,7 +483,7 @@ impl Coord {
         let args = PyTuple::new(slf.py(), [other])?;
         base_method(
             slf.as_any(),
-            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            python!(slf.py(), "dasrust._borrowed", "_CoordModel")?,
             name,
             &args,
             None,
@@ -1212,7 +1212,7 @@ impl Coord {
             return Err(to_py(py, Error::parameter(msg), None));
         }
         let tolerance = Coord::_gap_tolerance(slf, tolerance)?;
-        python!(py, "daso3._borrowed", "_discontinuity_frame")?.call1((
+        python!(py, "dasrust._borrowed", "_discontinuity_frame")?.call1((
             Coord::seams(slf)?,
             kind,
             tolerance,
@@ -1223,7 +1223,7 @@ impl Coord {
         slf: &Bound<'py, Self>,
         tolerance: Option<&Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let base = python!(slf.py(), "daso3._borrowed", "_CoordModel")?;
+        let base = python!(slf.py(), "dasrust._borrowed", "_CoordModel")?;
         base.getattr("_gap_tolerance")?.call1((slf, tolerance))
     }
 
@@ -1240,7 +1240,7 @@ impl Coord {
             fields.del_item("runs")?;
         }
         fields.set_item("dims", dims.or(PyTuple::empty(py).into_any()))?;
-        python!(py, "daso3._borrowed", "_cast_summary_values")?.call1((&fields,))?;
+        python!(py, "dasrust._borrowed", "_cast_summary_values")?.call1((&fields,))?;
         let dims = python!(py, "builtins", "tuple")?.call1((fields.get_item("dims")?,))?;
         fields.set_item("dims", dims)?;
         if let Some(runs) = runs {
@@ -1282,7 +1282,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            python!(slf.py(), "dasrust._borrowed", "_CoordModel")?,
             "_get_compatible_value",
             args,
             kwargs,
@@ -1297,7 +1297,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            python!(slf.py(), "dasrust._borrowed", "_CoordModel")?,
             "_get_relative_values",
             args,
             kwargs,
@@ -1318,7 +1318,7 @@ impl Coord {
     ) -> PyResult<Bound<'py, PyAny>> {
         base_method(
             slf.as_any(),
-            python!(slf.py(), "daso3._borrowed", "_CoordModel")?,
+            python!(slf.py(), "dasrust._borrowed", "_CoordModel")?,
             "_get_slice_tuple",
             args,
             kwargs,
@@ -1429,7 +1429,8 @@ impl Coord {
         let indices = indices.filter(|i| !i.is_none());
         if run.is_instance(python!(py, "dascore.extensions", "Labels")?)? {
             let sources = slf.get().sources(py)?;
-            let values = python!(py, "daso3._borrowed", "_source")?.call1((sources, run, dtype))?;
+            let values =
+                python!(py, "dasrust._borrowed", "_source")?.call1((sources, run, dtype))?;
             return match indices {
                 Some(i) => values.get_item(i),
                 None => Ok(values),
@@ -1484,7 +1485,7 @@ impl Coord {
         slf: &Bound<'py, Self>,
     ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyTuple>)> {
         let py = slf.py();
-        let rebuild = py.import("daso3._engine")?.getattr("coord_new")?;
+        let rebuild = py.import("dasrust._engine")?.getattr("coord_new")?;
         let this = slf.get();
         let state = [
             Coord::runs(slf)?.into_any(),
@@ -1674,9 +1675,9 @@ pub fn simplest<'py>(py: Python<'py>, units: &Bound<'py, PyAny>) -> PyResult<Bou
     factored.get_item(1)
 }
 
-/// daso3's `CoordSummary` of these fields, not validated again.
+/// dasrust's `CoordSummary` of these fields, not validated again.
 pub fn summary_out<'py>(fields: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
-    let class = python!(fields.py(), "daso3.core.coords", "CoordSummary")?;
+    let class = python!(fields.py(), "dasrust.core.coords", "CoordSummary")?;
     class.call_method("model_construct", (), Some(fields))
 }
 

@@ -6,14 +6,14 @@ import pytest
 from dascore._lazy.recipe import concat
 from dascore.extensions import ArraySource, Recipe
 from dascore.extensions import LazyArray as DascoreLazyArray
-from daso3._engine import lazy_concat
+from dasrust._engine import lazy_concat
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 
 # dascore's lazy array is private since its API freeze: each library's class.
-LAZY = {dascore: DascoreLazyArray, daso3: LazyArray}
+LAZY = {dascore: DascoreLazyArray, dasrust: LazyArray}
 
 
 def _described(array):

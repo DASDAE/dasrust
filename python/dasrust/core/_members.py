@@ -5,16 +5,16 @@ from dascore.exceptions import MissingPatchError
 from dascore.extensions import operation_context
 from dascore.units import get_quantity
 
-from daso3 import _borrowed, _engine
-from daso3._borrowed import (
+from dasrust import _borrowed, _engine
+from dasrust._borrowed import (
     _is_missing,
     _regridded,
     _split_coord_merge_kwargs,
     on_stretch_grid,
 )
-from daso3._helpers import fully_open, suppress_warnings
-from daso3.core._assembly import merged_coord
-from daso3.core.patch import Patch
+from dasrust._helpers import fully_open, suppress_warnings
+from dasrust.core._assembly import merged_coord
+from dasrust.core.patch import Patch
 
 
 def data_units(patches):

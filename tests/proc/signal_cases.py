@@ -10,7 +10,7 @@ float32 or holding NaN; and data units.
 import dascore
 import numpy as np
 
-import daso3
+import dasrust
 from core.coord_cases import _pick
 from core.patch_cases import value_of
 
@@ -74,13 +74,13 @@ def signal_case(seed: int) -> dict:
 
 def build_signal(dc, case: dict, lazy=False):
     """
-    A case's patch, built with dc as dascore or daso3; `lazy` gives daso3's
+    A case's patch, built with dc as dascore or dasrust; `lazy` gives dasrust's
     its data as a lazy array over the same samples.
     """
     coords = {name: value_of(dc, value) for name, value in case["coords"].items()}
     data = case["data"].copy()
-    if lazy and dc is daso3:
-        data = daso3.LazyArray(data)
+    if lazy and dc is dasrust:
+        data = dasrust.LazyArray(data)
     return dc.Patch(data=data, coords=coords, dims=case["dims"], attrs=case["attrs"])
 
 

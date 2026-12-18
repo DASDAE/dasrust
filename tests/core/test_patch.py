@@ -1,4 +1,4 @@
-"""daso3's Patch and PatchMeta: their classes and construction."""
+"""dasrust's Patch and PatchMeta: their classes and construction."""
 
 import pickle
 
@@ -6,7 +6,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -23,55 +23,55 @@ def _arrays(dc):
 
 
 class TestClasses:
-    """daso3's classes are dascore's, holding daso3's manager."""
+    """dasrust's classes are dascore's, holding dasrust's manager."""
 
     def test_subclasses(self):
         """Patch and PatchMeta subclass dascore's, so its checks pass."""
-        patch = daso3.get_example_patch()
-        assert isinstance(patch, dascore.Patch) and isinstance(patch, daso3.Patch)
+        patch = dasrust.get_example_patch()
+        assert isinstance(patch, dascore.Patch) and isinstance(patch, dasrust.Patch)
         assert isinstance(patch.drop_data(), dascore.PatchMeta)
 
-    def test_holds_daso3_manager_and_dascore_attrs(self):
-        """The manager and coordinates are daso3's; the attrs are dascore's."""
-        patch = daso3.get_example_patch()
-        assert type(patch.coords) is daso3.CoordManager
-        assert type(patch.get_coord("time")) is daso3.NumericCoord
+    def test_holds_dasrust_manager_and_dascore_attrs(self):
+        """The manager and coordinates are dasrust's; the attrs are dascore's."""
+        patch = dasrust.get_example_patch()
+        assert type(patch.coords) is dasrust.CoordManager
+        assert type(patch.get_coord("time")) is dasrust.NumericCoord
         assert type(patch.attrs) is dascore.PatchAttrs
 
     def test_metadata_round_trip(self):
-        """drop_data gives daso3 metadata, and to_patch gives a daso3 patch back."""
-        patch = daso3.get_example_patch()
+        """drop_data gives dasrust metadata, and to_patch gives a dasrust patch back."""
+        patch = dasrust.get_example_patch()
         meta = patch.drop_data()
-        assert type(meta) is daso3.PatchMeta
-        assert type(meta.coords) is daso3.CoordManager
-        assert type(meta.to_patch(patch.data)) is daso3.Patch
+        assert type(meta) is dasrust.PatchMeta
+        assert type(meta.coords) is dasrust.CoordManager
+        assert type(meta.to_patch(patch.data)) is dasrust.Patch
 
-    def test_bare_metadata_makes_daso3_patches(self):
-        """Metadata built directly makes daso3 patches."""
-        patch = daso3.get_example_patch()
-        meta = daso3.PatchMeta(coords=patch.coords, dtype=patch.dtype)
-        assert type(meta.to_patch(patch.data)) is daso3.Patch
+    def test_bare_metadata_makes_dasrust_patches(self):
+        """Metadata built directly makes dasrust patches."""
+        patch = dasrust.get_example_patch()
+        meta = dasrust.PatchMeta(coords=patch.coords, dtype=patch.dtype)
+        assert type(meta.to_patch(patch.data)) is dasrust.Patch
 
     def test_processing_keeps_the_class(self):
-        """A processor run on a daso3 patch gives back a daso3 patch."""
-        out = daso3.get_example_patch().pass_filter(time=(None, 10))
-        assert type(out) is daso3.Patch and type(out.coords) is daso3.CoordManager
+        """A processor run on a dasrust patch gives back a dasrust patch."""
+        out = dasrust.get_example_patch().pass_filter(time=(None, 10))
+        assert type(out) is dasrust.Patch and type(out.coords) is dasrust.CoordManager
 
     def test_subclass_stays_a_subclass(self):
-        """A subclass of daso3's Patch comes back that subclass from processing."""
+        """A subclass of dasrust's Patch comes back that subclass from processing."""
 
-        class Mine(daso3.Patch):
+        class Mine(dasrust.Patch):
             pass
 
-        mine = Mine(daso3.get_example_patch())
+        mine = Mine(dasrust.get_example_patch())
         assert type(mine.transpose()) is Mine
         assert type(mine.drop_data().to_patch(mine.data)) is Mine
 
     def test_pickle(self):
-        """A pickled patch comes back daso3's, and the same."""
-        patch = daso3.get_example_patch()
+        """A pickled patch comes back dasrust's, and the same."""
+        patch = dasrust.get_example_patch()
         back = pickle.loads(pickle.dumps(patch))
-        assert type(back) is daso3.Patch and type(back.coords) is daso3.CoordManager
+        assert type(back) is dasrust.Patch and type(back.coords) is dasrust.CoordManager
         assert back.equals(patch)
 
 
@@ -134,7 +134,7 @@ class TestConstruction:
         ],
     )
     def test_refusals(self, make):
-        """What dascore refuses, daso3 refuses alike."""
+        """What dascore refuses, dasrust refuses alike."""
         both(make)
 
 

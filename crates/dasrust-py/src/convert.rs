@@ -104,7 +104,7 @@ pub fn dtype_in(dtype: &Bound<'_, PyAny>) -> PyResult<CoordDType> {
         return Ok(CoordDType { dtype, big_endian });
     }
     if !dtype.getattr("names")?.is_none() {
-        let msg = "daso3 coordinates do not hold record arrays.";
+        let msg = "dasrust coordinates do not hold record arrays.";
         return Err(PyTypeError::new_err(msg));
     }
     let opaque = Opaque {
@@ -337,7 +337,7 @@ fn scalar_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
         let descr = unsafe { Bound::from_owned_ptr_or_err(py, descr.cast()) }?;
         let dtype = dtype_in(&descr)?.dtype;
         if dtype.num_ty().is_none() {
-            let msg = format!("daso3 cannot compute with {dtype} scalars");
+            let msg = format!("dasrust cannot compute with {dtype} scalars");
             return Err(PyTypeError::new_err(msg));
         }
         let mut bytes = vec![0u8; dtype.itemsize()];
@@ -359,7 +359,7 @@ fn scalar_in(value: &Bound<'_, PyAny>) -> PyResult<Num> {
     }
     let kind = value.get_type().name()?;
     Err(PyTypeError::new_err(format!(
-        "daso3 cannot read a {kind} as a number"
+        "dasrust cannot read a {kind} as a number"
     )))
 }
 

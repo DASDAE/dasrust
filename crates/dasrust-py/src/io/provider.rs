@@ -35,7 +35,7 @@ type Opened = (Py<PyAny>, Option<PathBuf>, Option<Arc<File>>);
 fn path_of(manager: &Bound<'_, PyAny>) -> PyResult<Option<PathBuf>> {
     let py = manager.py();
     let source = manager.getattr("source")?;
-    let source = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((source,))?;
+    let source = python!(py, "dasrust._borrowed", "resolve_example_uri")?.call1((source,))?;
     local_file(&source)
 }
 
@@ -192,7 +192,7 @@ fn reader_prepare<'py>(
 
 /// The loader of a file's arrays `FiberIO.read` asks for by window and
 /// key, each filled by the engine as it is asked for.
-#[pyclass(frozen, module = "daso3._engine")]
+#[pyclass(frozen, module = "dasrust._engine")]
 struct Loader {
     file: Arc<File>,
     reader: (String, String),

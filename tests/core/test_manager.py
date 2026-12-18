@@ -1,4 +1,4 @@
-"""daso3's coordinate manager: its mappings, its dascore view and conversion."""
+"""dasrust's coordinate manager: its mappings, its dascore view and conversion."""
 
 import pickle
 import subprocess
@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from dascore.utils._display import render_text
 
-import daso3
+import dasrust
 from boundary import Outcome, assert_same, both, run
 from core.coord_cases import (
     build_manager,
@@ -35,14 +35,14 @@ class TestMaps:
 
     def test_coord_map_is_one_mapping(self):
         """Repeated access gives the same coordinate object."""
-        cm = _example(daso3)
+        cm = _example(dasrust)
         assert cm.coord_map is cm.coord_map
         assert cm.coord_map["time"] is cm.coord_map["time"]
         assert cm.dim_map is cm.dim_map
 
     def test_unchanged_coordinates_carry_over(self):
         """A selection keeps the coordinate objects it does not change."""
-        cm = _example(daso3)
+        cm = _example(dasrust)
         out, _ = cm.select(time=(None, cm.coord_map["time"].values[10]))
         assert out.coord_map["distance"] is cm.coord_map["distance"]
         assert out.coord_map["lat"] is cm.coord_map["lat"]
@@ -53,11 +53,11 @@ class TestView:
 
     def test_repr(self):
         """The repr is dascore's, from its own display helpers."""
-        assert str(_example(daso3)) == str(_example(dascore))
+        assert str(_example(dasrust)) == str(_example(dascore))
 
     def test_repr_section(self):
         """Patch reprs read the manager's section, which renders as dascore's."""
-        sections = [_example(dc)._repr_section() for dc in (dascore, daso3)]
+        sections = [_example(dc)._repr_section() for dc in (dascore, dasrust)]
         texts = [[str(render_text(b)) for b in s.body] for s in sections]
         assert texts[0] == texts[1]
         assert str(sections[0].title) == str(sections[1].title)
@@ -65,12 +65,12 @@ class TestView:
     def test_unknown_private(self):
         """An unknown underscore name names itself a dascore private."""
         with pytest.raises(AttributeError, match="dascore private `_select_x`"):
-            _example(daso3)._select_x
+            _example(dasrust)._select_x
 
     @pytest.mark.parametrize("case", range(100))
     def test_pickle(self, case):
         """A pickled manager comes back the same."""
-        made = run(build_manager, daso3, manager_case(case))
+        made = run(build_manager, dasrust, manager_case(case))
         if made.error is not None:
             pytest.skip("this case is refused")
         back = pickle.loads(pickle.dumps(made.value))
@@ -83,7 +83,7 @@ class TestConversion:
 
     @pytest.mark.parametrize("case", range(100))
     def test_from_dascore(self, case):
-        """get_coord_manager of a dascore manager is that manager in daso3."""
+        """get_coord_manager of a dascore manager is that manager in dasrust."""
         made = run(build_manager, dascore, manager_case(case))
         if made.error is not None:
             pytest.skip("dascore refuses this case")
@@ -91,9 +91,9 @@ class TestConversion:
 
 
 class TestDascorePatch:
-    """dascore's own Patch holds a daso3 manager as it is."""
+    """dascore's own Patch holds a dasrust manager as it is."""
 
-    def test_patch_of_daso3_manager(self):
+    def test_patch_of_dasrust_manager(self):
         """With dims given, dascore builds the Patch it builds from its own."""
 
         def made(lib):
@@ -102,9 +102,9 @@ class TestDascorePatch:
                 dascore.Patch(data=np.zeros(cm.shape), coords=cm, dims=cm.dims)
             )
 
-        out = made(daso3)
+        out = made(dasrust)
         assert_same(made(dascore), out, lambda: made(dascore), provenance=False)
-        assert type(out.value.coords) is daso3.CoordManager
+        assert type(out.value.coords) is dasrust.CoordManager
 
 
 class TestReviewD1c:
@@ -113,7 +113,8 @@ class TestReviewD1c:
     def test_huge_blank_indexes_by_length(self):
         """A 10^12-sample blank is indexed by counting its slice, not listing it."""
         code = (
-            "import daso3; cm = daso3.get_coord_manager(dims=('x',), shape=(10**12,));"
+            "import dasrust; "
+            "cm = dasrust.get_coord_manager(dims=('x',), shape=(10**12,));"
             "print(cm.isel(x=slice(None))[0].shape)"
         )
         out = subprocess.run(
@@ -153,7 +154,7 @@ class TestReviewD1c:
     def test_steps_before_a_failure_compare(self):
         """A chain that ends in an exception keeps the results before it."""
         case, steps = manager_chain(0)
-        out = run_manager_chain(daso3, case, [*steps, ("decimate", {"nope": 2})])
+        out = run_manager_chain(dasrust, case, [*steps, ("decimate", {"nope": 2})])
         assert isinstance(out[-1], AssertionError) and len(out) == len(steps) + 2
 
 

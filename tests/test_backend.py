@@ -1,5 +1,5 @@
 """
-The `daso3` array backend, and backends of dascore's model on daso3's
+The `dasrust` array backend, and backends of dascore's model on dasrust's
 spools: what each reads, which kernels run, and which arrays mix.
 """
 
@@ -14,7 +14,7 @@ from dascore.extensions import LazyBackend, NumpyBackend, get_backend, register_
 from dascore.proc.detrend import Detrend
 from dascore.warnings import NumpyFallbackWarning
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -81,55 +81,55 @@ def _whole_tripled(self, data):
 
 
 class TestTheBackend:
-    """`daso3` is a registered backend whose arrays are daso3's."""
+    """`dasrust` is a registered backend whose arrays are dasrust's."""
 
     def test_registered(self):
-        """The name finds the backend, and it makes daso3 arrays."""
-        backend = get_backend("daso3")
-        assert str(backend) == "daso3" and backend.array_type is daso3.Array
-        assert type(backend.from_array(np.ones(3))) is daso3.Array
+        """The name finds the backend, and it makes dasrust arrays."""
+        backend = get_backend("dasrust")
+        assert str(backend) == "dasrust" and backend.array_type is dasrust.Array
+        assert type(backend.from_array(np.ones(3))) is dasrust.Array
 
     def test_patch_on_it(self):
-        """A patch put on it holds a daso3 array of the same values."""
-        patch = daso3.get_example_patch()
-        out = patch.set_backend("daso3")
-        assert type(out.data) is daso3.Array and out.backend == get_backend("daso3")
+        """A patch put on it holds a dasrust array of the same values."""
+        patch = dasrust.get_example_patch()
+        out = patch.set_backend("dasrust")
+        assert type(out.data) is dasrust.Array and out.backend == get_backend("dasrust")
         assert out.attrs.data_id == patch.attrs.data_id
         np.testing.assert_array_equal(np.asarray(out.data), patch.data)
 
     def test_every_operation_of_dascores_has_its_kernel(self):
-        """Each of dascore's operations runs a daso3 kernel, converting nothing."""
-        kernel = Detrend.kernel_for("daso3", "daso3")
+        """Each of dascore's operations runs a dasrust kernel, converting nothing."""
+        kernel = Detrend.kernel_for("dasrust", "dasrust")
         assert kernel is not None and not hasattr(kernel, "_converts")
-        patch = daso3.get_example_patch().set_backend("daso3")
+        patch = dasrust.get_example_patch().set_backend("dasrust")
         with warnings.catch_warnings():
             warnings.simplefilter("error", NumpyFallbackWarning)
             out = patch.detrend("time").taper(time=0.05).mean("distance")
-        assert type(out.data) is daso3.Array
+        assert type(out.data) is dasrust.Array
 
     def test_an_operation_from_elsewhere_falls_back(self):
         """An operation outside dascore converts as the setting says."""
-        patch = daso3.get_example_patch().set_backend("daso3")
-        with pytest.warns(NumpyFallbackWarning, match="has no daso3"):
+        patch = dasrust.get_example_patch().set_backend("dasrust")
+        with pytest.warns(NumpyFallbackWarning, match="has no dasrust"):
             out = Whole()(patch)
-        assert type(out.data) is daso3.Array
+        assert type(out.data) is dasrust.Array
 
     def test_numpy_members_are_taken_in(self):
-        """A merge of daso3 data and numpy data takes the numpy members in."""
-        patch = daso3.get_example_patch()
+        """A merge of dasrust data and numpy data takes the numpy members in."""
+        patch = dasrust.get_example_patch()
         after = patch.get_coord("time").max() + patch.get_coord("time").step
         later = patch.update_coords(time_min=after)
-        spool = daso3.spool([patch.set_backend("daso3"), later])
+        spool = dasrust.spool([patch.set_backend("dasrust"), later])
         merged = spool.chunk(time=None)[0]
-        assert type(merged.data) is daso3.Array
+        assert type(merged.data) is dasrust.Array
         expected = np.concatenate([patch.data, later.data], axis=1)
         np.testing.assert_array_equal(merged.data, expected)
 
     def test_arithmetic_takes_numpy_in(self):
         """A numpy patch of no backend is taken in by arithmetic, as dascore's is."""
-        patch = daso3.get_example_patch()
-        out = patch.set_backend("daso3") + patch
-        assert type(out.data) is daso3.Array and out.backend.name == "daso3"
+        patch = dasrust.get_example_patch()
+        out = patch.set_backend("dasrust") + patch
+        assert type(out.data) is dasrust.Array and out.backend.name == "dasrust"
 
 
 class TestReadBackends:

@@ -1,4 +1,4 @@
-//! The engine pool's size and integer wrapping, as daso3's settings.
+//! The engine pool's size and integer wrapping, as dasrust's settings.
 
 use dasrust_core::pool;
 use dasrust_core::values::num::{close_wrapping, open_wrapping, set_wrapping};
@@ -6,7 +6,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// Set how many threads the engine runs its parallel kernels on: `threads`,
-/// or the default for None (DASO3_NUM_THREADS where set, else one in a
+/// or the default for None (DASRUST_NUM_THREADS where set, else one in a
 /// worker process and every core elsewhere). The pool keeps the size it
 /// started with, so another size once it runs is refused.
 #[pyfunction]
@@ -37,8 +37,8 @@ pub fn note_worker(py: Python<'_>) -> PyResult<()> {
 }
 
 /// Set whether integer and time arithmetic wraps past its type as numpy's
-/// does, instead of raising OverflowError (daso3's default), for the
-/// process, at once; the setting before. `daso3.integer_wrapping()` sets it
+/// does, instead of raising OverflowError (dasrust's default), for the
+/// process, at once; the setting before. `dasrust.integer_wrapping()` sets it
 /// for a block of code, and restores the setting it found as it closes, as
 /// `np.errstate` restores what `np.seterr` set inside it.
 #[pyfunction]
@@ -47,9 +47,9 @@ pub fn set_integer_wrapping(enabled: bool) -> bool {
 }
 
 /// Integer and time arithmetic wrapping past its type for a block of code,
-/// as numpy's does: `with daso3.integer_wrapping(): ...` opts out of the
-/// OverflowError daso3 raises instead; the setting before comes back after.
-#[pyclass(frozen, module = "daso3._engine", name = "integer_wrapping")]
+/// as numpy's does: `with dasrust.integer_wrapping(): ...` opts out of the
+/// OverflowError dasrust raises instead; the setting before comes back after.
+#[pyclass(frozen, module = "dasrust._engine", name = "integer_wrapping")]
 pub struct IntegerWrapping {
     on: bool,
 }

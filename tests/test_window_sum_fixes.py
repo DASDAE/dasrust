@@ -8,7 +8,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from proc.test_backend_windows import window_bound
 from test_kernels import computed
 
@@ -35,7 +35,7 @@ class TestOverflow:
 
         with np.errstate(all="ignore"):
             expected = call(patch_of(dascore, data)).data
-            got, ran = computed(call, patch_of(daso3, data))
+            got, ran = computed(call, patch_of(dasrust, data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -48,7 +48,7 @@ class TestOverflow:
 
         with np.errstate(all="ignore"):
             expected = call(patch_of(dascore, data)).data
-            got, ran = computed(call, patch_of(daso3, data))
+            got, ran = computed(call, patch_of(dasrust, data))
         assert not ran
         np.testing.assert_array_equal(got, expected)
 
@@ -64,7 +64,7 @@ class TestLongSums:
             return p.window(time=1000, samples=True, ends="drop").sum()
 
         expected = call(patch_of(dascore, data)).data
-        got, ran = computed(call, patch_of(daso3, data))
+        got, ran = computed(call, patch_of(dasrust, data))
         assert ran
         assert np.all(np.abs(got - expected) <= window_bound(1000, data, total=True))
 
@@ -81,7 +81,7 @@ class TestLayouts:
             return window.max().sum("distance")
 
         expected = call(patch_of(dascore, data)).data
-        got, ran = computed(call, patch_of(daso3, data))
+        got, ran = computed(call, patch_of(dasrust, data))
         assert ran
         np.testing.assert_array_equal(got, expected)
 
@@ -97,8 +97,8 @@ class TestLayouts:
             return p.window(time=16, samples=True).demean("time").sum("distance")
 
         expected = call(make(dascore)).data
-        before = daso3._engine.kernel_counts()["computed"]
-        got = np.asarray(call(make(daso3).set_backend("daso3")).data)
+        before = dasrust._engine.kernel_counts()["computed"]
+        got = np.asarray(call(make(dasrust).set_backend("dasrust")).data)
         # the blend and the sum
-        assert daso3._engine.kernel_counts()["computed"] - before == 2
+        assert dasrust._engine.kernel_counts()["computed"] - before == 2
         np.testing.assert_array_equal(got, expected)

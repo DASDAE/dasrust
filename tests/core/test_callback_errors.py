@@ -7,7 +7,7 @@ import pytest
 from dascore.core.coords import concat_coords as dascore_concat
 from dascore.extensions import GapTolerance
 
-import daso3
+import dasrust
 from boundary import both
 
 
@@ -18,7 +18,7 @@ def _labels(dc):
 
 def _runs(dc):
     """A grid run, then a labels run."""
-    concat = daso3.concat_coords if dc is daso3 else dascore_concat
+    concat = dasrust.concat_coords if dc is dasrust else dascore_concat
     first = dc.get_coord(start=-10.0, stop=-7.0, step=1.0)
     return concat(first, dc.get_coord(data=np.array([1.0, 3.0, 7.0])))
 

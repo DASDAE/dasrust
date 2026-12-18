@@ -12,7 +12,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_filters import outcome
 from test_kernels import VIEWS, computed
 
@@ -120,7 +120,7 @@ class TestSteps:
         shape = VIEWS.get(view, lambda p: p)
         first = view == "time_first"
         theirs = shape(sampled(dascore, length, dtype, time_first=first))
-        ours = shape(sampled(daso3, length, dtype, time_first=first))
+        ours = shape(sampled(dasrust, length, dtype, time_first=first))
         matches(STEPS[name], theirs, ours, runs(name, view))
 
     @pytest.mark.parametrize("view", VIEWS)
@@ -130,7 +130,7 @@ class TestSteps:
         """A datetime's step widens float32 arithmetic as numpy's does."""
         shape = VIEWS[view]
         theirs = shape(sampled(dascore, 300, dtype, clock=True))
-        ours = shape(sampled(daso3, 300, dtype, clock=True))
+        ours = shape(sampled(dasrust, 300, dtype, clock=True))
         matches(CALCULUS[name], theirs, ours, runs(name, view))
 
     @pytest.mark.parametrize("name", STEPS)
@@ -140,7 +140,7 @@ class TestSteps:
         data = patch.data.copy()
         data[2, 7] = np.nan
         data[4, 9] = np.inf
-        ours = daso3.Patch(data=data, coords=patch.coords, dims=patch.dims)
+        ours = dasrust.Patch(data=data, coords=patch.coords, dims=patch.dims)
         expected = STEPS[name](patch.new(data=data)).data
         got, ran = computed(STEPS[name], ours)
         assert ran == (runs(name, "whole") and name not in NUMPYS_NAN)
@@ -150,7 +150,7 @@ class TestSteps:
         """Integer data, which the kernels promote, run dascore's kernel."""
         patch = sampled(dascore, 40, "int32")
         call = STEPS["differentiate"]
-        got, ran = computed(call, sampled(daso3, 40, "int32"))
+        got, ran = computed(call, sampled(dasrust, 40, "int32"))
         assert not ran
         np.testing.assert_array_equal(got, call(patch).data)
 
@@ -161,7 +161,7 @@ class TestSteps:
         def call(p):
             return p.decimate(time=2, filter_type="fir")
 
-        got, ran = computed(call, sampled(daso3, 300, "float64"))
+        got, ran = computed(call, sampled(dasrust, 300, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, call(patch).data)
 
@@ -183,7 +183,7 @@ class TestCorrelateShift:
             "time": patch.coords.get_array("time"),
         }
         patch = patch.new(data=data, coords=coords)
-        ours = daso3.Patch(data=data, coords=coords, dims=patch.dims)
+        ours = dasrust.Patch(data=data, coords=coords, dims=patch.dims)
         with pytest.warns(RuntimeWarning, match="overflow"):
             got, ran = computed(STEPS[name], ours)
         assert not ran
@@ -203,15 +203,17 @@ class TestCorrelateShift:
         """A roll after a step that overflowed checks nothing itself: the
         chain hands the overflow to numpy, with its warning.
         """
-        patch = sampled(daso3, 40, "float32")
+        patch = sampled(dasrust, 40, "float32")
         data = patch.data.copy()
         data[3, 5] = 3e38
         coords = {"distance": patch.coords.get_array("distance")}
         coords["time"] = np.arange(40) * 1e-3
         path = tmp_path / "steps.h5"
-        daso3.Patch(data=data, coords=coords, dims=patch.dims).io.write(path, "dasdae")
+        dasrust.Patch(data=data, coords=coords, dims=patch.dims).io.write(
+            path, "dasdae"
+        )
         with pytest.warns(RuntimeWarning, match="overflow"):
-            got = np.asarray(call(daso3.spool(path)[0]).data)
+            got = np.asarray(call(dasrust.spool(path)[0]).data)
         with pytest.warns(RuntimeWarning, match="overflow"):
             expected = call(dascore.read(path)[0]).data
         np.testing.assert_array_equal(got, expected)
@@ -219,7 +221,7 @@ class TestCorrelateShift:
     def test_integers_are_numpys(self):
         """Integer data, which numpy makes float64, run dascore's kernel."""
         call = STEPS["correlate_shift"]
-        got, ran = computed(call, sampled(daso3, 40, "int32"))
+        got, ran = computed(call, sampled(dasrust, 40, "int32"))
         assert not ran
         np.testing.assert_array_equal(got, call(sampled(dascore, 40, "int32")).data)
 
@@ -238,12 +240,12 @@ class TestFill:
         data = patch.data.copy()
         data[1, 3], data[2, 5], data[6, 39] = np.nan, np.inf, -np.inf
         theirs = shape(patch.new(data=data))
-        ours = shape(daso3.Patch(data=data, coords=patch.coords, dims=patch.dims))
+        ours = shape(dasrust.Patch(data=data, coords=patch.coords, dims=patch.dims))
         matches(lambda p: p.fillna(value, include_inf=inf), theirs, ours)
 
     def test_nothing_to_fill(self):
         """With nothing to fill, the patch comes back as it was, as dascore's."""
-        ours = sampled(daso3, 40, "float64").set_backend("daso3")
+        ours = sampled(dasrust, 40, "float64").set_backend("dasrust")
         assert ours.fillna(0) is ours
         assert sampled(dascore, 40, "float64").fillna(0).data is not None
 
@@ -252,7 +254,7 @@ class TestFill:
         patch = sampled(dascore, 40, "float32")
         data = patch.data.copy()
         data[0, 0] = np.nan
-        ours = daso3.Patch(data=data, coords=patch.coords, dims=patch.dims)
+        ours = dasrust.Patch(data=data, coords=patch.coords, dims=patch.dims)
         with pytest.warns(RuntimeWarning):
             got, ran = computed(lambda p: p.fillna(1e300), ours)
         assert not ran and np.isinf(got[0, 0])
@@ -263,7 +265,7 @@ class TestWhere:
 
     def test_unaligned_is_numpys(self):
         """A condition patch of other coordinates is aligned by dascore."""
-        patch = sampled(daso3, 40, "float64")
+        patch = sampled(dasrust, 40, "float64")
         cond = patch.select(time=(0, 20), samples=True) > 0
         got, ran = computed(lambda p: p.where(cond), patch)
         assert not ran
@@ -285,7 +287,7 @@ class TestChained:
             key = (length, dtype)
             if key not in made:
                 made[key] = folder / f"{length}_{dtype}.h5"
-                sampled(daso3, length, dtype).io.write(made[key], "dasdae")
+                sampled(dasrust, length, dtype).io.write(made[key], "dasdae")
             return made[key]
 
         return path
@@ -297,9 +299,9 @@ class TestChained:
         """Chained, every step runs in the engine but those across lanes."""
         call, path = STEPS[name], files(length, dtype)
         expected = outcome(call, dascore.read(path)[0])
-        before = daso3._engine.kernel_counts()
-        got = outcome(call, daso3.spool(path)[0])
-        after = daso3._engine.kernel_counts()
+        before = dasrust._engine.kernel_counts()
+        got = outcome(call, dasrust.spool(path)[0])
+        after = dasrust._engine.kernel_counts()
         if isinstance(expected, type):
             assert got is expected
             return

@@ -3,7 +3,7 @@ requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [project]
-name = "daso3"
+name = "dasrust"
 dynamic = ["version"]
 description = "Rust implementations of dascore's spool, catalog, coordinates and lazy arrays"
 readme = "README.md"
@@ -24,16 +24,16 @@ dev = ["maturin>=1.9.4,<2", "ruff"]
 
 [project.entry-points."dascore.kernels"]
 # dascore imports the backend the first time a patch or spool names it.
-daso3 = "daso3.backend"
+dasrust = "dasrust.backend"
 
 [tool.maturin]
 python-source = "python"
-module-name = "daso3._engine"
+module-name = "dasrust._engine"
 manifest-path = "crates/dasrust-py/Cargo.toml"
 # The engine reads the dependency pin from this file at build time.
 include = [
     { path = "docs/follows.toml", format = "sdist" },
-    { path = "python/daso3/borrowed.toml", format = ["sdist", "wheel"] },
+    { path = "python/dasrust/borrowed.toml", format = ["sdist", "wheel"] },
 ]
 
 [tool.pytest.ini_options]

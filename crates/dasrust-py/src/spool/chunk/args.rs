@@ -137,7 +137,7 @@ impl<'py> PyHost<'py> {
                 PyString::new(py, &self.name).repr()?,
                 x.str()?
             );
-            let out = python!(py, "daso3._borrowed", "_quantity_to_dim_value")?
+            let out = python!(py, "dasrust._borrowed", "_quantity_to_dim_value")?
                 .call1((x, dtype, units, prefix))?;
             return Ok(Length::Num(coerced(&out, time)?));
         }
@@ -309,8 +309,9 @@ fn chunked<'py>(
     diagnose: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = spool.py();
-    let unset = python!(py, "daso3._borrowed", "_UNSET")?;
-    python!(py, "daso3._borrowed", "_warn_snap_coords")?.call1((snap_coords.or(unset.clone()),))?;
+    let unset = python!(py, "dasrust._borrowed", "_UNSET")?;
+    python!(py, "dasrust._borrowed", "_warn_snap_coords")?
+        .call1((snap_coords.or(unset.clone()),))?;
     let kwargs = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     let param = |m: String| dascore(py, "ParameterError", m);
     if kwargs.contains("on_incomplete")? {
@@ -336,7 +337,7 @@ fn chunked<'py>(
     }
     let (name, value) = kwargs.iter().next().expect("one keyword");
     let name: String = name.extract()?;
-    if !python!(py, "daso3._borrowed", "explicit_ranges")?
+    if !python!(py, "dasrust._borrowed", "explicit_ranges")?
         .call1((&value,))?
         .is_none()
     {
@@ -447,7 +448,7 @@ pub fn plan_chunk<'py>(
     let param = |m: String| dascore(py, "ParameterError", m);
     // an explicit None is refused, as dascore's validator refuses it
     let conflict = conflict.or(PyString::new(py, "raise").into_any());
-    python!(py, "daso3._borrowed", "validate_conflict")?.call1((&conflict,))?;
+    python!(py, "dasrust._borrowed", "validate_conflict")?.call1((&conflict,))?;
     let mut tolerances = PyTolerances::new(py, &name, tolerance, max_shift);
     let max_shift = tolerances.read()?;
     let value = if value.is(py.Ellipsis()) {
@@ -455,7 +456,7 @@ pub fn plan_chunk<'py>(
     } else {
         value
     };
-    let check = python!(py, "daso3._borrowed", "_validate_quantity")?;
+    let check = python!(py, "dasrust._borrowed", "_validate_quantity")?;
     check.call1(("chunk value", &value, &name))?;
     check.call1(("overlap", overlap.clone(), &name))?;
     let merge = python!(py, "pandas", "isnull")?

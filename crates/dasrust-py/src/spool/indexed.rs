@@ -162,19 +162,19 @@ pub fn merged<'py>(
         })
         .collect();
     let merge = planned.merge_py(py)?;
-    let split = python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
+    let split = python!(py, "dasrust._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
-    let layout = python!(py, "daso3._borrowed", "merge_layout")?.call1((
+    let layout = python!(py, "dasrust._borrowed", "merge_layout")?.call1((
         dim,
         offsets,
         coord_kwargs.get_item("conflict")?,
     ))?;
     attr_kwargs.set_item("drop_attrs", PyTuple::empty(py))?;
     attr_kwargs.set_item("merge_params", &layout)?;
-    let mut merged = python!(py, "daso3._borrowed", "combine_patch_attrs")?
+    let mut merged = python!(py, "dasrust._borrowed", "combine_patch_attrs")?
         .call((PyList::new(py, &attrs)?,), Some(&attr_kwargs))?;
     if ids {
         let kwargs = result_ids(py, rel, &members, &sized, &layout)?;
@@ -498,7 +498,7 @@ pub(super) fn at_stored_unit(
     }
     let row = PyDict::new(py);
     row.set_item(format!("_{name}_coord_dtype"), dtype)?;
-    let recounted = python!(py, "daso3._borrowed", "coord_at_stored_unit")?.call1((
+    let recounted = python!(py, "dasrust._borrowed", "coord_at_stored_unit")?.call1((
         Coord::new(coord),
         row,
         name,
@@ -913,7 +913,7 @@ pub(super) fn cast_chain<'py>(
     py: Python<'py>,
     dtypes: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let found = python!(py, "daso3._borrowed", "_cast_chain")?.call1((dtypes,))?;
+    let found = python!(py, "dasrust._borrowed", "_cast_chain")?.call1((dtypes,))?;
     let chain = found.get_item(0)?;
     Ok((chain.get_item(chain.len()? - 1)?, found.get_item(1)?))
 }
@@ -996,9 +996,10 @@ pub(super) fn unchanged(
         return Ok(false);
     };
     if meta.is_dir() {
-        let found: (Option<i64>, Option<i64>) = python!(py, "daso3._borrowed", "scan_unit_stats")?
-            .call1((path,))?
-            .extract()?;
+        let found: (Option<i64>, Option<i64>) =
+            python!(py, "dasrust._borrowed", "scan_unit_stats")?
+                .call1((path,))?
+                .extract()?;
         return Ok(found == (Some(mtime_ns), Some(size)));
     }
     let since = meta
@@ -1030,7 +1031,7 @@ fn coords<'py>(
         }
     }
     let parts = sized.iter().map(|s| s.coords[axis].clone());
-    let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
+    let get_manager = python!(py, "dasrust._engine", "get_coord_manager")?;
     // the merged dimension's coordinate after the others, as the merge
     // orders them (`merge_coord_managers`)
     let manager = |along: Bound<'py, PyAny>, s: &Sized| -> PyResult<Bound<'py, PyAny>> {
@@ -1057,7 +1058,7 @@ fn coords<'py>(
                 .collect::<PyResult<Vec<_>>>()?;
             let merge = planned.merge_py(py)?;
             let split =
-                python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
+                python!(py, "dasrust._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
             let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
             merged_coord(py, &planned.plan.dim, &managers, &kwargs).map(Some)
         }
@@ -1090,7 +1091,7 @@ fn stretch_held<'py>(
         return Ok(None);
     }
     let units = Bound::new(py, Coord::new(sized[0].coords[axis].clone()))?.getattr("units")?;
-    let held = python!(py, "daso3._borrowed", "_held_grid")?;
+    let held = python!(py, "dasrust._borrowed", "_held_grid")?;
     let mut at = 0;
     for (m, s) in members.iter().zip(sized) {
         let col = plan.rows.coords_named(&plan.dim).find(|c| c.held(m.row));
@@ -1104,7 +1105,7 @@ fn stretch_held<'py>(
     if at != spec.get_item(6)?.extract::<i64>()? {
         return Ok(None);
     }
-    python!(py, "daso3._borrowed", "stretch_coordinate")?
+    python!(py, "dasrust._borrowed", "stretch_coordinate")?
         .call1((spec, units))
         .map(Some)
 }

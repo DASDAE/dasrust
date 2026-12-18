@@ -1,7 +1,7 @@
 """
-The gate subset on daso3's array backend: each gate function, run on a
-patch put on the `daso3` backend, gives what dascore's numpy backend gives,
-its data a daso3 array read alike through numpy and through Arrow: bit for
+The gate subset on dasrust's array backend: each gate function, run on a
+patch put on the `dasrust` backend, gives what dascore's numpy backend gives,
+its data a dasrust array read alike through numpy and through Arrow: bit for
 bit, except a linear detrend and the transforms, held to their stated bounds.
 """
 
@@ -13,7 +13,7 @@ import pyarrow as pa
 import pytest
 from dascore.extensions import operation_context
 
-import daso3
+import dasrust
 from boundary import both
 from proc.signal_cases import build_signal, signal_case
 from proc.test_gate import CASES, SEEDS
@@ -58,11 +58,11 @@ def read_by_arrow(data) -> np.ndarray | None:
 
 
 def checked(out):
-    """daso3's result, its arrays checked, as a patch of no backend."""
+    """DASRust's result, its arrays checked, as a patch of no backend."""
     if not isinstance(out, dascore.Patch):
         return out
-    assert type(out.data) is daso3.Array
-    assert out.backend.name == "daso3"
+    assert type(out.data) is dasrust.Array
+    assert out.backend.name == "dasrust"
     values = np.asarray(out.data)
     assert not values.flags.writeable
     by_arrow = read_by_arrow(out.data)
@@ -105,16 +105,16 @@ def bounded(out, reference, kind, given):
 
 def on_backend(call, make, bound=None):
     """
-    fn(dc) running `call` on `make(dc)`, put on the daso3 backend for daso3;
-    with a `bound`, daso3's data are held to that bound of numpy's and then
+    fn(dc) running `call` on `make(dc)`, put on the dasrust backend for dasrust;
+    with a `bound`, dasrust's data are held to that bound of numpy's and then
     compared as numpy's.
     """
 
     def run(dc):
         patch = make(dc)
-        if dc is not daso3:
+        if dc is not dasrust:
             return call(patch)
-        out = checked(call(patch.set_backend("daso3")))
+        out = checked(call(patch.set_backend("dasrust")))
         if not bound:
             return out
         # numpy's reference, its warnings given once already, by the call above
@@ -127,7 +127,7 @@ def on_backend(call, make, bound=None):
 
 
 class TestBackendGate:
-    """Each gate function, in each of its forms, on the daso3 backend."""
+    """Each gate function, in each of its forms, on the dasrust backend."""
 
     @pytest.mark.parametrize("number", SEEDS)
     @pytest.mark.parametrize(("name", "form", "call"), CASES)

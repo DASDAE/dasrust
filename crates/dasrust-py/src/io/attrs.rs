@@ -125,7 +125,7 @@ fn explicit(
     Ok(())
 }
 
-/// A warning given from the first frame outside dascore and daso3, as
+/// A warning given from the first frame outside dascore and dasrust, as
 /// dascore gives one from the first frame outside itself
 /// (`skip_file_prefixes`), the current frame included.
 fn outside(
@@ -133,7 +133,7 @@ fn outside(
     message: &Bound<'_, PyAny>,
     category: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    let dirs = [dir_of(py, "dascore")?, dir_of(py, "daso3")?];
+    let dirs = [dir_of(py, "dascore")?, dir_of(py, "dasrust")?];
     let mut frame = python!(py, "sys", "_getframe")?.call0()?;
     while !frame.is_none() {
         let code = frame.getattr("f_code")?;
@@ -555,7 +555,7 @@ fn missing(value: &Bound<'_, PyAny>) -> PyResult<bool> {
         return Ok(text.to_str()?.is_empty());
     }
     let py = value.py();
-    python!(py, "daso3._borrowed", "_is_missing")?
+    python!(py, "dasrust._borrowed", "_is_missing")?
         .call1((value,))?
         .is_truthy()
 }

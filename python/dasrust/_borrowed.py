@@ -33,5 +33,5 @@ def forward(space, name):
     """Forward only the namespace members declared by the boundary table."""
     if name in TABLE["forward"][space]:
         return _resolve(TABLE["forward"][space][name]["target"])
-    ours = "daso3" if space == "top" else f"daso3.{space}"
+    ours = "dasrust" if space == "top" else f"dasrust.{space}"
     raise AttributeError(f"module {ours!r} has no attribute {name!r}")

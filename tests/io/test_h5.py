@@ -13,7 +13,7 @@ import pytest
 from dascore.utils.downloader import fetch, fetcher
 from dascore.utils.hdf5 import MAX_LAYOUT_CHUNKS, stored_byte_layout
 
-from daso3 import _engine
+from dasrust import _engine
 
 SIGNATURE = b"\x89HDF\r\n\x1a\n"
 # What a window read may cost a test: datasets larger read only a corner.

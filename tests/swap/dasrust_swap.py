@@ -1,15 +1,15 @@
 """
-A pytest plugin that runs dascore's test suite with daso3 in dascore's place.
+A pytest plugin that runs dascore's test suite with dasrust in dascore's place.
 
-`pytest -p daso3_swap` (with this folder on `PYTHONPATH`) makes every import
+`pytest -p dasrust_swap` (with this folder on `PYTHONPATH`) makes every import
 of dascore written in a file under the run's rootdir resolve as if it named
-daso3: `import dascore as dc` binds `daso3`, and `from dascore... import name`
-binds daso3's object wherever daso3 replaces the one dascore holds at that
-name. dascore and daso3 import dascore as they always do, so dascore's
-internals, which daso3 calls, are untouched; dascore's code meets daso3's
-objects only where a test hands them over, as it would for a user. daso3
+dasrust: `import dascore as dc` binds `dasrust`, and `from dascore... import name`
+binds dasrust's object wherever dasrust replaces the one dascore holds at that
+name. dascore and dasrust import dascore as they always do, so dascore's
+internals, which dasrust calls, are untouched; dascore's code meets dasrust's
+objects only where a test hands them over, as it would for a user. dasrust
 forwards only dascore's public names; the others the suite reaches through
-a daso3 module are listed in `FORWARDED` and are dascore's for the run.
+a dasrust module are listed in `FORWARDED` and are dascore's for the run.
 """
 
 import builtins
@@ -17,8 +17,8 @@ import importlib
 import os
 from types import ModuleType
 
-# The modules daso3 mirrors whole, forwarding the names it does not define:
-# dascore's suffix and daso3's.
+# The modules dasrust mirrors whole, forwarding the names it does not define:
+# dascore's suffix and dasrust's.
 MIRRORED = (
     ("", ""),
     (".core", ".core"),
@@ -30,8 +30,8 @@ MIRRORED = (
     (".xarray.accessor", ".xarray.accessor"),
 )
 
-# The names dascore's suite reaches through a daso3 module that daso3 does
-# not forward, as daso3's suffix, dascore's, and the names: each is answered
+# The names dascore's suite reaches through a dasrust module that dasrust does
+# not forward, as dasrust's suffix, dascore's, and the names: each is answered
 # with dascore's own object, as the suite would meet it without the swap.
 FORWARDED = (
     ("", "", ("backends",)),
@@ -81,11 +81,11 @@ _root = ""
 
 
 def swaps() -> dict[int, object]:
-    """daso3's object for each dascore object it replaces, by the latter's id."""
+    """DASRust's object for each dascore object it replaces, by the latter's id."""
     found = {}
     for their_suffix, our_suffix in MIRRORED:
         theirs = importlib.import_module(f"dascore{their_suffix}")
-        ours = importlib.import_module(f"daso3{our_suffix}")
+        ours = importlib.import_module(f"dasrust{our_suffix}")
         found[id(theirs)] = ours
         for name, value in vars(ours).items():
             replaced = getattr(theirs, name, value)
@@ -101,17 +101,17 @@ SWAPS = swaps()
 
 def renamed() -> list[tuple[ModuleType, str, ModuleType]]:
     """
-    Each mirrored module daso3 names otherwise, as its daso3 parent, dascore's
-    name and daso3's module, so `dascore._lazy` read as an attribute is
-    `daso3.lazy` too.
+    Each mirrored module dasrust names otherwise, as its dasrust parent, dascore's
+    name and dasrust's module, so `dascore._lazy` read as an attribute is
+    `dasrust.lazy` too.
     """
     found = []
     for their_suffix, our_suffix in MIRRORED:
         parent, _, ours = our_suffix.rpartition(".")
         theirs = their_suffix.rpartition(".")[2]
         if theirs != ours:
-            module = importlib.import_module(f"daso3{our_suffix}")
-            found.append((importlib.import_module(f"daso3{parent}"), theirs, module))
+            module = importlib.import_module(f"dasrust{our_suffix}")
+            found.append((importlib.import_module(f"dasrust{parent}"), theirs, module))
     return found
 
 
@@ -120,7 +120,7 @@ RENAMED = renamed()
 
 def forwarding(ours: ModuleType, own, theirs: ModuleType, names: tuple[str, ...]):
     """
-    A module `__getattr__` for daso3's module answering each listed name
+    A module `__getattr__` for dasrust's module answering each listed name
     with dascore's object, and any other name as its own `__getattr__` does.
     """
 
@@ -138,10 +138,10 @@ def forwarding(ours: ModuleType, own, theirs: ModuleType, names: tuple[str, ...]
 
 
 def forwards() -> list[tuple[ModuleType, object, object]]:
-    """Each daso3 module given names, with its own `__getattr__` and the swap's."""
+    """Each dasrust module given names, with its own `__getattr__` and the swap's."""
     found = []
     for our_suffix, their_suffix, names in FORWARDED:
-        ours = importlib.import_module(f"daso3{our_suffix}")
+        ours = importlib.import_module(f"dasrust{our_suffix}")
         theirs = importlib.import_module(f"dascore{their_suffix}")
         own = vars(ours).get("__getattr__")
         found.append((ours, own, forwarding(ours, own, theirs, names)))
@@ -152,7 +152,7 @@ FORWARDS = forwards()
 
 
 class Swapped(ModuleType):
-    """A dascore module seen from the suite: daso3's object where it has one."""
+    """A dascore module seen from the suite: dasrust's object where it has one."""
 
     def __init__(self, module: ModuleType):
         super().__init__(module.__name__)
@@ -193,11 +193,11 @@ def pytest_load_initial_conftests(early_config):
 def pytest_report_header():
     """Name what the swap replaced."""
     names = sorted(getattr(value, "__name__", "?") for value in SWAPS.values())
-    return f"daso3_swap: daso3's {', '.join(names)}"
+    return f"dasrust_swap: dasrust's {', '.join(names)}"
 
 
 def pytest_unconfigure():
-    """Put Python's import and daso3's modules back."""
+    """Put Python's import and dasrust's modules back."""
     builtins.__import__ = _real_import
     for parent, name, _ in RENAMED:
         delattr(parent, name)

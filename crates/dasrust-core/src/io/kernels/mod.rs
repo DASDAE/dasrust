@@ -526,7 +526,7 @@ mod tests {
     fn plain_reads_need_the_stat_their_source_records() {
         // A file of three rows of two u32 that is not HDF5, so only reads by
         // the offsets its source records find them.
-        let dir = std::env::temp_dir().join(format!("daso3-plain-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dasrust-plain-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rows.bin");
         let rows: Vec<u8> = (0..24).collect();
@@ -576,7 +576,7 @@ mod tests {
         // Rows the engine found are read only from the very file it found
         // them in: another file of the same size and time, or the same file
         // written again with its time put back, is not read by them.
-        let dir = std::env::temp_dir().join(format!("daso3-found-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dasrust-found-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rows.bin");
         let rows: Vec<u8> = (0..24).collect();

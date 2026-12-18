@@ -28,7 +28,7 @@ pub(super) fn merge<'py>(
     streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dim = planned.plan.dim.as_str();
-    let preparing = python!(py, "daso3.core._assembly", "prepare_merge")?.call1((
+    let preparing = python!(py, "dasrust.core._assembly", "prepare_merge")?.call1((
         dim,
         PyList::new(py, patches)?,
         streamed,
@@ -36,15 +36,15 @@ pub(super) fn merge<'py>(
     let prepared = joined_preparation(preparing)?;
     let coords: Vec<Bound<'py, PyAny>> = prepared.getattr("coords")?.extract()?;
     let attrs = prepared.getattr("attrs")?;
-    let split = python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?
+    let split = python!(py, "dasrust._borrowed", "_split_coord_merge_kwargs")?
         .call1((planned.merge_py(py)?,))?;
     let (attr_kwargs, coord_kwargs) = (
         split.get_item(0)?.cast_into::<PyDict>()?,
         split.get_item(1)?.cast_into::<PyDict>()?,
     );
     let coords = merged_coord(py, dim, &coords, &coord_kwargs)?;
-    python!(py, "daso3._borrowed", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
-    python!(py, "daso3.core._assembly", "finish_merge")?.call1((
+    python!(py, "dasrust._borrowed", "warn_if_histories_differ")?.call1((attrs, "Merging"))?;
+    python!(py, "dasrust.core._assembly", "finish_merge")?.call1((
         dim,
         prepared,
         coords,
@@ -57,7 +57,7 @@ pub(super) fn merge<'py>(
 /// The members' coordinates merged along `dim`, as dascore's
 /// `_get_merged_coord` merges them: the dimension's coordinates joined as
 /// segments, else, out of order, by their values; dascore's join refuses
-/// daso3's coordinates, so daso3's joins them.
+/// dasrust's coordinates, so dasrust's joins them.
 pub fn merged_coord<'py>(
     py: Python<'py>,
     dim: &str,
@@ -68,10 +68,10 @@ pub fn merged_coord<'py>(
         .iter()
         .map(|c| c.getattr("coord_map")?.get_item(dim))
         .collect::<PyResult<_>>()?;
-    let merge = python!(py, "daso3._borrowed", "merge_coord_managers")?;
+    let merge = python!(py, "dasrust._borrowed", "merge_coord_managers")?;
     let kwargs = kwargs.copy()?;
     kwargs.set_item("dim", dim)?;
-    match python!(py, "daso3._engine", "concat_coords")?.call1(PyTuple::new(py, &members)?) {
+    match python!(py, "dasrust._engine", "concat_coords")?.call1(PyTuple::new(py, &members)?) {
         Ok(joined) => kwargs.set_item("dim_coord", joined)?,
         Err(e) if e.is_instance(py, python!(py, "dascore.exceptions", "CoordError")?) => {}
         Err(e) => return Err(e),
@@ -112,7 +112,7 @@ pub fn spool_concatenate<'py>(
         )));
     }
     let conflict = conflict.or(PyString::new(py, "raise").into_any());
-    python!(py, "daso3._borrowed", "validate_conflict")?.call1((&conflict,))?;
+    python!(py, "dasrust._borrowed", "validate_conflict")?.call1((&conflict,))?;
     let (name, value) = kwargs.iter().next().expect("one keyword");
     let name: String = name.extract()?;
     let value = if value.is(py.Ellipsis()) {
@@ -226,16 +226,16 @@ pub(super) fn concatenated<'py>(
     plan: &assemble::Planned,
     patches: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let preparing = python!(py, "daso3.core._assembly", "prepare_concatenated")?.call1((
+    let preparing = python!(py, "dasrust.core._assembly", "prepare_concatenated")?.call1((
         PyList::new(py, patches)?,
         plan.dim.as_str(),
         plan.count,
         plan.conflict.name(),
     ))?;
     let prepared = joined_preparation(preparing)?;
-    python!(py, "daso3._borrowed", "warn_if_histories_differ")?
+    python!(py, "dasrust._borrowed", "warn_if_histories_differ")?
         .call1((prepared.getattr("members")?, "Concatenating"))?;
-    python!(py, "daso3.core._assembly", "finish_concatenated")?.call1((prepared,))
+    python!(py, "dasrust.core._assembly", "finish_concatenated")?.call1((prepared,))
 }
 
 /// Run the yielded data join with assembly frames suspended, so fallback
@@ -305,8 +305,8 @@ fn join<'py>(
     streamed: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let np = numpy(py)?;
-    let lazy = python!(py, "daso3._engine", "LazyArray")?;
-    // unread daso3 arrays join as the recipes they are
+    let lazy = python!(py, "dasrust._engine", "LazyArray")?;
+    // unread dasrust arrays join as the recipes they are
     let data: Vec<Bound<'py, PyAny>> = patches
         .iter()
         .map(|p| crate::array::as_lazy(p.getattr("_data")?))
@@ -320,29 +320,29 @@ fn join<'py>(
         mixed |= d.ne(&dtypes[0])?;
     }
     // another library's arrays are cast and joined there, as dascore's
-    // join takes them; daso3's are read, as dascore's lazy arrays load
-    let is_foreign = python!(py, "daso3._borrowed", "is_foreign")?;
+    // join takes them; dasrust's are read, as dascore's lazy arrays load
+    let is_foreign = python!(py, "dasrust._borrowed", "is_foreign")?;
     let mut foreign = vec![];
     for d in &data {
         let ours = d.is_instance_of::<crate::array::Array>() || d.is_instance(lazy)?;
         foreign.push(!ours && is_foreign.call1((d,))?.is_truthy()?);
     }
     let joined = |arrays: &[Bound<'py, PyAny>]| match foreign.contains(&true) {
-        true => python!(py, "daso3._borrowed", "join")?.call1((PyList::new(py, arrays)?, axis)),
+        true => python!(py, "dasrust._borrowed", "join")?.call1((PyList::new(py, arrays)?, axis)),
         false => np
             .getattr("concatenate")?
             .call1((PyList::new(py, arrays)?, axis)),
     };
     if streamed && mixed {
         let (dtype, casts) = super::indexed::cast_chain(py, dtypes)?;
-        let on_library = python!(py, "daso3._borrowed", "cast_on_library")?;
+        let on_library = python!(py, "dasrust._borrowed", "cast_on_library")?;
         let mut cast = vec![];
         for ((d, via), &elsewhere) in data.iter().zip(casts.try_iter()?).zip(&foreign) {
             let (mut array, via) = (d.clone(), via?);
             if !elsewhere {
                 array = np.getattr("asarray")?.call1((d,))?;
             } else {
-                let loaded_to = python!(py, "daso3._borrowed", "_loaded_to")?;
+                let loaded_to = python!(py, "dasrust._borrowed", "_loaded_to")?;
                 cast.push(loaded_to.call1((array, &dtype, via))?);
                 continue;
             }
@@ -370,5 +370,5 @@ fn join<'py>(
             }
         })
         .collect::<PyResult<_>>()?;
-    python!(py, "daso3._engine", "lazy_concat")?.call1((PyList::new(py, &data)?, axis))
+    python!(py, "dasrust._engine", "lazy_concat")?.call1((PyList::new(py, &data)?, axis))
 }

@@ -1,6 +1,6 @@
 //! A row into a patch: a live row is the patch the registry holds, a file
 //! row is read natively where a kernel reads it, else through dascore's
-//! reader, its metadata only, and becomes a daso3 patch whose data are read
+//! reader, its metadata only, and becomes a dasrust patch whose data are read
 //! when asked for. The view's selections are applied to the patch after,
 //! as dascore applies them.
 
@@ -174,7 +174,7 @@ fn stated<'py>(
 /// A file row read with read hints: natively where a kernel reads it and
 /// the backend reads none its own way, else through dascore's resolver,
 /// lazily where the reader leaves one stored window, the engine reading the
-/// formats its kernels read; the patch as daso3's.
+/// formats its kernels read; the patch as dasrust's.
 fn read<'py>(
     py: Python<'py>,
     s: &State,
@@ -219,7 +219,7 @@ fn late(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
     static LATE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     LATE.get_or_try_init(py, || {
         let ns = PyDict::new(py);
-        ns.set_item("__module__", "daso3.core.spool")?;
+        ns.set_item("__module__", "dasrust.core.spool")?;
         let lazy = py.get_type::<crate::lazy::LazyArray>();
         let from_source = python!(py, "builtins", "staticmethod")?.call1((lazy,))?;
         ns.set_item("from_source", from_source)?;
@@ -349,7 +349,7 @@ pub fn exact<'py>(
     if residuals.len()? == 0 {
         return Ok(patch);
     }
-    python!(py, "daso3._borrowed", "apply_exact_residuals")?.call1((patch, residuals))
+    python!(py, "dasrust._borrowed", "apply_exact_residuals")?.call1((patch, residuals))
 }
 
 /// The reader hints and the exact selections of a row, as dascore's

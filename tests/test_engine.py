@@ -12,12 +12,12 @@ from multiprocessing import get_context
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 
 
 def _threads_in_child(env=None):
     """The pool size a fresh interpreter reports."""
-    code = "import daso3; print(daso3.get_num_threads())"
+    code = "import dasrust; print(dasrust.get_num_threads())"
     out = subprocess.run(
         [sys.executable, "-c", code],
         env={**os.environ, **(env or {})},
@@ -33,20 +33,20 @@ class TestPool:
 
     def test_size_is_fixed_once_running(self):
         """The running size can be set again; another size is refused."""
-        size = daso3.get_num_threads()
+        size = dasrust.get_num_threads()
         assert size >= 1
-        daso3.set_num_threads(size)
+        dasrust.set_num_threads(size)
         with pytest.raises(ValueError, match="already runs"):
-            daso3.set_num_threads(size + 1)
+            dasrust.set_num_threads(size + 1)
 
     def test_a_fill_on_the_calling_thread_fixes_no_size(self):
         """A small fill starts no pool, so another size can still be set."""
         code = (
-            "import numpy as np, daso3; daso3.set_num_threads(2); "
-            "np.asarray(daso3.lazy.array.LazyArray(np.arange(4))); "
-            "daso3.set_num_threads(3); print(daso3.get_num_threads())"
+            "import numpy as np, dasrust; dasrust.set_num_threads(2); "
+            "np.asarray(dasrust.lazy.array.LazyArray(np.arange(4))); "
+            "dasrust.set_num_threads(3); print(dasrust.get_num_threads())"
         )
-        env = {k: v for k, v in os.environ.items() if k != "DASO3_NUM_THREADS"}
+        env = {k: v for k, v in os.environ.items() if k != "DASRUST_NUM_THREADS"}
         out = subprocess.run(
             [sys.executable, "-c", code], env=env, capture_output=True, text=True
         )
@@ -54,19 +54,19 @@ class TestPool:
         assert out.stdout.strip() == "3"
 
     def test_environment_sets_the_size(self):
-        """DASO3_NUM_THREADS sizes the pool."""
-        assert _threads_in_child({"DASO3_NUM_THREADS": "3"}) == 3
+        """DASRUST_NUM_THREADS sizes the pool."""
+        assert _threads_in_child({"DASRUST_NUM_THREADS": "3"}) == 3
 
     def test_worker_default_is_one(self, monkeypatch):
         """A worker process starts one thread unless told otherwise."""
-        monkeypatch.delenv("DASO3_NUM_THREADS", raising=False)
+        monkeypatch.delenv("DASRUST_NUM_THREADS", raising=False)
         with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as pool:
-            assert pool.submit(daso3.get_num_threads).result() == 1
+            assert pool.submit(dasrust.get_num_threads).result() == 1
 
 
 def _grid_in_fork():
     """A forked child's labels of a grid long enough to fill in parallel."""
-    return len(daso3.core.get_coord(start=0.0, step=0.5, shape=(100_000,)).values)
+    return len(dasrust.core.get_coord(start=0.0, step=0.5, shape=(100_000,)).values)
 
 
 class TestFork:
@@ -74,7 +74,7 @@ class TestFork:
 
     def test_child_fills_labels(self):
         """After the parent fills labels on its pool, a forked child can too."""
-        assert len(daso3.core.get_coord(start=0.0, step=0.5, shape=(100_000,)).values)
+        assert len(dasrust.core.get_coord(start=0.0, step=0.5, shape=(100_000,)).values)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             child = get_context("fork").Process(target=_grid_in_fork)
@@ -97,9 +97,9 @@ class TestDetached:
     @pytest.mark.parametrize(
         "call",
         [
-            lambda labels: daso3.core.get_coord(data=labels),
-            lambda labels: daso3.core.get_coord(data=[1.0]).new(data=labels),
-            lambda labels: daso3.core.get_coord(data=[1.0]).update(values=labels),
+            lambda labels: dasrust.core.get_coord(data=labels),
+            lambda labels: dasrust.core.get_coord(data=[1.0]).new(data=labels),
+            lambda labels: dasrust.core.get_coord(data=[1.0]).update(values=labels),
         ],
         ids=["get_coord", "new", "update"],
     )

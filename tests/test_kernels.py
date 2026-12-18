@@ -1,5 +1,5 @@
 """
-The engine's kernels for the daso3 backend: each operation, computed in
+The engine's kernels for the dasrust backend: each operation, computed in
 Rust, gives what dascore's numpy kernel gives, bit for bit where numpy's
 order of operations is followed, and within a stated bound where it is not.
 """
@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from dascore.exceptions import ParameterError
 
-import daso3
+import dasrust
 
 # Lengths around numpy's pairwise blocks (8 and 128) and past them.
 LENGTHS = [1, 5, 8, 9, 127, 128, 129, 300, 1001]
@@ -54,11 +54,11 @@ def signal(dc, length, dtype, seed=0):
 
 
 def computed(call, patch):
-    """`call` on the daso3 backend: its values, and whether the engine ran."""
-    before = daso3._engine.kernel_counts()["computed"]
-    out = call(patch.set_backend("daso3"))
-    assert type(out.data) is daso3.Array
-    ran = daso3._engine.kernel_counts()["computed"] > before
+    """`call` on the dasrust backend: its values, and whether the engine ran."""
+    before = dasrust._engine.kernel_counts()["computed"]
+    out = call(patch.set_backend("dasrust"))
+    assert type(out.data) is dasrust.Array
+    ran = dasrust._engine.kernel_counts()["computed"] > before
     return np.asarray(out.data), ran
 
 
@@ -78,9 +78,9 @@ class TestExact:
             expected = call(shape(signal(dascore, length, dtype))).data
         except ParameterError as error:
             with pytest.raises(type(error)):
-                computed(call, shape(signal(daso3, length, dtype)))
+                computed(call, shape(signal(dasrust, length, dtype)))
             return
-        got, ran = computed(call, shape(signal(daso3, length, dtype)))
+        got, ran = computed(call, shape(signal(dasrust, length, dtype)))
         assert ran
         assert got.dtype == expected.dtype and got.shape == expected.shape
         np.testing.assert_array_equal(got, expected)
@@ -96,7 +96,9 @@ class TestDetrend:
         for dim in ("time", "distance"):
             patch = signal(dascore, length, dtype)
             expected = patch.detrend(dim).data
-            got, ran = computed(lambda p: p.detrend(dim), signal(daso3, length, dtype))
+            got, ran = computed(
+                lambda p: p.detrend(dim), signal(dasrust, length, dtype)
+            )
             assert ran and got.dtype == expected.dtype
             axis = patch.get_axis(dim)
             scale = np.max(np.abs(patch.data), axis=axis, keepdims=True)
@@ -129,7 +131,7 @@ class TestExtremes:
         """Lanes with NaN, infinities or zeros are computed, as numpy's."""
         data = self.data(dim, length)
         expected = getattr(signal(dascore, length, "float64").new(data=data), name)(dim)
-        ours = signal(daso3, length, "float64").new(data=data)
+        ours = signal(dasrust, length, "float64").new(data=data)
         got, ran = computed(lambda p: getattr(p, name)(dim), ours)
         assert ran
         np.testing.assert_array_equal(got, expected.data)
@@ -142,7 +144,7 @@ class TestExtremes:
         data = self.data(dim)
         (data if dim == "time" else data.T)[6, :] = np.nan
         theirs = signal(dascore, 300, "float64").new(data=data)
-        ours = signal(daso3, 300, "float64").new(data=data)
+        ours = signal(dasrust, 300, "float64").new(data=data)
         with pytest.warns(RuntimeWarning, match="All-NaN"):
             expected = getattr(theirs, name)(dim)
         with pytest.warns(RuntimeWarning, match="All-NaN"):
@@ -160,7 +162,7 @@ class TestLeftToNumpy:
         data = patch.data.copy()
         data[2, 7] = np.nan
         nan = patch.new(data=data)
-        ours = daso3.Patch(data=data, coords=patch.coords, dims=patch.dims)
+        ours = dasrust.Patch(data=data, coords=patch.coords, dims=patch.dims)
         for call in (lambda p: p.mean("time"), lambda p: p.detrend("time")):
             got, ran = computed(call, ours)
             assert not ran
@@ -169,7 +171,7 @@ class TestLeftToNumpy:
     def test_kernels_slower_than_numpy(self):
         """A magnitude and a taper, slower in the engine, run numpy's kernel."""
         patch = signal(dascore, 300, "float32")
-        ours = signal(daso3, 300, "float32")
+        ours = signal(dasrust, 300, "float32")
         for call in (lambda p: p.abs(), lambda p: p.taper(time=0.1)):
             got, ran = computed(call, ours)
             assert not ran
@@ -178,7 +180,7 @@ class TestLeftToNumpy:
     def test_integers(self):
         """Integer data, which the kernels promote, run numpy's kernel."""
         patch = signal(dascore, 50, "int32")
-        ours = signal(daso3, 50, "int32")
+        ours = signal(dasrust, 50, "int32")
         got, ran = computed(lambda p: p.demean("time"), ours)
         assert not ran
         np.testing.assert_array_equal(got, patch.demean("time").data)

@@ -8,7 +8,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_kernels import VIEWS, computed, signal
 
 FILTERS = {
@@ -49,7 +49,7 @@ class TestPassFilter:
         if view == "selected" and length < 3:
             pytest.skip("nothing left to select")
         expected = outcome(call, shape(signal(dascore, length, dtype)))
-        ours = shape(signal(daso3, length, dtype))
+        ours = shape(signal(dasrust, length, dtype))
         if isinstance(expected, type):
             with pytest.raises(expected):
                 computed(call, ours)
@@ -99,7 +99,7 @@ class TestPassFilter:
             return dc.Patch(data=data, coords=coords, dims=("distance", "time"))
 
         # past the pool's threshold, so the blocks run on the pool
-        got, ran = computed(call, make(daso3))
+        got, ran = computed(call, make(dasrust))
         return got, ran, call(make(dascore)).data
 
     def test_nan_is_scipys(self):
@@ -107,7 +107,7 @@ class TestPassFilter:
         patch = signal(dascore, 300, "float64")
         data = patch.data.copy()
         data[2, 7] = np.nan
-        ours = daso3.Patch(data=data, coords=patch.coords, dims=patch.dims)
+        ours = dasrust.Patch(data=data, coords=patch.coords, dims=patch.dims)
         got, ran = computed(lambda p: p.pass_filter(time=(None, 10)), ours)
         assert not ran
         expected = patch.new(data=data).pass_filter(time=(None, 10)).data
@@ -117,7 +117,7 @@ class TestPassFilter:
         """Integer data, which scipy filters in float64, run scipy's filter."""
         patch = signal(dascore, 300, "int32")
         got, ran = computed(
-            lambda p: p.pass_filter(time=(None, 10)), signal(daso3, 300, "int32")
+            lambda p: p.pass_filter(time=(None, 10)), signal(dasrust, 300, "int32")
         )
         assert not ran
         np.testing.assert_array_equal(got, patch.pass_filter(time=(None, 10)).data)
@@ -129,6 +129,6 @@ class TestPassFilter:
         def call(p):
             return p.window(time=200, samples=True).pass_filter(time=(None, 10))
 
-        got, ran = computed(call, signal(daso3, 1001, "float64"))
+        got, ran = computed(call, signal(dasrust, 1001, "float64"))
         assert not ran
         np.testing.assert_array_equal(got, call(patch).data)

@@ -17,7 +17,7 @@ MAX_LOAD = 2.0
 SUB_MS = 1e-3
 LOOP = 1_000
 # The engine's pool at one thread, for the one-thread column.
-ONE_THREAD = {"DASO3_NUM_THREADS": "1"}
+ONE_THREAD = {"DASRUST_NUM_THREADS": "1"}
 
 
 def order(who, round_: int) -> list:

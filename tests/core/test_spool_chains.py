@@ -1,4 +1,4 @@
-"""Seeded chains of spool operations match between dascore and daso3."""
+"""Seeded chains of spool operations match between dascore and dasrust."""
 
 import pytest
 

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 from dascore import extensions
 
-from daso3 import _borrowed
-from daso3._borrowed import _SYSTEM_FACT_NAMES
+from dasrust import _borrowed
+from dasrust._borrowed import _SYSTEM_FACT_NAMES
 
 
 def classified(spool, known_attrs, known_coords, attrs, coords, kwargs):

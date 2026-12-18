@@ -12,7 +12,7 @@ read and files arrive, and forks (multiprocessing's after the pool ran, and
 `os.fork` while another thread runs the engine). check.sh runs none of it.
 
     TMPDIR=$PWD/.scratch/tmp .venv/bin/python scripts/thread_soak.py \
-        [--lib daso3|dascore] [--threads 2,8,32] [--forks 20] [--rounds 1]
+        [--lib dasrust|dascore] [--threads 2,8,32] [--forks 20] [--rounds 1]
 
 Run it again with the free-threaded venv's Python for 3.14t. It prints one
 line per run, BAD where results differ or a thread raised, and exits 1 if
@@ -323,7 +323,7 @@ def forks(soak: Soak, count: int):
 def main():
     """Run every scenario, exiting 1 if any run failed."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("--lib", default="daso3", choices=["daso3", "dascore"])
+    parser.add_argument("--lib", default="dasrust", choices=["dasrust", "dascore"])
     parser.add_argument("--threads", default="2,8,32")
     parser.add_argument("--forks", type=int, default=20)
     parser.add_argument("--rounds", type=int, default=1)

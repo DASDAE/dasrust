@@ -33,7 +33,7 @@ refuse_rows = "dascore.core._spool_inventory:refuse_rows"
 report_unjudged = "dascore.core._spool_inventory:report_unjudged"
 stated_channels = "dascore.core._spool_inventory:stated_channels"
 
-# B. Index helpers; daso3 owns the on-disk file, schema and map.
+# B. Index helpers; dasrust owns the on-disk file, schema and map.
 [names.B]
 resolve_query = "dascore.io._index.query:resolve_query"
 FileResolver = "dascore.io._index.catalog:FileResolver"
@@ -324,7 +324,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_dim_units" = "dascore"
 "_dims_text" = "dascore"
 "_discontinuity_frame" = "dascore"
-"_engine" = "daso3"
+"_engine" = "dasrust"
 "_enrich_kwargs" = "dascore"
 "_extents" = "dascore"
 "_fetch_cached" = "dascore"
@@ -343,7 +343,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_max" = "public"
 "_maybe_unpack" = "dascore"
 "_measured" = "dascore"
-"_method" = "daso3"
+"_method" = "dasrust"
 "_min" = "public"
 "_namespace_entry_point_group" = "dascore"
 "_on_unresolved" = "dascore"
@@ -353,7 +353,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_own_dtypes" = "dascore"
 "_path_attrs" = "dascore"
 "_prefetch" = "dascore"
-"_picked" = "daso3"
+"_picked" = "dasrust"
 "_quantity_to_dim_value" = "dascore"
 "_reduce_time_like" = "dascore"
 "_regridded" = "dascore"
@@ -372,11 +372,11 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_span" = "dascore"
 "_span_text" = "dascore"
 "_split_coord_merge_kwargs" = "dascore"
-"_spool_from_index" = "daso3"
-"_spool_from_patch" = "daso3"
+"_spool_from_index" = "dasrust"
+"_spool_from_patch" = "dasrust"
 "_spool_input_message" = "dascore"
 "_spool_map" = "dascore"
-"_state" = "daso3"
+"_state" = "dasrust"
 "_stated_bounds" = "dascore"
 "_stated_coords" = "dascore"
 "_stated_dims" = "dascore"
@@ -387,7 +387,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_summary_fields" = "dascore"
 "_summary_update" = "dascore"
 "_tapers" = "dascore"
-"_theirs" = "daso3"
+"_theirs" = "dasrust"
 "_tracks_text" = "dascore"
 "_units" = "public"
 "_validate_quantity" = "dascore"
@@ -397,7 +397,7 @@ xarray_to_patch = { target = "dascore.io:xarray_to_patch", kind = "own" }
 "_warned_unresolved" = "dascore"
 "_window_rows" = "dascore"
 "_windowed_kurtosis" = "dascore"
-"_with" = "daso3"
+"_with" = "dasrust"
 "_xarray_group_nodes" = "dascore"
 
 [methods]
@@ -494,7 +494,7 @@ entries = [
     "patch:tests/io/test_stamp.py:cls.[name]",
     "patch:dascore.[name]",
 ]
-# Parity references: the dascore names a parity test compares daso3's own copy or
+# Parity references: the dascore names a parity test compares dasrust's own copy or
 # rewrite against (reader constants, boundary helpers, value typing). A name is
 # in one list only.
 parity = [

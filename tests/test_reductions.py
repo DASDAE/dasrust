@@ -10,7 +10,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from test_filters import outcome
 from test_kernels import VIEWS, computed
 from test_steps import matches
@@ -50,7 +50,7 @@ class TestReductions:
         """Odd and even lanes, the values dascore gives, run by the engine."""
         shape = VIEWS[view]
         theirs = shape(traces(dascore, dtype, length=length))
-        ours = shape(traces(daso3, dtype, length=length))
+        ours = shape(traces(dasrust, dtype, length=length))
         matches(REDUCTIONS[name], theirs, ours)
 
     @pytest.mark.parametrize("length", [3, 4, 700])
@@ -60,7 +60,7 @@ class TestReductions:
         data = np.full((2, length), -0.0)
         patch = traces(dascore, "float64", rows=2, length=length)
         expected = outcome(REDUCTIONS[name], patch.new(data=data))
-        ours = traces(daso3, "float64", rows=2, length=length).new(data=data)
+        ours = traces(dasrust, "float64", rows=2, length=length).new(data=data)
         got, ran = computed(REDUCTIONS[name], ours)
         assert not ran
         np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
@@ -82,9 +82,9 @@ class TestReductions:
         def call(patch):
             return patch.median("z", dim_reduce="squeeze")
 
-        matches(call, build(dascore), build(daso3), run=False)
+        matches(call, build(dascore), build(dasrust), run=False)
         # laid out as numpy's, so a sum after it is numpy's too
-        ours = call(build(daso3).set_backend("daso3"))
+        ours = call(build(dasrust).set_backend("dasrust"))
         assert np.asarray(ours.data).strides == call(build(dascore)).data.strides
         np.testing.assert_array_equal(
             np.asarray(ours.sum("x").data), call(build(dascore)).sum("x").data
@@ -99,7 +99,7 @@ class TestReductions:
             call, traces(dascore, "float64", rows=3, length=7).new(data=data)
         )
         got, ran = computed(
-            call, traces(daso3, "float64", rows=3, length=7).new(data=data)
+            call, traces(dasrust, "float64", rows=3, length=7).new(data=data)
         )
         assert not ran
         np.testing.assert_array_equal(np.signbit(got), np.signbit(expected))
@@ -111,7 +111,7 @@ class TestReductions:
         data[2, 0] = np.nan
         call = REDUCTIONS[name]
         expected = outcome(call, traces(dascore, "float64").new(data=data))
-        got, ran = computed(call, traces(daso3, "float64").new(data=data))
+        got, ran = computed(call, traces(dasrust, "float64").new(data=data))
         assert ran == (name == "first")
         np.testing.assert_array_equal(got, expected)
 
@@ -121,20 +121,20 @@ class TestReductions:
         def call(patch):
             return patch.aggregate("time", method=lambda x, axis: np.max(x, axis=axis))
 
-        matches(call, traces(dascore, "float64"), traces(daso3, "float64"), run=False)
+        matches(call, traces(dascore, "float64"), traces(dasrust, "float64"), run=False)
 
 
 def test_chained(tmp_path):
     """Demedian, a gain and a median in one run on a file's unread patch."""
-    traces(daso3, "float32", rows=300, length=4000).io.write(
+    traces(dasrust, "float32", rows=300, length=4000).io.write(
         tmp_path / "a.h5", "dasdae"
     )
 
     def call(patch):
         return patch.demedian("time").pow_coord(time=1).median("distance")
 
-    before = daso3._engine.kernel_counts()
-    got = np.asarray(call(daso3.spool(tmp_path / "a.h5")[0]).data)
-    after = {k: v - before[k] for k, v in daso3._engine.kernel_counts().items()}
+    before = dasrust._engine.kernel_counts()
+    got = np.asarray(call(dasrust.spool(tmp_path / "a.h5")[0]).data)
+    after = {k: v - before[k] for k, v in dasrust._engine.kernel_counts().items()}
     assert (after["runs"], after["bridged"], after["computed"]) == (1, 0, 3)
     np.testing.assert_array_equal(got, call(dascore.spool(tmp_path / "a.h5")[0]).data)

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from pydantic_core import ValidationError
 
-import daso3
+import dasrust
 from boundary import both
 
 # A float's mantissa shifted past what an i128 holds.
@@ -64,7 +64,7 @@ class TestObjectReductions:
 
     def test_float16_still_refused(self):
         """Other values-only dtypes keep their refusal (a deviation)."""
-        coord = daso3.get_coord(data=np.array([2.0, 1.0], dtype=np.float16))
+        coord = dasrust.get_coord(data=np.array([2.0, 1.0], dtype=np.float16))
         with pytest.raises(NotImplementedError, match="float16"):
             coord.min()
 
@@ -118,19 +118,19 @@ class TestRefusedNotWrapped:
         """A grid whose last label passes an i128 is refused, not wrapped."""
         # dascore's message names the object dtype numpy gives such an int
         with pytest.raises(ValidationError, match="exceeds the int64 range"):
-            daso3.get_coord(start=0, step=1 << 126, shape=(5,))
+            dasrust.get_coord(start=0, step=1 << 126, shape=(5,))
 
     @pytest.mark.parametrize("length", [1 << 64, (1 << 64) + 5])
     def test_change_length_past_an_index(self, length):
         """A length no index holds is refused (a deviation)."""
         with pytest.raises(OverflowError, match="index-sized"):
-            daso3.get_coord(shape=(5,)).change_length(length)
+            dasrust.get_coord(shape=(5,)).change_length(length)
 
     @pytest.mark.parametrize("enforce", [False, True])
     @pytest.mark.parametrize("start", [0, 0.0])
     def test_sample_count_past_an_i128(self, enforce, start):
         """A count an i128 cannot hold is refused (a deviation)."""
-        coord = daso3.get_coord(start=start, step=1, shape=(2,))
+        coord = dasrust.get_coord(start=start, step=1, shape=(2,))
         with pytest.raises(OverflowError):
             coord.get_sample_count(WIDE, enforce_lt_coord=enforce)
 
@@ -154,7 +154,7 @@ class TestExactSliceStep:
 
     def test_held(self):
         """Its step is held, not wrapped, and its sample reads (a deviation)."""
-        stepped = self._stepped(daso3)
+        stepped = self._stepped(dasrust)
         assert (stepped.step, list(stepped.values)) == (2**127 - 1, [0])
 
 
@@ -170,4 +170,4 @@ class TestFloatSliceStride:
 
     def test_values(self):
         """It reads that sample, where dascore's values overflow (a deviation)."""
-        assert list(self._stepped(daso3).values) == [0.1]
+        assert list(self._stepped(dasrust).values) == [0.1]

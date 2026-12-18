@@ -11,7 +11,7 @@ from dascore.utils.misc import suppress_warnings as reference_suppress_warnings
 from dascore.utils.patch import _maybe_add_history_str as reference_history
 from dascore.xarray.patch import _is_temporal as reference_is_temporal
 
-from daso3._helpers import (
+from dasrust._helpers import (
     fully_open,
     is_range,
     is_temporal,

@@ -50,7 +50,7 @@ pub fn same(one: &Bound<'_, PyAny>, two: &Bound<'_, PyAny>) -> PyResult<bool> {
 /// the one they agree on, refused where they carry two.
 pub fn combined<'py>(spools: &[Bound<'py, PyAny>], out: &Bound<'py, PyAny>) -> PyResult<()> {
     let py = out.py();
-    let combine = python!(py, "daso3._borrowed", "_combine_state")?;
+    let combine = python!(py, "dasrust._borrowed", "_combine_state")?;
     let attached = spools.iter().map(|s| s.getattr("_inventory"));
     let attached = PyList::new(py, attached.collect::<PyResult<Vec<_>>>()?)?;
     out.setattr("_inventory", combine.call1((attached, "inventories"))?)?;
@@ -79,7 +79,7 @@ pub fn loaded<'py>(
 /// `InventoryRef` keeps it (`_resolved_inventory`).
 pub fn read<'py>(attached: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = attached.py();
-    let lazy = python!(py, "daso3._borrowed", "InventoryRef")?;
+    let lazy = python!(py, "dasrust._borrowed", "InventoryRef")?;
     match attached.is_instance(lazy)? {
         true => attached.call_method0("resolve"),
         false => Ok(attached.clone()),
@@ -139,9 +139,9 @@ impl Enrichment {
             spool.setattr(warned, true)?;
             // once per spool: Python's registry would silence every spool
             // after the first, and naming the patch would warn once per key
-            let message = python!(py, "daso3._borrowed", "UNRESOLVED_WARNING")?;
+            let message = python!(py, "dasrust._borrowed", "UNRESOLVED_WARNING")?;
             let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
-            let file = python!(py, "daso3.core.spool", "__file__")?;
+            let file = python!(py, "dasrust.core.spool", "__file__")?;
             let kwargs = PyDict::new(py);
             kwargs.set_item("registry", py.None())?;
             python!(py, "warnings", "warn_explicit")?

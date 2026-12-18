@@ -1,4 +1,4 @@
-//! The index on disk: daso3's SQLite file, opened through the engine's
+//! The index on disk: dasrust's SQLite file, opened through the engine's
 //! own SQLite, its schema held here, read into relations and kept current
 //! with the directory it indexes.
 

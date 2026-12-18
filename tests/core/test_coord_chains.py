@@ -1,4 +1,4 @@
-"""Seeded chains of coordinate operations match between dascore and daso3."""
+"""Seeded chains of coordinate operations match between dascore and dasrust."""
 
 import numpy as np
 import pytest
@@ -21,7 +21,7 @@ def _grid(dc, start, stop, step, piece=slice(None)):
 
 
 class TestAlign:
-    """align_to of exact grids, which daso3 intersects from their terms."""
+    """align_to of exact grids, which dasrust intersects from their terms."""
 
     @pytest.mark.parametrize(
         "pair",

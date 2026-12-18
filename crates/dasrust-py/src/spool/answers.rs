@@ -63,7 +63,7 @@ pub fn classified<'py>(
     let py = spool.py();
     let known_attrs = names.attr_set(py)?.into_any();
     let known_coords = names.coord_set(py)?.into_any();
-    let result = python!(py, "daso3.core._inventory", "classified")?.call1((
+    let result = python!(py, "dasrust.core._inventory", "classified")?.call1((
         spool,
         &known_attrs,
         &known_coords,
@@ -107,7 +107,7 @@ pub fn counted<'py>(
             super::windows::select(spool, (attrs, coords), (samples, relative), kwargs, found)?;
         return Ok((out, 0));
     }
-    let channels = python!(py, "daso3._borrowed", "stated_channels")?.call1((&q.channels,))?;
+    let channels = python!(py, "dasrust._borrowed", "stated_channels")?.call1((&q.channels,))?;
     // a coordinate some rows hold, the inventory answering for the others
     let partial = fiber::partly(spool, &q.split(attrs)?.get_item(1)?)?;
     for (flag, label) in [(samples, "samples"), (relative, "relative")] {
@@ -231,7 +231,7 @@ fn by_answers<'py>(
     let rewrites = !conflict.is_none()
         && !["raise", "keep_first"].contains(&conflict.extract::<String>()?.as_str());
     let rewritten: HashSet<String> = match rewrites {
-        true => python!(py, "daso3._borrowed", "enriched_attr_names")?
+        true => python!(py, "dasrust._borrowed", "enriched_attr_names")?
             .call1((pending.get_item("attrs")?,))?
             .extract()?,
         false => HashSet::new(),
@@ -270,7 +270,7 @@ fn by_answers<'py>(
             let unknown = c.none();
             asked = (0..n).map(|i| !stated[i] && unknown[i]).collect();
             let inventory = super::inventory::read(&out.getattr("_inventory")?)?;
-            let answers = python!(py, "daso3._borrowed", "get_attr_values")?.call1((
+            let answers = python!(py, "dasrust._borrowed", "get_attr_values")?.call1((
                 &inventory,
                 c.array(py)?,
                 &name,
@@ -279,16 +279,16 @@ fn by_answers<'py>(
             let units = PyDict::new(py);
             for a in names.meta.attrs.iter().filter(|a| *a.name == *name) {
                 let u = a.units.as_deref().map(|u| u.to_string());
-                let u = python!(py, "daso3._borrowed", "stated_units")?.call1((u,))?;
+                let u = python!(py, "dasrust._borrowed", "stated_units")?.call1((u,))?;
                 units.set_item(a.kind.to_string(), u)?;
             }
-            let by_inventory = python!(py, "daso3._borrowed", "match_resolved")?
+            let by_inventory = python!(py, "dasrust._borrowed", "match_resolved")?
                 .call1((&answers, &name, &selector, units))?;
             let headers = match rewriting {
                 true => headers(py, s.get(), &name, n)?,
                 false => none(py),
             };
-            let effective = python!(py, "daso3._borrowed", "effective_matches")?.call1((
+            let effective = python!(py, "dasrust._borrowed", "effective_matches")?.call1((
                 bools(py, &stated),
                 bools(py, &matched),
                 c.fanned(&answers)?,
@@ -362,7 +362,7 @@ pub fn unselect<'py>(
             stated.set_item(k, v)?;
         }
     }
-    let channels = python!(py, "daso3._borrowed", "stated_channels")?.call1((&q.channels,))?;
+    let channels = python!(py, "dasrust._borrowed", "stated_channels")?.call1((&q.channels,))?;
     if stated.is_empty() && !channels.is_truthy()? {
         let requested = python!(py, "builtins", "sorted")?.call1((&q.requested,))?;
         let requested: Vec<String> = requested.extract()?;

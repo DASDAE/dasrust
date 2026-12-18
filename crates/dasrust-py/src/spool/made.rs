@@ -200,8 +200,8 @@ pub(super) fn attr_columns(py: Python<'_>, rel: &Relation) -> PyResult<Vec<usize
         None => {
             let mut names = vec![];
             for set in [
-                python!(py, "daso3._borrowed", "_SOURCE_COLUMNS")?,
-                python!(py, "daso3._borrowed", "RESERVED_ATTR_COLUMNS")?,
+                python!(py, "dasrust._borrowed", "_SOURCE_COLUMNS")?,
+                python!(py, "dasrust._borrowed", "RESERVED_ATTR_COLUMNS")?,
             ] {
                 for name in set.try_iter()? {
                     names.push(name?.extract()?);

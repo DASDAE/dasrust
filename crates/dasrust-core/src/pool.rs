@@ -1,6 +1,6 @@
 //! The engine's one thread pool, which every parallel kernel runs on.
 //!
-//! Its size is `DASO3_NUM_THREADS` where that is set, else the size set
+//! Its size is `DASRUST_NUM_THREADS` where that is set, else the size set
 //! through `set_threads` before first use, else one thread inside a worker
 //! process and every core elsewhere. Kernels split work only past
 //! `PARALLEL` items, and run on the calling thread where there are no
@@ -124,7 +124,7 @@ fn wanted() -> usize {
 }
 
 fn size_for(chosen: Option<usize>) -> usize {
-    let from_env = std::env::var("DASO3_NUM_THREADS")
+    let from_env = std::env::var("DASRUST_NUM_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n > 0);
@@ -199,7 +199,7 @@ mod threaded {
         if REFUSE.get() {
             return Err(std::io::Error::other("the system refused a thread"));
         }
-        let name = format!("daso3-{}", thread.index());
+        let name = format!("dasrust-{}", thread.index());
         std::thread::Builder::new()
             .name(name)
             .spawn(|| thread.run())?;
@@ -378,7 +378,7 @@ mod tests {
         let pid = forked(|| {
             SIZE.store(0, Ordering::Release);
             CHOSEN.store(0, Ordering::Relaxed);
-            std::env::var_os("DASO3_NUM_THREADS").is_some() || planned() == 1
+            std::env::var_os("DASRUST_NUM_THREADS").is_some() || planned() == 1
         });
         assert!(exits_well(pid));
     }
@@ -471,7 +471,7 @@ mod tests {
         let started = threads();
         assert!(started >= 1);
         assert!(set_threads(Some(started)));
-        assert!(!set_threads(Some(started + 1)) || std::env::var("DASO3_NUM_THREADS").is_ok());
+        assert!(!set_threads(Some(started + 1)) || std::env::var("DASRUST_NUM_THREADS").is_ok());
         set_threads(None);
     }
 }

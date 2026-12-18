@@ -36,7 +36,7 @@ def _gapped(dc, second=(8.0, 10.0)):
 
 
 class TestRuns:
-    """dascore's gap processing reads a daso3 coordinate's runs."""
+    """dascore's gap processing reads a dasrust coordinate's runs."""
 
     def test_fill_gaps(self):
         """The hole fills, on the grid before it."""

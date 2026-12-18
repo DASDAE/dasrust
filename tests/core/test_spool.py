@@ -1,4 +1,4 @@
-"""daso3's Spool: its independent index and the public surface."""
+"""dasrust's Spool: its independent index and the public surface."""
 
 import copy
 import hashlib
@@ -11,7 +11,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 from core.spool_cases import _read_now
 
@@ -28,19 +28,19 @@ def indexed(tmp_path_factory):
         dascore.get_example_spool("diverse_das"), root / "dascore"
     )
     dascore.spool(source).update(progress=None)
-    shutil.copytree(source, root / "daso3")
-    daso3.spool(root / "daso3").update(progress=None)
-    return {"dascore": source, "daso3": root / "daso3"}
+    shutil.copytree(source, root / "dasrust")
+    dasrust.spool(root / "dasrust").update(progress=None)
+    return {"dascore": source, "dasrust": root / "dasrust"}
 
 
 class TestOpen:
-    """daso3 reopens its own index, rescanning nothing."""
+    """dasrust reopens its own index, rescanning nothing."""
 
     def test_unchanged(self, indexed):
         """Opening, selecting and reading leave the index file as it was."""
-        index = indexed["daso3"] / ".daso3_index.sqlite3"
+        index = indexed["dasrust"] / ".dasrust_index.sqlite3"
         before = (_digest(index), index.stat().st_mtime_ns)
-        spool = daso3.spool(indexed["daso3"])
+        spool = dasrust.spool(indexed["dasrust"])
         spool.select(time=(None, "2020-01-03T00:00:10")).get_contents()
         list(spool[:2])
         assert (_digest(index), index.stat().st_mtime_ns) == before
@@ -64,21 +64,21 @@ class TestOpen:
 
 
 class TestSurface:
-    """The class is a spool by dascore's interface, with daso3's verbs alone."""
+    """The class is a spool by dascore's interface, with dasrust's verbs alone."""
 
     def test_interface(self):
         """The interface accepts the spool; dascore's concrete class does not."""
-        spool = daso3.spool([daso3.get_example_patch()])
-        assert isinstance(spool, dascore.BaseSpool) and isinstance(spool, daso3.Spool)
+        spool = dasrust.spool([dasrust.get_example_patch()])
+        assert isinstance(spool, dascore.BaseSpool) and isinstance(spool, dasrust.Spool)
         assert not isinstance(spool, dascore.Spool)
         assert dascore.spool(spool) is spool
 
     def test_no_dascore_verb_inherited(self):
-        """A verb daso3 does not make is missing, not dascore's."""
-        assert dascore.Spool not in daso3.Spool.__mro__
-        spool = daso3.spool(daso3.get_example_patch())
+        """A verb dasrust does not make is missing, not dascore's."""
+        assert dascore.Spool not in dasrust.Spool.__mro__
+        spool = dasrust.spool(dasrust.get_example_patch())
         verbs = {x for x in dir(dascore.Spool) if not x.startswith("_")}
-        for name in verbs - set(dir(daso3.Spool)):
+        for name in verbs - set(dir(dasrust.Spool)):
             assert not hasattr(spool, name), name
 
 
@@ -136,7 +136,7 @@ class TestMemory:
         ],
     )
     def test_refusals(self, call):
-        """What dascore refuses, daso3 refuses alike."""
+        """What dascore refuses, dasrust refuses alike."""
         both(lambda dc: call(dc.spool(_patches(dc))))
 
     def test_reads_before_and_after_its_rows(self):
@@ -152,8 +152,8 @@ class TestMemory:
             return [*cold, len(spool), spool[0], spool[-1], list(spool)]
 
         both(reads)
-        patches = _patches(daso3)
-        spool = daso3.spool(patches[::-1])
+        patches = _patches(dasrust)
+        spool = dasrust.spool(patches[::-1])
         assert spool[0] is patches[-1]
         assert all(x is y for x, y in zip(spool, patches[::-1], strict=True))
 
@@ -164,7 +164,7 @@ class TestMemory:
         both(lambda dc: dc.spool())
         both(lambda dc: dc.spool([1, 2]))
         both(lambda dc: dc.spool([*_patches(dc), dascore.get_example_patch(), 1]))
-        # refused before a patch daso3 cannot hold is converted
+        # refused before a patch dasrust cannot hold is converted
         coords = {"x": np.arange(3, dtype=np.longdouble)}
         held = dascore.Patch(data=np.zeros(3), coords=coords, dims=("x",))
         both(lambda dc: dc.spool([held, 1]))
@@ -248,7 +248,7 @@ class TestReview:
     def test_repeated_dascore_patch(self):
         """One dascore patch given twice is one patch of the spool."""
         patch = dascore.get_example_patch()
-        assert len(daso3.spool([patch, patch])) == len(dascore.spool([patch, patch]))
+        assert len(dasrust.spool([patch, patch])) == len(dascore.spool([patch, patch]))
 
     def test_boolean_bounds(self):
         """Boolean range bounds fail when read, as dascore's do."""
@@ -264,10 +264,10 @@ class TestReview:
     def test_collision_warning_reenters(self):
         """A warning handler reading the spool again does not hang."""
         code = (
-            "import warnings, numpy as np, daso3\n"
+            "import warnings, numpy as np, dasrust\n"
             "c = {'x': np.arange(3)}\n"
-            "p = daso3.Patch(data=np.zeros(3), coords=c, dims=('x',))\n"
-            "s = daso3.spool([p.update_attrs(x_min=99.0)])\n"
+            "p = dasrust.Patch(data=np.zeros(3), coords=c, dims=('x',))\n"
+            "s = dasrust.spool([p.update_attrs(x_min=99.0)])\n"
             "def show(*a, **k):\n"
             "    s.select(x=(0, 5)).get_contents()\n"
             "warnings.showwarning = show\n"
@@ -320,7 +320,7 @@ def area(tmp_path):
 
 
 class TestIndexing:
-    """daso3 indexes a directory and keeps it current, as dascore does."""
+    """dasrust indexes a directory and keeps it current, as dascore does."""
 
     def test_fresh_directory(self, area):
         """A directory no index covers is indexed when first read."""
@@ -417,7 +417,7 @@ class TestIndexing:
 
     def test_memory_spool_is_current(self):
         """A spool of patches is its own update."""
-        spool = daso3.spool([daso3.get_example_patch()])
+        spool = dasrust.spool([dasrust.get_example_patch()])
         assert spool.update() is spool
 
     @pytest.mark.parametrize("kwargs", [{"on_error": "loud"}, {"progress": "fancy"}])
@@ -650,10 +650,10 @@ class _Scope:
         return self.path
 
 
-# A scan dascore's indexer and daso3's host both call, recording its
+# A scan dascore's indexer and dasrust's host both call, recording its
 # progress option; the first call waits for a second to arrive.
 _RECORDING_SCAN = """
-import sys, threading, time, dascore, daso3
+import sys, threading, time, dascore, dasrust
 real, calls, second = dascore.scan, [], threading.Event()
 def scan(*args, **kwargs):
     calls.append(kwargs.get("progress"))
@@ -692,12 +692,12 @@ class TestReviewD3a2:
         )
         # a scan giving the later patch first, as some formats' do
         code = (
-            "import dascore, daso3\n"
+            "import dascore, dasrust\n"
             "real = dascore.scan\n"
             "dascore.scan = lambda *a, **k: list(reversed(real(*a, **k)))\n"
             f"theirs = dascore.spool({str(two)!r}).get_contents()\n"
-            "with daso3.native_readers(False):\n"
-            f"    ours = daso3.spool({str(two)!r}).get_contents()\n"
+            "with dasrust.native_readers(False):\n"
+            f"    ours = dasrust.spool({str(two)!r}).get_contents()\n"
             "assert list(theirs['time_min']) == list(ours['time_min'])\n"
             "assert theirs['time_min'].iloc[0] > theirs['time_min'].iloc[1]\n"
         )
@@ -727,8 +727,8 @@ class TestReviewD3a2:
         path = area.reset()
         # native readers off: dascore's scan is what the update calls
         code = _RECORDING_SCAN + (
-            "with daso3.native_readers(False):\n"
-            f"    daso3.spool({str(path)!r}).update(progress=None)\n"
+            "with dasrust.native_readers(False):\n"
+            f"    dasrust.spool({str(path)!r}).update(progress=None)\n"
             "assert calls == [None], calls\n"
         )
         subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
@@ -738,15 +738,15 @@ class TestReviewD3a2:
         path = area.reset()
         # native readers off in each thread: dascore's scan is what an update calls
         code = _RECORDING_SCAN + (
-            f"spool = daso3.spool({str(path)!r})\n"
+            f"spool = dasrust.spool({str(path)!r})\n"
             "out = {}\n"
             "def part():\n"
-            "    with daso3.native_readers(False):\n"
+            "    with dasrust.native_readers(False):\n"
             "        out.update(part=spool[:1])\n"
             "first = threading.Thread(target=part)\n"
             "first.start()\n"
             "time.sleep(0.2)\n"
-            "with daso3.native_readers(False):\n"
+            "with dasrust.native_readers(False):\n"
             "    len(spool)\n"
             "first.join()\n"
             "assert len(calls) == 1, calls\n"
@@ -831,8 +831,8 @@ class TestPositions:
             patch = dascore.get_example_patch("random_das", shape=(3, 20))
             early = patch.update_coords(time_min=np.datetime64("1990-01-01"))
             dascore.write(early, Path(spool.spool_path) / "early.h5", "DASDAE")
-            mine = isinstance(spool, daso3.Spool)
-            (daso3 if mine else dascore).spool(spool.spool_path).update(progress=None)
+            mine = isinstance(spool, dasrust.Spool)
+            (dasrust if mine else dascore).spool(spool.spool_path).update(progress=None)
             return first, spool[0], len(spool)
 
         self._run(tied, tmp_path, call)

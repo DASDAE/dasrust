@@ -1,7 +1,7 @@
 """
-A daso3 patch holding lazy data, against dascore's patches of the same file.
+A dasrust patch holding lazy data, against dascore's patches of the same file.
 
-daso3's lazy patch is a numpy patch which reads late: `.data` reads it once,
+dasrust's lazy patch is a numpy patch which reads late: `.data` reads it once,
 and the methods that take windows of it or move its axes read nothing. Its
 values, ids and history are those of dascore's patch read from the file,
 and of dascore's lazy patch where dascore's lazy backend keeps the
@@ -16,9 +16,9 @@ import numpy as np
 import pytest
 from dascore.extensions import LazyBackend, NumpyBackend, Recipe, operation_context
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
-from daso3.lazy.array import LazyArray
+from dasrust.lazy.array import LazyArray
 from proc.signal_cases import build_signal, signal_case
 from proc.test_gate import CASES
 
@@ -32,13 +32,13 @@ def path(tmp_path_factory):
 
 
 def read(dc, path):
-    """The patch of the file: dascore's read, or daso3's lazy over its source."""
+    """The patch of the file: dascore's read, or dasrust's lazy over its source."""
     stored = dascore.read(path)[0]
     if dc is dascore:
         return stored
     # Inside an operation the attrs are the array's, as a reader gives them.
     with operation_context():
-        return daso3.Patch(
+        return dasrust.Patch(
             data=LazyArray(stored._source),
             coords=stored.coords,
             attrs=stored.attrs,
@@ -49,9 +49,9 @@ def read(dc, path):
 @contextlib.contextmanager
 def reads(count):
     """Assert the engine reads `count` stored members inside the block."""
-    before = daso3._engine.lazy_reads()
+    before = dasrust._engine.lazy_reads()
     yield
-    assert daso3._engine.lazy_reads() - before == count
+    assert dasrust._engine.lazy_reads() - before == count
 
 
 def _time(patch, index):
@@ -94,7 +94,7 @@ class TestUnread:
     def test_data_is_the_file_s(self, path):
         """`.data` reads once and is the array dascore read, read-only."""
         with reads(0):
-            patch = read(daso3, path)
+            patch = read(dasrust, path)
             assert patch.backend is None and patch.shape == (300, 2000)
             assert patch.dtype == np.float64
         with reads(1):
@@ -108,7 +108,7 @@ class TestUnread:
         for the operations pending, which only dascore's own lazy array states.
         """
         with reads(0):
-            text = repr(read(daso3, path))
+            text = repr(read(dasrust, path))
         theirs = repr(dascore.spool(path).set_backend("lazy")[0])
         assert text == theirs.replace("; 0 operations pending", "")
 
@@ -116,7 +116,7 @@ class TestUnread:
     def test_methods_read_nothing(self, path, name):
         """Windows, transposes and new or dropped axes compose on the recipe."""
         with reads(0):
-            out = UNREAD[name](read(daso3, path))
+            out = UNREAD[name](read(dasrust, path))
         assert isinstance(out._data, LazyArray)
         with reads(1):
             out.data
@@ -134,23 +134,23 @@ class TestUnread:
             return original(source, *args, **kwargs)
 
         monkeypatch.setattr(dascore.io.core, "_open_array_reader", spy)
-        out = UNREAD["chain"](read(daso3, path))
+        out = UNREAD["chain"](read(dasrust, path))
         assert not windows
-        with daso3.native_readers(False):
+        with dasrust.native_readers(False):
             out.data
         assert windows == [((10, 20), (0, 101))]
 
     @pytest.mark.parametrize("name", METADATA)
     def test_metadata_operations_read_nothing(self, path, name):
         """The lazy data are carried on, unread."""
-        patch = read(daso3, path)
+        patch = read(dasrust, path)
         with reads(0):
             out = METADATA[name](patch)
         assert out._data is patch._data
         both(lambda dc: METADATA[name](read(dc, path)))
 
     def test_what_dascore_keeps_lazy(self, path):
-        """Where dascore's lazy backend defers, its loaded result is daso3's,
+        """Where dascore's lazy backend defers, its loaded result is dasrust's,
         of no backend.
         """
         for name in ("select", "select_copy", "order"):
@@ -159,12 +159,12 @@ class TestUnread:
                 lambda name=name, lazy=lazy: UNREAD[name](lazy).load().set_backend(None)
             )
             with reads(0):
-                out = UNREAD[name](read(daso3, path))
+                out = UNREAD[name](read(dasrust, path))
             assert_same(expected, run(lambda out=out: out))
 
     def test_other_operations_read_once(self, path):
         """An operation that computes reads the data once, then holds them."""
-        patch = read(daso3, path)
+        patch = read(dasrust, path)
         with reads(1):
             patch.pass_filter(time=(None, 50))
             patch.detrend("time").abs()
@@ -187,7 +187,7 @@ class TestUnread:
 
     def test_read_patches_give_views(self, path):
         """After `.data`, the methods slice what is held."""
-        patch = read(daso3, path)
+        patch = read(dasrust, path)
         held = patch.data
         with reads(0):
             out = patch.select(time=(None, _time(patch, 50))).transpose()
@@ -204,7 +204,7 @@ class TestPatch:
         of no backend.
         """
         lazy = dascore.spool(path).set_backend("lazy")[0]
-        patch = read(daso3, path)
+        patch = read(dasrust, path)
         with reads(1):
             loaded = patch.load()
         assert loaded.backend is None and loaded.load() is loaded
@@ -215,7 +215,7 @@ class TestPatch:
         the backend; none leaves it unread.
         """
         with reads(0):
-            patch = read(daso3, path)
+            patch = read(dasrust, path)
             assert patch.set_backend(None) is patch
         with reads(1):
             out = patch.set_backend("numpy")
@@ -238,13 +238,13 @@ class TestPatch:
     @pytest.mark.parametrize("stored", [True, False], ids=["file", "memory"])
     def test_lazy_backend_keeps_it(self, path, stored):
         """
-        The lazy backend holds daso3's lazy array as its own, unread, as it
+        The lazy backend holds dasrust's lazy array as its own, unread, as it
         holds any registered lazy array, reading nothing.
         """
-        patch = read(daso3, path)
+        patch = read(dasrust, path)
         if not stored:
             coords = {"x": range(300), "y": range(2000)}
-            patch = daso3.Patch(
+            patch = dasrust.Patch(
                 data=LazyArray(patch.data), coords=coords, dims=("x", "y")
             )
         with reads(0):
@@ -263,7 +263,7 @@ class TestPatch:
         done = METADATA.get(verb, lambda p: p.drop_private_coords())
         theirs, ours = (
             dc.spool(tmp_path / "private.h5").set_backend("lazy")[0]
-            for dc in (dascore, daso3)
+            for dc in (dascore, dasrust)
         )
         with reads(0):
             out = done(ours)
@@ -278,15 +278,15 @@ class TestPatch:
 
     def test_pickles_with_its_data(self, path):
         """A pickled lazy patch carries the data it read."""
-        back = pickle.loads(pickle.dumps(read(daso3, path)))
+        back = pickle.loads(pickle.dumps(read(dasrust, path)))
         assert_same(run(read, dascore, path), run(lambda: back))
 
-    def test_recipe_becomes_daso3_s_array(self, path):
-        """A recipe given to the patch is held as daso3's lazy array, unread."""
+    def test_recipe_becomes_dasrust_s_array(self, path):
+        """A recipe given to the patch is held as dasrust's lazy array, unread."""
         stored = dascore.read(path)[0]
         recipe = Recipe.from_source(stored._source)
         with reads(0):
-            patch = daso3.Patch(data=recipe, coords=stored.coords, dims=stored.dims)
+            patch = dasrust.Patch(data=recipe, coords=stored.coords, dims=stored.dims)
         assert isinstance(patch._data, LazyArray)
         assert np.array_equal(patch.data, stored.data)
 
@@ -296,6 +296,6 @@ class TestGate:
 
     @pytest.mark.parametrize(("name", "form", "call"), CASES)
     def test_form(self, name, form, call):
-        """One form of one gate function, on daso3's patch with lazy data."""
+        """One form of one gate function, on dasrust's patch with lazy data."""
         case = signal_case(1)
         both(lambda dc: call(build_signal(dc, case, lazy=True)))

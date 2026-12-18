@@ -1,6 +1,6 @@
 """
-Boundary tests for the rest of the bugs dascore's own suite found with daso3
-in its place (H1c): each compares daso3 with dascore at the pin.
+Boundary tests for the rest of the bugs dascore's own suite found with dasrust
+in its place (H1c): each compares dasrust with dascore at the pin.
 """
 
 import pickle
@@ -15,14 +15,14 @@ from fsspec.implementations.memory import MemoryFileSystem
 from upath import UPath
 from upath.implementations.memory import MemoryPath
 
-import daso3
+import dasrust
 from boundary import both
 
 
 class _TokenMemory(MemoryFileSystem):
     """A memory filesystem that needs a token, as an object store might."""
 
-    protocol = ("daso3token",)
+    protocol = ("dasrusttoken",)
 
     def __init__(self, *args, token=None, **kwargs):
         if token != "secret":
@@ -36,10 +36,10 @@ class TestRemoteOptions:
     @pytest.fixture
     def remote(self):
         """A DASDAE file on a filesystem that needs a token."""
-        fsspec.register_implementation("daso3token", _TokenMemory, clobber=True)
-        upath.registry.register_implementation("daso3token", MemoryPath, clobber=True)
-        path = UPath("daso3token://daso3_h1c/example.h5", token="secret")
-        daso3.write(daso3.get_example_patch(), path, "dasdae")
+        fsspec.register_implementation("dasrusttoken", _TokenMemory, clobber=True)
+        upath.registry.register_implementation("dasrusttoken", MemoryPath, clobber=True)
+        path = UPath("dasrusttoken://dasrust_h1c/example.h5", token="secret")
+        dasrust.write(dasrust.get_example_patch(), path, "dasdae")
         return path
 
     def test_pickled_and_updated(self, remote):
@@ -163,7 +163,7 @@ class TestDasdaeTags:
     def written(self, tmp_path):
         """A DASDAE file of a patch with uneven time and text, from each library."""
         out = {}
-        for dc in (dascore, daso3):
+        for dc in (dascore, dasrust):
             coords = {"distance": [0, 1], "time": [0.0, 1.0, 3.0]}
             patch = dc.Patch(data=np.ones((2, 3)), coords=coords, dims=tuple(coords))
             patch = patch.update_coords(station=("distance", np.array(["a", "b"])))
@@ -180,9 +180,9 @@ class TestDasdaeTags:
                 h5.visititems(lambda _, x: found.add(x.attrs.get("object_type")))
             tags[name] = found
         assert {"NumericCoord", "CoordString"} <= tags["dascore"]
-        assert tags["daso3"] == tags["dascore"]
+        assert tags["dasrust"] == tags["dascore"]
 
-    @pytest.mark.parametrize("writer", ["dascore", "daso3"])
+    @pytest.mark.parametrize("writer", ["dascore", "dasrust"])
     def test_read_both_ways(self, written, writer):
         """Each library reads the file either wrote."""
         both(lambda dc: dc.read(written[writer]))
@@ -246,9 +246,9 @@ class TestRemoteEmptyFile:
 
     def test_pickled_and_updated(self):
         """Its pickle and update open it with the options."""
-        fsspec.register_implementation("daso3token", _TokenMemory, clobber=True)
-        upath.registry.register_implementation("daso3token", MemoryPath, clobber=True)
-        path = UPath("daso3token://daso3_h1c/empty.h5", token="secret")
+        fsspec.register_implementation("dasrusttoken", _TokenMemory, clobber=True)
+        upath.registry.register_implementation("dasrusttoken", MemoryPath, clobber=True)
+        path = UPath("dasrusttoken://dasrust_h1c/empty.h5", token="secret")
         dascore.write(dascore.spool([]), path, "DASDAE")
 
         def reopen(dc):

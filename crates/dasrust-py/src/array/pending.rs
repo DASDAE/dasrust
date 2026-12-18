@@ -1,4 +1,4 @@
-//! A daso3 array whose values are not made yet: stored windows (a recipe)
+//! A dasrust array whose values are not made yet: stored windows (a recipe)
 //! or values the engine holds, and the engine's steps chained on them.
 //! The values are made when they are asked for, the fill and every step in
 //! one engine call; a step the engine declines (NaN appeared, say) runs

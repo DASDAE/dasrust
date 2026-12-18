@@ -1,4 +1,4 @@
-//! `daso3.Array`: patch data under the daso3 backend, its bytes in one
+//! `dasrust.Array`: patch data under the dasrust backend, its bytes in one
 //! Arrow buffer. numpy reads it in place through the buffer protocol, Arrow
 //! through the PyCapsule interface, and dascore's processing through its
 //! `__array_namespace__`, which forwards to numpy over views of it and
@@ -37,7 +37,7 @@ use crate::buffer::layout;
 use crate::convert::numpy;
 
 /// An array whose bytes lie in an Arrow buffer, with numpy's dtype.
-#[pyclass(frozen, module = "daso3", name = "Array")]
+#[pyclass(frozen, module = "dasrust", name = "Array")]
 pub struct Array {
     /// The values, once made.
     laid: PyOnceLock<Laid>,
@@ -158,7 +158,7 @@ impl Array {
     pub fn of_numpy(array: &Bound<'_, PyAny>) -> PyResult<Array> {
         let descr = array.cast::<PyUntypedArray>()?.dtype();
         if descr.has_object() {
-            return Err(PyTypeError::new_err("daso3 arrays do not hold objects."));
+            return Err(PyTypeError::new_err("dasrust arrays do not hold objects."));
         }
         // held by the caller alone: a fresh result, which nothing else
         // (a view, an exported buffer) can write through
@@ -251,8 +251,8 @@ impl Array {
 /// writable base only it holds (what the kernel sliced its result from) is
 /// made read-only instead, as nothing else can write it.
 ///
-/// A writer found nowhere is taken at its word: data handed to daso3 must
-/// not be written through another reference while daso3 reads them, as
+/// A writer found nowhere is taken at its word: data handed to dasrust must
+/// not be written through another reference while dasrust reads them, as
 /// with numpy's own loops that release the interpreter. A view made
 /// writable before the array was frozen, or a flag set back, is the
 /// caller's (`docs/design/kernels.md` §1).
@@ -316,7 +316,7 @@ pub fn unwrapped<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> 
     Ok(value.clone())
 }
 
-/// What numpy made, as daso3 hands it on: an array of numbers as a daso3
+/// What numpy made, as dasrust hands it on: an array of numbers as a dasrust
 /// array over its bytes, the items of a tuple or list each so, anything
 /// else as it is.
 pub fn wrapped<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -338,7 +338,7 @@ pub fn wrapped<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     Ok(value)
 }
 
-/// A daso3 array whose values nothing has read or chained on as daso3's
+/// A dasrust array whose values nothing has read or chained on as dasrust's
 /// lazy array of their recipe, so a join composes it, reading nothing;
 /// anything else as it is.
 pub fn as_lazy<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -355,14 +355,14 @@ pub fn as_lazy<'py>(value: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     }
 }
 
-/// The array any value makes: a daso3 array as it is, anything else read
+/// The array any value makes: a dasrust array as it is, anything else read
 /// by numpy (`dascore.utils.array_api.to_numpy`) and held.
 #[pyfunction]
 pub fn as_array<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if value.is_instance_of::<Array>() {
         return Ok(value.clone());
     }
-    let read = python!(value.py(), "daso3._borrowed", "to_numpy")?.call1((value,))?;
+    let read = python!(value.py(), "dasrust._borrowed", "to_numpy")?.call1((value,))?;
     Ok(Bound::new(value.py(), Array::of_numpy(&read)?)?.into_any())
 }
 
@@ -446,7 +446,7 @@ impl Array {
         match device.extract::<String>().is_ok_and(|d| d == "cpu") {
             true => Ok(slf.clone()),
             false => Err(PyValueError::new_err(format!(
-                "daso3 arrays are on the host ('cpu'), not {device}."
+                "dasrust arrays are on the host ('cpu'), not {device}."
             ))),
         }
     }
@@ -506,7 +506,7 @@ impl Array {
         let me = slf.get();
         let laid = me.laid(slf.py())?;
         if flags & PyBUF_WRITABLE != 0 {
-            return Err(PyBufferError::new_err("daso3 arrays are read-only."));
+            return Err(PyBufferError::new_err("dasrust arrays are read-only."));
         }
         if flags & PyBUF_FORMAT != 0 && me.format.is_none() {
             let dtype = me.descr.bind(slf.py()).str()?;
@@ -851,7 +851,7 @@ impl Array {
     }
 
     fn __hash__(&self) -> PyResult<isize> {
-        Err(PyTypeError::new_err("unhashable type: 'daso3.Array'"))
+        Err(PyTypeError::new_err("unhashable type: 'dasrust.Array'"))
     }
 
     /// numpy's array attributes and methods, on a view, their arrays wrapped.
@@ -859,7 +859,7 @@ impl Array {
         // a probe of pending values (dascore's `_make_immutable`) reads none
         let probe = name == "flags" && slf.get().pending(slf.py()).is_some();
         if probe || name.starts_with("__") {
-            let msg = format!("'daso3.Array' object has no attribute '{name}'");
+            let msg = format!("'dasrust.Array' object has no attribute '{name}'");
             return Err(pyo3::exceptions::PyAttributeError::new_err(msg));
         }
         let found = Array::view(slf)?.getattr(name)?;
@@ -871,7 +871,7 @@ impl Array {
 
     fn __repr__(slf: &Bound<'_, Self>) -> PyResult<String> {
         let shown = Array::view(slf)?.repr()?.to_string();
-        Ok(format!("daso3.{}", shown.replacen("array", "Array", 1)))
+        Ok(format!("dasrust.{}", shown.replacen("array", "Array", 1)))
     }
 
     fn __str__(slf: &Bound<'_, Self>) -> PyResult<String> {
@@ -881,7 +881,7 @@ impl Array {
     /// An array pickles as a numpy copy of its values.
     fn __reduce__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         let py = slf.py();
-        let rebuild = py.import("daso3._engine")?.getattr("as_array")?;
+        let rebuild = py.import("dasrust._engine")?.getattr("as_array")?;
         let values = numpy(py)?.getattr("array")?.call1((Array::view(slf)?,))?;
         PyTuple::new(py, [rebuild, PyTuple::new(py, [values])?.into_any()])
     }

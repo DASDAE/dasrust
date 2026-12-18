@@ -98,7 +98,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
             .merge
             .as_ref()
             .map_or("raise", |m| m.conflict.name());
-        let layout = python!(py, "daso3._borrowed", "merge_layout")?
+        let layout = python!(py, "dasrust._borrowed", "merge_layout")?
             .call1((&plan.dim, &offsets, conflict))?;
         let operation = python!(py, "dascore.extensions", "merge_operation")?.call1((layout,))?;
         data_id = python!(py, "dascore.extensions", "derive")?
@@ -115,7 +115,7 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     };
     // the labels each member loads with: a float grid's rebuilt labels only
     // where its array's coordinate id confirms them (`_held_labels`)
-    let held_labels = python!(py, "daso3._borrowed", "_held_labels")?;
+    let held_labels = python!(py, "dasrust._borrowed", "_held_labels")?;
     let (mut rebuilt, mut held) = (vec![], vec![]);
     for ((c, (start, whole, id)), at) in coords.into_iter().zip(arrays).zip(offsets) {
         let coord = Bound::new(py, crate::coord::Coord::new(c))?.into_any();
@@ -129,12 +129,12 @@ pub fn layout_id(py: Python<'_>, planned: &Planned, output: usize) -> PyResult<O
     }
     let row = PyDict::new(py);
     row.set_item(format!("_{}_stretch", plan.dim), stretch)?;
-    let get_manager = python!(py, "daso3._engine", "get_coord_manager")?;
+    let get_manager = python!(py, "dasrust._engine", "get_coord_manager")?;
     let dims = PyTuple::new(py, [&plan.dim])?;
     let merge = planned.merge_py(py)?;
-    let split = python!(py, "daso3._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
+    let split = python!(py, "dasrust._borrowed", "_split_coord_merge_kwargs")?.call1((merge,))?;
     let kwargs = split.get_item(1)?.cast_into::<PyDict>()?;
-    let regridded = python!(py, "daso3._borrowed", "_regridded")?;
+    let regridded = python!(py, "dasrust._borrowed", "_regridded")?;
     // the id the output takes where its members hold these labels
     let placed = |labels: &[Bound<'_, PyAny>]| -> PyResult<String> {
         let mut managers = vec![];

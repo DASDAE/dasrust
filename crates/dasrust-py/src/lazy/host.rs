@@ -158,7 +158,7 @@ fn read_resource(
         })
         .collect::<PyResult<Vec<_>>>()?;
     // Looked up each time, so a reader dascore's module holds now is used.
-    let open = python!(py, "daso3._borrowed", "live")?.call1(("_open_array_reader",))?;
+    let open = python!(py, "dasrust._borrowed", "live")?.call1(("_open_array_reader",))?;
     crate::py::within(&open.call1((&sources[0],))?, |load| {
         for (i, (read, source)) in task.reads.iter().zip(&sources).enumerate() {
             each(i, &converted(load.call1((source,))?, read)?)?;

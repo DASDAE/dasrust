@@ -22,8 +22,8 @@ import pytest
 from dascore.io.core import FiberIO
 from dascore.utils.downloader import fetch, fetcher
 
-import daso3
-from daso3 import _engine
+import dasrust
+from dasrust import _engine
 
 SIGNATURE = b"\x89HDF\r\n\x1a\n"
 EXTENSIONS = ("", ".h5", ".hdf5", ".nc", ".xyz")
@@ -73,12 +73,12 @@ def _dascore_format(path, **kwargs):
 
 def _same_as_dascore(path, **kwargs):
     """
-    daso3's get_format equals dascore's; returns whether the engine
+    DASRust's get_format equals dascore's; returns whether the engine
     answered without asking dascore.
     """
     expected = _dascore_format(path, **kwargs)
     try:
-        got = tuple(daso3.get_format(path, **kwargs))
+        got = tuple(dasrust.get_format(path, **kwargs))
     except Exception as exc:
         got = type(exc).__name__
     # a version may be an array dascore hands back as stored
@@ -141,7 +141,7 @@ class TestRegistry:
 
     @pytest.mark.parametrize("name", FILES)
     def test_formats(self, name, tmp_path):
-        """Under each extension daso3 answers as dascore does, natively for
+        """Under each extension dasrust answers as dascore does, natively for
         every file but those netCDF wrote.
         """
         natives = [_same_as_dascore(_link(tmp_path, name, ext)) for ext in EXTENSIONS]
@@ -504,8 +504,8 @@ class TestFiles:
 
     def test_native_off(self, dasdae_file):
         """With native readers off, detection is dascore's."""
-        with daso3.native_readers(False):
-            assert tuple(daso3.get_format(dasdae_file)) == ("DASDAE", "2")
+        with dasrust.native_readers(False):
+            assert tuple(dasrust.get_format(dasdae_file)) == ("DASDAE", "2")
 
 
 # Each detector's constants, by the dascore module stating them.

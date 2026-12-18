@@ -1,11 +1,11 @@
-//! numpy's operators, ufuncs and functions on daso3 patches, and dascore's
+//! numpy's operators, ufuncs and functions on dasrust patches, and dascore's
 //! own code that writes into numpy arrays (a fill onto a grid) or hands
 //! them to writers and other libraries (`dc.write`, the `io` namespaces),
-//! run as on numpy patches: each daso3 patch among the operands is handed over as a
+//! run as on numpy patches: each dasrust patch among the operands is handed over as a
 //! patch of a numpy view of its array, no copy and of no backend, so
 //! dascore takes its numpy path, with nothing converted to warn of and no
-//! second array library to refuse; a result of a daso3 patch first among
-//! them is put back on daso3's backend, wrapped without a copy.
+//! second array library to refuse; a result of a dasrust patch first among
+//! them is put back on dasrust's backend, wrapped without a copy.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple, PyType};
@@ -13,7 +13,7 @@ use pyo3::types::{PyDict, PyList, PyTuple, PyType};
 use crate::array::Array;
 use crate::py::within;
 
-/// The dascore patch methods run on numpy views of daso3 patches.
+/// The dascore patch methods run on numpy views of dasrust patches.
 const METHODS: [&str; 30] = [
     "__add__",
     "__sub__",
@@ -47,14 +47,14 @@ const METHODS: [&str; 30] = [
     "__array_function__",
 ];
 
-/// Whether a patch is daso3's backend's.
-fn on_daso3(patch: &Bound<'_, PyAny>) -> PyResult<bool> {
+/// Whether a patch is dasrust's backend's.
+fn on_dasrust(patch: &Bound<'_, PyAny>) -> PyResult<bool> {
     let backend = patch.getattr(pyo3::intern!(patch.py(), "_backend"))?;
-    Ok(!backend.is_none() && backend.getattr("name")?.eq("daso3")?)
+    Ok(!backend.is_none() && backend.getattr("name")?.eq("dasrust")?)
 }
 
-/// The patch as numpy's: its daso3 array as a numpy view, no copy, of no
-/// backend; a daso3 array as a numpy view; a daso3 spool handing its
+/// The patch as numpy's: its dasrust array as a numpy view, no copy, of no
+/// backend; a dasrust array as a numpy view; a dasrust spool handing its
 /// patches out on numpy's backend, each as it is read; anything else as it
 /// is.
 #[pyfunction]
@@ -64,7 +64,7 @@ pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         return Array::view(array);
     }
     if !value.is_instance(python!(py, "dascore", "Patch")?)? {
-        if value.is_instance(python!(py, "daso3.core.spool", "Spool")?)? {
+        if value.is_instance(python!(py, "dasrust.core.spool", "Spool")?)? {
             return value.call_method1("set_backend", ("numpy",));
         }
         return Ok(value.clone());
@@ -90,29 +90,35 @@ pub fn as_numpy<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     Ok(out)
 }
 
-/// `out` on daso3's backend where it is a patch, or each patch of a tuple
+/// `out` on dasrust's backend where it is a patch, or each patch of a tuple
 /// or list of them.
-pub fn on_daso3_again<'py>(out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub fn on_dasrust_again<'py>(out: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = out.py();
     if let Ok(t) = out.cast::<PyTuple>() {
-        let items = t.iter().map(on_daso3_again).collect::<PyResult<Vec<_>>>()?;
+        let items = t
+            .iter()
+            .map(on_dasrust_again)
+            .collect::<PyResult<Vec<_>>>()?;
         return Ok(PyTuple::new(py, items)?.into_any());
     }
     if let Ok(l) = out.cast::<PyList>() {
-        let items = l.iter().map(on_daso3_again).collect::<PyResult<Vec<_>>>()?;
+        let items = l
+            .iter()
+            .map(on_dasrust_again)
+            .collect::<PyResult<Vec<_>>>()?;
         return Ok(PyList::new(py, items)?.into_any());
     }
     if !out.is_instance(python!(py, "dascore", "Patch")?)? {
         return Ok(out);
     }
-    let backend = python!(py, "dascore.extensions", "get_backend")?.call1(("daso3",))?;
+    let backend = python!(py, "dascore.extensions", "get_backend")?.call1(("dasrust",))?;
     crate::spool::backend::on(out, &backend)
 }
 
-/// A dascore patch method run on numpy views of the daso3 patches it is
+/// A dascore patch method run on numpy views of the dasrust patches it is
 /// given (`self`, operands, and the patches in a tuple, list or dict of
 /// them).
-#[pyclass(frozen, module = "daso3.core")]
+#[pyclass(frozen, module = "dasrust.core")]
 pub struct Viewed {
     method: Py<PyAny>,
     /// Whether the operands decide the result's backend (a ufunc's inputs,
@@ -121,7 +127,7 @@ pub struct Viewed {
     operands: bool,
 }
 
-/// A value with each daso3 patch in it, a level of tuple, list or dict
+/// A value with each dasrust patch in it, a level of tuple, list or dict
 /// deep, as numpy's.
 fn viewed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = value.py();
@@ -205,7 +211,7 @@ impl Viewed {
             true => first_patch(&given)?.unwrap_or_else(|| patch.clone()),
             false => patch.clone(),
         };
-        let back = on_daso3(&first)?;
+        let back = on_dasrust(&first)?;
         let mut items = vec![as_numpy(patch)?];
         for value in &given {
             items.push(viewed(value)?);
@@ -217,7 +223,7 @@ impl Viewed {
             .bind(py)
             .call(PyTuple::new(py, items)?, kwargs)?;
         match back {
-            true => on_daso3_again(out),
+            true => on_dasrust_again(out),
             false => Ok(out),
         }
     }
@@ -229,17 +235,17 @@ fn is_reflected(name: &str) -> bool {
     name.starts_with("__r")
 }
 
-/// daso3's namespace class `cls` (its `io`, a subclass of dascore's) with
+/// dasrust's namespace class `cls` (its `io`, a subclass of dascore's) with
 /// each method it takes from dascore's class run on numpy views of the
-/// daso3 patch or spool it hangs from, and its own methods as they are, as
-/// a property of daso3's class: a subclass of no name, so nothing is
+/// dasrust patch or spool it hangs from, and its own methods as they are, as
+/// a property of dasrust's class: a subclass of no name, so nothing is
 /// registered.
 #[pyfunction]
 pub fn viewed_namespace<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, PyAny>> {
     let py = cls.py();
     let own = cls.getattr("__dict__")?;
     let ns = PyDict::new(py);
-    ns.set_item("__module__", "daso3.core")?;
+    ns.set_item("__module__", "dasrust.core")?;
     let callable = python!(py, "builtins", "callable")?;
     for item in cls
         .getattr("__base__")?
@@ -265,8 +271,8 @@ pub fn viewed_namespace<'py>(cls: &Bound<'py, PyType>) -> PyResult<Bound<'py, Py
     python!(py, "builtins", "property")?.call1((kind,))
 }
 
-/// Give daso3's patch class dascore's operators, ufuncs and functions run
-/// on numpy views of daso3 patches.
+/// Give dasrust's patch class dascore's operators, ufuncs and functions run
+/// on numpy views of dasrust patches.
 #[pyfunction]
 pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
     let py = cls.py();
@@ -282,7 +288,7 @@ pub fn viewed_methods(cls: &Bound<'_, PyType>) -> PyResult<()> {
 }
 
 /// Write a patch or a spool to a file, dascore's writer given numpy's
-/// arrays: a daso3 patch as a numpy view of its array, a daso3 spool's
+/// arrays: a dasrust patch as a numpy view of its array, a dasrust spool's
 /// patches each handed out on numpy's backend as the writer reads it.
 ///
 /// See <https://dascore.org/api/dascore/io/core/write.html>.

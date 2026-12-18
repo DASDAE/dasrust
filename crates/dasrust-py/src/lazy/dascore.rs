@@ -38,7 +38,7 @@ fn dascore_recipe<'py>(data: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> 
     }
     if data.is_instance(python!(py, "dascore.extensions", "LazyArray")?)? {
         if data.getattr("chain")?.len()? > 0 {
-            let msg = "daso3 holds lazy arrays with no operations pending.";
+            let msg = "dasrust holds lazy arrays with no operations pending.";
             return Err(to_py(py, Error::parameter(msg), None));
         }
         return data.getattr("recipe");

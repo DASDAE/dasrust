@@ -31,7 +31,7 @@ enum Left {
 /// The spools a split gives, one at a time. It holds the spool and the
 /// arguments, which a cycle may run through (a split kept on its spool),
 /// so the collector sees and clears them.
-#[pyclass(module = "daso3._engine")]
+#[pyclass(module = "dasrust._engine")]
 pub struct Split {
     spool: Option<Py<PyAny>>,
     size: Option<Py<PyAny>>,

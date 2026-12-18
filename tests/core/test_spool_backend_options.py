@@ -1,6 +1,6 @@
 """
 Boundary tests for the spool verbs completing the MVP slice (MV1): each
-compares daso3 with dascore at the pin.
+compares dasrust with dascore at the pin.
 """
 
 import functools
@@ -13,7 +13,7 @@ import pytest
 from dascore.backends import _BACKENDS, ArrayAPIBackend
 from dascore.utils.namespace import SpoolNameSpace, _MethodNameSpace
 
-import daso3
+import dasrust
 from boundary import both
 from core.spool_cases import _read_now
 
@@ -228,7 +228,7 @@ def _wacky_dir(root):
 def _wacky(dc, where, root):
     """A spool of the patches of uneven, descending or even labels."""
     if where == "memory":
-        own = daso3._engine.from_dascore if dc is daso3 else lambda x: x
+        own = dasrust._engine.from_dascore if dc is dasrust else lambda x: x
         return dc.spool([own(x) for x in _wacky_patches()])
     return dc.spool(_wacky_dir(root)).update(progress=None)
 

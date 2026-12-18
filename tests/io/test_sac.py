@@ -15,9 +15,9 @@ import obspy
 import pytest
 from dascore.io.core import FiberIO
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
-from daso3 import _engine
+from dasrust import _engine
 from parity import alike, counted, directory
 
 UNDEFINED = -12345
@@ -139,7 +139,7 @@ class TestWritten:
     def test_parity(self, tmp_path, case):
         """Detection, scans, reads and rows equal dascore's, natively."""
         path = WRITTEN[case](tmp_path / f"{case}.sac")
-        assert _engine.native_format(path) == daso3.get_format(path)
+        assert _engine.native_format(path) == dasrust.get_format(path)
         alike(path)
 
     @pytest.mark.parametrize("case", sorted(DECLINED))
@@ -149,7 +149,7 @@ class TestWritten:
         """
         path = DECLINED[case](tmp_path / f"{case}.sac")
         # each is a SAC header, claimed natively; its reading is refused
-        assert _engine.native_format(path) == tuple(daso3.get_format(path))
+        assert _engine.native_format(path) == tuple(dasrust.get_format(path))
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert decoded == 0
         both(lambda dc: dc.read(path))
@@ -227,7 +227,7 @@ class TestBuiltin:
     def test_replaced_not_followed(self, tmp_path, monkeypatch, version):
         """Methods replaced on a reader's class are not run."""
         path = write(tmp_path / "x.sac", version=int(version))
-        expected = run(lambda: list(daso3.read(path)))
+        expected = run(lambda: list(dasrust.read(path)))
         cls = type(FiberIO.manager.get_fiberio(format="SAC", version=version))
 
         def replaced(self, *args, **kwargs):
@@ -237,7 +237,7 @@ class TestBuiltin:
             monkeypatch.setattr(cls, method, replaced)
         found = []
         decoded, read = counted(
-            lambda: found.append(run(lambda: list(daso3.read(path))))
+            lambda: found.append(run(lambda: list(dasrust.read(path))))
         )
         assert_same(expected, found[0])
         assert decoded and read
@@ -245,8 +245,12 @@ class TestBuiltin:
     def test_switch(self, tmp_path):
         """With native readers off nothing is read natively."""
         path = write(tmp_path / "x.sac")
-        with daso3.native_readers(False):
+        with dasrust.native_readers(False):
             decoded, read = counted(
-                lambda: [daso3.read(path), daso3.scan(path), daso3.spool(path)[0].data]
+                lambda: [
+                    dasrust.read(path),
+                    dasrust.scan(path),
+                    dasrust.spool(path)[0].data,
+                ]
             )
         assert (decoded, read) == (0, 0)

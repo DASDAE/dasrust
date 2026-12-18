@@ -17,7 +17,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 
 DAY, SECOND = np.timedelta64(1, "D"), np.timedelta64(1, "s")
@@ -36,7 +36,7 @@ def _kinds(patches):
 def folders(tmp_path_factory):
     """For each library, a folder of the patches, indexed once."""
     out = {}
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         root = tmp_path_factory.mktemp(dc.__name__)
         for num, patch in enumerate(_kinds(dascore.get_example_spool("random_das"))):
             patch.io.write(root / f"{num}.h5", "DASDAE")
@@ -317,7 +317,7 @@ class TestChunkRefusals:
 def _indexed(factory, name, patches):
     """For each library, a folder of the patches, indexed once."""
     out = {}
-    for dc in (dascore, daso3):
+    for dc in (dascore, dasrust):
         root = factory.mktemp(f"{dc.__name__}-{name}")
         for num, patch in enumerate(patches):
             patch.io.write(root / f"{num}.h5", "DASDAE")
@@ -352,7 +352,7 @@ class TestIndexRefusals:
     """An index file out of shape is refused as dascore refuses it."""
 
     @pytest.mark.parametrize("edit", INDEX_EDITS)
-    @pytest.mark.parametrize("dc", [dascore, daso3])
+    @pytest.mark.parametrize("dc", [dascore, dasrust])
     def test_refused(self, folders, tmp_path, edit, dc):
         """Each library refuses its own malformed or newer index."""
         work = shutil.copytree(folders[dc.__name__], _fresh(dc, tmp_path) / "w")

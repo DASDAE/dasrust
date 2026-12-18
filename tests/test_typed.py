@@ -19,7 +19,7 @@ from dascore.io._index.query import (
 )
 
 from boundary import both
-from daso3 import _engine
+from dasrust import _engine
 
 q = dascore.get_quantity
 NEW_YEAR = 1577836800000000000  # 2020-01-01T00:00 in nanoseconds

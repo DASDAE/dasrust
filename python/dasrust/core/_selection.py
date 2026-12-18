@@ -1,6 +1,6 @@
 """Resolve selector names before the engine builds its predicates."""
 
-from daso3 import _borrowed
+from dasrust import _borrowed
 
 
 def resolved(known, selectors, kwargs):

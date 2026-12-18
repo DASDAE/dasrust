@@ -154,8 +154,8 @@ def materialize(patches, root: Path) -> dict:
     for i, spec in enumerate(patches):
         dascore.write(build_patch(dascore, spec), source / f"p{i}.h5", "DASDAE")
     dascore.spool(source).update(progress=None)
-    shutil.copytree(source, root / "daso3")
-    return {"dascore": source, "daso3": root / "daso3"}
+    shutil.copytree(source, root / "dasrust")
+    return {"dascore": source, "dasrust": root / "dasrust"}
 
 
 def seen(spool):

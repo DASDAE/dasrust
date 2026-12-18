@@ -109,7 +109,7 @@ impl<'py> PyTolerances<'py> {
                 .call((given, &self.name), Some(&kwarg(py, "seam", true)?))?;
             self.gap = Some(gap);
         }
-        python!(py, "daso3._borrowed", "resolve_max_shift")?
+        python!(py, "dasrust._borrowed", "resolve_max_shift")?
             .call1((self.max_shift.clone(),))?
             .extract()
     }
@@ -563,7 +563,7 @@ pub fn get_gaps<'py>(
             .get_item(PyList::new(py, &names)?)?
             .getattr("iloc")?
             .get_item(PyList::new(py, rows)?)?;
-        let ends = python!(py, "daso3._borrowed", "_own_dtypes")?.call1((ends, &dim))?;
+        let ends = python!(py, "dasrust._borrowed", "_own_dtypes")?.call1((ends, &dim))?;
         let low = ends.get_item(&names[0])?;
         let high = ends.get_item(&names[1])?;
         let series = |dtype: &str| {

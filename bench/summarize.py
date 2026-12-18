@@ -2,7 +2,7 @@
 Print the ledger as a markdown table of median times.
 
 The dascore column comes from the newest result; each label's column gives
-daso3's time and its ratio to dascore in the same run, and the last column
+dasrust's time and its ratio to dascore in the same run, and the last column
 the earlier engine's time where it measured the same thing.
 
     .venv/bin/python bench/summarize.py [LABEL ...]
@@ -29,14 +29,14 @@ def seconds(value: float) -> str:
 
 
 def cell(run: dict | None) -> str:
-    """daso3's time in one run, its ratio to dascore's, and its threads."""
+    """DASRust's time in one run, its ratio to dascore's, and its threads."""
     if run is None:
         return ""
-    ours = run.get("daso3", {}).get("median_s")
+    ours = run.get("dasrust", {}).get("median_s")
     theirs = run.get("dascore", {}).get("median_s")
     if ours is None or theirs is None:
         return "no time"
-    threads = run["daso3"].get("threads")
+    threads = run["dasrust"].get("threads")
     return f"{seconds(ours)} ({ours / theirs:.2f}x" + (
         f", {threads}t)" if threads else ")"
     )

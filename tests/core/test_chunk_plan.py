@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 
 SEC = np.timedelta64(1, "s")
@@ -103,7 +103,7 @@ class TestChunkPlan:
     @pytest.mark.parametrize("name", ["merge", "length", "overlap", "size"])
     def test_matches_chunk(self, name):
         """Each output spans what its patch loads, its members' samples."""
-        spool = _spool(daso3, "epochs")
+        spool = _spool(dasrust, "epochs")
         plan, chunked = spool.chunk_plan(**CALLS[name]), spool.chunk(**CALLS[name])
         assert len(plan.outputs) == len(chunked)
         members = plan.members.groupby("output_id")
@@ -299,7 +299,7 @@ class TestEdges:
 
     def test_public_columns(self):
         """The outputs hold dascore's public columns, none of its private."""
-        plans = [_spool(dc, "epochs").chunk_plan(time=SEC) for dc in (dascore, daso3)]
+        plans = [_spool(dc, "epochs").chunk_plan(time=SEC) for dc in (dascore, dasrust)]
         theirs, ours = (list(x.outputs) for x in plans)
         assert [x for x in theirs if not x.startswith("_")] == ours
         assert {"_time_stretch", "_dtype"} <= set(theirs)

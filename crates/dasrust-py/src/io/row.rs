@@ -130,7 +130,7 @@ fn cut<'py>(
     kwargs.set_item("indexer", &index)?;
     kwargs.set_item("relative", false)?;
     kwargs.set_item("samples", false)?;
-    let attrs = python!(py, "daso3._borrowed", "_selected_read_attrs")?
+    let attrs = python!(py, "dasrust._borrowed", "_selected_read_attrs")?
         .call((attrs, source, &after, queries), Some(&kwargs))?;
     Ok(Some([kept, attrs, after]))
 }

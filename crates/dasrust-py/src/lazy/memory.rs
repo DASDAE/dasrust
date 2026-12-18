@@ -29,7 +29,7 @@ unsafe impl Sync for Holder {}
 // SAFETY: the array keeps its memory alive at its address, and numpy never
 // moves an array's data while a reference is held; the span lies inside it
 // (`memory_source`). That nothing writes it during a fill is the caller's,
-// as for numpy's own kernels that run without the interpreter: daso3 does
+// as for numpy's own kernels that run without the interpreter: dasrust does
 // not copy the array to exclude a writer on another thread.
 unsafe impl Region for Holder {
     fn start(&self) -> *const u8 {

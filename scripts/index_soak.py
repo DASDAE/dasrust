@@ -10,7 +10,7 @@ runs none of this; its quick checks are tests/core/test_concurrency.py. Run
 it from the repository, its temp under a scratch folder:
 
     TMPDIR=$PWD/.scratch/tmp .venv/bin/python scripts/index_soak.py \
-        [--lib daso3|dascore] [--only writers,readers,adding,upgrade,kills] \
+        [--lib dasrust|dascore] [--only writers,readers,adding,upgrade,kills] \
         [--files 2500] [--rounds 3]
 
 It prints one line per run, BAD where a check failed, and exits 1 if any did.
@@ -290,7 +290,7 @@ def readers(soak: Soak, rounds: int):
     res = soak.results(runs[:1])
     stop.touch()
     res += soak.results(runs[1:])
-    # whole batches only, in daso3; before or after, in dascore
+    # whole batches only, in dasrust; before or after, in dascore
     allowed = {before, total, *(before + k * BATCH for k in range(1, 4))}
     bad = [r["error"] for r in res if not r["ok"]]
     seen = sorted({tuple(s) for r in res[1:] for s in r.get("seen", [])})
@@ -414,7 +414,7 @@ def kills(soak: Soak, rounds: int):
             proc.wait()
             bad = (
                 batches_whole(root, before, total, soak.index)
-                if soak.lib == "daso3"
+                if soak.lib == "dasrust"
                 else []
             )
             try:
@@ -439,7 +439,7 @@ SCENARIOS = {
 def main():
     """Run the chosen scenarios, exiting 1 if any run failed its checks."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    parser.add_argument("--lib", default="daso3", choices=["daso3", "dascore"])
+    parser.add_argument("--lib", default="dasrust", choices=["dasrust", "dascore"])
     parser.add_argument("--only", default=",".join(SCENARIOS))
     parser.add_argument("--files", type=int, default=2500)
     parser.add_argument("--rounds", type=int, default=3)

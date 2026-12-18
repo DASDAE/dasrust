@@ -77,7 +77,7 @@ impl Cache {
         if let Some(found) = self.parses.get(text) {
             return Ok(*found);
         }
-        let kept = !python!(py, "daso3._borrowed", "parse_units")?
+        let kept = !python!(py, "dasrust._borrowed", "parse_units")?
             .call1((text,))?
             .is_none();
         self.parses.insert(text.to_string(), kept);
@@ -121,7 +121,7 @@ impl Cache {
         if let Some((_, names)) = self.names.iter().find(|(c, _)| c.is(cls)) {
             return Ok(names.bind(py).clone());
         }
-        let names = python!(py, "daso3._borrowed", "get_attr_names")?.call1((cls,))?;
+        let names = python!(py, "dasrust._borrowed", "get_attr_names")?.call1((cls,))?;
         self.names
             .push((cls.clone().unbind(), names.clone().unbind()));
         Ok(names)
@@ -164,7 +164,7 @@ impl Cache {
             let ((), warned) = holding(py, || {
                 let kwargs = PyDict::new(py);
                 kwargs.set_item("from_units", then.from)?;
-                python!(py, "daso3._borrowed", "convert_attr_units")?
+                python!(py, "dasrust._borrowed", "convert_attr_units")?
                     .call((&alone, then.name, then.to), Some(&kwargs))?;
                 Ok(())
             })?;
@@ -429,7 +429,7 @@ fn patch_meta<'py>(py: Python<'py>, file: &File, patch: Found<'py>) -> PyResult<
     if let Some(source) = source(py, file, &patch.source)? {
         kwargs.set_item("source", source)?;
     }
-    python!(py, "daso3.core.patch", "PatchMeta")?.call((), Some(&kwargs))
+    python!(py, "dasrust.core.patch", "PatchMeta")?.call((), Some(&kwargs))
 }
 
 /// The `ArraySource` a reader names a patch's data with.
@@ -475,7 +475,7 @@ fn snap_of(snap: &Bound<'_, PyAny>) -> PyResult<Option<Snap>> {
 /// Python's iteration order of a set of names (`SetOrder`).
 fn set_order(py: Python<'_>, set: NameSet) -> PyResult<Vec<String>> {
     let out = match set {
-        NameSet::TdmsAttrs => python!(py, "daso3._borrowed", "TDMS_ATTR_NAMES")?.clone(),
+        NameSet::TdmsAttrs => python!(py, "dasrust._borrowed", "TDMS_ATTR_NAMES")?.clone(),
     };
     out.try_iter()?.map(|x| x?.extract()).collect()
 }
@@ -519,7 +519,7 @@ fn kernel_made<'py>(
         };
         if drops_unheld {
             let (dropped, warned) = holding(py, || {
-                let drop = python!(py, "daso3._borrowed", "drop_unheld_attrs")?;
+                let drop = python!(py, "dasrust._borrowed", "drop_unheld_attrs")?;
                 Ok(drop.call1((&shared,))?.cast_into::<PyDict>()?)
             })?;
             shared = dropped;
@@ -663,7 +663,7 @@ fn attr_value<'py>(
     };
     let v = crate::helpers::unbyte(&v)?;
     Ok(Some(if unpacked {
-        python!(py, "daso3._borrowed", "_maybe_unpack")?.call1((v,))?
+        python!(py, "dasrust._borrowed", "_maybe_unpack")?.call1((v,))?
     } else {
         v
     }))
@@ -781,7 +781,7 @@ fn dasdae_value<'py>(
     }
     let kwargs = PyDict::new(py);
     kwargs.set_item("legacy", false)?;
-    let decode = python!(py, "daso3._borrowed", "_decode_attr_value")?;
+    let decode = python!(py, "dasrust._borrowed", "_decode_attr_value")?;
     let Some(mut decoded) = passed(py, decode.call((&attrs, key, v), Some(&kwargs)))? else {
         return Ok(None);
     };

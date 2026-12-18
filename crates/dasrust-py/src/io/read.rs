@@ -1,6 +1,6 @@
 //! `read`: dascore's `read`, the engine answering for the built-in readers
 //! it stands for (`provider`), the format found natively where it can be;
-//! the patches as daso3's.
+//! the patches as dasrust's.
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -9,9 +9,9 @@ use super::format::{Detected, detect, local_file, open, unknown};
 use super::provider::natively;
 use crate::py::none;
 
-/// A dascore spool as a daso3 memory spool of its patches converted.
+/// A dascore spool as a dasrust memory spool of its patches converted.
 pub fn converted<'py>(py: Python<'py>, spool: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let ours = python!(py, "daso3.core.patch", "Patch")?;
+    let ours = python!(py, "dasrust.core.patch", "Patch")?;
     let patches = spool
         .try_iter()?
         .map(|p| {
@@ -22,7 +22,7 @@ pub fn converted<'py>(py: Python<'py>, spool: &Bound<'py, PyAny>) -> PyResult<Bo
             }
         })
         .collect::<PyResult<Vec<_>>>()?;
-    python!(py, "daso3", "spool")?.call1((PyList::new(py, patches)?,))
+    python!(py, "dasrust", "spool")?.call1((PyList::new(py, patches)?,))
 }
 
 /// Read a fiber file: natively where a kernel reads it, else by dascore.
@@ -67,7 +67,7 @@ fn format_of<'py>(
     if !super::switch::enabled(py)? || (format.is_truthy()? && version.is_truthy()?) {
         return Ok((format, version));
     }
-    let source = python!(py, "daso3._borrowed", "resolve_example_uri")?.call1((path,))?;
+    let source = python!(py, "dasrust._borrowed", "resolve_example_uri")?.call1((path,))?;
     let Some(local) = local_file(&source)? else {
         return Ok((format, version));
     };

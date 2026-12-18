@@ -1,12 +1,12 @@
-"""dascore's `dascore.core.coords`, with daso3's coordinates in place."""
+"""dascore's `dascore.core.coords`, with dasrust's coordinates in place."""
 
 from dascore import extensions
 
-from daso3 import _engine
-from daso3._engine import CoordString as CoordString
-from daso3._engine import NumericCoord as NumericCoord
-from daso3._engine import concat_coords as concat_coords
-from daso3._engine import get_coord as get_coord
+from dasrust import _engine
+from dasrust._engine import CoordString as CoordString
+from dasrust._engine import NumericCoord as NumericCoord
+from dasrust._engine import concat_coords as concat_coords
+from dasrust._engine import get_coord as get_coord
 
 
 class CoordSummary(extensions.CoordSummary):

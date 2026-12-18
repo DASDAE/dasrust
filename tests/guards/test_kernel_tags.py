@@ -12,7 +12,7 @@ from dascore.proc.basic import Demean
 from dascore.proc.window import Windowed
 from dascore.warnings import NumpyFallbackWarning
 
-import daso3
+import dasrust
 from guards.test_borrowed import ROOT, _declaration_span
 
 KERNELS = "crates/dasrust-py/src/array/kernels.rs"
@@ -104,13 +104,13 @@ class TestKernelTags:
             dascore.Patch(data=values, coords=coords, dims=("time",))
         ).data
         calls.clear()
-        patch = daso3.Patch(data=values, coords=coords, dims=("time",))
+        patch = dasrust.Patch(data=values, coords=coords, dims=("time",))
         native = Windowed(operation=Demean(dim="time"), **window)
-        before = daso3._engine.kernel_counts()["computed"]
-        np.asarray(native(patch.set_backend("daso3")).data)
-        assert daso3._engine.kernel_counts()["computed"] > before
+        before = dasrust._engine.kernel_counts()["computed"]
+        np.asarray(native(patch.set_backend("dasrust")).data)
+        assert dasrust._engine.kernel_counts()["computed"] > before
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", NumpyFallbackWarning)
-            actual = operation(patch.set_backend("daso3")).data
+            actual = operation(patch.set_backend("dasrust")).data
         assert calls
         np.testing.assert_array_equal(np.asarray(actual), expected)

@@ -70,7 +70,7 @@ pub fn assembled<'py>(
     if plan.mode == Mode::Concat {
         return concatenated(py, plan, patches);
     }
-    patches = python!(py, "daso3.core._members", "data_units")?
+    patches = python!(py, "dasrust.core._members", "data_units")?
         .call1((PyList::new(py, patches)?,))?
         .extract()?;
     if patches.len() == 1 {
@@ -152,7 +152,7 @@ fn loaded<'py>(
             },
         };
         patch = super::load::exact(py, patch, planned.outer_py(py)?.as_any())?;
-        patch = python!(py, "daso3.core._members", "trimmed")?.call1((
+        patch = python!(py, "dasrust.core._members", "trimmed")?.call1((
             patch,
             dim,
             &trims,
@@ -188,7 +188,7 @@ pub(super) fn output_coord<'py>(
         false => None,
     };
     if projected && let Some(grid) = &filled {
-        let manager = python!(py, "daso3._engine", "get_coord_manager")?;
+        let manager = python!(py, "dasrust._engine", "get_coord_manager")?;
         let given = PyDict::new(py);
         given.set_item(dim, grid)?;
         return manager.call1((given, PyTuple::new(py, [dim])?)).map(Some);
@@ -210,7 +210,7 @@ pub(super) fn output_coord<'py>(
         1 => None,
         _ => Some(planned.merge_py(py)?),
     };
-    let coords = python!(py, "daso3.core._members", "joined_managers")?.call1((
+    let coords = python!(py, "dasrust.core._members", "joined_managers")?.call1((
         PyList::new(py, managers)?,
         dim,
         options,
@@ -219,7 +219,7 @@ pub(super) fn output_coord<'py>(
     if let Some(s) = &planned.plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    python!(py, "daso3.core._members", "finished_coords")?
+    python!(py, "dasrust.core._members", "finished_coords")?
         .call1((coords, dim, row, filled, projection))?
         .extract()
         .map_err(Into::into)
@@ -232,7 +232,7 @@ fn alone<'py>(
     coords: Bound<'py, PyAny>,
     name: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    python!(py, "daso3.core._members", "alone")?
+    python!(py, "dasrust.core._members", "alone")?
         .call1((coords, name))?
         .extract()
         .map_err(Into::into)
@@ -249,7 +249,7 @@ fn recovered<'py>(
     let Some(coords) = output_coord(py, planned, output, projection)? else {
         return Ok(None);
     };
-    python!(py, "daso3.core._members", "recovered")?
+    python!(py, "dasrust.core._members", "recovered")?
         .call1((coords,))
         .map(Some)
 }
@@ -267,5 +267,5 @@ pub(in crate::spool) fn on_grid<'py>(
     if let Some(s) = &plan.stretches[output] {
         row.set_item(format!("_{dim}_stretch"), spec(py, s)?)?;
     }
-    python!(py, "daso3.core._members", "on_grid")?.call1((patch, dim, row))
+    python!(py, "dasrust.core._members", "on_grid")?.call1((patch, dim, row))
 }

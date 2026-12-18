@@ -1,5 +1,5 @@
 """
-The processing gate: dascore's processing on daso3 patches gives what it
+The processing gate: dascore's processing on dasrust patches gives what it
 gives on dascore's own, for each gate function in its common forms.
 """
 

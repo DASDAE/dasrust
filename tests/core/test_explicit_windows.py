@@ -11,7 +11,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from boundary import both
 from core.rider_cases import (
     _bounds,
@@ -235,9 +235,9 @@ class TestExplicitWindows:
         both(lambda dc: _seen(again(pieces(dc)).chunk(time=1)))
 
     def test_class(self):
-        """The refusal is gone: select is daso3's own."""
-        assert "select" in vars(daso3.Spool)
-        spool = daso3.get_example_spool("random_das")
+        """The refusal is gone: select is dasrust's own."""
+        assert "select" in vars(dasrust.Spool)
+        spool = dasrust.get_example_spool("random_das")
         assert len(spool.select(distance=DISTANCES)) == 9
 
 

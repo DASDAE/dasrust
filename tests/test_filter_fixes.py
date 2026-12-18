@@ -7,7 +7,7 @@ import dascore
 import numpy as np
 import pytest
 
-import daso3
+import dasrust
 from proc.test_backend_gate import bounded
 from test_chains import lazy, path  # noqa: F401
 from test_spectral import FFT_EPSILONS
@@ -37,7 +37,7 @@ class TestComplexFilter:
             return p.hilbert("time").pass_filter(time=(2, 50))
 
         values = np.asarray(call(lazy(path)).data)
-        eager = np.asarray(call(daso3.read(path)[0].set_backend("daso3")).data)
+        eager = np.asarray(call(dasrust.read(path)[0].set_backend("dasrust")).data)
         assert values.dtype == eager.dtype == np.complex128
         np.testing.assert_array_equal(values, eager)
 
@@ -49,7 +49,9 @@ class TestSmallValues:
         """A sum of squares below the normal floats takes `hypot`."""
         data = (np.arange(8) % 2 + 1).astype(np.float32) * np.float32(1e-22)
         expected = patch(dascore, data).envelope("time").data
-        got = np.asarray(patch(daso3, data).set_backend("daso3").envelope("time").data)
+        got = np.asarray(
+            patch(dasrust, data).set_backend("dasrust").envelope("time").data
+        )
         assert within(got, expected)
 
     @pytest.mark.parametrize(
@@ -59,9 +61,9 @@ class TestSmallValues:
         """The step scales the spectrum, so a tiny sum is not lost first."""
         data = np.full(8, value, dtype=dtype)
         theirs = patch(dascore, data, step=1e-16 if dtype == "float32" else 1e-24)
-        ours = patch(daso3, data, step=1e-16 if dtype == "float32" else 1e-24)
+        ours = patch(dasrust, data, step=1e-16 if dtype == "float32" else 1e-24)
         expected = theirs.dft("time", pad=False).data
-        got = np.asarray(ours.set_backend("daso3").dft("time", pad=False).data)
+        got = np.asarray(ours.set_backend("dasrust").dft("time", pad=False).data)
         assert np.abs(expected).max() > 0
         assert within(got, expected)
 

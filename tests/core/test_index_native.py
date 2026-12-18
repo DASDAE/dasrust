@@ -12,11 +12,11 @@ import numpy as np
 import pytest
 from dascore.utils.downloader import fetch
 
-import daso3
+import dasrust
 from boundary import Outcome, assert_same
 from parity import NATIVE_FILES
 
-INDEX = ".daso3_index.sqlite3"
+INDEX = ".dasrust_index.sqlite3"
 
 
 def _same_contents(ours, theirs):
@@ -32,7 +32,7 @@ class TestNativeIndex:
         for name in NATIVE_FILES:
             (tmp_path / name).hardlink_to(fetch(name))
         theirs = dascore.spool(tmp_path).get_contents()
-        ours = daso3.spool(tmp_path).get_contents()
+        ours = dasrust.spool(tmp_path).get_contents()
         _same_contents(ours, theirs)
 
     @pytest.mark.parametrize("others", [False, True], ids=["dasdae", "formats"])
@@ -55,16 +55,16 @@ class TestNativeIndex:
             dascore.write(moved, tmp_path / f"p{i}.h5", "DASDAE")
         theirs = dascore.spool(tmp_path).get_contents()
         code = (
-            "import pickle, sys, dascore, daso3\n"
+            "import pickle, sys, dascore, dasrust\n"
             "def refused(*args, **kwargs):\n"
             "    raise AssertionError('a file was scanned by dascore')\n"
             "dascore.scan = refused\n"
-            f"frame = daso3.spool({str(tmp_path)!r}).get_contents()\n"
+            f"frame = dasrust.spool({str(tmp_path)!r}).get_contents()\n"
             "pickle.dump(frame, sys.stdout.buffer)\n"
         )
         for threads in ("4", "1"):
             (tmp_path / INDEX).unlink(missing_ok=True)
-            env = {**os.environ, "DASO3_NUM_THREADS": threads}
+            env = {**os.environ, "DASRUST_NUM_THREADS": threads}
             run = subprocess.run(
                 [sys.executable, "-c", code], check=True, env=env, capture_output=True
             )
@@ -94,18 +94,18 @@ class TestNativeIndex:
                 break
             path.unlink()
         code = (
-            "import json, warnings, dascore, daso3, numpy as np\n"
+            "import json, warnings, dascore, dasrust, numpy as np\n"
             "with dascore.config_context(max_index_runs=2), "
             "warnings.catch_warnings(record=True) as caught:\n"
             "    warnings.simplefilter('always')\n"
-            f"    len(daso3.spool({str(tmp_path)!r}))\n"
-            "    daso3.get_coord(data=np.arange(3.0))\n"
+            f"    len(dasrust.spool({str(tmp_path)!r}))\n"
+            "    dasrust.get_coord(data=np.arange(3.0))\n"
             "print(json.dumps([str(w.message) for w in caught]))\n"
         )
         given = {}
         for threads in ("4", "1"):
             (tmp_path / INDEX).unlink(missing_ok=True)
-            env = {**os.environ, "DASO3_NUM_THREADS": threads}
+            env = {**os.environ, "DASRUST_NUM_THREADS": threads}
             run = subprocess.run(
                 [sys.executable, "-c", code], check=True, env=env, capture_output=True
             )

@@ -1,4 +1,4 @@
-//! The native-reader switch: a daso3 setting, held in a context variable
+//! The native-reader switch: a dasrust setting, held in a context variable
 //! so a block of code (a parity test, or a workaround) can read through
 //! dascore's readers alone.
 
@@ -13,7 +13,7 @@ fn var(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("default", true)?;
         python!(py, "contextvars", "ContextVar")?
-            .call(("daso3_native_readers",), Some(&kwargs))
+            .call(("dasrust_native_readers",), Some(&kwargs))
             .map(Bound::unbind)
     })
     .map(|v| v.bind(py))
@@ -25,8 +25,8 @@ pub fn enabled(py: Python<'_>) -> PyResult<bool> {
 }
 
 /// Native readers on or off for a block of code: `with
-/// daso3.native_readers(False): ...` reads every format through dascore.
-#[pyclass(frozen, module = "daso3._engine", name = "native_readers")]
+/// dasrust.native_readers(False): ...` reads every format through dascore.
+#[pyclass(frozen, module = "dasrust._engine", name = "native_readers")]
 pub struct NativeReaders {
     on: bool,
 }

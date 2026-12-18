@@ -1,4 +1,4 @@
-"""The fixes dascore dev took at 473df2f7 that daso3 follows, each against
+"""The fixes dascore dev took at 473df2f7 that dasrust follows, each against
 dascore: coordinate edge cases and decimation factors, the spool verbs'
 refusals, selection bounds stated on the samples kept, mixed kinds of
 time planned and presented kind by kind, members a selection emptied

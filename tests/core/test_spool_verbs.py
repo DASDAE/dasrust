@@ -19,7 +19,7 @@ from dascore.io._index.planned import _value_residuals_on
 from dascore.units import get_quantity
 from dascore.utils.misc import _canonical_range
 
-import daso3
+import dasrust
 from boundary import assert_same, both, run
 from core.spool_cases import build_spool, spool_case
 
@@ -44,7 +44,7 @@ def _shown(spool):
     contents = spool.get_contents()
     if "source_path" in contents:
         contents["source_path"] = contents["source_path"].map(
-            lambda x: re.sub(r"/(dascore|daso3)\d+/", "/<copy>/", x)
+            lambda x: re.sub(r"/(dascore|dasrust)\d+/", "/<copy>/", x)
         )
     return len(spool), contents, list(spool)
 
@@ -264,7 +264,7 @@ class TestPickle:
     @pytest.mark.parametrize("how", ["root", "selected", "union", "sliced"])
     def test_round_trip(self, where, how, tmp_path):
         """Every kind of spool pickles and comes back."""
-        spool = build_spool(daso3, {**spool_case(11), "where": where}, tmp_path)
+        spool = build_spool(dasrust, {**spool_case(11), "where": where}, tmp_path)
         if how == "selected":
             spool = spool.select(time=(None, None))
         elif how == "union":
@@ -272,7 +272,7 @@ class TestPickle:
         elif how == "sliced":
             spool = spool[1:]
         back = pickle.loads(pickle.dumps(spool))
-        assert isinstance(back, daso3.Spool)
+        assert isinstance(back, dasrust.Spool)
         assert_same(run(_shown, spool), run(_shown, back))
         assert back == spool
 
@@ -305,7 +305,7 @@ class TestPickle:
                 s.chunk(time=None).select(time=(0.2, 0.9)).chunk(time=0.3)
             ),
         }[name]
-        spool = made(_joined(daso3))
+        spool = made(_joined(dasrust))
         back = pickle.loads(pickle.dumps(spool))
         assert_same(run(_shown, spool), run(_shown, back))
 
@@ -313,22 +313,22 @@ class TestPickle:
         """What a pickle is made of can be changed without changing the
         spool it was made from.
         """
-        spool = _joined(daso3).select(time=(1, 4), samples=True)
+        spool = _joined(dasrust).select(time=(1, 4), samples=True)
         shape = spool[0].shape
         _, args, _ = spool.__reduce__()
         args[4][0][0]["time"] = (5, 7)
         assert spool[0].shape == spool.select(station="S1")[0].shape == shape
 
     def test_a_pickle_of_another_layout_is_refused(self):
-        """A pickle whose rows another daso3 version laid out is refused."""
-        restore, args, _ = _joined(daso3).select(time=(1, 4)).__reduce__()
+        """A pickle whose rows another dasrust version laid out is refused."""
+        restore, args, _ = _joined(dasrust).select(time=(1, 4)).__reduce__()
         for changed in [(*args[:2], args[2] + 1, *args[3:]), (*args[:2], *args[3:])]:
-            with pytest.raises(ValueError, match="another version of daso3"):
+            with pytest.raises(ValueError, match="another version of dasrust"):
                 restore(*changed)
 
     def test_split_member_carries_its_rows(self, tmp_path):
         """A member of a split pickles none of the other members' rows."""
-        spool = build_spool(daso3, {**spool_case(3), "where": "directory"}, tmp_path)
+        spool = build_spool(dasrust, {**spool_case(3), "where": "directory"}, tmp_path)
         members = list(spool.split(size=1))
         whole = len(pickle.dumps(spool[np.arange(len(spool))]))
         assert len(members) > 2
@@ -377,7 +377,7 @@ class TestSelectorFlags:
     def test_flags(self, value):
         """Hintable as `_is_reader_hintable`, plain as `_value_residuals_on`."""
         plain = _value_residuals_on((({"x": value}, False, False),), "x")
-        assert daso3._engine.selector_flags(value) == (
+        assert dasrust._engine.selector_flags(value) == (
             _is_reader_hintable(value),
             plain,
         )
@@ -390,7 +390,7 @@ class TestCollected:
     def test_selection_value_refers_to_its_spool(self, samples):
         """The collector sees the values a spool's selections hold."""
         low = _Bound(1)
-        spool = _joined(daso3).select(time=(low, None), samples=samples)
+        spool = _joined(dasrust).select(time=(low, None), samples=samples)
         low.spool = spool
         spool[0]
         held = weakref.ref(spool)
@@ -450,7 +450,7 @@ class TestChunk:
 
     def test_lazy(self):
         """A chunked patch from files reads nothing until its data."""
-        spool = daso3.spool(daso3.get_example_patch())
+        spool = dasrust.spool(dasrust.get_example_patch())
         patch = spool.chunk(time=None)[0]
         assert type(patch.data).__name__ in ("ndarray", "LazyArray")
 
@@ -567,7 +567,7 @@ class TestConcatenate:
 
     def test_pickle(self):
         """A concatenated spool pickles and comes back the same."""
-        spool = _joined(daso3).concatenate(time=None, conflict="drop")
+        spool = _joined(dasrust).concatenate(time=None, conflict="drop")
         back = pickle.loads(pickle.dumps(spool))
         assert_same(run(_shown, spool), run(_shown, back))
 
@@ -706,9 +706,9 @@ class TestReviewD3b:
 
     def test_split_union_member_pickles_its_rows(self):
         """A split union member pickles only its own rows' patches (11)."""
-        spool = daso3.spool(
+        spool = dasrust.spool(
             [
-                daso3.Patch(
+                dasrust.Patch(
                     data=np.arange(1000.0),
                     coords={"x": np.arange(1000) + k},
                     dims=("x",),

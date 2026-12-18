@@ -1,4 +1,4 @@
-"""The counterpart review's findings on the daso3 backend (K1), each a test."""
+"""The counterpart review's findings on the dasrust backend (K1), each a test."""
 
 import ctypes
 
@@ -7,7 +7,7 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-import daso3
+import dasrust
 from test_kernels import computed
 
 BIG32, BIG64 = np.finfo("float32").max, np.finfo("float64").max
@@ -20,9 +20,9 @@ def patch_of(dc, data, dims=("distance", "time")):
 
 
 def same(call, data, dims=("distance", "time")):
-    """`call` on the daso3 backend gives dascore's numpy bits, signs of zero too."""
+    """`call` on the dasrust backend gives dascore's numpy bits, signs of zero too."""
     expected = np.asarray(call(patch_of(dascore, data, dims)).data)
-    got, _ = computed(call, patch_of(daso3, data, dims))
+    got, _ = computed(call, patch_of(dasrust, data, dims))
     assert got.dtype == expected.dtype
     np.testing.assert_array_equal(
         got.view(f"u{got.itemsize}"), expected.view(f"u{expected.itemsize}")
@@ -36,7 +36,7 @@ class TestBuffers:
         """A request for C- or F-ordered bytes of a reversed view is refused."""
         base = np.arange(8.0)
         base.flags.writeable = False
-        array = daso3.Array(base[::-1])
+        array = dasrust.Array(base[::-1])
         view = (ctypes.c_byte * 80)()
         get = ctypes.pythonapi.PyObject_GetBuffer
         get.argtypes = (ctypes.py_object, ctypes.c_void_p, ctypes.c_int)
@@ -48,21 +48,23 @@ class TestBuffers:
         """An array another view can write is held as a copy."""
         base = np.arange(8.0)
         alias = base.view()
-        array = daso3.Array(base[:])
+        array = dasrust.Array(base[:])
         alias[0] = 99.0
         assert np.asarray(array)[0] == 0.0
 
     @pytest.mark.parametrize("shape", [(0,), (0, 3), (3, 0)])
     def test_empty_arrays_to_arrow(self, shape):
         """Arrow reads an empty array of numbers."""
-        out = pa.array(daso3.Array(np.empty(shape, dtype="f8")))
+        out = pa.array(dasrust.Array(np.empty(shape, dtype="f8")))
         assert len(out) == shape[0]
 
     def test_unaligned_values_to_arrow(self):
         """Values off their alignment are copied for Arrow."""
         raw = np.zeros(8 * 4 + 1, dtype=np.uint8)
         values = raw[1:].view(np.float64)
-        np.testing.assert_array_equal(pa.array(daso3.Array(values)).to_numpy(), values)
+        np.testing.assert_array_equal(
+            pa.array(dasrust.Array(values)).to_numpy(), values
+        )
 
 
 class TestOrders:
@@ -115,34 +117,34 @@ class TestOverflow:
     def test_fused_chain_after_an_overflow(self, tmp_path):
         """A fused chain whose lane overflows runs the rest as numpy would."""
         data = np.array([[BIG32, -BIG32, BIG32]], dtype=np.float32)
-        patch = patch_of(daso3, data)
+        patch = patch_of(dasrust, data)
         patch.io.write(tmp_path / "big.h5", "dasdae")
-        lazy = daso3.spool(tmp_path / "big.h5")[0]
+        lazy = dasrust.spool(tmp_path / "big.h5")[0]
 
         def chain(p):
             return p.detrend("time").normalize("time", norm="max").demean("time")
 
         with np.errstate(all="ignore"):
-            expected = np.asarray(chain(patch.set_backend("daso3")).data)
+            expected = np.asarray(chain(patch.set_backend("dasrust")).data)
             got = np.asarray(chain(lazy).data)
         np.testing.assert_array_equal(got, expected)
 
 
 class TestBackendSubclass:
-    """A subclass of daso3's backend which reads its own way is asked."""
+    """A subclass of dasrust's backend which reads its own way is asked."""
 
     def test_override_is_called(self, tmp_path):
         """Its from_source is handed the stored window, as dascore hands it."""
-        from daso3.backend import Daso3Backend  # noqa: PLC0415
+        from dasrust.backend import DasrustBackend  # noqa: PLC0415
 
         calls = []
 
-        class Custom(Daso3Backend):
+        class Custom(DasrustBackend):
             def from_source(self, source):
-                """Note the window, then read it as daso3's backend does."""
+                """Note the window, then read it as dasrust's backend does."""
                 calls.append(source)
                 return super().from_source(source)
 
-        daso3.get_example_patch().io.write(tmp_path / "one.h5", "dasdae")
-        daso3.spool(tmp_path / "one.h5").set_backend(Custom())[0]
+        dasrust.get_example_patch().io.write(tmp_path / "one.h5", "dasdae")
+        dasrust.spool(tmp_path / "one.h5").set_backend(Custom())[0]
         assert len(calls) == 1

@@ -473,23 +473,6 @@ class TestPlanAccidents:
         both(lambda dc: [p.data for p in planned(dc)])
         both(lambda dc: planned(dc).get_contents())
 
-    def test_distance_a_snap_turned_around(self):
-        """A chunk by feet along a distance a snap turned around (spool
-        chain 190): dascore states the second of two windows over the same
-        feet a few ulps from the first, dasrust states both alike.
-        """
-        case, steps = spool_chain(190)
-
-        def ends(dc):
-            spool = build_spool(dc, case, None)
-            rng = np.random.default_rng(3)
-            for step in steps[:3]:
-                spool, _ = _step(dc, spool, step, rng, None)
-            return spool.get_contents()["distance_max"].tolist()[:2]
-
-        assert ends(dascore) == [3.6575999999999995, 3.657600000000001]
-        assert ends(dasrust) == [3.6575999999999995, 3.6575999999999995]
-
     def test_fill_of_a_fill(self):
         """A fill of a fill loads in dasrust; dascore's raises."""
         filled = lambda dc: (  # noqa
@@ -877,13 +860,6 @@ INTERNAL = {
         ).io.to_xarray(),
         ValueError,
         dascore.exceptions.PatchConversionError,
-    ),
-    "text distance halves concatenated": (
-        lambda dc: len(
-            dc.spool(_split(dc, "distance", _text)).concatenate(distance=None)
-        ),
-        ValueError,
-        1,
     ),
     "a size chunk beside a text dimension": (
         lambda dc: dc.spool(

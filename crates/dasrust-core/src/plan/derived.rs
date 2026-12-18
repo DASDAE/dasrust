@@ -14,7 +14,7 @@ use crate::coords::request::{Summary, summary_coord};
 use crate::plan::output::{Conflict, Member, Mode, Output, Plan, Stretch};
 use crate::relation::defs::{Bound, Def, Defs, Terms};
 use crate::relation::side::Side;
-use crate::relation::{Bounds, CoordCol, Family, Relation, Resolver, Rows, strings};
+use crate::relation::{CoordCol, Family, Relation, Resolver, Rows, strings};
 use crate::values::ids::digest;
 use crate::values::{DType, FloatTy};
 
@@ -208,39 +208,6 @@ impl Parents<'_> {
     }
 }
 
-/// The columns with each snapped row's distance envelope as the row stated
-/// it: a row caches its distance envelope, which dascore restates only for
-/// time when it writes a restated definition (`write_sources`).
-fn with_cached_distance(
-    mut coords: Vec<CoordCol>,
-    rel: &Relation,
-    snapped: &HashMap<(usize, Arc<str>), Def>,
-) -> Vec<CoordCol> {
-    for out in coords.iter_mut().filter(|c| &*c.name == "distance") {
-        let Some(old) = rel
-            .coords_named("distance")
-            .find(|c| c.family == out.family)
-        else {
-            continue;
-        };
-        let name = out.name.clone();
-        let restated = |i: usize| snapped.contains_key(&(i, name.clone()));
-        let kept = |now: &Bounds, was: &Bounds| {
-            let row = |i: usize| match restated(i) {
-                true => was.get(i),
-                false => now.get(i),
-            };
-            Bounds::of(out.family, (0..rel.len()).map(row))
-        };
-        (out.lo, out.hi, out.step) = (
-            kept(&out.lo, &old.lo),
-            kept(&out.hi, &old.hi),
-            kept(&out.step, &old.step),
-        );
-    }
-    coords
-}
-
 /// The rows of a relation restated as a plan's identity outputs (dascore's
 /// `_materialize_lossy`): each presented row one output, its envelopes its
 /// own as the frame shows them (a family the frame does not show states
@@ -359,7 +326,6 @@ pub fn identity(
             out
         })
         .collect();
-    let coords = with_cached_distance(coords, rel, snapped);
     let paths: Vec<String> = (0..n).map(|k| format!("{SCHEME}{token}/{k}")).collect();
     let keys: Vec<String> = (0..n).map(|k| k.to_string()).collect();
     let sizes: Vec<Option<i64>> = (0..n)
@@ -1026,6 +992,7 @@ fn grid_fits(grid: &Terms, lo: &Bound, hi: &Bound) -> bool {
 mod tests {
     use super::*;
     use crate::plan::output::tests::{member, output};
+    use crate::relation::Bounds;
     use crate::relation::codec::tests::numeric;
 
     /// The dims of the one output a plan of `output` restates over a row

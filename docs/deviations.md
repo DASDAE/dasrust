@@ -166,7 +166,6 @@ Some calls fail in dascore inside a Python or numpy operation on a value dascore
 - text labels with text cell edges, a limit cleared (`cm.update(x_min=None)`): TypeError subtracting numpy strings in dascore; dasrust returns the manager;
 - a dimension given anew beside its limit (`get_coord_manager({"time": t}, dims=("time",)).update(time=("time", np.arange(3)), time_min=2)`): AttributeError ("'numpy.ndarray' object has no attribute 'update'") in dascore; dasrust returns the manager; and text edges given beside a limit: the same AttributeError there, CoordError ("String coordinates do not support limit updates.") here;
 - a spool of a text `distance` to xarray: ValueError ("could not convert string to float: 'c000'") in dascore; PatchConversionError here, its refusal of labels no row states a step for;
-- two halves of a text `distance` concatenated (`concatenate(distance=None)`): the same ValueError in dascore; one patch here, as both give for a text dimension named otherwise (`channel`);
 - a chunk by data size beside a text dimension (`chunk(time=1 * MB)`): TypeError ("operation 'sub' not supported for dtype 'str' with dtype 'str'") in dascore; ChunkError here ("the sample count of another dimension cannot be determined from its envelope");
 - a lazy recipe of negative shapes: ValueError ("length should not be negative", from Python's `slice.indices` inside the recipe) in dascore; ParameterError ("A lazy array cannot have shape (-5, -4).") here, the words of dascore's own validation, which dasrust runs first.
 
@@ -207,12 +206,6 @@ Test: `tests/core/test_deviations.py::TestSpoolSelection::test_sample_selector_e
 A member window on a duration coordinate with units selects as a quantity in seconds in dascore's plans, which shows in the ids of a re-plan along durations (a chunk of a concatenation); dasrust selects it as a duration, so the outputs' data ids differ while their contents and data agree. The spool chains leave out re-plans along durations of a plan stating its units, a concatenation or a chunk by a quantity (`_plan_accident`).
 
 Test: `tests/core/test_deviations.py::TestPlanAccidents::test_duration_window_with_units`. dascore issue: DASDAE/dascore#1640 (the first).
-
-### A chunk along a distance a snap turned around states its windows alike
-
-`snap_coords` turning a descending distance around restates the row's coordinate as it loads, while the distance envelope the row caches stays the descending one, in both (dascore's `write_sources` restates only the time envelope; dasrust follows it). A later chunk along distance by a length in other units then states an end differently: in spool chain 190 dascore states two windows over the same 10 to 12 ft as ending at 3.6575999999999995 and 3.657600000000001 m, dasrust both at 3.6575999999999995. The data and coordinates the outputs load agree. Where dascore's planner takes the other spelling is not traced; the spool chains leave such steps out.
-
-Test: `tests/core/test_deviations.py::TestPlanAccidents::test_distance_a_snap_turned_around`.
 
 ### A fill of a fill loads
 

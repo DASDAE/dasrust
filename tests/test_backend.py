@@ -6,12 +6,15 @@ spools: what each reads, which kernels run, and which arrays mix.
 import warnings
 from itertools import pairwise
 
+import dascore
 import numpy as np
 import pytest
 from dascore.config import config_context
 from dascore.core.processor import PatchProcessor
 from dascore.extensions import LazyBackend, NumpyBackend, get_backend, register_kernel
+from dascore.proc.coords import Select
 from dascore.proc.detrend import Detrend
+from dascore.proc.filter import PassFilter
 from dascore.warnings import NumpyFallbackWarning
 
 import dasrust
@@ -198,3 +201,61 @@ class TestReadBackends:
             return [str(x.backend) for x in spool.load()]
 
         assert set(both(read).value) == {"k1_tripling"}
+
+
+# what the engine hands dascore (float16 detrends and filters), and an
+# operation run on lazy data unread
+_DECLINED = {
+    "detrend": ("float16", lambda p: p.detrend("time")),
+    "pass_filter": ("float16", lambda p: p.pass_filter(time=(1, 10))),
+    "select": ("float64", lambda p: p.select(distance=(None, 100))),
+}
+
+
+class TestDeclinedKernels:
+    """A numpy kernel registered whose `accepts` declines is passed over."""
+
+    @pytest.fixture()
+    def declining(self):
+        """Zeros registered for numpy against operations, declining each."""
+        calls = []
+
+        def zeros(processor, data, **plan):
+            calls.append(type(processor).__name__)
+            return np.zeros_like(np.asarray(data))
+
+        keys = ("_kernels", "_accepts")
+        held = {
+            x: {k: x.__dict__[k] for k in keys if k in x.__dict__}
+            for x in (Detrend, PassFilter, Select)
+        }
+        for owner in held:
+            register_kernel(owner, "numpy", accepts=lambda _: False)(zeros)
+        yield calls
+        for owner, kept in held.items():
+            for key in keys:
+                if key in kept:
+                    setattr(owner, key, kept[key])
+                else:
+                    delattr(owner, key)
+
+    @pytest.mark.parametrize("name", _DECLINED)
+    @pytest.mark.parametrize("held", ["spool", "backend"])
+    def test_passed_over(self, declining, tmp_path, name, held):
+        """The operation's own kernel runs, on a spool's patch and the backend."""
+        dtype, operation = _DECLINED[name]
+        patch = dascore.get_example_patch()
+        patch = patch.new(data=patch.data.astype(dtype))
+        dascore.write(patch, tmp_path / "patch.h5", "dasdae")
+
+        def run(dc):
+            if held == "spool":
+                return operation(dc.spool(tmp_path).update()[0])
+            given = dc.get_example_patch()
+            given = given.new(data=given.data.astype(dtype))
+            if dc is dasrust:
+                given = given.set_backend("dasrust")
+            return operation(given)
+
+        both(run)
+        assert declining == []

@@ -1,11 +1,13 @@
 """
-Options for the boundary chains, and the ledger of incidental differences.
+Options for the boundary chains and CI's shards, and the ledger of
+incidental differences.
 
 The chains run 2,000 seeds and `--deep` 100,000, except the spool chains,
 which run 1,000 and 2,000 under `--deep`: they cost most of the suite's
-time. Each test's incidental counts ride on its report, so they add up
-across xdist workers; the summary prints them, and `--ledger PATH` writes
-them as JSON.
+time. `--shard K/N` keeps every Nth collected test from the Kth, so the
+shards stay even without stored durations. Each test's incidental counts
+ride on its report, so they add up across xdist workers; the summary prints
+them, and `--ledger PATH` writes them as JSON.
 """
 
 import json
@@ -20,9 +22,10 @@ SEEDS = {"seed": (2_000, 100_000), "spool_seed": (1_000, 2_000)}
 
 
 def pytest_addoption(parser):
-    """Add --deep and --ledger."""
+    """Add --deep, --ledger and --shard."""
     parser.addoption("--deep", action="store_true", help="run the deep seed counts")
     parser.addoption("--ledger", help="write the incidental counts to this file")
+    parser.addoption("--shard", help="run shard K of N, given as K/N")
 
 
 def pytest_generate_tests(metafunc):
@@ -31,6 +34,15 @@ def pytest_generate_tests(metafunc):
     for name, counts in SEEDS.items():
         if name in metafunc.fixturenames:
             metafunc.parametrize(name, range(counts[deep]))
+
+
+def pytest_collection_modifyitems(config, items):
+    """Keep this shard's tests, every Nth from the Kth, in collection order."""
+    if shard := config.getoption("shard"):
+        index, count = map(int, shard.split("/"))
+        shards = [items[k::count] for k in range(count)]
+        items[:] = shards.pop(index - 1)
+        config.hook.pytest_deselected(items=[x for rest in shards for x in rest])
 
 
 @pytest.hookimpl(wrapper=True)

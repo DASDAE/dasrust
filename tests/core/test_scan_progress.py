@@ -10,6 +10,7 @@ from dascore.io.pickle.core import PickleIO
 from rich.console import Console
 from rich.progress import Progress
 
+import dasrust
 from boundary import both
 
 
@@ -133,3 +134,24 @@ class TestScanProgress:
         outcome = both(run)
         assert outcome.error is None
         assert outcome.value is (progress is not None and progress is not False)
+
+    @pytest.mark.parametrize("native", [True, False])
+    def test_config_turns_bars_off(self, tmp_path, scan_directory, native):
+        """The progress config, False, draws no bar of a caller's, as
+        dascore 1.0.0b1's does, whichever reader scans.
+        """
+        work = tmp_path / "work"
+
+        def run(lib):
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.copytree(scan_directory, work)
+            output = io.StringIO()
+            bar = Progress(console=Console(file=output), auto_refresh=False)
+            with (
+                dasrust.native_readers(native),
+                dascore.config_context(progress=False),
+            ):
+                lib.spool(work).update(progress=bar)
+            return [t.total for t in bar.tasks], bool(output.getvalue())
+
+        assert both(run).value == ([], False)

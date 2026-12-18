@@ -6,7 +6,7 @@ and MTX files, the T1 DTS files), and layouts an editor made (two zones, no
 block rate, no zone version, a flat zone, labels off their grid), through
 `get_format`, `scan`, `scan_to_df`, `read` and spools, against dascore;
 native where the kernel reads the file, dascore's results where it
-declines. Data are compared NaN-aware (febus_2 holds a NaN column).
+declines, as it does any file holding a zone of power spectral density.
 """
 
 import shutil
@@ -20,13 +20,15 @@ from dascore.utils.downloader import fetch
 from boundary import both
 from parity import alike, counted, directory
 
-A1 = ["febus_1.h5", "febus_2.h5", "valencia_febus_example.h5"]
+A1 = ["febus_1.h5", "valencia_febus_example.h5"]
+# An A1 file of power spectral density alone, which dascore refuses to read.
+SPECTRA = "febus_2.h5"
 G1 = [
     "febus-g1-spectra_C2_2026-06-03T17.28.13+0200.mtx.h5",
     "febusg1_C2_2026-06-03T17.18.13+0200.bsl.h5",
 ]
 T1 = ["febus_dts.h5", "febus_dts_single_reading.h5"]
-REGISTRY = A1 + G1 + T1
+REGISTRY = A1 + G1 + T1 + [SPECTRA]
 
 
 def _copy(tmp_path, name, edit):
@@ -50,13 +52,15 @@ class TestRegistry:
 
     @pytest.mark.parametrize("name", REGISTRY)
     def test_parity(self, name):
-        """Detection, scans, reads and rows equal dascore's, natively."""
-        alike(fetch(name))
+        """Detection, scans, reads and rows equal dascore's, natively but
+        for the file of spectra.
+        """
+        alike(fetch(name), native=name != SPECTRA)
 
     def test_directory(self, tmp_path):
         """A directory of them, indexed and read by each library."""
         decoded, read = directory(tmp_path, [fetch(x) for x in REGISTRY])
-        assert decoded >= len(REGISTRY) and read
+        assert decoded >= len(REGISTRY) - 1 and read
 
 
 def _two_zones(h5):
@@ -88,6 +92,17 @@ def _blank_host(h5):
     _zone(h5).parent.attrs["Hostname"] = np.bytes_(b"  ")
 
 
+def _spectral_zone(h5):
+    _two_zones(h5)
+    _zone(h5).parent["Zone2"].attrs["DataDomain"] = np.array([4, 3, 13], np.int32)
+
+
+def _spectral_name(h5):
+    _two_zones(h5)
+    zone = _zone(h5).parent["Zone2"]
+    zone.move(next(iter(zone)), "PSD[dB]")
+
+
 # Edits of febus_1, each read as dascore's; native where the kernel reads it.
 A1_EDITS = {
     "two_zones": (_two_zones, True),
@@ -96,6 +111,9 @@ A1_EDITS = {
     "flat_zone": (_flat_zone, False),
     "no_gauge": (_no_gauge, False),
     "blank_host": (_blank_host, True),
+    # dascore skips the spectral zone, warning of it, and reads the other
+    "spectral_zone": (_spectral_zone, False),
+    "spectral_name": (_spectral_name, False),
 }
 
 
@@ -148,6 +166,13 @@ class TestEdited:
         decoded, _ = counted(lambda: both(lambda dc: dc.scan(path)))
         assert bool(decoded) is native, edit
         alike(path, native=native)
+
+    @pytest.mark.parametrize("on_error", ["warn", "raise", "ignore"])
+    def test_spectra_scanned(self, on_error):
+        """A file of spectra alone scans as dascore's on_error says."""
+        path = fetch(SPECTRA)
+        decoded, _ = counted(lambda: both(lambda dc: dc.scan(path, on_error=on_error)))
+        assert not decoded
 
     def test_keyed(self, tmp_path):
         """Each of two zones reads by its key."""

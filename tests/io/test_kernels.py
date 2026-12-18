@@ -25,7 +25,7 @@ READERS = {
     ("PRODML", "2.1"): "prodml_2.1.h5",
     ("PRODML_FLAT", "1"): "prodml_flat_1.h5",
     ("febus", "1"): "valencia_febus_example.h5",
-    ("febus", "2"): "febus_2.h5",
+    ("febus", "2"): "febus_1.h5",
     ("febus_bsl_h5", "1"): "febusg1_C2_2026-06-03T17.18.13+0200.bsl.h5",
     ("febus_mtx_h5", "1"): "febus-g1-spectra_C2_2026-06-03T17.28.13+0200.mtx.h5",
     ("FEBUS_T1", "1"): "febus_dts.h5",

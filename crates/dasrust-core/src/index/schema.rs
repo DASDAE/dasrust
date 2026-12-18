@@ -4,8 +4,10 @@
 //! dascore's schema statements or version changes.
 
 /// The schema version this engine reads and writes.
-// Version 2 records the direction of coordinates without a grid step.
-pub const INDEX_VERSION: i64 = 2;
+// Version 2 records the direction of coordinates without a grid step;
+// version 3 drops the rows of Febus A1 power spectral density, which earlier
+// versions indexed as time series.
+pub const INDEX_VERSION: i64 = 3;
 /// The identity string the `meta_data` table holds.
 pub const WHAT_IS_THIS: &str = "dasrust_spool_index";
 /// The index file's name inside a data directory.

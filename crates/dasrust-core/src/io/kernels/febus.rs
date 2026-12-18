@@ -82,6 +82,9 @@ fn zones(file: &File) -> Result<Vec<Zone>> {
                 let [(data_name, _)] = &names[..] else {
                     return declined("a zone holding other than one dataset");
                 };
+                if spectral(&zone, data_name) {
+                    return declined("a zone that may hold power spectral density");
+                }
                 let data = child(file, &zone, data_name)?;
                 out.push(Zone {
                     group: group_name.clone(),
@@ -95,6 +98,23 @@ fn zones(file: &File) -> Result<Vec<Zone>> {
         }
     }
     Ok(out)
+}
+
+/// Whether a zone may hold power spectral density rather than a time
+/// series (`_is_psd`): its dataset named PSD, or its `DataDomain` [4, 3,
+/// 13]. dascore skips such a zone, warning of it where time series remain
+/// and raising where none do, so a file holding one is dascore's to read;
+/// any name holding "psd", or not ASCII, counts.
+fn spectral(zone: &Obj, data_name: &str) -> bool {
+    let named = !data_name.is_ascii() || data_name.to_ascii_lowercase().contains("psd");
+    named
+        || match zone.attrs.get("DataDomain") {
+            Some(Value::Numbers(store)) => store
+                .column()
+                .is_none_or(|c| c.nums().map(Num::as_f64).eq([4.0, 3.0, 13.0])),
+            Some(Value::Unsupported) => true,
+            _ => false,
+        }
 }
 
 /// A zone's stored cube shape: (block, row, distance).

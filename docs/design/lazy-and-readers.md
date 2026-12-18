@@ -227,7 +227,7 @@ Declining is a normal, silent answer: the whole file goes to dascore's FiberIO, 
 | values | attr values h5py maps differently: compound, enum other than bool, reference, float16, Null dataspace, vlen sequences, empty arrays; datasets of compound, array, opaque, reference, bitfield or vlen types |
 | DASDAE | legacy patch groups (no `__attrs_coords_separate__`: every PyTables-written file and pickled attr); missing version; a dataset among patch groups; a group named like a node; undeclared coordinate nodes; a dangling soft link in an old-style group (dascore crashes there, so the native kernel declines to match, unlike P3b) |
 | PRODML | compound `GaugeLength` (both readers then fail alike) |
-| Febus | a zone dataset that is not 3-D |
+| Febus | a zone dataset that is not 3-D; any zone that may hold power spectral density (a dataset name holding PSD, or `DataDomain` [4, 3, 13]), which dascore skips with a warning, or refuses where no time series remain |
 | per read | a window the kernel cannot place: that member is read by dascore inside the fill (§4.2) |
 
 ### 5.6 dascore objects into dasrust, without copying data

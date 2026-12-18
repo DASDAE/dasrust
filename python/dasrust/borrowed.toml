@@ -579,3 +579,4 @@ names = ["add", "ahead", "axes", "axis", "before", "behind", "centres", "const",
 "_gaussian_kernel1d" = "scipy.ndimage._filters:_gaussian_kernel1d"
 "_getframe" = "sys:_getframe"
 "_implementation" = "NumPy array function dispatcher implementation"
+"_max_workers" = "concurrent.futures:Executor capacity, read as dascore's _scan_with_client reads it"

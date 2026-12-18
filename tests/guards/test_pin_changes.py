@@ -92,13 +92,13 @@ class TestPinChanges:
         assert not sorted(path for path in paths if not (root / path).is_file())
 
     def test_dependency_pins_agree(self):
-        """Optional reader extras use the same commit as the runtime dependency."""
+        """Optional reader extras require the runtime dependency's release."""
         project = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text())
         project = project["project"]
         groups = [project["dependencies"], *project["optional-dependencies"].values()]
         pins = {
-            x.rsplit("@", 1)[1] for g in groups for x in g if x.startswith("dascore")
+            x.partition("==")[2] for g in groups for x in g if x.startswith("dascore")
         }
         assert len(pins) == 1
         pin = pins.pop()
-        assert len(pin) == 40 and all(x in "0123456789abcdef" for x in pin)
+        assert pin[:1].isdigit() and "+" not in pin and "@" not in pin

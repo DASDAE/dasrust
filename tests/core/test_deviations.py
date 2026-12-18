@@ -438,7 +438,7 @@ class TestReaders:
             "with warnings.catch_warnings(record=True) as caught:\n"
             "    warnings.simplefilter('always')\n"
             "    import dasrust\n"
-            "assert any('not the commit' in str(w.message) for w in caught)\n"
+            "assert any('not the release' in str(w.message) for w in caught)\n"
             f"dasrust.read({str(dasdae_file)!r})\n"
             "assert dasrust._engine.native_counts() == (0, 0)\n"
         )

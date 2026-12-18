@@ -1,5 +1,5 @@
 //! Whether a dascore reader is the engine's to stand in for: its class one
-//! of dascore's built-ins, and the installed dascore the pinned commit,
+//! of dascore's built-ins, and the installed dascore the pinned release,
 //! checked once at import. Methods replaced on a built-in are not followed;
 //! `dasrust.native_readers(False)` reads every format through dascore.
 
@@ -21,7 +21,7 @@ struct Met {
 
 static ROLES: Mutex<Vec<Met>> = Mutex::new(Vec::new());
 
-/// Check that the installed dascore is the pinned commit; where it is not,
+/// Check that the installed dascore is the pinned release; where it is not,
 /// every format reads through dascore, with a warning saying so.
 pub fn check_pin(py: Python<'_>) -> PyResult<()> {
     let version: String = py.import("dascore")?.getattr("__version__")?.extract()?;
@@ -31,7 +31,7 @@ pub fn check_pin(py: Python<'_>) -> PyResult<()> {
     }
     let msg = format!(
         "dasrust reads every format through dascore's readers: dascore {version} is \
-         not the commit dasrust was written against ({}).",
+         not the release dasrust was written against ({}).",
         readers::pin()
     );
     let category = py.get_type::<pyo3::exceptions::PyUserWarning>();

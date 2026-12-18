@@ -12,7 +12,7 @@ This is the slice of dascore dev's public API that dasrust implements, with each
 - The modules `core.coords`, with dasrust's coordinate names in place of dascore's and the rest forwarded, and `core.spool`.
 
 **Coordinates: all of them**
-- Types, as at the pinned commit: `NumericCoord` (built from `Grid`, `Labels` and `Blank` runs), `CoordString`, `CoordSummary`, plus `get_coord` and `concat_coords`.
+- Types, as at the pinned release: `NumericCoord` (built from `Grid`, `Labels` and `Blank` runs), `CoordString`, `CoordSummary`, plus `get_coord` and `concat_coords`.
 - Coordinate methods: `select`, `snap`, `sort`, `order`, `update`, `update_limits`, `change_length`, `align_to`, `reduce_coord`, `convert_units`, `set_units`, `simplify_units`, `get_sample_count`, `get_next_index`, `get_discontinuities`, `index`, `coord_range`, `min`, `max`, `empty`, `new`, `approx_equal`, `from_labels`, `to_summary`.
 - The pydantic API (Derrick, 2026-11-26): `model_dump`, `model_dump_json` and `model_copy` on coordinates and managers, `CoordManager.model_validate`, and assignment refused as frozen, each through the dascore twin: data as dascore's, a coordinate or manager as dasrust's.
 - Coordinate properties: `values`, `data`, `data_id`, `units`, `unit_str`, `step`, `step_exact`, `size`, `ndim`, `segments`, `runs_count`, `evenly_sampled`, `sorted`, `reverse_sorted`, `degenerate`.

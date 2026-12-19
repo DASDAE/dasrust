@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use arrow_buffer::{ArrowNativeType, Buffer, MutableBuffer};
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::kernels::dense::Dense;
+use dasrust_core::kernels::lanes::{self, Sample};
+use dasrust_core::kernels::ops::Float;
 use dasrust_core::layout::{addressable, c_layout};
 use dasrust_core::lazy::block::Block;
 use dasrust_core::lazy::fill::{self, Host, NoReaders, Place};
@@ -242,6 +244,63 @@ impl Data {
         let recipe = dense_recipe(&dense, dtype)?;
         let shape = dense.shape().to_vec();
         Ok(Data::of(recipe, shape, Some(dense)))
+    }
+
+    /// Samples a kernel made, of `float`.
+    pub(crate) fn made(dense: Dense, float: Float) -> Result<Data> {
+        let dtype = match float {
+            Float::F32 => native::<f32>(),
+            _ => native::<f64>(),
+        };
+        Data::of_dense(dense, dtype)
+    }
+
+    /// The samples as the kernels take them, read first where they are
+    /// lazy: float32 and float64 where they lie, unless they share bytes (a
+    /// broadcast), and integers and bools as float64, as numpy promotes
+    /// them. Refused for any other.
+    pub(crate) fn floats(&self) -> Result<(Dense, Float)> {
+        macro_rules! widened {
+            ($($dtype:pat => $t:ty),* $(,)?) => {
+                match &self.dtype().dtype {
+                    DType::Float(FloatTy::F32) => Ok((self.distinct::<f32>()?, Float::F32)),
+                    DType::Float(FloatTy::F64) => Ok((self.distinct::<f64>()?, Float::F64)),
+                    DType::Bool => {
+                        let held = lanes::view::<u8>(self.loaded()?);
+                        let out = held.map(|x| lanes::dense_of(x.mapv(f64::from)));
+                        Ok((out.ok_or_else(|| outside("Samples"))?, Float::F64))
+                    }
+                    $($dtype => {
+                        let out = self.view::<$t>()?.mapv(|v| v as f64);
+                        Ok((lanes::dense_of(out), Float::F64))
+                    })*
+                    _ => {
+                        let held = self.dtype().name();
+                        let msg = format!("Data of {held} are not processed.");
+                        Err(CoreError::text(Kind::Type, msg).into())
+                    }
+                }
+            };
+        }
+        widened! {
+            DType::Int(IntTy::I8) => i8,
+            DType::Int(IntTy::I16) => i16,
+            DType::Int(IntTy::I32) => i32,
+            DType::Int(IntTy::I64) => i64,
+            DType::Int(IntTy::U8) => u8,
+            DType::Int(IntTy::U16) => u16,
+            DType::Int(IntTy::U32) => u32,
+            DType::Int(IntTy::U64) => u64,
+        }
+    }
+
+    /// The array in memory, a copy of it where its elements share bytes.
+    fn distinct<T: Element + Sample>(&self) -> Result<Dense> {
+        let dense = self.loaded()?;
+        Ok(match lanes::view::<T>(dense) {
+            Some(_) => dense.clone(),
+            None => lanes::dense_of(self.view::<T>()?.to_owned()),
+        })
     }
 
     /// Samples in memory the caller holds, read in place: the element at

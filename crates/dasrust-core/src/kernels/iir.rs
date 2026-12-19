@@ -2,7 +2,8 @@
 //! forward and back along an axis (`Patch.notch_filter`), as scipy's
 //! `filtfilt` runs it: the lane's odd extension in the data's float, then
 //! the direct form II transposed recurrence in float64 from scipy's start
-//! states (`lfilter_zi`, asked of scipy when the step is made) times the
+//! states (`lfilter_zi`, asked of scipy when the step is made, or `design::steady`'s
+//! where there is no Python to ask) times the
 //! first sample, forward, then back from the last; each operation in
 //! scipy's order, so the result is scipy's bit for bit. Hand-written: the
 //! recurrence is a few lines, and the section filter (`filter`) sums its
@@ -10,6 +11,7 @@
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, Axis};
 
+use super::design::steady;
 use super::lanes::{Sample, in_blocks, laid};
 use super::ops::finite;
 
@@ -25,9 +27,22 @@ pub struct Filtfilt {
 }
 
 impl Filtfilt {
+    /// A section (`design`) along an axis, from the states a step of one
+    /// holds it in; None where it has a pole at one.
+    pub fn of_section(axis: usize, section: [f64; 5]) -> Option<Filtfilt> {
+        let [b0, b1, b2, a1, a2] = section;
+        let start = steady(&[section])?;
+        Some(Filtfilt {
+            axis,
+            b: vec![b0, b1, b2],
+            a: vec![1.0, a1, a2],
+            zi: start[0].to_vec(),
+        })
+    }
+
     /// The samples of odd extension at each end: three times the filter's
     /// length, as `filtfilt` pads.
-    fn edge(&self) -> usize {
+    pub fn edge(&self) -> usize {
         3 * self.b.len()
     }
 
@@ -49,6 +64,16 @@ impl Filtfilt {
     /// finite. `LANES` lanes run side by side, their samples interleaved,
     /// so each step of the recurrence is one vector operation over them.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
+        self.made(x, false)
+    }
+
+    /// As `filtered`, whatever the lanes hold: a sample not finite is one to
+    /// the recurrence as it is to scipy's.
+    pub fn filtered_any<T: Sample>(&self, x: &ArrayViewD<'_, T>) -> Option<ArrayD<f64>> {
+        self.made(x, true)
+    }
+
+    fn made<T: Sample>(&self, x: &ArrayViewD<'_, T>, any: bool) -> Option<ArrayD<f64>> {
         let order: Vec<usize> = (0..x.ndim()).collect();
         let mut out: ArrayD<f64> = laid(x.shape(), &order);
         out.invert_axis(Axis(self.axis));
@@ -57,7 +82,7 @@ impl Filtfilt {
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(axis).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, f64>> = out.lanes_mut(axis).into_iter().collect();
         let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
-            self.block(&b, &a, &ins[at..at + block.len()], block)
+            self.block(&b, &a, &ins[at..at + block.len()], block) || any
         });
         fine.then_some(out)
     }
@@ -69,8 +94,8 @@ impl Filtfilt {
         c.iter().map(|v| v / a0).collect()
     }
 
-    /// A block of lanes forward and back into `outs`; false where one is
-    /// not finite.
+    /// A block of lanes forward and back into `outs`; whether each lane and
+    /// its result are finite.
     fn block<T: Sample>(
         &self,
         b: &[f64],
@@ -78,9 +103,7 @@ impl Filtfilt {
         lanes: &[ArrayView1<'_, T>],
         outs: &mut [ArrayViewMut1<'_, f64>],
     ) -> bool {
-        if !lanes.iter().all(|lane| finite(*lane)) {
-            return false;
-        }
+        let fine = lanes.iter().all(|lane| finite(*lane));
         let (n, edge) = (lanes[0].len(), self.edge());
         let len = n + 2 * edge;
         let two = T::one() + T::one();
@@ -105,7 +128,7 @@ impl Filtfilt {
             }
         }
         let used = lanes.len();
-        line.iter().all(|v| v[..used].iter().all(|v| v.is_finite()))
+        fine && line.iter().all(|v| v[..used].iter().all(|v| v.is_finite()))
     }
 }
 
@@ -144,6 +167,7 @@ fn run<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::design::notch;
     use super::*;
     use ndarray::IxDyn;
 
@@ -161,6 +185,20 @@ mod tests {
         assert!(out.iter().all(|&v| v == 2.0));
         // the filtered axis lies reversed in memory
         assert!(out.strides()[1] < 0);
+    }
+
+    #[test]
+    fn a_lane_not_finite_is_declined_or_run_as_it_is() {
+        let filter = Filtfilt::of_section(1, notch(0.25, 2.0).unwrap()).expect("a notch");
+        let mut x = ArrayD::from_elem(IxDyn(&[2, 12]), 1.0f64);
+        x[[0, 3]] = f64::NAN;
+        assert!(filter.filtered(&x.view()).is_none());
+        let out = filter
+            .filtered_any(&x.view())
+            .expect("lanes past its extension");
+        let lane = |i| out.index_axis(Axis(0), i);
+        assert!(lane(0).iter().all(|v| v.is_nan()));
+        assert!(lane(1).iter().all(|v| (v - 1.0).abs() < 1e-12));
     }
 
     #[test]

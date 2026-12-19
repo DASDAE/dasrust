@@ -4,6 +4,11 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 
 ## [Unreleased]
 
+### Rust API
+
+- `Patch::pass_filter`: dascore's Butterworth filter along a dimension, its limits plain numbers or numbers of units, its sections designed in Rust.
+- `Patch::notch_filter`: dascore's notch at a frequency along one or more dimensions.
+
 ## [0.0.1] - 2026-12-19
 
 The first release.

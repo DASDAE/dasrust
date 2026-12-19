@@ -1,0 +1,141 @@
+//! A processing call as dascore spells it: the line the history gains
+//! (`_call_str`) and the operation's id (`PatchProcessor.operation_id`).
+
+use dasrust_core::units::{self, registry::Reads};
+use dasrust_core::values::ids::Json;
+use dasrust_core::values::text::py_repr;
+
+use super::amount::Amount;
+use crate::ids;
+
+/// An argument's value.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Arg {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Amount(Amount),
+    Tuple(Vec<Arg>),
+}
+
+impl From<Amount> for Arg {
+    fn from(amount: Amount) -> Arg {
+        Arg::Amount(amount)
+    }
+}
+
+impl From<Option<&Amount>> for Arg {
+    fn from(value: Option<&Amount>) -> Arg {
+        value.map_or(Arg::Null, |amount| Arg::Amount(amount.clone()))
+    }
+}
+
+impl Arg {
+    /// `_format_values`.
+    fn shown(&self) -> String {
+        match self {
+            Arg::Null => "None".into(),
+            Arg::Bool(true) => "True".into(),
+            Arg::Bool(false) => "False".into(),
+            Arg::Int(n) => n.to_string(),
+            Arg::Amount(amount) => amount.shown(),
+            Arg::Tuple(items) => {
+                let items: Vec<String> = items.iter().map(Arg::shown).collect();
+                format!("({})", items.join(","))
+            }
+        }
+    }
+
+    /// `encode`.
+    fn json(&self) -> Json {
+        match self {
+            Arg::Null => Json::Null,
+            Arg::Bool(b) => ids::tagged("$bool", Json::Bool(*b)),
+            Arg::Int(n) => Json::Int((*n).into()),
+            Arg::Amount(amount) => match amount.parts() {
+                (number, None) => ids::num_json(number),
+                (number, Some(text)) => {
+                    let read = units::times(number, text, &mut Reads::default());
+                    let (number, units) = read.unwrap_or((number, text.into()));
+                    let pair = vec![ids::num_json(number), Json::str(&units)];
+                    ids::tagged("$quantity", Json::List(pair))
+                }
+            },
+            Arg::Tuple(items) => Json::List(items.iter().map(Arg::json).collect()),
+        }
+    }
+}
+
+/// A call of a processing method: dascore's name of it, the version of its
+/// processor, and each argument, with whether it restates its default.
+pub(super) struct Call {
+    name: &'static str,
+    version: &'static str,
+    args: Vec<(String, Arg, bool)>,
+}
+
+impl Call {
+    pub(super) fn new(name: &'static str, version: &'static str) -> Call {
+        Call {
+            name,
+            version,
+            args: vec![],
+        }
+    }
+
+    /// An argument dascore has no default for.
+    pub(super) fn given(mut self, name: &str, value: Arg) -> Call {
+        self.args.push((name.into(), value, false));
+        self
+    }
+
+    /// An argument with a default, which the id holds only where it differs.
+    pub(super) fn option(mut self, name: &str, value: Arg, default: Arg) -> Call {
+        let plain = value == default;
+        self.args.push((name.into(), value, plain));
+        self
+    }
+
+    /// The call as the history holds it: each argument not None, in order
+    /// of its spelling.
+    pub(super) fn line(&self) -> String {
+        let mut args: Vec<String> = (self.args.iter())
+            .filter(|(_, value, _)| *value != Arg::Null)
+            .map(|(name, value, _)| format!("{name}={}", py_repr(&value.shown())))
+            .collect();
+        args.sort();
+        format!("{}({})", self.name, args.join(","))
+    }
+
+    /// The id of the operation: its name, its version, and the arguments
+    /// not at their defaults.
+    pub(super) fn operation(&self) -> String {
+        let args = (self.args.iter())
+            .filter(|(_, _, plain)| !plain)
+            .map(|(name, value, _)| (name.clone(), value.json()))
+            .collect();
+        ids::versioned(self.name, self.version, args)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_default_is_shown_and_not_identified() {
+        let call = |zerophase| {
+            Call::new("pass_filter", "1.2")
+                .given("time", Arg::Tuple(vec![Arg::Null, Arg::Int(10)]))
+                .option("zerophase", Arg::Bool(zerophase), Arg::Bool(true))
+        };
+        assert_eq!(
+            call(true).line(),
+            "pass_filter(time='(None,10)',zerophase='True')"
+        );
+        let plain = Call::new("pass_filter", "1.2")
+            .given("time", Arg::Tuple(vec![Arg::Null, Arg::Int(10)]));
+        assert_eq!(call(true).operation(), plain.operation());
+        assert_ne!(call(false).operation(), plain.operation());
+    }
+}

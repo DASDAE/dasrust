@@ -115,6 +115,20 @@ impl Attrs {
         out
     }
 
+    /// These attributes with a line added to their history, as complete as
+    /// they were, as `stamped`.
+    pub(crate) fn recorded(&self, line: String) -> Attrs {
+        let mut lines = match self.get("history") {
+            Some(Value::List(lines)) => lines.clone(),
+            _ => vec![],
+        };
+        lines.push(line.into());
+        let mut out = self.clone();
+        out.insert("history", lines);
+        out.complete = self.complete;
+        out
+    }
+
     /// Attributes a read or a merge built, in order, complete where they
     /// equal dascore's validated ones.
     #[cfg(any(feature = "spool", feature = "readers"))]

@@ -23,7 +23,7 @@ from dascore.utils.downloader import fetch
 from pymseed import DataEncoding
 
 import dasrust
-from boundary import both, run
+from boundary import both
 from dasrust import _engine
 from parity import alike, channel_reads, counted, directory, reads, scans
 
@@ -455,7 +455,8 @@ class TestWritten:
     @pytest.mark.parametrize("case", sorted(OFF_GRID))
     def test_off_grid(self, tmp_path, case):
         """Scans and reads (their patches, as their spools do not index)
-        of steps off the grid equal dascore's, natively.
+        of steps off the grid equal dascore's, natively; their spools fail
+        to index as dascore's do.
         """
         path = write(tmp_path / f"{case}.mseed", OFF_GRID[case]())
         for call in scans(path)[1:]:
@@ -465,7 +466,7 @@ class TestWritten:
             patches = lambda dc, c=call: list(c(dc))  # noqa: E731
             decoded, read = counted(lambda c=patches: found.append(both(c)))
             assert decoded and (read or not any(p.data.size for p in found[0].value))
-        assert run(lambda: dascore.spool(path).get_contents()).error
+        assert both(lambda dc: dc.spool(path).get_contents()).error
 
     @pytest.mark.parametrize("version", [2, 3])
     @pytest.mark.parametrize("encoding", sorted(set(ENCODINGS) - {"text"}))

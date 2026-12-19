@@ -12,6 +12,7 @@ use dasrust_core::coords::exact_grid::ExactGrid;
 use dasrust_core::coords::float_grid::FloatGrid;
 use dasrust_core::coords::index::{self, Span};
 use dasrust_core::coords::numeric::NumericCoord;
+use dasrust_core::coords::request::{Item, Items, concat_items};
 use dasrust_core::coords::run::Run;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::reshape;
@@ -96,6 +97,14 @@ pub(crate) fn stretched(
     if total != grid.len()? {
         return Ok(None);
     }
+    if held
+        .iter()
+        .any(|c| c.runs().iter().any(|r| matches!(r, Run::Float(_))))
+        && let Some(joined) = ranged(dim, members)?
+    {
+        let moved = !same_labels(&grid, &joined)?;
+        return Ok(Some((grid, moved)));
+    }
     let (mut at, mut moved) = (0, false);
     for c in held {
         let n = c.len()?;
@@ -108,6 +117,27 @@ pub(crate) fn stretched(
         at += n;
     }
     Ok(Some((grid, moved)))
+}
+
+/// The members' coordinates along `dim` joined as ranges, in their order
+/// (`concat_coords`), None where they do not line up as one. Float labels
+/// are what the grid is compared with there: a range joined from the first
+/// member's start labels each sample anew, a bit off a member's own labels.
+/// Where they do not join, their labels are joined as each member's in
+/// turn.
+pub(crate) fn ranged(dim: &str, members: &[Patch]) -> Result<Option<Arc<NumericCoord>>> {
+    let items = (members.iter())
+        .map(|p| Ok(Item::Coord(p.coords().coord(dim)?.clone())))
+        .collect::<Result<Vec<Item>>>()?;
+    let items = Items {
+        items,
+        same_units: true,
+    };
+    match concat_items(items) {
+        Ok(joined) => Ok(Some(joined)),
+        Err(e) if e.kind == Kind::Coord => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Whether coordinates, in their data order, each hold labels, all past
@@ -216,11 +246,14 @@ fn exact(
 /// (`_same_labels`), compared a block at a time; a grid is made in its
 /// members' units, so theirs are not compared.
 fn same_labels(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<bool> {
-    if a.id()? == b.id()? {
-        return Ok(true);
-    }
     if (&a.shape, &a.dtype) != (&b.shape, &b.dtype) {
         return Ok(false);
+    }
+    if let Some(same) = same_terms(a, b)? {
+        return Ok(same);
+    }
+    if a.id()? == b.id()? {
+        return Ok(true);
     }
     let n = a.len()?;
     for start in (0..n).step_by(BLOCK) {
@@ -230,6 +263,32 @@ fn same_labels(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Whether two coordinates of one shape and dtype, each a single run,
+/// label alike by their terms alone: they do where the terms are equal,
+/// and do not where their first or second labels differ; None where only
+/// the rest of their labels can tell.
+fn same_terms(a: &Arc<NumericCoord>, b: &Arc<NumericCoord>) -> Result<Option<bool>> {
+    let ([x], [y]) = (a.runs(), b.runs()) else {
+        return Ok(None);
+    };
+    let equal = match (x, y) {
+        (Run::Exact(x), Run::Exact(y)) => x == y,
+        (Run::Float(x), Run::Float(y)) => {
+            let terms = |g: &FloatGrid| (g.count, g.k0, g.stride, g.parent);
+            x.origin.same(y.origin) && x.step.same(y.step) && terms(x) == terms(y)
+        }
+        _ => false,
+    };
+    if equal {
+        return Ok(Some(true));
+    }
+    let n = a.len()?.min(2);
+    match labels_in(a, 0, n)?.array_equal(&labels_in(b, 0, n)?, false) {
+        true => Ok(None),
+        false => Ok(Some(false)),
+    }
 }
 
 /// A coordinate's labels from sample `start` to `stop`, made from its

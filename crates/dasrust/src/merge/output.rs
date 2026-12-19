@@ -11,7 +11,6 @@ use dasrust_core::assemble::Planned;
 use dasrust_core::coords::Coord;
 use dasrust_core::coords::numeric::NumericCoord;
 use dasrust_core::coords::query;
-use dasrust_core::coords::request::{Item, Items, concat_items};
 use dasrust_core::coords::string::StringCoord;
 use dasrust_core::error::{Error as CoreError, Kind};
 use dasrust_core::manager::build::{Input, get_coord_manager};
@@ -253,24 +252,14 @@ fn merged_coords(
 /// labels in the data's `order`, as dascore then joins them. The planner
 /// keeps members of other units apart, so theirs are one.
 fn joined(dim: &str, members: &[Patch], order: &[usize]) -> Result<Coord> {
-    let items = (members.iter())
-        .map(|p| Ok(Item::Coord(p.coords().coord(dim)?.clone())))
-        .collect::<Result<Vec<Item>>>()?;
-    let items = Items {
-        items,
-        same_units: true,
-    };
-    match concat_items(items) {
-        Ok(coord) => Ok(Coord::Numeric(coord)),
-        Err(e) if e.kind == Kind::Coord => {
-            let entry = members[0]
-                .coords()
-                .entry(dim)
-                .expect("members hold the dimension");
-            ridden(entry, 0, members, order)
-        }
-        Err(e) => Err(e.into()),
+    if let Some(coord) = grid::ranged(dim, members)? {
+        return Ok(Coord::Numeric(coord));
     }
+    let entry = members[0]
+        .coords()
+        .entry(dim)
+        .expect("members hold the dimension");
+    ridden(entry, 0, members, order)
 }
 
 /// A coordinate along `dim`'s `axis` of its dimensions joined as the

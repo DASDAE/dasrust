@@ -202,6 +202,27 @@ class TestMerged:
         joined = np.concatenate([p.get_coord("time").values for p in patches])
         assert not np.array_equal(out["coords"]["time"]["values"], joined)
 
+    @pytest.mark.parametrize(
+        ("dim", "step", "counts"),
+        [("time", 0.001, (9, 38)), ("distance", 1.0209, (10, 10))],
+    )
+    def test_float_members_on_one_grid(self, dim, step, counts):
+        """Float members on one grid keep the merge's id, though each
+        member's own labels lie a bit off the grid's: dascore compares the
+        grid with the members joined, a range from the first one's start.
+        """
+
+        def along(i, start, count):
+            coords = {"channel": [0], dim: (start + np.arange(count)) * step}
+            patch = dasrust.Patch(
+                data=np.ones((1, count)), coords=coords, dims=("channel", dim)
+            )
+            return patch.update_attrs(data_id=f"id{i}", origin_id=f"o{i}")
+
+        starts = np.cumsum((0, *counts[:-1]))
+        patches = [along(i, *x) for i, x in enumerate(zip(starts, counts))]
+        _assert_merged(patches, dim)
+
     def test_a_member_a_tenth_of_a_sample_late(self):
         """An hour starting 1 ms late moves onto its stretch's grid, which
         the id records with the time's units, `s`.

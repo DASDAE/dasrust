@@ -19,7 +19,7 @@ mod inventory;
 mod iterate;
 mod load;
 pub mod made;
-mod memory;
+pub(crate) mod memory;
 mod pickle;
 pub(crate) mod report;
 mod residuals;

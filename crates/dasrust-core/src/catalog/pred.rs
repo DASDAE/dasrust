@@ -37,6 +37,8 @@ pub enum AttrTest {
     In(Vec<Typed>),
     /// A string matching SQLite's GLOB: the pattern, and it compiled.
     Glob(Arc<str>, Glob),
+    /// Any of these.
+    Any(Vec<AttrTest>),
     /// Within inclusive bounds of one kind.
     Range {
         kind: Kind,
@@ -217,6 +219,7 @@ fn test_one(values: &AttrValues, kind: Kind, i: usize, test: &AttrTest) -> bool 
             AttrValues::Str(a) if a.is_valid(i) => glob.matches(a.value(i)),
             _ => false,
         },
+        AttrTest::Any(tests) => tests.iter().any(|t| test_one(values, kind, i, t)),
         AttrTest::Range { kind: k, lo, hi } => *k == kind && within(values, i, lo, hi),
         AttrTest::Pattern(_) => matches!(values, AttrValues::Str(a) if a.is_valid(i)),
         AttrTest::Nothing => false,

@@ -106,6 +106,17 @@ pub fn spelling(text: &str, reads: &mut Reads) -> Option<Option<Spelling>> {
     }))
 }
 
+/// A quantity as dascore's ids encode one (`_encode_quantity`): the
+/// magnitude a unit string reads as, and its units under pint's `~`
+/// format, which rounds an exponent dascore's spelling keeps whole; None
+/// where the core leaves the string to pint, `Some(None)` for no units.
+pub fn encoded(text: &str, reads: &mut Reads) -> Option<Option<(Num, String)>> {
+    let Some((magnitude, units)) = units_of(Some(text), reads)? else {
+        return Some(None);
+    };
+    Some(Some((magnitude, print::pint_str(&units)?)))
+}
+
 /// dascore's `units_match` of two unit strings, None or "" for no units.
 pub fn matched(a: Option<&str>, b: Option<&str>, reads: &mut Reads) -> Option<bool> {
     // pint reads both before comparing, and raises on either
@@ -190,6 +201,24 @@ mod tests {
         assert_eq!(back("mm*km"), ("km * mm".into(), false));
         assert_eq!(back("m/m"), ("dimensionless".into(), false));
         assert_eq!(back("m**2.0"), ("m ** 2".into(), false));
+    }
+
+    #[test]
+    fn quantities_encoded_as_dascore_ids_encode_them() {
+        let encoded = |text| {
+            let (magnitude, units) = encoded(text, &mut Reads::default()).unwrap().unwrap();
+            (magnitude.repr(), units)
+        };
+        assert_eq!(encoded("m / s"), ("1.0".into(), "m / s".into()));
+        assert_eq!(encoded("nmi"), ("1".into(), "nmi".into()));
+        assert_eq!(encoded("dimensionless"), ("1".into(), String::new()));
+        let rounded = encoded("m ** 0.3333333333");
+        assert_eq!(rounded, ("1.0".into(), "m ** 0.333333".into()));
+        assert!(matches!(
+            super::encoded("", &mut Reads::default()),
+            Some(None)
+        ));
+        assert!(super::encoded("2 m", &mut Reads::default()).is_none());
     }
 
     #[test]

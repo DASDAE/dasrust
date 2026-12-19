@@ -1,0 +1,243 @@
+//! Spools of the Rust API on dasrust patches: each patch rebuilt as P1a's
+//! hooks rebuild one, a spool of them selected and its members given back
+//! as those hooks give a patch; and the relation a memory spool of them
+//! reads given back column by column, beside the bindings' own of the
+//! same patches.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::path::PathBuf;
+
+use arrow_array::{BooleanArray, Int64Array, StringArray};
+use dasrust::{Patch, Query, Range, Spool, Value};
+use dasrust_core::catalog::frame::framed;
+use dasrust_core::relation::{AttrValues, Bounds, Relation};
+use pyo3::exceptions::PyTypeError;
+use pyo3::intern;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
+
+use super::patch::{answer, end_in, patch_in, raised, samples_in, value_in};
+use crate::spool::memory;
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(spool, m)?)?;
+    m.add_function(wrap_pyfunction!(relation, m)?)?;
+    Ok(())
+}
+
+/// A Rust spool of `patches`, an instance given twice given once, or of
+/// the patches the Rust API reads at `path`, put through `steps` in turn,
+/// each `(queries, samples)`, each spool's members read after it is made
+/// where `realize`: its length, its members as the patch hooks give a
+/// patch, made by `members` (`"iter"`, `"get"` or `"load_all"`), and
+/// whether every member was lazy as made. A query reads as the patch hooks
+/// read one; a list of other than text, a set, a number, a time, a bool
+/// or None as a `Query::Value`. A refusal is raised.
+#[pyfunction]
+#[pyo3(signature = (patches, steps, realize=false, members="iter", path=None))]
+fn spool<'py>(
+    py: Python<'py>,
+    patches: &Bound<'py, PyList>,
+    steps: &Bound<'py, PyList>,
+    realize: bool,
+    members: &str,
+    path: Option<PathBuf>,
+) -> PyResult<(usize, Vec<Bound<'py, PyDict>>, bool)> {
+    let given = match path {
+        Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
+        None => instances(patches)?,
+    };
+    let mut spool = Spool::new(given).map_err(|e| raised(py, e))?;
+    for step in steps.iter() {
+        let (queries, samples): (Bound<'py, PyDict>, bool) = step.extract()?;
+        let names: Vec<String> = queries.keys().extract()?;
+        let value = |n: &String| queries.as_any().get_item(n);
+        spool = if samples {
+            let asked = (names.iter())
+                .map(|n| Ok((n.as_str(), samples_in(&value(n)?)?)))
+                .collect::<PyResult<Vec<_>>>()?;
+            spool.iselect(&asked)
+        } else {
+            let asked = (names.iter())
+                .map(|n| Ok((n.as_str(), spool_query_in(&value(n)?)?)))
+                .collect::<PyResult<Vec<_>>>()?;
+            spool.select(&asked)
+        }
+        .map_err(|e| raised(py, e))?;
+        if realize {
+            let read: dasrust::Result<Vec<Patch>> = spool.iter().collect();
+            read.map_err(|e| raised(py, e))?;
+        }
+    }
+    let len = spool.len().map_err(|e| raised(py, e))?;
+    let made: dasrust::Result<Vec<Patch>> = match members {
+        "iter" => spool.iter().collect(),
+        "get" => (0..len).map(|i| spool.get(i)).collect(),
+        "load_all" => spool.load_all(),
+        other => return Err(PyTypeError::new_err(format!("no members by {other:?}"))),
+    };
+    let made = made.map_err(|e| raised(py, e))?;
+    let lazy = made.iter().all(|p| !p.is_loaded());
+    let answers = made
+        .iter()
+        .map(|p| answer(py, p))
+        .collect::<PyResult<_>>()?;
+    Ok((len, answers, lazy))
+}
+
+/// Dasrust patches as Rust ones, each instance once: those dascore's
+/// `_instance_id` names alike are one, as a copy of a patch is.
+fn instances(patches: &Bound<'_, PyList>) -> PyResult<Vec<Patch>> {
+    let mut made: HashMap<String, Patch> = HashMap::new();
+    let mut given = vec![];
+    for patch in patches.iter() {
+        let id: String = patch
+            .getattr(intern!(patches.py(), "_instance_id"))?
+            .str()?
+            .extract()?;
+        let made = match made.entry(id) {
+            Entry::Occupied(seen) => seen.into_mut(),
+            Entry::Vacant(new) => new.insert(patch_in(&patch)?),
+        };
+        given.push(made.clone());
+    }
+    Ok(given)
+}
+
+/// A spool selector as a Rust query: a str a glob where it holds `*`, `?`
+/// or `[`, else a label; text in a list or set labels; a pair a range; any
+/// other value an attr's.
+fn spool_query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
+    if let Ok(text) = value.cast::<PyString>() {
+        let text = text.to_str()?.to_string();
+        return Ok(match text.contains(['*', '?', '[']) {
+            true => Query::Glob(text),
+            false => Query::Equal(text),
+        });
+    }
+    let set = value.is_instance_of::<PySet>() || value.is_instance_of::<PyFrozenSet>();
+    if value.is_instance_of::<PyList>() || set {
+        let items = value.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+        let texts = items.iter().map(|item| item.extract::<String>());
+        if let Ok(mut labels) = texts.collect::<PyResult<Vec<_>>>() {
+            labels.sort();
+            return Ok(Query::In(labels));
+        }
+        let list = PyList::new(value.py(), items)?;
+        return Ok(Query::Value(given_value(list.as_any())?));
+    }
+    if let Ok(pair) = value.cast::<PyTuple>()
+        && pair.len() == 2
+    {
+        let (start, stop) = (pair.get_item(0)?, pair.get_item(1)?);
+        return Ok(Query::Range(Range::new(end_in(&start)?, end_in(&stop)?)));
+    }
+    Ok(Query::Value(given_value(value)?))
+}
+
+fn given_value(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    value_in(value)?.ok_or_else(|| PyTypeError::new_err(format!("no Rust value of {value}")))
+}
+
+/// The relation the bindings' memory spool of `patches` reads, as its
+/// frame holds the rows, and the one the Rust API builds of the same
+/// patches, or of the patches it reads at `path` where given (`patches`
+/// then dasrust's read of it), its rows named as the bindings name them:
+/// each as a dict of columns.
+#[pyfunction]
+#[pyo3(signature = (patches, path=None))]
+fn relation<'py>(
+    py: Python<'py>,
+    patches: &Bound<'py, PyList>,
+    path: Option<PathBuf>,
+) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    let live = memory::registry(py, patches.as_any())?
+        .ok_or_else(|| PyTypeError::new_err("a list of patches"))?;
+    let built = memory::relation(py, &live)?.relation;
+    // the rows as a fresh spool's frame holds them (`framed_rows`)
+    let python = framed(&built, &built).unwrap_or(built);
+    let given: Vec<Patch> = match path {
+        Some(path) => dasrust::read(&path).map_err(|e| raised(py, e))?,
+        None => (live.given.iter())
+            .map(|path| patch_in(live.patches[path].bind(py)))
+            .collect::<PyResult<_>>()?,
+    };
+    let paths: Vec<&str> = live.given.iter().map(|p| &**p).collect();
+    let rust = dasrust::relation(&given, &paths).map_err(|e| raised(py, e))?;
+    Ok((columns(py, &python)?, columns(py, &rust)?))
+}
+
+/// A relation's columns by name: the rows', then each coordinate's and
+/// attr's, named with their family or kind, a definition by its fields.
+fn columns<'py>(py: Python<'py>, rel: &Relation) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    let r = &rel.rows;
+    let ints = |a: &Int64Array| a.iter().collect::<Vec<_>>();
+    let texts = |a: &StringArray| a.iter().map(|x| x.map(String::from)).collect::<Vec<_>>();
+    let flags = |a: &BooleanArray| a.iter().collect::<Vec<_>>();
+    out.set_item("patch_row", ints(&r.patch_row))?;
+    out.set_item("resolver", r.resolver.values().to_vec())?;
+    out.set_item("ordinal", ints(&r.ordinal))?;
+    for (name, a) in [
+        ("source_path", &r.source_path),
+        ("source_format", &r.source_format),
+        ("source_version", &r.source_version),
+        ("source_patch_key", &r.source_patch_key),
+        ("dims", &r.dims),
+        ("dtype", &r.dtype),
+    ] {
+        out.set_item(name, texts(a))?;
+    }
+    for (name, a) in [
+        ("mtime_ns", &r.mtime_ns),
+        ("size_bytes", &r.size_bytes),
+        ("data_size", &r.data_size),
+    ] {
+        out.set_item(name, ints(a))?;
+    }
+    for (name, a) in [
+        ("modified", &r.modified),
+        ("forgot", &r.forgot),
+        ("emptied", &r.emptied),
+        ("attrs_complete", &r.attrs_complete),
+    ] {
+        out.set_item(name, flags(a))?;
+    }
+    let shown = |b: &Bounds| {
+        (0..rel.len())
+            .map(|i| format!("{:?}", b.get(i)))
+            .collect::<Vec<_>>()
+    };
+    for c in &rel.coords {
+        let at = |field: &str| format!("coord {} {:?} {field}", c.name, c.family);
+        let defs: Vec<Option<String>> = (0..rel.len())
+            .map(|i| {
+                c.held(i)
+                    .then(|| format!("{:?}", rel.defs.get(c.def.value(i))))
+            })
+            .collect();
+        out.set_item(at("def"), defs)?;
+        out.set_item(at("dims"), texts(&c.dims))?;
+        out.set_item(at("dtype"), texts(&c.dtype))?;
+        out.set_item(at("units"), texts(&c.units))?;
+        out.set_item(at("len"), ints(&c.len))?;
+        out.set_item(at("exact"), flags(&c.exact))?;
+        out.set_item(at("lo"), shown(&c.lo))?;
+        out.set_item(at("hi"), shown(&c.hi))?;
+        out.set_item(at("step"), shown(&c.step))?;
+        out.set_item(at("terms"), (ints(&c.num), ints(&c.den), ints(&c.phase)))?;
+    }
+    for a in &rel.attrs {
+        let at = |field: &str| format!("attr {} {} {field}", a.name, a.kind.name());
+        out.set_item(at("units"), a.units.as_deref())?;
+        let values: Vec<String> = match &a.values {
+            AttrValues::Num(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+            AttrValues::Str(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+            AttrValues::Bool(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+            AttrValues::Ticks(v) => v.iter().map(|x| format!("{x:?}")).collect(),
+        };
+        out.set_item(at("values"), values)?;
+    }
+    Ok(out)
+}

@@ -1,6 +1,8 @@
 //! Views over a base relation: predicates, the selection log, order and
 //! membership, and their realization.
 
+pub mod frame;
+pub mod live;
 pub mod names;
 pub mod order;
 pub mod pred;

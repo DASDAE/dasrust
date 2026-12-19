@@ -5,11 +5,12 @@
 //! where dascore gives a random one. Marked to move into the core with
 //! select (`manager::query`).
 
+use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::ids::read::derive;
 use dasrust_core::values::ids::{Json, h};
 
 use crate::attrs::{Attrs, Value};
-use crate::select::{End, Query, Samples};
+use crate::select::{End, Query, Samples, is_pattern};
 
 /// The attrs with the data id `id` makes of theirs, as they are where they
 /// hold none.
@@ -81,12 +82,32 @@ pub(crate) fn transpose_operation(dims: &[&str]) -> String {
     operation("transpose", params)
 }
 
-/// The id of `update_attrs(**params)`.
+/// The id of `update_attrs(**params)`, the data's units the quantity
+/// dascore reads of them.
 pub(crate) fn update_operation(params: &[(String, Value)]) -> String {
+    let json = |name: &str, value: &Value| match (name, value) {
+        ("data_units", Value::Str(text)) => quantity_json(text),
+        (_, value) => value_json(value),
+    };
     let params = (params.iter())
-        .map(|(name, v)| (name.clone(), value_json(v)))
+        .map(|(name, v)| (name.clone(), json(name, v)))
         .collect();
     operation("update_attrs", params)
+}
+
+/// A unit string as the quantity it reads as, empty text none, and as text
+/// where the units core leaves it to pint.
+fn quantity_json(text: &str) -> Json {
+    let (magnitude, units) = match units::encoded(text, &mut Reads::default()) {
+        Some(Some(read)) => read,
+        Some(None) => return Json::Null,
+        None => return Json::str(text),
+    };
+    let magnitude = match magnitude {
+        Num::Int(n) => Json::Int(n),
+        Num::Float(x) => float_json(x),
+    };
+    tagged("$quantity", Json::List(vec![magnitude, Json::str(&units)]))
 }
 
 /// `operation_id(name, params)`, the params a dict: a name given twice
@@ -133,12 +154,18 @@ fn query_json(query: &Query) -> Json {
         Query::Range(r) => Json::List(vec![end(r.start), end(r.stop)]),
         // a label a Python caller could not pass as a str, which would be
         // read as a glob, is passed as a list of it
-        Query::Equal(label) if label.contains(['*', '?', '[']) => {
-            Json::List(vec![Json::str(label.as_str())])
-        }
+        Query::Equal(label) if is_pattern(label) => Json::List(vec![Json::str(label.as_str())]),
         Query::Equal(label) | Query::Glob(label) => Json::str(label.as_str()),
-        Query::In(labels) => Json::List(labels.iter().map(|l| Json::str(l.as_str())).collect()),
+        // a list of patterns, which dascore's list would match as text, under
+        // a tag of its own: dascore's ids hold no `$` key but its tags
+        Query::In(labels) if labels.iter().any(|l| is_pattern(l)) => tagged("$glob", texts(labels)),
+        Query::In(labels) => texts(labels),
+        Query::Value(value) => value_json(value),
     }
+}
+
+fn texts(labels: &[String]) -> Json {
+    Json::List(labels.iter().map(|l| Json::str(l.as_str())).collect())
 }
 
 fn value_json(value: &Value) -> Json {
@@ -196,9 +223,16 @@ mod tests {
     fn a_label_spelled_as_a_glob_is_a_list_of_it() {
         let id = |query: Query| select_operation(&[("station", query)]);
         let label = || Query::Equal("A*".into());
-        assert_eq!(id(label()), id(Query::In(vec!["A*".into()])));
+        let listed = |labels: &[&str]| Query::In(labels.iter().map(|&l| l.into()).collect());
         assert_ne!(id(label()), id(Query::Glob("A*".into())));
         assert_eq!(id(Query::Equal("A".into())), id(Query::Glob("A".into())));
+        // a list of text is dascore's list; one holding a pattern is not
+        let text = |labels: &[&str]| Json::List(labels.iter().map(|&l| Json::str(l)).collect());
+        assert_eq!(query_json(&listed(&["A", "B"])), text(&["A", "B"]));
+        assert_eq!(query_json(&label()), text(&["A*"]));
+        assert_ne!(id(label()), id(listed(&["A*"])));
+        let globs = tagged("$glob", text(&["A", "B*"]));
+        assert_eq!(query_json(&listed(&["A", "B*"])), globs);
     }
 
     #[test]

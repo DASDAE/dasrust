@@ -2,8 +2,8 @@
 # Run the checks inside the venv from .agents/agents.md "Checks". A stage runs
 # alone; with none, all four run in order, and any options go to pytest:
 #   rust    Rust format, lints, the declared minimum Rust, tests, the
-#           core's features and its WebAssembly build, and a check of the
-#           fuzz targets
+#           core's and the Rust API's features and their WebAssembly
+#           builds, and a check of the fuzz targets
 #   engine  rebuild dasrust/_engine in place
 #   lint    Python lint, format and line cap
 #   tests   pytest, with the remaining arguments
@@ -24,6 +24,11 @@ rust() {
     for feature in "" spool index kernels readers hdf5 parallel; do
         cargo clippy "${core[@]}" ${feature:+--features "$feature"} --all-targets -- -D warnings
     done
+    # the Rust API without its default features, and with each alone
+    local api=(-p dasrust --no-default-features)
+    for feature in "" spool index readers hdf5 parallel; do
+        cargo clippy "${api[@]}" ${feature:+--features "$feature"} --all-targets -- -D warnings
+    done
     # the declared minimum Rust, where that toolchain is installed
     local msrv
     msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
@@ -39,12 +44,18 @@ rust() {
     # calling thread
     cargo test "${core[@]}"
     cargo test "${core[@]}" --features spool,readers
+    # the Rust API without its features: patches, data and selection; and
+    # its spools and reads on the calling thread
+    cargo test "${api[@]}"
+    cargo test "${api[@]}" --features spool,readers
     # the core for WebAssembly, where that target is installed: alone, its
-    # spools, and its readers (with the kernels and HDF5)
+    # spools, and its readers (with the kernels and HDF5); and the Rust API
+    # with all but the index and threads
     if rustup target list --installed | grep -x wasm32-unknown-unknown >/dev/null; then
         for feature in "" spool hdf5; do
             cargo check "${core[@]}" ${feature:+--features "$feature"} --target wasm32-unknown-unknown
         done
+        cargo check "${api[@]}" --features spool,hdf5 --target wasm32-unknown-unknown
     else
         echo "The wasm32-unknown-unknown target is not installed; it is not checked." >&2
         [ -z "${CI:-}" ] || return 1

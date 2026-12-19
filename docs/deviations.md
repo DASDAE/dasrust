@@ -178,9 +178,9 @@ The `dasrust` crate (`docs/design/rust-api.md`) gives dascore's answers to a Rus
 
 ### `update_attrs` takes values unvalidated
 
-`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `data_units="m/s"` stays that string, which dascore parses to `m / s`, and `tag=5` stays an int, which dascore refuses. The id it derives follows the values given, and it does not warn of names that are coordinates'. The Rust API has no units until L4, nor dascore's attrs model.
+`Patch::update_attrs` keeps each value as given, where dascore validates the attrs: `tag=5` stays an int, which dascore refuses. It spells `data_units` through the units core, as dascore does (`m/s` is held as `m / s`, and its id encodes the quantity dascore reads), but keeps as given the units the core leaves to pint, such as `2 m`, and those pint cannot hash, such as `kg**-200`, which dascore refuses. Its id holds those as text. It finds the units changed as dascore does, where their spellings differ or, spelled alike, their quantities do (`nmile`, a nanomile, is spelled `nmi`, a nautical mile). Where the units given are the units held as a quantity but spelled otherwise (`Hz`, then `1/s`), dascore's `update_attrs` finds no change, and the patch it builds stamps the id dascore's `update` derives over the whole attrs; the Rust API stamps update_attrs's. Units the core leaves to pint compare as text: `degC` given where `°C` is held is a change here and none in dascore. It does not warn of names that are coordinates'. The Rust API has no attrs model.
 
-Test: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`.
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_update_attrs_takes_values_unvalidated`, `test_units_spelled_otherwise_stamp_update_attrs` and `test_units_left_to_pint_change_as_text`.
 
 ### A range end of another kind is refused
 
@@ -205,6 +205,66 @@ Test: `crates/dasrust/src/patch.rs::tests::a_patch_of_no_data_id_makes_none`.
 A file storing its samples big-endian on a little-endian machine (a SAC file written big-endian, an HDF5 dataset of `>f4`) reads in dascore, and in dasrust's Python reads, as an array of the file's byte order. The Rust API's `read` gives the same values in native order: `Data::dtype` is native, and `view::<T>()` gives them as `T`. The bytes equal dascore's array cast to native order.
 
 Test: `tests/rust_api/test_read.py::TestEdited::test_swapped_numbers_load_native`.
+
+### A number does not select a spool's times
+
+A spool's range of numbers on a coordinate some patch the spool still holds holds as times is refused as a `TypeError` (`Kind::Type`), as `Patch::select` refuses it, where dascore reads the numbers as seconds since 1970, or as seconds on durations. An `End::Time` or `End::Duration` states the times. Where a selection has left no patch holding the coordinate as times, the numbers select the others' numbers, as in dascore.
+
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_numbers_do_not_select_times` and `test_numbers_select_times_no_member_left_holds`.
+
+### Text does not select a spool's time attrs
+
+A text query on an attr holding times compares as text, so no time matches it, where dascore reads the text as a time. The Rust API reads no text as a time; `Value::Time` and `End::Time` state one.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_text_does_not_select_times`.
+
+### A spool's unit attrs compare as text where the units core leaves them to pint
+
+A query on a `*_units` attr is read as units, as dascore reads it: a unit string selects its own text and the spelling attrs store (`meter/second` selects `m / s`), through the units core (`docs/design/units.md`). A string the core leaves to pint compares as the text given, where dascore reads it through pint: `degC` does not select `°C`, nor `m,s` select `ms`. Those are the strings outside the core's subset, units that are not plain multiplicative, and magnitudes other than one.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_units_left_to_pint_compare_as_text`.
+
+### A memory spool's paths count the process's patches
+
+A Rust memory spool names its rows' sources `memorypatch://n`, `n` the patch's number among the patches the process has made, which its clones share, where dascore names each by a random id. A patch's path is the same in every spool that holds it, and no other patch's, as dascore's are.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_paths_count_the_process_patches`.
+
+### A spool leaves out a reserved attr name without a warning
+
+An attr named as a structural index column (`dtype`, `patch`, `source_path` and the rest of the index's reserved names) is left out of a Rust spool's rows, as dascore leaves it out, but with no warning, where dascore warns `Skipping reserved attr name ...` as the spool is built. The attr stays on the patch, and a query naming it is refused as an unknown name, as in dascore.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_reserved_names_are_left_out_unwarned`.
+
+### A spool's selectors are judged at select
+
+`Spool::select` refuses a selector dascore refuses, with its class and message, when it selects. dascore judges a coordinate's shape there too, but an attr's value, and a range's bounds, only when the rows are first read, so its `select` succeeds and the length raises.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_values_are_judged_at_select`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+
+### A spool takes labels on a coordinate of no text as a list
+
+dascore reads a list on a spool's coordinate as a range's ends: one of other than two items is a `ParameterError` (`Coordinate range for 'channel' must be a length 2 sequence.`), which the Rust spool gives too, for `Query::In` and a list value alike. A list of two, which dascore selects by, as `[0, 1]` selects as `(0, 1)`, is refused here as membership (`InvalidSpoolQueryError`): a range is a `Range`. A set, which dascore refuses as membership, is the Rust API's `Query::In` as a list is, so one of other than two labels is the `ParameterError`.
+
+Test: `tests/rust_api/test_spool.py::TestDeviations::test_two_items_on_a_coordinate_are_no_range` and `test_a_set_on_a_coordinate_is_a_list`, and `crates/dasrust/tests/spool.rs::selectors_are_refused_at_select_as_dascore_refuses_them`.
+
+### Text follows one glob rule
+
+Where the Rust API matches text, a string is a Unix-style glob pattern, one without `*`, `?` or `[` matching its own text, and a set or list of strings matches where any of its patterns does (DASDAE/dascore#1833). dascore 1.0.0b1 reads text otherwise, and dasrust's Python keeps its reading until dascore changes:
+
+- A set selects no label of a patch's text coordinate: `station={"AB01"}` keeps no channel there, where `["AB01"]` keeps it, and the Rust patch keeps it for both.
+- A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
+- `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
+
+A list of text with no `*`, `?` or `[` means the same in both, and a selection by it derives dascore's id. A list holding a pattern does not, so its id is derived from its items under a tag of its own (`{"$glob": [...]}`, a key dascore's ids give no value): `["A*"]` and the literal `Query::Equal("A*")`, which dascore's `["A*"]` is, take different labels and derive different ids.
+
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/patch.rs::tests::a_literal_and_a_pattern_derive_their_own_ids`.
+
+### A spool selects its text coordinates by text
+
+Text on a spool's text coordinate keeps the members whose coordinate holds a label it matches, by the rule above, each member trimmed to those labels as `Patch::select` trims it, so a spool of miniSEED traces selects by `station="AB*"` as `Stream.select` does (DASDAE/dascore#1833). dascore refuses text on a spool's coordinate (`InvalidSpoolQueryError`, ranges only) and reads a list there as a range: two items select nothing of text, or raise `String coordinates do not support range selection.` once rows are read, and any other count raises `ParameterError`. Text on a coordinate no row holds as text is refused in both.
+
+Tests: `tests/rust_api/test_spool.py::TestDeviations::test_text_selects_a_spools_text_coordinates`, `tests/rust_api/test_spool.py::TestDeviations::test_rows_of_several_labels_are_trimmed`, `tests/rust_api/test_spool.py::TestDeviations::test_read_traces_select_by_their_codes`, and `crates/dasrust/tests/spool.rs::text_selects_text_coordinates_by_one_glob_rule`, `crates/dasrust/tests/spool.rs::rows_of_several_labels_are_trimmed_to_those_matching`.
 
 ## Errors and warnings
 

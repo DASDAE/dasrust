@@ -15,7 +15,6 @@ use std::sync::Arc;
 use dasrust_core::io::decline::Decline;
 use dasrust_core::io::file::File;
 use dasrust_core::io::kernels::found::{self, Constant, Ctx, NameSet, Named, Snap};
-use dasrust_core::io::kernels::hdf5::dasdae::DASDAE;
 use dasrust_core::io::kernels::{self, Kernel};
 use dasrust_core::lazy::recipe::Recipe;
 use dasrust_core::lazy::source::{OnChange, Source, Stored};
@@ -30,6 +29,10 @@ use detect::{Snapped, detect, reader_of};
 
 pub use attrs::base as base_attrs;
 pub(crate) use load::fill;
+
+/// The DASDAE kernel's name: its files are read by their own decoder,
+/// which reads do not run yet.
+const DASDAE: &str = "dasdae";
 
 /// dascore's default `max_shift`, under which reads snap labels, and its
 /// text, as its warnings name it.
@@ -102,7 +105,7 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
     };
     let kernel = kernels::kernel(name, &version)
         .ok_or_else(|| unsupported(path, format!("{name} {version} has no native reader")))?;
-    if kernel.name() == DASDAE.name() {
+    if kernel.name() == DASDAE {
         let why = "DASDAE files are read by their own decoder, which this does not run yet";
         return Err(unsupported(path, why.into()));
     }
@@ -146,7 +149,8 @@ fn patches(path: &Path, hold: bool) -> Result<Vec<Patch>> {
             })?;
         let recipe = recipe(stored, &patch)?;
         let data = Data::read_by(recipe, natives.clone())?;
-        out.push(Patch::new(data, patch.coords, attrs)?);
+        let key = Arc::from(patch.source.key());
+        out.push(Patch::read(data, patch.coords, attrs, key)?);
     }
     Ok(out)
 }

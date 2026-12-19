@@ -57,7 +57,7 @@ impl StringCoord {
     /// A call on the labels, detached past `DETACHED` of them (see `engine`).
     fn run<T: Send>(&self, py: Python<'_>, f: impl FnOnce(&Engine) -> T + Send) -> PyResult<T> {
         let inner = &self.inner;
-        engine(py, None, inner.store.size(), || Ok(f(inner)))
+        engine(py, None, inner.store().size(), || Ok(f(inner)))
     }
 
     /// The least or greatest label as numpy's str scalar, or None.
@@ -265,7 +265,7 @@ impl StringCoord {
     /// The labels, as a read-only array.
     #[getter]
     fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        store_array(py, &self.inner.store)
+        store_array(py, self.inner.store())
     }
 
     /// The labels; an alias of `values`.
@@ -283,7 +283,7 @@ impl StringCoord {
     /// The labels' dtype.
     #[getter]
     fn dtype<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        dtype_out(py, &store_dtype(&self.inner.store))
+        dtype_out(py, &store_dtype(self.inner.store()))
     }
 
     /// The number of dimensions.
@@ -457,7 +457,7 @@ impl StringCoord {
         let aggregated = matches!(how, request::Reduce::Values(_));
         let limit = max_index_runs(py)?;
         let inner = &slf.get().inner;
-        let made = engine(py, None, inner.store.size(), || {
+        let made = engine(py, None, inner.store().size(), || {
             request::reduce_text(inner, how, limit)
         })?;
         let made = made.map(|m| coord_out(py, m)).transpose()?;

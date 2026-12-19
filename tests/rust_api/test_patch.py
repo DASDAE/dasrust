@@ -8,6 +8,7 @@ Each query is one the Rust API states: a range of numbers, times or
 durations, text labels, a glob, or samples.
 """
 
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import numpy as np
@@ -382,12 +383,42 @@ class TestUpdateAttrs:
             {"tag": "x", "data_id": "mine"},
             {"data_id": "mine"},
             {"origin_id": "there"},
+            {"data_units": "m/s"},
+            {"data_units": "meter / second", "tag": "x"},
+            {"data_units": "strain"},
+            {"data_units": "nmile"},
+            {"data_units": "m/m"},
+            {"data_units": "m**0.3333333333"},
+            {"data_units": ""},
+            {"extra_units": "meter/second"},
             {},
         ],
     )
     def test_updates(self, attrs):
-        """Each update gives the Python patch's attrs and ids."""
+        """Each update gives the Python patch's attrs and ids, the data's
+        units spelled as dascore spells them.
+        """
         _assert_same(*_both(_updated(attrs), _nslc_patch(1)))
+
+    @pytest.mark.parametrize(
+        ("held", "given"),
+        [
+            ("nmi", "nmile"),
+            ("m/s", "m / s"),
+            ("m", "meter"),
+            ("m", "mm"),
+            ("degC", "K"),
+            ("2 m", "m"),
+            ("m/m", "dimensionless"),
+            ("m", ""),
+        ],
+    )
+    def test_units_change_as_quantities(self, held, given):
+        """The data's units change where the quantity does: a nanomile is
+        spelled as a nautical mile is, and is another length.
+        """
+        patch = _nslc_patch(1).update_attrs(data_units=held, data_id="base")
+        _assert_same(*_both(_updated({"data_units": given}), patch))
 
     @pytest.mark.parametrize(
         ("first", "then"),
@@ -550,15 +581,88 @@ class TestDeviations:
     Rust API").
     """
 
+    @pytest.mark.parametrize(
+        ("query", "kept"),
+        [
+            ({"AB01"}, 0),
+            (frozenset({"AB02", "nope"}), 0),
+            (["AB*"], 0),
+            (["AB01", "CD*"], [0, 3]),
+            (["AB0[^1]"], 0),
+            ("AB0[!1]", [0, 3]),
+            ("[!A]*", [0, 1, 3]),
+        ],
+    )
+    def test_text_follows_one_glob_rule(self, query, kept):
+        """A string is a Unix-style pattern and a set or list matches where
+        any of its patterns does (dascore#1833), as `fnmatch` reads them,
+        `[^...]` as `[!...]`.
+        dascore keeps `kept`: no label by a set or a list of patterns, a
+        list's items as text, and `[!...]` as a set holding `!`.
+        """
+        stations = ["AB01", "AB02", "CD01", "AB01"]
+        patch = dasrust.Patch(
+            data=np.arange(8.0).reshape(4, 2),
+            coords={
+                "channel": np.arange(4),
+                "time": np.arange(2),
+                "station": ("channel", stations),
+            },
+            dims=("channel", "time"),
+        )
+        patterns = [query] if isinstance(query, str) else query
+        patterns = [p.replace("[^", "[!") for p in patterns]
+        wanted = [s for s in stations if any(fnmatchcase(s, p) for p in patterns)]
+        rust, python = _both(_selected({"station": query}), patch)
+        _, exact = _both(_selected({"station": sorted(set(wanted))}), patch)
+        assert rust.error is None, rust.error
+        np.testing.assert_array_equal(rust.value["data"], exact.value.data)
+        for name, coord in exact.value.coords.coord_map.items():
+            np.testing.assert_array_equal(
+                rust.value["coords"][name]["values"], coord.values
+            )
+        held = python.value.coords.get_array("channel")
+        assert list(held) == ([] if kept == 0 else kept)
+        assert list(held) != list(exact.value.coords.get_array("channel"))
+
     def test_update_attrs_takes_values_unvalidated(self):
-        """Attrs are kept as given, where dascore validates them."""
+        """Attrs are kept as given, where dascore validates them, the data's
+        units but where the units core leaves them to pint.
+        """
         patch = _nslc_patch(0)
-        rust, python = _both(_updated({"data_units": "m/s"}), patch)
-        assert rust.value["attrs"]["data_units"] == "m/s"
-        assert str(python.value.attrs.data_units) != "m/s"
+        rust, python = _both(_updated({"data_units": "2 m"}), patch)
+        assert rust.value["attrs"]["data_units"] == "2 m"
+        assert python.value.attrs.data_units.magnitude == 2
+        assert rust.value["attrs"]["data_id"] != python.value.attrs.data_id
+        rust, python = _both(_updated({"data_units": "kg**-200"}), patch)
+        assert rust.value["attrs"]["data_units"] == "kg**-200"
+        assert python.error is not None
         rust, python = _both(_updated({"tag": 5}), patch)
         assert rust.value["attrs"]["tag"] == 5
         assert python.error is not None
+
+    @pytest.mark.parametrize(("held", "given"), [("Hz", "1/s"), ("km", "1000 m")])
+    def test_units_spelled_otherwise_stamp_update_attrs(self, held, given):
+        """Units given that are the units held as a quantity, spelled
+        otherwise, are no change to dascore's update_attrs, but the patch it
+        builds stamps the id dascore's update derives over its attrs; the
+        Rust API derives update_attrs's.
+        """
+        patch = _nslc_patch(1).update_attrs(data_units=held, data_id="base")
+        rust, python = _both(_updated({"data_units": given}), patch)
+        ids = rust.value["attrs"]["data_id"], python.value.attrs.data_id
+        assert "base" not in ids
+        assert ids[0] != ids[1]
+
+    def test_units_left_to_pint_change_as_text(self):
+        """Units the core leaves to pint compare as text: degC on the °C
+        dascore spells it is a change.
+        """
+        patch = _nslc_patch(1).update_attrs(data_units="degC", data_id="base")
+        rust, python = _both(_updated({"data_units": "degC"}), patch)
+        assert python.value.attrs.data_id == "base"
+        assert rust.value["attrs"]["data_id"] != "base"
+        assert rust.value["attrs"]["data_units"] == "degC"
 
     @pytest.mark.parametrize(
         "queries",

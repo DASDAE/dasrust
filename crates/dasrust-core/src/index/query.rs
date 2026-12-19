@@ -126,6 +126,23 @@ fn lower_attr(out: &mut Where, pred: &AttrPred, attrs: &[AttrMeta]) {
             Some(c) => out.add(format!("{c} GLOB ?"), [Param::Text(p.to_string())]),
             None => out.add("FALSE".into(), []),
         },
+        AttrTest::Any(tests) => {
+            let mut branches = vec![];
+            for test in tests {
+                let mut one = Where::default();
+                let pred = AttrPred {
+                    name: pred.name.clone(),
+                    test: test.clone(),
+                };
+                lower_attr(&mut one, &pred, attrs);
+                branches.push(format!("({})", one.sql()));
+                out.params.extend(one.params);
+            }
+            match branches.is_empty() {
+                true => out.add("FALSE".into(), []),
+                false => out.clauses.push(format!("({})", branches.join(" OR "))),
+            }
+        }
         AttrTest::Range { kind, lo, hi } => match col(*kind) {
             Some(c) => {
                 for (bound, op) in [(lo, ">="), (hi, "<=")] {
@@ -418,8 +435,14 @@ mod tests {
             assert_eq!(lowered(test, &attrs), ("FALSE".to_string(), 0));
         }
         // a list across kinds asks each column held for its own kind's items
-        let among = AttrTest::In(vec![num(1.0), text]);
+        let among = AttrTest::In(vec![num(1.0), text.clone()]);
         let want = "(a.\"mark__str\" IN (?))".to_string();
         assert_eq!(lowered(among, &held("str")), (want, 1));
+        // any of several tests is each, its parameters in its place
+        let glob = AttrTest::Glob("t*".into(), Glob::parse("t*"));
+        let any = AttrTest::Any(vec![AttrTest::In(vec![text]), glob, AttrTest::Eq(num(1.0))]);
+        let want = "(((a.\"mark__str\" IN (?))) OR (a.\"mark__str\" GLOB ?) OR (FALSE))";
+        assert_eq!(lowered(any, &held("str")), (want.to_string(), 2));
+        assert_eq!(lowered(AttrTest::Any(vec![]), &held("str")).0, "FALSE");
     }
 }

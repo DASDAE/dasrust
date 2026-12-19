@@ -1,5 +1,6 @@
 //! Operations on the patches a read or a scan makes, before their data is
 //! loaded: what they give still loads through the read's native readers.
+#![cfg(feature = "readers")]
 
 use std::ops::Range;
 

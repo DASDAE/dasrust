@@ -13,7 +13,7 @@ use dasrust_core::values::{DType, FloatTy, IntTy};
 use numpy::{PyArray, PyArrayDyn, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple};
 
 use crate::errors::to_py;
 use crate::manager::Manager;
@@ -150,7 +150,7 @@ fn updated(patch: &Patch, attrs: Option<&Bound<'_, PyDict>>) -> PyResult<Result<
 
 /// The Rust patch of a dasrust patch: its manager's engine coordinates, a
 /// copy of its data, and the attrs the Rust API can hold.
-fn patch_in(patch: &Bound<'_, PyAny>) -> PyResult<Patch> {
+pub(super) fn patch_in(patch: &Bound<'_, PyAny>) -> PyResult<Patch> {
     let py = patch.py();
     let coords = patch.getattr("coords")?;
     let coords = (*coords.cast::<Manager>()?.get().inner).clone();
@@ -187,7 +187,8 @@ fn data_in(array: &Bound<'_, PyAny>) -> PyResult<Data> {
     ))
 }
 
-/// A query as dascore reads a select argument.
+/// A query as dascore reads a select argument, a set as a list of its
+/// labels in order.
 fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
     if let Ok(text) = value.cast::<PyString>() {
         let text = text.to_str()?.to_string();
@@ -196,8 +197,14 @@ fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
         }
         return Ok(Query::Equal(text));
     }
-    if value.is_instance_of::<PyList>() {
-        return Ok(Query::In(value.extract()?));
+    let set = value.is_instance_of::<PySet>() || value.is_instance_of::<PyFrozenSet>();
+    if value.is_instance_of::<PyList>() || set {
+        let items = value.try_iter()?.map(|item| item?.extract());
+        let mut labels = items.collect::<PyResult<Vec<String>>>()?;
+        if set {
+            labels.sort();
+        }
+        return Ok(Query::In(labels));
     }
     let (start, stop): (Bound<'_, PyAny>, Bound<'_, PyAny>) = value.extract()?;
     Ok(Range::new(end_in(&start)?, end_in(&stop)?).into())
@@ -205,7 +212,7 @@ fn query_in(value: &Bound<'_, PyAny>) -> PyResult<Query> {
 
 /// One end of a range: open, a time or duration in nanoseconds, or a
 /// number.
-fn end_in(value: &Bound<'_, PyAny>) -> PyResult<End> {
+pub(super) fn end_in(value: &Bound<'_, PyAny>) -> PyResult<End> {
     let py = value.py();
     if value.is_none() || value.is(py.Ellipsis()) {
         return Ok(End::Open);
@@ -236,7 +243,7 @@ fn time_ns(value: &Bound<'_, PyAny>, kind: &str) -> PyResult<Option<i64>> {
 }
 
 /// Samples as dascore reads them: an int one sample, a tuple a range.
-fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
+pub(super) fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
     let end = |v: Bound<'_, PyAny>| -> PyResult<Option<i64>> {
         if v.is_none() || v.is(v.py().Ellipsis()) {
             return Ok(None);
@@ -251,7 +258,7 @@ fn samples_in(value: &Bound<'_, PyAny>) -> PyResult<Samples> {
 }
 
 /// An attr value the Rust API holds, None for one it does not.
-fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+pub(super) fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
     if value.is_none() {
         return Ok(Some(Value::Null));
     }
@@ -287,7 +294,7 @@ fn value_in(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
 }
 
 /// A Rust refusal as the bindings raise the engine's errors.
-fn raised(py: Python<'_>, error: Error) -> PyErr {
+pub(super) fn raised(py: Python<'_>, error: Error) -> PyErr {
     match error {
         Error::Core(e) => to_py(py, e.engine().clone(), None),
         Error::Select { kind, message, .. } => to_py(py, CoreError::text(kind, message), None),
@@ -296,7 +303,7 @@ fn raised(py: Python<'_>, error: Error) -> PyErr {
 }
 
 /// A patch as plain Python.
-fn answer<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn answer<'py>(py: Python<'py>, patch: &Patch) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("dims", PyTuple::new(py, patch.dims())?)?;
     out.set_item("data", data_out(py, patch)?)?;

@@ -663,8 +663,8 @@ pub fn reduce_text(coord: &Arc<StringCoord>, how: Reduce, limit: usize) -> Resul
         Reduce::Empty if coord.shape().first() == Some(&1) => Ok(Some(Coord::Text(coord.clone()))),
         Reduce::Empty => {
             let dtype = CoordDType {
-                dtype: coord.store.dtype.clone(),
-                big_endian: coord.store.big_endian,
+                dtype: coord.store().dtype.clone(),
+                big_endian: coord.store().big_endian,
             };
             let out = build::from_shape(vec![1], Range::default(), None, Some(dtype))?;
             Ok(Some(out.into()))

@@ -227,7 +227,7 @@ fn data_size(shape: &[usize]) -> PyResult<i64> {
     })
 }
 
-fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
+pub(crate) fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
     let order: Vec<(&Arc<str>, Bound<'_, PyAny>)> = live
         .given
         .iter()
@@ -295,7 +295,7 @@ fn relation(py: Python<'_>, live: &Live) -> PyResult<Memory> {
                     (def, family)
                 }
                 Coord::Text(t) => {
-                    let dtype = t.store.descr();
+                    let dtype = t.store().descr();
                     (Def::of_text(t, &dtype), Family::Str)
                 }
             };

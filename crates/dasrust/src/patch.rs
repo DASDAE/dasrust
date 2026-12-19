@@ -2,10 +2,13 @@
 //! and immutable; every change gives a new patch.
 
 use std::sync::Arc;
+#[cfg(feature = "spool")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dasrust_core::coords::Coord;
 use dasrust_core::error::Kind;
 use dasrust_core::manager::{CoordManager, reshape};
+use dasrust_core::units::{self, num::Num, registry::Reads};
 use dasrust_core::values::CoordDType;
 use dasrust_core::values::text::py_list;
 use ndarray::ArrayViewD;
@@ -25,22 +28,62 @@ struct Inner {
     coords: CoordManager,
     attrs: Attrs,
     data: Data,
+    /// The patch's own, which its clones share and no other patch has: as
+    /// dascore's `_instance_id` tells a spool's members apart.
+    #[cfg(feature = "spool")]
+    instance: u64,
+    /// The key of the patch a read found, kept by every patch made of it,
+    /// as dascore keeps a patch's `ArraySource`.
+    source_key: Option<Arc<str>>,
+}
+
+/// The instances made so far in the process.
+#[cfg(feature = "spool")]
+static INSTANCES: AtomicU64 = AtomicU64::new(0);
+
+impl Inner {
+    fn new(coords: CoordManager, attrs: Attrs, data: Data, source_key: Option<Arc<str>>) -> Inner {
+        Inner {
+            coords,
+            attrs,
+            data,
+            #[cfg(feature = "spool")]
+            instance: INSTANCES.fetch_add(1, Ordering::Relaxed),
+            source_key,
+        }
+    }
 }
 
 impl Patch {
     /// The patch of this data, refused where its shape is not the
     /// coordinates'.
     pub fn new(data: Data, coords: CoordManager, attrs: Attrs) -> Result<Patch> {
+        Patch::checked(data, coords, attrs, None)
+    }
+
+    /// The patch of a read's samples, found as the patch of this key.
+    #[cfg(feature = "readers")]
+    pub(crate) fn read(
+        data: Data,
+        coords: CoordManager,
+        attrs: Attrs,
+        key: Arc<str>,
+    ) -> Result<Patch> {
+        Patch::checked(data, coords, attrs, Some(key))
+    }
+
+    fn checked(
+        data: Data,
+        coords: CoordManager,
+        attrs: Attrs,
+        source_key: Option<Arc<str>>,
+    ) -> Result<Patch> {
         let expected = coords.shape()?;
         if data.shape() != expected {
             let found = data.shape().to_vec();
             return Err(Error::Shape { expected, found });
         }
-        Ok(Patch(Arc::new(Inner {
-            coords,
-            attrs,
-            data,
-        })))
+        Ok(Patch(Arc::new(Inner::new(coords, attrs, data, source_key))))
     }
 
     /// This patch with other data of its shape. Nothing says the data are
@@ -52,7 +95,14 @@ impl Patch {
             attrs.insert("data_id", "");
         }
         // nor that they are a window of the array a read stored
-        Patch::new(data.unstored(), self.0.coords.clone(), attrs)
+        let (coords, source) = (self.0.coords.clone(), self.0.source_key.clone());
+        Patch::checked(data.unstored(), coords, attrs, source)
+    }
+
+    /// Another patch made of this one, its source kept.
+    fn made(&self, coords: CoordManager, attrs: Attrs, data: Data) -> Patch {
+        let source = self.0.source_key.clone();
+        Patch(Arc::new(Inner::new(coords, attrs, data, source)))
     }
 
     pub fn dims(&self) -> &[String] {
@@ -102,6 +152,21 @@ impl Patch {
 
     pub fn is_loaded(&self) -> bool {
         self.0.data.is_loaded()
+    }
+
+    /// The patch's identity, which its clones share and no other patch
+    /// has in the process: dascore's spool holds one member an instance,
+    /// and names it by it.
+    #[cfg(feature = "spool")]
+    pub(crate) fn instance(&self) -> u64 {
+        self.0.instance
+    }
+
+    /// The key of the patch a read found these samples as, None for any
+    /// other patch's.
+    #[cfg(feature = "spool")]
+    pub(crate) fn source_key(&self) -> Option<&str> {
+        self.0.source_key.as_deref()
     }
 
     /// The patch these queries select (`Patch.select`): the coordinates
@@ -162,47 +227,47 @@ impl Patch {
         let data = self.0.data.transposed(&order)?;
         let operation = ids::transpose_operation(dims);
         let attrs = ids::restamped(&self.0.attrs, |base| ids::derived(base, &operation));
-        Ok(Patch(Arc::new(Inner {
-            coords: Arc::unwrap_or_clone(after),
-            attrs,
-            data,
-        })))
+        Ok(self.made(Arc::unwrap_or_clone(after), attrs, data))
     }
 
     /// This patch with these attributes set (`Patch.update_attrs`): raw, as
-    /// nothing here validates them, and where one changed, the data id
-    /// dascore derives for the change, unless the change states its own.
+    /// nothing here validates them but the data's units, spelled as dascore
+    /// spells them, and where one changed, the data id dascore derives for
+    /// the change, unless the change states its own.
     pub fn update_attrs<K: AsRef<str>, V: Into<Value>>(
         &self,
         changes: impl IntoIterator<Item = (K, V)>,
     ) -> Result<Patch> {
         let before = &self.0.attrs;
         let mut attrs = before.clone();
-        let mut named: Vec<String> = vec![];
+        // as given, as dascore's id holds the units it read before spelling;
+        // a name given twice its last value, as a keyword is given once
+        let mut params: Vec<(String, Value)> = vec![];
         for (name, value) in changes {
-            let name = name.as_ref();
-            attrs.insert(name, value);
-            if !UNSTAMPED.contains(&name) && !named.iter().any(|n| n == name) {
-                named.push(name.to_string());
+            let (name, value) = (name.as_ref(), value.into());
+            let held = match name {
+                "data_units" => spelled_units(value.clone()),
+                _ => value.clone(),
+            };
+            attrs.insert(name, held);
+            if UNSTAMPED.contains(&name) {
+                continue;
+            }
+            match params.iter_mut().find(|(n, _)| n == name) {
+                Some(param) => param.1 = value,
+                None => params.push((name.to_string(), value)),
             }
         }
-        let params: Vec<(String, Value)> = (named.into_iter())
-            .map(|name| {
-                let value = attrs.get(&name).cloned().expect("an attribute set");
-                (name, value)
-            })
-            .collect();
-        let changed = (params.iter()).any(|(name, value)| !equal(before.get(name), Some(value)));
+        let changed = (params.iter()).any(|(name, given)| {
+            let (was, now) = (before.get(name), attrs.get(name));
+            !equal(was, now) || (name == "data_units" && !one_quantity(was, given))
+        });
         let given = attrs.get("data_id") != before.get("data_id");
         if changed && !given {
             let operation = ids::update_operation(&params);
             attrs = ids::restamped(&attrs, |base| ids::derived(base, &operation));
         }
-        Ok(Patch(Arc::new(Inner {
-            coords: self.0.coords.clone(),
-            attrs,
-            data: self.0.data.clone(),
-        })))
+        Ok(self.made(self.0.coords.clone(), attrs, self.0.data.clone()))
     }
 
     /// Refuse names no coordinate has (`_check_coord_names`).
@@ -263,11 +328,7 @@ impl Patch {
             (None, Some(windows)) => ids::window(base, &windows, shape),
             (None, None) => ids::derived(base, &operation()),
         });
-        Ok(Patch(Arc::new(Inner {
-            coords,
-            attrs,
-            data,
-        })))
+        Ok(self.made(coords, attrs, data))
     }
 }
 
@@ -341,6 +402,36 @@ fn loose_moved(before: &CoordManager, after: &CoordManager) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Units text as dascore's attrs hold it (`get_quantity_str`), through
+/// the units core: empty text none, and as given the text the core leaves
+/// to pint, or that pint cannot hash, which dascore refuses.
+fn spelled_units(value: Value) -> Value {
+    let Value::Str(text) = &value else {
+        return value;
+    };
+    match units::spelling(text, &mut Reads::default()) {
+        Some(Some(spelling)) if spelling.hashes => Value::Str(spelling.shown.into()),
+        Some(None) => Value::Null,
+        _ => value,
+    }
+}
+
+/// Whether units held and units given read as one quantity, as dascore
+/// compares them, where they are spelled alike: `nmile`, a nanomile, is
+/// spelled `nmi`, a nautical mile. Units the core leaves to pint compare
+/// as text, and so are one.
+fn one_quantity(held: Option<&Value>, given: &Value) -> bool {
+    let (Some(Value::Str(held)), Value::Str(given)) = (held, given) else {
+        return true;
+    };
+    match units::factors(Some(held), Some(given), &mut Reads::default()) {
+        Some(Some([mult, add, scale])) => (mult.add(add))
+            .and_then(|one| one.mul(scale))
+            .is_some_and(|one| one.same(Num::Int(1))),
+        Some(None) | None => true,
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +687,69 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_and_a_pattern_derive_their_own_ids() {
+        // labels a literal and a pattern each gather, the pattern one more
+        let coords = manager(
+            &["channel", "time"],
+            vec![
+                ("channel", None, range(0i64, 1, 4, None).unwrap()),
+                ("time", None, exact_time(0, Ratio::from(1), 1).unwrap()),
+                (
+                    "station",
+                    Some("channel"),
+                    labels(&["A*", "B", "A*", "AB"]).unwrap(),
+                ),
+            ],
+        );
+        let data = Data::from_vec(vec![0f32, 1.0, 2.0, 3.0], vec![4, 1]).unwrap();
+        let attrs = [("data_id", "base")].into_iter().collect();
+        let patch = Patch::new(data, coords.unwrap(), attrs).unwrap();
+        let id = |query: Query| {
+            let out = patch.select(&[("station", query)]).unwrap();
+            (values(&out), data_id(&out).cloned())
+        };
+        let (literal, pattern) = (
+            id(Query::Equal("A*".into())),
+            id(Query::In(vec!["A*".into()])),
+        );
+        assert_eq!(
+            (literal.0, pattern.0),
+            (vec![0.0, 2.0], vec![0.0, 2.0, 3.0])
+        );
+        assert_ne!(literal.1, pattern.1);
+    }
+
+    #[test]
+    fn the_datas_units_are_held_as_dascore_spells_them() {
+        let units = |given: &str| {
+            let out = identified().update_attrs([("data_units", given)]).unwrap();
+            out.attrs().get("data_units").cloned()
+        };
+        assert_eq!(units("m/s"), Some(Value::from("m / s")));
+        assert_eq!(units(""), Some(Value::Null));
+        assert_eq!(units("2 m"), Some(Value::from("2 m")));
+        let read = |given: &str| {
+            let out = identified().update_attrs([("data_units", given)]).unwrap();
+            data_id(&out).cloned()
+        };
+        assert_eq!(read("m/s"), read("meter / second"));
+        assert_ne!(read("m/m"), read("dimensionless"));
+        // a change of quantity, spelled alike, is a change
+        let then = |held: &str, given: &str| {
+            let base = identified().update_attrs([("data_units", held)]).unwrap();
+            let out = base.update_attrs([("data_units", given)]).unwrap();
+            data_id(&out) != data_id(&base)
+        };
+        assert!(then("nmi", "nmile"));
+        assert!(!then("m/s", "m / s"));
+        assert!(!then("degC", "degC"));
+        // a name given twice is its last value, as a keyword can be given once
+        let base = identified().update_attrs([("data_units", "m")]).unwrap();
+        let twice = base.update_attrs([("data_units", "km"), ("data_units", "m")]);
+        assert_eq!(data_id(&twice.unwrap()), data_id(&base));
+    }
+
+    #[test]
     fn new_attrs_derive_an_id_unless_they_state_one() {
         let patch = identified();
         let out = patch.update_attrs([("tag", "x")]).unwrap();
@@ -614,6 +768,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "readers")]
     fn other_data_are_no_window_of_a_read() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),

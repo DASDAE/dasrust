@@ -6,6 +6,11 @@
 //! string does, and a code point UTF-8 cannot hold (a lone surrogate)
 //! reads as U+FFFD.
 //!
+//! `Glob::unix` reads a pattern as a shell or `fnmatch` does where SQLite
+//! does otherwise: `[!...]` is one character outside the set, as `[^...]`
+//! is, where SQLite reads it as a set holding `!`. `sqlite` spells such a
+//! pattern as SQLite's GLOB reads it alike.
+//!
 //! A star gives up the match once a later star has been reached, as
 //! SQLite's does: the later one, shifting along the rest, covers any shift
 //! of the earlier. So a match takes work bounded by the pattern's length
@@ -35,15 +40,25 @@ enum Step {
 }
 
 impl Glob {
-    /// The glob a pattern spells.
+    /// The glob a pattern spells, as SQLite reads it.
     pub fn parse(pattern: &str) -> Glob {
+        Glob::read(pattern, &['^'])
+    }
+
+    /// The glob a pattern spells, `[!...]` read as `[^...]` is.
+    pub fn unix(pattern: &str) -> Glob {
+        Glob::read(pattern, &['^', '!'])
+    }
+
+    /// A pattern's steps, a set put outside by any of `outside` first.
+    fn read(pattern: &str, outside: &[char]) -> Glob {
         let mut chars = before_nul(pattern).chars().peekable();
         let mut steps = vec![];
         while let Some(c) = chars.next() {
             steps.push(match c {
                 '*' => Step::Star,
                 '?' => Step::One,
-                '[' => set(&mut chars),
+                '[' => set(&mut chars, outside),
                 c => Step::Char(c),
             });
         }
@@ -141,11 +156,11 @@ impl Step {
     }
 }
 
-/// The set past a `[`: a `^` first puts it outside, a `]` first (after any
-/// `^`) is itself, and a `-` between a character and another, not `]`, is
-/// a range; a range's end starts no other.
-fn set(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> Step {
-    let outside = chars.next_if_eq(&'^').is_some();
+/// The set past a `[`: one of `outside` first puts it outside, a `]`
+/// first (after that) is itself, and a `-` between a character and
+/// another, not `]`, is a range; a range's end starts no other.
+fn set(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>, outside: &[char]) -> Step {
+    let outside = chars.next_if(|c| outside.contains(c)).is_some();
     let mut ranges = vec![];
     if chars.next_if_eq(&']').is_some() {
         ranges.push((']', ']'));
@@ -166,6 +181,35 @@ fn set(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) -> Step {
         }
     }
     Step::Open
+}
+
+/// A pattern `Glob::unix` reads, spelled as SQLite's GLOB reads it alike:
+/// each set opened by `[!` opened by `[^`.
+pub fn sqlite(pattern: &str) -> std::borrow::Cow<'_, str> {
+    if !pattern.contains("[!") {
+        return pattern.into();
+    }
+    let mut out = String::with_capacity(pattern.len());
+    let mut chars = pattern.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c != '[' {
+            continue;
+        }
+        // a set, read as `set` reads it: what puts it outside, a `]` then
+        // a member, and members up to the `]` closing it
+        if chars.next_if(|&c| c == '!' || c == '^').is_some() {
+            out.push('^');
+        }
+        out.extend(chars.next_if_eq(&']'));
+        for c in chars.by_ref() {
+            out.push(c);
+            if c == ']' {
+                break;
+            }
+        }
+    }
+    out.into()
 }
 
 /// The character at byte `at` of the text, and the byte past it.
@@ -219,6 +263,29 @@ mod tests {
     }
 
     #[test]
+    fn a_bang_puts_a_set_outside_as_unix_reads_it() {
+        let unix = |p: &str, t: &str| Glob::unix(p).matches(t);
+        assert!(unix("AB0[!1]", "AB02") && !unix("AB0[!1]", "AB01"));
+        assert!(unix("AB0[!1]", "AB0!"));
+        // SQLite's reading: a set holding `!`
+        assert!(Glob::parse("AB0[!1]").matches("AB01") && Glob::parse("[!1]").matches("!"));
+        // after the `!`, a `]` is a member; a `!` later is itself
+        assert!(!unix("[!]]", "]") && unix("[!]]", "a"));
+        assert!(unix("[]!]", "!") && unix("[a!]", "!") && unix("[[!]", "!"));
+        assert!(unix("[!a-c]", "d") && !unix("[!a-c]", "b") && !unix("[!", ""));
+    }
+
+    #[test]
+    fn a_unix_pattern_is_spelled_for_sqlite_alike() {
+        assert_eq!(super::sqlite("AB0[!1]"), "AB0[^1]");
+        assert_eq!(super::sqlite("[!]!]x[!!]"), "[^]!]x[^!]");
+        // a `!` not first in a set, or past one, is kept
+        assert_eq!(super::sqlite("[]!]![[!]"), "[]!]![[!]");
+        assert_eq!(super::sqlite("[^!]"), "[^!]");
+        assert_eq!(super::sqlite("a!b"), "a!b");
+    }
+
+    #[test]
     fn stars_take_bounded_work() {
         let pattern = "*a".repeat(5_000) + "b";
         assert!(!Glob::parse(&pattern).matches(&"a".repeat(6_000)));
@@ -267,6 +334,7 @@ mod tests {
             '[' as u32,
             ']' as u32,
             '^' as u32,
+            '!' as u32,
             '-' as u32,
             'a' as u32,
             'b' as u32,
@@ -295,6 +363,12 @@ mod tests {
                 glob.matches(&label),
                 strglob(&pattern, &label),
                 "{pattern:?} against {label:?}"
+            );
+            // the Unix reading, as SQLite reads its spelling
+            assert_eq!(
+                Glob::unix(&pattern).matches(&label),
+                strglob(&super::sqlite(&pattern), &label),
+                "{pattern:?} read as Unix reads it against {label:?}"
             );
         }
     }
@@ -326,19 +400,24 @@ mod tests {
             // a pattern of up to 16 steps, a text it matches, and where in
             // that text each set's character is, with the set's ranges
             let (mut pattern, mut witness, mut sets) = (String::new(), vec![], vec![]);
+            // the pattern as Unix reads it, a set outside by `!` or `^`
+            let mut unix = String::new();
             for _ in 0..=draw.below(16) {
                 match draw.below(10) {
                     0..=3 => {
                         let c = draw.pick(LITERALS);
                         pattern.push(c);
+                        unix.push(c);
                         witness.push(c);
                     }
                     4 => {
                         pattern.push('?');
+                        unix.push('?');
                         witness.push(draw.pick(CHARS));
                     }
                     5 | 6 => {
                         pattern.push('*');
+                        unix.push('*');
                         for _ in 0..draw.below(3) {
                             witness.push(draw.pick(CHARS));
                         }
@@ -346,6 +425,7 @@ mod tests {
                     _ => {
                         let outside = draw.below(3) == 0;
                         let (mut members, mut ranges) = (vec![], vec![]);
+                        let from = pattern.len();
                         pattern.push('[');
                         if outside {
                             pattern.push('^');
@@ -371,6 +451,11 @@ mod tests {
                             members.push(('-', '-'));
                         }
                         pattern.push(']');
+                        let set = &pattern[from..];
+                        match outside && draw.below(2) == 0 {
+                            true => unix.push_str(&set.replacen("[^", "[!", 1)),
+                            false => unix.push_str(set),
+                        }
                         let held = |c: char| members.iter().any(|&(lo, hi)| lo <= c && c <= hi);
                         let c = if outside {
                             let others: Vec<char> =
@@ -414,10 +499,12 @@ mod tests {
                 }
             }
             let glob = Glob::parse(&pattern);
+            let unixed = Glob::unix(&unix);
             for (i, text) in texts.iter().enumerate() {
                 let text: String = text.iter().collect();
                 let sqlite = strglob(&pattern, &text);
                 assert_eq!(glob.matches(&text), sqlite, "{pattern:?} against {text:?}");
+                assert_eq!(unixed.matches(&text), sqlite, "{unix:?} against {text:?}");
                 assert!(i > 0 || sqlite, "{text:?} was built to match {pattern:?}");
                 (cases, matched) = (cases + 1, matched + usize::from(sqlite));
             }

@@ -264,6 +264,17 @@ class TestMerged:
 
         _assert_refused([coded(0, 1), coded(10, 3)], CoordMergeError)
 
+    @COLLIDING
+    @pytest.mark.parametrize("name", ["channel_units", "distance_units"])
+    def test_attrs_named_for_a_coordinates_units(self, name):
+        """Held differently, refused when combined or planned, as dascore's
+        frame leaves out those of coordinates its rows hold.
+        """
+        patches = [_trace(0, 10, **{name: "a"}), _trace(10, 10, **{name: "b"})]
+        refused = AttributeMergeError if name == "channel_units" else CoordMergeError
+        _assert_refused(patches, refused)
+        _assert_merged([_trace(0, 10, **{name: "a"}), _trace(10, 10, **{name: "a"})])
+
     def test_a_patch_given_twice_is_one_member(self):
         """A spool holds a patch given twice once, as dascore's does."""
         patch = _trace(0, 10)
@@ -525,13 +536,4 @@ class TestDeviations:
         patches = [_trace(0, 10, history=("a",)), _trace(10, 10, history=("b",))]
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            _rust(patches)
-
-    @COLLIDING
-    def test_an_attr_named_for_a_coordinates_units_is_planned_with(self):
-        """`channel_units` held differently is refused when planning."""
-        patches = [_trace(0, 10, channel_units="a"), _trace(10, 10, channel_units="b")]
-        with pytest.raises(AttributeMergeError):
-            _python(patches)
-        with pytest.raises(CoordMergeError, match="channel_units holds conflicting"):
             _rust(patches)

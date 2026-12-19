@@ -278,12 +278,6 @@ Members whose histories differ merge with the first's history, as in dascore, wh
 
 Test: `tests/rust_api/test_merge.py::TestDeviations::test_differing_histories_merge_without_a_warning`.
 
-### An attr named for a coordinate's units is planned with
-
-An attr named `<coord>_units` for a coordinate other than time and distance, which dasrust's Python spool frames leave out of the rows they plan with, is in the rows the Rust API plans with. Members holding it differently are refused with `CoordMergeError` when planning, where dascore refuses them with `AttributeMergeError` when it combines their attrs.
-
-Test: `tests/rust_api/test_merge.py::TestDeviations::test_an_attr_named_for_a_coordinates_units_is_planned_with`.
-
 ## Errors and warnings
 
 ### Incidental exceptions match by class of failure

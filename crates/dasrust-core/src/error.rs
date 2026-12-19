@@ -24,6 +24,7 @@ pub enum Kind {
     /// Attrs a merge finds in conflict (`AttributeMergeError`).
     AttributeMerge,
     PatchBroadcast,
+    PatchCoordinate,
     Patch,
     /// A patch, or what it holds, that is not there to read.
     MissingPatch,
@@ -32,6 +33,7 @@ pub enum Kind {
     /// (`chunk_plan._NoOutputError`, a `ChunkError`).
     NoOutput,
     Unit,
+    FilterValue,
     InvalidSpoolQuery,
     /// A spool asked what only another kind does: `update` of one made
     /// from another (`InvalidSpoolError`).

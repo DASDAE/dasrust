@@ -40,11 +40,21 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_nanos() as i64)
 }
 
+/// Whether an index's metadata say its files were scanned under the decode
+/// `dir` reads with.
+pub fn same_decode(dir: &Directory, meta: &Metadata) -> bool {
+    recorded(meta, &dir.decode)
+}
+
+/// Whether an index's metadata record `decode`.
+fn recorded(meta: &Metadata, (snap, shift): &(String, f64)) -> bool {
+    meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift)
+}
+
 /// Where an index stands for a host that reads its files under `decode`,
 /// by its metadata `meta` alone, and whether it records that decode.
 pub fn standing_of(meta: &Metadata, decode: &(String, f64), native_only: bool) -> (Standing, bool) {
-    let (snap, shift) = decode;
-    let same = meta.snap.as_deref() == Some(snap.as_str()) && meta.max_shift == Some(*shift);
+    let same = recorded(meta, decode);
     let (marker, native) = (meta.last_indexed_ns, meta.native_indexed_ns);
     // a native-only host's first update is its own, which a full host's
     // first scans again whole

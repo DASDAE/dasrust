@@ -2,9 +2,10 @@
 //! scipy's `sosfilt` runs it (`Patch.pass_filter`), and forward and back
 //! from scipy's start states over scipy's odd extension, as its
 //! `sosfiltfilt` does. The sections and the start states are designed in
-//! Python, by scipy, where dascore designs them; the engine runs the
-//! recurrence only, each operation in scipy's order, so the results are
-//! scipy's bit for bit. Float32 data run through float64 sections as scipy
+//! Python, by scipy, where dascore designs them, and by `design` where
+//! there is no Python; the engine runs the recurrence, each operation in
+//! scipy's order, so the results of the same sections are scipy's bit for
+//! bit. Float32 data run through float64 sections as scipy
 //! runs them: extended in float32, filtered in float64, the result cast
 //! back to float32 as dascore casts it.
 //!
@@ -15,6 +16,7 @@
 
 use ndarray::{ArrayD, ArrayView1, ArrayViewD, ArrayViewMut1, ArrayViewMutD, Axis};
 
+use super::design::steady;
 use super::lanes::{Sample, in_blocks, laid};
 use super::ops::finite;
 
@@ -39,7 +41,31 @@ pub struct Sections {
 /// Each section's two states, a lane's beside each other lane's.
 type States<T> = Vec<[[T; LANES]; 2]>;
 
+/// The samples of odd extension at each end `sosfiltfilt` runs sections
+/// over: three times their taps, two a section and one, less the
+/// second-order terms both sides lack.
+pub fn extension(sections: &[[f64; 5]]) -> usize {
+    let lacking = |k: usize| sections.iter().filter(|c| c[k] == 0.0).count();
+    3 * (2 * sections.len() + 1 - lacking(2).min(lacking(4)))
+}
+
 impl Sections {
+    /// Float64 sections run forward and back as `sosfiltfilt` runs them, or
+    /// once from rest as `sosfilt` does; None where a section has no steady
+    /// state to start from, as scipy refuses it.
+    pub fn new(coefficients: Vec<[f64; 5]>, zerophase: bool) -> Option<Sections> {
+        let (start, edge) = match zerophase {
+            true => (Some(steady(&coefficients)?), extension(&coefficients)),
+            false => (None, 0),
+        };
+        Some(Sections {
+            coefficients,
+            start,
+            edge,
+            single: false,
+        })
+    }
+
     /// Whether a lane of `n` samples is one these sections run on: forward
     /// and back, longer than its extension (scipy refuses others).
     pub fn fits(&self, n: usize) -> bool {
@@ -56,12 +82,22 @@ impl Sections {
     /// result (the other axes in order, the filtered one innermost); None
     /// where a lane is not finite (scipy's to run) or does not fit.
     pub fn filtered<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+        self.made(x, axis, false)
+    }
+
+    /// As `filtered`, whatever the lanes hold: a sample not finite is one to
+    /// the recurrence as it is to scipy's.
+    pub fn filtered_any<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize) -> Option<ArrayD<T>> {
+        self.made(x, axis, true)
+    }
+
+    fn made<T: Sample>(&self, x: &ArrayViewD<'_, T>, axis: usize, any: bool) -> Option<ArrayD<T>> {
         let axes: Vec<usize> = (0..x.ndim()).filter(|&a| a != axis).chain([axis]).collect();
         let mut out = laid(x.shape(), &axes);
         let ins: Vec<ArrayView1<'_, T>> = x.lanes(Axis(axis)).into_iter().collect();
         let mut outs: Vec<ArrayViewMut1<'_, T>> = out.lanes_mut(Axis(axis)).into_iter().collect();
         let fine = in_blocks(&mut outs, LANES, x.len(), |at, block| {
-            let Some(buffer) = self.run(&ins[at..at + block.len()]) else {
+            let Some(buffer) = self.run(&ins[at..at + block.len()], any) else {
                 return false;
             };
             buffer.scatter(self.reach(), block);
@@ -77,7 +113,7 @@ impl Sections {
         let mut lanes: Vec<ArrayViewMut1<'_, T>> = x.lanes_mut(Axis(axis)).into_iter().collect();
         in_blocks(&mut lanes, LANES, len, |_, block| {
             let views: Vec<ArrayView1<'_, T>> = block.iter().map(|l| l.view()).collect();
-            let Some(buffer) = self.run(&views) else {
+            let Some(buffer) = self.run(&views, false) else {
                 return false;
             };
             drop(views);
@@ -87,10 +123,11 @@ impl Sections {
     }
 
     /// A block of lanes filtered, in float64 where the sections are and
-    /// the data float32; None where a lane is not finite or does not fit,
-    /// or the sections do not run on the data.
-    fn run<T: Sample>(&self, lanes: &[ArrayView1<'_, T>]) -> Option<Buffer<T>> {
-        if !self.runs_on::<T>() {
+    /// the data float32; None where a lane is not finite (unless `any` may
+    /// be) or does not fit, or the sections do not run on the data.
+    fn run<T: Sample>(&self, lanes: &[ArrayView1<'_, T>], any: bool) -> Option<Buffer<T>> {
+        let runs = self.runs_on::<T>() && (any || lanes.iter().all(|lane| finite(*lane)));
+        if !runs {
             return None;
         }
         if !self.single && size_of::<T>() == 4 {
@@ -106,14 +143,14 @@ impl Sections {
 
     /// A block of lanes extended in their float `T` and filtered in `C`
     /// into `buffer`, their samples interleaved (a sample of each lane in
-    /// turn); false where a lane is not finite or does not fit.
+    /// turn); false where a lane does not fit.
     fn block<T: Sample, C: Sample>(
         &self,
         lanes: &[ArrayView1<'_, T>],
         buffer: &mut Vec<C>,
     ) -> bool {
         let n = lanes[0].len();
-        if !self.fits(n) || !lanes.iter().all(|lane| finite(*lane)) {
+        if !self.fits(n) {
             return false;
         }
         let edge = self.reach();
@@ -264,6 +301,28 @@ mod tests {
         };
         let out = filtered(&sections, vec![vec![1.0, 0.0, 0.0]; LANES + 3]);
         assert!(out.iter().all(|r| r == &[0.5, 0.125, 0.03125]));
+    }
+
+    #[test]
+    fn a_sample_not_finite_is_the_callers_to_allow() {
+        let sections = Sections::new(vec![[0.5, 0.0, 0.0, -0.25, 0.0]], false).unwrap();
+        let x = Array2::from_shape_vec((1, 4), vec![1.0, f64::NAN, 0.0, 0.0]).unwrap();
+        let x = x.into_dyn();
+        assert!(sections.filtered(&x.view(), 1).is_none());
+        let out = sections.filtered_any(&x.view(), 1).unwrap();
+        // nothing before the sample is touched, everything after it is
+        assert!(out[[0, 0]] == 0.5 && out.iter().skip(1).all(|y| y.is_nan()));
+    }
+
+    #[test]
+    fn sections_run_as_scipy_runs_them() {
+        // an odd order's first-order section has one tap less
+        let sections = vec![[0.1, 0.2, 0.1, -0.5, 0.2], [0.5, 0.5, 0.0, -0.3, 0.0]];
+        assert_eq!(extension(&sections), 12);
+        let back = Sections::new(sections.clone(), true).unwrap();
+        assert_eq!((back.edge, back.start.unwrap().len()), (12, 2));
+        assert_eq!(Sections::new(sections, false).unwrap().start, None);
+        assert_eq!(Sections::new(vec![[1.0, 0.0, 0.0, -1.0, 0.0]], true), None);
     }
 
     #[test]

@@ -10,6 +10,7 @@ Every notable change to DASRust: the Python package `dasrust` on PyPI, and the c
 - An index 0.0.1 wrote (version 3) is added to in place, as before, and its first update reads each file again, once, to record which reader read it. One that cannot be written is read as it stands, nothing added.
 - Over an index the Rust API built, `update(paths=...)` reads those paths alone, with no warning, and an update of a read-only archive with nothing changed succeeds, writing nothing.
 - An update of an index that cannot be written names it: `InvalidIndexError`, "Cannot write the index …/.dasrust_index.sqlite3: attempt to write a readonly database".
+- Fixed: a process whose `scan` or `scan_to_df` raised while its progress bar was showing no longer hangs at exit (#19).
 
 ### Rust API
 

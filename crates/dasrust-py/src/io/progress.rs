@@ -1,8 +1,48 @@
 //! A delegated scanner advances the update's existing bar per candidate,
-//! including files it skips and files containing several patches.
+//! including files it skips and files containing several patches. A scan
+//! that is dascore's whole draws its own bar, stopped here where it raises.
 
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyIterator};
+
+/// `scan` run, the bar it draws stopped where it raises: dascore 1.0.0b1's
+/// leaves its tracker suspended in the frame that raised, whose display's
+/// threads can then hang the interpreter's exit (DASDAE/dascore#1836).
+pub fn stopped<T>(py: Python<'_>, scan: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    let out = scan();
+    // a reader's own scan may raise the cause of the error here; causes are
+    // followed 32 deep, as ones set by hand may loop
+    let mut error = out.as_ref().err().map(|e| e.clone_ref(py));
+    for _ in 0..32 {
+        let Some(raised) = error else { break };
+        if let Err(unstopped) = clear_scans(py, &raised) {
+            unstopped.write_unraisable(py, None);
+        }
+        error = raised.cause(py);
+    }
+    out
+}
+
+/// Clear the frames of the ended scans an error's traceback passed through,
+/// which drops their trackers; Python reports an error of closing one as
+/// ignored. An error raised again keeps the frames of scans it met before,
+/// and one still running refuses to be cleared.
+fn clear_scans(py: Python<'_>, error: &PyErr) -> PyResult<()> {
+    let mut at = error.traceback(py).map(Bound::into_any);
+    while let Some(trace) = at {
+        let frame = trace.getattr("tb_frame")?;
+        let name = frame.getattr("f_code")?.getattr("co_name")?;
+        if name.eq("_iter_scan_steps")? {
+            match frame.call_method0("clear") {
+                Err(e) if !e.is_instance_of::<PyRuntimeError>(py) => return Err(e),
+                _ => (),
+            }
+        }
+        at = Some(trace.getattr("tb_next")?).filter(|next| !next.is_none());
+    }
+    Ok(())
+}
 
 /// A private Rich instance forwards tracking without starting another display.
 pub fn proxy<'py>(steps: &Bound<'py, PyIterator>) -> PyResult<Bound<'py, PyAny>> {

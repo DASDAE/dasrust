@@ -81,6 +81,22 @@ pub fn quantity(magnitude: Num, units: &str) -> String {
     }
 }
 
+/// dascore's `get_quantity_str` of a quantity: its units alone where its
+/// number is one.
+pub fn stated(magnitude: Num, units: &Terms<Unit>) -> Option<String> {
+    if magnitude.same(Int(1)) {
+        return spelled(units);
+    }
+    if units.0.iter().any(|&(_, e)| rounded(e)) {
+        return Some(format!(
+            "{} {}",
+            Float(magnitude.float()).repr(),
+            exact(units)?
+        ));
+    }
+    Some(quantity(magnitude, &pint_str(units)?))
+}
+
 /// Terms with exponents as pint writes them: the positive powers, then
 /// each negative one divided out.
 fn layout<'a>(items: impl Iterator<Item = (&'a str, Num)>) -> Option<String> {

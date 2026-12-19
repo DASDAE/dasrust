@@ -86,10 +86,22 @@ pub fn lane<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
     }
 }
 
-/// numpy's mean of a lane of floats: its sum over its count, divided in
-/// float64 and rounded back (`_divide_by_count`).
+/// numpy's mean of the samples of a lane but NaN (`nanmean`): their sum
+/// over their count; NaN where it holds none.
 pub fn mean<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
-    T::narrow(self::lane(lane, order).wide() / lane.len() as f64)
+    averaged(self::lane(lane, order), lane, order, |x| x)
+}
+
+/// `total`, the sum of `f` of each sample of a lane, over their count,
+/// divided in float64 and rounded back (`_divide_by_count`). A sum of NaN
+/// is made again without the samples that are: every lane pays for one sum,
+/// and only a lane with a sample missing for a second.
+fn averaged<T: Sample>(total: T, lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) -> T) -> T {
+    if !total.is_nan() {
+        return T::narrow(total.wide() / lane.len() as f64);
+    }
+    let count = lane.iter().filter(|x| !x.is_nan()).count();
+    T::narrow(valid_of(lane, order, f).wide() / count as f64)
 }
 
 /// numpy's sum of `f` of each sample but NaN (`nansum`), which adds nothing.
@@ -98,21 +110,13 @@ pub fn valid_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) 
     lane_of(lane, order, or_zero)
 }
 
-/// The mean and the population standard deviation of a lane's samples but
-/// NaN (`nanmean`, `nanstd`); NaN where it holds none.
-pub fn valid_moments<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> (T, T) {
-    let count = lane.iter().filter(|x| !x.is_nan()).count() as f64;
-    let m = T::narrow(valid_of(lane, order, |x| x).wide() / count);
-    let squares = valid_of(lane, order, |x| (x - m) * (x - m));
-    (m, T::narrow(squares.wide() / count).sqrt())
-}
-
-/// numpy's population standard deviation of a lane (`nanvar`, ddof 0):
-/// the squared deviations from the mean summed as the lane is.
+/// numpy's population standard deviation of the samples of a lane but NaN
+/// (`nanvar`, ddof 0): the squared deviations from the mean summed as the
+/// lane is.
 pub fn std<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
     let m = mean(lane, order);
-    let squares = lane_of(lane, order, |x| (x - m) * (x - m));
-    T::narrow(squares.wide() / lane.len() as f64).sqrt()
+    let square = |x| (x - m) * (x - m);
+    averaged(lane_of(lane, order, square), lane, order, square).sqrt()
 }
 
 #[cfg(test)]
@@ -132,10 +136,15 @@ mod tests {
     #[test]
     fn missing_samples_are_left_out() {
         let x = ndarray::arr1(&[1.0, f64::NAN, 3.0]);
-        let (mean, std) = valid_moments(x.view(), Order::Pairwise);
-        assert_eq!((mean, std), (2.0, 1.0));
+        for order in [Order::Pairwise, Order::InOrder] {
+            assert_eq!((mean(x.view(), order), std(x.view(), order)), (2.0, 1.0));
+        }
         let none = ndarray::arr1(&[f64::NAN]);
-        assert!(valid_moments(none.view(), Order::InOrder).0.is_nan());
+        assert!(mean(none.view(), Order::InOrder).is_nan());
+        assert!(std(none.view(), Order::InOrder).is_nan());
+        // infinities of both signs sum to NaN, and none of them is missing
+        let both = ndarray::arr1(&[f64::INFINITY, 1.0, f64::NEG_INFINITY]);
+        assert!(mean(both.view(), Order::Pairwise).is_nan());
     }
 
     #[test]

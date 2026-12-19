@@ -68,11 +68,12 @@ impl Integrate {
 
 impl Patch {
     /// The first derivative along a dimension, or along several in turn
-    /// (`Patch.differentiate`): central differences by the labels' spacing, even or not, and second-order
-    /// one-sided ones at the ends. dascore's other orders of accuracy,
-    /// which findiff makes, are not offered. The data units are divided by
-    /// the dimensions', and `data_type` names the derivative where dascore
-    /// has a name for it.
+    /// (`Patch.differentiate`): central differences by the labels' spacing,
+    /// even or not, and second-order one-sided ones at the ends. dascore's
+    /// other orders of accuracy, which findiff makes, are not offered. The
+    /// data units are divided by the dimensions', and `data_type` names the
+    /// derivative where dascore has a name for it. Data units of an offset
+    /// or a logarithm (`°C`, `dB`) are refused as `Error::NeedsDascore`.
     ///
     /// ```
     /// # use dasrust::{Attrs, Data, Ratio, exact_time, manager};
@@ -135,12 +136,14 @@ impl Patch {
     }
 
     /// The integral along a dimension, or along several in turn, by the
-    /// trapezoidal rule (`Patch.integrate`): up to each sample, or a definite one, which
-    /// leaves the dimension one sample at the mean of its labels, their
-    /// extremes kept as `pre_integrate_{dim}_min` and `_max`. A NaN is a
-    /// missing sample: what lies beside it adds nothing, and it stays NaN.
-    /// The data units are multiplied by the dimensions', and `data_type`
-    /// names the integral where dascore has a name for it.
+    /// trapezoidal rule (`Patch.integrate`): up to each sample, or a
+    /// definite one, which leaves the dimension one sample at the mean of
+    /// its labels, their extremes kept as `pre_integrate_{dim}_min` and
+    /// `_max`. A NaN is a missing sample: what lies beside it adds nothing,
+    /// and it stays NaN. The data units are multiplied by the dimensions',
+    /// and `data_type` names the integral where dascore has a name for it.
+    /// Data units of an offset or a logarithm (`°C`, `dB`) are refused as
+    /// `Error::NeedsDascore`.
     pub fn integrate(&self, dims: impl Into<Dims>, options: &Integrate) -> Result<Patch> {
         let dims = dims.into();
         let axes = self.axes(&dims, "integrate")?;
@@ -229,7 +232,7 @@ fn calculated_type(kind: &str, dim: &str, derivative: bool) -> Option<String> {
 /// stored in the data's float once all are.
 fn integrated(data: &Data, axes: &[Along1], definite: bool) -> Result<Data> {
     fn run<T: Sample>(x: ArrayD<T>, axes: &[Along1], definite: bool) -> ArrayD<T> {
-        let skip = x.iter().any(|v| v.is_nan());
+        let skip = missing::any_nan(&x.view());
         axes.iter().fold(x, |x, along| {
             let each: Vec<f64>;
             let gaps = match &along.spaced {

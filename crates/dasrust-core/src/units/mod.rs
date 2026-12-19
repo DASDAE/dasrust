@@ -147,26 +147,20 @@ pub fn times(number: Num, text: &str, reads: &mut Reads) -> Option<(Num, String)
 }
 
 /// Units times, or over, the product of others, spelled as dascore spells
-/// them; None where the core leaves any to pint, or the product has a
-/// number other than one.
+/// them, a number before them kept; None where the core leaves any to pint.
 pub fn joined(text: &str, over: bool, others: &[&str], reads: &mut Reads) -> Option<String> {
-    let mut held = tree::evaluate(&lex::tokens(text)?, reads)?;
+    let held = tree::evaluate(&lex::tokens(text)?, reads)?;
+    let (mut number, mut units) = (Int(1), Terms::default());
     for other in others {
         let other = tree::evaluate(&lex::tokens(other)?, reads)?;
-        let (number, units) = match over {
-            false => (
-                held.magnitude.mul(other.magnitude),
-                held.units.mul(&other.units),
-            ),
-            true => (
-                held.magnitude.div(other.magnitude),
-                held.units.div(&other.units),
-            ),
-        };
-        (held.magnitude, held.units) = (number?, units?);
+        number = other.magnitude.mul(number)?;
+        units = other.units.mul(&units)?;
     }
-    let shown = print::spelled(&held.units)?;
-    held.magnitude.same(Int(1)).then_some(shown)
+    let (number, units) = match over {
+        false => (held.magnitude.mul(number)?, held.units.mul(&units)?),
+        true => (held.magnitude.div(number)?, held.units.div(&units)?),
+    };
+    print::stated(number, &units)
 }
 
 /// dascore's `units_match` of two unit strings, None or "" for no units.
@@ -248,7 +242,14 @@ mod tests {
         assert_eq!(joined("m/s", true, &["s"]).unwrap(), "m / s ** 2");
         assert_eq!(joined("m/s", false, &["s", "km"]).unwrap(), "km * m");
         assert_eq!(joined("m", true, &["m"]).unwrap(), "dimensionless");
-        assert_eq!(joined("10 m", true, &["m"]), None);
+        // a number is a float once divided by, as in Python
+        assert_eq!(joined("10 m", false, &["s"]).unwrap(), "10 m * s");
+        assert_eq!(joined("10 m", true, &["m"]).unwrap(), "10.0");
+        assert_eq!(joined("10 m", true, &["m", "s"]).unwrap(), "10.0 / s");
+        let segy = joined("11600 nm/m/s", false, &["s"]);
+        assert_eq!(segy.unwrap(), "11600.0 nm / m");
+        let long = joined("10 m**0.33333333333", false, &["s"]);
+        assert_eq!(long.unwrap(), "10.0 m ** 0.33333333333 * s");
         assert_eq!(joined("degC", false, &["m"]), None);
     }
 

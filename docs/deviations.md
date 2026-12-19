@@ -364,9 +364,9 @@ Test: `tests/rust_api/test_process.py::TestTaper::test_shuffled_labels`.
 
 ### Processing leaves some data and units to dascore
 
-`Data` of complex numbers, times and text is refused (`Kind::Type`): dascore filters complex data. A limit in units the units core leaves to pint, such as `degC`, is refused as `Error::NeedsDascore`.
+`Data` of complex numbers, times and text is refused (`Kind::Type`): dascore filters complex data. A limit in units the units core leaves to pint, those of an offset or a logarithm such as `°C` and `dB`, is refused as `Error::NeedsDascore`, and so are `differentiate` and `integrate` of data in them.
 
-Test: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`.
+Tests: `crates/dasrust/src/process/filter.rs`, `what_is_not_filtered_is_refused`; `tests/rust_api/test_process.py::TestCalculus::test_units_left_to_pint`.
 
 ## Errors and warnings
 

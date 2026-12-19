@@ -170,10 +170,12 @@ impl Dense {
 
     /// The bytes of a C-contiguous array, in order; None for any other.
     pub fn bytes(&self) -> Option<&[u8]> {
-        let len = self.size() * self.itemsize;
+        // a broadcast's count of bytes may pass a usize; a contiguous
+        // array's lie in its buffer
         if !self.is_c_contiguous() {
             return None;
         }
+        let len = self.size().checked_mul(self.itemsize)?;
         if len == 0 {
             return Some(&[]);
         }
@@ -361,6 +363,9 @@ mod tests {
         let broadcast = Dense::viewing(one, 0, vec![many], vec![0], 8).unwrap();
         assert_eq!(broadcast.size(), many);
         assert!(!addressable(&[many, 8], &[0, 0], 8));
+        // its bytes, 2^64 of them, are not laid end to end
+        assert!(broadcast.bytes().is_none());
+        assert!(broadcast.values::<f64>().is_none());
     }
 
     #[test]

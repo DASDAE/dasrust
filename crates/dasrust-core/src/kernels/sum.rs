@@ -115,7 +115,7 @@ pub fn valid_of<T: Sample>(lane: ArrayView1<'_, T>, order: Order, f: impl Fn(T) 
 /// lane is.
 pub fn std<T: Sample>(lane: ArrayView1<'_, T>, order: Order) -> T {
     let m = mean(lane, order);
-    let square = |x| (x - m) * (x - m);
+    let square = |x: T| (x - m) * (x - m);
     averaged(lane_of(lane, order, square), lane, order, square).sqrt()
 }
 

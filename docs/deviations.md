@@ -256,7 +256,9 @@ Where the Rust API matches text, a string is a Unix-style glob pattern, one with
 - A set's or a list's items are text, not patterns: `station=["AB*"]` keeps no channel of a patch there, and `["AB01", "CD*"]` keeps only `AB01`'s; on a spool's attrs, `station={"AB01", "CD*"}` selects only `AB01`.
 - `[!...]` is a set holding `!`, where the Rust API reads it as one character outside the set, as `[^...]` reads in both: `AB0[!1]` matches `AB01` there and `AB02` here.
 
-Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`.
+A list of text with no `*`, `?` or `[` means the same in both, and a selection by it derives dascore's id. A list holding a pattern does not, so its id is derived from its items under a tag of its own (`{"$glob": [...]}`, a key dascore's ids give no value): `["A*"]` and the literal `Query::Equal("A*")`, which dascore's `["A*"]` is, take different labels and derive different ids.
+
+Tests: `tests/rust_api/test_patch.py::TestDeviations::test_text_follows_one_glob_rule`, `tests/rust_api/test_spool.py::TestDeviations::test_attr_text_follows_one_glob_rule`, and `crates/dasrust/src/patch.rs::tests::a_literal_and_a_pattern_derive_their_own_ids`.
 
 ### A spool selects its text coordinates by text
 

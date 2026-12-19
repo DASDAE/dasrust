@@ -687,6 +687,39 @@ mod tests {
     }
 
     #[test]
+    fn a_literal_and_a_pattern_derive_their_own_ids() {
+        // labels a literal and a pattern each gather, the pattern one more
+        let coords = manager(
+            &["channel", "time"],
+            vec![
+                ("channel", None, range(0i64, 1, 4, None).unwrap()),
+                ("time", None, exact_time(0, Ratio::from(1), 1).unwrap()),
+                (
+                    "station",
+                    Some("channel"),
+                    labels(&["A*", "B", "A*", "AB"]).unwrap(),
+                ),
+            ],
+        );
+        let data = Data::from_vec(vec![0f32, 1.0, 2.0, 3.0], vec![4, 1]).unwrap();
+        let attrs = [("data_id", "base")].into_iter().collect();
+        let patch = Patch::new(data, coords.unwrap(), attrs).unwrap();
+        let id = |query: Query| {
+            let out = patch.select(&[("station", query)]).unwrap();
+            (values(&out), data_id(&out).cloned())
+        };
+        let (literal, pattern) = (
+            id(Query::Equal("A*".into())),
+            id(Query::In(vec!["A*".into()])),
+        );
+        assert_eq!(
+            (literal.0, pattern.0),
+            (vec![0.0, 2.0], vec![0.0, 2.0, 3.0])
+        );
+        assert_ne!(literal.1, pattern.1);
+    }
+
+    #[test]
     fn the_datas_units_are_held_as_dascore_spells_them() {
         let units = |given: &str| {
             let out = identified().update_attrs([("data_units", given)]).unwrap();

@@ -1,8 +1,8 @@
 //! DASDAE (`DASDAEV1.get_version`).
 
 use super::py::{text_is, unbyte};
-use super::root;
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, root};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::File;
 
 pub fn detect(file: &File) -> D<Answer> {

@@ -2,7 +2,20 @@
 //! itself, and the reader the lazy fill asks for stored members of them.
 
 pub mod found;
+#[cfg(feature = "hdf5")]
 pub mod hdf5;
+/// A build without the `hdf5` feature has no HDF5 formats' kernels.
+#[cfg(not(feature = "hdf5"))]
+mod hdf5 {
+    use super::Kernel;
+    use super::found::Constant;
+
+    pub const KERNELS: &[&dyn Kernel] = &[];
+
+    pub fn constants() -> std::iter::Empty<&'static (&'static str, Constant)> {
+        std::iter::empty()
+    }
+}
 pub mod mseed;
 pub mod sac;
 pub mod segy;

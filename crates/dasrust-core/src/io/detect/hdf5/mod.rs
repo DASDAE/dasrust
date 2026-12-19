@@ -25,8 +25,12 @@ mod uptech;
 
 use std::sync::Arc;
 
-use super::{Answer, D, Detector, ask};
+use super::{Answer, D, Detector};
 use crate::io::h5::{File, Obj};
+
+fn ask<T>(why: impl Into<String>) -> D<T> {
+    Err(Answer::Ask(why.into()))
+}
 
 impl Detector {
     /// The answer of an HDF5 format's detector for an HDF5 file.

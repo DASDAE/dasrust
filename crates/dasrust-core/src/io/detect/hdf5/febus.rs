@@ -5,8 +5,8 @@
 use std::collections::BTreeSet;
 
 use super::py::{str_unbyte, unbyte, unpack};
-use super::{claim, found, get, has_all, members, root, root_members};
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, claim, found, get, has_all, members, root, root_members};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 
 const SOURCE_ATTRS: [&str; 4] = ["AmpliPower", "Hostname", "WholeExtent", "SamplingRate"];

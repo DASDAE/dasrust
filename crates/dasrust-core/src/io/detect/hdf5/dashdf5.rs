@@ -1,7 +1,7 @@
 //! DAS-HDF5 (`dascore.io.dashdf5.utils._get_cf_version_str`).
 
-use super::{claim_text, root, root_members};
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, claim_text, root, root_members};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 
 pub const GROUPS: [&str; 7] = ["channel", "das", "t", "trace", "x", "y", "z"];

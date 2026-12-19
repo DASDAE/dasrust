@@ -2,8 +2,8 @@
 //! schema's attributes, version 1 and a differential format.
 
 use super::py::{parse_float, unpack};
-use super::{claim, get, has_all, rank};
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, claim, get, has_all, rank};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 use crate::values::Num;
 

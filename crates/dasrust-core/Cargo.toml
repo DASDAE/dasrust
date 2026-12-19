@@ -45,16 +45,19 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 # Every feature is on by default; `--no-default-features` leaves the data
 # model, and each feature adds its part. docs/design/features.md lists them.
 [features]
-default = ["index", "kernels", "readers", "parallel"]
+default = ["index", "kernels", "readers", "hdf5", "parallel"]
 # The index of a directory's patches, in SQLite, and SQLite's GLOB, which
 # string coordinates and the catalog's attr selections match by.
 index = ["dep:rusqlite"]
 # The compute kernels, and the lazy fill, which runs them: the recipes
 # themselves need neither.
 kernels = ["dep:ndarray", "dep:realfft", "dep:rustfft"]
-# The native readers: the formats' detectors and kernels, and HDF5 read
-# without the C library. They fill through the lazy fill.
-readers = ["kernels", "dep:flate2", "dep:hdf5-reader", "dep:libmseed"]
+# The native readers: the formats' detectors and kernels, which fill
+# through the lazy fill. Without `hdf5`, these are the formats read as bytes.
+readers = ["kernels", "dep:libmseed"]
+# HDF5 read without the C library, and the HDF5 formats' detectors and
+# kernels on it.
+hdf5 = ["readers", "dep:flate2", "dep:hdf5-reader"]
 # The pool's threads, on rayon. Without it, or on wasm, which has no
 # threads, the pool is the calling thread, with the same results; a wasm
 # build leaves it off so as not to build rayon.

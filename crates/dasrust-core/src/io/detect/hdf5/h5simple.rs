@@ -1,8 +1,8 @@
 //! H5Simple (`dascore.io.h5simple.utils._is_h5simple`, and not an XDAS file).
 
 use super::py::{text_is, unpack};
-use super::{claim, root, root_members};
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, claim, root, root_members};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 
 pub const DATA: [&str; 2] = ["data", "raw"];

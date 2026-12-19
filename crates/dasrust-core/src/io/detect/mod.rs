@@ -6,6 +6,7 @@
 //! HDF5 format's detector says no to a file h5py cannot open.
 
 mod binary;
+#[cfg(feature = "hdf5")]
 pub mod hdf5;
 mod sac;
 pub mod steps;
@@ -22,10 +23,6 @@ pub enum Answer {
 
 /// A detector's work: its answer as an error short-circuits the rest.
 type D<T> = Result<T, Answer>;
-
-fn ask<T>(why: impl Into<String>) -> D<T> {
-    Err(Answer::Ask(why.into()))
-}
 
 /// The detectors, one per dascore `get_version` (with its `_version_check`
 /// where a class states one).
@@ -129,5 +126,14 @@ impl Detector {
             self,
             Detector::Mseed | Detector::Sac | Detector::Segy | Detector::Tdms
         )
+    }
+}
+
+/// A build without the `hdf5` feature opens no file as HDF5, so no HDF5
+/// format's detector is asked of one.
+#[cfg(not(feature = "hdf5"))]
+impl Detector {
+    fn answer_hdf5(self, _file: &File, _version: &str) -> D<Answer> {
+        Ok(Answer::No)
     }
 }

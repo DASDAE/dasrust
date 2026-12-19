@@ -2,8 +2,8 @@
 //! `das_type = "aragon"` with a `strain` variable, then judged as NETCDF_CF
 //! version 0 judges a file.
 
-use super::{get, netcdf, root};
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, get, netcdf, root};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 
 pub fn detect(file: &File) -> D<Answer> {

@@ -1,8 +1,8 @@
 //! GDR (`dascore.io.gdr.utils_das._get_version`): the metadata and raw
 //! data standards the file states, looked up as a pair of text.
 
-use super::{found, matches_structure};
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, found, matches_structure};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 
 pub const STRUCTURE: [&str; 5] = [

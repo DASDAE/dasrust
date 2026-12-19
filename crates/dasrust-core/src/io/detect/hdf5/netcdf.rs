@@ -1,8 +1,8 @@
 //! netCDF-4: NETCDF_CF 1.8 (`_takes_cf`), and XDAS and NETCDF_CF 0, which
 //! claim only a file netCDF wrote. Their variables are Python's to parse.
 
-use super::root;
-use crate::io::detect::{Answer, D, ask};
+use super::{ask, root};
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{File, Value};
 
 /// XDAS and NETCDF_CF 0: a file netCDF wrote is asked, any other is not one.

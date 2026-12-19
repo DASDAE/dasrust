@@ -171,7 +171,8 @@ impl File {
     /// does not resolve it as h5py would.
     pub fn obj(&self, path: &str) -> Result<Option<Arc<Obj>>> {
         let path = normalize(path)?;
-        if let Some(found) = locked(&self.objs).get(&path) {
+        let objs = &self.structure()?.objs;
+        if let Some(found) = locked(objs).get(&path) {
             return Ok(Some(found.clone()));
         }
         let made = if path == "/" {
@@ -198,8 +199,7 @@ impl File {
             }
         };
         let made = Arc::new(made);
-        let mut objs = locked(&self.objs);
-        Ok(Some(objs.entry(path).or_insert(made).clone()))
+        Ok(Some(locked(objs).entry(path).or_insert(made).clone()))
     }
 
     /// The root group.

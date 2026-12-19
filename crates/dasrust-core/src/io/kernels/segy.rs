@@ -816,6 +816,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "hdf5")]
     #[test]
     fn an_hdf5_signature_precedes_plausible_trace_header_bytes() {
         let dir = crate::tempdir::Dir::new("segy-signature");

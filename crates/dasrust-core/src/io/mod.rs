@@ -6,6 +6,7 @@ pub mod bytes;
 pub mod decline;
 pub mod detect;
 pub mod file;
+#[cfg(feature = "hdf5")]
 pub mod h5;
 pub mod kernels;
 #[cfg(test)]

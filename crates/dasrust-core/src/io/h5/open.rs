@@ -1,14 +1,48 @@
 //! An HDF5 file opened as libhdf5 would open it, or declined where it
 //! would not.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use hdf5_reader::{Hdf5File, OpenOptions};
 
-use super::{Decline, File, INFLATE, Result};
+use super::{Decline, File, INFLATE, Obj, Result};
+use crate::io::file::read_exact_at;
 
 /// The most chunks a plain layout lists (`dascore.utils.hdf5.MAX_LAYOUT_CHUNKS`).
 pub const MAX_LAYOUT_CHUNKS: u64 = 1024;
+
+/// The largest HDF5 file read whole when opened, its structure parsed from
+/// memory rather than by a read per object.
+const WHOLE_BYTES: u64 = 1 << 18;
+
+/// An HDF5 file's structure: the file parsed, and its objects parsed so
+/// far.
+pub struct Structure {
+    pub(super) h5: Hdf5File,
+    pub(super) objs: Mutex<HashMap<String, Arc<Obj>>>,
+}
+
+impl Structure {
+    /// The structure of a file of `size` bytes starting with the
+    /// signature; declined as `opened` declines it.
+    pub fn open(path: &Path, raw: &std::fs::File, size: u64) -> Result<Structure> {
+        Ok(Structure {
+            h5: opened(path, size, whole(raw, size))?,
+            objs: Mutex::default(),
+        })
+    }
+}
+
+/// The bytes of a file small enough to read whole.
+fn whole(raw: &std::fs::File, size: u64) -> Option<Vec<u8>> {
+    if size > WHOLE_BYTES {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    read_exact_at(raw, &mut bytes, 0).ok().map(|()| bytes)
+}
 
 /// The file parsed as HDF5, from its bytes where it was read whole, else
 /// from the file; declined where libhdf5 would refuse it or this cannot be
@@ -46,6 +80,16 @@ pub fn opened(path: &Path, size: u64, whole: Option<Vec<u8>>) -> Result<Hdf5File
 }
 
 impl File {
+    /// The file's HDF5 structure, declined for a file that is not HDF5.
+    pub fn structure(&self) -> Result<&Structure> {
+        self.h5.as_ref().ok_or_else(|| Decline::new("not HDF5"))
+    }
+
+    /// The parsed HDF5 file, declined for any other file.
+    pub fn hdf5(&self) -> Result<&Hdf5File> {
+        self.structure().map(|s| &s.h5)
+    }
+
     /// The undefined address of this file's offset size.
     pub fn undefined(&self) -> u64 {
         let size = self
@@ -105,5 +149,19 @@ mod tests {
                 "consistency flags {flags}"
             );
         }
+    }
+
+    #[test]
+    fn large_files_stay_out_of_the_whole_file_buffer() {
+        let dir = crate::tempdir::Dir::new("whole-file-limit");
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.path().join("large"))
+            .unwrap();
+        let size = 512 * 1024;
+        raw.set_len(size).unwrap();
+        assert!(whole(&raw, size).is_none());
     }
 }

@@ -2,7 +2,8 @@
 //! values, `unbyte`, one-element unpacking, `float()` of text, and a scalar
 //! dataset's `[()]`. Where Python's answer is not certain here, asked.
 
-use crate::io::detect::{Answer, D, ask};
+use super::ask;
+use crate::io::detect::{Answer, D};
 use crate::io::h5::{Elem, Obj, Value, values};
 use crate::values::{FloatTy, Num};
 

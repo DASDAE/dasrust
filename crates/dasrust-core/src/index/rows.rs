@@ -32,23 +32,24 @@ static UNNAMED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| query(
 
 impl RowIndex for Directory {
     fn rows(&self, rows: &[i64], ids: bool) -> Result<Vec<Option<Row>>> {
-        let named;
-        let sql = match ids {
-            false => &*UNNAMED,
-            true => {
-                let attrs = self.attr_meta()?;
-                let id = attrs
-                    .iter()
-                    .find(|m| &*m.name == "data_id" && &*m.kind == "str")
-                    .map_or("NULL".into(), |m| format!("a.{}", quote(&m.column)));
-                named = query(&id);
-                &named
-            }
-        };
         let listed: Vec<String> = rows.iter().map(i64::to_string).collect();
         let param = format!("[{}]", listed.join(","));
         let mut found: HashMap<i64, Row> = HashMap::with_capacity(rows.len());
-        self.read(|conn| {
+        // the id column read in the snapshot its rows are, so a column a
+        // full update dropped meanwhile is not asked for
+        self.snapshot(|conn, _, attrs, _| {
+            let named;
+            let sql = match ids {
+                false => &*UNNAMED,
+                true => {
+                    let id = attrs
+                        .iter()
+                        .find(|m| &*m.name == "data_id" && &*m.kind == "str")
+                        .map_or("NULL".into(), |m| format!("a.{}", quote(&m.column)));
+                    named = query(&id);
+                    &named
+                }
+            };
             let mut stmt = conn.prepare_cached(sql)?;
             let mut out = stmt.query([param])?;
             let text = |r: &rusqlite::Row<'_>, i: usize| -> rusqlite::Result<Arc<str>> {

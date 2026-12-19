@@ -76,8 +76,9 @@ pub fn snap_text(snap: &Bound<'_, PyAny>) -> PyResult<String> {
 
 /// A spool over a directory's index, kept at `index` where given (and
 /// recorded in the index map, as dascore's indexer records a custom one),
-/// its files read under `snap`; the index is brought up to date when its
-/// rows are first read, as dascore's is.
+/// its files read under `snap`; where no index exists, one is built when
+/// its rows are first read, as dascore's is, and one that exists is read
+/// as it stands until `update()`.
 pub fn directory_spool<'py>(
     cls: &Bound<'py, PyAny>,
     root: PathBuf,
@@ -103,6 +104,8 @@ pub fn directory_spool<'py>(
     let dir = py
         .detach(|| Directory::open(&root, &path, false, &fresh))
         .raised(py)?;
+    // every row as the index holds it, those the Rust API's scans left
+    // provisional too, until an update here reads them again
     let mut host = PyHost::new(py, shift);
     update::check_decode(&dir, &mut host).raised(py)?;
     if index.is_some() {
@@ -128,11 +131,14 @@ fn spool_of_class<'py>(cls: &Bound<'py, PyAny>, state: State) -> PyResult<Bound<
     Ok(out)
 }
 
-/// Bring a directory's index up to date where its first update never ran;
-/// true where one ran. One thread runs it, and the others wait for it with
-/// the interpreter released.
+/// Build a directory's index where none exists, as dascore's first read
+/// does: one never made, or one whose first update was cut short; true
+/// where it ran. An index either library's first update finished is read
+/// as it stands, the sources the Rust API left provisional too, until
+/// `update()` (`Standing::exists`). One thread runs it, and the others wait
+/// for it with the interpreter released.
 pub fn ensure(py: Python<'_>, dir: &Directory) -> PyResult<bool> {
-    if dir.file.is_some() || dir.standing().initial_done {
+    if dir.file.is_some() || dir.standing().exists() {
         return Ok(false);
     }
     let _syncing = dir
@@ -278,6 +284,7 @@ pub fn file_spool<'py>(
     dir.set_standing(Standing {
         initial_done: true,
         reset: false,
+        ..Standing::default()
     });
     // each source read under the snap given, else its format's default
     let snaps = PyDict::new(py);
@@ -372,7 +379,8 @@ pub fn read_only<'py>(
         .detach(|| Directory::open(&root, &file, true, &fresh))
         .raised(py)?;
     let meta = dir.metadata().raised(py)?;
-    if meta.last_indexed_ns <= 0 {
+    // the Rust API's first update finishes an index as dascore's does
+    if meta.last_indexed_ns <= 0 && meta.native_indexed_ns <= 0 {
         let msg = format!(
             "The read-only index {} has not completed its first update.",
             index.str()?
@@ -394,6 +402,7 @@ pub fn read_only<'py>(
     dir.set_standing(Standing {
         initial_done: true,
         reset: false,
+        ..Standing::default()
     });
     let dir = Arc::new(dir);
     let view = View::new(dir.clone(), Spec::default());

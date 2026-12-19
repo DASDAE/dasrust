@@ -34,6 +34,10 @@ pub enum Error {
     /// Data viewed as a type other than the one it is held in.
     #[non_exhaustive]
     DType { asked: String, held: String },
+    /// A directory's index opened under a decode other than the one its
+    /// rows were made under: the index, and why.
+    #[non_exhaustive]
+    Decode { index: PathBuf, why: String },
     /// Patches dascore would merge that this crate does not merge yet,
     /// why, and the output they would make, named by its first member's
     /// data id and station codes where it holds them
@@ -147,6 +151,7 @@ impl fmt::Display for Error {
                 write!(f, "Data of shape {found:?} where {expected:?} is expected.")
             }
             Error::DType { asked, held } => write!(f, "Data of {held} viewed as {asked}."),
+            Error::Decode { why, .. } => write!(f, "{why}"),
             Error::Unmerged { why, output: None } => {
                 write!(f, "The patches were not merged: {why}.")
             }

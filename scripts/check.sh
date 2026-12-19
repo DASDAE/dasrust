@@ -21,7 +21,7 @@ rust() {
     cargo clippy --all-targets -- -D warnings
     # the core without its default features, and with each alone
     local core=(-p dasrust-core --no-default-features) feature
-    for feature in "" index kernels readers hdf5 parallel; do
+    for feature in "" spool index kernels readers hdf5 parallel; do
         cargo clippy "${core[@]}" ${feature:+--features "$feature"} --all-targets -- -D warnings
     done
     # the declared minimum Rust, where that toolchain is installed
@@ -35,12 +35,16 @@ rust() {
         [ -z "${CI:-}" ] || return 1
     fi
     cargo test
-    # the core's data model alone, and its kernels on the calling thread
+    # the core's data model alone, and its spools and kernels on the
+    # calling thread
     cargo test "${core[@]}"
-    cargo test "${core[@]}" --features readers
-    # the core's data model for WebAssembly, where that target is installed
+    cargo test "${core[@]}" --features spool,readers
+    # the core for WebAssembly, where that target is installed: alone, its
+    # spools, and its readers (with the kernels and HDF5)
     if rustup target list --installed | grep -x wasm32-unknown-unknown >/dev/null; then
-        cargo check "${core[@]}" --target wasm32-unknown-unknown
+        for feature in "" spool hdf5; do
+            cargo check "${core[@]}" ${feature:+--features "$feature"} --target wasm32-unknown-unknown
+        done
     else
         echo "The wasm32-unknown-unknown target is not installed; it is not checked." >&2
         [ -z "${CI:-}" ] || return 1

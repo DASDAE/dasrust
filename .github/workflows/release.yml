@@ -173,10 +173,11 @@ jobs:
           enable-cache: false
       - run: ls -l dist && uvx twine==7.0.0 check --strict dist/*
 
-  # The core, then the Rust API, once the index lists the core. The first
-  # release uses the CARGO_REGISTRY_TOKEN secret, since crates.io takes a
-  # trusted publisher only for a crate it holds; later ones use trusted
-  # publishing, with no secret set.
+  # The core, then the Rust API, once the index lists the core, with
+  # trusted publishing. A crate crates.io holds at this version from this
+  # commit is skipped, so when both are there (0.0.1, published by hand) no
+  # token is asked for. `ci` packaged and built both crates from this
+  # commit, so they are published unbuilt.
   crates:
     if: github.event_name == 'release'
     needs: [version, ci, dist]
@@ -186,19 +187,23 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    env:
-      TOKEN_SET: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      - if: env.TOKEN_SET != 'true'
+      - id: check
+        name: Find the crates crates.io does not hold at this version
+        run: |
+          crates=$(scripts/publish_crates.sh check)
+          echo "crates=$crates" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.crates != ''
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - run: scripts/publish_crates.sh
+      - if: steps.check.outputs.crates != ''
+        run: scripts/publish_crates.sh publish
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
 
   pypi:
     if: github.event_name == 'release'

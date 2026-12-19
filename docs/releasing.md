@@ -32,7 +32,7 @@ On a published release:
 4. **sdist:** the sdist, and a wheel built from it, so it holds everything a build reads.
 5. **smoke:** each wheel installed from its artifact on its platform, its dependencies from PyPI, running `scripts/smoke.py`: the version, a native read of `tests/data/mseed_small.mseed`, and a selection from it.
 6. **dist:** every wheel's and the sdist's metadata checked as PyPI reads it.
-7. **crates:** `scripts/publish_crates.sh`: `dasrust-core`, then, once crates.io's index lists it, `dasrust`.
+7. **crates:** `scripts/publish_crates.sh`, with trusted publishing: `dasrust-core`, then, once crates.io's index lists it, `dasrust`. A version crates.io holds already must have been packaged from the release's commit, clean, as its `.cargo_vcs_info.json` records; it is skipped, and any other stops the release. A token is asked for only when a crate is left to publish. The crates are published unbuilt, as step 2's `package` job built both from the same commit.
 8. **pypi:** the wheels and the sdist, with trusted publishing.
 9. **attach:** the wheels and the sdist attached to the GitHub Release.
 
@@ -44,4 +44,9 @@ Actions → Release → Run workflow, on any branch, or `gh workflow run release
 
 ## One-time setup
 
-Before the first release, the maintainers set up publishing on both registries: a pending trusted publisher on PyPI, and on crates.io a token for 0.0.1, then trusted publishers once the crates exist there. After 0.0.1, the `semver` job in `ci.yml` is turned on.
+Before the first release, the maintainers set up trusted publishing on both registries for the workflow `release.yml` and its environment `release`, in `DASDAE/dasrust`. The repository holds no token.
+
+- **PyPI** takes a pending publisher for `dasrust`, which the first upload makes the project.
+- **crates.io** takes a trusted publisher only for a crate it holds. So a maintainer publishes 0.0.1 of both crates by hand, the core first, from a clean checkout of the release's commit once its dry run has passed, then adds the publisher to each crate. The GitHub Release for that commit comes last: its `crates` job finds both crates published from its commit and asks for no token.
+
+After 0.0.1, the `semver` job in `ci.yml` is turned on.
